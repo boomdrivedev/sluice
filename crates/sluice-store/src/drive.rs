@@ -230,10 +230,9 @@ pub struct Stores {
     /// The scope the stores open under now.
     scope: Mutex<Tasks>,
     open: Mutex<BTreeMap<Drive, Arc<OpenStore>>>,
-    /// The versions every store opens speaking, against which weir checks
-    /// each event before it commits it: [`SPOKEN`] in every build of
-    /// sluice, and others only where one of this crate's unit tests gives
-    /// them (`a-tool-has-no-mode-that-only-its-tests-use`).
+    /// The versions every store opens speaking, one list for every store,
+    /// against which weir checks each event before it commits it: the
+    /// host process gives [`SPOKEN`].
     spoken: Spoken,
     say: Box<dyn Fn(&str) + Send + Sync>,
     /// The time a decline or an ask's end names when it is committed.
@@ -250,10 +249,10 @@ pub struct Stores {
 impl Stores {
     /// The stores kept under `host/stores/`, `host` the host process's
     /// folder, each opened under a scope of `tasks`, the resident's tasks,
-    /// on the runtime this is called in, reading no `host.toml`: a host
-    /// that was never attached. What fails of them is said through
-    /// `tracing::warn!`.
-    pub fn new(host: &Path, tasks: &Tasks) -> Stores {
+    /// speaking `spoken`, on the runtime this is called in, reading no
+    /// `host.toml`: a host that was never attached. What fails of them is
+    /// said through `tracing::warn!`.
+    pub fn new(host: &Path, tasks: &Tasks, spoken: Spoken) -> Stores {
         Stores {
             host: host.to_path_buf(),
             accounts: None,
@@ -261,7 +260,7 @@ impl Stores {
             tasks: tasks.clone(),
             scope: Mutex::new(tasks.scope()),
             open: Mutex::default(),
-            spoken: SPOKEN,
+            spoken,
             say: Box::new(|line| tracing::warn!("{line}")),
             clock: Box::new(chrono::Utc::now),
             holds: Arc::default(),
@@ -275,17 +274,6 @@ impl Stores {
         clock: impl Fn() -> chrono::DateTime<chrono::Utc> + Send + Sync + 'static,
     ) -> Stores {
         self.clock = Box::new(clock);
-        self
-    }
-
-    /// The same stores, each opened speaking `spoken`, one list for every
-    /// store, in place of [`SPOKEN`]: a store opened before this keeps
-    /// what it speaks until it opens again. Only this crate's unit tests
-    /// reach it, to commit events of a version [`SPOKEN`] does not name
-    /// yet; no build of sluice has it.
-    #[cfg(test)]
-    pub(crate) fn speaking(mut self, spoken: Spoken) -> Stores {
-        self.spoken = spoken;
         self
     }
 
@@ -510,8 +498,9 @@ impl Stores {
         }
     }
 
-    /// The stores' clock now, as a store's time.
-    fn now(&self) -> String {
+    /// The stores' clock now, as a store's time: what each event committed
+    /// to them names as its time.
+    pub fn now(&self) -> String {
         (self.clock)().to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
     }
 
@@ -601,8 +590,8 @@ impl Stores {
     }
 
     /// The rows `sql` reads from `drive`'s store, opened where it is not:
-    /// what a test reads the store's tables by, since no command reads
-    /// them yet.
+    /// what `sluice host` reads the claims of the drive `local` by, keeping
+    /// no copy, and what a test reads the store's tables by.
     pub fn rows(
         &self,
         drive: &Drive,
@@ -706,6 +695,14 @@ mod tests {
     use super::*;
     use crate::events::{v1, v2, v3, v4};
 
+    /// A store that speaks versions 1 to 5, each a test here commits,
+    /// whatever [`SPOKEN`] names.
+    const SPEAKS_1_TO_5: Spoken = Spoken {
+        versions: &[1, 2, 3, 4, 5],
+        check: crate::events::check,
+        makers: &[],
+    };
+
     /// A store that speaks versions 1 to 4, each a test here commits,
     /// whatever [`SPOKEN`] names.
     const SPEAKS_1_TO_4: Spoken = Spoken {
@@ -776,7 +773,7 @@ mod tests {
     /// The stores of the host folder `host`, attached through the
     /// accounts folder `accounts`, with keys in memory, on `tasks`.
     fn attached(host: &Path, accounts: &Path, tasks: &Tasks) -> Stores {
-        Stores::new(host, tasks).attached(Accounts {
+        Stores::new(host, tasks, SPOKEN).attached(Accounts {
             folder: accounts.to_path_buf(),
             keys: Arc::new(MemoryKeys::default()),
             words: host_calls(),
@@ -817,7 +814,7 @@ mod tests {
     fn the_store_of_a_drive_is_sluice_and_the_drive_in_the_host_folder() {
         kit::run(Setup::default(), |kit| async move {
             let (host, _) = folders(&kit);
-            let stores = Arc::new(Stores::new(&host, kit.tasks()));
+            let stores = Arc::new(Stores::new(&host, kit.tasks(), SPOKEN));
             assert_eq!(Drive::local().store(), "sluice_local");
             let (s, at) = (stores.clone(), host.clone());
             kit.tasks()
@@ -848,7 +845,7 @@ mod tests {
     fn a_store_reopened_holds_what_was_committed() {
         kit::run(Setup::default(), |kit| async move {
             let (host, _) = folders(&kit);
-            let stores = Arc::new(Stores::new(&host, kit.tasks()));
+            let stores = Arc::new(Stores::new(&host, kit.tasks(), SPOKEN));
             let s = stores.clone();
             kit.tasks()
                 .core(move || s.commit(&Drive::named("d1"), vec![landed("o/a"), landed("o/b")]))
@@ -857,7 +854,7 @@ mod tests {
             stores.shut().await;
             drop(stores);
 
-            let reopened = Arc::new(Stores::new(&host, kit.tasks()));
+            let reopened = Arc::new(Stores::new(&host, kit.tasks(), SPOKEN));
             let r = reopened.clone();
             let rows = kit
                 .tasks()
@@ -885,8 +882,8 @@ mod tests {
     fn a_stores_folder_keeps_its_client_id() {
         kit::run(Setup::default(), |kit| async move {
             let (host, _) = folders(&kit);
-            let stores = Arc::new(Stores::new(&host, kit.tasks()));
-            let second = Arc::new(Stores::new(&host, kit.tasks()));
+            let stores = Arc::new(Stores::new(&host, kit.tasks(), SPOKEN));
+            let second = Arc::new(Stores::new(&host, kit.tasks(), SPOKEN));
             let (s, t) = (stores.clone(), second.clone());
             let (file, made) = kit
                 .tasks()
@@ -961,7 +958,7 @@ mod tests {
             for stores in [
                 attached(&host, &accounts, kit.tasks()),
                 attached(&host, &accounts.join("none"), kit.tasks()),
-                Stores::new(&host, kit.tasks()),
+                Stores::new(&host, kit.tasks(), SPOKEN),
             ] {
                 let stores = Arc::new(stores);
                 let s = stores.clone();
@@ -1132,7 +1129,7 @@ mod tests {
             drop(earlier);
             scope.stop().await;
 
-            let stores = Arc::new(Stores::new(&host, kit.tasks()));
+            let stores = Arc::new(Stores::new(&host, kit.tasks(), SPOKEN));
             let s = stores.clone();
             let read = kit
                 .tasks()
@@ -1187,7 +1184,7 @@ mod tests {
             drop(earlier);
             scope.stop().await;
 
-            let stores = Arc::new(Stores::new(&host, kit.tasks()));
+            let stores = Arc::new(Stores::new(&host, kit.tasks(), SPOKEN));
             let s = stores.clone();
             let read = kit
                 .tasks()
@@ -1238,7 +1235,7 @@ mod tests {
                 recorded_at: v4::Time("2026-12-08T10:00:00Z".into()),
                 expires_at: v4::Time("2026-12-15T10:00:00Z".into()),
             };
-            let stores = Arc::new(Stores::new(&host, kit.tasks()).speaking(SPEAKS_1_TO_4));
+            let stores = Arc::new(Stores::new(&host, kit.tasks(), SPEAKS_1_TO_4));
             let s = stores.clone();
             let names = kit
                 .tasks()
@@ -1255,6 +1252,90 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(names, ["v1.Landed", "v4.Delivery"]);
+            stores.shut().await;
+        });
+    }
+
+    /// A store that a sluice of versions 1 to 4 made opens with the table of
+    /// claims: it keeps the rows and the events it held, and its `claims`
+    /// is empty.
+    #[test]
+    fn a_store_of_versions_1_to_4_opens_with_the_claims_table() {
+        kit::run(Setup::default(), |kit| async move {
+            let (host, _) = folders(&kit);
+            let scope = kit.tasks().scope();
+            let earlier = weir_resident::store::open(
+                Opening::new(
+                    &host,
+                    STORE,
+                    "d1",
+                    tables::schema_of_version_4(),
+                    SPEAKS_1_TO_5,
+                ),
+                scope.tracker(),
+                scope.token().child_token(),
+            )
+            .await
+            .unwrap();
+            let example = |version: u32, event: &str| -> serde_json::Value {
+                let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join(format!("../../schema/v{version}/{event}.schema.json"));
+                let file: serde_json::Value =
+                    serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+                file["examples"][0].clone()
+            };
+            let started: v2::PreviewStarted =
+                serde_json::from_value(example(2, "PreviewStarted")).unwrap();
+            let asked: v3::PreviewAsked =
+                serde_json::from_value(example(3, "PreviewAsked")).unwrap();
+            let delivery: v4::Delivery = serde_json::from_value(example(4, "Delivery")).unwrap();
+            earlier
+                .commit(vec![
+                    landed("o/r").into(),
+                    Event::PreviewStarted(started).into(),
+                    Event::PreviewAsked(asked).into(),
+                    Event::Delivery(delivery).into(),
+                ])
+                .await
+                .unwrap();
+            earlier.shut().await.unwrap();
+            drop(earlier);
+            scope.stop().await;
+
+            let stores = Arc::new(Stores::new(&host, kit.tasks(), SPEAKS_1_TO_5));
+            let s = stores.clone();
+            let (counts, names) = kit
+                .tasks()
+                .core(move || {
+                    let d1 = Drive::named("d1");
+                    let mut counts = Vec::new();
+                    for table in ["landings", "previews", "preview_asks", "claims"] {
+                        counts.push((table, s.rows(&d1, &format!("select * from {table}"))?.len()));
+                    }
+                    let names: Vec<String> =
+                        s.events(&d1)?.into_iter().map(|(name, _)| name).collect();
+                    Ok::<_, anyhow::Error>((counts, names))
+                })
+                .await
+                .unwrap();
+            assert_eq!(
+                counts,
+                [
+                    ("landings", 1),
+                    ("previews", 1),
+                    ("preview_asks", 1),
+                    ("claims", 0)
+                ]
+            );
+            assert_eq!(
+                names,
+                [
+                    "v1.Landed",
+                    "v2.PreviewStarted",
+                    "v3.PreviewAsked",
+                    "v4.Delivery"
+                ]
+            );
             stores.shut().await;
         });
     }
@@ -1288,7 +1369,7 @@ mod tests {
                     ("d2".to_owned(), B.to_owned()),
                 ]
             );
-            assert_eq!(served(Stores::new(&host, kit.tasks())), []);
+            assert_eq!(served(Stores::new(&host, kit.tasks(), SPOKEN)), []);
             assert_eq!(
                 served(attached(&host, &accounts.join("none"), kit.tasks())),
                 []
@@ -1375,7 +1456,7 @@ mod tests {
     /// naming [`HOST`], and `d1`.
     async fn watching(kit: &Kit) -> (Arc<Stores>, AsksWatch) {
         let (host, _) = folders(kit);
-        let stores = Arc::new(Stores::new(&host, kit.tasks()));
+        let stores = Arc::new(Stores::new(&host, kit.tasks(), SPOKEN));
         let s = stores.clone();
         let watch = kit
             .tasks()
@@ -1488,7 +1569,7 @@ mod tests {
         kit::run(Setup::default(), |kit| async move {
             let (host, _) = folders(&kit);
             let at: chrono::DateTime<chrono::Utc> = "2026-12-08T10:00:02Z".parse().unwrap();
-            let stores = Arc::new(Stores::new(&host, kit.tasks()).clocked(move || at));
+            let stores = Arc::new(Stores::new(&host, kit.tasks(), SPOKEN).clocked(move || at));
             let s = stores.clone();
             kit.tasks()
                 .core(move || {
@@ -1517,7 +1598,7 @@ mod tests {
         kit::run(Setup::default(), |kit| async move {
             let (host, _) = folders(&kit);
             let at: chrono::DateTime<chrono::Utc> = "2026-12-08T10:30:01Z".parse().unwrap();
-            let stores = Arc::new(Stores::new(&host, kit.tasks()).clocked(move || at));
+            let stores = Arc::new(Stores::new(&host, kit.tasks(), SPOKEN).clocked(move || at));
             let s = stores.clone();
             kit.tasks()
                 .core(move || {

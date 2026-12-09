@@ -16,6 +16,10 @@ pub enum Kind {
     NotFound,
     /// sluice itself failed (exit 3).
     Internal,
+    /// A submission of a claimed worktree or branch that did not come from
+    /// its submitter: nothing was submitted, and no command of the reader's
+    /// moves it on (`a-worktree-names-its-one-submitter`).
+    Claimed,
 }
 
 impl Kind {
@@ -24,6 +28,7 @@ impl Kind {
             Kind::Refused => "refused",
             Kind::NotFound => "not_found",
             Kind::Internal => "internal",
+            Kind::Claimed => "claimed",
         }
     }
 }
@@ -71,6 +76,23 @@ mod tests {
                 "message": "no branch nosuch",
                 "next": ["sluice overview"],
             }})
+        );
+    }
+
+    /// A claimed worktree's refusal is of kind `claimed`, and names no next
+    /// step: only the submitter submits.
+    #[test]
+    fn a_claimed_refusal_has_no_next_step() {
+        let d = document(
+            Kind::Claimed,
+            "refused: only the submitter at /s.sock submits change/x, from /w; nothing was submitted",
+            &[],
+        );
+        assert_eq!(d["error"]["kind"], "claimed");
+        assert_eq!(d["error"]["next"], serde_json::json!([]));
+        assert_eq!(
+            d["error"]["message"],
+            "only the submitter at /s.sock submits change/x, from /w; nothing was submitted"
         );
     }
 

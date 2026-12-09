@@ -56,6 +56,7 @@
 pub mod ask;
 pub mod asks;
 pub mod changes;
+pub mod claims;
 pub mod client;
 pub mod clock;
 pub mod commands;
@@ -434,6 +435,9 @@ pub(crate) struct Hosting {
     /// which it shuts after every task's last round, before it ends or
     /// hands over.
     pub stores: Arc<crate::profiles::Stores>,
+    /// Each worktree's claim by its submitter, kept in the store of the
+    /// drive `local` ([`claims`]).
+    pub claims: claims::Claims,
     /// The cloud's asks of its previews, read from the store of each drive
     /// a `host.toml` names, which it serves from its start ([`asks`]).
     pub asks: Arc<asks::Asks>,
@@ -1290,7 +1294,8 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
     // by its workers and its looks.
     let tokens = crate::profiles::Tokens::default();
     // Each drive's store, opened through weir-resident at its first commit, its
-    // client id kept in its folder. What fails of a store is said on the host's
+    // client id kept in its folder, speaking the versions of `SPOKEN`, which
+    // the cloud's pin marks. What fails of a store is said on the host's
     // log, whatever thread the write ran on, and through `tracing::warn!`. Each
     // drive's store but `local`'s syncs while an account's `host.toml` in
     // flume's accounts folder, as the host's start environment names it, names
@@ -1302,7 +1307,7 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
     let host_clock = clock::TokioClock::new();
     let stores = {
         let _entered = runtime.enter();
-        crate::profiles::Stores::new(&paths.dir, &resident)
+        crate::profiles::Stores::new(&paths.dir, &resident, sluice_store::drive::SPOKEN)
             .saying(|line| {
                 log(&format!("sluice host: {line}"));
                 tracing::warn!("{line}");
@@ -1378,6 +1383,10 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
         let looked_storing = stores.clone();
         let looked_running = programs.clone();
         let looked_asking = asks.clone();
+        // Each worktree's claim by its submitter, in the store of the drive
+        // `local`, which every binding's release drops once its worktree is
+        // gone.
+        let claims = claims::Claims::new(stores.clone());
         let tasks = tasks::Tasks::new(
             tasks::repository_bind(
                 room.clone(),
@@ -1388,6 +1397,7 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
                 stores.clone(),
                 programs.clone(),
                 Some(asks.clone()),
+                Some(claims.clone()),
             ),
             Arc::new(move |r: &Path, asks: bool| {
                 index::in_play(
@@ -1436,6 +1446,7 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
             folder,
             settings,
             tokens,
+            claims,
             stores,
             asks: asks.clone(),
             accounts,
@@ -2551,6 +2562,9 @@ async fn closed(lines: &mut Lines) {
 /// counts it unanswered until its answer is sent, or until it becomes a
 /// subscription or a session's command.
 async fn answer(hosting: &Arc<Hosting>, stream: UnixStream, asking: Asking) -> Result<()> {
+    // The process that sent the request, as the kernel reports it, read
+    // before the stream is split.
+    let kernel = claims::Connection::of(&stream);
     let (reader, mut writer) = stream.into_split();
     let mut lines = FramedRead::new(reader, LinesCodec::new_with_max_length(LINE_MAX));
     let Some(line) = next_line(&mut lines).await? else {
@@ -2566,6 +2580,49 @@ async fn answer(hosting: &Arc<Hosting>, stream: UnixStream, asking: Asking) -> R
         Ok(r) => r,
         Err(words) => return send(&mut writer, &Answer::Error(words)).await,
     };
+    // A submitter's claim and its release are answered before any read or
+    // change: they note no repository, put back no hook and wake no pass.
+    match &request {
+        Request::Claim {
+            worktree,
+            branch,
+            socket,
+        } => {
+            let claimed = hosting
+                .claims
+                .claim(&kernel, &hosting.connected, worktree, branch, socket)
+                .await;
+            return send(
+                &mut writer,
+                &claimed_answer(claimed, || {
+                    format!(
+                        "sluice host: {}: claimed for {} on {branch}",
+                        worktree.display(),
+                        socket.display()
+                    )
+                }),
+            )
+            .await;
+        }
+        Request::ReleaseClaim { worktree, socket } => {
+            let released = hosting
+                .claims
+                .release(&kernel, &hosting.connected, worktree, socket)
+                .await;
+            return send(
+                &mut writer,
+                &claimed_answer(released, || {
+                    format!(
+                        "sluice host: {}: the claim for {} released",
+                        worktree.display(),
+                        socket.display()
+                    )
+                }),
+            )
+            .await;
+        }
+        _ => {}
+    }
     // The hook's transaction is judged before any read or change, from the
     // state the host keeps, with no wait for a round or a reading.
     if let Request::ReferenceTransaction {
@@ -2584,9 +2641,29 @@ async fn answer(hosting: &Arc<Hosting>, stream: UnixStream, asking: Asking) -> R
     if let Request::Guard { .. } | Request::Protected { .. } = &request {
         let state = hosting.paths.state.clone();
         let asked = request.clone();
+        // The claim of the folder's worktree, which the session note names,
+        // read on the connection's task before the core thread answers.
+        let claim = match &request {
+            Request::Protected { folder, json: true } => {
+                let at = folder.clone();
+                let claims = hosting.claims.clone();
+                hosting
+                    .connected
+                    .core_caught(move || {
+                        claims
+                            .standing_now()
+                            .ok()
+                            .and_then(|standing| claims::of_folder(&standing, &at))
+                    })
+                    .await
+                    .ok()
+                    .flatten()
+            }
+            _ => None,
+        };
         let output = hosting
             .connected
-            .core_caught(move || guarded(&state, asked))
+            .core_caught(move || guarded(&state, asked, claim))
             .await
             .unwrap_or_else(|panicked| protocol::Output {
                 stdout: String::new(),
@@ -2615,7 +2692,7 @@ async fn answer(hosting: &Arc<Hosting>, stream: UnixStream, asking: Asking) -> R
     }
     // `sluice host` makes each change.
     if changes::is_change(&request) {
-        let answer = changes::answer(hosting, request).await;
+        let answer = changes::answer(hosting, request, &kernel).await;
         return send(&mut writer, &answer).await;
     }
     match request {
@@ -2643,7 +2720,9 @@ async fn answer(hosting: &Arc<Hosting>, stream: UnixStream, asking: Asking) -> R
         | Request::ForgeCheck { .. }
         | Request::Init { .. }
         | Request::PoolCheck { .. }
-        | Request::ReferenceTransaction { .. } => Ok(()),
+        | Request::ReferenceTransaction { .. }
+        | Request::Claim { .. }
+        | Request::ReleaseClaim { .. } => Ok(()),
         Request::Wait {
             folder,
             caller,
@@ -2740,11 +2819,31 @@ async fn answer(hosting: &Arc<Hosting>, stream: UnixStream, asking: Asking) -> R
     }
 }
 
+/// The answer to a claim or its release, `ok` where it was taken, said on
+/// the host's log as `taken` gives it, or its refusal's words, said there
+/// too.
+fn claimed_answer(
+    decided: std::result::Result<(), String>,
+    taken: impl FnOnce() -> String,
+) -> Answer {
+    match decided {
+        Ok(()) => {
+            log(&taken());
+            Answer::Ok
+        }
+        Err(words) => {
+            log(&format!("sluice host: {words}"));
+            Answer::Error(words)
+        }
+    }
+}
+
 /// The answer to `request`, a `guard` or a `protected` request, of a host
 /// whose state folder is `state`: the guard's refusal, or nothing; or the
 /// policy's patterns, one a line or as one document, which the session
-/// start note takes from `sluice protect --list --json`.
-fn guarded(state: &Path, request: Request) -> protocol::Output {
+/// start note takes from `sluice protect --list --json`, the document
+/// naming `claim`, the claim of the folder's worktree, as its `submitter`.
+fn guarded(state: &Path, request: Request, claim: Option<claims::Claim>) -> protocol::Output {
     let output = |stdout: String| protocol::Output {
         stdout,
         stderr: Vec::new(),
@@ -2767,7 +2866,9 @@ fn guarded(state: &Path, request: Request) -> protocol::Output {
             match json {
                 true => output(format!(
                     "{}\n",
-                    serde_json::to_string(&patterns).unwrap_or_default()
+                    serde_json::to_value(&patterns)
+                        .map(|doc| claims::protected_document(doc, claim.as_ref()))
+                        .unwrap_or_default()
                 )),
                 false => output(
                     patterns
@@ -3518,13 +3619,13 @@ mod tests {
         crate::in_kit(|kit, _| {
             let host = Scratch::new(kit.state(), "attached-host");
             let accounts = host.0.join("accounts");
-            let stores = crate::profiles::Stores::new(&host.0, kit.tasks()).attached(
-                sluice_store::drive::Accounts {
-                    folder: accounts.clone(),
-                    keys: Arc::new(sluice_store::drive::HostCredentials),
-                    words: sluice_store::drive::host_calls(),
-                },
-            );
+            let stores =
+                crate::profiles::Stores::new(&host.0, kit.tasks(), sluice_store::drive::SPOKEN)
+                    .attached(sluice_store::drive::Accounts {
+                        folder: accounts.clone(),
+                        keys: Arc::new(sluice_store::drive::HostCredentials),
+                        words: sluice_store::drive::host_calls(),
+                    });
             assert!(!attached(&stores), "no accounts folder");
             let file = accounts.join("acct-1/host.toml");
             std::fs::create_dir_all(file.parent().unwrap()).unwrap();

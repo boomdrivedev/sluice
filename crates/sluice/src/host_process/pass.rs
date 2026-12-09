@@ -316,15 +316,38 @@ pub struct Answered<'a> {
 /// preview read up recorded so, which a preview asked for without `--wait`
 /// needs when no command of sluice runs after it. A listing it could not
 /// make is said with its words, and the next release tries again. Given
-/// the repository's open asks, after a remote ask that answered, it then
-/// acts on each, as [`super::asks::Asks::act`] gives it.
-pub fn release(s: &Sluice<'_>, asks: Option<Answered<'_>>) -> Released {
+/// the host's `claims`, after the places whose worktree is gone, it drops
+/// each claim whose worktree no longer exists, said once on the host's log
+/// (`a-worktree-names-its-one-submitter`). Given the repository's open
+/// asks, after a remote ask that answered, it then acts on each, as
+/// [`super::asks::Asks::act`] gives it.
+pub fn release(
+    s: &Sluice<'_>,
+    asks: Option<Answered<'_>>,
+    claims: Option<&super::claims::Claims>,
+) -> Released {
     let mut released = Released::default();
     match s.release_abandoned() {
         Ok(abandoned) => released.abandoned = abandoned,
         Err(e) => released.refused.push(format!(
             "releasing the places whose worktree is gone failed: {e:#}"
         )),
+    }
+    if let Some(claims) = claims {
+        match claims.drop_gone() {
+            Ok(dropped) => {
+                for claim in dropped {
+                    super::log(&format!(
+                        "sluice host: {}: the claim for {} dropped, its worktree removed",
+                        claim.worktree.display(),
+                        claim.socket.display()
+                    ));
+                }
+            }
+            Err(e) => released.refused.push(format!(
+                "dropping the claims whose worktree is gone failed: {e:#}"
+            )),
+        }
     }
     match s.release_unusable_previews() {
         Ok(previews) => released.previews = previews,
@@ -512,12 +535,56 @@ mod tests {
         s.start_preview(&plan, place, part).unwrap();
         f.world.complete_all();
 
-        let released = super::release(&s, None);
+        let released = super::release(&s, None, None);
         assert!(released.refused.is_empty(), "{:?}", released.refused);
         let up = f.checkout.previews().unwrap();
         assert_eq!(up.len(), 1);
         assert_eq!(up[0].name, made.name);
         assert!(up[0].up.is_some(), "{up:?}");
+    }
+
+    /// The release drops the claim of a worktree that no longer exists,
+    /// naming `removed`, and keeps the claim of one that does.
+    #[test]
+    fn the_release_drops_the_claim_of_a_gone_worktree() {
+        use crate::host_process::claims::tests::{claims, socket, worktree, Fake};
+        weir_resident::kit::run(weir_resident::kit::Setup::default(), |kit| async move {
+            let (held, stores) = claims(&kit);
+            let (w, v) = (worktree(&kit, "change--x"), worktree(&kit, "change--y"));
+            let s_ = socket(&kit, "s.sock");
+            let kernel = Fake::sent_by(7, &[(&s_, 7)]);
+            for top in [&w, &v] {
+                held.claim(&kernel, kit.tasks(), top, "change/x", &s_)
+                    .await
+                    .unwrap();
+            }
+            std::fs::remove_dir_all(&w).unwrap();
+            let releasing = held.clone();
+            let released = kit
+                .tasks()
+                .core(move || {
+                    let f = Fakes::new();
+                    f.world.init("main", &[(".config/sluice.toml", POLICY)]);
+                    let s = Sluice::new(f.seams(), &f.clock);
+                    super::release(&s, None, Some(&releasing))
+                })
+                .await;
+            assert!(released.refused.is_empty(), "{:?}", released.refused);
+            let standing = held.standing(kit.tasks()).await.unwrap();
+            assert_eq!(standing.len(), 1);
+            assert_eq!(standing[0].worktree, v);
+            let read = stores.clone();
+            let events = kit
+                .tasks()
+                .core(move || read.events(&sluice_store::drive::Drive::local()))
+                .await
+                .unwrap();
+            let (name, args) = events.last().unwrap();
+            assert_eq!(name, "v5.WorktreeReleased");
+            assert_eq!(args["why"], "removed");
+            assert_eq!(args["worktree"], w.to_string_lossy().as_ref());
+            stores.shut().await;
+        });
     }
 
     /// The cloud's asks over the fakes, as a test of the release reads
@@ -567,8 +634,10 @@ mod tests {
                     "2026-12-08T10:00:00Z".parse::<DateTime<Utc>>().unwrap(),
                 ));
                 let at = now.clone();
-                let stores =
-                    Arc::new(Stores::new(&host, kit.tasks()).clocked(move || *at.lock().unwrap()));
+                let stores = Arc::new(
+                    Stores::new(&host, kit.tasks(), sluice_store::drive::SPOKEN)
+                        .clocked(move || *at.lock().unwrap()),
+                );
                 let at = now.clone();
                 let asks = Asks::new(stores.clone(), move || *at.lock().unwrap());
                 let taken: Arc<Mutex<Vec<Open>>> = Arc::default();
@@ -618,6 +687,7 @@ mod tests {
                         repository: &repository(),
                         answered,
                     }),
+                    None,
                 );
             }
 

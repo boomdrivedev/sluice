@@ -305,7 +305,11 @@ fn a_landing_reaches_a_second_host() {
     let stores = Arc::new(
         {
             let _entered = runtime.enter();
-            Stores::new(first.state.path(), &weir_resident::tasks::Tasks::new())
+            Stores::new(
+                first.state.path(),
+                &weir_resident::tasks::Tasks::new(),
+                SPOKEN,
+            )
         }
         .attached(Accounts {
             folder: first.accounts.path().to_path_buf(),
