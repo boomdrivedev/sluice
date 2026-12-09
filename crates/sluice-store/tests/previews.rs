@@ -81,6 +81,7 @@ impl Life {
                 branch: &self.fakes.branch,
                 driver: &self.fakes.driver,
                 state: &self.fakes.state,
+                deliveries: &self.fakes.deliveries,
             },
             &self.fakes.clock,
         )

@@ -159,13 +159,13 @@ confirm it with `sluice confirm <key>`. An outcome stays owed until it
 is confirmed: the notice typed into the pane, a wait that reported it
 and every `sluice inbox` hand it over and confirm nothing, so the next
 `sluice inbox` hands over again whatever was not confirmed. Confirming
-an outcome also confirms this worktree's earlier outcomes on its branch,
-since it moves the worktree's position there. So confirm each one after
+an outcome also confirms this worktree's earlier outcomes in its store,
+whatever their branch, since it moves the worktree's position there. So confirm each one after
 you act on it, in the order the inbox gives them, never a later one
 first. With nothing
 owed it prints nothing and exits `0` (`{"outcomes":[]}` under `--json`).
-It exits `3` when a branch's records could not be read, after handing
-over the rest. An outcome nobody confirms expires after a week, and is
+It exits `3` when a branch's records or a store could not be read,
+after handing over the rest. An outcome nobody confirms expires after a week, and is
 still owed: `sluice inbox` says so, and `sluice status <branch>` shows it.
 
 ```sh
@@ -175,10 +175,12 @@ sluice inbox --json                       # {"outcomes":[...]}, each the submiss
 ```
 
 A tool that keeps its own position in a store of its own, such as flume
-host, reads the outcomes with `sluice outcomes --after <position> --json`
-in place of the inbox. It gives every outcome of every branch past that
-position, in branch then number order, and `position`, which the tool
-saves with what it does with them and gives back as `--after` next time.
+host, reads the outcomes of one drive's store with `sluice outcomes
+--drive <id> --after <number> --json` in place of the inbox, the drive
+`local` where it names none. It gives every outcome of the repository in
+that store past the number, in the store's order, and `position`, one
+number, which the tool saves with what it does with them and gives back
+as `--after` next time.
 It records nothing and holds no position for its reader, so a session
 in a worktree uses `sluice inbox` and `sluice confirm`.
 

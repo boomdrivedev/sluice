@@ -1,0 +1,57 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "A delivery",
+  "description": "A submission's outcome, recorded once under its key for the reader it is owed to, with its notice and when it expires, in weir's form weir-delivery/3. Its number is its place in the store's order.",
+  "x-permission": "sluice.deliver",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["format", "key", "readers", "message", "recorded_at", "expires_at"],
+  "properties": {
+    "format": {
+      "description": "The form of the event, weir-delivery/3.",
+      "type": "string",
+      "const": "weir-delivery/3"
+    },
+    "key": {
+      "description": "The key the outcome is recorded under.",
+      "$ref": "shared.schema.json#/$defs/key"
+    },
+    "readers": {
+      "description": "The readers the outcome is owed to, one or more, none named twice.",
+      "type": "array",
+      "items": { "$ref": "shared.schema.json#/$defs/reader" },
+      "minItems": 1
+    },
+    "message": {
+      "description": "The outcome's notice, as sluice words it: one line or more, never empty.",
+      "type": "string",
+      "minLength": 1
+    },
+    "recorded_at": {
+      "description": "When the round that decided the outcome recorded it.",
+      "$ref": "shared.schema.json#/$defs/time"
+    },
+    "expires_at": {
+      "description": "When the outcome expires, fixed when it was recorded: the host's span after it.",
+      "$ref": "shared.schema.json#/$defs/time"
+    }
+  },
+  "examples": [
+    {
+      "format": "weir-delivery/3",
+      "key": "o/r:main:12:landed",
+      "readers": ["o/r:unit-a"],
+      "message": "[sluice] #12 landed on main as abc1234.",
+      "recorded_at": "2026-12-08T10:00:00Z",
+      "expires_at": "2026-12-15T10:00:00Z"
+    },
+    {
+      "format": "weir-delivery/3",
+      "key": "shop:bolt/checkout:20:failed",
+      "readers": ["shop:pull/41"],
+      "message": "[sluice] #20 failed on bolt/checkout: cli:test.\nRun `sluice status 20` for the output.",
+      "recorded_at": "2026-12-08T10:02:41+01:00",
+      "expires_at": "2026-12-15T10:02:41+01:00"
+    }
+  ]
+}

@@ -260,8 +260,9 @@ again every outcome the agent has not confirmed, so a session that
 restarted before it acted gets it again. The agent confirms each outcome
 with `sluice confirm <key>` once it has acted on it, as the session note
 tells it to, and from then on nothing hands that outcome over. A
-confirmation moves the worktree's position on that branch to the
-outcome, so it also covers the worktree's earlier outcomes there. The
+confirmation moves the worktree's position in the outcome's store to the
+outcome, so it also covers the worktree's earlier outcomes there, on any
+branch. The
 agent confirms each one after it acts on it, in the order the inbox
 gives them. The board keeps no list of its own. The `wake` option in `/config` turns the
 collecting and the turn off, and the outcome then stays owed until the

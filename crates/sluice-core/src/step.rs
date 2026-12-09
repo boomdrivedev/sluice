@@ -30,6 +30,9 @@ use sluice_seams::{
 };
 use tracing::{info, info_span, warn};
 
+use crate::deliveries::{
+    confirmed_line, handed_line, store_name, DriveStore, StoreKey, StoreReader,
+};
 use crate::line::Line;
 use crate::overview::Room;
 use crate::policy::{Rules, POLICY_PATH};
@@ -37,7 +40,7 @@ use crate::records::{
     Beside, BesideWhy, BranchHold, Candidate, CandidateState, CheckOutcome, Claim, ConflictRecord,
     CopyBehind, DecidedRecord, Ended, Event, FailedTask, Held, HomeState, KeyHold,
     LandingCommitRecord, LandingIntent, LandingRefused, LostRun, Moving, OutboxItem, Recorded,
-    ResultKind, ResultLine, RunState, State, SystemRun, Tested, HERE,
+    ResultKind, ResultLine, RunState, State, Submission, SystemRun, Tested, HERE,
 };
 use crate::refused::Refusal;
 use crate::release::{ReleaseOutcome, Releasing};
@@ -715,7 +718,7 @@ impl Sluice<'_> {
                                 covered_by,
                             },
                         };
-                        l.push_outcome(item, &now, self.peer.expire_after)?;
+                        l.push_outcome(item);
                     }
                     l.log(
                         &now,
@@ -839,7 +842,7 @@ impl Sluice<'_> {
                                 words: words.clone(),
                             },
                         };
-                        l.push_outcome(item, &now, self.peer.expire_after)?;
+                        l.push_outcome(item);
                     }
                     l.log(
                         &now,
@@ -886,40 +889,94 @@ impl Sluice<'_> {
         }
     }
 
-    /// Push each outcome's notice to its submission's session alone, at
-    /// most once (`a-notice-goes-to-the-submitting-session-alone`,
-    /// `the-round-pushes-an-outcome-at-most-once`): only an outcome owed to
-    /// its reader with no hand-over, past the reader's position, as weir's
-    /// `pending` reads them, is pushed (a-reader-keeps-its-own-position),
-    /// and its item goes whatever the carrier answered. A push the carrier
-    /// took is recorded as a hand-over by its way with weir's `deliver`,
-    /// confirming it only where the carrier says its reader confirms on
-    /// receipt (`a-hand-over-confirms-nothing-by-itself`), and logged
-    /// `handed`, and `confirmed` where it confirms; one it refused stays
-    /// owed, logged `pending`, and is pushed by no later round. A step that
-    /// stops between a push and its record pushes it again, under the
-    /// same key.
+    /// Record each outcome the round decided as a delivery in the store of
+    /// its submission's drive, then push its notice to its submission's
+    /// session alone, at most once (`a-notice-goes-to-the-submitting-session-alone`,
+    /// `the-round-pushes-an-outcome-at-most-once`); each under the hold of
+    /// that drive's deliveries, so no command hands it over meanwhile
+    /// ([`Sluice::deliver_outcome`]). An item stays in the branch's records
+    /// until its delivery stands in the store, so a commit that failed is
+    /// tried again by the branch's next round, and the round goes on.
     fn perform_outbox(&self, branch: &str) -> Result<()> {
         let line = self.read_line(branch)?;
-        let now = self.now();
-        let owed = weir_delivery::pending(line.deliveries(), &now)
-            .map_err(|refused| anyhow!("reading {branch}'s deliveries: {refused}"))?;
         for item in line.doc.outbox.clone() {
-            let sub = line.sub(item.submission)?;
-            let reader = sub.from.worktree.as_str();
-            // No push of an outcome handed to its reader by any way, or
-            // confirmed: owed with no hand-over alone, or one decided before
-            // its delivery was recorded, which has none.
-            let recorded = line.delivery(&item.id)?.is_some();
-            let unhanded = owed
-                .readers
-                .iter()
-                .filter(|o| o.reader.as_str() == reader)
-                .flat_map(|o| &o.deliveries)
-                .any(|d| d.delivery.key().as_str() == item.id && d.handovers.is_empty());
-            let delivery = if recorded && !unhanded {
-                None
-            } else {
+            let sub = line.sub(item.submission)?.clone();
+            self.deliver_outcome(branch, &item, &sub)?;
+        }
+        Ok(())
+    }
+
+    /// The delivery of `item`, `sub`'s outcome on `branch`: recorded with
+    /// weir's `record` in the store of `sub`'s drive, `local` where it names
+    /// none, under its key `<repository>:<branch>:<id>:<outcome>`, owed to
+    /// its one reader `<repository>:<work>`, its message the notice, for
+    /// the host's span (`sluices-outcomes-are-events-of-its-store`); a key
+    /// the store holds records nothing more. A commit that fails is said on
+    /// the host's log naming the store and the submission, and leaves the
+    /// item for the next round. Then it is pushed only where its reader is
+    /// owed it with no hand-over, past its position, as weir's `pending`
+    /// reads the store (`a-reader-keeps-its-own-position`); a push the
+    /// carrier took is a hand-over by its way with weir's `deliver`,
+    /// confirming it only where the carrier says its reader confirms on
+    /// receipt (`a-hand-over-confirms-nothing-by-itself`), and said on the
+    /// host's log with where it reached; one it refused stays owed, logged
+    /// `pending` on the branch's log, and is pushed by no later round. The
+    /// item goes once its delivery stands, whatever the carrier answered. A
+    /// step that stops between a push and its record pushes it again, under
+    /// the same key.
+    fn deliver_outcome(&self, branch: &str, item: &OutboxItem, sub: &Submission) -> Result<()> {
+        let deliveries = self.seams.deliveries;
+        let repository = self.peer.repository.as_str();
+        let drive = crate::deliveries::drive_of(sub).to_owned();
+        let _hold = deliveries.hold(&drive);
+        let store = DriveStore::new(deliveries, &drive);
+        let key = StoreKey::of(repository, branch, &item.id).ok_or_else(|| {
+            anyhow!(
+                "{branch}'s outbox holds {:?}, which keys no outcome",
+                item.id
+            )
+        })?;
+        let printed = key.printed();
+        let key = key.to_string();
+        let reader = StoreReader::of(repository, &sub.from.worktree).to_string();
+        let now = self.now();
+        let recorded = (|| -> Result<Vec<weir_delivery::Numbered>> {
+            let events = store.events()?;
+            let notice = crate::notice(item.submission, branch, &item.outcome.to_decided());
+            let span = self.peer.expire_after.as_secs();
+            match weir_delivery::record(&events, &key, &notice, &[&reader], &now, span)
+                .map_err(|refused| anyhow!("weir refuses its delivery: {refused}"))?
+            {
+                weir_delivery::Recorded::Add(delivery) => {
+                    store.commit(&[delivery.into()])?;
+                    store.events()
+                }
+                weir_delivery::Recorded::Held { .. } => Ok(events),
+            }
+        })();
+        let events = match recorded {
+            Ok(events) => events,
+            Err(e) => {
+                deliveries.say(&format!(
+                    "{repository}: {branch} #{}'s outcome {printed} is not yet recorded in {}, \
+                     so its next round tries again: {e:#}",
+                    item.submission,
+                    store_name(&drive)
+                ));
+                return Ok(());
+            }
+        };
+        let owed = weir_delivery::pending(&events, &now)
+            .map_err(|refused| anyhow!("reading {}: {refused}", store_name(&drive)))?;
+        let unhanded = owed
+            .readers
+            .iter()
+            .filter(|o| o.reader.as_str() == reader)
+            .flat_map(|o| &o.deliveries)
+            .any(|d| d.delivery.key().as_str() == key && d.handovers.is_empty());
+        let delivery = match unhanded {
+            false => None,
+            true => {
                 // The report as it stands, for a driver that shows one; a
                 // read that fails pushes the outcome without it.
                 let report = self.verdict_of(branch, item.submission).ok().flatten();
@@ -931,32 +988,64 @@ impl Sluice<'_> {
                     decided: item.outcome.to_decided(),
                     report,
                 })?)
-            };
-            let now = self.now();
-            self.update(branch, |l| {
-                let Some(n) = l.doc.outbox.iter().position(|o| o.id == item.id) else {
-                    return Ok(());
-                };
-                l.doc.outbox.remove(n);
-                match &delivery {
-                    None => {}
-                    Some(Delivery::Handed { way, to, confirms }) => {
-                        l.hand(item.submission, &item.id, reader, way, to, *confirms, &now)?;
-                    }
-                    Some(Delivery::Undelivered { why }) => {
-                        l.log(
-                            &now,
-                            Event::Pending {
-                                id: item.submission,
-                                notification: item.id.clone(),
-                                why: why.clone(),
-                            },
-                        );
+            }
+        };
+        let now = self.now();
+        if let Some(Delivery::Handed { way, to, confirms }) = &delivery {
+            let handed = weir_delivery::deliver(&events, &key, &reader, way, &now, *confirms)
+                .map_err(|refused| anyhow!("weir refuses its hand-over: {refused}"))
+                .and_then(|delivered| match delivered {
+                    weir_delivery::Delivered::Add(add) => store.commit(&add).map(|()| true),
+                    weir_delivery::Delivered::AlreadyConfirmed(_) => Ok(false),
+                });
+            match handed {
+                Ok(true) => {
+                    let work = sub.from.worktree.as_str();
+                    deliveries.say(&handed_line(
+                        repository,
+                        branch,
+                        item.submission,
+                        &printed,
+                        way,
+                        to,
+                    ));
+                    if *confirms {
+                        deliveries.say(&confirmed_line(
+                            repository,
+                            branch,
+                            item.submission,
+                            &printed,
+                            work,
+                            way,
+                        ));
                     }
                 }
-                Ok(())
-            })?;
+                Ok(false) => {}
+                Err(e) => deliveries.say(&format!(
+                    "{repository}: {branch} #{}'s hand-over of {printed} by {way}, reaching {to}, \
+                     is not recorded in {}: {e:#}",
+                    item.submission,
+                    store_name(&drive)
+                )),
+            }
         }
+        self.update(branch, |l| {
+            let Some(n) = l.doc.outbox.iter().position(|o| o.id == item.id) else {
+                return Ok(());
+            };
+            l.doc.outbox.remove(n);
+            if let Some(Delivery::Undelivered { why }) = &delivery {
+                l.log(
+                    &now,
+                    Event::Pending {
+                        id: item.submission,
+                        notification: item.id.clone(),
+                        why: why.clone(),
+                    },
+                );
+            }
+            Ok(())
+        })?;
         Ok(())
     }
 
@@ -2172,19 +2261,15 @@ impl Sluice<'_> {
                 s.landed_as = Some(to.clone());
                 s.landed_elsewhere = true;
                 s.held = None;
-                line.push_outcome(
-                    OutboxItem {
-                        id: format!("{id}:landed"),
-                        submission: id,
-                        outcome: DecidedRecord::Landed {
-                            landed_as: to.clone(),
-                            beside: false,
-                            covered_by: None,
-                        },
+                line.push_outcome(OutboxItem {
+                    id: format!("{id}:landed"),
+                    submission: id,
+                    outcome: DecidedRecord::Landed {
+                        landed_as: to.clone(),
+                        beside: false,
+                        covered_by: None,
                     },
-                    now,
-                    self.peer.expire_after,
-                )?;
+                });
             }
             line.log(now, Event::FoundLanded { ids, to });
         }
@@ -3377,15 +3462,12 @@ impl Sluice<'_> {
                 with: with.iter().map(|c| c.id).collect(),
             },
         );
-        line.push_outcome(
-            OutboxItem {
-                id: format!("{id}:conflict"),
-                submission: id,
-                outcome: DecidedRecord::Conflict { paths, with },
-            },
-            now,
-            self.peer.expire_after,
-        )
+        line.push_outcome(OutboxItem {
+            id: format!("{id}:conflict"),
+            submission: id,
+            outcome: DecidedRecord::Conflict { paths, with },
+        });
+        Ok(())
     }
 
     /// Blame the newest submission of a failed candidate, tell its session
@@ -3420,30 +3502,26 @@ impl Sluice<'_> {
                 combination: c.revision.clone(),
             },
         );
-        line.push_outcome(
-            OutboxItem {
-                id: format!("{id}:failed"),
-                submission: id,
-                outcome: DecidedRecord::Failed {
-                    failed: c.failed.iter().map(|f| f.task.clone()).collect(),
-                    combination: c.revision.clone(),
-                    submissions: c.submissions.clone(),
-                    timed_out: c.state == CandidateState::TimedOut,
-                    logs: c
-                        .failed
-                        .iter()
-                        .filter_map(|f| {
-                            f.log.clone().map(|at| TaskLog {
-                                task: f.task.clone(),
-                                text: at,
-                            })
+        line.push_outcome(OutboxItem {
+            id: format!("{id}:failed"),
+            submission: id,
+            outcome: DecidedRecord::Failed {
+                failed: c.failed.iter().map(|f| f.task.clone()).collect(),
+                combination: c.revision.clone(),
+                submissions: c.submissions.clone(),
+                timed_out: c.state == CandidateState::TimedOut,
+                logs: c
+                    .failed
+                    .iter()
+                    .filter_map(|f| {
+                        f.log.clone().map(|at| TaskLog {
+                            task: f.task.clone(),
+                            text: at,
                         })
-                        .collect(),
-                },
+                    })
+                    .collect(),
             },
-            now,
-            self.peer.expire_after,
-        )?;
+        });
         line.doc.window = (line.doc.window / 2).clamp(1, rules.parallel);
         Ok(())
     }
@@ -6095,6 +6173,7 @@ mod tests {
             branch: &f.branch,
             driver: &f.driver,
             state: &f.state,
+            deliveries: &f.deliveries,
         };
         Sluice::new(seams, &Noon)
     }
@@ -6160,36 +6239,87 @@ mod tests {
         panic!("#{id} was not decided in ten rounds")
     }
 
-    /// The keys of the deliveries `main`'s live records hold, in the order
-    /// recorded.
-    fn live_keys(s: &Sluice<'_>) -> Vec<String> {
-        let line = Line::load("main", s.seams.state.read("main").unwrap()).unwrap();
-        line.deliveries()
-            .iter()
-            .filter_map(|r| match r {
-                weir_delivery::Record::Delivery(d) => Some(d.key().to_string()),
+    /// The repository a test's sluice names, `Peer::default()`'s.
+    const REPO: &str = "this-repository";
+
+    /// `key`, `<id>:<outcome>`, as the store holds it on `main`.
+    fn on_main(key: &str) -> String {
+        format!("{REPO}:main:{key}")
+    }
+
+    /// `work` as the store holds it as a reader.
+    fn reader(work: &str) -> String {
+        format!("{REPO}:{work}")
+    }
+
+    /// The delivery events of `drive`'s store of the fakes, as weir reads
+    /// them.
+    fn events_of(f: &Fakes, drive: &str) -> Vec<weir_delivery::Numbered> {
+        crate::deliveries::DriveStore::new(&f.deliveries, drive)
+            .events()
+            .unwrap()
+    }
+
+    /// The keys of `drive`'s deliveries, in the store's order, each with its
+    /// number.
+    fn deliveries_in(f: &Fakes, drive: &str) -> Vec<(u64, String)> {
+        events_of(f, drive)
+            .into_iter()
+            .filter_map(|n| match n.event {
+                weir_delivery::Event::Delivery(d) => Some((n.number.get(), d.key().to_string())),
                 _ => None,
             })
             .collect()
     }
 
-    /// The number of the delivery `main`'s feed holds under `key`.
-    fn number_of(s: &Sluice<'_>, key: &str) -> u64 {
-        let line = s.read_line("main").unwrap();
-        let d = line.delivery(key).unwrap();
-        d.unwrap_or_else(|| panic!("no delivery under {key}"))
-            .number()
-            .get()
+    /// The number of the delivery `local`'s store holds under `key` on
+    /// `main`.
+    fn number_of(f: &Fakes, key: &str) -> u64 {
+        let key = on_main(key);
+        deliveries_in(f, "local")
+            .into_iter()
+            .find(|(_, k)| *k == key)
+            .unwrap_or_else(|| panic!("no delivery under {key}"))
+            .0
     }
 
-    /// `each-branchs-deliveries-are-one-feed`: each decided outcome's
-    /// delivery takes the next number in its branch's feed, from 1, and a
-    /// delivery that left the live records leaves its number taken: none is
-    /// given twice and none is skipped, and a round that runs again records
-    /// nothing more (a-reader-keeps-its-own-position@d51065348f25).
+    /// The number of `work`'s position in `local`'s store, as weir's
+    /// `pending` reads it; 0 where it holds none.
+    fn position_of(f: &Fakes, work: &str) -> u64 {
+        let reader = reader(work);
+        weir_delivery::pending(&events_of(f, "local"), "2026-10-30T12:00:00Z")
+            .unwrap()
+            .positions
+            .iter()
+            .find(|p| p.reader.as_str() == reader)
+            .map_or(0, |p| p.number.get())
+    }
+
+    /// The ways `work` was handed the delivery under `key` on `main`.
+    fn handed_by(f: &Fakes, key: &str, work: &str) -> Vec<String> {
+        let (key, reader) = (on_main(key), reader(work));
+        events_of(f, "local")
+            .into_iter()
+            .filter_map(|n| match n.event {
+                weir_delivery::Event::Handover(h)
+                    if h.key.as_str() == key && h.reader.as_str() == reader =>
+                {
+                    Some(h.by.to_string())
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// `sluices-outcomes-are-events-of-its-store`: each decided outcome is
+    /// one `v4.Delivery` in the store of its submission's drive, `local`
+    /// where it names none, keyed `<repository>:<branch>:<id>:<outcome>`,
+    /// owed to `<repository>:<work>`, its message the notice; its number is
+    /// its place in that store's order, and a round that runs again
+    /// records nothing more.
     #[test]
-    fn a_delivery_takes_the_next_number_in_its_branchs_feed() {
-        use sluice_seams::{Branch as _, Driver as _};
+    fn a_delivery_is_recorded_in_its_drives_store() {
+        use sluice_seams::Branch as _;
         let f = Fakes::new();
         let tip = f.world.init(
             "main",
@@ -6204,76 +6334,188 @@ mod tests {
 
         let one = submit(&s, "unit/a");
         assert_eq!(settle(&s, one), State::Landed);
-        assert_eq!(number_of(&s, &format!("{one}:landed")), 1);
-        let me = f.driver.session("unit/a").unwrap().from;
-        s.confirm(
-            &[format!("{one}:landed")],
-            &crate::owed::ConfirmAs::Folder(me),
-        )
-        .unwrap();
+        let landing = format!("{one}:landed");
+        let events = events_of(&f, "local");
+        let delivery = events
+            .iter()
+            .find_map(|n| match &n.event {
+                weir_delivery::Event::Delivery(d) => Some(d.clone()),
+                _ => None,
+            })
+            .expect("a delivery in sluice_local");
+        assert_eq!(delivery.key().as_str(), on_main(&landing));
+        assert_eq!(
+            delivery
+                .readers()
+                .iter()
+                .map(|r| r.to_string())
+                .collect::<Vec<_>>(),
+            [reader("unit/a")]
+        );
+        assert!(
+            delivery
+                .message()
+                .as_str()
+                .starts_with(&format!("[sluice] #{one} landed on main")),
+            "{}",
+            delivery.message()
+        );
 
         let tip = f.branch.read("main").unwrap().unwrap();
         let b = f.world.work(&tip, &[("b/lib", Some("broken"))]);
         f.world.session("unit/b", "agent-b", &b);
-        let two = submit(&s, "unit/b");
+        let req = SubmitRequest {
+            head: SubmitHead::Worktree("unit/b".into()),
+            branch: "main".into(),
+            after: Vec::new(),
+            priority: 0,
+            subject: None,
+            trace: None,
+            drive: Some("d1".into()),
+        };
+        let two = s.submit(&req).unwrap().unwrap().id;
         assert_eq!(settle(&s, two), State::Failed);
         s.step("main").unwrap();
-        assert!(
-            !live_keys(&s).contains(&format!("{one}:landed")),
-            "#{one}'s confirmed landing left the live records"
+        assert_eq!(
+            deliveries_in(&f, "d1"),
+            [(1, on_main(&format!("{two}:failed")))],
+            "in its drive's store"
         );
-        assert_eq!(number_of(&s, &format!("{two}:failed")), 2);
+        assert_eq!(
+            deliveries_in(&f, "local"),
+            [(number_of(&f, &landing), on_main(&landing))],
+            "and none in sluice_local"
+        );
 
         let a = f.world.work(&tip, &[("a/lib", Some("3"))]);
         f.world.session("unit/c", "agent-c", &a);
         let three = submit(&s, "unit/c");
         assert_eq!(settle(&s, three), State::Landed);
-        assert_eq!(number_of(&s, &format!("{three}:landed")), 3);
         s.step("main").unwrap();
-        let keys = live_keys(&s);
-        assert_eq!(
-            keys.iter()
-                .filter(|k| **k == format!("{two}:failed"))
-                .count(),
-            1,
-            "{keys:?}"
+        assert!(number_of(&f, &format!("{three}:landed")) > number_of(&f, &landing));
+        assert_eq!(deliveries_in(&f, "local").len(), 2, "each recorded once");
+    }
+
+    /// `an-outcomes-outbox-item-stays-until-its-delivery-stands`: a store
+    /// that cannot be written leaves the outcome's outbox item, pushes no
+    /// notice, and the host's log names the store and the submission; the
+    /// next round, once the store can be written, records the delivery and
+    /// pushes it.
+    #[test]
+    fn a_delivery_that_fails_to_commit_keeps_its_outbox_item() {
+        let f = Fakes::new();
+        let tip = f
+            .world
+            .init("main", &[(POLICY_PATH, POLICY), ("a/lib", "1")]);
+        f.world.task("a:test", "a/");
+        let head = f.world.work(&tip, &[("a/lib", Some("2"))]);
+        f.world.session("unit/a", "agent-a", &head);
+        let s = sluice(&f);
+        f.world.fail_store_adds("local", Some("the disk is full"));
+        let one = submit(&s, "unit/a");
+        assert_eq!(settle(&s, one), State::Landed);
+        let landing = format!("{one}:landed");
+        let outbox = |s: &Sluice<'_>| -> Vec<String> {
+            s.read_line("main")
+                .unwrap()
+                .doc
+                .outbox
+                .iter()
+                .map(|o| o.id.clone())
+                .collect()
+        };
+        assert_eq!(outbox(&s), std::slice::from_ref(&landing));
+        assert!(f.world.delivered().is_empty(), "no notice pushed");
+        assert!(deliveries_in(&f, "local").is_empty());
+        let said = f.world.said().join("\n");
+        assert!(
+            said.contains("sluice_local") && said.contains(&format!("#{one}")),
+            "{said}"
         );
+
+        f.world.fail_store_adds("local", None);
+        s.step("main").unwrap();
+        assert_eq!(deliveries_in(&f, "local").len(), 1);
+        assert!(outbox(&s).is_empty());
+        assert!(f.world.delivered().iter().any(|n| n.id == landing));
+        assert_eq!(handed_by(&f, &landing, "unit/a"), ["notice"]);
     }
 
-    /// The number of `reader`'s position on `main`, as weir's `pending`
-    /// reads it; 0 where it holds none.
-    fn position_of(s: &Sluice<'_>, reader: &str) -> u64 {
-        let line = s.read_line("main").unwrap();
-        weir_delivery::pending(line.deliveries(), "2026-10-30T12:00:00Z")
-            .unwrap()
-            .positions
-            .iter()
-            .find(|p| p.reader.as_str() == reader)
-            .map_or(0, |p| p.number.get())
+    /// `the-round-pushes-an-outcome-at-most-once`: a round that stopped
+    /// after its push, before it recorded the hand-over, runs again: it
+    /// finds the delivery's key held and records nothing more, and pushes
+    /// it again under the same key, recording that hand-over once.
+    #[test]
+    fn a_round_run_again_records_its_delivery_once() {
+        let f = Fakes::new();
+        let tip = f
+            .world
+            .init("main", &[(POLICY_PATH, POLICY), ("a/lib", "1")]);
+        f.world.task("a:test", "a/");
+        let head = f.world.work(&tip, &[("a/lib", Some("2"))]);
+        f.world.session("unit/a", "agent-a", &head);
+        let s = sluice(&f);
+        f.world.crash_after_next_notify();
+        let one = submit(&s, "unit/a");
+        for _ in 0..10 {
+            if s.step("main").is_err() {
+                break;
+            }
+        }
+        let landing = format!("{one}:landed");
+        assert_eq!(
+            deliveries_in(&f, "local").len(),
+            1,
+            "recorded before the push"
+        );
+        assert!(handed_by(&f, &landing, "unit/a").is_empty());
+        s.step("main").unwrap();
+        assert_eq!(deliveries_in(&f, "local").len(), 1, "recorded once");
+        assert_eq!(handed_by(&f, &landing, "unit/a"), ["notice"]);
+        assert_eq!(
+            f.world
+                .delivered()
+                .iter()
+                .filter(|n| n.id == landing)
+                .count(),
+            2,
+            "pushed again under the same key"
+        );
+        s.step("main").unwrap();
+        assert_eq!(handed_by(&f, &landing, "unit/a"), ["notice"]);
     }
 
-    /// The ways `reader` was handed the delivery under `key`.
-    fn handed_by(s: &Sluice<'_>, key: &str, reader: &str) -> Vec<String> {
-        let line = s.read_line("main").unwrap();
-        line.deliveries()
-            .iter()
-            .filter_map(|r| match r {
-                weir_delivery::Record::Handover(h)
-                    if h.key.as_str() == key && h.reader.as_str() == reader =>
-                {
-                    Some(h.by.to_string())
-                }
-                _ => None,
-            })
-            .collect()
+    /// A driver that posts a request's outcome on its request, which
+    /// confirms on receipt, and pushes any other's as the fakes do.
+    struct Posting<'a>(&'a sluice_fakes::FakeDriver);
+
+    impl sluice_seams::Driver for Posting<'_> {
+        fn session(&self, worktree: &str) -> Result<sluice_seams::Session> {
+            self.0.session(worktree)
+        }
+
+        fn named(&self, branch: &str) -> Result<sluice_seams::Submitter> {
+            self.0.named(branch)
+        }
+
+        fn notify(&self, n: &Notification) -> Result<Delivery> {
+            match n.to.worktree.starts_with("pull/") {
+                true => Ok(Delivery::Handed {
+                    way: "pull-request".into(),
+                    to: n.to.worktree.clone(),
+                    confirms: true,
+                }),
+                false => self.0.notify(n),
+            }
+        }
     }
 
-    /// `a-reader-keeps-its-own-position@d51065348f25`: every way that
-    /// confirms moves its reader's position forward to the delivery it
-    /// names, in the write of its hand-over where it has one: `sluice inbox
-    /// --confirm` to the last delivery it hands over, a wait's `--confirm`
-    /// (as `wt submit` removing a landed worktree), a resubmission, the
-    /// operator's confirm, and a request's post, which confirms on receipt.
+    /// `a-reader-keeps-its-own-position`: every way that confirms moves its
+    /// reader's position in the store forward to the delivery it names, in
+    /// the add of its hand-over where it has one: `sluice inbox --confirm`
+    /// to the last delivery it hands over, a wait's `--confirm` (as `wt
+    /// submit` removing a landed worktree), a resubmission, the operator's
+    /// confirm, and a request's post, which confirms on receipt.
     #[test]
     fn every_way_that_confirms_moves_the_readers_position() {
         use sluice_seams::{Branch as _, Driver as _};
@@ -6285,13 +6527,21 @@ mod tests {
         f.world.task("a:test", "a/");
         f.world.task("b:test", "b/");
         f.world.fails_with("b:test", "b/lib", "broken");
-        let s = sluice(&f);
+        let posting = Posting(&f.driver);
+        let s = Sluice::new(
+            Seams {
+                driver: &posting,
+                ..sluice(&f).seams()
+            },
+            &Noon,
+        );
         let tip = std::cell::RefCell::new(tip);
         let decided = |worktree: &str, file: &str, content: &str| {
             let head = f.world.work(&tip.borrow(), &[(file, Some(content))]);
             f.world.session(worktree, worktree, &head);
             let id = submit(&s, worktree);
             let state = settle(&s, id);
+            s.step("main").unwrap();
             *tip.borrow_mut() = f.branch.read("main").unwrap().unwrap();
             (id, state)
         };
@@ -6303,10 +6553,10 @@ mod tests {
         let owed = s.owed(&me("unit/a"), crate::owed::Collect::All).unwrap();
         assert_eq!(owed.outcomes.len(), 2);
         owed.hand("inbox", "unit/a", true).unwrap();
-        let last = number_of(&s, &format!("{two}:landed"));
-        assert_eq!(position_of(&s, "unit/a"), last);
-        assert!(handed_by(&s, &format!("{one}:landed"), "unit/a").contains(&"inbox".into()));
-        assert!(handed_by(&s, &format!("{two}:landed"), "unit/a").contains(&"inbox".into()));
+        let last = number_of(&f, &format!("{two}:landed"));
+        assert_eq!(position_of(&f, "unit/a"), last);
+        assert!(handed_by(&f, &format!("{one}:landed"), "unit/a").contains(&"inbox".into()));
+        assert!(handed_by(&f, &format!("{two}:landed"), "unit/a").contains(&"inbox".into()));
 
         // A wait's `--confirm`, as `wt submit` removing a landed worktree.
         let (three, state) = decided("unit/b", "b/lib", "broken");
@@ -6320,10 +6570,10 @@ mod tests {
             .hand("wait", "unit/b", true)
             .unwrap();
         assert_eq!(
-            position_of(&s, "unit/b"),
-            number_of(&s, &format!("{three}:failed"))
+            position_of(&f, "unit/b"),
+            number_of(&f, &format!("{three}:failed"))
         );
-        assert!(handed_by(&s, &format!("{three}:failed"), "unit/b").contains(&"wait".into()));
+        assert!(handed_by(&f, &format!("{three}:failed"), "unit/b").contains(&"wait".into()));
 
         // A resubmission of a blame.
         let (four, state) = decided("unit/c", "b/lib", "broken");
@@ -6333,8 +6583,8 @@ mod tests {
         submit(&s, "unit/c");
         assert_eq!(s.state(four).unwrap().unwrap().state, State::Withdrawn);
         assert_eq!(
-            position_of(&s, "unit/c"),
-            number_of(&s, &format!("{four}:failed"))
+            position_of(&f, "unit/c"),
+            number_of(&f, &format!("{four}:failed"))
         );
 
         // The operator's confirm.
@@ -6346,51 +6596,22 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            position_of(&s, "unit/d"),
-            number_of(&s, &format!("{five}:failed"))
+            position_of(&f, "unit/d"),
+            number_of(&f, &format!("{five}:failed"))
         );
 
-        // A request's post, which confirms on receipt, under the branch's
-        // lock as the round's.
-        let lock = s.seams.state.wait_lock("main").unwrap();
-        s.update("main", |l| {
-            let recorded = weir_delivery::record(
-                l.deliveries(),
-                "90:landed",
-                "[sluice] #90 landed on main.",
-                &["pull/41"],
-                "2026-10-30T12:00:00Z",
-                3600,
-            )
-            .unwrap();
-            if let weir_delivery::Recorded::Add(add) = recorded {
-                l.add_deliveries(&add);
-            }
-            Ok(())
-        })
-        .unwrap();
-        s.update("main", |l| {
-            l.hand(
-                90,
-                "90:landed",
-                "pull/41",
-                "pull-request",
-                "pull/41",
-                true,
-                "2026-10-30T12:00:01Z",
-            )
-        })
-        .unwrap();
-        drop(lock);
-        assert_eq!(position_of(&s, "pull/41"), number_of(&s, "90:landed"));
-        assert_eq!(handed_by(&s, "90:landed", "pull/41"), ["pull-request"]);
+        // A request's post, which confirms on receipt.
+        let (six, _) = decided("pull/41", "a/lib", "5");
+        let posted = format!("{six}:landed");
+        assert_eq!(position_of(&f, "pull/41"), number_of(&f, &posted));
+        assert_eq!(handed_by(&f, &posted, "pull/41"), ["pull-request"]);
     }
 
     /// `the-round-pushes-an-outcome-at-most-once`: submission 1 from
     /// `unit/a` lands, its delivery recorded and its notice still to push,
-    /// and before the round pushes it `unit/a` confirms a later delivery on
-    /// `main`; the round pushes nothing, and lets its item
-    /// go (a-reader-keeps-its-own-position@d51065348f25).
+    /// and before the round pushes it `unit/a` confirms a later delivery in
+    /// the store; the round pushes nothing, and lets its item go
+    /// (`a-reader-keeps-its-own-position`).
     #[test]
     fn the_round_pushes_no_outcome_a_confirmation_passed() {
         use sluice_seams::Driver as _;
@@ -6409,36 +6630,48 @@ mod tests {
             let sub = l.sub_mut(one);
             sub.state = State::Landed;
             sub.landed_as = Some(head.clone());
-            l.push_outcome(
-                OutboxItem {
-                    id: format!("{one}:landed"),
-                    submission: one,
-                    outcome: DecidedRecord::Landed {
-                        landed_as: head.clone(),
-                        beside: false,
-                        covered_by: None,
-                    },
+            l.push_outcome(OutboxItem {
+                id: format!("{one}:landed"),
+                submission: one,
+                outcome: DecidedRecord::Landed {
+                    landed_as: head.clone(),
+                    beside: false,
+                    covered_by: None,
                 },
-                now,
-                std::time::Duration::from_secs(3600),
-            )?;
-            let later = weir_delivery::record(
-                l.deliveries(),
-                "90:landed",
-                "[sluice] #90 landed on main.",
-                &["unit/a"],
-                now,
-                3600,
-            )
-            .unwrap();
-            if let weir_delivery::Recorded::Add(add) = later {
-                l.add_deliveries(&add);
-            }
+            });
             Ok(())
         })
         .unwrap();
         drop(lock);
-        assert!(number_of(&s, "90:landed") > number_of(&s, &format!("{one}:landed")));
+        // The round recorded #1's delivery and stopped before its push; a
+        // later delivery to `unit/a` follows it in the store.
+        let store = crate::deliveries::DriveStore::new(&f.deliveries, "local");
+        for (key, message) in [
+            (
+                format!("{one}:landed"),
+                format!("[sluice] #{one} landed on main."),
+            ),
+            (
+                "90:landed".to_string(),
+                "[sluice] #90 landed on main.".to_string(),
+            ),
+        ] {
+            let events = store.events().unwrap();
+            let recorded = weir_delivery::record(
+                &events,
+                &on_main(&key),
+                &message,
+                &[&reader("unit/a")],
+                now,
+                3600,
+            )
+            .unwrap();
+            let weir_delivery::Recorded::Add(d) = recorded else {
+                panic!("held");
+            };
+            store.commit(&[d.into()]).unwrap();
+        }
+        assert!(number_of(&f, "90:landed") > number_of(&f, &format!("{one}:landed")));
         let me = f.driver.session("unit/a").unwrap().from;
         s.confirm(&["90:landed".into()], &crate::owed::ConfirmAs::Folder(me))
             .unwrap();
@@ -6454,132 +6687,11 @@ mod tests {
             "no pane prompted for #{one}"
         );
         assert!(s.read_line("main").unwrap().doc.outbox.is_empty());
-    }
-
-    /// The numbers of the deliveries `main`'s finished deliveries hold, in
-    /// the order the file holds them, each with its key.
-    fn finished_deliveries(s: &Sluice<'_>) -> Vec<(u64, String)> {
-        let bytes = s
-            .seams
-            .state
-            .read_finished("main", crate::records::FINISHED_DELIVERIES)
-            .unwrap()
-            .unwrap_or_default();
-        weir_delivery::json::read_lines(std::str::from_utf8(&bytes).unwrap())
-            .unwrap()
-            .into_iter()
-            .filter_map(|r| match r {
-                weir_delivery::Record::Delivery(d) => Some((d.number().get(), d.key().to_string())),
-                _ => None,
-            })
-            .collect()
-    }
-
-    /// `a-delivery-moves-to-the-finished-records-with-its-submission`: a
-    /// landing nobody confirmed leaves the live records whole, its
-    /// hand-over with it, in the write that moves its submission to the
-    /// finished records, and the inbox and a status still read it there; a
-    /// blame stays live while its submission does, and moves once a
-    /// resubmission withdraws it, before the later landing in number order
-    /// (a-reader-keeps-its-own-position@d51065348f25).
-    #[test]
-    fn a_delivery_moves_to_the_finished_records_with_its_submission() {
-        use sluice_seams::{Branch as _, Driver as _};
-        let f = Fakes::new();
-        let tip = f.world.init(
-            "main",
-            &[(POLICY_PATH, POLICY), ("a/lib", "1"), ("b/lib", "1")],
-        );
-        f.world.task("a:test", "a/");
-        f.world.task("b:test", "b/");
-        f.world.fails_with("b:test", "b/lib", "broken");
-        let s = sluice(&f);
-
-        let blamed_head = f.world.work(&tip, &[("b/lib", Some("broken"))]);
-        f.world.session("unit/b", "agent-b", &blamed_head);
-        let blamed = submit(&s, "unit/b");
-        assert_eq!(settle(&s, blamed), State::Failed);
-
-        let a = f.world.work(&tip, &[("a/lib", Some("2"))]);
-        f.world.session("unit/a", "agent-a", &a);
-        let landed = submit(&s, "unit/a");
-        assert_eq!(settle(&s, landed), State::Landed);
-        s.step("main").unwrap();
-        s.step("main").unwrap();
-        let (blame, landing) = (format!("{blamed}:failed"), format!("{landed}:landed"));
-        let line = s.read_line("main").unwrap();
-        assert!(!line.subs.contains_key(&landed), "#{landed} finished");
-        assert!(!live_keys(&s).contains(&landing), "{:?}", live_keys(&s));
-        assert!(live_keys(&s).contains(&blame), "a blame stays live");
         assert_eq!(
-            finished_deliveries(&s),
-            [(number_of(&s, &landing), landing.clone())]
+            deliveries_in(&f, "local").len(),
+            2,
+            "nothing recorded again"
         );
-        let owed = s
-            .owed(
-                &f.driver.session("unit/a").unwrap().from,
-                crate::owed::Collect::All,
-            )
-            .unwrap();
-        assert_eq!(owed.outcomes.len(), 1);
-        assert_eq!(owed.outcomes[0].key, landing);
-        assert_eq!(
-            owed.outcomes[0].owed.handovers.len(),
-            1,
-            "its hand-over moved with it"
-        );
-        drop(owed);
-        let record = s.state(landed).unwrap().unwrap();
-        match s.delivery_of(&record).unwrap() {
-            Some(crate::owed::DeliveryView::Kept { key, state, .. }) => {
-                assert_eq!((key.as_str(), state), (landing.as_str(), "owed"));
-            }
-            other => panic!("{other:?}"),
-        }
-
-        let tip = f.branch.read("main").unwrap().unwrap();
-        let fixed = f.world.work(&tip, &[("b/lib", Some("2"))]);
-        f.world.session("unit/b", "agent-b", &fixed);
-        let again = submit(&s, "unit/b");
-        assert_eq!(s.state(blamed).unwrap().unwrap().state, State::Withdrawn);
-        assert_eq!(settle(&s, again), State::Landed);
-        s.step("main").unwrap();
-        assert!(!live_keys(&s).contains(&blame), "{:?}", live_keys(&s));
-        let numbers: Vec<u64> = finished_deliveries(&s).iter().map(|(n, _)| *n).collect();
-        let mut sorted = numbers.clone();
-        sorted.sort_unstable();
-        assert_eq!(numbers, sorted, "in number order");
-        assert!(finished_deliveries(&s).iter().any(|(_, k)| *k == blame));
-    }
-
-    /// `a-delivery-moves-to-the-finished-records-with-its-submission`: a
-    /// branch's history reads its finished submissions with the finished
-    /// deliveries beside them, and gives none of those deliveries as a
-    /// submission (a-reader-keeps-its-own-position@d51065348f25).
-    #[test]
-    fn a_branchs_history_skips_its_finished_deliveries() {
-        let f = Fakes::new();
-        let tip = f
-            .world
-            .init("main", &[(POLICY_PATH, POLICY), ("a/lib", "1")]);
-        f.world.task("a:test", "a/");
-        let s = sluice(&f);
-        let head = f.world.work(&tip, &[("a/lib", Some("2"))]);
-        f.world.session("unit/a", "agent-a", &head);
-        let landed = submit(&s, "unit/a");
-        assert_eq!(settle(&s, landed), State::Landed);
-        s.step("main").unwrap();
-        s.step("main").unwrap();
-        let landing = format!("{landed}:landed");
-        assert_eq!(
-            finished_deliveries(&s),
-            [(number_of(&s, &landing), landing)],
-            "its delivery is among the finished records"
-        );
-
-        let history = s.history("main").unwrap();
-        let ids: Vec<(u64, State)> = history.iter().map(|h| (h.id, h.state)).collect();
-        assert_eq!(ids, [(landed, State::Landed)]);
     }
 
     /// `each-entrys-life-is-one-span`: a submission's combination goes under
@@ -6602,6 +6714,7 @@ mod tests {
             branch: &f.branch,
             driver: &f.driver,
             state: &f.state,
+            deliveries: &f.deliveries,
         };
         let s = Sluice::new(seams, &clock);
         let one = submit(&s, "unit/a");
@@ -6651,6 +6764,7 @@ mod tests {
             branch: &f.branch,
             driver: &f.driver,
             state: &f.state,
+            deliveries: &f.deliveries,
         };
         let s = Sluice::new(seams, &clock).as_peer(crate::Peer {
             systems: Some(vec!["linux-x64".into()]),

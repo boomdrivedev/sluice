@@ -1,91 +1,59 @@
-//! A decided outcome recorded once as a weir delivery in the branch's
-//! records, owed to the submission's work
-//! (`an-outcome-is-owed-to-the-entrys-work-until-its-reader-confirms`).
+//! A decided outcome recorded once as a delivery, an event of the store of
+//! its submission's drive, owed to the submission's work
+//! (`an-outcome-is-owed-to-the-entrys-work-until-its-reader-confirms`,
+//! `sluices-outcomes-are-events-of-its-store`).
 
 use chrono::DateTime;
 use sluice_conformance::{Harness, Rig, BRANCH};
-use sluice_core::line::Line;
-use sluice_core::records::FINISHED_DELIVERIES;
-use weir_delivery::Record;
+use sluice_core::deliveries::StoreKey;
+use sluice_core::records::State;
+use sluice_core::Collect;
+use weir_delivery::{Event, Numbered};
 
-/// The branch's deliveries, the finished ones first and then the live
-/// ones, in the order added.
-fn deliveries(h: &Harness) -> Vec<Record> {
-    h.deliveries()
+/// A rig whose sluice names the repository `o/r`.
+fn harness() -> Harness {
+    Harness::bolt().of_repository("o/r")
 }
 
-/// The branch's live deliveries alone, in the order added.
-fn live(h: &Harness) -> Vec<Record> {
-    let s = h.sluice();
-    let snapshot = s.seams().state.read(BRANCH).expect("records read");
-    Line::load(BRANCH, snapshot)
-        .expect("the records parse")
-        .deliveries()
-        .to_vec()
-}
-
-/// The branch's finished deliveries alone, in the order the file holds
-/// them.
-fn finished(h: &Harness) -> Vec<Record> {
-    let s = h.sluice();
-    let bytes = s
-        .seams()
-        .state
-        .read_finished(BRANCH, FINISHED_DELIVERIES)
-        .expect("finished records read")
-        .unwrap_or_default();
-    weir_delivery::json::read_lines(std::str::from_utf8(&bytes).expect("UTF-8"))
-        .expect("the finished deliveries read")
-}
-
-/// How many deliveries of `records` are under `key`.
-fn count(records: &[Record], key: &str) -> usize {
-    records
-        .iter()
-        .filter(|r| matches!(r, Record::Delivery(d) if d.key().as_str() == key))
-        .count()
-}
-
-/// Whether `records` hold `reader`'s confirmation under `key`.
-fn confirms(records: &[Record], key: &str, reader: &str) -> bool {
-    records.iter().any(|r| {
-        matches!(r, Record::Confirmation(c) if c.key.as_str() == key && c.reader.as_str() == reader)
-    })
-}
-
-/// The deliveries recorded under `key`.
-fn under(h: &Harness, key: &str) -> Vec<weir_delivery::Delivery> {
-    deliveries(h)
+/// The deliveries of `events` under `key`, as sluice prints it, on the
+/// branch.
+fn under_in(events: Vec<Numbered>, key: &str) -> Vec<weir_delivery::Delivery> {
+    events
         .into_iter()
-        .filter_map(|r| match r {
-            Record::Delivery(d) if d.key().as_str() == key => Some(d),
+        .filter_map(|n| match n.event {
+            Event::Delivery(d) if on_branch(d.key().as_str(), key) => Some(d),
             _ => None,
         })
         .collect()
 }
 
-/// Every record of the branch's deliveries that names submission `id`'s
-/// outcome, of any of its kinds.
-fn of(h: &Harness, id: u64) -> Vec<Record> {
-    naming(deliveries(h), id)
+/// The deliveries `local`'s store holds under `key`.
+fn under(h: &Harness, key: &str) -> Vec<weir_delivery::Delivery> {
+    under_in(h.deliveries(), key)
 }
 
-/// Every record of `records` that names submission `id`'s outcome, of any
-/// of its kinds.
-fn naming(records: Vec<Record>, id: u64) -> Vec<Record> {
-    let prefix = format!("{id}:");
-    records
-        .into_iter()
-        .filter(|r| {
-            let key = match r {
-                Record::Delivery(d) => d.key().as_str(),
-                Record::Handover(o) => o.key.as_str(),
-                Record::Confirmation(c) => c.key.as_str(),
-                Record::Known(_) => return false,
-                Record::Earlier(weir_delivery::Earlier::Delivery(d)) => d.key().as_str(),
-                Record::Earlier(weir_delivery::Earlier::Confirmation(c)) => c.key.as_str(),
+/// Whether `stored` is the branch's outcome `key` as sluice prints it.
+fn on_branch(stored: &str, key: &str) -> bool {
+    StoreKey::read(stored).is_some_and(|k| k.branch == BRANCH && k.printed() == key)
+}
+
+/// Every event of any store the host keeps that names submission `id`'s
+/// outcome, of any of its kinds.
+fn of(h: &Harness, id: u64) -> Vec<Event> {
+    let s = h.sluice();
+    let drives = s.seams().deliveries.kept().unwrap();
+    drives
+        .iter()
+        .flat_map(|d| h.deliveries_of(d))
+        .map(|n| n.event)
+        .filter(|e| {
+            let key = match e {
+                Event::Delivery(d) => d.key().as_str(),
+                Event::Handover(o) => o.key.as_str(),
+                Event::Confirmation(c) => c.key.as_str(),
+                Event::Known(_) => return false,
             };
-            key.starts_with(&prefix)
+            StoreKey::read(key).is_some_and(|k| k.branch == BRANCH && k.id == id)
         })
         .collect()
 }
@@ -94,14 +62,27 @@ fn readers(d: &weir_delivery::Delivery) -> Vec<&str> {
     d.readers().iter().map(|r| r.as_str()).collect()
 }
 
-/// A landing from a worktree is one delivery under its key, its reader the
-/// worktree, with sluice's words and a week's span where the host
-/// sets none.
+/// What `sluice inbox` in place `worktree` collects, by submission, each
+/// handed over by `inbox`.
+fn inbox(h: &Harness, worktree: &str) -> Vec<u64> {
+    let s = h.sluice();
+    let me = s.seams().driver.session(&h.place(worktree)).unwrap().from;
+    let owed = s.owed(&me, Collect::All).unwrap();
+    let ids = owed.outcomes.iter().map(|o| o.submission.id).collect();
+    owed.hand("inbox", &me.worktree, false).unwrap();
+    ids
+}
+
+/// A landing from a worktree is one `v4.Delivery` in `sluice_local`
+/// under its key `<repository>:<branch>:<id>:landed`, its one reader
+/// `<repository>:<worktree branch>`, with sluice's words and a week's span
+/// where the host sets none.
 ///
-/// satisfies: `an-outcome-is-owed-to-the-entrys-work-until-its-reader-confirms`
+/// satisfies: `an-outcome-is-owed-to-the-entrys-work-until-its-reader-confirms`,
+/// `sluices-outcomes-are-events-of-its-store`
 #[test]
 fn a_landing_from_a_worktree_is_recorded_as_its_delivery() {
-    let h = Harness::bolt();
+    let h = harness();
     h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
     let one = h.submit("unit/a");
     h.settle();
@@ -110,7 +91,8 @@ fn a_landing_from_a_worktree_is_recorded_as_its_delivery() {
     let held = under(&h, &format!("{one}:landed"));
     assert_eq!(held.len(), 1, "one delivery under its key");
     let d = &held[0];
-    assert_eq!(readers(d), ["unit/a"]);
+    assert_eq!(d.key().as_str(), format!("o/r:{BRANCH}:{one}:landed"));
+    assert_eq!(readers(d), ["o/r:unit/a"]);
     assert_eq!(
         d.message().as_str(),
         format!(
@@ -132,7 +114,7 @@ fn a_landing_from_a_worktree_is_recorded_as_its_delivery() {
 /// satisfies: `an-outcome-is-owed-to-the-entrys-work-until-its-reader-confirms`
 #[test]
 fn a_round_stopped_after_its_write_records_one_delivery() {
-    let h = Harness::bolt();
+    let h = harness();
     h.fails_with("b:test", "b/lib", "broken");
     h.work("unit/b", "agent-b", &[("b/lib", Some("broken"))]);
     let one = h.submit("unit/b");
@@ -147,14 +129,33 @@ fn a_round_stopped_after_its_write_records_one_delivery() {
     h.settle();
     h.settle();
 
-    assert_eq!(h.sub(one).state, sluice_core::records::State::Failed);
+    assert_eq!(h.sub(one).state, State::Failed);
     assert_eq!(under(&h, &format!("{one}:failed")).len(), 1);
+}
+
+/// A submission that names a drive is delivered in that drive's store,
+/// and `sluice_local` holds none of it.
+///
+/// satisfies: `sluices-outcomes-are-events-of-its-store`,
+/// `a-submissions-drive-is-the-one-its-caller-names`
+#[test]
+fn a_submission_naming_a_drive_is_delivered_in_its_store() {
+    let h = harness();
+    h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+    let one = h.submit_to_drive("unit/a", "d1");
+    h.settle();
+
+    let key = format!("{one}:landed");
+    let held = under_in(h.deliveries_of("d1"), &key);
+    assert_eq!(held.len(), 1, "in sluice_d1");
+    assert_eq!(held[0].key().as_str(), format!("o/r:{BRANCH}:{one}:landed"));
+    assert!(under(&h, &key).is_empty(), "none in sluice_local");
 }
 
 /// satisfies: `an-outcome-is-owed-to-the-entrys-work-until-its-reader-confirms`
 #[test]
 fn a_requests_outcome_is_owed_to_the_request() {
-    let h = Harness::bolt();
+    let h = harness();
     h.fails_with("a:test", "a/lib", "broken");
     h.work("pull/41", "pull-requests", &[("a/lib", Some("broken"))]);
     let twenty = h.submit("pull/41");
@@ -162,20 +163,20 @@ fn a_requests_outcome_is_owed_to_the_request() {
 
     let held = under(&h, &format!("{twenty}:failed"));
     assert_eq!(held.len(), 1);
-    assert_eq!(readers(&held[0]), ["pull/41"]);
+    assert_eq!(readers(&held[0]), ["o/r:pull/41"]);
 }
 
 /// satisfies: `a-submission-by-name-is-the-branchs-own-work`
 #[test]
 fn a_blame_by_name_records_no_delivery() {
-    let h = Harness::bolt();
+    let h = harness();
     h.fails_with("a:test", "a/lib", "broken");
     let at = h.w().work(&h.tip(), &[("a/lib", Some("broken"))]);
     h.branch_at("bolt/w", &at);
     let id = h.submit_by_name("bolt/w");
     h.settle();
 
-    assert_eq!(h.sub(id).state, sluice_core::records::State::Failed);
+    assert_eq!(h.sub(id).state, State::Failed);
     assert!(of(&h, id).is_empty(), "{:?}", of(&h, id));
 }
 
@@ -183,158 +184,142 @@ fn a_blame_by_name_records_no_delivery() {
 /// `a-new-submission-from-a-place-withdraws-its-earlier-entry`
 #[test]
 fn a_withdrawal_records_no_delivery() {
-    let h = Harness::bolt();
+    let h = harness();
     h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
     let first = h.submit("unit/a");
     h.work_on("unit/a", &h.tip(), &[("a/lib", Some("a3"))]);
     let second = h.submit("unit/a");
     h.settle();
 
-    assert_eq!(h.sub(first).state, sluice_core::records::State::Withdrawn);
+    assert_eq!(h.sub(first).state, State::Withdrawn);
     assert!(of(&h, first).is_empty(), "{:?}", of(&h, first));
     assert_eq!(under(&h, &format!("{second}:landed")).len(), 1);
 }
 
-/// Add to the branch's deliveries what `call` gives over the whole feed,
-/// under the branch's lock, as a carrier or a reader would.
-fn by_hand(h: &Harness, call: impl FnOnce(&[Record]) -> Vec<Record>) {
-    use sluice_seams::Written;
-    let s = h.sluice();
-    let state = s.seams().state;
-    let _lock = state.lock(BRANCH).unwrap().expect("the lock");
-    let finished = state.read_finished(BRANCH, FINISHED_DELIVERIES).unwrap();
-    let mut line = Line::load(BRANCH, state.read(BRANCH).unwrap())
-        .and_then(|l| l.with_finished(finished.as_deref()))
-        .unwrap();
-    let records = call(line.deliveries());
-    line.add_deliveries(&records);
-    let written = state.write(BRANCH, line.version, line.changes()).unwrap();
-    assert!(matches!(written, Written::Written(_)));
-}
-
-fn confirmed(records: &[Record], key: &str, reader: &str) -> Vec<Record> {
-    match weir_delivery::confirm(records, key, reader, "2026-11-08T10:40:12Z").unwrap() {
-        weir_delivery::Confirmed::Add(add) => add,
-        weir_delivery::Confirmed::AlreadyConfirmed(_) => Vec::new(),
-    }
-}
-
-fn handed(records: &[Record], key: &str, reader: &str) -> Vec<Record> {
-    match weir_delivery::deliver(
-        records,
-        key,
-        reader,
-        "notice",
-        "2026-11-08T10:02:01Z",
-        false,
-    )
-    .unwrap()
-    {
-        weir_delivery::Delivered::Add(add) => add,
-        weir_delivery::Delivered::AlreadyConfirmed(_) => Vec::new(),
-    }
-}
-
-fn known(h: &Harness, reader: &str) -> bool {
-    deliveries(h)
-        .iter()
-        .any(|r| matches!(r, Record::Known(k) if k.reader.as_str() == reader))
-}
-
-/// A landing decided and pushed, whose step stops before the outbox lets
-/// it go, so its submission stays among the live records until a later
-/// round moves it.
-fn landed_and_held(h: &Harness) -> u64 {
-    h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
-    let one = h.submit("unit/a");
-    h.step();
-    h.w().crash_after_next_notify();
-    for _ in 0..8 {
-        if h.sluice().step(BRANCH).is_err() {
-            break;
-        }
-    }
-    assert_eq!(h.doc().outbox.len(), 1, "its outcome still queued");
-    one
-}
-
-/// A delivery leaves the branch's live deliveries in the write that moves
-/// its submission to the finished records, whole, with its hand-overs,
-/// whatever its reader's position, and stays among the finished records;
-/// the position sluice holds for its reader and a known name stay live.
+/// A landing handed over by its notice and confirmed by nobody stays in
+/// its store after a later round moves its submission to the finished
+/// records, and `sluice inbox` still hands it over; the branch's records
+/// hold no delivery.
 ///
-/// satisfies: `a-delivery-moves-to-the-finished-records-with-its-submission`,
+/// satisfies: `sluices-outcomes-are-events-of-its-store`,
 /// `a-finished-submission-leaves-the-live-records-unchanged-in-form`
 #[test]
-fn a_delivery_moves_to_the_finished_records_whole() {
-    // A landing confirmed while its submission is live.
-    let h = Harness::bolt();
-    let one = landed_and_held(&h);
-    let key = format!("{one}:landed");
-    by_hand(&h, |r| confirmed(r, &key, "unit/a"));
-    assert_eq!(
-        count(&live(&h), &key),
-        1,
-        "kept live while its submission is"
-    );
-    h.settle();
-    assert!(h.doc().outbox.is_empty());
-    assert_eq!(count(&live(&h), &key), 0, "{:?}", live(&h));
-    assert_eq!(count(&finished(&h), &key), 1, "{:?}", finished(&h));
-    assert!(
-        confirms(&live(&h), &key, "unit/a"),
-        "the position stays live"
-    );
-    assert!(known(&h, "unit/a"), "the reader's name stays known");
-
-    // A landing nobody confirms.
-    let h = Harness::bolt();
-    let one = landed_and_held(&h);
-    let key = format!("{one}:landed");
-    by_hand(&h, |r| handed(r, &key, "unit/a"));
-    h.settle();
-    assert!(h.doc().outbox.is_empty());
-    assert!(naming(live(&h), one).is_empty(), "{:?}", live(&h));
-    let moved = naming(finished(&h), one);
-    assert!(
-        moved.iter().any(|r| matches!(r, Record::Delivery(_))),
-        "{moved:?}"
-    );
-    assert!(
-        moved
-            .iter()
-            .any(|r| matches!(r, Record::Handover(o) if o.by.as_str() == "notice")),
-        "its hand-over moved with it: {moved:?}"
-    );
-
-    // A landing confirmed once its submission has moved: the confirmation
-    // moves its reader's position, and the delivery stays finished
-    // through a later round.
-    let h = Harness::bolt();
+fn a_delivery_stays_in_its_store_after_its_submission_finishes() {
+    let h = harness();
     h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
     let one = h.submit("unit/a");
     h.settle();
-    let key = format!("{one}:landed");
-    assert_eq!(count(&finished(&h), &key), 1, "moved, confirmed by nobody");
-    by_hand(&h, |r| confirmed(r, &key, "unit/a"));
     h.work("unit/b", "agent-b", &[("b/lib", Some("b2"))]);
     h.submit("unit/b");
     h.settle();
-    assert_eq!(count(&finished(&h), &key), 1, "{:?}", finished(&h));
-    assert_eq!(count(&live(&h), &key), 0, "{:?}", live(&h));
-    assert!(confirms(&live(&h), &key, "unit/a"));
-    assert!(known(&h, "unit/a"));
+
+    let key = format!("{one}:landed");
+    assert!(
+        !h.files().contains_key(&format!("submissions/{one}.json")),
+        "#{one} moved to the finished records"
+    );
+    assert_eq!(h.handed(&key), ["notice"]);
+    assert_eq!(under(&h, &key).len(), 1);
+    assert!(
+        h.files().keys().all(|f| !f.ends_with("deliveries.jsonl")),
+        "{:?}",
+        h.files().keys().collect::<Vec<_>>()
+    );
+    assert_eq!(inbox(&h, "unit/a"), [one]);
+}
+
+/// A blame not resubmitted stays owed while later rounds land other work.
+///
+/// satisfies: `an-outcome-is-owed-to-the-entrys-work-until-its-reader-confirms`
+#[test]
+fn a_blame_stays_owed_while_later_rounds_run() {
+    let h = harness();
+    h.fails_with("a:test", "a/lib", "broken");
+    h.work("unit/a", "agent-a", &[("a/lib", Some("broken"))]);
+    let blamed = h.submit("unit/a");
+    h.settle();
+    assert_eq!(h.sub(blamed).state, State::Failed);
+    for (worktree, project) in [("unit/b", "b/lib"), ("unit/c", "c/lib")] {
+        h.work(worktree, worktree, &[(project, Some("2"))]);
+        h.submit(worktree);
+        h.settle();
+    }
+    assert_eq!(inbox(&h, "unit/a"), [blamed]);
+}
+
+/// A store that cannot be written leaves the outcome's outbox item, and
+/// the host's log names the store and the submission; once it can be
+/// written, the branch's next round records the delivery, and `sluice
+/// inbox` hands it over.
+///
+/// satisfies: `sluices-outcomes-are-events-of-its-store`
+#[test]
+fn a_store_that_cannot_be_written_then_can_records_the_delivery() {
+    let h = harness();
+    h.w()
+        .fail_store_adds("local", Some("the folder cannot be written"));
+    h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+    let one = h.submit("unit/a");
+    h.settle();
+    assert_eq!(h.sub(one).state, State::Landed);
+    let key = format!("{one}:landed");
+    assert!(under(&h, &key).is_empty());
+    assert_eq!(
+        h.doc()
+            .outbox
+            .iter()
+            .map(|o| o.id.clone())
+            .collect::<Vec<_>>(),
+        std::slice::from_ref(&key)
+    );
+    let said = h.said().join("\n");
+    assert!(
+        said.contains("sluice_local") && said.contains(&format!("#{one}")),
+        "{said}"
+    );
+
+    h.w().fail_store_adds("local", None);
+    h.step();
+    assert_eq!(under(&h, &key).len(), 1);
+    assert!(h.doc().outbox.is_empty());
+    assert_eq!(inbox(&h, "unit/a"), [one]);
+}
+
+/// Two confirmations at once of two deliveries of one reader, the later
+/// passing the earlier, are taken one at a time, and leave neither owed.
+///
+/// satisfies: `a-reader-keeps-its-own-position`
+#[test]
+fn two_confirmations_at_once_leave_neither_owed() {
+    let h = harness();
+    h.w().not_delivering("agent-a");
+    h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+    let one = h.submit("unit/a");
+    h.settle();
+    h.work_on("unit/a", &h.tip(), &[("a/lib", Some("a3"))]);
+    let two = h.submit("unit/a");
+    h.settle();
+    let keys = [format!("{two}:landed"), format!("{one}:landed")];
+    std::thread::scope(|scope| {
+        for key in &keys {
+            let h = &h;
+            scope.spawn(move || h.confirm_in("unit/a", key));
+        }
+    });
+    assert!(inbox(&h, "unit/a").is_empty());
 }
 
 /// A worktree that submits again has acted on the blame it withdraws, so
-/// the same write confirms it for its reader, logged by `resubmission`.
+/// once the submit's write stands its reader's confirmation is committed
+/// to the store, and the host's log names `resubmission` as who confirmed;
+/// the branch's log holds no `confirmed` line.
 ///
 /// satisfies: `an-outcome-is-owed-to-the-entrys-work-until-its-reader-confirms`,
 /// `a-new-submission-from-a-place-withdraws-its-earlier-entry`
 #[test]
 fn a_resubmission_confirms_the_outcome_it_withdraws() {
-    use sluice_core::records::{Event, State};
-    let h = Harness::bolt();
+    use sluice_core::records::Event as Line;
+    let h = harness();
     h.fails_with("a:test", "a/lib", "broken");
     let first = h.work("unit/a", "agent-a", &[("a/lib", Some("broken"))]);
     h.w().not_delivering("agent-a");
@@ -347,24 +332,23 @@ fn a_resubmission_confirms_the_outcome_it_withdraws() {
     h.work_on("unit/a", &first, &[("a/lib", Some("fixed"))]);
     let again = h.submit("unit/a");
     assert_eq!(h.sub(blamed).state, State::Withdrawn);
-    // Withdrawn, it moves to the finished records whole in the same write,
-    // and its reader's position moves to its delivery there.
-    let owed = weir_delivery::pending(&deliveries(&h), "2026-10-11T09:00:00Z").unwrap();
+    let owed = weir_delivery::pending(&h.deliveries(), "2026-10-11T09:00:00Z").unwrap();
     assert!(
         owed.readers
             .iter()
             .flat_map(|r| &r.deliveries)
-            .all(|d| d.delivery.key().as_str() != key),
+            .all(|d| !on_branch(d.delivery.key().as_str(), &key)),
         "owed no more"
     );
-    assert_eq!(count(&live(&h), &key), 0, "{:?}", live(&h));
-    assert_eq!(count(&finished(&h), &key), 1, "{:?}", finished(&h));
-    assert!(confirms(&live(&h), &key, "unit/a"), "{:?}", live(&h));
-    assert!(h.events().iter().any(|e| matches!(
-        e,
-        Event::Confirmed { id, key: k, reader, by }
-            if *id == blamed && *k == key && reader == "unit/a" && by == "resubmission"
-    )));
+    assert_eq!(h.confirmed(&key), ["unit/a"]);
+    assert_eq!(
+        h.confirmed_said(blamed),
+        [(key.clone(), "unit/a".into(), "resubmission".into())]
+    );
+    assert!(!h
+        .events()
+        .iter()
+        .any(|e| matches!(e, Line::Confirmed { .. })));
     h.settle();
     assert_eq!(h.sub(again).state, State::Landed);
 }

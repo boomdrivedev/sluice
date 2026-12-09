@@ -43,7 +43,8 @@ use livestore_schema::{EventInput, SqlValue};
 use serde::Deserialize;
 use tokio::runtime::Handle;
 use tokio_util::sync::CancellationToken;
-use weir_attach::{read_attachment, Attachment, HostKey, KeyError, KeyName, KeyStore, Words};
+use weir_attach::{read_attachment, Attachment, CallLabels, HostKey, KeyError, KeyName, KeyStore};
+use weir_resident::check::Spoken;
 use weir_resident::store::{OpenStore, Opening};
 use weir_resident::sync::{Attached, AttachedTokens, Backend};
 use weir_resident::tasks::Tasks;
@@ -55,6 +56,20 @@ use crate::written::Event;
 
 /// The name of sluice's store, which each drive's store is named by.
 pub const STORE: &str = "sluice";
+
+/// sluice's store as the cloud speaks it, against which weir checks each
+/// event before it commits it: the versions of the schema it offers, the
+/// check weir writes for them, and no event that names its maker
+/// (`a-tool-opens-its-store-for-a-drive-through-weir-resident`). Version
+/// 4 holds a delivery's four events; a release of sluice that offers it
+/// waits on boomdrive-cloud's pin of it (`the-cloud-leads-each-stores-schema`,
+/// `each-tool-offers-only-schema-versions-the-cloud-speaks`), as versions 2
+/// and 3 did.
+pub const SPOKEN: Spoken = Spoken {
+    versions: &[1, 2, 3, 4],
+    check: crate::events::check,
+    makers: &[],
+};
 
 /// The first word of host calls version 1, as flume's attach names it.
 pub const HOST_CALLS_WORD: &str = "boomdrive";
@@ -68,8 +83,9 @@ pub const HOST_TOML: &str = "host.toml";
 
 /// The words of host calls version 1, by which a store's sync asks the
 /// cloud for its tokens.
-pub fn host_calls() -> Words {
-    Words::new(HOST_CALLS_WORD, HOST_CALLS_SCHEME).expect("host calls version 1's words are words")
+pub fn host_calls() -> CallLabels {
+    CallLabels::new(HOST_CALLS_WORD, HOST_CALLS_SCHEME)
+        .expect("host calls version 1's words are words")
 }
 
 /// The host's credential store, reached through
@@ -95,7 +111,7 @@ impl KeyStore for HostCredentials {
 pub struct Accounts {
     pub folder: PathBuf,
     pub keys: Arc<dyn KeyStore + Send + Sync>,
-    pub words: Words,
+    pub words: CallLabels,
 }
 
 /// A drive, by its id.
@@ -213,6 +229,13 @@ pub struct Stores {
     say: Box<dyn Fn(&str) + Send + Sync>,
     /// The time a decline or an ask's end names when it is committed.
     clock: Box<dyn Fn() -> chrono::DateTime<chrono::Utc> + Send + Sync>,
+    /// The drives whose deliveries are held for one act, and the wait for a
+    /// hold to be let go: one for the host process, whichever binding holds
+    /// it ([`crate::deliveries::StoreDeliveries`]).
+    pub(crate) holds: Arc<(
+        Mutex<std::collections::BTreeSet<String>>,
+        std::sync::Condvar,
+    )>,
 }
 
 impl Stores {
@@ -231,6 +254,7 @@ impl Stores {
             open: Mutex::default(),
             say: Box::new(|line| tracing::warn!("{line}")),
             clock: Box::new(chrono::Utc::now),
+            holds: Arc::default(),
         }
     }
 
@@ -285,6 +309,7 @@ impl Stores {
             let tokens = AttachedTokens::new(&path, accounts.keys.clone(), accounts.words.clone());
             let backend = Backend::Cloud {
                 origin: attachment.cloud_origin,
+                host: attachment.host_id,
             };
             let attached = Attached {
                 host_toml: path,
@@ -537,7 +562,7 @@ impl Stores {
             let store = open.remove(drive).expect("just found");
             self.runtime.block_on(store.shut())?;
         }
-        let mut opening = Opening::new(&self.host, STORE, drive.id(), tables::schema());
+        let mut opening = Opening::new(&self.host, STORE, drive.id(), tables::schema(), SPOKEN);
         opening.attached = attaching.map(|(attached, _)| attached);
         let scope = self
             .scope
@@ -568,13 +593,43 @@ impl Stores {
     /// The events of `drive`'s store, in its event log's order, each by its
     /// name and its arguments, the store opened where it is not.
     pub fn events(&self, drive: &Drive) -> Result<Vec<(String, serde_json::Value)>> {
+        Ok(self
+            .log(drive, None)?
+            .into_iter()
+            .map(|(_, name, args)| (name, args))
+            .collect())
+    }
+
+    /// Every event of `drive`'s store, or each named in `names`, in its
+    /// leader's event log's order, each with its sequence number there, its
+    /// name and its arguments, the store opened where it is not. The log is
+    /// read whole, not in LiveStore's batch of a stream.
+    pub(crate) fn log(
+        &self,
+        drive: &Drive,
+        names: Option<&[&str]>,
+    ) -> Result<Vec<(u64, String, serde_json::Value)>> {
         let leader = self.leader(drive)?;
         let db = leader.db().lock().expect("no thread panics holding it");
-        Ok(db
-            .query_events(&Default::default())?
+        let query = livestore_sqlite::EventQuery {
+            filter: names.map(|names| names.iter().map(|name| name.to_string()).collect()),
+            batch_size: Some(usize::MAX),
+            ..Default::default()
+        };
+        db.query_events(&query)?
             .into_iter()
-            .map(|event| (event.name, event.args))
-            .collect())
+            .map(|event| {
+                let number = u64::try_from(event.seq_num.global).map_err(|_| {
+                    anyhow!(
+                        "{}'s event {} has the number {}, below 0",
+                        drive.store(),
+                        event.name,
+                        event.seq_num.global
+                    )
+                })?;
+                Ok((number, event.name, event.args))
+            })
+            .collect()
     }
 
     /// The backend of `drive`'s store, opened where it is not.
@@ -627,7 +682,7 @@ mod tests {
     use weir_resident::kit::{self, Kit, Setup};
 
     use super::*;
-    use crate::events::{v1, v2, v3};
+    use crate::events::{v1, v2, v3, v4};
 
     /// A store of hosts' keys in memory, so no test reads the host's
     /// credential store.
@@ -710,6 +765,7 @@ mod tests {
     fn cloud(origin: &str) -> Backend {
         Backend::Cloud {
             origin: Origin::of_address(origin).unwrap(),
+            host: HOST.into(),
         }
     }
 
@@ -1032,7 +1088,7 @@ mod tests {
             });
             let scope = kit.tasks().scope();
             let earlier = weir_resident::store::open(
-                Opening::new(&host, STORE, "d1", tables::schema_of_version_1()),
+                Opening::new(&host, STORE, "d1", tables::schema_of_version_1(), SPOKEN),
                 scope.tracker(),
                 scope.token().child_token(),
             )
@@ -1087,7 +1143,7 @@ mod tests {
             });
             let scope = kit.tasks().scope();
             let earlier = weir_resident::store::open(
-                Opening::new(&host, STORE, "d1", tables::schema_of_version_2()),
+                Opening::new(&host, STORE, "d1", tables::schema_of_version_2(), SPOKEN),
                 scope.tracker(),
                 scope.token().child_token(),
             )
@@ -1120,6 +1176,55 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(read, (1, 1, 0), "landings, previews and asks");
+            stores.shut().await;
+        });
+    }
+
+    /// A store that a sluice of versions 1 to 3 made takes a delivery: the
+    /// store opens with version 4's events named, keeps what it held, and
+    /// reads the delivery after it in its log's order.
+    #[test]
+    fn a_store_of_versions_1_to_3_takes_a_delivery() {
+        kit::run(Setup::default(), |kit| async move {
+            let (host, _) = folders(&kit);
+            let scope = kit.tasks().scope();
+            let earlier = weir_resident::store::open(
+                Opening::new(&host, STORE, "d1", tables::schema_of_version_3(), SPOKEN),
+                scope.tracker(),
+                scope.token().child_token(),
+            )
+            .await
+            .unwrap();
+            earlier.commit(vec![landed("o/r").into()]).await.unwrap();
+            earlier.shut().await.unwrap();
+            drop(earlier);
+            scope.stop().await;
+
+            let delivery = v4::Delivery {
+                format: v4::DeliveryFormat::WeirDelivery3,
+                key: v4::Key("o/r:main:12:landed".into()),
+                readers: vec![v4::Reader("o/r:unit-a".into())],
+                message: "[sluice] #12 landed on main as abc1234.".into(),
+                recorded_at: v4::Time("2026-12-08T10:00:00Z".into()),
+                expires_at: v4::Time("2026-12-15T10:00:00Z".into()),
+            };
+            let stores = Arc::new(Stores::new(&host, kit.tasks()));
+            let s = stores.clone();
+            let names = kit
+                .tasks()
+                .core(move || {
+                    let d1 = Drive::named("d1");
+                    s.commit(&d1, vec![Event::Delivery(delivery)])?;
+                    Ok::<_, anyhow::Error>(
+                        s.events(&d1)?
+                            .into_iter()
+                            .map(|(name, _)| name)
+                            .collect::<Vec<_>>(),
+                    )
+                })
+                .await
+                .unwrap();
+            assert_eq!(names, ["v1.Landed", "v4.Delivery"]);
             stores.shut().await;
         });
     }

@@ -1,9 +1,12 @@
-//! A reader confirming an outcome by its key, as `sluice confirm` does
-//! (`an-outcome-is-owed-to-the-entrys-work-until-its-reader-confirms`).
+//! A reader confirming an outcome by its key, as `sluice confirm` does, in
+//! the store that holds its delivery
+//! (`an-outcome-is-owed-to-the-entrys-work-until-its-reader-confirms`,
+//! `sluices-outcomes-are-events-of-its-store`).
 
 use sluice_conformance::{policy, Harness, Rig, BRANCH};
+use sluice_core::deliveries::{StoreKey, StoreReader};
 use sluice_core::records::{Event, State};
-use sluice_core::{Collect, ConfirmAs, Confirmation, SubmitHead, SubmitRequest};
+use sluice_core::{Collect, ConfirmAs, Confirmation, Peer, SubmitHead, SubmitRequest};
 use sluice_seams::Driver;
 
 /// The folder of place `worktree`, as a confirm there reads it.
@@ -15,6 +18,7 @@ fn folder(h: &Harness, worktree: &str) -> ConfirmAs {
 fn confirm(h: &Harness, keys: &[String], who: &ConfirmAs) -> Vec<Confirmation> {
     let got = h.sluice().confirm(keys, who).unwrap();
     assert!(got.unread.is_empty(), "{:?}", got.unread);
+    assert!(got.unread_stores.is_empty(), "{:?}", got.unread_stores);
     got.answers
 }
 
@@ -34,17 +38,29 @@ fn owed_at_all(h: &Harness, key: &str) -> bool {
         .readers
         .iter()
         .flat_map(|r| &r.deliveries)
-        .any(|d| d.delivery.key().as_str() == key)
+        .any(|d| {
+            StoreKey::read(d.delivery.key().as_str())
+                .is_some_and(|k| k.branch == BRANCH && k.printed() == key)
+        })
 }
 
-/// The `confirmed` lines of the branch's log, by submission, reader and
-/// who confirmed.
+/// The confirmations the host's log says, by submission, reader and who
+/// confirmed; the branch's log holds none.
 fn confirmed_lines(h: &Harness) -> Vec<(u64, String, String)> {
-    h.events()
-        .into_iter()
-        .filter_map(|e| match e {
-            Event::Confirmed { id, reader, by, .. } => Some((id, reader, by)),
-            _ => None,
+    assert!(
+        !h.events()
+            .iter()
+            .any(|e| matches!(e, Event::Confirmed { .. })),
+        "no `confirmed` line in the branch's log"
+    );
+    h.said()
+        .iter()
+        .filter_map(|line| {
+            let (_, rest) = line.split_once(" #")?;
+            let (id, rest) = rest.split_once(' ')?;
+            let (_, rest) = rest.split_once(": confirmed for ")?;
+            let (reader, by) = rest.split_once(" by ")?;
+            Some((id.parse().ok()?, reader.to_string(), by.to_string()))
         })
         .collect()
 }
@@ -84,10 +100,11 @@ fn a_landing_is_confirmed_by_its_key() {
         [(one, "unit/a".to_string(), "confirm".to_string())]
     );
     // The reader's name is known now.
-    assert!(h
-        .deliveries()
-        .iter()
-        .any(|r| matches!(r, weir_delivery::Record::Known(k) if k.reader.as_str() == "unit/a")));
+    assert!(h.deliveries().iter().any(|n| matches!(
+        &n.event,
+        weir_delivery::Event::Known(k)
+            if StoreReader::read(k.reader.as_str()).is_some_and(|r| r.work == "unit/a")
+    )));
 }
 
 /// satisfies: `an-outcome-is-owed-to-the-entrys-work-until-its-reader-confirms`,
@@ -180,13 +197,18 @@ fn a_second_confirmation_says_when_and_writes_nothing() {
     let Confirmation::Confirmed { at, .. } = &first[0] else {
         panic!("{first:?}");
     };
-    let version = h.version();
+    let (version, events) = (h.version(), h.deliveries().len());
     let again = confirm(&h, std::slice::from_ref(&key), &folder(&h, "unit/a"));
     assert!(
-        matches!(&again[..], [Confirmation::Before { at: when, .. }] if when == at),
+        matches!(
+            &again[..],
+            [Confirmation::Before { at: when, position, position_branch, .. }]
+                if when == at && *position == key && position_branch == BRANCH
+        ),
         "{again:?}"
     );
     assert_eq!(h.version(), version, "nothing written");
+    assert_eq!(h.deliveries().len(), events, "nothing committed");
     assert_eq!(confirmed_lines(&h).len(), 1);
 }
 
@@ -220,7 +242,7 @@ fn another_readers_outcome_is_refused_naming_it() {
     assert_eq!(h.sub(blamed).state, State::Failed);
 
     let key = format!("{blamed}:failed");
-    let version = h.version();
+    let (version, events) = (h.version(), h.deliveries().len());
     let answers = confirm(&h, std::slice::from_ref(&key), &folder(&h, "unit/a"));
     assert!(
         matches!(
@@ -230,6 +252,7 @@ fn another_readers_outcome_is_refused_naming_it() {
         "{answers:?}"
     );
     assert_eq!(h.version(), version, "nothing written");
+    assert_eq!(h.deliveries().len(), events, "nothing committed");
     assert_eq!(owed_keys(&h, "unit/b"), [key]);
 }
 
@@ -260,4 +283,24 @@ fn the_operator_confirms_for_the_outcomes_own_reader() {
         confirmed_lines(&h),
         [(blamed, "unit/b".to_string(), "operator".to_string())]
     );
+}
+
+/// satisfies: `an-outcome-is-owed-to-the-entrys-work-until-its-reader-confirms`,
+/// `sluices-outcomes-are-events-of-its-store`: a key that the store holds
+/// for another repository alone is not found in this one, and that
+/// repository's outcome stays owed.
+#[test]
+fn another_repositorys_key_is_not_found() {
+    let h = Harness::bolt().of_repository("o/s");
+    let one = landed(&h);
+    let key = format!("{one}:landed");
+    let here = h.f.sluice().as_peer(Peer {
+        repository: "o/r".into(),
+        ..Peer::default()
+    });
+    let got = here
+        .confirm(std::slice::from_ref(&key), &folder(&h, "unit/a"))
+        .unwrap();
+    assert_eq!(got.answers, [Confirmation::NotFound { key: key.clone() }]);
+    assert_eq!(owed_keys(&h, "unit/a"), [key]);
 }

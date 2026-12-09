@@ -13,6 +13,7 @@ anyhow.workspace = true
 chrono.workspace = true
 livestore.workspace = true
 livestore-schema.workspace = true
+livestore-sqlite.workspace = true
 livestore-sync.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -21,6 +22,9 @@ tokio-util.workspace = true
 tracing.workspace = true
 weir-resident.workspace = true
 weir-attach.workspace = true
+# The check of an event against its version, which the Rust that weir's
+# generator writes calls.
+weir-instance.workspace = true
 
 [dev-dependencies]
 sluice-fakes = { path = "../sluice-fakes" }
@@ -32,6 +36,10 @@ weir-bounded.workspace = true
 tempfile.workspace = true
 tracing-subscriber.workspace = true
 weir-schema.workspace = true
+# weir's pack of delivery cases, which a drive's store passes, and its
+# spelling of a delivery's events, which version 4's examples read through.
+weir-pack.workspace = true
+weir-delivery.workspace = true
 # The resident's test kit: the store harnesses open their store in it, on
 # tokio's paused clock (`weir-residents-kit-makes-a-unit-test-the-easy-test`).
 weir-resident = { workspace = true, features = ["kit"] }

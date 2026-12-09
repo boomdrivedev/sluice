@@ -1,4 +1,5 @@
-//! In-memory profiles of all five seams, scriptable per test.
+//! In-memory profiles of all five seams, and of the deliveries of each
+//! drive's store, scriptable per test.
 //!
 //! One [`World`] holds everything a host would: a repository of commits
 //! and refs, the places made on it and the runs started in them, the
@@ -11,7 +12,7 @@
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 
 use anyhow::{anyhow, bail, Result};
 use chrono::{DateTime, Duration as Span, TimeZone, Utc};
@@ -19,14 +20,15 @@ use sluice_core::home::{HomeStore, Owed};
 use sluice_core::policy::POLICY_PATH;
 use sluice_core::records::{HomeDoc, HomeState, HERE, HOME_FILE};
 use sluice_core::{Clock, Seams, Sluice};
+use sluice_seams::NumberedEvent;
 use sluice_seams::{
-    Adopted, AtBound, Branch, Carried, Changes, CheckedOut, Checkout, Delivery, Driver, Enforced,
-    Equip, EquipStep, Equipped, Formed, GoneRelease, Guard, HostCopy, HostRun, KeptOutTask,
-    LandingCommit, LastResult, Moved, Network, NotRun, Notification, Outcome, Part, Place,
-    PreviewPlace, Progress, Proof, ReadRefused, Reading, Reads, ReleaseFailure, ReleasePolicy,
-    Released, ResultAsk, Rev, RunHandle, RunKind, RunReport, RunRequest, Running, Session,
-    SessionPlace, Settings, Snapshot, Source, StartFailed, State, Stopped, Submitter, TaskLog,
-    TaskProgress, TaskResult, TaskState, Tests, Unanswered, Written,
+    Adopted, AtBound, Branch, Carried, Changes, CheckedOut, Checkout, Deliveries, Delivery, Driver,
+    Enforced, Equip, EquipStep, Equipped, Formed, GoneRelease, Guard, HostCopy, HostRun,
+    KeptOutTask, LandingCommit, LastResult, Moved, Network, NotRun, Notification, Outcome, Part,
+    Place, PreviewPlace, Progress, Proof, ReadRefused, Reading, Reads, ReleaseFailure,
+    ReleasePolicy, Released, ResultAsk, Rev, RunHandle, RunKind, RunReport, RunRequest, Running,
+    Session, SessionPlace, Settings, Snapshot, Source, StartFailed, State, Stopped, StoreEvent,
+    Submitter, TaskLog, TaskProgress, TaskResult, TaskState, Tests, Unanswered, Written,
 };
 
 /// A lock of the fakes' shared state, which a thread's panic does not
@@ -459,8 +461,39 @@ struct Inner {
     interfere: usize,
     /// What another process does on the host once an id is allocated.
     after_allocating: Option<Arc<dyn Fn(&World, u64) + Send + Sync>>,
+    // the deliveries of each drive's store
+    /// Each drive's store, by the host that keeps it and the drive's id: its
+    /// delivery events in the order added. A drive whose store syncs is
+    /// kept under no host, one store for every host of the world, and two
+    /// worlds may share it, as two hosts attached to one drive.
+    stores: BTreeMap<(String, String), FakeStore>,
+    /// The drives whose stores sync between the hosts that keep them.
+    synced: BTreeSet<String>,
+    /// The drives whose store's reads fail from now, each with its words.
+    store_read_fails: BTreeMap<String, String>,
+    /// The drives whose store's adds fail from now, each with its words.
+    store_add_fails: BTreeMap<String, String>,
+    /// Each line said on the host's log, in order.
+    said: Vec<String>,
+    /// The drives whose deliveries are held, and the wait for a hold to be
+    /// let go.
+    delivery_holds: Arc<(Mutex<BTreeSet<String>>, Condvar)>,
     // the clock
     now: DateTime<Utc>,
+}
+
+/// One drive's store of delivery events, in the order added.
+type FakeStore = Arc<Mutex<Vec<StoreEvent>>>;
+
+impl Inner {
+    /// Where `drive`'s store is kept for the host this world is now: under
+    /// no host where it syncs, else under the host's own name.
+    fn store_key(&self, drive: &str) -> (String, String) {
+        match self.synced.contains(drive) {
+            true => (String::new(), drive.into()),
+            false => (self.host.clone(), drive.into()),
+        }
+    }
 }
 
 /// Everything a host holds, shared by the five fakes.
@@ -473,7 +506,8 @@ impl Default for World {
     }
 }
 
-/// The five fakes and a clock, ready to make a [`Sluice`].
+/// The five fakes, the deliveries of the host's stores and a clock, ready
+/// to make a [`Sluice`].
 pub struct Fakes {
     pub world: World,
     pub checkout: FakeCheckout,
@@ -481,6 +515,7 @@ pub struct Fakes {
     pub branch: FakeBranch,
     pub driver: FakeDriver,
     pub state: FakeState,
+    pub deliveries: FakeDeliveries,
     pub clock: FakeClock,
 }
 
@@ -504,6 +539,7 @@ impl Fakes {
             branch: FakeBranch(world.clone()),
             driver: FakeDriver(world.clone()),
             state: FakeState(world.clone()),
+            deliveries: FakeDeliveries(world.clone()),
             clock: FakeClock(world.clone()),
             world,
         }
@@ -522,6 +558,7 @@ impl Fakes {
             branch: &self.branch,
             driver: &self.driver,
             state: &self.state,
+            deliveries: &self.deliveries,
         }
     }
 }
@@ -2158,6 +2195,75 @@ impl World {
             .collect()
     }
 
+    // -- the deliveries of each drive's store ------------------------------
+
+    /// `drive`'s store, kept by this host from now, with no event where it
+    /// held none.
+    pub fn keep_store(&self, drive: &str) {
+        let mut inner = self.0.locked();
+        let key = inner.store_key(drive);
+        inner.stores.entry(key).or_default();
+    }
+
+    /// `drive`'s store syncs from now between every host of this world, as
+    /// a drive that an account's `host.toml` names does: one store, the one
+    /// this host kept for it where it kept one.
+    pub fn sync_store(&self, drive: &str) {
+        let mut inner = self.0.locked();
+        let own = inner.store_key(drive);
+        let store = inner.stores.remove(&own).unwrap_or_default();
+        inner.synced.insert(drive.into());
+        inner
+            .stores
+            .entry((String::new(), drive.into()))
+            .or_insert(store);
+    }
+
+    /// `drive`'s store, synced from now with `other`, another host attached
+    /// to the drive: an event either adds the other reads, numbered in one
+    /// order. The store this host keeps for it is the one shared.
+    pub fn share_store(&self, drive: &str, other: &World) {
+        self.sync_store(drive);
+        let store = self.0.locked().stores[&(String::new(), drive.to_string())].clone();
+        let mut theirs = other.0.locked();
+        theirs.synced.insert(drive.into());
+        theirs.stores.insert((String::new(), drive.into()), store);
+    }
+
+    /// Each read of `drive`'s store fails from now with `words`, or, with
+    /// `None`, reads again.
+    pub fn fail_store_reads(&self, drive: &str, words: Option<&str>) {
+        let mut inner = self.0.locked();
+        match words {
+            Some(words) => inner.store_read_fails.insert(drive.into(), words.into()),
+            None => inner.store_read_fails.remove(drive),
+        };
+    }
+
+    /// Each add to `drive`'s store fails from now with `words`, or, with
+    /// `None`, adds again.
+    pub fn fail_store_adds(&self, drive: &str, words: Option<&str>) {
+        let mut inner = self.0.locked();
+        match words {
+            Some(words) => inner.store_add_fails.insert(drive.into(), words.into()),
+            None => inner.store_add_fails.remove(drive),
+        };
+    }
+
+    /// The delivery events of `drive`'s store, each with its number, read
+    /// whatever reads are made to fail; none where this host keeps none.
+    pub fn store_events(&self, drive: &str) -> Vec<NumberedEvent> {
+        let inner = self.0.locked();
+        let store = inner.stores.get(&inner.store_key(drive)).cloned();
+        drop(inner);
+        store.map_or_else(Vec::new, |store| numbered(&store.locked()))
+    }
+
+    /// Each line said on the host's log, in order.
+    pub fn said(&self) -> Vec<String> {
+        self.0.locked().said.clone()
+    }
+
     // -- the records -------------------------------------------------------
 
     /// The next records write fails as if the process stopped.
@@ -2448,6 +2554,93 @@ pub struct FakeCheckout(World);
 pub struct FakeDriver(World);
 pub struct FakeState(World);
 pub struct FakeClock(World);
+/// The deliveries of the stores this host keeps, in memory.
+pub struct FakeDeliveries(World);
+
+/// `events` numbered from 1 in their order.
+fn numbered(events: &[StoreEvent]) -> Vec<NumberedEvent> {
+    events
+        .iter()
+        .zip(1..)
+        .map(|(event, number)| NumberedEvent {
+            number,
+            event: event.clone(),
+        })
+        .collect()
+}
+
+/// A hold of one drive's deliveries, let go when dropped.
+struct FakeHold {
+    holds: Arc<(Mutex<BTreeSet<String>>, Condvar)>,
+    drive: String,
+}
+
+impl Guard for FakeHold {}
+
+impl Drop for FakeHold {
+    fn drop(&mut self) {
+        let (held, let_go) = &*self.holds;
+        held.locked().remove(&self.drive);
+        let_go.notify_all();
+    }
+}
+
+impl Deliveries for FakeDeliveries {
+    fn kept(&self) -> Result<Vec<String>> {
+        let inner = self.0 .0.locked();
+        let kept: BTreeSet<String> = inner
+            .stores
+            .keys()
+            .filter(|(host, _)| host.is_empty() || *host == inner.host)
+            .map(|(_, drive)| drive.clone())
+            .collect();
+        Ok(kept.into_iter().collect())
+    }
+
+    fn read(&self, drive: &str) -> Result<Vec<NumberedEvent>> {
+        let inner = self.0 .0.locked();
+        if let Some(words) = inner.store_read_fails.get(drive) {
+            bail!("sluice_{drive} could not be read: {words}");
+        }
+        let store = inner.stores.get(&inner.store_key(drive)).cloned();
+        drop(inner);
+        Ok(store.map_or_else(Vec::new, |store| numbered(&store.locked())))
+    }
+
+    fn add(&self, drive: &str, events: &[StoreEvent]) -> Result<()> {
+        let mut inner = self.0 .0.locked();
+        if let Some(words) = inner.store_add_fails.get(drive) {
+            bail!("sluice_{drive} could not be written: {words}");
+        }
+        let key = inner.store_key(drive);
+        let store = inner.stores.entry(key).or_default().clone();
+        drop(inner);
+        store.locked().extend(events.iter().cloned());
+        Ok(())
+    }
+
+    fn hold<'a>(&'a self, drive: &str) -> Box<dyn Guard + 'a> {
+        let holds = self.0 .0.locked().delivery_holds.clone();
+        {
+            let (held, let_go) = &*holds;
+            let mut held = held.locked();
+            while held.contains(drive) {
+                held = let_go
+                    .wait(held)
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+            }
+            held.insert(drive.into());
+        }
+        Box::new(FakeHold {
+            holds,
+            drive: drive.into(),
+        })
+    }
+
+    fn say(&self, line: &str) {
+        self.0 .0.locked().said.push(line.into());
+    }
+}
 
 impl Branch for FakeBranch {
     /// A branch kept on a remote is fetched: this host holds it as read
@@ -5668,5 +5861,108 @@ mod tests {
         assert_eq!(up[0].up.as_deref(), Some("2026-11-30T09:26:48Z"));
         assert_eq!(up[1].up, None);
         assert!(f.checkout.preview_up("preview/none", "t").is_err());
+    }
+
+    /// The deliveries of each drive's store, in memory.
+    mod deliveries {
+        use super::*;
+        use serde_json::json;
+
+        fn event(name: &str, key: &str) -> StoreEvent {
+            StoreEvent {
+                name: name.into(),
+                args: json!({ "key": key }),
+            }
+        }
+
+        /// A drive's events read back in the order added, numbered from 1
+        /// in its own store, whatever another drive holds.
+        #[test]
+        fn a_drives_deliveries_read_back_in_order_with_their_numbers() {
+            let f = Fakes::new();
+            let d = &f.deliveries;
+            assert!(d.kept().unwrap().is_empty());
+            assert!(d.read("local").unwrap().is_empty());
+            d.add("local", &[event("Delivery", "a"), event("Handover", "a")])
+                .unwrap();
+            d.add("d1", &[event("Delivery", "b")]).unwrap();
+            d.add("local", &[event("Confirmation", "a")]).unwrap();
+            let read = d.read("local").unwrap();
+            assert_eq!(
+                read.iter()
+                    .map(|e| (e.number, e.event.name.as_str()))
+                    .collect::<Vec<_>>(),
+                [(1, "Delivery"), (2, "Handover"), (3, "Confirmation")]
+            );
+            assert_eq!(d.read("d1").unwrap()[0].number, 1);
+            assert_eq!(d.kept().unwrap(), ["d1", "local"]);
+            d.say("a line");
+            assert_eq!(f.world.said(), ["a line"]);
+        }
+
+        /// An add made to fail adds none of its events and names the
+        /// store; a read made to fail names it too.
+        #[test]
+        fn an_add_that_fails_adds_nothing() {
+            let f = Fakes::new();
+            let d = &f.deliveries;
+            d.add("local", &[event("Delivery", "a")]).unwrap();
+            f.world.fail_store_adds("local", Some("disk full"));
+            let refused = d
+                .add("local", &[event("Delivery", "b"), event("Handover", "b")])
+                .unwrap_err()
+                .to_string();
+            assert!(
+                refused.contains("sluice_local") && refused.contains("disk full"),
+                "{refused}"
+            );
+            f.world.fail_store_adds("local", None);
+            assert_eq!(d.read("local").unwrap().len(), 1);
+            f.world.fail_store_reads("local", Some("locked"));
+            let refused = d.read("local").unwrap_err().to_string();
+            assert!(
+                refused.contains("sluice_local") && refused.contains("locked"),
+                "{refused}"
+            );
+            assert_eq!(f.world.store_events("local").len(), 1);
+        }
+
+        /// Two hosts attached to one drive read each other's events in one
+        /// order, and keep their `local` stores apart; a hold of a drive
+        /// waits for the one before it to be let go.
+        #[test]
+        fn two_hosts_share_a_drives_deliveries() {
+            let (a, b) = (Fakes::new(), Fakes::new());
+            a.world.share_store("d1", &b.world);
+            a.deliveries.add("d1", &[event("Delivery", "a")]).unwrap();
+            b.deliveries.add("d1", &[event("Delivery", "b")]).unwrap();
+            a.deliveries
+                .add("local", &[event("Delivery", "c")])
+                .unwrap();
+            let keys = |f: &Fakes, drive: &str| -> Vec<(u64, String)> {
+                f.deliveries
+                    .read(drive)
+                    .unwrap()
+                    .into_iter()
+                    .map(|e| (e.number, e.event.args["key"].as_str().unwrap().to_owned()))
+                    .collect()
+            };
+            assert_eq!(keys(&a, "d1"), [(1, "a".into()), (2, "b".into())]);
+            assert_eq!(keys(&a, "d1"), keys(&b, "d1"));
+            assert!(b.deliveries.read("local").unwrap().is_empty());
+
+            let held = a.deliveries.hold("d1");
+            let world = a.world.clone();
+            let waited = std::thread::spawn(move || {
+                let other = FakeDeliveries(world);
+                let _hold = other.hold("d1");
+                other.say("held after");
+            });
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            a.deliveries.say("held first");
+            drop(held);
+            waited.join().unwrap();
+            assert_eq!(a.world.said(), ["held first", "held after"]);
+        }
     }
 }

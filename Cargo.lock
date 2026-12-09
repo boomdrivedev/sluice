@@ -76,7 +76,7 @@ version = "1.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "40c48f72fd53cd289104fc64099abca73db4166ad86ea0b4341abe65af83dadc"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.60.2",
 ]
 
 [[package]]
@@ -87,7 +87,7 @@ checksum = "291e6a250ff86cd4a820112fb8898808a366d8f9f58ce16d1f538353ad55747d"
 dependencies = [
  "anstyle",
  "once_cell_polyfill",
- "windows-sys 0.61.2",
+ "windows-sys 0.60.2",
 ]
 
 [[package]]
@@ -731,6 +731,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cffb0e931875b666fc4fcb20fee52e9bbd1ef836fd9e9e04ec21555f9f85f7ef"
 dependencies = [
  "fastrand",
+ "tokio",
 ]
 
 [[package]]
@@ -1673,7 +1674,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.60.2",
 ]
 
 [[package]]
@@ -4555,7 +4556,7 @@ dependencies = [
  "once_cell",
  "socket2",
  "tracing",
- "windows-sys 0.61.2",
+ "windows-sys 0.60.2",
 ]
 
 [[package]]
@@ -4934,7 +4935,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.61.2",
+ "windows-sys 0.60.2",
 ]
 
 [[package]]
@@ -4993,7 +4994,7 @@ dependencies = [
  "security-framework",
  "security-framework-sys",
  "webpki-root-certs",
- "windows-sys 0.61.2",
+ "windows-sys 0.60.2",
 ]
 
 [[package]]
@@ -5649,6 +5650,7 @@ dependencies = [
  "chrono",
  "livestore",
  "livestore-schema",
+ "livestore-sqlite",
  "livestore-sync",
  "rand_core 0.6.4",
  "serde",
@@ -5664,6 +5666,9 @@ dependencies = [
  "ureq",
  "weir-attach",
  "weir-bounded",
+ "weir-delivery",
+ "weir-instance",
+ "weir-pack",
  "weir-resident",
  "weir-schema",
 ]
@@ -5702,7 +5707,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c3d1e2c7f27f8d4cb10542a02c49005dbd6e93095799d6f3be745fae9f8fedd4"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.60.2",
 ]
 
 [[package]]
@@ -5906,7 +5911,7 @@ dependencies = [
  "getrandom 0.4.3",
  "once_cell",
  "rustix",
- "windows-sys 0.61.2",
+ "windows-sys 0.60.2",
 ]
 
 [[package]]
@@ -6660,37 +6665,42 @@ dependencies = [
 [[package]]
 name = "weir-attach"
 version = "0.0.0"
-source = "git+https://github.com/boomdrivedev/weir?rev=184d97470ed344751c96bcb5b7b54b1f0d5c95dd#184d97470ed344751c96bcb5b7b54b1f0d5c95dd"
+source = "git+https://github.com/boomdrivedev/weir?rev=47487cc3b530ca373cf59ae531976bc45a1774e3#47487cc3b530ca373cf59ae531976bc45a1774e3"
 dependencies = [
+ "backon",
  "base64 0.22.1",
  "ed25519-dalek",
  "getrandom 0.3.4",
- "jsonschema 0.60.2",
+ "reqwest",
+ "rustls",
  "serde",
  "serde_json",
  "sha2 0.11.1",
  "tempfile",
  "time",
+ "tokio",
  "toml 1.0.6+spec-1.1.0",
- "ureq",
  "url",
+ "webpki-roots 1.0.9",
  "weir-bounded",
+ "weir-instance",
  "zeroize",
 ]
 
 [[package]]
 name = "weir-bounded"
 version = "0.0.0"
-source = "git+https://github.com/boomdrivedev/weir?rev=184d97470ed344751c96bcb5b7b54b1f0d5c95dd#184d97470ed344751c96bcb5b7b54b1f0d5c95dd"
+source = "git+https://github.com/boomdrivedev/weir?rev=47487cc3b530ca373cf59ae531976bc45a1774e3#47487cc3b530ca373cf59ae531976bc45a1774e3"
 dependencies = [
  "libc",
  "tempfile",
+ "tokio",
 ]
 
 [[package]]
 name = "weir-cadence"
 version = "0.0.0"
-source = "git+https://github.com/boomdrivedev/weir?rev=184d97470ed344751c96bcb5b7b54b1f0d5c95dd#184d97470ed344751c96bcb5b7b54b1f0d5c95dd"
+source = "git+https://github.com/boomdrivedev/weir?rev=47487cc3b530ca373cf59ae531976bc45a1774e3#47487cc3b530ca373cf59ae531976bc45a1774e3"
 dependencies = [
  "croner",
  "jiff",
@@ -6699,7 +6709,7 @@ dependencies = [
 [[package]]
 name = "weir-capture"
 version = "0.0.0"
-source = "git+https://github.com/boomdrivedev/weir?rev=184d97470ed344751c96bcb5b7b54b1f0d5c95dd#184d97470ed344751c96bcb5b7b54b1f0d5c95dd"
+source = "git+https://github.com/boomdrivedev/weir?rev=47487cc3b530ca373cf59ae531976bc45a1774e3#47487cc3b530ca373cf59ae531976bc45a1774e3"
 dependencies = [
  "jiff",
  "jsonschema 0.60.2",
@@ -6714,7 +6724,7 @@ dependencies = [
 [[package]]
 name = "weir-delivery"
 version = "0.0.0"
-source = "git+https://github.com/boomdrivedev/weir?rev=184d97470ed344751c96bcb5b7b54b1f0d5c95dd#184d97470ed344751c96bcb5b7b54b1f0d5c95dd"
+source = "git+https://github.com/boomdrivedev/weir?rev=47487cc3b530ca373cf59ae531976bc45a1774e3#47487cc3b530ca373cf59ae531976bc45a1774e3"
 dependencies = [
  "serde",
  "serde_json",
@@ -6725,16 +6735,25 @@ dependencies = [
 [[package]]
 name = "weir-engine"
 version = "0.0.0"
-source = "git+https://github.com/boomdrivedev/weir?rev=184d97470ed344751c96bcb5b7b54b1f0d5c95dd#184d97470ed344751c96bcb5b7b54b1f0d5c95dd"
+source = "git+https://github.com/boomdrivedev/weir?rev=47487cc3b530ca373cf59ae531976bc45a1774e3#47487cc3b530ca373cf59ae531976bc45a1774e3"
 dependencies = [
  "time",
  "toml 1.0.6+spec-1.1.0",
 ]
 
 [[package]]
+name = "weir-instance"
+version = "0.0.0"
+source = "git+https://github.com/boomdrivedev/weir?rev=47487cc3b530ca373cf59ae531976bc45a1774e3#47487cc3b530ca373cf59ae531976bc45a1774e3"
+dependencies = [
+ "jsonschema 0.60.2",
+ "serde_json",
+]
+
+[[package]]
 name = "weir-kinds"
 version = "0.0.0"
-source = "git+https://github.com/boomdrivedev/weir?rev=184d97470ed344751c96bcb5b7b54b1f0d5c95dd#184d97470ed344751c96bcb5b7b54b1f0d5c95dd"
+source = "git+https://github.com/boomdrivedev/weir?rev=47487cc3b530ca373cf59ae531976bc45a1774e3#47487cc3b530ca373cf59ae531976bc45a1774e3"
 dependencies = [
  "toml 1.0.6+spec-1.1.0",
  "weir-capture",
@@ -6744,7 +6763,7 @@ dependencies = [
 [[package]]
 name = "weir-pack"
 version = "0.0.0"
-source = "git+https://github.com/boomdrivedev/weir?rev=184d97470ed344751c96bcb5b7b54b1f0d5c95dd#184d97470ed344751c96bcb5b7b54b1f0d5c95dd"
+source = "git+https://github.com/boomdrivedev/weir?rev=47487cc3b530ca373cf59ae531976bc45a1774e3#47487cc3b530ca373cf59ae531976bc45a1774e3"
 dependencies = [
  "serde",
  "serde_json",
@@ -6759,7 +6778,7 @@ dependencies = [
 [[package]]
 name = "weir-policy"
 version = "0.0.0"
-source = "git+https://github.com/boomdrivedev/weir?rev=184d97470ed344751c96bcb5b7b54b1f0d5c95dd#184d97470ed344751c96bcb5b7b54b1f0d5c95dd"
+source = "git+https://github.com/boomdrivedev/weir?rev=47487cc3b530ca373cf59ae531976bc45a1774e3#47487cc3b530ca373cf59ae531976bc45a1774e3"
 dependencies = [
  "jiff",
  "serde",
@@ -6771,16 +6790,19 @@ dependencies = [
 [[package]]
 name = "weir-resident"
 version = "0.0.0"
-source = "git+https://github.com/boomdrivedev/weir?rev=184d97470ed344751c96bcb5b7b54b1f0d5c95dd#184d97470ed344751c96bcb5b7b54b1f0d5c95dd"
+source = "git+https://github.com/boomdrivedev/weir?rev=47487cc3b530ca373cf59ae531976bc45a1774e3#47487cc3b530ca373cf59ae531976bc45a1774e3"
 dependencies = [
+ "futures",
  "getrandom 0.3.4",
  "livestore",
+ "livestore-core",
  "livestore-schema",
  "livestore-sync",
  "livestore-sync-cf",
  "nix 0.31.3",
  "process-wrap",
  "rustls",
+ "serde_json",
  "sysinfo",
  "tempfile",
  "time",
@@ -6790,12 +6812,13 @@ dependencies = [
  "url",
  "weir-attach",
  "weir-bounded",
+ "weir-instance",
 ]
 
 [[package]]
 name = "weir-schema"
 version = "0.0.0"
-source = "git+https://github.com/boomdrivedev/weir?rev=184d97470ed344751c96bcb5b7b54b1f0d5c95dd#184d97470ed344751c96bcb5b7b54b1f0d5c95dd"
+source = "git+https://github.com/boomdrivedev/weir?rev=47487cc3b530ca373cf59ae531976bc45a1774e3#47487cc3b530ca373cf59ae531976bc45a1774e3"
 dependencies = [
  "jsonschema 0.60.2",
  "prettyplease",
@@ -6830,7 +6853,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.60.2",
 ]
 
 [[package]]
