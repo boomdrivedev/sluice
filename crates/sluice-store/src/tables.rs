@@ -12,8 +12,14 @@
 //! the delivery calls read them from the store's log, in its order
 //! (`sluices-outcomes-are-events-of-its-store`), so each is named with a
 //! materializer that writes nothing, and the store neither warns of them
-//! as unknown nor keeps a row of them. Only the events are shared, and
-//! each side keeps its own tables
+//! as unknown nor keeps a row of them. A worktree's claim and its release,
+//! of version 5, write `claims`, one row for each worktree a claim named,
+//! keyed by the worktree: a claim writes its row, replacing the row it
+//! finds, so a new claim clears an end, and a release sets the end of the
+//! row of its worktree only where the row names the release's socket, so a
+//! late release for another socket ends no claim. A claim stands while its
+//! row holds no end (`a-worktree-names-its-one-submitter`). Only the events
+//! are shared, and each side keeps its own tables
 //! (`each-stores-events-have-one-schema-and-one-generator`).
 
 use std::sync::{Arc, LazyLock};
@@ -22,7 +28,7 @@ use livestore_schema::query_builder::{Filter, OnConflict, QueryBuilderError, Sql
 use livestore_schema::{Column, MaterializeError, Schema, SchemaBuilder, SqlStatement, Table};
 use serde_json::{json, Value};
 
-use crate::events::{v1, v2, v3, v4};
+use crate::events::{v1, v2, v3, v4, v5};
 
 /// Each submission, by its repository, branch and number.
 pub static SUBMISSIONS: LazyLock<Table> = LazyLock::new(|| {
@@ -121,14 +127,28 @@ pub static PREVIEW_ASKS: LazyLock<Table> = LazyLock::new(|| {
         .column(Column::text("ended_at").nullable())
 });
 
-/// The store's LiveStore schema: its seven tables, the materializer of
-/// each event of versions 1 to 3, and the four events of version 4, which
-/// write no row.
+/// Each worktree a claim named, by the top of the worktree: the branch and
+/// the socket its claim gives and when it was claimed, and once the claim
+/// ends, when and why, `released` or `removed`, those two empty until
+/// then. A claim stands while its row holds no end.
+pub static CLAIMS: LazyLock<Table> = LazyLock::new(|| {
+    Table::new("claims")
+        .column(Column::text("worktree").primary_key())
+        .column(Column::text("branch"))
+        .column(Column::text("socket"))
+        .column(Column::text("claimed_at"))
+        .column(Column::text("released_at").nullable())
+        .column(Column::text("released_why").nullable())
+});
+
+/// The store's LiveStore schema: its eight tables, the materializer of
+/// each event of versions 1 to 3 and 5, and the four events of version 4,
+/// which write no row.
 pub fn schema() -> Arc<Schema> {
-    deliveries(asks(previews(
+    claims(deliveries(asks(previews(
         records(Schema::builder()),
         Some(&PREVIEW_ASKS),
-    )))
+    ))))
     .build()
 }
 
@@ -358,6 +378,41 @@ fn deliveries(builder: SchemaBuilder) -> SchemaBuilder {
         .materialize::<v4::Known, _>(|_, _| Ok(()))
 }
 
+/// The table of claims, and the materializer of each event of version 5. A
+/// claim writes its row by its worktree, replacing the row it finds, so a
+/// new claim clears an end; a release sets the end of the row of its
+/// worktree whose socket is the release's.
+fn claims(builder: SchemaBuilder) -> SchemaBuilder {
+    let claims = &*CLAIMS;
+    builder
+        .table(claims.clone())
+        .materialize::<v5::WorktreeClaimed, _>(move |e, _| {
+            row(
+                claims,
+                &["worktree"],
+                [
+                    ("worktree", json!(e.worktree.0)),
+                    ("branch", json!(e.branch.0)),
+                    ("socket", json!(e.socket.0)),
+                    ("claimed_at", json!(e.claimed_at)),
+                    ("released_at", Value::Null),
+                    ("released_why", Value::Null),
+                ],
+            )
+        })
+        .materialize::<v5::WorktreeReleased, _>(move |e, _| {
+            sql(claims
+                .query()
+                .update([
+                    ("released_at", json!(e.released_at)),
+                    ("released_why", json!(e.why)),
+                ])
+                .where_eq("worktree", json!(e.worktree.0))
+                .where_eq("socket", json!(e.socket.0))
+                .as_sql())
+        })
+}
+
 /// The statement that sets `values` of the row of the ask of `preview`,
 /// where the row exists and the first of them holds nothing.
 fn first<const N: usize>(
@@ -405,8 +460,19 @@ mod tests {
     use weir_resident::kit::{self, Setup};
     use weir_resident::store::OpenStore;
 
-    use crate::events::{v1, v2, v3};
+    use weir_resident::check::Spoken;
+
+    use crate::events::{v1, v2, v3, v5};
     use crate::written::Event;
+
+    /// A store that speaks version 5, so a claim's events commit: the value
+    /// a claim's tests give the store's list of spoken versions, as the
+    /// cloud gives it once its pin marks 5.
+    const SPEAKS_5: Spoken = Spoken {
+        versions: &[5],
+        check: crate::events::check,
+        makers: &[],
+    };
 
     /// `events` committed to `store`, once its leader holds them.
     async fn commit(store: &OpenStore, events: Vec<Event>) {
@@ -708,6 +774,96 @@ mod tests {
             .await;
             assert_eq!(rows(&store, "previews").len(), 1);
             assert_eq!(rows(&store, "preview_asks"), Vec::<Value>::new());
+        });
+    }
+
+    /// The claim of version 5's first examples, `W` for `S` on `change/x`.
+    fn claimed() -> v5::WorktreeClaimed {
+        example_of(5, "WorktreeClaimed", 0)
+    }
+
+    /// The release of `claimed()`'s claim by its submitter.
+    fn released() -> v5::WorktreeReleased {
+        example_of(5, "WorktreeReleased", 0)
+    }
+
+    /// A claim and its release make one row of `claims`, which names the
+    /// claim's socket, branch and time, and holds the release's time and
+    /// why.
+    #[test]
+    fn a_claim_and_its_release_make_one_row() {
+        kit::run(Setup::default(), |kit| async move {
+            let store = kit.store(super::schema(), SPEAKS_5).await;
+            commit(&store, vec![Event::WorktreeClaimed(claimed())]).await;
+            let row = json!({
+                "worktree": "/w/change--x",
+                "branch": "change/x",
+                "socket": "/tmp/flume-501/host-0a1b2c3d4e.sock",
+                "claimed_at": "2026-12-08T10:00:00Z",
+                "released_at": null,
+                "released_why": null,
+            });
+            assert_eq!(rows(&store, "claims"), std::slice::from_ref(&row));
+            commit(&store, vec![Event::WorktreeReleased(released())]).await;
+            let mut ended = row;
+            ended["released_at"] = json!("2026-12-08T11:00:00Z");
+            ended["released_why"] = json!("released");
+            assert_eq!(rows(&store, "claims"), [ended]);
+        });
+    }
+
+    /// A release that names another socket than the claim's ends no claim.
+    #[test]
+    fn a_release_for_another_socket_ends_no_claim() {
+        kit::run(Setup::default(), |kit| async move {
+            let store = kit.store(super::schema(), SPEAKS_5).await;
+            let mut other = released();
+            other.socket = v5::Path("/tmp/flume-501/host-ffffffffff.sock".into());
+            commit(
+                &store,
+                vec![
+                    Event::WorktreeClaimed(claimed()),
+                    Event::WorktreeReleased(other),
+                ],
+            )
+            .await;
+            let rows = rows(&store, "claims");
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0]["socket"], "/tmp/flume-501/host-0a1b2c3d4e.sock");
+            assert_eq!(rows[0]["released_at"], Value::Null);
+            assert_eq!(rows[0]["released_why"], Value::Null);
+        });
+    }
+
+    /// A claim after a release of the same worktree, on another branch,
+    /// replaces the row: it names the later branch and holds no end.
+    #[test]
+    fn a_new_claim_clears_its_end() {
+        kit::run(Setup::default(), |kit| async move {
+            let store = kit.store(super::schema(), SPEAKS_5).await;
+            let mut again = claimed();
+            again.branch = v5::Branch("change/y".into());
+            again.claimed_at = "2026-12-08T12:00:00Z".into();
+            commit(
+                &store,
+                vec![
+                    Event::WorktreeClaimed(claimed()),
+                    Event::WorktreeReleased(released()),
+                    Event::WorktreeClaimed(again),
+                ],
+            )
+            .await;
+            assert_eq!(
+                rows(&store, "claims"),
+                [json!({
+                    "worktree": "/w/change--x",
+                    "branch": "change/y",
+                    "socket": "/tmp/flume-501/host-0a1b2c3d4e.sock",
+                    "claimed_at": "2026-12-08T12:00:00Z",
+                    "released_at": null,
+                    "released_why": null,
+                })]
+            );
         });
     }
 }
