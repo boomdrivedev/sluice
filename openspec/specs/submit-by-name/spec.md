@@ -195,10 +195,10 @@ by name SHALL record nothing and SHALL NOT say it stays owed.
 
 #### Scenario: A wait in a bare clone reports it and marks nothing
 
-- **WHEN** submission 33, `bolt/x` by name, lands on `main`, and `sluice
-  wait 33` runs in the repository's git directory
+- **WHEN** submission 33 of repository `o/r`, `bolt/x` by name, lands on
+  `main`, and `sluice wait 33` runs in the repository's git directory
 - **THEN** it reports 33 landed and exits 0, says nothing of 33 staying
-  owed, and `main`'s deliveries hold nothing under `33:landed`
+  owed, and no store holds a delivery under `o/r:main:33:landed`
 
 ### Requirement: A status gives each decided submission in an inbox's words
 

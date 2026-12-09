@@ -154,7 +154,7 @@ record 0099).
   multiplexer in `unit-a`'s own git directory, which has no files
   checked out and whose `HEAD` names `unit-a`
 - **THEN** it reports 12 landed, 12's `delivery` holds a hand-over by
-  `wait`, and `main`'s log holds a `handed` line for 12 whose `to` is
+  `wait`, and the host's log says 12's hand-over by `wait` reached
   `agent-a`
 
 #### Scenario: A HEAD whose branch has no commit
@@ -179,19 +179,20 @@ as holding nothing beyond its commits and naming no path (2).
 
 ### Requirement: A hand-over is recorded on its carrier's word and confirms nothing
 
-A hand-over SHALL be recorded by `weir-delivery`'s `hand` only when a
-carrier handed the outcome over, by its way: `notice` (herdr took the
-prompt), `pull-request` (the driver posted it), `inbox` or `wait`. It
-SHALL leave the outcome owed unless its call says its reader confirms
-on receipt. An outcome not handed over SHALL stay owed with none, and
-one `pending` line in the log saying why in the carrier's words (51;
-weir 103, 109).
+A hand-over SHALL be committed as a `v4.Handover` in its delivery's
+store by `weir-delivery`'s `deliver` only when a carrier handed the
+outcome over, by its way: `notice` (herdr took the prompt),
+`pull-request` (the driver posted it), `inbox` or `wait`. It SHALL leave
+the outcome owed unless its call says its reader confirms on receipt.
+An outcome not handed over SHALL stay owed with none, and one `pending`
+line in the branch's log saying why in the carrier's words (51; weir
+103, 109).
 
 #### Scenario: A notice taken into the pane
 
 - **WHEN** herdr takes the prompt for submission 12 into pane `w1:p2`
 - **THEN** 12's `delivery` is `owed`, with one hand-over by `notice`,
-  and `main`'s log holds a `handed` line for 12 naming `w1:p2`
+  and the host's log says 12's hand-over by `notice` reached `w1:p2`
 
 #### Scenario: A submission outside any multiplexer
 
@@ -214,25 +215,28 @@ weir 103, 109).
 
 ### Requirement: The log says where each hand-over reached
 
-Each hand-over SHALL be logged on the branch as one `handed` line naming
-the submission, the key, the way and where it reached, the pane, the
-request, the path or the agent; each confirmation as one `confirmed`
-line naming the submission, the key, the reader and who confirmed it.
+`sluice host` SHALL say each hand-over on its log as one line naming
+the repository, the branch, the submission, the key, the way and where
+it reached, the pane, the request, the path or the agent; and each
+confirmation as one line naming the submission, the key, the reader and
+who confirmed it. The branch's log SHALL hold neither, and no store
+SHALL hold where a hand-over reached.
 
 #### Scenario: A collect outside any multiplexer
 
 - **WHEN** `sluice inbox` runs with no multiplexer in worktree
   `/w/unit-a` and hands over submission 12's landing
-- **THEN** `main`'s log holds a `handed` line for 12 with key
-  `12:landed`, `by` `inbox` and `to` `/w/unit-a`
+- **THEN** the host's log holds a line naming #12, `12:landed`, `inbox`
+  and `/w/unit-a`, `main`'s log holds no `handed` line, and no event of
+  the store holds `/w/unit-a`
 
 ### Requirement: A pull request's post confirms on receipt
 
 The pull request driver's post of an outcome on its request SHALL be a
-hand-over by `pull-request` that confirms on receipt: the request's
-position moves forward to the delivery's number in the same write as
-the hand-over, since the request keeps the post for whoever reads it
-(51, C.5).
+hand-over by `pull-request` that confirms on receipt: the hand-over and
+the request's confirmation SHALL be committed to the delivery's store
+as one act, since the request keeps the post for whoever reads it (51,
+C.5).
 
 #### Scenario: A request's landing is posted
 
@@ -254,9 +258,9 @@ When `sluice wait`, a waiting `sluice submit` or `wt submit` reports an
 owed landed, failed or conflicting submission whose reader the waiting
 worktree reads as (its branch, or the request opened from it), it SHALL
 record a hand-over by `wait` once its report is written, and leave the
-outcome owed. With `--confirm`, the call SHALL move the reader's position
-to the delivery in the same write. `wt submit` SHALL do so for a landing
-whose worktree it removes, since the worktree goes with it.
+outcome owed. With `--confirm`, the call SHALL commit the reader's
+confirmation with the hand-over as one act. `wt submit` SHALL do so for
+a landing whose worktree it removes, since the worktree goes with it.
 
 #### Scenario: A waiting submit hands over its landing
 
