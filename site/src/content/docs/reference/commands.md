@@ -228,10 +228,6 @@ socket, the worktree and the branch. `sluice submit --check` and
 `sluice submit --status` are reads, and stay open to every caller. A
 worktree that no claim names submits as before.
 
-`sluice host` records a claim only where its state speaks version 5 of
-its schema. A sluice that doesn't refuses each claim with words naming
-version 5, and records nothing.
-
 ## Submitting several worktrees as one act
 
 `--worktree` given more than once submits each worktree's head to the
