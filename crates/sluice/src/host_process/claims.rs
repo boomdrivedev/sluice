@@ -624,7 +624,7 @@ pub(crate) mod tests {
     pub(crate) fn claims(kit: &Kit) -> (Claims, Arc<Stores>) {
         let host = kit.state().join("host");
         std::fs::create_dir_all(&host).unwrap();
-        let stores = Arc::new(Stores::new(&host, kit.tasks()).speaking(SPEAKS_5));
+        let stores = Arc::new(Stores::new(&host, kit.tasks(), SPEAKS_5));
         (Claims::new(stores.clone()), stores)
     }
 

@@ -980,7 +980,11 @@ pub(crate) fn drive_store_events(d: &OnDisk, drive: &str) -> Vec<(String, serde_
         folder.display(),
         host_logs(d)
     );
-    let stores = sluice_store::drive::Stores::new(&d.state.join("sluice/host"), d.kit().tasks());
+    let stores = sluice_store::drive::Stores::new(
+        &d.state.join("sluice/host"),
+        d.kit().tasks(),
+        sluice_store::drive::SPOKEN,
+    );
     let events = stores
         .events(&sluice_store::drive::Drive::named(drive))
         .expect("the drive's store opens and its events read");
