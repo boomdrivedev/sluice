@@ -63,14 +63,10 @@ pub const STORE: &str = "sluice";
 /// (`a-tool-opens-its-store-for-a-drive-through-weir-resident`). It names
 /// each version that boomdrive-cloud's pin on main marks spoken, and no
 /// other (`each-tool-offers-only-schema-versions-the-cloud-speaks`,
-/// `a-tools-store-schema-is-spoken-once-the-clouds-pin-on-main-marks-it`).
-/// Version 4, a delivery's four events, is in the schema and its Rust, and
-/// weir refuses each of its events, so no store records a delivery, until
-/// the cloud marks it and sluice's change
-/// `every-host-delivers-sluices-outcomes-through-its-drives-store` names it
-/// here.
+/// `a-tools-store-schema-is-spoken-once-the-clouds-pin-on-main-marks-it`):
+/// versions 1 to 4, version 4 a delivery's four events.
 pub const SPOKEN: Spoken = Spoken {
-    versions: &[1, 2, 3],
+    versions: &[1, 2, 3, 4],
     check: crate::events::check,
     makers: &[],
 };
@@ -703,14 +699,6 @@ mod tests {
         makers: &[],
     };
 
-    /// A store that speaks versions 1 to 4, each a test here commits,
-    /// whatever [`SPOKEN`] names.
-    const SPEAKS_1_TO_4: Spoken = Spoken {
-        versions: &[1, 2, 3, 4],
-        check: crate::events::check,
-        makers: &[],
-    };
-
     /// A store of hosts' keys in memory, so no test reads the host's
     /// credential store.
     #[derive(Default)]
@@ -1235,7 +1223,7 @@ mod tests {
                 recorded_at: v4::Time("2026-12-08T10:00:00Z".into()),
                 expires_at: v4::Time("2026-12-15T10:00:00Z".into()),
             };
-            let stores = Arc::new(Stores::new(&host, kit.tasks(), SPEAKS_1_TO_4));
+            let stores = Arc::new(Stores::new(&host, kit.tasks(), SPOKEN));
             let s = stores.clone();
             let names = kit
                 .tasks()

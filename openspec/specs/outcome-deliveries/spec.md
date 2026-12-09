@@ -11,14 +11,13 @@ but a done delivery (51; weir 100 to 113; rule core.52).
 
 ### Requirement: A decided outcome is recorded once as a delivery
 
-When a round decides a submission landed, blamed or in conflict, and
-sluice speaks version 4, `sluice host` SHALL record one `v4.Delivery`
-in the store of the submission's drive by `weir-delivery`'s `record`:
-its key `<repository>:<branch>:<id>:<outcome>`, the outcome `landed`,
-`failed` or `conflict`; one reader, `<repository>:<worktree branch>`;
-the notice as its message; recorded at the round's time, expiring after
-the host's span. A round run again SHALL record nothing more under that
-key.
+When a round decides a submission landed, blamed or in conflict,
+`sluice host` SHALL record one `v4.Delivery` in the store of the
+submission's drive by `weir-delivery`'s `record`: its key
+`<repository>:<branch>:<id>:<outcome>`, the outcome `landed`, `failed`
+or `conflict`; one reader, `<repository>:<worktree branch>`; the notice
+as its message; recorded at the round's time, expiring after the host's
+span. A round run again SHALL record nothing more under that key.
 
 #### Scenario: A landing from a worktree
 
@@ -42,6 +41,15 @@ key.
   `unit-a`, lands on `main`
 - **THEN** the store `sluice_d1` holds its `v4.Delivery` under
   `o/r:main:15:landed`, and `sluice_local` holds none
+
+#### Scenario: A landing through the real sluice host
+
+- **WHEN** submission 12 from a worktree, submitted with no drive, lands
+  on `main` through the real `sluice host`, and the host process stops
+  and starts again
+- **THEN** `sluice_local` holds one `v4.Delivery` under
+  `<repository>:main:12:landed`, and `sluice status 12 --json` gives
+  its `delivery` with the same `number` before the restart and after it
 
 ### Requirement: A pull request's outcome is owed to the request
 
@@ -174,6 +182,32 @@ status SHALL read it there.
   and later rounds run on `main`
 - **THEN** `sluice inbox` in `unit-a`'s worktree hands 13's blame over
 
+#### Scenario: A landing read, handed over and confirmed through the real sluice host
+
+- **WHEN** submission 12 from worktree branch `unit-a`, submitted with
+  no drive, lands on `main` through the real `sluice host`; `sluice
+  outcomes --json` runs in the repository; `sluice inbox --json` and
+  `sluice confirm 12:landed` run in `unit-a`'s worktree; and `sluice
+  outcomes --json` runs again
+- **THEN** each `sluice outcomes --json` gives 12's landing with its
+  `delivery`'s key `12:landed`, the first with a `position` at its
+  delivery's `number`; `sluice outcomes --after <position> --json`
+  gives no outcome; the inbox hands 12's landing over; the confirm exits 0;
+  `sluice inbox --json` there then gives no outcome; `sluice status 12
+  --json` gives its `delivery` with `state` `done`; and `sluice_local`
+  holds, under `<repository>:main:12:landed`, one `v4.Delivery`, a
+  `v4.Handover` by `inbox` and one `v4.Confirmation` by
+  `<repository>:unit-a`
+
+#### Scenario: A drive's deliveries after the host starts again
+
+- **WHEN** submission 15 from a worktree, submitted with `--drive d1`,
+  which no `host.toml` names, lands on `main` through the real `sluice
+  host`, the host process stops and starts again, and `sluice inbox
+  --json` runs in that worktree
+- **THEN** it hands over 15's landing, with its `delivery`'s key
+  `15:landed`
+
 ### Requirement: A store's deliveries are taken one act at a time
 
 `sluice host` SHALL take the deliveries of each store one act at a
@@ -206,29 +240,3 @@ runs on (weir 112, 113; S25).
 - **WHEN** `weir_pack::conform_deliveries` runs the embedded pack's
   delivery cases through the deliveries of a fresh store of the fakes
 - **THEN** every case passes
-
-### Requirement: A delivery is recorded only where sluice speaks version 4
-
-`sluice host` SHALL commit each delivery event as it commits each event
-of a store, against the versions that sluice gives as spoken, which name
-only what boomdrive-cloud's pin on main marks spoken. Where they do not
-name 4, the commit SHALL fail naming version 4, the store SHALL hold
-nothing of it, and the outcome's outbox item SHALL stay. A wait SHALL
-still report the submission's outcome.
-
-#### Scenario: A landing while sluice does not speak version 4
-
-- **WHEN** the versions that sluice gives as spoken do not name 4, and
-  submission 12 from worktree branch `unit-a`, submitted with no drive,
-  lands on `main`
-- **THEN** `sluice wait 12` reports its landing; the host's log names
-  `sluice_local`, #12 and version 4; `sluice_local` holds no version 4
-  event; `sluice status 12 --json` gives no `delivery`; and `sluice inbox
-  --json` in `unit-a`'s worktree gives no outcome
-
-#### Scenario: An add to a store that does not speak version 4
-
-- **WHEN** a store that speaks versions 1 to 3 is given a `v4.Delivery`
-  and its `v4.Handover` in one add
-- **THEN** the add fails naming the store and version 4, and the store
-  holds neither
