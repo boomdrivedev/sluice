@@ -1,0 +1,28 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 16,
+  "branch": "bolt/a-worktree-takes-submissions-only-from-its-submitter",
+  "head": "a8e914bcda31103f063f666e1a7bb10d0df1b4e3",
+  "from": {
+    "agent": "change/a-worktree-refuses-a-submission-from-any-but-its-named-submitter",
+    "worktree": "change/a-worktree-refuses-a-submission-from-any-but-its-named-submitter",
+    "path": "/Users/chuck/.local/share/flume/places/2db1db6f889b/change--a-worktree-refuses-a-submission-from-any-but-its-named-submitter",
+    "host": "deneb"
+  },
+  "submitted": "2026-12-09T04:29:55Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 1,
+  "state": "landed",
+  "tested": {
+    "combination": "e7dbc9878a5355b6bd5b987fbf9fe8d14f253bbc",
+    "on": "cf68047eb18728ba5c779d3f3b09a01d65a5ef15",
+    "submissions": [
+      16
+    ]
+  },
+  "result": "passed",
+  "landed_as": "35912eef3b0e59b193dff7889e3d25bd7f9eb20e",
+  "drive": "32eaa027-ca86-8bc8-aaa8-f77481c0a7c1",
+  "under_test_ms": 30000
+}

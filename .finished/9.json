@@ -1,0 +1,29 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 9,
+  "branch": "bolt/a-worktree-takes-submissions-only-from-its-submitter",
+  "head": "f4d79a9dbbcfa3261b91e5ca2b6fe657f1c8507a",
+  "from": {
+    "agent": "boomdrive-planner",
+    "worktree": "main",
+    "head": "main",
+    "host": "deneb"
+  },
+  "submitted": "2026-12-09T03:16:39Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 1,
+  "state": "landed",
+  "tested": {
+    "combination": "90c1bf077fdb10946131e555e8261ce3c7217b6f",
+    "on": "90dfa3363669773547930d074729daf6f412bd6c",
+    "submissions": [
+      9
+    ]
+  },
+  "result": "passed",
+  "landed_as": "cf68047eb18728ba5c779d3f3b09a01d65a5ef15",
+  "trace": "00-ee267f0c0169d62f90e74935ba834c4a-ada2be03862afe9f-01",
+  "drive": "32eaa027-ca86-8bc8-aaa8-f77481c0a7c1",
+  "under_test_ms": 27000
+}
