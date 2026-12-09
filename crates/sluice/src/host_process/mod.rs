@@ -42,8 +42,10 @@
 //! a process group of its own, started through weir-resident's `Children`
 //! and recorded in `host/children/`. A stop ends the children, and a run
 //! that ends so has no outcome. A hand-over starts the newer image afresh
-//! in place, with the same pid, so the children stay its own. A host
-//! process that starts ends the groups that a killed host process left.
+//! in place, with the same pid, so the children stay its own. Each
+//! `sluice exec` it runs is passed on with its client's connection, and the
+//! image started afresh follows it on (`commands`). A host process that
+//! starts ends the groups that a killed host process left.
 //!
 //! `sluice daemon` is the same process with its idle end off, on a machine that
 //! chooses to keep it running. It takes the host's place from a host process
@@ -126,6 +128,12 @@ pub const LOCK_FD_VAR: &str = "SLUICE_LOCK_FD";
 /// The variable a host process that hands over names a descriptor in, to
 /// which its successor writes once its socket answers.
 pub const READY_FD_VAR: &str = "SLUICE_READY_FD";
+
+/// The variable a host process starting afresh in place names the
+/// descriptor of a file in, which holds each `sluice exec` it passes on:
+/// the descriptor of its client's connection, kept open across the start,
+/// its request and where it had got (`commands::PassedDoc`).
+pub const EXECS_FD_VAR: &str = "SLUICE_EXECS_FD";
 
 /// How often a repository with nothing in play has its remote asked, at most,
 /// by the host process's look or a pass of its task, a watched one's among
@@ -398,6 +406,9 @@ pub(crate) struct Hosting {
     /// Connections accepted whose one request is not answered yet, which
     /// a start afresh answers before it replaces the image.
     pub unanswered: Arc<Unanswered>,
+    /// The `sluice exec`s it runs, which a start afresh passes on to the
+    /// image started afresh.
+    pub execs: Arc<commands::Execs>,
     /// What a connection asks of the host process itself: a hand-over.
     pub control: mpsc::UnboundedSender<Control>,
     /// The host process's tasks, on one tracker under one tree of stop
@@ -530,7 +541,7 @@ impl Unanswered {
 }
 
 /// A connection counted in [`Unanswered`] until it drops.
-struct Asking(Arc<Unanswered>);
+pub(crate) struct Asking(Arc<Unanswered>);
 
 impl Drop for Asking {
     fn drop(&mut self) {
@@ -653,6 +664,10 @@ pub struct Carried {
     /// The host's lock a host process started afresh in place was handed,
     /// which it holds as its last image held it.
     pub lock: Option<File>,
+    /// Each `sluice exec` its last image passed on: its client's
+    /// connection, and its request and where it had got, or why that could
+    /// not be read.
+    execs: Vec<(OwnedFd, std::result::Result<commands::PassedDoc, String>)>,
 }
 
 /// The descriptor `var` names, taken out of the environment and set to
@@ -661,7 +676,13 @@ pub struct Carried {
 fn take_fd(var: &str) -> Option<OwnedFd> {
     let named = std::env::var_os(var)?;
     std::env::remove_var(var);
-    let fd: RawFd = named.to_str()?.parse().ok()?;
+    take_raw(named.to_str()?.parse().ok()?)
+}
+
+/// The descriptor `fd`, which this process's last image or the process
+/// that started it named for it, set to close on exec again; `None` where
+/// it is not open.
+fn take_raw(fd: RawFd) -> Option<OwnedFd> {
     // SAFETY: the descriptor is this process's from its last image, or the
     // process that started it, which named it for this process alone; only
     // one that is open is taken.
@@ -683,7 +704,55 @@ pub fn take_carried() -> Carried {
         socket: take_fd(SOCKET_FD_VAR).map(std::os::unix::net::UnixListener::from),
         ready: take_fd(READY_FD_VAR).map(File::from),
         lock: take_fd(LOCK_FD_VAR).map(File::from),
+        execs: take_fd(EXECS_FD_VAR)
+            .map(|fd| take_execs(File::from(fd)))
+            .unwrap_or_default(),
     }
+}
+
+/// Each `sluice exec` the document in `file` names, as [`passed_on`] wrote
+/// it: the connection its descriptor names, taken, and its request and
+/// where it had got, or why they could not be read. A document that cannot
+/// be read takes nothing, and its connections close as this process
+/// closes what it inherited.
+fn take_execs(mut file: File) -> Vec<(OwnedFd, std::result::Result<commands::PassedDoc, String>)> {
+    let mut text = String::new();
+    if std::io::Read::read_to_string(&mut file, &mut text).is_err() {
+        return Vec::new();
+    }
+    let Ok(entries) = serde_json::from_str::<Vec<serde_json::Value>>(&text) else {
+        return Vec::new();
+    };
+    entries
+        .into_iter()
+        .filter_map(|entry| {
+            let fd = RawFd::try_from(entry.get("fd")?.as_i64()?).ok()?;
+            let connection = take_raw(fd)?;
+            let doc = serde_json::from_value(entry).map_err(|e| e.to_string());
+            Some((connection, doc))
+        })
+        .collect()
+}
+
+/// The document of the `sluice exec`s passed on, in a file of the host's
+/// folder that no path names: one entry for each, its connection's
+/// descriptor `fd` beside its request and where it had got, read from its
+/// start ([`take_execs`]).
+fn passed_on(dir: &Path, passed: &[commands::Passed]) -> Result<File> {
+    use std::io::{Seek, Write};
+    let doc: Vec<serde_json::Value> = passed
+        .iter()
+        .map(|p| {
+            let mut entry = serde_json::to_value(&p.doc)?;
+            entry["fd"] = p.connection.as_raw_fd().into();
+            Ok(entry)
+        })
+        .collect::<Result<_>>()?;
+    let mut file = tempfile::tempfile_in(dir)
+        .with_context(|| format!("a file in {} for the execs passed on", dir.display()))?;
+    file.write_all(&serde_json::to_vec(&doc)?)?;
+    file.rewind()?;
+    Ok(file)
 }
 
 /// Close each descriptor that this process inherited and keeps for no use
@@ -1152,6 +1221,7 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
         afresh,
         carried,
     } = holder;
+    let passed = carried.execs;
     let mut lock = Some(lock);
     take_log(&folder)?;
     let asked_only = asked_only_in(&successor.env);
@@ -1369,6 +1439,7 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
             room,
             connections: Arc::new(Connections::new()),
             unanswered: Arc::new(Unanswered::new()),
+            execs: Arc::new(commands::Execs::new()),
             control,
             resident,
             connected,
@@ -1435,6 +1506,11 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
                 }
             }
             Err(e) => log(&format!("sluice host: reading the index: {e:#}")),
+        }
+        // Each `sluice exec` its last image passed on is followed on from
+        // where it had got.
+        for (connection, doc) in passed {
+            commands::take_up(&hosting, connection, doc);
         }
         let listener = UnixListener::from_std(listener)
             .with_context(|| format!("serving {}", hosting.paths.socket.display()))?;
@@ -1715,14 +1791,17 @@ fn flush(telemetry: Option<&crate::telemetry::Telemetry>) {
 /// keeps its pid, so its workers stay its children, and whatever keeps it
 /// running keeps the image started afresh
 /// (`sluices-runs-end-with-its-host-process@e814b716f3b1`). Every scheduler
-/// finishes its reading and lets its worker go, and each request it took in
-/// is answered, within [`tasks::FINISH_FOR`]; its telemetry sends what it
+/// finishes its reading and lets its worker go, each request it took in
+/// is answered, and each `sluice exec` stops where it had got, its run
+/// going on, within [`tasks::FINISH_FOR`]; its telemetry sends what it
 /// holds. Then, under the start lock, it replaces its image, the start
 /// lock, its socket and the host's lock each handed to the image started
 /// afresh by its descriptor, so no other process takes the host's lock
-/// between the two images. A command that connects meanwhile waits in the
-/// socket's queue for the new image. It returns only where the start
-/// failed: its schedulers going on, and why.
+/// between the two images. Each exec's client's connection is handed so
+/// too, named in a document of where each had got, which the image
+/// started afresh follows each on from. A command that connects meanwhile
+/// waits in the socket's queue for the new image. It returns only where
+/// the start failed: its schedulers and its execs going on, and why.
 async fn start_afresh(
     hosting: &Arc<Hosting>,
     listener: &UnixListener,
@@ -1745,9 +1824,15 @@ async fn start_afresh(
     ));
     // The edge accepts no connection from here. Each request it took in
     // is answered meanwhile, from the last reading where its scheduler has
-    // stopped, so the new image cuts no command off.
+    // stopped, and each `sluice exec` stops where it had got at its next
+    // pause, so the new image cuts no command off.
+    hosting.execs.hand_over();
     let _ = tokio::time::timeout(tasks::FINISH_FOR, async {
-        tokio::join!(hosting.tasks.stop_all(), hosting.unanswered.answered())
+        tokio::join!(
+            hosting.tasks.stop_all(),
+            hosting.unanswered.answered(),
+            hosting.execs.settled()
+        )
     })
     .await;
     flush(telemetry);
@@ -1756,6 +1841,25 @@ async fn start_afresh(
     // event committed. A start that fails opens each again at its
     // next commit.
     hosting.stores.shut().await;
+    let passed = hosting.execs.passed();
+    // The execs passed on, in a file the image started afresh reads; where
+    // it cannot be written, their clients read their connections closed.
+    let execs = match passed.is_empty() {
+        true => None,
+        false => match passed_on(&hosting.paths.dir, &passed) {
+            Ok(file) => Some(file),
+            Err(e) => {
+                log(&format!(
+                    "sluice {role}: warning: it passes on no exec it runs: {e:#}"
+                ));
+                None
+            }
+        },
+    };
+    let connections: Vec<RawFd> = match &execs {
+        Some(_) => passed.iter().map(|p| p.connection.as_raw_fd()).collect(),
+        None => Vec::new(),
+    };
     let socket = listener.as_raw_fd();
     let inherit = |fd: RawFd, flag: nix::fcntl::FdFlag| {
         // SAFETY: both descriptors are this process's own, open for its
@@ -1764,11 +1868,15 @@ async fn start_afresh(
         nix::fcntl::fcntl(held, nix::fcntl::FcntlArg::F_SETFD(flag))
     };
     let held = lock.as_ref().map(|l| l.as_raw_fd());
+    let named = execs.as_ref().map(|f| f.as_raw_fd());
     let handed = || -> Result<std::process::Command> {
         inherit(start.as_raw_fd(), nix::fcntl::FdFlag::empty())?;
         inherit(socket, nix::fcntl::FdFlag::empty())?;
         if let Some(fd) = held {
             inherit(fd, nix::fcntl::FdFlag::empty())?;
+        }
+        for fd in named.iter().chain(&connections) {
+            inherit(*fd, nix::fcntl::FdFlag::empty())?;
         }
         Ok(afresh_command(
             program,
@@ -1777,6 +1885,7 @@ async fn start_afresh(
             start.as_raw_fd(),
             socket,
             held,
+            named,
         ))
     };
     let why = match handed() {
@@ -1789,6 +1898,15 @@ async fn start_afresh(
     let _ = inherit(socket, nix::fcntl::FdFlag::FD_CLOEXEC);
     if let Some(fd) = held {
         let _ = inherit(fd, nix::fcntl::FdFlag::FD_CLOEXEC);
+    }
+    for fd in named.iter().chain(&connections) {
+        let _ = inherit(*fd, nix::fcntl::FdFlag::FD_CLOEXEC);
+    }
+    drop(execs);
+    // Each exec it passed on, and each that stops where it had got from
+    // here, is followed on in place.
+    for p in passed.into_iter().chain(hosting.execs.held()) {
+        commands::take_up(hosting, p.connection, Ok(p.doc));
     }
     if lock.is_none() {
         match hosting.folder.try_lock(LOCK) {
@@ -1806,9 +1924,10 @@ async fn start_afresh(
 
 /// The image a host process starts afresh as, in place: `program`, running
 /// `role`, `daemon` or `host` as it does, with the environment `env` it
-/// started with, the start lock, the socket and the host's lock where it
-/// holds it each named by its descriptor in place of any such name
-/// `env` carried.
+/// started with, the start lock, the socket, the host's lock where it
+/// holds it and the document of the execs it passes on where it passes
+/// any each named by its descriptor in place of any such name `env`
+/// carried.
 fn afresh_command(
     program: &Path,
     role: &str,
@@ -1816,6 +1935,7 @@ fn afresh_command(
     start: RawFd,
     socket: RawFd,
     lock: Option<RawFd>,
+    execs: Option<RawFd>,
 ) -> std::process::Command {
     let mut command = std::process::Command::new(program);
     command
@@ -1824,7 +1944,7 @@ fn afresh_command(
         .envs(
             env.iter()
                 .filter(|(name, _)| {
-                    ![START_LOCK_FD_VAR, SOCKET_FD_VAR, LOCK_FD_VAR]
+                    ![START_LOCK_FD_VAR, SOCKET_FD_VAR, LOCK_FD_VAR, EXECS_FD_VAR]
                         .iter()
                         .any(|var| *name == *var)
                 })
@@ -1834,6 +1954,9 @@ fn afresh_command(
         .env(SOCKET_FD_VAR, socket.to_string());
     if let Some(fd) = lock {
         command.env(LOCK_FD_VAR, fd.to_string());
+    }
+    if let Some(fd) = execs {
+        command.env(EXECS_FD_VAR, fd.to_string());
     }
     command
 }
@@ -2565,8 +2688,7 @@ async fn answer(hosting: &Arc<Hosting>, stream: UnixStream, asking: Asking) -> R
     }
     // A session's command runs here, its output sent as it comes.
     if commands::is_command(&request) {
-        drop(asking);
-        return commands::answer(hosting, request, &mut lines, &mut writer).await;
+        return commands::answer(hosting, request, asking, lines, writer).await;
     }
     // `sluice host` makes each change.
     if changes::is_change(&request) {
@@ -3371,17 +3493,80 @@ mod tests {
         );
     }
 
+    /// The execs a start afresh passes on read back in the image started
+    /// afresh as they were written: each client's connection, taken by
+    /// its descriptor, is the same connection, and its request and where
+    /// it had got are as written; an entry that cannot be read still takes
+    /// its connection, and says why.
+    #[test]
+    fn the_execs_passed_on_read_back_with_their_connections() {
+        use std::io::{Read, Write};
+        let dir = tempfile::tempdir().unwrap();
+        let (ours, mut theirs) = std::os::unix::net::UnixStream::pair().unwrap();
+        let carried = commands::tests::carried();
+        let passed = commands::Passed {
+            connection: OwnedFd::from(ours),
+            doc: commands::PassedDoc {
+                request: commands::tests::exec_request(),
+                carried: carried.clone(),
+            },
+        };
+        let file = passed_on(dir.path(), std::slice::from_ref(&passed)).unwrap();
+        assert_eq!(
+            std::fs::read_dir(dir.path()).unwrap().count(),
+            0,
+            "no path names it"
+        );
+        // The image started afresh owns the connection by its number.
+        std::mem::forget(passed.connection);
+        let mut execs = take_execs(file);
+        assert_eq!(execs.len(), 1);
+        let (connection, doc) = execs.remove(0);
+        assert_eq!(doc.expect("read").carried, carried);
+        let mut taken = std::os::unix::net::UnixStream::from(connection);
+        taken.write_all(b"after\n").unwrap();
+        let mut got = [0u8; 6];
+        theirs.read_exact(&mut got).unwrap();
+        assert_eq!(&got, b"after\n");
+
+        let (unread, _theirs) = std::os::unix::net::UnixStream::pair().unwrap();
+        let fd = unread.as_raw_fd();
+        std::mem::forget(unread);
+        let mut file = tempfile::tempfile_in(dir.path()).unwrap();
+        std::io::Write::write_all(
+            &mut file,
+            serde_json::json!([{"fd": fd, "request": {"ask": "unknown"}}])
+                .to_string()
+                .as_bytes(),
+        )
+        .unwrap();
+        std::io::Seek::rewind(&mut file).unwrap();
+        let execs = take_execs(file);
+        assert_eq!(execs.len(), 1, "its connection taken");
+        assert!(execs[0].1.is_err(), "and why it cannot be read");
+    }
+
     /// A host process starts afresh in place as the executable named,
     /// running its own role, with the environment it started with, and
-    /// hands the image its start lock, its socket and the host's lock by
-    /// their descriptors, in place of any it was handed itself.
+    /// hands the image its start lock, its socket, the host's lock and the
+    /// document of the execs it passes on by their descriptors, in place of
+    /// any it was handed itself.
     #[test]
     fn a_start_afresh_runs_its_role_with_its_descriptors() {
         let env = vec![
             (OsString::from("XDG_STATE_HOME"), OsString::from("/s")),
             (OsString::from(SOCKET_FD_VAR), OsString::from("99")),
+            (OsString::from(EXECS_FD_VAR), OsString::from("98")),
         ];
-        let command = afresh_command(Path::new("/opt/sluice-new"), "daemon", &env, 3, 4, Some(5));
+        let command = afresh_command(
+            Path::new("/opt/sluice-new"),
+            "daemon",
+            &env,
+            3,
+            4,
+            Some(5),
+            Some(6),
+        );
         assert_eq!(command.get_program(), "/opt/sluice-new");
         assert_eq!(command.get_args().collect::<Vec<_>>(), ["daemon"]);
         let envs: std::collections::BTreeMap<_, _> = command
@@ -3396,11 +3581,14 @@ mod tests {
                 set(START_LOCK_FD_VAR, "3"),
                 set(SOCKET_FD_VAR, "4"),
                 set(LOCK_FD_VAR, "5"),
+                set(EXECS_FD_VAR, "6"),
             ])
         );
-        let host = afresh_command(Path::new("/opt/sluice-new"), "host", &env, 3, 4, None);
+        let host = afresh_command(Path::new("/opt/sluice-new"), "host", &env, 3, 4, None, None);
         assert_eq!(host.get_args().collect::<Vec<_>>(), ["host"]);
-        assert!(host.get_envs().all(|(k, _)| k != LOCK_FD_VAR));
+        assert!(host
+            .get_envs()
+            .all(|(k, _)| k != LOCK_FD_VAR && k != EXECS_FD_VAR));
     }
 
     /// A host process that is no daemon ends a moment after it became idle,

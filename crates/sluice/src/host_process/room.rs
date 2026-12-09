@@ -81,8 +81,10 @@ impl Why {
 }
 
 /// The reasons a waiting `sluice exec` or `sluice preview` has said: each
-/// once, whatever order the host process answers them in.
-#[derive(Debug, Default)]
+/// once, whatever order the host process answers them in, and across a
+/// hand-over that passes the wait on.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
 pub struct Told(Vec<Why>);
 
 impl Told {

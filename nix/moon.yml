@@ -3,7 +3,9 @@ $schema: 'https://moonrepo.dev/schemas/project.json'
 # The flake: flake.nix and flake.lock at the root, everything else of it
 # under nix/. Each check is one task, in the fast tier, run from the
 # workspace root by the tools devenv.nix pins
-# (`tools-at-their-pinned-versions`). Its format is root:format's, whose
+# (`tools-at-their-pinned-versions`). None but build builds: the type check
+# and the test evaluate against a dummy store, offline and read-only, in
+# the gate's sandbox with no network and no nix daemon. Its format is root:format's, whose
 # nixfmt and deadnix read its .nix files and whose shellcheck and shfmt read
 # its .sh files.
 language: 'nix'
@@ -15,8 +17,11 @@ tasks:
     inputs: ['/flake.nix', '/flake.lock', '/nix/**/*', '/devenv.nix', '/devenv.lock']
     tags: [check-fast, check-static]
     options: {runFromWorkspaceRoot: true}
-  # Every system's package evaluates, and each module in a system of its
-  # platform, against no store.
+  # Every system's package evaluates, each module in a system of its
+  # platform, and each git crate's hash in nix/git-crates.nix is its tree's
+  # at the revision Cargo.lock names, as the devenv shell fetched it
+  # (SLUICE_GIT_TREES), against no store. The gate runs nothing else of
+  # the flake, so a hash a weir bump left behind fails here.
   typecheck:
     command: 'sh nix/check.sh typecheck'
     inputs: ['/flake.nix', '/flake.lock', '/nix/**/*', '/devenv.nix', '/devenv.lock', '/Cargo.toml', '/Cargo.lock', '/.prototools', '/crates/**/*']
@@ -33,3 +38,10 @@ tasks:
     inputs: ['/flake.nix', '/flake.lock', '/nix/**/*', '/devenv.nix', '/devenv.lock', '/Cargo.toml', '/Cargo.lock', '/.prototools']
     tags: [check-fast]
     options: {runFromWorkspaceRoot: true}
+  # In no tier: the package built for the host's system, which needs the
+  # nix daemon and the network the gate's sandbox denies, as Flume's
+  # nix:build. Its source is the whole tree. nix keeps the build, so a tree
+  # that built before builds again at once, and moon caches none of it.
+  build:
+    command: 'nix --extra-experimental-features "nix-command flakes" build --no-link --print-build-logs .#default'
+    options: {runFromWorkspaceRoot: true, cache: false}
