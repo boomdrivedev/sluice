@@ -281,6 +281,7 @@ pub fn session_request(cli: &Cli, folder: &Path) -> Option<crate::host_process::
             worktree,
             json,
             release,
+            ..
         }) => Request::Exec {
             folder: folder.to_path_buf(),
             caller,

@@ -5,13 +5,14 @@
 
 use std::any::Any;
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::Result;
+use serde::{Deserialize, Serialize};
 use sluice_core::overview::OrderFrom;
 use sluice_core::release::{ReleaseOutcome, Releasing};
 use sluice_core::session::{
-    path_of, Abandoned, Recorded, SessionPlan, SessionRefusal, SessionStart, SessionWork,
+    path_of, Abandoned, Finished, Recorded, SessionPlan, SessionRefusal, SessionStart, SessionWork,
 };
 use sluice_core::{Clock, Forecast, Sluice};
 use sluice_seams::{
@@ -309,9 +310,126 @@ fn spans(tests: &dyn sluice_seams::Tests, run: &RunHandle, branch: &str, report:
     telemetry::checks(&span, &checks);
 }
 
+/// Where a `sluice exec` that `sluice host` runs had got when the host
+/// process handed over: what the next host process needs to follow its
+/// run on from there, as the run passes to it
+/// (`sluices-runs-end-with-its-host-process@8c04415934c9`). The image that
+/// hands over writes it and the next one, of a newer sluice, reads it, so
+/// a field added later is read with its default.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Carried {
+    /// The worktree, as its canonical path.
+    pub worktree: String,
+    /// The branch's revision whose policy the run is held to.
+    pub base: Rev,
+    /// The worktree as it was when the command began, which what the run
+    /// records is read against.
+    pub session: Session,
+    /// What the run runs: the checks or the command, or the replays the
+    /// first run left unproven, run again.
+    pub work: SessionWork,
+    /// Where the worktree's own changes are read from.
+    #[serde(default)]
+    pub since: Option<Rev>,
+    /// What the forecast said, as the JSON document gives it.
+    #[serde(default)]
+    pub forecast: Option<serde_json::Value>,
+    /// The first run, finished, where `work` runs its replays again.
+    #[serde(default)]
+    pub first: Option<FirstRun>,
+    /// Where it is: waiting for room, or following its run.
+    pub at: At,
+}
+
+/// A session's first run, finished, whose replays run again: its place
+/// and run, which its end is told by, and what it left.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FirstRun {
+    pub place: Place,
+    pub run: RunHandle,
+    pub finished: Finished,
+}
+
+/// Where a `sluice exec` is.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum At {
+    /// Waiting for room in the host's bound, having said why.
+    Waiting {
+        told: crate::host_process::room::Told,
+    },
+    /// Following its run.
+    Running(Following),
+}
+
+/// A run being followed: its place and run, how much of its output its
+/// client has been sent, and its tasks as last kept on its record.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Following {
+    pub place: Place,
+    pub run: RunHandle,
+    /// The bytes of the run's output sent so far.
+    #[serde(default)]
+    pub shown: usize,
+    /// Under `--json`, the output's line not yet ended, held until it is.
+    #[serde(default)]
+    pub held: String,
+    #[serde(default)]
+    pub tasks: Vec<TaskProgress>,
+}
+
+impl Following {
+    fn of(place: Place, run: RunHandle) -> Following {
+        Following {
+            place,
+            run,
+            shown: 0,
+            held: String::new(),
+            tasks: Vec::new(),
+        }
+    }
+}
+
+/// The error a `sluice exec` ends with where the host process that runs
+/// it hands over at one of its pauses: where it had got, which the next
+/// host process follows on from. Nothing of its run ends.
+#[derive(Debug)]
+pub struct HandedOver(pub Box<Carried>);
+
+impl std::fmt::Display for HandedOver {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "the host process hands over, and passes on the run of {}",
+            self.0.worktree
+        )
+    }
+}
+
+impl std::error::Error for HandedOver {}
+
+/// How a run's start went.
+enum Started {
+    Run(Place, RunHandle),
+    /// Ctrl-C gave the room or the wait back, nothing started.
+    Stopped,
+    /// The host process hands over: nothing started.
+    HandedOver,
+}
+
 impl Exec<'_> {
-    pub fn run(&self, s: &Sluice<'_>, out: &mut dyn Write) -> Result<i32> {
-        let code = self.exec(s, out)?;
+    /// The command, or where `carried` names one, the run a host process
+    /// that handed over passed on, followed on from where it had got.
+    pub fn run(
+        &self,
+        s: &Sluice<'_>,
+        carried: Option<Carried>,
+        out: &mut dyn Write,
+    ) -> Result<i32> {
+        let code = match carried {
+            None => self.exec(s, out)?,
+            Some(carried) => self.resume(s, carried, out)?,
+        };
         if self.release && code != CONFLICT {
             release(s, self.host, &self.worktree, false, self.json, out)?;
         }
@@ -393,85 +511,87 @@ impl Exec<'_> {
             SessionWork::Checks { since, .. } => since.clone(),
             SessionWork::Command(_) | SessionWork::Again(_) => None,
         };
+        self.carry_on(
+            s,
+            out,
+            &plan,
+            Carried {
+                worktree,
+                base: plan.base.clone(),
+                session,
+                work,
+                since,
+                forecast,
+                first: None,
+                at: At::Waiting {
+                    told: Default::default(),
+                },
+            },
+        )
+    }
 
-        let mut told = crate::host_process::room::Told::default();
-        let Some((place, run)) =
-            self.start(s, out, &plan, &worktree, &session, &work, &mut told)?
-        else {
-            say(out, json, "stopped: nothing ran")?;
-            return Ok(STOPPED);
+    /// The run a host process that handed over passed on, followed on from
+    /// where it had got, held to the plan of the branch's revision it
+    /// started under.
+    fn resume(&self, s: &Sluice<'_>, carried: Carried, out: &mut dyn Write) -> Result<i32> {
+        let plan = match s.session_plan_at(&self.branch, carried.base.clone())? {
+            Ok(plan) => plan,
+            Err(_) => anyhow::bail!(
+                "{} at {} names no policy for its run, which the host process took in a \
+                 hand-over",
+                self.branch,
+                carried.base.short()
+            ),
         };
-        let ports: Vec<(&String, &String)> = place
-            .env
-            .iter()
-            .filter(|(k, _)| k.starts_with("SLUICE_PORT_"))
-            .collect();
-        if !ports.is_empty() {
-            let p: Vec<String> = ports.iter().map(|(k, v)| format!("{k}={v}")).collect();
-            say(out, json, &format!("ports: {}", p.join(" ")))?;
-        }
-        let report = match self.follow(s, out, &worktree, &session, &place, &run, &work)? {
-            Followed::Finished(r) => r,
-            Followed::Stopped => {
-                say(out, json, "stopped: the run was ended; nothing recorded")?;
-                return Ok(STOPPED);
-            }
-            Followed::Lost => {
-                self.finish(
-                    out,
-                    None,
-                    &[],
-                    false,
-                    None,
-                    &place.env,
-                    since.as_ref(),
-                    forecast.as_ref(),
-                    FAILED,
-                )?;
-                return Ok(FAILED);
-            }
-        };
+        self.carry_on(s, out, &plan, carried)
+    }
 
-        // Recorded only when the worktree holds exactly its
-        // head (`a-session-run-is-recorded-only-when-its-worktree-holds-exactly-its-head`),
-        // and only a run of the checks; never a run that hit its time
-        // limit. Told as the core read it: a check that did not pass, after
-        // which the host lost what the run asked of it, is told as not run.
-        let started = SessionStart {
-            place: place.clone(),
-            run: run.clone(),
-        };
-        let mut finished =
-            s.finish_session(&plan, &session, &started, command.is_some(), &report)?;
-        // A replay no pass the gate counts proved runs again, here, with no
-        // replay, waiting for room as the first run did
-        // (`a-replay-counts-only-through-a-trusted-pass-for-its-key`); the
-        // two runs are told as one.
-        if !finished.unproven.is_empty() {
-            unkept(
-                finished
-                    .unkept
-                    .take()
-                    .map_or(Ok(()), |e| Err(anyhow::anyhow!(e))),
-            );
-            let again =
-                SessionWork::Again(finished.unproven.iter().map(|u| u.task.clone()).collect());
-            say(out, json, &opening(&again, &self.branch, &plan.base))?;
-            let mut told = crate::host_process::room::Told::default();
-            let Some((place, run)) =
-                self.start(s, out, &plan, &worktree, &session, &again, &mut told)?
-            else {
-                say(out, json, "stopped: the replays were not run again")?;
-                return Ok(STOPPED);
+    /// The run of `c.work`, from where `c` says it is: room asked for, the
+    /// run followed, and what it finished with recorded, the replays it
+    /// left unproven run again. Where the host process hands over at a
+    /// pause, it ends with [`HandedOver`], where it had got.
+    fn carry_on(
+        &self,
+        s: &Sluice<'_>,
+        out: &mut dyn Write,
+        plan: &SessionPlan,
+        mut c: Carried,
+    ) -> Result<i32> {
+        let json = self.json;
+        let command = !self.command.is_empty();
+        loop {
+            let again = c.first.is_some();
+            let mut following = match &mut c.at {
+                At::Running(following) => following.clone(),
+                At::Waiting { told } => {
+                    match self.start(s, out, plan, &c.worktree, &c.session, &c.work, told)? {
+                        Started::Run(place, run) => {
+                            if !again {
+                                self.ports(out, &place)?;
+                            }
+                            Following::of(place, run)
+                        }
+                        Started::Stopped => {
+                            let words = match again {
+                                false => "stopped: nothing ran",
+                                true => "stopped: the replays were not run again",
+                            };
+                            say(out, json, words)?;
+                            return Ok(STOPPED);
+                        }
+                        Started::HandedOver => return Err(HandedOver(Box::new(c)).into()),
+                    }
+                }
             };
-            let report = match self.follow(s, out, &worktree, &session, &place, &run, &again)? {
+            let followed = self.follow(s, out, &c.worktree, &c.session, &c.work, &mut following)?;
+            let report = match followed {
                 Followed::Finished(r) => r,
                 Followed::Stopped => {
-                    say(
-                        out,
-                        json,
-                        "stopped: the run again was ended; nothing of it recorded",
-                    )?;
+                    let words = match again {
+                        false => "stopped: the run was ended; nothing recorded",
+                        true => "stopped: the run again was ended; nothing of it recorded",
+                    };
+                    say(out, json, words)?;
                     return Ok(STOPPED);
                 }
                 Followed::Lost => {
@@ -481,31 +601,105 @@ impl Exec<'_> {
                         &[],
                         false,
                         None,
-                        &place.env,
-                        since.as_ref(),
-                        forecast.as_ref(),
+                        &following.place.env,
+                        c.since.as_ref(),
+                        c.forecast.as_ref(),
                         FAILED,
                     )?;
                     return Ok(FAILED);
                 }
+                Followed::HandedOver => {
+                    c.at = At::Running(following);
+                    return Err(HandedOver(Box::new(c)).into());
+                }
             };
-            finished = s.finish_again(
-                &plan,
-                &session,
-                &SessionStart { place, run },
-                &report,
-                &finished,
-            )?;
+            // Recorded only when the worktree holds exactly its
+            // head (`a-session-run-is-recorded-only-when-its-worktree-holds-exactly-its-head`),
+            // and only a run of the checks; never a run that hit its time
+            // limit. Told as the core read it: a check that did not pass, after
+            // which the host lost what the run asked of it, is told as not run.
+            let started = SessionStart {
+                place: following.place.clone(),
+                run: following.run.clone(),
+            };
+            let (place, run, finished) = match c.first.take() {
+                None => {
+                    let mut finished =
+                        s.finish_session(plan, &c.session, &started, command, &report)?;
+                    // A replay no pass the gate counts proved runs again, here,
+                    // with no replay, waiting for room as the first run did
+                    // (`a-replay-counts-only-through-a-trusted-pass-for-its-key`);
+                    // the two runs are told as one.
+                    if !finished.unproven.is_empty() {
+                        unkept(
+                            finished
+                                .unkept
+                                .take()
+                                .map_or(Ok(()), |e| Err(anyhow::anyhow!(e))),
+                        );
+                        let again = SessionWork::Again(
+                            finished.unproven.iter().map(|u| u.task.clone()).collect(),
+                        );
+                        say(out, json, &opening(&again, &self.branch, &plan.base))?;
+                        c.work = again;
+                        c.first = Some(FirstRun {
+                            place: following.place,
+                            run: following.run,
+                            finished,
+                        });
+                        c.at = At::Waiting {
+                            told: Default::default(),
+                        };
+                        continue;
+                    }
+                    (following.place, following.run, finished)
+                }
+                Some(first) => {
+                    let finished =
+                        s.finish_again(plan, &c.session, &started, &report, &first.finished)?;
+                    (first.place, first.run, finished)
+                }
+            };
+            return self.conclude(s, out, &c, &place, &run, finished);
         }
+    }
+
+    /// The ports a run's place holds, said once it starts.
+    fn ports(&self, out: &mut dyn Write, place: &Place) -> Result<()> {
+        let ports: Vec<String> = place
+            .env
+            .iter()
+            .filter(|(k, _)| k.starts_with("SLUICE_PORT_"))
+            .map(|(k, v)| format!("{k}={v}"))
+            .collect();
+        if !ports.is_empty() {
+            say(out, self.json, &format!("ports: {}", ports.join(" ")))?;
+        }
+        Ok(())
+    }
+
+    /// What a finished run is told with, by its first run, `place` and
+    /// `run`: its summary, what it recorded, and its exit.
+    fn conclude(
+        &self,
+        s: &Sluice<'_>,
+        out: &mut dyn Write,
+        c: &Carried,
+        place: &Place,
+        run: &RunHandle,
+        finished: Finished,
+    ) -> Result<i32> {
+        let json = self.json;
+        let command = !self.command.is_empty();
         let report = finished.report;
         // Told before the place can be released, while the runner's records
         // in it stand.
-        spans(seams.tests, &run, &self.branch, &report);
-        self.summary(out, &report, command.is_some())?;
+        spans(s.seams().tests, run, &self.branch, &report);
+        self.summary(out, &report, command)?;
         unkept(finished.unkept.map_or(Ok(()), |e| Err(anyhow::anyhow!(e))));
         let recorded = match finished.recorded {
             Recorded::Written(n) => {
-                let head = session.head.short();
+                let head = c.session.head.short();
                 let text = match n {
                     0 => format!("recorded already under their keys for {head}"),
                     1 => format!("recorded 1 result under its key for {head}"),
@@ -522,21 +716,21 @@ impl Exec<'_> {
                 say(
                     out,
                     json,
-                    &changed_text(&session.head, moved_to.as_ref(), &paths),
+                    &changed_text(&c.session.head, moved_to.as_ref(), &paths),
                 )?;
                 false
             }
             Recorded::Nothing => false,
         };
-        let code = match &command {
-            Some(_) => self
+        let code = match command {
+            true => self
                 .host
-                .run_dir(&run)
+                .run_dir(run)
                 .and_then(|d| crate::runs::ended(&d).ok().flatten())
                 .and_then(|e| (!e.timed_out).then_some(e.exit).flatten())
                 .unwrap_or(if passed(&report) { LANDED } else { FAILED }),
-            None if passed(&report) => LANDED,
-            None => FAILED,
+            false if passed(&report) => LANDED,
+            false => FAILED,
         };
         let missing = report.missing.clone();
         self.finish(
@@ -546,8 +740,8 @@ impl Exec<'_> {
             recorded,
             Some(report.timed_out),
             &place.env,
-            since.as_ref(),
-            forecast.as_ref(),
+            c.since.as_ref(),
+            c.forecast.as_ref(),
             code,
         )?;
         Ok(code)
@@ -556,8 +750,9 @@ impl Exec<'_> {
     /// Room for a run of `work` asked of the host process, which holds the
     /// host's bound for every repository, waiting in its order while it
     /// says why; a start refused at the bound asks again. The run is
-    /// started and kept on the host's records of its session runs. `None`
-    /// where Ctrl-C gave the room or the wait back, nothing started.
+    /// started and kept on the host's records of its session runs. Nothing
+    /// starts where Ctrl-C gave the room or the wait back, or where the
+    /// host process hands over.
     #[allow(clippy::too_many_arguments)]
     fn start(
         &self,
@@ -568,7 +763,7 @@ impl Exec<'_> {
         session: &Session,
         work: &SessionWork,
         told: &mut crate::host_process::room::Told,
-    ) -> Result<Option<(Place, RunHandle)>> {
+    ) -> Result<Started> {
         let json = self.json;
         let here = crate::host_process::Here {
             s,
@@ -593,8 +788,11 @@ impl Exec<'_> {
                     }
                     None => {}
                 }
+                if self.pause.handing_over() {
+                    return Ok(Started::HandedOver);
+                }
                 if !self.pause.pause() {
-                    return Ok(None);
+                    return Ok(Started::Stopped);
                 }
             };
             drop(holding);
@@ -619,14 +817,17 @@ impl Exec<'_> {
                             tasks: Vec::new(),
                         },
                     )?;
-                    return Ok(Some((place, run)));
+                    return Ok(Started::Run(place, run));
                 }
                 Err(e) if e.downcast_ref::<AtBound>().is_some() => {
                     if let Some(words) = told.first(crate::host_process::room::Why::AtBound) {
                         say(out, json, words)?;
                     }
+                    if self.pause.handing_over() {
+                        return Ok(Started::HandedOver);
+                    }
                     if !self.pause.pause() {
-                        return Ok(None);
+                        return Ok(Started::Stopped);
                     }
                 }
                 Err(e) => return Err(e),
@@ -634,72 +835,53 @@ impl Exec<'_> {
         }
     }
 
-    /// A started run followed to its end: its output as it comes and its
-    /// tasks as they go, kept on its record. Ctrl-C ends it, and a run
-    /// ended so, or lost, is left on the worktree as it ended.
-    #[allow(clippy::too_many_arguments)]
+    /// A started run followed to its end, from where `following` says it
+    /// got: its output as it comes and its tasks as they go, kept on its
+    /// record and in `following`. Ctrl-C ends it, and a run ended so, or
+    /// lost, is left on the worktree as it ended. Where the host process
+    /// hands over, it stops following at its next pause, its output sent
+    /// so far, and the run goes on.
     fn follow(
         &self,
         s: &Sluice<'_>,
         out: &mut dyn Write,
         worktree: &str,
         session: &Session,
-        place: &Place,
-        run: &RunHandle,
         work: &SessionWork,
+        following: &mut Following,
     ) -> Result<Followed> {
         let json = self.json;
         let seams = s.seams();
         let command = work.command().is_some();
-        let log = self.host.run_dir(run).map(|d| d.join("out.log"));
-        let mut shown = 0usize;
-        // Under `--json`, the log's lines go to stderr as sluice says a
-        // line there, a line not yet ended held until it is.
-        let mut held = String::new();
-        let mut show = |out: &mut dyn Write, last: bool| -> Result<()> {
-            let bytes = log.as_ref().and_then(|l| std::fs::read(l).ok());
-            if let Some(bytes) = bytes.filter(|b| b.len() > shown) {
-                let text = String::from_utf8_lossy(&bytes[shown..]).into_owned();
-                shown = bytes.len();
-                match json {
-                    true => held.push_str(&text),
-                    false => {
-                        out.write_all(text.as_bytes())?;
-                        out.flush()?;
-                    }
-                }
-            }
-            if json {
-                while let Some(at) = held.find('\n') {
-                    telemetry::say(&held[..at]);
-                    held.drain(..=at);
-                }
-                if last && !held.is_empty() {
-                    telemetry::say(&std::mem::take(&mut held));
-                }
-            }
-            Ok(())
-        };
-        let mut kept: Vec<TaskProgress> = Vec::new();
+        let run = following.run.clone();
+        let log = self.host.run_dir(&run).map(|d| d.join("out.log"));
         let progress = loop {
-            let p = seams.tests.progress(run)?;
+            let p = seams.tests.progress(&run)?;
             let ended = !matches!(p, Progress::Running);
-            show(out, ended)?;
+            show(out, json, log.as_deref(), following, ended)?;
             if ended {
                 break p;
             }
             // Where its tasks have got, kept on its record for a person to
             // read. They decide nothing, so one that cannot be read or kept
             // is passed over.
-            if let Ok(tasks) = seams.tests.tasks(run) {
-                if tasks != kept && self.host.session_tasks(worktree, &tasks).is_ok() {
-                    kept = tasks;
+            if let Ok(tasks) = seams.tests.tasks(&run) {
+                if tasks != following.tasks && self.host.session_tasks(worktree, &tasks).is_ok() {
+                    following.tasks = tasks;
                 }
             }
+            if self.pause.handing_over() {
+                return Ok(Followed::HandedOver);
+            }
             if !self.pause.pause() {
-                self.host.end_run(run)?;
+                self.host.end_run(&run)?;
                 self.host.end_session(worktree)?;
-                unkept(s.session_ended(&place.name, &session.head, command, RunOutcome::Stopped));
+                unkept(s.session_ended(
+                    &following.place.name,
+                    &session.head,
+                    command,
+                    RunOutcome::Stopped,
+                ));
                 return Ok(Followed::Stopped);
             }
         };
@@ -707,7 +889,12 @@ impl Exec<'_> {
         match progress {
             Progress::Finished(r) => Ok(Followed::Finished(r)),
             _ => {
-                unkept(s.session_ended(&place.name, &session.head, command, RunOutcome::Lost));
+                unkept(s.session_ended(
+                    &following.place.name,
+                    &session.head,
+                    command,
+                    RunOutcome::Lost,
+                ));
                 say(
                     out,
                     json,
@@ -1082,6 +1269,42 @@ enum Followed {
     Stopped,
     /// Its supervisor stopped before it reported, as said.
     Lost,
+    /// The host process hands over, and the run goes on.
+    HandedOver,
+}
+
+/// The run's output its client has not been sent yet, from its log, sent:
+/// as it comes, or under `--json` as sluice says a line on stderr, a line
+/// not yet ended held in `following` until it is, or until the `last` look.
+fn show(
+    out: &mut dyn Write,
+    json: bool,
+    log: Option<&Path>,
+    following: &mut Following,
+    last: bool,
+) -> Result<()> {
+    let bytes = log.and_then(|l| std::fs::read(l).ok());
+    if let Some(bytes) = bytes.filter(|b| b.len() > following.shown) {
+        let text = String::from_utf8_lossy(&bytes[following.shown..]).into_owned();
+        following.shown = bytes.len();
+        match json {
+            true => following.held.push_str(&text),
+            false => {
+                out.write_all(text.as_bytes())?;
+                out.flush()?;
+            }
+        }
+    }
+    if json {
+        while let Some(at) = following.held.find('\n') {
+            telemetry::say(&following.held[..at]);
+            following.held.drain(..=at);
+        }
+        if last && !following.held.is_empty() {
+            telemetry::say(&std::mem::take(&mut following.held));
+        }
+    }
+    Ok(())
 }
 
 /// What a run says it runs, first: a command, the replays it runs again,
