@@ -1,0 +1,4 @@
+{"format": "weir-delivery/1", "key": "11:landed", "readers": ["change/every-host-records-each-worktrees-claim"], "message": "[sluice] #11 landed on bolt/sluice-records-each-worktrees-claim as a8abc87.", "recorded_at": "2026-12-09T23:45:39Z", "expires_at": "2026-12-16T23:45:39Z"}
+{"format": "weir-handover/1", "key": "11:landed", "reader": "change/every-host-records-each-worktrees-claim", "by": "inbox", "at": "2026-12-09T23:46:04Z"}
+{"format": "weir-confirmation/1", "key": "11:landed", "reader": "change/every-host-records-each-worktrees-claim", "at": "2026-12-09T23:46:15Z"}
+{"format": "weir-known/1", "reader": "change/every-host-records-each-worktrees-claim", "known_at": "2026-12-09T23:46:15Z"}

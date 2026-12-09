@@ -1,0 +1,23 @@
+{
+  "schema": "sluice/branch@1",
+  "branch": "bolt/sluice-records-each-worktrees-claim",
+  "log": "sluice/log@1",
+  "base": "a8abc878ebf85d5f3af2ef722deb3b309f9916c5",
+  "verified": true,
+  "covered_by": {
+    "at": "a8abc878ebf85d5f3af2ef722deb3b309f9916c5",
+    "result": "passed",
+    "ran": 3,
+    "replayed": 5
+  },
+  "window": 4,
+  "next_place": 3,
+  "next_candidate": 2,
+  "candidates": [],
+  "landing": null,
+  "release": [],
+  "outbox": [],
+  "lead": "deneb",
+  "landed": "a8abc878ebf85d5f3af2ef722deb3b309f9916c5",
+  "kept": "2026-12-09T23:46:15Z"
+}

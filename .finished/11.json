@@ -1,0 +1,28 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 11,
+  "branch": "bolt/sluice-records-each-worktrees-claim",
+  "head": "7d4e50bd084f61f2eed5ebab6f779a308ac9d40a",
+  "from": {
+    "agent": "change/every-host-records-each-worktrees-claim",
+    "worktree": "change/every-host-records-each-worktrees-claim",
+    "path": "/Users/chuck/.local/share/flume/places/2db1db6f889b/change--every-host-records-each-worktrees-claim",
+    "host": "deneb"
+  },
+  "submitted": "2026-12-09T23:43:24Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 1,
+  "state": "landed",
+  "tested": {
+    "combination": "8aaf4e9ad6b930f9375a7e797450173b9b2f98c8",
+    "on": "e1142f9ec2a2d6df499581e375b2d376737adc45",
+    "submissions": [
+      11
+    ]
+  },
+  "result": "passed",
+  "landed_as": "a8abc878ebf85d5f3af2ef722deb3b309f9916c5",
+  "drive": "32eaa027-ca86-8bc8-aaa8-f77481c0a7c1",
+  "under_test_ms": 114000
+}
