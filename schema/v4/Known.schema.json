@@ -1,0 +1,36 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "A known name",
+  "description": "A name a reader has confirmed under, and when it first did, in weir's form weir-known/1.",
+  "x-permission": "sluice.deliver",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["format", "reader", "known_at"],
+  "properties": {
+    "format": {
+      "description": "The form of the event, weir-known/1.",
+      "type": "string",
+      "const": "weir-known/1"
+    },
+    "reader": {
+      "description": "The name.",
+      "$ref": "shared.schema.json#/$defs/reader"
+    },
+    "known_at": {
+      "description": "When a reader first confirmed under it.",
+      "$ref": "shared.schema.json#/$defs/time"
+    }
+  },
+  "examples": [
+    {
+      "format": "weir-known/1",
+      "reader": "o/r:unit-a",
+      "known_at": "2026-12-08T10:05:00Z"
+    },
+    {
+      "format": "weir-known/1",
+      "reader": "shop:pull/41",
+      "known_at": "2026-12-08T10:02:45+01:00"
+    }
+  ]
+}

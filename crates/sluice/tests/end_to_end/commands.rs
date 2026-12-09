@@ -1922,7 +1922,7 @@ mod reads {
         "[tests]\nrunner = \"command\"\ncommand = \"true\"\n\n[branches.main]\ntimeout = \"1m\"\n";
 
     /// Each read of a person or a session, as its command line gives it.
-    const READS: [&[&str]; 14] = [
+    const READS: [&[&str]; 15] = [
         &[],
         &["status"],
         &["status", "main", "--json"],
@@ -1934,6 +1934,7 @@ mod reads {
         &["submit", "main", "--status"],
         &["inbox"],
         &["outcomes", "--json"],
+        &["outcomes", "--drive", "local", "--json"],
         &["protect", "--list", "--json"],
         &["forge", "check", "main"],
         &["pool", "check", "main"],

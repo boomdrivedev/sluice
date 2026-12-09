@@ -297,8 +297,10 @@ fn cli_of(request: Request) -> Option<Cli> {
             false,
             ".".to_string(),
         ),
-        Request::Outcomes { after, json, .. } => (
-            Some(Command::Outcomes { after, json }),
+        Request::Outcomes {
+            drive, after, json, ..
+        } => (
+            Some(Command::Outcomes { drive, after, json }),
             false,
             ".".to_string(),
         ),

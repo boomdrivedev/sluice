@@ -23,15 +23,9 @@ readable with plain tools whether or not sluice is running.
                        a submission still in the queue, or blamed or conflicting
     .finished/12.json  a submission landed or withdrawn, moved here unchanged
                        once nothing still waits on it
-    .finished/deliveries.jsonl
-                       each finished submission's outcome, moved here with its
-                       hand-overs, in number order
     finished.jsonl     one line for each submission in .finished/: its id,
                        state and worktree
     log.jsonl          every submission, test run, result, blame and landing, in order
-    deliveries.jsonl   each live submission's outcome, numbered in the branch's
-                       feed, its hand-overs, and each reader's position, in the
-                       order added
     lock               held by a round of this branch
   .logs/feature/concurrent-units/<candidate>/<task>.log
                        what each failed test printed, for the last 20 failed combinations
@@ -152,8 +146,9 @@ every repository on the host and never pushed:
   host/stores/sluice_<drive>/
                        each drive's store: what the host process wrote to
                        each branch's log for the submissions of that drive,
-                       every repository's, kept by the host process alone;
-                       sluice_local for the submissions that name no drive
+                       and each of their outcomes owed, every repository's,
+                       kept by the host process alone; sluice_local for the
+                       submissions that name no drive
   ports/.lock          held while a port is held or let go
   ports/held/<port>    a port a checkout holds, naming the checkout's record
   running/.lock        held while a run is counted against the bound
@@ -291,6 +286,20 @@ repository and the preview's id, which sluice gives the preview when it
 makes it. No event holds the preview's checkout, its ports or what its
 command printed.
 
+Each outcome of a submission from a worktree or a pull request is an
+event of the store of its submission's drive, numbered by its place in
+that store's order. The schema's version 4 holds an outcome's four
+events. `v4.Delivery` is the outcome. Its key names the repository, the
+branch, the submission and the outcome, `acme/app:main:12:landed`, since
+one store holds every repository's and every branch's outcomes, and a
+submission's number is its branch's. Its reader names the repository
+and the work, `acme/app:cards` or `acme/app:pull/41`. Each hand-over is
+a `v4.Handover`, each confirmation a `v4.Confirmation`, and a name the
+first time anything is confirmed under it a `v4.Known`. What sluice
+prints keeps the key `12:landed` and the work alone
+([outcomes owed](#outcomes-owed)). `host/log` says where each hand-over
+reached and who confirmed each outcome; the store holds neither.
+
 The store holds nothing else: no path on the host, no session, no task's
 output and no file of the repository.
 
@@ -332,12 +341,14 @@ made for an ask has the ask's id, so its start, its up and its end are
 the version 2 events above. An ask stopped before its preview started
 has an end and no start.
 
-Every reader still reads the branch's state, and each round still
-decides from it. A write to the store that fails leaves the branch's
-write standing, and the host process says so in `host/log`, naming the
-store and the branch; for a preview's event, it leaves the preview as it
-is, and names the store and the preview. Removing `host/stores/` loses
-nothing sluice reads.
+Every reader still reads a branch's queue from the branch's state, and
+each round still decides from it. A write to the store that fails leaves
+the branch's write standing, and the host process says so in `host/log`,
+naming the store and the branch; for a preview's event, it leaves the
+preview as it is, and names the store and the preview. An outcome is the
+one event tried again: it waits in `branch.json`'s `outbox` until it
+stands in the store. Removing `host/stores/` loses each outcome still
+owed, and where each worktree's confirmations stand.
 
 ## A branch whose state is on its remote
 
@@ -349,8 +360,8 @@ rest to go on:
 
 ```
 refs/sluice/state/<branch>       one commit: the branch's files above, branch.json,
-                                 home.json, submissions/, .finished/, log.jsonl,
-                                 deliveries.jsonl and version, replaced on every write
+                                 home.json, submissions/, .finished/, log.jsonl
+                                 and version, replaced on every write
 refs/sluice/runs/<signer>        each signer's signed results, only ever added to:
                                  <combination>/<system>/<n>.json, one run's results
                                  in a signed envelope
@@ -442,10 +453,10 @@ writes the move: `state` becomes `moving`, with `moving` saying where
 to, the revision whose policy named it and since when. From then on no
 combination is formed or started; those under test go on and land. Once
 none is under test, the round carries every live submission to the new
-home, with its number and its state. It carries the branch's outcomes
-too, live and finished, each under its number in the feed, with the
-positions sluice holds. A tool's own saved position then reads the new
-home as it read the old. The
+home, with its number and its state. It carries no outcome: each stays
+in the store of its submission's drive, owed or confirmed as it was,
+under the same key and number. A worktree's inbox and a tool's own saved
+position read it as before. The
 new home's `home.json` names where it came from in `came_from`, with
 each number as it was and as it is. The old one is `closed`, its
 `closed` naming the home that took the queue and each submission it
@@ -685,10 +696,10 @@ when the round runs on the same host:
 ```
 
 The notice ends with the key the agent confirms the outcome by, once it
-has acted on it. The outcome itself is kept in the branch's
-[`deliveries.jsonl`](#outcomes-owed), owed to the work that submitted
-it while it lies past that work's position on the branch, and a
-submission's record holds no mark of it. `sluice status <id> --json`, a wait's `--json` and each element
+has acted on it. The outcome itself is an event of the store of the
+submission's drive ([outcomes owed](#outcomes-owed)). It is owed to the
+work that submitted it while it lies past that work's position in that
+store, and a submission's record holds no mark of it. `sluice status <id> --json`, a wait's `--json` and each element
 of `sluice inbox --json` give a decided submission's `delivery`, where
 it stands:
 
@@ -699,14 +710,14 @@ it stands:
               "confirmed": null, "known": true }
 ```
 
-`number` is its place in the branch's feed. `state` is `owed`,
+`number` is its place in its store's order. `state` is `owed`,
 `expired` once it has gone unconfirmed past its expiry, or `done` once
 its reader's position reaches it, by its own confirmation or a later
 one's, at `confirmed`. `handed` lists each time it was handed over and
 how; `known` says whether anything has been confirmed under the
-reader's name. One that an earlier sluice let go of gives its `key` and
-`state` alone. A submission by name,
-a withdrawn one and one not decided have none.
+reader's name. A submission by name, a withdrawn one, one not decided,
+and one whose outcome an earlier sluice kept in the branch's state have
+none.
 
 A submission written by an older sluice may hold `delivered` and
 `delivered_to`, or `told` and `told_to`: sluice reads none of them, and
@@ -765,9 +776,9 @@ has no `path` and no `session`, wherever the submit ran. Its agent is
 otherwise. `from.head` equal to `from.worktree` marks a submission by
 name, and no other field does: a worktree's own submission has no
 `head`, and a pull request's `worktree` is `pull/<n>`. Its outcome goes
-to no session, so it is owed to no one: `deliveries.jsonl` holds
-nothing for it, it gives no `delivery`, and the log holds no `pending`,
-`handed` or `confirmed` event for it. A worktree that has
+to no session, so it is owed to no one: no store holds an outcome of
+it, it gives no `delivery`, and the log holds no `pending` event for
+it. A worktree that has
 checked out the branch submits the same work, by `from.worktree`, so
 each withdraws the other's earlier submission and `attempt` counts both.
 To a branch with pull requests, the submission is the pull request's,
@@ -831,17 +842,18 @@ number as it was and as it is now:
 {"schema":"sluice/log@1","event":"carried","to":"origin","numbers":{"52":52,"53":61}}
 ```
 
-`handed` is logged each time a submission's outcome is handed over,
-with its key, `by` the way, `notice` (typed into the session's pane),
-`pull-request` (posted on the request), `inbox` or `wait`, and `to`
-where it reached: the pane, the request, the worktree's path or the
-agent. `confirmed` is logged when its reader confirms it, with the
-`reader` and `by` who: `confirm`, `operator`, `resubmission` (the
-worktree submitted again), or the way that confirmed it on receipt.
 `pending` is logged once when the round's push isn't taken, with `why`
 in the words of whatever didn't take it, and no round tries again. A
-log written by an older sluice may hold `delivered` lines; they read as
-they were written:
+hand-over and a confirmation are events of the outcome's store, and
+`host/log` says each. A hand-over names its repository, branch,
+submission and key, its way and where it reached. The way is `notice`
+(typed into the session's pane), `pull-request` (posted on the request),
+`inbox` or `wait`. Where it reached is the pane, the request, the
+worktree's path or the agent. A confirmation names the reader and who
+confirmed it: `confirm`, `operator`, `resubmission` (the worktree
+submitted again), or the way that confirmed it on receipt. A log written
+by an older sluice may hold `handed`, `confirmed` and `delivered` lines;
+they read as they were written:
 
 ```json
 {"schema":"sluice/log@1","event":"handed","id":12,"key":"12:landed","by":"notice","to":"herdr:w1:p2@/tmp/herdr/herdr.sock"}
@@ -851,51 +863,62 @@ they were written:
 
 ## Outcomes owed
 
-`deliveries.jsonl` holds each decided outcome a worktree or a pull
-request is owed, one JSON record per row, in the order added. The round
-that decides a submission landed, blamed or in conflict records it
-once, under its key, `<id>:landed`, `<id>:failed` or `<id>:conflict`,
-with the next number in the branch's feed. Each branch numbers its
-outcomes from 1, and no number is given twice or skipped. The outcome
-names the submission's work, the worktree's branch or `pull/<n>`, as
-its reader, with the notice as its message, and expires after the host's
+The store of each drive holds the outcomes owed of that drive's
+submissions, every repository's, as events in the store's order
+([the drive's store](#the-drives-store)). The round that decides a
+submission landed, blamed or in conflict records its outcome once, as a
+`v4.Delivery` in the store of its submission's drive. Its key is the
+repository, the branch, the submission and `landed`, `failed` or
+`conflict`. Its number is its place in that store's order, which the
+store gives it, and no count of sluice's numbers it again. The outcome
+names the submission's work, the worktree's branch or `pull/<n>`, under
+its repository, as its reader, with the notice as its message, and
+expires after the host's
 [`[deliveries] expire_after`](/sluice/reference/configuration/#deliveries),
-a week where unset. Each hand-over is a record of its own beside it,
-and so is a name the first time anything is confirmed under it.
+a week where unset. Each hand-over is an event of its own beside it, and
+so is a name the first time anything is confirmed under it.
+
+The round's outbox item for an outcome stays in `branch.json` until the
+outcome stands in the store. Where the store can't be written, `host/log`
+names the store and the submission, the round goes on, and the branch's
+next round tries again. A round that finds the outcome recorded already
+records nothing more.
 
 A worktree and a pull request keep no record of their own of what they
-took. So sluice holds a position for each on each branch: the number of
-the last outcome it confirmed there, held in its latest confirmation. A
-confirmation moves the position forward only, so it also covers the
-reader's earlier outcomes on that branch, and an outcome is owed while
-its number lies past its reader's position. A hand-over moves no
-position. A tool that keeps its own position, such as flume, reads
-every branch's outcomes past it with `sluice outcomes`, and sluice
-holds no position for it:
+took. So sluice holds one position for each in each store: the number of
+the last outcome it confirmed there, held in its latest confirmation,
+whatever that outcome's branch. A confirmation moves the position
+forward only, so it also covers the reader's earlier outcomes in that
+store, on any branch. An outcome is owed while its number lies past its
+reader's position. A hand-over moves no position. A tool that keeps
+its own position, such as flume, reads a drive's outcomes past it with
+`sluice outcomes`, and sluice holds no position for it:
 
 ```json
-{"format": "weir-delivery/2", "key": "12:landed", "number": 6, "readers": ["batch-review"], "message": "[sluice] #12 landed on feature/concurrent-units as b7d2e94.", "recorded_at": "2026-10-11T09:21:50Z", "expires_at": "2026-10-18T09:21:50Z"}
-{"format": "weir-handover/1", "key": "12:landed", "reader": "batch-review", "by": "notice", "at": "2026-10-11T09:21:55Z"}
-{"format": "weir-confirmation/2", "key": "12:landed", "number": 6, "reader": "batch-review", "at": "2026-10-11T09:40:12Z"}
-{"format": "weir-known/1", "reader": "batch-review", "known_at": "2026-10-11T09:40:12Z"}
+{"format": "weir-delivery/3", "key": "acme/app:feature/concurrent-units:12:landed", "readers": ["acme/app:batch-review"], "message": "[sluice] #12 landed on feature/concurrent-units as b7d2e94.", "recorded_at": "2026-10-11T09:21:50Z", "expires_at": "2026-10-18T09:21:50Z"}
+{"format": "weir-handover/1", "key": "acme/app:feature/concurrent-units:12:landed", "reader": "acme/app:batch-review", "by": "notice", "at": "2026-10-11T09:21:55Z"}
+{"format": "weir-confirmation/3", "key": "acme/app:feature/concurrent-units:12:landed", "reader": "acme/app:batch-review", "at": "2026-10-11T09:40:12Z"}
+{"format": "weir-known/1", "reader": "acme/app:batch-review", "known_at": "2026-10-11T09:40:12Z"}
 ```
 
 An outcome nobody confirms stays, expired, and `sluice status <branch>`
 shows it under its reader until someone confirms it, the operator with
 `sluice confirm <key> --as operator` for a worktree that is gone.
 
-The write that moves a submission to `.finished/` moves its outcome with
-it, whole, with its number and its hand-overs, whatever its reader's
-position. The outcome goes to `.finished/deliveries.jsonl`, which keeps
-the finished outcomes in number order. The positions and the known
-names stay in `deliveries.jsonl`, and the same write drops each
-confirmation that a later one of its reader passed. `sluice inbox`,
-`sluice outcomes` and `sluice status` read the finished outcomes with
-the live ones, so an outcome still owed after its submission finished
-is handed over as before. A blamed or conflicting submission stays in
-the queue, and its outcome stays in `deliveries.jsonl` with it. A line
-sluice cannot read in either file stops the branch's reads, naming the
-file and what was wrong with it.
+An outcome stays in its store whatever becomes of its submission: while
+it's in the queue, once it moves to `.finished/`, and after its reader's
+position passes it. `sluice inbox`, `sluice outcomes` and `sluice status`
+read it there. Nothing of an outcome is kept in the branch's state: no
+outcome, no hand-over, no position and no number. A `deliveries.jsonl`
+that an earlier sluice left in a branch's state is neither read nor
+refused, and the outcomes it held aren't handed over; `sluice status
+<id>` and `sluice wait <id>` still give each decided submission.
+
+An outcome of a submission that names no drive, decided by another
+host's round on a branch whose state is on its remote, is in that host's
+`sluice_local`, which nothing reads from here. Hosts that share a branch
+read each other's outcomes through a drive that an account's `host.toml`
+names, whose store syncs.
 
 `held` is logged once for each revision a held branch is read at, with
 the landing it lacks, and `accepted` when the operator accepts that

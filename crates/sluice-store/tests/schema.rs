@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use livestore_schema::Event;
 use serde_json::Value;
-use sluice_store::events::{v1, v2, v3};
+use sluice_store::events::{v1, v2, v3, v4};
 use weir_schema::{check, Difference, Form, How, Outputs};
 
 fn root() -> PathBuf {
@@ -49,7 +49,8 @@ fn the_generated_rust_is_what_weir_writes() {
 }
 
 /// An event added to the schema alone, with no Rust written for it,
-/// fails the check.
+/// fails the check: its version's file lacks its type, and `mod.rs`,
+/// which names each version's events, lacks its name.
 #[test]
 fn an_event_added_to_the_schema_alone_fails_the_check() {
     let copy = tempfile::tempdir().unwrap();
@@ -85,7 +86,7 @@ fn an_event_added_to_the_schema_alone_fails_the_check() {
             .iter()
             .map(|d| (d.path.file_name().unwrap().to_str().unwrap(), d.how))
             .collect::<Vec<_>>(),
-        [("v1.rs", How::Differs)],
+        [("mod.rs", How::Differs), ("v1.rs", How::Differs)],
         "{differences:?}"
     );
 }
@@ -250,6 +251,91 @@ fn an_asks_fields() {
                 .map(String::from)
                 .to_vec(),
             "sluice.preview".to_owned()
+        )
+    );
+}
+
+/// Each delivery event's examples, in version 4, read as its schema gives
+/// them, through its generated type and through `weir-delivery`'s JSON
+/// spelling, and write back the same both ways.
+#[test]
+fn each_delivery_events_examples_read_back() {
+    reads_and_writes_back_of::<v4::Delivery>(4, "Delivery");
+    reads_and_writes_back_of::<v4::Handover>(4, "Handover");
+    reads_and_writes_back_of::<v4::Confirmation>(4, "Confirmation");
+    reads_and_writes_back_of::<v4::Known>(4, "Known");
+    for event in ["Delivery", "Handover", "Confirmation", "Known"] {
+        let examples = file_of(4, event)["examples"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        for example in examples {
+            let read = weir_delivery::json::read(&example.to_string())
+                .unwrap_or_else(|refused| panic!("weir refuses {example}: {refused}"));
+            assert_eq!(read.name(), event);
+            let written: Value = serde_json::from_str(&weir_delivery::json::write(&read)).unwrap();
+            assert_eq!(written, example, "{event}");
+        }
+    }
+}
+
+/// The fields each event of version 4 requires, weir-delivery's in their
+/// order with `format` first, the permission each names, and that none
+/// names a number.
+#[test]
+fn a_delivery_events_fields() {
+    let fields = |event: &str| -> (Vec<String>, String) {
+        let file = file_of(4, event);
+        assert!(
+            file["properties"].get("number").is_none(),
+            "{event} names `number`"
+        );
+        let required = file["required"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|field| field.as_str().unwrap().to_owned())
+            .collect();
+        (required, file["x-permission"].as_str().unwrap().to_owned())
+    };
+    let deliver = || "sluice.deliver".to_owned();
+    assert_eq!(
+        fields("Delivery"),
+        (
+            [
+                "format",
+                "key",
+                "readers",
+                "message",
+                "recorded_at",
+                "expires_at"
+            ]
+            .map(String::from)
+            .to_vec(),
+            deliver()
+        )
+    );
+    assert_eq!(
+        fields("Handover"),
+        (
+            ["format", "key", "reader", "by", "at"]
+                .map(String::from)
+                .to_vec(),
+            deliver()
+        )
+    );
+    assert_eq!(
+        fields("Confirmation"),
+        (
+            ["format", "key", "reader", "at"].map(String::from).to_vec(),
+            deliver()
+        )
+    );
+    assert_eq!(
+        fields("Known"),
+        (
+            ["format", "reader", "known_at"].map(String::from).to_vec(),
+            deliver()
         )
     );
 }

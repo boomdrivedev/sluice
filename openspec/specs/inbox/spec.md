@@ -11,13 +11,14 @@ delivered so it is delivered once (51, 135; rule core.31; ADRs 0068,
 
 ### Requirement: sluice inbox collects a worktree's pending outcomes
 
-`sluice inbox`, run in a worktree, SHALL hand over every delivery on any
-branch, owed or expired, that names a reader the worktree reads as and
-lies past that reader's position: its branch, for a submission it made
-whose recorded work is its branch and which names no `from.head`; or
-`pull/<n>`, for a pull request's opened from its branch, where that
-branch is one sluice lands on nowhere. A submission withdrawn, still
-queued or under test SHALL NOT be handed over (51).
+`sluice inbox`, run in a worktree, SHALL hand over every delivery of
+its repository in any store the host keeps, owed or expired, that names
+a reader the worktree reads as and lies past that reader's position:
+its branch, for a submission it made whose recorded work is its branch
+and which names no `from.head`; or `pull/<n>`, for a pull request's
+opened from its branch, where that branch is one sluice lands on
+nowhere. A submission withdrawn, queued or under test SHALL NOT be
+handed over (51).
 
 #### Scenario: A restarted session collects a landing it missed
 
@@ -45,6 +46,12 @@ queued or under test SHALL NOT be handed over (51).
   conflict on `bolt/x`
 - **THEN** one run of `sluice inbox` in that worktree hands over both
 
+#### Scenario: Outcomes in two drives' stores are collected together
+
+- **WHEN** worktree branch `unit-a` is owed a landing submitted with
+  `--drive d1` and a blame submitted with no drive
+- **THEN** one run of `sluice inbox` in that worktree hands over both
+
 #### Scenario: A failure resubmitted is not delivered
 
 - **WHEN** submission 14 from `unit-a` was blamed, and `unit-a` submitted
@@ -67,8 +74,15 @@ queued or under test SHALL NOT be handed over (51).
 #### Scenario: A delivery at or before the reader's position is not delivered
 
 - **WHEN** `unit-a` confirmed `15:landed` on `main`, and submission 12's
-  landing on `main`, from `unit-a`, lies before it in `main`'s feed
+  landing on `main`, from `unit-a`, lies before it in the store
 - **THEN** `sluice inbox` in that worktree hands over nothing of 12
+
+#### Scenario: A worktree of another repository with the same branch
+
+- **WHEN** submission 12 from worktree branch `unit-a` of repository
+  `o/s` landed with no drive, and `sluice inbox` runs in a worktree on
+  branch `unit-a` of repository `o/r` on the same host
+- **THEN** the command hands over nothing of `o/s`'s 12
 
 ### Requirement: An outcome is delivered in a wait's words
 
@@ -149,11 +163,12 @@ meanings, and MAY add fields; `delivered` and `delivered_to` are gone.
 
 ### Requirement: The command and the round never both deliver one outcome
 
-While it reads, prints and records a branch's outcomes, the command
-SHALL hold that branch's lock, so the round SHALL NOT push a notice for
-an outcome the command handed over. A command stopped between printing
-and recording SHALL leave the outcome owed with no hand-over by it, to
-be handed over again under the same key.
+While it reads, prints and records the outcomes of a store, the command
+SHALL take that store's deliveries as one act, as the round's push does,
+so the round SHALL NOT push a notice for an outcome the command handed
+over. A command stopped between printing and recording SHALL leave the
+outcome owed with no hand-over by it, to be handed over again under the
+same key.
 
 #### Scenario: The round does not push what the command delivered
 
@@ -275,8 +290,8 @@ nothing (2, 3, 51; record 0099).
   owed, and `sluice inbox --json` runs with `SLUICE_AGENT` `agent-a` and
   no multiplexer in `unit-a`'s own git directory, which has no files
   checked out
-- **THEN** its `outcomes` holds 13, handed over by `inbox`, and `main`'s
-  log holds a `handed` line for 13 whose `to` is `agent-a`
+- **THEN** its `outcomes` holds 13, handed over by `inbox`, and the
+  host's log says 13's hand-over by `inbox` reached `agent-a`
 
 #### Scenario: A HEAD whose branch has no commit
 
@@ -308,10 +323,10 @@ again each time it runs until its reader's position reaches it (51).
 
 ### Requirement: --confirm confirms what the command hands over
 
-`sluice inbox --confirm` SHALL move each reader's position on each
-branch forward to the last delivery it hands over there, in the same
-write as their hand-overs, and print no confirm line, for a caller that
-keeps what it is given for readers of its own.
+`sluice inbox --confirm` SHALL commit, in each store, each reader's
+confirmation of the last delivery it hands over from that store, with
+their hand-overs as one act, and print no confirm line, for a caller
+that keeps what it is given for readers of its own.
 
 #### Scenario: A caller that keeps its outcomes
 
@@ -349,3 +364,19 @@ notice the round pushed and no outcome an earlier collect handed over.
 - **WHEN** no `sluice host` runs, submission 12's landing is owed to a worktree, and `sluice inbox` runs there
 - **THEN** it says that no sluice host runs, exits 3, and starts none
 - **AND** once a `sluice host` runs, the next `sluice inbox` in that worktree prints 12's landing
+
+### Requirement: A store that cannot be read stops no other
+
+When the store of a drive cannot be read, `sluice inbox` SHALL still
+hand over the outcomes of every store it could read, SHALL say on
+stderr which store it could not read and why, and SHALL exit 3. Under
+`--json`, the document SHALL also hold `unread`, each with the store and
+those words.
+
+#### Scenario: One store that does not open
+
+- **WHEN** worktree `unit-a` is owed a landing submitted with no drive,
+  and the store of the drive `d1`, which this host keeps, cannot be
+  opened
+- **THEN** `sluice inbox` hands over the landing, says on stderr that
+  `sluice_d1` could not be read and why, and exits 3

@@ -1,0 +1,206 @@
+## MODIFIED Requirements
+
+### Requirement: A decided outcome is recorded once as a delivery
+
+When a round decides a submission landed, blamed or in conflict,
+`sluice host` SHALL record one `v4.Delivery` in the store of the
+submission's drive by `weir-delivery`'s `record`: its key
+`<repository>:<branch>:<id>:<outcome>`, the outcome `landed`, `failed`
+or `conflict`; one reader, `<repository>:<worktree branch>`; the notice
+as its message; recorded at the round's time, expiring after the host's
+span. A round that runs again SHALL record nothing more under that key.
+
+#### Scenario: A landing from a worktree
+
+- **WHEN** submission 12 of repository `o/r`, submitted with no drive
+  from worktree branch `unit-a`, lands on `main` as `abc1234` on a host
+  with no `[deliveries]` setting
+- **THEN** the store `sluice_local` holds one `v4.Delivery` with key
+  `o/r:main:12:landed`, readers `["o/r:unit-a"]`, message `[sluice] #12
+  landed on main as abc1234.`, and `expires_at` 168 hours after its
+  `recorded_at`
+
+#### Scenario: A round stopped after its write runs again
+
+- **WHEN** the step that decided submission 13 blamed stops after
+  writing `main`'s records, and `sluice step main` runs again
+- **THEN** the store holds one `v4.Delivery` under `o/r:main:13:failed`
+
+#### Scenario: A submission that names a drive
+
+- **WHEN** submission 15 of `o/r`, submitted with `--drive d1` from
+  `unit-a`, lands on `main`
+- **THEN** the store `sluice_d1` holds its `v4.Delivery` under
+  `o/r:main:15:landed`, and `sluice_local` holds none
+
+### Requirement: A pull request's outcome is owed to the request
+
+A submission intake took in from a pull request SHALL have its
+delivery's reader be the request as sluice names it, `pull/<n>`, under
+its repository, `<repository>:pull/<n>` (51, 124, C.5).
+
+#### Scenario: A request is blamed
+
+- **WHEN** submission 20 of `o/r`, intake's of pull request 41, is
+  blamed on `main` for `cli:test`
+- **THEN** its delivery is under `o/r:main:20:failed` with readers
+  `["o/r:pull/41"]`, and `sluice status 20 --json` gives its `delivery`
+  with `key` `20:failed` and `reader` `pull/41`
+
+### Requirement: A submission by name and a withdrawal record no delivery
+
+The round SHALL record no delivery for a submission by name, whatever
+its outcome, and none for a withdrawal (124; rule core.50).
+
+#### Scenario: A blame by name
+
+- **WHEN** submission 32 of `o/r`, `bolt/x` by name, is blamed on
+  `main`
+- **THEN** no store holds a delivery under `o/r:main:32:failed`, and
+  `sluice status 32 --json` gives no `delivery`
+
+#### Scenario: A resubmission withdraws the earlier
+
+- **WHEN** worktree branch `unit-a` submits again, which withdraws its
+  queued submission 14
+- **THEN** no store holds a delivery of 14
+
+### Requirement: A resubmission confirms the outcome it withdraws
+
+When a submit from a worktree withdraws that worktree's earlier
+submission that was blamed or in conflict, `sluice host` SHALL commit,
+once the submit's write stands, that reader's confirmation of that
+submission's delivery, since the reader acted on it by submitting again
+(5, 67), and SHALL say it on its log naming `resubmission` as who
+confirmed. A commit that fails SHALL be said on its log, and SHALL leave
+the outcome owed.
+
+#### Scenario: A blame resubmitted
+
+- **WHEN** submission 14 from `unit-a` was blamed and is owed, and
+  `unit-a` submits again, which withdraws 14
+- **THEN** 14's `delivery` is `done` with its `confirmed` time, and the
+  host's log names `14:failed`, `unit-a` and `resubmission`
+
+## ADDED Requirements
+
+### Requirement: An outcome's outbox item stays until its delivery stands
+
+The round's outbox item for an outcome SHALL stay in the branch's
+records until the outcome's delivery stands in the store of the
+submission's drive. A commit of the delivery that fails SHALL leave the
+item, SHALL be said on the host's log naming the store and the
+submission, and SHALL be tried again by the branch's next round; the
+round SHALL go on.
+
+#### Scenario: A store that cannot be written, then can
+
+- **WHEN** the folder of `sluice_local` cannot be written, submission 12
+  from `unit-a` lands on `main`, the folder is then made writable, and
+  `sluice step main` runs
+- **THEN** the host's log names `sluice_local` and #12, the store then
+  holds one `v4.Delivery` under `o/r:main:12:landed`, and `sluice inbox`
+  in `unit-a`'s worktree hands 12's landing over
+
+### Requirement: No delivery is kept in a branch's records
+
+sluice SHALL write no delivery, hand-over, confirmation, known name,
+position or feed number in a branch's live state, its finished records
+or its log, and SHALL read none from them. A `deliveries.jsonl` that an
+earlier sluice left among a branch's state SHALL be neither read nor
+refused.
+
+#### Scenario: A branch's records after a confirmed landing
+
+- **WHEN** submission 12 from `unit-a` lands on `main`, `sluice confirm
+  12:landed` runs in that worktree, and a later round moves 12 to the
+  finished records
+- **THEN** `main`'s records hold no `deliveries.jsonl`, `main`'s log
+  holds no `handed` and no `confirmed` line, and `sluice status 12
+  --json` gives its `delivery` with `state` `done`
+
+#### Scenario: A file an earlier sluice left
+
+- **WHEN** `main`'s state holds a `deliveries.jsonl` whose line names
+  the format `weir-delivery/99`, and `sluice status main` runs
+- **THEN** it prints `main`'s queue and exits 0
+
+### Requirement: A delivery stays in its store whatever its submission's state
+
+A delivery SHALL stay in its store once recorded: while its submission
+is live, after the submission moves to the finished records, and after
+its reader's position passes it. `sluice inbox`, `sluice outcomes` and a
+status SHALL read it there.
+
+#### Scenario: A landing nobody confirms
+
+- **WHEN** submission 12 from `unit-a` landed on `main`, was handed over
+  by `notice`, is confirmed by nobody, and a later round moves 12 to the
+  finished records
+- **THEN** `sluice inbox` in `unit-a`'s worktree hands 12's landing over
+
+#### Scenario: A blame stays owed
+
+- **WHEN** submission 13 from `unit-a` is blamed and not resubmitted,
+  and later rounds run on `main`
+- **THEN** `sluice inbox` in `unit-a`'s worktree hands 13's blame over
+
+### Requirement: A store's deliveries are taken one act at a time
+
+`sluice host` SHALL take the deliveries of each store one act at a
+time: a read of the store's delivery events, weir's call on them and
+the commit of what it gives, for a round's record and push, a command's
+hand-over, a confirmation, and a read that hands over what it read.
+
+#### Scenario: Two confirmations at once
+
+- **WHEN** `unit-a` is owed `12:landed` and, after it, `15:landed`, and
+  `sluice confirm 15:landed` and `sluice confirm 12:landed` run in that
+  worktree at the same time
+- **THEN** `sluice inbox` there then hands over neither 12 nor 15
+
+### Requirement: A store's deliveries pass weir's pack
+
+The deliveries of a drive's store SHALL pass every delivery case of
+weir's pack, run through a fresh store for each case: the store that
+`sluice host` opens, and the fakes' store that the conformance suite
+runs on (weir 112, 113; S25).
+
+#### Scenario: The pack's cases through a drive's store
+
+- **WHEN** `weir_pack::conform_deliveries` runs the embedded pack's
+  delivery cases through the deliveries of a fresh drive's store
+- **THEN** every case passes
+
+#### Scenario: The pack's cases through the fakes' store
+
+- **WHEN** `weir_pack::conform_deliveries` runs the embedded pack's
+  delivery cases through the deliveries of a fresh store of the fakes
+- **THEN** every case passes
+
+## REMOVED Requirements
+
+### Requirement: The deliveries are kept among the branch's live state
+
+**Reason**: An outcome is an event of sluice's store for the drive, and
+no branch keeps a feed of its own
+(`sluices-outcomes-are-events-of-its-store@585ed9de9fae`).
+
+**Migration**: None. sluice reads no `deliveries.jsonl`; an outcome it
+held is not carried into the store, and its submission's record still
+gives the outcome to `sluice status` and `sluice wait`.
+
+### Requirement: The branch's store passes weir's pack
+
+**Reason**: The deliveries are in the drive's store, not the branch's
+state; the requirement "A store's deliveries pass weir's pack" holds
+the pack to it.
+
+**Migration**: None.
+
+### Requirement: A delivery moves to the finished records with its submission
+
+**Reason**: Nothing of a delivery is in the branch's records; the
+store keeps every delivery whatever its submission's state.
+
+**Migration**: None.
