@@ -64,9 +64,10 @@ pub const STORE: &str = "sluice";
 /// each version that boomdrive-cloud's pin on main marks spoken, and no
 /// other (`each-tool-offers-only-schema-versions-the-cloud-speaks`,
 /// `a-tools-store-schema-is-spoken-once-the-clouds-pin-on-main-marks-it`):
-/// versions 1 to 4, version 4 a delivery's four events.
+/// versions 1 to 5, version 4 a delivery's four events and version 5 a
+/// worktree's claim and its release.
 pub const SPOKEN: Spoken = Spoken {
-    versions: &[1, 2, 3, 4],
+    versions: &[1, 2, 3, 4, 5],
     check: crate::events::check,
     makers: &[],
 };
@@ -245,9 +246,9 @@ pub struct Stores {
 impl Stores {
     /// The stores kept under `host/stores/`, `host` the host process's
     /// folder, each opened under a scope of `tasks`, the resident's tasks,
-    /// speaking `spoken`, on the runtime this is called in, reading no
-    /// `host.toml`: a host that was never attached. What fails of them is
-    /// said through `tracing::warn!`.
+    /// speaking `spoken`, which the host process gives as [`SPOKEN`], on the
+    /// runtime this is called in, reading no `host.toml`: a host that was
+    /// never attached. What fails of them is said through `tracing::warn!`.
     pub fn new(host: &Path, tasks: &Tasks, spoken: Spoken) -> Stores {
         Stores {
             host: host.to_path_buf(),
@@ -690,14 +691,6 @@ mod tests {
 
     use super::*;
     use crate::events::{v1, v2, v3, v4};
-
-    /// A store that speaks versions 1 to 5, each a test here commits,
-    /// whatever [`SPOKEN`] names.
-    const SPEAKS_1_TO_5: Spoken = Spoken {
-        versions: &[1, 2, 3, 4, 5],
-        check: crate::events::check,
-        makers: &[],
-    };
 
     /// A store of hosts' keys in memory, so no test reads the host's
     /// credential store.
@@ -1253,13 +1246,7 @@ mod tests {
             let (host, _) = folders(&kit);
             let scope = kit.tasks().scope();
             let earlier = weir_resident::store::open(
-                Opening::new(
-                    &host,
-                    STORE,
-                    "d1",
-                    tables::schema_of_version_4(),
-                    SPEAKS_1_TO_5,
-                ),
+                Opening::new(&host, STORE, "d1", tables::schema_of_version_4(), SPOKEN),
                 scope.tracker(),
                 scope.token().child_token(),
             )
@@ -1290,7 +1277,7 @@ mod tests {
             drop(earlier);
             scope.stop().await;
 
-            let stores = Arc::new(Stores::new(&host, kit.tasks(), SPEAKS_1_TO_5));
+            let stores = Arc::new(Stores::new(&host, kit.tasks(), SPOKEN));
             let s = stores.clone();
             let (counts, names) = kit
                 .tasks()
