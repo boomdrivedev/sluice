@@ -805,6 +805,70 @@ fn the_host_process_hands_over() {
     });
 }
 
+/// A hand-over passes a running `sluice exec` on
+/// (`sluices-runs-end-with-its-host-process@8c04415934c9`): a session's
+/// command that runs when another sluice has the host process start
+/// afresh in place goes on as its child, counted in the new image's room;
+/// its client reads what it writes before the hand-over and after it, and
+/// takes its exit, with nothing said of the host process ending.
+#[test]
+fn a_hand_over_passes_a_running_exec_on() {
+    support::in_kit(|kit| {
+        let held = Held::new(&kit, "exec-handed-over-marks");
+        let d = OnDisk::new(&kit, "exec-handed-over", POLICY);
+        let bin = support::folder(&kit, "exec-handed-over-bin");
+        let copy = copied(&bin);
+        let dir = d.session("a");
+        let script = held.path("command.sh");
+        std::fs::write(
+            &script,
+            format!(
+                "echo before\necho $$ > {pid}\necho began > {began}\nread go < {go}\n\
+                 echo after\nexit 7\n",
+                pid = held.path("pid").display(),
+                began = held.path("began").display(),
+                go = held.path("go").display(),
+            ),
+        )
+        .unwrap();
+        let (said, errors) = (held.path("stdout"), held.path("stderr"));
+        let mut c = d.command(&dir);
+        c.args(["exec", "main", "--", "sh", script.to_str().unwrap()])
+            .stdout(std::fs::File::create(&said).unwrap())
+            .stderr(std::fs::File::create(&errors).unwrap());
+        let mut client = support::started(&kit, "sluice", c);
+        held.began();
+        let command: u32 = std::fs::read_to_string(held.path("pid"))
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        let first = named(&d).expect("the host process answers");
+
+        let out = hand_over_from(&d, &copy);
+        assert!(out.status.success(), "{}", text(&out));
+        let now = named(&d).expect("it answers");
+        assert_eq!(now.pid, first.pid);
+        assert_ne!(now.since, first.since, "it started afresh");
+        let doc = overview_of(&d);
+        assert_eq!(
+            doc["room"]["sessions"], 1,
+            "the run counts in the new image's room: {doc}"
+        );
+        assert!(alive(command), "the command goes on: {}", host_logs(&d));
+
+        held.go();
+        let status = support::ended(&mut client);
+        let said = std::fs::read_to_string(&said).unwrap();
+        let errors = std::fs::read_to_string(&errors).unwrap();
+        let all = format!("{said}{errors}\n{}", host_logs(&d));
+        assert!(!errors.contains("ended before the command did"), "{all}");
+        assert_eq!(status.code(), Some(7), "{all}");
+        assert!(said.contains("before\n"), "{all}");
+        assert!(said.contains("after\n"), "{all}");
+    });
+}
+
 /// An attached host process outlives its queue (the new version of
 /// `an-idle-host-process-ends` that
 /// `sluice-host-takes-a-previews-ask-from-its-drives-store` proposes): with
