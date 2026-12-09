@@ -1,0 +1,18 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$comment": "What version 5's events share: a path on this host, and the branch a claim gives.",
+  "$defs": {
+    "path": {
+      "description": "A path on this host, absolute, of 1 to 4096 characters.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 4096,
+      "pattern": "^/"
+    },
+    "branch": {
+      "description": "The branch that sluice lands work on, by its name in git.",
+      "type": "string",
+      "minLength": 1
+    }
+  }
+}

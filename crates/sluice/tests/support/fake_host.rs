@@ -194,7 +194,7 @@ impl sluice::host_process::HostProcess for FakeProcess {
             .keeping(&self.policies);
         // The fake host process has no task beside its passes, so each pass
         // releases first itself.
-        let released = sluice::host_process::pass::release(&s, None);
+        let released = sluice::host_process::pass::release(&s, None, None);
         sluice::host_process::pass::pass(
             &s,
             here.host,
