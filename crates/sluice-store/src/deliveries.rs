@@ -245,7 +245,7 @@ mod tests {
     #[test]
     fn a_drives_deliveries_read_back_with_the_stores_numbers() {
         kit::run(Setup::default(), |kit| async move {
-            let stores = Arc::new(Stores::new(&host(&kit), kit.tasks()));
+            let stores = Arc::new(Stores::new(&host(&kit), kit.tasks(), crate::drive::SPOKEN));
             let d = StoreDeliveries::new(stores.clone());
             let read = kit
                 .tasks()
@@ -274,7 +274,7 @@ mod tests {
     fn the_numbers_stand_after_the_store_opens_again() {
         kit::run(Setup::default(), |kit| async move {
             let host = host(&kit);
-            let stores = Arc::new(Stores::new(&host, kit.tasks()));
+            let stores = Arc::new(Stores::new(&host, kit.tasks(), crate::drive::SPOKEN));
             let d = StoreDeliveries::new(stores.clone());
             let first = kit
                 .tasks()
@@ -288,7 +288,7 @@ mod tests {
             stores.shut().await;
             drop(stores);
 
-            let stores = Arc::new(Stores::new(&host, kit.tasks()));
+            let stores = Arc::new(Stores::new(&host, kit.tasks(), crate::drive::SPOKEN));
             let d = StoreDeliveries::new(stores.clone());
             let again = kit.tasks().core(move || d.read("local")).await.unwrap();
             assert_eq!(
@@ -306,7 +306,7 @@ mod tests {
     fn each_kept_store_is_read_after_the_stores_open_again() {
         kit::run(Setup::default(), |kit| async move {
             let host = host(&kit);
-            let stores = Arc::new(Stores::new(&host, kit.tasks()));
+            let stores = Arc::new(Stores::new(&host, kit.tasks(), crate::drive::SPOKEN));
             let d = StoreDeliveries::new(stores.clone());
             kit.tasks()
                 .core(move || {
@@ -318,7 +318,7 @@ mod tests {
             stores.shut().await;
             drop(stores);
 
-            let stores = Arc::new(Stores::new(&host, kit.tasks()));
+            let stores = Arc::new(Stores::new(&host, kit.tasks(), crate::drive::SPOKEN));
             let d = StoreDeliveries::new(stores.clone());
             let (kept, d1) = kit
                 .tasks()
@@ -338,7 +338,7 @@ mod tests {
     fn an_add_to_a_store_that_cannot_be_written_adds_nothing() {
         kit::run(Setup::default(), |kit| async move {
             let host = host(&kit);
-            let stores = Arc::new(Stores::new(&host, kit.tasks()));
+            let stores = Arc::new(Stores::new(&host, kit.tasks(), crate::drive::SPOKEN));
             let folder = stores.folder(&Drive::named("d1"));
             std::fs::create_dir_all(folder.parent().unwrap()).unwrap();
             std::fs::write(&folder, "no folder").unwrap();
@@ -377,7 +377,7 @@ mod tests {
                             case += 1;
                             let host = state.join(format!("case-{case}"));
                             std::fs::create_dir_all(&host).unwrap();
-                            let stores = Arc::new(Stores::new(&host, &tasks));
+                            let stores = Arc::new(Stores::new(&host, &tasks, crate::drive::SPOKEN));
                             sluice_core::deliveries::DriveStore::new(
                                 StoreDeliveries::new(stores),
                                 "local",

@@ -1224,7 +1224,8 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
     // by its workers and its looks.
     let tokens = crate::profiles::Tokens::default();
     // Each drive's store, opened through weir-resident at its first commit, its
-    // client id kept in its folder. What fails of a store is said on the host's
+    // client id kept in its folder, speaking the versions of `SPOKEN`, which
+    // the cloud's pin marks. What fails of a store is said on the host's
     // log, whatever thread the write ran on, and through `tracing::warn!`. Each
     // drive's store but `local`'s syncs while an account's `host.toml` in
     // flume's accounts folder, as the host's start environment names it, names
@@ -1236,7 +1237,7 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
     let host_clock = clock::TokioClock::new();
     let stores = {
         let _entered = runtime.enter();
-        crate::profiles::Stores::new(&paths.dir, &resident)
+        crate::profiles::Stores::new(&paths.dir, &resident, sluice_store::drive::SPOKEN)
             .saying(|line| {
                 log(&format!("sluice host: {line}"));
                 tracing::warn!("{line}");
@@ -3430,13 +3431,13 @@ mod tests {
         crate::in_kit(|kit, _| {
             let host = Scratch::new(kit.state(), "attached-host");
             let accounts = host.0.join("accounts");
-            let stores = crate::profiles::Stores::new(&host.0, kit.tasks()).attached(
-                sluice_store::drive::Accounts {
-                    folder: accounts.clone(),
-                    keys: Arc::new(sluice_store::drive::HostCredentials),
-                    words: sluice_store::drive::host_calls(),
-                },
-            );
+            let stores =
+                crate::profiles::Stores::new(&host.0, kit.tasks(), sluice_store::drive::SPOKEN)
+                    .attached(sluice_store::drive::Accounts {
+                        folder: accounts.clone(),
+                        keys: Arc::new(sluice_store::drive::HostCredentials),
+                        words: sluice_store::drive::host_calls(),
+                    });
             assert!(!attached(&stores), "no accounts folder");
             let file = accounts.join("acct-1/host.toml");
             std::fs::create_dir_all(file.parent().unwrap()).unwrap();

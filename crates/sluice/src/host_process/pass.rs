@@ -634,8 +634,10 @@ mod tests {
                     "2026-12-08T10:00:00Z".parse::<DateTime<Utc>>().unwrap(),
                 ));
                 let at = now.clone();
-                let stores =
-                    Arc::new(Stores::new(&host, kit.tasks()).clocked(move || *at.lock().unwrap()));
+                let stores = Arc::new(
+                    Stores::new(&host, kit.tasks(), sluice_store::drive::SPOKEN)
+                        .clocked(move || *at.lock().unwrap()),
+                );
                 let at = now.clone();
                 let asks = Asks::new(stores.clone(), move || *at.lock().unwrap());
                 let taken: Arc<Mutex<Vec<Open>>> = Arc::default();

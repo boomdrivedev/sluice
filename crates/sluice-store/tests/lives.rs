@@ -42,7 +42,7 @@ fn in_life(policy: &'static str, test: impl FnOnce(&Life) + Send + 'static) {
     kit::run(Setup::default(), |kit| async move {
         let host = kit.state().join("host");
         std::fs::create_dir_all(&host).unwrap();
-        let stores = Arc::new(Stores::new(&host, kit.tasks()));
+        let stores = Arc::new(Stores::new(&host, kit.tasks(), sluice_store::drive::SPOKEN));
         let fakes = Fakes::new();
         fakes
             .world
