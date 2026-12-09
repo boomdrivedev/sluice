@@ -1,0 +1,23 @@
+{
+  "schema": "sluice/branch@1",
+  "branch": "bolt/sluices-outcomes-are-events-of-its-store",
+  "log": "sluice/log@1",
+  "base": "2b11d8a8c8d557f01a0d45792c53161b17dd21aa",
+  "verified": true,
+  "covered_by": {
+    "at": "2b11d8a8c8d557f01a0d45792c53161b17dd21aa",
+    "result": "passed",
+    "ran": 3,
+    "replayed": 5
+  },
+  "window": 4,
+  "next_place": 3,
+  "next_candidate": 2,
+  "candidates": [],
+  "landing": null,
+  "release": [],
+  "outbox": [],
+  "lead": "deneb",
+  "landed": "2b11d8a8c8d557f01a0d45792c53161b17dd21aa",
+  "kept": "2026-12-09T02:56:54Z"
+}
