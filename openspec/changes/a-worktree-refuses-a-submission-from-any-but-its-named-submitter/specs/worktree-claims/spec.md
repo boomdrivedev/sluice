@@ -109,19 +109,19 @@ worktrees in which one is refused SHALL queue none of them.
 
 A refused submit SHALL name the worktree, its branch and the
 submitter's socket, and SHALL say that only that submitter submits this
-branch and that nothing was submitted. It SHALL exit `6`. Under
+branch and that nothing was submitted. It SHALL exit `7`. Under
 `--json` its error document SHALL be of kind `claimed`, with no `next`
 and a `submitter` naming the socket, the worktree and the branch.
 
 #### Scenario: The text
 
 - **WHEN** an agent runs `sluice submit main` in `W`, on `change/x`, claimed for `S`
-- **THEN** it exits `6`, and its output names `W`, `change/x` and `S`, says that only the submitter at `S` submits `change/x`, and says that nothing was submitted
+- **THEN** it exits `7`, and its output names `W`, `change/x` and `S`, says that only the submitter at `S` submits `change/x`, and says that nothing was submitted
 
 #### Scenario: The JSON
 
 - **WHEN** an agent runs `sluice submit main --json` in `W`, claimed for `S`
-- **THEN** it exits `6`, and `error.kind` is `claimed`, `error.next` is empty, and `error.submitter` holds `S`, `W` and `change/x`
+- **THEN** it exits `7`, and `error.kind` is `claimed`, `error.next` is empty, and `error.submitter` holds `S`, `W` and `change/x`
 
 ### Requirement: A read stays open in a claimed worktree
 

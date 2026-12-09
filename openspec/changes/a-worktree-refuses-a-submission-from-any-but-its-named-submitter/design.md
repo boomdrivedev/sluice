@@ -210,8 +210,8 @@ refused: only the submitter at /tmp/flume-501/host-0a1b2c3d4e.sock submits chang
 
 Where no process serves the socket, it adds `, and no process serves
 /tmp/flume-501/host-0a1b2c3d4e.sock now`. It names no command to run.
-It exits `6`, a code no other outcome uses (`0` to `5`, `64` and `130`
-are taken). `told::Kind` gains `Claimed`, whose word is `claimed`; its
+It exits `7`, a code no other outcome uses (`0` to `6`, `64` and `130`
+are taken, `6` by a landing the forge refused). `told::Kind` gains `Claimed`, whose word is `claimed`; its
 document is `{"error":{"kind":"claimed","message":…,"next":[],"submitter":{"socket":…,"worktree":…,"branch":…}}}`,
 `submitter` naming the first claim refused. Under several worktrees it
 also carries `worktrees`, as a group refusal does.
@@ -248,8 +248,8 @@ exec` stay.
 
 The site's `reference/commands.md` gains, after "Refused at submit", a
 section "A worktree's submitter": the claim and release requests as
-above, the check, the refusal and exit `6`; the exit codes paragraph
-names `6`. `reference/state.md`'s section on the drive's store names
+above, the check, the refusal and exit `7`; the exit codes paragraph
+names `7`. `reference/state.md`'s section on the drive's store names
 version 5 and the table of claims. The plugin's using-sluice skill says
 that in a claimed worktree the session commits and the submitter
 submits.

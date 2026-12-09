@@ -31,7 +31,7 @@ claim nor the check.
   claim's socket. Otherwise nothing is submitted, and sluice refuses
   with words naming the worktree, the branch and the submitter's
   socket, saying that only that submitter submits this branch and that
-  nothing was submitted. The refusal exits `6`, a code of its own, and
+  nothing was submitted. The refusal exits `7`, a code of its own, and
   its JSON document is of kind `claimed`.
 - `sluice submit --check` and `sluice submit --status` are reads, and
   stay open to every caller.
@@ -89,7 +89,7 @@ Out of scope:
   kernel's reports; the check in `changes.rs` before a submit runs; the
   drop of a claim whose worktree is gone, beside the release of removed
   worktrees; the claim in the answer to `protect --list`.
-- `crates/sluice/src/told.rs`: the kind `claimed` and its exit `6`.
+- `crates/sluice/src/told.rs`: the kind `claimed`; `lib.rs`: its exit `7`.
 - `schema/v5/` and `crates/sluice-store/`: the two events, their
   generated Rust, and the table `claims` with its materializers.
 - `plugins/sluice/scripts/session-context.sh` and its tests.
