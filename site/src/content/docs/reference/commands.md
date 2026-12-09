@@ -10,9 +10,9 @@ sidebar:
 | `sluice` | Where this worktree stands: its submission, each branch's queue, its place, and what to run next. `--json` for a status line. |
 | `sluice submit <branch>` | Queue this worktree's head and wait for the outcome; to a branch with pull requests, open one for it instead. `--no-wait` returns once queued or opened; `--status` reports where the last submission from this worktree stands; `--check` only reports whether it would conflict, and `--check --head <branch>` whether a branch no worktree holds would; `--after 2,5` lands it after those; `--json` for scripts. `--head <branch>` without `--check` submits that branch, one sluice lands on, in place of this worktree's head, from anywhere in the repository ([below](#submitting-a-branch-by-name)). `--subject <text>`, one line saying what lands, titles the pull request it opens and names its landing commit. `--drive <id>` names the drive that the submission's work belongs to, as its caller names it, and the submission keeps it; with no `--drive`, it has none ([the drive's store](/sluice/reference/state/#the-drives-store)). `--worktree <path>` given more than once submits each worktree's head as one act, in that order, with one `--subject` per `--worktree` or none ([below](#submitting-several-worktrees-as-one-act)). |
 | `sluice wait <id>` | Wait for a submission's outcome, following sluice's host process, which runs the rounds, as a waiting submit does; `sluice wait <branch>` for this worktree's last submission to it. It runs no round of its own. `--timeout 9m` returns after that long with the submission as it stands, and exits `5`; however short the time, the wait first reads what one pass of the host process left; `--json` prints its record. sluice's host process reads the queue of every repository it holds, and every wait and watch follows what it read ([below](#who-runs-the-rounds)). |
-| `sluice inbox` | Hand over every outcome still owed to this worktree's submissions, printing each with the key to confirm it by. Each is handed over again by every inbox until it, or a later outcome of the worktree on the same branch, is confirmed. Run once when a session starts again, or by a tool that submits without waiting. `--confirm` confirms each on receipt, `--new` hands over only what nothing has yet, and `--json` is for scripts ([below](#sluice-inbox)). |
-| `sluice outcomes` | Every outcome of every branch past a position, for a tool that keeps its own position in a store of its own, such as flume host: each branch's outcomes in number order, and the position to save with what it does with them. `--after <position>` reads past the position an earlier read gave, and `--json` is for scripts. It records nothing ([below](#sluice-outcomes)). |
-| `sluice confirm <key>...` | Confirm an outcome once it has been acted on, by the key its notice and `sluice inbox` give it, such as `12:landed`, so it and the worktree's earlier outcomes on that branch are handed over no more. `--as operator` confirms another worktree's, such as one removed before it confirmed. `--json` for scripts ([below](#sluice-confirm)). |
+| `sluice inbox` | Hand over every outcome still owed to this worktree's submissions, printing each with the key to confirm it by. Each is handed over again by every inbox until it, or a later outcome of the worktree in the same store, is confirmed. Run once when a session starts again, or by a tool that submits without waiting. `--confirm` confirms each on receipt, `--new` hands over only what nothing has yet, and `--json` is for scripts ([below](#sluice-inbox)). |
+| `sluice outcomes` | Every outcome of this repository in one drive's store past a position, for a tool that keeps its own position in a store of its own, such as flume host: the outcomes in the store's order, and the position, one number, to save with what it does with them. `--drive <id>` names the drive, `local` where none is given; `--after <number>` reads past the position an earlier read gave, and `--json` is for scripts. It records nothing ([below](#sluice-outcomes)). |
+| `sluice confirm <key>...` | Confirm an outcome once it has been acted on, by the key its notice and `sluice inbox` give it, such as `12:landed`, so it and the worktree's earlier outcomes in its store are handed over no more. `--as operator` confirms another worktree's, such as one removed before it confirmed. `--json` for scripts ([below](#sluice-confirm)). |
 | `sluice status <branch>` | The queue: each submission still in it, by its number and its subject, its agent, its worktree and its state, with how many are in it. Each combination under test says how far it has got. `--all` for every submission the branch has had. It asks sluice's host process for a reading of the repository, starting it where none answers, and answers from the host process's last reading: every branch, its state and its policy as this host holds them since, with nothing fetched by the status itself ([below](#one-shot-reads)). It reads the queue where the branch's state last saw it, and the policy at the branch's revision as this host holds it: this host's own branch, or for a branch on a remote what the host process last fetched of it. For a branch on a remote, a round sets this host's own branch of that name to each landing. When it couldn't, status says above the queue which revision this host's branch holds, the landing it lacks and why, until a round sets it. `--json` carries the same under `copy`. While this host's rounds can't read the branch or its state from its remote, status says so above the queue. It says what they couldn't read, from which remote, since when and for how many rounds. Below that is what git said, on as many lines as git said it. It says so until a round reads the remote again. `--json` carries the same under `refused`: `remote`, `asked`, `said`, `since` and `rounds`. Above the queue it also lists the writes sluice's protection refused in the last day, by command, with the host, how many times, the first and the last. A command shows until a day passes with none of its writes refused. `--json` carries them under `refused_writes`, as the overview's fields give them. While this host can't take in the branch's pull requests, status says so above the queue: `this host could not take in <branch>'s pull requests since <time>, <n> rounds: <asked>: <what GitHub said>`, until a pass asks GitHub and meets nothing. `--json` carries the same under `intake_refused`: `remote`, `asked`, `said`, `since` and `rounds`. When another host keeps the branch on its remote, and so takes its pull requests in, status lists after the queue each one this host follows. It follows those a submit here opened or updated, and those a wait or status here asked about. Their heading names the host that keeps the branch, as its state names it, or says that no host keeps it yet. Each row names the pull request's number and title. Then it gives the submission that sluice's check on its head names, and where it stands on that host, or what it waits for there: `#41 Add the export · submission 1406 there · queued behind #38`. Whichever process on the host asks, each is read from GitHub at most once in a quarter of `[forge] discovery`. One found merged or closed shows once, as `landed` or `closed without landing`, and then leaves the list. `--json` carries the same under `taken_in_by`, `{"host"}`, the host that keeps the branch, or `null` where none does yet, as a wait gives it, and `pull_requests`, each row with `pull_request`, `title`, `from` (the branch it's opened from), `head`, `draft`, `state` (the check's title, or `waiting` where none stands), `queue` (the check's [`sluice:queue` block](/sluice/guides/pull-requests/#what-sluice-posts), or `null`) and `read_at`. A branch [deleted](#sluice-branch) whose state stays still answers: its first line says `<branch> is gone`, with the revision its state last saw it at, and `--json` gives `gone`, `true` there and `false` otherwise. A branch with no state and no such branch exits 1. It lists the checkouts held because their release failed, each with what failed and how many times it was tried. After the queue, an `OWED` section lists what the branch's outcomes still owe: each worktree or pull request owed one, marked `never confirmed` where nothing has been confirmed under its name, and under it each outcome by its key and submission, owed until or expired at its expiry, with each time it was handed over and how. Nothing is listed where nothing is owed. `--json` carries the same under `owed`, `[]` where nothing is owed: each `reader`, `known`, and `deliveries`, each with `key`, `id`, `state` (`owed` or `expired`), `expires_at` and `handed`. Below the queue's first line, status says where its queue lives: `its queue is on origin`, `its queue is in this host's own files`, or, while a move is written, `its queue is moving to origin since <time>, waiting for <n> combinations under test` ([state](/sluice/reference/state/#where-a-branchs-queue-lives)). `--json` carries the same under `home`: `at`, and `moving` with `to`, `since` and `waiting`. `sluice status <id>` for one; for a number a move carried under another, it names the number the submission has now, and for one left in a closed remote home it says it waits for the host that made it to take it home. Under `--json`, each submission is its record, and a landed, failed or conflicting one carries `notice`, the one line [`sluice inbox`](#sluice-inbox) prints for it; `sluice status <id> --json` adds its `delivery`, and `checks`, a row for each check of the combination it was last tested in, read from that combination's results alone. `sluice status` alone lists every worktree sluice holds ports or runs for. `--json` for tools. |
 | `sluice overview` | Every branch's queue at a glance: the combinations under test, the submissions still queued, the latest landings, blames and conflicts, and the worktrees and previews held. `--json` for tools: it also gives each branch's `revision`, as the read found it, and `after_landed`, the landed submissions a queued one's `--after` names, and each combination's `on`, the branch's revision it was formed on. `--json --watch` prints it again each time it changes. `--json --watch --stdin` watches the folders that the lines of its input name, `add <folder>` and `remove <folder>`, and prints each folder's document with its `folder`; one line, `worktree <folder>`, follows that folder's worktree and prints its `worktree` line at each change ([below](#sluice-overview)). A read of the queue it couldn't make is printed as one line, the error document with what it was refused. It ends only when it's stopped, when its repository is gone, or where the repository has no sluice: no state, and no branch here or a remote's as last fetched holding `.config/sluice.toml`. Its last line is then the overview with `"set_up": false`, and it exits `0`; nothing is fetched to tell. sluice's host process reads the queue for every watch and wait, which follow it on a subscription. `sluice overview` alone is answered by the host process, and the command reads nothing itself ([below](#one-shot-reads)). |
 | `sluice step <branch>` | One round of a branch's work, then exit: for cron, CI or a hook. sluice's host process runs it between its passes, as it runs every round, and the step prints what it did ([below](#who-runs-the-rounds)). Says `elsewhere` when another host runs the branch's queue, and `held` when the revision it reads lacks the branch's last landing ([below](#sluice-branch)). Each thing its intake couldn't ask GitHub is said on stderr, every step: `sluice: warning: taking in <branch>'s pull requests: <asked>: <what GitHub said>`, where `asked` is the branch's pull requests or `pull/<n>`. `--json` for scripts. |
@@ -1629,26 +1629,28 @@ out, `sluice inbox` collects only what a worktree on the branch its
 `HEAD` names would, even where that branch has no commit yet. Where its
 `HEAD` names no branch, it collects nothing.
 
-Each branch numbers its outcomes in one feed, from 1, in the order its
-rounds decide them. sluice holds a position on each branch for each
-worktree and each pull request: the number of the last outcome confirmed
-there. An outcome is owed while its number lies past its worktree's
-position on its branch, so a confirmation also covers the worktree's
-earlier outcomes on that branch. The notice a round types
+Each outcome is an event of the store of its submission's drive,
+numbered by its place in that store's order
+([state](/sluice/reference/state/#outcomes-owed)). sluice holds one
+position in each store for each worktree and each pull request: the
+number of the last outcome confirmed there, whatever its branch. An
+outcome is owed while its number lies past its worktree's position in
+its store, so a confirmation also covers the worktree's earlier outcomes
+in that store, on any branch. The notice a round types
 into the session's herdr pane, a `sluice wait` or waiting submit in the
 worktree that reports it, and `sluice inbox` each hand it over, and none
 of them confirms it: a session that stops before it acts on an outcome
-is handed it again by its next `sluice inbox`. Each hand-over is a
-`handed` line in [the branch's log](/sluice/reference/state/#the-log),
-naming where it reached: the herdr pane where the command runs in one,
+is handed it again by its next `sluice inbox`. Each hand-over is an
+event of the outcome's store, and [the host's log](/sluice/reference/state/#the-log)
+says where it reached: the herdr pane where the command runs in one,
 else the worktree's path, else, in a bare repository or a git directory,
 the agent, `SLUICE_AGENT`, else the branch. Once the agent has acted on
 an outcome, `sluice confirm <key>` confirms it, and no inbox hands it,
-or an earlier outcome of the worktree on that branch, over again. A
+or an earlier outcome of the worktree in that store, over again. A
 blame or a conflict submitted again from the same worktree is confirmed
 by that submit, since submitting again acts on it. The outcomes come in
-the order of each branch's feed, so a session confirms each one after it
-acts on it, in that order.
+the order of each store, so a session confirms each one after it acts on
+it, in that order.
 
 A session that starts again, after a restart or on another host, runs
 `sluice inbox` once, in place of keeping a `sluice wait` for each
@@ -1680,14 +1682,15 @@ a week where unset, has expired, and is still owed: its last line opens
 between outcomes, and nothing at all is printed when nothing is owed.
 
 `--confirm` confirms on receipt in the same call: it moves the
-worktree's position on each branch to the last outcome it hands over
-there, and prints no line naming a key. It is for a caller that keeps
+worktree's position in each store to the last outcome it hands over
+from it, and prints no line naming a key. It is for a caller that keeps
 what it is given for readers of its own. `--new` hands over only the outcomes nothing has
 handed over yet, no notice typed into the pane and no inbox or wait
 that printed them: for a harness that collects on each new outcome.
 
-While it prints and records a branch's outcomes, it holds that branch's
-lock, so no round pushes the same outcome into the pane meanwhile. It
+While it prints and records a store's outcomes, it holds that store's
+outcomes, as a round does while it records and pushes one, so no round
+pushes the same outcome into the pane meanwhile. It
 prints before it records: one stopped between the two leaves the
 outcome owed with no hand-over by it, and the next `sluice inbox` hands
 it over again in the same words.
@@ -1737,39 +1740,40 @@ the `id` of a submission it conflicts with. A later sluice keeps these
 names and what they mean, and only adds fields.
 
 `delivery` is where the outcome stands: its `key`, its `number` in its
-branch's feed, its `reader` (the
+store's order, its `reader` (the
 worktree's branch, or `pull/<n>` for a pull request), its `state`
 (`owed`, `expired`, or `done` once the reader's position reaches it),
 when it was recorded and when it expires,
 each time it was `handed` over and how, `confirmed` (when, or `null`)
 and `known` (whether anything has been confirmed under its reader's
 name). `sluice status <id> --json`, `sluice wait --json` and a waiting
-submit's give it too, whole once its submission has left the queue.
-One that an earlier sluice let go of is `{"key": "12:landed", "state":
-"done"}`. A submission by name, a withdrawn one and one not decided have
-none.
+submit's give it too, whether or not its submission has left the
+queue. A submission by name, a withdrawn one, one not decided and one
+whose outcome an earlier sluice kept in the branch's state have none.
 
-A branch whose records it cannot read stops no other: it hands over
-what it could read, says which branch it could not and why on stderr,
-`sluice: could not read feature/cards's records: …`, and exits `3`. Under
-`--json`, the document adds `unread`, `[{"branch","error"}]`, present
-only then.
+A branch whose records it cannot read, or a store, stops no other: it
+hands over what it could read, says which branch or store it could not
+and why on stderr, `sluice: could not read feature/cards's records: …`
+or `sluice: could not read sluice_d1: …`, and exits `3`. Under `--json`,
+the document adds `unread`, each `{"branch","error"}` or
+`{"store","error"}`, present only then.
 
 It exits `0` whether anything was owed or not, and `3` when a branch's
-records could not be read or sluice itself failed. A worktree on no
+records or a store could not be read or sluice itself failed. A worktree on no
 branch has submitted nothing: `sluice inbox` there prints nothing, or
 `{"outcomes":[]}` under `--json`, and exits `0`.
 
 ## `sluice outcomes`
 
 `sluice outcomes`, run anywhere in the repository, gives every outcome
-of every branch past a position, for a tool that keeps its own position
-in a store of its own, such as flume host. Each branch numbers its
-outcomes in one feed, from 1, and a position names each branch with the
-number of the last outcome its reader read there. `--after <position>`
-gives the position an earlier read gave, as its JSON text. A branch the
-position does not name is read from its first outcome, and with no
-`--after` every branch is.
+of the repository in one drive's store past a position. It is for a
+tool that keeps its own position in a store of its own, such as flume
+host.
+`--drive <id>` names the drive, and with none it reads the host's own,
+`local`. A position is one number of that store's order: the number of
+the last of the store's outcome events that a read took in. `--after
+<number>` gives the position an earlier read gave, and with no `--after`
+the store is read from its first event.
 
 It records nothing: no hand-over, no confirmation, and no position for
 its reader, so the same position gives the same outcomes. The reader
@@ -1777,81 +1781,84 @@ saves the position the read gives with what it does with the outcomes,
 and gives it back as `--after` next time. It filters by no reader. A
 session in a worktree collects its own with [`sluice inbox`](#sluice-inbox)
 and confirms them with [`sluice confirm`](#sluice-confirm), whose
-position sluice holds. It takes no branch's lock.
+position sluice holds.
 
 ```console
 $ sluice outcomes
 [sluice] #12 landed on main as b7d2e94.
 [sluice] #13 failed on feature/cards: cli:test. sluice wait 13 shows why.
-position: [{"branch":"feature/cards","number":3},{"branch":"main","number":4}]
+position: 7
 ```
 
-It prints each outcome's notice, branch by branch and in number order
-within each, then one line, `position:` and the position's JSON text.
-Under `--json`, it prints one document. `outcomes` holds each outcome as
-the submission's record that `sluice wait <id> --json` prints, with its
-`notice` and its [`delivery`](#sluice-inbox), whose `key`, `reader` and
-`number` name it. `position` is a list of `{"branch", "number"}`, each
-branch with the number of the last outcome it read there:
+It prints each outcome's notice, in the store's order, whatever its
+branch, then one line, `position:` and the number. Under `--json`, it
+prints one document. `outcomes` holds each outcome as the submission's
+record that `sluice wait <id> --json` prints, with its `notice` and its
+[`delivery`](#sluice-inbox), whose `key`, `reader` and `number` name it.
+`position` is the number:
 
 ```json
 {
   "outcomes": [
     { "id": 13, "branch": "feature/cards", "state": "failed",
       "notice": "[sluice] #13 failed on feature/cards: cli:test. sluice wait 13 shows why.",
-      "delivery": { "key": "13:failed", "number": 3, "reader": "cards", "state": "owed" } }
+      "delivery": { "key": "13:failed", "number": 7, "reader": "cards", "state": "owed" } }
   ],
-  "position": [
-    { "branch": "feature/cards", "number": 3 },
-    { "branch": "main", "number": 4 }
-  ]
+  "position": 7
 }
 ```
 
-A `--after` that isn't a list of branches, each with a whole number, is
-refused, naming `--after` and what it couldn't read, with the error
-document under `--json`, and exits `2`; nothing is read. A branch whose
-records it can't read stops no other. It gives what it could read, keeps
-in `position` the number `--after` gave that branch, says which branch
-it couldn't read and why on stderr, and exits `3`. Under `--json` the
-document adds `unread`, `[{"branch","error"}]`, present only then. It
-starts no host process: where none answers, it says that no sluice host
-runs and exits `3`. It exits `0` when it read every branch.
+A `--after` that isn't a whole number, such as the list of branches an
+earlier sluice gave, is refused, and so is a `--drive` that is no drive.
+The refusal names the option and what it couldn't read, with the error
+document under `--json`, and exits `2`; nothing is read. A drive of which this host
+keeps no store reads as empty: `outcomes` is `[]` and `position` the
+number given. A store that can't be opened gives nothing, keeps the
+number given, says which store and why on stderr, and exits `3`. An
+outcome whose branch's records it can't read stops no other. It gives
+each outcome whose branch it could read. Its `position` is the number
+before the first outcome it couldn't give, so a later read gives that
+one again. It says which branch and why on stderr, and exits `3`. Under `--json` the
+document adds `unread`, each `{"branch","error"}` or `{"store","error"}`,
+present only then. It starts no host process: where none answers, it
+says that no sluice host runs and exits `3`. It exits `0` when it read
+the store and each outcome's branch.
 
 ## `sluice confirm`
 
-`sluice confirm <key>...`, run in a worktree, confirms each outcome its
-key names, on whichever branch holds it, once its agent has acted on it.
-The key is the one its notice and `sluice inbox` give it: `12:landed`,
-`13:failed` or `14:conflict`. It moves the worktree's position on that
-branch to the outcome's number. A confirmed outcome, and each earlier
-outcome of the worktree on that branch, is handed over no more, by any
-inbox, notice or wait.
+`sluice confirm <key>...`, run in a worktree, confirms each outcome of
+the repository its key names, in whichever store holds it, once its
+agent has acted on it. The key is the one its notice and `sluice inbox`
+give it: `12:landed`, `13:failed` or `14:conflict`. It moves the
+worktree's position in that store to the outcome's number. A confirmed
+outcome, and each earlier outcome of the worktree in that store, on any
+branch, is handed over no more, by any inbox, notice or wait.
 
 ```console
 $ sluice confirm 12:landed
 confirmed 12:landed (#12 landed on main)
 $ sluice confirm 12:landed
-12:landed adds nothing: cards's position on main stands at 12:landed, number 4, since 2026-10-28T10:40:12Z
+12:landed adds nothing: cards's position stands at 12:landed on main, number 4, since 2026-10-28T10:40:12Z
 ```
 
 A key at or before the worktree's position, confirmed again or passed
 by a later confirmation, writes nothing. It says where the position
-stands, the key and number of its outcome and since when, and exits
-`0`. An expired outcome is confirmed as an owed one. A key no branch
-holds is not found, with `sluice inbox` to list the keys, and exits `1`.
+stands, the key, branch and number of its outcome and since when, and
+exits `0`. An expired outcome is confirmed as an owed one. A key no
+store holds for the repository is not found, with `sluice inbox` to list
+the keys, and exits `1`.
 A key whose outcome is owed to another worktree is refused, naming it,
 and exits `2`: `sluice confirm <key> --as operator` confirms it for that
-worktree, as for one removed before it confirmed, and the log names the
-operator as who confirmed. A branch it could not read is named on
-stderr, and a key not found exits `3`, since it may be there. Given
+worktree, as for one removed before it confirmed, and the host's log
+names the operator as who confirmed. A store it could not read is named
+on stderr, and a key not found exits `3`, since it may be there. Given
 several keys, it answers each in order and exits with the worst: `3`
 over `2` over `1`.
 
 Under `--json`, it prints one document, `confirmed`, each key's `key`,
 `branch`, `reader`, `at` and `first`, `true` where this call confirmed
-it. Where `first` is `false`, `position` gives the `key` and `number` of
-the outcome the position stands at, and `at` the time it moved there. A key refused or not found gives the error document, with its
+it. Where `first` is `false`, `position` gives the `key`, `branch` and
+`number` of the outcome the position stands at, and `at` the time it moved there. A key refused or not found gives the error document, with its
 `kind` and `next`.
 
 ## `sluice daemon`
