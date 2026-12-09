@@ -49,7 +49,8 @@ fn the_generated_rust_is_what_weir_writes() {
 }
 
 /// An event added to the schema alone, with no Rust written for it,
-/// fails the check.
+/// fails the check: its version's file lacks its type, and `mod.rs`,
+/// which names each version's events, lacks its name.
 #[test]
 fn an_event_added_to_the_schema_alone_fails_the_check() {
     let copy = tempfile::tempdir().unwrap();
@@ -85,7 +86,7 @@ fn an_event_added_to_the_schema_alone_fails_the_check() {
             .iter()
             .map(|d| (d.path.file_name().unwrap().to_str().unwrap(), d.how))
             .collect::<Vec<_>>(),
-        [("v1.rs", How::Differs)],
+        [("mod.rs", How::Differs), ("v1.rs", How::Differs)],
         "{differences:?}"
     );
 }
