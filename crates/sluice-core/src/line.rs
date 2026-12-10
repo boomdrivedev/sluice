@@ -772,6 +772,33 @@ mod tests {
         assert!(!text.contains("under_test_since"), "{text}");
     }
 
+    /// A submission made at 12:00, under test from 12:01 and blamed at
+    /// 12:04, then withdrawn at 15:00, waited one minute and was tested
+    /// three: its submitter's time on the work is in neither.
+    #[test]
+    fn a_submission_s_wait_stops_where_it_is_sent_back() {
+        let mut line = reading(&[(1, "testing")], &[("1", &[1])]);
+        line.sub_mut(1).submitted = "2026-11-18T12:00:00Z".into();
+        line.keep_under_test("2026-11-18T12:01:00Z");
+        line.candidate_mut("1").unwrap().state = crate::records::CandidateState::Failed;
+        let one = line.sub_mut(1);
+        one.state = State::Failed;
+        one.sent_back = Some(crate::records::SentBack {
+            name: WayBack::Blamed,
+            at: "2026-11-18T12:04:00Z".into(),
+        });
+        line.keep_under_test("2026-11-18T12:04:00Z");
+        line.sub_mut(1).state = State::Withdrawn;
+        line.keep_under_test("2026-11-18T15:00:00Z");
+        let one = line.sub(1).unwrap();
+        assert_eq!(one.tested_seconds(), 180.0);
+        assert_eq!(one.waited_seconds("2026-11-18T15:00:00Z"), 60.0);
+        // One never sent back waits to its end.
+        let mut two = one.clone();
+        two.sent_back = None;
+        assert_eq!(two.waited_seconds("2026-11-18T15:00:00Z"), 10_620.0);
+    }
+
     /// The runs that decided nothing, no host took, every check none, none
     /// and unproven, and given none, each count one on every submission
     /// their combination holds; a pass, a fail and a time limit count none.

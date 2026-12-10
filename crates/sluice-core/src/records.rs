@@ -565,6 +565,27 @@ impl Submission {
         }
     }
 
+    /// Its seconds under test, as its record keeps them.
+    pub fn tested_seconds(&self) -> f64 {
+        self.under_test_ms as f64 / 1000.0
+    }
+
+    /// Its seconds waiting with no combination of it under test: from its
+    /// submission to `end`, RFC 3339, or to the way back that sent it back
+    /// where one did, less its time under test, never below zero, so the
+    /// time its submitter spends on the work is in no measure of the queue
+    /// (the design of `sluice-traces-each-submission`, decision 7).
+    pub fn waited_seconds(&self, end: &str) -> f64 {
+        let until = self.sent_back.as_ref().map_or(end, |b| b.at.as_str());
+        let read = |t: &str| chrono::DateTime::parse_from_rfc3339(t).ok();
+        let life = read(&self.submitted)
+            .zip(read(until))
+            .map_or(0.0, |(from, to)| {
+                (to - from).num_milliseconds() as f64 / 1000.0
+            });
+        (life - self.tested_seconds()).max(0.0)
+    }
+
     /// What a person is shown it by: its subject, or where its submit gave
     /// none, the branch it was submitted from, as its landing commit
     /// names it.

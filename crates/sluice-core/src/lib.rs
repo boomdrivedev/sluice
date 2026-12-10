@@ -575,17 +575,12 @@ impl<'a> Sluice<'a> {
     /// the life hook (`each-entrys-life-is-one-span`), and its end measured
     /// by its repository, its branch and how it ended alone
     /// (`metrics-grow-with-branches-not-submissions`). Its time under test is
-    /// its record's; its time waiting the rest of its life, never below zero.
+    /// its record's; its time waiting the rest of its life up to the way back
+    /// that sent it back, where one did ([`Submission::waited_seconds`]).
     fn send_life(&self, branch: &str, s: &Submission, at: &str) {
         let outcome = s.state.word();
-        let tested = s.under_test_ms as f64 / 1000.0;
-        let life_seconds = chrono::DateTime::parse_from_rfc3339(&s.submitted)
-            .ok()
-            .zip(chrono::DateTime::parse_from_rfc3339(at).ok())
-            .map_or(0.0, |(from, to)| {
-                (to - from).num_milliseconds() as f64 / 1000.0
-            });
-        let waited = (life_seconds - tested).max(0.0);
+        let tested = s.tested_seconds();
+        let waited = s.waited_seconds(at);
         life::ended(&life::Life {
             repository: self.peer.repository.clone(),
             branch: branch.into(),
@@ -594,9 +589,11 @@ impl<'a> Sluice<'a> {
             work: s.from.worktree.clone(),
             agent: s.from.agent.clone(),
             trace: s.trace.clone(),
+            span: s.span.clone(),
             submitted: s.submitted.clone(),
             ended: at.into(),
             outcome,
+            sent_back: s.sent_back.as_ref().map(|b| b.name.word()),
             waited_seconds: waited,
             tested_seconds: tested,
             no_outcome: s.runs_with_no_outcome,

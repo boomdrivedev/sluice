@@ -31,14 +31,20 @@ pub struct Life {
     pub agent: String,
     /// The `TRACEPARENT` its submit was started under, where it kept one.
     pub trace: Option<String>,
+    /// The `TRACEPARENT` naming its own span, as its record names it; `None`
+    /// for a record written before it, whose span takes an id of its own.
+    pub span: Option<String>,
     /// When it was submitted, RFC 3339.
     pub submitted: String,
     /// The time of the write that ended it, RFC 3339.
     pub ended: String,
-    /// How it ended, its state's own word: `landed`, `refused`, `failed`,
-    /// `conflict` or `withdrawn`.
+    /// How it ended, its state's own word: `landed` or `withdrawn`.
     pub outcome: &'static str,
-    /// Its seconds waiting with no combination of it under test.
+    /// The way back that sent its work back to its submitter, `blamed` or
+    /// `conflicting`, where one did.
+    pub sent_back: Option<&'static str>,
+    /// Its seconds waiting with no combination of it under test, up to its
+    /// end or the way back that sent it back.
     pub waited_seconds: f64,
     /// Its seconds under test.
     pub tested_seconds: f64,
