@@ -704,6 +704,75 @@ fn a_submission_s_life_is_a_span_in_the_trace_it_was_submitted_under() {
     });
 }
 
+/// A submission made under a caller's context that is tested, passes and
+/// lands sends one span for each of its steps, intake, combine, gate and
+/// land, in that order, each beneath its `sluice.submission` span in the
+/// caller's trace and starting where the one before it ended, the first at
+/// its submission and the last at its landing, each naming what came next
+/// (`each-step-is-a-span-of-the-tool-that-keeps-it`).
+#[test]
+fn a_submission_s_steps_are_spans_beneath_its_life() {
+    support::in_kit(|kit| {
+        alone(&kit);
+        let (telemetry, spans, _) = start(Logs::Off);
+        let f = setup();
+        let tip = f.world.tip(BRANCH);
+        let one = f.world.work(&tip, &[("tests/t_a.py", Some("one"))]);
+        f.world.session("unit/a", "agent-a", &one);
+        let args = ["submit", BRANCH, "--worktree", "unit/a"];
+        assert_eq!(under(&f, &(), &args, Some(caller())), LANDED);
+        telemetry.flush();
+
+        let all = spans.get_finished_spans().unwrap();
+        let life = span(&spans, "sluice.submission");
+        let steps: Vec<&SpanData> = ["intake", "combine", "gate", "land"]
+            .iter()
+            .map(|step| {
+                let name = format!("sluice.submission.{step}");
+                let named: Vec<&SpanData> = all.iter().filter(|s| s.name == name).collect();
+                assert_eq!(named.len(), 1, "{name} in {all:?}");
+                named[0]
+            })
+            .collect();
+        let record = sluice_core::Sluice::new(f.seams(), &f.clock)
+            .state_on(BRANCH, 1)
+            .unwrap()
+            .expect("its record");
+        assert_eq!(steps[0].start_time, time(&record.submitted));
+        assert_eq!(steps[3].end_time, life.end_time, "the last at its landing");
+        for pair in steps.windows(2) {
+            assert_eq!(
+                pair[1].start_time, pair[0].end_time,
+                "{} starts where {} ended",
+                pair[1].name, pair[0].name
+            );
+        }
+        let nexts: Vec<Option<Value>> = steps.iter().map(|s| value(s, "sluice.next")).collect();
+        assert_eq!(
+            nexts,
+            ["combine", "gate", "land", "landed"].map(|n| Some(n.into()))
+        );
+        for step in &steps {
+            assert_eq!(
+                step.span_context.trace_id().to_string(),
+                TRACE,
+                "{}",
+                step.name
+            );
+            assert_eq!(step.span_context.trace_id(), life.span_context.trace_id());
+            assert_eq!(
+                step.parent_span_id,
+                life.span_context.span_id(),
+                "{} beneath its life",
+                step.name
+            );
+            assert_eq!(value(step, "sluice.submission"), Some(Value::I64(1)));
+            assert!(step.events.is_empty(), "{step:?}");
+        }
+        telemetry.finish();
+    });
+}
+
 /// A branch with three checks, `tests:t-a`, `tests:t-b` and `tests:t-c`,
 /// each reading its own folder, and a worktree `unit/a` whose head
 /// changes each, `tests:t-b`'s so it fails; the runner answers
