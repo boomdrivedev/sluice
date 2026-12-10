@@ -15,7 +15,9 @@ use std::time::Duration;
 
 use sluice::profiles::local_files::LocalFiles;
 use sluice_fakes::Fakes;
-use sluice_seams::{Changes, State, TaskLog, TaskProgress, TaskState, Written, KEPT_LOGS};
+use sluice_seams::{
+    Changes, RunLogs, State, TaskLog, TaskProgress, TaskState, Written, KEPT_LOGS, RUN_LOG,
+};
 
 fn changes(put: &[(&str, &str)], append: &[(&str, &str)]) -> Changes {
     let m = |xs: &[(&str, &str)]| -> BTreeMap<String, Vec<u8>> {
@@ -79,28 +81,44 @@ fn a_waiting_lock_is_taken_when_the_holder_lets_go() {
     });
 }
 
-/// A failed candidate's task outputs are kept beside the branch's records,
-/// never among them, readable as files; only the last `KEPT_LOGS`
-/// candidates of a branch keep theirs
+/// A failed run's own output is kept as `run.out` beside each of its
+/// tasks' outputs, beside the branch's records, never among them, readable
+/// as files; only the last `KEPT_LOGS` candidates of a branch keep theirs,
+/// twenty folders of twenty-one, the first gone
 /// (`a-failed-checks-output-is-kept-for-the-last-twenty-failed-combinations`).
 #[test]
-fn logs_are_kept_beside_the_records_and_only_the_last_ones() {
+fn a_runs_output_is_kept_with_its_tests_for_the_last_ones() {
     support::in_kit(|kit| {
         let dir = support::folder(&kit, "logs");
         let s = LocalFiles::new(dir.as_path());
-        let log = |task: &str, text: &str| TaskLog {
-            task: task.into(),
-            text: text.into(),
+        let logs = |run: &str, tasks: &[(&str, &str)]| RunLogs {
+            run: Some(run.into()),
+            tasks: tasks
+                .iter()
+                .map(|(task, text)| TaskLog {
+                    task: (*task).into(),
+                    text: (*text).into(),
+                })
+                .collect(),
         };
         let first = s
             .keep_logs(
                 "bolt/x",
                 "c1",
-                &[log("a:test", "one\n"), log("b:test", "two\n")],
+                &logs("moon said\n", &[("a:test", "one\n"), ("b:test", "two\n")]),
             )
             .unwrap();
-        assert_eq!(std::fs::read_to_string(&first[0].text).unwrap(), "one\n");
-        assert_eq!(std::fs::read_to_string(&first[1].text).unwrap(), "two\n");
+        let run = first.run.clone().expect("the run's output is kept");
+        assert!(run.ends_with(&format!("c1/{RUN_LOG}")), "{run}");
+        assert_eq!(std::fs::read_to_string(&run).unwrap(), "moon said\n");
+        assert_eq!(
+            std::fs::read_to_string(&first.tasks[0].text).unwrap(),
+            "one\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&first.tasks[1].text).unwrap(),
+            "two\n"
+        );
         {
             let _g = s.wait_lock("bolt/x").unwrap();
             s.write("bolt/x", 0, changes(&[("branch.json", "{}\n")], &[]))
@@ -119,15 +137,26 @@ fn logs_are_kept_beside_the_records_and_only_the_last_ones() {
         };
         kept_at(1);
         for n in 2..=KEPT_LOGS + 1 {
-            s.keep_logs("bolt/x", &format!("c{n}"), &[log("a:test", "x\n")])
-                .unwrap();
+            s.keep_logs(
+                "bolt/x",
+                &format!("c{n}"),
+                &logs(&format!("run {n}\n"), &[("a:test", "x\n")]),
+            )
+            .unwrap();
             kept_at(n as u64);
         }
-        assert!(!std::path::Path::new(&first[0].text).exists());
-        let kept = std::fs::read_dir(dir.as_path().join("sluice/.logs/bolt/x"))
-            .unwrap()
-            .count();
-        assert_eq!(kept, KEPT_LOGS);
+        assert!(!std::path::Path::new(&run).exists());
+        assert!(!std::path::Path::new(&first.tasks[0].text).exists());
+        let kept: Vec<std::path::PathBuf> =
+            std::fs::read_dir(dir.as_path().join("sluice/.logs/bolt/x"))
+                .unwrap()
+                .map(|e| e.unwrap().path())
+                .collect();
+        assert_eq!(kept.len(), KEPT_LOGS);
+        for folder in &kept {
+            assert!(folder.join(RUN_LOG).is_file(), "{}", folder.display());
+        }
+        assert!(!kept.iter().any(|f| f.ends_with("c1")), "{kept:?}");
     });
 }
 

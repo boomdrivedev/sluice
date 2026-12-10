@@ -233,6 +233,7 @@ failed: tests:t-batch-cards
   on feature/concurrent-units + #12 + #13 (e20a6f9)
   #12 passed on its own, so the failure is from this submission
   log of tests:t-batch-cards: .git/sluice/.logs/feature/concurrent-units/c7/tests:t-batch-cards.log
+  log of the run: .git/sluice/.logs/feature/concurrent-units/c7/run.out
 the agent working in batch-review fixes it there and submits again
 ```
 
@@ -306,8 +307,11 @@ readable with plain tools whether or not sluice is running:
   submissions/14.json  a submission still in the queue
   .finished/12.json    one that landed or was withdrawn, moved out of the way
   log.jsonl            every submission, test run, result, blame and landing, in order
+.git/sluice/.logs/feature/concurrent-units/<candidate>/run.out
+                       what each failed run printed, for the last 20 failed combinations
 .git/sluice/.logs/feature/concurrent-units/<candidate>/<task>.log
-                       what each failed test printed, for the last 20 failed combinations
+                       beside it, what each failed test printed of its own; a
+                       failed test that printed nothing of its own is named by run.out
 .git/sluice/results.jsonl
                        every test result of the repository, with its executor
 ```

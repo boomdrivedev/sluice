@@ -137,6 +137,7 @@ testing main + #53 · 4 tasks to run, 9 replayed
 failed: cli:test
   on main + #53 (e20a6f9)
   log of cli:test: .git/sluice/.logs/main/e2/cli:test.log
+  log of the run: .git/sluice/.logs/main/e2/run.out
 once a fix lands on feature/runner, sluice submit main --head feature/runner submits it again
 ```
 
@@ -1501,12 +1502,37 @@ failed: api:integration
   root:integration failed by api:integration, a task it depends on
   on main + #14 (e20a6f9)
   log of api:integration: .git/sluice/.logs/main/c4/api:integration.log
+  log of the run: .git/sluice/.logs/main/c4/run.out
 the agent working in cards fixes it there and submits again
 ```
 
 Under `--json`, the record's `failed` holds both: the task with its
 `hash` and `log`, and the test with `failed_by`, as [the submission's
 record](/sluice/reference/state/#a-submission) says.
+
+After the `log of` rows, `log of the run` names `run.out`, the file that
+holds what the whole run printed. It holds the task runner's own lines
+around each test, up to the time limit or until its executor stopped.
+Open it when a test's own log doesn't say why it
+failed. A test that printed nothing of its own, as a `[tests] command`'s
+test, has that same file as its `log`. A run on a system the branch's
+policy names says `log of the run on <system>`, one line for each
+system it failed on. A run whose output was gone before sluice read it,
+its folder removed, says `no log of the run: what it printed was gone
+before sluice read it`, and the submission is blamed all the same.
+`sluice status <id>` names the same files after the submission's row:
+
+```console
+$ sluice status 14
+main at c41e8f2 · 0 in the queue · testing 0 at once (up to 4)
+  #14 cards  failed    agent-2  cards   api:integration on e20a6f9
+  log of api:integration: .git/sluice/.logs/main/c4/api:integration.log
+  log of the run: .git/sluice/.logs/main/c4/run.out
+```
+
+Under `--json`, the record's `run_logs` holds each failed run's, with its
+`log`, and its `system` where the policy names systems. A run whose
+output was gone has no `log`.
 
 A wait reports its own submission, and never another's outcome as its
 own. Its own is the number given, the submission a waiting submit made,
@@ -1723,6 +1749,7 @@ testing feature/cards + #13 · 3 tasks to run, 0 replayed
 failed: cli:test
   on feature/cards + #13 (e20a6f9)
   log of cli:test: .git/sluice/.logs/feature/cards/c4/cli:test.log
+  log of the run: .git/sluice/.logs/feature/cards/c4/run.out
 the agent working in cards fixes it there and submits again
 Confirm it once you have acted on it: sluice confirm 13:failed
 ```
@@ -1788,7 +1815,9 @@ A script may rely on these fields of each element: `id`, `branch`,
 `state` (`landed`, `failed` or `conflict`), `notice`, `delivery`,
 `from.worktree` and `from.path`. A landed one has `landed_as`. A failed
 one has `result`, `failed` or `timed out` when the time limit ended it,
-and `failed`, each with its `task` and, where it was kept, its `log`. A
+and `failed`, each with its `task` and, where it was kept, its `log`. Its
+`run_logs` gives each failed run's `log`, where what the run printed is
+kept, left out where that was gone. A
 conflicting one has `conflict`, with its `paths` and `with`, each with
 the `id` of a submission it conflicts with. A later sluice keeps these
 names and what they mean, and only adds fields.

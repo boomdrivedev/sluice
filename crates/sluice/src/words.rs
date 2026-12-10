@@ -252,6 +252,27 @@ pub fn could_not_run(task: &str, why: &str) -> String {
     format!("{task} could not run: {why}")
 }
 
+/// Where what a failed run printed is kept, the run on `system` where the
+/// branch's policy names systems
+/// (`a-failed-checks-output-is-kept-for-the-last-twenty-failed-combinations`).
+pub fn run_log(system: Option<&str>, at: &str) -> String {
+    format!("log of the run{}: {at}", on_system(system))
+}
+
+/// A failed run whose output was gone before sluice read it, on `system`
+/// where the branch's policy names systems.
+pub fn no_run_log(system: Option<&str>) -> String {
+    format!(
+        "no log of the run{}: what it printed was gone before sluice read it",
+        on_system(system)
+    )
+}
+
+/// ` on <system>`, or nothing where no system is named.
+fn on_system(system: Option<&str>) -> String {
+    system.map(|s| format!(" on {s}")).unwrap_or_default()
+}
+
 /// A run whose executor could not read what its sandbox refused it, which
 /// was read as refused nothing, with the words of what failed.
 pub fn refusals_unread(why: &str) -> String {
@@ -358,6 +379,29 @@ pub fn kept_out_refusal(branch: &str, worktree: &str, kept: &[KeptOut]) -> Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Where a failed run's output is kept, or that it was gone, on its
+    /// system where the policy names systems.
+    #[test]
+    fn the_runs_log_lines() {
+        let at = ".git/sluice/.logs/main/c4/run.out";
+        assert_eq!(
+            run_log(None, at),
+            "log of the run: .git/sluice/.logs/main/c4/run.out"
+        );
+        assert_eq!(
+            run_log(Some("linux-x64"), at),
+            "log of the run on linux-x64: .git/sluice/.logs/main/c4/run.out"
+        );
+        assert_eq!(
+            no_run_log(None),
+            "no log of the run: what it printed was gone before sluice read it"
+        );
+        assert_eq!(
+            no_run_log(Some("macos-arm64")),
+            "no log of the run on macos-arm64: what it printed was gone before sluice read it"
+        );
+    }
 
     /// A report of what the sandbox refused that could not be read is said
     /// with the words of what failed.

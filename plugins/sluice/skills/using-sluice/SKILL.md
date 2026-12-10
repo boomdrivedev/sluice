@@ -298,7 +298,10 @@ your submission broke that test **in combination with what was ahead of
 it**; sluice has already checked the entries ahead passed on their own.
 
 1. Open the log path printed after `log of <task>:` (also
-   `failed[].log` in `sluice status <id> --json`).
+   `failed[].log` in `sluice status <id> --json`). When it doesn't say
+   why, open the one after `log of the run:` (`run_logs[].log`): what the
+   whole run printed, the task runner's own lines included. `no log of
+   the run` means what the run printed was gone before sluice read it.
 2. Reproduce in your worktree with `sluice exec <branch>`, the same tests
    under the same limits. If `sluice exec` itself goes wrong, find out why
    and tell the user; don't route around it.

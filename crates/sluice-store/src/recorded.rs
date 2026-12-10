@@ -15,7 +15,7 @@ use anyhow::Result;
 use serde::Deserialize;
 use sluice_core::records::{finished_file, finished_name, submission_file, BRANCH_FILE};
 use sluice_seams::{
-    Carried, Changes, Guard, ReadRefused, ResultAsk, Rev, Snapshot, State, TaskLog, TaskProgress,
+    Carried, Changes, Guard, ReadRefused, ResultAsk, Rev, RunLogs, Snapshot, State, TaskProgress,
     Written,
 };
 
@@ -424,7 +424,7 @@ impl<R: State> State for Recorded<R> {
         self.records.add_signed(branch, signer, path, record)
     }
 
-    fn keep_logs(&self, branch: &str, candidate: &str, logs: &[TaskLog]) -> Result<Vec<TaskLog>> {
+    fn keep_logs(&self, branch: &str, candidate: &str, logs: &RunLogs) -> Result<RunLogs> {
         self.records.keep_logs(branch, candidate, logs)
     }
 

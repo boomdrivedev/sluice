@@ -25,8 +25,8 @@ use anyhow::{anyhow, bail, Result};
 use sluice_seams::{
     read_refused, AtBound, Contested, CoveringVerdict, Delivery, Formed, HostCopy, Job,
     LandingCommit, Limits, Moved, NotRun, Notification, Outcome, Part, Progress, ReadRefused,
-    Reading, Refusals, Rev, RunHandle, RunKind, RunReport, RunRequest, Source, StartFailed,
-    Submitter, TaskLog, Written,
+    Reading, Refusals, Rev, RunHandle, RunKind, RunLogs, RunReport, RunRequest, Source,
+    StartFailed, Submitter, TaskLog, Written,
 };
 use tracing::{info, info_span, warn};
 
@@ -40,8 +40,8 @@ use crate::records::{
     Beside, BesideWhy, BranchHold, Candidate, CandidateState, CheckOutcome, Claim, ConflictRecord,
     CopyBehind, DecidedRecord, Ended, Event, FailedTask, Held, HomeState, KeyHold,
     LandingCommitRecord, LandingIntent, LandingRefused, LostRun, Moving, OutboxItem, QueueStep,
-    Recorded, ResultKind, ResultLine, RunState, SentBack, State, Submission, SystemRun, Tested,
-    WayBack, HERE,
+    Recorded, ResultKind, ResultLine, RunLog, RunState, SentBack, State, Submission, SystemRun,
+    Tested, WayBack, HERE,
 };
 use crate::refused::Refusal;
 use crate::release::{ReleaseOutcome, Releasing};
@@ -2475,8 +2475,11 @@ impl Sluice<'_> {
                         // The lapse counts toward the runs in a row, its
                         // follow-up holding its checks under the bound and
                         // past it each named with why.
+                        // What it printed is on the host that held it:
+                        // nothing of it is kept here.
                         let system = r.system.as_deref().or(home);
-                        let ended = lapsed_end(line, &c, i, &none, system, &host, now);
+                        let (ended, named) = lapsed_end(line, &c, i, &none, system, &host, now);
+                        add_failed(line, &c.id, named.unwrap_or_default());
                         end_run(line, &c.id, i, ended, now);
                     }
                     continue;
@@ -2507,7 +2510,14 @@ impl Sluice<'_> {
                         let system = r.system.as_deref().or(home);
                         let none = lost(&given_checks(r, rules));
                         let host = self.peer.name.clone();
-                        let ended = lapsed_end(line, &c, i, &none, system, &host, now);
+                        let (ended, named) = lapsed_end(line, &c, i, &none, system, &host, now);
+                        // Read failed past the bound, it keeps what it
+                        // printed until it stopped, while its place is
+                        // still on it; under the bound it keeps nothing.
+                        if let Some(mut named) = named {
+                            self.keep_output(line, &c, &run, system, &mut named, None)?;
+                            add_failed(line, &c.id, named);
+                        }
                         end_run(line, &c.id, i, ended, now);
                     }
                     Progress::Finished(report) => {
@@ -2688,6 +2698,80 @@ impl Sluice<'_> {
                 }),
         );
         Ok(report)
+    }
+
+    /// What run `run` of `c`, read failed, printed, kept while its place
+    /// still holds it
+    /// (`a-failed-checks-output-is-kept-for-the-last-twenty-failed-combinations`):
+    /// the run's own output and what each of `failed` that failed on its
+    /// own printed of its own, under the candidate's id, with `-<system>`
+    /// where it has more than one run. Each such task's `log` names its own
+    /// kept file, or else the kept run's output; a check failed by a task
+    /// it depends on never ran, and printed nothing of its own. The run's
+    /// [`RunLog`] goes on the candidate, with no `log` where its output was
+    /// gone before it was read. Telemetry's `OUTPUT` event is one per task
+    /// asked, with what it printed, its own or else the run's; the kept
+    /// copy is the record.
+    fn keep_output(
+        &self,
+        line: &mut Line,
+        c: &Candidate,
+        run: &RunHandle,
+        system: Option<&str>,
+        failed: &mut [FailedTask],
+        report: Option<&RunReport>,
+    ) -> Result<()> {
+        let tasks: Vec<String> = failed
+            .iter()
+            .filter(|f| f.failed_by.is_empty())
+            .map(|f| f.task.clone())
+            .collect();
+        let logs = self.seams.tests.logs(run, &tasks)?;
+        let key = match system {
+            Some(s) if c.runs.len() > 1 => format!("{}-{s}", c.id),
+            _ => c.id.clone(),
+        };
+        let kept = self.seams.state.keep_logs(&line.branch, &key, &logs)?;
+        let own = |logs: &RunLogs, task: &str| -> Option<String> {
+            logs.tasks
+                .iter()
+                .find(|l| l.task == task)
+                .map(|l| l.text.clone())
+                .or_else(|| logs.run.clone())
+        };
+        for f in failed.iter_mut().filter(|f| f.failed_by.is_empty()) {
+            f.log = own(&kept, &f.task);
+        }
+        // The output, for telemetry to send as its level says.
+        for task in &tasks {
+            let text = own(&logs, task).unwrap_or_default();
+            let replayed = report.is_some_and(|r| {
+                r.tasks
+                    .iter()
+                    .any(|t| &t.task == task && matches!(t.source, Source::Replayed { .. }))
+            });
+            tracing::event!(
+                target: OUTPUT,
+                tracing::Level::INFO,
+                sluice.branch = %line.branch,
+                sluice.candidate = %c.revision,
+                sluice.submissions = ?c.submissions,
+                sluice.task = %task,
+                sluice.kept = own(&kept, task).unwrap_or_default().as_str(),
+                sluice.bytes = text.len() as u64,
+                sluice.replayed = replayed,
+                "{}",
+                text
+            );
+        }
+        line.candidate_mut(&c.id)
+            .expect("a read candidate")
+            .run_logs
+            .push(RunLog {
+                system: system.map(str::to_string),
+                log: kept.run,
+            });
+        Ok(())
     }
 
     /// One run's report: its results recorded, then its own verdict read.
@@ -2977,50 +3061,12 @@ impl Sluice<'_> {
                 }
             }
         }
-        // What the failed tasks printed, kept while the place still holds
-        // it; a check failed by a task it depends on never ran, and printed
-        // nothing of its own.
-        if !v.passed && !v.failed.is_empty() {
-            let tasks: Vec<String> = v
-                .failed
-                .iter()
-                .filter(|f| f.failed_by.is_empty())
-                .map(|f| f.task.clone())
-                .collect();
-            let logs = self.seams.tests.logs(run, &tasks)?;
-            let key = match system {
-                Some(s) if c.runs.len() > 1 => format!("{}-{s}", c.id),
-                _ => c.id.clone(),
-            };
-            let kept = self.seams.state.keep_logs(&line.branch, &key, &logs)?;
-            for f in &mut v.failed {
-                f.log = kept
-                    .iter()
-                    .find(|k| k.task == f.task)
-                    .map(|k| k.text.clone());
-            }
-            // The output, for telemetry to send as its level says; the kept
-            // copy is the record.
-            for l in &logs {
-                let kept = kept.iter().find(|k| k.task == l.task);
-                let replayed = report
-                    .tasks
-                    .iter()
-                    .any(|t| t.task == l.task && matches!(t.source, Source::Replayed { .. }));
-                tracing::event!(
-                    target: OUTPUT,
-                    tracing::Level::INFO,
-                    sluice.branch = %line.branch,
-                    sluice.candidate = %c.revision,
-                    sluice.submissions = ?c.submissions,
-                    sluice.task = %l.task,
-                    sluice.kept = kept.map(|k| k.text.as_str()).unwrap_or(""),
-                    sluice.bytes = l.text.len() as u64,
-                    sluice.replayed = replayed,
-                    "{}",
-                    l.text
-                );
-            }
+        // What the failed run printed, kept while the place still holds
+        // it; a run the time limit ended keeps it whether or not it names
+        // a test the limit ended
+        // (`a-run-past-its-time-limit-ends-and-reads-as-failed`).
+        if !v.passed && (v.timed_out || !v.failed.is_empty()) {
+            self.keep_output(line, c, run, system, &mut v.failed, Some(&report))?;
         }
         // Where the run a flaky task contradicts is kept, when the records
         // name it; a pointer, so one that cannot be read holds up no
@@ -3342,6 +3388,7 @@ impl Sluice<'_> {
                         runs: Vec::new(),
                         opened: None,
                         failed: Vec::new(),
+                        run_logs: Vec::new(),
                         every_check: false,
                         ran: 0,
                         replayed: 0,
@@ -3519,6 +3566,7 @@ impl Sluice<'_> {
         });
         s.result = Some(c.result_word().into());
         s.failed = c.failed.clone();
+        s.run_logs = c.run_logs.clone();
         line.log(
             now,
             Event::Blamed {
@@ -3939,6 +3987,7 @@ impl Sluice<'_> {
                 });
                 s.result = Some("passed".into());
                 s.failed.clear();
+                s.run_logs.clear();
                 commits.push(LandingCommitRecord {
                     id: sub.id,
                     commit: commit.clone(),
@@ -5634,7 +5683,9 @@ const EVERY_CHECK: &str = "every check of the run";
 /// checks in `none` with why: counted toward the runs in a row, with no
 /// outcome under the bound, its follow-up holding them, and past it each
 /// named failed with why, as a run whose checks could not run is
-/// ([`read_not_run`]). Nothing of it is recorded under a key.
+/// ([`read_not_run`]). Nothing of it is recorded under a key. With its end,
+/// the checks the bound named failed, for the caller to add to the
+/// candidate's ([`add_failed`]); `None` under the bound.
 fn lapsed_end(
     line: &mut Line,
     c: &Candidate,
@@ -5643,18 +5694,19 @@ fn lapsed_end(
     system: Option<&str>,
     host: &str,
     now: &str,
-) -> Ended {
+) -> (Ended, Option<Vec<FailedTask>>) {
     match count_not_run(line, c, i, none, false, system, host) {
-        Some(named) => {
-            let ended = failing(&named, now);
-            line.candidate_mut(&c.id)
-                .expect("a read candidate")
-                .failed
-                .extend(named);
-            ended
-        }
-        None => with_none(none, now),
+        Some(named) => (failing(&named, now), Some(named)),
+        None => (with_none(none, now), None),
     }
+}
+
+/// `failed` added to the failed checks of candidate `cand`.
+fn add_failed(line: &mut Line, cand: &str, failed: Vec<FailedTask>) {
+    line.candidate_mut(cand)
+        .expect("a read candidate")
+        .failed
+        .extend(failed);
 }
 
 /// The end of a run with no outcome for each check of `none`, with why,
