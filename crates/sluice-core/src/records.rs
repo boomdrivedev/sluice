@@ -366,10 +366,120 @@ pub struct Submission {
     /// names and which never make it a failure.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub runs_with_no_outcome: u32,
+    /// The `TRACEPARENT` naming the submission's own span, named by the
+    /// write that made it: in the trace its submit was started under where
+    /// that reads, else in a trace of its own (design of
+    /// `sluice-traces-each-submission`, decision 2). `None` in records
+    /// written before it, and where no function names one. A carry keeps
+    /// it, as it copies the record whole. Nothing sluice decides reads it:
+    /// its life's span and each of its steps' are sent under it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub span: Option<String>,
+    /// The step it stands in, since when, and each way back that left it
+    /// there; `None` once it is sent back or ends, and in records written
+    /// before it (decisions 3 and 6). Kept by every write whether or not
+    /// telemetry is on; nothing sluice decides reads it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step: Option<InStep>,
+    /// The way back that sent its work back to its submitter, `blamed` or
+    /// `conflicting`, and when; `None` for one never sent back (decision
+    /// 6). Nothing sluice decides reads it: its life names it, and its time
+    /// waiting stops there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sent_back: Option<SentBack>,
 }
 
 fn is_zero_ms(n: &u64) -> bool {
     *n == 0
+}
+
+/// A step of the queue, as the drive's model names it
+/// (`each-step-is-a-span-of-the-tool-that-keeps-it`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum QueueStep {
+    /// From its submission until the first round that reads it.
+    Intake,
+    /// In the queue, out of any combination under test.
+    Combine,
+    /// In a combination under test.
+    Gate,
+    /// Passed, landing, or its landing refused by the forge.
+    Land,
+}
+
+impl QueueStep {
+    pub fn word(self) -> &'static str {
+        match self {
+            QueueStep::Intake => "intake",
+            QueueStep::Combine => "combine",
+            QueueStep::Gate => "gate",
+            QueueStep::Land => "land",
+        }
+    }
+}
+
+/// A way back, named as the drive's model names it: one that sends the
+/// work back to its submitter, `blamed` or `conflicting`, or one that
+/// leaves it in its step, `a refused push` or `a check with no outcome`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum WayBack {
+    #[serde(rename = "blamed")]
+    Blamed,
+    #[serde(rename = "conflicting")]
+    Conflicting,
+    #[serde(rename = "a refused push")]
+    RefusedPush,
+    #[serde(rename = "a check with no outcome")]
+    NoOutcome,
+}
+
+impl WayBack {
+    pub fn word(self) -> &'static str {
+        match self {
+            WayBack::Blamed => "blamed",
+            WayBack::Conflicting => "conflicting",
+            WayBack::RefusedPush => "a refused push",
+            WayBack::NoOutcome => "a check with no outcome",
+        }
+    }
+}
+
+/// The step a submission stands in: its name, since when, RFC 3339, and
+/// each way back that left it there.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InStep {
+    pub name: QueueStep,
+    pub since: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ways_back: Vec<KeptWayBack>,
+}
+
+impl InStep {
+    pub fn new(name: QueueStep, since: &str) -> InStep {
+        InStep {
+            name,
+            since: since.into(),
+            ways_back: Vec::new(),
+        }
+    }
+}
+
+/// A way back that left a submission in its step, kept once with its first
+/// time and how many times it came, so a landing the forge refuses at each
+/// round grows the record by nothing (decision 6).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeptWayBack {
+    pub name: WayBack,
+    pub first: String,
+    pub times: u32,
+}
+
+/// The way back that sent a submission's work back, and when, RFC 3339.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SentBack {
+    pub name: WayBack,
+    pub at: String,
 }
 
 /// What a submission's work was read as at the first round that read it.
@@ -2201,6 +2311,79 @@ mod tests {
         let read = crate::line::Line::load("bolt/x", sluice_seams::Snapshot { version: 4, files })
             .unwrap();
         assert_eq!(read.home, Some(written));
+    }
+
+    /// A record holding its span, its step with a way back that left it
+    /// there, and the way back that sent it back reads back as written, each
+    /// in the words the drive's model names; one holding none reads as none
+    /// and writes no such key.
+    #[test]
+    fn a_submission_s_span_step_and_ways_back_read_as_written() {
+        let mut s = submission(None);
+        assert_eq!((&s.span, &s.step, &s.sent_back), (&None, &None, &None));
+        let text = String::from_utf8(to_document(&s)).unwrap();
+        for key in ["\"span\"", "\"step\"", "\"sent_back\"", "ways_back"] {
+            assert!(!text.contains(key), "{key} in {text}");
+        }
+        s.span = Some("00-0af7651916cd43dd8448eb211c80319c-00f067aa0ba902b7-01".into());
+        s.step = Some(InStep {
+            name: QueueStep::Land,
+            since: "2026-11-18T12:05:00Z".into(),
+            ways_back: vec![KeptWayBack {
+                name: WayBack::RefusedPush,
+                first: "2026-11-18T12:06:00Z".into(),
+                times: 2,
+            }],
+        });
+        s.sent_back = Some(SentBack {
+            name: WayBack::Blamed,
+            at: "2026-11-18T12:04:00Z".into(),
+        });
+        let text = String::from_utf8(to_document(&s)).unwrap();
+        assert!(
+            text.contains(
+                r#""step": {
+    "name": "land",
+    "since": "2026-11-18T12:05:00Z",
+    "ways_back": [
+      {
+        "name": "a refused push",
+        "first": "2026-11-18T12:06:00Z",
+        "times": 2
+      }
+    ]
+  }"#
+            ),
+            "{text}"
+        );
+        assert!(
+            text.contains(
+                r#""sent_back": {
+    "name": "blamed",
+    "at": "2026-11-18T12:04:00Z"
+  }"#
+            ),
+            "{text}"
+        );
+        assert_eq!(serde_json::from_str::<Submission>(&text).unwrap(), s);
+        for (way, word) in [
+            (WayBack::Blamed, "blamed"),
+            (WayBack::Conflicting, "conflicting"),
+            (WayBack::RefusedPush, "a refused push"),
+            (WayBack::NoOutcome, "a check with no outcome"),
+        ] {
+            assert_eq!(serde_json::to_value(way).unwrap(), word);
+            assert_eq!(way.word(), word);
+        }
+        for (step, word) in [
+            (QueueStep::Intake, "intake"),
+            (QueueStep::Combine, "combine"),
+            (QueueStep::Gate, "gate"),
+            (QueueStep::Land, "land"),
+        ] {
+            assert_eq!(serde_json::to_value(step).unwrap(), word);
+            assert_eq!(step.word(), word);
+        }
     }
 
     #[test]
