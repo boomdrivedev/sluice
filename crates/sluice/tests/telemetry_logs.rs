@@ -634,7 +634,8 @@ fn a_round_links_to_the_trace_its_work_was_submitted_under() {
 }
 
 /// Each submission that lands sends one `sluice.submission` span, from its
-/// submission to its end (`each-entrys-life-is-one-span`): one made under a
+/// submission to its end, as the span its record's `span` names
+/// (`each-step-is-a-span-of-the-tool-that-keeps-it`): one made under a
 /// caller's context in that trace, beneath the caller's span, and one made
 /// under none the root of a trace of its own; each `landed`, its seconds
 /// waiting and under test summing to its length.
@@ -677,6 +678,13 @@ fn a_submission_s_life_is_a_span_in_the_trace_it_was_submitted_under() {
         let sluice = sluice_core::Sluice::new(f.seams(), &f.clock);
         for (n, span) in [(1, first), (2, second)] {
             let record = sluice.state_on(BRANCH, n).unwrap().expect("its record");
+            let named = record
+                .span
+                .as_deref()
+                .unwrap_or_else(|| panic!("#{n} names no span"));
+            let named = sluice::telemetry::traceparent(named).expect("its span reads");
+            assert_eq!(span.span_context.trace_id(), named.trace_id(), "#{n}");
+            assert_eq!(span.span_context.span_id(), named.span_id(), "#{n}");
             assert_eq!(span.start_time, time(&record.submitted), "#{n}");
             assert_eq!(value(span, "sluice.outcome"), Some("landed".into()));
             let seconds = |key: &str| match value(span, key) {
