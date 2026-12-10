@@ -155,7 +155,10 @@ impl Line {
     }
 
     /// The submissions a combination on the branch's revision under test
-    /// holds, those in an end state left out, as `derive_states` reads it.
+    /// holds, those sent back or ended left out, as `derive_states` reads
+    /// it: a deeper combination that still holds a blamed submission counts
+    /// nothing more for it (the design of `sluice-traces-each-submission`,
+    /// decision 7).
     fn under_test(&self) -> BTreeSet<u64> {
         let base = self.doc.base.as_ref();
         self.doc
@@ -163,7 +166,7 @@ impl Line {
             .iter()
             .filter(|c| Some(&c.on) == base && c.state.under_test())
             .flat_map(|c| c.submissions.iter().copied())
-            .filter(|id| self.subs.get(id).is_some_and(|s| !s.state.ends()))
+            .filter(|id| self.subs.get(id).is_some_and(|s| !s.state.is_out()))
             .collect()
     }
 
@@ -680,6 +683,36 @@ mod tests {
                 (5, State::Landed)
             ]
         );
+    }
+
+    /// A submission's own combination and a deeper one, both under test
+    /// from 12:00, count four minutes once it is blamed at 12:04 while the
+    /// deeper one is still under test.
+    #[test]
+    fn a_submission_s_time_under_test_stops_where_it_is_sent_back() {
+        let mut line = reading(
+            &[(1, "testing"), (2, "testing")],
+            &[("1", &[1]), ("2", &[1, 2])],
+        );
+        line.keep_under_test("2026-11-18T12:00:00Z");
+        line.candidate_mut("1").unwrap().state = crate::records::CandidateState::Failed;
+        line.sub_mut(1).state = State::Failed;
+        assert!(
+            line.candidate("2").unwrap().state.under_test(),
+            "the deeper one still holds it"
+        );
+        assert!(line.under_test_moved());
+        line.keep_under_test("2026-11-18T12:04:00Z");
+        let one = line.sub(1).unwrap();
+        assert_eq!(one.under_test_ms, 240_000);
+        assert_eq!(one.under_test_since, None);
+        line.keep_under_test("2026-11-18T12:10:00Z");
+        assert_eq!(
+            line.sub(1).unwrap().under_test_ms,
+            240_000,
+            "counts no more"
+        );
+        assert!(!line.under_test_moved());
     }
 
     /// A submission's own combination and a deeper one, both under test

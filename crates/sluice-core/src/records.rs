@@ -368,8 +368,9 @@ pub struct Submission {
     pub drive: Option<String>,
     /// The milliseconds a combination on the branch's revision holding it
     /// was under test, through the last write, combinations that overlap
-    /// counted once, stopping at its end. Kept by every write whether or
-    /// not telemetry is on; nothing sluice decides reads it.
+    /// counted once, stopping once it is sent back or ends. Kept by every
+    /// write whether or not telemetry is on; nothing sluice decides reads
+    /// it.
     #[serde(default, skip_serializing_if = "is_zero_ms")]
     pub under_test_ms: u64,
     /// Since when a combination holding it is under test, RFC 3339; `None`
