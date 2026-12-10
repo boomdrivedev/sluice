@@ -223,6 +223,55 @@ fn a_check_the_time_limit_cut_off_is_recorded_under_no_key_and_the_same_head_lan
         .any(|r| r.task == "b:test" && r.outcome == Outcome::Pass));
 }
 
+/// satisfies: `a-failed-checks-output-is-kept-for-the-last-twenty-failed-combinations`:
+/// a failed run keeps its own output beside what each failed test printed
+/// of its own; a test that printed nothing of its own is named by the
+/// run's output, and a combination that lands keeps nothing.
+#[test]
+fn a_failed_runs_output_is_kept_beside_each_failed_tests() {
+    let h = Harness::bolt();
+    h.w().fails_with("a:test", "a/lib", "bad");
+    h.w().fails_with("b:test", "b/lib", "bad");
+    h.w().prints_nothing_of_its_own("b:test");
+    h.work(
+        "unit/ab",
+        "agent-a",
+        &[("a/lib", Some("bad")), ("b/lib", Some("bad"))],
+    );
+    let one = h.submit("unit/ab");
+    h.settle();
+
+    let s = h.sub(one);
+    assert_eq!(s.state, State::Failed);
+    let log = |task: &str| {
+        s.failed
+            .iter()
+            .find(|f| f.task == task)
+            .and_then(|f| f.log.clone())
+            .unwrap_or_else(|| panic!("{task}'s log: {:?}", s.failed))
+    };
+    assert_eq!(s.run_logs.len(), 1, "{:?}", s.run_logs);
+    let run = s.run_logs[0].log.clone().expect("the run's output is kept");
+    assert!(run.ends_with("/run.out"), "{run}");
+    assert!(h.kept_log(&run).unwrap().ends_with(" printed\n"));
+    // `a:test` printed of its own, and names its own file.
+    let a = log("a:test");
+    assert!(a.ends_with("/a:test.log"), "{a}");
+    assert!(h.kept_log(&a).unwrap().starts_with("a:test failed in"));
+    // `b:test` printed nothing of its own: the run's output names it.
+    assert_eq!(log("b:test"), run);
+
+    // A combination that lands keeps nothing.
+    let kept = h.w().kept_logs();
+    h.work("unit/c", "agent-c", &[("c/lib", Some("c2"))]);
+    let two = h.submit("unit/c");
+    h.settle();
+    let s = h.sub(two);
+    assert_eq!(s.state, State::Landed);
+    assert!(s.run_logs.is_empty(), "{:?}", s.run_logs);
+    assert_eq!(h.w().kept_logs(), kept);
+}
+
 /// satisfies: `a-branchs-window-grows-on-a-pass-and-shrinks-on-a-failure`,
 /// `the-hosts-bound-is-one-count-that-sluice-host-keeps`: the window shrinks
 /// on a failure and grows on passes, within the policy's bound, and a host's

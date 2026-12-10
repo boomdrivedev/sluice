@@ -1254,10 +1254,14 @@ pub trait Tests {
     /// to read, never a run or a result.
     fn session_runs(&self) -> Result<Vec<HostRun>>;
 
-    /// What each of `tasks` printed in a finished run, while its place
-    /// still exists: the run's own output for a task with none of its own.
-    /// Only the end of a long output is kept.
-    fn logs(&self, run: &RunHandle, tasks: &[String]) -> Result<Vec<TaskLog>>;
+    /// What a run that has ended printed, while its directory still
+    /// exists: its own output, and that of each of `tasks` that printed
+    /// something of its own, only the end of a long output
+    /// (`a-failed-checks-output-is-kept-for-the-last-twenty-failed-combinations`).
+    /// A task of `tasks` with nothing of its own is left out, as what the
+    /// run printed names it. A run whose directory is gone answers nothing,
+    /// never an error.
+    fn logs(&self, run: &RunHandle, tasks: &[String]) -> Result<RunLogs>;
 
     /// Where each task of a run still going has got, for a person to
     /// read; empty when the runner says nothing until the run ends.
@@ -1514,10 +1518,28 @@ pub struct TaskLog {
     pub text: String,
 }
 
+/// What a run printed, or where it is kept
+/// (`a-failed-checks-output-is-kept-for-the-last-twenty-failed-combinations`):
+/// the run's own output beside each task's. A failed task with nothing of
+/// its own is named by the run's output, never given a copy of it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunLogs {
+    /// The end of the run's own output, at most `LOG_LIMIT`, from the check
+    /// seam; where it is kept, from the records seam. `None` where the
+    /// run's directory was gone before it was read.
+    pub run: Option<String>,
+    /// Only the tasks that printed something of their own.
+    pub tasks: Vec<TaskLog>,
+}
+
 /// How many failed candidates of a branch keep their logs.
 pub const KEPT_LOGS: usize = 20;
 
-/// The most of one task's output kept: its end.
+/// The file a failed run's own output is kept as, beside each task's
+/// `<task>.log`, a name no task's can take.
+pub const RUN_LOG: &str = "run.out";
+
+/// The most of one task's output, or of a run's, kept: its end.
 pub const LOG_LIMIT: usize = 64 * 1024;
 
 /// The end of `bytes`, at most `LOG_LIMIT` of them, as text.
@@ -2407,11 +2429,13 @@ pub trait State {
         anyhow::bail!("{branch}'s records hold no signer's runs, since its policy names no signer")
     }
 
-    /// Keep a failed candidate's task outputs, readable with no sluice running;
-    /// the answer says where each is. Only the last `KEPT_LOGS` candidates of a
-    /// branch keep theirs
+    /// Keep what a failed candidate's run printed, its own output and each
+    /// task's, readable with no sluice running; the answer says where each
+    /// is, in the same shape, and keeps no `run` where `logs` had none. A
+    /// failed task with nothing of its own is named by the run's output.
+    /// Only the last `KEPT_LOGS` candidates of a branch keep theirs
     /// (`a-failed-checks-output-is-kept-for-the-last-twenty-failed-combinations`).
-    fn keep_logs(&self, branch: &str, candidate: &str, logs: &[TaskLog]) -> Result<Vec<TaskLog>>;
+    fn keep_logs(&self, branch: &str, candidate: &str, logs: &RunLogs) -> Result<RunLogs>;
 
     /// The tasks of each of the branch's candidates under test, as last
     /// kept, by candidate. Beside the branch's records, never in a `read`

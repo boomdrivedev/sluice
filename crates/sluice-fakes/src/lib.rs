@@ -26,9 +26,10 @@ use sluice_seams::{
     Enforced, Equip, EquipStep, Equipped, Formed, GoneRelease, Guard, HostCopy, HostRun,
     KeptOutTask, LandingCommit, LastResult, Moved, Network, NotRun, Notification, Outcome, Part,
     Place, PreviewPlace, Progress, Proof, ReadRefused, Reading, Reads, ReleaseFailure,
-    ReleasePolicy, Released, ResultAsk, Rev, RunHandle, RunKind, RunReport, RunRequest, Running,
-    Session, SessionPlace, Settings, Snapshot, Source, StartFailed, State, Stopped, StoreEvent,
-    Submitter, TaskLog, TaskProgress, TaskResult, TaskState, Tests, Unanswered, Written,
+    ReleasePolicy, Released, ResultAsk, Rev, RunHandle, RunKind, RunLogs, RunReport, RunRequest,
+    Running, Session, SessionPlace, Settings, Snapshot, Source, StartFailed, State, Stopped,
+    StoreEvent, Submitter, TaskLog, TaskProgress, TaskResult, TaskState, Tests, Unanswered,
+    Written, RUN_LOG,
 };
 
 /// A lock of the fakes' shared state, which a thread's panic does not
@@ -224,6 +225,9 @@ struct Inner {
     fail_rules: Vec<(String, Predicate)>,
     flaky: BTreeMap<String, VecDeque<Outcome>>,
     hang: BTreeSet<String>,
+    /// Tasks that print nothing of their own, as a `[tests] command`'s
+    /// do: only the run's output names them.
+    silent: BTreeSet<String>,
     skip: BTreeSet<String>,
     kept_out: BTreeSet<String>,
     /// Asking the runner which required checks it keeps out of CI fails,
@@ -915,6 +919,12 @@ impl World {
     /// `task` ends in time again, as on a host that keeps up once more.
     pub fn ends_in_time(&self, task: &str) {
         self.0.locked().hang.remove(task);
+    }
+
+    /// `task` prints nothing of its own, as a `[tests] command`'s test
+    /// does: a run's logs hold only the run's output for it.
+    pub fn prints_nothing_of_its_own(&self, task: &str) {
+        self.0.locked().silent.insert(task.into());
     }
 
     /// Runs leave `task` without a result, as a runner that skips it.
@@ -1963,6 +1973,11 @@ impl World {
     /// A kept log's text, by where the records seam said it is.
     pub fn kept_log(&self, at: &str) -> Option<String> {
         self.0.locked().logs.get(at).cloned()
+    }
+
+    /// Where each log the records seam kept is, in order.
+    pub fn kept_logs(&self) -> Vec<String> {
+        self.0.locked().logs.keys().cloned().collect()
     }
 
     /// Previews made and not yet released, as the place seam lists them.
@@ -3339,14 +3354,21 @@ impl Tests for FakeTests {
         Ok(proof)
     }
 
-    fn logs(&self, run: &RunHandle, tasks: &[String]) -> Result<Vec<TaskLog>> {
-        Ok(tasks
-            .iter()
-            .map(|t| TaskLog {
-                task: t.clone(),
-                text: format!("{t} failed in {}\n", run.0),
-            })
-            .collect())
+    /// The run's output, `<run> printed`, and each task's own, unless the
+    /// world says it printed nothing of its own.
+    fn logs(&self, run: &RunHandle, tasks: &[String]) -> Result<RunLogs> {
+        let inner = self.0 .0.locked();
+        Ok(RunLogs {
+            run: Some(format!("{} printed\n", run.0)),
+            tasks: tasks
+                .iter()
+                .filter(|t| !inner.silent.contains(*t))
+                .map(|t| TaskLog {
+                    task: t.clone(),
+                    text: format!("{t} failed in {}\n", run.0),
+                })
+                .collect(),
+        })
     }
 
     fn tasks(&self, run: &RunHandle) -> Result<Vec<TaskProgress>> {
@@ -4667,9 +4689,17 @@ impl State for FakeState {
         Ok(())
     }
 
-    fn keep_logs(&self, branch: &str, candidate: &str, logs: &[TaskLog]) -> Result<Vec<TaskLog>> {
+    /// The run's output as `logs/<branch>/<candidate>/run.out`, beside
+    /// each task's `<task>.log`.
+    fn keep_logs(&self, branch: &str, candidate: &str, logs: &RunLogs) -> Result<RunLogs> {
         let mut inner = self.0 .0.locked();
-        Ok(logs
+        let run = logs.run.as_ref().map(|text| {
+            let at = format!("logs/{branch}/{candidate}/{RUN_LOG}");
+            inner.logs.insert(at.clone(), text.clone());
+            at
+        });
+        let tasks = logs
+            .tasks
             .iter()
             .map(|l| {
                 let at = format!("logs/{branch}/{candidate}/{}.log", l.task);
@@ -4679,7 +4709,8 @@ impl State for FakeState {
                     text: at,
                 }
             })
-            .collect())
+            .collect();
+        Ok(RunLogs { run, tasks })
     }
 
     fn progress(&self, branch: &str) -> Result<BTreeMap<String, Vec<TaskProgress>>> {
@@ -5225,7 +5256,7 @@ mod tests {
             "run once"
         );
         let logs = f.tests.logs(&h, &["api:integration".into()]).unwrap();
-        assert!(logs[0].text.starts_with("api:integration failed"));
+        assert!(logs.tasks[0].text.starts_with("api:integration failed"));
         assert_eq!(f.tests.proven(&h, &r).unwrap().proven, ["api:integration"]);
 
         // A dependency that is itself a check is reported as one.

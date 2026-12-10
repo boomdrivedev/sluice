@@ -25,8 +25,8 @@ use anyhow::{anyhow, bail, Result};
 use sluice_seams::{
     read_refused, AtBound, Contested, CoveringVerdict, Delivery, Formed, HostCopy, Job,
     LandingCommit, Limits, Moved, NotRun, Notification, Outcome, Part, Progress, ReadRefused,
-    Reading, Refusals, Rev, RunHandle, RunKind, RunReport, RunRequest, Source, StartFailed,
-    Submitter, TaskLog, Written,
+    Reading, Refusals, Rev, RunHandle, RunKind, RunLogs, RunReport, RunRequest, Source,
+    StartFailed, Submitter, TaskLog, Written,
 };
 use tracing::{info, info_span, warn};
 
@@ -40,7 +40,7 @@ use crate::records::{
     Beside, BesideWhy, BranchHold, Candidate, CandidateState, CheckOutcome, Claim, ConflictRecord,
     CopyBehind, DecidedRecord, Ended, Event, FailedTask, Held, HomeState, KeyHold,
     LandingCommitRecord, LandingIntent, LandingRefused, LostRun, Moving, OutboxItem, Recorded,
-    ResultKind, ResultLine, RunState, State, Submission, SystemRun, Tested, HERE,
+    ResultKind, ResultLine, RunLog, RunState, State, Submission, SystemRun, Tested, HERE,
 };
 use crate::refused::Refusal;
 use crate::release::{ReleaseOutcome, Releasing};
@@ -2678,6 +2678,80 @@ impl Sluice<'_> {
         Ok(report)
     }
 
+    /// What run `run` of `c`, read failed, printed, kept while its place
+    /// still holds it
+    /// (`a-failed-checks-output-is-kept-for-the-last-twenty-failed-combinations`):
+    /// the run's own output and what each of `failed` that failed on its
+    /// own printed of its own, under the candidate's id, with `-<system>`
+    /// where it has more than one run. Each such task's `log` names its own
+    /// kept file, or else the kept run's output; a check failed by a task
+    /// it depends on never ran, and printed nothing of its own. The run's
+    /// [`RunLog`] goes on the candidate, with no `log` where its output was
+    /// gone before it was read. Telemetry's `OUTPUT` event is one per task
+    /// asked, with what it printed, its own or else the run's; the kept
+    /// copy is the record.
+    fn keep_output(
+        &self,
+        line: &mut Line,
+        c: &Candidate,
+        run: &RunHandle,
+        system: Option<&str>,
+        failed: &mut [FailedTask],
+        report: Option<&RunReport>,
+    ) -> Result<()> {
+        let tasks: Vec<String> = failed
+            .iter()
+            .filter(|f| f.failed_by.is_empty())
+            .map(|f| f.task.clone())
+            .collect();
+        let logs = self.seams.tests.logs(run, &tasks)?;
+        let key = match system {
+            Some(s) if c.runs.len() > 1 => format!("{}-{s}", c.id),
+            _ => c.id.clone(),
+        };
+        let kept = self.seams.state.keep_logs(&line.branch, &key, &logs)?;
+        let own = |logs: &RunLogs, task: &str| -> Option<String> {
+            logs.tasks
+                .iter()
+                .find(|l| l.task == task)
+                .map(|l| l.text.clone())
+                .or_else(|| logs.run.clone())
+        };
+        for f in failed.iter_mut().filter(|f| f.failed_by.is_empty()) {
+            f.log = own(&kept, &f.task);
+        }
+        // The output, for telemetry to send as its level says.
+        for task in &tasks {
+            let text = own(&logs, task).unwrap_or_default();
+            let replayed = report.is_some_and(|r| {
+                r.tasks
+                    .iter()
+                    .any(|t| &t.task == task && matches!(t.source, Source::Replayed { .. }))
+            });
+            tracing::event!(
+                target: OUTPUT,
+                tracing::Level::INFO,
+                sluice.branch = %line.branch,
+                sluice.candidate = %c.revision,
+                sluice.submissions = ?c.submissions,
+                sluice.task = %task,
+                sluice.kept = own(&kept, task).unwrap_or_default().as_str(),
+                sluice.bytes = text.len() as u64,
+                sluice.replayed = replayed,
+                "{}",
+                text
+            );
+        }
+        line.candidate_mut(&c.id)
+            .expect("a read candidate")
+            .run_logs
+            .push(RunLog {
+                system: system.map(str::to_string),
+                log: kept.run,
+            });
+        Ok(())
+    }
+
     /// One run's report: its results recorded, then its own verdict read.
     #[allow(clippy::too_many_arguments)]
     fn finish_run(
@@ -2965,50 +3039,10 @@ impl Sluice<'_> {
                 }
             }
         }
-        // What the failed tasks printed, kept while the place still holds
-        // it; a check failed by a task it depends on never ran, and printed
-        // nothing of its own.
+        // What the failed run printed, kept while the place still holds
+        // it.
         if !v.passed && !v.failed.is_empty() {
-            let tasks: Vec<String> = v
-                .failed
-                .iter()
-                .filter(|f| f.failed_by.is_empty())
-                .map(|f| f.task.clone())
-                .collect();
-            let logs = self.seams.tests.logs(run, &tasks)?;
-            let key = match system {
-                Some(s) if c.runs.len() > 1 => format!("{}-{s}", c.id),
-                _ => c.id.clone(),
-            };
-            let kept = self.seams.state.keep_logs(&line.branch, &key, &logs)?;
-            for f in &mut v.failed {
-                f.log = kept
-                    .iter()
-                    .find(|k| k.task == f.task)
-                    .map(|k| k.text.clone());
-            }
-            // The output, for telemetry to send as its level says; the kept
-            // copy is the record.
-            for l in &logs {
-                let kept = kept.iter().find(|k| k.task == l.task);
-                let replayed = report
-                    .tasks
-                    .iter()
-                    .any(|t| t.task == l.task && matches!(t.source, Source::Replayed { .. }));
-                tracing::event!(
-                    target: OUTPUT,
-                    tracing::Level::INFO,
-                    sluice.branch = %line.branch,
-                    sluice.candidate = %c.revision,
-                    sluice.submissions = ?c.submissions,
-                    sluice.task = %l.task,
-                    sluice.kept = kept.map(|k| k.text.as_str()).unwrap_or(""),
-                    sluice.bytes = l.text.len() as u64,
-                    sluice.replayed = replayed,
-                    "{}",
-                    l.text
-                );
-            }
+            self.keep_output(line, c, run, system, &mut v.failed, Some(&report))?;
         }
         // Where the run a flaky task contradicts is kept, when the records
         // name it; a pointer, so one that cannot be read holds up no
@@ -3330,6 +3364,7 @@ impl Sluice<'_> {
                         runs: Vec::new(),
                         opened: None,
                         failed: Vec::new(),
+                        run_logs: Vec::new(),
                         every_check: false,
                         ran: 0,
                         replayed: 0,
@@ -3495,6 +3530,7 @@ impl Sluice<'_> {
         });
         s.result = Some(c.result_word().into());
         s.failed = c.failed.clone();
+        s.run_logs = c.run_logs.clone();
         line.log(
             now,
             Event::Blamed {
@@ -3909,6 +3945,7 @@ impl Sluice<'_> {
                 });
                 s.result = Some("passed".into());
                 s.failed.clear();
+                s.run_logs.clear();
                 commits.push(LandingCommitRecord {
                     id: sub.id,
                     commit: commit.clone(),

@@ -11,8 +11,8 @@ use anyhow::Result;
 use sluice::host_process::room::{Asked, Asker, Holding, Shared};
 use sluice_seams::{
     AtBound, Equip, Equipped, HostRun, KeptOutTask, Launch, Limits, Part, Platform, Progress,
-    Proof, Reading, Reads, Refusals, RunHandle, RunKind, RunReport, RunRequest, Running, Setting,
-    Settings, TaskLog, TaskProgress, Tests,
+    Proof, Reading, Reads, Refusals, RunHandle, RunKind, RunLogs, RunReport, RunRequest, Running,
+    Setting, Settings, TaskProgress, Tests,
 };
 use tokio::time::Instant;
 
@@ -173,7 +173,7 @@ impl Tests for Roomed<'_> {
         self.inner.session_runs()
     }
 
-    fn logs(&self, run: &RunHandle, tasks: &[String]) -> Result<Vec<TaskLog>> {
+    fn logs(&self, run: &RunHandle, tasks: &[String]) -> Result<RunLogs> {
         self.inner.logs(run, tasks)
     }
 

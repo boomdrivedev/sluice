@@ -67,8 +67,8 @@ use serde::{Deserialize, Serialize};
 use sluice_seams::{
     log_tail, AtBound, Enforced, Equip, EquipStep, Equipped, Found, HostRun, KeptOutTask, Limits,
     Network, NotRun, Outcome, Part, Place, Progress, Proof, Reading, Reads, Refusals, Rev,
-    RunHandle, RunKind, RunReport, RunRequest, Running, Setting, Settings, Source, StartFailed,
-    TaskLog, TaskProgress, TaskResult, TaskState, Tests, Through,
+    RunHandle, RunKind, RunLogs, RunReport, RunRequest, Running, Setting, Settings, Source,
+    StartFailed, TaskLog, TaskProgress, TaskResult, TaskState, Tests, Through,
 };
 
 use super::moon::{self, Moon};
@@ -787,6 +787,15 @@ fn toolchain(
             Ok(passed(TOOLCHAIN, said))
         }
     }
+}
+
+/// An error that says what it read was not there, as a run's folder or
+/// its request removed.
+fn gone(e: &anyhow::Error) -> bool {
+    e.chain().any(|c| {
+        c.downcast_ref::<std::io::Error>()
+            .is_some_and(|io| io.kind() == std::io::ErrorKind::NotFound)
+    })
 }
 
 /// What an equip step printed, each of `parts` as text and trimmed, one to
@@ -2675,23 +2684,35 @@ impl Tests for Checks {
             .collect())
     }
 
-    fn logs(&self, run: &RunHandle, tasks: &[String]) -> Result<Vec<TaskLog>> {
-        let meta: Meta = serde_json::from_value(self.runs.request(&run.0)?.meta)
+    /// The end of the run's `out.log`, and moon's own log of each task
+    /// asked that has one; a `[tests] command` run's tasks print nothing of
+    /// their own. A run whose folder or request is gone, as a lost run's
+    /// may be, answers nothing.
+    fn logs(&self, run: &RunHandle, tasks: &[String]) -> Result<RunLogs> {
+        let request = match self.runs.request(&run.0) {
+            Ok(request) => request,
+            Err(e) if gone(&e) => return Ok(RunLogs::default()),
+            Err(e) => return Err(e),
+        };
+        let meta: Meta = serde_json::from_value(request.meta)
             .with_context(|| format!("reading run {}", run.0))?;
         let out = std::fs::read(self.runs.dir(&run.0).join("out.log")).unwrap_or_default();
-        Ok(tasks
-            .iter()
-            .map(|task| {
-                let own = match meta.runner.as_str() {
-                    "moon" => Moon.log(&meta.place, task),
-                    _ => None,
-                };
-                TaskLog {
-                    task: task.clone(),
-                    text: log_tail(own.as_deref().unwrap_or(&out)),
-                }
-            })
-            .collect())
+        Ok(RunLogs {
+            run: Some(log_tail(&out)),
+            tasks: tasks
+                .iter()
+                .filter_map(|task| {
+                    let own = match meta.runner.as_str() {
+                        "moon" => Moon.log(&meta.place, task),
+                        _ => None,
+                    }?;
+                    Some(TaskLog {
+                        task: task.clone(),
+                        text: log_tail(&own),
+                    })
+                })
+                .collect(),
+        })
     }
 
     /// Moon asked in the worktree as a run's place is set up, the run's
