@@ -195,6 +195,11 @@ fn a_check_the_time_limit_cut_off_is_recorded_under_no_key_and_the_same_head_lan
         .map(|f| (f.task.as_str(), f.hash.as_str()))
         .collect();
     assert_eq!(named, [("b:test", "")], "cut off, with no key");
+    // What `b:test` printed until the limit is kept, beside the run's.
+    let log = s.failed[0].log.clone().expect("b:test's log is kept");
+    assert!(h.kept_log(&log).unwrap().starts_with("b:test failed in"));
+    assert_eq!(s.run_logs.len(), 1, "{:?}", s.run_logs);
+    assert!(s.run_logs[0].log.is_some());
     let lines = results(&h);
     assert!(lines
         .iter()
@@ -270,6 +275,28 @@ fn a_failed_runs_output_is_kept_beside_each_failed_tests() {
     assert_eq!(s.state, State::Landed);
     assert!(s.run_logs.is_empty(), "{:?}", s.run_logs);
     assert_eq!(h.w().kept_logs(), kept);
+}
+
+/// satisfies: `a-run-past-its-time-limit-ends-and-reads-as-failed`,
+/// `a-failed-checks-output-is-kept-for-the-last-twenty-failed-combinations`:
+/// a run the time limit ended naming no test, as a `[tests] command` run
+/// is, keeps what it printed until the limit.
+#[test]
+fn a_run_the_limit_ended_naming_no_test_keeps_its_output() {
+    let h = Harness::bolt();
+    h.w().runs_past_the_limit(true);
+    h.work("unit/a", "agent-a", &[("a/lib", Some("slow"))]);
+    let one = h.submit("unit/a");
+    h.settle();
+
+    let s = h.sub(one);
+    assert_eq!(s.state, State::Failed);
+    assert_eq!(s.result.as_deref(), Some("timed out"));
+    assert!(s.failed.is_empty(), "{:?}", s.failed);
+    assert_eq!(s.run_logs.len(), 1, "{:?}", s.run_logs);
+    let run = s.run_logs[0].log.clone().expect("the run's output is kept");
+    assert!(run.ends_with("/run.out"), "{run}");
+    assert!(h.kept_log(&run).unwrap().ends_with(" printed\n"));
 }
 
 /// satisfies: `a-branchs-window-grows-on-a-pass-and-shrinks-on-a-failure`,

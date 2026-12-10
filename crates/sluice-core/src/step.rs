@@ -3040,8 +3040,10 @@ impl Sluice<'_> {
             }
         }
         // What the failed run printed, kept while the place still holds
-        // it.
-        if !v.passed && !v.failed.is_empty() {
+        // it; a run the time limit ended keeps it whether or not it names
+        // a test the limit ended
+        // (`a-run-past-its-time-limit-ends-and-reads-as-failed`).
+        if !v.passed && (v.timed_out || !v.failed.is_empty()) {
             self.keep_output(line, c, run, system, &mut v.failed, Some(&report))?;
         }
         // Where the run a flaky task contradicts is kept, when the records

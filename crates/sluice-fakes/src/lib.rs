@@ -225,6 +225,9 @@ struct Inner {
     fail_rules: Vec<(String, Predicate)>,
     flaky: BTreeMap<String, VecDeque<Outcome>>,
     hang: BTreeSet<String>,
+    /// Runs under a limit run past it and are ended naming no test, as a
+    /// `[tests] command` run is.
+    past_the_limit: bool,
     /// Tasks that print nothing of their own, as a `[tests] command`'s
     /// do: only the run's output names them.
     silent: BTreeSet<String>,
@@ -919,6 +922,13 @@ impl World {
     /// `task` ends in time again, as on a host that keeps up once more.
     pub fn ends_in_time(&self, task: &str) {
         self.0.locked().hang.remove(task);
+    }
+
+    /// From now, every run under a time limit runs past it and is ended
+    /// naming no test, as a `[tests] command` run is; `false` lets runs end
+    /// in time again.
+    pub fn runs_past_the_limit(&self, past: bool) {
+        self.0.locked().past_the_limit = past;
     }
 
     /// `task` prints nothing of its own, as a `[tests] command`'s test
@@ -1718,6 +1728,11 @@ impl World {
             refusals_unread: None,
             refused: None,
         };
+        // Ended at the limit with nothing observed and no test named.
+        if inner.past_the_limit && request.limit.is_some() {
+            report.timed_out = true;
+            return report;
+        }
         let names: Vec<String> = wanted.iter().map(|t| t.name.clone()).collect();
         let mut seen = BTreeMap::new();
         for t in wanted {
