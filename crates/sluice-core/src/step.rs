@@ -39,8 +39,9 @@ use crate::policy::{Rules, POLICY_PATH};
 use crate::records::{
     Beside, BesideWhy, BranchHold, Candidate, CandidateState, CheckOutcome, Claim, ConflictRecord,
     CopyBehind, DecidedRecord, Ended, Event, FailedTask, Held, HomeState, KeyHold,
-    LandingCommitRecord, LandingIntent, LandingRefused, LostRun, Moving, OutboxItem, Recorded,
-    ResultKind, ResultLine, RunState, State, Submission, SystemRun, Tested, HERE,
+    LandingCommitRecord, LandingIntent, LandingRefused, LostRun, Moving, OutboxItem, QueueStep,
+    Recorded, ResultKind, ResultLine, RunState, SentBack, State, Submission, SystemRun, Tested,
+    WayBack, HERE,
 };
 use crate::refused::Refusal;
 use crate::release::{ReleaseOutcome, Releasing};
@@ -804,12 +805,22 @@ impl Sluice<'_> {
                 }
                 Ok(())
             }
-            // Refused again in the words it is held with: nothing new is
-            // written, so the refusal is logged once for each of the
-            // forge's words.
+            // Refused again in the words it is held with: the refusal is
+            // logged once for each of the forge's words, and only counted
+            // on each of its submissions' land step (the design of
+            // `sluice-traces-each-submission`, decision 6).
             Moved::Refused(words) if intent.refused.as_ref().is_some_and(|r| r.words == words) => {
                 span.record("sluice.outcome", "forge_refused");
-                Ok(())
+                self.update(branch, |l| {
+                    if l.doc.landing.as_ref() != Some(&intent) {
+                        return Ok(());
+                    }
+                    for id in &intent.ids {
+                        l.sub_mut(*id)
+                            .keep_way_back(QueueStep::Land, WayBack::RefusedPush, &now);
+                    }
+                    Ok(())
+                })
             }
             Moved::Refused(words) => {
                 // The forge refused the landing with the branch where it
@@ -833,6 +844,7 @@ impl Sluice<'_> {
                         if s.state == State::Landing {
                             s.state = State::Refused;
                         }
+                        s.keep_way_back(QueueStep::Land, WayBack::RefusedPush, &now);
                         // Its work is owed word of the hold, which decides
                         // no outcome.
                         let item = OutboxItem {
@@ -3450,6 +3462,12 @@ impl Sluice<'_> {
         );
         let s = line.sub_mut(id);
         s.state = State::Conflict;
+        // Sent back to its submitter, where `form` found it (the design of
+        // `sluice-traces-each-submission`, decision 6).
+        s.sent_back = Some(SentBack {
+            name: WayBack::Conflicting,
+            at: now.into(),
+        });
         s.conflict = Some(ConflictRecord {
             paths: paths.clone(),
             with: with.clone(),
@@ -3488,6 +3506,12 @@ impl Sluice<'_> {
         );
         let s = line.sub_mut(id);
         s.state = State::Failed;
+        // Sent back to its submitter at the write's time (the design of
+        // `sluice-traces-each-submission`, decision 6).
+        s.sent_back = Some(SentBack {
+            name: WayBack::Blamed,
+            at: now.into(),
+        });
         s.tested = Some(Tested {
             combination: c.revision.clone(),
             on: c.on.clone(),
@@ -6811,6 +6835,140 @@ mod tests {
         drop(lock);
         assert_eq!(s.state(one).unwrap().unwrap().state, State::Landed);
         assert_eq!(step_of(&s, one), None);
+    }
+
+    /// `each-step-is-a-span-of-the-tool-that-keeps-it`,
+    /// `a-check-the-run-did-not-judge-has-no-outcome`: a check with no
+    /// outcome is kept on its submission's gate until a blame sends it back,
+    /// which the record keeps with its time and no step; a conflict found by
+    /// the round that takes a submission in sends it back at that round; and
+    /// a landing the forge refuses twice is kept on its land once, first at
+    /// its first refusal, two times.
+    #[test]
+    fn each_way_back_is_kept_where_it_came() {
+        use crate::records::QueueStep::{Gate, Land};
+        let at = |minute: u32| format!("2026-10-30T12:{minute:02}:00Z");
+        let kept = |s: &Sluice<'_>, id: u64| {
+            let record = s.state(id).unwrap().expect("its record");
+            (
+                record.step.as_ref().map(|st| st.name),
+                record
+                    .step
+                    .map(|st| {
+                        st.ways_back
+                            .into_iter()
+                            .map(|w| (w.name, w.first, w.times))
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default(),
+                record.sent_back,
+            )
+        };
+
+        // Blamed after a run with no outcome: its first run passes `a:test`
+        // and leaves `b:test` without one, its follow-ups decide nothing,
+        // and it is blamed at the round of 12:04.
+        let f = Fakes::new();
+        let tip = f.world.init(
+            "main",
+            &[(POLICY_PATH, POLICY), ("a/lib", "1"), ("b/lib", "1")],
+        );
+        f.world.task("a:test", "a/");
+        f.world.task("b:test", "b/");
+        f.world.skips("b:test");
+        let head = f
+            .world
+            .work(&tip, &[("a/lib", Some("2")), ("b/lib", Some("2"))]);
+        f.world.session("unit/a", "agent", &head);
+        let clock = Moving::at_noon();
+        let s = Sluice::new(seams_of(&f), &clock);
+        let one = submit(&s, "unit/a");
+        let mut on_gate = Vec::new();
+        for _ in 0..10 {
+            clock.advance(1);
+            s.step("main").unwrap();
+            let (step, ways, _) = kept(&s, one);
+            if step == Some(Gate) && !ways.is_empty() {
+                on_gate = ways;
+            }
+            if s.state(one).unwrap().unwrap().state == State::Failed {
+                break;
+            }
+        }
+        assert_eq!(s.state(one).unwrap().unwrap().state, State::Failed);
+        let first = s.state(one).unwrap().unwrap().runs_with_no_outcome;
+        assert_eq!(first, 1);
+        assert_eq!(on_gate.len(), 1, "{on_gate:?}");
+        assert_eq!(on_gate[0].0, WayBack::NoOutcome);
+        assert_eq!(on_gate[0].2, 1);
+        assert_eq!(
+            kept(&s, one),
+            (
+                None,
+                Vec::new(),
+                Some(SentBack {
+                    name: WayBack::Blamed,
+                    at: at(4)
+                })
+            )
+        );
+
+        // Found in conflict by the round that takes it in, at 12:01.
+        let f = Fakes::new();
+        let tip = f
+            .world
+            .init("main", &[(POLICY_PATH, POLICY), ("a/lib", "1")]);
+        f.world.task("a:test", "a/");
+        for (work, lib) in [("unit/a", "2"), ("unit/b", "3")] {
+            let head = f.world.work(&tip, &[("a/lib", Some(lib))]);
+            f.world.session(work, "agent", &head);
+        }
+        f.world.hold_runs(true);
+        let clock = Moving::at_noon();
+        let s = Sluice::new(seams_of(&f), &clock);
+        let (_, two) = (submit(&s, "unit/a"), submit(&s, "unit/b"));
+        clock.advance(1);
+        s.step("main").unwrap();
+        assert_eq!(s.state(two).unwrap().unwrap().state, State::Conflict);
+        assert_eq!(
+            kept(&s, two),
+            (
+                None,
+                Vec::new(),
+                Some(SentBack {
+                    name: WayBack::Conflicting,
+                    at: at(1)
+                })
+            )
+        );
+
+        // A landing the forge refuses at 12:06 and again at 12:07.
+        let f = Fakes::new();
+        let tip = f
+            .world
+            .init("main", &[(POLICY_PATH, POLICY), ("a/lib", "1")]);
+        f.world.task("a:test", "a/");
+        let head = f.world.work(&tip, &[("a/lib", Some("2"))]);
+        f.world.session("unit/a", "agent", &head);
+        f.world.hold_runs(true);
+        f.world.forge_refuses("main", Some("declined by a rule"));
+        let clock = Moving::at_noon();
+        let s = Sluice::new(seams_of(&f), &clock);
+        let three = submit(&s, "unit/a");
+        s.step("main").unwrap();
+        let line = s.read_line("main").unwrap();
+        let held = holding(&line, &[three]).expect("#1 under test");
+        f.world.complete(&held.revision);
+        clock.advance(6);
+        s.step("main").unwrap();
+        assert_eq!(s.state(three).unwrap().unwrap().state, State::Refused);
+        clock.advance(1);
+        s.step("main").unwrap();
+        assert_eq!(f.world.refused_moves().len(), 2, "pushed at each round");
+        assert_eq!(
+            kept(&s, three),
+            (Some(Land), vec![(WayBack::RefusedPush, at(6), 2)], None)
+        );
     }
 
     /// A combination's run no live host may take, ended at its time limit,

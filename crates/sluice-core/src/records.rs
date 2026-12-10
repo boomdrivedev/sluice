@@ -547,6 +547,24 @@ impl TryFrom<BesideForm> for Beside {
 }
 
 impl Submission {
+    /// Keep `way`, a way back that left it in its step, on that step at
+    /// `at`, where it stands in `step`: once, with its first time and how
+    /// many times it came (the design of `sluice-traces-each-submission`,
+    /// decision 6). In any other step, or in none, nothing is kept.
+    pub fn keep_way_back(&mut self, step: QueueStep, way: WayBack, at: &str) {
+        let Some(st) = self.step.as_mut().filter(|st| st.name == step) else {
+            return;
+        };
+        match st.ways_back.iter_mut().find(|w| w.name == way) {
+            Some(kept) => kept.times += 1,
+            None => st.ways_back.push(KeptWayBack {
+                name: way,
+                first: at.into(),
+                times: 1,
+            }),
+        }
+    }
+
     /// What a person is shown it by: its subject, or where its submit gave
     /// none, the branch it was submitted from, as its landing commit
     /// names it.

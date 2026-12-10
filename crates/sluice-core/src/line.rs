@@ -9,7 +9,7 @@ use sluice_seams::{Changes, Rev, Snapshot};
 use crate::records::{
     finished_file, parse_lines, submission_file, to_document, to_line, BranchDoc, Candidate, Ended,
     Event, FinishedLine, HomeDoc, InStep, LogLine, OutboxItem, QueueStep, RefusedWrite, State,
-    Submission, BRANCH_FILE, FINISHED_INDEX, HOME_FILE, LOG_FILE,
+    Submission, WayBack, BRANCH_FILE, FINISHED_INDEX, HOME_FILE, LOG_FILE,
 };
 use crate::refused_writes::{command_of, ends, stands, STANDING};
 
@@ -193,7 +193,9 @@ impl Line {
     }
 
     /// Count one run with no outcome on each submission combination
-    /// `candidate` holds, where `ended` decided nothing.
+    /// `candidate` holds, where `ended` decided nothing, and keep it as `a
+    /// check with no outcome` on the gate of each that stands in it, at
+    /// the run's end (`a-check-the-run-did-not-judge-has-no-outcome`).
     pub fn count_no_outcome(&mut self, candidate: &str, ended: &Ended) {
         if !ended.decided_nothing() {
             return;
@@ -204,6 +206,7 @@ impl Line {
         for id in held {
             if let Some(s) = self.subs.get_mut(&id) {
                 s.runs_with_no_outcome += 1;
+                s.keep_way_back(QueueStep::Gate, WayBack::NoOutcome, &ended.at);
             }
         }
     }
