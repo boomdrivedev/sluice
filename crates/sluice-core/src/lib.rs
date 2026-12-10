@@ -451,11 +451,14 @@ impl<'a> Sluice<'a> {
         let at = std::cell::OnceCell::new();
         let now = || at.get_or_init(|| self.now()).clone();
         let mut kept: Option<Line> = None;
-        // Every write keeps each submission's time under test, where it
-        // moved, before the line's changes are read.
-        if line.under_test_moved() {
+        // Every write keeps each submission's time under test and the step
+        // it stands in, where either moved, before the line's changes are
+        // read (the design of `sluice-traces-each-submission`, decision 3).
+        if line.under_test_moved() || line.steps_moved() {
             let mut l = line.clone();
-            l.keep_under_test(&now());
+            let at = now();
+            l.keep_under_test(&at);
+            l.keep_steps(&at);
             kept = Some(l);
         }
         // Every write the lead makes sets `kept`, its own time of its last

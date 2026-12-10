@@ -6064,8 +6064,10 @@ fn held(
 /// Each queued submission's state, read from the chain. While the queue's
 /// move is written, a submission no combination holds is queued, never
 /// waiting: the chain stops at what is under test, not at what it
-/// waits on.
+/// waits on. The round reads every live submission, so it takes each in
+/// intake in ([`Line::take_in`]).
 fn derive_states(line: &mut Line, chain: &[String], moving: bool) {
+    line.take_in();
     let base = line.doc.base.clone();
     let mut under_test: BTreeSet<u64> = BTreeSet::new();
     let mut own: BTreeMap<u64, CandidateState> = BTreeMap::new();
@@ -6735,6 +6737,80 @@ mod tests {
         assert_eq!(record.state, State::Landed);
         assert_eq!(record.under_test_ms, 240_000);
         assert_eq!(record.under_test_since, None);
+    }
+
+    /// `main`'s seams of the fakes `f`.
+    fn seams_of(f: &Fakes) -> Seams<'_> {
+        Seams {
+            checkout: &f.checkout,
+            tests: &f.tests,
+            branch: &f.branch,
+            driver: &f.driver,
+            state: &f.state,
+            deliveries: &f.deliveries,
+        }
+    }
+
+    /// The step submission `id`'s record stands in, and since when.
+    fn step_of(s: &Sluice<'_>, id: u64) -> Option<(crate::records::QueueStep, String)> {
+        s.state(id)
+            .unwrap()
+            .expect("its record")
+            .step
+            .map(|st| (st.name, st.since))
+    }
+
+    /// `each-step-is-a-span-of-the-tool-that-keeps-it`: a submission made
+    /// at 12:00 stands in intake until the round that reads it writes at
+    /// 12:01, finding no room, then in combine until its combination starts
+    /// at 12:02, in gate until it passes at 12:05, in land until it lands
+    /// at 12:06, and in no step once it has landed.
+    #[test]
+    fn a_submission_s_step_follows_it_through_the_queue() {
+        use crate::records::QueueStep::{Combine, Gate, Intake, Land};
+        let f = Fakes::new();
+        let tip = f
+            .world
+            .init("main", &[(POLICY_PATH, POLICY), ("a/lib", "1")]);
+        f.world.task("a:test", "a/");
+        let head = f.world.work(&tip, &[("a/lib", Some("2"))]);
+        f.world.session("unit/a", "agent", &head);
+        f.world.hold_runs(true);
+        let clock = Moving::at_noon();
+        let s = Sluice::new(seams_of(&f), &clock);
+        let at = |minute: u32| format!("2026-10-30T12:{minute:02}:00Z");
+        let one = submit(&s, "unit/a");
+        assert_eq!(step_of(&s, one), Some((Intake, at(0))));
+
+        clock.advance(1);
+        f.world.refuse_next_hold();
+        s.step("main").unwrap();
+        assert_eq!(s.state(one).unwrap().unwrap().state, State::Queued);
+        assert_eq!(step_of(&s, one), Some((Combine, at(1))));
+
+        clock.advance(1);
+        s.step("main").unwrap();
+        let line = s.read_line("main").unwrap();
+        let held = holding(&line, &[one]).expect("#1 under test");
+        assert_eq!(line.sub(one).unwrap().state, State::Testing);
+        assert_eq!(step_of(&s, one), Some((Gate, at(2))));
+
+        // The round that reads its pass writes its landing at 12:05, and
+        // the branch moves at 12:06.
+        clock.advance(3);
+        f.world.complete(&held.revision);
+        let lock = s.seams.state.lock("main").unwrap().expect("the lock");
+        let Decided::Written(unmet, parts) = s.decide("main").unwrap() else {
+            panic!("the round's decision is written");
+        };
+        assert_eq!(s.state(one).unwrap().unwrap().state, State::Landing);
+        assert_eq!(step_of(&s, one), Some((Land, at(5))));
+        clock.advance(1);
+        s.perform("main", Some(&unmet), parts, &mut Vec::new())
+            .unwrap();
+        drop(lock);
+        assert_eq!(s.state(one).unwrap().unwrap().state, State::Landed);
+        assert_eq!(step_of(&s, one), None);
     }
 
     /// A combination's run no live host may take, ended at its time limit,

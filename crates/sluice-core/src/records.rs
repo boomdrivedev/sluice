@@ -148,6 +148,20 @@ impl State {
         )
     }
 
+    /// The step of the queue it stands in, as its state reads it, once a
+    /// round has taken it in: `gate` while testing, `land` while passed,
+    /// landing or refused, `combine` while queued or waiting, and none once
+    /// it is sent back or ends (the design of
+    /// `sluice-traces-each-submission`, decision 3).
+    pub fn step(self) -> Option<QueueStep> {
+        match self {
+            State::Queued | State::Waiting => Some(QueueStep::Combine),
+            State::Testing => Some(QueueStep::Gate),
+            State::Passed | State::Landing | State::Refused => Some(QueueStep::Land),
+            State::Landed | State::Failed | State::Conflict | State::Withdrawn => None,
+        }
+    }
+
     pub fn word(self) -> &'static str {
         match self {
             State::Queued => "queued",

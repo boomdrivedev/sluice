@@ -8,8 +8,8 @@ use sluice_seams::{Changes, Rev, Snapshot};
 
 use crate::records::{
     finished_file, parse_lines, submission_file, to_document, to_line, BranchDoc, Candidate, Ended,
-    Event, FinishedLine, HomeDoc, LogLine, OutboxItem, RefusedWrite, State, Submission,
-    BRANCH_FILE, FINISHED_INDEX, HOME_FILE, LOG_FILE,
+    Event, FinishedLine, HomeDoc, InStep, LogLine, OutboxItem, QueueStep, RefusedWrite, State,
+    Submission, BRANCH_FILE, FINISHED_INDEX, HOME_FILE, LOG_FILE,
 };
 use crate::refused_writes::{command_of, ends, stands, STANDING};
 
@@ -29,6 +29,9 @@ pub struct Line {
     pub finished: BTreeMap<u64, FinishedLine>,
     /// Each live submission's state as read, so a write knows which it ends.
     read_states: BTreeMap<u64, State>,
+    /// The submissions in intake a round this write holds took in, which
+    /// leave it as the write is kept ([`Line::keep_steps`]).
+    taken_in: BTreeSet<u64>,
     original: BTreeMap<String, Vec<u8>>,
     appended: Vec<u8>,
 }
@@ -72,6 +75,7 @@ impl Line {
             subs,
             finished,
             read_states,
+            taken_in: BTreeSet::new(),
             original: snapshot.files,
             appended: Vec::new(),
         })
@@ -86,6 +90,68 @@ impl Line {
             .filter(|s| s.state.ends())
             .filter(|s| !self.read_states.get(&s.id).is_some_and(|r| r.ends()))
             .collect()
+    }
+
+    /// Take in each submission in intake, as the round that reads every
+    /// live submission does: the write leaves its intake for the step its
+    /// state reads. A submission landed or landing is never taken in, as no
+    /// round formed it (the design of `sluice-traces-each-submission`,
+    /// decision 3).
+    pub fn take_in(&mut self) {
+        let intake: Vec<u64> = self
+            .subs
+            .values()
+            .filter(|s| {
+                !s.state.is_final()
+                    && s.state != State::Landing
+                    && s.step
+                        .as_ref()
+                        .is_some_and(|st| st.name == QueueStep::Intake)
+            })
+            .map(|s| s.id)
+            .collect();
+        self.taken_in.extend(intake);
+    }
+
+    /// The step submission `s` stands in once this write is kept: intake
+    /// while no round took it in and its state reads `combine`, else the
+    /// one its state reads, none once it is sent back or ends.
+    fn step_kept(&self, s: &Submission) -> Option<QueueStep> {
+        let reads = s.state.step();
+        let in_intake = s
+            .step
+            .as_ref()
+            .is_some_and(|st| st.name == QueueStep::Intake);
+        match in_intake && reads == Some(QueueStep::Combine) && !self.taken_in.contains(&s.id) {
+            true => Some(QueueStep::Intake),
+            false => reads,
+        }
+    }
+
+    /// Whether any submission's step as recorded is not the one this write
+    /// keeps; it reads no clock.
+    pub fn steps_moved(&self) -> bool {
+        self.subs
+            .values()
+            .any(|s| self.step_kept(s) != s.step.as_ref().map(|st| st.name))
+    }
+
+    /// Keep each submission's step at `now`: one whose step changed stands
+    /// in the new one since `now`, a record holding none is given the one
+    /// its state reads since `now`, and one sent back or ended holds none.
+    /// Nothing sluice decides reads it.
+    pub fn keep_steps(&mut self, now: &str) {
+        let kept: Vec<(u64, Option<QueueStep>)> = self
+            .subs
+            .values()
+            .map(|s| (s.id, self.step_kept(s)))
+            .collect();
+        for (id, step) in kept {
+            let s = self.sub_mut(id);
+            if step != s.step.as_ref().map(|st| st.name) {
+                s.step = step.map(|name| InStep::new(name, now));
+            }
+        }
     }
 
     /// The submissions a combination on the branch's revision under test
