@@ -121,6 +121,8 @@ struct RunState {
     nix_system: Option<String>,
     complete: bool,
     lost: bool,
+    /// Its folder removed: nothing it printed is left to read.
+    gone: bool,
     killed: bool,
     report: Option<RunReport>,
     /// Its own start, by the world's clock.
@@ -1257,6 +1259,17 @@ impl World {
         for r in self.0.locked().runs.iter_mut() {
             if r.request.revision == *revision {
                 r.lost = true;
+            }
+        }
+    }
+
+    /// As [`World::lose`], and the run's folder is removed, so nothing it
+    /// printed is left to read.
+    pub fn lose_with_its_folder(&self, revision: &Rev) {
+        for r in self.0.locked().runs.iter_mut() {
+            if r.request.revision == *revision {
+                r.lost = true;
+                r.gone = true;
             }
         }
     }
@@ -3032,6 +3045,7 @@ impl Tests for FakeTests {
             nix_system,
             complete,
             lost: false,
+            gone: false,
             killed: false,
             report: None,
             started,
@@ -3370,9 +3384,19 @@ impl Tests for FakeTests {
     }
 
     /// The run's output, `<run> printed`, and each task's own, unless the
-    /// world says it printed nothing of its own.
+    /// world says it printed nothing of its own; nothing for a run whose
+    /// folder is gone.
     fn logs(&self, run: &RunHandle, tasks: &[String]) -> Result<RunLogs> {
         let inner = self.0 .0.locked();
+        let gone = run
+            .0
+            .strip_prefix("run-")
+            .and_then(|n| n.parse::<usize>().ok())
+            .and_then(|n| inner.runs.get(n))
+            .is_some_and(|r| r.gone);
+        if gone {
+            return Ok(RunLogs::default());
+        }
         Ok(RunLogs {
             run: Some(format!("{} printed\n", run.0)),
             tasks: tasks
