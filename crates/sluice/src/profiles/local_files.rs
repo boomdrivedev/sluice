@@ -22,7 +22,8 @@ use std::sync::Mutex;
 use anyhow::{anyhow, bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use sluice_seams::{
-    Changes, Guard, ResultAsk, Snapshot, State, TaskLog, TaskProgress, Written, FINISHED, KEPT_LOGS,
+    Changes, Guard, ResultAsk, RunLogs, Snapshot, State, TaskLog, TaskProgress, Written, FINISHED,
+    KEPT_LOGS, RUN_LOG,
 };
 
 use crate::runs::flat_name;
@@ -703,18 +704,28 @@ impl State for LocalFiles {
         Ok(ask.answer(&self.results_log()?))
     }
 
-    fn keep_logs(&self, branch: &str, candidate: &str, logs: &[TaskLog]) -> Result<Vec<TaskLog>> {
+    /// The run's output as `run.out` beside each task's `<task>.log`, in
+    /// the candidate's folder under `.logs/<branch>/`; a run with nothing
+    /// left of what it printed keeps no folder.
+    fn keep_logs(&self, branch: &str, candidate: &str, logs: &RunLogs) -> Result<RunLogs> {
+        if logs.run.is_none() && logs.tasks.is_empty() {
+            return Ok(RunLogs::default());
+        }
         // Beside the branch's records, never among them: a step reads every
         // record of its branch, and a log is read only by whoever asks.
         self.dir(branch)?;
         let dir = self.root.join(".logs").join(branch);
         let here = dir.join(flat_name(candidate));
         std::fs::create_dir_all(&here).with_context(|| format!("creating {}", here.display()))?;
-        let mut kept = Vec::new();
-        for l in logs {
+        let mut kept = RunLogs::default();
+        if let Some(text) = &logs.run {
+            write_atomic(&here, RUN_LOG, text.as_bytes())?;
+            kept.run = Some(here.join(RUN_LOG).display().to_string());
+        }
+        for l in &logs.tasks {
             let name = format!("{}.log", flat_name(&l.task));
             write_atomic(&here, &name, l.text.as_bytes())?;
-            kept.push(TaskLog {
+            kept.tasks.push(TaskLog {
                 task: l.task.clone(),
                 text: here.join(&name).display().to_string(),
             });

@@ -430,10 +430,63 @@ fn submit_fails_and_names_the_combination() {
         .kept_log(at)
         .unwrap()
         .contains("tests:t-batch-cards failed"));
+    assert!(lines[6].starts_with("  log of the run: "), "{}", lines[6]);
     assert_eq!(
-        lines[6],
+        lines[7],
         "the agent working in unit/batch-review fixes it there and submits again"
     );
+}
+
+/// `a-failed-checks-output-is-kept-for-the-last-twenty-failed-combinations`:
+/// a waiting submit and a status of the submission name where the failed
+/// run's output is kept, after the failed test's own log; their `--json`,
+/// and the worktree's inbox, give it as `run_logs`.
+#[test]
+fn a_failed_runs_output_is_named_by_wait_and_status() {
+    let f = setup();
+    f.world
+        .fails_with("tests:t-batch-cards", "tests/t_cards.py", "broken");
+    work(
+        &f,
+        "unit/batch-review",
+        "crw-1-unit-2",
+        &[("tests/t_cards.py", Some("broken"))],
+    );
+    let (code, out) = sluice(&f, &["submit", BRANCH, "--worktree", "unit/batch-review"]);
+    assert_eq!(code, FAILED, "{out}");
+    // The run's log, after the failed test's own.
+    let run_log = |out: &str| -> String {
+        let lines: Vec<&str> = out.lines().collect();
+        let own = lines
+            .iter()
+            .position(|l| l.starts_with("  log of tests:t-batch-cards: "))
+            .unwrap_or_else(|| panic!("{out}"));
+        let run = lines
+            .iter()
+            .position(|l| l.starts_with("  log of the run: "))
+            .unwrap_or_else(|| panic!("{out}"));
+        assert!(own < run, "{out}");
+        lines[run]["  log of the run: ".len()..].to_string()
+    };
+    let at = run_log(&out);
+    assert!(at.ends_with("run.out"), "{at}");
+    assert!(f.world.kept_log(&at).unwrap().ends_with(" printed\n"));
+    let (_, out) = sluice(&f, &["status", "1"]);
+    assert_eq!(run_log(&out), at, "{out}");
+
+    let (_, out) = sluice(&f, &["status", "1", "--json"]);
+    let doc = json(&out);
+    assert!(doc["failed"][0]["log"].is_string(), "{doc}");
+    assert_eq!(doc["run_logs"][0]["log"], at.as_str(), "{doc}");
+    assert_eq!(doc["run_logs"].as_array().map(Vec::len), Some(1), "{doc}");
+    let (code, out) = sluice(&f, &["inbox", "--worktree", "unit/batch-review", "--json"]);
+    assert_eq!(code, 0, "{out}");
+    let inbox = json(&out);
+    let outcome = inbox["outcomes"]
+        .as_array()
+        .and_then(|o| o.iter().find(|o| o["id"] == 1))
+        .unwrap_or_else(|| panic!("#1 in the inbox: {inbox}"));
+    assert_eq!(outcome["run_logs"], doc["run_logs"], "{inbox}");
 }
 
 /// `a-check-the-run-did-not-judge-has-no-outcome`: a check the host could
@@ -575,6 +628,7 @@ fn a_flaky_failure_says_so() {
     );
     let at = flaky["other"]["at"].as_str().unwrap();
     let this_log = v["failed"][0]["log"].as_str().unwrap();
+    let run_log = v["run_logs"][0]["log"].as_str().unwrap();
 
     let lines = outcome(&out);
     assert_eq!(
@@ -597,6 +651,7 @@ fn a_flaky_failure_says_so() {
             ),
             format!("  log of this run: {this_log}"),
             format!("  log of the run that failed: {failed_log}"),
+            format!("  log of the run: {run_log}"),
             format!(
                 "  {BRANCH} reads a test that passed and failed on the same inputs as failed \
                  (flaky = \"fail\")"
@@ -689,6 +744,10 @@ fn a_timed_out_submission_names_the_test_the_limit_ended() {
         lines
             .iter()
             .any(|l| l.starts_with("  log of tests:t-batch-cards: ")),
+        "{out}"
+    );
+    assert!(
+        lines.iter().any(|l| l.starts_with("  log of the run: ")),
         "{out}"
     );
     assert_eq!(
