@@ -2068,11 +2068,20 @@ pub fn run(
     pause: &dyn Pause,
     out: &mut dyn Write,
 ) -> Result<i32> {
+    name_submission_spans();
     let words = cli.words();
     let caller = cli.caller.clone();
     telemetry::command(caller.as_ref(), &words, || {
         dispatch(cli, seams, host, pushers, pulls, clock, pause, out)
     })
+}
+
+/// Set, as each command starts and whatever its telemetry settings say,
+/// the function each submission it makes names its own span by
+/// ([`telemetry::submission_span`]; the design of
+/// `sluice-traces-each-submission`, decision 2).
+pub fn name_submission_spans() {
+    sluice_core::life::set_name(telemetry::submission_span);
 }
 
 /// A round of a branch as `sluice host` answered `step` with it, printed
@@ -2112,6 +2121,7 @@ pub fn submit_run(
     clock: &dyn Clock,
     out: &mut dyn Write,
 ) -> Result<Submitted> {
+    name_submission_spans();
     let words = cli.words();
     let caller = cli.caller.clone();
     let Some(Command::Submit {

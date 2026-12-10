@@ -8,8 +8,8 @@ use sluice_seams::{Changes, Rev, Snapshot};
 
 use crate::records::{
     finished_file, parse_lines, submission_file, to_document, to_line, BranchDoc, Candidate, Ended,
-    Event, FinishedLine, HomeDoc, LogLine, OutboxItem, RefusedWrite, State, Submission,
-    BRANCH_FILE, FINISHED_INDEX, HOME_FILE, LOG_FILE,
+    Event, FinishedLine, HomeDoc, InStep, LogLine, OutboxItem, QueueStep, RefusedWrite, State,
+    Submission, WayBack, BRANCH_FILE, FINISHED_INDEX, HOME_FILE, LOG_FILE,
 };
 use crate::refused_writes::{command_of, ends, stands, STANDING};
 
@@ -29,6 +29,11 @@ pub struct Line {
     pub finished: BTreeMap<u64, FinishedLine>,
     /// Each live submission's state as read, so a write knows which it ends.
     read_states: BTreeMap<u64, State>,
+    /// The submissions in intake a round this write holds took in, which
+    /// leave it as the write is kept ([`Line::keep_steps`]).
+    taken_in: BTreeSet<u64>,
+    /// Each step this write ended, as it was kept ([`Line::steps_ended`]).
+    steps_ended: Vec<EndedStep>,
     original: BTreeMap<String, Vec<u8>>,
     appended: Vec<u8>,
 }
@@ -72,14 +77,18 @@ impl Line {
             subs,
             finished,
             read_states,
+            taken_in: BTreeSet::new(),
+            steps_ended: Vec::new(),
             original: snapshot.files,
             appended: Vec::new(),
         })
     }
 
-    /// Each submission this write ends, in an end state it was read in none
-    /// of, or not read at all, as one a submit writes ended: the end of its
-    /// life's span (`each-entrys-life-is-one-span`).
+    /// Each submission this write ends, landed or withdrawn where it was
+    /// read in neither, or not read at all, as one a submit writes ended:
+    /// the end of its life's span, which runs to its landing or its
+    /// withdrawal (the design of `sluice-traces-each-submission`, decision
+    /// 1).
     pub fn ended(&self) -> Vec<&Submission> {
         self.subs
             .values()
@@ -88,8 +97,107 @@ impl Line {
             .collect()
     }
 
+    /// Take in each submission in intake, as the round that reads every
+    /// live submission does: the write leaves its intake for the step its
+    /// state reads. A submission landed or landing is never taken in, as no
+    /// round formed it (the design of `sluice-traces-each-submission`,
+    /// decision 3).
+    pub fn take_in(&mut self) {
+        let intake: Vec<u64> = self
+            .subs
+            .values()
+            .filter(|s| {
+                !s.state.is_final()
+                    && s.state != State::Landing
+                    && s.step
+                        .as_ref()
+                        .is_some_and(|st| st.name == QueueStep::Intake)
+            })
+            .map(|s| s.id)
+            .collect();
+        self.taken_in.extend(intake);
+    }
+
+    /// The step submission `s` stands in once this write is kept: intake
+    /// while no round took it in and its state reads `combine`, else the
+    /// one its state reads, none once it is sent back or ends.
+    fn step_kept(&self, s: &Submission) -> Option<QueueStep> {
+        let reads = s.state.step();
+        let in_intake = s
+            .step
+            .as_ref()
+            .is_some_and(|st| st.name == QueueStep::Intake);
+        match in_intake && reads == Some(QueueStep::Combine) && !self.taken_in.contains(&s.id) {
+            true => Some(QueueStep::Intake),
+            false => reads,
+        }
+    }
+
+    /// Whether any submission's step as recorded is not the one this write
+    /// keeps; it reads no clock.
+    pub fn steps_moved(&self) -> bool {
+        self.subs
+            .values()
+            .any(|s| self.step_kept(s) != s.step.as_ref().map(|st| st.name))
+    }
+
+    /// Keep each submission's step at `now`: one whose step changed stands
+    /// in the new one since `now`, a record holding none is given the one
+    /// its state reads since `now`, and one sent back or ended holds none.
+    /// Each step it leaves ends at `now`, named by [`Line::steps_ended`].
+    /// Nothing sluice decides reads it.
+    pub fn keep_steps(&mut self, now: &str) {
+        let kept: Vec<(u64, Option<QueueStep>)> = self
+            .subs
+            .values()
+            .map(|s| (s.id, self.step_kept(s)))
+            .collect();
+        let mut ended = Vec::new();
+        for (id, step) in kept {
+            let taken_in = self.taken_in.contains(&id);
+            let s = self.sub_mut(id);
+            if step == s.step.as_ref().map(|st| st.name) {
+                continue;
+            }
+            let next = step.map_or_else(|| end_of(s), QueueStep::word);
+            if let Some(was) = s.step.take() {
+                let end = |step: InStep, next: &'static str| EndedStep {
+                    submission: id,
+                    step,
+                    ended: now.into(),
+                    next,
+                };
+                // A round that takes a submission in passes it through
+                // combine, of no length where the same write sends it on.
+                if was.name == QueueStep::Intake && taken_in && step != Some(QueueStep::Combine) {
+                    ended.push(end(was, QueueStep::Combine.word()));
+                    ended.push(end(InStep::new(QueueStep::Combine, now), next));
+                } else {
+                    ended.push(end(was, next));
+                }
+            }
+            s.step = step.map(|name| InStep::new(name, now));
+        }
+        self.steps_ended.extend(ended);
+    }
+
+    /// Each step this write ended, as [`Line::ended`] names each life: each
+    /// submission whose step as written is not its step as read, with the
+    /// step it left, since when, its ways back, and what came next, the
+    /// next step, `landed`, `withdrawn`, `blamed` or `conflicting`. Where a
+    /// round takes a submission in and the same write sends it past
+    /// combine, as `form` finding it in conflict does, its intake and a
+    /// combine of no length are both named (the design of
+    /// `sluice-traces-each-submission`, decision 4).
+    pub fn steps_ended(&self) -> &[EndedStep] {
+        &self.steps_ended
+    }
+
     /// The submissions a combination on the branch's revision under test
-    /// holds, those in an end state left out, as `derive_states` reads it.
+    /// holds, those sent back or ended left out, as `derive_states` reads
+    /// it: a deeper combination that still holds a blamed submission counts
+    /// nothing more for it (the design of `sluice-traces-each-submission`,
+    /// decision 7).
     fn under_test(&self) -> BTreeSet<u64> {
         let base = self.doc.base.as_ref();
         self.doc
@@ -97,7 +205,7 @@ impl Line {
             .iter()
             .filter(|c| Some(&c.on) == base && c.state.under_test())
             .flat_map(|c| c.submissions.iter().copied())
-            .filter(|id| self.subs.get(id).is_some_and(|s| !s.state.ends()))
+            .filter(|id| self.subs.get(id).is_some_and(|s| !s.state.is_out()))
             .collect()
     }
 
@@ -127,7 +235,9 @@ impl Line {
     }
 
     /// Count one run with no outcome on each submission combination
-    /// `candidate` holds, where `ended` decided nothing.
+    /// `candidate` holds, where `ended` decided nothing, and keep it as `a
+    /// check with no outcome` on the gate of each that stands in it, at
+    /// the run's end (`a-check-the-run-did-not-judge-has-no-outcome`).
     pub fn count_no_outcome(&mut self, candidate: &str, ended: &Ended) {
         if !ended.decided_nothing() {
             return;
@@ -138,6 +248,7 @@ impl Line {
         for id in held {
             if let Some(s) = self.subs.get_mut(&id) {
                 s.runs_with_no_outcome += 1;
+                s.keep_way_back(QueueStep::Gate, WayBack::NoOutcome, &ended.at);
             }
         }
     }
@@ -484,6 +595,26 @@ impl Line {
     }
 }
 
+/// A step a write ended: the submission's, the step as it stood, with
+/// its since and its ways back, the write's time, and what came next.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EndedStep {
+    pub submission: u64,
+    pub step: InStep,
+    pub ended: String,
+    pub next: &'static str,
+}
+
+/// What came after the last step of submission `s`, which holds none: its
+/// landing or withdrawal, or the way back that sent it back.
+fn end_of(s: &Submission) -> &'static str {
+    match s.state {
+        State::Failed => WayBack::Blamed.word(),
+        State::Conflict => WayBack::Conflicting.word(),
+        state => state.word(),
+    }
+}
+
 /// The milliseconds from `since` to `now`, each RFC 3339, never below
 /// zero; nothing where either does not read.
 fn millis_between(since: &str, now: &str) -> u64 {
@@ -588,29 +719,70 @@ mod tests {
         Line::load("main", Snapshot { version: 1, files }).unwrap()
     }
 
-    /// A write names as ended each submission it moves into an end state
-    /// from none, and one it writes ended, and no other.
+    /// A write names as ended each submission it lands or withdraws, one
+    /// blamed before among them, and one it writes landed; a blame, a
+    /// refused push and a conflict end nothing.
     #[test]
     fn a_write_names_the_submissions_it_ends() {
         let mut line = reading(
-            &[(1, "queued"), (2, "testing"), (3, "failed"), (4, "refused")],
+            &[
+                (1, "queued"),
+                (2, "testing"),
+                (3, "failed"),
+                (4, "testing"),
+                (5, "landing"),
+                (6, "queued"),
+            ],
             &[],
         );
         assert!(line.ended().is_empty(), "a read ends nothing");
         line.sub_mut(1).state = State::Landed;
         line.sub_mut(2).state = State::Withdrawn;
         line.sub_mut(3).state = State::Withdrawn;
-        line.sub_mut(4).state = State::Queued;
-        line.subs.insert(5, record(5, "landed"));
+        line.sub_mut(4).state = State::Failed;
+        line.sub_mut(5).state = State::Refused;
+        line.sub_mut(6).state = State::Conflict;
+        line.subs.insert(7, record(7, "landed"));
         let ended: Vec<(u64, State)> = line.ended().iter().map(|s| (s.id, s.state)).collect();
         assert_eq!(
             ended,
             [
                 (1, State::Landed),
                 (2, State::Withdrawn),
-                (5, State::Landed)
+                (3, State::Withdrawn),
+                (7, State::Landed)
             ]
         );
+    }
+
+    /// A submission's own combination and a deeper one, both under test
+    /// from 12:00, count four minutes once it is blamed at 12:04 while the
+    /// deeper one is still under test.
+    #[test]
+    fn a_submission_s_time_under_test_stops_where_it_is_sent_back() {
+        let mut line = reading(
+            &[(1, "testing"), (2, "testing")],
+            &[("1", &[1]), ("2", &[1, 2])],
+        );
+        line.keep_under_test("2026-11-18T12:00:00Z");
+        line.candidate_mut("1").unwrap().state = crate::records::CandidateState::Failed;
+        line.sub_mut(1).state = State::Failed;
+        assert!(
+            line.candidate("2").unwrap().state.under_test(),
+            "the deeper one still holds it"
+        );
+        assert!(line.under_test_moved());
+        line.keep_under_test("2026-11-18T12:04:00Z");
+        let one = line.sub(1).unwrap();
+        assert_eq!(one.under_test_ms, 240_000);
+        assert_eq!(one.under_test_since, None);
+        line.keep_under_test("2026-11-18T12:10:00Z");
+        assert_eq!(
+            line.sub(1).unwrap().under_test_ms,
+            240_000,
+            "counts no more"
+        );
+        assert!(!line.under_test_moved());
     }
 
     /// A submission's own combination and a deeper one, both under test
@@ -655,6 +827,68 @@ mod tests {
         let text = String::from_utf8(to_document(one)).unwrap();
         assert!(text.contains("\"under_test_ms\": 180000"), "{text}");
         assert!(!text.contains("under_test_since"), "{text}");
+    }
+
+    /// A submission made at 12:00, under test from 12:01 and blamed at
+    /// 12:04, then withdrawn at 15:00, waited one minute and was tested
+    /// three: its submitter's time on the work is in neither.
+    #[test]
+    fn a_submission_s_wait_stops_where_it_is_sent_back() {
+        let mut line = reading(&[(1, "testing")], &[("1", &[1])]);
+        line.sub_mut(1).submitted = "2026-11-18T12:00:00Z".into();
+        line.keep_under_test("2026-11-18T12:01:00Z");
+        line.candidate_mut("1").unwrap().state = crate::records::CandidateState::Failed;
+        let one = line.sub_mut(1);
+        one.state = State::Failed;
+        one.sent_back = Some(crate::records::SentBack {
+            name: WayBack::Blamed,
+            at: "2026-11-18T12:04:00Z".into(),
+        });
+        line.keep_under_test("2026-11-18T12:04:00Z");
+        line.sub_mut(1).state = State::Withdrawn;
+        line.keep_under_test("2026-11-18T15:00:00Z");
+        let one = line.sub(1).unwrap();
+        assert_eq!(one.tested_seconds(), 180.0);
+        assert_eq!(one.waited_seconds("2026-11-18T15:00:00Z"), 60.0);
+        // One never sent back waits to its end.
+        let mut two = one.clone();
+        two.sent_back = None;
+        assert_eq!(two.waited_seconds("2026-11-18T15:00:00Z"), 10_620.0);
+    }
+
+    /// The round that reads a submission made at 12:00 finds it in conflict
+    /// and writes at 12:01: the write ends its intake from 12:00 to 12:01,
+    /// followed by combine, and a combine of no length at 12:01, followed by
+    /// `conflicting`, and leaves it in no step.
+    #[test]
+    fn a_conflict_as_a_round_takes_a_submission_in_ends_a_combine_of_no_length() {
+        let mut line = reading(&[(1, "queued")], &[]);
+        line.sub_mut(1).step = Some(InStep::new(QueueStep::Intake, "2026-11-18T12:00:00Z"));
+        assert!(!line.steps_moved(), "intake until a round takes it in");
+        line.take_in();
+        let one = line.sub_mut(1);
+        one.state = State::Conflict;
+        one.sent_back = Some(crate::records::SentBack {
+            name: WayBack::Conflicting,
+            at: "2026-11-18T12:01:00Z".into(),
+        });
+        assert!(line.steps_moved());
+        line.keep_steps("2026-11-18T12:01:00Z");
+        let ended = |since: &str, step: QueueStep, next: &'static str| EndedStep {
+            submission: 1,
+            step: InStep::new(step, since),
+            ended: "2026-11-18T12:01:00Z".into(),
+            next,
+        };
+        assert_eq!(
+            line.steps_ended(),
+            [
+                ended("2026-11-18T12:00:00Z", QueueStep::Intake, "combine"),
+                ended("2026-11-18T12:01:00Z", QueueStep::Combine, "conflicting"),
+            ]
+        );
+        assert_eq!(line.sub(1).unwrap().step, None);
+        assert!(!line.steps_moved());
     }
 
     /// The runs that decided nothing, no host took, every check none, none

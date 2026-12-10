@@ -634,7 +634,8 @@ fn a_round_links_to_the_trace_its_work_was_submitted_under() {
 }
 
 /// Each submission that lands sends one `sluice.submission` span, from its
-/// submission to its end (`each-entrys-life-is-one-span`): one made under a
+/// submission to its end, as the span its record's `span` names
+/// (`each-step-is-a-span-of-the-tool-that-keeps-it`): one made under a
 /// caller's context in that trace, beneath the caller's span, and one made
 /// under none the root of a trace of its own; each `landed`, its seconds
 /// waiting and under test summing to its length.
@@ -677,6 +678,13 @@ fn a_submission_s_life_is_a_span_in_the_trace_it_was_submitted_under() {
         let sluice = sluice_core::Sluice::new(f.seams(), &f.clock);
         for (n, span) in [(1, first), (2, second)] {
             let record = sluice.state_on(BRANCH, n).unwrap().expect("its record");
+            let named = record
+                .span
+                .as_deref()
+                .unwrap_or_else(|| panic!("#{n} names no span"));
+            let named = sluice::telemetry::traceparent(named).expect("its span reads");
+            assert_eq!(span.span_context.trace_id(), named.trace_id(), "#{n}");
+            assert_eq!(span.span_context.span_id(), named.span_id(), "#{n}");
             assert_eq!(span.start_time, time(&record.submitted), "#{n}");
             assert_eq!(value(span, "sluice.outcome"), Some("landed".into()));
             let seconds = |key: &str| match value(span, key) {
@@ -691,6 +699,75 @@ fn a_submission_s_life_is_a_span_in_the_trace_it_was_submitted_under() {
             assert!(length > 0.0, "#{n}");
             let sum = seconds("sluice.waited_seconds") + seconds("sluice.tested_seconds");
             assert!((sum - length).abs() < 1e-9, "#{n}: {sum} of {length}");
+        }
+        telemetry.finish();
+    });
+}
+
+/// A submission made under a caller's context that is tested, passes and
+/// lands sends one span for each of its steps, intake, combine, gate and
+/// land, in that order, each beneath its `sluice.submission` span in the
+/// caller's trace and starting where the one before it ended, the first at
+/// its submission and the last at its landing, each naming what came next
+/// (`each-step-is-a-span-of-the-tool-that-keeps-it`).
+#[test]
+fn a_submission_s_steps_are_spans_beneath_its_life() {
+    support::in_kit(|kit| {
+        alone(&kit);
+        let (telemetry, spans, _) = start(Logs::Off);
+        let f = setup();
+        let tip = f.world.tip(BRANCH);
+        let one = f.world.work(&tip, &[("tests/t_a.py", Some("one"))]);
+        f.world.session("unit/a", "agent-a", &one);
+        let args = ["submit", BRANCH, "--worktree", "unit/a"];
+        assert_eq!(under(&f, &(), &args, Some(caller())), LANDED);
+        telemetry.flush();
+
+        let all = spans.get_finished_spans().unwrap();
+        let life = span(&spans, "sluice.submission");
+        let steps: Vec<&SpanData> = ["intake", "combine", "gate", "land"]
+            .iter()
+            .map(|step| {
+                let name = format!("sluice.submission.{step}");
+                let named: Vec<&SpanData> = all.iter().filter(|s| s.name == name).collect();
+                assert_eq!(named.len(), 1, "{name} in {all:?}");
+                named[0]
+            })
+            .collect();
+        let record = sluice_core::Sluice::new(f.seams(), &f.clock)
+            .state_on(BRANCH, 1)
+            .unwrap()
+            .expect("its record");
+        assert_eq!(steps[0].start_time, time(&record.submitted));
+        assert_eq!(steps[3].end_time, life.end_time, "the last at its landing");
+        for pair in steps.windows(2) {
+            assert_eq!(
+                pair[1].start_time, pair[0].end_time,
+                "{} starts where {} ended",
+                pair[1].name, pair[0].name
+            );
+        }
+        let nexts: Vec<Option<Value>> = steps.iter().map(|s| value(s, "sluice.next")).collect();
+        assert_eq!(
+            nexts,
+            ["combine", "gate", "land", "landed"].map(|n| Some(n.into()))
+        );
+        for step in &steps {
+            assert_eq!(
+                step.span_context.trace_id().to_string(),
+                TRACE,
+                "{}",
+                step.name
+            );
+            assert_eq!(step.span_context.trace_id(), life.span_context.trace_id());
+            assert_eq!(
+                step.parent_span_id,
+                life.span_context.span_id(),
+                "{} beneath its life",
+                step.name
+            );
+            assert_eq!(value(step, "sluice.submission"), Some(Value::I64(1)));
+            assert!(step.events.is_empty(), "{step:?}");
         }
         telemetry.finish();
     });

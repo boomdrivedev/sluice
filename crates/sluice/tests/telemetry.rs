@@ -364,10 +364,12 @@ fn a_refused_landing_is_counted() {
     assert!(!has(&seen, "monotonic_counter.sluice.landed"), "{seen:?}");
 }
 
-/// Each submission's end is measured by how it ended, landed, blamed and
-/// withdrawn from the queue, its seconds waiting and under test beside it,
-/// each with the repository and the branch and nothing outside
-/// `METRIC_KEYS` (`metrics-grow-with-branches-not-submissions`).
+/// Each submission's end is measured by how it ended, at its landing or its
+/// withdrawal: one landed, one blamed and then withdrawn, and one withdrawn
+/// from the queue, its seconds waiting and under test beside it, each with
+/// the repository and the branch and nothing outside `METRIC_KEYS`
+/// (`metrics-grow-with-branches-not-submissions`,
+/// `each-step-is-a-span-of-the-tool-that-keeps-it`).
 #[test]
 fn a_submission_s_end_is_measured() {
     let f = setup();
@@ -377,6 +379,9 @@ fn a_submission_s_end_is_measured() {
     let blamed = submit(&f, "unit/b", "agent-b", &[("tests/t_a.py", Some("broken"))]);
     assert!(has(&blamed, &format!("exit {FAILED}")), "{blamed:?}");
     seen.extend(blamed);
+    let withdrew = Seen::default();
+    sluice(&f, &withdrew, &["withdraw", "2", "--as", "agent-b"]).unwrap();
+    seen.extend(withdrew.lines());
     work(&f, "unit/c", "agent-c", &[("lib/a.py", Some("again"))]);
     let queued = Seen::default();
     sluice(
@@ -391,7 +396,7 @@ fn a_submission_s_end_is_measured() {
     let branch = named();
     assert_eq!(
         metric(&seen, "monotonic_counter.sluice.submissions.ended"),
-        ["landed", "failed", "withdrawn"].map(|o| format!("1 {branch} sluice.outcome={o}")),
+        ["landed", "withdrawn", "withdrawn"].map(|o| format!("1 {branch} sluice.outcome={o}")),
         "{seen:?}"
     );
     for name in [
@@ -404,7 +409,7 @@ fn a_submission_s_end_is_measured() {
             .collect();
         assert_eq!(
             outcomes,
-            ["landed", "failed", "withdrawn"],
+            ["landed", "withdrawn", "withdrawn"],
             "{name} in {seen:?}"
         );
     }

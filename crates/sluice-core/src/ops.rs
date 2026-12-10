@@ -14,7 +14,9 @@ use crate::deliveries::{confirmed_line, store_name, DriveStore, StoreReader};
 use crate::line::Line;
 use crate::order::{self, Entry};
 use crate::overview::{after_landed, BranchView};
-use crate::records::{CandidateState, Event, State, Submission, Withdrawal, SUBMISSION_SCHEMA};
+use crate::records::{
+    CandidateState, Event, InStep, QueueStep, State, Submission, Withdrawal, SUBMISSION_SCHEMA,
+};
 use crate::{Found, Sluice};
 
 /// What a submit names as a head it submits: a session's place, or a
@@ -1927,6 +1929,13 @@ fn admit(
             under_test_ms: 0,
             under_test_since: None,
             runs_with_no_outcome: 0,
+            // Its own span, named once for each submission it makes, in
+            // the trace it kept; and its intake, from its submission until
+            // the first round that reads it (the design of
+            // `sluice-traces-each-submission`, decisions 2 and 3).
+            span: crate::life::span_of(req.trace.as_deref()),
+            step: Some(InStep::new(QueueStep::Intake, now)),
+            sent_back: None,
         },
     );
     l.log(
