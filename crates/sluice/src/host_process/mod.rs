@@ -801,6 +801,9 @@ pub fn run_in(
     choices: crate::telemetry::Choices,
     mut carried: Carried,
 ) -> Result<i32> {
+    // Each submission a round takes in names its own span, as a command's
+    // does.
+    crate::name_submission_spans();
     let successor = Successor::in_env(env);
     let var = |k: &str| {
         successor

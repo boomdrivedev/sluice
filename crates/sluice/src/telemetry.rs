@@ -554,6 +554,39 @@ fn link(span: &tracing::Span, trace: &str, submission: u64) {
     }
 }
 
+/// A submission's own span, as the write that makes it names it, whatever
+/// telemetry sends (the design of `sluice-traces-each-submission`, decision
+/// 2): a `TRACEPARENT` in the trace `kept` names, with its flags, where it
+/// reads as [`traceparent`] reads it, else in a new trace, sampled; and a
+/// new span id. Each new id is from the system's random source, as a
+/// preview's id is, and never all zero.
+pub fn submission_span(kept: Option<&str>) -> String {
+    use opentelemetry::trace::{SpanId, TraceId};
+    use rand_core::RngCore as _;
+    let kept = kept.and_then(traceparent);
+    let trace = kept
+        .as_ref()
+        .map(SpanContext::trace_id)
+        .unwrap_or_else(|| loop {
+            let mut bytes = [0u8; 16];
+            rand_core::OsRng.fill_bytes(&mut bytes);
+            let id = TraceId::from_bytes(bytes);
+            if id != TraceId::INVALID {
+                break id;
+            }
+        });
+    let span = loop {
+        let mut bytes = [0u8; 8];
+        rand_core::OsRng.fill_bytes(&mut bytes);
+        let id = SpanId::from_bytes(bytes);
+        if id != SpanId::INVALID {
+            break id;
+        }
+    };
+    let flags = kept.map_or(1, |k| k.trace_flags().to_u8());
+    format!("00-{trace}-{span}-{flags:02x}")
+}
+
 /// The span a `TRACEPARENT` kept as text names, read as [`Caller::read`]
 /// reads one, with no trace state; `None` where it does not read.
 pub fn traceparent(text: &str) -> Option<SpanContext> {

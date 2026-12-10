@@ -3,6 +3,12 @@
 //! backend, so it hands each life, as the facts it is sent with, to a function
 //! the binary sets once as its telemetry starts sending traces, as it hands a
 //! kept context to [`crate::links`]. Until one is set it does nothing.
+//!
+//! So too the name of a submission's own span, which the write that makes
+//! it keeps on its record: the core has no random source, so it asks a
+//! function the binary sets as each command starts, whatever its telemetry
+//! settings say, and names none while none is set (the design of
+//! `sluice-traces-each-submission`, decision 2).
 
 use std::sync::OnceLock;
 
@@ -57,4 +63,23 @@ pub fn ended(life: &Life) {
     if let Some(send) = SEND.get() {
         send(life);
     }
+}
+
+/// What names a submission's own span, given the `TRACEPARENT` its submit
+/// was started under, where it kept one: a `TRACEPARENT` in that trace
+/// where it reads, else in a trace of its own, with a span id of its own.
+pub type Name = fn(Option<&str>) -> String;
+
+static NAME: OnceLock<Name> = OnceLock::new();
+
+/// Set the function each submission's span is named by, once for the
+/// process; a later set changes nothing.
+pub fn set_name(name: Name) {
+    let _ = NAME.set(name);
+}
+
+/// The `TRACEPARENT` naming the own span of a submission that kept `kept`,
+/// where a function is set; `None` otherwise.
+pub fn span_of(kept: Option<&str>) -> Option<String> {
+    NAME.get().map(|name| name(kept))
 }
