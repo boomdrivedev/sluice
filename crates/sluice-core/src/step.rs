@@ -2463,8 +2463,11 @@ impl Sluice<'_> {
                         // The lapse counts toward the runs in a row, its
                         // follow-up holding its checks under the bound and
                         // past it each named with why.
+                        // What it printed is on the host that held it:
+                        // nothing of it is kept here.
                         let system = r.system.as_deref().or(home);
-                        let ended = lapsed_end(line, &c, i, &none, system, &host, now);
+                        let (ended, named) = lapsed_end(line, &c, i, &none, system, &host, now);
+                        add_failed(line, &c.id, named.unwrap_or_default());
                         end_run(line, &c.id, i, ended, now);
                     }
                     continue;
@@ -2495,7 +2498,14 @@ impl Sluice<'_> {
                         let system = r.system.as_deref().or(home);
                         let none = lost(&given_checks(r, rules));
                         let host = self.peer.name.clone();
-                        let ended = lapsed_end(line, &c, i, &none, system, &host, now);
+                        let (ended, named) = lapsed_end(line, &c, i, &none, system, &host, now);
+                        // Read failed past the bound, it keeps what it
+                        // printed until it stopped, while its place is
+                        // still on it; under the bound it keeps nothing.
+                        if let Some(mut named) = named {
+                            self.keep_output(line, &c, &run, system, &mut named, None)?;
+                            add_failed(line, &c.id, named);
+                        }
                         end_run(line, &c.id, i, ended, now);
                     }
                     Progress::Finished(report) => {
@@ -5643,7 +5653,9 @@ const EVERY_CHECK: &str = "every check of the run";
 /// checks in `none` with why: counted toward the runs in a row, with no
 /// outcome under the bound, its follow-up holding them, and past it each
 /// named failed with why, as a run whose checks could not run is
-/// ([`read_not_run`]). Nothing of it is recorded under a key.
+/// ([`read_not_run`]). Nothing of it is recorded under a key. With its end,
+/// the checks the bound named failed, for the caller to add to the
+/// candidate's ([`add_failed`]); `None` under the bound.
 fn lapsed_end(
     line: &mut Line,
     c: &Candidate,
@@ -5652,18 +5664,19 @@ fn lapsed_end(
     system: Option<&str>,
     host: &str,
     now: &str,
-) -> Ended {
+) -> (Ended, Option<Vec<FailedTask>>) {
     match count_not_run(line, c, i, none, false, system, host) {
-        Some(named) => {
-            let ended = failing(&named, now);
-            line.candidate_mut(&c.id)
-                .expect("a read candidate")
-                .failed
-                .extend(named);
-            ended
-        }
-        None => with_none(none, now),
+        Some(named) => (failing(&named, now), Some(named)),
+        None => (with_none(none, now), None),
     }
+}
+
+/// `failed` added to the failed checks of candidate `cand`.
+fn add_failed(line: &mut Line, cand: &str, failed: Vec<FailedTask>) {
+    line.candidate_mut(cand)
+        .expect("a read candidate")
+        .failed
+        .extend(failed);
 }
 
 /// The end of a run with no outcome for each check of `none`, with why,
