@@ -27,8 +27,11 @@ readable with plain tools whether or not sluice is running.
                        state and worktree
     log.jsonl          every submission, test run, result, blame and landing, in order
     lock               held by a round of this branch
+  .logs/feature/concurrent-units/<candidate>/run.out
+                       what each failed run printed, for the last 20 failed combinations
   .logs/feature/concurrent-units/<candidate>/<task>.log
-                       what each failed test printed, for the last 20 failed combinations
+                       beside it, what each failed test printed of its own; a
+                       failed test that printed nothing of its own is named by run.out
   .refused/feature/concurrent-units.json
                        while this host's rounds can't read the branch's remote:
                        what they couldn't read, since when, for how many rounds,
@@ -382,8 +385,9 @@ refs/sluice/ids                  the next submission's id, for every host
 refs/sluice/heads/<commit>       a submitted head, until the submission leaves the queue
 refs/sluice/combinations/<branch>/<id>
                                  a combination open to any host with room
-refs/sluice/logs/<branch>/<id>   what a failed combination's tests printed, for
-                                 the last 20
+refs/sluice/logs/<branch>/<id>   what a failed combination's run printed, run.out,
+                                 beside what each of its tests printed, <task>.log,
+                                 for the last 20
 refs/sluice/hosts/<host>         a host's sign of life and the room it has, rewritten
                                  by that host alone
 refs/sluice/set-aside            results an older sluice set aside, which nothing
@@ -638,7 +642,8 @@ refused](/sluice/reference/commands/#a-landing-the-forge-refused)).
   "tested": { "combination": "e20a6f9b48", "on": "c41e8f2d90", "submissions": [12, 13] },
   "result": "failed",
   "failed": [ { "task": "tests:t-batch-cards", "hash": "5c0e97aa21",
-               "log": ".git/sluice/.logs/feature/concurrent-units/c7/tests:t-batch-cards.log" } ]
+               "log": ".git/sluice/.logs/feature/concurrent-units/c7/tests:t-batch-cards.log" } ],
+  "run_logs": [ { "log": ".git/sluice/.logs/feature/concurrent-units/c7/run.out" } ]
 }
 ```
 
@@ -666,6 +671,14 @@ since it never ran:
   { "task": "root:integration", "failed_by": ["api:integration"] }
 ]
 ```
+
+`run_logs` names, for each run of the blamed combination that failed,
+where what the run printed is kept, its `run.out`, with its `system`
+where the branch's policy names systems. A failed test that printed
+nothing of its own, as a `[tests] command`'s test, has that `run.out` as
+its `log`. A run whose output was gone before sluice read it has no
+`log`. A submission never blamed has no `run_logs`, nor does a record an
+older sluice wrote.
 
 A submission a move carried under another number has `was`, the number
 it had, and `carried_from`, the home it came from, `here` or a remote's

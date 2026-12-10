@@ -210,6 +210,20 @@ pub struct FailedTask {
     pub unsigned: Option<String>,
 }
 
+/// Where what a failed run printed of its own is kept
+/// (`a-failed-checks-output-is-kept-for-the-last-twenty-failed-combinations`),
+/// beside each failed task's `log`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunLog {
+    /// The system the run was on; `None` when the policy names no systems.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub system: Option<String>,
+    /// Where what it printed is kept; `None` where that was gone before
+    /// sluice read it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub log: Option<String>,
+}
+
 /// A replay no counted pass proves, with its key and why none does: the
 /// first that holds of no run of its key recorded, none on the run's
 /// system, none by a signer or executor the branch counts, none held to
@@ -296,6 +310,10 @@ pub struct Submission {
     pub result: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub failed: Vec<FailedTask>,
+    /// Where what each run of its blamed combination read failed printed
+    /// is kept; empty otherwise, and in records written before it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub run_logs: Vec<RunLog>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub conflict: Option<ConflictRecord>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -758,6 +776,10 @@ pub struct Candidate {
     pub opened: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub failed: Vec<FailedTask>,
+    /// Where what each of its runs read failed printed is kept, in the
+    /// order they were read.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub run_logs: Vec<RunLog>,
     /// Started on a revision covered by no verdict: every required check
     /// had to run.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -805,6 +827,8 @@ struct CandidateForm {
     run: Option<RunHandle>,
     #[serde(default)]
     failed: Vec<FailedTask>,
+    #[serde(default)]
+    run_logs: Vec<RunLog>,
     #[serde(default)]
     every_check: bool,
     #[serde(default)]
@@ -854,6 +878,7 @@ impl From<CandidateForm> for Candidate {
             runs,
             opened: f.opened,
             failed: f.failed,
+            run_logs: f.run_logs,
             every_check: f.every_check,
             ran: f.ran,
             replayed: f.replayed,

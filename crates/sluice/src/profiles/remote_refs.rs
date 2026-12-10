@@ -33,8 +33,8 @@ use sluice_core::records::{
     parse_lines, to_line, HomeDoc, ResultKind, ResultLine, HOME_FILE, RESULT_SCHEMA,
 };
 use sluice_seams::{
-    read_refused, Changes, Enforced, Guard, ReadRefused, ResultAsk, Rev, Snapshot, State, TaskLog,
-    TaskProgress, Written, FINISHED, KEPT_LOGS,
+    read_refused, Changes, Enforced, Guard, ReadRefused, ResultAsk, Rev, RunLogs, Snapshot, State,
+    TaskProgress, Written, FINISHED, KEPT_LOGS, RUN_LOG,
 };
 
 use super::local_files::LocalFiles;
@@ -1520,16 +1520,23 @@ impl State for RemoteRefs {
     /// The outputs are kept here as `local files` keeps them, and on the
     /// remote for every other host; only the last `KEPT_LOGS` candidates
     /// of the branch keep theirs there.
-    fn keep_logs(&self, branch: &str, candidate: &str, logs: &[TaskLog]) -> Result<Vec<TaskLog>> {
+    fn keep_logs(&self, branch: &str, candidate: &str, logs: &RunLogs) -> Result<RunLogs> {
         let kept = self.own.keep_logs(branch, candidate, logs)?;
+        if logs.run.is_none() && logs.tasks.is_empty() {
+            return Ok(kept);
+        }
+        // The run's own output as `run.out`, in the same commit as each
+        // task's `<task>.log`.
         let files: BTreeMap<String, Vec<u8>> = logs
+            .run
             .iter()
-            .map(|l| {
+            .map(|text| (RUN_LOG.to_string(), text.clone().into_bytes()))
+            .chain(logs.tasks.iter().map(|l| {
                 (
                     format!("{}.log", l.task.replace('/', "_")),
                     l.text.clone().into_bytes(),
                 )
-            })
+            }))
             .collect();
         let name = format!("refs/sluice/logs/{branch}/{candidate}");
         let mut blobs = BTreeMap::new();
@@ -1591,7 +1598,7 @@ impl State for RemoteRefs {
 mod tests {
     use super::*;
     use crate::profiles::github::keyless::Identity;
-    use sluice_seams::Outcome;
+    use sluice_seams::{Outcome, TaskLog};
 
     const KMS_KEY: &str =
         "arn:aws:kms:us-east-1:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab";
@@ -2383,13 +2390,19 @@ mod tests {
                     .keep_logs(
                         "main",
                         &format!("c{n}"),
-                        &[TaskLog {
-                            task: "a:test".into(),
-                            text: format!("run {n}\n"),
-                        }],
+                        &RunLogs {
+                            run: Some(format!("run {n}\n")),
+                            tasks: vec![TaskLog {
+                                task: "a:test".into(),
+                                text: format!("a:test {n}\n"),
+                            }],
+                        },
                     )
                     .unwrap();
-                assert!(std::fs::read_to_string(&kept[0].text)
+                assert!(std::fs::read_to_string(&kept.tasks[0].text)
+                    .unwrap()
+                    .contains(&format!("a:test {n}")));
+                assert!(std::fs::read_to_string(kept.run.unwrap())
                     .unwrap()
                     .contains(&format!("run {n}")));
             }
@@ -2403,6 +2416,43 @@ mod tests {
             assert_eq!(kept.len(), KEPT_LOGS);
             assert!(!kept.contains(&"c1".to_string()));
             assert!(kept.contains(&format!("c{}", KEPT_LOGS + 2)));
+        })
+    }
+
+    /// `a-failed-checks-output-is-kept-for-the-last-twenty-failed-combinations`:
+    /// a failed run's own output is pushed as `run.out` in the same commit
+    /// as each of its tasks' outputs, and kept here as `local files` keeps
+    /// it.
+    #[test]
+    fn a_runs_output_is_pushed_beside_its_tasks() {
+        crate::in_kit(|kit, _| {
+            let (world, a, _b) = two_hosts(&kit, "rr-run-out");
+            let h = host(&world, &a, None);
+            let kept = h
+                .keep_logs(
+                    "main",
+                    "c1",
+                    &RunLogs {
+                        run: Some("moon ran a:test\n".into()),
+                        tasks: vec![TaskLog {
+                            task: "a:test".into(),
+                            text: "assertion failed\n".into(),
+                        }],
+                    },
+                )
+                .unwrap();
+            let here = kept.run.expect("the run's output is kept here");
+            assert!(here.ends_with(&format!("c1/{RUN_LOG}")), "{here}");
+            assert_eq!(std::fs::read_to_string(&here).unwrap(), "moon ran a:test\n");
+            let origin = LocalRefs::open(world.origin.path()).unwrap();
+            let pushed = origin.refs_under("refs/sluice/logs/main/").unwrap();
+            assert_eq!(pushed.len(), 1, "{pushed:?}");
+            assert_eq!(pushed[0].0, "c1");
+            let files = origin.tree_files(pushed[0].1.as_str()).unwrap();
+            let text = |path: &str| String::from_utf8(files[path].1.clone()).unwrap();
+            assert_eq!(files.len(), 2, "{:?}", files.keys().collect::<Vec<_>>());
+            assert_eq!(text(RUN_LOG), "moon ran a:test\n");
+            assert_eq!(text("a:test.log"), "assertion failed\n");
         })
     }
 
@@ -2554,11 +2604,14 @@ mod tests {
                 .unwrap();
             h.add_signed("main", "box", "c0ffee/any/1.json", b"{}\n")
                 .unwrap();
-            let log = TaskLog {
-                task: "a:test".into(),
-                text: "ran\n".into(),
+            let logs = RunLogs {
+                run: Some("ran\n".into()),
+                tasks: vec![TaskLog {
+                    task: "a:test".into(),
+                    text: "ran\n".into(),
+                }],
             };
-            h.keep_logs("main", "c1", &[log]).unwrap();
+            h.keep_logs("main", "c1", &logs).unwrap();
             let landing = world.pushed(&a);
             assert_eq!(
                 sluice_seams::Branch::move_to(&landing, "main", &base, &head).unwrap(),

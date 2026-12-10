@@ -671,6 +671,82 @@ fn a_check_no_report_holds_three_runs_in_a_row_is_blamed_with_why() {
     assert!(h.results().iter().any(|r| r.task == "a:test"));
 }
 
+/// satisfies: `a-failed-checks-output-is-kept-for-the-last-twenty-failed-combinations`,
+/// `a-run-whose-executor-stopped-has-no-outcome`,
+/// `a-candidate-with-no-outcome-in-runs-in-a-row-reads-not-passed`: a run
+/// whose executor stopped keeps nothing of what it printed while it has no
+/// outcome; the last of the runs in a row, read failed, keeps what it
+/// printed until it stopped.
+#[test]
+fn a_lost_run_read_failed_keeps_its_output() {
+    let h = local();
+    h.w().hold_runs(true);
+    h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+    let one = h.submit("unit/a");
+    h.step();
+    let c = h.sub(one).tested.unwrap().combination;
+    for n in 1..=sluice_core::step::NOT_RUN_BOUND {
+        h.w().lose(&c);
+        h.step();
+        if n == 1 {
+            assert!(h.w().kept_logs().is_empty(), "{:?}", h.w().kept_logs());
+            assert_eq!(h.sub(one).state, State::Testing);
+        }
+    }
+    let s = h.sub(one);
+    assert_eq!(s.state, State::Failed);
+    assert_eq!(s.run_logs.len(), 1, "{:?}", s.run_logs);
+    let at = s.run_logs[0]
+        .log
+        .clone()
+        .expect("the lost run's output is kept");
+    // The fake's runs are numbered in order: the last is the third.
+    let last = h.w().started().len() - 1;
+    assert_eq!(last + 1, sluice_core::step::NOT_RUN_BOUND as usize);
+    assert_eq!(
+        h.kept_log(&at),
+        Some(format!("run-{last} printed\n")),
+        "what the last run printed"
+    );
+}
+
+/// satisfies: `a-failed-checks-output-is-kept-for-the-last-twenty-failed-combinations`,
+/// `a-run-whose-executor-stopped-has-no-outcome`: the last of the runs in a
+/// row with no outcome, its folder removed before it was read, is read
+/// failed as before, keeps nothing, and its record says what it printed
+/// was gone.
+#[test]
+fn a_lost_run_whose_output_is_gone_names_no_log() {
+    let h = local();
+    h.w().hold_runs(true);
+    h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+    let one = h.submit("unit/a");
+    h.step();
+    let c = h.sub(one).tested.unwrap().combination;
+    let bound = sluice_core::step::NOT_RUN_BOUND;
+    for n in 1..=bound {
+        match n == bound {
+            true => h.w().lose_with_its_folder(&c),
+            false => h.w().lose(&c),
+        }
+        h.step();
+    }
+    let s = h.sub(one);
+    assert_eq!(s.state, State::Failed);
+    assert!(!s.failed.is_empty());
+    for f in &s.failed {
+        assert_eq!(
+            f.not_run.as_deref(),
+            Some("its executor stopped before it reported"),
+            "{f:?}"
+        );
+        assert!(f.log.is_none(), "{f:?}");
+    }
+    assert_eq!(s.run_logs.len(), 1, "{:?}", s.run_logs);
+    assert!(s.run_logs[0].log.is_none(), "{:?}", s.run_logs);
+    assert!(h.w().kept_logs().is_empty(), "{:?}", h.w().kept_logs());
+}
+
 /// satisfies: `a-run-past-its-time-limit-ends-and-reads-as-failed`: a run's
 /// time limit counts from its own running: a follow-up run has a limit of
 /// its own.
