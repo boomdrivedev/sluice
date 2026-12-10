@@ -81,9 +81,11 @@ impl Line {
         })
     }
 
-    /// Each submission this write ends, in an end state it was read in none
-    /// of, or not read at all, as one a submit writes ended: the end of its
-    /// life's span (`each-entrys-life-is-one-span`).
+    /// Each submission this write ends, landed or withdrawn where it was
+    /// read in neither, or not read at all, as one a submit writes ended:
+    /// the end of its life's span, which runs to its landing or its
+    /// withdrawal (the design of `sluice-traces-each-submission`, decision
+    /// 1).
     pub fn ended(&self) -> Vec<&Submission> {
         self.subs
             .values()
@@ -660,27 +662,38 @@ mod tests {
         Line::load("main", Snapshot { version: 1, files }).unwrap()
     }
 
-    /// A write names as ended each submission it moves into an end state
-    /// from none, and one it writes ended, and no other.
+    /// A write names as ended each submission it lands or withdraws, one
+    /// blamed before among them, and one it writes landed; a blame, a
+    /// refused push and a conflict end nothing.
     #[test]
     fn a_write_names_the_submissions_it_ends() {
         let mut line = reading(
-            &[(1, "queued"), (2, "testing"), (3, "failed"), (4, "refused")],
+            &[
+                (1, "queued"),
+                (2, "testing"),
+                (3, "failed"),
+                (4, "testing"),
+                (5, "landing"),
+                (6, "queued"),
+            ],
             &[],
         );
         assert!(line.ended().is_empty(), "a read ends nothing");
         line.sub_mut(1).state = State::Landed;
         line.sub_mut(2).state = State::Withdrawn;
         line.sub_mut(3).state = State::Withdrawn;
-        line.sub_mut(4).state = State::Queued;
-        line.subs.insert(5, record(5, "landed"));
+        line.sub_mut(4).state = State::Failed;
+        line.sub_mut(5).state = State::Refused;
+        line.sub_mut(6).state = State::Conflict;
+        line.subs.insert(7, record(7, "landed"));
         let ended: Vec<(u64, State)> = line.ended().iter().map(|s| (s.id, s.state)).collect();
         assert_eq!(
             ended,
             [
                 (1, State::Landed),
                 (2, State::Withdrawn),
-                (5, State::Landed)
+                (3, State::Withdrawn),
+                (7, State::Landed)
             ]
         );
     }

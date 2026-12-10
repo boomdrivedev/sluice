@@ -138,14 +138,13 @@ impl State {
         )
     }
 
-    /// An end of its life, landed, refused, blamed, dropped for a conflict
-    /// or withdrawn; the write that moves it into one sends its life
-    /// (`each-entrys-life-is-one-span`).
+    /// An end of its life: its landing or its withdrawal. A blame, a
+    /// conflict and a refused push are ways back on its steps, and end
+    /// nothing; the write that moves it into an end sends its life (the
+    /// design of `sluice-traces-each-submission`, decision 1;
+    /// `each-step-is-a-span-of-the-tool-that-keeps-it`).
     pub fn ends(self) -> bool {
-        matches!(
-            self,
-            State::Landed | State::Refused | State::Failed | State::Conflict | State::Withdrawn
-        )
+        matches!(self, State::Landed | State::Withdrawn)
     }
 
     /// The step of the queue it stands in, as its state reads it, once a
