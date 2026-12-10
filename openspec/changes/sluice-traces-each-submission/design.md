@@ -135,9 +135,11 @@ the record could see.
 
 `step` on the record holds the step's name, since when it stands there,
 and the ways back that left it there (decision 6). `admit` makes the
-record in `intake`, since its `submitted`. `derive_states`,
-where each round reads every live submission, takes a submission in
-intake in. Every write then keeps each live submission's step as its
+record in `intake`, since its `submitted`. The first round that reads a
+submission takes it in: `derive_states`, where each round reads every
+live submission, and `choose_beside`, where a round that lands work
+beside the chain has read every live submission in no candidate and
+does nothing else, each take every submission in intake in. Every write then keeps each live submission's step as its
 state reads, in `carry` beside its time under test: a step that changed
 is started at the write's time. A record that holds no step, written
 before this change, is given the step its state reads, since that write.

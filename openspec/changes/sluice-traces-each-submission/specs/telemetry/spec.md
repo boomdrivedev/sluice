@@ -175,6 +175,17 @@ read it.
   (`a_submission_s_step_follows_it_through_the_queue` in
   `crates/sluice-core/src/step.rs`)
 
+#### Scenario: A round that lands work beside the chain takes in what it read
+
+- **WHEN** on a branch whose revision a verdict covers, a submission no
+  required check reads and then one a required check reads are made at
+  12:00, and the round that reads them writes at 12:01 and lands the
+  first beside the chain
+- **THEN** the first holds no step once it has landed, and the second's
+  record holds the step `combine` since 12:01
+  (`a_round_that_lands_beside_takes_in_what_it_read` in
+  `crates/sluice-core/src/step.rs`)
+
 ### Requirement: Each step of a submission is a span
 
 While telemetry sends traces, the write that moves a submission out of
