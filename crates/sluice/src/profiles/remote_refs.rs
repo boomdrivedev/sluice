@@ -2419,6 +2419,43 @@ mod tests {
         })
     }
 
+    /// `a-failed-checks-output-is-kept-for-the-last-twenty-failed-combinations`:
+    /// a failed run's own output is pushed as `run.out` in the same commit
+    /// as each of its tasks' outputs, and kept here as `local files` keeps
+    /// it.
+    #[test]
+    fn a_runs_output_is_pushed_beside_its_tasks() {
+        crate::in_kit(|kit, _| {
+            let (world, a, _b) = two_hosts(&kit, "rr-run-out");
+            let h = host(&world, &a, None);
+            let kept = h
+                .keep_logs(
+                    "main",
+                    "c1",
+                    &RunLogs {
+                        run: Some("moon ran a:test\n".into()),
+                        tasks: vec![TaskLog {
+                            task: "a:test".into(),
+                            text: "assertion failed\n".into(),
+                        }],
+                    },
+                )
+                .unwrap();
+            let here = kept.run.expect("the run's output is kept here");
+            assert!(here.ends_with(&format!("c1/{RUN_LOG}")), "{here}");
+            assert_eq!(std::fs::read_to_string(&here).unwrap(), "moon ran a:test\n");
+            let origin = LocalRefs::open(world.origin.path()).unwrap();
+            let pushed = origin.refs_under("refs/sluice/logs/main/").unwrap();
+            assert_eq!(pushed.len(), 1, "{pushed:?}");
+            assert_eq!(pushed[0].0, "c1");
+            let files = origin.tree_files(pushed[0].1.as_str()).unwrap();
+            let text = |path: &str| String::from_utf8(files[path].1.clone()).unwrap();
+            assert_eq!(files.len(), 2, "{:?}", files.keys().collect::<Vec<_>>());
+            assert_eq!(text(RUN_LOG), "moon ran a:test\n");
+            assert_eq!(text("a:test.log"), "assertion failed\n");
+        })
+    }
+
     /// `a-push-is-tried-again-only-with-its-first-lease`: the state's
     /// leased push refused at its lease, another host having written first,
     /// is one push, and the write is refused.
