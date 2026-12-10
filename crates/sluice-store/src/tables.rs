@@ -472,19 +472,8 @@ mod tests {
     use weir_resident::kit::{self, Setup};
     use weir_resident::store::OpenStore;
 
-    use weir_resident::check::Spoken;
-
     use crate::events::{v1, v2, v3, v5};
     use crate::written::Event;
-
-    /// A store that speaks version 5, so a claim's events commit: the value
-    /// a claim's tests give the store's list of spoken versions, as the
-    /// cloud gives it once its pin marks 5.
-    const SPEAKS_5: Spoken = Spoken {
-        versions: &[5],
-        check: crate::events::check,
-        makers: &[],
-    };
 
     /// `events` committed to `store`, once its leader holds them.
     async fn commit(store: &OpenStore, events: Vec<Event>) {
@@ -805,7 +794,7 @@ mod tests {
     #[test]
     fn a_claim_and_its_release_make_one_row() {
         kit::run(Setup::default(), |kit| async move {
-            let store = kit.store(super::schema(), SPEAKS_5).await;
+            let store = kit.store(super::schema(), crate::drive::SPOKEN).await;
             commit(&store, vec![Event::WorktreeClaimed(claimed())]).await;
             let row = json!({
                 "worktree": "/w/change--x",
@@ -828,7 +817,7 @@ mod tests {
     #[test]
     fn a_release_for_another_socket_ends_no_claim() {
         kit::run(Setup::default(), |kit| async move {
-            let store = kit.store(super::schema(), SPEAKS_5).await;
+            let store = kit.store(super::schema(), crate::drive::SPOKEN).await;
             let mut other = released();
             other.socket = v5::Path("/tmp/flume-501/host-ffffffffff.sock".into());
             commit(
@@ -852,7 +841,7 @@ mod tests {
     #[test]
     fn a_new_claim_clears_its_end() {
         kit::run(Setup::default(), |kit| async move {
-            let store = kit.store(super::schema(), SPEAKS_5).await;
+            let store = kit.store(super::schema(), crate::drive::SPOKEN).await;
             let mut again = claimed();
             again.branch = v5::Branch("change/y".into());
             again.claimed_at = "2026-12-08T12:00:00Z".into();
