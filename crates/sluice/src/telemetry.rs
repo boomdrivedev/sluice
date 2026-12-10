@@ -698,6 +698,15 @@ pub struct Telemetry {
     logs: Option<SdkLoggerProvider>,
 }
 
+/// Install ring as this process's rustls provider, where none is, as every
+/// client of sluice's takes it, before an exporter builds its HTTP client:
+/// that client reads the process's default, which no crate's features
+/// choose once a dependency turns on reqwest's `rustls-no-provider`, as
+/// weir-attach does for its own client, which it gives ring itself.
+fn tls() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+}
+
 impl Telemetry {
     /// Export from here on as `settings` say: each signal only while they
     /// leave it on, as the service they name, with the resource they give
@@ -710,6 +719,7 @@ impl Telemetry {
     /// any thread of sluice's runs; what sluice itself reads of the
     /// environment is read from the settings' snapshot.
     pub fn start(settings: &Settings) -> Result<Telemetry> {
+        tls();
         for name in settings.callers_otlp(std::env::vars_os().map(|(name, _)| name)) {
             std::env::remove_var(name);
         }
@@ -745,6 +755,7 @@ impl Telemetry {
         S: opentelemetry_sdk::trace::SpanExporter + 'static,
         E: logs::LogExporter + 'static,
     {
+        tls();
         let metrics = match settings.signals.metrics {
             true => Some(
                 settings
