@@ -4,6 +4,9 @@
 //! the binary sets once as its telemetry starts sending traces, as it hands a
 //! kept context to [`crate::links`]. Until one is set it does nothing.
 //!
+//! Each step of a submission is handed so too, once the write that ends it
+//! stands, to a second function the binary sets beside the life's.
+//!
 //! So too the name of a submission's own span, which the write that makes
 //! it keeps on its record: the core has no random source, so it asks a
 //! function the binary sets as each command starts, whatever its telemetry
@@ -68,6 +71,51 @@ pub fn set(send: Send) {
 pub fn ended(life: &Life) {
     if let Some(send) = SEND.get() {
         send(life);
+    }
+}
+
+/// The facts a step's span is sent with: a submission's step, from the write
+/// that moved it in to the write that moved it out, beneath its life's span
+/// (the design of `sluice-traces-each-submission`, decisions 4 and 5).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Step {
+    /// The repository, as the host's binding names it.
+    pub repository: String,
+    pub branch: String,
+    /// Its submission's number.
+    pub submission: u64,
+    /// The `TRACEPARENT` naming its submission's own span, its parent;
+    /// `None` for a record written before it, whose steps are not sent.
+    pub span: Option<String>,
+    /// The step: `intake`, `combine`, `gate` or `land`.
+    pub step: &'static str,
+    /// When its submission moved into it, RFC 3339.
+    pub since: String,
+    /// The time of the write that moved its submission out of it, RFC 3339.
+    pub ended: String,
+    /// Each way back that left its submission in it, with its first time
+    /// and how many times it came.
+    pub ways_back: Vec<crate::records::KeptWayBack>,
+    /// What came next: the next step, `landed`, `withdrawn`, or the way back
+    /// that sent its work back, `blamed` or `conflicting`.
+    pub next: &'static str,
+}
+
+/// What sends a step.
+pub type SendStep = fn(&Step);
+
+static SEND_STEP: OnceLock<SendStep> = OnceLock::new();
+
+/// Set the function every step is sent by, once for the process; a later
+/// set changes nothing.
+pub fn set_step(send: SendStep) {
+    let _ = SEND_STEP.set(send);
+}
+
+/// Send `step` where a function is set; nothing otherwise.
+pub fn step_ended(step: &Step) {
+    if let Some(send) = SEND_STEP.get() {
+        send(step);
     }
 }
 

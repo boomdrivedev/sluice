@@ -532,8 +532,14 @@ impl<'a> Sluice<'a> {
             .state
             .write(&line.branch, line.version, changes)?;
         if let Written::Written(_) = written {
-            // Each submission this write ended is sent once, by whichever
-            // process wrote it (`each-entrys-life-is-one-span`).
+            // Each step and each submission this write ended is sent once,
+            // by whichever process wrote it (the design of
+            // `sluice-traces-each-submission`, decision 4).
+            for step in line.steps_ended() {
+                if let Some(s) = line.subs.get(&step.submission) {
+                    self.send_step(&line.branch, s, step);
+                }
+            }
             let ended = line.ended();
             if !ended.is_empty() {
                 let at = now();
@@ -569,6 +575,22 @@ impl<'a> Sluice<'a> {
             }
         }
         Ok(written)
+    }
+
+    /// Submission `s`'s step `ended`, ended by a write of `branch`, handed to
+    /// the step hook beneath the span its record names.
+    fn send_step(&self, branch: &str, s: &Submission, ended: &line::EndedStep) {
+        life::step_ended(&life::Step {
+            repository: self.peer.repository.clone(),
+            branch: branch.into(),
+            submission: s.id,
+            span: s.span.clone(),
+            step: ended.step.name.word(),
+            since: ended.step.since.clone(),
+            ended: ended.ended.clone(),
+            ways_back: ended.step.ways_back.clone(),
+            next: ended.next,
+        });
     }
 
     /// Submission `s`'s life, ended by a write of `branch` at `at`, handed to
