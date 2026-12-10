@@ -2502,6 +2502,12 @@ fn dispatch(
                     } else {
                         Vec::new()
                     };
+                    // A blamed submission's, where what failed printed is
+                    // kept, as a wait names it.
+                    let mut logs = Vec::new();
+                    if sub.state == State::Failed {
+                        write_logs(&sub, &mut logs)?;
+                    }
                     write_status(
                         &status,
                         pusher.as_ref(),
@@ -2511,6 +2517,7 @@ fn dispatch(
                         Some(&room),
                         out,
                     )?;
+                    out.write_all(&logs)?;
                     for w in ways {
                         writeln!(out, "{w}")?;
                     }
@@ -5462,24 +5469,7 @@ fn report(
                         .join(", ")
                 )?,
             }
-            // Where what each failed task printed is kept; for one read as
-            // flaky, the run it contradicts and where that is kept.
-            for f in &sub.failed {
-                let Some(k) = &f.flaky else {
-                    if let Some(at) = &f.log {
-                        writeln!(out, "  log of {}: {at}", failed_name(f))?;
-                    }
-                    continue;
-                };
-                let word = words::outcome;
-                writeln!(out, "  {}", words::flaky(&f.task, k))?;
-                if let Some(at) = &f.log {
-                    writeln!(out, "  log of this run: {at}")?;
-                }
-                if let Some(at) = &k.other.log {
-                    writeln!(out, "  log of the run that {}: {at}", word(k.other.outcome))?;
-                }
-            }
+            write_logs(sub, out)?;
             if !flaky.is_empty() {
                 writeln!(
                     out,
@@ -7532,6 +7522,39 @@ fn exit_for(sub: &Submission) -> i32 {
 
 /// A failed task as a person reads it: its system where the policy names
 /// one, and `(flaky)` when its key holds both outcomes.
+/// Where what each failed test of a blamed submission printed is kept,
+/// and for one read as flaky the run it contradicts and where that is
+/// kept; then where what each failed run printed is kept, or that it was
+/// gone before sluice read it
+/// (`a-failed-checks-output-is-kept-for-the-last-twenty-failed-combinations`).
+/// The rows a wait and `sluice status <id>` both print.
+fn write_logs(sub: &Submission, out: &mut dyn Write) -> Result<()> {
+    for f in &sub.failed {
+        let Some(k) = &f.flaky else {
+            if let Some(at) = &f.log {
+                writeln!(out, "  log of {}: {at}", failed_name(f))?;
+            }
+            continue;
+        };
+        let word = words::outcome;
+        writeln!(out, "  {}", words::flaky(&f.task, k))?;
+        if let Some(at) = &f.log {
+            writeln!(out, "  log of this run: {at}")?;
+        }
+        if let Some(at) = &k.other.log {
+            writeln!(out, "  log of the run that {}: {at}", word(k.other.outcome))?;
+        }
+    }
+    for r in &sub.run_logs {
+        let line = match &r.log {
+            Some(at) => words::run_log(r.system.as_deref(), at),
+            None => words::no_run_log(r.system.as_deref()),
+        };
+        writeln!(out, "  {line}")?;
+    }
+    Ok(())
+}
+
 fn failed_name(f: &sluice_core::records::FailedTask) -> String {
     let mut name = f.task.clone();
     if let Some(s) = &f.system {

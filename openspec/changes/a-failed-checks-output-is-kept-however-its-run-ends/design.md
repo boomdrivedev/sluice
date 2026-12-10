@@ -37,6 +37,9 @@ Where it stands on the bolt's base:
   `<task>.log` per task in `.logs/<branch>/<candidate>/` and under
   `refs/sluice/logs/<branch>/<candidate>`, and keeps the last `KEPT_LOGS`
   candidates' folders.
+- A wait's `report` (`crates/sluice/src/lib.rs`) prints a blamed
+  submission's `log of` rows. `sluice status <id>` prints the submission's
+  queue row and no `log of` row; only its `--json` names the logs.
 
 ## Goals / Non-Goals
 
@@ -127,9 +130,17 @@ cleared for a new attempt its `run_logs` is cleared too.
 
 `crates/sluice/src/words.rs` gains the two lines, `log of the run[ on
 <system>]: <file>` and `no log of the run[ on <system>]: what it printed
-was gone before sluice read it`. The failure printer in
-`crates/sluice/src/lib.rs` prints one per `run_logs` element after the
-`log of` rows. `--json` gives `run_logs` as the record holds it.
+was gone before sluice read it`. One function in
+`crates/sluice/src/lib.rs` prints a blamed submission's `log of` rows and
+then one of these lines per `run_logs` element. A wait's `report` and
+`sluice status <id>` both call it, the status after the submission's
+queue row, so a status names where what failed printed is kept as a wait
+does. `--json` gives `run_logs` as the record holds it.
+
+Alternative: `sluice status <id>` printing nothing more, and naming the
+run's output only under `--json`, would leave a person who reads a
+status without the file that says why, which the claim asks a status to
+name.
 
 ### Telemetry is unchanged
 
