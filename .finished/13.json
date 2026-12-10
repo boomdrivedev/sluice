@@ -1,0 +1,28 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 13,
+  "branch": "bolt/sluice-traces-each-submission",
+  "head": "b26fcc820370e25d1495e4a4c6e37dca5ea3c151",
+  "from": {
+    "agent": "change/sluice-traces-each-submission",
+    "worktree": "change/sluice-traces-each-submission",
+    "path": "/Users/chuck/.local/share/flume/places/2db1db6f889b/change--sluice-traces-each-submission",
+    "host": "deneb"
+  },
+  "submitted": "2026-12-10T22:09:24Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 1,
+  "state": "landed",
+  "tested": {
+    "combination": "1df3c6697edfeff6579c200e4c54bf8a46aea127",
+    "on": "5c42b82716a698779f1fcf8f137adec74ec0f682",
+    "submissions": [
+      13
+    ]
+  },
+  "result": "passed",
+  "landed_as": "792c6a6463f60d7a44b75d0756d520079089ea6e",
+  "drive": "32eaa027-ca86-8bc8-aaa8-f77481c0a7c1",
+  "under_test_ms": 182000
+}
