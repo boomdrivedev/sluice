@@ -65,8 +65,8 @@ back: the queue never depends on it.
   `TRACEPARENT` its submit was started under as `trace`, whether or not
   the submit sends telemetry. Each `sluice.start` and `sluice.verdict`
   span of a combination that holds it links to that context, the link
-  holding `sluice.submission`, so a backend leads from an agent's wait
-  to the rounds that tested its work. A pull request's submission keeps
+  holding `sluice.submission`, so a backend follows an agent's wait to
+  the rounds that tested its work. A pull request's submission keeps
   none.
 - **An exec's span**: `sluice exec` started under a caller's context
   holds `sluice.branch`, `sluice.ran` and `sluice.replayed`, and beneath
@@ -79,23 +79,57 @@ back: the queue never depends on it.
 - **A caller's trace turns nothing on**: it says only where sluice's
   spans nest. Whether sluice sends is the command's own choice, else the
   table, as above.
-- **A submission's life**: while traces go, the write that ends a
-  submission sends one span, `sluice.submission`, from its submission to
-  that end: landed, `refused`, blamed (`failed`), dropped for a conflict
-  (`conflict`) or `withdrawn`, whichever host or command wrote it. It is
-  in the trace the submission was submitted under, beneath the caller's
-  span its record kept, or the root of a trace of its own where it kept
-  none, and it links to the span of the round or command that ended it.
-  It holds `sluice.repository`, `sluice.branch`, `sluice.submission` (its
-  number), `sluice.head`, `sluice.work`, `sluice.agent`,
-  `sluice.outcome`, its seconds waiting with no combination of it under
-  test, `sluice.waited_seconds`, and under test, `sluice.tested_seconds`,
-  and `sluice.no_outcome`, the runs of its combinations that decided
-  nothing. Only a blame is an error: a run with no outcome is named, and
-  is never the submission's failure. A submission's record keeps its
-  time under test, `under_test_ms` and `under_test_since`, and
-  `runs_with_no_outcome`, whether or not telemetry is on; nothing sluice
-  decides reads them.
+- **A submission's life**: while traces go, the write that lands or
+  withdraws a submission sends one span, `sluice.submission`. It runs
+  from the submission to that end, whichever host or command wrote it.
+  A blame, a conflict and a landing the forge refuses end nothing: the
+  life stays open until the submission lands, or until its submitter or
+  the submission that replaces its work withdraws it. It is the span its
+  record's `span` names. It is in the trace the submission was submitted
+  under, beneath the caller's span its record kept, or the root of a
+  trace of its own where it kept none. It links to the span of the round
+  or command that ended it. A record written before `span` gives its
+  life a span id of its own. The span holds `sluice.repository`,
+  `sluice.branch`, `sluice.submission` (its number), `sluice.head`,
+  `sluice.work`, `sluice.agent` and `sluice.outcome`, `landed` or
+  `withdrawn`. `sluice.waited_seconds` is its time waiting with no
+  combination of it under test, up to its end or to where its work was
+  sent back, and `sluice.tested_seconds` its time under test.
+  `sluice.no_outcome` counts the runs of its combinations that decided
+  nothing. Where its work was sent back to its submitter, it holds
+  `sluice.sent_back`, `blamed` or `conflicting`. Only a blame is an
+  error: a conflict and a run with no outcome are named, and are never
+  the submission's failure.
+- **A submission's steps**: while traces go, each step of a submission
+  is a span beneath its life, sent by the write that moves the
+  submission out of it. `sluice.submission.intake` runs from its
+  submission to the first round that reads it. `sluice.submission.combine`
+  lasts while it waits in the queue with no combination of it under
+  test, `sluice.submission.gate` while a combination of it is under test,
+  and `sluice.submission.land` while it is passed, landing or held by the
+  forge's refusal. A round that reads a submission and, in the same
+  write, starts its combination or finds it in conflict ends its intake
+  and a combine of no length. Work that no required check reads lands
+  beside the queue, from intake to land. Each step holds
+  `sluice.repository`, `sluice.branch`, `sluice.submission` and
+  `sluice.next`: the step that came next, `landed`, `withdrawn`, `blamed`
+  or `conflicting`. It links to the span of the round or command that
+  ended it. Each way its work went back is an event on the step it came
+  in: `blamed` and `a check with no outcome` on the gate, `conflicting`
+  on the combine, and `a refused push` on the land. `blamed` and
+  `conflicting` send the work back to its submitter, and are an event at
+  the step's end; only `blamed` makes the step an error. `a check with no outcome` and
+  `a refused push` leave the submission in its step. Each is one event,
+  at the first time it came, with `sluice.times`, how many times it
+  came. A submission whose record names no `span` sends no step.
+- **What a submission's record keeps**: its time under test,
+  `under_test_ms` and `under_test_since`, which stops once its work is
+  sent back or it ends, and `runs_with_no_outcome`. `span` is the
+  `TRACEPARENT` naming its own span. `step` is the step it stands in,
+  since when, and each way back that left it there, with its first time
+  and how many times it came. `sent_back` is the way back that sent its
+  work back, `blamed` or `conflicting`, and when. Each is kept whether or
+  not telemetry is on, and nothing sluice decides reads them.
 - **Metrics**, each with `sluice.repository` and `sluice.branch`, and
   `sluice.outcome` where the table names it, and nothing else, so no
   metric carries a value that grows with each run. `sluice.repository`
@@ -116,8 +150,8 @@ back: the queue never depends on it.
   | `sluice.landed`, `sluice.refused` | counter | submissions landed; landings refused because the branch moved |
   | `sluice.submission.landed_after` | histogram, seconds, declared in `s` | submit to landed |
   | `sluice.candidate.tested_for` | histogram, seconds, declared in `s` | a combination's time under test, by `sluice.outcome` |
-  | `sluice.submissions.ended` | counter | submissions ended, by `sluice.outcome`: `landed`, `refused`, `failed`, `conflict` or `withdrawn` |
-  | `sluice.submission.waited` | histogram, seconds, declared in `s` | a submission's time waiting with no combination of it under test, by `sluice.outcome` |
+  | `sluice.submissions.ended` | counter | submissions ended, by `sluice.outcome`: `landed` or `withdrawn` |
+  | `sluice.submission.waited` | histogram, seconds, declared in `s` | a submission's time waiting with no combination of it under test, up to its end or to where its work was sent back, by `sluice.outcome` |
   | `sluice.submission.tested` | histogram, seconds, declared in `s` | a submission's time under test, combinations that overlap counted once, by `sluice.outcome` |
   | `sluice.host.running` | gauge | the host's checks running for the branch, sent by sluice's host process every three seconds, and 0 once after its last run |
   | `sluice.host.bound` | gauge | the host's bound, the same on each branch's row: read `sluice.host.running` summed over branches against its greatest |

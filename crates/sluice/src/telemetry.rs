@@ -41,7 +41,7 @@ use std::time::Duration;
 use anyhow::Result;
 use opentelemetry::logs::{AnyValue, LogRecord as _};
 use opentelemetry::propagation::{Extractor, TextMapPropagator};
-use opentelemetry::trace::{SpanContext, TraceContextExt, TracerProvider as _};
+use opentelemetry::trace::{SpanContext, SpanId, TraceContextExt, TraceId, TracerProvider as _};
 use opentelemetry::InstrumentationScope;
 use opentelemetry_appender_tracing::layer::OpenTelemetryTracingBridge;
 use opentelemetry_otlp::{LogExporter, MetricExporter, Protocol, SpanExporter, WithExportConfig};
@@ -50,8 +50,9 @@ use opentelemetry_sdk::logs::{self, LogProcessor, SdkLogRecord, SdkLoggerProvide
 use opentelemetry_sdk::metrics::exporter::PushMetricExporter;
 use opentelemetry_sdk::metrics::{Instrument, SdkMeterProvider, Stream};
 use opentelemetry_sdk::propagation::TraceContextPropagator;
-use opentelemetry_sdk::trace::{SdkTracer, SdkTracerProvider};
+use opentelemetry_sdk::trace::{IdGenerator, RandomIdGenerator, SdkTracer, SdkTracerProvider};
 use opentelemetry_sdk::Resource;
+use sluice_core::records::WayBack;
 use sluice_core::{OUTPUT, SECONDS};
 use sluice_seams::LOG_LIMIT;
 use tracing_opentelemetry::{MetricsLayer, OpenTelemetrySpanExt};
@@ -481,14 +482,60 @@ fn send_life(life: &sluice_core::life::Life) {
     }
 }
 
-/// `life` as one span (`each-entrys-life-is-one-span`),
-/// `sluice.submission`, built with `tracer` from its submission to the
-/// write that ended it. Its parent is the trace it kept, as [`traceparent`]
-/// reads it; where it kept none, or that does not read, it roots a trace of
-/// its own, never nesting under the span current where it ended. It links
-/// to `ending`, the span that ended it, where that span is sent. Only a
-/// blame, `failed`, is an error: a run with no outcome is named and never
-/// its failure.
+thread_local! {
+    /// The trace and span ids the span being built on this thread takes,
+    /// where a record names them ([`named`]).
+    static NAMED: std::cell::Cell<Option<(TraceId, SpanId)>> = const { std::cell::Cell::new(None) };
+}
+
+/// The ids each span sluice's tracer builds takes: those a record names,
+/// for the one span built under [`named`], else the SDK's random ones. The
+/// SDK makes its own ids whatever a span's builder names, so a submission's
+/// life takes the ids its record named this way (the design of
+/// `sluice-traces-each-submission`, decision 4).
+#[derive(Debug, Default)]
+pub struct NamedIds(RandomIdGenerator);
+
+impl IdGenerator for NamedIds {
+    fn new_trace_id(&self) -> TraceId {
+        NAMED
+            .with(std::cell::Cell::get)
+            .map_or_else(|| self.0.new_trace_id(), |(trace, _)| trace)
+    }
+
+    fn new_span_id(&self) -> SpanId {
+        NAMED
+            .with(std::cell::Cell::get)
+            .map_or_else(|| self.0.new_span_id(), |(_, span)| span)
+    }
+}
+
+/// `build` run with `ids`, where given, the ids of the span it builds with
+/// a tracer whose provider takes [`NamedIds`]; none are named once it
+/// returns, or unwinds.
+fn named<R>(ids: Option<(TraceId, SpanId)>, build: impl FnOnce() -> R) -> R {
+    struct Unname;
+    impl Drop for Unname {
+        fn drop(&mut self) {
+            NAMED.with(|n| n.set(None));
+        }
+    }
+    NAMED.with(|n| n.set(ids));
+    let _unname = Unname;
+    build()
+}
+
+/// `life` as one span, `sluice.submission`, built with `tracer` from its
+/// submission to the write that landed or withdrew it
+/// (`each-step-is-a-span-of-the-tool-that-keeps-it@0c76ac19c11d`), with the
+/// trace and span ids its record's `span` names, so each of its steps' spans
+/// is beneath it; where the record names none, with a span id of its own.
+/// Its parent is the trace it kept, as [`traceparent`] reads it; where it
+/// kept none, or that does not read, it roots a trace of its own, never
+/// nesting under the span current where it ended. It links to `ending`, the
+/// span that ended it, where that span is sent. It names the way back that
+/// sent its work back, and only a blame makes it an error: a conflict and a
+/// run with no outcome are named and never its failure.
 pub fn life_span<T: opentelemetry::trace::Tracer>(
     tracer: &T,
     life: &sluice_core::life::Life,
@@ -510,29 +557,118 @@ pub fn life_span<T: opentelemetry::trace::Tracer>(
         .filter(|c| c.is_valid())
         .map(|c| vec![Link::with_context(c)])
         .unwrap_or_default();
+    let mut attributes = vec![
+        KeyValue::new("sluice.repository", life.repository.clone()),
+        KeyValue::new("sluice.branch", life.branch.clone()),
+        KeyValue::new("sluice.submission", life.submission as i64),
+        KeyValue::new("sluice.head", life.head.clone()),
+        KeyValue::new("sluice.work", life.work.clone()),
+        KeyValue::new("sluice.agent", life.agent.clone()),
+        KeyValue::new("sluice.outcome", life.outcome),
+        KeyValue::new("sluice.waited_seconds", life.waited_seconds),
+        KeyValue::new("sluice.tested_seconds", life.tested_seconds),
+        KeyValue::new("sluice.no_outcome", i64::from(life.no_outcome)),
+    ];
+    if let Some(way) = life.sent_back {
+        attributes.push(KeyValue::new("sluice.sent_back", way));
+    }
     let mut builder = tracer
         .span_builder("sluice.submission")
         .with_links(links)
-        .with_attributes(vec![
-            KeyValue::new("sluice.repository", life.repository.clone()),
-            KeyValue::new("sluice.branch", life.branch.clone()),
-            KeyValue::new("sluice.submission", life.submission as i64),
-            KeyValue::new("sluice.head", life.head.clone()),
-            KeyValue::new("sluice.work", life.work.clone()),
-            KeyValue::new("sluice.agent", life.agent.clone()),
-            KeyValue::new("sluice.outcome", life.outcome),
-            KeyValue::new("sluice.waited_seconds", life.waited_seconds),
-            KeyValue::new("sluice.tested_seconds", life.tested_seconds),
-            KeyValue::new("sluice.no_outcome", i64::from(life.no_outcome)),
-        ]);
+        .with_attributes(attributes);
     if let Some(start) = time(&life.submitted) {
         builder = builder.with_start_time(start);
     }
-    let mut span = builder.start_with_context(tracer, &parent);
-    if life.outcome == "failed" {
+    let own = life
+        .span
+        .as_deref()
+        .and_then(traceparent)
+        .map(|own| (own.trace_id(), own.span_id()));
+    let mut span = named(own, || builder.start_with_context(tracer, &parent));
+    if life.sent_back == Some(WayBack::Blamed.word()) {
         span.set_status(Status::error("blamed"));
     }
     match time(&life.ended) {
+        Some(end) => span.end_with_timestamp(end),
+        None => span.end(),
+    }
+}
+
+/// A submission's step, sent while traces go with the tracer telemetry
+/// started, linked to the span current where its end was written.
+fn send_step(step: &sluice_core::life::Step) {
+    if let Some(tracer) = TRACER.get() {
+        step_span(tracer, step, &tracing::Span::current());
+    }
+}
+
+/// `step` as one span, `sluice.submission.<step>`, built with `tracer` from
+/// the time its submission moved into it to the write that moved it out,
+/// its parent the span its submission's record names, so it is beneath the
+/// submission's life (the design of `sluice-traces-each-submission`,
+/// decisions 4, 5 and 6; `each-step-is-a-span-of-the-tool-that-keeps-it`).
+/// It holds `sluice.repository`, `sluice.branch`, `sluice.submission` and
+/// `sluice.next`, what came next, and links to `ending`, the span that
+/// ended it, where that span is sent. Each way back that left its
+/// submission in it is one event at its first time, with `sluice.times`,
+/// how many times it came; a way back that sent its work back, `blamed` or
+/// `conflicting`, is an event at its end, and only `blamed` makes it an
+/// error. A step whose submission's record names no span is not sent.
+pub fn step_span<T: opentelemetry::trace::Tracer>(
+    tracer: &T,
+    step: &sluice_core::life::Step,
+    ending: &tracing::Span,
+) {
+    use opentelemetry::trace::{Link, Span as _, Status};
+    use opentelemetry::KeyValue;
+    let Some(life) = step.span.as_deref().and_then(traceparent) else {
+        return;
+    };
+    let time = |t: &str| {
+        chrono::DateTime::parse_from_rfc3339(t)
+            .ok()
+            .map(std::time::SystemTime::from)
+    };
+    let parent = opentelemetry::Context::new().with_remote_span_context(life);
+    let ended = ending.context();
+    let links = Some(ended.span().span_context().clone())
+        .filter(|c| c.is_valid())
+        .map(|c| vec![Link::with_context(c)])
+        .unwrap_or_default();
+    let mut builder = tracer
+        .span_builder(format!("sluice.submission.{}", step.step))
+        .with_links(links)
+        .with_attributes(vec![
+            KeyValue::new("sluice.repository", step.repository.clone()),
+            KeyValue::new("sluice.branch", step.branch.clone()),
+            KeyValue::new("sluice.submission", step.submission as i64),
+            KeyValue::new("sluice.next", step.next),
+        ]);
+    if let Some(start) = time(&step.since) {
+        builder = builder.with_start_time(start);
+    }
+    let mut span = builder.start_with_context(tracer, &parent);
+    for way in &step.ways_back {
+        let attributes = vec![KeyValue::new("sluice.times", i64::from(way.times))];
+        match time(&way.first) {
+            Some(at) => span.add_event_with_timestamp(way.name.word(), at, attributes),
+            None => span.add_event(way.name.word(), attributes),
+        }
+    }
+    let end = time(&step.ended);
+    let sent_back = [WayBack::Blamed, WayBack::Conflicting]
+        .into_iter()
+        .find(|w| w.word() == step.next);
+    if let Some(way) = sent_back {
+        match end {
+            Some(at) => span.add_event_with_timestamp(way.word(), at, Vec::new()),
+            None => span.add_event(way.word(), Vec::new()),
+        }
+    }
+    if sent_back == Some(WayBack::Blamed) {
+        span.set_status(Status::error("blamed"));
+    }
+    match end {
         Some(end) => span.end_with_timestamp(end),
         None => span.end(),
     }
@@ -552,6 +688,38 @@ fn link(span: &tracing::Span, trace: &str, submission: u64) {
             )],
         );
     }
+}
+
+/// A submission's own span, as the write that makes it names it, whatever
+/// telemetry sends (the design of `sluice-traces-each-submission`, decision
+/// 2): a `TRACEPARENT` in the trace `kept` names, with its flags, where it
+/// reads as [`traceparent`] reads it, else in a new trace, sampled; and a
+/// new span id. Each new id is from the system's random source, as a
+/// preview's id is, and never all zero.
+pub fn submission_span(kept: Option<&str>) -> String {
+    use rand_core::RngCore as _;
+    let kept = kept.and_then(traceparent);
+    let trace = kept
+        .as_ref()
+        .map(SpanContext::trace_id)
+        .unwrap_or_else(|| loop {
+            let mut bytes = [0u8; 16];
+            rand_core::OsRng.fill_bytes(&mut bytes);
+            let id = TraceId::from_bytes(bytes);
+            if id != TraceId::INVALID {
+                break id;
+            }
+        });
+    let span = loop {
+        let mut bytes = [0u8; 8];
+        rand_core::OsRng.fill_bytes(&mut bytes);
+        let id = SpanId::from_bytes(bytes);
+        if id != SpanId::INVALID {
+            break id;
+        }
+    };
+    let flags = kept.map_or(1, |k| k.trace_flags().to_u8());
+    format!("00-{trace}-{span}-{flags:02x}")
 }
 
 /// The span a `TRACEPARENT` kept as text names, read as [`Caller::read`]
@@ -610,6 +778,15 @@ pub struct Telemetry {
     logs: Option<SdkLoggerProvider>,
 }
 
+/// Install ring as this process's rustls provider, where none is, as every
+/// client of sluice's takes it, before an exporter builds its HTTP client:
+/// that client reads the process's default, which no crate's features
+/// choose once a dependency turns on reqwest's `rustls-no-provider`, as
+/// weir-attach does for its own client, which it gives ring itself.
+fn tls() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+}
+
 impl Telemetry {
     /// Export from here on as `settings` say: each signal only while they
     /// leave it on, as the service they name, with the resource they give
@@ -622,6 +799,7 @@ impl Telemetry {
     /// any thread of sluice's runs; what sluice itself reads of the
     /// environment is read from the settings' snapshot.
     pub fn start(settings: &Settings) -> Result<Telemetry> {
+        tls();
         for name in settings.callers_otlp(std::env::vars_os().map(|(name, _)| name)) {
             std::env::remove_var(name);
         }
@@ -657,6 +835,7 @@ impl Telemetry {
         S: opentelemetry_sdk::trace::SpanExporter + 'static,
         E: logs::LogExporter + 'static,
     {
+        tls();
         let metrics = match settings.signals.metrics {
             true => Some(
                 settings
@@ -710,6 +889,7 @@ impl Telemetry {
         .build();
         let traces = spans.map(|spans| {
             SdkTracerProvider::builder()
+                .with_id_generator(NamedIds::default())
                 .with_batch_exporter(spans)
                 .with_resource(resource.clone())
                 .build()
@@ -751,6 +931,9 @@ impl Telemetry {
             // And each submission's life is sent as a span of its own
             // (`each-entrys-life-is-one-span`).
             sluice_core::life::set(send_life);
+            // And each of its steps as a span beneath its life, as the
+            // write that ends it stands.
+            sluice_core::life::set_step(send_step);
             let _ = TRACER.set(t.tracer("sluice"));
         }
         let _ = SENT.set(settings.clone());
@@ -1320,29 +1503,48 @@ mod tests {
             work: format!("unit/{n}"),
             agent: "agent".into(),
             trace: trace.map(str::to_string),
+            span: None,
             submitted: "2026-11-18T12:00:00Z".into(),
             ended: "2026-11-18T12:10:00Z".into(),
             outcome,
+            sent_back: None,
             waited_seconds: 360.0,
             tested_seconds: 240.0,
             no_outcome,
         }
     }
 
-    /// A blamed submission's life is an error; one withdrawn after two runs
-    /// with no outcome is not, and names both, its parent the trace it kept
-    /// and its times its own (`each-entrys-life-is-one-span`).
+    /// A provider whose spans go to memory, its ids those a record names.
+    fn in_memory() -> (
+        SdkTracerProvider,
+        opentelemetry_sdk::trace::InMemorySpanExporter,
+    ) {
+        let exporter = opentelemetry_sdk::trace::InMemorySpanExporter::default();
+        let provider = SdkTracerProvider::builder()
+            .with_id_generator(NamedIds::default())
+            .with_simple_exporter(exporter.clone())
+            .build();
+        (provider, exporter)
+    }
+
+    /// The life of a submission blamed and then withdrawn is an error that
+    /// names its blame, and is the span its record names; one withdrawn from
+    /// the queue after two runs with no outcome is not, and names both, its
+    /// parent the trace it kept and its times its own
+    /// (`each-step-is-a-span-of-the-tool-that-keeps-it`).
     #[test]
     fn a_life_names_how_it_ended_and_its_runs_with_no_outcome() {
         use opentelemetry::trace::Status;
-        use opentelemetry_sdk::trace::InMemorySpanExporter;
-        let exporter = InMemorySpanExporter::default();
-        let provider = SdkTracerProvider::builder()
-            .with_simple_exporter(exporter.clone())
-            .build();
+        let (provider, exporter) = in_memory();
         let tracer = provider.tracer("sluice");
         let kept = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01";
-        life_span(&tracer, &life(7, "failed", 0, None), &tracing::Span::none());
+        let own = "00-5b8aa5a2d2c872e8321cf37308d69df2-051581bf3cb55c13-01";
+        let blamed = sluice_core::life::Life {
+            span: Some(own.into()),
+            sent_back: Some("blamed"),
+            ..life(7, "withdrawn", 0, None)
+        };
+        life_span(&tracer, &blamed, &tracing::Span::none());
         life_span(
             &tracer,
             &life(8, "withdrawn", 2, Some(kept)),
@@ -1359,13 +1561,23 @@ mod tests {
         };
         assert!(spans.iter().all(|s| s.name == "sluice.submission"));
         assert!(matches!(spans[0].status, Status::Error { .. }));
-        assert_eq!(attr(0, "sluice.outcome"), Some("failed".into()));
+        assert_eq!(attr(0, "sluice.outcome"), Some("withdrawn".into()));
+        assert_eq!(attr(0, "sluice.sent_back"), Some("blamed".into()));
+        assert_eq!(
+            spans[0].span_context.trace_id().to_string(),
+            "5b8aa5a2d2c872e8321cf37308d69df2"
+        );
+        assert_eq!(
+            spans[0].span_context.span_id().to_string(),
+            "051581bf3cb55c13"
+        );
         assert_eq!(
             spans[0].parent_span_id,
             opentelemetry::trace::SpanId::INVALID
         );
         assert!(!matches!(spans[1].status, Status::Error { .. }));
         assert_eq!(attr(1, "sluice.outcome"), Some("withdrawn".into()));
+        assert_eq!(attr(1, "sluice.sent_back"), None);
         assert_eq!(attr(1, "sluice.no_outcome"), Some(2i64.into()));
         assert_eq!(attr(1, "sluice.submission"), Some(8i64.into()));
         assert_eq!(attr(1, "sluice.head"), Some("h8".into()));
@@ -1385,6 +1597,173 @@ mod tests {
                 .unwrap(),
             std::time::Duration::from_secs(600)
         );
+        // A conflict is named and never an error.
+        let conflicting = sluice_core::life::Life {
+            sent_back: Some("conflicting"),
+            ..life(9, "withdrawn", 0, None)
+        };
+        life_span(&tracer, &conflicting, &tracing::Span::none());
+        let spans = exporter.get_finished_spans().unwrap();
+        assert!(!matches!(spans[2].status, Status::Error { .. }));
+        assert!(spans[2]
+            .attributes
+            .iter()
+            .any(|kv| kv.key.as_str() == "sluice.sent_back" && kv.value == "conflicting".into()));
+    }
+
+    /// A step of submission `n`, `step`, from 12:00 to 12:10, beneath the
+    /// span `span` names, followed by `next`, holding `ways_back`.
+    fn step(
+        n: u64,
+        step: &'static str,
+        span: Option<&str>,
+        ways_back: Vec<sluice_core::records::KeptWayBack>,
+        next: &'static str,
+    ) -> sluice_core::life::Step {
+        sluice_core::life::Step {
+            repository: "acme/app".into(),
+            branch: "main".into(),
+            submission: n,
+            span: span.map(str::to_string),
+            step,
+            since: "2026-11-18T12:00:00Z".into(),
+            ended: "2026-11-18T12:10:00Z".into(),
+            ways_back,
+            next,
+        }
+    }
+
+    /// The gate of a submission blamed after one run with no outcome holds
+    /// that run and the blame at its end, and is an error; the land of a
+    /// landing the forge refused three times from 12:06 holds the refusal
+    /// once, at 12:06, and is not; each is beneath the span its record
+    /// names, and a step whose record names none is not sent.
+    #[test]
+    fn a_step_s_span_holds_its_ways_back() {
+        use opentelemetry::trace::Status;
+        use sluice_core::records::{KeptWayBack, WayBack};
+        let (provider, exporter) = in_memory();
+        let tracer = provider.tracer("sluice");
+        let own = "00-5b8aa5a2d2c872e8321cf37308d69df2-051581bf3cb55c13-01";
+        let kept = |name, first: &str, times| KeptWayBack {
+            name,
+            first: first.into(),
+            times,
+        };
+        let gate = step(
+            7,
+            "gate",
+            Some(own),
+            vec![kept(WayBack::NoOutcome, "2026-11-18T12:03:00Z", 1)],
+            "blamed",
+        );
+        let land = step(
+            8,
+            "land",
+            Some(own),
+            vec![kept(WayBack::RefusedPush, "2026-11-18T12:06:00Z", 3)],
+            "landed",
+        );
+        let unnamed = step(9, "intake", None, Vec::new(), "combine");
+        for s in [&gate, &land, &unnamed] {
+            step_span(&tracer, s, &tracing::Span::none());
+        }
+        let spans = exporter.get_finished_spans().unwrap();
+        assert_eq!(spans.len(), 2, "a step whose record names no span");
+        let names: Vec<&str> = spans.iter().map(|s| s.name.as_ref()).collect();
+        assert_eq!(names, ["sluice.submission.gate", "sluice.submission.land"]);
+        for span in &spans {
+            assert_eq!(
+                span.span_context.trace_id().to_string(),
+                "5b8aa5a2d2c872e8321cf37308d69df2"
+            );
+            assert_eq!(span.parent_span_id.to_string(), "051581bf3cb55c13");
+            assert_eq!(span.start_time, time("2026-11-18T12:00:00Z"));
+            assert_eq!(span.end_time, time("2026-11-18T12:10:00Z"));
+        }
+        let events = |i: usize| -> Vec<(String, std::time::SystemTime, Vec<String>)> {
+            spans[i]
+                .events
+                .iter()
+                .map(|e| {
+                    (
+                        e.name.to_string(),
+                        e.timestamp,
+                        e.attributes
+                            .iter()
+                            .map(|kv| format!("{}={}", kv.key, kv.value))
+                            .collect(),
+                    )
+                })
+                .collect()
+        };
+        let attr = |i: usize, key: &str| {
+            spans[i]
+                .attributes
+                .iter()
+                .find(|kv| kv.key.as_str() == key)
+                .map(|kv| kv.value.clone())
+        };
+        assert_eq!(
+            events(0),
+            [
+                (
+                    "a check with no outcome".to_string(),
+                    time("2026-11-18T12:03:00Z"),
+                    vec!["sluice.times=1".to_string()]
+                ),
+                (
+                    "blamed".to_string(),
+                    time("2026-11-18T12:10:00Z"),
+                    Vec::new()
+                ),
+            ]
+        );
+        assert!(matches!(spans[0].status, Status::Error { .. }));
+        assert_eq!(attr(0, "sluice.next"), Some("blamed".into()));
+        assert_eq!(attr(0, "sluice.submission"), Some(7i64.into()));
+        assert_eq!(attr(0, "sluice.repository"), Some("acme/app".into()));
+        assert_eq!(attr(0, "sluice.branch"), Some("main".into()));
+        assert_eq!(
+            events(1),
+            [(
+                "a refused push".to_string(),
+                time("2026-11-18T12:06:00Z"),
+                vec!["sluice.times=3".to_string()]
+            )]
+        );
+        assert!(!matches!(spans[1].status, Status::Error { .. }));
+        assert_eq!(attr(1, "sluice.next"), Some("landed".into()));
+    }
+
+    /// The time `t`, RFC 3339, as a span holds one.
+    fn time(t: &str) -> std::time::SystemTime {
+        chrono::DateTime::parse_from_rfc3339(t).unwrap().into()
+    }
+
+    /// The life of a submission whose record names no span, as one written
+    /// before it, is in the trace it kept, beneath the span it kept, with a
+    /// span id of its own.
+    #[test]
+    fn a_life_whose_record_names_no_span_takes_one_of_its_own() {
+        let (provider, exporter) = in_memory();
+        let tracer = provider.tracer("sluice");
+        let kept = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01";
+        life_span(
+            &tracer,
+            &life(8, "landed", 0, Some(kept)),
+            &tracing::Span::none(),
+        );
+        let spans = exporter.get_finished_spans().unwrap();
+        assert_eq!(spans.len(), 1);
+        let span = &spans[0];
+        assert_eq!(
+            span.span_context.trace_id().to_string(),
+            "0af7651916cd43dd8448eb211c80319c"
+        );
+        assert_eq!(span.parent_span_id.to_string(), "b7ad6b7169203331");
+        assert!(span.span_context.span_id() != opentelemetry::trace::SpanId::INVALID);
+        assert_ne!(span.span_context.span_id().to_string(), "b7ad6b7169203331");
     }
 
     #[test]

@@ -7529,6 +7529,64 @@ fn a_submission_keeps_the_trace_it_was_submitted_under() {
     );
 }
 
+/// `each-step-is-a-span-of-the-tool-that-keeps-it`: with telemetry off, a
+/// submit started under a caller's context names its submission's own span
+/// in the caller's trace, with a span id that is not the caller's; each
+/// submission of an act of two worktrees under it names one of its own in
+/// that trace; and a submit started under none names one in a trace of its
+/// own.
+#[test]
+fn a_submission_names_its_own_span() {
+    let f = setup();
+    work(&f, "unit/a", "agent-1", &[("plugin/one", Some("1"))]);
+    work(&f, "unit/b1", "agent-2", &[("plugin/two", Some("2"))]);
+    work(&f, "unit/b2", "agent-3", &[("tests/three", Some("3"))]);
+    work(&f, "unit/c", "agent-4", &[("plugin/four", Some("4"))]);
+    let (trace, caller_span) = ("4bf92f3577b34da6a3ce929d0e0e4736", "00f067aa0ba902b7");
+    let traceparent = format!("00-{trace}-{caller_span}-01");
+    let caller = sluice::telemetry::Caller::read([("TRACEPARENT", traceparent.as_str())]);
+    assert!(caller.is_some());
+    for (caller, worktrees) in [
+        (caller.clone(), &["--worktree", "unit/a"][..]),
+        (
+            caller,
+            &["--worktree", "unit/b1", "--worktree", "unit/b2"][..],
+        ),
+        (None, &["--worktree", "unit/c"][..]),
+    ] {
+        let args = [&["submit", BRANCH, "--no-wait"][..], worktrees].concat();
+        let (code, out) = sluice_under(&f, caller, &args);
+        assert_eq!(code, LANDED, "{args:?}: {out}");
+    }
+    let s = sluice_core::Sluice::new(f.seams(), &f.clock);
+    let named: Vec<(u64, String, String)> = s
+        .status(BRANCH)
+        .unwrap()
+        .submissions
+        .into_iter()
+        .map(|sub| {
+            let span = sub
+                .span
+                .unwrap_or_else(|| panic!("#{} names no span", sub.id));
+            let read = sluice::telemetry::traceparent(&span)
+                .unwrap_or_else(|| panic!("#{}'s span {span} does not read", sub.id));
+            (
+                sub.id,
+                read.trace_id().to_string(),
+                read.span_id().to_string(),
+            )
+        })
+        .collect();
+    assert_eq!(named.iter().map(|n| n.0).collect::<Vec<_>>(), [1, 2, 3, 4]);
+    for (id, in_trace, _) in &named[..3] {
+        assert_eq!(in_trace, trace, "#{id}");
+    }
+    assert_ne!(named[3].1, trace, "#4 is in a trace of its own");
+    let spans: std::collections::BTreeSet<&str> = named.iter().map(|n| n.2.as_str()).collect();
+    assert_eq!(spans.len(), 4, "each names a span of its own: {named:?}");
+    assert!(!spans.contains(caller_span), "{named:?}");
+}
+
 /// `a-submissions-drive-is-the-one-its-caller-names`: a submit that names
 /// a drive gives it to its submission's record, and to each of a group of
 /// two alike; one that names none gives none.

@@ -451,11 +451,14 @@ impl<'a> Sluice<'a> {
         let at = std::cell::OnceCell::new();
         let now = || at.get_or_init(|| self.now()).clone();
         let mut kept: Option<Line> = None;
-        // Every write keeps each submission's time under test, where it
-        // moved, before the line's changes are read.
-        if line.under_test_moved() {
+        // Every write keeps each submission's time under test and the step
+        // it stands in, where either moved, before the line's changes are
+        // read (the design of `sluice-traces-each-submission`, decision 3).
+        if line.under_test_moved() || line.steps_moved() {
             let mut l = line.clone();
-            l.keep_under_test(&now());
+            let at = now();
+            l.keep_under_test(&at);
+            l.keep_steps(&at);
             kept = Some(l);
         }
         // Every write the lead makes sets `kept`, its own time of its last
@@ -529,8 +532,14 @@ impl<'a> Sluice<'a> {
             .state
             .write(&line.branch, line.version, changes)?;
         if let Written::Written(_) = written {
-            // Each submission this write ended is sent once, by whichever
-            // process wrote it (`each-entrys-life-is-one-span`).
+            // Each step and each submission this write ended is sent once,
+            // by whichever process wrote it (the design of
+            // `sluice-traces-each-submission`, decision 4).
+            for step in line.steps_ended() {
+                if let Some(s) = line.subs.get(&step.submission) {
+                    self.send_step(&line.branch, s, step);
+                }
+            }
             let ended = line.ended();
             if !ended.is_empty() {
                 let at = now();
@@ -568,21 +577,32 @@ impl<'a> Sluice<'a> {
         Ok(written)
     }
 
+    /// Submission `s`'s step `ended`, ended by a write of `branch`, handed to
+    /// the step hook beneath the span its record names.
+    fn send_step(&self, branch: &str, s: &Submission, ended: &line::EndedStep) {
+        life::step_ended(&life::Step {
+            repository: self.peer.repository.clone(),
+            branch: branch.into(),
+            submission: s.id,
+            span: s.span.clone(),
+            step: ended.step.name.word(),
+            since: ended.step.since.clone(),
+            ended: ended.ended.clone(),
+            ways_back: ended.step.ways_back.clone(),
+            next: ended.next,
+        });
+    }
+
     /// Submission `s`'s life, ended by a write of `branch` at `at`, handed to
     /// the life hook (`each-entrys-life-is-one-span`), and its end measured
     /// by its repository, its branch and how it ended alone
     /// (`metrics-grow-with-branches-not-submissions`). Its time under test is
-    /// its record's; its time waiting the rest of its life, never below zero.
+    /// its record's; its time waiting the rest of its life up to the way back
+    /// that sent it back, where one did ([`Submission::waited_seconds`]).
     fn send_life(&self, branch: &str, s: &Submission, at: &str) {
         let outcome = s.state.word();
-        let tested = s.under_test_ms as f64 / 1000.0;
-        let life_seconds = chrono::DateTime::parse_from_rfc3339(&s.submitted)
-            .ok()
-            .zip(chrono::DateTime::parse_from_rfc3339(at).ok())
-            .map_or(0.0, |(from, to)| {
-                (to - from).num_milliseconds() as f64 / 1000.0
-            });
-        let waited = (life_seconds - tested).max(0.0);
+        let tested = s.tested_seconds();
+        let waited = s.waited_seconds(at);
         life::ended(&life::Life {
             repository: self.peer.repository.clone(),
             branch: branch.into(),
@@ -591,9 +611,11 @@ impl<'a> Sluice<'a> {
             work: s.from.worktree.clone(),
             agent: s.from.agent.clone(),
             trace: s.trace.clone(),
+            span: s.span.clone(),
             submitted: s.submitted.clone(),
             ended: at.into(),
             outcome,
+            sent_back: s.sent_back.as_ref().map(|b| b.name.word()),
             waited_seconds: waited,
             tested_seconds: tested,
             no_outcome: s.runs_with_no_outcome,
