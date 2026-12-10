@@ -3572,8 +3572,9 @@ impl Sluice<'_> {
     /// it, so a group's leading heads that qualify land in the act's order.
     /// Each entry read and not landed so for a candidate's checks or a
     /// conflict with an entry ahead is told which entry it waits behind.
-    /// Returns whether a landing beside was written; nothing is run, and no
-    /// place or room taken.
+    /// Where it writes a landing beside, it takes each entry in intake in
+    /// ([`Line::take_in`]). Returns whether a landing beside was written;
+    /// nothing is run, and no place or room taken.
     fn choose_beside(&self, line: &mut Line, rules: &Rules, base: &Rev, now: &str) -> Result<bool> {
         // Only an entry in no candidate, never read so, is read.
         let unread = line.subs.values().any(|s| {
@@ -3730,6 +3731,11 @@ impl Sluice<'_> {
             covering: Some(covering),
             refused: None,
         });
+        // The round read every live entry in no candidate, so it takes
+        // each in intake in, as `derive_states` does in a round that lands
+        // nothing beside; each landing beside goes from intake to land
+        // (the design of `sluice-traces-each-submission`, decision 3).
+        line.take_in();
         Ok(true)
     }
 
@@ -6835,6 +6841,52 @@ mod tests {
         drop(lock);
         assert_eq!(s.state(one).unwrap().unwrap().state, State::Landed);
         assert_eq!(step_of(&s, one), None);
+    }
+
+    /// `each-step-is-a-span-of-the-tool-that-keeps-it`,
+    /// `work-no-required-check-reads-lands-beside-the-chain`: on a branch
+    /// whose revision a verdict covers, docs and then code are made at
+    /// 12:00, and the round that reads them writes at 12:01 and lands the
+    /// docs beside the chain. The docs go from intake to land and hold no
+    /// step once landed; the code stands in combine since 12:01.
+    #[test]
+    fn a_round_that_lands_beside_takes_in_what_it_read() {
+        use crate::records::QueueStep::{Combine, Intake};
+        let f = Fakes::new();
+        let tip = f
+            .world
+            .init("main", &[(POLICY_PATH, POLICY), ("a/lib", "1")]);
+        f.world.task("a:test", "a/");
+        let clock = Moving::at_noon();
+        let s = Sluice::new(seams_of(&f), &clock);
+        let at = |minute: u32| format!("2026-10-30T12:{minute:02}:00Z");
+        // A verdict covers the branch's revision: one submission landed
+        // through the chain.
+        let first = f.world.work(&tip, &[("a/lib", Some("2"))]);
+        f.world.session("unit/w", "agent-w", &first);
+        let w = submit(&s, "unit/w");
+        assert_eq!(settle(&s, w), State::Landed);
+        assert!(s.read_line("main").unwrap().doc.verified);
+
+        let tip = f.world.tip("main");
+        let docs = f.world.work(&tip, &[("docs/guide.md", Some("guide"))]);
+        f.world.session("unit/d", "agent-d", &docs);
+        let d = submit(&s, "unit/d");
+        let code = f.world.work(&tip, &[("a/lib", Some("3"))]);
+        f.world.session("unit/c", "agent-c", &code);
+        let c = submit(&s, "unit/c");
+        assert_eq!(step_of(&s, c), Some((Intake, at(0))));
+
+        clock.advance(1);
+        f.world.hold_runs(true);
+        s.step("main").unwrap();
+        let docs = s.state(d).unwrap().unwrap();
+        assert_eq!(docs.state, State::Landed);
+        assert_eq!(docs.beside, Some(Beside::Landed));
+        assert_eq!(docs.step, None);
+        let code = s.state(c).unwrap().unwrap();
+        assert_eq!(code.state, State::Queued);
+        assert_eq!(step_of(&s, c), Some((Combine, at(1))));
     }
 
     /// `each-step-is-a-span-of-the-tool-that-keeps-it`,
