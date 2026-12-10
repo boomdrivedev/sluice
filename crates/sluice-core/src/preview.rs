@@ -309,13 +309,16 @@ impl Sluice<'_> {
                         .first()
                         .map(|t| t.task.clone())
                         .unwrap_or_else(|| "preview".into());
-                    let text = self
-                        .seams
-                        .tests
-                        .logs(run, &[task])?
+                    // What the task printed of its own, or else the run's
+                    // output.
+                    let logs = self.seams.tests.logs(run, &[task])?;
+                    let text = logs
+                        .tasks
                         .into_iter()
                         .map(|l| l.text)
-                        .collect::<String>();
+                        .next()
+                        .or(logs.run)
+                        .unwrap_or_default();
                     let start = text.len().saturating_sub(KEPT);
                     let start = (start..=text.len())
                         .find(|i| text.is_char_boundary(*i))

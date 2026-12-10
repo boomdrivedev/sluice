@@ -1909,6 +1909,7 @@ fn admit(
             tested: None,
             result: None,
             failed: Vec::new(),
+            run_logs: Vec::new(),
             conflict: None,
             withdrawn: None,
             landed_as: None,
@@ -1966,8 +1967,8 @@ mod tests {
     use sluice_seams::{
         Adopted, Branch, Changes, CheckedOut, Checkout, Delivery, Driver, GoneRelease, Guard,
         HostRun, LandingCommit, LastResult, Moved, Notification, Place, Platform, PreviewPlace,
-        Progress, Proof, ReleasePolicy, Released, RunHandle, RunReport, RunRequest, Running,
-        SessionPlace, Settings, Snapshot, State as Records, Submitter, TaskLog, TaskProgress,
+        Progress, Proof, ReleasePolicy, Released, RunHandle, RunLogs, RunReport, RunRequest,
+        Running, SessionPlace, Settings, Snapshot, State as Records, Submitter, TaskProgress,
         Tests, Written, FINISHED,
     };
 
@@ -2243,7 +2244,7 @@ mod tests {
             unreachable!("a submit records no result")
         }
 
-        fn keep_logs(&self, _: &str, _: &str, _: &[TaskLog]) -> Result<Vec<TaskLog>> {
+        fn keep_logs(&self, _: &str, _: &str, _: &RunLogs) -> Result<RunLogs> {
             unreachable!("a submit keeps no log")
         }
 
@@ -2393,7 +2394,7 @@ mod tests {
             unreachable!("a submit runs nothing")
         }
 
-        fn logs(&self, _: &RunHandle, _: &[String]) -> Result<Vec<TaskLog>> {
+        fn logs(&self, _: &RunHandle, _: &[String]) -> Result<RunLogs> {
             unreachable!("a submit runs nothing")
         }
 

@@ -17,8 +17,8 @@ use std::path::Path;
 use anyhow::{bail, Context, Result};
 use sluice_core::{Clock, Seams, Sluice, Started};
 use sluice_seams::{
-    Carried, Changes, Guard, Progress, ReadRefused, ResultAsk, Rev, RunHandle, RunReport, Snapshot,
-    State, TaskLog, TaskProgress, Written,
+    Carried, Changes, Guard, Progress, ReadRefused, ResultAsk, Rev, RunHandle, RunLogs, RunReport,
+    Snapshot, State, TaskProgress, Written,
 };
 
 use crate::{JobCommand, Pause, FAILED, INTERNAL, STOPPED};
@@ -985,8 +985,8 @@ impl State for Unwritten<'_> {
         Ok(())
     }
 
-    fn keep_logs(&self, _branch: &str, _candidate: &str, logs: &[TaskLog]) -> Result<Vec<TaskLog>> {
-        Ok(logs.to_vec())
+    fn keep_logs(&self, _branch: &str, _candidate: &str, logs: &RunLogs) -> Result<RunLogs> {
+        Ok(logs.clone())
     }
 
     fn progress(&self, branch: &str) -> Result<BTreeMap<String, Vec<TaskProgress>>> {

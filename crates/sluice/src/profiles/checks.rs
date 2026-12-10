@@ -67,8 +67,8 @@ use serde::{Deserialize, Serialize};
 use sluice_seams::{
     log_tail, AtBound, Enforced, Equip, EquipStep, Equipped, Found, HostRun, KeptOutTask, Limits,
     Network, NotRun, Outcome, Part, Place, Progress, Proof, Reading, Reads, Refusals, Rev,
-    RunHandle, RunKind, RunReport, RunRequest, Running, Setting, Settings, Source, StartFailed,
-    TaskLog, TaskProgress, TaskResult, TaskState, Tests, Through,
+    RunHandle, RunKind, RunLogs, RunReport, RunRequest, Running, Setting, Settings, Source,
+    StartFailed, TaskLog, TaskProgress, TaskResult, TaskState, Tests, Through,
 };
 
 use super::moon::{self, Moon};
@@ -787,6 +787,15 @@ fn toolchain(
             Ok(passed(TOOLCHAIN, said))
         }
     }
+}
+
+/// An error that says what it read was not there, as a run's folder or
+/// its request removed.
+fn gone(e: &anyhow::Error) -> bool {
+    e.chain().any(|c| {
+        c.downcast_ref::<std::io::Error>()
+            .is_some_and(|io| io.kind() == std::io::ErrorKind::NotFound)
+    })
 }
 
 /// What an equip step printed, each of `parts` as text and trimmed, one to
@@ -2675,23 +2684,35 @@ impl Tests for Checks {
             .collect())
     }
 
-    fn logs(&self, run: &RunHandle, tasks: &[String]) -> Result<Vec<TaskLog>> {
-        let meta: Meta = serde_json::from_value(self.runs.request(&run.0)?.meta)
+    /// The end of the run's `out.log`, and moon's own log of each task
+    /// asked that has one; a `[tests] command` run's tasks print nothing of
+    /// their own. A run whose folder or request is gone, as a lost run's
+    /// may be, answers nothing.
+    fn logs(&self, run: &RunHandle, tasks: &[String]) -> Result<RunLogs> {
+        let request = match self.runs.request(&run.0) {
+            Ok(request) => request,
+            Err(e) if gone(&e) => return Ok(RunLogs::default()),
+            Err(e) => return Err(e),
+        };
+        let meta: Meta = serde_json::from_value(request.meta)
             .with_context(|| format!("reading run {}", run.0))?;
         let out = std::fs::read(self.runs.dir(&run.0).join("out.log")).unwrap_or_default();
-        Ok(tasks
-            .iter()
-            .map(|task| {
-                let own = match meta.runner.as_str() {
-                    "moon" => Moon.log(&meta.place, task),
-                    _ => None,
-                };
-                TaskLog {
-                    task: task.clone(),
-                    text: log_tail(own.as_deref().unwrap_or(&out)),
-                }
-            })
-            .collect())
+        Ok(RunLogs {
+            run: Some(log_tail(&out)),
+            tasks: tasks
+                .iter()
+                .filter_map(|task| {
+                    let own = match meta.runner.as_str() {
+                        "moon" => Moon.log(&meta.place, task),
+                        _ => None,
+                    }?;
+                    Some(TaskLog {
+                        task: task.clone(),
+                        text: log_tail(&own),
+                    })
+                })
+                .collect(),
+        })
     }
 
     /// Moon asked in the worktree as a run's place is set up, the run's
@@ -3143,6 +3164,148 @@ mod tests {
             let run = RunHandle("p1".into());
             assert!(matches!(checks.progress(&run).unwrap(), Progress::Lost));
             assert!(checks.tasks(&run).unwrap().is_empty());
+        })
+    }
+
+    /// The checks of a host of the test's own, named `name`.
+    fn checks_of(
+        kit: &weir_resident::kit::Kit,
+        programs: &crate::programs::Programs,
+        name: &str,
+    ) -> (Host, Checks) {
+        let host = Host::new(kit.state(), name);
+        let checks = Checks::new(
+            &host.dir("repo.git"),
+            PathBuf::from("sluice"),
+            Instance::from_file(None, 4).unwrap(),
+            programs.clone(),
+        );
+        (host, checks)
+    }
+
+    /// The run of the place `name` as its supervisor leaves its folder: a
+    /// run of `runner` in `place`, and each of `files`.
+    fn left_run(
+        checks: &Checks,
+        name: &str,
+        runner: &str,
+        place: &Path,
+        files: &[(&str, &str)],
+    ) -> RunHandle {
+        let dir = checks.runs().dir(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut meta = serde_json::to_value(meta(&["a:test"], &[])).unwrap();
+        meta["runner"] = runner.into();
+        meta["place"] = place.display().to_string().into();
+        let request = crate::runs::Request {
+            argv: vec!["sh".into(), "-c".into(), "exit 1".into()],
+            cwd: place.to_path_buf(),
+            env: BTreeMap::new(),
+            limit: None,
+            grace: 1,
+            meta,
+            release: None,
+            watch: None,
+        };
+        std::fs::write(
+            dir.join("request.json"),
+            serde_json::to_vec(&request).unwrap(),
+        )
+        .unwrap();
+        for (file, text) in files {
+            std::fs::write(dir.join(file), text).unwrap();
+        }
+        RunHandle(name.into())
+    }
+
+    /// `a-failed-checks-output-is-kept-for-the-last-twenty-failed-combinations`:
+    /// a run's logs hold the end of its own output beside what each task
+    /// asked printed of its own, moon's log of it; a task that printed
+    /// nothing of its own, and each of a `[tests] command` run's, is left
+    /// to the run's output.
+    #[test]
+    fn runs_logs_hold_its_output_beside_each_tasks_own() {
+        crate::in_kit(|kit, programs| {
+            use sluice_seams::Tests as _;
+            let (host, checks) = checks_of(&kit, &programs, "run-logs");
+            let place = host.dir("place");
+            let state = host.dir("place/.moon/cache/states/a/test");
+            std::fs::write(state.join("stdout.log"), "assertion failed\n").unwrap();
+            let run = left_run(
+                &checks,
+                "p1",
+                "moon",
+                &place,
+                &[("out.log", "moon ran a:test and b:test\n")],
+            );
+            let logs = checks
+                .logs(&run, &["a:test".into(), "b:test".into()])
+                .unwrap();
+            assert_eq!(logs.run.as_deref(), Some("moon ran a:test and b:test\n"));
+            let tasks: Vec<(&str, &str)> = logs
+                .tasks
+                .iter()
+                .map(|t| (t.task.as_str(), t.text.as_str()))
+                .collect();
+            assert_eq!(tasks, [("a:test", "--- stdout ---\nassertion failed\n")]);
+
+            let run = left_run(
+                &checks,
+                "p2",
+                "command",
+                &place,
+                &[("out.log", "cannot reach the database\n")],
+            );
+            let logs = checks.logs(&run, &["make test".into()]).unwrap();
+            assert_eq!(logs.run.as_deref(), Some("cannot reach the database\n"));
+            assert!(logs.tasks.is_empty(), "{logs:?}");
+        })
+    }
+
+    /// `a-run-whose-executor-stopped-has-no-outcome`: a run whose
+    /// supervisor stopped before it reported reads as lost, and its logs
+    /// still hold what it printed until it stopped, so a run read failed
+    /// past the bound keeps it.
+    #[test]
+    fn runs_logs_of_a_lost_run_hold_what_it_printed() {
+        crate::in_kit(|kit, programs| {
+            use sluice_seams::Tests as _;
+            let (host, checks) = checks_of(&kit, &programs, "run-logs-lost");
+            let place = host.dir("place");
+            let run = left_run(
+                &checks,
+                "p1",
+                "moon",
+                &place,
+                &[("out.log", "waiting for the data")],
+            );
+            // Its supervisor let go of it with no result.
+            std::fs::File::create(checks.runs().dir("p1").join("lock")).unwrap();
+            assert!(matches!(checks.progress(&run).unwrap(), Progress::Lost));
+            let logs = checks.logs(&run, &["a:test".into()]).unwrap();
+            assert_eq!(logs.run.as_deref(), Some("waiting for the data"));
+            assert!(logs.tasks.is_empty(), "{logs:?}");
+        })
+    }
+
+    /// A run whose folder, or its request, is gone answers no output, and
+    /// never fails the round that asks.
+    #[test]
+    fn runs_logs_of_a_gone_run_hold_nothing() {
+        crate::in_kit(|kit, programs| {
+            use sluice_seams::Tests as _;
+            let (_host, checks) = checks_of(&kit, &programs, "run-logs-gone");
+            let asked = ["a:test".to_string()];
+            let gone = RunHandle("p1".into());
+            assert_eq!(checks.logs(&gone, &asked).unwrap(), RunLogs::default());
+            let dir = checks.runs().dir("p2");
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("out.log"), "printed\n").unwrap();
+            let unrequested = RunHandle("p2".into());
+            assert_eq!(
+                checks.logs(&unrequested, &asked).unwrap(),
+                RunLogs::default()
+            );
         })
     }
 

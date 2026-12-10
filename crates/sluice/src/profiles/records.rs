@@ -20,8 +20,8 @@ use sluice_core::records::{
     parse_lines, to_document, to_line, HomeDoc, HomeState, ResultLine, HERE, HOME_FILE,
 };
 use sluice_seams::{
-    read_refused, Branch, Carried, Changes, Guard, ReadRefused, ResultAsk, Rev, Setting, Snapshot,
-    State, TaskLog, TaskProgress, Written,
+    read_refused, Branch, Carried, Changes, Guard, ReadRefused, ResultAsk, Rev, RunLogs, Setting,
+    Snapshot, State, TaskProgress, Written,
 };
 
 use super::branches::Branches;
@@ -1226,7 +1226,7 @@ impl State for Records {
         }
     }
 
-    fn keep_logs(&self, branch: &str, candidate: &str, logs: &[TaskLog]) -> Result<Vec<TaskLog>> {
+    fn keep_logs(&self, branch: &str, candidate: &str, logs: &RunLogs) -> Result<RunLogs> {
         match self.route(branch)? {
             None => self.local.keep_logs(branch, candidate, logs),
             Some(r) => r.keep_logs(branch, candidate, logs),

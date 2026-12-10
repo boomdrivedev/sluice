@@ -571,6 +571,7 @@ mod tests {
                 runs: Vec::new(),
                 opened: None,
                 failed: Vec::new(),
+                run_logs: Vec::new(),
                 every_check: false,
                 ran: 0,
                 replayed: 0,

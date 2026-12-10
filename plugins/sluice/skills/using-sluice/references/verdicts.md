@@ -42,6 +42,7 @@ failed: tests:t-batch-cards
   on feature/x + #12 + #13 (e20a6f9)
   #12 passed on its own, so the failure is from this submission
   log of tests:t-batch-cards: .git/sluice/.logs/feature/x/c7/tests:t-batch-cards.log
+  log of the run: .git/sluice/.logs/feature/x/c7/run.out
 the agent working in batch-review fixes it there and submits again
 ```
 
@@ -53,6 +54,16 @@ the agent working in batch-review fixes it there and submits again
 - The log path is under `$(git rev-parse --git-common-dir)/sluice/.logs/`
   (`.git/sluice/` in a normal clone, `project.git/sluice/` in a bare one). The last 20 failed combinations keep
   their logs.
+- `log of the run`: `run.out`, what the whole run printed, the task
+  runner's own lines around each test included, kept beside each test's
+  own log. Open it when a test's own log doesn't say why. A test that
+  printed nothing of its own, as a `[tests] command`'s does, has it as its
+  log. `log of the run on <system>` names one for each system a run failed
+  on.
+- `no log of the run: what it printed was gone before sluice read it`:
+  the run's folder was removed before sluice kept its output, as can
+  happen after its executor stopped. The submission is blamed all the
+  same; reproduce it with `sluice exec`.
 - `timed out`: the run hit the branch's `timeout`. Tests that ended before
   it keep their results. A test still running then is named, with its log,
   and nothing is recorded under its key:
@@ -61,6 +72,7 @@ the agent working in batch-review fixes it there and submits again
   timed out: scripts/ci:test was running when the time limit ended the run
     on feature/x + #33 (990de53)
     log of scripts/ci:test: .git/sluice/.logs/feature/x/c7/scripts%2Fci:test.log
+    log of the run: .git/sluice/.logs/feature/x/c7/run.out
   nothing was recorded for scripts/ci:test: if the host was slow, the agent working in ci submits the same head again; if scripts/ci:test never ends, it fixes it there and submits again
   ```
 
@@ -93,7 +105,8 @@ sluice status 13 --json | jq '{state, result, tested, failed}'
 ```
 
 `tested.combination` is the revision, `tested.submissions` who was in it,
-`failed[].task` and `failed[].log` the tests and their logs. A task a
+`failed[].task` and `failed[].log` the tests and their logs, and
+`run_logs[].log` where what each failed run printed is kept. A task a
 required test depends on that failed it is in `failed[]` with its `hash`
 and `log`; the test it failed has `failed_by`, naming the task, and no
 `hash`:
