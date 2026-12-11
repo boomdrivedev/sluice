@@ -1021,8 +1021,9 @@ shows them.
 
 Submitting again from the same worktree withdraws that worktree's earlier
 submission. A submit from the same worktree and session at the same
-head, while that submission is queued, waiting, testing, passed, landing
-or refused, is the same submit asked twice. It changes nothing, answers
+head, with the same `--after`, `--priority`, `--subject` and `--drive`,
+while that submission is queued, waiting, testing, passed, landing or
+refused, is the same submit asked twice. It changes nothing, answers
 with that submission's number, and says `this head was submitted
 already`. Under `--no-wait --json`, its
 document holds `"already_submitted": true`. Once the submission was

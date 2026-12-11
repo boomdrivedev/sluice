@@ -568,27 +568,34 @@ impl Sluice<'_> {
         })
     }
 
-    /// The live entries that a submit of `submitted`, the heads of
-    /// `sessions`, to `branch` gives back: for each head, the entry that the
-    /// same submitter, its place, agent and session, made on the branch at
-    /// that head, which is neither blamed, conflicting, landed nor
-    /// withdrawn; for several heads, the entries of one act and
-    /// that act's alone. None where a head has no such entry, which is then
-    /// submitted as any head is
+    /// The live entries that `req`, submitting `submitted`, the heads of
+    /// `sessions`, gives back as the same ask delivered again: for each
+    /// head, the entry that the same submitter, its place, agent and
+    /// session, made on the branch at that head, with the act's
+    /// after-entries, priority, drive and that head's subject, which is
+    /// neither blamed, conflicting, landed nor withdrawn; for several heads,
+    /// the entries of one act and that act's alone. None where a head has
+    /// no such entry, which is then submitted as any head is
     /// (`a-submit-at-its-live-entrys-head-gives-that-entry-back`).
     fn given_back(
         &self,
-        branch: &str,
+        req: &GroupRequest,
         sessions: &[Session],
         submitted: &[SubmittedHead],
     ) -> Result<Option<Vec<Accepted>>> {
-        let line = self.read_line(branch)?;
+        let line = self.read_line(&req.branch)?;
         let mut live = Vec::new();
-        for (session, head) in sessions.iter().zip(submitted) {
-            let found = line
-                .subs
-                .values()
-                .find(|s| s.from == session.from && s.head == head.head && !s.state.is_out());
+        for (k, (session, head)) in sessions.iter().zip(submitted).enumerate() {
+            let subject = req.subjects.get(k);
+            let found = line.subs.values().find(|s| {
+                s.from == session.from
+                    && s.head == head.head
+                    && !s.state.is_out()
+                    && s.after == req.after
+                    && s.priority == req.priority
+                    && s.drive == req.drive
+                    && s.subject.as_ref() == subject
+            });
             match found {
                 Some(s) => live.push((s, head)),
                 None => return Ok(None),
@@ -747,7 +754,7 @@ impl Sluice<'_> {
         // is the first submit delivered twice: those entries are given
         // back, and nothing is written
         // (`a-submit-at-its-live-entrys-head-gives-that-entry-back`).
-        if let Some(given) = self.given_back(&req.branch, &sessions, &submitted)? {
+        if let Some(given) = self.given_back(req, &sessions, &submitted)? {
             return Ok(Ok(given));
         }
         // Every head is fetchable by every host before any is submitted

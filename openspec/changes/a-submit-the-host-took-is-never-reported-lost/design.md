@@ -86,9 +86,10 @@ The second delivery of one submit changes nothing (the cloud's
 `a-second-delivery-changes-nothing` holds the same for its runners). A
 submit reads the branch's entries before it pushes the head. Where an
 entry of the same submitter, its worktree, agent, path, host and session
-alike, is at the head the submit sends, and is queued, waiting, testing,
-passed, landing or refused, the submit writes nothing and answers with
-that entry. It names the entry's number and what is queued ahead of it,
+alike, is at the head the submit sends, with the same after-entries,
+priority, drive and subject, and is queued, waiting, testing, passed,
+landing or refused, the submit writes nothing and answers with that
+entry. It names the entry's number and what is queued ahead of it,
 as the first answer did, and `already_submitted`.
 
 The whole submitter is matched, not the worktree alone. A submission by
@@ -111,9 +112,11 @@ open request already (`pull-request-submit`, "Submitted again at the same
 head"). This decision makes a branch with no pull requests answer the
 same way.
 
-The submit's `after`, priority and subject are not compared. A submit at
-the same head is the same work, and `sluice amend` changes the entry's
-after-entries and priority.
+Only the same ask is given back: its after-entries, priority, drive and
+subject are the entry's too. A submit at the same head that names other
+ones is another ask, a new submission that withdraws the entry, as it
+was before this change, so a caller's new subject or priority is never
+dropped.
 
 For several worktrees as one act, the act is given back only where each
 head's live entry is of one act that holds those entries alone.

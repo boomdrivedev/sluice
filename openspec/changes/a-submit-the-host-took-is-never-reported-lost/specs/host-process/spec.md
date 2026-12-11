@@ -33,12 +33,17 @@ Until `sluice host` answers a change, it SHALL send its client a `stderr` line 1
 
 ### Requirement: A submit at its live entry's head gives that entry back
 
-A submit SHALL write nothing where its worktree, agent and session have a submission on the branch at the head it sends, queued, waiting, testing, passed, landing or refused. It SHALL answer with that submission's number and what is queued ahead of it, and say the head was submitted already: `already_submitted` under `--json`. A head whose submission was blamed, conflicting, withdrawn or landed SHALL be submitted anew. (`a-submit-at-its-live-entrys-head-gives-that-entry-back`)
+A submit SHALL write nothing where its worktree, agent and session have a submission on the branch at its head, after-entries, priority, subject and drive, queued, waiting, testing, passed, landing or refused. It SHALL answer with that submission's number and what is queued ahead of it, and say the head was submitted already: `already_submitted` under `--json`. Any other submit SHALL be submitted anew. (`a-submit-at-its-live-entrys-head-gives-that-entry-back`)
 
 #### Scenario: A submit asked twice at one head
 
 - **WHEN** a worktree's head is queued as submission 1, and the same worktree submits again with nothing committed since, while 1 is queued and again while it is under test
 - **THEN** each submit answers submission 1, says the head was submitted already and withdraws nothing, the branch's records are unchanged, and 1 keeps its attempt and its combination under test (`a_submit_asked_again_at_its_entrys_head_gives_that_entry_back` in `crates/sluice-conformance/tests/queue.rs`)
+
+#### Scenario: The same head with another priority
+
+- **WHEN** a worktree's head is under test as submission 1, and the same worktree submits it again with priority 5
+- **THEN** a new submission with priority 5 is made, and 1 is withdrawn (`a_submit_asked_again_at_its_entrys_head_gives_that_entry_back`)
 
 #### Scenario: A blamed head submitted again
 

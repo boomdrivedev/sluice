@@ -501,8 +501,10 @@ pub fn a_resubmission_withdraws_the_earlier_submission_which_stays_readable(h: &
 }
 
 /// A submit asked again at the head its place's live entry holds, queued
-/// or under test, gives that entry back and writes nothing: the entry keeps
-/// its number, its attempt and its run.
+/// or under test, with the same after-entries, priority, subject and drive,
+/// gives that entry back and writes nothing: the entry keeps its number,
+/// its attempt and its run. The same head asked with another priority is
+/// another ask, a new submission that withdraws the entry.
 pub fn a_submit_asked_again_at_its_entrys_head_gives_that_entry_back(h: &impl Rig) {
     h.hangs("a:test");
     h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
@@ -528,6 +530,12 @@ pub fn a_submit_asked_again_at_its_entrys_head_gives_that_entry_back(h: &impl Ri
     assert_eq!(under_test(h, first.id), combination);
     let subs = h.sluice().status(BRANCH).unwrap().submissions.len();
     assert_eq!(subs, 1, "one submission");
+
+    let other = h.try_submit("unit/a", &[], 5).unwrap();
+    assert_ne!(other.id, first.id);
+    assert!(!other.already_submitted, "{other:?}");
+    assert_eq!(other.withdrew, vec![first.id]);
+    assert_eq!(h.sub(other.id).priority, 5);
 }
 
 /// A head whose entry was blamed is submitted anew at the same head: the
