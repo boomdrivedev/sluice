@@ -111,7 +111,7 @@ in
   "The daemon on nix-darwin" =
     let
       agent = agentOf daemon;
-      line = "/bin/wait4path /nix/store && exec /run/current-system/sw/bin/sluice daemon";
+      line = "/bin/wait4path /nix/store && if ! [ -x /run/current-system/sw/bin/sluice ]; then echo 'sluice daemon: waiting for /run/current-system/sw/bin/sluice, which a switch puts in place'; until [ -x /run/current-system/sw/bin/sluice ]; do sleep 1; done; fi && exec /run/current-system/sw/bin/sluice daemon";
       path = agent.EnvironmentVariables.PATH or "";
       handOver = "/run/current-system/sw/bin/sluice hand-over || true";
     in
@@ -154,10 +154,11 @@ in
       activationOf daemonOwn == activationOf daemon
     ) "nix-darwin's activation changes with the package: ${activationOf daemonOwn}";
 
-  # With no package, the agent runs the sluice its PATH finds.
+  # With no package, the agent waits until its PATH finds sluice, then runs
+  # it.
   "The daemon with no package" =
     let
-      line = "/bin/wait4path /nix/store && exec sluice daemon";
+      line = "/bin/wait4path /nix/store && if ! command -v sluice >/dev/null; then echo 'sluice daemon: waiting for sluice on the PATH'; until command -v sluice >/dev/null; do sleep 1; done; fi && exec sluice daemon";
     in
     t.expect (t.failures daemonNone == [ ]) "the system fails: ${toString (t.failures daemonNone)}"
     ++ t.expect (
