@@ -11,4 +11,4 @@
 
 ## 3. The site
 
-- [ ] 3.1 In `site/src/content/docs/reference/configuration.md`, the paragraph on `services.sluice.daemon.enable` no longer says that a new package restarts the daemon. It says that a switch to a new package has the daemon start afresh as the new sluice and keep its tests, linking to [`sluice hand-over`](/sluice/reference/commands/#sluice-hand-over), and that on nix-darwin the agent waits until the switch has put sluice in place, saying so once in `~/Library/Logs/sluice-daemon.log`. Proved by `vale site/src/content/docs/reference/configuration.md`, with no warning.
+- [x] 3.1 In `site/src/content/docs/reference/configuration.md`, the paragraph on `services.sluice.daemon.enable` no longer says that a new package restarts the daemon. It says that a switch to a new package has the daemon start afresh as the new sluice and keep its tests, linking to [`sluice hand-over`](/sluice/reference/commands/#sluice-hand-over), and that on nix-darwin the agent waits until the switch has put sluice in place, saying so once in `~/Library/Logs/sluice-daemon.log`. Proved by `vale site/src/content/docs/reference/configuration.md`, with no warning.
