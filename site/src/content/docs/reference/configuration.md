@@ -846,10 +846,22 @@ path on the host, with `~` for the home directory; sluice refuses a key
 file that anyone but its owner may read, and names the mode it needs,
 `0600`. Without `[forge]`, sluice pushes with the host's own git
 credentials, and `sluice status` says the branch has no identity of its
-own. The guide [Give sluice its own GitHub
+own, unless the host is attached to the cloud. The guide [Give sluice its own GitHub
 identity](/sluice/guides/github-app/) sets it up, and
 [`sluice forge check`](/sluice/reference/commands/#sluice-forge-check)
 says whether it is set up right.
+
+On a host attached to the cloud, where an account's `host.toml` names a
+drive, sluice with no `[forge]` pushes as the cloud's app. For each
+repository, sluice asks the cloud for a token through the `host.toml`
+whose drive registers the repository, and that file's host key signs the
+ask. The host keeps no key of the app's. sluice holds the token in memory
+for that repository alone, and asks again five minutes before its end.
+`sluice status` names the cloud's GitHub app as the branch's identity. A
+repository that no attached drive registers fails its push or fetch, and
+so does every repository of a host the cloud removed. The failure names
+the repository, in the cloud's words or in sluice's. A `[forge]` table
+on an attached host wins: sluice pushes as the app it names.
 
 `credential` names a command that gives the app's token, in place of
 `key`, for a host whose own tool keeps the app's key. A table names

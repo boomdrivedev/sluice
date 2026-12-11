@@ -460,7 +460,7 @@ impl Forge for App {
                 Bearer::Repo(repo),
                 &requests_request(repo, base, after.as_deref()).to_string(),
             )?;
-            let (got, next) = requests_page(&v, self.id())?;
+            let (got, next) = requests_page(&v, self.github_id(repo)?)?;
             out.extend(got);
             match next {
                 Some(cursor) => after = Some(cursor),
@@ -498,9 +498,10 @@ impl Forge for App {
             &Self::repo_path(repo, &format!("/commits/{rev}/check-runs")),
             |v| v["check_runs"].as_array(),
         )?;
+        let app = self.github_id(repo)?;
         let mut out: Vec<Check> = runs
             .iter()
-            .filter(|r| r["app"]["id"].as_u64() != Some(self.id()))
+            .filter(|r| r["app"]["id"].as_u64() != Some(app))
             .map(|r| Check {
                 name: text(&r["name"]),
                 standing: run_standing(r),
@@ -531,14 +532,12 @@ impl Forge for App {
     }
 
     fn posted_all(&self, repo: &Repo, rev: &str) -> Result<Vec<Posted>> {
-        let path = Self::repo_path(
-            repo,
-            &format!("/commits/{rev}/check-runs?app_id={}", self.id()),
-        );
+        let app = self.github_id(repo)?;
+        let path = Self::repo_path(repo, &format!("/commits/{rev}/check-runs?app_id={app}"));
         let runs = self.all(repo, &path, |v| v["check_runs"].as_array())?;
         Ok(runs
             .iter()
-            .filter(|r| r["app"]["id"].as_u64() == Some(self.id()))
+            .filter(|r| r["app"]["id"].as_u64() == Some(app))
             .filter(|r| {
                 let n = r["name"].as_str().unwrap_or_default();
                 n == SLUICE_CHECK || n.starts_with(&format!("{SLUICE_CHECK} / "))

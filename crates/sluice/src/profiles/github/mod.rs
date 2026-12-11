@@ -1,14 +1,18 @@
 //! sluice's identity on GitHub, the one the forge's rules let make, move or
 //! remove a branch sluice lands on
 //! (`only-sluices-identity-moves-a-branch-on-its-remote`): a GitHub App
-//! whose key is on the host. A JWT signed with the key finds the app's
-//! installation on a repository and buys an installation token for it,
-//! which only sluice's own git calls are given.
+//! whose key is on the host, or whose token the host's credential command
+//! gives. A JWT signed with the key finds the app's installation on a
+//! repository and buys an installation token for it, which only sluice's
+//! own git calls are given. On a host attached to the cloud whose settings
+//! name no `[forge]`, the app is the cloud's, which mints each repository's
+//! token for the host ([`cloud`]).
 
 pub mod actions;
 pub mod app;
 pub mod check;
 pub mod client;
+pub mod cloud;
 #[cfg(test)]
 pub mod fake;
 pub mod kept;
@@ -37,7 +41,10 @@ const TOKEN_USER: &str = "x-access-token";
 
 impl Identity for App {
     fn name(&self) -> String {
-        format!("GitHub app {}", self.id())
+        match self.id() {
+            app::CLOUD_APP => "the cloud's GitHub app".into(),
+            id => format!("GitHub app {id}"),
+        }
     }
 
     /// A remote on github.com, over HTTPS whatever its URL, since the

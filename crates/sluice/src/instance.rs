@@ -105,7 +105,11 @@
 //! the path of its private key, or `credential`, a command that gives the
 //! token, written as a list of its program and then each argument, which
 //! sluice runs with no shell as git runs a credential helper
-//! ([`crate::identity::CredentialCommand`]).
+//! ([`crate::identity::CredentialCommand`]). A host with no `[forge]` that
+//! an account's `host.toml` attaches to a drive pushes as the cloud's app,
+//! whose token for each repository the cloud mints
+//! ([`crate::profiles::github::cloud`]); one that names a `[forge]` pushes
+//! as that app, attached or not.
 //!
 //! `[telemetry]` says whether sluice sends its telemetry, where, as what,
 //! which signals and how much of a failure

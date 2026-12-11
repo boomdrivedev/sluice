@@ -56,6 +56,12 @@ backon.workspace = true
 weir-bounded.workspace = true
 # A drive's form, as weir's store holds it, for `sluice submit --drive`.
 weir-resident.workspace = true
+# The forge token of a repository that a drive of the host's attachments
+# registers, asked of the cloud on a host with no `[forge]`
+# (`a-repositorys-forge-tokens-come-from-the-control-plane-of-its-account`),
+# and the time the ask is signed at.
+weir-attach.workspace = true
+time.workspace = true
 rlimit.workspace = true
 libc.workspace = true
 sysinfo.workspace = true
@@ -106,9 +112,6 @@ tokio = { workspace = true, features = ["test-util"] }
 # and the kit ends what the test started
 # (`weir-residents-kit-makes-a-unit-test-the-easy-test`).
 weir-resident = { workspace = true, features = ["kit"] }
-# A host's `host.toml`, written as flume's attach writes it, for the tests
-# of the cloud's asks of a preview.
-weir-attach.workspace = true
 ssh-key.workspace = true
 sluice-fakes = { path = "../sluice-fakes" }
 sluice-conformance = { path = "../sluice-conformance" }
