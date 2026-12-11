@@ -11,14 +11,14 @@ Until `sluice host` answers a change, it SHALL send its client a `stderr` line 1
 - **WHEN** a client of another tool asks a submit on the socket of `sluice host`, waits 15 seconds at most for each line, and the push of the submitted head takes 20 seconds
 - **THEN** the client reads a `stderr` line within each 15 seconds, each starting `waiting: sluice host`, and then the `submitted` answer with the submission's number (`a_submit_slower_than_its_clients_wait_for_a_line_is_answered` in `crates/sluice/tests/end_to_end/resident.rs`)
 
-#### Scenario: A change of three minutes
+#### Scenario: A change of nearly three minutes
 
-- **WHEN** a change takes three minutes, and its client waits 60 seconds at most for each line
-- **THEN** the client reads 17 `stderr` lines, the first at 10 seconds saying the change waits for the pass in flight, the last at 170 seconds saying it is being made, and then the answer (`a_change_slower_than_its_clients_bound_for_a_line_is_answered` in `crates/sluice/src/host_process/changes.rs`)
+- **WHEN** a change waits 65 seconds for the pass in flight and is made in 110 more, and its client waits 60 seconds at most for each line
+- **THEN** the client reads 17 `stderr` lines, the first at 10 seconds saying the change waits for the pass in flight, the seventh at 70 seconds saying it is being made, the last at 170 seconds, and then the answer (`a_change_slower_than_its_clients_bound_for_a_line_is_answered` in `crates/sluice/src/host_process/changes.rs`)
 
 #### Scenario: A change made within ten seconds
 
-- **WHEN** a change is made in 9 seconds
+- **WHEN** a change is made in 9 seconds, or in 10 as its first line is due
 - **THEN** its client reads its answer alone (`a_change_answered_at_once_sends_its_answer_alone`)
 
 #### Scenario: A client that leaves

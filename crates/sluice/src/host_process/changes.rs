@@ -242,7 +242,8 @@ pub(crate) async fn answer_on(
 }
 
 /// `making`'s answer sent on `writer` once it comes, and until then a
-/// `stderr` line of `said` at each `every` since the ask. Once a line cannot
+/// `stderr` line of `said` at each `every` since the ask; an answer that
+/// comes as a line is due is sent alone. Once a line cannot
 /// reach the client, nothing more is sent, `making` is still awaited to its
 /// end, and the first failure is the error.
 pub(crate) async fn alive(
@@ -256,7 +257,9 @@ pub(crate) async fn alive(
     let mut gone = None;
     tokio::pin!(making);
     let answer = loop {
+        // An answer ready with a line due is sent alone.
         tokio::select! {
+            biased;
             answer = &mut making => break answer,
             _ = ticks.tick(), if gone.is_none() => {
                 let line = Answer::Stderr(said(asked.elapsed()));
@@ -672,7 +675,7 @@ mod tests {
         )
     }
 
-    /// A change that takes three minutes is answered to a client that
+    /// A change that takes 175 seconds is answered to a client that
     /// waits 60 seconds at most for each line, as flume does: it reads a
     /// `stderr` line within each 60 seconds, each saying where the change
     /// stands and since when, and then the answer
@@ -683,7 +686,7 @@ mod tests {
         let stands = Stands::default();
         let moved = stands.clone();
         let making = async move {
-            tokio::time::sleep(Duration::from_secs(70)).await;
+            tokio::time::sleep(Duration::from_secs(65)).await;
             moved.set(Standing::Making);
             tokio::time::sleep(Duration::from_secs(110)).await;
             submitted(4)
@@ -710,6 +713,8 @@ mod tests {
         host.await.unwrap().expect("answered");
         assert_eq!(answer, submitted(4));
         assert_eq!(said.len(), 17, "{said:#?}");
+        assert!(said[5].starts_with("waiting: sluice host makes the submit once"));
+        assert!(said[6].starts_with("waiting: sluice host is making the submit (70s"));
         assert_eq!(
             said[0],
             "waiting: sluice host makes the submit once the pass in flight and the changes \
@@ -721,12 +726,20 @@ mod tests {
         );
     }
 
-    /// A change answered within ten seconds sends its answer alone.
+    /// A change answered within ten seconds, or as its first line is due,
+    /// sends its answer alone.
     #[tokio::test(flavor = "current_thread", start_paused = true)]
     async fn a_change_answered_at_once_sends_its_answer_alone() {
+        for took in [9, 10] {
+            answered_alone(Duration::from_secs(took)).await;
+        }
+    }
+
+    /// A change that `took` sends its answer alone.
+    async fn answered_alone(took: Duration) {
         let (client, mut host) = tokio::io::duplex(1 << 16);
-        let making = async {
-            tokio::time::sleep(Duration::from_secs(9)).await;
+        let making = async move {
+            tokio::time::sleep(took).await;
             submitted(4)
         };
         alive(&mut host, making, STILL_MAKING, |_| "still".into())
