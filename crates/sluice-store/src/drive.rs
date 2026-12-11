@@ -105,14 +105,136 @@ impl KeyStore for HostCredentials {
     }
 }
 
-/// Where the host's attachments lie, and what signs a store's sync tokens:
-/// flume's accounts folder, each account's `host.toml` in a folder of its
-/// own, the store that keeps each host's key, and the calls' words.
+/// Where the host's attachments lie, and what signs a store's sync tokens
+/// and a repository's forge tokens: flume's accounts folder, each account's
+/// `host.toml` in a folder of its own, the store that keeps each host's
+/// key, and the calls' words.
 #[derive(Clone)]
 pub struct Accounts {
     pub folder: PathBuf,
     pub keys: Arc<dyn KeyStore + Send + Sync>,
     pub words: CallLabels,
+}
+
+/// The top-level table of an account's `host.toml` in which flume host
+/// keeps each drive's registered repositories, keyed by the drive's id
+/// (`flume-host-keeps-each-drives-registered-repositories-in-host-toml`).
+pub const REGISTERED_REPOSITORIES: &str = "registered_repositories";
+
+/// The `host.toml` through which the cloud is asked for a repository's
+/// forge token, whose key signs the ask
+/// (`a-repositorys-forge-tokens-come-from-the-control-plane-of-its-account`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Holding {
+    pub host_toml: PathBuf,
+    pub attachment: Attachment,
+    /// The drive of the file that holds the repository.
+    pub drive: String,
+    /// Whether the file says the drive registers the repository; `false`
+    /// where the file holds no word of the drive's repositories, which the
+    /// cloud has not sent, so the cloud judges the ask.
+    pub registers: bool,
+}
+
+impl Accounts {
+    /// Each `<account>/host.toml` of the accounts folder that reads, in the
+    /// order of the accounts' ids, by its path, beside the refusals of each
+    /// that does not read; none where the folder is not there.
+    pub fn attachments(&self) -> Result<(Vec<(PathBuf, Attachment)>, Vec<String>)> {
+        let mut folders: Vec<PathBuf> = match std::fs::read_dir(&self.folder) {
+            Ok(entries) => entries
+                .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+                .filter(|path| path.is_dir())
+                .collect(),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(Default::default())
+            }
+            Err(error) => bail!(
+                "the accounts folder {} could not be read: {error}",
+                self.folder.display()
+            ),
+        };
+        folders.sort();
+        let (mut read, mut unread) = (Vec::new(), Vec::new());
+        for folder in folders {
+            let path = folder.join(HOST_TOML);
+            match read_attachment(&path) {
+                Ok(Some(attachment)) => read.push((path, attachment)),
+                Ok(None) => {}
+                Err(error) => unread.push(error.to_string()),
+            }
+        }
+        Ok((read, unread))
+    }
+
+    /// The `host.toml` whose drive holds `repository`, `<owner>/<name>` in
+    /// any case, beside the refusals of each file that does not read: the
+    /// first, in the order of the accounts' ids, whose
+    /// `registered_repositories` gives a drive that its `drives` names the
+    /// repository; else the first that names a drive whose repositories it
+    /// holds no word of, which the cloud has not sent; else none. A drive's
+    /// repositories are the array of their names, as flume host writes
+    /// them, or a table of each name to its GitHub id and its earlier names
+    /// `was`, each of which names the repository too
+    /// (`the-host-link-carries-each-repositorys-id-and-earlier-names`).
+    pub fn holding(&self, repository: &str) -> Result<(Option<Holding>, Vec<String>)> {
+        let (read, unread) = self.attachments()?;
+        let mut unsent = None;
+        for (host_toml, attachment) in read {
+            for drive in &attachment.drives {
+                match registered(&attachment, &drive.id) {
+                    Some(names) if names.iter().any(|n| n.eq_ignore_ascii_case(repository)) => {
+                        let drive = drive.id.clone();
+                        let holding = Holding {
+                            host_toml,
+                            attachment,
+                            drive,
+                            registers: true,
+                        };
+                        return Ok((Some(holding), unread));
+                    }
+                    Some(_) => {}
+                    None => {
+                        unsent.get_or_insert_with(|| Holding {
+                            host_toml: host_toml.clone(),
+                            attachment: attachment.clone(),
+                            drive: drive.id.clone(),
+                            registers: false,
+                        });
+                    }
+                }
+            }
+        }
+        Ok((unsent, unread))
+    }
+}
+
+/// The names of each repository that `attachment`'s
+/// `registered_repositories` gives the drive `drive`, earlier names among
+/// them; none where the table gives the drive no value it reads.
+fn registered(attachment: &Attachment, drive: &str) -> Option<Vec<String>> {
+    let value = attachment
+        .tools
+        .get(REGISTERED_REPOSITORIES)?
+        .as_table()?
+        .get(drive)?;
+    if let Some(names) = value.as_array() {
+        return names
+            .iter()
+            .map(|name| name.as_str().map(str::to_owned))
+            .collect();
+    }
+    let mut all = Vec::new();
+    for (name, about) in value.as_table()? {
+        all.push(name.clone());
+        let was = about.get("was").and_then(|was| was.as_array());
+        all.extend(
+            was.into_iter()
+                .flatten()
+                .filter_map(|earlier| earlier.as_str().map(str::to_owned)),
+        );
+    }
+    Some(all)
 }
 
 /// A drive, by its id.
@@ -337,33 +459,16 @@ impl Stores {
     /// order of the accounts' ids, by its path, beside the refusals of each
     /// that does not read; none with no accounts folder.
     fn attachments(&self) -> Result<(Vec<(PathBuf, Attachment)>, Vec<String>)> {
-        let Some(accounts) = self.accounts.as_ref() else {
-            return Ok(Default::default());
-        };
-        let mut folders: Vec<PathBuf> = match std::fs::read_dir(&accounts.folder) {
-            Ok(entries) => entries
-                .filter_map(|entry| entry.ok().map(|entry| entry.path()))
-                .filter(|path| path.is_dir())
-                .collect(),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return Ok(Default::default())
-            }
-            Err(error) => bail!(
-                "the accounts folder {} could not be read: {error}",
-                accounts.folder.display()
-            ),
-        };
-        folders.sort();
-        let (mut read, mut unread) = (Vec::new(), Vec::new());
-        for folder in folders {
-            let path = folder.join(HOST_TOML);
-            match read_attachment(&path) {
-                Ok(Some(attachment)) => read.push((path, attachment)),
-                Ok(None) => {}
-                Err(error) => unread.push(error.to_string()),
-            }
+        match self.accounts.as_ref() {
+            Some(accounts) => accounts.attachments(),
+            None => Ok(Default::default()),
         }
-        Ok((read, unread))
+    }
+
+    /// Where the host's attachments lie, where these stores sync through
+    /// them.
+    pub fn accounts(&self) -> Option<&Accounts> {
+        self.accounts.as_ref()
     }
 
     /// Each drive that an account's `host.toml` names, but `local`, in the
