@@ -1,0 +1,29 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 14,
+  "branch": "bolt/a-macs-first-switch-starts-sluice",
+  "head": "c46e8e21e04b13f59931a3a1adfb3745903583c3",
+  "from": {
+    "agent": "change/sluices-service-starts-cleanly-at-a-macs-first-switch",
+    "worktree": "change/sluices-service-starts-cleanly-at-a-macs-first-switch",
+    "path": "/Users/chuck/.local/share/flume/places/2db1db6f889b/change--sluices-service-starts-cleanly-at-a-macs-first-switch",
+    "host": "deneb"
+  },
+  "submitted": "2026-12-11T19:44:58Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 1,
+  "state": "landed",
+  "tested": {
+    "combination": "93f728e83b2b59d4d880c8b6766fd8c0ec74ff6a",
+    "on": "da1601242a20dcde4662b7ee8ae5b696386c2981",
+    "submissions": [
+      14
+    ]
+  },
+  "result": "passed",
+  "landed_as": "48d67fe60e6d669cf24a2fe2c5c0d687a7273b82",
+  "drive": "32eaa027-ca86-8bc8-aaa8-f77481c0a7c1",
+  "under_test_ms": 61000,
+  "span": "00-ee87a0bec26d382e3b1bb63c2dbf908c-500761bbed828ee6-01"
+}
