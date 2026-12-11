@@ -221,6 +221,13 @@ pub struct FailedTask {
     /// before it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unsigned: Option<String>,
+    /// Why no signed result the gate counts bears out the check's pass,
+    /// as a landing read the signed run records again: its combination
+    /// read failed for it, and nothing ran it again
+    /// (`a-landing-reads-its-verdict-again-from-the-signed-runs`). `None`
+    /// for any other check, and in records written before it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unsigned_pass: Option<String>,
 }
 
 /// Where what a failed run printed of its own is kept
@@ -1641,10 +1648,14 @@ pub enum Event {
         from: Option<String>,
     },
     /// A candidate the records said passed, with no signed results to bear
-    /// it out; it is tested again and lands nothing
-    /// (`a-landing-reads-its-verdict-again-from-the-signed-runs`).
+    /// it out: it lands nothing, reads failed for `checks`, and runs
+    /// nothing again (`a-landing-reads-its-verdict-again-from-the-signed-runs`).
     Unsigned {
         combination: Rev,
+        /// The checks no signed result bears out; empty in lines written
+        /// before it.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        checks: Vec<String>,
     },
     /// An instance claimed one of a candidate's runs.
     Claimed {
@@ -3263,6 +3274,7 @@ mod tests {
                     not_run: None,
                     failed_by: Vec::new(),
                     unsigned: None,
+                    unsigned_pass: None,
                 },
                 FailedTask {
                     task: "core:test".into(),
@@ -3273,6 +3285,7 @@ mod tests {
                     not_run: None,
                     failed_by: Vec::new(),
                     unsigned: None,
+                    unsigned_pass: None,
                 },
             ],
             ..submission(None)
@@ -3583,6 +3596,7 @@ mod tests {
             not_run: None,
             failed_by: Vec::new(),
             unsigned: Some("a:test: a/x is not in the tree".into()),
+            unsigned_pass: None,
         };
         let json = serde_json::to_string(&unsigned).unwrap();
         assert_eq!(
@@ -3652,6 +3666,7 @@ mod tests {
             not_run: None,
             failed_by: vec!["api:integration".into()],
             unsigned: None,
+            unsigned_pass: None,
         };
         let json = serde_json::to_string(&by).unwrap();
         assert_eq!(

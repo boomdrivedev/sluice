@@ -53,6 +53,18 @@ use crate::{proof, start_failures, verdict, SignOfLife, Sluice, OUTPUT};
 /// passed (`a-candidate-with-no-outcome-in-runs-in-a-row-reads-not-passed`).
 pub const NOT_RUN_BOUND: u32 = 3;
 
+/// What a round's landing chose.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Chose {
+    /// A landing, written before the branch moves.
+    Landing,
+    /// Nothing lands this round.
+    Nothing,
+    /// A pass the signed results do not bear out, read failed; the chain
+    /// is arranged again before anything else is chosen.
+    Unsigned,
+}
+
 /// How many more times a checkout's release that failed is tried when the
 /// branch's policy names no `release_retries`.
 pub const RELEASE_RETRIES: u32 = 3;
@@ -2087,13 +2099,22 @@ impl Sluice<'_> {
             && info_span!("sluice.beside")
                 .in_scope(|| self.choose_beside(&mut line, &rules, &tip, &now))?;
         if !beside {
-            let chain = loop {
-                let (chain, removed) = self.arrange(&mut line, &rules, moving, &now)?;
+            let arranged = |line: &mut Line| loop {
+                let (chain, removed) = self.arrange(line, &rules, moving, &now)?;
                 if !removed {
-                    break chain;
+                    break anyhow::Ok(chain);
                 }
             };
-            if !self.choose_landing(&mut line, &rules, &chain, &now)? {
+            let mut chain = arranged(&mut line)?;
+            // A pass read unsigned is read failed: its entry is blamed and
+            // the chain formed again without it, in this round.
+            let chose = loop {
+                match self.choose_landing(&mut line, &rules, &chain, &now)? {
+                    Chose::Unsigned => chain = arranged(&mut line)?,
+                    chose => break chose,
+                }
+            };
+            if chose == Chose::Nothing {
                 parts = self.choose_starts(
                     &mut line,
                     &rules,
@@ -3861,14 +3882,16 @@ impl Sluice<'_> {
 
     /// Land the longest prefix of the chain whose verdicts allow it, one
     /// commit per submission, writing the intent before the branch moves.
-    /// Returns whether a landing was chosen.
+    /// Returns what it chose: a landing, nothing, or a pass the signed
+    /// results do not bear out read failed, after which the chain is
+    /// arranged again.
     fn choose_landing(
         &self,
         line: &mut Line,
         rules: &Rules,
         chain: &[String],
         now: &str,
-    ) -> Result<bool> {
+    ) -> Result<Chose> {
         let base = line.doc.base.clone().expect("decide reads the base first");
         {
             let cands: Vec<Candidate> = chain
@@ -3880,7 +3903,7 @@ impl Sluice<'_> {
             }
             let n = landable(&cands, rules.batch);
             if n == 0 {
-                return Ok(false);
+                return Ok(Chose::Nothing);
             }
             if let Some(held) = held(&cands, n, rules.hold, now) {
                 for c in cands[..n]
@@ -3889,7 +3912,7 @@ impl Sluice<'_> {
                 {
                     line.sub_mut(c.newest()).held = Some(held.clone());
                 }
-                return Ok(false);
+                return Ok(Chose::Nothing);
             }
             let deepest = &cands[n - 1];
             // On a branch whose records any host may write, a landing reads
@@ -3917,34 +3940,36 @@ impl Sluice<'_> {
                         }
                     })
                     .collect();
+                let policy = format!("{}'s policy at {}", line.branch, base.short());
                 let mut unsigned = Vec::new();
                 for id in judged {
                     let c = line.candidate(id).expect("a chain's candidate");
-                    let missing = unsigned_checks(c, &results, rules);
+                    let missing = unsigned_checks(c, &results, rules, &policy);
                     if !missing.is_empty() {
                         unsigned.push((c.id.clone(), c.revision.clone(), missing));
                     }
                 }
                 if !unsigned.is_empty() {
-                    // Its runs stand as written; it is under test again,
-                    // open to claims, and a follow-up holds each check with
-                    // no counted pass behind it.
+                    // Its runs stand as written. Testing the same
+                    // combination again signs nothing new, so nothing runs
+                    // again: it reads failed for each check no signed
+                    // result bears out, with why, and its newest entry is
+                    // blamed for it
+                    // (`a-pass-no-signed-result-bears-out-blames-its-entry-once-with-why`).
                     for (id, combination, missing) in unsigned {
-                        let c = line.candidate_mut(&id).expect("a chain's candidate");
-                        c.state = CandidateState::Testing;
-                        c.passed_at = None;
                         line.log(
                             now,
                             Event::Unsigned {
-                                combination: combination.clone(),
+                                combination,
+                                checks: missing.iter().map(|f| f.task.clone()).collect(),
                             },
                         );
-                        self.follow_up(line, &id, &missing, now);
-                        self.seams
-                            .state
-                            .publish_candidate(&line.branch, &id, &combination)?;
+                        let c = line.candidate_mut(&id).expect("a chain's candidate");
+                        c.state = CandidateState::Failed;
+                        c.passed_at = None;
+                        c.failed.extend(missing);
                     }
-                    return Ok(false);
+                    return Ok(Chose::Unsigned);
                 }
             }
             let subject = self
@@ -4021,7 +4046,7 @@ impl Sluice<'_> {
                 covering,
                 refused: None,
             });
-            Ok(true)
+            Ok(Chose::Landing)
         }
     }
 
@@ -5435,6 +5460,7 @@ fn count_not_run(
                 not_run: Some(n.reason.clone()),
                 failed_by: Vec::new(),
                 unsigned: None,
+                unsigned_pass: None,
             })
             .collect(),
     )
@@ -5999,18 +6025,23 @@ impl Sluice<'_> {
 }
 
 /// The checks of `c` the signed results do not bear out, by the last run of
-/// each run and its follow-ups that read them passed, as `follow_up` takes
-/// them: a check passes only through a result a signer the gate trusts
-/// signed for this very combination, read as passing, a replay only through
-/// a trusted pass signed for its key on its system
-/// (`a-replay-counts-only-through-a-trusted-pass-for-its-key`); a tag,
-/// through every such result of its runs, of which there is one at least.
-/// Empty where they bear out every pass.
+/// each run and its follow-ups that read them passed, each as a failed
+/// check saying why under `unsigned_pass`: a check passes only through a
+/// result a signer the gate trusts signed for this very combination, read
+/// as passing, a replay only through a trusted pass signed for its key on
+/// its system (`a-replay-counts-only-through-a-trusted-pass-for-its-key`).
+/// A tag passes through each task its own runs named, as such a check, of
+/// which there is one at least: a result of a task they never named, from
+/// another test of the same combination, weighs nothing, as a task a check
+/// depends on that failed there and passed unnamed here. `policy` names
+/// the branch and the revision its gate was read at, `<branch>'s policy at
+/// <revision>`, for why. Empty where they bear out every pass.
 fn unsigned_checks(
     c: &Candidate,
     results: &[ResultLine],
     rules: &Rules,
-) -> Vec<(usize, Vec<String>, bool)> {
+    policy: &str,
+) -> Vec<FailedTask> {
     use crate::records::ResultKind;
     let trusted = |r: &ResultLine| {
         r.signer.as_deref().is_some_and(|s| {
@@ -6036,6 +6067,7 @@ fn unsigned_checks(
                 && proven(&r.task, &r.hash, r.system.as_deref())
         }
     };
+    let trust = rules.trust.join(", ");
     let mut unsigned = Vec::new();
     for root in (0..c.runs.len()).filter(|n| c.runs[*n].follows.is_none()) {
         let system = c.runs[root].system.clone();
@@ -6051,22 +6083,82 @@ fn unsigned_checks(
                 last.extend(e.outcomes.iter());
             }
         }
-        let mine: Vec<&ResultLine> = results
+        let on: Vec<&ResultLine> = results
             .iter()
-            .filter(|r| r.combination == c.revision && trusted(r))
+            .filter(|r| r.combination == c.revision)
             .filter(|r| system.is_none() || r.system == system)
             .collect();
-        let bears = |check: &str| match check.starts_with('#') {
-            true => !mine.is_empty() && mine.iter().all(|r| counted(r)),
-            false => mine.iter().any(|r| r.task == check && counted(r)),
+        // Why no signed result the gate counts bears out a task's pass;
+        // `None` where one does.
+        let task_why = |task: &str| -> Option<String> {
+            let of: Vec<&&ResultLine> = on.iter().filter(|r| r.task == task).collect();
+            let mine: Vec<&&ResultLine> = of.iter().copied().filter(|r| trusted(r)).collect();
+            if mine.iter().any(|r| counted(r)) {
+                return None;
+            }
+            Some(if mine.iter().any(|r| r.kind == ResultKind::Replayed) {
+                "its signed result on this combination is a replay that no pass a signer \
+                 it trusts signed for its key proves"
+                    .to_string()
+            } else if !mine.is_empty() {
+                "its signed result on this combination failed".to_string()
+            } else if !of.is_empty() {
+                let by: BTreeSet<&str> = of.iter().filter_map(|r| r.signer.as_deref()).collect();
+                let by: Vec<&str> = by.into_iter().collect();
+                format!(
+                    "its results on this combination are signed by {}, which {policy} \
+                     does not trust: it trusts {trust}",
+                    by.join(", ")
+                )
+            } else {
+                format!(
+                    "no result of it on this combination is signed by a signer {policy} \
+                     trusts ({trust})"
+                )
+            })
         };
-        let missing: Vec<String> = last
-            .into_iter()
-            .filter(|(check, o)| **o == CheckOutcome::Passed && !bears(check))
-            .map(|(check, _)| check.clone())
+        // A tag, through each task its runs named that passed.
+        let named: Vec<&String> = last
+            .iter()
+            .filter(|(check, o)| !check.starts_with('#') && ***o == CheckOutcome::Passed)
+            .map(|(check, _)| *check)
             .collect();
-        if !missing.is_empty() {
-            unsigned.push((cur, missing, false));
+        let why = |check: &str| -> Option<String> {
+            if !check.starts_with('#') {
+                return task_why(check);
+            }
+            if named.is_empty() {
+                return Some(match on.iter().any(|r| trusted(r)) {
+                    true => "its runs named no task of it".to_string(),
+                    false => format!(
+                        "no result of it on this combination is signed by a signer {policy} \
+                         trusts ({trust})"
+                    ),
+                });
+            }
+            let unborne: Vec<String> = named
+                .iter()
+                .filter_map(|t| task_why(t).map(|why| format!("{t}: {why}")))
+                .collect();
+            (!unborne.is_empty()).then(|| unborne.join("; "))
+        };
+        for (check, o) in &last {
+            if **o != CheckOutcome::Passed {
+                continue;
+            }
+            if let Some(why) = why(check) {
+                unsigned.push(FailedTask {
+                    task: (*check).clone(),
+                    hash: String::new(),
+                    log: None,
+                    flaky: None,
+                    system: system.clone(),
+                    not_run: None,
+                    failed_by: Vec::new(),
+                    unsigned: None,
+                    unsigned_pass: Some(why),
+                });
+            }
         }
     }
     unsigned
@@ -6217,6 +6309,114 @@ mod tests {
             follows,
             no_executor: false,
         }
+    }
+
+    /// `a-landing-reads-its-verdict-again-from-the-signed-runs`: a landing
+    /// reads each check by name through a counted result a trusted signer
+    /// signed for the combination, and a tag through each task its runs
+    /// named. Each check not borne out says why; a fail of a task no run
+    /// of it named, from another test of the combination, weighs nothing.
+    #[test]
+    fn a_landing_says_why_each_pass_is_not_signed() {
+        let policy = crate::policy::Policy::parse(
+            "[tests]\nrunner = \"fake\"\n\n[branches.\"bolt/*\"]\nrequired = [\"#gate\"]\n\
+             trust = [\"box\"]\nremote = \"origin\"\n\n[signers.box]\n\
+             ssh = \"box ssh-ed25519 AAAA\"\n\n[signers.other]\n\
+             ssh = \"other ssh-ed25519 AAAA\"\n",
+        )
+        .unwrap();
+        let rules = policy.rules_for("bolt/x").unwrap().unwrap().clone();
+        let passed = |checks: &[&str]| Ended {
+            at: "t".into(),
+            outcomes: checks
+                .iter()
+                .map(|c| (c.to_string(), CheckOutcome::Passed))
+                .collect(),
+            timed_out: false,
+            why: None,
+            untaken: false,
+        };
+        let checks = ["#gate", "a:test", "b:test", "c:test"];
+        let c = Candidate {
+            id: "c1".into(),
+            on: Rev::new("base"),
+            submissions: vec![1],
+            revision: Rev::new("combination"),
+            state: CandidateState::Passed,
+            runs: vec![run_ended(&["#gate"], passed(&checks), None)],
+            opened: None,
+            failed: Vec::new(),
+            run_logs: Vec::new(),
+            every_check: false,
+            ran: 3,
+            replayed: 0,
+            not_run_runs: 0,
+            passed_at: None,
+            carries: Vec::new(),
+        };
+        let line = |task: &str, outcome: Outcome, signer: &str| ResultLine {
+            schema: crate::records::RESULT_SCHEMA.into(),
+            at: "t".into(),
+            kind: ResultKind::Ran,
+            task: task.into(),
+            hash: format!("{task}-k"),
+            outcome,
+            host: Some("h".into()),
+            executor: None,
+            branch: "bolt/x".into(),
+            combination: Rev::new("combination"),
+            worktree: None,
+            system: None,
+            signer: Some(signer.into()),
+            took_ms: None,
+            attempts: None,
+        };
+        let results = vec![
+            line("a:test", Outcome::Pass, "box"),
+            line("b:test", Outcome::Fail, "box"),
+            line("c:test", Outcome::Pass, "other"),
+            // Another test of the same combination failed a task this
+            // one never named.
+            line("a:install", Outcome::Fail, "box"),
+        ];
+        let why: BTreeMap<String, String> =
+            unsigned_checks(&c, &results, &rules, "bolt/x's policy at base")
+                .into_iter()
+                .map(|f| (f.task, f.unsigned_pass.unwrap()))
+                .collect();
+        let failed = "its signed result on this combination failed";
+        let other = "its results on this combination are signed by other, which bolt/x's \
+                     policy at base does not trust: it trusts box";
+        assert_eq!(
+            why,
+            BTreeMap::from([
+                (
+                    "#gate".to_string(),
+                    format!("b:test: {failed}; c:test: {other}")
+                ),
+                ("b:test".to_string(), failed.to_string()),
+                ("c:test".to_string(), other.to_string()),
+            ])
+        );
+
+        // Signed passes of every task it named bear the tag out.
+        let results = vec![
+            line("a:test", Outcome::Pass, "box"),
+            line("b:test", Outcome::Pass, "box"),
+            line("c:test", Outcome::Pass, "box"),
+            line("a:install", Outcome::Fail, "box"),
+        ];
+        assert!(unsigned_checks(&c, &results, &rules, "p").is_empty());
+
+        // No signed result at all.
+        let why = unsigned_checks(&c, &[], &rules, "bolt/x's policy at base");
+        assert_eq!(why.len(), 4);
+        assert!(why.iter().all(|f| f.unsigned_pass.as_deref()
+            == Some(
+                "no result of it on this combination is signed by a signer bolt/x's \
+                     policy at base trusts (box)"
+            )
+            || f.task == "#gate"));
     }
 
     /// `sluices-runs-end-with-its-host-process@e814b716f3b1`: a lost run

@@ -704,6 +704,23 @@ record written by an older sluice has no `unsigned`:
 ]
 ```
 
+On a branch whose state is on its remote, a landing reads each passed
+test again from the signed results. A test whose pass no signed result
+the gate counts bears out is failed with no `hash`, and its
+`unsigned_pass` gives why, naming the branch's policy and the signers it
+trusts. sluice doesn't test that combination again for it. A record
+written by an older sluice has no `unsigned_pass`:
+
+```json
+"failed": [
+  { "task": "#gate",
+    "unsigned_pass": "no result of it on this combination is signed by a signer bolt/x's policy at 2e410b0 trusts (sessions)" }
+]
+```
+
+The log's `unsigned` line names that combination, and its `checks` the
+tests no signed result bears out.
+
 `after` lists submissions this one must land after. `attempt` counts how
 many times this worktree has submitted to this branch. `from.worktree`
 is the branch the work was submitted from; `from.path` is the worktree

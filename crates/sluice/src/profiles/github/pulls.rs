@@ -4274,6 +4274,7 @@ mod tests {
             not_run: None,
             failed_by: Vec::new(),
             unsigned: None,
+            unsigned_pass: None,
             log: None,
         }
     }

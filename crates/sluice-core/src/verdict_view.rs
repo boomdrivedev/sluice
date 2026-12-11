@@ -271,6 +271,7 @@ fn rows(sub: &Submission, combination: &Rev, results: &[ResultLine]) -> Vec<Row>
                 not_run: None,
                 failed_by: Vec::new(),
                 unsigned: failed.and_then(|f| f.unsigned.clone()),
+                unsigned_pass: failed.and_then(|f| f.unsigned_pass.clone()),
                 log: failed.and_then(|f| f.log.clone()),
             }
         })
@@ -311,6 +312,7 @@ fn rows(sub: &Submission, combination: &Rev, results: &[ResultLine]) -> Vec<Row>
             not_run: f.not_run.clone(),
             failed_by: f.failed_by.clone(),
             unsigned: f.unsigned.clone(),
+            unsigned_pass: f.unsigned_pass.clone(),
             log: f.log.clone(),
         });
     }

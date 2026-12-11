@@ -350,6 +350,11 @@ fn info(r: &Row, markdown: bool) -> String {
     if let Some(why) = &r.unsigned {
         parts.push(cell(&crate::words::key_not_borne_out(why)));
     }
+    // A check whose pass no signed result the gate counts bears out, with
+    // why, as `sluice wait` says it.
+    if let Some(why) = &r.unsigned_pass {
+        parts.push(cell(&crate::words::pass_not_signed(why)));
+    }
     // The tasks it depends on that failed it, each with a row of its own;
     // in a check's title, which GitHub shows as it is, unquoted.
     if !r.failed_by.is_empty() {
@@ -567,6 +572,7 @@ mod tests {
             not_run: None,
             failed_by: Vec::new(),
             unsigned: None,
+            unsigned_pass: None,
             log: None,
         }
     }
@@ -784,6 +790,29 @@ mod tests {
             posting.summary.contains("\nKey `a:test-key`.\n"),
             "{}",
             posting.summary
+        );
+    }
+
+    /// A check whose pass no signed result bears out is drawn missing,
+    /// saying why on the report's row.
+    #[test]
+    fn a_check_whose_pass_is_not_signed_says_why() {
+        let why = "no result of it on this combination is signed by a signer \
+                   main's policy at 2e410b0 trusts (sessions)";
+        let mut check = row("#gate", RowResult::Missing);
+        check.key = None;
+        check.host = None;
+        check.executor = None;
+        check.took_ms = None;
+        check.attempts = None;
+        check.unsigned_pass = Some(why.into());
+        let v = view(Standing::Blamed { timed_out: false }, vec![check]);
+        let s = with(None, |cx| report(&v, cx));
+        assert!(
+            s.contains(&format!(
+                "no signed result the gate counts bears out its pass: {why} |"
+            )),
+            "{s}"
         );
     }
 

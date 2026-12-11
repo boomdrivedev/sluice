@@ -5386,6 +5386,7 @@ fn report(
                 not_run,
                 flaky,
                 could_not,
+                unsigned,
             } = Failure::of(sub);
             if timed_out && cut.is_empty() {
                 writeln!(out, "timed out")?;
@@ -5454,6 +5455,15 @@ fn report(
             for f in &could_not {
                 let why = f.not_run.as_deref().unwrap_or_default();
                 writeln!(out, "  {}", words::could_not_run(&f.task, why))?;
+            }
+            // A pass no signed result bears out, and why.
+            if !unsigned.is_empty() {
+                let named: Vec<&str> = unsigned.iter().map(|f| f.task.as_str()).collect();
+                writeln!(out, "not signed: {}", named.join(", "))?;
+                for f in &unsigned {
+                    let why = f.unsigned_pass.as_deref().unwrap_or_default();
+                    writeln!(out, "  {}", words::unsigned_pass(&f.task, why))?;
+                }
             }
             writeln!(
                 out,
@@ -5683,6 +5693,10 @@ struct Failure<'a> {
     flaky: Vec<&'a str>,
     /// The checks the host could not run.
     could_not: Vec<&'a FailedTask>,
+    /// The checks whose passes no signed result the gate counts bears
+    /// out, each with why, which nothing runs again
+    /// (`a-landing-reads-its-verdict-again-from-the-signed-runs`).
+    unsigned: Vec<&'a FailedTask>,
 }
 
 impl<'a> Failure<'a> {
@@ -5694,7 +5708,9 @@ impl<'a> Failure<'a> {
             .filter(|f| !f.failed_by.is_empty())
             .collect();
         let timed_out = sub.result.as_deref() == Some("timed out");
-        let keyless = |f: &&FailedTask| f.hash.is_empty() && f.failed_by.is_empty();
+        let keyless = |f: &&FailedTask| {
+            f.hash.is_empty() && f.failed_by.is_empty() && f.unsigned_pass.is_none()
+        };
         let cut: Vec<&str> = sub
             .failed
             .iter()
@@ -5715,6 +5731,11 @@ impl<'a> Failure<'a> {
             .collect();
         let could_not: Vec<&FailedTask> =
             sub.failed.iter().filter(|f| f.not_run.is_some()).collect();
+        let unsigned: Vec<&FailedTask> = sub
+            .failed
+            .iter()
+            .filter(|f| f.unsigned_pass.is_some())
+            .collect();
         Failure {
             ran,
             failed_by,
@@ -5723,6 +5744,7 @@ impl<'a> Failure<'a> {
             not_run,
             flaky,
             could_not,
+            unsigned,
         }
     }
 }
@@ -5746,6 +5768,9 @@ fn ways_on(s: &Sluice<'_>, sub: &Submission, branch: &str) -> Result<Vec<String>
             }
             if f.timed_out {
                 ways.push(words::timed_out_way_on(mover, &f.cut));
+            }
+            if !f.unsigned.is_empty() {
+                ways.push(words::unsigned_way_on(mover));
             }
             if f.not_run.len() > f.could_not.len() || f.ran.len() > f.flaky.len() {
                 ways.push(words::fix_way_on(mover));

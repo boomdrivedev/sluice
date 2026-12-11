@@ -148,6 +148,25 @@ pub fn could_not_run_way_on(mover: Mover<'_>, tasks: &[&str]) -> String {
     )
 }
 
+/// The way on after a pass no signed result the gate counts bears out,
+/// for `mover`: sluice does not run the same combination again, which
+/// signs nothing new, and a host the gate trusts or a policy that trusts the
+/// host that ran it comes first
+/// (`a-pass-no-signed-result-bears-out-blames-its-entry-once-with-why`).
+pub fn unsigned_way_on(mover: Mover<'_>) -> String {
+    let again = match mover {
+        Mover::Agent(worktree) => format!("{} submits again", agent_in(worktree)),
+        Mover::ByName { branch, target } => {
+            format!("{} submits it again", submit_by_name(branch, target))
+        }
+    };
+    format!(
+        "sluice does not run the same combination again, which signs nothing new: \
+         once a host that signs as a signer the branch's policy trusts can run it, \
+         or the policy trusts the signer that ran it, {again}"
+    )
+}
+
 /// The way on after a conflict with what is ahead of it on `onto`, for
 /// `mover`. A fix to a branch submitted by name merges `onto` at `at`, the
 /// revision it was tested on, or the branch's where it was not tested; an
@@ -283,6 +302,18 @@ pub fn refusals_unread(why: &str) -> String {
 /// with the check profile's words for why.
 pub fn not_borne_out(task: &str, why: &str) -> String {
     format!("{task}: {}", key_not_borne_out(why))
+}
+
+/// A check whose pass no signed result the gate counts bears out, with
+/// why (`a-landing-reads-its-verdict-again-from-the-signed-runs`).
+pub fn unsigned_pass(task: &str, why: &str) -> String {
+    format!("{task}: {}", pass_not_signed(why))
+}
+
+/// Why a check's pass is not signed, as its row in a report says it beside
+/// the check's name.
+pub fn pass_not_signed(why: &str) -> String {
+    format!("no signed result the gate counts bears out its pass: {why}")
 }
 
 /// Why a check failed under its key, as its row in a report says it beside
@@ -423,6 +454,29 @@ mod tests {
             ),
             "a:test: the combination's tree does not bear its key out: \
              a:test: the manifest under its key does not hash to it"
+        );
+    }
+
+    /// A pass no signed result bears out is said with why, and its way on
+    /// says nothing runs it again and what comes first.
+    #[test]
+    fn an_unsigned_pass_is_said_with_why_and_its_way_on() {
+        assert_eq!(
+            unsigned_pass(
+                "#gate",
+                "no result of it on this combination is signed by a signer \
+                 bolt/x's policy at 2e410b0 trusts (sessions)"
+            ),
+            "#gate: no signed result the gate counts bears out its pass: no result of it \
+             on this combination is signed by a signer bolt/x's policy at 2e410b0 trusts \
+             (sessions)"
+        );
+        assert_eq!(
+            unsigned_way_on(Mover::Agent("unit/a")),
+            "sluice does not run the same combination again, which signs nothing new: \
+             once a host that signs as a signer the branch's policy trusts can run it, \
+             or the policy trusts the signer that ran it, the agent working in unit/a \
+             submits again"
         );
     }
 

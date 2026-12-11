@@ -772,6 +772,7 @@ mod tests {
                 },
                 Line::Unsigned {
                     combination: Rev::new(COMBINATION),
+                    checks: vec!["#gate".into()],
                 },
             ],
             &[(submission_file(4), document(4, "feature"))],

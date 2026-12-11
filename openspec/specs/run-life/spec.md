@@ -268,9 +268,10 @@ SHALL be written whichever instance leads (73, 77, 88).
 
 A run written `ended` or `closed` SHALL never be written otherwise by any
 reader, and a report that finds its run ended SHALL write nothing. Where
-a landing finds no signed result behind a passed run, the run SHALL
-stand, and the checks with none SHALL read as missing for the
-combination, which a follow-up run settles (78; rule core.22).
+a landing finds no signed result the gate counts behind a passed run, the
+run SHALL stand, and the combination SHALL read failed for the checks
+with none. sluice SHALL run nothing of the combination again for them
+(78; rule core.22).
 
 #### Scenario: A late report
 
@@ -283,12 +284,13 @@ combination, which a follow-up run settles (78; rule core.22).
 
 #### Scenario: A passed run with no signed result
 
-- **WHEN** a run of `main + #1` ended passed, and the landing reads no
-  signed result behind `cli:build`
-- **THEN** the run stays `ended` passed, a follow-up run holds
-  `cli:build`, and nothing lands until it passes
-  (`a_passed_run_with_no_signed_result_stands_and_is_followed_up` in
-  `crates/sluice-conformance/tests/run_life.rs`)
+- **WHEN** a run of `bolt/x + #1` is written ended passed, and the
+  landing reads no signed result behind `#gate`
+- **THEN** nothing lands, `#1` is blamed once with `#gate` failed and
+  why, the log's `unsigned` line names `#gate`, and no run of the
+  combination is opened or started again in the rounds that follow
+  (`an_unsigned_pass_ends_its_submission_once_with_why_and_runs_nothing_again`
+  in `crates/sluice-conformance/tests/unsigned_pass.rs`)
 
 ### Requirement: A status reads each run's state
 
