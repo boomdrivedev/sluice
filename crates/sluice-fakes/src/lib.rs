@@ -412,6 +412,9 @@ struct Inner {
     preview_fails: bool,
     /// Every release from now fails, with this.
     release_fails: Option<String>,
+    /// How long each release of a candidate's place takes, on the world's
+    /// clock.
+    release_takes: Span,
     /// The release of these places fails, each with what it says.
     place_release_fails: BTreeMap<String, String>,
     /// Every release asked of the place seam, by place, in order: what
@@ -2054,6 +2057,13 @@ impl World {
     /// succeed again.
     pub fn release_fails(&self, message: Option<&str>) {
         self.0.locked().release_fails = message.map(str::to_string);
+    }
+
+    /// Each release of a candidate's place from now takes `takes` on the
+    /// world's clock, as a release whose command ends what its checks
+    /// started takes its time.
+    pub fn release_takes(&self, takes: Span) {
+        self.0.locked().release_takes = takes;
     }
 
     /// Every removal of scratch no record names fails from now, saying
@@ -3861,6 +3871,11 @@ impl Checkout for FakeCheckout {
             "sluice released a session's place {name}"
         );
         World::probe(&mut self.0 .0.locked());
+        {
+            let mut inner = self.0 .0.locked();
+            let takes = inner.release_takes;
+            inner.now += takes;
+        }
         if self.0 .0.locked().places.contains_key(name) {
             self.attempt(name)?;
         }

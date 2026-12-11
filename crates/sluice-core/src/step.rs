@@ -44,7 +44,7 @@ use crate::records::{
     Tested, WayBack, HERE,
 };
 use crate::refused::Refusal;
-use crate::release::{ReleaseOutcome, Releasing};
+use crate::release::{ReleaseOutcome, Releasing, RELEASING_FOR};
 use crate::text::{beside_message, landing_message};
 use crate::{proof, start_failures, verdict, SignOfLife, Sluice, OUTPUT};
 
@@ -355,7 +355,14 @@ impl Sluice<'_> {
         // The lead shows its sign of life each round, as every claim
         // holder does.
         self.alive_on(branch)?;
-        info_span!("sluice.recover").in_scope(|| self.recover(branch, releases))?;
+        // A round whose time for releasing passed before it tried each
+        // place it left decides nothing: it claims no run while one stands
+        // (`a-host-claims-no-run-while-a-place-it-left-stands`), and the
+        // next round goes on releasing.
+        if info_span!("sluice.recover").in_scope(|| self.recover(branch, releases))? {
+            round.record("sluice.step", "releasing");
+            return Ok(Step::Stepped);
+        }
         let (unmet, parts) = match info_span!("sluice.decide").in_scope(|| self.decide(branch))? {
             Decided::Written(unmet, parts) => (unmet, parts),
             Decided::Contended => {
@@ -366,6 +373,7 @@ impl Sluice<'_> {
                 // Nothing new to start or land; an earlier round's outcomes
                 // are still pushed and its places released.
                 info_span!("sluice.perform").in_scope(|| {
+                    // What it leaves, the next round releases.
                     self.perform_releases(branch, releases)?;
                     self.perform_outbox(branch)
                 })?;
@@ -376,6 +384,7 @@ impl Sluice<'_> {
                 // The held landing pushes nothing; outcomes are still pushed
                 // and places released.
                 info_span!("sluice.perform").in_scope(|| {
+                    // What it leaves, the next round releases.
                     self.perform_releases(branch, releases)?;
                     self.perform_outbox(branch)
                 })?;
@@ -530,8 +539,9 @@ impl Sluice<'_> {
     /// stopped step started is written running from their own start, and
     /// one whose checkout it made is started in it
     /// ([`Sluice::perform_starts`]); nothing of a claimed run is released or
-    /// opened again.
-    fn recover(&self, branch: &str, releases: &mut Vec<ReleaseOutcome>) -> Result<()> {
+    /// opened again. Whether it left places to release for the next round,
+    /// its time for releasing spent, when nothing is started.
+    fn recover(&self, branch: &str, releases: &mut Vec<ReleaseOutcome>) -> Result<bool> {
         self.perform(branch, None, Parts::new(), releases)
     }
 
@@ -542,22 +552,31 @@ impl Sluice<'_> {
     /// `unmet`, where the round has it, is what it looked at of the host
     /// before its claims. `parts`, the room it holds for the runs it marked
     /// starting, is kept through its landing, releases and outcomes, and
-    /// handed to their starts.
+    /// handed to their starts. A round whose time for releasing passed
+    /// before it tried each place starts nothing, and gives the room back:
+    /// its runs claimed wait for the round that has tried them all
+    /// (`a-host-claims-no-run-while-a-place-it-left-stands`). Whether it
+    /// left places so.
     fn perform(
         &self,
         branch: &str,
         unmet: Option<&Unmet>,
         parts: Parts,
         releases: &mut Vec<ReleaseOutcome>,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         // An ended run's checkout is released, and the run closed, before
         // its combination's landing takes its record out of the branch's.
-        self.perform_closes(branch, releases)?;
-        self.perform_landing(branch)?;
-        self.perform_releases(branch, releases)?;
+        let closing = self.perform_closes(branch, releases)?;
+        if !closing {
+            self.perform_landing(branch)?;
+        }
+        let left = closing || self.perform_releases(branch, releases)?;
         self.perform_outbox(branch)?;
-        self.perform_starts(branch, unmet, parts, releases)?;
-        self.perform_dispatches(branch)
+        if !left {
+            self.perform_starts(branch, unmet, parts, releases)?;
+        }
+        self.perform_dispatches(branch)?;
+        Ok(left)
     }
 
     /// Release the places of candidates whose verdict was read or that were
@@ -571,9 +590,14 @@ impl Sluice<'_> {
     /// this host made for the branch that no claim of its own holds, so the
     /// lead releases what it left as every other instance does, after a
     /// landing left unfinished is settled and before the round claims
-    /// ([`Sluice::release_left`]).
-    fn perform_releases(&self, branch: &str, releases: &mut Vec<ReleaseOutcome>) -> Result<()> {
-        self.perform_closes(branch, releases)?;
+    /// ([`Sluice::left_places`]). They are released together, in one write
+    /// of the records, for the round's time for releasing at most
+    /// ([`Sluice::release_all`]). Whether places were left for the next
+    /// round.
+    fn perform_releases(&self, branch: &str, releases: &mut Vec<ReleaseOutcome>) -> Result<bool> {
+        if self.perform_closes(branch, releases)? {
+            return Ok(true);
+        }
         let line = self.read_line(branch)?;
         let doc = &line.doc;
         let elsewhere = |f: &crate::records::FailedRelease| {
@@ -584,31 +608,64 @@ impl Sluice<'_> {
             .iter()
             .filter(|f| f.stopped && !elsewhere(f) && self.held_gone(&f.place))
             .map(|f| &f.place);
+        let mut places = Vec::new();
+        let mut listed = BTreeSet::new();
         for place in doc.release.iter().chain(gone_since) {
             let passed_over = releases.iter().any(|o| o.place == *place)
                 || doc.failed_releases.iter().any(|f| {
                     f.place == *place && ((f.stopped && !self.held_gone(place)) || elsewhere(f))
                 });
-            if passed_over {
-                continue;
-            }
-            let outcome = self.release_made(branch, place)?;
-            if outcome.how != Releasing::Released {
-                releases.push(outcome);
+            if !passed_over && listed.insert(place.clone()) {
+                places.push(place.clone());
             }
         }
-        self.release_left(&line, releases)
+        for place in self.left_places(&line, releases)? {
+            if listed.insert(place.clone()) {
+                places.push(place);
+            }
+        }
+        self.release_all(branch, &places, releases)
+    }
+
+    /// Release `places` on `branch`, in order, for the round's time for
+    /// releasing at most ([`RELEASING_FOR`]), and write what became of
+    /// those tried in one write of the branch's records; each not plainly
+    /// released goes into `releases`. Whether any was left untried, for
+    /// the next round.
+    fn release_all(
+        &self,
+        branch: &str,
+        places: &[String],
+        releases: &mut Vec<ReleaseOutcome>,
+    ) -> Result<bool> {
+        if places.is_empty() {
+            return Ok(false);
+        }
+        let tries = self.try_releases(places, Some(RELEASING_FOR));
+        let outcomes = match tries.tried.is_empty() {
+            true => Vec::new(),
+            false => self.write_releases(branch, &tries.tried, |_, _| {})?,
+        };
+        if let Some(stopped) = tries.stopped {
+            return Err(stopped);
+        }
+        releases.extend(
+            outcomes
+                .into_iter()
+                .filter(|o| o.how != Releasing::Released),
+        );
+        Ok(tries.left)
     }
 
     /// On every round of this host, the lead's and any other's, before it
     /// claims: each place it made for the branch of `line`, the branch's
     /// records as the round read them, that no claim of its own holds, its
     /// candidate's verdict read, the candidate obsolete or the claim
-    /// lapsed, is released. A place whose release stopped is held and
+    /// lapsed, is to be released. A place whose release stopped is held and
     /// passed over while its working copy is there, as is a place tried
     /// already this round: a held place bars no claim
     /// (`a-host-claims-no-run-while-a-place-it-left-stands`).
-    fn release_left(&self, line: &Line, releases: &mut Vec<ReleaseOutcome>) -> Result<()> {
+    fn left_places(&self, line: &Line, releases: &[ReleaseOutcome]) -> Result<Vec<String>> {
         let branch = &line.branch;
         let held: BTreeSet<&str> = line
             .doc
@@ -619,6 +676,7 @@ impl Sluice<'_> {
             .filter_map(|r| r.place.as_deref())
             .collect();
         let prefix = format!("sluice/try/{branch}/");
+        let mut places = Vec::new();
         for p in self.seams.checkout.made()? {
             if !p.starts_with(&prefix) || held.contains(p.as_str()) {
                 continue;
@@ -631,12 +689,9 @@ impl Sluice<'_> {
             if (stopped && !self.held_gone(&p)) || releases.iter().any(|o| o.place == p) {
                 continue;
             }
-            let outcome = self.release_made(branch, &p)?;
-            if outcome.how != Releasing::Released {
-                releases.push(outcome);
-            }
+            places.push(p);
         }
-        Ok(())
+        Ok(places)
     }
 
     /// Whether the working copy of the held place `place` is gone, so it is
@@ -1665,8 +1720,12 @@ impl Sluice<'_> {
     /// closed with no release command run, and an ended run that made none
     /// is closed as it is. A release that fails, or that is held, leaves its
     /// run ended, tried by the rounds after as any release is; one tried
-    /// already this round, in `releases`, is passed over.
-    fn perform_closes(&self, branch: &str, releases: &mut Vec<ReleaseOutcome>) -> Result<()> {
+    /// already this round, in `releases`, is passed over. The checkouts are
+    /// released for the round's time for releasing at most, and what became
+    /// of them and every run closed is one write of the records; a run whose
+    /// checkout was left untried stays ended for the next round. Whether any
+    /// was left so.
+    fn perform_closes(&self, branch: &str, releases: &mut Vec<ReleaseOutcome>) -> Result<bool> {
         let line = self.read_line(branch)?;
         let ended: Vec<(String, usize, Option<String>)> = line
             .doc
@@ -1682,9 +1741,12 @@ impl Sluice<'_> {
             })
             .collect();
         if ended.is_empty() {
-            return Ok(());
+            return Ok(false);
         }
         let made = self.seams.checkout.made()?;
+        // Each run to close, and the checkouts to free before theirs close.
+        let mut closing = Vec::new();
+        let mut places = Vec::new();
         for (cand, i, place) in ended {
             if let Some(p) = &place {
                 let tried = releases.iter().any(|o| o.place == *p);
@@ -1697,19 +1759,42 @@ impl Sluice<'_> {
                     continue;
                 }
                 if made.contains(p) {
-                    let outcome = self.release_made(branch, p)?;
-                    let freed = outcome.how.freed();
-                    if outcome.how != Releasing::Released {
-                        releases.push(outcome);
-                    }
-                    if !freed {
-                        continue;
-                    }
+                    places.push(p.clone());
                 }
             }
-            self.write_closed(branch, &cand, i, place.as_deref())?;
+            closing.push((cand, i, place));
         }
-        Ok(())
+        let tries = self.try_releases(&places, Some(RELEASING_FOR));
+        // A run closes once its checkout is freed, and at once where it
+        // made none the place profile lists; one whose checkout was left
+        // untried, or failed, stays ended.
+        let closes = |place: &Option<String>, outcomes: &[ReleaseOutcome]| match place {
+            Some(p) if made.contains(p) => outcomes.iter().any(|o| o.place == *p && o.how.freed()),
+            _ => true,
+        };
+        let writes = !tries.tried.is_empty() || closing.iter().any(|(_, _, p)| closes(p, &[]));
+        let outcomes = match writes {
+            false => Vec::new(),
+            true => {
+                let now = self.now();
+                self.write_releases(branch, &tries.tried, |l, outcomes| {
+                    for (cand, i, place) in &closing {
+                        if closes(place, outcomes) {
+                            self.close(l, cand, *i, place.as_deref(), &now);
+                        }
+                    }
+                })?
+            }
+        };
+        if let Some(stopped) = tries.stopped {
+            return Err(stopped);
+        }
+        releases.extend(
+            outcomes
+                .into_iter()
+                .filter(|o| o.how != Releasing::Released),
+        );
+        Ok(tries.left)
     }
 
     /// Run `i` of candidate `cand`, ended with its checkout `place`
@@ -1718,33 +1803,38 @@ impl Sluice<'_> {
     fn write_closed(&self, branch: &str, cand: &str, i: usize, place: Option<&str>) -> Result<()> {
         self.update(branch, |l| {
             let now = self.now();
-            let Some(x) = l.candidate_mut(cand) else {
-                return Ok(());
-            };
-            let combination = x.revision.clone();
-            let Some(xr) = x.runs.get_mut(i) else {
-                return Ok(());
-            };
-            // Only under this host's own claim.
-            if xr.state != RunState::Ended || xr.place.as_deref() != place || !self.mine(xr) {
-                return Ok(());
-            }
-            xr.state = RunState::Closed;
-            xr.closed = Some(now.clone());
-            let system = xr.system.clone();
-            if let Some(p) = place {
-                l.doc.release.retain(|q| q != p);
-            }
-            l.log(
-                &now,
-                Event::Closed {
-                    combination,
-                    system,
-                    run: i,
-                },
-            );
+            self.close(l, cand, i, place, &now);
             Ok(())
         })
+    }
+
+    /// [`Sluice::write_closed`]'s change of `l`, at `now`.
+    fn close(&self, l: &mut Line, cand: &str, i: usize, place: Option<&str>, now: &str) {
+        let Some(x) = l.candidate_mut(cand) else {
+            return;
+        };
+        let combination = x.revision.clone();
+        let Some(xr) = x.runs.get_mut(i) else {
+            return;
+        };
+        // Only under this host's own claim.
+        if xr.state != RunState::Ended || xr.place.as_deref() != place || !self.mine(xr) {
+            return;
+        }
+        xr.state = RunState::Closed;
+        xr.closed = Some(now.to_string());
+        let system = xr.system.clone();
+        if let Some(p) = place {
+            l.doc.release.retain(|q| q != p);
+        }
+        l.log(
+            now,
+            Event::Closed {
+                combination,
+                system,
+                run: i,
+            },
+        );
     }
 
     /// Run `i` of candidate `c`, decided into `place`, whose tests could not
@@ -2311,8 +2401,9 @@ impl Sluice<'_> {
 
     /// Drop every combination under test that holds a withdrawn submission,
     /// whoever withdrew it, from `line` as read: obsolete, it is open to no
-    /// claim, and the places of this host's runs of it are listed to
-    /// release, which ends each run before anything is started or claimed.
+    /// claim, and the places of this host's runs of it not yet closed are
+    /// listed to release, which ends each run before anything is started or
+    /// claimed.
     /// None of its runs is read, finished or not. A combination whose
     /// entries ahead landed holds no withdrawn submission, and stands.
     /// Another host's run of it is that host's to end.
@@ -2336,16 +2427,14 @@ impl Sluice<'_> {
         if obsolete.is_empty() {
             return Ok(());
         }
+        // Only the places its runs still hold: a closed run's place was
+        // released as the run closed, and listing it again releases it
+        // again, a write for each run the combination ever had.
         let mut release = Vec::new();
         line.doc.candidates.retain(|c| {
             let keep = !obsolete.contains(&c.id);
             if !keep {
-                release.extend(
-                    c.runs
-                        .iter()
-                        .filter(|r| self.mine(r))
-                        .filter_map(|r| r.place.clone()),
-                );
+                release.extend(self.unclosed(c));
             }
             keep
         });
@@ -4954,14 +5043,16 @@ impl Sluice<'_> {
 
     /// What an instance that does not keep `branch` does for it: shows it
     /// is alive, releases the places it made that no claim of its own
-    /// holds ([`Sluice::release_left`], as the lead does too), reports its
+    /// holds ([`Sluice::left_places`], as the lead does too), reports its
     /// runs that ended, and claims open runs it may take, earliest first,
     /// up to its bound, then starts them. It claims once each place it
     /// left has been released, gone or held, whatever their releases did:
     /// a held place bars no claim, and keeps its ports and disk beside the
     /// places the claims are run in
-    /// (`a-host-claims-no-run-while-a-place-it-left-stands`). Only a
-    /// failure to write the records stops its claims for the round.
+    /// (`a-host-claims-no-run-while-a-place-it-left-stands`). A round whose
+    /// time for releasing passed before it tried each claims nothing, and
+    /// the next goes on releasing. Only a failure to write the records
+    /// stops its claims for the round.
     fn execute(&self, branch: &str, releases: &mut Vec<ReleaseOutcome>) -> Result<()> {
         let Some(tip) = self.seams.branch.read(branch)? else {
             return Ok(());
@@ -4988,7 +5079,8 @@ impl Sluice<'_> {
             }
         }
 
-        self.release_left(&line, releases)?;
+        let places = self.left_places(&line, releases)?;
+        let left = self.release_all(branch, &places, releases)?;
 
         // This host's runs that ended, reported while its claim holds.
         let mine: Vec<(Candidate, usize)> = line
@@ -5085,7 +5177,13 @@ impl Sluice<'_> {
             }
         }
         // This host's ended runs released, then closed.
-        self.perform_closes(branch, releases)?;
+        let left = self.perform_closes(branch, releases)? || left;
+        // Its time for releasing passed before it tried each place it left:
+        // it claims and starts nothing until a round has tried them all
+        // (`a-host-claims-no-run-while-a-place-it-left-stands`).
+        if left {
+            return Ok(());
+        }
 
         // Claims, earliest first (`runs-are-claimed-earliest-first`), up to
         // this host's bound, of candidates fetched from the remote, whatever
@@ -7402,5 +7500,205 @@ mod tests {
         assert!(stands.state.under_test());
         assert_eq!(Some(&stands.on), line.doc.base.as_ref());
         assert!(!result_read(&s, &last.revision));
+    }
+
+    /// Six submissions under test on `main`, each changing its own
+    /// project, every run held: each combination of the chain under test
+    /// on this host, in a place of its own.
+    fn six_under_test(f: &Fakes) {
+        let mut files = vec![(
+            POLICY_PATH.to_string(),
+            "[branches.main]\nrequired = [\"#gate\"]\nparallel = 6\n".to_string(),
+        )];
+        for n in 0..6 {
+            files.push((format!("p{n}/lib"), "1".to_string()));
+        }
+        let files: Vec<(&str, &str)> = files
+            .iter()
+            .map(|(p, c)| (p.as_str(), c.as_str()))
+            .collect();
+        let tip = f.world.init("main", &files);
+        for n in 0..6 {
+            f.world.task(&format!("p{n}:test"), &format!("p{n}/"));
+            let head = f.world.work(&tip, &[(&format!("p{n}/lib"), Some("2"))]);
+            f.world.session(&format!("unit/{n}"), "agent", &head);
+        }
+        f.world.hold_runs(true);
+    }
+
+    /// The places of this host's runs not yet closed, as the records hold
+    /// them.
+    fn open_places(s: &Sluice<'_>) -> BTreeSet<String> {
+        let line = s.read_line("main").unwrap();
+        line.doc
+            .candidates
+            .iter()
+            .flat_map(|c| &c.runs)
+            .filter(|r| r.state != RunState::Closed)
+            .filter_map(|r| r.place.clone())
+            .collect()
+    }
+
+    /// Each place the branch's log says was released, in order.
+    fn released_in_log(s: &Sluice<'_>) -> Vec<String> {
+        Line::read_log(&s.seams.state.read("main").unwrap())
+            .unwrap()
+            .into_iter()
+            .filter_map(|l| match l.event {
+                Event::Released { place, .. } => Some(place),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// A combination tested again and again holds a closed run, its place
+    /// released as the run closed, for each time it was tested. Withdrawn,
+    /// only the place its run under way still holds is released, and the
+    /// round that drops it writes the records a bounded number of times,
+    /// however many runs it had (atlas-kit's bolt, 2026-12-11: one
+    /// combination run 605 times, whose withdrawal released each place
+    /// again, a push of the records for each).
+    #[test]
+    fn a_withdrawal_releases_only_the_places_its_runs_still_hold() {
+        let f = Fakes::new();
+        let tip = f
+            .world
+            .init("main", &[(POLICY_PATH, POLICY), ("a/lib", "1")]);
+        f.world.task("a:test", "a/");
+        let head = f.world.work(&tip, &[("a/lib", Some("2"))]);
+        f.world.session("unit/a", "agent", &head);
+        f.world.hold_runs(true);
+        let s = sluice(&f);
+        let one = submit(&s, "unit/a");
+        s.step("main").unwrap();
+        let tested = holding(&s.read_line("main").unwrap(), &[one]).expect("#1 under test");
+        let live = tested.runs[0].place.clone().expect("its run's place");
+        // Forty runs of it before, each closed and its place released, as
+        // the records of a combination tested forty times hold them.
+        let lock = s.seams.state.lock("main").unwrap().expect("the lock");
+        s.update("main", |l| {
+            let c = l.candidate_mut(&tested.id).expect("the combination");
+            let mut closed = c.runs[0].clone();
+            closed.state = RunState::Closed;
+            closed.run = None;
+            for n in 100..140 {
+                closed.place = Some(format!("sluice/try/main/{n}"));
+                c.runs.push(closed.clone());
+            }
+            Ok(())
+        })
+        .unwrap();
+        drop(lock);
+        let before = (f.world.version("main"), released_in_log(&s).len());
+
+        s.withdraw(one, &Requester::Operator).unwrap().unwrap();
+        s.step("main").unwrap();
+        let writes = f.world.version("main") - before.0;
+        assert_eq!(f.world.released_places(), std::slice::from_ref(&live));
+        assert_eq!(released_in_log(&s)[before.1..], [live]);
+        assert_eq!(f.world.live_runs(), 0, "#1's run is ended");
+        assert!(s.read_line("main").unwrap().doc.release.is_empty());
+        assert_eq!(
+            writes, 3,
+            "the withdrawal, the round's decision and its release"
+        );
+    }
+
+    /// A withdrawal that leaves many places releases them in one write of
+    /// the branch's records: withdrawing the first of six submissions under
+    /// test makes every combination of the chain obsolete, and the round's
+    /// release of their six places, listed by its decision, is one write.
+    #[test]
+    fn a_withdrawals_places_are_released_in_one_write() {
+        let f = Fakes::new();
+        six_under_test(&f);
+        let s = sluice(&f);
+        let ids: Vec<u64> = (0..6).map(|n| submit(&s, &format!("unit/{n}"))).collect();
+        s.step("main").unwrap();
+        let places = open_places(&s);
+        assert_eq!(places.len(), 6, "{places:?}");
+        s.withdraw(ids[0], &Requester::Operator).unwrap().unwrap();
+
+        // The round's decision, then its releases, under the branch's lock
+        // as a round's are.
+        let lock = s.seams.state.lock("main").unwrap().expect("the lock");
+        let Decided::Written(..) = s.decide("main").unwrap() else {
+            panic!("the round's decision is written");
+        };
+        let listed: BTreeSet<String> = s
+            .read_line("main")
+            .unwrap()
+            .doc
+            .release
+            .into_iter()
+            .collect();
+        assert_eq!(listed, places);
+        let before = f.world.version("main");
+        let mut releases = Vec::new();
+        let _ = s.perform_releases("main", &mut releases).unwrap();
+        drop(lock);
+        assert!(releases.is_empty(), "{releases:?}");
+        assert_eq!(f.world.version("main"), before + 1, "one write");
+        let released: BTreeSet<String> = f.world.released_places().into_iter().collect();
+        assert_eq!(released, places);
+        assert!(s.read_line("main").unwrap().doc.release.is_empty());
+        assert_eq!(released_in_log(&s).len(), 6);
+    }
+
+    /// A round tries places' releases for `RELEASING_FOR` at most: with
+    /// each release taking four seconds, the round after a withdrawal that
+    /// left six places releases some, writes them, and ends, so the host
+    /// answers its other asks; it starts no run while a place it left
+    /// stands (`a-host-claims-no-run-while-a-place-it-left-stands`), and
+    /// the rounds after it release the rest, then start the chain formed
+    /// again without the withdrawn submission.
+    #[test]
+    fn a_round_releases_for_its_time_and_the_next_goes_on() {
+        let f = Fakes::new();
+        six_under_test(&f);
+        // The world's clock, which each release moves on.
+        struct World<'a>(&'a sluice_fakes::World);
+        impl Clock for World<'_> {
+            fn now(&self) -> chrono::DateTime<Utc> {
+                self.0.now()
+            }
+        }
+        let clock = World(&f.world);
+        let s = Sluice::new(sluice(&f).seams, &clock);
+        let ids: Vec<u64> = (0..6).map(|n| submit(&s, &format!("unit/{n}"))).collect();
+        s.step("main").unwrap();
+        let places = open_places(&s);
+        assert_eq!(places.len(), 6, "{places:?}");
+        let started = f.world.started().len();
+        f.world.release_takes(chrono::Duration::seconds(4));
+        s.withdraw(ids[0], &Requester::Operator).unwrap().unwrap();
+
+        s.step("main").unwrap();
+        let released = f.world.released_places();
+        assert!(
+            !released.is_empty() && released.len() < 6,
+            "released {released:?} in one round"
+        );
+        let listed = s.read_line("main").unwrap().doc.release;
+        assert_eq!(listed.len(), 6 - released.len(), "{listed:?}");
+        assert_eq!(f.world.started().len(), started, "a run started");
+
+        let mut rounds = 1;
+        while f.world.released_places().len() < 6 {
+            assert_eq!(f.world.started().len(), started, "a run started");
+            s.step("main").unwrap();
+            rounds += 1;
+            assert!(rounds <= 6, "six places in {rounds} rounds");
+        }
+        let released: BTreeSet<String> = f.world.released_places().into_iter().collect();
+        assert_eq!(released, places);
+        assert!(s.read_line("main").unwrap().doc.release.is_empty());
+        s.step("main").unwrap();
+        assert_eq!(
+            f.world.started().len(),
+            started + 5,
+            "the chain without #{} started",
+            ids[0]
+        );
     }
 }
