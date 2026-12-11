@@ -500,6 +500,53 @@ pub fn a_resubmission_withdraws_the_earlier_submission_which_stays_readable(h: &
     assert_eq!(h.sub(third).state, State::Landed);
 }
 
+/// A submit asked again at the head its place's live entry holds, queued
+/// or under test, gives that entry back and writes nothing: the entry keeps
+/// its number, its attempt and its run.
+pub fn a_submit_asked_again_at_its_entrys_head_gives_that_entry_back(h: &impl Rig) {
+    h.hangs("a:test");
+    h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+    let first = h.try_submit("unit/a", &[], 0).unwrap();
+    assert!(!first.already_submitted);
+    let queued = h.files();
+    let again = h.try_submit("unit/a", &[], 0).unwrap();
+    assert_eq!(again.id, first.id, "{again:?}");
+    assert!(again.already_submitted, "{again:?}");
+    assert!(again.withdrew.is_empty(), "{again:?}");
+    assert_eq!(again.ahead, first.ahead);
+    assert_eq!(h.files(), queued, "a submit asked again wrote nothing");
+
+    h.step();
+    let combination = under_test(h, first.id);
+    let testing = h.files();
+    let again = h.try_submit("unit/a", &[], 0).unwrap();
+    assert_eq!((again.id, again.already_submitted), (first.id, true));
+    assert_eq!(h.files(), testing, "a submit asked again wrote nothing");
+    let sub = h.sub(first.id);
+    assert_eq!(sub.state, State::Testing);
+    assert_eq!(sub.attempt, 1);
+    assert_eq!(under_test(h, first.id), combination);
+    let subs = h.sluice().status(BRANCH).unwrap().submissions.len();
+    assert_eq!(subs, 1, "one submission");
+}
+
+/// A head whose entry was blamed is submitted anew at the same head: the
+/// new submission withdraws the blamed one, and is tested.
+pub fn a_blamed_head_submitted_again_is_a_new_submission(h: &impl Rig) {
+    h.fails_with("a:test", "a/lib", "broken");
+    h.work("unit/a", "agent-a", &[("a/lib", Some("broken"))]);
+    let first = h.submit("unit/a");
+    h.settle();
+    assert_eq!(h.sub(first).state, State::Failed);
+
+    let again = h.try_submit("unit/a", &[], 0).unwrap();
+    assert_ne!(again.id, first);
+    assert!(!again.already_submitted, "{again:?}");
+    assert_eq!(again.withdrew, vec![first]);
+    assert_eq!(h.sub(again.id).head, h.sub(first).head);
+    assert_eq!(h.sub(again.id).attempt, 2);
+}
+
 /// A submission whose work the branch took by a landing not its own, as
 /// another queue of the branch lands it, and then moved on past, is landed
 /// as the commit that landed it, logged as found so and delivered as any

@@ -15,6 +15,20 @@ fn a_submission_names_its_after_priority_and_submitter_and_does_nothing_more() {
     );
 }
 
+/// satisfies: `a-submit-at-its-live-entrys-head-gives-that-entry-back`,
+/// `a-new-submission-from-a-place-withdraws-its-earlier-entry`
+#[test]
+fn a_submit_asked_again_at_its_entrys_head_gives_that_entry_back() {
+    shared::a_submit_asked_again_at_its_entrys_head_gives_that_entry_back(&Harness::bolt());
+}
+
+/// satisfies: `a-submit-at-its-live-entrys-head-gives-that-entry-back`,
+/// `sluice-never-bounds-how-often-a-session-submits-again`
+#[test]
+fn a_blamed_head_submitted_again_is_a_new_submission() {
+    shared::a_blamed_head_submitted_again_is_a_new_submission(&Harness::bolt());
+}
+
 /// satisfies: `a-head-is-submitted-only-from-a-place-that-holds-only-its-commits`
 #[test]
 fn a_place_holding_more_than_its_commits_is_refused_and_named() {

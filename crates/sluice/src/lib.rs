@@ -3640,6 +3640,11 @@ fn submit(
         if !accepted.warnings.is_empty() {
             doc["warnings"] = serde_json::json!(accepted.warnings);
         }
+        // A head submitted already is its live entry, given back
+        // (`a-submit-at-its-live-entrys-head-gives-that-entry-back`).
+        if accepted.already_submitted {
+            doc["already_submitted"] = true.into();
+        }
         writeln!(out, "{}", crate::json::line(&with_copy(doc, copy)?))?;
         return Ok(Submitted::Done(0));
     }
@@ -3651,6 +3656,9 @@ fn submit(
             SubmitHead::Branch(b) => format!(" from {b}"),
         };
         writeln!(out, "submission {id} to {}{from} · {ahead}", req.branch)?;
+        if accepted.already_submitted {
+            writeln!(out, "{}", ALREADY_SUBMITTED)?;
+        }
         if let Some(copy) = copy {
             writeln!(out, "{}", copy_differs_line(copy))?;
         }
@@ -3687,6 +3695,11 @@ fn submit(
         queued: true,
     })
 }
+
+/// What a submit says of a head submitted already, whose live entry it
+/// gives back (`a-submit-at-its-live-entrys-head-gives-that-entry-back`).
+const ALREADY_SUBMITTED: &str =
+    "this head was submitted already: this is its submission, and nothing new was queued";
 
 /// What a submission was queued behind, as a submit says it, each named
 /// by `name`.
@@ -3752,6 +3765,9 @@ fn submit_group(
                 if !a.warnings.is_empty() {
                     doc["warnings"] = serde_json::json!(a.warnings);
                 }
+                if a.already_submitted {
+                    doc["already_submitted"] = true.into();
+                }
                 with_copy(doc, a.copy.as_ref())
             })
             .collect::<Result<_>>()?;
@@ -3766,6 +3782,9 @@ fn submit_group(
         for (w, a) in &items {
             let ahead = queued_ahead(&a.ahead, |i| format!("#{i}"));
             writeln!(out, "submission {} to {branch} from {w} · {ahead}", a.id)?;
+            if a.already_submitted {
+                writeln!(out, "{}", ALREADY_SUBMITTED)?;
+            }
             if let Some(copy) = &a.copy {
                 writeln!(out, "{}", copy_differs_line(copy))?;
             }

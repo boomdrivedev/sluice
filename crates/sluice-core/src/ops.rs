@@ -105,6 +105,10 @@ pub struct Accepted {
     /// The worktree's head, this host's copy of a branch sluice lands on,
     /// where it differs from the remote's revision submitted.
     pub copy: Option<CopyDiffers>,
+    /// The head was submitted already: this is its place's live entry,
+    /// given back, and the submit wrote nothing
+    /// (`a-submit-at-its-live-entrys-head-gives-that-entry-back`).
+    pub already_submitted: bool,
 }
 
 /// The head a session submits, and how the worktree's head differs from it.
@@ -564,6 +568,55 @@ impl Sluice<'_> {
         })
     }
 
+    /// The live entries that a submit of `submitted`, the heads of
+    /// `sessions`, to `branch` gives back: for each head, the entry that the
+    /// same submitter, its place, agent and session, made on the branch at
+    /// that head, which is neither blamed, conflicting, landed nor
+    /// withdrawn; for several heads, the entries of one act and
+    /// that act's alone. None where a head has no such entry, which is then
+    /// submitted as any head is
+    /// (`a-submit-at-its-live-entrys-head-gives-that-entry-back`).
+    fn given_back(
+        &self,
+        branch: &str,
+        sessions: &[Session],
+        submitted: &[SubmittedHead],
+    ) -> Result<Option<Vec<Accepted>>> {
+        let line = self.read_line(branch)?;
+        let mut live = Vec::new();
+        for (session, head) in sessions.iter().zip(submitted) {
+            let found = line
+                .subs
+                .values()
+                .find(|s| s.from == session.from && s.head == head.head && !s.state.is_out());
+            match found {
+                Some(s) => live.push((s, head)),
+                None => return Ok(None),
+            }
+        }
+        if live.len() > 1 {
+            let act = live[0].0.act;
+            let held = line.subs.values().filter(|s| act.is_some() && s.act == act);
+            if act.is_none() || live.iter().any(|(s, _)| s.act != act) || held.count() != live.len()
+            {
+                return Ok(None);
+            }
+        }
+        let chain = line.order(line.doc.base.as_ref(), true).chain;
+        Ok(Some(
+            live.into_iter()
+                .map(|(s, head)| Accepted {
+                    id: s.id,
+                    ahead: order::ahead_of(s.id, &chain, |i| line.subs.get(&i)),
+                    withdrew: Vec::new(),
+                    warnings: Vec::new(),
+                    copy: head.copy.clone(),
+                    already_submitted: true,
+                })
+                .collect(),
+        ))
+    }
+
     /// Admit a head to a branch's queue, and nothing more: a group of one.
     pub fn submit(&self, req: &SubmitRequest) -> Result<Result<Accepted, SubmitRefusal>> {
         let group = GroupRequest {
@@ -690,6 +743,13 @@ impl Sluice<'_> {
             })
             .collect::<Result<Vec<_>>>()?;
         let sessions: Vec<Session> = sessions.into_iter().map(|(_, s, _)| s).collect();
+        // A submit asked again at the heads its places' live entries hold
+        // is the first submit delivered twice: those entries are given
+        // back, and nothing is written
+        // (`a-submit-at-its-live-entrys-head-gives-that-entry-back`).
+        if let Some(given) = self.given_back(&req.branch, &sessions, &submitted)? {
+            return Ok(Ok(given));
+        }
         // Every head is fetchable by every host before any is submitted
         // (`a-head-and-a-candidate-are-fetchable-by-every-host-that-can-act-on-them`).
         for s in &submitted {
@@ -1955,6 +2015,7 @@ fn admit(
         withdrew,
         warnings: Vec::new(),
         copy: submitted.copy.clone(),
+        already_submitted: false,
     }
 }
 
