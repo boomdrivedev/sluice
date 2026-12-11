@@ -113,7 +113,10 @@ in
       agent = agentOf daemon;
       line = "/bin/wait4path /nix/store && if ! [ -x /run/current-system/sw/bin/sluice ]; then echo 'sluice daemon: waiting for /run/current-system/sw/bin/sluice, which a switch puts in place'; until [ -x /run/current-system/sw/bin/sluice ]; do sleep 1; done; fi && exec /run/current-system/sw/bin/sluice daemon";
       path = agent.EnvironmentVariables.PATH or "";
-      handOver = "/run/current-system/sw/bin/sluice hand-over || true";
+      handOver = ''sudo --user=alice -- /usr/bin/env HOME=/Users/alice PATH=${path} "$systemConfig/sw/bin/sluice" hand-over || true'';
+      formerHandOver = "/run/current-system/sw/bin/sluice hand-over";
+      # The whole activation before the hand-over's line.
+      beforeHandOver = lib.head (lib.splitString handOver (scriptOf daemon));
     in
     t.expect (t.failures daemon == [ ]) "the system fails: ${toString (t.failures daemon)}"
     ++ t.expect (
@@ -127,6 +130,10 @@ in
     ++ t.expect (agent.KeepAlive == true) "the agent is not kept alive"
     ++ t.expect (agent.AbandonProcessGroup == false) "a stop does not end the agent's process group"
     ++ t.expect (lib.hasInfix handOver (activationOf daemon)) "the activation runs no `${handOver}`: ${activationOf daemon}"
+    ++ t.expect (
+      !lib.hasInfix formerHandOver (activationOf daemon)
+    ) "the activation runs `${formerHandOver}`, the former system's: ${activationOf daemon}"
+    ++ t.expect (lib.hasInfix "\nsystemConfig=" beforeHandOver) "nix-darwin's activation sets no systemConfig= before the hand-over's line: ${scriptOf daemon}"
     ++ t.expect (
       !lib.hasInfix "hand-over" (activationOf base)
     ) "the activation asks a hand-over with the daemon off: ${activationOf base}"
@@ -158,12 +165,14 @@ in
   # it.
   "The daemon with no package" =
     let
+      handOver = " sluice hand-over || true";
       line = "/bin/wait4path /nix/store && if ! command -v sluice >/dev/null; then echo 'sluice daemon: waiting for sluice on the PATH'; until command -v sluice >/dev/null; do sleep 1; done; fi && exec sluice daemon";
     in
     t.expect (t.failures daemonNone == [ ]) "the system fails: ${toString (t.failures daemonNone)}"
     ++ t.expect (
       lib.last (agentOf daemonNone).ProgramArguments == line
-    ) "the agent's line is ${lib.last (agentOf daemonNone).ProgramArguments}, not ${line}";
+    ) "the agent's line is ${lib.last (agentOf daemonNone).ProgramArguments}, not ${line}"
+    ++ t.expect (lib.hasInfix handOver (activationOf daemonNone)) "the activation runs no `${handOver}`: ${activationOf daemonNone}";
 
   # The module installs the daemon's service only with the daemon on.
   "Only the daemon's service" =
