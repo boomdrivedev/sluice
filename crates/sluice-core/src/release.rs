@@ -14,6 +14,18 @@
 //! once, from its scratch directory, and is freed whatever that did; it is
 //! never tried again
 //! (`a-place-whose-working-copy-is-gone-is-released-once-and-freed`).
+//!
+//! The places a round releases together are tried first, each by the
+//! checkout seam, and what became of all of them is then written to the
+//! branch's records in one write, so a withdrawal that leaves many places
+//! is one write of its branch's records, not one for each place. A round
+//! tries places for [`RELEASING_FOR`] at most: the places it did not try
+//! wait in its records, or among this host's places, for the next round,
+//! so a long release never keeps the repository's other asks waiting for
+//! the round, and the host starts and claims no run until it has tried
+//! each (`a-host-claims-no-run-while-a-place-it-left-stands`).
+
+use std::time::Duration;
 
 use anyhow::Result;
 
@@ -21,6 +33,12 @@ use crate::line::Line;
 use crate::records::{Event, FailedRelease};
 use crate::step::RELEASE_RETRIES;
 use crate::Sluice;
+
+/// How long a round goes on trying places' releases in one go, from its
+/// first: once it has passed, the round tries no further place, writes
+/// what it tried, and leaves the rest for its next round. The first place
+/// is always tried, so each round frees at least one.
+pub const RELEASING_FOR: Duration = Duration::from_secs(10);
 
 /// What became of a combination's checkout that was released, as the
 /// round or `sluice release` that released it reports it.
@@ -57,6 +75,21 @@ impl Releasing {
     }
 }
 
+/// A place whose release the checkout seam tried, and how it was freed or
+/// what failed, before the branch's records say so.
+pub(crate) type Tried = (String, std::result::Result<Releasing, String>);
+
+/// The releases of places tried in one go, none of them written yet.
+pub(crate) struct Tries {
+    /// Each place tried, in order.
+    pub tried: Vec<Tried>,
+    /// Places were left untried: the round's time for releasing passed.
+    pub left: bool,
+    /// The process stopped part way through a place's release, which is
+    /// read as nothing: no failed try of it is written.
+    pub stopped: Option<anyhow::Error>,
+}
+
 /// What `released` says was accepted of a place whose release never
 /// failed: the operator's word is the ruling.
 const NEVER_FAILED: &str = "no release had failed";
@@ -65,6 +98,85 @@ const NEVER_FAILED: &str = "no release had failed";
 fn forget(l: &mut Line, place: &str) {
     l.doc.release.retain(|p| p != place);
     l.doc.failed_releases.retain(|f| f.place != place);
+}
+
+/// A place released, freed or accepted leaves the branch's lists, and the
+/// log says how.
+fn freed(l: &mut Line, place: &str, how: &Releasing, now: &str) {
+    let event = match how {
+        Releasing::Gone { ran, failed } => Event::Gone {
+            place: place.into(),
+            worktree: None,
+            ran: *ran,
+            failed: failed.clone(),
+        },
+        Releasing::Accepted(failed) => Event::Released {
+            place: place.into(),
+            worktree: None,
+            accepted: Some(failed.clone().unwrap_or_else(|| NEVER_FAILED.into())),
+        },
+        _ => Event::Released {
+            place: place.into(),
+            worktree: None,
+            accepted: None,
+        },
+    };
+    forget(l, place);
+    l.log(now, event);
+}
+
+/// One more failed try of `place`'s release, with what failed; held once
+/// its tries pass `retries`, and then no longer listed to release.
+fn failed_try(
+    l: &mut Line,
+    place: &str,
+    failed: &str,
+    (retries, host): &(u32, Option<String>),
+    now: &str,
+) -> Releasing {
+    let i = match l.doc.failed_releases.iter().position(|f| f.place == place) {
+        Some(i) => i,
+        None => {
+            l.doc.failed_releases.push(FailedRelease {
+                place: place.into(),
+                failed: String::new(),
+                tries: 0,
+                at: now.into(),
+                stopped: false,
+                host: host.clone(),
+            });
+            l.doc.failed_releases.len() - 1
+        }
+    };
+    let f = &mut l.doc.failed_releases[i];
+    f.tries += 1;
+    f.failed = failed.into();
+    f.at = now.into();
+    f.stopped |= f.tries > *retries;
+    let (tries, held) = (f.tries, f.stopped);
+    if held {
+        l.doc.release.retain(|p| p != place);
+    }
+    l.log(
+        now,
+        Event::ReleaseFailed {
+            place: place.into(),
+            failed: failed.into(),
+            tries,
+            held,
+        },
+    );
+    match held {
+        true => Releasing::Held {
+            failed: failed.into(),
+            tries,
+        },
+        false => Releasing::Failed {
+            failed: failed.into(),
+            tries,
+            of: retries.saturating_add(1),
+        },
+    }
 }
 
 impl Sluice<'_> {
@@ -99,28 +211,105 @@ impl Sluice<'_> {
     /// branch's `release_retries` it leaves `release` and is held. Only a
     /// failure to write the records is an error.
     pub fn release_made(&self, branch: &str, place: &str) -> Result<ReleaseOutcome> {
+        let tries = self.try_releases(&[place.to_string()], None);
+        if let Some(e) = tries.stopped {
+            return Err(e);
+        }
+        let mut outcomes = self.write_releases(branch, &tries.tried, |_, _| {})?;
+        Ok(outcomes.pop().expect("the one place tried"))
+    }
+
+    /// Try the release of each of `places`, in order, by the checkout seam,
+    /// writing nothing: a checkout whose working copy is gone has its
+    /// stored release run once, and any other its release. Given `budget`,
+    /// once that long has passed since the first was tried, no further one
+    /// is tried, and the rest are left. A process that stops part way
+    /// through a release ends the tries there.
+    pub(crate) fn try_releases(&self, places: &[String], budget: Option<Duration>) -> Tries {
+        // The clock is read only where a place after the first could be
+        // left.
+        let until = budget
+            .filter(|_| places.len() > 1)
+            .and_then(|b| chrono::TimeDelta::from_std(b).ok())
+            .map(|b| self.clock.now() + b);
+        let mut tries = Tries {
+            tried: Vec::new(),
+            left: false,
+            stopped: None,
+        };
+        for place in places {
+            if !tries.tried.is_empty() && until.is_some_and(|u| self.clock.now() >= u) {
+                tries.left = true;
+                break;
+            }
+            match self.try_release(place) {
+                Ok(how) => tries.tried.push((place.clone(), Ok(how))),
+                // A process that stopped part way through the release reads
+                // nothing of it, and writes no failed try.
+                Err(e) if sluice_seams::stopped(&e) => {
+                    tries.stopped = Some(e);
+                    break;
+                }
+                Err(e) => tries.tried.push((place.clone(), Err(format!("{e:#}")))),
+            }
+        }
+        tries
+    }
+
+    /// The release of `place` by the checkout seam: run once from what it
+    /// holds for the place where its working copy is gone, else run.
+    fn try_release(&self, place: &str) -> Result<Releasing> {
         let checkout = self.seams.checkout;
-        let tried = checkout.gone(place).and_then(|gone| match gone {
+        match checkout.gone(place)? {
             true => checkout.release_gone(place).map(|g| Releasing::Gone {
                 ran: g.ran,
                 failed: g.failed,
             }),
             false => checkout.release(place).map(|()| Releasing::Released),
-        });
-        let how = match tried {
-            Ok(how) => {
-                self.forget_released(branch, place, &how)?;
-                how
-            }
-            // A process that stopped part way through the release reads
-            // nothing of it, and writes no failed try.
-            Err(e) if sluice_seams::stopped(&e) => return Err(e),
-            Err(e) => self.failed_release(branch, place, &format!("{e:#}"))?,
+        }
+    }
+
+    /// Write what became of each place `tried` in one write of `branch`'s
+    /// records, under the branch's lock, with whatever `also` writes beside
+    /// them, given what each came to. Each place freed leaves the branch's
+    /// lists, logged `released`, `gone` or accepted; each that failed counts
+    /// a try, logged `release_failed`, and is held once its tries pass the
+    /// branch's `release_retries`. What each came to, in order.
+    pub(crate) fn write_releases(
+        &self,
+        branch: &str,
+        tried: &[Tried],
+        mut also: impl FnMut(&mut Line, &[ReleaseOutcome]),
+    ) -> Result<Vec<ReleaseOutcome>> {
+        let rules = match tried.iter().any(|(_, how)| how.is_err()) {
+            true => self.release_rules(branch),
+            false => (RELEASE_RETRIES, None),
         };
-        Ok(ReleaseOutcome {
-            branch: branch.into(),
-            place: place.into(),
-            how,
+        // The write's time, asked of the clock only where a place was tried.
+        let now = match tried.is_empty() {
+            true => String::new(),
+            false => self.now(),
+        };
+        self.update(branch, |l| {
+            let outcomes: Vec<ReleaseOutcome> = tried
+                .iter()
+                .map(|(place, how)| {
+                    let how = match how {
+                        Ok(how) => {
+                            freed(l, place, how, &now);
+                            how.clone()
+                        }
+                        Err(failed) => failed_try(l, place, failed, &rules, &now),
+                    };
+                    ReleaseOutcome {
+                        branch: branch.into(),
+                        place: place.clone(),
+                        how,
+                    }
+                })
+                .collect();
+            also(l, &outcomes);
+            Ok(outcomes)
         })
     }
 
@@ -150,17 +339,11 @@ impl Sluice<'_> {
             return self.release_made(branch, place).map(Some);
         }
         let how = match self.seams.checkout.free(place) {
-            Ok(()) => Releasing::Accepted(failure),
-            Err(e) => self.failed_release(branch, place, &format!("{e:#}"))?,
+            Ok(()) => Ok(Releasing::Accepted(failure)),
+            Err(e) => Err(format!("{e:#}")),
         };
-        if how.freed() {
-            self.forget_released(branch, place, &how)?;
-        }
-        Ok(Some(ReleaseOutcome {
-            branch: branch.into(),
-            place: place.into(),
-            how,
-        }))
+        let mut outcomes = self.write_releases(branch, &[(place.into(), how)], |_, _| {})?;
+        Ok(outcomes.pop())
     }
 
     /// Log in `branch`'s records that `place` was freed at the operator's
@@ -184,87 +367,6 @@ impl Sluice<'_> {
         self.update(branch, |l| {
             l.log(&now, event.clone());
             Ok(())
-        })
-    }
-
-    /// A place released, freed or accepted leaves the branch's lists, and
-    /// the log says how.
-    fn forget_released(&self, branch: &str, place: &str, how: &Releasing) -> Result<()> {
-        let now = self.now();
-        let event = match how {
-            Releasing::Gone { ran, failed } => Event::Gone {
-                place: place.into(),
-                worktree: None,
-                ran: *ran,
-                failed: failed.clone(),
-            },
-            Releasing::Accepted(failed) => Event::Released {
-                place: place.into(),
-                worktree: None,
-                accepted: Some(failed.clone().unwrap_or_else(|| NEVER_FAILED.into())),
-            },
-            _ => Event::Released {
-                place: place.into(),
-                worktree: None,
-                accepted: None,
-            },
-        };
-        self.update(branch, |l| {
-            forget(l, place);
-            l.log(&now, event.clone());
-            Ok(())
-        })
-    }
-
-    /// One more failed try of `place`'s release, with what failed; held
-    /// once its tries pass the branch's `release_retries`.
-    fn failed_release(&self, branch: &str, place: &str, failed: &str) -> Result<Releasing> {
-        let (retries, host) = self.release_rules(branch);
-        let now = self.now();
-        self.update(branch, |l| {
-            let i = match l.doc.failed_releases.iter().position(|f| f.place == place) {
-                Some(i) => i,
-                None => {
-                    l.doc.failed_releases.push(FailedRelease {
-                        place: place.into(),
-                        failed: String::new(),
-                        tries: 0,
-                        at: now.clone(),
-                        stopped: false,
-                        host: host.clone(),
-                    });
-                    l.doc.failed_releases.len() - 1
-                }
-            };
-            let f = &mut l.doc.failed_releases[i];
-            f.tries += 1;
-            f.failed = failed.into();
-            f.at = now.clone();
-            f.stopped |= f.tries > retries;
-            let (tries, held) = (f.tries, f.stopped);
-            if held {
-                l.doc.release.retain(|p| p != place);
-            }
-            l.log(
-                &now,
-                Event::ReleaseFailed {
-                    place: place.into(),
-                    failed: failed.into(),
-                    tries,
-                    held,
-                },
-            );
-            Ok(match held {
-                true => Releasing::Held {
-                    failed: failed.into(),
-                    tries,
-                },
-                false => Releasing::Failed {
-                    failed: failed.into(),
-                    tries,
-                    of: retries.saturating_add(1),
-                },
-            })
         })
     }
 }

@@ -4348,4 +4348,150 @@ mod tests {
             assert!(fakes.seen.looks(&repo).iter().all(|asks| !asks));
         });
     }
+
+    /// A repository's worker whose passes are the core's rounds of `main`
+    /// over the fakes `f`, on their clock: work is in play while the branch
+    /// has any; each pass marks `moved`.
+    struct Rounds {
+        f: Arc<sluice_fakes::Fakes>,
+        moved: Moved,
+    }
+
+    impl Rounds {
+        fn sluice(&self) -> Sluice<'_> {
+            Sluice::new(self.f.seams(), &self.f.clock)
+        }
+    }
+
+    impl Worker for Rounds {
+        fn in_play(&mut self) -> bool {
+            self.sluice().in_play("main").unwrap_or(true)
+        }
+
+        fn pass(
+            &mut self,
+            _: bool,
+            _: Option<chrono::DateTime<chrono::Utc>>,
+            _: Duration,
+        ) -> Result<Report, String> {
+            let s = self.sluice();
+            let round = s.round("main").map_err(|e| format!("{e:#}"));
+            self.moved.mark();
+            round?;
+            Ok(Report {
+                in_play: s.in_play("main").unwrap_or(true),
+                ..Report::default()
+            })
+        }
+
+        fn step(&mut self, _: &str) -> (Result<serde_json::Value, String>, bool) {
+            (Ok(serde_json::Value::Null), self.in_play())
+        }
+
+        fn gone(&mut self) -> bool {
+            false
+        }
+    }
+
+    /// Six submissions under test on the fakes' `main`, each changing a
+    /// project of its own, every run held: each combination of the chain
+    /// under test in a place of its own. Their numbers.
+    fn six_under_test(f: &sluice_fakes::Fakes) -> Vec<u64> {
+        use sluice_core::ops::{SubmitHead, SubmitRequest};
+        let mut files = vec![(
+            sluice_core::policy::POLICY_PATH.to_string(),
+            "[branches.main]\nrequired = [\"#gate\"]\nparallel = 6\n".to_string(),
+        )];
+        files.extend((0..6).map(|n| (format!("p{n}/lib"), "1".to_string())));
+        let files: Vec<(&str, &str)> = files
+            .iter()
+            .map(|(p, c)| (p.as_str(), c.as_str()))
+            .collect();
+        let tip = f.world.init("main", &files);
+        f.world.hold_runs(true);
+        let s = Sluice::new(f.seams(), &f.clock);
+        let ids = (0..6)
+            .map(|n| {
+                f.world.task(&format!("p{n}:test"), &format!("p{n}/"));
+                let head = f.world.work(&tip, &[(&format!("p{n}/lib"), Some("2"))]);
+                f.world.session(&format!("unit/{n}"), "agent", &head);
+                let asked = SubmitRequest {
+                    head: SubmitHead::Worktree(format!("unit/{n}")),
+                    branch: "main".into(),
+                    after: Vec::new(),
+                    priority: 0,
+                    subject: None,
+                    trace: None,
+                    drive: None,
+                };
+                s.submit(&asked).unwrap().unwrap().id
+            })
+            .collect();
+        s.step("main").unwrap();
+        assert_eq!(f.world.live_places().len(), 6, "six places under test");
+        ids
+    }
+
+    /// A status read after a withdrawal that left many places is answered
+    /// while their release runs: each release takes four seconds, and the
+    /// round that takes the withdrawal in releases for its time and ends,
+    /// so the read waits for that round alone and is answered with the
+    /// release still under way; the repository's next passes release the
+    /// rest. A round that released every place before it ended kept each
+    /// read waiting for the whole release (atlas-kit's host, 2026-12-11:
+    /// 605 places, reads unanswered for half a minute, submits lost).
+    #[test]
+    fn a_status_read_is_answered_while_a_withdrawals_places_are_released() {
+        kit::run(crate::kit_setup(), |kit| async move {
+            let f = Arc::new(sluice_fakes::Fakes::new());
+            let ids = six_under_test(&f);
+            let places = f.world.live_places();
+            f.world.release_takes(chrono::Duration::seconds(4));
+            Sluice::new(f.seams(), &f.clock)
+                .withdraw(ids[0], &sluice_core::Requester::Operator)
+                .unwrap()
+                .unwrap();
+            let moved = Moved::default();
+            let bind: Bind = {
+                let (f, moved) = (f.clone(), moved.clone());
+                Arc::new(move |_: &Path| {
+                    Ok(Box::new(Rounds {
+                        f: f.clone(),
+                        moved: moved.clone(),
+                    }) as Box<dyn Worker>)
+                })
+            };
+            let look: InPlay = Arc::new(|_: &Path, _: bool| Looked {
+                in_play: true,
+                ..Looked::default()
+            });
+            let tasks = Tasks::new(bind, look, kit.tasks());
+            let repo = PathBuf::from("/host/withdrawn.git");
+            // The withdrawal as `sluice host` makes a change: the repository
+            // told of it, and passed at once.
+            let task = tasks.handle(&repo);
+            tasks.told(&repo);
+            task.wake();
+            let read = tasks
+                .kept(&repo, super::super::READ_TICK, super::super::read_for())
+                .await;
+            assert!(read.current, "{read:?}");
+            let released = f.world.released_places().len();
+            assert!(
+                (1..6).contains(&released),
+                "{released} of the six places released when the read was answered"
+            );
+            // What the read answers from: the round took the withdrawal in,
+            // and tests the five behind it with no combination holding it.
+            let status = Sluice::new(f.seams(), &f.clock).status("main").unwrap();
+            assert_eq!(status.chain, ids[1..], "{status:?}");
+            let mut passes = 0;
+            while f.world.released_places().len() < 6 {
+                task.pass(None).await.expect("a pass");
+                passes += 1;
+                assert!(passes < 6, "six places released in {passes} more passes");
+            }
+            assert_eq!(f.world.released_places(), places);
+        });
+    }
 }
