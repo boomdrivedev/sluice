@@ -1915,6 +1915,11 @@ pub struct Row {
     /// keeps them under `unsigned`; `None` for any other row.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unsigned: Option<String>,
+    /// For a check whose pass no signed result the gate counts bears out,
+    /// why, as its record keeps it under `unsigned_pass`; `None` for any
+    /// other row.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unsigned_pass: Option<String>,
     /// Where what it printed is kept.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub log: Option<String>,

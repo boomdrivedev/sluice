@@ -5046,6 +5046,96 @@ fn wait_names_the_task_a_check_was_failed_by() {
     );
 }
 
+/// `a-landing-reads-its-verdict-again-from-the-signed-runs`: `sluice wait`
+/// for a submission blamed for a pass no signed result bears out names the
+/// check not signed and why, naming the branch's policy, and says that
+/// sluice does not run the same combination again, with the way on.
+#[test]
+fn wait_says_why_a_pass_is_not_signed_and_what_to_do() {
+    use sluice_core::records::{CandidateState, CheckOutcome, Ended, RunState};
+    let f = Fakes::new();
+    f.world.init(
+        BRANCH,
+        &[
+            (
+                POLICY_PATH,
+                "[tests]\nrunner = \"fake\"\n\n[branches.\"bolt/*\"]\nrequired = [\"#gate\"]\n\
+                 trust = [\"box\"]\nremote = \"origin\"\n\
+                 \n[signers.box]\nssh = \"box ssh-ed25519 AAAA\"\n",
+            ),
+            ("a/lib", "a1"),
+        ],
+    );
+    f.world.task("a:test", "a/");
+    f.world.be_host("a");
+    f.world.signs_as("box");
+    f.world.hold_runs(true);
+    work(&f, "unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+    let (code, out) = sluice(&f, &["submit", BRANCH, "--worktree", "unit/a", "--no-wait"]);
+    assert_eq!(code, 0, "{out}");
+    pool_lead(&f).step(BRANCH).unwrap();
+    // A host that can write the state writes the run ended passed, with no
+    // signed result behind it.
+    let state = f.sluice().seams().state;
+    let mut line = sluice_core::line::Line::load(BRANCH, state.read(BRANCH).unwrap()).unwrap();
+    for c in &mut line.doc.candidates {
+        c.state = CandidateState::Passed;
+        for r in &mut c.runs {
+            r.state = RunState::Ended;
+            r.ended = Some(Ended {
+                at: "2026-11-16T09:00:00Z".into(),
+                outcomes: r
+                    .checks
+                    .iter()
+                    .map(|c| (c.clone(), CheckOutcome::Passed))
+                    .collect(),
+                timed_out: false,
+                why: None,
+                untaken: false,
+            });
+            r.place = None;
+            r.run = None;
+        }
+    }
+    {
+        let _g = state.lock(BRANCH).unwrap().unwrap();
+        assert!(matches!(
+            state.write(BRANCH, line.version, line.changes()).unwrap(),
+            sluice_seams::Written::Written(_)
+        ));
+    }
+    f.world.complete_all();
+    pool_lead(&f).step(BRANCH).unwrap();
+    let (code, out) = sluice(&f, &["wait", "1"]);
+    assert_eq!(code, FAILED, "{out}");
+    let lines = outcome(&out);
+    let at = lines
+        .iter()
+        .position(|l| *l == "not signed: #gate")
+        .unwrap_or_else(|| panic!("{out}"));
+    let tip = f.world.tip(BRANCH);
+    assert_eq!(
+        lines[at + 1],
+        format!(
+            "  #gate: no signed result the gate counts bears out its pass: no result of it on \
+             this combination is signed by a signer {BRANCH}'s policy at {} trusts (box)",
+            tip.short()
+        ),
+        "{out}"
+    );
+    assert!(!out.contains("not run:"), "{out}");
+    assert_eq!(
+        lines.last(),
+        Some(
+            &"sluice does not run the same combination again, which signs nothing new: \
+              once a host that signs as a signer the branch's policy trusts can run it, \
+              or the policy trusts the signer that ran it, the agent working in unit/a \
+              submits again"
+        ),
+        "{out}"
+    );
+}
+
 /// `a-task-that-failed-a-check-fails-it-under-its-own-key`:
 /// `sluice wait --json` and `sluice status --json` give the record's
 /// `failed` as it is: the task that ran and failed with a non-empty `hash`
