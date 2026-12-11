@@ -4,7 +4,9 @@
 # the trees of Cargo.lock's git sources from SLUICE_GIT_TREES, its JSON of
 # theirs (nix/git-trees.nix). Each case is a list of what fails, empty
 # where it holds, so one failing case never stops the rest. A check's
-# result is one line for each failure, `nix: <case>: <what>`.
+# result is one line for each failure, `nix: <case>: <what>`. The agent's
+# line on nix-darwin, with the module's package and with none, is given too,
+# for nix/tests/agent.sh to run.
 let
   t = import ./lib.nix {
     paths = builtins.fromJSON (builtins.getEnv "SLUICE_FLAKE_INPUTS");
@@ -14,6 +16,7 @@ let
     concatLists
     concatMap
     concatStringsSep
+    last
     mapAttrsToList
     ;
 
@@ -26,6 +29,18 @@ let
         file: concatLists (mapAttrsToList (case: map (what: "nix: ${case}: ${what}")) (import file t))
       ) files
     );
+
+  # The line the daemon's agent runs by /bin/sh -c, with the daemon on and
+  # the services.sluice options `sluice`.
+  agentLineOf =
+    sluice:
+    last
+      (t.darwinSystem {
+        services.sluice = {
+          daemon.enable = true;
+        }
+        // sluice;
+      }).config.launchd.user.agents.sluice.serviceConfig.ProgramArguments;
 in
 {
   typecheck = lines [ ./typecheck.nix ];
@@ -36,4 +51,6 @@ in
     ./version.nix
     ./package.nix
   ];
+  agentLine = agentLineOf { };
+  agentLineWithNoPackage = agentLineOf { package = null; };
 }

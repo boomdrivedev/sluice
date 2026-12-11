@@ -207,7 +207,7 @@ Under `network = "denied"` or `"localhost"`, the run's command gets
 `PROTO_OFFLINE=1`, so moon and the tools proto runs don't look up names
 to find out whether they're offline. Under the moon runner the sandbox
 also lets the run write moon's task archives, the checkout's
-`.moon/cache/outputs`, wherever a link there leads.
+`.moon/cache/outputs`, wherever a link there points.
 
 Some executors cannot hold every limit: the open executor holds no `memory`
 limit and cannot keep a run off the network, and the sandbox on macOS
@@ -764,10 +764,14 @@ sluice needs none, unless you turn the daemon on.
 the same user, for a machine that runs queues for other hosts and runs
 no sluice command itself. On nix-darwin it's a launchd agent of the
 primary user, and what it says before it holds the host goes to
-`~/Library/Logs/sluice-daemon.log`. On NixOS it's a systemd user unit of
+`~/Library/Logs/sluice-daemon.log`. The agent waits until the switch has
+put sluice in place, which a Mac's first switch does last, and says so
+once in that log. On NixOS it's a systemd user unit of
 `services.sluice.user`, who lingers, so it runs from boot with no one
-logged in. A new package restarts it. It's off unless you set it, and
-nothing needs it. A host that moves sluice's state folder with
+logged in. A switch to a new package doesn't restart it: the daemon
+starts afresh as the new sluice and keeps its tests, as
+[`sluice hand-over`](/sluice/reference/commands/#sluice-hand-over) has it
+do. It's off unless you set it, and nothing needs it. A host that moves sluice's state folder with
 `XDG_STATE_HOME` in its users' shells gives the service the same
 variable, in `launchd.user.agents.sluice.serviceConfig.EnvironmentVariables`
 or `systemd.user.services.sluice.environment`, so the daemon and the
