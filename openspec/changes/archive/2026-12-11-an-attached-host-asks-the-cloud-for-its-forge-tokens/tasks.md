@@ -16,5 +16,5 @@ and the claims its task names.
 ## 2. The site and Boom
 
 - [x] 2.1 `site/src/content/docs/reference/configuration.md` says, under `[forge]`, that an attached host with no `[forge]` pushes as the cloud's app, how sluice asks for its tokens, that a `[forge]` wins, and how a repository the cloud gives no token for fails. Proved by hand with `vale site/src/content/docs/reference/configuration.md`, with no warning beyond main's.
-- [x] 2.2 The decision `an-attached-host-with-no-forge-table-pushes-as-the-clouds-app` is proposed to Boom for sluice's forge, and a new version of `only-sluices-identity-moves-a-branch-on-its-remote` names it as its cause. Proved by `boom show <name>` for each.
+- [x] 2.2 The decision `an-attached-host-with-no-forge-table-pushes-as-the-clouds-app@74ebfca8e6e8` is proposed to Boom for sluice's forge, and a new version of `only-sluices-identity-moves-a-branch-on-its-remote`, `@f23921c54a20`, names it as its cause, so one accept of the decision accepts both. Proved by `boom show <name>` for each.
 - [x] 2.3 The change's specs validate as they would archive. Proved by `openspec validate an-attached-host-asks-the-cloud-for-its-forge-tokens --strict`.

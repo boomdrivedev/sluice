@@ -7,10 +7,7 @@ The host's config SHALL accept a `[forge]` table with `app_id` and one
 of two ways to the app's token: `key`, the path of the app's private key
 on the host, or `credential`, a command that gives the token (record
 0108). A key file readable by anyone but its owner SHALL be refused with
-a message naming the file and the mode it needs. A host with no
-`[forge]` that an account's `host.toml` attaches to a drive SHALL push
-as the cloud's app; a host with no `[forge]` attached to no drive SHALL
-push with its own git credentials.
+a message naming the file and the mode it needs.
 
 #### Scenario: A key others can read
 - **WHEN** `key` names a file with mode `0644`
