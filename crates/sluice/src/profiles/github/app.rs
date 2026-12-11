@@ -13,6 +13,14 @@
 //! bindings read the repository, and one got while another call waits on it
 //! is the one that call takes.
 //!
+//! On a host attached to the cloud whose settings name no `[forge]`, the
+//! token for a repository is the cloud's, minted from the cloud's own app
+//! and asked by a request the host's key signs ([`super::cloud`]), held as
+//! a bought one is. The host holds no key and no id of that app: its bot is
+//! read with the token, as under a command, and its id once from GitHub
+//! with the token ([`App::github_id`]), where a call needs to tell the
+//! app's own check runs from others'.
+//!
 //! Where the host names a credential command in place of the app's key, the
 //! token for a repository is the command's, asked as git asks a credential
 //! helper ([`CredentialCommand`]), held as a bought one is until five
@@ -67,6 +75,7 @@ pub use sluice_forge::Repo;
 #[cfg(test)]
 use super::client::Answerer;
 use super::client::{Budget, Client, Transport};
+use super::cloud::Cloud;
 use super::kept::{self, Allowance, Bot, Kept, Pause};
 use crate::identity::{Asked, Author, CredentialCommand};
 use crate::instance::{Forge, Source};
@@ -155,14 +164,23 @@ fn locked<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// How the app comes by a token for a repository: minted with its key, or
-/// given by the host's credential command.
+/// How the app comes by a token for a repository: minted with its key,
+/// given by the host's credential command, or minted by the cloud the host
+/// is attached to.
 enum Mint {
     Key(EncodingKey),
     /// The host's credential command, run through the child call that
     /// what builds the app gives.
     Command(CredentialCommand, crate::programs::Programs),
+    /// The cloud of the host's attachments, with the app's id once GitHub
+    /// named it.
+    Cloud(Cloud, std::sync::OnceLock<u64>),
 }
+
+/// The id the cloud's app is kept under on the host, its tokens, its
+/// pauses and its bot: the host holds no id of that app, and GitHub
+/// numbers no app 0.
+pub const CLOUD_APP: u64 = 0;
 
 /// A token that reads one repository's contents and nothing else, for one
 /// run build, and when GitHub ends it.
@@ -303,6 +321,30 @@ impl App {
         App::made(id, Mint::Command(command, programs), api, now, policy)
     }
 
+    /// The cloud's app, its tokens minted by `cloud` for the host's
+    /// attachments, calling the API at `api`, each call under `policy`.
+    /// Nothing is asked of the cloud before a token is needed.
+    pub fn cloud(cloud: Cloud, api: &str, now: Now, policy: Arc<Policy>) -> App {
+        let mint = Mint::Cloud(cloud, std::sync::OnceLock::new());
+        App::made(CLOUD_APP, mint, api, now, policy)
+    }
+
+    /// The cloud's app for a host attached to it whose settings name no
+    /// `[forge]`, each call under the command's `policy`, keeping its
+    /// answers and pauses in the host's state.
+    pub fn open_cloud(cloud: Cloud, policy: Arc<Policy>) -> Result<App> {
+        let faked = std::env::var(API_VAR).ok();
+        let api = faked.clone().unwrap_or_else(|| API.into());
+        let app = App::cloud(cloud, &api, Box::new(Utc::now), policy);
+        // Only a test's fake is named there, and it answers git's address
+        // too.
+        let app = match faked {
+            Some(base) => app.serving_git(&base),
+            None => app,
+        };
+        Ok(app.keeping(Kept::new(&crate::instance::state_dir()?)))
+    }
+
     fn made(id: u64, mint: Mint, api: &str, now: Now, policy: Arc<Policy>) -> App {
         App {
             id,
@@ -326,7 +368,7 @@ impl App {
     pub fn command(&self) -> Option<&CredentialCommand> {
         match &self.mint {
             Mint::Command(c, _) => Some(c),
-            Mint::Key(_) => None,
+            Mint::Key(_) | Mint::Cloud(..) => None,
         }
     }
 
@@ -396,15 +438,42 @@ impl App {
         self
     }
 
+    /// The id the app is kept under on the host: the app's own, or
+    /// [`CLOUD_APP`] for the cloud's.
     pub fn id(&self) -> u64 {
         self.id
+    }
+
+    /// What the app is called: `app <id>`, or the cloud's app, whose id the
+    /// host holds none of.
+    pub fn named(&self) -> String {
+        match self.mint {
+            Mint::Cloud(..) => "the cloud's app".into(),
+            _ => format!("app {}", self.id),
+        }
+    }
+
+    /// The app's id as GitHub numbers it: its own, or for the cloud's app,
+    /// read once with `repo`'s token ([`App::app_of_token`]) and kept in
+    /// this process.
+    pub fn github_id(&self, repo: &Repo) -> Result<u64> {
+        let Mint::Cloud(_, id) = &self.mint else {
+            return Ok(self.id);
+        };
+        if let Some(id) = id.get() {
+            return Ok(*id);
+        }
+        let (read, _) = self.app_of_token(repo)?;
+        Ok(*id.get_or_init(|| read))
     }
 
     /// A JWT that authenticates as the app for ten minutes; none under a
     /// credential command, which signs nothing.
     pub fn jwt(&self) -> Result<String> {
-        let Mint::Key(key) = &self.mint else {
-            bail!("[forge] names a credential command, not a key");
+        let key = match &self.mint {
+            Mint::Key(key) => key,
+            Mint::Command(..) => bail!("[forge] names a credential command, not a key"),
+            Mint::Cloud(..) => bail!("the cloud's app signs nothing on this host"),
         };
         let now = (self.now)().timestamp();
         let claims = Claims {
@@ -442,7 +511,7 @@ impl App {
         }
         let login = match self.mint {
             Mint::Key(_) => format!("{}[bot]", self.slug()?),
-            Mint::Command(..) => self.viewer(repo)?,
+            Mint::Command(..) | Mint::Cloud(..) => self.viewer(repo)?,
         };
         *self.login.locked() = Some(login.clone());
         Ok(login)
@@ -470,9 +539,9 @@ impl App {
             (Ok(bot), _) => bot,
             (Err(e), Some(bot)) => {
                 tracing::warn!(
-                    "app {}'s bot {} read at {} names the commit, as GitHub could not be read \
+                    "{}'s bot {} read at {} names the commit, as GitHub could not be read \
                      for it again: {e:#}",
-                    self.id,
+                    self.named(),
                     bot.login,
                     bot.read_at
                         .to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
@@ -484,7 +553,7 @@ impl App {
         match &self.kept {
             Some(k) => {
                 if let Err(e) = k.keep_bot(self.id, &bot) {
-                    tracing::warn!("keeping app {}'s bot {}: {e:#}", self.id, bot.login);
+                    tracing::warn!("keeping {}'s bot {}: {e:#}", self.named(), bot.login);
                 }
             }
             None => *self.bot.locked() = Some(bot.clone()),
@@ -501,7 +570,7 @@ impl App {
     fn read_bot(&self, repo: &Repo) -> Result<Bot> {
         let login = match self.mint {
             Mint::Key(_) => format!("{}[bot]", self.slug()?),
-            Mint::Command(..) => self.viewer(repo)?,
+            Mint::Command(..) | Mint::Cloud(..) => self.viewer(repo)?,
         };
         if !login.ends_with("[bot]") {
             bail!("GitHub names {repo}'s token {login}, who is no app's bot");
@@ -509,7 +578,7 @@ impl App {
         let path = format!("/users/{}", login.replace('[', "%5B").replace(']', "%5D"));
         let v = self
             .get(&path, Bearer::Repo(repo))
-            .with_context(|| format!("reading app {}'s bot {login}", self.id))?;
+            .with_context(|| format!("reading {}'s bot {login}", self.named()))?;
         let login = v["login"]
             .as_str()
             .ok_or_else(|| anyhow!("GitHub gave the user {login} no login"))?
@@ -634,9 +703,9 @@ impl App {
         Ok(Installation { id, permissions })
     }
 
-    /// An installation token for `repo`, bought, or got from the host's
-    /// credential command, when this process has none that lasts five
-    /// minutes more.
+    /// An installation token for `repo`, bought, got from the host's
+    /// credential command, or got from the cloud the host is attached to,
+    /// when this process has none that lasts five minutes more.
     pub fn token(&self, repo: &Repo) -> Result<String> {
         Ok(self.held(repo)?.secret)
     }
@@ -705,6 +774,20 @@ impl App {
                 let given = command.get(programs.run().as_ref(), &asked(repo))?;
                 self.described(command, repo, given.password, given.ends)?
             }
+            Mint::Cloud(cloud, _) => self.minted(cloud, repo)?,
+        })
+    }
+
+    /// A token the cloud minted now for `repo` alone.
+    fn minted(&self, cloud: &Cloud, repo: &Repo) -> Result<Token> {
+        let bought = (self.now)();
+        let given = cloud.token(repo, bought)?;
+        Ok(Token {
+            secret: given.secret,
+            ends: Some(given.ends),
+            bought,
+            installation: None,
+            about: given.about,
         })
     }
 
@@ -723,6 +806,7 @@ impl App {
         *held = None;
         let t = match &self.mint {
             Mint::Key(_) => self.buy(repo)?,
+            Mint::Cloud(cloud, _) => self.minted(cloud, repo)?,
             Mint::Command(command, programs) => {
                 let asked = asked(repo);
                 let run = programs.run().as_ref();
@@ -886,13 +970,20 @@ impl App {
     /// command in place of the app's key buys none, since it cannot narrow
     /// what it is given.
     pub fn reading(&self, repo: &Repo) -> Result<Reading> {
-        if let Mint::Command(command, _) = &self.mint {
-            bail!(
+        match &self.mint {
+            Mint::Key(_) => {}
+            Mint::Command(command, _) => bail!(
                 "a run build reads {repo} with a token of contents: read on it alone, which \
                  sluice buys with the app's key; [forge] credential {command} gives tokens \
                  sluice cannot narrow, so name the app's key as [forge] key on a host that runs \
                  the queue of a branch on a CodeBuild pool"
-            );
+            ),
+            Mint::Cloud(..) => bail!(
+                "a run build reads {repo} with a token of contents: read on it alone, which \
+                 sluice buys with the app's key; the cloud's tokens on this attached host are \
+                 ones sluice cannot narrow, so name the app's key as [forge] key on a host that \
+                 runs the queue of a branch on a CodeBuild pool"
+            ),
         }
         let installation = self.installation(repo)?;
         let body = crate::json::line(&serde_json::json!({
@@ -1045,7 +1136,7 @@ impl App {
                             .map_err(|e| {
                                 let how = match self.mint {
                                     Mint::Key(_) => "bought",
-                                    Mint::Command(..) => "got",
+                                    Mint::Command(..) | Mint::Cloud(..) => "got",
                                 };
                                 anyhow!("{said}; and no token could be {how} afresh: {e:#}")
                             })

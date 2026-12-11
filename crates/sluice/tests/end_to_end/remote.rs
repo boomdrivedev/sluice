@@ -19,7 +19,7 @@ use sluice::profiles::remote_refs::RemoteRefs;
 use sluice::retry;
 use sluice_seams::{Changes, Rev, State, Written};
 
-use crate::support::fake_http::{is_push, takes, unavailable, Fake};
+use crate::support::fake_http::{is_push, json, takes, unavailable, Fake};
 use crate::support::http::Answer;
 use crate::support::{git_command, OnDisk, Repo};
 
@@ -756,6 +756,167 @@ fn sluices_credential_helper_against_real_git() {
                 "no token bought afresh"
             );
         }
+    });
+}
+
+/// A store of hosts' keys in memory, so no test reads the host's
+/// credential store.
+#[derive(Default)]
+struct MemoryKeys(Mutex<std::collections::BTreeMap<String, weir_attach::HostKey>>);
+
+impl weir_attach::KeyStore for MemoryKeys {
+    fn keep(
+        &self,
+        name: &weir_attach::KeyName,
+        key: &weir_attach::HostKey,
+    ) -> Result<(), weir_attach::KeyError> {
+        self.0
+            .lock()
+            .unwrap()
+            .insert(name.account().to_string(), key.clone());
+        Ok(())
+    }
+
+    fn read(
+        &self,
+        name: &weir_attach::KeyName,
+    ) -> Result<Option<weir_attach::HostKey>, weir_attach::KeyError> {
+        Ok(self.0.lock().unwrap().get(name.account()).cloned())
+    }
+}
+
+/// A landing on a host attached to the cloud whose settings name no
+/// `[forge]` pushes as the cloud's app, against real git: sluice asks the
+/// cloud's stand-in for `o/r`'s token, through the `host.toml` whose drive
+/// registers `o/r`, signed in the host calls' scheme; git asks `sluice
+/// credential` and pushes `main` with the token the stand-in minted, the
+/// one credential GitHub's git takes; and no file of the repository holds
+/// the token.
+#[test]
+fn a_landing_on_an_attached_host_pushes_with_the_clouds_token() {
+    use sluice::profiles::github::cloud::Cloud;
+    use sluice::profiles::github::App;
+    use sluice_seams::{Branch as _, Moved};
+
+    crate::support::in_kit(|kit| {
+        let repo = Repo::new(&kit, "cloud-landing");
+        let _bare = repo.bare_origin();
+        let base = repo.rev("main");
+        let head = repo.branch("unit/landing", "main", &[("landing", Some("1\n"))]);
+
+        let token = format!("ghs_cloudMinted{}", std::process::id());
+        let ends = chrono::Utc::now() + chrono::TimeDelta::hours(1);
+        let minted = token.clone();
+        let cloud = Fake::start(move |r| {
+            let body: serde_json::Value = serde_json::from_str(&r.body).unwrap_or_default();
+            match (r.path.as_str(), body["repository"].as_str()) {
+                ("/host/v1/forge-token", Some("o/r")) => json(
+                    200,
+                    serde_json::json!({
+                        "repository": "o/r", "token": minted, "expires_at": ends.to_rfc3339(),
+                    }),
+                ),
+                _ => json(
+                    403,
+                    serde_json::json!({ "refused": "unregistered", "words": "not registered" }),
+                ),
+            }
+        });
+        let folder = repo.dir().with_extension("accounts");
+        let host_toml = folder.join("acct-1").join("host.toml");
+        std::fs::create_dir_all(host_toml.parent().unwrap()).unwrap();
+        let keys = Arc::new(MemoryKeys::default());
+        let key = weir_attach::HostKey::make().unwrap();
+        weir_attach::KeyStore::keep(
+            keys.as_ref(),
+            &weir_attach::KeyName::of(&host_toml).unwrap(),
+            &key,
+        )
+        .unwrap();
+        weir_attach::write_attachment(
+            &host_toml,
+            &weir_attach::Attachment {
+                host_id: key.id(),
+                account_id: "acct-1".into(),
+                cloud_origin: weir_attach::Origin::of_address(cloud.url()).unwrap(),
+                drives: vec![weir_attach::Drive {
+                    id: "d1".into(),
+                    name: None,
+                }],
+                tools: Default::default(),
+            },
+        )
+        .unwrap();
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&host_toml)
+            .unwrap();
+        use std::io::Write as _;
+        file.write_all(b"\n[registered_repositories]\nd1 = [\"o/r\"]\n")
+            .unwrap();
+
+        let ours = basic("x-access-token", &token);
+        let github = {
+            let (ours, base) = (ours.clone(), base.clone());
+            forge(move |a, r| match a == ours {
+                true => takes(r, &[("refs/heads/main", &base)]),
+                false => denied(),
+            })
+        };
+        repo.git(&["remote", "set-url", "origin", "https://github.com/o/r.git"]);
+        repo.git(&[
+            "config",
+            &format!("url.{}/.insteadOf", github.url()),
+            "https://github.com/",
+        ]);
+
+        let app = App::cloud(
+            Cloud::new(sluice_store::drive::Accounts {
+                folder: folder.clone(),
+                keys,
+                words: sluice_store::drive::host_calls(),
+            }),
+            "http://127.0.0.1:9",
+            Box::new(chrono::Utc::now),
+            recorded(),
+        );
+        let speaker = (
+            Arc::new(app) as Arc<dyn Identity>,
+            PathBuf::from(env!("CARGO_BIN_EXE_sluice")),
+        );
+        let p = PushedRefs::open_as(
+            repo.dir(),
+            "origin",
+            Some(speaker),
+            recorded(),
+            repo.programs().clone(),
+        )
+        .unwrap();
+        assert_eq!(
+            p.identity().unwrap().as_deref(),
+            Some("the cloud's GitHub app")
+        );
+        let moved = p.move_to("main", &Rev::new(base.clone()), &Rev::new(head.clone()));
+        assert_eq!(moved.unwrap(), Moved::Moved);
+
+        let asked: Vec<_> = cloud.requests();
+        assert_eq!(asked.len(), 1, "{asked:?}");
+        assert_eq!(asked[0].path, "/host/v1/forge-token");
+        assert!(asked[0]
+            .header("Authorization")
+            .is_some_and(|a| a.starts_with("BoomdriveHost ")));
+        let pushes: Vec<_> = github.requests().into_iter().filter(is_push).collect();
+        assert_eq!(pushes.len(), 1, "{:?}", github.requests());
+        assert_eq!(pushes[0].header("Authorization"), Some(ours.as_str()));
+        assert_eq!(
+            crate::support::fake_http::commands(&pushes[0]),
+            [(base, head, "refs/heads/main".to_string())]
+        );
+        let config = std::fs::read_to_string(repo.dir().join(".git/config")).unwrap();
+        assert!(!config.contains(&token), "{config}");
+        assert!(!std::fs::read_to_string(&host_toml)
+            .unwrap()
+            .contains(&token));
     });
 }
 

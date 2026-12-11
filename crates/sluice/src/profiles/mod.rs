@@ -233,13 +233,23 @@ impl Bound {
         } = parts;
         // The app the host names is sluice's identity on GitHub, and what
         // reads and posts pull requests there, holding its tokens where
-        // `tokens` says.
-        let app = match &instance.forge {
-            Some(f) => Some(Arc::new(
-                github::App::open(f, retry.clone(), programs.clone())?.holding(tokens.clone()),
-            )),
-            None => None,
-        };
+        // `tokens` says. A host whose settings name no app and that a
+        // `host.toml` of its accounts folder attaches to a drive pushes as
+        // the cloud's app, whose tokens the cloud mints for it
+        // (`a-repositorys-forge-tokens-come-from-the-control-plane-of-its-account`);
+        // a host that names one pushes as that one, attached or not.
+        let attached = stores
+            .and_then(|s| s.accounts())
+            .filter(|a| github::cloud::Cloud::attaches(a));
+        let app = match (&instance.forge, attached) {
+            (Some(f), _) => Some(github::App::open(f, retry.clone(), programs.clone())?),
+            (None, Some(accounts)) => Some(github::App::open_cloud(
+                github::cloud::Cloud::new(accounts.clone()),
+                retry.clone(),
+            )?),
+            (None, None) => None,
+        }
+        .map(|app| Arc::new(app.holding(tokens.clone())));
         let app_for_pool = app.clone();
         let identity = app
             .clone()
@@ -996,6 +1006,67 @@ mod tests {
                 "{doc}"
             );
             assert!(api.requests().is_empty(), "{:?}", api.requests());
+        })
+    }
+
+    /// A host whose settings name no `[forge]` and that a `host.toml` of
+    /// its accounts folder attaches to a drive pushes as the cloud's app; a
+    /// host that names a `[forge]` pushes as that app, attached or not; and
+    /// a host attached to no drive, with no `[forge]`, pushes with its own
+    /// credentials. Nothing is asked of the cloud or of GitHub to bind.
+    #[test]
+    fn an_attached_host_with_no_forge_table_pushes_as_the_clouds_app() {
+        use crate::profiles::github::cloud::tests::{accounts, attach, MemoryKeys, StandIn};
+        use crate::Pushers as _;
+        crate::in_kit(|kit, programs| {
+            let policy = "[tests]\nrunner = \"command\"\ncommand = \"true\"\n\n\
+                          [branches.main]\nremote = \"origin\"\n";
+            let repo = on_github(&kit, "attached-host", policy);
+            let cloud = StandIn::start(&["o/r"], crate::kit_now(&kit));
+            let folder = kit.state().join("attached-host-accounts");
+            let keys = Arc::new(MemoryKeys::default());
+            let process = kit.state().join("attached-host-process");
+            std::fs::create_dir_all(&process).unwrap();
+            let stores = Arc::new(
+                Stores::new(&process, kit.tasks(), sluice_store::drive::SPOKEN)
+                    .attached(accounts(&folder, keys.clone())),
+            );
+            let pusher = |instance: Instance| {
+                let bound = Bound::open_holding(
+                    repo.path(),
+                    PathBuf::from("/opt/sluice/bin/sluice"),
+                    instance,
+                    skipping(),
+                    &Tokens::default(),
+                    Some(&stores),
+                    &programs,
+                )
+                .unwrap();
+                bound.branch.pusher("main").unwrap().unwrap().identity
+            };
+            assert_eq!(pusher(host(false)), None, "attached to no drive");
+
+            attach(
+                &folder,
+                "acct-1",
+                &cloud.origin,
+                &keys,
+                &["d1"],
+                "\n[registered_repositories]\nd1 = [\"o/r\"]\n",
+            );
+            assert_eq!(
+                pusher(host(false)).as_deref(),
+                Some("the cloud's GitHub app")
+            );
+
+            let key = kit.state().join("attached-host-app.pem");
+            std::fs::write(&key, KEY).unwrap();
+            let mut named = host(true);
+            if let Some(forge) = named.forge.as_mut() {
+                forge.source = crate::instance::Source::Key(key);
+            }
+            assert_eq!(pusher(named).as_deref(), Some("GitHub app 4242"));
+            assert!(cloud.asked().is_empty(), "{:?}", cloud.asked());
         })
     }
 

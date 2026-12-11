@@ -176,12 +176,18 @@ weir-schema = { git = "https://github.com/boomdrivedev/weir", rev = "47487cc3b53
 # (`a-tool-opens-its-store-for-a-drive-through-weir-resident`), and the
 # host's attachment that names the drives and signs the store's
 # sync tokens
-# (`a-drives-store-syncs-through-the-first-accounts-host-toml-that-names-it`).
+# (`a-drives-store-syncs-through-the-first-accounts-host-toml-that-names-it`),
+# which also signs the ask of each repository's forge token on a host
+# attached to the cloud
+# (`a-repositorys-forge-tokens-come-from-the-control-plane-of-its-account`).
 weir-resident = { git = "https://github.com/boomdrivedev/weir", rev = "47487cc3b530ca373cf59ae531976bc45a1774e3" }
 weir-attach = { git = "https://github.com/boomdrivedev/weir", rev = "47487cc3b530ca373cf59ae531976bc45a1774e3" }
 # The one check of an event against its schema version, which the Rust
 # that weir's generator writes for the store calls.
 weir-instance = { git = "https://github.com/boomdrivedev/weir", rev = "47487cc3b530ca373cf59ae531976bc45a1774e3" }
+# The time weir-attach's forge token call is asked at, given from sluice's
+# own clock: the crate reads no clock of its own.
+time = { version = "0.3", default-features = false }
 
 # The drive's store, through LiveStore's Rust client: its typed events and
 # tables, its leader that keeps a store in a folder, and the store that
