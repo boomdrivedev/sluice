@@ -6,9 +6,8 @@ A run written `ended` or `closed` SHALL never be written otherwise by any
 reader, and a report that finds its run ended SHALL write nothing. Where
 a landing finds no signed result the gate counts behind a passed run, the
 run SHALL stand, and the combination SHALL read failed for the checks
-with none, each with why. sluice SHALL open no follow-up run for them and
-SHALL run nothing of the combination again for them (78; rule core.22;
-`a-pass-no-signed-result-bears-out-blames-its-entry-once-with-why`).
+with none. sluice SHALL run nothing of the combination again for them
+(78; rule core.22).
 
 #### Scenario: A late report
 
