@@ -887,6 +887,16 @@ impl World {
         });
     }
 
+    /// A task reading the paths under `prefix` that no tag carries, so no
+    /// gate's tag holds it: a task a check depends on, as an install is.
+    pub fn untagged_task(&self, name: &str, prefix: &str) {
+        self.0.locked().tasks.push(TaskDef {
+            name: name.into(),
+            prefix: prefix.into(),
+            tags: BTreeSet::new(),
+        });
+    }
+
     /// `task` fails on any revision whose tree satisfies `when`.
     pub fn fails_when(&self, task: &str, when: impl Fn(&Tree) -> bool + Send + Sync + 'static) {
         self.0

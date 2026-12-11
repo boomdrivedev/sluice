@@ -184,6 +184,7 @@ pub fn read(
         not_run: None,
         failed_by: Vec::new(),
         unsigned: None,
+        unsigned_pass: None,
     };
     let mut failed = Vec::new();
     let mut unproven = Vec::new();
