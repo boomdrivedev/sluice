@@ -46,6 +46,10 @@ system's activation has linked `/run/current-system`.
 
 ## Decisions
 
+D1 and D2 are the decision
+`sluices-agent-on-a-mac-starts-once-the-switch-has-put-sluice-in-place@9f30f71b601e`,
+proposed to Boom.
+
 ### D1. The agent's line waits until its program is in place
 
 The line waits for the store as before. Then, where its program is not

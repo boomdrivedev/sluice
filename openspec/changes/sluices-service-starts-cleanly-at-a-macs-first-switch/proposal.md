@@ -39,6 +39,8 @@ failed start.
 - The site's configuration reference says that the agent waits for the
   switch to put sluice in place, and that a new package is a hand-over,
   not a restart.
+- The decision is proposed to Boom as
+  `sluices-agent-on-a-mac-starts-once-the-switch-has-put-sluice-in-place@9f30f71b601e`.
 
 ## Capabilities
 
