@@ -15,12 +15,23 @@
 //! as `serve` told it. `sluice previews` is answered so too: its listing
 //! frees each preview whose checkout is gone, which a read's binding, which
 //! writes nothing, could not.
+//!
+//! A change waits for its repository's pass in flight and the changes
+//! asked before it, then is made; on a loaded host, with a push to a
+//! remote, that takes longer than a client waits for a line. So until it
+//! answers, `sluice host` sends a `stderr` line every ten seconds, which
+//! says where the change stands
+//! (`sluice-host-sends-a-line-every-ten-seconds-while-it-makes-a-change`).
+//! A client that leaves stops nothing: the change is made, and the log says
+//! its answer did not reach its client.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 
 use super::protocol::{Answer, Output, Reading, Request, Submitted};
 use super::reads::{answering, failed, resolved};
@@ -140,6 +151,130 @@ fn answered(submit: bool, output: Output) -> Answer {
     }
 }
 
+/// How often `sluice host` tells a change's client that the change is
+/// still being made, until it answers: a sixth of the 60 seconds that flume
+/// waits for each line, so a client that bounds its wait for each line
+/// waits while the host works
+/// (`sluice-host-sends-a-line-every-ten-seconds-while-it-makes-a-change`).
+pub(crate) const STILL_MAKING: Duration = Duration::from_secs(10);
+
+/// Where a change stands, as its lines to its client say it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub(crate) enum Standing {
+    /// Asked, and waiting for its repository's pass in flight and the
+    /// changes asked before it.
+    Waiting = 0,
+    /// Being made.
+    Making = 1,
+}
+
+/// A change's standing, which its call moves on and its lines read.
+#[derive(Clone, Default)]
+pub(crate) struct Stands(Arc<AtomicU8>);
+
+impl Stands {
+    fn now(&self) -> Standing {
+        match self.0.load(Ordering::SeqCst) {
+            0 => Standing::Waiting,
+            _ => Standing::Making,
+        }
+    }
+
+    fn set(&self, standing: Standing) {
+        self.0.store(standing as u8, Ordering::SeqCst);
+    }
+}
+
+/// What a change is called in the lines that say it is still being made.
+fn called(request: &Request) -> &'static str {
+    match request {
+        Request::Submit { submit, .. } if submit.status => "read of the submission",
+        Request::Submit { .. } => "submit",
+        Request::Amend { .. } => "amend",
+        Request::Withdraw { .. } => "withdrawal",
+        Request::Confirm { .. } => "confirmation",
+        Request::Release { .. } => "release",
+        Request::Branch { .. } => "branch change",
+        Request::Protect { .. } => "protection",
+        Request::Previews { .. } => "listing of previews",
+        Request::ForgeCheck { .. } => "forge check",
+        Request::Init { .. } => "init",
+        Request::PoolCheck { .. } => "pool check",
+        _ => "change",
+    }
+}
+
+/// The line that says the change `called` still stands as `standing`,
+/// `since` after it was asked.
+fn still(called: &str, standing: Standing, since: Duration) -> String {
+    let since = since.as_secs();
+    match standing {
+        Standing::Waiting => format!(
+            "waiting: sluice host makes the {called} once the pass in flight and the changes \
+             asked before it on this repository end ({since}s since it was asked)"
+        ),
+        Standing::Making => {
+            format!("waiting: sluice host is making the {called} ({since}s since it was asked)")
+        }
+    }
+}
+
+/// Make the change `request` and send its answer on `writer`, with a
+/// `stderr` line every [`STILL_MAKING`] until then that says where it
+/// stands (`sluice-host-sends-a-line-every-ten-seconds-while-it-makes-a-change`).
+/// A client that leaves stops nothing: the change is made, and the error
+/// says its answer did not reach its client.
+pub(crate) async fn answer_on(
+    hosting: &Arc<Hosting>,
+    request: Request,
+    kernel: &impl super::claims::Kernel,
+    writer: &mut (impl tokio::io::AsyncWrite + Unpin),
+) -> Result<()> {
+    let called = called(&request);
+    let stands = Stands::default();
+    let making = answer(hosting, request, kernel, stands.clone());
+    alive(writer, making, STILL_MAKING, |since| {
+        still(called, stands.now(), since)
+    })
+    .await
+    .with_context(|| format!("the {called} was made, and its answer did not reach its client"))
+}
+
+/// `making`'s answer sent on `writer` once it comes, and until then a
+/// `stderr` line of `said` at each `every` since the ask; an answer that
+/// comes as a line is due is sent alone. Once a line cannot
+/// reach the client, nothing more is sent, `making` is still awaited to its
+/// end, and the first failure is the error.
+pub(crate) async fn alive(
+    writer: &mut (impl tokio::io::AsyncWrite + Unpin),
+    making: impl std::future::Future<Output = Answer>,
+    every: Duration,
+    said: impl Fn(Duration) -> String,
+) -> Result<()> {
+    let asked = tokio::time::Instant::now();
+    let mut ticks = tokio::time::interval_at(asked + every, every);
+    let mut gone = None;
+    tokio::pin!(making);
+    let answer = loop {
+        // An answer ready with a line due is sent alone.
+        tokio::select! {
+            biased;
+            answer = &mut making => break answer,
+            _ = ticks.tick(), if gone.is_none() => {
+                let line = Answer::Stderr(said(asked.elapsed()));
+                if let Err(e) = super::send(writer, &line).await {
+                    gone = Some(e);
+                }
+            }
+        }
+    };
+    match gone {
+        Some(e) => Err(e),
+        None => super::send(writer, &answer).await,
+    }
+}
+
 /// Make the change `request`, sent by `kernel`'s sender. A submit that no
 /// `--status` reads is checked against the claims of worktrees first: one
 /// that names a claimed worktree or branch and does not come from its
@@ -150,6 +285,7 @@ pub(crate) async fn answer(
     hosting: &Arc<Hosting>,
     request: Request,
     kernel: &impl super::claims::Kernel,
+    stands: Stands,
 ) -> Answer {
     let (folder, _, json) = parts(&request);
     let submit = matches!(request, Request::Submit { .. });
@@ -186,6 +322,7 @@ pub(crate) async fn answer(
             // The repository's pass in flight ends first, and none begins
             // until the change is made.
             let _whole = changing.write().unwrap_or_else(|e| e.into_inner());
+            stands.set(Standing::Making);
             make(&held, &made_in, request, runtime)
         })
         .await
@@ -523,6 +660,118 @@ fn cli_of(request: Request) -> Cli {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tokio::io::AsyncBufReadExt;
+
+    /// The answer a submit's change makes, with the submission's number.
+    fn submitted(id: u64) -> Answer {
+        answered(
+            true,
+            Output {
+                stdout: format!("{{\"id\":{id},\"branch\":\"main\"}}\n"),
+                stderr: Vec::new(),
+                code: 0,
+                pass: None,
+            },
+        )
+    }
+
+    /// A change that takes 175 seconds is answered to a client that
+    /// waits 60 seconds at most for each line, as flume does: it reads a
+    /// `stderr` line within each 60 seconds, each saying where the change
+    /// stands and since when, and then the answer
+    /// (`sluice-host-sends-a-line-every-ten-seconds-while-it-makes-a-change`).
+    #[tokio::test(flavor = "current_thread", start_paused = true)]
+    async fn a_change_slower_than_its_clients_bound_for_a_line_is_answered() {
+        let (client, mut host) = tokio::io::duplex(1 << 16);
+        let stands = Stands::default();
+        let moved = stands.clone();
+        let making = async move {
+            tokio::time::sleep(Duration::from_secs(65)).await;
+            moved.set(Standing::Making);
+            tokio::time::sleep(Duration::from_secs(110)).await;
+            submitted(4)
+        };
+        let host = tokio::spawn(async move {
+            alive(&mut host, making, STILL_MAKING, |since| {
+                still("submit", stands.now(), since)
+            })
+            .await
+        });
+        let mut lines = tokio::io::BufReader::new(client).lines();
+        let mut said = Vec::new();
+        let answer = loop {
+            let line = tokio::time::timeout(Duration::from_secs(60), lines.next_line())
+                .await
+                .expect("a line within 60 seconds")
+                .unwrap()
+                .expect("a line");
+            match serde_json::from_str::<Answer>(&line).unwrap() {
+                Answer::Stderr(words) => said.push(words),
+                other => break other,
+            }
+        };
+        host.await.unwrap().expect("answered");
+        assert_eq!(answer, submitted(4));
+        assert_eq!(said.len(), 17, "{said:#?}");
+        assert!(said[5].starts_with("waiting: sluice host makes the submit once"));
+        assert!(said[6].starts_with("waiting: sluice host is making the submit (70s"));
+        assert_eq!(
+            said[0],
+            "waiting: sluice host makes the submit once the pass in flight and the changes \
+             asked before it on this repository end (10s since it was asked)"
+        );
+        assert_eq!(
+            said[16],
+            "waiting: sluice host is making the submit (170s since it was asked)"
+        );
+    }
+
+    /// A change answered within ten seconds, or as its first line is due,
+    /// sends its answer alone.
+    #[tokio::test(flavor = "current_thread", start_paused = true)]
+    async fn a_change_answered_at_once_sends_its_answer_alone() {
+        for took in [9, 10] {
+            answered_alone(Duration::from_secs(took)).await;
+        }
+    }
+
+    /// A change that `took` sends its answer alone.
+    async fn answered_alone(took: Duration) {
+        let (client, mut host) = tokio::io::duplex(1 << 16);
+        let making = async move {
+            tokio::time::sleep(took).await;
+            submitted(4)
+        };
+        alive(&mut host, making, STILL_MAKING, |_| "still".into())
+            .await
+            .expect("answered");
+        drop(host);
+        let mut lines = tokio::io::BufReader::new(client).lines();
+        let line = lines.next_line().await.unwrap().expect("the answer");
+        assert_eq!(serde_json::from_str::<Answer>(&line).unwrap(), submitted(4));
+        assert_eq!(lines.next_line().await.unwrap(), None);
+    }
+
+    /// A client that leaves stops no change: the change is made to its
+    /// end, nothing more is sent, and the error says the answer did not
+    /// reach its client.
+    #[tokio::test(flavor = "current_thread", start_paused = true)]
+    async fn a_client_that_leaves_stops_no_change() {
+        let (client, mut host) = tokio::io::duplex(1 << 16);
+        drop(client);
+        let made = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let marked = made.clone();
+        let making = async move {
+            tokio::time::sleep(Duration::from_secs(45)).await;
+            marked.store(true, Ordering::SeqCst);
+            submitted(4)
+        };
+        let failed = alive(&mut host, making, STILL_MAKING, |_| "still".into())
+            .await
+            .unwrap_err();
+        assert!(made.load(Ordering::SeqCst), "the change was made");
+        assert!(format!("{failed:#}").contains("pipe"), "{failed:#}");
+    }
 
     /// An amend and a withdrawal are run as from the folder their client
     /// ran in, so a number more than one branch holds is taken on the one

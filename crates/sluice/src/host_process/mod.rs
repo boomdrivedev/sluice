@@ -2693,10 +2693,10 @@ async fn answer(hosting: &Arc<Hosting>, stream: UnixStream, asking: Asking) -> R
     if commands::is_command(&request) {
         return commands::answer(hosting, request, asking, lines, writer).await;
     }
-    // `sluice host` makes each change.
+    // `sluice host` makes each change, and says it is still being made
+    // until it answers.
     if changes::is_change(&request) {
-        let answer = changes::answer(hosting, request, &kernel).await;
-        return send(&mut writer, &answer).await;
+        return changes::answer_on(hosting, request, &kernel, &mut writer).await;
     }
     match request {
         // Answered above.

@@ -358,12 +358,17 @@ impl CountingGit {
         let bin = dir.join("bin");
         std::fs::create_dir_all(&bin).unwrap();
         let script = bin.join("git");
+        // A push of a submitted head waits as long as `slow-heads` says,
+        // where the test wrote it ([`CountingGit::slow_heads`]).
         std::fs::write(
             &script,
             format!(
-                "#!/bin/sh\nprintf '%s\\t%s\\n' \"$PPID\" \"$*\" >> '{}'\nexec '{}' \"$@\"\n",
+                "#!/bin/sh\nprintf '%s\\t%s\\n' \"$PPID\" \"$*\" >> '{}'\n\
+                 case \"$*\" in *refs/sluice/heads/*) [ -f '{slow}' ] && sleep \"$(cat '{slow}')\";; esac\n\
+                 exec '{}' \"$@\"\n",
                 dir.join("log").display(),
-                real.display()
+                real.display(),
+                slow = dir.join("slow-heads").display(),
             ),
         )
         .unwrap();
@@ -385,6 +390,17 @@ impl CountingGit {
         let mut path = vec![self.dir.join("bin")];
         path.extend(std::env::split_paths(&rest));
         c.env("PATH", std::env::join_paths(path).unwrap())
+    }
+
+    /// Each push of a submitted head waits `seconds` from now on, or, with
+    /// none, at once again: a submit that sluice host makes slowly, as a
+    /// push to a remote is on a loaded host.
+    pub fn slow_heads(&self, seconds: Option<u64>) {
+        let slow = self.dir.join("slow-heads");
+        match seconds {
+            Some(s) => std::fs::write(slow, s.to_string()).unwrap(),
+            None => std::fs::remove_file(slow).unwrap(),
+        }
     }
 
     /// Each start so far, its arguments as one line.

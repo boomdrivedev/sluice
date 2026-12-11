@@ -8208,7 +8208,9 @@ fn a_round_beside_a_group_forms_none_of_it_alone() {
 }
 
 /// Stopped with Ctrl-C, a waiting act exits 130 with its document as it
-/// stands: every submission still queued.
+/// stands: every submission still queued. Run again at the same heads, it
+/// is the same act, given back, and follows the same submissions
+/// (`a-submit-at-its-live-entrys-head-gives-that-entry-back`).
 #[test]
 fn a_waiting_group_stopped_says_where_each_stands() {
     struct Stop;
@@ -8258,7 +8260,17 @@ fn a_waiting_group_stopped_says_where_each_stands() {
         ],
     );
     assert_eq!(code, sluice::STOPPED, "{out}");
-    assert!(out.contains("still waiting: sluice wait 3"), "{out}");
+    for id in [1, 2] {
+        assert!(
+            out.contains(&format!("still waiting: sluice wait {id}")),
+            "{out}"
+        );
+    }
+    assert_eq!(
+        out.matches("this head was submitted already").count(),
+        2,
+        "{out}"
+    );
 }
 
 /// `a-remote-branchs-host-ref-is-a-copy-sluice-levels-and-never-reads`:
@@ -8626,7 +8638,9 @@ fn neither_status_nor_the_overview_shows_a_cause_a_day_after_its_last() {
 /// `a-submit-pushes-nothing-to-a-branch-sluice-lands-on`: a submit from a
 /// worktree that has checked out a bolt kept on a remote submits the
 /// remote's revision and says how this host's copy stands to it, in text
-/// and under `copy` in JSON; level, it says nothing of it.
+/// and under `copy` in JSON; level, it says nothing of it. Each submit
+/// after the first is at the same head, so it gives that submission back
+/// (`a-submit-at-its-live-entrys-head-gives-that-entry-back`).
 #[test]
 fn submit_from_a_bolt_says_how_its_copy_stands() {
     let f = Fakes::new();
@@ -8689,8 +8703,12 @@ fn submit_from_a_bolt_says_how_its_copy_stands() {
 
     f.world.session(BRANCH, "ops", &landing);
     let (_, out) = sluice(&f, &["submit", "main", "--worktree", BRANCH, "--no-wait"]);
-    assert_eq!(out.lines().count(), 2, "{out}");
-    assert!(!out.contains("this host's"), "{out}");
+    assert_eq!(
+        out,
+        "submission 2 to main · nothing queued ahead\n\
+         this head was submitted already: this is its submission, and nothing new was queued\n\
+         sluice wait 2 --branch main follows it\n"
+    );
     let (_, out) = sluice(
         &f,
         &[
@@ -12548,7 +12566,9 @@ fn a_bolt_deleted_with_nothing_submitted_here_answers_its_status() {
 /// from the repository with no worktree on it, is submitted to `main` at
 /// origin's revision, two landings ahead of this host's copy: no ref of it
 /// moves, here or on origin, and nothing is said of this host's copy. The
-/// forecast of it names the same head.
+/// forecast of it names the same head. Submitted again at that head, it
+/// is the same submission, given back
+/// (`a-submit-at-its-live-entrys-head-gives-that-entry-back`).
 #[test]
 fn a_branch_by_name_is_submitted_at_its_remotes_revision() {
     let f = bolts(true);
@@ -12585,7 +12605,7 @@ fn a_branch_by_name_is_submitted_at_its_remotes_revision() {
         .strip_prefix("submission ")
         .and_then(|l| l.split_once(" to main from bolt/x · nothing queued ahead\n"))
         .filter(|(n, rest)| *rest == format!("sluice wait {n} --branch main follows it\n"));
-    assert!(line.is_some(), "{said}");
+    let id: u64 = line.and_then(|(n, _)| n.parse().ok()).expect(&said);
     assert!(!said.contains("this host's"), "{said}");
     let (_, out) = sluice(&f, &["status", "main", "--json"]);
     let subs = json(&out)["submissions"].clone();
@@ -12597,12 +12617,12 @@ fn a_branch_by_name_is_submitted_at_its_remotes_revision() {
         &["submit", "main", "--head", "bolt/x", "--no-wait", "--json"],
     );
     assert_eq!(code, 0, "{out}");
-    let v = json(&out);
     assert_eq!(
-        v,
+        json(&out),
         serde_json::json!({
-            "id": v["id"], "branch": "main", "ahead": [],
-            "wait": format!("sluice wait {} --branch main", v["id"]),
+            "id": id, "branch": "main", "ahead": [],
+            "wait": format!("sluice wait {id} --branch main"),
+            "already_submitted": true,
         })
     );
     assert_eq!(f.world.tip("bolt/x"), remote, "nothing moved on origin");

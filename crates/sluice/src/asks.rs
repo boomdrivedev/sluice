@@ -517,6 +517,30 @@ fn running() -> Result<std::result::Result<Connection, String>> {
     Ok(client.reach_running()?.ok_or_else(|| client.none_runs()))
 }
 
+/// What a submit whose answer could not be read says: on `err` as
+/// sluice's, and on `out` as the error document, naming the status that
+/// says whether the submission was made, where the reader asked for JSON.
+/// Its exit, 3, never a refusal's.
+fn unknown(
+    unsettled: &crate::host_process::client::Unsettled,
+    json: bool,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> i32 {
+    let _ = writeln!(err, "sluice: {unsettled}");
+    tracing::error!("sluice: {unsettled}");
+    if json {
+        let d = crate::told::document(
+            crate::told::Kind::Internal,
+            &unsettled.to_string(),
+            &[unsettled.settles()],
+        );
+        let _ = writeln!(out, "{d}");
+        let _ = out.flush();
+    }
+    crate::INTERNAL
+}
+
 /// What a read that no host process answered says, in `words`: on `err`
 /// as sluice's, and on `out` as the error document, naming `sluice
 /// daemon`, where the reader asked for JSON. Its exit, 3.
@@ -602,7 +626,7 @@ fn asked_change(cli: &Cli, out: &mut dyn Write, err: &mut dyn Write) -> Option<i
         let answered = running().and_then(|r| match r {
             Err(words) => Ok(Err(words)),
             Ok(mut c) => match request {
-                Request::Submit { .. } => c.submitted(request).map(|s| Ok(s.output)),
+                Request::Submit { .. } => c.submitted(request, &mut *err).map(|s| Ok(s.output)),
                 _ => c.read_output(request, None).map(Ok),
             },
         });
@@ -644,9 +668,15 @@ fn asked_change(cli: &Cli, out: &mut dyn Write, err: &mut dyn Write) -> Option<i
     if waits {
         waiter.served(crate::host_process::read_for());
     }
-    let submitted = match client.submitted(&request) {
+    let submitted = match client.submitted(&request, &mut *err) {
         Ok(s) => s,
-        Err(e) => return did_not(e, out, err),
+        // Asked and not answered: the submission may have been made, and
+        // its branch's status says whether
+        // (`a-submit-whose-answer-is-not-read-says-its-submission-is-unknown`).
+        Err(e) => match e.downcast_ref::<crate::host_process::client::Unsettled>() {
+            Some(unsettled) => return Some(unknown(unsettled, cli.json(), out, err)),
+            None => return did_not(e, out, err),
+        },
     };
     printed(&submitted.output, out, err);
     let Some(ask) = submitted.wait else {

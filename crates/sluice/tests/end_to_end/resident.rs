@@ -1456,6 +1456,93 @@ fn on_origin(kit: &Kit, name: &str) -> (PathBuf, OnDisk) {
     (origin, d)
 }
 
+/// A submit that sluice host makes more slowly than its client waits for
+/// a line, as a push of its head to origin is on a loaded host, is
+/// answered: a client of another tool that waits 15 seconds at most for
+/// each line, as flume waits 60, reads a `stderr` line within each 15
+/// seconds, then the `submitted` answer with the submission's number
+/// (`sluice-host-sends-a-line-every-ten-seconds-while-it-makes-a-change`).
+/// Asked again from the worktree at the same head, the submit gives that
+/// submission back, says the head was submitted already, and `main` holds
+/// it alone (`a-submit-at-its-live-entrys-head-gives-that-entry-back`).
+#[test]
+fn a_submit_slower_than_its_clients_wait_for_a_line_is_answered() {
+    support::in_kit(|kit| {
+        let (_origin, d) = on_origin(&kit, "slow-submit");
+        let w = std::fs::canonicalize(d.session("slow")).unwrap();
+        drop(d.client(d.repo.dir()).reach().expect("the host process"));
+        let socket = d.client(d.repo.dir()).paths().socket.clone();
+        let stream = UnixStream::connect(&socket).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(15)))
+            .unwrap();
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        let mut writer = stream;
+        let mut line = String::new();
+        writeln!(writer, "{{\"hello\":\"flume/0.51.1\"}}").unwrap();
+        reader.read_line(&mut line).unwrap();
+        assert!(line.contains("\"version\""), "{line}");
+
+        d.git.slow_heads(Some(20));
+        let asked = Instant::now();
+        let ask = serde_json::json!({
+            "ask": "submit", "folder": w, "branch": "main", "no_wait": true, "json": true,
+        });
+        writeln!(writer, "{ask}").unwrap();
+        let mut said = Vec::new();
+        let answer = loop {
+            let mut line = String::new();
+            match reader.read_line(&mut line) {
+                Ok(n) if n > 0 => {}
+                read => panic!(
+                    "no line within 15 seconds, {:?} after the ask: {read:?}; said {said:?}\n{}",
+                    asked.elapsed(),
+                    host_logs(&d)
+                ),
+            }
+            let line: serde_json::Value = serde_json::from_str(&line).unwrap();
+            match line.get("stderr") {
+                Some(words) => said.push(words.as_str().unwrap().to_string()),
+                None => break line,
+            }
+        };
+        d.git.slow_heads(None);
+        assert!(
+            asked.elapsed() >= Duration::from_secs(20),
+            "the push waited"
+        );
+        assert!(!said.is_empty(), "lines while the submit was made");
+        assert!(
+            said.iter().all(|l| l.starts_with("waiting: sluice host ")),
+            "{said:?}"
+        );
+        let output = &answer["submitted"]["output"];
+        assert_eq!(output["code"], 0, "{answer}");
+        let doc: serde_json::Value =
+            serde_json::from_str(output["stdout"].as_str().unwrap()).unwrap();
+        let id = doc["id"].as_u64().expect("its number");
+        assert!(doc.get("already_submitted").is_none(), "{doc}");
+
+        let out = sluice_in(&d, &w, &["submit", "main", "--no-wait", "--json"]);
+        assert!(out.status.success(), "{}", text(&out));
+        let again: serde_json::Value =
+            serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{}", text(&out)));
+        assert_eq!(again["id"].as_u64(), Some(id), "{again}");
+        assert_eq!(again["already_submitted"], true, "{again}");
+        let out = sluice_in(&d, d.repo.dir(), &["status", "main", "--all", "--json"]);
+        assert!(out.status.success(), "{}", text(&out));
+        let status: serde_json::Value =
+            serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{}", text(&out)));
+        let ids: Vec<u64> = status["submissions"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{status}"))
+            .iter()
+            .filter_map(|s| s["id"].as_u64())
+            .collect();
+        assert_eq!(ids, [id], "{status}");
+    });
+}
+
 /// Whether `start`, a git command's arguments, asks a remote.
 fn asks_a_remote(start: &str) -> bool {
     [" fetch ", " ls-remote ", " push "]
@@ -1878,16 +1965,19 @@ fn a_claimed_worktree_takes_only_its_submitters_submission() {
         refused(sluice_in(&d, &w, &["submit", "main", "--no-wait"]));
 
         let own = connected()
-            .submitted(&Request::Submit {
-                folder: w.clone(),
-                caller: Default::default(),
-                submit: SubmitAsk {
-                    branch: "main".into(),
-                    no_wait: true,
-                    json: true,
-                    ..SubmitAsk::default()
+            .submitted(
+                &Request::Submit {
+                    folder: w.clone(),
+                    caller: Default::default(),
+                    submit: SubmitAsk {
+                        branch: "main".into(),
+                        no_wait: true,
+                        json: true,
+                        ..SubmitAsk::default()
+                    },
                 },
-            })
+                &mut std::io::sink(),
+            )
             .unwrap();
         assert_eq!(own.output.code, 0, "{:?}", own.output);
         let doc: serde_json::Value =

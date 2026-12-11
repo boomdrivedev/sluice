@@ -89,6 +89,43 @@ impl std::fmt::Display for Unanswered {
 
 impl std::error::Error for Unanswered {}
 
+/// A submit whose ask reached a host process, and whose answer could not
+/// be read: whether its submission was made is unknown, never refused, and
+/// `sluice status` of its branch reads it
+/// (`a-submit-whose-answer-is-not-read-says-its-submission-is-unknown`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unsettled {
+    pub branch: String,
+    pub version: String,
+    pub pid: u32,
+    /// Why the answer could not be read.
+    pub cause: String,
+}
+
+impl Unsettled {
+    /// The read that settles whether the submission was made.
+    pub fn settles(&self) -> String {
+        format!("sluice status {}", self.branch)
+    }
+}
+
+impl std::fmt::Display for Unsettled {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "the submission's state is unknown: sluice's host process, sluice {} (pid {}), \
+             was asked the submit, and its answer could not be read: {}. The submission may \
+             have been made; `{}` reads whether it was",
+            self.version,
+            self.pid,
+            self.cause,
+            self.settles()
+        )
+    }
+}
+
+impl std::error::Error for Unsettled {}
+
 /// How long a newer command waits for an older host process it asked to
 /// hand over to end: the time that process gives its tasks to finish the
 /// rounds they are in, and a start's wait after.
@@ -642,15 +679,29 @@ impl Client {
 
 impl Connection {
     /// A read's output on this connection: what the command prints and its
-    /// exit code. A host process that ends before it answers, or answers
-    /// with an error, is an error, in its words and naming its version. One
-    /// that does not answer `within`, where given, is an [`Unanswered`].
+    /// exit code. Each `stderr` line that the host process sends before it,
+    /// as it does while it makes a change
+    /// (`sluice-host-sends-a-line-every-ten-seconds-while-it-makes-a-change`),
+    /// comes first among the output's lines of standard error. A host
+    /// process that ends before it answers, or answers with an error, is an
+    /// error, in its words and naming its version. One that sends no line
+    /// `within`, where given, is an [`Unanswered`].
     fn output(&mut self, request: &Request, within: Option<Duration>) -> Result<Output> {
         let named = self.named.clone();
         send(&mut self.writer, request)?;
         self.reader.get_ref().set_read_timeout(within)?;
-        match receive::<Answer>(&mut self.reader) {
-            Ok(Answer::Output(output)) => Ok(output),
+        let mut said = Vec::new();
+        let mut answer = receive::<Answer>(&mut self.reader);
+        while let Ok(Answer::Stderr(line)) = answer {
+            said.push(line);
+            answer = receive::<Answer>(&mut self.reader);
+        }
+        match answer {
+            Ok(Answer::Output(mut output)) => {
+                said.append(&mut output.stderr);
+                output.stderr = said;
+                Ok(output)
+            }
             Ok(Answer::Error(words)) => bail!(
                 "sluice's host process, sluice {} (pid {}), did not answer: {words}",
                 named.version,
@@ -719,9 +770,14 @@ impl Connection {
 
 impl Client {
     /// A submit's answer: what it printed, and the wait it follows next, as
-    /// `output` answers a read.
-    pub fn submitted(&self, request: &Request) -> Result<super::protocol::Submitted> {
-        self.reach()?.submitted(request)
+    /// `output` answers a read; each line the host process sends while it
+    /// makes the submit said on `err` as it comes.
+    pub fn submitted(
+        &self,
+        request: &Request,
+        err: &mut dyn std::io::Write,
+    ) -> Result<super::protocol::Submitted> {
+        self.reach()?.submitted(request, err)
     }
 
     /// A wait's step of `ask`, from `folder`, as `output` answers a read.
@@ -833,24 +889,55 @@ impl Client {
 impl Connection {
     /// A submit's answer on this connection, as [`Client::submitted`] gives
     /// it: `sluice submit --status`, a read, asks it of a host
-    /// that answers.
-    pub fn submitted(mut self, request: &Request) -> Result<super::protocol::Submitted> {
+    /// that answers. Each `stderr` line the host process sends while it
+    /// makes the change is said on `err` as it comes
+    /// (`sluice-host-sends-a-line-every-ten-seconds-while-it-makes-a-change`).
+    /// A submit whose ask was sent and whose answer cannot be read fails as
+    /// an [`Unsettled`].
+    pub fn submitted(
+        mut self,
+        request: &Request,
+        err: &mut dyn std::io::Write,
+    ) -> Result<super::protocol::Submitted> {
         let c = &mut self;
         let named = c.named.clone();
         send(&mut c.writer, request)?;
-        match receive::<Answer>(&mut c.reader) {
-            Ok(Answer::Submitted(submitted)) => Ok(submitted),
-            Ok(Answer::Error(words)) => bail!(
-                "sluice's host process, sluice {} (pid {}), did not answer: {words}",
-                named.version,
-                named.pid
-            ),
-            Ok(other) => Err(unexpected(other)),
-            Err(e) => bail!(
-                "sluice's host process, sluice {} (pid {}), ended before it answered: {e:#}",
-                named.version,
-                named.pid
-            ),
+        // The branch whose status settles a submit that was asked: none
+        // for `--status`, which makes nothing.
+        let settled_by = match request {
+            Request::Submit { submit, .. } if !submit.status => Some(submit.branch.clone()),
+            _ => None,
+        };
+        loop {
+            match receive::<Answer>(&mut c.reader) {
+                Ok(Answer::Stderr(line)) => {
+                    let _ = writeln!(err, "{line}");
+                    let _ = err.flush();
+                }
+                Ok(Answer::Submitted(submitted)) => return Ok(submitted),
+                Ok(Answer::Error(words)) => bail!(
+                    "sluice's host process, sluice {} (pid {}), did not answer: {words}",
+                    named.version,
+                    named.pid
+                ),
+                Ok(other) => return Err(unexpected(other)),
+                Err(e) => {
+                    return Err(match settled_by {
+                        Some(branch) => Unsettled {
+                            branch,
+                            version: named.version,
+                            pid: named.pid,
+                            cause: format!("{e:#}"),
+                        }
+                        .into(),
+                        None => anyhow!(
+                            "sluice's host process, sluice {} (pid {}), ended before it answered: {e:#}",
+                            named.version,
+                            named.pid
+                        ),
+                    })
+                }
+            }
         }
     }
 
@@ -1457,6 +1544,127 @@ mod tests {
             failed.to_string(),
             "sluice's host process, sluice 0.72.0 (pid 7), did not answer within 50 ms"
         );
+    }
+
+    /// A submit asked of `branch` from `/w/a`, not waiting, or a read of
+    /// its status.
+    fn submit_ask(branch: &str, status: bool) -> Request {
+        Request::Submit {
+            folder: PathBuf::from("/w/a"),
+            caller: Default::default(),
+            submit: super::super::protocol::SubmitAsk {
+                branch: branch.into(),
+                no_wait: true,
+                json: true,
+                status,
+                ..Default::default()
+            },
+        }
+    }
+
+    /// A submit whose host process sends `stderr` lines while it makes the
+    /// change says each on standard error as it comes, and gives the
+    /// `submitted` answer that follows
+    /// (`sluice-host-sends-a-line-every-ten-seconds-while-it-makes-a-change`).
+    #[test]
+    fn a_submit_says_each_line_before_its_answer() {
+        let answer = super::super::protocol::Submitted {
+            output: Output {
+                stdout: "{\"id\":4}\n".into(),
+                stderr: Vec::new(),
+                code: 0,
+                pass: None,
+            },
+            wait: None,
+            queued: false,
+        };
+        let sent = answer.clone();
+        let (c, host) = connected("0.72.0", move |mut theirs, request| {
+            assert!(matches!(request, Request::Submit { .. }), "{request:?}");
+            for since in [10, 20] {
+                let line = format!(
+                    "waiting: sluice host is making the submit ({since}s since it was asked)"
+                );
+                send(&mut theirs, &Answer::Stderr(line)).unwrap();
+            }
+            send(&mut theirs, &Answer::Submitted(sent)).unwrap();
+        });
+        let mut err = Vec::new();
+        let got = c.submitted(&submit_ask("main", false), &mut err).unwrap();
+        host.join().unwrap();
+        assert_eq!(got, answer);
+        assert_eq!(
+            String::from_utf8(err).unwrap(),
+            "waiting: sluice host is making the submit (10s since it was asked)\n\
+             waiting: sluice host is making the submit (20s since it was asked)\n"
+        );
+    }
+
+    /// A submit whose host process reads its ask and closes the connection
+    /// before its answer fails as [`Unsettled`]: its submission's state is
+    /// unknown, never refused, and `sluice status <branch>` reads it
+    /// (`a-submit-whose-answer-is-not-read-says-its-submission-is-unknown`).
+    /// A read of a submission's status, which makes nothing, fails as a
+    /// read does.
+    #[test]
+    fn a_submit_whose_answer_is_not_read_says_its_submission_is_unknown() {
+        let (c, host) = connected("0.72.0", |theirs, _| drop(theirs));
+        let failed = c
+            .submitted(&submit_ask("main", false), &mut std::io::sink())
+            .unwrap_err();
+        host.join().unwrap();
+        let unsettled = failed.downcast_ref::<Unsettled>().expect("unsettled");
+        assert_eq!(unsettled.settles(), "sluice status main");
+        let words = failed.to_string();
+        assert!(
+            words.starts_with("the submission's state is unknown: sluice's host process, sluice 0.72.0 (pid 7), was asked the submit, and its answer could not be read: "),
+            "{words}"
+        );
+        assert!(
+            words.ends_with("`sluice status main` reads whether it was"),
+            "{words}"
+        );
+        assert!(!words.contains("refused"), "{words}");
+
+        let (c, host) = connected("0.72.0", |theirs, _| drop(theirs));
+        let failed = c
+            .submitted(&submit_ask("main", true), &mut std::io::sink())
+            .unwrap_err();
+        host.join().unwrap();
+        assert!(failed.downcast_ref::<Unsettled>().is_none(), "{failed:#}");
+        assert!(
+            format!("{failed:#}")
+                .contains("sluice's host process, sluice 0.72.0 (pid 7), ended before it answered"),
+            "{failed:#}"
+        );
+    }
+
+    /// A change's output whose host process sends `stderr` lines before it
+    /// holds those lines first among its lines of standard error.
+    #[test]
+    fn a_changes_lines_before_its_output_come_first() {
+        let (mut c, host) = connected("0.72.0", |mut theirs, _| {
+            send(&mut theirs, &Answer::Stderr("waiting: one".into())).unwrap();
+            let output = Output {
+                stdout: "withdrawn\n".into(),
+                stderr: vec!["its own".into()],
+                code: 0,
+                pass: None,
+            };
+            send(&mut theirs, &Answer::Output(output)).unwrap();
+        });
+        let ask = Request::Withdraw {
+            folder: PathBuf::from("/w/a"),
+            caller: Default::default(),
+            id: 4,
+            by: "operator".into(),
+            json: false,
+            branch: None,
+        };
+        let got = c.output(&ask, None).unwrap();
+        host.join().unwrap();
+        assert_eq!(got.stdout, "withdrawn\n");
+        assert_eq!(got.stderr, ["waiting: one", "its own"]);
     }
 
     /// A session's command whose host process sends a line of its output
