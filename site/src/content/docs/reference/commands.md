@@ -1020,7 +1020,14 @@ count of ended tasks or the running tasks change, as `sluice overview`
 shows them.
 
 Submitting again from the same worktree withdraws that worktree's earlier
-submission.
+submission. A submit from the same worktree and session at the same
+head, while that submission is queued, waiting, testing, passed, landing
+or refused, is the same submit asked twice. It changes nothing, answers
+with that submission's number, and says `this head was submitted
+already`. Under `--no-wait --json`, its
+document holds `"already_submitted": true`. Once the submission was
+blamed, had a conflict, landed or was withdrawn, the same head is a new
+submission, tested afresh.
 
 ### To a branch with pull requests
 
@@ -2211,10 +2218,29 @@ a worktree run in the command itself, as do `sluice forge check`,
 `sluice pool check`, `sluice init` and `sluice credential`, which call
 GitHub or AWS.
 
-Where no host process answers, or it ends before it answers, the
-command says that sluice's host process did not answer, exits `3`, and
-changes nothing. A host process of another release answers with an
-error that names its version and the sluice to run.
+A change waits for its repository's round in flight and the changes
+asked before it. Until it answers, the host process says every ten
+seconds where the change stands, which `sluice submit` prints on stderr
+as it comes:
+
+```console
+waiting: sluice host makes the submit once the pass in flight and the changes asked before it on this repository end (10s since it was asked)
+waiting: sluice host is making the submit (20s since it was asked)
+```
+
+So a client of another tool that bounds its wait for each message, never
+for the whole answer, waits as long as the host process works. A client that
+leaves stops nothing: the change is made, and the host process's log
+says its answer did not reach its client.
+
+Where no host process answers, the command says that sluice's host
+process did not answer, exits `3`, and changes nothing. Where a submit
+was asked and the connection ends before its answer, the submission may
+have been made. The submit says its state is unknown, never refused. It
+names `sluice status <branch>` as the read that says whether it was, and
+exits `3`. Under `--json`, the error's `next` holds that command. A
+host process of another release answers with an error that names its
+version and the sluice to run.
 
 ## Who runs the rounds
 
