@@ -23,5 +23,5 @@ claims its task names.
 
 ## 4. The rule, and the gate
 
-- [x] 4.1 The rule that a long release keeps no read or change of a repository waiting for more than one round is proposed to Boom as a claim, citing this change.
+- [x] 4.1 The rule that a long release keeps no read or change of a repository waiting past one round is proposed to Boom as `a-long-release-keeps-no-ask-waiting-past-one-round@9ee46bab6762`, citing this change's design.
 - [x] 4.2 The gate's checks pass: `sluice exec main`.

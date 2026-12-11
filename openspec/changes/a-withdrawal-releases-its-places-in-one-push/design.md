@@ -7,7 +7,8 @@ See proposal.md for why. The change keeps
 `a-failed-release-holds-its-place-and-never-its-branch@93765c6b99be`,
 `a-place-whose-working-copy-is-gone-is-released-once-and-freed@8f15fe78307a`
 and `a-candidates-place-is-released-at-its-verdict-and-a-sessions-place-never@7136e3b52ce6`
-as they stand, and proposes one claim to Boom, below.
+as they stand, and proposes one claim to Boom,
+`a-long-release-keeps-no-ask-waiting-past-one-round@9ee46bab6762`.
 
 Where it stands on main:
 
@@ -66,10 +67,11 @@ would have to wait on it, which is the same bound with a second path.
 
 ## The claim proposed
 
-A new invariant, proposed to Boom with this change, since no claim holds
-it: a round releases places for a bounded time and writes them once, and
-a long release never keeps a repository's reads and changes waiting
-longer than one round.
+`a-long-release-keeps-no-ask-waiting-past-one-round@9ee46bab6762`, an
+invariant proposed to Boom with this change, since no claim held it: a
+round releases places for 10 seconds at most and writes what became of
+them in one write, so a long release keeps no read or change of its
+repository waiting past one round.
 
 ## What the log holds
 
