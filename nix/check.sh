@@ -9,8 +9,12 @@
 # (SLUICE_GIT_TREES), whose hashes the type check holds to the git crates'
 # (nix/tests/git-crates.nix). Its configuration,
 # caches and state are a scratch folder's, never the host's or the home's.
-# The test also runs the activation's cases, nix/tests/activate.sh, by sh
-# in scratch folders. Each failure is one line, nix: <case>: <what>.
+# The test also runs the activation's cases, nix/tests/activate.sh, and the
+# agent's, nix/tests/agent.sh, by sh in scratch folders: the agent's line
+# on nix-darwin, with the package and with none, evaluated into scratch
+# files, runs at once with its program in place, waits at a first switch
+# until the switch puts it in place, and waits with no package until its
+# PATH finds sluice. Each failure is one line, nix: <case>: <what>.
 # agentplot/boomdrive's nix/check.sh at 3f428cf, for sluice's inputs and
 # store.
 set -eu
@@ -51,13 +55,21 @@ XDG_STATE_HOME="$scratch/state"
 export NIX_CONF_DIR NIX_USER_CONF_FILES XDG_CACHE_HOME XDG_CONFIG_HOME \
   XDG_DATA_HOME XDG_STATE_HOME
 
-failures=$(nix eval --raw --offline --read-only --impure \
-  --store 'dummy://?store=/sluice-check/store' \
-  --extra-experimental-features nix-command \
-  --file nix/tests "$check")
+# The attribute `$1` of nix/tests, as text.
+evaluate() {
+  nix eval --raw --offline --read-only --impure \
+    --store 'dummy://?store=/sluice-check/store' \
+    --extra-experimental-features nix-command \
+    --file nix/tests "$1"
+}
+
+failures=$(evaluate "$check")
 if [ "$check" = test ]; then
   activation=$(sh nix/tests/activate.sh)
-  failures=$(printf '%s\n%s\n' "$failures" "$activation" | sed '/^$/d')
+  evaluate agentLine >"$scratch/agent-line"
+  evaluate agentLineWithNoPackage >"$scratch/agent-line-with-no-package"
+  agent=$(sh nix/tests/agent.sh "$scratch/agent-line" "$scratch/agent-line-with-no-package")
+  failures=$(printf '%s\n%s\n%s\n' "$failures" "$activation" "$agent" | sed '/^$/d')
 fi
 
 if [ -n "$failures" ]; then
