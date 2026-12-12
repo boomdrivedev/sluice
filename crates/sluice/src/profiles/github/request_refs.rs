@@ -83,6 +83,9 @@ pub struct GitRefs {
     local: std::sync::OnceLock<LocalRefs>,
     /// The child call its git runs through.
     programs: crate::programs::Programs,
+    /// The user's own directory, which holds back the reads of a remote
+    /// host that refused a fetch, where the binding names it.
+    user: Option<crate::profiles::fetches::UserDir>,
 }
 
 impl GitRefs {
@@ -98,7 +101,14 @@ impl GitRefs {
             retry,
             local: std::sync::OnceLock::new(),
             programs,
+            user: None,
         }
+    }
+
+    /// The same, each remote's reads held while its remote host is held in
+    /// `user`, the user's own directory.
+    pub fn sharing(self, user: Option<crate::profiles::fetches::UserDir>) -> GitRefs {
+        GitRefs { user, ..self }
     }
 
     /// The same, over `local`, the repository its binding opened, so the
@@ -163,12 +173,15 @@ impl RequestRefs for GitRefs {
     }
 
     fn remote(&self, remote: &str) -> Result<Box<dyn RemoteRefs + '_>> {
-        Ok(Box::new(PushedRefs::over(
-            self.local()?.again().running(self.programs.clone()),
-            remote,
-            self.identity.clone(),
-            self.retry.clone(),
-            Arc::new(crate::profiles::pushed_refs::Git(self.programs.clone())),
-        )?))
+        Ok(Box::new(
+            PushedRefs::over(
+                self.local()?.again().running(self.programs.clone()),
+                remote,
+                self.identity.clone(),
+                self.retry.clone(),
+                Arc::new(crate::profiles::pushed_refs::Git(self.programs.clone())),
+            )?
+            .sharing(self.user.clone()),
+        ))
     }
 }

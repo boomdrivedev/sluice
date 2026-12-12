@@ -2208,11 +2208,28 @@ seconds of a call share it. Every other read shows each branch on the remote as 
 last ask fetched it, so a branch only another host moves is shown as of
 this host's last act. After the remote refuses an ask, it is asked again
 no sooner than 10 seconds after the refusal ended, then 20, then 40,
-then once a minute, until it answers. A watch, a wait and a look take
-no pass, and fetch and push nothing: the reading each makes, at a
-watch's opening, at a wait's step and at its end, is a look, which runs
-no round. A repository that only a watch follows, and that no command of
-sluice's has changed on this host, is read by looks alone.
+then once a minute, until it answers. Where the remote's words name a
+longer wait, such as `Retry-After: 300` or `try again in 5 minutes`, it
+is asked again no sooner than that, past the minute. A remote host that
+refuses the sign-in or the rate, as git's `Authentication failed`,
+`error: 429` or `rate limit` say, holds back every repository on it
+until the refused one's wait ends. Each of the user's sluice host
+processes on the host honours it. An act's ask of a held repository
+makes no call. The act reads the repository as last fetched, and gets
+the remote's refusal. sluice's words below it name the remote host, the
+refused repository and when the hold ends. A refusal of one repository,
+such as `Repository not found`, holds back that repository alone. At
+most 4 reads of a remote, fetches and listings of every repository, run
+at one time on the host, across the user's sluice host processes. A
+fifth waits for one to end, for as long as a try may take. A push waits
+for none. The host process keeps when it last asked each remote and how
+many asks in a row the remote refused. So a host process that starts
+again keeps the wait after a refusal, and the 10 seconds after a call.
+A watch, a wait and a look take no pass, and fetch and push nothing:
+the reading each makes, at a watch's opening, at a wait's step and at
+its end, is a look, which runs no round. A repository that only a watch
+follows, and that no command of sluice's has changed on this host, is
+read by looks alone.
 
 The host process waits for the reading a change started for the bound a
 round's calls to a remote are tried for and a tick, about half a minute.
