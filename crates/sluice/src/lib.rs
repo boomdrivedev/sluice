@@ -597,6 +597,40 @@ pub enum Command {
         #[arg(long, requires = "watch")]
         stdin: bool,
     },
+    /// Bring this host's copy of the repository's remotes up, or read a
+    /// branch as its remote holds it now, through sluice host.
+    #[command(
+        long_about = "Bring this host's copy of the repository's remotes up, or read a branch \
+                      as its remote holds it now, through sluice host: in place of a git \
+                      fetch, which nothing else on the host runs.\n\n\
+                      sluice host is the one fetcher of each repository on the host. It \
+                      fetches within its floor: a refresh within 10 seconds of a fetch gets \
+                      that fetch's answer, and after a refusal it fetches nothing until the \
+                      wait ends, answering with the copy, its age and the remote's words.\n\n\
+                      With a branch, it asks the remote the branch's policy names, or the one \
+                      --remote names, and prints the branch's revision there; a branch the \
+                      policy keeps in this host's own refs is read there, with nothing \
+                      fetched. With none, it asks each remote, or the one --remote names, and \
+                      prints each one's copy as the overview gives it.",
+        after_help = "Examples:\n  $ sluice refresh\n  $ sluice refresh main --json\n  \
+                      $ sluice refresh bolt/x --remote origin\n\n\
+                      Exit codes:\n  0    each remote asked answered, and the branch is there\n  \
+                      1    the remote has no such branch\n  2    the repository has no such remote\n  \
+                      3    a remote's refusal stands, its words on stderr, or sluice itself failed\n  \
+                      64   a command line sluice cannot read"
+    )]
+    Refresh {
+        /// The branch to read as its remote holds it now; with none, each
+        /// remote's copy.
+        branch: Option<String>,
+        /// The remote to ask, one of the repository's; with a branch, the
+        /// branch is read there whatever its policy names.
+        #[arg(long, value_name = "NAME")]
+        remote: Option<String>,
+        /// One JSON document on stdout, whatever the exit.
+        #[arg(long)]
+        json: bool,
+    },
     /// Change a queued submission's order, until it is under test.
     #[command(
         after_help = "Examples:\n  $ sluice amend 42 --after 40\n  $ sluice amend 42 --priority 5"
@@ -1858,6 +1892,7 @@ impl Cli {
                 Command::Run { .. } => "run",
                 Command::Status { .. } => "status",
                 Command::Overview { .. } => "overview",
+                Command::Refresh { .. } => "refresh",
                 Command::Amend { .. } => "amend",
                 Command::Withdraw { .. } => "withdraw",
                 Command::Exec { .. } => "exec",
@@ -1912,6 +1947,7 @@ impl Cli {
                 | Command::Confirm { json, .. }
                 | Command::Status { json, .. }
                 | Command::Overview { json, .. }
+                | Command::Refresh { json, .. }
                 | Command::Exec { json, .. }
                 | Command::Equip { json, .. }
                 | Command::Preview { json, .. }
@@ -3033,6 +3069,10 @@ fn dispatch(
         // The guard binds no repository: it asks `sluice host`
         // (`the-guards-judgment-runs-in-sluice-host`).
         Command::Guard => anyhow::bail!("sluice guard binds no repository"),
+        // A refresh binds no repository: sluice host, the one fetcher of
+        // each repository on the host, makes it
+        // (`sluice-host-alone-fetches-and-only-when-an-act-asks@8b34f363a28c`).
+        Command::Refresh { .. } => anyhow::bail!("sluice refresh binds no repository"),
     }
 }
 

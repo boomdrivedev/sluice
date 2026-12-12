@@ -261,6 +261,19 @@ fn change_request_from(
             remove: *remove,
             json: *json,
         },
+        // A refresh asks a remote, so it is sent as a change is, starting
+        // sluice host where none answers.
+        Some(Command::Refresh {
+            branch,
+            remote,
+            json,
+        }) => Request::Refresh {
+            folder,
+            caller,
+            branch: branch.clone(),
+            remote: remote.clone(),
+            json: *json,
+        },
         _ => return None,
     })
 }
@@ -1014,7 +1027,7 @@ mod tests {
     #[test]
     fn each_command_of_a_repository_is_a_request_to_sluice_host() {
         let folder = Path::new("/work/repo");
-        let lines: [&[&str]; 20] = [
+        let lines: [&[&str]; 21] = [
             &[],
             &["submit", "main", "--no-wait"],
             &["submit", "main", "--status"],
@@ -1030,6 +1043,7 @@ mod tests {
             &["previews", "--json"],
             &["status", "main"],
             &["overview", "--json"],
+            &["refresh", "main", "--json"],
             &["inbox"],
             &["exec", "main", "--", "true"],
             &["equip", "main"],
@@ -1043,6 +1057,61 @@ mod tests {
                 .or_else(|| session_request(&c, folder));
             assert!(asked.is_some(), "{line:?} asks sluice host nothing");
         }
+    }
+
+    /// `sluice refresh` asks `sluice host` with its folder, its caller and
+    /// its arguments, as a change is sent, so it starts sluice host where
+    /// none answers; it is no read and no session's command, its request
+    /// reads back as it was sent, and its telemetry names it `sluice
+    /// refresh` (spec remote-refresh, "A refresh fetches each remote of the
+    /// repository").
+    #[test]
+    fn refresh_asks_sluice_host_with_its_folder_and_arguments() {
+        let folder = Path::new("/work/repo");
+        let caller =
+            std::collections::BTreeMap::from([("SLUICE_AGENT".to_string(), "a".to_string())]);
+        let line = cli(&["refresh", "main", "--remote", "origin", "--json"]);
+        assert_eq!(line.words(), "sluice refresh");
+        assert!(line.json());
+        assert!(read_request(&line, folder).is_none(), "no read");
+        assert!(session_request(&line, folder).is_none());
+        let asked = change_request_from(&line, folder, caller.clone()).unwrap();
+        assert_eq!(
+            asked,
+            Request::Refresh {
+                folder: folder.into(),
+                caller,
+                branch: Some("main".into()),
+                remote: Some("origin".into()),
+                json: true,
+            }
+        );
+        let sent = serde_json::to_string(&asked).unwrap();
+        assert_eq!(serde_json::from_str::<Request>(&sent).unwrap(), asked);
+        let bare = change_request_from(&cli(&["refresh"]), folder, Default::default());
+        assert_eq!(
+            bare,
+            Some(Request::Refresh {
+                folder: folder.into(),
+                caller: Default::default(),
+                branch: None,
+                remote: None,
+                json: false,
+            })
+        );
+        assert_eq!(
+            serde_json::from_str::<Request>(
+                r#"{"ask":"refresh","folder":"/work/repo","branch":"main","json":true}"#
+            )
+            .unwrap(),
+            Request::Refresh {
+                folder: folder.into(),
+                caller: Default::default(),
+                branch: Some("main".into()),
+                remote: None,
+                json: true,
+            }
+        );
     }
 
     /// A submit sends `sluice host` its caller's session and trace context,

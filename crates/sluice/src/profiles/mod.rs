@@ -233,24 +233,8 @@ impl Bound {
             programs,
         } = parts;
         // The app the host names is sluice's identity on GitHub, and what
-        // reads and posts pull requests there, holding its tokens where
-        // `tokens` says. A host whose settings name no app and that a
-        // `host.toml` of its accounts folder attaches to a drive pushes as
-        // the cloud's app, whose tokens the cloud mints for it
-        // (`a-repositorys-forge-tokens-come-from-the-control-plane-of-its-account`);
-        // a host that names one pushes as that one, attached or not.
-        let attached = stores
-            .and_then(|s| s.accounts())
-            .filter(|a| github::cloud::Cloud::attaches(a));
-        let app = match (&instance.forge, attached) {
-            (Some(f), _) => Some(github::App::open(f, retry.clone(), programs.clone())?),
-            (None, Some(accounts)) => Some(github::App::open_cloud(
-                github::cloud::Cloud::new(accounts.clone()),
-                retry.clone(),
-            )?),
-            (None, None) => None,
-        }
-        .map(|app| Arc::new(app.holding(tokens.clone())));
+        // reads and posts pull requests there.
+        let app = forge_app(&instance, stores, &retry, tokens, programs)?;
         let app_for_pool = app.clone();
         let identity = app
             .clone()
@@ -417,6 +401,39 @@ impl Bound {
             deliveries: &*self.deliveries,
         }
     }
+}
+
+/// sluice's app on GitHub as the host's settings `instance` give it: its
+/// identity there, which a binding reaches each remote on GitHub as, and
+/// what reads and posts pull requests, holding its tokens where `tokens`
+/// says, each call under `retry`. A host whose settings name no app and
+/// that a `host.toml` of its accounts folder, which `stores` know, attaches
+/// to a drive pushes as the cloud's app, whose tokens the cloud mints for
+/// it
+/// (`a-repositorys-forge-tokens-come-from-the-control-plane-of-its-account`);
+/// a host that names one pushes as that one, attached or not. `None` where
+/// there is neither: each remote is reached with the host's own
+/// credentials. A binding of the queue and a refresh both reach the
+/// remotes as this one.
+pub fn forge_app(
+    instance: &Instance,
+    stores: Option<&Arc<Stores>>,
+    retry: &Arc<retry::Policy>,
+    tokens: &Tokens,
+    programs: &crate::programs::Programs,
+) -> Result<Option<Arc<github::App>>> {
+    let attached = stores
+        .and_then(|s| s.accounts())
+        .filter(|a| github::cloud::Cloud::attaches(a));
+    let app = match (&instance.forge, attached) {
+        (Some(f), _) => Some(github::App::open(f, retry.clone(), programs.clone())?),
+        (None, Some(accounts)) => Some(github::App::open_cloud(
+            github::cloud::Cloud::new(accounts.clone()),
+            retry.clone(),
+        )?),
+        (None, None) => None,
+    };
+    Ok(app.map(|app| Arc::new(app.holding(tokens.clone()))))
 }
 
 /// `sluice forge check [<branch>]`: whether sluice's identity on the forge

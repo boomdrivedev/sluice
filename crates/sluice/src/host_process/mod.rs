@@ -69,6 +69,7 @@ pub mod pass;
 pub mod protection;
 pub mod protocol;
 pub mod reads;
+pub mod refresh;
 pub mod results;
 pub mod room;
 pub mod subscription;
@@ -2674,6 +2675,13 @@ async fn answer(hosting: &Arc<Hosting>, stream: UnixStream, asking: Asking) -> R
             });
         return send(&mut writer, &Answer::Output(output)).await;
     }
+    // A refresh asks the repository's remotes through their one fetcher,
+    // with no wait for a round, in a repository with a queue on this host
+    // or none; it puts back no hook, notes nothing and wakes no pass
+    // (`sluice-host-alone-fetches-and-only-when-an-act-asks@8b34f363a28c`).
+    if let Request::Refresh { .. } = &request {
+        return refresh::answer_on(hosting, request, &mut writer).await;
+    }
     // A listing of previews and a wait start no queue: of a repository
     // that has none on this host, each is answered so before any hook is
     // put back or anything bound (`a-read-of-sluice-changes-nothing`).
@@ -2723,7 +2731,8 @@ async fn answer(hosting: &Arc<Hosting>, stream: UnixStream, asking: Asking) -> R
         | Request::PoolCheck { .. }
         | Request::ReferenceTransaction { .. }
         | Request::Claim { .. }
-        | Request::ReleaseClaim { .. } => Ok(()),
+        | Request::ReleaseClaim { .. }
+        | Request::Refresh { .. } => Ok(()),
         Request::Wait {
             folder,
             caller,
