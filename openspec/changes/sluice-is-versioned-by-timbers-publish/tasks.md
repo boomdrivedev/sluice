@@ -114,7 +114,7 @@ are in brackets.
   `host_process.build`. `the_overview_names_the_runs_waiting_and_the_turn`
   expects them. Check: `cargo test -p sluice --test cli
   the_overview_names_the_runs_waiting_and_the_turn`.
-- [ ] 3.4 Add the end-to-end tests of the hello to
+- [x] 3.4 Add the end-to-end tests of the hello to
   `crates/sluice/tests/end_to_end/resident.rs`. Each runs a copy of the
   binary through the file's `copied`, with `sluice.version` written
   beside it or not:
@@ -130,7 +130,7 @@ are in brackets.
   bolt/sluice-is-released-by-timbers-publish -- cargo test -p sluice
   --features tools --test end_to_end
   the_hello_names_the_version_the_revision_and_the_build`.
-- [ ] 3.5 Add `a_sluice_of_no_version_uses_a_versioned_host_process_as_it_is`
+- [x] 3.5 Add `a_sluice_of_no_version_uses_a_versioned_host_process_as_it_is`
   to `crates/sluice/tests/end_to_end/resident.rs`. It walks the four
   scenarios of "A sluice of no version counts older than every version":
   - a host process of `9.0.0` answers a copy with no version, which asks

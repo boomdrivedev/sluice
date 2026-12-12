@@ -12,7 +12,7 @@ overview's `host_process` SHALL give `revision` and `build`, and
 #### Scenario: A sluice with a version
 
 - **WHEN** a copy of sluice whose `sluice.version` holds `9.8.7` starts
-  the host process with `sluice overview --json`
+  the host process with `sluice daemon`
 - **THEN** its hello says `9.8.7`, its revision and its build
 - **AND** `host_process` gives `version` `9.8.7`, and the revision and
   build that `sluice --version` names
@@ -48,15 +48,15 @@ revision.
 #### Scenario: A versioned host process has run, and none answers
 
 - **WHEN** `host/newest` names sluice 9.0.0, no host process answers, and
-  an `overview --json` of a sluice of no version runs
+  `sluice host` of a sluice of no version runs
 - **THEN** it starts no host process and exits 3, saying that a sluice of
   no version, at its revision, starts no host process where sluice 9.0.0
   has run, and which file to remove
 
 #### Scenario: No versioned host process has run
 
-- **WHEN** `host/newest` is absent, or names no version, and an
-  `overview --json` of a sluice of no version runs
+- **WHEN** `host/newest` is absent, or names no version, and `sluice
+  daemon` of a sluice of no version runs
 - **THEN** it starts the host process, and the overview gives its pid
 
 #### Scenario: An ask to hand over or to end

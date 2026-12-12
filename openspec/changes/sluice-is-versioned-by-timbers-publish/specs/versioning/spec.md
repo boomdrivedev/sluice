@@ -141,8 +141,9 @@ from.
 #### Scenario: A package that names a version
 
 - **WHEN** a copy of sluice runs from a folder whose `sluice.version`
-  holds `9.8.7`, and its `sluice overview --json` starts the host process
-- **THEN** `host_process.version` is `9.8.7`
+  holds `9.8.7`, and its `sluice daemon` starts the host process
+- **THEN** its `sluice overview --json` gives `host_process.version`
+  `9.8.7`
   (`a_sluice_reads_its_version_beside_its_executable` in
   `crates/sluice/tests/end_to_end/resident.rs`)
 

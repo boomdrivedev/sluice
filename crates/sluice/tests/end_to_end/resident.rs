@@ -869,6 +869,192 @@ fn a_hand_over_passes_a_running_exec_on() {
     });
 }
 
+/// A copy of sluice in the kit's folder `name`, with `version` written
+/// beside it in `sluice.version`, as the package that installs it would,
+/// where one is given.
+fn packaged(kit: &Kit, name: &str, version: Option<&str>) -> PathBuf {
+    let bin = support::folder(kit, name);
+    let copy = copied(&bin);
+    if let Some(version) = version {
+        std::fs::write(bin.join(sluice::version::FILE), version).unwrap();
+    }
+    copy
+}
+
+/// The sluice at `copy` run with `args` in `d`'s repository, with `d`'s
+/// environment.
+fn copy_in(d: &OnDisk, copy: &Path, args: &[&str]) -> std::process::Output {
+    let mut c = Command::new(copy);
+    c.current_dir(d.repo.dir())
+        .env_clear()
+        .envs(support::env_of(&d.command(d.repo.dir())))
+        .args(args);
+    d.output(c)
+}
+
+/// `sluice daemon` of the sluice at `copy`, started in `d`'s repository
+/// as a service manager starts one and kept running until the kit ends,
+/// once it answers. The kit stops it with the copy's own `sluice host
+/// --stop`: a host process of a version ends only for a sluice as new as
+/// it.
+fn daemon_of(kit: &Kit, d: &OnDisk, copy: &Path) -> weir_resident::children::Child {
+    let env = support::env_of(&d.command(d.repo.dir()));
+    let mut c = Command::new(copy);
+    c.current_dir(d.repo.dir())
+        .env_clear()
+        .envs(sluice::host_process::environment::kept(env.clone()))
+        .arg("daemon")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let mut stop = Command::new(copy);
+    stop.args(["host", "--stop"]).env_clear().envs(env);
+    let child = tokio::runtime::Handle::current()
+        .block_on(kit.serve(Call::new("sluice", c), Call::new("sluice", stop)))
+        .expect("the daemon starts");
+    let paths = d.client(d.repo.dir()).paths().clone();
+    support::Watched::new(kit).until_holds(&paths.version(), &format!("\"pid\":{}", child.pid()));
+    support::until_path(kit, &paths.socket, true);
+    child
+}
+
+/// `sluice overview --json` of `d`'s repository by the sluice at `copy`:
+/// its `host_process`.
+fn host_process_by(d: &OnDisk, copy: &Path) -> serde_json::Value {
+    let out = copy_in(d, copy, &["overview", "--json"]);
+    assert!(out.status.success(), "{}", text(&out));
+    serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap()["host_process"].clone()
+}
+
+/// The host process that the sluice at `copy` starts as `sluice daemon` in
+/// `d`'s repository, as its overview gives it; then stopped by that sluice,
+/// and `host/newest` removed, so the next starts afresh.
+fn host_process_of(kit: &Kit, d: &OnDisk, copy: &Path) -> serde_json::Value {
+    let _daemon = daemon_of(kit, d, copy);
+    let process = host_process_by(d, copy);
+    let stop = copy_in(d, copy, &["host", "--stop"]);
+    assert!(stop.status.success(), "{}", text(&stop));
+    std::fs::remove_file(d.client(d.repo.dir()).paths().newest()).unwrap();
+    process
+}
+
+/// A sluice reads its version from `sluice.version` beside its executable,
+/// resolved through every link
+/// (`a-tool-reads-its-version-from-the-package-that-installed-it`): a copy
+/// with `9.8.7` beside it, run directly and through a link in another
+/// folder, starts a host process of 9.8.7; with no file beside it, or one
+/// that holds `9.8`, it has no version, and the host process it starts
+/// names none.
+#[test]
+fn a_sluice_reads_its_version_beside_its_executable() {
+    support::in_kit(|kit| {
+        let d = OnDisk::new(&kit, "reads-its-version", POLICY);
+        let versioned = packaged(&kit, "reads-its-version-bin", Some("9.8.7\n"));
+        let link = support::folder(&kit, "reads-its-version-link").join("sluice");
+        std::os::unix::fs::symlink(&versioned, &link).unwrap();
+        let none = packaged(&kit, "reads-its-version-none", None);
+        let short = packaged(&kit, "reads-its-version-short", Some("9.8\n"));
+        for (copy, version) in [
+            (&versioned, serde_json::json!("9.8.7")),
+            (&link, serde_json::json!("9.8.7")),
+            (&none, serde_json::Value::Null),
+            (&short, serde_json::Value::Null),
+        ] {
+            let process = host_process_of(&kit, &d, copy);
+            assert_eq!(process["version"], version, "{}: {process}", copy.display());
+        }
+    });
+}
+
+/// A command's hello names its version, its revision and its build, and
+/// the host process it starts names them in the overview: the revision
+/// and the build that the copy's `--version` prints.
+#[test]
+fn the_hello_names_the_version_the_revision_and_the_build() {
+    support::in_kit(|kit| {
+        let d = OnDisk::new(&kit, "hello-names", POLICY);
+        let copy = packaged(&kit, "hello-names-bin", Some("9.8.7\n"));
+        let line = copy_in(&d, &copy, &["--version"]);
+        assert!(line.status.success(), "{}", text(&line));
+        let line = String::from_utf8(line.stdout).unwrap();
+        let (revision, build) = line
+            .trim_end()
+            .strip_prefix("sluice revision ")
+            .and_then(|rest| rest.split_once(", built by "))
+            .unwrap_or_else(|| panic!("the revision line: {line:?}"));
+        let process = host_process_of(&kit, &d, &copy);
+        assert_eq!(process["version"], "9.8.7", "{process}");
+        assert_eq!(process["revision"], revision, "{process}");
+        assert_eq!(process["build"], build, "{process}");
+        assert_eq!(revision, sluice::REVISION);
+        assert_eq!(build, sluice::BUILD);
+    });
+}
+
+/// A sluice of no version counts older than every version
+/// (`a-tool-reads-its-version-from-the-package-that-installed-it`): a host
+/// process of 9.0.0 answers it, and it asks for nothing and uses that
+/// process as it is; its ask to end that process is refused, naming 9.0.0
+/// and it; with `host/newest` at 9.0.0 and no host process, it starts none,
+/// exits 3, and names its revision and the file to remove; with
+/// `host/newest` absent, or naming no version, it starts one.
+#[test]
+fn a_sluice_of_no_version_uses_a_versioned_host_process_as_it_is() {
+    support::in_kit(|kit| {
+        let d = OnDisk::new(&kit, "no-version", POLICY);
+        let nine = packaged(&kit, "no-version-nine", Some("9.0.0\n"));
+        let none = packaged(&kit, "no-version-none", None);
+        let newest = d.client(d.repo.dir()).paths().newest();
+
+        let daemon = daemon_of(&kit, &d, &nine);
+        let started = host_process_by(&d, &nine);
+        assert_eq!(started["version"], "9.0.0", "{started}");
+        assert_eq!(started["pid"], daemon.pid(), "{started}");
+        let used = host_process_by(&d, &none);
+        assert_eq!(used, started, "the host process as it was");
+
+        let ask = copy_in(&d, &none, &["host", "--stop"]);
+        assert!(!ask.status.success(), "{}", text(&ask));
+        for words in [
+            format!("a sluice of no version (revision {})", sluice::REVISION),
+            "this host process, sluice 9.0.0".to_string(),
+        ] {
+            assert!(text(&ask).contains(&words), "{words:?} in {}", text(&ask));
+        }
+        assert_eq!(host_process_by(&d, &nine), started, "it goes on as it was");
+
+        let stop = copy_in(&d, &nine, &["host", "--stop"]);
+        assert!(stop.status.success(), "{}", text(&stop));
+        let refused = copy_in(&d, &none, &["host"]);
+        assert_eq!(refused.status.code(), Some(3), "{}", text(&refused));
+        for words in [
+            format!(
+                "a sluice of no version (revision {}) starts no host process",
+                sluice::REVISION
+            ),
+            "sluice 9.0.0 has run as this host's process".to_string(),
+            format!("remove {}", newest.display()),
+        ] {
+            assert!(
+                text(&refused).contains(&words),
+                "{words:?} in {}",
+                text(&refused)
+            );
+        }
+        assert_eq!(answering(&d), None, "it started a host process");
+
+        std::fs::remove_file(&newest).unwrap();
+        for record in ["absent", "naming no version"] {
+            let ours = daemon_of(&kit, &d, &none);
+            let process = host_process_by(&d, &none);
+            assert_eq!(process["pid"], ours.pid(), "{record}: {process}");
+            assert_eq!(process["version"], serde_json::Value::Null, "{process}");
+            let stop = copy_in(&d, &none, &["host", "--stop"]);
+            assert!(stop.status.success(), "{}", text(&stop));
+        }
+    });
+}
+
 /// An attached host process outlives its queue (the new version of
 /// `an-idle-host-process-ends` that
 /// `sluice-host-takes-a-previews-ask-from-its-drives-store` proposes): with
