@@ -2050,7 +2050,9 @@ mod tests {
     /// The file sluice's flake module renders with every key it declares
     /// set, read by the reader that refuses a field it does not know, as its
     /// settings name it, the span an outcome is owed and the telemetry
-    /// table among them (`sluices-flake-module-writes-the-hosts-own-settings-alone`).
+    /// table, the clone root at the test's home, the refresh every ten
+    /// minutes and the early check every fifteen among them
+    /// (`sluices-flake-module-writes-the-hosts-own-settings-alone`).
     #[test]
     fn the_modules_file_is_read_as_written() {
         crate::in_kit(|kit, _| {
@@ -2125,8 +2127,11 @@ mod tests {
                     }),
                     aws: Aws::default(),
                     managed: true,
-                    clones: Clones::default(),
-                    early_check: None,
+                    clones: Clones {
+                        root: Some(home.join(".local/share/boomdrive/repositories")),
+                        refresh: Some(Duration::from_secs(600)),
+                    },
+                    early_check: Some(Duration::from_secs(900)),
                 }
             );
         })
