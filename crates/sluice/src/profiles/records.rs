@@ -41,9 +41,6 @@ pub struct Records {
     common: PathBuf,
     signing: Option<instance::Signing>,
     remotes: Mutex<BTreeMap<String, Arc<RemoteRefs>>>,
-    /// The branches whose locks this binding holds, shared with each
-    /// remote's profile, which fetches a branch's state once a round.
-    rounds: super::remote_refs::Rounds,
     /// Where each branch was last routed within this pass, read again at
     /// every lock, read and write and forgotten at the next pass.
     routes: Mutex<BTreeMap<String, Route>>,
@@ -56,15 +53,6 @@ pub struct Records {
     /// This host as its peers name it, which a submission it made names as
     /// its host.
     host: String,
-    /// The branches whose state is on each remote, as listed once before
-    /// a tick asked it.
-    listed: Mutex<Option<BTreeMap<String, Vec<String>>>>,
-    /// The remotes a tick has asked, whose branches are listed from
-    /// what the ask fetched.
-    asked: Mutex<std::collections::BTreeSet<String>>,
-    /// Whether every remote is read as the host process's last ask fetched
-    /// it, and none is asked ([`State::hold`]).
-    held: std::sync::atomic::AtomicBool,
     /// Whether it is bound for branch protection, which verifies and
     /// signs no run.
     guarding: bool,
@@ -194,14 +182,10 @@ impl Records {
             common: common.to_path_buf(),
             signing,
             remotes: Mutex::default(),
-            rounds: Arc::default(),
             routes: Mutex::default(),
             seeded: BTreeMap::new(),
             read_from: Mutex::default(),
             host: super::checks::hostname(),
-            listed: Mutex::default(),
-            asked: Mutex::default(),
-            held: std::sync::atomic::AtomicBool::new(false),
             guarding: false,
             lists: Mutex::default(),
             lists_read: std::sync::atomic::AtomicU64::new(0),
@@ -456,9 +440,9 @@ impl Records {
 
     /// `branch`'s home document on `remote`, as this host last fetched it,
     /// with no fetch and with no profile of the remote opened: a remote
-    /// opened is one every pass asks for the hosts' signs of life and reads
-    /// results from, which a branch whose home is this host's own files
-    /// never needs.
+    /// opened is one every pass reads the hosts' signs of life and results
+    /// from, which a branch whose home is this host's own files never
+    /// needs.
     fn held_home(&self, remote: &str, branch: &str) -> Result<Option<HomeDoc>> {
         super::remote_refs::fetched_home(self.branches.local(), remote, branch)
     }
@@ -516,12 +500,8 @@ impl Records {
         };
         let r = Arc::new(
             RemoteRefs::new(&self.common, self.branches.pushed_refs(remote)?, signing)
-                .sharing_locks(self.locks.clone())
-                .sharing_rounds(self.rounds.clone()),
+                .sharing_locks(self.locks.clone()),
         );
-        if self.held.load(std::sync::atomic::Ordering::SeqCst) {
-            r.hold();
-        }
         self.remotes.locked().insert(remote.into(), r.clone());
         Ok(r)
     }
@@ -578,22 +558,10 @@ impl Records {
     }
 
     /// `branch`'s revision on `remote` as [`Records::signers_of`]
-    /// reads it: fetched the first time, where no tick asked the remote,
-    /// and as last fetched otherwise; `None` when the host holds none.
+    /// reads it: as the last ask of the remote fetched it, with no fetch;
+    /// `None` when the host holds none.
     fn revision_on(&self, remote: &str, branch: &str) -> Result<Option<Rev>> {
-        let p = self.branches.pushed_refs(remote)?;
-        let first = !self.lists.locked().contains_key(branch);
-        // The tick's one ask of the remote brought every branch on it,
-        // so its tracking ref is the branch's revision there.
-        if first && !self.asked.locked().contains(remote) {
-            match p.read(branch) {
-                Ok(Some(at)) => return Ok(Some(at)),
-                Ok(None) => {}
-                Err(e) if read_refused(&e).is_some() => {}
-                Err(e) => return Err(e),
-            }
-        }
-        p.held(branch)
+        self.branches.pushed_refs(remote)?.held(branch)
     }
 
     /// The public half of the key `signing` names, read once.
@@ -709,7 +677,7 @@ impl State for Records {
             _own: own,
             _remote: remote,
         });
-        Ok(Some(super::remote_refs::round(&self.rounds, branch, both)))
+        Ok(Some(both))
     }
 
     fn wait_lock<'a>(&'a self, branch: &str) -> Result<Box<dyn Guard + 'a>> {
@@ -720,7 +688,7 @@ impl State for Records {
             _own: own,
             _remote: remote,
         });
-        Ok(super::remote_refs::round(&self.rounds, branch, both))
+        Ok(both)
     }
 
     fn publish_head(&self, branch: &str, head: &Rev) -> Result<()> {
@@ -940,28 +908,24 @@ impl State for Records {
         }
     }
 
-    /// Each remote that may hold a branch's state asked once, for every
-    /// branch's state and every host's sign of life, under the retry policy.
-    /// A refusal marks every branch on that remote as last fetched in the
-    /// remote's words, as a refused read of one does, and asks the next
-    /// remote all the same.
+    /// Each remote that may hold a branch's state asked, for an act, for
+    /// every branch's state and every host's sign of life, through its one
+    /// fetcher, under the retry policy. A refusal leaves every branch on
+    /// that remote read as last fetched, in the remote's words, as a
+    /// refused read of one does, and asks the next remote all the same.
     fn refresh(&self) -> Result<()> {
         for remote in self.signed_remotes()? {
             let p = self.branches.pushed_refs(&remote)?;
-            let refused = match super::remote_refs::ask(&p) {
-                Ok(()) => None,
-                Err(e) => Some(read_refused(&e).cloned().ok_or(e)?),
-            };
-            self.asked.locked().insert(remote.clone());
+            if let Err(e) = p.ask() {
+                if read_refused(&e).is_none() {
+                    return Err(e);
+                }
+            }
             for (branch, _) in super::remote_refs::fetched_branches(&p)? {
                 // A branch whose policy cannot be read is that branch's
                 // alone, said wherever it is read
                 // (`a-branch-that-cannot-be-read-is-refused-alone`).
                 let _ = self.route(&branch);
-            }
-            let opened = self.remotes.locked().get(&remote).cloned();
-            if let Some(r) = opened {
-                r.asked(refused.as_ref())?;
             }
         }
         Ok(())
@@ -971,20 +935,6 @@ impl State for Records {
         match self.route(branch)? {
             None => self.local.read_held(branch),
             Some(r) => r.read_held(branch),
-        }
-    }
-
-    /// Every remote that may hold a branch's state is read as asked, from
-    /// what the host process's last ask fetched, and the remotes opened
-    /// now or later fetch no signs of life of their own.
-    fn hold(&self) {
-        self.held.store(true, std::sync::atomic::Ordering::SeqCst);
-        let Ok(remotes) = self.signed_remotes() else {
-            return;
-        };
-        self.asked.locked().extend(remotes);
-        for r in self.opened() {
-            r.hold();
         }
     }
 
@@ -1092,51 +1042,18 @@ impl State for Records {
     }
 
     /// Every branch with records: this host's own, and every branch whose
-    /// state is on one of the repository's remotes: as a tick's ask of the
-    /// remote fetched them, read with no process, or, before any
-    /// tick asked it, as the remote lists them, read once.
+    /// state is on one of the repository's remotes, as the last ask of the
+    /// remote fetched them, read with no process.
     fn branches(&self) -> Result<Vec<String>> {
         let mut all = self.local.branches()?;
-        let asked: Vec<String> = self.asked.locked().iter().cloned().collect();
         let mut found = Vec::new();
-        for remote in &asked {
-            let p = self.branches.pushed_refs(remote)?;
+        for remote in self.signed_remotes()? {
+            let p = self.branches.pushed_refs(&remote)?;
             found.extend(
                 super::remote_refs::fetched_branches(&p)?
                     .into_iter()
                     .map(|(b, _)| b),
             );
-        }
-        if self.listed.locked().is_none() {
-            let mut listed = BTreeMap::new();
-            for remote in self.signed_remotes()? {
-                if asked.contains(&remote) {
-                    continue;
-                }
-                let p = self.branches.pushed_refs(&remote)?;
-                let out = p.remote_git(super::pushed_refs::Call::List {
-                    patterns: &["refs/sluice/state/*"],
-                })?;
-                if !out.status.success() {
-                    // A remote out of reach lists nothing here; a branch
-                    // already routed is read as last fetched
-                    // (`each-host-reads-a-shared-branchs-records-while-another-is-unreachable`).
-                    continue;
-                }
-                let on: Vec<String> = String::from_utf8_lossy(&out.stdout)
-                    .lines()
-                    .filter_map(|l| l.split('\t').nth(1))
-                    .filter_map(|r| r.strip_prefix("refs/sluice/state/"))
-                    .map(str::to_string)
-                    .collect();
-                listed.insert(remote, on);
-            }
-            *self.listed.locked() = Some(listed);
-        }
-        for (remote, on) in self.listed.locked().iter().flatten() {
-            if !asked.contains(remote) {
-                found.extend(on.iter().cloned());
-            }
         }
         for b in found {
             if !all.contains(&b) {
@@ -1502,9 +1419,10 @@ mod tests {
         ));
     }
 
-    /// A tick's ask of origin is one fetch for both branches' records, each
-    /// read from what it brought with no fetch of its own; a branch whose
-    /// records are added on origin is listed after the next ask.
+    /// An ask of origin is one fetch for both branches' records, each read
+    /// from what it brought with no fetch of its own; an ask within the
+    /// floor joins the last; a branch whose records are added on origin is
+    /// listed after the next ask.
     #[test]
     fn one_ask_brings_every_branchs_records() {
         crate::in_kit(|kit, _| {
@@ -1512,6 +1430,9 @@ mod tests {
             let r = records(&world, &a);
             r.refresh().unwrap();
             let before = world.remotes.made("fetch");
+            r.refresh().unwrap();
+            assert_eq!(world.remotes.made("fetch"), before, "within the floor");
+            super::super::fetches::floor_passes();
             r.refresh().unwrap();
             assert_eq!(
                 world.remotes.made("fetch"),
@@ -1535,13 +1456,15 @@ mod tests {
                 .write("bolt/y", 0, put(&[("branch.json", "{}\n")]))
                 .unwrap();
             assert_eq!(r.branches().unwrap(), ["main", "release"]);
+            super::super::fetches::floor_passes();
             r.refresh().unwrap();
             assert_eq!(r.branches().unwrap(), ["bolt/y", "main", "release"]);
         })
     }
 
     /// An ask origin refuses leaves both branches read as last fetched, each
-    /// stale in the remote's words, and fails nothing; the next ask,
+    /// stale in the remote's words, and fails nothing; an ask within the
+    /// wait after it gets the refusal, and the next ask after the wait,
     /// answered, ends it
     /// (`each-host-reads-a-shared-branchs-records-while-another-is-unreachable`).
     #[test]
@@ -1553,6 +1476,7 @@ mod tests {
             write_elsewhere(&other, "main");
             let away = world.origin.path().with_extension("away");
             std::fs::rename(world.origin.path(), &away).unwrap();
+            super::super::fetches::floor_passes();
             let refreshed = r.refresh();
             let held: Vec<_> = ["main", "release"]
                 .iter()
@@ -1572,15 +1496,21 @@ mod tests {
                 );
             }
             r.refresh().unwrap();
+            assert!(r.stale("main").is_some(), "the wait's refusal");
+            super::super::fetches::floor_passes();
+            r.refresh().unwrap();
             assert_eq!(r.stale("main"), None);
             assert_eq!(r.read_held("main").unwrap().version, 2);
         })
     }
 
-    /// A round's read of a branch still fetches its records, whatever
-    /// the tick's ask brought.
+    /// `a-host-fetches-only-for-an-act-even-under-load@c0d95988d7a2`: a
+    /// round's read of a branch, as every read, reads its records as the
+    /// last ask fetched them; a write leased on them that another host's
+    /// write refused fetches them again, as a part of the write; the next
+    /// ask brings them.
     #[test]
-    fn a_rounds_read_still_fetches_its_branch() {
+    fn a_rounds_read_fetches_nothing() {
         crate::in_kit(|kit, _| {
             let (world, a, (other, _b)) = asked(&kit, "records-ask-round");
             let r = records(&world, &a);
@@ -1588,10 +1518,61 @@ mod tests {
             write_elsewhere(&other, "main");
             let before = world.remotes.made("fetch");
             assert_eq!(r.read_held("main").unwrap().version, 1);
-            assert_eq!(world.remotes.made("fetch"), before);
+            assert_eq!(r.read("main").unwrap().version, 1);
+            assert_eq!(world.remotes.made("fetch"), before, "no read fetched");
+            let refused = r.write("main", 1, put(&[("branch.json", "{\"a\":1}\n")]));
+            assert!(matches!(refused.unwrap(), Written::Refused));
+            assert_eq!(world.remotes.made("fetch"), before + 1, "the write's own");
             assert_eq!(r.read("main").unwrap().version, 2);
-            assert_eq!(world.remotes.made("fetch"), before + 1);
-            assert_eq!(r.read_held("main").unwrap().version, 2);
+            super::super::fetches::floor_passes();
+            r.refresh().unwrap();
+            assert_eq!(world.remotes.made("fetch"), before + 2);
+        })
+    }
+
+    /// `a-host-fetches-only-for-an-act-even-under-load@c0d95988d7a2`: ten
+    /// minutes of reads every 100 milliseconds, of each branch's records
+    /// as a round and a tick read them, its revision as held, the runs,
+    /// the signs of life, the branches and their staleness, call no
+    /// remote; twenty asks within a floor make one call, and asks a floor
+    /// apart one each.
+    #[test]
+    fn reads_call_no_remote() {
+        crate::in_kit(|kit, _| {
+            let (world, a, (other, _b)) = asked(&kit, "records-reads-under-load");
+            let r = records(&world, &a);
+            r.refresh().unwrap();
+            // Host a's reads; another host's writes push, and fetch nothing.
+            let calls = || world.remotes.made("fetch") + world.remotes.made("ls-remote");
+            let before = calls();
+            let tenth = std::time::Duration::from_millis(100);
+            for n in 0..6000 {
+                if n % 600 == 0 {
+                    write_elsewhere(&other, "main");
+                }
+                for branch in ["main", "release"] {
+                    r.read(branch).unwrap();
+                    r.read_held(branch).unwrap();
+                    let _ = r.stale(branch);
+                    let _ = sluice_seams::Branch::held(&r.branches, branch).unwrap();
+                }
+                r.branches().unwrap();
+                r.beats().unwrap();
+                tokio::runtime::Handle::current().block_on(tokio::time::advance(tenth));
+            }
+            assert_eq!(calls(), before, "{:?}", world.remotes.calls());
+            super::super::fetches::floor_passes();
+            for _ in 0..20 {
+                r.refresh().unwrap();
+                tokio::runtime::Handle::current()
+                    .block_on(tokio::time::advance(std::time::Duration::from_millis(400)));
+            }
+            assert_eq!(calls(), before + 1, "twenty asks within a floor");
+            for n in 2..=4 {
+                super::super::fetches::floor_passes();
+                r.refresh().unwrap();
+                assert_eq!(calls(), before + n, "asks a floor apart");
+            }
         })
     }
 

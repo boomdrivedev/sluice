@@ -42,6 +42,9 @@ pub enum Call<'a> {
     /// `git ls-remote --refs <remote> <patterns>`: each ref whose whole
     /// name a pattern matches, `*` matching any run of characters.
     List { patterns: &'a [&'a str] },
+    /// `git ls-remote --symref <remote> HEAD`: the branch the remote's
+    /// HEAD names, as `ref: refs/heads/<branch>\tHEAD`, and its revision.
+    Head,
 }
 
 impl Call<'_> {
@@ -71,6 +74,11 @@ impl Call<'_> {
                 line.extend(["ls-remote", "--refs"].map(String::from));
                 line.push(remote.into());
                 line.extend(patterns.iter().map(|s| s.to_string()));
+            }
+            Call::Head => {
+                line.extend(["ls-remote", "--symref"].map(String::from));
+                line.push(remote.into());
+                line.push("HEAD".into());
             }
         }
         line
