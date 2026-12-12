@@ -391,10 +391,13 @@ moon run ':#check-fast' ':#check-tools' ':#check-e2e'
 
 Commits follow [Conventional Commits](https://www.conventionalcommits.org),
 checked by a commit hook. No file of the tree carries sluice's version.
-timber's publish names, tags and releases each version: it names the
-version from the commits under `cliff.toml`, with notes by
-[git-cliff](https://git-cliff.org), and tags the commit `main` landed;
-`release-preview` shows the next one.
+`main`'s gate builds the release's archives, one for each system, on
+sluice's own pool on GitHub's runners, and the pool pushes each build to
+timber's store. timber's publish then releases each landing of `main`:
+it names the version from the commits under `cliff.toml`, with notes by
+[git-cliff](https://git-cliff.org), takes the archives the gate built,
+tags the commit `main` landed, and moves `beta`, which the GitHub release
+follows. `release-preview` shows the next version.
 
 ## License
 

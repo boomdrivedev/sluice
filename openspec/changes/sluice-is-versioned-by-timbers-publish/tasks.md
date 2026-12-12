@@ -427,7 +427,7 @@ are in brackets.
   `root:release-cases`, `check-fast`. Check: `sluice exec
   bolt/sluice-is-released-by-timbers-publish -- moon run
   root:release-cases`.
-- [ ] 9.5 Change the site's pages so that they say how sluice is
+- [x] 9.5 Change the site's pages so that they say how sluice is
   released:
   - `site/src/content/docs/reference/configuration.md`'s example of two
     names for one system, used to keep a run off a host;
