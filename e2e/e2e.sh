@@ -17,6 +17,7 @@ set -euo pipefail
 ROOT=${1:?usage: e2e.sh <new dir> fixture|sluice}
 MODE=${2:?usage: e2e.sh <new dir> fixture|sluice}
 MOON=${MOON:-moon}
+FENCE=$(cd "$(dirname "$0")/../tests" && pwd -P)/git-fence.sh
 
 die() {
   echo "e2e: $*" >&2
@@ -36,9 +37,11 @@ REPO=$ROOT/repo
 # moon's own variables never leak in from a caller's shell: moon reads MOON_* as options.
 for v in $(env | sed -n 's/^\(MOON_[A-Z0-9_]*\)=.*/\1/p'); do unset "$v"; done
 export GIT_AUTHOR_NAME=e2e GIT_AUTHOR_EMAIL=e2e@localhost GIT_COMMITTER_NAME=e2e GIT_COMMITTER_EMAIL=e2e@localhost
-# No git here, sluice's included, reaches the user's config, credential helpers or a prompt.
-export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0 GCM_INTERACTIVE=never
-unset GIT_ASKPASS SSH_ASKPASS
+# No git here, sluice's included, reaches the user's config, credential helpers or a prompt, or any remote
+# but the repositories under ROOT (tests/git-fence.sh).
+sh "$FENCE" "$ROOT" >"$ROOT/gitconfig"
+export GIT_CONFIG_GLOBAL=$ROOT/gitconfig GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0 GCM_INTERACTIVE=never
+unset GIT_ASKPASS SSH_ASKPASS GIT_ALLOW_PROTOCOL
 # No submit here records the caller's herdr pane, and no round pushes an outcome into it.
 unset HERDR_ENV HERDR_SESSION HERDR_SOCKET_PATH HERDR_PANE_ID HERDR_TAB_ID HERDR_WORKSPACE_ID HERDR_AGENT HERDR_BIN_PATH
 

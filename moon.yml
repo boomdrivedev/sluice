@@ -90,7 +90,7 @@ tasks:
   # (`tools-at-their-pinned-versions`).
   next-version:
     command: 'sh check-next-version.sh'
-    inputs: ['/next-version.sh', '/check-next-version.sh', '/cliff.toml', '/devenv.nix', '/devenv.lock']
+    inputs: ['/next-version.sh', '/check-next-version.sh', '/tests/git-fence.sh', '/tests/git-fence.gitconfig', '/cliff.toml', '/devenv.nix', '/devenv.lock']
     tags: [check-fast]
     options: {runFromWorkspaceRoot: true}
   # Every spec under openspec/specs passes openspec validate --strict
@@ -145,7 +145,7 @@ tasks:
   screenshots-scene:
     command: 'bash plugins/screenshots-scene.sh --check'
     # The scene and the sluice it builds from this tree.
-    inputs: ['/plugins/screenshots-scene.sh', '/crates/sluice/**/*', '/crates/sluice-seams/**/*', '/crates/sluice-core/**/*', '/Cargo.toml', '/Cargo.lock', '/devenv.nix', '/devenv.lock']
+    inputs: ['/plugins/screenshots-scene.sh', '/tests/git-fence.sh', '/tests/git-fence.gitconfig', '/crates/sluice/**/*', '/crates/sluice-seams/**/*', '/crates/sluice-core/**/*', '/Cargo.toml', '/Cargo.lock', '/devenv.nix', '/devenv.lock']
     tags: [check-e2e]
     options: {runFromWorkspaceRoot: true, cache: false, os: macos}
   # The screenshots themselves (plugins/screenshots-capture.sh), run by hand
