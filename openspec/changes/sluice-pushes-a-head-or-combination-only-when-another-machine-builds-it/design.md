@@ -6,9 +6,8 @@ See proposal.md, Why. The rule is item 16 of
 `sluice-host-alone-fetches-and-only-when-an-act-asks@8b34f363a28c`: "It
 pushes a submitted head or a combination only when a run of it opens to
 another host or a pool's job, which fetches it from the remote.
-Otherwise both stay in its own clone." The brief names the version
-34b95f7bcec1; item 16 first stands in 8b34f363a28c, which amends it and
-is the accepted version, so this change cites that one.
+Otherwise both stay in its own clone." The person accepted it in Boom
+entry 4592.
 
 Today, on a branch whose records are on its remote (the `remote refs`
 profile, routed by `Records`):
