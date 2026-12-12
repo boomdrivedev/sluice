@@ -5,9 +5,16 @@
 # push to main that is a sluice landing carries the tree that gate and the
 # pull request's Linux run passed (`a-landing-commit-holds-the-tested-tree`),
 # so it builds and tests nothing; a push to main no landing made is built
-# on macOS and Linux and tested whole. No job of it makes a version, a tag
-# or a release: no file of the tree carries sluice's version
-# (`no-file-of-a-tree-carries-a-version`).
+# on macOS and Linux and tested whole.
+#
+# Each landing of main is released by timber's publish, in the job
+# `publish`: it names the version under cliff.toml, takes each archive
+# from the cache entry that the pool's run job pushed for the build its
+# verdict names (.github/workflows/sluice.yml), tags the commit main
+# landed, and then follows the version, which moves beta. No file of the
+# tree carries sluice's version, and no other job makes a version, a tag
+# or a release (`no-file-of-a-tree-carries-a-version`,
+# `mains-ci-job-runs-timber-follow-after-its-publish@5271b38ab406`).
 name: ci
 
 on:
@@ -129,3 +136,65 @@ jobs:
       - run: |
           last="$(git tag --list 'v*' --sort=-v:refname | head -n 1)"
           nix shell --inputs-from . nixpkgs#convco -c convco check --ignore-reverts ${last:+"$last..HEAD"}
+
+  # timber's publish of the landing, then its follow, which moves beta: the
+  # only job granted the workflow's identity, which signs the version's
+  # provenance and beta's promotion as timber's signer `main`
+  # (.config/timber.toml), and the only job that tags. It runs no step of
+  # the build or of its tests: the pool's verdicts name the builds, whose
+  # cache entries it takes (`a-publish-with-verdicts-asks-the-build-seam-for-nothing`).
+  # The publishes go one at a time, none in progress cancelled. GitHub
+  # keeps one waiting, and a later push takes its place: the next publish
+  # names a version from every commit since the last tag, the replaced
+  # landing's among them. timber runs at the release the pool's run job
+  # names, from its flake. Its bindings name the store, the registry the
+  # repository's variable TIMBER_REGISTRY names, which the job's own token
+  # reaches, and the drive is the variable TIMBER_DRIVE's; ops set both as
+  # the repository is registered with its drive.
+  publish:
+    needs: landing
+    if: github.event_name == 'push' && needs.landing.outputs.tested != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      packages: write
+    concurrency:
+      group: timber-publish
+      cancel-in-progress: false
+    env:
+      TIMBER: github:boomdrivedev/timber/v0.16.0
+      TIMBER_DRIVE: ${{ vars.TIMBER_DRIVE }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+      - uses: cachix/install-nix-action@v31
+      - name: Write timber's bindings
+        run: |
+          bindings="$RUNNER_TEMP/timber/config/timber"
+          docker="$RUNNER_TEMP/timber/docker"
+          mkdir -p "$bindings" "$docker"
+          printf '[store]\nregistry = "%s"\n\n[signing]\nsigner = "main"\nworkflow = "github-actions"\n' \
+            "$TIMBER_REGISTRY" > "$bindings/config.toml"
+          auth=$(printf '%s:%s' "$GITHUB_ACTOR" "$GITHUB_TOKEN" | base64 | tr -d '\n')
+          printf '{"auths":{"%s":{"auth":"%s"}}}\n' "${TIMBER_REGISTRY%%/*}" "$auth" > "$docker/config.json"
+          {
+            echo "XDG_CONFIG_HOME=$RUNNER_TEMP/timber/config"
+            echo "DOCKER_CONFIG=$docker"
+          } >> "$GITHUB_ENV"
+        env:
+          TIMBER_REGISTRY: ${{ vars.TIMBER_REGISTRY }}
+          GITHUB_TOKEN: ${{ github.token }}
+      - name: Publish the landing, and follow the version it names
+        run: |
+          status=0
+          nix run "$TIMBER" -- publish "$GITHUB_SHA" --json > "$RUNNER_TEMP/published.json" || status=$?
+          cat "$RUNNER_TEMP/published.json"
+          [ "$status" -eq 0 ] || exit "$status"
+          version=$(jq -r '[.. | objects | select(.published? == "version") | .version] | first // empty' \
+            "$RUNNER_TEMP/published.json")
+          if [ -n "$version" ]; then
+            nix run "$TIMBER" -- follow "$version"
+          fi

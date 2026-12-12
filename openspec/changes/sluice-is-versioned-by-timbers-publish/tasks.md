@@ -380,7 +380,7 @@ are in brackets.
   run root:format`, whose taplo reads the file. Task 9.3's
   `root:release` holds the file's content. `timber policy` reads only a
   landed revision, so it cannot read the file in a place.
-- [ ] 9.2 Add `ci.yml`'s job `publish` [17]:
+- [x] 9.2 Add `ci.yml`'s job `publish` [17]:
   - It needs `landing`, and runs where `needs.landing.outputs.tested`
     is not empty on a push to `main`.
   - It is granted `contents: write` and `id-token: write`.
