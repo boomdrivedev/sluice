@@ -2,28 +2,28 @@
 
 The change `sluice-host-bounds-its-fetches-across-the-whole-host`, on
 `change/sluice-host-bounds-its-fetches-across-the-whole-host` at
-`b52c5a1bc`, cut from `bolt/sluice-host-fetches-only-for-its-acts` at
-`dcf902d41`. Verified 2026-12-12.
+`1be0037c9`, cut from `bolt/sluice-host-fetches-only-for-its-acts` and
+taking it in at `9326cc33b`. Verified 2026-12-12.
 
 The work holds. The checks pass, every task is done, the change is valid,
-and every requirement and scenario is met. The branch does not merge
-cleanly onto its bolt as the bolt stands now: see "Landing on the bolt".
+and every requirement and scenario is met.
 
 ## The checks
 
 `sluice exec bolt/sluice-host-fetches-only-for-its-acts` ran once and
 passed with exit 0. It ran the gate `#check-static` for the projects the
-branch affects since `dcf902d` on the bolt, which is now at `9326cc3`:
+branch affects since `9326cc3` on the bolt, which is now at `c3818dd`:
 
-- `cli:count` passed: 16 tests, each new test of this change among them.
-- `root:format` and `root:lint` passed.
+- `cli:count` passed: 19 tests, each of this change's among them. nextest
+  reported `a_refusals_remote_host_is_read_from_the_address` and
+  `a_push_waits_for_no_read_of_a_remote` as leaky, which
+  `.config/nextest.toml` passes; `tests/leaks.sh` found no process left.
+- `root:format`, `root:lint` and `root:fence` passed.
 - `nix:typecheck` passed.
 
-sluice recorded 4 results under their keys for `b52c5a1`.
-
-Before it ran, sluice said: `would conflict: crates/sluice/moon.yml,
-crates/sluice/src/profiles/fetches.rs with
-bolt/sluice-host-fetches-only-for-its-acts`.
+sluice recorded 5 results under their keys for `1be0037`. It said no
+conflict with the bolt, and `git merge-tree` of the branch and the bolt
+at `c3818dd` merges with no conflict.
 
 Tasks 1.1 and 1.2 name `the_age_of_the_copy_is_kept_across_a_restart`,
 which the count does not run. It passed when run alone from the count's
@@ -31,25 +31,23 @@ build.
 
 `vale site/src/content/docs/reference/commands.md
 site/src/content/docs/reference/state.md` reports 0 errors and 0
-warnings. None of its suggestions is on a line that this change added.
+warnings.
 
 ## OpenSpec
 
 - `openspec instructions apply --change
-  sluice-host-bounds-its-fetches-across-the-whole-host --json` reads 17
-  of 17 tasks done, state `all_done`.
+  sluice-host-bounds-its-fetches-across-the-whole-host --json` reads 18
+  of 18 tasks done, state `all_done`.
 - `openspec validate sluice-host-bounds-its-fetches-across-the-whole-host
   --strict` says the change is valid.
-- `sh check-changes.sh` passes this change. It fails on three other open
-  changes, `a-places-scratch-fits-a-socket`,
-  `sluice-host-makes-each-change` and `the-git-hook-asks-sluice-host`,
-  which this branch does not touch.
 - Task 5.2's claim
   `a-users-sluice-hosts-share-the-hold-of-a-remote-host-and-the-bound-of-reads@86f6acf5b626`
   is proposed in Boom. The decision it cites,
   `sluice-host-alone-fetches-and-only-when-an-act-asks@34b95f7bcec1`, is
-  now superseded by `@8b34f363a28c`, which is accepted. Item 4 reads the
-  same in both versions, so the work holds under the version that binds.
+  superseded by `@8b34f363a28c`, which is accepted. Item 4 of the
+  accepted version holds the hold of a remote host, the named wait, the
+  bound of 4 and the restart as this change builds them, so the work
+  holds under the version that binds.
 
 ## Requirements
 
@@ -79,49 +77,34 @@ ran in the count.
 - "Every sluice host of the user honours a hold, and a restart keeps it":
   "sluice host starts again within a hold" by
   `a_hold_is_kept_across_a_restart`. The hold is a file in
-  `fetch-holds/` in the user's own directory, which `Bound` names to
-  every binding through `UserDir::named`.
+  `fetch-holds/` in the user's own directory, which `UserDir::named`
+  names to every binding.
 - "A wait the remote's words name is kept where it is longer": "The
   remote names five minutes" and "The remote names a shorter wait" by
-  `a_wait_the_remote_names_is_kept_where_it_is_longer`. The hold of a
-  remote host ends at the later of the wait and the named wait
-  (`Flight::drop`).
+  `a_wait_the_remote_names_is_kept_where_it_is_longer`. `Fetcher::standing`
+  keeps an ask unanswered by a call while a named wait stands, so
+  `Fetcher::ask` and `Fetcher::holds_back` both honour it.
 - "At most 4 reads of a remote run at one time on a host": "Six acts on
   six repositories at one time" by
   `at_most_four_reads_of_a_remote_run_at_one_time_on_a_host`, and "A
   landing while four reads run" by `a_push_waits_for_no_read_of_a_remote`
   in `crates/sluice/src/profiles/pushed_refs.rs`. A try that finds no
-  slot is `Attempt::Held(Waited::Slots)`, which the retry policy tries
-  again. A push takes no slot.
+  slot is held, and the retry policy tries it again. A push takes no
+  slot.
 - "After a restart the floor and the wait resume from the saved record of
   each fetch": "A restart within the floor" and "A restart within the
   wait" by `the_floor_and_the_wait_resume_after_a_restart`. A record with
   no `last_fetch` resumes nothing.
+- "The cloud's asks of previews wait out a refusal" (modified): "A
+  refusal's wait" by `a_refused_ask_holds_asks_back_for_its_wait` in
+  `crates/sluice/src/profiles/branches.rs`, and "A hold of the remote
+  host" by `a_hold_of_the_remote_host_holds_asks_back` in
+  `crates/sluice/src/profiles/pushed_refs.rs`. `Fetcher::holds_back` is
+  told the remote host as `Fetcher::ask` is and gives the hold's refusal
+  where no refusal of the repository's own stands, so
+  `PushedRefs::holds_back` and `Branches::holds_back` report it, and the
+  pass takes no ask of a preview of `o/b` while `github.com` is held.
+  Before `o/a`'s refusal, `o/b` held nothing back.
 - "The gate counts the calls to a remote under load" takes the tests that
   this spec names: `cli:count`'s filter in `crates/sluice/moon.yml` names
   each of them.
-
-## Landing on the bolt
-
-The bolt took in two changes after this branch was cut:
-`sluices-gate-fences-its-git-remote-calls` and
-`the-count-runs-the-hosts-own-pass-look-wait-and-intake`. Taking the
-bolt in calls for these:
-
-- `crates/sluice/moon.yml`: both sides changed `cli:count`'s comment and
-  filter. The filter has to keep the bolt's new tests and this change's
-  tests.
-- `crates/sluice/src/profiles/fetches.rs`: the bolt added
-  `Refusal::read`, `Fetcher::holds_back` and `Fetcher::standing`, and
-  `ask` reads `standing`. This branch added `Refusal::words` and
-  `Refusal::error`, and the named wait in `ask`. `standing` has to keep
-  `named_until`, so `holds_back` holds an ask back for a named wait as
-  `ask` does. For `PushedRefs::holds_back` to report a hold of the remote
-  host, it has to read the hold through `held_under`, as `ask` does.
-- Text merges cleanly, but the build fails: the bolt's
-  `under_load_a_repository_asks_its_remote_only_for_an_act` in
-  `crates/sluice/src/host_process/tasks.rs` and
-  `a_refusal_of_sluices_own_keeps_its_words` call `Fetcher::ask` with one
-  argument. This branch gives `ask` two.
-- `openspec/specs/reader-tick/spec.md`: the bolt's two changes added
-  requirements, and this archive adds this change's. Keep every one.
