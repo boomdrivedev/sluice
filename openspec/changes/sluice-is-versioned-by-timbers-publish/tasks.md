@@ -303,7 +303,7 @@ are in brackets.
 
 ## 7. The archives
 
-- [ ] 7.1 Make the musl builds possible on Linux [14]:
+- [x] 7.1 Make the musl builds possible on Linux [14]:
   - `rust-toolchain.toml` lists the targets `x86_64-unknown-linux-musl`
     and `aarch64-unknown-linux-musl`, and `check-toolchain.sh` holds the
     list.
