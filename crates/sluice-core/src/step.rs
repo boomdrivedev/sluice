@@ -2270,8 +2270,7 @@ impl Sluice<'_> {
                 .map(|s| &s.head)
                 .chain(line.doc.candidates.iter().map(|c| &c.revision)),
         )? {
-            self.seams.state.fetch_heads(branch)?;
-            self.seams.state.fetch_candidates(branch)?;
+            self.seams.state.fetch_work(branch)?;
         }
         let queued: BTreeSet<&Rev> = line
             .subs
@@ -5320,7 +5319,7 @@ impl Sluice<'_> {
                 .filter(|c| c.state.under_test())
                 .map(|c| &c.revision),
         )? {
-            self.seams.state.fetch_candidates(branch)?;
+            self.seams.state.fetch_work(branch)?;
         }
         let mut parts = Parts::new();
         while let Some(part) = self.seams.tests.hold(RunKind::Queue, branch)? {

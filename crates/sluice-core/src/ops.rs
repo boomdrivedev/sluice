@@ -1071,8 +1071,7 @@ impl Sluice<'_> {
             if self.held {
                 return Err(crate::Unheld::Work(branch.into()).into());
             }
-            self.seams.state.fetch_heads(branch)?;
-            self.seams.state.fetch_candidates(branch)?;
+            self.seams.state.fetch_work(branch)?;
         }
         self.forecast_on(&queue, head, own, after)
     }
@@ -2229,10 +2228,6 @@ mod tests {
 
         fn wait_lock<'a>(&'a self, _: &str) -> Result<Box<dyn Guard + 'a>> {
             Ok(Box::new(Held))
-        }
-
-        fn refresh(&self) -> Result<()> {
-            Ok(())
         }
 
         fn read_held(&self, branch: &str) -> Result<Snapshot> {

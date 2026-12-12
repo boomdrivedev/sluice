@@ -141,7 +141,6 @@ pub fn has_sluice(repository: &Path, programs: &crate::programs::Programs) -> Re
         Arc::new(crate::retry::Policy::command().recording_where_set()),
         programs,
     )?;
-    sluice_seams::State::hold(&bound.state);
     if !sluice_seams::State::branches(&bound.state)?.is_empty() {
         return Ok(true);
     }
@@ -182,7 +181,6 @@ pub fn in_play(
         Some(stores),
         programs,
     )?;
-    sluice_seams::State::hold(&bound.state);
     let s = sluice_core::Sluice::new(bound.seams(), &sluice_core::SystemClock);
     // The reading reads each pull request this host follows into a branch
     // it does not keep, as each falls due at the host's one bound, so a

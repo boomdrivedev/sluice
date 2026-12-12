@@ -2206,29 +2206,10 @@ pub trait State {
     /// kept for a write; nothing is fetched.
     fn read(&self, branch: &str) -> Result<Snapshot>;
 
-    /// Ask each remote that keeps branches' records, for an act, for the
-    /// records of every branch on it and the hosts' signs of life, each
-    /// remote through its one fetcher, which joins an ask within the
-    /// floor of its last call. The same ask brings each branch's revision,
-    /// the work submitted to the remote and the combinations formed on
-    /// its branches, so what a reader writes is all a forecast forms from.
-    /// Records in the host's own files need no asking. A remote that
-    /// refuses leaves every branch on it read as last fetched,
-    /// [`State::stale`] naming the refusal, and fails nothing.
-    fn refresh(&self) -> Result<()>;
-
     /// The branch's records as the host's own files hold them, as the
     /// last ask fetched them, with no fetch: what a reader's tick that
     /// decides nothing reads. A round reads with [`State::read`].
     fn read_held(&self, branch: &str) -> Result<Snapshot>;
-
-    /// From now on, read every remote that keeps branches' records as the
-    /// host process's last ask fetched it, as though this binding had made
-    /// that ask, and ask none itself: the branches with records and the
-    /// hosts' signs of life listed from what was fetched. A one-shot
-    /// read's, once the host process's reading is current; a round never
-    /// runs under it. Records in the host's own files need nothing.
-    fn hold(&self) {}
 
     /// Why the records the branch keeps elsewhere are read as last
     /// fetched: the refusal of the last ask of their remote, while it
@@ -2325,13 +2306,6 @@ pub trait State {
         Ok(())
     }
 
-    /// Fetch every head submitted to the branch from another host, so
-    /// combinations of them can be formed here: an act's ask of the
-    /// remote, made only where a head is lacking here.
-    fn fetch_heads(&self, _branch: &str) -> Result<()> {
-        Ok(())
-    }
-
     /// Make a candidate open to claims fetchable by every host that may
     /// claim it, before it is opened.
     fn publish_candidate(&self, _branch: &str, _id: &str, _rev: &Rev) -> Result<()> {
@@ -2343,10 +2317,11 @@ pub trait State {
         Ok(())
     }
 
-    /// Fetch the branch's candidates open to claims, to run them here: an
-    /// act's ask of the remote, made only where a candidate is lacking
-    /// here.
-    fn fetch_candidates(&self, _branch: &str) -> Result<()> {
+    /// Fetch the branch's work that other hosts made, every head submitted
+    /// to it and every candidate open to claims, so combinations of them
+    /// can be formed and runs claimed here: an act's ask of the remote,
+    /// made only where a head or a candidate is lacking here.
+    fn fetch_work(&self, _branch: &str) -> Result<()> {
         Ok(())
     }
 

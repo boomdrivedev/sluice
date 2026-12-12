@@ -438,7 +438,7 @@ fn the_records_on_a_remote_against_real_git() {
         hb.publish_candidate("main", "c1", &Rev::new(combination.clone()))
             .unwrap();
         let fetches = count_fetches(&a);
-        ha.refresh().unwrap();
+        ha.fetch_work("main").unwrap();
         let fetched = std::fs::read_to_string(&fetches).unwrap();
         assert_eq!(fetched.lines().count(), 1, "one fetch: {fetched}");
         assert_eq!(ha.read_held("main").unwrap().version, 1);
@@ -452,7 +452,7 @@ fn the_records_on_a_remote_against_real_git() {
             .arg(bare.as_path())
             .args(["update-ref", "-d", "refs/heads/main"]);
         assert!(a.programs().output("git", gone).unwrap().status.success());
-        ha.refresh().unwrap();
+        ha.fetch_work("main").unwrap();
         assert_eq!(ha.read_held("main").unwrap().version, 1);
         assert_eq!(ha.stale("main"), None);
         assert_eq!(held(&a, "refs/remotes/origin/main"), None);

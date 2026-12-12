@@ -184,7 +184,8 @@ struct Inner {
     /// by host and branch, once a read fetched it: until then, the value
     /// its copy starts at.
     fetched: BTreeMap<(String, String), Option<Rev>>,
-    /// How many reads fetched a branch kept on a remote.
+    /// How many reads and asks fetched a branch kept on a remote, or the
+    /// work submitted to it.
     fetches: usize,
     /// How many times a branch's revision was read, fetched or as held.
     revision_reads: usize,
@@ -783,7 +784,8 @@ impl World {
         self.0.locked().forms
     }
 
-    /// How many reads fetched a branch kept on a remote.
+    /// How many reads and asks fetched a branch kept on a remote, or the
+    /// work submitted to it.
     pub fn fetches(&self) -> usize {
         self.0.locked().fetches
     }
@@ -4367,11 +4369,6 @@ impl State for FakeState {
             .ok_or_else(|| anyhow!("{branch}'s lock is held, and nothing here lets it go"))
     }
 
-    /// The fakes' records are the host's own: nothing to ask.
-    fn refresh(&self) -> Result<()> {
-        Ok(())
-    }
-
     /// As the host holds them: no read afresh is counted.
     fn read_held(&self, branch: &str) -> Result<Snapshot> {
         let read = self.read(branch);
@@ -4500,16 +4497,14 @@ impl State for FakeState {
         Ok(())
     }
 
-    fn fetch_heads(&self, branch: &str) -> Result<()> {
-        match World::state_refused(&self.0 .0.locked(), branch) {
-            Some(said) => Err(World::refused("refs/sluice/heads/*".into(), &said)),
-            None => Ok(()),
-        }
-    }
-
-    /// Every candidate the remote holds of the branch comes to the host.
-    fn fetch_candidates(&self, branch: &str) -> Result<()> {
+    /// An act's ask of the remote the branch is on, counted as a fetch:
+    /// every head submitted to it and every candidate the remote holds of
+    /// it come to the host.
+    fn fetch_work(&self, branch: &str) -> Result<()> {
         let mut inner = self.0 .0.locked();
+        if inner.remote.contains_key(branch) {
+            inner.fetches += 1;
+        }
         if let Some(said) = World::state_refused(&inner, branch) {
             return Err(World::refused(
                 format!("refs/sluice/combinations/{branch}/*"),
@@ -5785,9 +5780,8 @@ mod tests {
             assert_eq!(f.state.read("main").unwrap().version, 1);
             assert_eq!(f.state.stale("main").unwrap().said, "HTTP 503");
             assert!(f.state.write("main", 1, Changes::default()).is_err());
-            let err = f.state.fetch_heads("main").unwrap_err();
+            let err = f.state.fetch_work("main").unwrap_err();
             assert_eq!(sluice_seams::read_refused(&err).unwrap().said, "HTTP 503");
-            assert!(f.state.fetch_candidates("main").is_err());
         }
         f.world.refuse_state_reads("main", None);
         assert_eq!(f.state.stale("main"), None);
