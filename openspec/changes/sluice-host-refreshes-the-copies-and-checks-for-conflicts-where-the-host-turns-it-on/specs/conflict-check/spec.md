@@ -110,9 +110,11 @@ files.
 
 ### Requirement: A later check replaces the last, and a release removes it
 
-Each check of a worktree SHALL replace its last `base_check`. A
-worktree that no longer has work, or whose folder is gone, SHALL lose
-its `base_check` at the next interval, and its release SHALL remove it.
+Each check of a worktree SHALL replace its last `base_check`; a check
+that finds what the last found SHALL keep the last as it was, its `at`
+with it. A worktree that no longer has work, or whose folder is gone,
+SHALL lose its `base_check` at the next interval, and its release SHALL
+remove it.
 
 #### Scenario: The branch taken in
 

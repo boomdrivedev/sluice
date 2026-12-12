@@ -43,4 +43,4 @@ Each check runs in the place, against its base
 
 ## 4. The spec
 
-- [ ] 4.1 The change's delta specs still match what was built, each test they name standing under that name, and the change passes OpenSpec's strict check. Proved by `openspec validate sluice-host-refreshes-the-copies-and-checks-for-conflicts-where-the-host-turns-it-on --strict`.
+- [x] 4.1 The change's delta specs still match what was built, each test they name standing under that name, and the change passes OpenSpec's strict check. Proved by `openspec validate sluice-host-refreshes-the-copies-and-checks-for-conflicts-where-the-host-turns-it-on --strict`.

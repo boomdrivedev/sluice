@@ -5,8 +5,8 @@
 Where the host's settings turn on the refresh of the copies, sluice host
 SHALL ask each clone under the root one time in each interval, and SHALL
 spread the asks across the interval, so they do not start together. A
-clone whose last answered fetch began within the interval SHALL not be
-asked by the refresh
+clone whose last answered fetch an act made within the interval SHALL
+not be asked by the refresh in that interval
 (`sluice-host-alone-fetches-and-only-when-an-act-asks@8b34f363a28c`,
 item 5).
 
@@ -33,8 +33,8 @@ item 5).
 
 Where the host's settings turn on the early check for conflicts, sluice
 host SHALL ask the remote of each branch that a worktree with work is
-checked against one time in each interval, and not where its last
-answered fetch began within the interval. A branch in this host's own
+checked against one time in each interval, and not where an act's
+answered fetch of it began within the interval. A branch in this host's own
 refs SHALL need no ask. It SHALL ask nothing for a repository with no
 such worktree
 (`sluice-host-alone-fetches-and-only-when-an-act-asks@8b34f363a28c`,

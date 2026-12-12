@@ -121,8 +121,9 @@ removed counts from the next.
 
 Each ask is a core call on the blocking pool, as the upkeep's steps are.
 For each remote the clone's config names, it reads the copy's age with
-`fetches::copies`, and makes no call where the last answered fetch
-began within the interval. Otherwise it opens the remote with
+`fetches::copies`, and makes no call where an act's answered fetch began
+within the interval: one other than the fetch its own last ask left,
+which began one interval before. Otherwise it opens the remote with
 `PushedRefs::open_as`, reaching it as sluice's identity on that forge
 where the host has one, as a round reaches it, and calls `ask`. So the
 floor, the wait after a refusal, the hold of the remote host and the
@@ -161,8 +162,8 @@ worktree's `HEAD` with gix, is not contained in the branch's revision
 as the host's copy holds it (`Branch::held`, `Branch::contains`).
 
 Where a repository has such a place, the check asks the branch's
-remote once, unless its last answered fetch began within the interval,
-by the same `ask` a round makes. A branch in this host's own refs needs
+remote once, unless an act's answered fetch of it began within the
+interval, by the same `ask` a round makes. A branch in this host's own refs needs
 no ask. It then reads the branch's revision again and, for each place,
 merges the head onto it with a new seam method, `Branch::merges(onto,
 head) -> Merges { Clean, Conflict { paths } }`, which runs `git
@@ -170,13 +171,16 @@ merge-tree --write-tree` as `form` does and makes no commit. A fake
 gives it from its own trees.
 
 The result is kept with the place's held state, as `last_result` is,
-by a new `Checkout::checked(name, Option<BaseCheck>)`, where `BaseCheck`
-is `{at, branch, onto, head, merges, paths}`. A place with no work, or
+by a new `Checkout::checked(name, Option<&BaseCheck>)`, where `BaseCheck`
+is `{at, branch, onto, head, merges, paths}`. A check that finds what the
+last found keeps the last, `at` and all, and writes nothing. A place with
+no work, or
 whose worktree is gone, has `None` written. The release removes the
 place's state, and its check with it. `worktree_json` gives it as
 `base_check`, and `sluice status`'s line says `no longer merges with
-<branch> at <onto, short>: <paths>` where `merges` is false. The check's
-write wakes the reader's document as `ran` does, so a watch prints it.
+<branch> at <onto, short>: <paths>` where `merges` is false. A finding
+that changed wakes the repository's readers as a file event does
+(`Tasks::event`), so a watch prints it.
 
 Why a session's place: it is sluice's own record of a worktree with work
 and the branch that worktree checks against. A flume place's agent
