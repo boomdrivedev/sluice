@@ -152,8 +152,20 @@ the forecast asks, a submission whose head the host lacks is left out of
 the queue the forecast forms on, and `Forecasted` gains `left_out`: the
 submission's number and its host. `sluice submit --check` prints
 `left out #<id>: its head is on <host>`, and `--json` carries
-`left_out`, an added field. A forecast that reads its copy and asks
-nothing, once the fetch change lands, reaches the same branch.
+`left_out`, an added field.
+
+A forecast takes a round's combination only where the host holds it,
+and forms it again otherwise: one combination forms one commit wherever
+sluice forms it (`a-candidate-is-its-head-merged-onto-its-revision`), so
+what it reports is the same, and a lead's combination kept in its own
+clone stalls no forecast on another host. A forecast read held asks
+nothing and leaves out the heads the host lacks too; `sluice submit
+--check` asks a reading afresh once where its forecast left a
+submission out, and forms again on that reading. No forecast fails for
+work the host lacks, so `sluice_core::Unheld` names only a branch, and
+the `forecast` capability's scenario of work still missing after the
+reading afresh says what is left out. A forecast that reads its copy
+and asks nothing, once the fetch change lands, reaches the same branch.
 
 ### D8. The fakes count what reaches the remote
 

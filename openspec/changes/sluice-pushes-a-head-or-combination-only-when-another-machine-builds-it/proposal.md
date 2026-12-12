@@ -58,6 +58,9 @@ what a host or a job fetches is the commit the lead tested and lands.
   `remote-heads-and-combinations`, with the new rule.
 - `peer-lead`: a submission goes on without its submitter's host only
   where its head is on the remote, or the next lead holds it.
+- `forecast`: a forecast leaves out a submission whose head the host
+  lacks, where it said a read it could not make, and forms again a
+  round's combination the host lacks.
 
 ## Out of scope
 
@@ -80,7 +83,11 @@ what a host or a job fetches is the commit the lead tested and lands.
 
 - `crates/sluice-core/src/ops.rs`: the submit pushes a head only where
   another host leads or this host may not; the forecast leaves out a
-  submission whose head it lacks.
+  submission whose head it lacks, and forms again a combination it
+  lacks.
+- `crates/sluice/src/lib.rs`: `sluice status` says a submission waits for
+  its head; `sluice submit --check` names what it left out, and asks a
+  reading afresh once where it left one out.
 - `crates/sluice-core/src/step.rs`: a round on a branch another host
   leads pushes this host's unpushed heads; the lead's round stops its
   chain at a submission whose head it lacks; the opening, a reopened
