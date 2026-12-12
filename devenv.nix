@@ -318,6 +318,11 @@ let
     ${config.tasks."devenv:files".exec}
   '';
 
+  # The Linux archive's musl target of the host's architecture, as Rust and
+  # the cc crate name it, and its C compiler: evaluated on Linux alone.
+  muslTarget = "${pkgs.stdenv.hostPlatform.parsed.cpu.name}-unknown-linux-musl";
+  muslUnderscored = builtins.replaceStrings [ "-" ] [ "_" ] muslTarget;
+  muslCc = pkgs.pkgsMusl.stdenv.cc;
 in
 {
   # The system tools are this file's, pinned by devenv.lock; the application
@@ -387,6 +392,21 @@ in
   env.SLUICE_GIT_TREES = builtins.toJSON (import ./nix/git-trees.nix { });
 
   env.PLAYWRIGHT_BROWSERS_PATH = "${pkgs.playwright-driver.browsers-chromium}";
+
+  # On Linux, the musl C compiler of the host's architecture, which cargo
+  # links a Linux archive's static binaries with and the cc crate compiles
+  # LiveStore's C code with, for the target crates/sluice/dist.sh builds
+  # (rust-toolchain.toml lists it). Nothing of it on macOS.
+  # A module of its own, since the variables are none at all on macOS.
+  imports = [
+    {
+      env = lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+        "CC_${muslUnderscored}" = "${muslCc}/bin/${muslCc.targetPrefix}cc";
+        "AR_${muslUnderscored}" = "${muslCc.bintools}/bin/${muslCc.targetPrefix}ar";
+        "CARGO_TARGET_${lib.toUpper muslUnderscored}_LINKER" = "${muslCc}/bin/${muslCc.targetPrefix}cc";
+      };
+    }
+  ];
 
   # Claude Code's project files (`sluices-devenv-declares-its-mcp-servers`):
   # .mcp.json from the servers below and .claude/settings.json from the
@@ -544,7 +564,9 @@ in
     description = "The lint gate: cargo clippy -D warnings";
     exec = ''exec ${lint}/bin/lint "$@"'';
   };
-  # What CI would release from here: the next version and its notes.
+  # What timber's publish would name next from here, under cliff.toml, and
+  # its notes: git-cliff's reading of the commits since the newest v* tag.
+  # Only timber's publish names, tags and releases a version.
   scripts.release-preview = {
     description = "The next release's version and notes: git cliff --unreleased --bump";
     exec = ''
@@ -568,7 +590,8 @@ in
 
   # The floor under every commit, installed into the common hooks directory
   # on `devenv shell`. convco refuses a message that is not a conventional
-  # commit (.versionrc), since git-cliff releases from them.
+  # commit (.versionrc), since timber's publish names each version from
+  # them under cliff.toml.
   git-hooks.hooks = {
     convco = {
       enable = true;

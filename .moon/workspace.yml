@@ -15,6 +15,10 @@
 #   check-tools   the profiles against real git, moon and worktrunk on
 #                 scratch repositories, and the conformance suite over them
 #   check-e2e     e2e.sh, a whole repository driven through wt submit
+# And main's gate requires the binary tier, which no bolt's does
+# (`a-bolts-gate-runs-the-unit-and-seam-tiers-and-mains-gate-adds-the-binary-tier@fe209f764601`):
+#   check-binary  the release's archives, cli:dist-<system>, each built on
+#                 its own system on sluice's pool
 # The cargo tests are also tagged `cargo-test`. A task whose inputs are identical to a run that passed on
 # this host, in any worktree, replays from .moon/cache/outputs (a link into
 # the git common dir, made by devenv.nix) instead of running again, so every

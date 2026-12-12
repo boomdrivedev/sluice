@@ -196,6 +196,9 @@ pub struct Settings {
     signals: Signals,
     /// The environment as it was when chosen.
     env: Vec<(String, String)>,
+    /// sluice's version, as its package names it; `None` where it names
+    /// none (`a-tool-reads-its-version-from-the-package-that-installed-it`).
+    version: Option<crate::version::Version>,
 }
 
 /// The resource sluice sends as: the attributes it names itself, and
@@ -256,20 +259,27 @@ impl Settings {
             host: host.to_string(),
             signals,
             env,
+            version: crate::version::own().copied(),
         }
     }
 
     /// The resource sluice sends as. With a table: `service.name`,
-    /// `service.version`, `host.name` unless the table's `attributes` names
-    /// one, and those, the environment's read not at all. With none:
-    /// `service.name`, `service.version` and `host.name` unless
-    /// `OTEL_RESOURCE_ATTRIBUTES` names one, the environment's read beside
-    /// them as OpenTelemetry reads them.
+    /// `service.version` where sluice's package names a version,
+    /// `sluice.revision` and `sluice.build`, so each trace names what ran,
+    /// `host.name` unless the table's `attributes` names one, and those, the
+    /// environment's read not at all. With none: the same, `host.name`
+    /// unless `OTEL_RESOURCE_ATTRIBUTES` names one, the environment's read
+    /// beside them as OpenTelemetry reads them.
     pub fn resource(&self) -> Named {
-        let mut pairs = vec![
-            ("service.name".to_string(), self.service.clone()),
-            ("service.version".to_string(), crate::VERSION.to_string()),
-        ];
+        let mut pairs = vec![("service.name".to_string(), self.service.clone())];
+        pairs.extend(
+            self.version
+                .map(|v| ("service.version".to_string(), v.to_string())),
+        );
+        pairs.extend([
+            ("sluice.revision".to_string(), crate::REVISION.to_string()),
+            ("sluice.build".to_string(), crate::BUILD.to_string()),
+        ]);
         pairs.extend(self.named());
         Named {
             pairs,
@@ -2078,16 +2088,22 @@ mod tests {
     /// With a table the resource is sluice's own, `host.name` the host's
     /// unless the table's `attributes` names one, and no variable is read;
     /// with none, `OTEL_RESOURCE_ATTRIBUTES` is read beside it, and sluice
-    /// names the host unless that does.
+    /// names the host unless that does. It names sluice's version where its
+    /// package names one, and its revision and build always.
     #[test]
     fn the_resource_is_the_tables_and_names_the_host() {
+        let version = crate::version::Version::parse("9.8.7");
         let named = |table: Option<&HostTelemetry>, env: &[(&str, &str)]| {
-            choose(Choices::default(), table, env).resource()
+            let mut chosen = choose(Choices::default(), table, env);
+            chosen.version = version;
+            chosen.resource()
         };
         let own = |rest: &[(&str, &str)]| {
             let mut all = pairs(&[
                 ("service.name", "sluice-a"),
-                ("service.version", crate::VERSION),
+                ("service.version", "9.8.7"),
+                ("sluice.revision", crate::REVISION),
+                ("sluice.build", crate::BUILD),
             ]);
             all.extend(pairs(rest));
             all
@@ -2142,6 +2158,20 @@ mod tests {
                 pairs: service(own(&[])),
                 reads_environment: true,
             }
+        );
+        // Where sluice's package names no version, the resource names none,
+        // and still names the revision and the build.
+        let mut chosen = choose(Choices::default(), Some(&prod), &[]);
+        chosen.version = None;
+        let none = chosen.resource();
+        assert!(
+            none.pairs.iter().all(|(k, _)| k != "service.version"),
+            "{none:?}"
+        );
+        assert!(
+            none.pairs
+                .contains(&("sluice.revision".to_string(), crate::REVISION.to_string())),
+            "{none:?}"
         );
     }
 

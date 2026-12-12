@@ -7,6 +7,10 @@
 //! CloudFormation template written and how to deploy it said; and, with
 //! `--stack`, the deployed stack's key read and its signer and pool
 //! appended to the policy where it names neither.
+//!
+//! What each writes downloads the release of the writing sluice's version,
+//! as its package names it, so each needs a sluice installed from a release
+//! (`a-tool-reads-its-version-from-the-package-that-installed-it`).
 
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -18,7 +22,27 @@ use sluice_core::policy::POLICY_PATH;
 use crate::own_steps::{Carry, Reading};
 use crate::profiles::codebuild::template;
 use crate::profiles::github::workflows;
+use crate::version::Version;
 use crate::FAILED;
+
+/// The exit of a pool's setup or check run from a sluice of no version:
+/// it wrote and read nothing.
+pub const NEEDS_A_RELEASE: i32 = 2;
+
+/// What `sluice <command>`, a pool's setup or check, says run from a sluice
+/// whose package names no version, as it writes and reads nothing, so that
+/// the pool never pins a version that has no release.
+pub fn needs_a_release(command: &str) -> String {
+    format!("sluice {command} needs {}", a_release())
+}
+
+/// The sluice a pool's setup or check needs, and why this one is not it.
+pub fn a_release() -> String {
+    format!(
+        "a sluice installed from a release: this sluice's package names no version (revision {})",
+        crate::REVISION
+    )
+}
 
 /// The runner GitHub hosts for a system, by its `os` and `arch` as
 /// `[systems]` names them.
@@ -148,8 +172,20 @@ fn signer_ref(dir: &Path) -> String {
     }
 }
 
-/// `sluice init actions` in the working copy at `dir`.
-pub fn actions(dir: &Path, force: bool, out: &mut dyn Write) -> Result<i32> {
+/// `sluice init actions` in the working copy at `dir`, the workflows
+/// downloading the release of `version`, this sluice's; with none, it
+/// writes nothing and says it needs a sluice installed from a release.
+pub fn actions(
+    dir: &Path,
+    version: Option<&Version>,
+    force: bool,
+    out: &mut dyn Write,
+) -> Result<i32> {
+    let Some(version) = version else {
+        writeln!(out, "{}", needs_a_release("init actions"))?;
+        return Ok(NEEDS_A_RELEASE);
+    };
+    let version = &version.to_string();
     let policy_path = dir.join(POLICY_PATH);
     let policy = std::fs::read_to_string(&policy_path).with_context(|| {
         format!(
@@ -162,7 +198,6 @@ pub fn actions(dir: &Path, force: bool, out: &mut dyn Write) -> Result<i32> {
     let runners = match &pool {
         Pool::Named(r) | Pool::Appended { runners: r, .. } => r.clone(),
     };
-    let version = crate::VERSION;
     let files = [
         (workflows::SLUICE, workflows::sluice(version, &runners)),
         (
@@ -375,13 +410,25 @@ fn read_policy(dir: &Path, command: &str) -> Result<(std::path::PathBuf, String,
 /// written for `systems`, else each its policy's `[systems]` names that
 /// CodeBuild runs on Linux, each it leaves out said; one that differs left
 /// unless `force`, saying how and exiting 1; and how to deploy it, the
-/// secret to fill and the next step said.
-pub fn codebuild(dir: &Path, systems: &[String], force: bool, out: &mut dyn Write) -> Result<i32> {
+/// secret to fill and the next step said. Its builds download the release
+/// of `version`, this sluice's; with none, it writes nothing and says it
+/// needs a sluice installed from a release.
+pub fn codebuild(
+    dir: &Path,
+    version: Option<&Version>,
+    systems: &[String],
+    force: bool,
+    out: &mut dyn Write,
+) -> Result<i32> {
+    let Some(version) = version else {
+        writeln!(out, "{}", needs_a_release("init codebuild"))?;
+        return Ok(NEEDS_A_RELEASE);
+    };
     let (_, _, policy) = read_policy(dir, "codebuild")?;
     let mut left = Vec::new();
     let systems = codebuild_systems(&policy, systems, &mut left)?;
     let repository = repository(dir)?;
-    let wants = template::render(crate::VERSION, &repository, &systems);
+    let wants = template::render(&version.to_string(), &repository, &systems);
     let path = dir.join(template::PATH);
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).with_context(|| format!("making {}", parent.display()))?;

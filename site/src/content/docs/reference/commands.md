@@ -800,7 +800,7 @@ line or a script. Fields are only ever added to it.
 | `set_up` | `false` on a watch's last line, where the repository has no sluice: no branch has state, and no branch here or a remote's as last fetched holds `.config/sluice.toml`. Left out otherwise |
 | `room` | the host's runs: `bound`, `queue` (the combinations under test, and those about to start), `sessions` (every `sluice exec` and preview command running on the host) and `reserve` (the part of the bound `[runs] reserved` keeps from `sluice exec`). `waiting` gives the runs waiting for room by kind, as sluice's host process holds them: `queue`, combinations whose round asked for room within thirty seconds, and `sessions`, every `sluice exec` and preview command waiting. `turn` is whose the next run a combination and an agent's check both want is: `queue` or `sessions`. `repositories` gives each repository on the host with a run under test or waiting, by its git directory: `under_test`, its runs holding a part of the bound of any kind, and `waiting`, its runs waiting. A run that frees goes to the repository with a combination waiting and the fewest under test. Where no host process answers, nothing waits, `turn` is `queue` and `repositories` is empty |
 | `copies[]` | this host's copy of each of the repository's remotes, which sluice host fetches only when an act needs it: `remote`, and `began` and `ended`, when its last answered fetch began and ended, `null` where none is kept. The copy's age is the time since `began`. `refused` holds the remote's words while a later fetch's refusal stands, and is `null` otherwise. sluice host keeps them in its own state, so a restart keeps them |
-| `host_process` | sluice's host process that answers, which runs the rounds and holds the room: its `version`, `pid` and `since`, when it started, and `daemon`, `true` where it is [`sluice daemon`](#sluice-daemon). `null` where none answers. `host` stays the host's name |
+| `host_process` | sluice's host process that answers, which runs the rounds and holds the room: its `version`, `null` where its package names none; the `revision` and the `build` it names in [`--version`](#sluice---version); its `pid` and `since`, when it started; and `daemon`, `true` where it is [`sluice daemon`](#sluice-daemon). `null` where none answers. `host` stays the host's name |
 
 A combination's `tasks` say how far its tests have got and decide
 nothing: its result is still read from the finished run. Each round
@@ -1238,6 +1238,14 @@ ok      the app may run acme/widgets's workflows
 failed  any branch may use acme/widgets's sluice environment, and so its key: let only main deploy from it
 ```
 
+The pool's workflow downloads the release of the sluice that wrote it,
+so only a sluice installed from a release reads it. A sluice whose
+package names no version fails that line, and reads the rest:
+
+```console
+failed  [pools.forge]'s workflow is read only by a sluice installed from a release: this sluice's package names no version (revision 8d41b7c0e5a2f3d9b6c1e4a7f0d3b8c2e5f1a9d4)
+```
+
 ## A landing the forge refused
 
 A landing the forge refuses, for a rule on the branch or push
@@ -1287,6 +1295,17 @@ Then, on GitHub:
   - land these files on main, where the workflow runs from
 ```
 
+Its workflows download the release of this sluice's version, so it
+needs a sluice installed from a release, whose package names its
+version ([`sluice --version`](#sluice---version)). A sluice of no
+version, built from source or installed from the flake alone, writes
+nothing and exits `2`:
+
+```console
+$ sluice init actions
+sluice init actions needs a sluice installed from a release: this sluice's package names no version (revision 8d41b7c0e5a2f3d9b6c1e4a7f0d3b8c2e5f1a9d4)
+```
+
 [Running checks on a pool](/sluice/guides/pools/#github-actions) walks
 through it.
 
@@ -1328,6 +1347,12 @@ Then, in AWS:
 appends `[pools.codebuild]` too, naming the region, the sign project
 and each system's run project. The file's own lines stay as they were.
 
+Its builds install the release of this sluice's version, so, as
+`sluice init actions` does, it needs a sluice installed from a release.
+A sluice of no version writes nothing, reads no stack and exits `2`,
+saying that `sluice init codebuild` needs a sluice installed from a
+release.
+
 [Running checks on a pool](/sluice/guides/pools/#a-codebuild-fleet)
 walks through it.
 
@@ -1348,7 +1373,10 @@ key must be `ECC_NIST_P256` for signing, with the public half the policy
 lists. It says each thing it read and exits `1` when any fails, naming
 which. Where the branch tests with `batch = true` or a `parallel` other
 than the fleet's maximum, it says so, failing nothing. A pool on GitHub
-Actions is `sluice forge check`'s.
+Actions is `sluice forge check`'s. It reads the buildspecs against what
+this sluice's version writes, so it needs a sluice installed from a
+release. A sluice of no version reads no pool and exits `2`, saying that
+`sluice pool check` needs a sluice installed from a release.
 
 ```console
 $ sluice pool check main
@@ -1989,6 +2017,29 @@ does.
 Once it holds the host, what it says goes to `host/log` in
 [sluice's state](/sluice/reference/state/), as the host process's does.
 
+## `sluice --version`
+
+`sluice --version` names the revision sluice was built from and the
+build that made it, and no version:
+
+```console
+$ sluice --version
+sluice revision 8d41b7c0e5a2f3d9b6c1e4a7f0d3b8c2e5f1a9d4, built by rustc 1.91.0 (f8297e351 2025-10-28) for aarch64-apple-darwin
+```
+
+A sluice's version is its package's. It reads the file `sluice.version`
+beside its executable, the path resolved through every link: one line
+that holds three numbers, such as `0.127.0`. The flake's `withVersion`
+writes that file, as the setup skill's install from a release's archive
+does. A sluice built from source, or installed from the flake alone,
+has no version. `sluice init actions`, `sluice init codebuild` and
+`sluice pool check` need a version, and refuse to run without one.
+
+Each command says its version, its revision and its build to the host
+process, and the overview's `host_process` gives the host process's. A
+sluice of no version counts as older than every version, and as old as
+another of none.
+
 ## `sluice hand-over`
 
 Every test that sluice's host process runs is its child, and ends when
@@ -2009,6 +2060,19 @@ runs it after it installs a new sluice, in place of a restart, which
 would end the tests. A newer sluice's command does the same by itself.
 It exits `3` naming the host process's log where the host process does
 not start afresh within seventy seconds.
+
+A sluice older than the newest sluice that has run as the host's
+process asks no host process to hand over or to end, and uses the one
+that answers as it is. A host process refuses its ask, naming both. A
+sluice of no version is older than every version, so it hands over only
+a host process of no version. Where no host process answers, it starts
+none where a sluice of a version has run as the host's process, as
+`host/newest` in [sluice's state](/sluice/reference/state/) records,
+and exits `3`:
+
+```console
+sluice: a sluice of no version (revision 8d41b7c0e5a2f3d9b6c1e4a7f0d3b8c2e5f1a9d4) starts no host process: sluice 0.127.0 has run as this host's process (/nix/store/…-sluice-0.127.0/bin/sluice). Run sluice 0.127.0 or newer, or remove /Users/me/.local/state/sluice/host/newest to run its host process.
+```
 
 ## Exit codes
 

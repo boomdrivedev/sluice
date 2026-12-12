@@ -53,6 +53,18 @@ run again in a run of their own.
 
 ## GitHub Actions
 
+A pool's workflows and builds download the release of the sluice that
+wrote them, so `sluice init actions`, `sluice init codebuild` and
+`sluice pool check` need a sluice installed from a release, whose
+package names its version. A sluice built from source, or installed from
+the flake alone, has no version: each writes and reads nothing, and
+exits `2`:
+
+```console
+$ sluice init actions
+sluice init actions needs a sluice installed from a release: this sluice's package names no version (revision 8d41b7c0e5a2f3d9b6c1e4a7f0d3b8c2e5f1a9d4)
+```
+
 In a working copy of the branch the workflow runs from, such as `main`:
 
 ```console
@@ -162,7 +174,7 @@ Your steps hold the credential you give them, never one of sluice's:
 - **A secret of the repository's**, `${{ secrets.NAME }}`, allowed to
   write your store's cache and nothing else.
 - **For a store on GitHub's registry**, the job's own token, given
-  `packages: write` on the line directly after `contents: read` in the
+  `packages: write` directly below `contents: read` in the
   run job's `permissions`:
 
   ```yaml
@@ -188,7 +200,7 @@ release's workflow. A step you added after the step that runs
 it between the lines first. A line between them that would reach past
 the run job's steps, such as `environment:` at the job's own
 indentation, is refused, by `sluice init actions` with `--force` or not
-and by `sluice forge check`, which names the line.
+and by `sluice forge check`, which names that line of the workflow.
 
 ### Pull requests
 
@@ -214,7 +226,9 @@ again.
 
 ### Write the stack
 
-In a working copy of the branch, write the stack's template:
+In a working copy of the branch, write the stack's template, with a
+sluice installed from a release, as for
+[GitHub Actions](#github-actions):
 
 ```console
 $ sluice init codebuild
@@ -429,7 +443,8 @@ existed would be written over: move it between the lines first. A line
 between them that would reach past the `post_build` commands, such as
 `artifacts:` at the buildspec's top level, is refused, by
 `sluice init codebuild` with `--force` or not and by
-`sluice pool check`, which names the run project and the line.
+`sluice pool check`, which names the run project and that line of the
+buildspec.
 
 ### What it costs
 

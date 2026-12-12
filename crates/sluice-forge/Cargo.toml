@@ -1,6 +1,5 @@
 [package]
 name = "sluice-forge"
-version.workspace = true
 edition.workspace = true
 license.workspace = true
 description = "What sluice's pull request driver asks of GitHub: its pull requests, reviews and checks, and the trait that reaches them."

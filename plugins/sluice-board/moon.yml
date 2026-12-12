@@ -9,10 +9,10 @@ tasks:
   # The engine-types were written by the pinned Claude Code.
   engine-types:
     command: 'bash tests/engine-types.sh'
-    inputs: ['engine-types/claude-code/index.d.ts', 'tests/engine-types.sh', '/plugins/claude.sh', '/devenv.nix', '/devenv.lock']
+    inputs: ['engine-types/claude-code/index.d.ts', 'tests/engine-types.sh', '/plugins/claude.sh', '/plugins/validate.sh', '/devenv.nix', '/devenv.lock']
     tags: [check-fast]
   validate:
-    command: '../claude.sh plugin validate --strict .'
+    command: 'sh ../validate.sh .'
     inputs: ['.claude-plugin/**/*', 'hooks/**/*', 'types/**/*', '/plugins/claude.sh', '/devenv.nix', '/devenv.lock']
     tags: [check-fast]
   # The modules and tests typed against engine-types (tsconfig.json).

@@ -17,6 +17,6 @@ tasks:
     tags: [check-fast]
   # The manifest and its skills, by the pinned Claude Code.
   validate:
-    command: '../claude.sh plugin validate --strict .'
-    inputs: ['.claude-plugin/**/*', 'hooks/**/*', 'scripts/**/*', 'skills/**/*', '/plugins/claude.sh', '/devenv.nix', '/devenv.lock']
+    command: 'sh ../validate.sh .'
+    inputs: ['.claude-plugin/**/*', 'hooks/**/*', 'scripts/**/*', 'skills/**/*', '/plugins/claude.sh', '/plugins/validate.sh', '/devenv.nix', '/devenv.lock']
     tags: [check-fast]

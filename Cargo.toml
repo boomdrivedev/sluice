@@ -12,11 +12,6 @@ members = [
 ]
 
 [workspace.package]
-# main gives 0.0.0. A release's tag names a release commit that writes the
-# release's version here and into every file that carries sluice's
-# (set-version.sh), and root:versions holds them equal
-# (`a-release-tags-a-release-commit-off-main`).
-version = "0.0.0"
 edition = "2021"
 license = "MIT"
 

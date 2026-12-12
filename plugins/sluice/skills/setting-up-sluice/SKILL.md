@@ -15,25 +15,43 @@ touches GitHub settings.
 command -v sluice && sluice --version
 ```
 
-This plugin needs **sluice 0.12 or later** (`sluice overview`). If it is
-missing or older, install or upgrade it. Pick the first that fits:
+This plugin needs **sluice 0.12 or later** (`sluice overview`). A release
+before this one prints its version, `sluice 0.126.0`. A newer sluice
+prints the revision it was built from and its build in place of one,
+`sluice revision 8d41b7c…, built by rustc 1.99.1 (…) for
+aarch64-apple-darwin`: that sluice is newer than every release that
+prints a version, so propose no upgrade for its age. If sluice is missing
+or older than 0.12, install or upgrade it. Pick the first that fits:
 
 | the host has | install | upgrade |
 |---|---|---|
 | sluice from a flake input or home-manager (path under `/nix/store` or `/etc/profiles`) | bump the input in the user's own flake and rebuild; it is their config, so tell them, don't edit it unasked | same |
-| nix | `nix profile install github:agentplot/sluice` | `nix profile upgrade --all` (or the entry's name from `nix profile list`) |
+| nix | `nix profile install github:agentplot/sluice`, a sluice of no version | `nix profile upgrade --all` (or the entry's name from `nix profile list`) |
 | neither, macOS on Apple silicon or Linux x86-64/ARM | the release tarball, below | the same command again |
-| Rust 1.99+ | `cargo install --locked --git https://github.com/agentplot/sluice sluice` | the same with `--force` |
+| Rust 1.99+ | `cargo install --locked --git https://github.com/agentplot/sluice sluice`, a sluice of no version | the same with `--force` |
+
+The release tarball comes from the latest release's tag, and the install
+writes that tag's version, with no `v`, to `sluice.version` beside the
+binaries: a sluice reads its version there.
 
 ```sh
 # targets: aarch64-darwin, x86_64-linux, aarch64-linux
 mkdir -p ~/.local/bin
-curl -fsSL https://github.com/agentplot/sluice/releases/latest/download/sluice-aarch64-darwin.tar.gz \
+tag=$(curl -fsSLI -o /dev/null -w '%{url_effective}' https://github.com/agentplot/sluice/releases/latest | sed 's|.*/tag/||')
+curl -fsSL "https://github.com/agentplot/sluice/releases/download/$tag/sluice-aarch64-darwin.tar.gz" \
   | tar -xz -C ~/.local/bin sluice wt-submit
+echo "${tag#v}" > ~/.local/bin/sluice.version
 ```
 
 Each way installs `sluice` and `wt-submit` (worktrunk runs it as `wt submit`).
 Check `~/.local/bin` is on `PATH`, then `sluice --version` again.
+
+A sluice built from source with cargo, or installed from the flake alone,
+has no version: its package writes no `sluice.version`. It runs every
+command but three: `sluice init actions`, `sluice init codebuild` and
+`sluice pool check` write or read what downloads the release of the
+writing sluice's version, and refuse a sluice of no version. For those,
+install from the release tarball, or a flake input's `withVersion`.
 
 After an upgrade, run `sluice hand-over`. Where sluice's host process
 runs an older sluice, it starts afresh as the new one and keeps the tests

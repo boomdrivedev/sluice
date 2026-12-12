@@ -4,30 +4,23 @@
 # Linux, in the devenv shell a session uses, and the commit messages. A
 # push to main that is a sluice landing carries the tree that gate and the
 # pull request's Linux run passed (`a-landing-commit-holds-the-tested-tree`),
-# so it builds and tests nothing and goes straight to its release; a push
-# to main no landing made is built on macOS and Linux and tested whole
-# first. Each push to main that git-cliff finds a new version in is
-# released (cliff.toml), under a tag that names a release commit cut from
-# the pushed commit, in which set-version.sh writes the release's version
-# into every file that carries sluice's; main's tree names 0.0.0
-# (`a-release-tags-a-release-commit-off-main`, `main-names-version-0-0-0`).
+# so it builds and tests nothing; a push to main no landing made is built
+# on macOS and Linux and tested whole.
+#
+# Each landing of main is released by timber's publish, in the job
+# `publish`: it names the version under cliff.toml, takes each archive
+# from the cache entry that the pool's run job pushed for the build its
+# verdict names (.github/workflows/sluice.yml), tags the commit main
+# landed, and then follows the version, which moves beta. No file of the
+# tree carries sluice's version, and no other job makes a version, a tag
+# or a release (`no-file-of-a-tree-carries-a-version`,
+# `mains-ci-job-runs-timber-follow-after-its-publish@5271b38ab406`).
 name: ci
 
 on:
   push:
     branches: [main]
   pull_request:
-
-# The runs of pushes to main go one at a time, in the order they were
-# pushed, each waiting for the one before it to end: so a run's version
-# job reckons from the tags the release before it pushed, and two pushes
-# never reckon one tag. GitHub keeps one run waiting: a push that comes
-# while one waits takes its place, and the run it replaces is cancelled,
-# its commits released by the later run, whose range runs from the newest
-# tag. A pull request's run waits for no other.
-concurrency:
-  group: ${{ github.event_name == 'push' && 'release' || format('pull-request-{0}', github.run_id) }}
-  cancel-in-progress: false
 
 permissions:
   contents: read
@@ -125,13 +118,12 @@ jobs:
           restore-keys: linux-
       - run: devenv shell -- moon run ':#check-tools' ':#check-e2e'
 
-  # The commits since the last release are conventional (.versionrc): a
-  # session can skip the commit-msg hook, and git-cliff releases from them.
-  # Merge commits are not checked, nor a commit `git revert` wrote, whose
-  # subject opens `Revert "`, as the hook takes it (devenv.nix). The last
-  # release is the newest v* tag by version, whose release commit is off
-  # main, its one parent the commit it released: the range from it is the
-  # commits main took since.
+  # The commits since the last release are conventional: a session can
+  # skip the commit-msg hook, and timber's publish names each version from
+  # them under cliff.toml. Merge commits are not checked, nor a commit
+  # `git revert` wrote, whose subject opens `Revert "`, as the hook takes it
+  # (devenv.nix). The last release is the newest v* tag by version, and the
+  # range from it is the commits main took since.
   conventional:
     needs: landing
     if: needs.landing.outputs.tested == ''
@@ -145,114 +137,64 @@ jobs:
           last="$(git tag --list 'v*' --sort=-v:refname | head -n 1)"
           nix shell --inputs-from . nixpkgs#convco -c convco check --ignore-reverts ${last:+"$last..HEAD"}
 
-  # The next version from the commits since the newest v* tag, the tags
-  # the run holds as it starts; empty when it is already tagged
-  # (next-version.sh). `--unreleased` starts the range at the newest tag,
-  # which is off main's history.
-  version:
-    if: github.event_name == 'push'
-    runs-on: ubuntu-latest
-    outputs:
-      tag: ${{ steps.next.outputs.tag }}
-    steps:
-      - uses: actions/checkout@v5
-        with:
-          fetch-depth: 0
-      - uses: cachix/install-nix-action@v31
-      - id: next
-        run: |
-          tag="$(nix shell --inputs-from . nixpkgs#git-cliff -c sh next-version.sh)"
-          echo "tag=$tag" >> "$GITHUB_OUTPUT"
-
-  # Each platform's binaries, built from the tree the release's tag will
-  # name: the pushed commit with the release's version written
-  # (set-version.sh), given nothing (`a-build-takes-its-version-from-its-tree`).
-  # They run on a host with no Nix and no Rust, as Flume's do: cargo builds
-  # them by the Rust rust-toolchain.toml names, Linux's static against musl
-  # and macOS's linking only the system's libraries. The job installs no
-  # Nix, so its run of the binary, which fails unless it says the release's
-  # version, is on a runner with nothing in /nix/store. A landing's tests
-  # were skipped, its tree passed already; any other push's must each have
-  # passed. A skipped job skips what needs
-  # it unless the condition says otherwise, hence !cancelled().
-  binaries:
-    if: |-
-      !cancelled() && needs.version.outputs.tag != '' &&
-      (needs.landing.outputs.tested != '' ||
-       (needs.build.result == 'success' && needs.fast.result == 'success' &&
-        needs.linux.result == 'success' && needs.conventional.result == 'success'))
-    needs: [landing, version, build, fast, linux, conventional]
-    strategy:
-      matrix:
-        include:
-          - os: ubuntu-latest
-            system: x86_64-linux
-            target: x86_64-unknown-linux-musl
-          - os: ubuntu-24.04-arm
-            system: aarch64-linux
-            target: aarch64-unknown-linux-musl
-          - os: macos-latest
-            system: aarch64-darwin
-            target: aarch64-apple-darwin
-    runs-on: ${{ matrix.os }}
-    env:
-      TARGET: ${{ matrix.target }}
-      TAG: ${{ needs.version.outputs.tag }}
-    steps:
-      - uses: actions/checkout@v5
-      - if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y musl-tools
-      - run: |
-          if ! command -v rustup >/dev/null; then
-            curl -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain none
-            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-            PATH="$HOME/.cargo/bin:$PATH"
-          fi
-          rustup toolchain install
-          rustup target add "$TARGET"
-      - run: |
-          sh set-version.sh "${TAG#v}"
-          cargo build --release --locked -p sluice --target "$TARGET"
-          test "$("target/$TARGET/release/sluice" --version)" = "sluice ${TAG#v}"
-      - run: tar -czf "sluice-${{ matrix.system }}.tar.gz" -C "target/$TARGET/release" sluice wt-submit
-      - uses: actions/upload-artifact@v4
-        with:
-          name: sluice-${{ matrix.system }}
-          path: sluice-${{ matrix.system }}.tar.gz
-
-  # git-cliff's notes for the range, then the release commit: the pushed
-  # commit, its one parent, with the release's version written into the
-  # files set-version.sh lists, committed by path. The tag names it and is
-  # pushed alone, and the binaries are published under it. Nothing is
-  # committed to main, which only sluice lands, no branch is pushed and no
-  # tag moves (`a-release-tags-a-release-commit-off-main`). A test job a
-  # landing skipped would skip it too, as it would binaries.
-  release:
-    if: ${{ !cancelled() && needs.binaries.result == 'success' }}
-    needs: [version, binaries]
+  # timber's publish of the landing, then its follow, which moves beta: the
+  # only job granted the workflow's identity, which signs the version's
+  # provenance and beta's promotion as timber's signer `main`
+  # (.config/timber.toml), and the only job that tags. It runs no step of
+  # the build or of its tests: the pool's verdicts name the builds, whose
+  # cache entries it takes (`a-publish-with-verdicts-asks-the-build-seam-for-nothing`).
+  # The publishes go one at a time, none in progress cancelled. GitHub
+  # keeps one waiting, and a later push takes its place: the next publish
+  # names a version from every commit since the last tag, the replaced
+  # landing's among them. timber runs at the release the pool's run job
+  # names, from its flake. Its bindings name the store, the registry the
+  # repository's variable TIMBER_REGISTRY names, which the job's own token
+  # reaches, and the drive is the variable TIMBER_DRIVE's; ops set both as
+  # the repository is registered with its drive.
+  publish:
+    needs: landing
+    if: github.event_name == 'push' && needs.landing.outputs.tested != ''
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      id-token: write
+      packages: write
+    concurrency:
+      group: timber-publish
+      cancel-in-progress: false
+    env:
+      TIMBER: github:boomdrivedev/timber/v0.16.0
+      TIMBER_DRIVE: ${{ vars.TIMBER_DRIVE }}
     steps:
       - uses: actions/checkout@v5
         with:
           fetch-depth: 0
+          fetch-tags: true
       - uses: cachix/install-nix-action@v31
-      - uses: actions/download-artifact@v4
-        with:
-          merge-multiple: true
-      - run: |
-          nix shell --inputs-from . nixpkgs#git-cliff -c \
-            git-cliff --unreleased --tag "$TAG" --strip all > notes.md
-          sh set-version.sh "${TAG#v}"
-          mapfile -t files < <(sh set-version.sh --files)
-          git -c user.name='github-actions[bot]' \
-            -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
-            commit -q -m "chore(release): $TAG" -- "${files[@]}"
-          git tag "$TAG"
-          git push origin "refs/tags/$TAG"
-          gh release create "$TAG" --verify-tag --title "$TAG" \
-            --notes-file notes.md sluice-*.tar.gz
+      - name: Write timber's bindings
+        run: |
+          bindings="$RUNNER_TEMP/timber/config/timber"
+          docker="$RUNNER_TEMP/timber/docker"
+          mkdir -p "$bindings" "$docker"
+          printf '[store]\nregistry = "%s"\n\n[signing]\nsigner = "main"\nworkflow = "github-actions"\n' \
+            "$TIMBER_REGISTRY" > "$bindings/config.toml"
+          auth=$(printf '%s:%s' "$GITHUB_ACTOR" "$GITHUB_TOKEN" | base64 | tr -d '\n')
+          printf '{"auths":{"%s":{"auth":"%s"}}}\n' "${TIMBER_REGISTRY%%/*}" "$auth" > "$docker/config.json"
+          {
+            echo "XDG_CONFIG_HOME=$RUNNER_TEMP/timber/config"
+            echo "DOCKER_CONFIG=$docker"
+          } >> "$GITHUB_ENV"
         env:
-          TAG: ${{ needs.version.outputs.tag }}
-          GH_TOKEN: ${{ github.token }}
+          TIMBER_REGISTRY: ${{ vars.TIMBER_REGISTRY }}
+          GITHUB_TOKEN: ${{ github.token }}
+      - name: Publish the landing, and follow the version it names
+        run: |
+          status=0
+          nix run "$TIMBER" -- publish "$GITHUB_SHA" --json > "$RUNNER_TEMP/published.json" || status=$?
+          cat "$RUNNER_TEMP/published.json"
+          [ "$status" -eq 0 ] || exit "$status"
+          version=$(jq -r '[.. | objects | select(.published? == "version") | .version] | first // empty' \
+            "$RUNNER_TEMP/published.json")
+          if [ -n "$version" ]; then
+            nix run "$TIMBER" -- follow "$version"
+          fi

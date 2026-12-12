@@ -100,6 +100,7 @@ use crate::exec::Host;
 use crate::host_settings::{HostSettings, Look};
 use crate::instance::Instance;
 use crate::profiles::places::{repository_key, user_scratch, USER_SCRATCH_VAR};
+use crate::version::Version;
 pub use ask::{Here, Holding, Holds, HostProcess, Socketed, Subscription};
 use folder::{Folder, How};
 use protocol::{Answer, FollowKind, Hello, Named, Request, RoomView};
@@ -297,23 +298,30 @@ impl Paths {
         Newest::from_bytes(&std::fs::read(self.newest()).ok()?)
     }
 
-    /// Why sluice `version` starts no host process, where a newer sluice
-    /// has run as the host process: the newer version and its executable,
-    /// the sluice to run, and the file to remove; `None` where none has.
-    pub fn refused_start(&self, version: &str) -> Option<String> {
+    /// Why the sluice that says `own` starts no host process, where a
+    /// newer sluice has run as the host process: the newer version and its
+    /// executable, the sluice to run, and the file to remove; `None` where
+    /// none has. A sluice of no version is older than every version, and is
+    /// called a sluice of no version, at its revision
+    /// (`a-tool-reads-its-version-from-the-package-that-installed-it`).
+    pub fn refused_start(&self, own: &Hello) -> Option<String> {
         let newest = self.newest_run()?;
-        version::older(version, &newest.version).then(|| {
+        let theirs = Version::parse(&newest.version)?;
+        let version = own.version();
+        version::older(version.as_ref(), Some(&theirs)).then(|| {
+            let whose = match &version {
+                Some(v) => format!("sluice {v}'s"),
+                None => "its".to_string(),
+            };
             format!(
-                "sluice {version} starts no host process: sluice {} has run as this host's \
-                 process{}. Run sluice {} or newer, or remove {} to run sluice {version}'s host \
-                 process.",
-                newest.version,
+                "{} starts no host process: sluice {theirs} has run as this host's process{}. \
+                 Run sluice {theirs} or newer, or remove {} to run {whose} host process.",
+                own.naming(),
                 newest
                     .program
                     .as_ref()
                     .map(|p| format!(" ({})", p.display()))
                     .unwrap_or_default(),
-                newest.version,
                 self.newest().display()
             )
         })
@@ -336,38 +344,44 @@ impl Newest {
     }
 }
 
-/// `host/newest` raised to `own` where it names no version, or one older
-/// than `own`; never lowered.
+/// `host/newest` raised to `own` where it is absent or unreadable, or names
+/// a sluice older than `own`; never lowered. A host process of no version
+/// writes it only where it is absent or unreadable, since every version,
+/// and another of none, is as new as it or newer.
 fn raise_newest(folder: &Folder, own: &Newest) -> Result<()> {
     let held = folder
         .read(NEWEST)
         .ok()
         .and_then(|b| Newest::from_bytes(&b));
+    let version = Version::parse(&own.version);
     if held
         .as_ref()
-        .is_none_or(|n| version::older(&n.version, &own.version))
+        .is_none_or(|n| version::older(Version::parse(&n.version).as_ref(), version.as_ref()))
     {
         folder.write(NEWEST, &serde_json::to_vec(own)?)?;
     }
     Ok(())
 }
 
-/// Why a host process of sluice `own`, in `folder`, hands over to no sluice
-/// `by`: the newest that has run, or its own, is newer; `None` where
-/// neither is.
-fn refused_hand_over(folder: &Folder, own: &str, by: &str) -> Option<String> {
+/// Why the host process `own`, in `folder`, hands over to no sluice that
+/// said `by`: the newest that has run, or its own, is newer; `None` where
+/// neither is. A sluice of no version is older than every version.
+fn refused_hand_over(folder: &Folder, own: &Named, by: &Hello) -> Option<String> {
+    let version = own.release();
     let recorded = folder
         .read(NEWEST)
         .ok()
         .and_then(|b| Newest::from_bytes(&b))
-        .map(|n| n.version)
-        .filter(|v| !version::older(v, own))
-        .unwrap_or_else(|| own.to_string());
-    version::older(by, &recorded).then(|| {
+        .and_then(|n| Version::parse(&n.version))
+        .filter(|v| !version::older(Some(v), version.as_ref()))
+        .or(version)?;
+    version::older(by.version().as_ref(), Some(&recorded)).then(|| {
         format!(
-            "sluice {by} asked this host process, sluice {own}, to hand over, and a host process \
-             hands over to no sluice older than {recorded}, which has run as this host's \
-             process. Run sluice {recorded} or newer."
+            "{} asked this host process, {}, to hand over, and a host process hands over to no \
+             sluice older than {recorded}, which has run as this host's process. Run sluice \
+             {recorded} or newer.",
+            by.naming(),
+            own.naming()
         )
     })
 }
@@ -581,7 +595,8 @@ pub(crate) enum Control {
     /// it ends.
     HandOver {
         program: Option<PathBuf>,
-        /// The asker's version, as its `hello` said it.
+        /// The asker, as words name it from its `hello`: its version, or
+        /// its revision where it has none.
         by: String,
         /// The asker takes the host's place itself.
         ends: bool,
@@ -819,7 +834,7 @@ pub fn run_in(
     // An older sluice than the newest that has run starts no host process;
     // an image started afresh in place was asked for.
     if !afresh {
-        if let Some(why) = paths.refused_start(crate::VERSION) {
+        if let Some(why) = paths.refused_start(&Hello::of(crate::version::own())) {
             anyhow::bail!(why);
         }
     }
@@ -879,7 +894,7 @@ pub fn daemon(choices: crate::telemetry::Choices, mut carried: Carried) -> Resul
     if !afresh {
         // Before it takes the host's lock or asks a host process to
         // hand over.
-        if let Some(why) = paths.refused_start(crate::VERSION) {
+        if let Some(why) = paths.refused_start(&Hello::of(crate::version::own())) {
             anyhow::bail!(why);
         }
         note_here(&paths, &host_programs(&paths)?);
@@ -1228,7 +1243,11 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
     take_log(&folder)?;
     let asked_only = asked_only_in(&successor.env);
     let named = Named {
-        version: crate::VERSION.to_string(),
+        version: crate::version::own()
+            .map(ToString::to_string)
+            .unwrap_or_default(),
+        revision: crate::REVISION.to_string(),
+        build: crate::BUILD.to_string(),
         pid: std::process::id(),
         since: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
         asked_only,
@@ -1479,9 +1498,13 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
                 })
             }));
         log(&format!(
-            "sluice {} {} started{}, pid {}{}",
+            "sluice {} {} (revision {}) started{}, pid {}{}",
             if daemon { "daemon" } else { "host" },
-            hosting.named.version,
+            match hosting.named.release() {
+                Some(v) => v.to_string(),
+                None => "of no version".to_string(),
+            },
+            hosting.named.revision,
             match (&successor.program, afresh) {
                 (Ok(program), true) => format!(" afresh in place as {}", program.display()),
                 (Err(_), true) => " afresh in place".to_string(),
@@ -2071,7 +2094,7 @@ async fn serve(
                         // A daemon takes the host's place: this process
                         // ends, and its runs end with it.
                         log(&format!(
-                            "sluice {}: sluice {by} takes the host's place; it ends",
+                            "sluice {}: {by} takes the host's place; it ends",
                             if hosting.named.daemon { "daemon" } else { "host" }
                         ));
                         return end(hosting).await;
@@ -2092,8 +2115,7 @@ async fn serve(
                 // on as it was, said once.
                 let role = if hosting.named.daemon { "daemon" } else { "host" };
                 log(&format!(
-                    "sluice {role}: sluice {by} asked this one to hand over; it starts afresh in \
-                     place"
+                    "sluice {role}: {by} asked this one to hand over; it starts afresh in place"
                 ));
                 let program = match (program, &successor.program) {
                     (Some(p), _) => Ok(p),
@@ -2112,7 +2134,7 @@ async fn serve(
                     Err(why) => ("its own executable".to_string(), why.clone()),
                 };
                 log(&format!(
-                    "sluice {role}: warning: sluice {by} asked it to hand over, and it could not \
+                    "sluice {role}: warning: {by} asked it to hand over, and it could not \
                      start afresh as {shown}, so it goes on as it was: {why}"
                 ));
             }
@@ -2577,7 +2599,7 @@ async fn answer(hosting: &Arc<Hosting>, stream: UnixStream, asking: Asking) -> R
     let Some(line) = next_line(&mut lines).await? else {
         return Ok(());
     };
-    let request = match request_of(&line, &hello.hello, &hosting.named.version) {
+    let request = match request_of(&line, &hello.naming(), &hosting.named.naming()) {
         Ok(r) => r,
         Err(words) => return send(&mut writer, &Answer::Error(words)).await,
     };
@@ -2797,9 +2819,7 @@ async fn answer(hosting: &Arc<Hosting>, stream: UnixStream, asking: Asking) -> R
         Request::HandOver { program, ends } => {
             // It hands over to no sluice older than the newest that
             // has run.
-            if let Some(why) =
-                refused_hand_over(&hosting.folder, &hosting.named.version, &hello.hello)
-            {
+            if let Some(why) = refused_hand_over(&hosting.folder, &hosting.named, &hello) {
                 log(&format!(
                     "sluice {}: warning: {why}",
                     if hosting.named.daemon {
@@ -2812,7 +2832,7 @@ async fn answer(hosting: &Arc<Hosting>, stream: UnixStream, asking: Asking) -> R
             }
             let _ = hosting.control.send(Control::HandOver {
                 program,
-                by: hello.hello.clone(),
+                by: hello.naming(),
                 ends,
             });
             send(&mut writer, &Answer::Ok).await
@@ -2891,10 +2911,7 @@ fn guarded(state: &Path, request: Request, claim: Option<claims::Claim>) -> prot
 fn request_of(line: &str, hello: &str, own: &str) -> std::result::Result<Request, String> {
     let line = line.trim_end();
     serde_json::from_str(line).map_err(|_| {
-        format!(
-            "sluice {hello} asked what this host process, sluice {own}, does not know: {line}. \
-             Run sluice {own}."
-        )
+        format!("{hello} asked what this host process, {own}, does not know: {line}. Run {own}.")
     })
 }
 
@@ -3329,6 +3346,8 @@ mod tests {
     fn named_as(version: &str, pid: u32, daemon: bool) -> Named {
         Named {
             version: version.to_string(),
+            revision: "8d41b7c".to_string(),
+            build: "rustc 1.99.1 for aarch64-apple-darwin".to_string(),
             pid,
             since: "2026-11-18T00:00:00.000Z".to_string(),
             asked_only: false,
@@ -3358,7 +3377,8 @@ mod tests {
 
     /// A host process writes its own version and executable in
     /// `host/newest` where the file cannot be read or names an older
-    /// sluice, and never lowers it.
+    /// sluice, and never lowers it; one of no version writes it only where
+    /// it is absent or cannot be read.
     #[test]
     fn the_newest_sluice_is_raised_and_never_lowered() {
         crate::in_kit(|kit, _| {
@@ -3369,6 +3389,15 @@ mod tests {
                 version: version.into(),
                 program: Some(PathBuf::from(format!("/opt/sluice-{version}"))),
             };
+            raise_newest(&folder, &of("")).unwrap();
+            assert_eq!(read(), of(""), "no version, where none has run");
+            raise_newest(&folder, &of("2.0.0")).unwrap();
+            assert_eq!(read(), of("2.0.0"), "a version raises no version");
+            raise_newest(&folder, &of("")).unwrap();
+            assert_eq!(read(), of("2.0.0"), "no version lowers none");
+            folder.write(NEWEST, b"not a record").unwrap();
+            raise_newest(&folder, &of("")).unwrap();
+            assert_eq!(read(), of(""), "no version, where none reads");
             folder.write(NEWEST, b"not a record").unwrap();
             raise_newest(&folder, &of("2.0.0")).unwrap();
             assert_eq!(read(), of("2.0.0"));
@@ -3387,13 +3416,21 @@ mod tests {
         crate::in_kit(|kit, _| {
             let dir = Scratch::new(kit.state(), "refused-start");
             let paths = Paths::of(&dir.0.join("state"), &dir.0.join("user")).unwrap();
-            assert_eq!(paths.refused_start("1.0.0"), None, "none has run");
+            let of = |version: &str| Hello::of(Version::parse(version).as_ref());
+            assert_eq!(paths.refused_start(&of("1.0.0")), None, "none has run");
+            assert_eq!(paths.refused_start(&of("")), None, "none has run");
+            std::fs::write(paths.newest(), r#"{"version":""}"#).unwrap();
+            assert_eq!(
+                paths.refused_start(&of("")),
+                None,
+                "none of a version has run"
+            );
             std::fs::write(
                 paths.newest(),
                 r#"{"version":"9.0.0","program":"/nowhere/sluice"}"#,
             )
             .unwrap();
-            let said = paths.refused_start("1.0.0").expect("an older sluice");
+            let said = paths.refused_start(&of("1.0.0")).expect("an older sluice");
             for words in [
                 "sluice 1.0.0 starts no host process".to_string(),
                 "sluice 9.0.0 has run as this host's process (/nowhere/sluice)".to_string(),
@@ -3402,8 +3439,24 @@ mod tests {
             ] {
                 assert!(said.contains(&words), "{words:?} in {said}");
             }
-            assert_eq!(paths.refused_start("9.0.0"), None);
-            assert_eq!(paths.refused_start("9.1.0"), None);
+            assert_eq!(paths.refused_start(&of("9.0.0")), None);
+            assert_eq!(paths.refused_start(&of("9.1.0")), None);
+            let said = paths
+                .refused_start(&of(""))
+                .expect("a sluice of no version");
+            for words in [
+                format!(
+                    "a sluice of no version (revision {}) starts no host process",
+                    crate::REVISION
+                ),
+                "sluice 9.0.0 has run as this host's process".to_string(),
+                format!(
+                    "remove {} to run its host process",
+                    paths.newest().display()
+                ),
+            ] {
+                assert!(said.contains(&words), "{words:?} in {said}");
+            }
         })
     }
 
@@ -3415,13 +3468,33 @@ mod tests {
         crate::in_kit(|kit, _| {
             let dir = Scratch::new(kit.state(), "refused-hand-over");
             let folder = Folder::open(&dir.0).unwrap();
-            let words = refused_hand_over(&folder, "2.0.0", "1.0.0").expect("older than itself");
+            let own = named_as("2.0.0", 7, false);
+            let by = |version: &str| Hello {
+                hello: version.into(),
+                revision: "1a2b3c4".into(),
+                build: String::new(),
+            };
+            let words = refused_hand_over(&folder, &own, &by("1.0.0")).expect("older than itself");
             assert!(
                 words.contains("sluice 1.0.0 asked this host process, sluice 2.0.0, to hand over")
                     && words.contains("no sluice older than 2.0.0"),
                 "{words}"
             );
-            assert_eq!(refused_hand_over(&folder, "2.0.0", "3.0.0"), None);
+            assert_eq!(refused_hand_over(&folder, &own, &by("3.0.0")), None);
+            let words = refused_hand_over(&folder, &own, &by("")).expect("no version");
+            assert!(
+                words.contains(
+                    "a sluice of no version (revision 1a2b3c4) asked this host process, sluice \
+                     2.0.0, to hand over"
+                ),
+                "{words}"
+            );
+            let none = named_as("", 7, false);
+            assert_eq!(
+                refused_hand_over(&folder, &none, &by("")),
+                None,
+                "as old as itself"
+            );
             folder
                 .write(
                     NEWEST,
@@ -3429,13 +3502,18 @@ mod tests {
                 )
                 .unwrap();
             let words =
-                refused_hand_over(&folder, "2.0.0", "3.0.0").expect("older than the newest");
+                refused_hand_over(&folder, &own, &by("3.0.0")).expect("older than the newest");
             assert!(
                 words.contains("hands over to no sluice older than 9.0.0")
                     && words.contains("Run sluice 9.0.0 or newer"),
                 "{words}"
             );
-            assert_eq!(refused_hand_over(&folder, "2.0.0", "9.0.0"), None);
+            assert_eq!(refused_hand_over(&folder, &own, &by("9.0.0")), None);
+            let words = refused_hand_over(&folder, &none, &by("")).expect("older than the newest");
+            assert!(
+                words.contains("hands over to no sluice older than 9.0.0"),
+                "{words}"
+            );
         })
     }
 
