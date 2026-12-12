@@ -1,0 +1,29 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 50,
+  "branch": "bolt/sluice-is-licensed",
+  "head": "784a7d13b0de8e64c1d6c5103c21f31417ccc10b",
+  "from": {
+    "agent": "fix/sluice-is-licensed-1",
+    "worktree": "fix/sluice-is-licensed-1",
+    "path": "/Users/chuck/.local/share/flume/places/2db1db6f889b/fix--sluice-is-licensed-1",
+    "host": "deneb"
+  },
+  "submitted": "2026-12-12T19:50:38Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 1,
+  "state": "landed",
+  "tested": {
+    "combination": "9cb768163aefdf9951844645f047041b1e208b5d",
+    "on": "80aaa27a239a5ca4e8fd99c6e7f9d72851b876ec",
+    "submissions": [
+      50
+    ]
+  },
+  "result": "passed",
+  "landed_as": "539761b145cc1b71e93fb41442fa847b20fabba0",
+  "drive": "local",
+  "under_test_ms": 23000,
+  "span": "00-db198499227f5cbabf7c60e769d8b52e-12af9af405c44d58-01"
+}

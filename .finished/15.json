@@ -1,0 +1,29 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 15,
+  "branch": "bolt/sluice-is-licensed",
+  "head": "2d051b7f029d5fd42a49001a7e7faed4b44dd74e",
+  "from": {
+    "agent": "chore/sluice-is-licensed-mit-or-apache-2-0",
+    "worktree": "chore/sluice-is-licensed-mit-or-apache-2-0",
+    "path": "/Users/chuck/.local/share/flume/places/2db1db6f889b/chore--sluice-is-licensed-mit-or-apache-2-0",
+    "host": "deneb"
+  },
+  "submitted": "2026-12-12T19:37:51Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 1,
+  "state": "landed",
+  "tested": {
+    "combination": "1b6923738aba46fdb172a0603796c5d7d59f934a",
+    "on": "480fd070dbedf477829c7fdfb9fe9525092d6adb",
+    "submissions": [
+      15
+    ]
+  },
+  "result": "passed",
+  "landed_as": "80aaa27a239a5ca4e8fd99c6e7f9d72851b876ec",
+  "drive": "32eaa027-ca86-8bc8-aaa8-f77481c0a7c1",
+  "under_test_ms": 137000,
+  "span": "00-efa8dd0f7af9adddd1f794f57f81538e-4425281334dfcd97-01"
+}
