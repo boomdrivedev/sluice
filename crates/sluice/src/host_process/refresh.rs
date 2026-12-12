@@ -176,3 +176,161 @@ fn bound(hosting: &Hosting, folder: &Path) -> Result<Branches> {
     };
     Branches::open_as(folder, identity, retry, hosting.programs.clone())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::host_process::pass::Report;
+    use crate::host_process::tasks::{Bind, InPlay, Looked, Tasks, Worker};
+    use crate::profiles::pushed_refs::fake::World;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Mutex;
+    use tokio::io::AsyncBufReadExt;
+
+    /// A round of the repository that runs a long check: its pass says it
+    /// began, and ends once the test says so, or a minute later.
+    struct LongCheck {
+        began: tokio::sync::mpsc::UnboundedSender<()>,
+        ends: Arc<Mutex<std::sync::mpsc::Receiver<()>>>,
+        passed: Arc<AtomicUsize>,
+    }
+
+    impl Worker for LongCheck {
+        fn in_play(&mut self) -> bool {
+            false
+        }
+
+        fn pass(
+            &mut self,
+            _: Option<chrono::DateTime<chrono::Utc>>,
+            _: Duration,
+        ) -> Result<Report, String> {
+            let _ = self.began.send(());
+            let ends = self.ends.lock().unwrap_or_else(|e| e.into_inner());
+            let _ = ends.recv_timeout(Duration::from_secs(60));
+            self.passed.fetch_add(1, Ordering::SeqCst);
+            Ok(Report::default())
+        }
+
+        fn step(&mut self, _: &str) -> (Result<serde_json::Value, String>, bool) {
+            (Ok(serde_json::Value::Null), false)
+        }
+
+        fn gone(&mut self) -> bool {
+            false
+        }
+    }
+
+    /// Spec remote-refresh, "sluice host answers a refresh with no wait
+    /// for a round": while a round of `main` runs a long check, and a
+    /// change asked after it waits for it, a refresh of `main` is answered
+    /// with `main` as origin holds it, before the round ends; the round is
+    /// the one pass it was.
+    #[test]
+    fn a_refresh_is_answered_while_a_pass_is_in_flight() {
+        weir_resident::kit::run(crate::kit_setup(), |kit| async move {
+            let world = World::new(
+                &kit,
+                "host-refresh-in-flight",
+                &[(
+                    ".config/sluice.toml",
+                    "[branches.main]\nremote = \"origin\"\n",
+                )],
+            );
+            let repo = world.clone("host");
+            let moved = world.moved("main", &[("b.txt", "b\n")]);
+            let (began, mut beginning) = tokio::sync::mpsc::unbounded_channel();
+            let (end, ends) = std::sync::mpsc::channel();
+            let ends = Arc::new(Mutex::new(ends));
+            let passed = Arc::new(AtomicUsize::new(0));
+            let bind: Bind = {
+                let passed = passed.clone();
+                Arc::new(move |_: &Path| {
+                    Ok(Box::new(LongCheck {
+                        began: began.clone(),
+                        ends: ends.clone(),
+                        passed: passed.clone(),
+                    }) as Box<dyn Worker>)
+                })
+            };
+            let look: InPlay = Arc::new(|_: &Path| Looked::default());
+            let tasks = Tasks::new(bind, look, kit.tasks());
+            let repository = repo.git_dir();
+            let handle = tasks.handle(&repository);
+            let round = tokio::spawn(async move { handle.pass(None).await });
+            beginning.recv().await.expect("the round began");
+            let changing = tasks.changing(&repository);
+            let change = std::thread::spawn(move || {
+                let _whole = changing.write().unwrap_or_else(|e| e.into_inner());
+            });
+
+            let refresh = Refresh {
+                folder: repo.path().to_path_buf(),
+                caller: BTreeMap::new(),
+                asked: Asked {
+                    branch: Some("main".into()),
+                    remote: None,
+                },
+                json: true,
+            };
+            let (programs, remotes) = (world.programs(), world.remotes.clone());
+            let out = made(kit.tasks(), refresh, move |folder| {
+                let retry = Arc::new(crate::retry::Policy::command().recording());
+                Ok(Branches::open_as(folder, None, retry, programs)?.through(remotes))
+            })
+            .await;
+            assert_eq!(passed.load(Ordering::SeqCst), 0, "answered in the round");
+            assert!(!change.is_finished(), "the change waits for the round");
+            assert_eq!(out.code, 0, "{out:?}");
+            let doc: serde_json::Value = serde_json::from_str(&out.stdout).unwrap();
+            assert_eq!(doc["revision"], moved.as_str(), "{doc}");
+
+            end.send(()).unwrap();
+            round.await.unwrap().unwrap();
+            change.join().unwrap();
+            assert_eq!(passed.load(Ordering::SeqCst), 1, "the one pass it was");
+        });
+    }
+
+    /// Spec remote-refresh, "sluice host answers a refresh with no wait
+    /// for a round", its scenario "A slow fetch": a refresh whose fetch
+    /// takes 25 seconds sends its client two lines that say sluice host is
+    /// fetching, ten seconds apart, then its answer
+    /// (`sluice-host-sends-a-line-every-ten-seconds-while-it-makes-a-change@82eea48f0777`).
+    #[tokio::test(flavor = "current_thread", start_paused = true)]
+    async fn a_slow_refresh_sends_a_line_every_ten_seconds() {
+        let (client, mut host) = tokio::io::duplex(1 << 16);
+        let answer = Answer::Output(Output {
+            stdout: "{\"copies\":[]}\n".into(),
+            ..Output::default()
+        });
+        let given = answer.clone();
+        let fetching = async move {
+            tokio::time::sleep(Duration::from_secs(25)).await;
+            given
+        };
+        alive(&mut host, fetching, STILL_MAKING, still)
+            .await
+            .expect("answered");
+        drop(host);
+        let mut lines = tokio::io::BufReader::new(client).lines();
+        let mut said = Vec::new();
+        while let Some(line) = lines.next_line().await.unwrap() {
+            said.push(serde_json::from_str::<Answer>(&line).unwrap());
+        }
+        assert_eq!(
+            said,
+            [
+                Answer::Stderr(
+                    "waiting: sluice host is fetching for the refresh (10s since it was asked)"
+                        .into()
+                ),
+                Answer::Stderr(
+                    "waiting: sluice host is fetching for the refresh (20s since it was asked)"
+                        .into()
+                ),
+                answer,
+            ]
+        );
+    }
+}
