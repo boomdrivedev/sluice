@@ -43,7 +43,7 @@ network = "localhost"
 subject = "chore(land): #{id} {from}"
 
 [branches."bolt/*"]
-required = ["#suite"]
+require = ["#suite"]
 parallel = 4
 batch = false
 flaky = "fail"
@@ -51,7 +51,7 @@ timeout = "20m"
 trust = ["open", "sandbox", "container", "cache"]
 
 [branches.main]
-required = ["#suite", "#live"]
+require = ["#suite", "#live"]
 parallel = 2
 batch = true
 trust = ["confined", "sandbox"]
@@ -143,11 +143,11 @@ What sluice owes the tests, and nothing more:
 
 ### `[branches."<pattern>"]`: rules per target branch
 
-**`required`**: the moon targets that must pass for a submission to land on
+**`require`**: the moon targets that must pass for a submission to land on
 this branch, run only where the combination affects them. crew tags every
 test `suite`, so `#suite` is all of them; a slower tag such as `#live` can be
 required on `main` and not on bolts. With `runner = "command"` the command
-is the only test and `required` is left out.
+is the only test and `require` is left out.
 
 **`parallel`**: how many queued submissions are tested at the same time.
 
