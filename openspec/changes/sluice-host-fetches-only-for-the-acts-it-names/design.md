@@ -45,10 +45,12 @@ These parts of the code do the rest of what the proposal names:
 - Events that end a wait sooner. That is change
   `sluice-host-learns-what-a-round-waits-on-from-events`, and the
   minute's ask here stands until then.
-- The hold across a remote host and the bound of 4 fetches. That is
-  change `sluice-host-bounds-its-fetches-across-the-whole-host`, which
-  also edits `fetches.rs`. D4 changes only where the wait is measured
-  from, so that change builds on it.
+- The hold across a remote host, the bound of 4 fetches and the record
+  that resumes the floor and the wait after a restart. Change
+  `sluice-host-bounds-its-fetches-across-the-whole-host` brought them to
+  the bolt, and this change builds on them: D4 measures the hold, as
+  the wait, from the refused call's end, and D2's minute resumes from
+  that record.
 - The count that drives the real pass under the whole load, and the
   fence. Those are the `sluices-count-runs-the-real-pass-…` and
   `sluices-gate-fences-its-git-remote-calls` chores. This change adds
@@ -118,6 +120,18 @@ A pool's claim lapses by its pool's own read, as now, so it asks only
 as a verdict does. `MINUTE` is 60 seconds, and stands beside
 `fetches::FLOOR`.
 
+The fetcher keeps when its last answered call began, `Calls::answered`.
+A fetcher made afresh, as after a restart, reads it from the age of the
+copy the host keeps, `began` in `<common>/sluice-fetched/<remote>.json`,
+so a restart within the minute makes no call for a round that waits.
+That time is kept to the second, so a restart may bring the minute's
+call up to a second sooner. `ask_older` takes the remote host's hold as
+`ask` does, where it makes a call.
+
+- Not taken: a field of its own in the record, to the millisecond. The
+  copy's `began` already is when the last answered call began, and a
+  second matters nothing to a minute.
+
 `Branch::ask_older` is a new seam method. Its default answers as `ask`
 does. The router sends it to the branch's remote's fetcher as
 `Fetcher::ask_older(age, call)`. The fetcher keeps `answered`, the tokio
@@ -142,7 +156,12 @@ is an act whose own ask meets the refusal.
 
 `Last` gains `ended: Instant`, which `Flight::drop` sets. In
 `Fetcher::ask`, the floor of an answered call still counts from
-`began`. The wait after a refused call counts from `ended`.
+`began`. The wait after a refused call counts from `ended`. A fetcher
+made afresh reads `ended` from the record's `last_fetch.ended`, as it
+reads `began` from `last_fetch.began`. A refusal of the sign-in or the
+rate holds the remote host until the refused repository's wait ends, so
+the hold too ends one wait after the refused call's end, or at the end
+of the wait the remote named, where that is later.
 
 ### D5. A round paces its held landing, and a look pushes none
 

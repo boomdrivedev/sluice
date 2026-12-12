@@ -1101,10 +1101,12 @@ mod tests {
 
     /// An ask that takes a copy younger than a minute makes no call where
     /// an answered call began within the minute, and calls once one did
-    /// not; within a refusal's wait it gets the refusal, with no call.
+    /// not; within a refusal's wait it gets the refusal, with no call. A
+    /// fetcher made afresh, as after a restart, reads when the last answered
+    /// call began from the age of the copy the host keeps.
     #[test]
     fn an_ask_older_than_its_age_makes_no_call() {
-        crate::in_kit(|_kit, _| {
+        crate::in_kit(|kit, _| {
             let minute = Duration::from_secs(60);
             let f = Fetcher::new(FLOOR);
             let made = AtomicUsize::new(0);
@@ -1144,6 +1146,21 @@ mod tests {
             pass(FLOOR - Duration::from_secs(1));
             assert!(f.ask_older(minute, None, answering).is_err());
             assert_eq!(made.load(Ordering::SeqCst), 4, "within the refusal's wait");
+
+            // sluice host starts again within the minute.
+            let common = kit.state().join("restart.git");
+            Fetcher::new(FLOOR)
+                .keeping(&common, "origin")
+                .ask(None, answering)
+                .unwrap();
+            assert_eq!(made.load(Ordering::SeqCst), 5, "the answered call");
+            pass(FLOOR * 2);
+            let after = Fetcher::new(FLOOR).keeping(&common, "origin");
+            after.ask_older(minute, None, answering).unwrap();
+            assert_eq!(made.load(Ordering::SeqCst), 5, "within its minute");
+            pass(FLOOR * 4);
+            after.ask_older(minute, None, answering).unwrap();
+            assert_eq!(made.load(Ordering::SeqCst), 6, "a minute after it");
         });
     }
 

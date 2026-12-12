@@ -142,6 +142,16 @@ newer sign of life. Where the ask is refused, it SHALL lapse nothing
   (`a_round_waiting_on_another_hosts_verdict_asks_once_a_minute` in
   `crates/sluice-core/src/step.rs`)
 
+#### Scenario: sluice host starts again within the minute
+
+- **WHEN** this host's fetch of `origin` was answered, and sluice host
+  starts again 20 seconds later, with `main`'s one combination under
+  test in a run that another host holds
+- **THEN** `main`'s rounds call `origin` no sooner than a minute after
+  that fetch began
+  (`an_ask_older_than_its_age_makes_no_call` in
+  `crates/sluice/src/profiles/fetches.rs`)
+
 #### Scenario: A claim whose bound passes
 
 - **WHEN** another host holds a run of `main`, its sign of life stays
