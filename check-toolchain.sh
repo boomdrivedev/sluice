@@ -41,3 +41,11 @@ nextest=$(sed -n 's/^ *nextestVersion *= *"\(.*\)";$/\1/p' devenv.nix)
 [ "$(cargo nextest --version | sed -n 's/^release: //p')" = "$nextest" ] ||
   fail "cargo-nextest is not $nextest: $(cargo nextest --version | head -n 1)"
 echo "cargo-nextest is $nextest"
+
+# cargo-deny, which root:licenses runs over the license of each crate that
+# the workspace's build resolves, is the version devenv.nix pins.
+deny=$(sed -n 's/^ *cargoDenyVersion *= *"\(.*\)";$/\1/p' devenv.nix)
+[ -n "$deny" ] || fail "devenv.nix pins no cargo-deny"
+[ "$(cargo deny --version)" = "cargo-deny $deny" ] ||
+  fail "cargo-deny is not $deny: $(cargo deny --version)"
+echo "cargo-deny is $deny"
