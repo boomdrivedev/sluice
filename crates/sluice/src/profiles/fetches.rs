@@ -13,8 +13,9 @@
 //!   call's answer, so a burst of acts makes one call;
 //! - after a refused call, an ask within the wait gets that refusal, and
 //!   no call is made: the wait is one floor, doubled at each further
-//!   refusal in a row, to [`LONGEST_WAIT`] at most; an answered call sets
-//!   it back to the floor.
+//!   refusal in a row, to [`LONGEST_WAIT`] at most, or longer where the
+//!   remote's words name a longer wait, which is kept whole; an answered
+//!   call sets it back to the floor.
 //!
 //! Every other read reads the repository as the last call left it. The
 //! clock is tokio's, and the wall time is read from one clock of tokio's
@@ -27,7 +28,12 @@
 //! `<common>/sluice-fetched/<remote>.json` ([`CopyAge`];
 //! `sluice-host-alone-fetches-and-only-when-an-act-asks@6356e2d574f7`,
 //! item 6). The overview gives each remote's, and so does its document on
-//! sluice host's socket.
+//! sluice host's socket. Beside it the host keeps the last fetch, answered
+//! or refused, the refusals in a row and the end of a wait the remote's
+//! words named, so a fetcher made afresh, as after a restart, resumes its
+//! floor and its wait ([`Record`];
+//! `sluice-host-alone-fetches-and-only-when-an-act-asks@34b95f7bcec1`,
+//! item 4).
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -190,8 +196,8 @@ struct Calls {
 
 impl Calls {
     /// The calls `record` keeps of `remote`: its last fetch, refused in
-    /// the remote's words where the record keeps a refusal that stands, and
-    /// the refusals in a row up to it.
+    /// the remote's words where the record keeps a refusal that stands, with
+    /// the end of a wait they named, and the refusals in a row up to it.
     fn resumed(record: &Record, remote: &str) -> Calls {
         let last = record
             .last_fetch
@@ -207,6 +213,7 @@ impl Calls {
                         note: None,
                     })
                 }),
+                named_until: record.named_wait_until.as_deref().and_then(instant_of),
             });
         Calls {
             last,
@@ -231,11 +238,13 @@ fn instant_of(at: &str) -> Option<Instant> {
     }
 }
 
-/// A call that ended: when it began, and how it was refused, if it was.
+/// A call that ended: when it began, how it was refused, if it was, and
+/// when a wait the remote's words named ends.
 #[derive(Clone)]
 struct Last {
     began: Instant,
     refused: Option<Refusal>,
+    named_until: Option<Instant>,
 }
 
 /// How a call was refused: the remote's refusal, or a failure of sluice's
@@ -358,8 +367,9 @@ impl Fetcher {
     }
 
     /// An act's ask: `call` made where no call is under way, none began
-    /// within the floor and no refusal's wait stands; otherwise the answer
-    /// of the call that is under way, or of the last.
+    /// within the floor and no refusal's wait stands, nor a wait the
+    /// remote's words named; otherwise the answer of the call that is under
+    /// way, or of the last.
     pub(crate) fn ask(&self, call: impl FnOnce() -> Result<()>) -> Result<()> {
         let mut calls = self.calls.locked();
         if calls.flying {
@@ -373,11 +383,16 @@ impl Fetcher {
             return calls.last.as_ref().map_or(Ok(()), Last::answer);
         }
         if let Some(last) = &calls.last {
-            let wait = match last.refused {
-                None => self.floor,
-                Some(_) => self.wait(calls.refused),
+            let now = Instant::now();
+            let since = now.saturating_duration_since(last.began);
+            let unasked = match last.refused {
+                None => since < self.floor,
+                Some(_) => {
+                    since < self.wait(calls.refused)
+                        || last.named_until.is_some_and(|until| now < until)
+                }
             };
-            if Instant::now().saturating_duration_since(last.began) < wait {
+            if unasked {
                 return last.answer();
             }
         }
@@ -417,6 +432,46 @@ impl Fetcher {
     }
 }
 
+/// The wait a refusal's `words` name, where they name one: `Retry-After:
+/// <n>`, in seconds, or `retry after <n>` or `try again in <n>` followed by
+/// `second`, `seconds`, `minute` or `minutes`, in any case; the longest,
+/// where they name more than one.
+fn named_wait(words: &str) -> Option<Duration> {
+    let words = words.to_lowercase();
+    let mut named: Option<u64> = None;
+    let mut found = |secs: u64| named = Some(named.map_or(secs, |n| n.max(secs)));
+    let lead = "retry-after:";
+    for (at, _) in words.match_indices(lead) {
+        if let Some((n, _)) = number(&words[at + lead.len()..]) {
+            found(n);
+        }
+    }
+    for lead in ["retry after", "try again in"] {
+        for (at, _) in words.match_indices(lead) {
+            let Some((n, unit)) = number(&words[at + lead.len()..]) else {
+                continue;
+            };
+            let unit = unit.trim_start();
+            if unit.starts_with("minute") {
+                found(n.saturating_mul(60));
+            } else if unit.starts_with("second") {
+                found(n);
+            }
+        }
+    }
+    named.map(Duration::from_secs)
+}
+
+/// The whole number `text` starts with, after any spaces, and the words
+/// after it.
+fn number(text: &str) -> Option<(u64, &str)> {
+    let text = text.trim_start();
+    let end = text
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(text.len());
+    Some((text[..end].parse().ok()?, &text[end..]))
+}
+
 /// A call under way: when it ends, even by a panic, the fetcher knows
 /// how, and each ask that joined it is answered.
 struct Flight<'a> {
@@ -429,17 +484,27 @@ struct Flight<'a> {
 
 impl Drop for Flight<'_> {
     fn drop(&mut self) {
-        let ended_at = wall();
+        let (ended, ended_at) = (Instant::now(), wall());
         let refused = self.refused.take();
         let in_a_row = match refused {
             Some(_) => self.fetcher.calls.locked().refused.saturating_add(1),
             None => 0,
         };
+        // A wait the remote's words named, from the end of the call they
+        // answered, kept whole: on tokio's clock and on the wall's.
+        let named = match &refused {
+            Some(Refusal::Read(r)) => named_wait(&r.said),
+            _ => None,
+        };
+        let named_until = named.and_then(|d| ended.checked_add(d));
+        let named_until_at = named
+            .and_then(|d| chrono::TimeDelta::from_std(d).ok())
+            .and_then(|d| ended_at.checked_add_signed(d));
         self.fetcher.note(
             (self.began_at, ended_at),
             refused.as_ref().map(|r| r.words().to_string()),
             in_a_row,
-            None,
+            named_until_at,
         );
         let mut calls = self.fetcher.calls.locked();
         calls.flying = false;
@@ -448,6 +513,7 @@ impl Drop for Flight<'_> {
         calls.last = Some(Last {
             began: self.began,
             refused,
+            named_until,
         });
         drop(calls);
         self.fetcher.ended.notify_all();
@@ -749,6 +815,82 @@ mod tests {
                 .ask(answering)
                 .unwrap();
             assert_eq!(calls(), 8, "nothing resumed");
+        });
+    }
+
+    /// `sluice-host-alone-fetches-and-only-when-an-act-asks@34b95f7bcec1`,
+    /// item 4: where a refusal's words name a wait longer than the wait
+    /// after refusals in a row, the remote goes unasked for all of it, past
+    /// the minute, each ask in it getting the refusal; a shorter named wait
+    /// changes nothing.
+    #[test]
+    fn a_wait_the_remote_names_is_kept_where_it_is_longer() {
+        let minutes = |n: u64| Some(Duration::from_secs(n * 60));
+        assert_eq!(named_wait("Retry-After: 300"), minutes(5));
+        assert_eq!(named_wait("retry-after:2"), Some(Duration::from_secs(2)));
+        assert_eq!(named_wait("RETRY AFTER 2 Minutes"), minutes(2));
+        assert_eq!(
+            named_wait("try again in 1 second"),
+            Some(Duration::from_secs(1))
+        );
+        assert_eq!(named_wait("try again in 5"), None, "no unit");
+        assert_eq!(named_wait("retry-after: soon"), None);
+        assert_eq!(named_wait("fatal: unable to access"), None);
+        weir_resident::kit::run(crate::kit_setup(), |kit| async move {
+            let second = Duration::from_secs(1);
+            let made = AtomicUsize::new(0);
+            let refusing = |said: &'static str| {
+                let made = &made;
+                move || {
+                    made.fetch_add(1, Ordering::SeqCst);
+                    Err(ReadRefused {
+                        remote: "origin".into(),
+                        asked: "refs/heads/*".into(),
+                        said: said.into(),
+                        note: None,
+                    }
+                    .into())
+                }
+            };
+            let calls = || made.load(Ordering::SeqCst);
+
+            // The remote names five minutes.
+            let five = "remote: rate limit exceeded, try again in 5 minutes";
+            let common = kit.state().join("five.git");
+            let f = Fetcher::new(FLOOR).keeping(&common, "origin");
+            assert!(f.ask(refusing(five)).is_err());
+            let file: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(kept_at(&common, "origin")).unwrap())
+                    .unwrap();
+            let at = |v: &serde_json::Value| {
+                chrono::DateTime::parse_from_rfc3339(v.as_str().unwrap()).unwrap()
+            };
+            assert_eq!(
+                at(&file["named_wait_until"]) - at(&file["last_fetch"]["ended"]),
+                chrono::TimeDelta::minutes(5),
+                "{file}"
+            );
+            for _ in 0..29 {
+                tokio::time::advance(FLOOR).await;
+                let held = f.ask(refusing(five)).unwrap_err();
+                assert_eq!(read_refused(&held).expect("the refusal").said, five);
+            }
+            tokio::time::advance(FLOOR - second).await;
+            assert!(f.ask(refusing(five)).is_err());
+            assert_eq!(calls(), 1, "no call for five minutes");
+            tokio::time::advance(second).await;
+            assert!(f.ask(refusing(five)).is_err());
+            assert_eq!(calls(), 2, "the first ask after them");
+
+            // The remote names a shorter wait.
+            let f = Fetcher::new(FLOOR);
+            assert!(f.ask(refusing("Retry-After: 3")).is_err());
+            tokio::time::advance(FLOOR - second).await;
+            assert!(f.ask(refusing("Retry-After: 3")).is_err());
+            assert_eq!(calls(), 3, "one floor, as for a refusal that names none");
+            tokio::time::advance(second).await;
+            assert!(f.ask(refusing("Retry-After: 3")).is_err());
+            assert_eq!(calls(), 4);
         });
     }
 
