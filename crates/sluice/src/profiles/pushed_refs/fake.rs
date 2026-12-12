@@ -12,7 +12,10 @@
 //! ref does not hold is `[rejected] (stale info)`; one the remote's hook
 //! declines is `[remote rejected]`, with the hook's words; a remote whose
 //! address holds no repository `does not appear to be a git repository`.
-//! Every fetch refspec is taken as forced, as each of sluice's is.
+//! Every fetch refspec is taken as forced, as each of sluice's is. A test
+//! may serve a repository at an address of its own, such as
+//! `https://github.com/o/a`, and have the remote refuse every read of it
+//! with words of its own.
 use std::collections::{BTreeMap, BTreeSet};
 use std::os::unix::process::ExitStatusExt as _;
 use std::path::{Path, PathBuf};
@@ -36,6 +39,13 @@ pub(crate) struct Remotes {
     /// The refs a remote's hook declines, by the remote's path, with what
     /// the hook says.
     declines: Mutex<BTreeMap<(PathBuf, String), String>>,
+    /// The repository served at each address a test names.
+    served: Mutex<BTreeMap<String, PathBuf>>,
+    /// The words the remote at each address a test names refuses every
+    /// read with.
+    refusing: Mutex<BTreeMap<String, String>>,
+    /// The address each call reached, beside its command line.
+    reached: Mutex<Vec<String>>,
 }
 
 impl Remotes {
@@ -58,6 +68,31 @@ impl Remotes {
             .count()
     }
 
+    /// The repository at `path` served at `address` from now on, as at a
+    /// forge's address.
+    pub fn serve(&self, address: &str, path: &Path) {
+        self.served
+            .locked()
+            .insert(address.into(), path.to_path_buf());
+    }
+
+    /// The remote at `address` refuses every fetch and listing from now
+    /// on, git saying `words`.
+    pub fn refuse(&self, address: &str, words: &str) {
+        self.refusing.locked().insert(address.into(), words.into());
+    }
+
+    /// How many calls so far to `address` began with `verb`.
+    pub fn made_to(&self, address: &str, verb: &str) -> usize {
+        let calls = self.calls.locked();
+        self.reached
+            .locked()
+            .iter()
+            .zip(calls.iter())
+            .filter(|(at, l)| *at == address && l.first().map(String::as_str) == Some(verb))
+            .count()
+    }
+
     /// The remote at `remote` declines every push to `name` from now on,
     /// its hook saying `words`.
     pub fn decline(&self, remote: &Path, name: &str, words: &str) {
@@ -69,16 +104,28 @@ impl Remotes {
 
 impl Transport for Remotes {
     fn call(&self, reach: &Reach<'_>, call: &Call<'_>) -> Result<Tried> {
-        self.calls.locked().push(call.line(reach.remote));
         let local = LocalRefs::open(reach.git_dir)?;
         let url = match local.remotes()?.iter().any(|r| r == reach.remote) {
             true => local.remote_url(reach.remote)?,
             false => reach.remote.to_string(),
         };
-        let path = PathBuf::from(url.strip_prefix("file://").unwrap_or(&url));
-        let out = match LocalRefs::open(&path) {
-            Err(_) => not_there(&url),
-            Ok(remote) => match call {
+        {
+            let mut calls = self.calls.locked();
+            calls.push(call.line(reach.remote));
+            self.reached.locked().push(url.clone());
+        }
+        let path = match self.served.locked().get(&url) {
+            Some(path) => path.clone(),
+            None => PathBuf::from(url.strip_prefix("file://").unwrap_or(&url)),
+        };
+        let refused = match call {
+            Call::Push { .. } => None,
+            _ => self.refusing.locked().get(&url).cloned(),
+        };
+        let out = match (refused, LocalRefs::open(&path)) {
+            (Some(words), _) => exited(128, "", &words),
+            (None, Err(_)) => not_there(&url),
+            (None, Ok(remote)) => match call {
                 Call::Fetch { refspecs, prune } => fetch(&local, &remote, refspecs, *prune)?,
                 Call::Push { refspec, lease } => {
                     let declined = self.declines.locked().iter().find_map(|((at, name), w)| {

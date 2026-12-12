@@ -10,6 +10,7 @@ use anyhow::{anyhow, bail, Context, Result};
 use sluice_core::policy::{Policy, POLICY_PATH};
 use sluice_seams::{Branch, Formed, HostCopy, LandingCommit, Moved, Rev};
 
+use super::fetches::UserDir;
 use super::local_refs::LocalRefs;
 use super::pushed_refs::{Git, PushedRefs, Transport};
 use crate::identity::Identity;
@@ -27,6 +28,9 @@ pub struct Branches {
     transport: Arc<dyn Transport>,
     /// The child call each git of its remotes' profiles runs through.
     programs: crate::programs::Programs,
+    /// The user's own directory, which holds back the reads of a remote
+    /// host that refused a fetch, where the binding names it.
+    user: Option<UserDir>,
     pushed: Mutex<BTreeMap<String, Arc<PushedRefs>>>,
     /// Each policy the routing read, by the revision it was read at: as
     /// far as guarding needs, or the words it was refused with; and the
@@ -61,6 +65,7 @@ impl Branches {
             retry,
             transport: Arc::new(Git(programs.clone())),
             programs,
+            user: None,
             pushed: Mutex::default(),
             guarded: Mutex::default(),
             used: Mutex::default(),
@@ -79,10 +84,18 @@ impl Branches {
             retry: self.retry.clone(),
             transport: self.transport.clone(),
             programs: self.programs.clone(),
+            user: self.user.clone(),
             pushed: Mutex::default(),
             guarded: Mutex::default(),
             used: Mutex::default(),
         }
+    }
+
+    /// The same binding, each remote's reads held while its remote host is
+    /// held in `user`, the user's own directory
+    /// ([`PushedRefs::sharing`]).
+    pub fn sharing(self, user: Option<UserDir>) -> Self {
+        Branches { user, ..self }
     }
 
     /// The same binding, reaching every remote through `transport`.
@@ -255,7 +268,8 @@ impl Branches {
                 self.retry.clone(),
                 self.transport.clone(),
             )
-            .with_context(|| format!("{branch}'s remote"))?,
+            .with_context(|| format!("{branch}'s remote"))?
+            .sharing(self.user.clone()),
         );
         self.pushed.locked().insert(remote.into(), p.clone());
         Ok(p)

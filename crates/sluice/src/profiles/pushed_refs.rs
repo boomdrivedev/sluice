@@ -68,6 +68,10 @@ pub struct PushedRefs {
     policy: Arc<Policy>,
     /// The way to the remote: git, or a unit test's fake.
     transport: Arc<dyn Transport>,
+    /// The user's own directory, which keeps the hold of each remote host
+    /// for every sluice host process of the user, where the binding names
+    /// it ([`super::fetches::UserDir`]).
+    user: Option<super::fetches::UserDir>,
 }
 
 /// sluice's identity on the remote as one call reaches it: the URL its
@@ -141,7 +145,29 @@ impl PushedRefs {
                 .map(|(identity, program)| (identity, format!("!{} credential", quoted(&program)))),
             policy,
             transport,
+            user: None,
         })
+    }
+
+    /// The same profile, its reads of the remote held, with every
+    /// repository on the remote's host, while a hold of that host stands in
+    /// `user`, the user's own directory, and its fetches holding it after
+    /// the host refuses their sign-in or their rate
+    /// (`sluice-host-alone-fetches-and-only-when-an-act-asks@34b95f7bcec1`,
+    /// item 4).
+    pub(crate) fn sharing(self, user: Option<super::fetches::UserDir>) -> Self {
+        PushedRefs { user, ..self }
+    }
+
+    /// The remote host of the remote's address as the host's configuration
+    /// holds it now, and the holds of the user's own directory, where both
+    /// are: what an ask and each try of a read are held under.
+    fn held_under(&self) -> Result<Option<(String, super::fetches::Holds)>> {
+        let Some(user) = &self.user else {
+            return Ok(None);
+        };
+        let host = super::fetches::remote_host(&self.local.remote_url(&self.remote)?);
+        Ok(host.and_then(|host| Some((host, user.holds()?))))
     }
 
     /// The repository's git directory.
@@ -162,14 +188,21 @@ impl PushedRefs {
     /// what the remote lost. The repository's one fetcher makes it, and
     /// answers an ask while it is under way, or within the floor after it
     /// began, with its answer, and an ask in the wait after a refusal with
-    /// that refusal ([`super::fetches`]). A refusal is a [`ReadRefused`],
-    /// and everything reads as the last answered ask left it. A fetch with
+    /// that refusal ([`super::fetches`]); while the remote's host is held
+    /// after it refused a fetch of any repository's for the sign-in or the
+    /// rate, an ask makes no call and gets that refusal, naming the host
+    /// and when the hold ends. A refusal is a [`ReadRefused`], and
+    /// everything reads as the last answered ask left it. A fetch with
     /// refspecs of its own sets no `refs/remotes/<remote>/HEAD`, so where
     /// that ref is unset the ask reads the remote's HEAD too, one time in
     /// each hour at most ([`PushedRefs::set_head`]).
     pub fn ask(&self) -> Result<()> {
         let fetcher = super::fetches::of(&self.local.common_dir()?, &self.remote);
-        fetcher.ask(|| {
+        let held = self.held_under()?;
+        let on = held
+            .as_ref()
+            .map(|(host, holds)| super::fetches::OnHost { host, holds });
+        fetcher.ask(on, || {
             let specs = asked(&self.remote);
             let specs: Vec<&str> = specs.iter().map(String::as_str).collect();
             self.fetch_specs(ASKED_NAMED, &specs, true)?;
@@ -292,7 +325,17 @@ impl PushedRefs {
         let words = call.line(remote);
         let line: Vec<&str> = words.iter().map(String::as_str).collect();
         let common = self.local.common_dir()?;
+        // A read of the remote is held while a hold of its host stands.
+        let held = match call {
+            Call::Push { .. } => None,
+            Call::Fetch { .. } | Call::List { .. } | Call::Head => self.held_under()?,
+        };
         let mut attempt = |_: &[&str], given: Option<&Credentials>| -> Result<Attempt> {
+            // The hold first: one that stands fails the read in the
+            // remote's words, with no process and no try again.
+            if let Some(hold) = held.as_ref().and_then(|(host, holds)| holds.held(host)) {
+                return Err(hold.refusal(&self.remote, &asked_of(&call)).into());
+            }
             // One fetch at a time in this repository, held for the try
             // alone, never over a pause between tries, and named to its git,
             // so a sluice its git runs waits on no lock its ancestor holds;
@@ -448,7 +491,15 @@ impl PushedRefs {
     pub(crate) fn fetch_specs(&self, asked: &str, refspecs: &[&str], prune: bool) -> Result<bool> {
         let called = self
             .call(Kind::Read, Call::Fetch { refspecs, prune })
-            .map_err(|e| withheld_read(&self.remote, asked, e));
+            .map_err(|e| match read_refused(&e) {
+                // A hold of the remote's host, which names what it read.
+                Some(held) => ReadRefused {
+                    asked: asked.into(),
+                    ..held.clone()
+                }
+                .into(),
+                None => withheld_read(&self.remote, asked, e),
+            });
         let Called { out, note, .. } = called?;
         if out.status.success() {
             return Ok(true);
@@ -585,6 +636,21 @@ fn withheld_read(remote: &str, asked: &str, e: anyhow::Error) -> anyhow::Error {
         note: w.note.clone(),
     }
     .into()
+}
+
+/// What a read of the remote, `call`, asks for, as its refusal names it:
+/// the sources of a fetch's refspecs, a listing's patterns, or `HEAD`.
+fn asked_of(call: &Call<'_>) -> String {
+    match call {
+        Call::Fetch { refspecs, .. } => refspecs
+            .iter()
+            .map(|s| s.trim_start_matches('+').split(':').next().unwrap_or(s))
+            .collect::<Vec<_>>()
+            .join(", "),
+        Call::List { patterns } => patterns.join(", "),
+        Call::Head => "HEAD".into(),
+        Call::Push { refspec, .. } => (*refspec).into(),
+    }
 }
 
 /// One try of a git call to the remote, as [`calling`] is told it.
@@ -2757,6 +2823,87 @@ mod tests {
             assert_eq!(world.on_origin("refs/heads/bolt/x"), None);
             assert_eq!(at(&repo, "refs/heads/bolt/x"), None);
             assert_eq!(at(&repo, "refs/remotes/origin/bolt/x"), None);
+        })
+    }
+
+    /// Two repositories on `https://github.com/`, `o/a` and `o/b`, each a
+    /// host's clone of its own origin served there through one fake way,
+    /// their reads held under `user`: the way, and each clone's pushed refs.
+    fn on_github(
+        kit: &weir_resident::kit::Kit,
+        programs: &crate::programs::Programs,
+        name: &str,
+        policy: Policy,
+    ) -> (
+        std::sync::Arc<super::fake::Remotes>,
+        [(String, ScratchRepo, super::PushedRefs); 2],
+    ) {
+        let way = super::fake::Remotes::new();
+        let user = super::super::fetches::UserDir::at(kit.state().join(format!("{name}-u")));
+        let policy = std::sync::Arc::new(policy);
+        let clone = |repo: &str| {
+            let origin = ScratchRepo::new(kit.state(), &format!("{name}-{repo}-origin"));
+            let main = origin.commit(&[], &[("README", repo)]);
+            origin.set_ref("refs/heads/main", &main);
+            let address = format!("https://github.com/o/{repo}");
+            way.serve(&address, origin.path());
+            let clone = ScratchRepo::new(kit.state(), &format!("{name}-{repo}"));
+            clone.config(&format!(
+                "[remote \"origin\"]\n\turl = {address}\n\tfetch = {}\n",
+                super::fake::TRACKING
+            ));
+            let p = super::PushedRefs::open_through(
+                clone.path(),
+                "origin",
+                None,
+                policy.clone(),
+                way.clone(),
+                programs.clone(),
+            )
+            .unwrap()
+            .sharing(Some(user.clone()));
+            (address, origin, p)
+        };
+        let both = [clone("a"), clone("b")];
+        (way, both)
+    }
+
+    /// `sluice-host-alone-fetches-and-only-when-an-act-asks@34b95f7bcec1`,
+    /// item 4: once GitHub refuses `o/a`'s rate, `o/b`'s ask and a fetch of
+    /// a head by its id from `o/b` are held, each failing in the remote's
+    /// words with no fetch made.
+    #[test]
+    fn a_held_remote_host_is_read_by_no_try() {
+        crate::in_kit(|kit, programs| {
+            let (way, [(a_at, _, a), (b_at, b_origin, b)]) =
+                on_github(&kit, &programs, "held", Policy::command().recording());
+            let rate = "fatal: unable to access 'https://github.com/o/a/': \
+                        The requested URL returned error: 429";
+            way.refuse(&a_at, rate);
+            let refused = a.ask().unwrap_err();
+            assert_eq!(sluice_seams::read_refused(&refused).unwrap().said, rate);
+            assert!(way.made_to(&a_at, "fetch") > 0, "o/a's fetch was made");
+
+            let held = b.ask().unwrap_err();
+            let r = sluice_seams::read_refused(&held).expect("a refused read");
+            assert_eq!(r.said, rate, "in the remote's words");
+            assert!(
+                r.note
+                    .as_deref()
+                    .unwrap_or_default()
+                    .contains("github.com is held"),
+                "{r:?}"
+            );
+            let head = b_origin.commit(&[], &[("w", "1\n")]);
+            b_origin.set_ref("refs/heads/unit/w", &head);
+            let held = b
+                .fetch_commit(&head, "refs/sluice/origin/pull/1")
+                .unwrap_err();
+            let r = sluice_seams::read_refused(&held).expect("a refused read");
+            assert_eq!(r.said, rate);
+            assert_eq!(r.asked, head.as_str(), "it names the head it read");
+            assert_eq!(way.made_to(&b_at, "fetch"), 0, "no fetch of o/b was made");
+            assert_eq!(way.made_to(&b_at, "ls-remote"), 0);
         })
     }
 }

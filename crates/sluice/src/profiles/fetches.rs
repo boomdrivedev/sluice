@@ -37,6 +37,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Condvar, LazyLock, Mutex};
 use std::time::Duration;
 
@@ -45,6 +46,7 @@ use sluice_core::Clock as _;
 use sluice_seams::{read_refused, ReadRefused};
 use tokio::time::Instant;
 
+use super::places;
 use super::pushed_refs::ASKED_NAMED;
 use crate::host_process::clock::TokioClock;
 use crate::Locked as _;
@@ -179,6 +181,10 @@ pub(crate) struct Fetcher {
     /// The record of its calls, and the file it is kept in, where it is
     /// kept.
     record: Mutex<(Record, Option<PathBuf>)>,
+    /// The repository's common git directory and the remote's name, which
+    /// a hold of its remote host names.
+    repository: PathBuf,
+    remote: String,
 }
 
 /// What a fetcher knows of its calls.
@@ -192,6 +198,9 @@ struct Calls {
     last: Option<Last>,
     /// The calls refused in a row, up to the last.
     refused: u32,
+    /// The last flight's refusal, which each ask that joined it gets:
+    /// `None` where the remote answered it.
+    outcome: Option<Refusal>,
 }
 
 impl Calls {
@@ -263,16 +272,20 @@ impl Refusal {
             Refusal::Other(words) => words,
         }
     }
+
+    /// It as an ask's error.
+    fn error(&self) -> anyhow::Error {
+        match self {
+            Refusal::Read(r) => r.clone().into(),
+            Refusal::Other(words) => anyhow!("{words}"),
+        }
+    }
 }
 
 impl Last {
     /// Its answer to an ask that joins it.
     fn answer(&self) -> Result<()> {
-        match &self.refused {
-            None => Ok(()),
-            Some(Refusal::Read(r)) => Err(r.clone().into()),
-            Some(Refusal::Other(words)) => Err(anyhow!("{words}")),
-        }
+        self.refused.as_ref().map_or(Ok(()), |r| Err(r.error()))
     }
 }
 
@@ -284,6 +297,8 @@ impl Fetcher {
             ended: Condvar::new(),
             head_read: Mutex::default(),
             record: Mutex::default(),
+            repository: PathBuf::new(),
+            remote: String::new(),
         }
     }
 
@@ -299,7 +314,11 @@ impl Fetcher {
         let record = read_record(&path).unwrap_or_default();
         *self.calls.locked() = Calls::resumed(&record, remote);
         *self.record.locked() = (record, Some(path));
-        self
+        Fetcher {
+            repository: common.to_path_buf(),
+            remote: remote.into(),
+            ..self
+        }
     }
 
     /// The age of the copy, as the last call left it.
@@ -370,7 +389,18 @@ impl Fetcher {
     /// within the floor and no refusal's wait stands, nor a wait the
     /// remote's words named; otherwise the answer of the call that is under
     /// way, or of the last.
-    pub(crate) fn ask(&self, call: impl FnOnce() -> Result<()>) -> Result<()> {
+    ///
+    /// Where the remote's address names a remote host and its holds are
+    /// kept, `on`, an ask that would make a call while a hold of that host
+    /// stands makes none, and gets the hold's refusal; its last call and its
+    /// refusals in a row stay as they were. A call the remote refuses for
+    /// the sign-in or the rate holds the host until this repository's wait
+    /// ends, every repository on it with it.
+    pub(crate) fn ask(
+        &self,
+        on: Option<OnHost<'_>>,
+        call: impl FnOnce() -> Result<()>,
+    ) -> Result<()> {
         let mut calls = self.calls.locked();
         if calls.flying {
             let joined = calls.made;
@@ -380,7 +410,7 @@ impl Fetcher {
                     .wait(calls)
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
             }
-            return calls.last.as_ref().map_or(Ok(()), Last::answer);
+            return calls.outcome.as_ref().map_or(Ok(()), |r| Err(r.error()));
         }
         if let Some(last) = &calls.last {
             let now = Instant::now();
@@ -396,16 +426,31 @@ impl Fetcher {
                 return last.answer();
             }
         }
+        if let Some(hold) = on.and_then(|on| on.holds.held(on.host)) {
+            return Err(hold.refusal(&self.remote, ASKED_NAMED).into());
+        }
         calls.flying = true;
         drop(calls);
         let mut flight = Flight {
             fetcher: self,
+            on,
             began: Instant::now(),
             began_at: wall(),
             refused: Some(Refusal::Other("the fetch ended before it answered".into())),
+            held: false,
         };
         let ran = call();
-        flight.refused = ran.as_ref().err().map(|e| match read_refused(e) {
+        let refused = ran.as_ref().err().and_then(read_refused);
+        // A try that met a hold of the host begun since this ask read none
+        // made no call either.
+        flight.held = on.is_some_and(|on| {
+            refused.is_some_and(|r| {
+                on.holds
+                    .held(on.host)
+                    .is_some_and(|h| r.note.as_deref() == Some(h.note().as_str()))
+            })
+        });
+        flight.refused = ran.as_ref().err().map(|e| match refused {
             Some(r) => Refusal::Read(r.clone()),
             None => Refusal::Other(format!("{e:#}")),
         });
@@ -429,6 +474,180 @@ impl Fetcher {
     fn wait(&self, refused: u32) -> Duration {
         let doubled = 2u32.saturating_pow(refused.saturating_sub(1));
         self.floor.saturating_mul(doubled).min(LONGEST_WAIT)
+    }
+}
+
+/// The user's own directory, as the host's reads of a remote share it
+/// across every sluice host process of the user: `/tmp/sluice-<uid>`
+/// ([`places::user_scratch`]), or the folder the tests name in its stead
+/// ([`places::USER_SCRATCH_VAR`]). It keeps the hold of each remote host
+/// in `fetch-holds/`, each folder made the user's own as the checkouts'
+/// scratch is made (`places::make_own`).
+#[derive(Clone, Debug)]
+pub struct UserDir(PathBuf);
+
+/// Set once sluice host said why the user's own directory keeps no hold.
+static UNSHARED: AtomicBool = AtomicBool::new(false);
+
+impl UserDir {
+    /// The user's own directory, or the folder the tests name in its
+    /// stead; `None`, said one time, where it cannot be found.
+    pub fn named() -> Option<UserDir> {
+        if let Some(dir) = std::env::var_os(places::USER_SCRATCH_VAR).filter(|d| !d.is_empty()) {
+            return Some(UserDir(dir.into()));
+        }
+        places::user_scratch()
+            .map_err(|e| unshared(&e))
+            .ok()
+            .map(UserDir)
+    }
+
+    /// `dir`, standing for the user's own directory.
+    #[cfg(test)]
+    pub(crate) fn at(dir: PathBuf) -> UserDir {
+        UserDir(dir)
+    }
+
+    /// The folder `name` in it, it and the folder made the user's own, or
+    /// `None`, said one time, where either fails that check.
+    fn own(&self, name: &str) -> Option<PathBuf> {
+        let dir = self.0.join(name);
+        places::make_own(&self.0)
+            .and_then(|()| places::make_own(&dir))
+            .map_err(|e| unshared(&e))
+            .ok()
+            .map(|()| dir)
+    }
+
+    /// The holds of remote hosts it keeps.
+    pub(crate) fn holds(&self) -> Option<Holds> {
+        self.own("fetch-holds").map(Holds::at)
+    }
+}
+
+/// Say one time in the process why sluice host keeps no hold of a remote
+/// host and no bound of reads in the user's own directory.
+fn unshared(e: &anyhow::Error) {
+    if !UNSHARED.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        tracing::warn!(
+            "{e:#}: so sluice keeps no hold of a remote host that refused it and no bound \
+             on reads of a remote at one time across this user's sluice host processes"
+        );
+    }
+}
+
+/// The remote host an ask reads, and the holds of remote hosts it is read
+/// and held under.
+#[derive(Clone, Copy)]
+pub(crate) struct OnHost<'a> {
+    pub host: &'a str,
+    pub holds: &'a Holds,
+}
+
+/// The holds of remote hosts, a file for each in a folder of its own:
+/// `fetch-holds/` in the user's own directory, which every sluice host
+/// process of the user reads, and a restart keeps
+/// (`sluice-host-alone-fetches-and-only-when-an-act-asks@34b95f7bcec1`,
+/// item 4).
+#[derive(Clone, Debug)]
+pub(crate) struct Holds {
+    dir: PathBuf,
+}
+
+/// A hold of a remote host, as its file keeps it: the host, when the hold
+/// ends, the remote's words, and the repository and remote whose fetch the
+/// host refused.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct Hold {
+    pub remote_host: String,
+    pub until: String,
+    pub said: String,
+    pub repository: String,
+    pub remote: String,
+}
+
+impl Holds {
+    /// The holds kept in `dir`, a folder the user's alone.
+    pub(crate) fn at(dir: PathBuf) -> Holds {
+        Holds { dir }
+    }
+
+    fn file(&self, host: &str) -> PathBuf {
+        self.dir.join(format!("{host}.json"))
+    }
+
+    /// The hold of `host` that stands now, read from its file with no
+    /// process; `None` where none is kept, it does not read, or it ended.
+    pub(crate) fn held(&self, host: &str) -> Option<Hold> {
+        let hold: Hold = serde_json::from_slice(&std::fs::read(self.file(host)).ok()?).ok()?;
+        (hold.ends()? > wall()).then_some(hold)
+    }
+
+    /// `hold` kept in its host's file, where no hold kept there ends as
+    /// late: one that ends sooner changes nothing.
+    fn hold(&self, hold: &Hold) {
+        let path = self.file(&hold.remote_host);
+        let kept: Option<Hold> = std::fs::read(&path)
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok());
+        if kept.and_then(|k| k.ends()) >= hold.ends() {
+            return;
+        }
+        let tmp = self
+            .dir
+            .join(format!(".{}.{}.tmp", hold.remote_host, std::process::id()));
+        let written = std::fs::write(&tmp, crate::json::line(&serde_json::json!(hold)))
+            .and_then(|()| std::fs::rename(&tmp, &path));
+        if let Err(e) = written {
+            tracing::warn!(
+                "keeping the hold of {} in {} failed: {e}",
+                hold.remote_host,
+                path.display()
+            );
+        }
+    }
+}
+
+impl Hold {
+    /// When it ends.
+    fn ends(&self) -> Option<chrono::DateTime<chrono::Utc>> {
+        Some(
+            chrono::DateTime::parse_from_rfc3339(&self.until)
+                .ok()?
+                .with_timezone(&chrono::Utc),
+        )
+    }
+
+    /// sluice's words beside the remote's in each answer it gives: the
+    /// remote host, when the hold ends, to the second after, and whose
+    /// fetch the host refused.
+    pub(crate) fn note(&self) -> String {
+        let until = self.ends().map_or_else(
+            || self.until.clone(),
+            |t| {
+                let whole = t.timestamp() + i64::from(t.timestamp_subsec_nanos() > 0);
+                chrono::DateTime::from_timestamp(whole, 0).map_or_else(
+                    || self.until.clone(),
+                    |t| kept(t, chrono::SecondsFormat::Secs),
+                )
+            },
+        );
+        format!(
+            "{} is held until {until}: it refused {}'s fetch of {} in the words above, \
+             so sluice asks it nothing for any repository until then",
+            self.remote_host, self.repository, self.remote
+        )
+    }
+
+    /// The answer to a read of `remote`'s `asked` that it keeps back: the
+    /// remote's words, with [`Hold::note`] beside them.
+    pub(crate) fn refusal(&self, remote: &str, asked: &str) -> ReadRefused {
+        ReadRefused {
+            remote: remote.into(),
+            asked: asked.into(),
+            said: self.said.clone(),
+            note: Some(self.note()),
+        }
     }
 }
 
@@ -462,6 +681,55 @@ fn named_wait(words: &str) -> Option<Duration> {
     named.map(Duration::from_secs)
 }
 
+/// The remote host of a remote's `address`, as a hold of it is named: its
+/// host lower-cased, with no user and no port, `github.com` for
+/// `https://github.com/o/r`, `git@github.com:o/r.git` and
+/// `ssh://git@github.com:22/o/r`. `None` for a path, a `file://` address, or
+/// one whose host is not a plain name.
+pub(crate) fn remote_host(address: &str) -> Option<String> {
+    let rest = match address.split_once("://") {
+        Some((scheme, _)) if scheme.eq_ignore_ascii_case("file") => return None,
+        Some((_, rest)) => rest,
+        // git's other way to write an SSH address, `[user@]host:path`, has
+        // no slash before its colon; a path has one, or no colon.
+        None => address
+            .split_once(':')
+            .map(|(host, _)| host)
+            .filter(|host| !host.contains('/'))?,
+    };
+    let authority = rest.split('/').next().unwrap_or_default();
+    let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+    let host = host.split(':').next().unwrap_or_default().to_lowercase();
+    let plain = host
+        .bytes()
+        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'.' || b == b'-');
+    (plain && host.starts_with(|c: char| c.is_ascii_alphanumeric())).then_some(host)
+}
+
+/// git's words for a remote host's refusal of the sign-in.
+const SIGN_IN: [&str; 7] = [
+    "authentication failed",
+    "could not read username",
+    "could not read password",
+    "invalid username or password",
+    "permission denied (publickey)",
+    "error: 401",
+    "http 401",
+];
+
+/// git's words for a remote host's refusal of the rate.
+const RATE: [&str; 3] = ["error: 429", "http 429", "rate limit"];
+
+/// Whether a refusal's `words` are of the remote host's sign-in or its
+/// rate, in any case, which hold back every repository on it. Any other
+/// refusal, `Repository not found`, a 404 or a 403 that names no rate
+/// among them, holds its repository alone: a forge answers those for one
+/// repository a token may not read.
+fn holds_the_host(words: &str) -> bool {
+    let words = words.to_lowercase();
+    SIGN_IN.iter().chain(&RATE).any(|w| words.contains(w))
+}
+
 /// The whole number `text` starts with, after any spaces, and the words
 /// after it.
 fn number(text: &str) -> Option<(u64, &str)> {
@@ -476,16 +744,30 @@ fn number(text: &str) -> Option<(u64, &str)> {
 /// how, and each ask that joined it is answered.
 struct Flight<'a> {
     fetcher: &'a Fetcher,
+    /// The remote host it reads, and its holds, where both are known.
+    on: Option<OnHost<'a>>,
     began: Instant,
     /// When it began, on the wall clock, for the age of the copy.
     began_at: chrono::DateTime<chrono::Utc>,
     refused: Option<Refusal>,
+    /// It met a hold of its remote host, and made no call: it leaves the
+    /// record, the last call and the refusals in a row as they were.
+    held: bool,
 }
 
 impl Drop for Flight<'_> {
     fn drop(&mut self) {
-        let (ended, ended_at) = (Instant::now(), wall());
         let refused = self.refused.take();
+        if self.held {
+            let mut calls = self.fetcher.calls.locked();
+            calls.flying = false;
+            calls.made += 1;
+            calls.outcome = refused;
+            drop(calls);
+            self.fetcher.ended.notify_all();
+            return;
+        }
+        let (ended, ended_at) = (Instant::now(), wall());
         let in_a_row = match refused {
             Some(_) => self.fetcher.calls.locked().refused.saturating_add(1),
             None => 0,
@@ -506,10 +788,28 @@ impl Drop for Flight<'_> {
             in_a_row,
             named_until_at,
         );
+        // A refusal of the sign-in or the rate holds the remote host until
+        // this repository's wait ends: the wait after refusals in a row, or
+        // the wait the remote named where it ends later.
+        if let (Some(on), Some(Refusal::Read(r))) = (self.on, &refused) {
+            if holds_the_host(&r.said) {
+                let wait =
+                    chrono::TimeDelta::from_std(self.fetcher.wait(in_a_row)).unwrap_or_default();
+                let until = (self.began_at + wait).max(named_until_at.unwrap_or_default());
+                on.holds.hold(&Hold {
+                    remote_host: on.host.into(),
+                    until: kept(until, chrono::SecondsFormat::Millis),
+                    said: r.said.clone(),
+                    repository: self.fetcher.repository.display().to_string(),
+                    remote: self.fetcher.remote.clone(),
+                });
+            }
+        }
         let mut calls = self.fetcher.calls.locked();
         calls.flying = false;
         calls.made += 1;
         calls.refused = in_a_row;
+        calls.outcome = refused.clone();
         calls.last = Some(Last {
             began: self.began,
             refused,
@@ -548,13 +848,13 @@ mod tests {
                 Ok(())
             };
             for _ in 0..20 {
-                f.ask(call).unwrap();
+                f.ask(None, call).unwrap();
                 tokio::time::advance(FLOOR / 40).await;
             }
             assert_eq!(made.load(Ordering::SeqCst), 1, "20 acts within a floor");
             for n in 2..=4 {
                 tokio::time::advance(FLOOR).await;
-                f.ask(call).unwrap();
+                f.ask(None, call).unwrap();
                 assert_eq!(made.load(Ordering::SeqCst), n, "acts a floor apart");
             }
         });
@@ -573,25 +873,25 @@ mod tests {
                 Err(refused())
             };
             let second = Duration::from_secs(1);
-            assert!(f.ask(refusing).is_err());
+            assert!(f.ask(None, refusing).is_err());
             for (n, floors) in [(2, 1), (3, 2), (4, 4), (5, 6), (6, 6)] {
                 tokio::time::advance(FLOOR * floors - second).await;
-                let held = f.ask(refusing).unwrap_err();
+                let held = f.ask(None, refusing).unwrap_err();
                 assert!(read_refused(&held).is_some(), "{held:#}");
                 assert_eq!(made.load(Ordering::SeqCst), n - 1, "waiting {floors}");
                 tokio::time::advance(second).await;
-                assert!(f.ask(refusing).is_err());
+                assert!(f.ask(None, refusing).is_err());
                 assert_eq!(made.load(Ordering::SeqCst), n, "after {floors}");
             }
             assert!(f.refusal().is_some());
             tokio::time::advance(LONGEST_WAIT).await;
-            f.ask(|| Ok(())).unwrap();
+            f.ask(None, || Ok(())).unwrap();
             assert!(f.refusal().is_none());
             tokio::time::advance(FLOOR).await;
-            assert!(f.ask(refusing).is_err());
+            assert!(f.ask(None, refusing).is_err());
             let calls = made.load(Ordering::SeqCst);
             tokio::time::advance(FLOOR).await;
-            assert!(f.ask(refusing).is_err());
+            assert!(f.ask(None, refusing).is_err());
             assert_eq!(made.load(Ordering::SeqCst), calls + 1, "one floor again");
         });
     }
@@ -606,7 +906,7 @@ mod tests {
         let first = {
             let (f, made) = (f.clone(), made.clone());
             std::thread::spawn(move || {
-                f.ask(|| {
+                f.ask(None, || {
                     made.fetch_add(1, Ordering::SeqCst);
                     started.send(()).unwrap();
                     release.recv().unwrap();
@@ -618,7 +918,7 @@ mod tests {
         let joined = {
             let (f, made) = (f.clone(), made.clone());
             std::thread::spawn(move || {
-                f.ask(|| {
+                f.ask(None, || {
                     made.fetch_add(1, Ordering::SeqCst);
                     Ok(())
                 })
@@ -638,12 +938,12 @@ mod tests {
         weir_resident::kit::run(crate::kit_setup(), |_kit| async move {
             let f = Fetcher::new(FLOOR);
             let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                f.ask(|| panic!("a fetch that panics"))
+                f.ask(None, || panic!("a fetch that panics"))
             }));
             assert!(panicked.is_err());
             tokio::time::advance(FLOOR).await;
             let made = AtomicUsize::new(0);
-            f.ask(|| {
+            f.ask(None, || {
                 made.fetch_add(1, Ordering::SeqCst);
                 Ok(())
             })
@@ -677,7 +977,7 @@ mod tests {
             let at = |v: &serde_json::Value| {
                 chrono::DateTime::parse_from_rfc3339(v.as_str().unwrap()).unwrap()
             };
-            f.ask(|| Ok(())).unwrap();
+            f.ask(None, || Ok(())).unwrap();
             let first = file();
             assert_eq!(first["refusals_in_a_row"], 0, "{first}");
             let answered = f.copy();
@@ -687,7 +987,7 @@ mod tests {
             );
             assert_eq!(answered.refused, None);
             tokio::time::advance(FLOOR).await;
-            assert!(f.ask(|| Err(refused())).is_err());
+            assert!(f.ask(None, || Err(refused())).is_err());
             let standing = f.copy();
             assert_eq!(standing.began, answered.began, "the last answered call's");
             assert_eq!(standing.refused.as_deref(), Some("fatal: unable to access"));
@@ -719,7 +1019,7 @@ mod tests {
                 }
             );
             tokio::time::advance(LONGEST_WAIT).await;
-            after.ask(|| Ok(())).unwrap();
+            after.ask(None, || Ok(())).unwrap();
             assert_eq!(after.copy().refused, None, "an answered call ends it");
             let read = |at: &Option<String>| {
                 chrono::DateTime::parse_from_rfc3339(at.as_deref().unwrap()).unwrap()
@@ -758,46 +1058,46 @@ mod tests {
             let common = kit.state().join("floor.git");
             Fetcher::new(FLOOR)
                 .keeping(&common, "origin")
-                .ask(answering)
+                .ask(None, answering)
                 .unwrap();
             tokio::time::advance(FLOOR / 2).await;
             let after = Fetcher::new(FLOOR).keeping(&common, "origin");
-            after.ask(answering).unwrap();
+            after.ask(None, answering).unwrap();
             assert_eq!(
                 calls(),
                 1,
                 "within the floor of the fetch before the restart"
             );
             tokio::time::advance(FLOOR / 2).await;
-            after.ask(answering).unwrap();
+            after.ask(None, answering).unwrap();
             assert_eq!(calls(), 2, "a floor after it");
 
             // A restart within the wait after three refusals in a row.
             let common = kit.state().join("wait.git");
             let before = Fetcher::new(FLOOR).keeping(&common, "origin");
             for floors in [1, 2] {
-                assert!(before.ask(refusing).is_err());
+                assert!(before.ask(None, refusing).is_err());
                 tokio::time::advance(FLOOR * floors).await;
             }
-            assert!(before.ask(refusing).is_err());
+            assert!(before.ask(None, refusing).is_err());
             assert_eq!(calls(), 5, "three refusals in a row");
             tokio::time::advance(FLOOR).await;
             let after = Fetcher::new(FLOOR).keeping(&common, "origin");
             for _ in 0..3 {
-                let held = after.ask(refusing).unwrap_err();
+                let held = after.ask(None, refusing).unwrap_err();
                 let r = read_refused(&held).expect("the refusal");
                 assert_eq!(r.said, "fatal: unable to access");
                 assert_eq!(calls(), 5, "within the third's wait of four floors");
                 tokio::time::advance(FLOOR - second).await;
             }
             tokio::time::advance(second * 3).await;
-            assert!(after.ask(refusing).is_err());
+            assert!(after.ask(None, refusing).is_err());
             assert_eq!(calls(), 6, "once the third's wait ends");
             tokio::time::advance(LONGEST_WAIT - second).await;
-            assert!(after.ask(refusing).is_err());
+            assert!(after.ask(None, refusing).is_err());
             assert_eq!(calls(), 6, "a fourth refusal waits a minute");
             tokio::time::advance(second).await;
-            assert!(after.ask(refusing).is_err());
+            assert!(after.ask(None, refusing).is_err());
             assert_eq!(calls(), 7, "a minute after the fourth");
 
             // A record kept before the last fetch was resumes nothing.
@@ -812,7 +1112,7 @@ mod tests {
             std::fs::write(kept_at(&common, "origin"), older.to_string()).unwrap();
             Fetcher::new(FLOOR)
                 .keeping(&common, "origin")
-                .ask(answering)
+                .ask(None, answering)
                 .unwrap();
             assert_eq!(calls(), 8, "nothing resumed");
         });
@@ -858,7 +1158,7 @@ mod tests {
             let five = "remote: rate limit exceeded, try again in 5 minutes";
             let common = kit.state().join("five.git");
             let f = Fetcher::new(FLOOR).keeping(&common, "origin");
-            assert!(f.ask(refusing(five)).is_err());
+            assert!(f.ask(None, refusing(five)).is_err());
             let file: serde_json::Value =
                 serde_json::from_slice(&std::fs::read(kept_at(&common, "origin")).unwrap())
                     .unwrap();
@@ -872,25 +1172,340 @@ mod tests {
             );
             for _ in 0..29 {
                 tokio::time::advance(FLOOR).await;
-                let held = f.ask(refusing(five)).unwrap_err();
+                let held = f.ask(None, refusing(five)).unwrap_err();
                 assert_eq!(read_refused(&held).expect("the refusal").said, five);
             }
             tokio::time::advance(FLOOR - second).await;
-            assert!(f.ask(refusing(five)).is_err());
+            assert!(f.ask(None, refusing(five)).is_err());
             assert_eq!(calls(), 1, "no call for five minutes");
             tokio::time::advance(second).await;
-            assert!(f.ask(refusing(five)).is_err());
+            assert!(f.ask(None, refusing(five)).is_err());
             assert_eq!(calls(), 2, "the first ask after them");
 
             // The remote names a shorter wait.
             let f = Fetcher::new(FLOOR);
-            assert!(f.ask(refusing("Retry-After: 3")).is_err());
+            assert!(f.ask(None, refusing("Retry-After: 3")).is_err());
             tokio::time::advance(FLOOR - second).await;
-            assert!(f.ask(refusing("Retry-After: 3")).is_err());
+            assert!(f.ask(None, refusing("Retry-After: 3")).is_err());
             assert_eq!(calls(), 3, "one floor, as for a refusal that names none");
             tokio::time::advance(second).await;
-            assert!(f.ask(refusing("Retry-After: 3")).is_err());
+            assert!(f.ask(None, refusing("Retry-After: 3")).is_err());
             assert_eq!(calls(), 4);
+        });
+    }
+
+    /// `sluice-host-alone-fetches-and-only-when-an-act-asks@34b95f7bcec1`,
+    /// item 4: the remote host is read from the remote's address, whatever
+    /// way it is written, and a refusal of the sign-in or the rate is read
+    /// from git's words, in any case; a refusal of one repository is not.
+    #[test]
+    fn a_refusals_remote_host_is_read_from_the_address() {
+        for address in [
+            "https://github.com/o/r",
+            "git@github.com:o/r.git",
+            "ssh://git@github.com:22/o/r",
+            "https://x-access-token:secret@GitHub.com:443/o/r.git",
+            "GIT@GITHUB.COM:o/r",
+        ] {
+            assert_eq!(
+                remote_host(address).as_deref(),
+                Some("github.com"),
+                "{address}"
+            );
+        }
+        for address in ["/srv/git/r.git", "file:///srv/git/r.git", "../r.git", "r"] {
+            assert_eq!(remote_host(address), None, "{address}");
+        }
+
+        // An address over SSH.
+        assert_eq!(
+            remote_host("git@github.com:o/a.git"),
+            remote_host("https://github.com/o/b")
+        );
+        assert!(holds_the_host(
+            "git@github.com: Permission denied (publickey).\n\
+             fatal: Could not read from remote repository."
+        ));
+
+        // A rate limit in the remote's words.
+        assert!(holds_the_host(
+            "remote: API rate limit exceeded for installation ID 1.\n\
+             fatal: unable to access 'https://github.com/o/a/': \
+             The requested URL returned error: 403"
+        ));
+
+        for sign_in in [
+            "fatal: Authentication failed for 'https://github.com/o/a/'",
+            "fatal: could not read Username for 'https://github.com': terminal prompts disabled",
+            "fatal: could not read Password for 'https://x@github.com': no such device",
+            "remote: Invalid username or password.",
+            "fatal: unable to access 'https://github.com/o/a/': The requested URL returned error: 401",
+            "error: RPC failed; HTTP 401 curl 22",
+            "The requested URL returned error: 429",
+            "error: RPC failed; HTTP 429 curl 22",
+            "remote: Rate Limit exceeded",
+        ] {
+            assert!(holds_the_host(sign_in), "{sign_in}");
+        }
+        for alone in [
+            "remote: Repository not found.\nfatal: repository 'https://github.com/o/a/' not found",
+            "fatal: unable to access 'https://github.com/o/a/': The requested URL returned error: 404",
+            "fatal: unable to access 'https://github.com/o/a/': The requested URL returned error: 403",
+            "fatal: unable to access 'https://github.com/o/a/': Could not resolve host: github.com",
+        ] {
+            assert!(!holds_the_host(alone), "{alone}");
+        }
+
+        // Each scenario, through the fetchers: `o/b` is held.
+        weir_resident::kit::run(crate::kit_setup(), |kit| async move {
+            let holds = holds(&kit);
+            let n = Counted::new();
+            let on = |address: &'static str| remote_host(address);
+            let (ssh, https) = (on("git@github.com:o/a.git"), on("https://github.com/o/b"));
+            for (n_th, said) in [
+                "git@github.com: Permission denied (publickey).",
+                "remote: API rate limit exceeded\n\
+                 fatal: unable to access 'https://github.com/o/a/': \
+                 The requested URL returned error: 403",
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let state = kit.state().join(n_th.to_string());
+                let a = Fetcher::new(FLOOR).keeping(&state.join("a.git"), "origin");
+                let b = Fetcher::new(FLOOR).keeping(&state.join("b.git"), "origin");
+                let (a_on, b_on) = (ssh.as_deref().unwrap(), https.as_deref().unwrap());
+                let a_on = Some(OnHost {
+                    host: a_on,
+                    holds: &holds,
+                });
+                let b_on = Some(OnHost {
+                    host: b_on,
+                    holds: &holds,
+                });
+                assert!(a.ask(a_on, n.refusing(said)).is_err());
+                let before = n.calls();
+                assert!(b.ask(b_on, n.answering()).is_err());
+                assert_eq!(n.calls(), before, "o/b is held: {said}");
+                tokio::time::advance(LONGEST_WAIT).await;
+            }
+        });
+    }
+
+    /// Fetchers that keep their records under `kit`'s state, and count
+    /// their calls: `refusing(words)` a call the remote refuses with
+    /// `words`, `answering()` one it answers.
+    struct Counted {
+        made: Arc<AtomicUsize>,
+    }
+
+    impl Counted {
+        fn new() -> Counted {
+            Counted {
+                made: Arc::default(),
+            }
+        }
+
+        fn calls(&self) -> usize {
+            self.made.load(Ordering::SeqCst)
+        }
+
+        fn refusing(&self, words: &str) -> impl FnOnce() -> Result<()> {
+            let (made, said) = (self.made.clone(), words.to_string());
+            move || {
+                made.fetch_add(1, Ordering::SeqCst);
+                Err(ReadRefused {
+                    remote: "origin".into(),
+                    asked: ASKED_NAMED.into(),
+                    said,
+                    note: None,
+                }
+                .into())
+            }
+        }
+
+        fn answering(&self) -> impl FnOnce() -> Result<()> {
+            let made = self.made.clone();
+            move || {
+                made.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            }
+        }
+    }
+
+    /// The holds folder of a test, under `kit`'s state.
+    fn holds(kit: &weir_resident::kit::Kit) -> Holds {
+        let dir = kit.state().join("u").join("fetch-holds");
+        std::fs::create_dir_all(&dir).unwrap();
+        Holds::at(dir)
+    }
+
+    /// `sluice-host-alone-fetches-and-only-when-an-act-asks@34b95f7bcec1`,
+    /// item 4: a fetch refused for the rate or the sign-in holds every
+    /// repository on its remote host until the refused repository's wait
+    /// ends. An ask of another repository on it within the hold makes no
+    /// call and gets the remote's words, with sluice's naming the host, the
+    /// refused repository and the hold's end, and its own record is left as
+    /// it was; the first ask after the hold makes its call. A repository on
+    /// another host is not held.
+    #[test]
+    fn a_refused_sign_in_or_rate_holds_every_repository_on_its_host() {
+        weir_resident::kit::run(crate::kit_setup(), |kit| async move {
+            let holds = holds(&kit);
+            let github = Some(OnHost {
+                host: "github.com",
+                holds: &holds,
+            });
+            let n = Counted::new();
+            let fetcher = |name: &str| {
+                Fetcher::new(FLOOR).keeping(&kit.state().join(format!("{name}.git")), "origin")
+            };
+
+            // GitHub refuses one repository's rate.
+            let rate = "fatal: unable to access 'https://github.com/o/a/': \
+                        The requested URL returned error: 429";
+            let (a, b) = (fetcher("a"), fetcher("b"));
+            assert!(a.ask(github, n.refusing(rate)).is_err());
+            assert_eq!(n.calls(), 1);
+            let hold = holds.held("github.com").expect("github.com is held");
+            assert_eq!(hold.remote_host, "github.com");
+            assert_eq!(hold.said, rate);
+            assert_eq!(hold.remote, "origin");
+            assert_eq!(
+                hold.repository,
+                kit.state().join("a.git").display().to_string()
+            );
+            let a_last = read_record(&kept_at(&kit.state().join("a.git"), "origin")).unwrap();
+            let ends = |at: &str| chrono::DateTime::parse_from_rfc3339(at).unwrap();
+            assert_eq!(
+                ends(&hold.until) - ends(&a_last.last_fetch.unwrap().began),
+                chrono::TimeDelta::from_std(FLOOR).unwrap(),
+                "the hold ends with a's wait"
+            );
+            tokio::time::advance(FLOOR / 2).await;
+            let held = b.ask(github, n.answering()).unwrap_err();
+            assert_eq!(n.calls(), 1, "b makes no call within a's wait");
+            let r = read_refused(&held).expect("the remote's refusal");
+            assert_eq!(r.said, rate, "in the remote's words");
+            let note = r.note.clone().unwrap_or_default();
+            for named in ["github.com", "a.git", "held until"] {
+                assert!(note.contains(named), "{note}");
+            }
+            assert!(
+                read_record(&kept_at(&kit.state().join("b.git"), "origin")).is_none(),
+                "b's own record is left as it was"
+            );
+            tokio::time::advance(FLOOR / 2).await;
+            b.ask(github, n.answering()).unwrap();
+            assert_eq!(n.calls(), 2, "the first ask after the hold makes one call");
+            assert!(holds.held("github.com").is_none(), "the hold ended");
+
+            // GitHub refuses the sign-in.
+            let sign_in = "fatal: Authentication failed for 'https://github.com/o/c/'";
+            let (c, d, e) = (fetcher("c"), fetcher("d"), fetcher("e"));
+            assert!(c.ask(github, n.refusing(sign_in)).is_err());
+            assert!(d.ask(github, n.answering()).is_err());
+            assert_eq!(n.calls(), 3, "d on github.com is held");
+            let elsewhere = Some(OnHost {
+                host: "git.example.org",
+                holds: &holds,
+            });
+            e.ask(elsewhere, n.answering()).unwrap();
+            assert_eq!(
+                n.calls(),
+                4,
+                "a repository on git.example.org makes its call"
+            );
+
+            // A hold that ends sooner replaces none that stands.
+            let standing = holds.held("github.com").unwrap();
+            holds.hold(&Hold {
+                until: kept(wall(), chrono::SecondsFormat::Millis),
+                ..standing.clone()
+            });
+            assert_eq!(holds.held("github.com"), Some(standing));
+        });
+    }
+
+    /// `sluice-host-alone-fetches-and-only-when-an-act-asks@34b95f7bcec1`,
+    /// item 4: a refusal that is not of the sign-in or the rate, such as a
+    /// repository not found, a 404 or a 403 that names no rate, writes no
+    /// hold: another repository on the same remote host makes its call
+    /// within the refused one's wait, and the refused one alone waits.
+    #[test]
+    fn a_refusal_of_one_repository_holds_it_alone() {
+        weir_resident::kit::run(crate::kit_setup(), |kit| async move {
+            let holds = holds(&kit);
+            let github = Some(OnHost {
+                host: "github.com",
+                holds: &holds,
+            });
+            let n = Counted::new();
+            for (at, said) in [
+                "remote: Repository not found.\n\
+                 fatal: repository 'https://github.com/o/a/' not found",
+                "fatal: unable to access 'https://github.com/o/a/': \
+                 The requested URL returned error: 404",
+                "fatal: unable to access 'https://github.com/o/a/': \
+                 The requested URL returned error: 403",
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let state = kit.state().join(at.to_string());
+                let a = Fetcher::new(FLOOR).keeping(&state.join("a.git"), "origin");
+                let b = Fetcher::new(FLOOR).keeping(&state.join("b.git"), "origin");
+                assert!(a.ask(github, n.refusing(said)).is_err());
+                assert!(holds.held("github.com").is_none(), "no hold: {said}");
+                let before = n.calls();
+                tokio::time::advance(FLOOR / 2).await;
+                b.ask(github, n.answering()).unwrap();
+                assert_eq!(n.calls(), before + 1, "o/b makes one call: {said}");
+                assert!(a.ask(github, n.answering()).is_err());
+                assert_eq!(n.calls(), before + 1, "o/a waits alone: {said}");
+                tokio::time::advance(FLOOR).await;
+            }
+        });
+    }
+
+    /// `sluice-host-alone-fetches-and-only-when-an-act-asks@34b95f7bcec1`,
+    /// item 4: a hold is read from its file at each check, so a fetcher made
+    /// afresh, as after sluice host starts again, or in another of the
+    /// user's sluice host processes, honours it until it ends, a hold the
+    /// remote's words made longer among them.
+    #[test]
+    fn a_hold_is_kept_across_a_restart() {
+        weir_resident::kit::run(crate::kit_setup(), |kit| async move {
+            let second = Duration::from_secs(1);
+            let n = Counted::new();
+            let said = "remote: API rate limit exceeded, try again in 5 minutes";
+            {
+                let before = holds(&kit);
+                let a = Fetcher::new(FLOOR).keeping(&kit.state().join("a.git"), "origin");
+                let on = Some(OnHost {
+                    host: "github.com",
+                    holds: &before,
+                });
+                assert!(a.ask(on, n.refusing(said)).is_err());
+            }
+            tokio::time::advance(LONGEST_WAIT).await;
+            let after = holds(&kit);
+            let b = Fetcher::new(FLOOR).keeping(&kit.state().join("b.git"), "origin");
+            let on = Some(OnHost {
+                host: "github.com",
+                holds: &after,
+            });
+            for _ in 0..3 {
+                let held = b.ask(on, n.answering()).unwrap_err();
+                assert_eq!(read_refused(&held).expect("the refusal").said, said);
+                tokio::time::advance(LONGEST_WAIT).await;
+            }
+            tokio::time::advance(LONGEST_WAIT - second).await;
+            assert!(b.ask(on, n.answering()).is_err());
+            assert_eq!(n.calls(), 1, "no call until the hold ends");
+            tokio::time::advance(second).await;
+            b.ask(on, n.answering()).unwrap();
+            assert_eq!(n.calls(), 2, "one call after it");
         });
     }
 
