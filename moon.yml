@@ -94,6 +94,16 @@ tasks:
     inputs: ['/.config/timber.toml', '/.config/sluice.toml', '/.github/workflows/ci.yml', '/.github/workflows/sluice.yml', '/crates/sluice/moon.yml', '/.moon/*.yml', '/check-release.sh', '/devenv.nix', '/devenv.lock']
     tags: [check-fast]
     options: {runFromWorkspaceRoot: true}
+  # check-release.sh fails each break of the releases spec's scenarios:
+  # its cases, each a scratch copy of the files it reads with one break
+  # planted, check its exit and its words, and the tree's own files pass
+  # (check-release-cases.sh). cli's tasks are this repository's, as moon
+  # gives them.
+  release-cases:
+    command: 'sh check-release-cases.sh'
+    inputs: ['/check-release.sh', '/check-release-cases.sh', '/.config/timber.toml', '/.config/sluice.toml', '/.github/workflows/ci.yml', '/.github/workflows/sluice.yml', '/crates/sluice/moon.yml', '/.moon/*.yml', '/devenv.nix', '/devenv.lock']
+    tags: [check-fast]
+    options: {runFromWorkspaceRoot: true}
   # Every spec under openspec/specs passes openspec validate --strict
   # (`the-gate-validates-specs-strictly`), which fails a warning as an
   # error, by the openspec devenv.nix pins

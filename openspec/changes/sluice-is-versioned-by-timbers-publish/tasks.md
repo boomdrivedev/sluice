@@ -412,7 +412,7 @@ are in brackets.
   Rewrite `root:release`'s comment and inputs in `moon.yml`. Check:
   `sluice exec bolt/sluice-is-released-by-timbers-publish -- moon run
   root:release`.
-- [ ] 9.4 Add `check-release-cases.sh`, after `check-changes-cases.sh`.
+- [x] 9.4 Add `check-release-cases.sh`, after `check-changes-cases.sh`.
   It plants each break of the scenarios of `releases` in a scratch copy
   of the files that the check reads, and checks the exit and the line
   for each:
