@@ -31,8 +31,17 @@ impl Default for TokioClock {
 }
 
 impl Clock for TokioClock {
+    /// The wall time at `at`, moved by as much as tokio's clock moved since,
+    /// or back by as much as it reads before it: one clock made for the
+    /// process and read under another runtime's paused clock, as the unit
+    /// tests run, moves with that runtime's clock too.
     fn now(&self) -> chrono::DateTime<chrono::Utc> {
-        self.wall + chrono::TimeDelta::from_std(self.at.elapsed()).unwrap_or_default()
+        let now = Instant::now();
+        let moved = |d| chrono::TimeDelta::from_std(d).unwrap_or_default();
+        match now.checked_duration_since(self.at) {
+            Some(after) => self.wall + moved(after),
+            None => self.wall - moved(self.at.duration_since(now)),
+        }
     }
 }
 

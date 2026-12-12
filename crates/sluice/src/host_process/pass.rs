@@ -296,9 +296,10 @@ pub struct Answered<'a> {
     /// The repository's common folder, as the host's index lists it.
     pub repository: &'a std::path::Path,
     /// No refusal of the repository's remote holds an ask of it back: the
-    /// wait after a refused fetch has passed, or none was refused. An ask
-    /// is acted on only then, so none is declined for a revision the host
-    /// could not fetch while the remote's refusal stands in its wait.
+    /// wait after a refused fetch has passed, or none was refused, and no
+    /// hold of the remote's host stands. An ask is acted on only then, so
+    /// none is declined for a revision the host could not fetch while the
+    /// remote's refusal stands in its wait, or the hold of its host.
     pub answered: bool,
 }
 

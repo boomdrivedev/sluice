@@ -4630,7 +4630,7 @@ mod tests {
             f.world.fetch_through({
                 let (remote, fetcher) = (remote.clone(), fetcher.clone());
                 Arc::new(move |call: &mut dyn FnMut() -> anyhow::Result<()>| {
-                    fetcher.ask(|| remote.call(call))
+                    fetcher.ask(None, || remote.call(call))
                 })
             });
             let dir = kit.state().join("under-load");
