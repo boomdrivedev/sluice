@@ -11,15 +11,25 @@
 //! branch's revision on the remote, which is the head of the branch as the
 //! remote holds it now. A branch that its policy keeps in this host's own
 //! refs is answered from them, with nothing fetched.
+//!
+//! What it says is its document under `--json`, whatever its exit, and
+//! otherwise each remote's line as the overview says it, a branch's head
+//! before it. Its exit is 0 where each remote asked answered and the
+//! branch, where one is named, is there; 1 where the remote answered and
+//! has no such branch; 2 for a remote the repository lacks; and 3 where a
+//! remote's refusal stands, with the remote's words on standard error, or
+//! where sluice itself failed.
 
 use std::sync::Arc;
 
 use anyhow::Result;
 use sluice_seams::Branch as _;
 
+use crate::host_process::protocol::Output;
 use crate::profiles::branches::Branches;
 use crate::profiles::fetches::{self, CopyAge};
 use crate::profiles::pushed_refs::PushedRefs;
+use crate::told::{self, Kind};
 
 /// What a refresh is asked: the head of `branch`, or the copies where it
 /// names none; of the remote `remote`, or, where it names none, of the
@@ -126,6 +136,125 @@ fn fetched(branches: &Branches, remote: &str) -> Result<(Arc<PushedRefs>, CopyAg
         Err(e) if copy.refused.is_none() => Err(e),
         _ => Ok((pushed, copy)),
     }
+}
+
+/// What the refresh that `ran` says, as `sluice refresh` prints it: what
+/// it found, or sluice's own failure as every command says it, exit 3.
+pub fn answered(ran: Result<Refreshed>, json: bool) -> Output {
+    match ran {
+        Ok(refreshed) => said(&refreshed, json),
+        Err(e) => crate::host_process::reads::failed(&format!("{e:#}"), json),
+    }
+}
+
+/// What `refreshed` says: its document or its text, the words of each
+/// refusal that stands, and its exit.
+fn said(refreshed: &Refreshed, json: bool) -> Output {
+    let (stdout, refused, code) = match refreshed {
+        Refreshed::NoRemote { remote, remotes } => {
+            let text = match remotes.is_empty() {
+                true => {
+                    format!("refused: {remote} is no remote of this repository, which has none")
+                }
+                false => format!(
+                    "refused: {remote} is no remote of this repository, whose remotes are {}",
+                    remotes.join(", ")
+                ),
+            };
+            let next = match remotes.is_empty() {
+                true => Vec::new(),
+                false => vec!["sluice refresh".to_string()],
+            };
+            let stdout = match json {
+                true => line(&told::document(Kind::Refused, &text, &next)),
+                false => format!("{text}\n"),
+            };
+            (stdout, Vec::new(), 2)
+        }
+        Refreshed::Copies(copies) => {
+            let stdout = match json {
+                true => line(&serde_json::json!({ "copies": copies })),
+                false => copies
+                    .iter()
+                    .map(|c| format!("{}\n", copy_line(c)))
+                    .collect(),
+            };
+            let refused: Vec<String> = copies.iter().filter_map(refusal).collect();
+            let code = if refused.is_empty() { 0 } else { 3 };
+            (stdout, refused, code)
+        }
+        Refreshed::Head(head) => {
+            let stdout = match json {
+                true => line(&serde_json::json!(head)),
+                false => format!("{}\n", head_line(head)),
+            };
+            let refused: Vec<String> = head.copy().as_ref().and_then(refusal).into_iter().collect();
+            let code = match (refused.is_empty(), &head.revision) {
+                (false, _) => 3,
+                (true, None) => 1,
+                (true, Some(_)) => 0,
+            };
+            (stdout, refused, code)
+        }
+    };
+    Output {
+        stdout,
+        stderr: refused,
+        code,
+        pass: None,
+    }
+}
+
+impl Head {
+    /// The copy of the remote it was read on, as the overview gives it;
+    /// `None` for a branch this host keeps in its own refs.
+    fn copy(&self) -> Option<CopyAge> {
+        Some(CopyAge {
+            remote: self.remote.clone()?,
+            began: self.began.clone(),
+            ended: self.ended.clone(),
+            refused: self.refused.clone(),
+        })
+    }
+}
+
+/// A branch's head on one line: where it is and at which revision, or
+/// that it is not there, before the line of the copy it was read from.
+fn head_line(head: &Head) -> String {
+    let short = |rev: &str| rev.chars().take(7).collect::<String>();
+    let branch = &head.branch;
+    let copy = head.copy().map(|c| copy_line(&c)).unwrap_or_default();
+    match (&head.remote, &head.revision) {
+        (Some(remote), Some(rev)) => format!("{branch} on {remote} at {} · {copy}", short(rev)),
+        (Some(remote), None) => format!("{remote} has no branch {branch} · {copy}"),
+        (None, Some(rev)) => format!(
+            "{branch} is this host's own branch, at {}: nothing was fetched",
+            short(rev)
+        ),
+        (None, None) => format!(
+            "this host has no branch {branch}, and no copy of it names a remote: nothing was fetched"
+        ),
+    }
+}
+
+/// A copy's line, as the overview says it.
+fn copy_line(copy: &CopyAge) -> String {
+    crate::overview::copy_line(&serde_json::json!(copy))
+}
+
+/// The words of `copy`'s refusal, where one stands, as sluice says them on
+/// standard error.
+fn refusal(copy: &CopyAge) -> Option<String> {
+    let words = copy.refused.as_ref()?;
+    Some(format!(
+        "sluice: the last fetch of {} was refused: {words}",
+        copy.remote
+    ))
+}
+
+/// `value` as one line of a document.
+fn line(value: &serde_json::Value) -> String {
+    format!("{}\n", crate::json::line(value))
 }
 
 #[cfg(test)]
@@ -402,5 +531,149 @@ mod tests {
             );
             assert!(world.remotes.calls().is_empty(), "no remote is called");
         })
+    }
+
+    /// Spec remote-refresh, each requirement's text and exit: a branch on
+    /// its remote, one the remote lacks, the host's own branch, a refusal
+    /// that stands, the copies, a remote the repository lacks and sluice's
+    /// own failure, each as its text, its document and its exit.
+    #[test]
+    fn a_refreshs_text_and_exit_say_what_it_found() {
+        const R2: &str = "4f0c2a1d9e8b7c6a5f4e3d2c1b0a9f8e7d6c5b4a";
+        const AT: &str = "2026-12-12T10:00:00Z";
+        let fetched = |remote: &str, refused: Option<&str>| CopyAge {
+            remote: remote.into(),
+            began: Some(AT.into()),
+            ended: Some("2026-12-12T10:00:02Z".into()),
+            refused: refused.map(str::to_string),
+        };
+        let head = |remote: Option<&str>, revision: Option<&str>, refused: Option<&str>| {
+            let copy = remote.map(|r| fetched(r, refused));
+            Refreshed::Head(Head {
+                branch: "main".into(),
+                remote: remote.map(str::to_string),
+                revision: revision.map(str::to_string),
+                began: copy.as_ref().and_then(|c| c.began.clone()),
+                ended: copy.as_ref().and_then(|c| c.ended.clone()),
+                refused: refused.map(str::to_string),
+            })
+        };
+        let text = |r: &Refreshed| said(r, false);
+        let doc = |r: &Refreshed| -> serde_json::Value {
+            serde_json::from_str(&said(r, true).stdout).unwrap()
+        };
+
+        let moved = head(Some("origin"), Some(R2), None);
+        let out = text(&moved);
+        assert_eq!(
+            out.stdout,
+            format!("main on origin at 4f0c2a1 · origin as fetched at {AT}\n")
+        );
+        assert_eq!((out.code, out.stderr.len()), (0, 0));
+        assert_eq!(
+            doc(&moved),
+            serde_json::json!({
+                "branch": "main", "remote": "origin", "revision": R2,
+                "began": AT, "ended": "2026-12-12T10:00:02Z", "refused": null,
+            })
+        );
+
+        let Refreshed::Head(mut gone) = head(Some("origin"), None, None) else {
+            unreachable!()
+        };
+        gone.branch = "bolt/gone".into();
+        let gone = Refreshed::Head(gone);
+        let out = text(&gone);
+        assert_eq!(
+            out.stdout,
+            format!("origin has no branch bolt/gone · origin as fetched at {AT}\n")
+        );
+        assert_eq!(out.code, 1);
+        assert_eq!(doc(&gone)["revision"], serde_json::Value::Null);
+        assert_eq!(said(&gone, true).code, 1, "whatever its exit");
+
+        let own = head(None, Some(R2), None);
+        let out = text(&own);
+        assert_eq!(
+            out.stdout,
+            "main is this host's own branch, at 4f0c2a1: nothing was fetched\n"
+        );
+        assert_eq!(out.code, 0);
+        let d = doc(&own);
+        for field in ["remote", "began", "ended", "refused"] {
+            assert_eq!(d[field], serde_json::Value::Null, "{field}: {d}");
+        }
+
+        let words = "fatal: unable to access 'https://github.com/o/r/'\nmore";
+        let refused = head(Some("origin"), Some(R2), Some(words));
+        let out = text(&refused);
+        assert_eq!(
+            out.stdout,
+            format!(
+                "main on origin at 4f0c2a1 · origin as fetched at {AT} · its last fetch was \
+                 refused: fatal: unable to access 'https://github.com/o/r/'\n"
+            )
+        );
+        assert_eq!(out.code, 3);
+        assert_eq!(
+            out.stderr,
+            [format!(
+                "sluice: the last fetch of origin was refused: {words}"
+            )]
+        );
+        let out = said(&refused, true);
+        assert_eq!(out.code, 3);
+        let d: serde_json::Value = serde_json::from_str(&out.stdout).unwrap();
+        assert_eq!(d["refused"], words, "the refresh's own document: {d}");
+        assert_eq!(d["revision"], R2);
+
+        let copies = Refreshed::Copies(vec![
+            fetched("origin", None),
+            CopyAge {
+                remote: "upstream".into(),
+                ..CopyAge::default()
+            },
+        ]);
+        let out = text(&copies);
+        assert_eq!(
+            out.stdout,
+            format!("origin as fetched at {AT}\nupstream never fetched on this host\n")
+        );
+        assert_eq!(out.code, 0);
+        assert_eq!(
+            doc(&copies),
+            serde_json::json!({"copies": [
+                {"remote": "origin", "began": AT, "ended": "2026-12-12T10:00:02Z", "refused": null},
+                {"remote": "upstream", "began": null, "ended": null, "refused": null},
+            ]})
+        );
+        let refused = Refreshed::Copies(vec![fetched("origin", Some("fatal: no"))]);
+        let out = text(&refused);
+        assert_eq!(out.code, 3);
+        assert_eq!(
+            out.stderr,
+            ["sluice: the last fetch of origin was refused: fatal: no"]
+        );
+
+        let lacks = Refreshed::NoRemote {
+            remote: "nowhere".into(),
+            remotes: vec!["origin".into(), "upstream".into()],
+        };
+        let out = text(&lacks);
+        assert_eq!(
+            out.stdout,
+            "refused: nowhere is no remote of this repository, whose remotes are origin, \
+             upstream\n"
+        );
+        assert_eq!(out.code, 2);
+        let d = doc(&lacks);
+        assert_eq!(d["error"]["kind"], "refused", "{d}");
+        assert_eq!(d["error"]["next"], serde_json::json!(["sluice refresh"]));
+
+        let out = answered(Err(anyhow::anyhow!("opening the repository")), true);
+        assert_eq!(out.code, 3);
+        let d: serde_json::Value = serde_json::from_str(&out.stdout).unwrap();
+        assert_eq!(d["error"]["kind"], "internal", "{d}");
+        assert_eq!(out.stderr, ["sluice: opening the repository"]);
     }
 }
