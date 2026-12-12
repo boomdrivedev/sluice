@@ -1,6 +1,5 @@
 [package]
 name = "sluice"
-version.workspace = true
 edition.workspace = true
 license.workspace = true
 description = "A merge queue for agents in worktrees."

@@ -194,7 +194,7 @@ are in brackets.
 
 ## 5. No file of the tree carries a version, and CI makes none
 
-- [ ] 5.1 Remove the versions from the manifests [6, 7]:
+- [x] 5.1 Remove the versions from the manifests [6, 7]:
   - `version` from `Cargo.toml`'s `[workspace.package]`, with its
     comment;
   - `version.workspace = true` from each `crates/*/Cargo.toml`;

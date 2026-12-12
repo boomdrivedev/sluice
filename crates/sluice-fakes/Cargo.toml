@@ -1,6 +1,5 @@
 [package]
 name = "sluice-fakes"
-version.workspace = true
 edition.workspace = true
 license.workspace = true
 description = "In-memory profiles of all five seams, scriptable per test."

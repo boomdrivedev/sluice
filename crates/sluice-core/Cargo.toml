@@ -1,6 +1,5 @@
 [package]
 name = "sluice-core"
-version.workspace = true
 edition.workspace = true
 license.workspace = true
 description = "The core of sluice: the policy, the records, the step function. No I/O but through the seams."
