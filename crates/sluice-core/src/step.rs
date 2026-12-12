@@ -438,7 +438,8 @@ impl Sluice<'_> {
     /// host holds: it lands or settles a landing, a landing the forge
     /// refused among them; it reads a verdict, one written, one whose runs
     /// all ended, or one of a run of this host's that ended since; it forms
-    /// a combination of work queued that none holds; or, on records the
+    /// a combination of work queued that none holds, or of a waiting entry
+    /// the chain now takes in ([`Sluice::takes_in_a_waiting_entry`]); or, on records the
     /// remote keeps, it waits on a run that another host holds or that none
     /// of this host's systems may take, whose report or lapse comes from
     /// the remote. Only such a round asks the branch's remote
@@ -489,6 +490,9 @@ impl Sluice<'_> {
         {
             return Ok(true);
         }
+        if self.takes_in_a_waiting_entry(branch, &line, &formed)? {
+            return Ok(true);
+        }
         if !line.home.as_ref().is_some_and(|h| h.at != HERE) {
             return Ok(false);
         }
@@ -505,6 +509,59 @@ impl Sluice<'_> {
                 Some(by) => by != self.peer.name,
                 None => !self.runs_system(r, home.as_deref()),
             }))
+    }
+
+    /// Whether `branch`'s round takes into its chain an entry that waited
+    /// and that no candidate holds, `formed`, so the round forms it or
+    /// lands it beside: on a manual branch, one whose head an approval
+    /// that the gate counts now names
+    /// (`a-manual-branchs-submission-waits-outside-the-chain-until-an-approval-names-its-head@c7c5a90c0d75`),
+    /// or one whose `after` has landed. It reads the gate from the revision
+    /// this host holds and the approvals as the round does. An entry that
+    /// still awaits an approval, or that a hold on a key leaves out, takes
+    /// nothing in; nor does a round whose gate or approvals cannot be read,
+    /// which forms nothing.
+    fn takes_in_a_waiting_entry(
+        &self,
+        branch: &str,
+        line: &Line,
+        formed: &BTreeSet<u64>,
+    ) -> Result<bool> {
+        let waits = |id: &u64| {
+            line.subs
+                .get(id)
+                .is_some_and(|s| s.state == State::Waiting && !formed.contains(id))
+        };
+        if !line.subs.keys().any(waits) {
+            return Ok(false);
+        }
+        let Some(tip) = self.seams.branch.held(branch)? else {
+            return Ok(false);
+        };
+        let Ok(Some(rules)) = self.rules_at(branch, &tip) else {
+            return Ok(false);
+        };
+        let Ok(awaiting) =
+            crate::approvals::awaiting_approval(&rules, line.subs.values(), self.seams.approvals)
+        else {
+            return Ok(false);
+        };
+        // As the round's chain leaves out what a hold on a key holds, with
+        // each entry after one of them.
+        let mut left_out: BTreeSet<u64> = line
+            .doc
+            .key_held
+            .as_ref()
+            .map(|h| h.ids.iter().copied().collect())
+            .unwrap_or_default();
+        for id in line.order(line.doc.base.as_ref(), false, &awaiting).chain {
+            if left_out.contains(&id) || line.sub(id)?.after.iter().any(|a| left_out.contains(a)) {
+                left_out.insert(id);
+            } else if waits(&id) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// The instance `branch`'s records name as keeping it, as read, taking

@@ -355,3 +355,37 @@ fn docs_land_beside_a_manual_branch_only_once_approved() {
     assert_eq!(h.started().len(), started, "nothing run");
     assert_eq!(h.made_places().len(), places);
 }
+
+/// satisfies:
+/// `a-manual-branchs-submission-waits-outside-the-chain-until-an-approval-names-its-head@c7c5a90c0d75`,
+/// `a-remote-is-asked-once-a-tick-and-an-idle-one-once-a-minute@9a7d29380509`:
+/// a round whose only work waits for an approval acts on nothing, so it
+/// asks the branch's remote nothing; once an approval that the gate counts
+/// names the head, the next round forms its combination, an act, and asks.
+#[test]
+fn a_round_acts_once_an_approval_lets_a_waiting_submission_through() {
+    let h = manual(&format!("[\"{APPROVER}\"]"));
+    h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+    let a = h.submit("unit/a");
+    h.settle();
+    assert_eq!(h.sub(a).state, State::Waiting);
+    assert!(
+        !h.sluice().acts(BRANCH).expect("acts reads"),
+        "a wait for an approval acts on nothing"
+    );
+
+    h.approve(&head(&h, a), OTHER);
+    assert!(
+        !h.sluice().acts(BRANCH).expect("acts reads"),
+        "an approval the gate does not count lets nothing through"
+    );
+
+    h.approve(&head(&h, a), APPROVER);
+    assert!(
+        h.sluice().acts(BRANCH).expect("acts reads"),
+        "the round forms the approved head's combination"
+    );
+    h.w().hold_runs(true);
+    h.step();
+    assert_eq!(h.sub(a).state, State::Testing);
+}
