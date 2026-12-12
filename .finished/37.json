@@ -1,0 +1,33 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 37,
+  "branch": "bolt/sluice-host-fetches-only-for-its-acts",
+  "head": "ecae1de6e345b9ee2dfea1c16fad814cb4d30486",
+  "from": {
+    "agent": "chore/sluices-count-runs-the-real-pass-and-its-fetch-code-holds-no-dead-path",
+    "worktree": "chore/sluices-count-runs-the-real-pass-and-its-fetch-code-holds-no-dead-path",
+    "path": "/Users/chuck/.local/share/flume/places/2db1db6f889b/chore--sluices-count-runs-the-real-pass-and-its-fetch-code-holds-no-dead-path",
+    "host": "deneb"
+  },
+  "submitted": "2026-12-12T17:02:47Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 1,
+  "state": "withdrawn",
+  "conflict": {
+    "paths": [
+      "openspec/specs/reader-tick/spec.md"
+    ],
+    "with": []
+  },
+  "withdrawn": {
+    "by": "resubmission",
+    "at": "2026-12-12T17:12:10Z"
+  },
+  "drive": "32eaa027-ca86-8bc8-aaa8-f77481c0a7c1",
+  "span": "00-ff5472bf8a4ff3ba75216d42e4fe5dc0-523ab2d3f9b44af6-01",
+  "sent_back": {
+    "name": "conflicting",
+    "at": "2026-12-12T17:02:50Z"
+  }
+}

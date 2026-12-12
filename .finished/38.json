@@ -1,0 +1,29 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 38,
+  "branch": "bolt/sluice-host-fetches-only-for-its-acts",
+  "head": "73ca202a1977b2c84a8680329d9256d0b24df946",
+  "from": {
+    "agent": "chore/sluices-count-runs-the-real-pass-and-its-fetch-code-holds-no-dead-path",
+    "worktree": "chore/sluices-count-runs-the-real-pass-and-its-fetch-code-holds-no-dead-path",
+    "path": "/Users/chuck/.local/share/flume/places/2db1db6f889b/chore--sluices-count-runs-the-real-pass-and-its-fetch-code-holds-no-dead-path",
+    "host": "deneb"
+  },
+  "submitted": "2026-12-12T17:12:10Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 2,
+  "state": "landed",
+  "tested": {
+    "combination": "da049d415d628da0351f80a3e8d6c15a4106ea30",
+    "on": "77c79181c8867ea0419c12999809400a75a70595",
+    "submissions": [
+      38
+    ]
+  },
+  "result": "passed",
+  "landed_as": "9326cc33bcae2c8b090dc1266ebb6a5979052fd5",
+  "drive": "32eaa027-ca86-8bc8-aaa8-f77481c0a7c1",
+  "under_test_ms": 26000,
+  "span": "00-ed812e57010ce3757deb459a8d778888-df28dac3414cb293-01"
+}

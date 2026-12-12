@@ -1,0 +1,37 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 45,
+  "branch": "bolt/sluice-host-fetches-only-for-its-acts",
+  "head": "b02d01386f1b0683d5af90654c9df6b44f0b0c4c",
+  "from": {
+    "agent": "change/sluice-host-fetches-only-for-the-acts-it-names",
+    "worktree": "change/sluice-host-fetches-only-for-the-acts-it-names",
+    "path": "/Users/chuck/.local/share/flume/places/2db1db6f889b/change--sluice-host-fetches-only-for-the-acts-it-names",
+    "host": "deneb"
+  },
+  "submitted": "2026-12-12T18:21:33Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 2,
+  "state": "withdrawn",
+  "conflict": {
+    "paths": [
+      "crates/sluice/moon.yml",
+      "crates/sluice/src/profiles/fetches.rs",
+      "crates/sluice/src/profiles/pushed_refs.rs",
+      "openspec/specs/reader-tick/spec.md",
+      "site/src/content/docs/reference/commands.md"
+    ],
+    "with": []
+  },
+  "withdrawn": {
+    "by": "resubmission",
+    "at": "2026-12-12T18:50:19Z"
+  },
+  "drive": "32eaa027-ca86-8bc8-aaa8-f77481c0a7c1",
+  "span": "00-64fd07084006a7feaf71c3e0538d8ff2-b4381ff4bfd71ecf-01",
+  "sent_back": {
+    "name": "conflicting",
+    "at": "2026-12-12T18:21:39Z"
+  }
+}
