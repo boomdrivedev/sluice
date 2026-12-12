@@ -26,7 +26,7 @@ tasks:
     # The flake module's rendered files, which a unit test reads as sluice
     # reads the host's settings, and the module's options, whose `prefixes`
     # a unit test holds to the scrub's GitHub token prefixes, among them.
-    inputs: ['/tests/leaks.sh', '/crates/sluice/**/*', '/crates/sluice-seams/**/*', '/crates/sluice-core/**/*', '/crates/sluice-store/**/*', '/schema/**/*', '/crates/sluice-fakes/**/*', '/crates/sluice-forge/**/*', '/crates/sluice-forge-fake/**/*', '/plugins/sluice/skills/**/*', '/e2e/check.sh', '/nix/tests/files/**/*', '/nix/modules/options.nix', '/Cargo.toml', '/Cargo.lock', '/.config/nextest.toml', '/devenv.nix', '/devenv.lock']
+    inputs: ['/tests/leaks.sh', '/tests/git-fence.gitconfig', '/crates/sluice/**/*', '/crates/sluice-seams/**/*', '/crates/sluice-core/**/*', '/crates/sluice-store/**/*', '/schema/**/*', '/crates/sluice-fakes/**/*', '/crates/sluice-forge/**/*', '/crates/sluice-forge-fake/**/*', '/plugins/sluice/skills/**/*', '/e2e/check.sh', '/nix/tests/files/**/*', '/nix/modules/options.nix', '/Cargo.toml', '/Cargo.lock', '/.config/nextest.toml', '/devenv.nix', '/devenv.lock']
     tags: [cargo-test, check-fast]
     options: {runFromWorkspaceRoot: true}
   # The count of a repository's calls to its remote, on tokio's paused
@@ -55,7 +55,7 @@ tasks:
   # The set's tests that need `sh` alone run in the fast tier too.
   tools:
     script: "sh tests/leaks.sh cargo nextest run -p sluice --features tools --test end_to_end -E 'not test(sandbox) and not test(speed)'"
-    inputs: ['/tests/leaks.sh', '/crates/sluice/**/*', '/crates/sluice-seams/**/*', '/crates/sluice-core/**/*', '/crates/sluice-store/**/*', '/schema/**/*', '/crates/sluice-fakes/**/*', '/crates/sluice-forge/**/*', '/crates/sluice-forge-fake/**/*', '/crates/sluice-conformance/src/**/*', '/crates/sluice-conformance/Cargo.toml', '/Cargo.toml', '/Cargo.lock', '/.config/nextest.toml', '/devenv.nix', '/devenv.lock']
+    inputs: ['/tests/leaks.sh', '/tests/git-fence.gitconfig', '/crates/sluice/**/*', '/crates/sluice-seams/**/*', '/crates/sluice-core/**/*', '/crates/sluice-store/**/*', '/schema/**/*', '/crates/sluice-fakes/**/*', '/crates/sluice-forge/**/*', '/crates/sluice-forge-fake/**/*', '/crates/sluice-conformance/src/**/*', '/crates/sluice-conformance/Cargo.toml', '/Cargo.toml', '/Cargo.lock', '/.config/nextest.toml', '/devenv.nix', '/devenv.lock']
     tags: [check-tools]
     env: {CARGO_TARGET_DIR: 'target/tools'}
     options: {runFromWorkspaceRoot: true}
@@ -66,7 +66,7 @@ tasks:
   # sandbox's contract test in the end-to-end set.
   sandbox:
     script: "sh tests/leaks.sh cargo nextest run -p sluice --features tools --test end_to_end -E 'test(sandbox)'"
-    inputs: ['/tests/leaks.sh', '/crates/sluice/**/*', '/crates/sluice-seams/**/*', '/crates/sluice-core/**/*', '/crates/sluice-store/**/*', '/schema/**/*', '/crates/sluice-fakes/**/*', '/crates/sluice-forge/**/*', '/crates/sluice-forge-fake/**/*', '/Cargo.toml', '/Cargo.lock', '/.config/nextest.toml', '/devenv.nix', '/devenv.lock']
+    inputs: ['/tests/leaks.sh', '/tests/git-fence.gitconfig', '/crates/sluice/**/*', '/crates/sluice-seams/**/*', '/crates/sluice-core/**/*', '/crates/sluice-store/**/*', '/schema/**/*', '/crates/sluice-fakes/**/*', '/crates/sluice-forge/**/*', '/crates/sluice-forge-fake/**/*', '/Cargo.toml', '/Cargo.lock', '/.config/nextest.toml', '/devenv.nix', '/devenv.lock']
     tags: [cargo-test, starts-a-sandbox, needs-localhost]
     env: {CARGO_TARGET_DIR: 'target/sandbox'}
     options: {runFromWorkspaceRoot: true}
@@ -77,7 +77,7 @@ tasks:
   # change to the host process's edge lands.
   speed:
     script: "sh tests/leaks.sh cargo nextest run -p sluice --features tools --test end_to_end -E 'test(speed)'"
-    inputs: ['/tests/leaks.sh', '/crates/sluice/**/*', '/crates/sluice-seams/**/*', '/crates/sluice-core/**/*', '/crates/sluice-store/**/*', '/schema/**/*', '/crates/sluice-fakes/**/*', '/crates/sluice-forge/**/*', '/crates/sluice-forge-fake/**/*', '/Cargo.toml', '/Cargo.lock', '/.config/nextest.toml', '/devenv.nix', '/devenv.lock']
+    inputs: ['/tests/leaks.sh', '/tests/git-fence.gitconfig', '/crates/sluice/**/*', '/crates/sluice-seams/**/*', '/crates/sluice-core/**/*', '/crates/sluice-store/**/*', '/schema/**/*', '/crates/sluice-fakes/**/*', '/crates/sluice-forge/**/*', '/crates/sluice-forge-fake/**/*', '/Cargo.toml', '/Cargo.lock', '/.config/nextest.toml', '/devenv.nix', '/devenv.lock']
     env: {CARGO_TARGET_DIR: 'target/speed'}
     options: {runFromWorkspaceRoot: true}
   # Heads that land in order, conflict, fail, and land once formed again
@@ -88,7 +88,7 @@ tasks:
     command: 'sh tests/leaks.sh bash e2e/check.sh'
     # What check.sh builds and drives: without them, a change to e2e/ would
     # keep a key that passed before it.
-    inputs: ['/e2e/**/*', '/tests/leaks.sh', '/crates/sluice/**/*', '/crates/sluice-seams/**/*', '/crates/sluice-core/**/*', '/crates/sluice-store/**/*', '/crates/sluice-forge/**/*', '/schema/**/*', '/Cargo.toml', '/Cargo.lock', '/devenv.nix', '/devenv.lock']
+    inputs: ['/e2e/**/*', '/tests/leaks.sh', '/tests/git-fence.sh', '/tests/git-fence.gitconfig', '/crates/sluice/**/*', '/crates/sluice-seams/**/*', '/crates/sluice-core/**/*', '/crates/sluice-store/**/*', '/crates/sluice-forge/**/*', '/schema/**/*', '/Cargo.toml', '/Cargo.lock', '/devenv.nix', '/devenv.lock']
     tags: [check-e2e]
     env: {CARGO_TARGET_DIR: 'target/e2e'}
     options: {runFromWorkspaceRoot: true, cache: false}

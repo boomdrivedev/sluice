@@ -31,6 +31,9 @@ _: {
     # Vale's own configuration and word lists, which no formatter reads.
     ".vale.ini"
     "styles/config/vocabularies/**"
+    # git's own configuration syntax, which no formatter here reads: the
+    # fence of each test's git.
+    "tests/git-fence.gitconfig"
     # A list in gitignore syntax, and empty markers.
     ".worktreeinclude"
     "*.gitkeep"

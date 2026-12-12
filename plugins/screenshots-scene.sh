@@ -92,6 +92,7 @@ if [ "${1:-}" = --fast ]; then
   shift
 fi
 ROOT=${1:?usage: screenshots-scene.sh [--fast] <new dir>}
+FENCE=$(cd "$(dirname "$0")/../tests" && pwd -P)/git-fence.sh
 for t in git jq moon sluice; do command -v "$t" >/dev/null || die "needs $t on PATH; run it in devenv shell"; done
 case $(moon --version) in
 "moon 2."[6-9]* | "moon 2."[1-9][0-9]* | "moon "[3-9]*) ;;
@@ -105,14 +106,16 @@ REPO=$ROOT/shop
 # moon's own variables never leak in from a caller's shell: moon reads MOON_* as options.
 for v in $(env | sed -n 's/^\(MOON_[A-Z0-9_]*\)=.*/\1/p'); do unset "$v"; done
 # Nothing of the user's: git's config, credentials and prompts, sluice's host state.
-# The scene's git configuration names its user, so sluice's host process,
+# The scene's git configuration reaches only the repositories under ROOT
+# (tests/git-fence.sh), and names its user, so sluice's host process,
 # which keeps where git's configuration comes from but no user the
 # environment names, runs a git with a user named: a git with none,
 # writing a ref's log, looks the host's name up for an address, which the
 # gate's sandbox refuses.
-printf '[user]\n\tname = dev\n\temail = dev@example.com\n' >"$ROOT/gitconfig"
+sh "$FENCE" "$ROOT" >"$ROOT/gitconfig"
+printf '[user]\n\tname = dev\n\temail = dev@example.com\n' >>"$ROOT/gitconfig"
 export GIT_CONFIG_GLOBAL=$ROOT/gitconfig GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0 GCM_INTERACTIVE=never
-unset GIT_ASKPASS SSH_ASKPASS
+unset GIT_ASKPASS SSH_ASKPASS GIT_ALLOW_PROTOCOL
 export XDG_STATE_HOME=$ROOT/state XDG_CONFIG_HOME=$ROOT/config
 # The directory standing for the user's, where each checkout's scratch is
 # made, inside the scene: the gate's sandbox lets --check write no other,

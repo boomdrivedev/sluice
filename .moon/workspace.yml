@@ -9,6 +9,9 @@
 #                 (`a-host-fetches-only-for-an-act-even-under-load@c0d95988d7a2`):
 #                 the one tag every branch of every boomdrive kit requires
 #                 (the user, 2026-12-03)
+#                 It holds root:fence too, which fails where a file the
+#                 fence does not list runs git's fetch, ls-remote, pull
+#                 or remote update (`a-host-fetches-only-for-an-act-even-under-load@19964faff924`)
 # Each check is tagged with its tier too, which agents and people run by
 # hand and no gate requires:
 #   check-fast    the cargo tests over the fakes, format and lint: seconds

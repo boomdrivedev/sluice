@@ -1280,11 +1280,13 @@ mod tests {
                     host,
                     crate::runs::fake::Unscripted::given(),
                 );
-                let fetch = super::command(
-                    &programs,
-                    std::path::Path::new("/r/.git"),
-                    &["fetch", "origin"],
-                );
+                let line = super::transport::Call::Fetch {
+                    refspecs: &[],
+                    prune: false,
+                }
+                .line("origin");
+                let args: Vec<&str> = line.iter().map(String::as_str).collect();
+                let fetch = super::command(&programs, std::path::Path::new("/r/.git"), &args);
                 fetch
                     .get_envs()
                     .find(|(k, _)| *k == crate::protect::HOST_VAR)
