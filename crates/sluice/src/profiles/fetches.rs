@@ -117,6 +117,43 @@ fn read_copy(path: &Path) -> Option<CopyAge> {
     serde_json::from_slice(&std::fs::read(path).ok()?).ok()
 }
 
+/// What the host keeps of one remote of a repository, in
+/// `<common>/sluice-fetched/<remote>.json`: the age of the copy, which
+/// [`copies`] gives alone, and, so a fetcher made afresh resumes its floor
+/// and its wait, the last fetch, answered or refused, the refusals in a row
+/// up to it, and the end of a wait the remote's words named. A file kept
+/// before the last fetch was kept has none of them.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct Record {
+    #[serde(flatten)]
+    copy: CopyAge,
+    #[serde(default)]
+    last_fetch: Option<LastFetch>,
+    #[serde(default)]
+    refusals_in_a_row: u32,
+    #[serde(default)]
+    named_wait_until: Option<String>,
+}
+
+/// When the last fetch, answered or refused, began and ended.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct LastFetch {
+    began: String,
+    ended: String,
+}
+
+/// The record kept at `path`; `None` where none is, or it cannot be read.
+fn read_record(path: &Path) -> Option<Record> {
+    serde_json::from_slice(&std::fs::read(path).ok()?).ok()
+}
+
+/// `t` as a record keeps it: RFC 3339, to the second for the age of the
+/// copy, which a reader shows, and to the millisecond for the times the
+/// floor and the wait are reckoned from.
+fn kept(t: chrono::DateTime<chrono::Utc>, to: chrono::SecondsFormat) -> String {
+    t.to_rfc3339_opts(to, true)
+}
+
 /// Move tokio's paused clock past the floor, from a test's core call on
 /// the kit's pool for blocking work, so the next ask makes a call.
 #[cfg(test)]
@@ -132,8 +169,9 @@ pub(crate) struct Fetcher {
     ended: Condvar,
     /// When an ask last read the remote's HEAD.
     head_read: Mutex<Option<Instant>>,
-    /// The age of the copy, and the file it is kept in, where it is kept.
-    copy: Mutex<(CopyAge, Option<PathBuf>)>,
+    /// The record of its calls, and the file it is kept in, where it is
+    /// kept.
+    record: Mutex<(Record, Option<PathBuf>)>,
 }
 
 /// What a fetcher knows of its calls.
@@ -164,6 +202,16 @@ enum Refusal {
     Other(String),
 }
 
+impl Refusal {
+    /// Its words: the remote's, or sluice's own.
+    fn words(&self) -> &str {
+        match self {
+            Refusal::Read(r) => &r.said,
+            Refusal::Other(words) => words,
+        }
+    }
+}
+
 impl Last {
     /// Its answer to an ask that joins it.
     fn answer(&self) -> Result<()> {
@@ -182,39 +230,51 @@ impl Fetcher {
             calls: Mutex::default(),
             ended: Condvar::new(),
             head_read: Mutex::default(),
-            copy: Mutex::default(),
+            record: Mutex::default(),
         }
     }
 
-    /// The same fetcher, keeping the age of its copy in the file `path`,
-    /// read from it as the host last kept it.
+    /// The same fetcher, keeping the record of its calls in the file
+    /// `path`, read from it as the host last kept it.
     fn keeping(self, path: PathBuf) -> Fetcher {
-        let copy = read_copy(&path).unwrap_or_default();
-        *self.copy.locked() = (copy, Some(path));
+        let record = read_record(&path).unwrap_or_default();
+        *self.record.locked() = (record, Some(path));
         self
     }
 
     /// The age of the copy, as the last call left it.
     #[cfg(test)]
     pub(crate) fn copy(&self) -> CopyAge {
-        self.copy.locked().0.clone()
+        self.record.locked().0.copy.clone()
     }
 
-    /// The age of the copy after a call that began at `began` and ended
-    /// now, `refused` with the remote's words where it was, kept in its
-    /// file: an answered call's times replace the last, and its refusal
-    /// goes; a refused call leaves the times as they were, with its words.
-    fn note(&self, began: chrono::DateTime<chrono::Utc>, refused: Option<String>) {
-        let mut kept = self.copy.locked();
-        let (copy, path) = &mut *kept;
-        let at = |t: chrono::DateTime<chrono::Utc>| {
-            Some(t.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
-        };
+    /// The record after a call that began at `began` and ended at `ended`,
+    /// `refused` with the remote's words where it was, the `in_a_row`th
+    /// refused in a row, and a wait its words named ending at
+    /// `named_until`, kept in its file. An answered call's times replace
+    /// the age of the copy, and its refusal goes; a refused call leaves
+    /// them as they were, with its words. Either is the last fetch.
+    fn note(
+        &self,
+        (began, ended): (chrono::DateTime<chrono::Utc>, chrono::DateTime<chrono::Utc>),
+        refused: Option<String>,
+        in_a_row: u32,
+        named_until: Option<chrono::DateTime<chrono::Utc>>,
+    ) {
+        use chrono::SecondsFormat::{Millis, Secs};
+        let mut held = self.record.locked();
+        let (record, path) = &mut *held;
         if refused.is_none() {
-            copy.began = at(began);
-            copy.ended = at(wall());
+            record.copy.began = Some(kept(began, Secs));
+            record.copy.ended = Some(kept(ended, Secs));
         }
-        copy.refused = refused;
+        record.copy.refused = refused;
+        record.last_fetch = Some(LastFetch {
+            began: kept(began, Millis),
+            ended: kept(ended, Millis),
+        });
+        record.refusals_in_a_row = in_a_row;
+        record.named_wait_until = named_until.map(|t| kept(t, Millis));
         let Some(path) = path else {
             return;
         };
@@ -223,12 +283,12 @@ impl Fetcher {
             .map_or(Ok(()), std::fs::create_dir_all)
             .and_then(|()| {
                 let tmp = path.with_extension("json.tmp");
-                std::fs::write(&tmp, crate::json::line(&serde_json::json!(copy)))?;
+                std::fs::write(&tmp, crate::json::line(&serde_json::json!(record)))?;
                 std::fs::rename(&tmp, &*path)
             });
         if let Err(e) = written {
             tracing::warn!(
-                "keeping the age of the copy in {} failed: {e}",
+                "keeping the record of the last fetch in {} failed: {e}",
                 path.display()
             );
         }
@@ -318,23 +378,25 @@ struct Flight<'a> {
 
 impl Drop for Flight<'_> {
     fn drop(&mut self) {
+        let ended_at = wall();
+        let refused = self.refused.take();
+        let in_a_row = match refused {
+            Some(_) => self.fetcher.calls.locked().refused.saturating_add(1),
+            None => 0,
+        };
         self.fetcher.note(
-            self.began_at,
-            self.refused.as_ref().map(|r| match r {
-                Refusal::Read(r) => r.said.clone(),
-                Refusal::Other(words) => words.clone(),
-            }),
+            (self.began_at, ended_at),
+            refused.as_ref().map(|r| r.words().to_string()),
+            in_a_row,
+            None,
         );
         let mut calls = self.fetcher.calls.locked();
         calls.flying = false;
         calls.made += 1;
-        calls.refused = match self.refused {
-            Some(_) => calls.refused.saturating_add(1),
-            None => 0,
-        };
+        calls.refused = in_a_row;
         calls.last = Some(Last {
             began: self.began,
-            refused: self.refused.take(),
+            refused,
         });
         drop(calls);
         self.fetcher.ended.notify_all();
@@ -492,7 +554,15 @@ mod tests {
                 }
             );
             let f = Fetcher::new(FLOOR).keeping(kept_at(&common, "origin"));
+            let file = || -> serde_json::Value {
+                serde_json::from_slice(&std::fs::read(kept_at(&common, "origin")).unwrap()).unwrap()
+            };
+            let at = |v: &serde_json::Value| {
+                chrono::DateTime::parse_from_rfc3339(v.as_str().unwrap()).unwrap()
+            };
             f.ask(|| Ok(())).unwrap();
+            let first = file();
+            assert_eq!(first["refusals_in_a_row"], 0, "{first}");
             let answered = f.copy();
             assert!(
                 answered.began.is_some() && answered.ended.is_some(),
@@ -504,6 +574,16 @@ mod tests {
             let standing = f.copy();
             assert_eq!(standing.began, answered.began, "the last answered call's");
             assert_eq!(standing.refused.as_deref(), Some("fatal: unable to access"));
+            let file = file();
+            let last = &file["last_fetch"];
+            assert_eq!(
+                at(&last["began"]) - at(&first["last_fetch"]["began"]),
+                chrono::TimeDelta::from_std(FLOOR).unwrap(),
+                "the refused fetch is the last, a floor after the answered one: {file}"
+            );
+            assert_eq!(at(&last["ended"]), at(&last["began"]), "{file}");
+            assert_eq!(file["refusals_in_a_row"], 1, "{file}");
+            assert_eq!(file["named_wait_until"], serde_json::Value::Null, "{file}");
             let after = Fetcher::new(FLOOR).keeping(kept_at(&common, "origin"));
             assert_eq!(after.copy(), standing, "a restart keeps it");
             let read = copies(&common, &remotes);
