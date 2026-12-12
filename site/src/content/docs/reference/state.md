@@ -85,6 +85,9 @@ and wherever they are:
     <code>/            a checkout's scratch, SLUICE_TMP, which its record names:
                        a short code made from the checkout's name; a worktree
                        keeps its own across runs
+  fetching/
+    1.lock … 4.lock    the host's 4 slots for reads of a remote, each held
+                       by a fetch or a listing while its git runs
   fetch-holds/
     <remote host>.json a remote host, such as github.com, that refused a
                        fetch's sign-in or rate: when its hold ends, the
@@ -99,10 +102,12 @@ may enter, sluice makes no checkout under it and changes nothing of it.
 It says the directory's path and what is wrong with it, and makes it
 again once you remove it.
 
-sluice makes `fetch-holds/` the same way. Every sluice host process of
-the user reads a hold there before it fetches from or lists a remote on
-that host, and asks the host nothing until the hold ends. Where the
-directory is wrong, sluice host keeps no hold, and says why one time.
+sluice makes `fetching/` and `fetch-holds/` the same way. Every sluice
+host process of the user takes a slot in `fetching/` for each fetch from
+or listing of a remote, so no more than 4 run at one time. It reads a
+hold in `fetch-holds/` before each, and asks the held host nothing until
+the hold ends. Where the directory is wrong, sluice host keeps no hold
+and takes no slot, and says why one time.
 
 The host may empty `/tmp` when it restarts, or clean out what nobody
 has touched for days. A checkout's next run then makes its scratch

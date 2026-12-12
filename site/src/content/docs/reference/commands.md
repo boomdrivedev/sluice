@@ -2169,7 +2169,10 @@ honours it. An act's ask of a held repository makes no call. The act
 reads the repository as last fetched, and gets the remote's refusal.
 sluice's words below it name the remote host, the refused repository and
 when the hold ends. A refusal of one repository, such as `Repository not found`,
-holds back that repository alone. The host process keeps when it last asked each remote
+holds back that repository alone. At most 4 reads of a remote, fetches
+and listings of every repository, run at one time on the host, across
+the user's sluice host processes. A fifth waits for one to end, for as
+long as a try may take. A push waits for none. The host process keeps when it last asked each remote
 and how many asks in a row the remote refused. So a host process that
 starts again keeps the wait after a refusal, and the 10 seconds after a
 call. A repository that only a watch follows, and that no
