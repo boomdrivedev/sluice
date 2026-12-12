@@ -68,7 +68,7 @@ are in brackets.
   test sets another or none. Each test that named `sluice::VERSION`
   names the fakes' version or `VERSION_LINE`. Check:
   `sluice exec bolt/sluice-is-released-by-timbers-publish -- moon run root:lint`.
-- [ ] 2.3 Telemetry [4]:
+- [x] 2.3 Telemetry [4]:
   - `service.version` is the host's version, left out where there is
     none.
   - `sluice.revision` and `sluice.build` are given always, in
@@ -82,7 +82,7 @@ are in brackets.
 
 ## 3. The hello and the host process
 
-- [ ] 3.1 `host_process/version.rs`'s `older` compares
+- [x] 3.1 `host_process/version.rs`'s `older` compares
   `Option<&Version>` [3]:
   - none is older than every version;
   - two nones are as old as each other;
@@ -90,7 +90,7 @@ are in brackets.
 
   `versions_compare_as_release_numbers` gains these cases. Check:
   `cargo test -p sluice --lib versions_compare_as_release_numbers`.
-- [ ] 3.2 Change the hello and `host/version` [3]:
+- [x] 3.2 Change the hello and `host/version` [3]:
   - `Hello` keeps `hello`, the version or empty, and adds `revision` and
     `build`, each `#[serde(default)]`.
   - `Named`, in `host/version`, adds `revision` and `build` with
@@ -109,7 +109,7 @@ are in brackets.
 
   Check: `cargo test -p sluice --lib
   a_hello_of_an_earlier_release_still_reads`.
-- [ ] 3.3 `sluice overview --json` gives `host_process.version`, null
+- [x] 3.3 `sluice overview --json` gives `host_process.version`, null
   where it is empty, and `host_process.revision` and
   `host_process.build`. `the_overview_names_the_runs_waiting_and_the_turn`
   expects them. Check: `cargo test -p sluice --test cli

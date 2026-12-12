@@ -4304,6 +4304,8 @@ fn the_overview_names_the_runs_waiting_and_the_turn() {
     assert_eq!(doc["room"]["turn"], "queue", "{doc}");
     assert_eq!(doc["host_process"]["pid"], std::process::id(), "{doc}");
     assert_eq!(doc["host_process"]["version"], fakes(), "{doc}");
+    assert_eq!(doc["host_process"]["revision"], sluice::REVISION, "{doc}");
+    assert_eq!(doc["host_process"]["build"], sluice::BUILD, "{doc}");
     let said = said.into_inner();
     assert!(
         said.contains("host: 1 of 1 runs · 1 queue · waiting: 1 agent\n"),

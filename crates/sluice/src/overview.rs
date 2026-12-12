@@ -101,8 +101,9 @@ fn document_held(
 /// The host's room as the overview gives it, the runs waiting by kind,
 /// whose turn the next contested run is and each repository's runs under
 /// test and waiting beside the count, and sluice's host process,
-/// `{version, pid, since, daemon}`, both read from the host process where
-/// one answers: where none does, nothing waits and the process is `null`.
+/// `{version, revision, build, pid, since, daemon}`, its `version` null
+/// where its package names none, both read from the host process where one
+/// answers: where none does, nothing waits and the process is `null`.
 pub(crate) fn room_and_process(
     s: &Sluice<'_>,
     host: &dyn Host,
@@ -122,7 +123,9 @@ pub(crate) fn room_and_process(
             room["turn"] = serde_json::to_value(view.turn)?;
             room["repositories"] = serde_json::to_value(&view.repositories)?;
             let process = serde_json::json!({
-                "version": named.version,
+                "version": named.release().map(|v| v.to_string()),
+                "revision": named.revision,
+                "build": named.build,
                 "pid": named.pid,
                 "since": named.since,
                 "daemon": named.daemon,

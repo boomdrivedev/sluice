@@ -1304,6 +1304,49 @@ mod tests {
         );
     }
 
+    /// A command's hello of a release before the hello named a revision
+    /// and a build reads, with neither, as that release; and a process
+    /// named before them reads with neither. A hello of no version names
+    /// the command by its revision.
+    #[test]
+    fn a_hello_of_an_earlier_release_still_reads() {
+        let hello: Hello = serde_json::from_str(r#"{"hello":"0.126.0"}"#).unwrap();
+        assert_eq!(
+            hello,
+            Hello {
+                hello: "0.126.0".into(),
+                revision: String::new(),
+                build: String::new(),
+            }
+        );
+        assert_eq!(hello.version(), Version::parse("0.126.0"));
+        assert_eq!(hello.naming(), "sluice 0.126.0");
+        let named: Named =
+            serde_json::from_str(r#"{"version":"0.126.0","pid":7,"since":"2026-11-07T00:00:00Z"}"#)
+                .unwrap();
+        assert_eq!((named.revision.as_str(), named.build.as_str()), ("", ""));
+        assert_eq!(named.release(), Version::parse("0.126.0"));
+
+        let none = Hello::of(None);
+        assert_eq!(none.hello, "");
+        assert_eq!(none.revision, crate::REVISION);
+        assert_eq!(none.build, crate::BUILD);
+        assert_eq!(none.version(), None);
+        assert_eq!(
+            none.naming(),
+            format!("a sluice of no version (revision {})", crate::REVISION)
+        );
+        let sent = serde_json::to_value(&none).unwrap();
+        assert_eq!(
+            sent,
+            serde_json::json!({
+                "hello": "",
+                "revision": crate::REVISION,
+                "build": crate::BUILD,
+            })
+        );
+    }
+
     /// A process's `hello` from before a daemon says nothing of one, and
     /// reads as no daemon.
     #[test]
