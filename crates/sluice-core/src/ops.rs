@@ -2197,6 +2197,10 @@ mod tests {
             unreachable!("a submit forms nothing")
         }
 
+        fn merges(&self, _: &Rev, _: &Rev) -> Result<sluice_seams::Merges> {
+            unreachable!("a submit merges nothing")
+        }
+
         fn commit(&self, _: &str, _: &LandingCommit) -> Result<Rev> {
             unreachable!("a submit commits nothing")
         }
@@ -2385,6 +2389,10 @@ mod tests {
 
         fn ran(&self, _: &str, _: &LastResult) -> Result<()> {
             unreachable!("a submit runs nothing")
+        }
+
+        fn checked(&self, _: &str, _: Option<&sluice_seams::BaseCheck>) -> Result<()> {
+            unreachable!("a submit checks no place")
         }
 
         fn checked_out(&self) -> Result<Vec<CheckedOut>> {

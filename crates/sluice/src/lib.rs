@@ -8310,6 +8310,9 @@ fn write_worktrees(places: &[SessionPlace], out: &mut dyn Write) -> Result<()> {
             p.branch,
             ports.join(" "),
         );
+        if let Some(conflict) = p.base_check.as_ref().and_then(base_check_text) {
+            line = format!("{}  {conflict}", line.trim_end());
+        }
         if p.gone {
             line = format!(
                 "{}  (removed: the next run or round runs its stored release once and frees it)",
@@ -8404,7 +8407,8 @@ fn last_result_text(r: &sluice_seams::LastResult) -> String {
 }
 
 /// One worktree sluice holds, as `sluice status --json` lists it; its
-/// `last_result` only once a run has ended there.
+/// `last_result` only once a run has ended there, and its `base_check`
+/// only once the early check found one.
 fn worktree_json(p: &SessionPlace) -> serde_json::Value {
     let mut v = serde_json::json!({
         "worktree": p.worktree,
@@ -8419,12 +8423,147 @@ fn worktree_json(p: &SessionPlace) -> serde_json::Value {
     if let Some(f) = &p.release_failed {
         v["release_failed"] = serde_json::json!(f);
     }
+    if let Some(c) = &p.base_check {
+        v["base_check"] = serde_json::json!(c);
+    }
     v
+}
+
+/// What `sluice status` says on a worktree's line where the early check
+/// found its head no longer merges with its branch: `no longer merges
+/// with main at 1a2b3c4: src/lib.rs`; nothing where it merges, or was not
+/// checked.
+fn base_check_text(c: &sluice_seams::BaseCheck) -> Option<String> {
+    (!c.merges).then(|| {
+        format!(
+            "no longer merges with {} at {}: {}",
+            c.branch,
+            c.onto.short(),
+            c.paths.join(", ")
+        )
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A worktree `name` at a head with work, held by `sluice exec main`,
+    /// whose last run passed and whose early check found that it no
+    /// longer merges with `main` at `onto`, contesting `src/lib.rs`: the
+    /// fakes, and the finding.
+    fn checked_worktree(name: &str) -> (sluice_fakes::Fakes, sluice_seams::BaseCheck) {
+        use sluice_seams::Checkout as _;
+        let f = sluice_fakes::Fakes::new();
+        let tip = f.world.init("main", &[("src/lib.rs", "1\n")]);
+        let head = f.world.work(&tip, &[("src/lib.rs", Some("2\n"))]);
+        let onto = f.world.work(&tip, &[("src/lib.rs", Some("3\n"))]);
+        f.world.session(name, "agent", &head);
+        let place = format!("session/{name}");
+        f.checkout
+            .adopt(name, "main", &Default::default(), "2026-12-12T09:00:00Z")
+            .unwrap();
+        f.checkout
+            .ran(
+                &place,
+                &sluice_seams::LastResult {
+                    at: "2026-12-12T09:01:00Z".into(),
+                    head: head.clone(),
+                    kind: sluice_seams::SessionRunKind::Checks,
+                    outcome: sluice_seams::RunOutcome::Pass,
+                    recorded: true,
+                    tasks: Vec::new(),
+                    reused: None,
+                },
+            )
+            .unwrap();
+        let check = sluice_seams::BaseCheck {
+            at: "2026-12-12T09:05:00Z".into(),
+            branch: "main".into(),
+            onto,
+            head,
+            merges: false,
+            paths: vec!["src/lib.rs".into()],
+        };
+        f.checkout.checked(&place, Some(&check)).unwrap();
+        (f, check)
+    }
+
+    /// conflict-check's "The overview and status agree": the worktrees
+    /// `sluice status --json` and `sluice overview --json` list, read from
+    /// the repository's places, carry the same `base_check` beside
+    /// `last_result`, `last_run`, `ports` and `removed`; a worktree never
+    /// checked carries none.
+    #[test]
+    fn the_listings_carry_the_base_check() {
+        let (f, check) = checked_worktree("unit/a");
+        f.world.session("unit/b", "agent", &check.onto);
+        sluice_seams::Checkout::adopt(&f.checkout, "unit/b", "main", &Default::default(), "t")
+            .unwrap();
+        let s = sluice_core::Sluice::new(f.seams(), &f.clock);
+        let listed = sessions_json(&s.session_places().unwrap(), &s.held().unwrap());
+        let a = listed
+            .iter()
+            .find(|w| w["worktree"] == "unit/a")
+            .expect("unit/a");
+        assert_eq!(a["base_check"], serde_json::json!(check), "{a}");
+        assert_eq!(a["base_check"]["merges"], false);
+        assert_eq!(a["base_check"]["paths"], serde_json::json!(["src/lib.rs"]));
+        assert_eq!(a["base_check"]["onto"], check.onto.0);
+        assert_eq!(a["last_result"]["outcome"], "pass", "{a}");
+        assert!(a["last_run"].is_string() && a["ports"].is_object(), "{a}");
+        assert_eq!(a["removed"], false, "{a}");
+        let b = listed
+            .iter()
+            .find(|w| w["worktree"] == "unit/b")
+            .expect("unit/b");
+        assert!(b.get("base_check").is_none(), "{b}");
+        let merged = sluice_seams::BaseCheck {
+            merges: true,
+            paths: Vec::new(),
+            ..check
+        };
+        let shown = serde_json::json!(merged);
+        assert!(shown.get("paths").is_none(), "{shown}");
+    }
+
+    /// conflict-check's "The text line": `sluice status` says on the
+    /// worktree's line that it no longer merges with `main` at `onto`'s
+    /// short form, naming `src/lib.rs`; a worktree whose head merges says
+    /// nothing of it.
+    #[test]
+    fn a_worktree_line_says_it_no_longer_merges() {
+        let (f, check) = checked_worktree("unit/a");
+        let s = sluice_core::Sluice::new(f.seams(), &f.clock);
+        let mut out = Vec::new();
+        write_worktrees(&s.session_places().unwrap(), &mut out).unwrap();
+        let out = String::from_utf8(out).unwrap();
+        let line = out
+            .lines()
+            .find(|l| l.contains("unit/a"))
+            .expect("unit/a's line");
+        assert!(
+            line.contains(&format!(
+                "no longer merges with main at {}: src/lib.rs",
+                check.onto.short()
+            )),
+            "{out}"
+        );
+        sluice_seams::Checkout::checked(
+            &f.checkout,
+            "session/unit/a",
+            Some(&sluice_seams::BaseCheck {
+                merges: true,
+                paths: Vec::new(),
+                ..check
+            }),
+        )
+        .unwrap();
+        let mut out = Vec::new();
+        write_worktrees(&s.session_places().unwrap(), &mut out).unwrap();
+        let out = String::from_utf8(out).unwrap();
+        assert!(!out.contains("no longer merges"), "{out}");
+    }
 
     /// The version is the workspace's in `Cargo.toml`, the tree's alone,
     /// and `--version` says it (`a-build-takes-its-version-from-its-tree`).

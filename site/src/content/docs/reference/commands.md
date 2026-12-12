@@ -547,14 +547,14 @@ lists every worktree it holds in the repository, with its branch, its
 last run, how that run ended and its ports, so a person or a tool can
 release one with `sluice release --worktree <path>`. `--json` gives the
 same as one document, a `worktrees` list with `worktree`, `branch`,
-`last_run`, `ports`, `removed` and, once a run there has ended,
-`last_result`.
+`last_run`, `ports`, `removed`, once a run there has ended,
+`last_result`, and, once the early check found one, `base_check`.
 
 ```console
 $ sluice status
 worktrees held until released:
   /home/me/wt/unit-a  feature/concurrent-units  last run 2026-10-14T09:12:40Z  last result passed on 1a2b3c4, recorded  SLUICE_PORT_DB=20001 SLUICE_PORT_WEB=20000
-  /home/me/wt/unit-b  feature/concurrent-units  last run 2026-10-11T16:03:05Z  last result command failed on 5d6e7f8  SLUICE_PORT_DB=20003 SLUICE_PORT_WEB=20002
+  /home/me/wt/unit-b  feature/concurrent-units  last run 2026-10-11T16:03:05Z  last result command failed on 5d6e7f8  SLUICE_PORT_DB=20003 SLUICE_PORT_WEB=20002  no longer merges with feature/concurrent-units at 9a8b7c6: src/lib.rs, README.md
 release one with: sluice release --worktree <worktree>
 ```
 
@@ -575,6 +575,28 @@ A worktree's head is ready to submit when `kind` is `checks`, `outcome`
 is `pass`, `recorded` is true and `head` is the worktree's head now. Its
 files may have changed since; that is for the reader to check, since
 sluice reads nothing from the worktree to list it.
+
+The host's settings can turn on the
+[early check for conflicts](/sluice/reference/configuration/#conflicts).
+sluice host then checks each worktree it holds whose head has work its
+branch lacks, once in each interval, and keeps what it found as the
+worktree's `base_check`. Where the head no longer merges with the branch,
+`sluice status` says so at the end of the worktree's line, with the
+branch's revision it merged onto and the files in conflict:
+
+| field | |
+|---|---|
+| `at` | when a check found it; a later check that finds the same keeps it |
+| `branch` | the branch it checked against, the one the worktree's last `sluice exec` named |
+| `onto` | the branch's revision it merged onto, as this host fetched it, in full |
+| `head` | the worktree's commit it merged, in full |
+| `merges` | whether `head` merges onto `onto`, as a combination of the two would be formed |
+| `paths` | where it doesn't merge, the files in conflict; left out where it merges |
+
+Each check replaces the last, a worktree with no work left or whose
+folder is gone loses it at the next check, and `sluice release` removes
+it with the rest. It decides nothing: a submission still finds a
+conflict at its own forming, whatever the check said.
 
 A worktree sluice holds nothing for, one where no `sluice exec` ran or
 one already released, is released all the same. `sluice release` there
@@ -795,7 +817,7 @@ line or a script. Fields are only ever added to it.
 | `branches[].taken_in_by` | when another host keeps the branch on its remote and this host follows any of its pull requests: `{"host"}`, the host the branch's state names as keeping it, which takes its pull requests in, as this host last fetched it, or `null` where no host keeps it yet, as `sluice status <branch> --json` gives it. Left out otherwise |
 | `branches[].pull_requests[]` | beside `taken_in_by`, each pull request this host follows into the branch whose submission its own queue doesn't hold, as `sluice status <branch> --json` lists them: `pull_request`, `title`, `from` (the branch it's opened from), `head`, `draft`, `state` (the check's title, `waiting` where none stands, or `landed` or `closed without landing` once found so), `queue` (the check's [`sluice:queue` block](/sluice/guides/pull-requests/#what-sluice-posts), or `null`) and `read_at`, when a process on the host last read it from GitHub. A watch's documents carry them as this host last kept them, and `read_at` says how old each is. Left out with `taken_in_by` |
 | `branches[].unread` | when the branch's policy, revision or state couldn't be read: what refused it, in its own words. Nothing else of the branch is read, so its other fields are empty; left out otherwise |
-| `sessions[]` | the worktrees held, each with how its last run ended (`last_result`), and those that have checked out a branch sluice lands on (`holds_queued_branch`), as `sluice status --json` lists them |
+| `sessions[]` | the worktrees held, each with how its last run ended (`last_result`) and what the early check last found (`base_check`), and those that have checked out a branch sluice lands on (`holds_queued_branch`), as `sluice status --json` lists them |
 | `sessions[].run` | while a `sluice exec` runs in the worktree: `started`, `command` for a run of a command, and `tasks`, as a combination's, while the moon runner says them |
 | `previews[]` | the previews on the host, as `sluice previews --json` lists them |
 | `set_up` | `false` on a watch's last line, where the repository has no sluice: no branch has state, and no branch here or a remote's as last fetched holds `.config/sluice.toml`. Left out otherwise |

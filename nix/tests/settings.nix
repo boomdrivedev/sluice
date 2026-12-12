@@ -55,6 +55,15 @@
       logs_tail_bytes = 4096;
       attributes."deployment.environment" = "prod";
     };
+    clones = {
+      root = "~/.local/share/boomdrive/repositories";
+      refresh = true;
+      refresh_interval = "10m";
+    };
+    conflicts = {
+      early_check = true;
+      early_check_interval = "15m";
+    };
   };
 
   # "A forge credential command": the app and the command that gives its
