@@ -325,10 +325,19 @@ impl PushedRefs {
         let words = call.line(remote);
         let line: Vec<&str> = words.iter().map(String::as_str).collect();
         let common = self.local.common_dir()?;
-        // A read of the remote is held while a hold of its host stands.
-        let held = match call {
-            Call::Push { .. } => None,
-            Call::Fetch { .. } | Call::List { .. } | Call::Head => self.held_under()?,
+        // A read of the remote is held while a hold of its host stands,
+        // and takes one of the host's slots for reads of a remote; a push
+        // does neither, and a process that runs under a fetch of sluice's
+        // own takes no slot, since that fetch holds one.
+        let (held, slots) = match call {
+            Call::Push { .. } => (None, None),
+            Call::Fetch { .. } | Call::List { .. } | Call::Head => (
+                self.held_under()?,
+                match std::env::var_os(FETCH_HELD_VAR) {
+                    Some(_) => None,
+                    None => self.user.as_ref().and_then(super::fetches::UserDir::slots),
+                },
+            ),
         };
         let mut attempt = |_: &[&str], given: Option<&Credentials>| -> Result<Attempt> {
             // The hold first: one that stands fails the read in the
@@ -344,9 +353,19 @@ impl PushedRefs {
             let fetching = match fetch {
                 true => match self.fetching()? {
                     Ok(held) => Some(held),
-                    Err(held) => return Ok(Attempt::Held(held)),
+                    Err(held) => return Ok(Attempt::Held(Waited::Lock(held))),
                 },
                 false => None,
+            };
+            // Then a slot of the host's, held while its git runs, waited for
+            // as long as a try may take: one found in none is a try the
+            // remote never judged.
+            let slot = match &slots {
+                Some(slots) => match slots.take(self.policy.try_for())? {
+                    Some(slot) => Some(slot),
+                    None => return Ok(Attempt::Held(Waited::Slots(slots.dir().to_path_buf()))),
+                },
+                None => None,
             };
             let reach = Reach {
                 git_dir: self.local.git_dir(),
@@ -361,7 +380,7 @@ impl PushedRefs {
                 limit: self.policy.try_for(),
             };
             let tried = self.transport.call(&reach, &call);
-            drop(fetching);
+            drop((fetching, slot));
             tried.map(Attempt::Ran)
         };
         calling(
@@ -658,9 +677,18 @@ enum Attempt {
     /// git ran: what it printed, whether its limit came first, and whether
     /// it asked sluice's helper for the speaker's credentials.
     Ran(Tried),
-    /// Another fetch held the repository's fetch lock, at this path, for
-    /// as long as a try may take: a try the remote never judged.
-    Held(PathBuf),
+    /// The try found what it waits for held for as long as a try may
+    /// take: a try the remote never judged.
+    Held(Waited),
+}
+
+/// What a try found held for as long as a try may take.
+enum Waited {
+    /// Another fetch held the repository's fetch lock, at this path.
+    Lock(PathBuf),
+    /// Other reads of a remote held each of the host's slots, in this
+    /// folder.
+    Slots(PathBuf),
 }
 
 /// The tries of a git call to `remote` of `kind`, `line` its whole command
@@ -774,12 +802,20 @@ fn calling(
     if let Some(e) = fault {
         return Err(e);
     }
-    if let Some(lock) = waited {
-        bail!(
+    match waited {
+        Some(Waited::Lock(lock)) => bail!(
             "another fetch of this repository held {} past {}, the most a try waits for it",
             lock.display(),
             span(policy.try_for())
-        );
+        ),
+        Some(Waited::Slots(dir)) => bail!(
+            "other reads of a remote held each of this host's {} slots for them, in {}, \
+             past {}, the most a try waits for one",
+            super::fetches::READS_AT_ONCE,
+            dir.display(),
+            span(policy.try_for())
+        ),
+        None => {}
     }
     let out = last.expect("a try git failed");
     let note = match (unrenewed, refused_unasked) {
@@ -1326,7 +1362,7 @@ mod tests {
 
     use super::{
         answered_refusal, calling, lost_race, netrc_names, own_credential, settled, withheld_read,
-        Attempt, Called, Moved, Output, Pushed, Rev, Speaker, Tried,
+        Attempt, Called, Moved, Output, Pushed, Rev, Speaker, Tried, Waited,
     };
     use crate::identity::{Author, Credentials, Identity, Withheld};
     use crate::retry::{Judged, Kind, Policy};
@@ -1855,7 +1891,7 @@ mod tests {
             &recorded(),
             Kind::Read,
             None,
-            std::iter::repeat_with(|| Attempt::Held(lock.clone()))
+            std::iter::repeat_with(|| Attempt::Held(Waited::Lock(lock.clone())))
                 .take(100)
                 .collect(),
         );
@@ -2828,7 +2864,8 @@ mod tests {
 
     /// Two repositories on `https://github.com/`, `o/a` and `o/b`, each a
     /// host's clone of its own origin served there through one fake way,
-    /// their reads held under `user`: the way, and each clone's pushed refs.
+    /// their reads held under the user's own directory `<name>-u`: the way,
+    /// and each one's address, origin, clone and pushed refs.
     fn on_github(
         kit: &weir_resident::kit::Kit,
         programs: &crate::programs::Programs,
@@ -2836,7 +2873,7 @@ mod tests {
         policy: Policy,
     ) -> (
         std::sync::Arc<super::fake::Remotes>,
-        [(String, ScratchRepo, super::PushedRefs); 2],
+        [(String, ScratchRepo, ScratchRepo, super::PushedRefs); 2],
     ) {
         let way = super::fake::Remotes::new();
         let user = super::super::fetches::UserDir::at(kit.state().join(format!("{name}-u")));
@@ -2862,7 +2899,7 @@ mod tests {
             )
             .unwrap()
             .sharing(Some(user.clone()));
-            (address, origin, p)
+            (address, origin, clone, p)
         };
         let both = [clone("a"), clone("b")];
         (way, both)
@@ -2875,7 +2912,7 @@ mod tests {
     #[test]
     fn a_held_remote_host_is_read_by_no_try() {
         crate::in_kit(|kit, programs| {
-            let (way, [(a_at, _, a), (b_at, b_origin, b)]) =
+            let (way, [(a_at, _, _, a), (b_at, b_origin, _, b)]) =
                 on_github(&kit, &programs, "held", Policy::command().recording());
             let rate = "fatal: unable to access 'https://github.com/o/a/': \
                         The requested URL returned error: 429";
@@ -2904,6 +2941,62 @@ mod tests {
             assert_eq!(r.asked, head.as_str(), "it names the head it read");
             assert_eq!(way.made_to(&b_at, "fetch"), 0, "no fetch of o/b was made");
             assert_eq!(way.made_to(&b_at, "ls-remote"), 0);
+        })
+    }
+
+    /// `sluice-host-alone-fetches-and-only-when-an-act-asks@34b95f7bcec1`,
+    /// item 4: while four reads of remotes hold the host's slots, a landing
+    /// is pushed at once, taking none, and a fetch asked then waits until
+    /// one of the four ends, and is made.
+    #[test]
+    fn a_push_waits_for_no_read_of_a_remote() {
+        crate::in_kit(|kit, programs| {
+            use std::sync::atomic::{AtomicUsize, Ordering};
+            let slots = super::super::fetches::UserDir::at(kit.state().join("pushes-u"))
+                .slots()
+                .unwrap();
+            let held = std::sync::Arc::new(Mutex::new(Vec::new()));
+            let paused = std::sync::Arc::new(AtomicUsize::new(0));
+            let (let_go, pauses) = (held.clone(), paused.clone());
+            let policy = Policy::command()
+                .trying_for(Duration::from_millis(1))
+                .pausing(
+                    move |_| {
+                        pauses.fetch_add(1, Ordering::SeqCst);
+                        let_go.locked().pop();
+                        true
+                    },
+                    crate::kit_instant,
+                );
+            let (way, [(at, origin, clone, a), _]) = on_github(&kit, &programs, "pushes", policy);
+            a.ask().unwrap();
+            let base = crate::profiles::local_refs::LocalRefs::open(origin.path())
+                .unwrap()
+                .read_ref("refs/heads/main")
+                .unwrap()
+                .unwrap();
+            let fetches = way.made_to(&at, "fetch");
+            for _ in 0..4 {
+                let slot = slots.take(Duration::ZERO).unwrap().expect("a free slot");
+                held.locked().push(slot);
+            }
+            assert!(
+                slots.take(Duration::ZERO).unwrap().is_none(),
+                "four reads run"
+            );
+
+            let head = clone.commit(&[&base], &[("README", "scratch\n"), ("w", "1\n")]);
+            let to = a.commit("main", &landing(&clone, &base, &head)).unwrap();
+            assert_eq!(a.move_to("main", &base, &to).unwrap(), Moved::Moved);
+            assert_eq!(way.made_to(&at, "push"), 1, "the push ran");
+            assert_eq!(paused.load(Ordering::SeqCst), 0, "at once");
+            assert_eq!(held.locked().len(), 4, "while the four held their slots");
+
+            super::super::fetches::floor_passes();
+            a.ask().unwrap();
+            assert_eq!(held.locked().len(), 3, "one of the four ended first");
+            assert!(paused.load(Ordering::SeqCst) >= 1, "the fetch waited");
+            assert_eq!(way.made_to(&at, "fetch"), fetches + 1, "and was made");
         })
     }
 }

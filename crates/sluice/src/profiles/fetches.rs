@@ -41,7 +41,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Condvar, LazyLock, Mutex};
 use std::time::Duration;
 
-use anyhow::{anyhow, Result};
+use anyhow::{anyhow, Context as _, Result};
 use sluice_core::Clock as _;
 use sluice_seams::{read_refused, ReadRefused};
 use tokio::time::Instant;
@@ -481,8 +481,9 @@ impl Fetcher {
 /// across every sluice host process of the user: `/tmp/sluice-<uid>`
 /// ([`places::user_scratch`]), or the folder the tests name in its stead
 /// ([`places::USER_SCRATCH_VAR`]). It keeps the hold of each remote host
-/// in `fetch-holds/`, each folder made the user's own as the checkouts'
-/// scratch is made (`places::make_own`).
+/// in `fetch-holds/`, and the host's slots for reads of a remote in
+/// `fetching/`, each folder made the user's own as the checkouts' scratch
+/// is made (`places::make_own`).
 #[derive(Clone, Debug)]
 pub struct UserDir(PathBuf);
 
@@ -522,6 +523,80 @@ impl UserDir {
     /// The holds of remote hosts it keeps.
     pub(crate) fn holds(&self) -> Option<Holds> {
         self.own("fetch-holds").map(Holds::at)
+    }
+
+    /// The host's slots for reads of a remote it keeps.
+    pub(crate) fn slots(&self) -> Option<Slots> {
+        self.own("fetching").map(|dir| Slots { dir })
+    }
+}
+
+/// The most reads of a remote, fetches and listings, that run at one time
+/// on a host, across every repository and every sluice host process of the
+/// user (`sluice-host-alone-fetches-and-only-when-an-act-asks@34b95f7bcec1`,
+/// item 4).
+pub(crate) const READS_AT_ONCE: usize = 4;
+
+/// The host's slots for reads of a remote: `fetching/1.lock` to
+/// `fetching/4.lock` in the user's own directory, file locks, so the kernel
+/// lets a slot go with the process that held it.
+#[derive(Clone, Debug)]
+pub(crate) struct Slots {
+    dir: PathBuf,
+}
+
+/// A slot of the host's for one read of a remote, held until it is
+/// dropped.
+pub(crate) struct Slot {
+    _held: std::fs::File,
+}
+
+impl Slots {
+    /// The folder the slots are in.
+    pub(crate) fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    /// One slot, the first free, each tried in turn in steps of 20 ms for
+    /// as long as `limit`: `None` where none came free in that time.
+    pub(crate) fn take(&self, limit: Duration) -> Result<Option<Slot>> {
+        let mut files = (1..=READS_AT_ONCE)
+            .map(|n| {
+                let path = self.dir.join(format!("{n}.lock"));
+                std::fs::OpenOptions::new()
+                    .create(true)
+                    .truncate(false)
+                    .write(true)
+                    .open(&path)
+                    .with_context(|| format!("opening {}", path.display()))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let until = std::time::Instant::now() + limit;
+        loop {
+            let mut free = None;
+            for (at, file) in files.iter().enumerate() {
+                match file.try_lock() {
+                    Ok(()) => {
+                        free = Some(at);
+                        break;
+                    }
+                    Err(std::fs::TryLockError::WouldBlock) => {}
+                    Err(std::fs::TryLockError::Error(e)) => {
+                        return Err(e)
+                            .with_context(|| format!("locking a slot in {}", self.dir.display()))
+                    }
+                }
+            }
+            if let Some(at) = free {
+                return Ok(Some(Slot {
+                    _held: files.swap_remove(at),
+                }));
+            }
+            if std::time::Instant::now() >= until {
+                return Ok(None);
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 }
 
@@ -1507,6 +1582,68 @@ mod tests {
             b.ask(on, n.answering()).unwrap();
             assert_eq!(n.calls(), 2, "one call after it");
         });
+    }
+
+    /// `sluice-host-alone-fetches-and-only-when-an-act-asks@34b95f7bcec1`,
+    /// item 4: six acts on six repositories ask their remotes at one time,
+    /// each call taking one of the host's slots and held on a channel. No
+    /// more than 4 calls are under way at any one time, a fifth starts once
+    /// one ends, and each of the six asks is answered.
+    #[test]
+    fn at_most_four_reads_of_a_remote_run_at_one_time_on_a_host() {
+        crate::in_kit(|kit, _| {
+            use std::sync::mpsc;
+            let slots = UserDir::at(kit.state().join("u"))
+                .slots()
+                .expect("the slots");
+            let under = Arc::new(AtomicUsize::new(0));
+            let most = Arc::new(AtomicUsize::new(0));
+            let (started, starts) = mpsc::channel();
+            let mut go = Vec::new();
+            let asks: Vec<_> = (0..6)
+                .map(|n| {
+                    let (tell, told) = mpsc::channel::<()>();
+                    go.push(tell);
+                    let common = kit.state().join(format!("r{n}.git"));
+                    let f = Fetcher::new(FLOOR).keeping(&common, "origin");
+                    let (slots, under, most, started) =
+                        (slots.clone(), under.clone(), most.clone(), started.clone());
+                    std::thread::spawn(move || {
+                        f.ask(None, || {
+                            let slot = slots.take(Duration::from_secs(30))?;
+                            let slot = slot.ok_or_else(|| anyhow!("no slot came free"))?;
+                            let now = under.fetch_add(1, Ordering::SeqCst) + 1;
+                            most.fetch_max(now, Ordering::SeqCst);
+                            started.send(n).unwrap();
+                            told.recv().unwrap();
+                            under.fetch_sub(1, Ordering::SeqCst);
+                            drop(slot);
+                            Ok(())
+                        })
+                    })
+                })
+                .collect();
+            let wait = Duration::from_secs(10);
+            let mut running: Vec<usize> =
+                (0..4).map(|_| starts.recv_timeout(wait).unwrap()).collect();
+            assert!(
+                starts.recv_timeout(Duration::from_millis(200)).is_err(),
+                "a fifth started while four ran"
+            );
+            let mut waiting = 2;
+            while let Some(n) = running.pop() {
+                go[n].send(()).unwrap();
+                if waiting > 0 {
+                    let next = starts.recv_timeout(wait).expect("one starts once one ends");
+                    running.insert(0, next);
+                    waiting -= 1;
+                }
+            }
+            for ask in asks {
+                ask.join().unwrap().unwrap();
+            }
+            assert_eq!(most.load(Ordering::SeqCst), READS_AT_ONCE);
+        })
     }
 
     /// One fetcher for each repository and remote.
