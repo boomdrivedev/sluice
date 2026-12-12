@@ -37,10 +37,15 @@ fn setup() -> Fakes {
 }
 
 fn sluice(f: &Fakes, args: &[&str]) -> (i32, String) {
+    sluice_on(f, &support::FakeHost::new(f.world.clone(), 0), args)
+}
+
+/// `sluice <args>` over the fakes on `host`, which also says where each
+/// branch lives: its exit and what it said.
+fn sluice_on(f: &Fakes, host: &support::FakeHost, args: &[&str]) -> (i32, String) {
     let cli = Cli::try_parse_from(std::iter::once("sluice").chain(args.iter().copied())).unwrap();
     let mut out = Vec::new();
-    let host = support::FakeHost::new(f.world.clone(), 0);
-    let code = run(cli, f.seams(), &host, &(), &(), &f.clock, &Never, &mut out).unwrap();
+    let code = run(cli, f.seams(), host, host, &(), &f.clock, &Never, &mut out).unwrap();
     (code, String::from_utf8(out).unwrap())
 }
 
@@ -199,6 +204,33 @@ fn equip_reads_the_branchs_policy() {
         asked_toolchain(&f),
         Setting::Text("nix print-dev-env".into())
     );
+}
+
+/// `sluice-host-alone-fetches-and-only-when-an-act-asks@34b95f7bcec1`,
+/// item 2: with no `--at`, the policy at a branch on a remote as this host
+/// last fetched it, with nothing fetched, though the remote has moved on
+/// to another toolchain.
+#[test]
+fn equip_reads_the_branchs_policy_as_last_fetched() {
+    let f = setup();
+    f.world.on_remote("main");
+    let r1 = f.world.tip("main");
+    f.world.hand_commit(
+        "main",
+        &[(
+            ".config/sluice.toml",
+            Some("[tests]\ntoolchain = \"nix print-dev-env\"\n\n[branches.main]\n"),
+        )],
+    );
+    let fetches = f.world.fetches();
+    let (code, out) = sluice(&f, &["equip", "main", "--json"]);
+    assert_eq!(code, LANDED, "{out}");
+    assert_eq!(json(&out)["revision"], r1.as_str());
+    assert_eq!(
+        asked_toolchain(&f),
+        Setting::Text("devenv print-dev-env".into())
+    );
+    assert_eq!(f.world.fetches(), fetches, "nothing is fetched");
 }
 
 /// A branch it cannot read is refused with no steps, nothing
