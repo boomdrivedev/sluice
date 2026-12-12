@@ -6,6 +6,11 @@
 
 pub mod asks;
 pub mod branch;
+/// The build script's reading of the checkout's revision, which its test
+/// runs (`a_build_names_the_revision_its_checkout_is_at`).
+#[cfg(test)]
+#[path = "../build/revision.rs"]
+mod build_revision;
 pub mod caller;
 pub mod equip;
 pub mod exec;
@@ -95,6 +100,25 @@ pub const USAGE: i32 = 64;
 /// so a build of the tag says it with nothing given
 /// (`a-build-takes-its-version-from-its-tree`, `main-names-version-0-0-0`).
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// The revision this binary was built from, which it names with the build
+/// that made it and in place of any version, as timber's binary does
+/// (`timbers-binary-names-its-revision-and-its-build`): a host holding two
+/// builds tells them apart by it.
+pub const REVISION: &str = env!("SLUICE_REVISION");
+
+/// The build that made these bytes: the compiler and the target.
+pub const BUILD: &str = env!("SLUICE_BUILD");
+
+/// What `sluice --version` prints after the name: the revision the binary
+/// was built from and the build that made it, and no version
+/// (`a-build-names-its-revision-and-takes-nothing-from-outside-its-tree`).
+pub const VERSION_LINE: &str = concat!(
+    "revision ",
+    env!("SLUICE_REVISION"),
+    ", built by ",
+    env!("SLUICE_BUILD")
+);
 
 /// The root's help: examples, and the telemetry flags every command takes,
 /// listed here alone so they do not repeat in each command's help.
@@ -321,7 +345,7 @@ pub fn timeout(text: &str) -> std::result::Result<std::time::Duration, String> {
 #[derive(Parser, Debug)]
 #[command(
     name = "sluice",
-    version = VERSION,
+    version = VERSION_LINE,
     about = "A merge queue for agents in worktrees.",
     long_about = "A merge queue for agents in worktrees.\n\n\
                   With no command, where this worktree stands: its submission, the \
@@ -8385,18 +8409,104 @@ fn worktree_json(p: &SessionPlace) -> serde_json::Value {
 mod tests {
     use super::*;
 
-    /// The version is the workspace's in `Cargo.toml`, the tree's alone,
-    /// and `--version` says it (`a-build-takes-its-version-from-its-tree`).
+    /// `--version` names the revision the binary was built from and the
+    /// build that made it, and no version
+    /// (`a-build-names-its-revision-and-takes-nothing-from-outside-its-tree`).
     #[test]
-    fn the_version_is_the_workspaces() {
-        let manifest: toml::Table = toml::from_str(include_str!("../../../Cargo.toml")).unwrap();
-        let workspace = manifest["workspace"]["package"]["version"]
-            .as_str()
-            .expect("Cargo.toml gives [workspace.package] a version");
-        assert_eq!(VERSION, workspace);
+    fn the_version_line_names_the_revision_and_the_build() {
         let error = Cli::try_parse_from(["sluice", "--version"]).unwrap_err();
         assert_eq!(error.kind(), clap::error::ErrorKind::DisplayVersion);
-        assert_eq!(error.to_string(), format!("sluice {workspace}\n"));
+        assert_eq!(
+            error.to_string(),
+            format!("sluice revision {REVISION}, built by {BUILD}\n")
+        );
+        assert!(
+            REVISION == "unknown"
+                || (REVISION.len() == 40 && REVISION.chars().all(|c| c.is_ascii_hexdigit())),
+            "the revision is a commit or unknown: {REVISION}"
+        );
+        let (_, target) = BUILD
+            .rsplit_once(" for ")
+            .expect("the build names its target after ` for `");
+        let os = match std::env::consts::OS {
+            "macos" => "darwin",
+            os => os,
+        };
+        assert!(
+            target.starts_with(std::env::consts::ARCH) && target.contains(os),
+            "the build's target {target} is this build's"
+        );
+    }
+
+    /// A build of a checkout names the commit HEAD is at, and runs its
+    /// script again when HEAD or the branch it names moves
+    /// (`timbers-binary-names-its-revision-and-its-build`). The git it
+    /// starts reads none of the user's configuration and no credential.
+    #[test]
+    fn a_build_names_the_revision_its_checkout_is_at() {
+        fn git() -> std::process::Command {
+            let mut command = std::process::Command::new("git");
+            for name in [
+                "GIT_DIR",
+                "GIT_WORK_TREE",
+                "GIT_INDEX_FILE",
+                "GIT_COMMON_DIR",
+                "GIT_OBJECT_DIRECTORY",
+                "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+                "GIT_ASKPASS",
+                "SSH_ASKPASS",
+            ] {
+                command.env_remove(name);
+            }
+            command
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_SYSTEM", "/dev/null")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_TERMINAL_PROMPT", "0")
+                .args(["-c", "credential.helper="]);
+            command
+        }
+
+        use crate::build_revision as revision;
+
+        let scratch = tempfile::tempdir().unwrap();
+        let dir = std::fs::canonicalize(scratch.path()).unwrap();
+        let run = |args: &[&str]| {
+            let out = git()
+                .arg("-C")
+                .arg(&dir)
+                .args([
+                    "-c",
+                    "user.name=sluice",
+                    "-c",
+                    "user.email=sluice@localhost",
+                ])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "git {args:?}: {out:?}");
+        };
+        let commit = |message: &str| {
+            run(&["commit", "-q", "--allow-empty", "-m", message]);
+            revision::head(git, &dir).expect("the checkout is at a commit")
+        };
+        run(&["init", "-q", "-b", "main"]);
+
+        let c = commit("C");
+        assert_eq!(c.len(), 40, "a commit: {c}");
+        let d = commit("D");
+        assert_ne!(c, d);
+        assert_eq!(revision::head(git, &dir), Some(d.clone()));
+
+        let git_dir = dir.join(".git");
+        assert_eq!(
+            revision::watched(git, &dir),
+            vec![git_dir.join("HEAD"), git_dir.join("refs/heads/main")]
+        );
+
+        run(&["checkout", "-q", "--detach", &c]);
+        assert_eq!(revision::head(git, &dir), Some(c));
+        assert_eq!(revision::watched(git, &dir), vec![git_dir.join("HEAD")]);
     }
 
     /// `--otel` takes no value, on, or a boolean, `--otel=false` off for the

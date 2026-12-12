@@ -6,7 +6,7 @@ are in brackets.
 
 ## 1. The binary names its revision and its build
 
-- [ ] 1.1 Copy timber's `crates/timber/build.rs` and
+- [x] 1.1 Copy timber's `crates/timber/build.rs` and
   `build/revision.rs` into `crates/sluice/build.rs` and
   `crates/sluice/build/revision.rs`, named for sluice [1]:
   - `SLUICE_REVISION` comes from the variable of that name where it is
@@ -28,7 +28,7 @@ are in brackets.
 
   Check: `cargo test -p sluice --lib
   the_version_line_names_the_revision_and_the_build`.
-- [ ] 1.2 Add the unit test `a_build_names_the_revision_its_checkout_is_at`
+- [x] 1.2 Add the unit test `a_build_names_the_revision_its_checkout_is_at`
   in `crates/sluice/src/lib.rs`, which includes `build/revision.rs` by
   `#[path]`. It works in a scratch repository whose git reads no
   configuration and no credentials of the user (`GIT_CONFIG_GLOBAL` and
