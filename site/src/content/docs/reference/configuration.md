@@ -668,6 +668,11 @@ collector = "http://localhost:4318"  # a receiver on the host; needed where send
 
 [telemetry.attributes]
 "deployment.environment" = "prod"
+
+[clones]
+root = "~/.local/share/boomdrive/repositories"  # the folder of the host's clones
+refresh = true          # default: false; fetch each clone once an interval
+refresh_interval = "5m" # default: 5m; a minute at least
 ```
 
 | table | what it sets | a host needs it when |
@@ -682,6 +687,7 @@ collector = "http://localhost:4318"  # a receiver on the host; needed where send
 | [`[daemon]`](#daemon) | Whether the host's service manager keeps `sluice daemon` running, so no command starts sluice's host process. | A service manager keeps `sluice daemon` running for the user. |
 | [`[[caches]]`](#caches) | The caches every run on the host shares. | Its builds share a cache, a compile server's or the task runner's. |
 | [`[telemetry]`](#telemetry) | Whether sluice sends its telemetry, where, as what, which signals and how much of a failure. | It sends sluice's telemetry. |
+| [`[clones]`](#clones) | The folder of the host's clone of each repository, and whether sluice fetches each clone there once an interval. | Its people read the copies with no network, or want them fresh while no command fetches them. |
 
 ### Who writes it
 
@@ -1134,6 +1140,52 @@ The cache's `dir` need not name it.
 `MOON_CACHE_DIR` moves nothing of moon's. moon 2.6.1 reads no such
 variable: it sets it for the tasks it runs, naming the workspace's own
 cache.
+
+### `[clones]`
+
+The folder that holds the host's one clone of each repository, and
+whether sluice keeps those copies fresh while no command fetches them.
+sluice fetches a repository only when a command needs what its remote
+holds, such as a submission or a landing. A copy that no command fetched
+grows old: the overview's `copies` gives how old. A host whose people
+read the copies with no network, or want them fresh, turns on the
+refresh.
+
+```toml
+[clones]
+root = "~/.local/share/boomdrive/repositories"
+refresh = true
+refresh_interval = "5m"
+```
+
+| key | meaning |
+|---|---|
+| `root` | The folder of the host's clones, each a bare repository at `<root>/<owner>/<name>/<name>.git`: an absolute path, or `~` or a path under `~/`, read at the home. flume host's `[host] clones` takes the same value, so one value names both. The default is none. Any other value is refused, naming `[clones] root`. |
+| `refresh` | `true` to fetch each clone under `root` once in each `refresh_interval`. The default is `false`: sluice fetches no clone on a schedule. `true` with no `root` is refused, naming both keys. |
+| `refresh_interval` | How often the refresh fetches each clone, a duration such as `"5m"` or `"10m"`, a minute at least. The default is `"5m"`. A shorter one, or one that is no duration, is refused, naming `[clones] refresh_interval` and `1m`. |
+
+At the start of each interval, the refresh lists the clones under the
+root and spreads its fetches across the interval, so no two start
+together. With four clones and an interval of four minutes, it fetches
+one each minute. Each fetch is the one a command makes, of every branch
+and of sluice's state, through the one fetch each repository has. A
+command that asks while it runs, or within ten seconds of its start,
+gets its answer, and a refused fetch holds back the next for the wait
+after a refusal. The refresh passes over a clone that a command fetched
+within the interval, and fetches it in the next. A clone it can't open
+is said once in the host process's log, and the next clone is fetched
+on time. The refresh makes no clone, and passes over anything under the
+root that is no bare repository at that path.
+
+The refresh runs while sluice's host process runs, and keeps no host
+process running of its own: one that is no daemon still ends once it's
+idle. A host that turns the refresh on keeps
+[`sluice daemon`](/sluice/reference/commands/#sluice-daemon) running
+under its service manager, as [`[daemon]`](#daemon) says. The host
+process takes a change of `[clones]` up with nothing to restart, and
+counts the next interval from it. sluice's nix-darwin and NixOS modules
+write the table from `services.sluice.settings.clones`, each key unset
+unless the host sets it.
 
 ## Environment
 
