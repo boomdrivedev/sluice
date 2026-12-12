@@ -2165,9 +2165,11 @@ seconds of a call share it. Every other read shows each branch on the remote as 
 last ask fetched it, so a branch only another host moves is shown as of
 this host's last act. After the remote refuses an ask, it is asked again
 no sooner than 10 seconds after the refusal ended, then 20, then 40,
-then once a minute, until it answers. A repository that only a watch follows, and that no
-command of sluice's has changed on this host, is read by looks that take
-no pass.
+then once a minute, until it answers. A watch, a wait and a look take
+no pass, and fetch and push nothing: the reading each makes, at a
+watch's opening, at a wait's step and at its end, is a look, which runs
+no round. A repository that only a watch follows, and that no command of
+sluice's has changed on this host, is read by looks alone.
 
 The host process waits for the reading a change started for the bound a
 round's calls to a remote are tried for and a tick, about half a minute.
