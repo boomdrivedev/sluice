@@ -155,6 +155,11 @@ fn own_home(host: &str) -> String {
     format!("here@{host}")
 }
 
+/// The floor of a repository's fetcher: a fetch within it of the host's
+/// last call joins that call, and makes none
+/// (`a-host-fetches-only-for-an-act-even-under-load@c0d95988d7a2`).
+pub const FLOOR: Span = Span::seconds(10);
+
 #[derive(Default)]
 struct Inner {
     // the repository
@@ -186,7 +191,11 @@ struct Inner {
     fetched: BTreeMap<(String, String), Option<Rev>>,
     /// How many reads fetched a branch kept on a remote.
     fetches: usize,
-    /// When each host last asked the remote, on the world's clock.
+    /// How many of those fetches made a call, each ask within [`FLOOR`] of
+    /// the host's last call joining it, as a fetcher joins them.
+    calls: usize,
+    /// When each host's last call to the remote began, on the world's
+    /// clock.
     asked_at: BTreeMap<String, DateTime<Utc>>,
     /// How many times a branch's revision was read, fetched or as held.
     revision_reads: usize,
@@ -195,6 +204,9 @@ struct Inner {
     /// The words the remote refuses each host's reads of a branch with, by
     /// host and branch.
     refused_branch: BTreeMap<(String, String), String>,
+    /// The words the remote refuses each host's fetches of a branch and its
+    /// records with, by host and branch, its pushes taken.
+    refused_fetch: BTreeMap<(String, String), String>,
     /// The words the remote refuses each host's reads of a branch's records
     /// with, by host and branch: a read answers what is held, stale, and a
     /// write fails.
@@ -357,6 +369,11 @@ struct Inner {
     beats: BTreeMap<String, (u64, Vec<u8>)>,
     /// Each host's view of every other host's beats.
     seen_beats: BTreeMap<(String, String), (String, String)>,
+    /// Whether each host reads the hosts' beats as its last ask brought
+    /// them, rather than as they stand.
+    beats_by_ask: bool,
+    /// Each host's copy of every host's beats, as its last ask brought it.
+    fetched_beats: BTreeMap<String, BTreeMap<String, (u64, Vec<u8>)>>,
     /// Every run started on a pool, in order.
     launches: Vec<sluice_seams::Launch>,
     /// How the next start on a pool fails: `true` as a dispatch whose
@@ -788,6 +805,13 @@ impl World {
     /// How many reads fetched a branch kept on a remote.
     pub fn fetches(&self) -> usize {
         self.0.locked().fetches
+    }
+
+    /// How many calls to the remote the fetches made, where each one
+    /// within [`FLOOR`] of its host's last call joins it, as a repository's
+    /// one fetcher makes them, refused or answered.
+    pub fn calls(&self) -> usize {
+        self.0.locked().calls
     }
 
     /// How many times a branch's records were read afresh, as a round
@@ -1293,6 +1317,16 @@ impl World {
         self.0.locked().host_limit = Some(limit);
     }
 
+    /// From now, with `true`, each host reads the hosts' signs of life as
+    /// its last ask of the remote brought them, as a host whose branch's
+    /// records are on a remote reads them, its own beats as it wrote them;
+    /// a host that has asked nothing since reads them as they stand.
+    pub fn beats_by_ask(&self, by_ask: bool) {
+        let mut inner = self.0.locked();
+        inner.beats_by_ask = by_ask;
+        inner.fetched_beats.clear();
+    }
+
     /// From now, this world's host has no room for a run: its bound is 0,
     /// whatever another host's is, as a lead that leaves its branch's runs
     /// to other hosts has.
@@ -1361,6 +1395,19 @@ impl World {
         match said {
             Some(said) => inner.refused_branch.insert(key, said.into()),
             None => inner.refused_branch.remove(&key),
+        };
+    }
+
+    /// From now, `origin` refuses this host's fetches of `branch` and its
+    /// records with `said`, and takes its pushes: an ask is refused, the
+    /// branch and its records read as last fetched, stale, naming the
+    /// refusal, and a write is made; with `None`, it answers them again.
+    pub fn refuse_fetches(&self, branch: &str, said: Option<&str>) {
+        let mut inner = self.0.locked();
+        let key = (inner.host.clone(), branch.to_string());
+        match said {
+            Some(said) => inner.refused_fetch.insert(key, said.into()),
+            None => inner.refused_fetch.remove(&key),
         };
     }
 
@@ -1476,6 +1523,45 @@ impl World {
         let key = (inner.host.clone(), branch.to_string());
         let doc = inner.refusals.get(&key)?;
         Some(String::from_utf8(doc.clone()).expect("a refusal is JSON"))
+    }
+
+    /// A fetch of the remote by this world's host: counted, and a call
+    /// where its host's last call began [`FLOOR`] or more ago.
+    fn fetch(inner: &mut Inner) {
+        inner.fetches += 1;
+        let (host, now) = (inner.host.clone(), inner.now);
+        if inner
+            .asked_at
+            .get(&host)
+            .is_none_or(|at| now - *at >= FLOOR)
+        {
+            inner.calls += 1;
+            inner.asked_at.insert(host, now);
+        }
+    }
+
+    /// What an answered ask of the remote brings this world's host of the
+    /// hosts' beats, where it reads them by ask.
+    fn bring_beats(inner: &mut Inner) {
+        if inner.beats_by_ask {
+            let (host, beats) = (inner.host.clone(), inner.beats.clone());
+            inner.fetched_beats.insert(host, beats);
+        }
+    }
+
+    /// The refusal of this host's ask for `branch`: of its reads, or of its
+    /// records, which the same call fetches.
+    fn ask_refused(inner: &Inner, branch: &str) -> Option<anyhow::Error> {
+        let key = (inner.host.clone(), branch.to_string());
+        if let Some(said) = inner
+            .refused_branch
+            .get(&key)
+            .or_else(|| inner.refused_fetch.get(&key))
+        {
+            return Some(World::refused(format!("refs/heads/{branch}"), said));
+        }
+        let said = World::state_refused(inner, branch)?;
+        Some(World::refused(format!("refs/sluice/state/{branch}"), &said))
     }
 
     /// The refused read of `asked` from `origin` with `said`.
@@ -2716,14 +2802,19 @@ impl Branch for FakeBranch {
         let key = (inner.host.clone(), branch.to_string());
         let on_remote = inner.remote.contains_key(branch);
         if on_remote {
-            inner.fetches += 1;
+            World::fetch(&mut inner);
         }
-        if let Some(said) = inner.refused_branch.get(&key) {
+        if let Some(said) = inner
+            .refused_branch
+            .get(&key)
+            .or_else(|| inner.refused_fetch.get(&key))
+        {
             return Err(World::refused(format!("refs/heads/{branch}"), said));
         }
         let at = inner.refs.get(branch).cloned();
         if on_remote {
             inner.fetched.insert(key, at.clone());
+            World::bring_beats(&mut inner);
         }
         Ok(at)
     }
@@ -2731,18 +2822,16 @@ impl Branch for FakeBranch {
     /// An act's ask of the remote `branch` is on: one call, counted as a
     /// fetch, that brings every branch kept on a remote to this host as
     /// the remote holds it; a refusal of `branch`'s reads refuses it, as
-    /// [`FakeBranch::read`] is refused.
+    /// [`FakeBranch::read`] is refused, and so does a refusal of its
+    /// records, which the same call fetches.
     fn ask(&self, branch: &str) -> Result<()> {
         let mut inner = self.0 .0.locked();
         let on_remote = inner.remote.contains_key(branch);
         if on_remote {
-            inner.fetches += 1;
-            let (host, now) = (inner.host.clone(), inner.now);
-            inner.asked_at.insert(host, now);
+            World::fetch(&mut inner);
         }
-        let key = (inner.host.clone(), branch.to_string());
-        if let Some(said) = inner.refused_branch.get(&key) {
-            return Err(World::refused(format!("refs/heads/{branch}"), said));
+        if let Some(refused) = World::ask_refused(&inner, branch) {
+            return Err(refused);
         }
         if !on_remote {
             return Ok(());
@@ -2756,13 +2845,14 @@ impl Branch for FakeBranch {
         for (b, at) in on {
             inner.fetched.insert((host.clone(), b), at);
         }
+        World::bring_beats(&mut inner);
         Ok(())
     }
 
-    /// The ask of a round that waits on another host or system: one call
-    /// as [`FakeBranch::ask`] makes it, where this host's last ask is
-    /// `age` or more ago on the world's clock; otherwise none counted, and
-    /// a refusal of `branch`'s reads answers it.
+    /// The ask of a round that waits on another host or system: an ask
+    /// as [`FakeBranch::ask`] makes it, where this host's last call began
+    /// `age` or more ago on the world's clock; otherwise nothing is
+    /// counted, and a refusal of the ask answers it.
     fn ask_older(&self, branch: &str, age: std::time::Duration) -> Result<()> {
         {
             let inner = self.0 .0.locked();
@@ -2772,9 +2862,8 @@ impl Branch for FakeBranch {
                 .get(&inner.host)
                 .is_some_and(|at| inner.now - *at < age);
             if young && inner.remote.contains_key(branch) {
-                let key = (inner.host.clone(), branch.to_string());
-                return match inner.refused_branch.get(&key) {
-                    Some(said) => Err(World::refused(format!("refs/heads/{branch}"), said)),
+                return match World::ask_refused(&inner, branch) {
+                    Some(refused) => Err(refused),
                     None => Ok(()),
                 };
             }
@@ -4336,13 +4425,17 @@ impl State for FakeState {
     }
 
     fn beats(&self) -> Result<BTreeMap<String, (String, Vec<u8>)>> {
-        Ok(self
-            .0
-             .0
-            .locked()
-            .beats
-            .iter()
-            .map(|(h, (n, b))| (h.clone(), (n.to_string(), b.clone())))
+        let inner = self.0 .0.locked();
+        let mut beats = match inner.fetched_beats.get(&inner.host) {
+            Some(fetched) if inner.beats_by_ask => fetched.clone(),
+            _ => inner.beats.clone(),
+        };
+        if let Some(own) = inner.beats.get(&inner.host) {
+            beats.insert(inner.host.clone(), own.clone());
+        }
+        Ok(beats
+            .into_iter()
+            .map(|(h, (n, b))| (h, (n.to_string(), b)))
             .collect())
     }
 
@@ -4595,7 +4688,9 @@ impl State for FakeState {
 
     fn stale(&self, branch: &str) -> Option<ReadRefused> {
         let inner = self.0 .0.locked();
-        let said = World::state_refused(&inner, branch)?;
+        let key = (inner.host.clone(), branch.to_string());
+        let said = World::state_refused(&inner, branch)
+            .or_else(|| inner.refused_fetch.get(&key).cloned())?;
         Some(ReadRefused {
             remote: "origin".into(),
             asked: format!("refs/sluice/state/{branch}"),
