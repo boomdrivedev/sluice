@@ -5802,7 +5802,7 @@ fn ways_on(s: &Sluice<'_>, sub: &Submission, branch: &str) -> Result<Vec<String>
             let at = match (&mover, &sub.tested) {
                 (words::Mover::Agent(_), _) => None,
                 (_, Some(t)) => Some(t.on.clone()),
-                (_, None) => s.seams().branch.read(branch)?,
+                (_, None) => s.seams().branch.held(branch)?,
             };
             ways.push(words::conflict_way_on(mover, branch, at.as_ref()));
         }

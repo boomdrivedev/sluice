@@ -135,15 +135,14 @@ pub const READY_FD_VAR: &str = "SLUICE_READY_FD";
 /// its request and where it had got (`commands::PassedDoc`).
 pub const EXECS_FD_VAR: &str = "SLUICE_EXECS_FD";
 
-/// How often a repository with nothing in play has its remote asked, at most,
-/// by the host process's look or a pass of its task, a watched one's among
-/// them; a submit or another command that tells of a change, a watch's opening
-/// and a forecast's second ask have the next reading ask at once, and a
-/// repository with work in play is asked at every pass. It is also the minute's
-/// backstop: a reading of each idle repository at least this often, for a
+/// How often a repository with nothing in play is read, at most, by the host
+/// process's look, at once after a command tells of a change: the minute's
+/// backstop, a reading of each idle repository at least this often, for a
 /// change no event reported, the resident's one backstop
 /// (`residents-learn-of-change-from-events-and-poll-once-a-minute-as-a-backstop@93e1b76a8138`).
-pub const IDLE_ASK: Duration = weir_resident::wait::BACKSTOP;
+/// No reading asks a remote; only an act does
+/// (`a-remote-is-asked-once-a-tick-and-an-idle-one-once-a-minute@9a7d29380509`).
+pub const IDLE_READ: Duration = weir_resident::wait::BACKSTOP;
 
 /// The tick a reading is current within for a one-shot read.
 pub const READ_TICK: Duration = Duration::from_secs(3);
@@ -1402,13 +1401,12 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
                 Some(asks.clone()),
                 Some(claims.clone()),
             ),
-            Arc::new(move |r: &Path, asks: bool| {
+            Arc::new(move |r: &Path| {
                 index::in_play(
                     r,
                     looked_with.instance(),
                     &looked_holding,
                     &looked_storing,
-                    asks,
                     &looked_running,
                     Some(&looked_asking),
                 )
@@ -2016,7 +2014,7 @@ async fn serve(
     let mut children = hosting.children.count();
     let mut activity = hosting.tasks.activity();
     let mut room = hosting.room.subscribe();
-    let mut backstop = tokio::time::interval_at(Instant::now() + IDLE_ASK, IDLE_ASK);
+    let mut backstop = tokio::time::interval_at(Instant::now() + IDLE_READ, IDLE_READ);
     backstop.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     // The rows of the room last sent, and each repository's name as its
     // binding names it, read once.

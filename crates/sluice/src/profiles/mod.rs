@@ -9,6 +9,7 @@
 pub mod branches;
 pub mod checks;
 pub mod codebuild;
+pub mod fetches;
 pub mod git_read;
 pub mod github;
 pub mod local_files;

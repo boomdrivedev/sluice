@@ -236,17 +236,32 @@ pub fn head_place(head: &Rev) -> String {
 }
 
 impl Sluice<'_> {
-    /// One round of `branch`'s work.
+    /// One round of `branch`'s work that a person or an agent asked for,
+    /// as `sluice step` asks it ([`Sluice::asked_round`]).
     pub fn step(&self, branch: &str) -> Result<Step> {
-        Ok(self.round(branch)?.step)
+        Ok(self.asked_round(branch)?.step)
+    }
+
+    /// One round of `branch`'s work that a person or an agent asked for:
+    /// an act, which asks the branch's remote first whatever the round
+    /// finds to do, as every round that acts does
+    /// (`sluice-host-alone-fetches-and-only-when-an-act-asks@6356e2d574f7`).
+    pub fn asked_round(&self, branch: &str) -> Result<Round> {
+        self.round_of(branch, true)
     }
 
     /// One round of `branch`'s work, first releasing every session place
     /// on the host whose worktree no longer exists and every preview nobody
     /// can use, before the branch's lock is taken: each release takes the
     /// lock of its own place's branch. A sluice that releases them apart
-    /// ([`Sluice::releasing_apart`]) releases none of them here.
+    /// ([`Sluice::releasing_apart`]) releases none of them here. It asks the
+    /// branch's remote only where it acts ([`Sluice::acts`]).
     pub fn round(&self, branch: &str) -> Result<Round> {
+        self.round_of(branch, false)
+    }
+
+    /// [`Sluice::round`], asking the branch's remote first where `asked`.
+    fn round_of(&self, branch: &str, asked: bool) -> Result<Round> {
         // A round reads afresh, never as the host holds the branch since
         // another process's ask.
         if self.held {
@@ -270,7 +285,7 @@ impl Sluice<'_> {
             ),
         };
         let mut releases = Vec::new();
-        let step = self.step_locked(branch, &round, &mut releases)?;
+        let step = self.step_locked(branch, asked, &round, &mut releases)?;
         let held = match step {
             Step::Held => self.read_line(branch)?.doc.held,
             _ => None,
@@ -297,6 +312,7 @@ impl Sluice<'_> {
     fn step_locked(
         &self,
         branch: &str,
+        asked: bool,
         round: &tracing::Span,
         releases: &mut Vec<ReleaseOutcome>,
     ) -> Result<Step> {
@@ -304,7 +320,7 @@ impl Sluice<'_> {
             round.record("sluice.step", "busy");
             return Ok(Step::Busy);
         };
-        let stepped = self.step_held(branch, round, releases);
+        let stepped = self.step_held(branch, asked, round, releases);
         // What the round met of its pools' reads, once its own writes
         // are done.
         self.write_pool_lines(branch);
@@ -320,13 +336,22 @@ impl Sluice<'_> {
         stepped
     }
 
-    /// The round's work, under the branch's lock.
+    /// The round's work, under the branch's lock. A round that acts, or
+    /// that a person or an agent `asked` for, asks the branch's remote
+    /// first, and one the remote refuses fails as a read that could not be
+    /// made; every round reads the branch and its records as the host
+    /// holds them from then on
+    /// (`sluice-host-alone-fetches-and-only-when-an-act-asks@6356e2d574f7`).
     fn step_held(
         &self,
         branch: &str,
+        asked: bool,
         round: &tracing::Span,
         releases: &mut Vec<ReleaseOutcome>,
     ) -> Result<Step> {
+        if asked || self.acts(branch)? {
+            self.seams.branch.ask(branch)?;
+        }
         // Before the branch is read, what this host owes a move is carried,
         // wherever its home is not moving: the submissions it made left in
         // a remote home closed toward the hosts' own files come into its
@@ -398,6 +423,80 @@ impl Sluice<'_> {
         Ok(Step::Stepped)
     }
 
+    /// Whether a round of `branch` acts, read from its records and its
+    /// revision as this host holds them, and the progress of the runs this
+    /// host holds: it lands or settles a landing, a landing the forge
+    /// refused among them; it reads a verdict, one written, one whose runs
+    /// all ended, or one of a run of this host's that ended since; it forms
+    /// a combination of work queued that none holds; or, on records the
+    /// remote keeps, it waits on a run that another host holds or that none
+    /// of this host's systems may take, whose report or lapse comes from
+    /// the remote. Only such a round asks the branch's remote
+    /// (`a-remote-is-asked-once-a-tick-and-an-idle-one-once-a-minute@9a7d29380509`);
+    /// one that waits on its own runs, or for room, reads the refs of the
+    /// last ask.
+    pub fn acts(&self, branch: &str) -> Result<bool> {
+        let line = Line::load(branch, self.seams.state.read_held(branch)?)?;
+        if line.doc.landing.is_some() {
+            return Ok(true);
+        }
+        let candidates = &line.doc.candidates;
+        let judged = candidates.iter().any(|c| {
+            c.state.has_verdict()
+                || (c.state.under_test()
+                    && !c.runs.is_empty()
+                    && c.runs.iter().all(|r| r.state.done()))
+        });
+        if judged {
+            return Ok(true);
+        }
+        for r in candidates
+            .iter()
+            .filter(|c| c.state.under_test())
+            .flat_map(|c| c.runs.iter())
+            .filter(|r| !r.state.done())
+        {
+            let mine = match r.holder() {
+                Some(by) => by == self.peer.name,
+                None => r.state.held(),
+            };
+            let ended = match (&r.run, mine) {
+                (Some(run), true) => !matches!(self.seams.tests.progress(run)?, Progress::Running),
+                _ => false,
+            };
+            if ended {
+                return Ok(true);
+            }
+        }
+        let formed: BTreeSet<u64> = candidates
+            .iter()
+            .flat_map(|c| c.submissions.iter().copied())
+            .collect();
+        if line
+            .subs
+            .values()
+            .any(|s| s.state == State::Queued && !formed.contains(&s.id))
+        {
+            return Ok(true);
+        }
+        if !line.home.as_ref().is_some_and(|h| h.at != HERE) {
+            return Ok(false);
+        }
+        let home = match self.seams.branch.held(branch)? {
+            Some(tip) => self.home_system(&tip)?,
+            None => None,
+        };
+        Ok(candidates
+            .iter()
+            .filter(|c| c.state.under_test())
+            .flat_map(|c| c.runs.iter())
+            .filter(|r| !r.state.done())
+            .any(|r| match r.holder() {
+                Some(by) => by != self.peer.name,
+                None => !self.runs_system(r, home.as_deref()),
+            }))
+    }
+
     /// The instance `branch`'s records name as keeping it, as read, taking
     /// nothing; `None` where none does yet, or where its records are this
     /// host's own.
@@ -439,7 +538,7 @@ impl Sluice<'_> {
         if let Some(refused) = self.seams.state.stale(branch) {
             return Err(refused.into());
         }
-        let Some(tip) = self.seams.branch.read(branch)? else {
+        let Some(tip) = self.seams.branch.held(branch)? else {
             return Ok(true);
         };
         // The rules at the branch's revision are read before anything is
@@ -735,7 +834,11 @@ impl Sluice<'_> {
             sluice.outcome = "",
         );
         let _span = span.enter();
-        let found = self.seams.branch.read(branch)?;
+        // The landing's push is an act: the branch as its remote holds it
+        // now, asked within the floor, so a push leased on a revision the
+        // remote moved from is seldom made.
+        self.seams.branch.ask(branch)?;
+        let found = self.seams.branch.held(branch)?;
         let moved = match &found {
             // Moved by a step that stopped before recording it.
             Some(f) if *f == intent.to => Moved::Moved,
@@ -2057,7 +2160,7 @@ impl Sluice<'_> {
                 Written::Refused => Decided::Contended,
             });
         }
-        let Some(tip) = self.seams.branch.read(branch)? else {
+        let Some(tip) = self.seams.branch.held(branch)? else {
             bail!("{branch} does not exist");
         };
         // Records written before the revision a read must contain take the
@@ -2156,11 +2259,20 @@ impl Sluice<'_> {
             return Ok(Decided::Written(unmet, Parts::new()));
         }
 
-        // Heads submitted from other hosts, fetched to be formed here; and
-        // the heads of submissions out of the queue removed.
-        self.seams.state.fetch_heads(branch)?;
-        // A candidate another lead formed is fetched to be tested here.
-        self.seams.state.fetch_candidates(branch)?;
+        // Heads submitted from other hosts, fetched to be formed here, and a
+        // candidate another lead formed, to be tested here: an act's ask,
+        // made only where one is lacking here. The heads of submissions out
+        // of the queue are removed.
+        if self.lacks_any(
+            line.subs
+                .values()
+                .filter(|s| !s.state.is_out())
+                .map(|s| &s.head)
+                .chain(line.doc.candidates.iter().map(|c| &c.revision)),
+        )? {
+            self.seams.state.fetch_heads(branch)?;
+            self.seams.state.fetch_candidates(branch)?;
+        }
         let queued: BTreeSet<&Rev> = line
             .subs
             .values()
@@ -4559,7 +4671,7 @@ impl Sluice<'_> {
             let read = self
                 .seams
                 .branch
-                .read(&b)
+                .held(&b)
                 .and_then(|tip| tip.map(|tip| self.policy_at(&tip)).transpose());
             let Ok(Some(Some(policy))) = read else {
                 continue;
@@ -5041,6 +5153,16 @@ impl Sluice<'_> {
         }
     }
 
+    /// Whether this host lacks any of `revs`, so an act's ask must bring it.
+    fn lacks_any<'r>(&self, revs: impl Iterator<Item = &'r Rev>) -> Result<bool> {
+        for rev in revs {
+            if !self.seams.branch.holds(rev)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// What an instance that does not keep `branch` does for it: shows it
     /// is alive, releases the places it made that no claim of its own
     /// holds ([`Sluice::left_places`], as the lead does too), reports its
@@ -5054,7 +5176,7 @@ impl Sluice<'_> {
     /// the next goes on releasing. Only a failure to write the records
     /// stops its claims for the round.
     fn execute(&self, branch: &str, releases: &mut Vec<ReleaseOutcome>) -> Result<()> {
-        let Some(tip) = self.seams.branch.read(branch)? else {
+        let Some(tip) = self.seams.branch.held(branch)? else {
             return Ok(());
         };
         let Some(rules) = self.rules_at(branch, &tip)? else {
@@ -5187,10 +5309,19 @@ impl Sluice<'_> {
 
         // Claims, earliest first (`runs-are-claimed-earliest-first`), up to
         // this host's bound, of candidates fetched from the remote, whatever
-        // the releases above did.
+        // the releases above did: fetched only where one under test is
+        // lacking here.
         // Each claim holds its run's part of the host's bound first, and
         // none is made once the host holds none.
-        self.seams.state.fetch_candidates(branch)?;
+        if self.lacks_any(
+            line.doc
+                .candidates
+                .iter()
+                .filter(|c| c.state.under_test())
+                .map(|c| &c.revision),
+        )? {
+            self.seams.state.fetch_candidates(branch)?;
+        }
         let mut parts = Parts::new();
         while let Some(part) = self.seams.tests.hold(RunKind::Queue, branch)? {
             let mut part = Some(part);
@@ -5296,7 +5427,7 @@ impl Sluice<'_> {
     /// life, written in every round of its own, the lead's among them;
     /// nothing on a branch in its own files.
     fn alive_on(&self, branch: &str) -> Result<()> {
-        let Some(tip) = self.seams.branch.read(branch)? else {
+        let Some(tip) = self.seams.branch.held(branch)? else {
             return Ok(());
         };
         if !self.rules_at(branch, &tip)?.is_some_and(|r| r.signed) {

@@ -6,9 +6,8 @@
 //! Read from the records alone: it takes no lock, holds no decision and
 //! writes nothing. A branch's policy is read at its revision as the host
 //! holds it, and at the revision its records last saw only where the host
-//! holds none, never fetched but by the tick's one ask of its remote, so a
-//! reader that asks every second asks a remote no more than for its
-//! records.
+//! holds none, never fetched: only an act asks the remote, so a reader
+//! that asks every second asks a remote nothing.
 
 use std::cell::OnceCell;
 use std::collections::btree_map::Entry;
@@ -658,7 +657,8 @@ impl Sluice<'_> {
     /// with the refusal and hides no other
     /// (`a-branch-that-cannot-be-read-is-refused-alone`): only the records'
     /// own list fails it whole. Each branch's view names its revision as the
-    /// tick's ask found it, so a forecast can form from what a reader wrote.
+    /// last ask of its remote found it, so a forecast can form from what a
+    /// reader wrote.
     ///
     /// The order is read from `from`'s policy at the revision its view
     /// reads its policy at, and at `from`'s own revision only where it has
@@ -690,10 +690,10 @@ impl Sluice<'_> {
     /// revision its records last saw: what `sluice status` and a waiting
     /// command show of its combinations.
     ///
-    /// The records as the host holds them since the tick's ask, with no
-    /// fetch, and, where that ask was refused, its words; and the branch's
-    /// revision as the host holds it, none where that ask was refused, so a
-    /// forecast can form from what a reader wrote.
+    /// The records as the host holds them since the last ask of their
+    /// remote, with no fetch, and, where that ask was refused, its words;
+    /// and the branch's revision as the host holds it, none where that ask
+    /// was refused, so a forecast can form from what a reader wrote.
     ///
     /// Its policy at the branch's revision as this host holds it, whether
     /// or not that ask was refused, and at the revision its records last
@@ -785,7 +785,7 @@ pub struct HostView {
 impl Sluice<'_> {
     /// Every host serving a remote, by its last sign of life. A reader:
     /// what this host has observed of each beat is read, never written.
-    /// After a tick's ask, the signs of life it fetched.
+    /// The signs of life the last ask of each remote fetched.
     pub fn hosts(&self) -> Result<Vec<HostView>> {
         let now = self.now();
         let mut out = Vec::new();

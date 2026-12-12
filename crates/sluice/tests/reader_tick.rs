@@ -80,8 +80,7 @@ fn a_held_landing_is_pushed_once_a_minute() {
             sluice::host_process::pass::Kept::handed(Default::default(), Default::default());
         let mut pass = || {
             let released = sluice::host_process::pass::release(&s, None, None);
-            sluice::host_process::pass::pass(&s, &host, &(), &clock, false, &mut kept, &released)
-                .unwrap()
+            sluice::host_process::pass::pass(&s, &host, &(), &clock, &mut kept, &released).unwrap()
         };
         // Its combination's checkout released first, each round that releases
         // it in play: two minutes of passes.
@@ -147,8 +146,7 @@ fn an_idle_pass_reads_no_branchs_view() {
     let mut kept = sluice::host_process::pass::Kept::handed(Default::default(), Default::default());
     let mut pass = || {
         let released = sluice::host_process::pass::release(&s, None, None);
-        sluice::host_process::pass::pass(&s, &host, &(), &f.clock, false, &mut kept, &released)
-            .unwrap()
+        sluice::host_process::pass::pass(&s, &host, &(), &f.clock, &mut kept, &released).unwrap()
     };
     for _ in 0..20 {
         if !pass().in_play {
@@ -237,7 +235,7 @@ fn a_branch_whose_records_cannot_be_read_is_refused_alone() {
     for _ in 0..20 {
         let released = sluice::host_process::pass::release(&s, None, None);
         let report =
-            sluice::host_process::pass::pass(&s, &host, &(), &f.clock, false, &mut kept, &released)
+            sluice::host_process::pass::pass(&s, &host, &(), &f.clock, &mut kept, &released)
                 .unwrap();
         assert_eq!(
             report.failed.keys().collect::<Vec<_>>(),

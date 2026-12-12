@@ -378,6 +378,15 @@ impl Branch for Branches {
         }
     }
 
+    /// The remote the branch is on asked, for an act; a branch in the
+    /// host's own refs needs no asking.
+    fn ask(&self, branch: &str) -> Result<()> {
+        match self.route(branch)? {
+            Some(p) => p.ask(),
+            None => Ok(()),
+        }
+    }
+
     fn held(&self, branch: &str) -> Result<Option<Rev>> {
         match self.route(branch)? {
             Some(p) => p.held(branch),

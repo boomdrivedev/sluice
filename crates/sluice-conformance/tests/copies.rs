@@ -127,6 +127,9 @@ fn a_held_branchs_copy_is_left_until_the_operator_accepts() {
     let (h, made, landing) = landed_once();
     assert_eq!(h.w().copy_of(BRANCH), Some(landing.clone()));
     h.branch_at(BRANCH, &made);
+    // The next act asks the remote, and its round reads what it brought
+    // (`sluice-host-alone-fetches-and-only-when-an-act-asks@6356e2d574f7`).
+    h.sluice().seams().branch.ask(BRANCH).unwrap();
     assert_eq!(h.step(), Step::Held);
     assert_eq!(h.w().copy_of(BRANCH), Some(landing.clone()));
     assert_eq!(h.w().levels(), 1, "only the landing's own levelling");
@@ -231,6 +234,9 @@ fn a_led_hosts_copy_follows_the_leads_landings() {
     assert_eq!(h.w().copy_of(BRANCH), Some(landing.clone()));
     h.w().be_host("b");
     assert_eq!(h.w().copy_of(BRANCH), Some(made.clone()));
+    // b's next act asks the remote, which brings the lead's landing
+    // (`sluice-host-alone-fetches-and-only-when-an-act-asks@6356e2d574f7`).
+    h.sluice().seams().branch.ask(BRANCH).unwrap();
     h.w().fail_levels(1, LOCK);
     assert_eq!(on(&h, "b").step(BRANCH).unwrap(), Step::Led);
     assert_eq!(h.w().copy_of(BRANCH), Some(made.clone()));

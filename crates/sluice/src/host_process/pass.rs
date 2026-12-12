@@ -1,9 +1,11 @@
 //! A pass of one repository: what `sluice run` ran each tick, moved whole
-//! into the host process. The remote's one ask, what the release apart from
-//! the passes freed of the abandoned checkouts and unusable previews, the
+//! into the host process. What the release apart from the passes freed of
+//! the abandoned checkouts and unusable previews, the
 //! intake, a round of each branch in play, each branch it could not read
 //! passed by with its words, and whether the repository has sluice. A
-//! step's round and a pass's are one round.
+//! step's round and a pass's are one round. A pass asks no remote: a round
+//! of it asks only where it acts
+//! (`sluice-host-alone-fetches-and-only-when-an-act-asks@6356e2d574f7`).
 //!
 //! The release runs apart from the pass ([`release`]), so a long release
 //! holds no round, and `sluice host` shows its sign of life on a clock of
@@ -90,7 +92,8 @@ pub struct Report {
     pub held: bool,
     /// The reader found the repository has no sluice.
     pub no_sluice: bool,
-    /// The words a remote refused the pass's one ask with, where one did.
+    /// The words a remote refused the last ask with, while the refusal
+    /// stands.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refused: Option<String>,
     /// Its number among the repository's passes whose reports `sluice
@@ -118,10 +121,10 @@ impl Report {
     }
 }
 
-/// One pass of the repository `s` and `host` bind. It asks each remote
-/// that keeps branches' records where `asks`, and otherwise reads them as
-/// the binding's last ask fetched them, which a binding that has asked
-/// nothing must not do. It tells first what the release apart from the
+/// One pass of the repository `s` and `host` bind. It reads each remote
+/// that keeps branches' records as the last ask of it fetched them, and
+/// asks none: a round of it asks the branch's remote only where it acts.
+/// It tells first what the release apart from the
 /// passes freed since the last, `released`. A branch whose read or round
 /// fails is passed by with its words, and the pass goes on to every
 /// other (`a-branch-that-cannot-be-read-is-refused-alone`).
@@ -131,7 +134,6 @@ pub fn pass(
     host: &dyn exec::Host,
     pulls: &dyn PullRequests,
     clock: &dyn Clock,
-    asks: bool,
     kept: &mut Kept,
     released: &Released,
 ) -> Result<Report> {
@@ -142,16 +144,6 @@ pub fn pass(
     s.next_pass();
     host.next_pass();
     let seams = s.seams();
-    // Each remote that keeps branches' records asked once, first, where
-    // the pass asks; a refusal is its branches' alone, read as last
-    // fetched. Where nothing is in play, it asks once a minute at most, and
-    // reads them as last fetched between.
-    if asks {
-        if let Err(e) = seams.state.refresh() {
-            telemetry::warn(&format!("sluice: warning: {e:#}"));
-            report.refused = Some(format!("{e:#}"));
-        }
-    }
     // What the release apart from the passes freed, whether or not a branch
     // has a queue, said first.
     let mut freed: Vec<u8> = Vec::new();
@@ -403,7 +395,7 @@ pub fn in_play(s: &Sluice<'_>, asks: Option<(&super::asks::Asks, &std::path::Pat
 /// How often a branch whose one work is a held landing has its round: a
 /// minute, the pace of a repository with nothing in
 /// play (`rounds-alone-push-a-held-landing-once-a-minute-at-most`).
-pub const HELD_EVERY: std::time::Duration = super::IDLE_ASK;
+pub const HELD_EVERY: std::time::Duration = super::IDLE_READ;
 
 /// Whether any branch of the repository holds a landing the forge
 /// refused (`a-landing-the-forge-refused-is-held-with-its-words-for-its-submitters`),
@@ -433,7 +425,8 @@ pub fn push_held(s: &Sluice<'_>) {
 }
 
 /// `sluice step`'s round of `branch`, as the host process runs it between
-/// its passes: the remote's one ask, its intake as today, then the round,
+/// its passes: its intake as today, then the round, which a person or an
+/// agent asked for, so it asks the branch's remote first,
 /// then what the round sent back of a pull request shown where it stepped,
 /// as a pass's are, so a step reads each signer's runs as a pass does,
 /// answered as the document `sluice step --json` prints, with what the
@@ -446,20 +439,16 @@ pub fn step(
     branch: &str,
 ) -> Result<serde_json::Value> {
     let mut said: Vec<u8> = Vec::new();
-    // Each remote that keeps branches' records asked once, first, its
-    // signers' runs among it, as a pass asks it; a refusal is said, and the
-    // round reads the remote as last fetched.
-    let refused = s.seams().state.refresh().err().map(|e| format!("{e:#}"));
     // Each cause its intake met, which the step prints on stderr,
     // every step.
-    let mut warnings: Vec<String> = refused.into_iter().collect();
+    let mut warnings: Vec<String> = Vec::new();
     warnings.extend(
         crate::intake(pulls, s, clock, branch, false, &mut said)
             .causes
             .iter()
             .map(|c| c.line(branch)),
     );
-    let round = s.round(branch)?;
+    let round = s.asked_round(branch)?;
     if round.step == Step::Stepped {
         for c in &crate::settle(pulls, s, clock, branch).causes {
             let line = c.line(branch);
