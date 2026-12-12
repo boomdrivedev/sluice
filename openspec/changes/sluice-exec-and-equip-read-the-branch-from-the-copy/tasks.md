@@ -27,4 +27,4 @@
 
 ## 5. The spec
 
-- [ ] 5.1 The change's delta specs pass the repository's check of open changes: it validates strictly, and it archives into a scratch copy of the specs, each spec it writes passing `openspec validate --strict`. Proved by `moon run root:changes`, which names no failure of `sluice-exec-and-equip-read-the-branch-from-the-copy`.
+- [x] 5.1 The change's delta specs pass the repository's check of open changes: it validates strictly, and it archives into a scratch copy of the specs, each spec it writes passing `openspec validate --strict`. Proved by `moon run root:changes`, which names no failure of `sluice-exec-and-equip-read-the-branch-from-the-copy`.
