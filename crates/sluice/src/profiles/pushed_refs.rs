@@ -264,10 +264,16 @@ impl PushedRefs {
     }
 
     /// The refusal an ask now gets with no call, as [`PushedRefs::refusal`]
-    /// gives it, while the wait after it stands.
+    /// gives it, while the wait after it stands; or else, while the
+    /// remote's host is held, the hold's refusal, as [`PushedRefs::ask`]
+    /// gets it.
     pub fn holds_back(&self) -> Option<ReadRefused> {
         let common = self.local.common_dir().ok()?;
-        let refused = super::fetches::of(&common, &self.remote).holds_back()?;
+        let held = self.held_under().ok().flatten();
+        let on = held
+            .as_ref()
+            .map(|(host, holds)| super::fetches::OnHost { host, holds });
+        let refused = super::fetches::of(&common, &self.remote).holds_back(on)?;
         Some(refused.read(&self.remote, ASKED_NAMED))
     }
 
@@ -2971,6 +2977,42 @@ mod tests {
             assert_eq!(r.asked, head.as_str(), "it names the head it read");
             assert_eq!(way.made_to(&b_at, "fetch"), 0, "no fetch of o/b was made");
             assert_eq!(way.made_to(&b_at, "ls-remote"), 0);
+        })
+    }
+
+    /// `sluice-host-alone-fetches-and-only-when-an-act-asks@34b95f7bcec1`,
+    /// item 4: once GitHub refuses `o/a`'s rate, `o/b`'s remote holds an
+    /// ask back with the hold's refusal, as `o/b`'s ask would get it, so the
+    /// cloud's asks of `o/b`'s previews wait out the hold; before it, `o/b`
+    /// held nothing back.
+    #[test]
+    fn a_hold_of_the_remote_host_holds_asks_back() {
+        crate::in_kit(|kit, programs| {
+            let (way, [(a_at, _, _, a), (b_at, _, _, b)]) =
+                on_github(&kit, &programs, "holds", Policy::command().recording());
+            assert!(b.holds_back().is_none(), "no hold yet");
+            let rate = "fatal: unable to access 'https://github.com/o/a/': \
+                        The requested URL returned error: 429";
+            way.refuse(&a_at, rate);
+            assert!(a.ask().is_err());
+            assert_eq!(a.holds_back().map(|r| r.said), Some(rate.to_string()));
+
+            let r = b.holds_back().expect("o/b held back by github.com's hold");
+            assert_eq!(r.said, rate, "in the remote's words");
+            assert!(
+                r.note
+                    .as_deref()
+                    .unwrap_or_default()
+                    .contains("github.com is held"),
+                "{r:?}"
+            );
+            let asked = b.ask().unwrap_err();
+            assert_eq!(
+                sluice_seams::read_refused(&asked).map(|a| (&a.said, &a.note)),
+                Some((&r.said, &r.note)),
+                "as o/b's ask gets it"
+            );
+            assert_eq!(way.made_to(&b_at, "fetch"), 0, "no fetch of o/b was made");
         })
     }
 

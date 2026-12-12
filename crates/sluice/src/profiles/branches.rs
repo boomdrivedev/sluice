@@ -191,8 +191,9 @@ impl Branches {
     }
 
     /// The refusal an act's ask of one of the repository's remotes now
-    /// gets with no call, while the wait after it stands
-    /// ([`PushedRefs::holds_back`]); none where an ask of each now reaches
+    /// gets with no call, while the wait after it stands or a hold of the
+    /// remote's host does ([`PushedRefs::holds_back`]); none where an ask
+    /// of each now reaches
     /// it, or joins a call under way.
     pub fn holds_back(&self) -> Option<sluice_seams::ReadRefused> {
         self.local

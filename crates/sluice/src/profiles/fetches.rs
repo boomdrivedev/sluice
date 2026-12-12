@@ -468,15 +468,21 @@ impl Fetcher {
         self.calls.locked().last.as_ref()?.refused.clone()
     }
 
-    /// The refusal an ask gets now with no call: the last call's, while
-    /// the wait after it stands and no call is under way. None where an
-    /// ask now makes a call, joins one, or gets an answered call's answer.
-    pub(crate) fn holds_back(&self) -> Option<Refusal> {
+    /// The refusal an ask gets now with no call, as [`Fetcher::ask`] gives
+    /// it, told the remote host as an ask is, `on`: the last call's, while
+    /// the wait after it stands and no call is under way, or else the hold
+    /// of the remote host while it stands. None where an ask now makes a
+    /// call, joins one, or gets an answered call's answer.
+    pub(crate) fn holds_back(&self, on: Option<OnHost<'_>>) -> Option<Refusal> {
         let calls = self.calls.locked();
         if calls.flying {
             return None;
         }
-        self.standing(&calls)?.refused.clone()
+        if let Some(last) = self.standing(&calls) {
+            return last.refused.clone();
+        }
+        let hold = on.and_then(|on| on.holds.held(on.host))?;
+        Some(Refusal::Read(hold.refusal(&self.remote, ASKED_NAMED)))
     }
 
     /// The last call, where an ask now gets its answer with no call: it
@@ -1015,12 +1021,12 @@ mod tests {
                 (read.remote.as_str(), read.said.as_str()),
                 ("origin", words)
             );
-            assert_eq!(f.holds_back(), f.refusal(), "within the wait");
+            assert_eq!(f.holds_back(None), f.refusal(), "within the wait");
             tokio::time::advance(FLOOR).await;
-            assert_eq!(f.holds_back(), None, "the wait passed");
+            assert_eq!(f.holds_back(None), None, "the wait passed");
             assert!(f.refusal().is_some(), "it stands until a call is answered");
             f.ask(None, || Ok(())).unwrap();
-            assert_eq!((f.refusal(), f.holds_back()), (None, None));
+            assert_eq!((f.refusal(), f.holds_back(None)), (None, None));
         });
     }
 
