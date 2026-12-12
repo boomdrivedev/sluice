@@ -2,7 +2,7 @@
 
 ## 1. The head is read from the refs alone
 
-- [ ] 1.1 In `crates/sluice/src/profiles/git_read.rs`, `seen` takes the head as the id that `HEAD`, or the branch it names, holds, with gix's `Head::id`, and no longer peels it with `head_id`, so reading a worktree opens no object; a branch whose file holds no commit id still fails the read (design, decision 2). Proved by `cargo test -p sluice --lib a_read_error_ends_no_follow`.
+- [x] 1.1 In `crates/sluice/src/profiles/git_read.rs`, `seen` takes the head as the id that `HEAD`, or the branch it names, holds, with gix's `Head::id`, and no longer peels it with `head_id`, so reading a worktree opens no object; a branch whose file holds no commit id still fails the read (design, decision 2). Proved by `cargo test -p sluice --lib a_read_error_ends_no_follow`.
 
 ## 2. A follow keeps its counts
 

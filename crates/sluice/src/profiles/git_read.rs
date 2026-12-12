@@ -47,7 +47,8 @@ pub struct Seen {
     pub top: Option<PathBuf>,
     /// The branch `HEAD` names, short; `None` for a detached head.
     pub branch: Option<String>,
-    /// The commit `HEAD` holds; `None` where its branch has no commit.
+    /// The commit `HEAD`, or the branch it names, holds, read from the refs
+    /// with no object opened; `None` where its branch has no commit.
     pub head: Option<String>,
 }
 
@@ -66,11 +67,12 @@ pub fn seen(repo: &gix::Repository, folder: &Path) -> Result<Seen> {
         .map(real)
         .filter(|top| folder.starts_with(top))
         .filter(|_| !folder.starts_with(&git_dir) && !folder.starts_with(&common));
-    let branch = repo
-        .head_name()
-        .context("reading HEAD")?
-        .map(|name| name.shorten().to_string());
-    let head = repo.head_id().ok().map(|id| id.detach().to_string());
+    // The head as `HEAD`, or the branch it names, holds it, unpeeled, so
+    // reading a worktree opens no object: a branch and a detached `HEAD`
+    // name a commit.
+    let read = repo.head().context("reading HEAD")?;
+    let branch = read.referent_name().map(|name| name.shorten().to_string());
+    let head = read.id().map(|id| id.detach().to_string());
     Ok(Seen {
         common,
         top,
