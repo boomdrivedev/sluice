@@ -520,6 +520,7 @@ where its `.prototools` is.
 ```console
 $ sluice equip main
 equipping /home/me/wt/unit-a for main at c41e8f2
+read main at c41e8f2 from this host's copy: origin as fetched at 2026-12-12T09:58:02Z
 toolchain: passed
 proto install: passed
 moon --version: passed
@@ -532,7 +533,11 @@ follow it, indented: sluice's reason, `exited 1` here, then what the
 step printed. Under the `command` runner with no toolchain, it says
 there is nothing to equip.
 
-It reads the policy at the branch's current revision. `--at <revision>`
+It reads the policy at the branch's current revision as this host last
+fetched the branch, and fetches nothing. For a branch on a remote, the
+line after `equipping` says which revision it read from this host's copy
+of the remote and how old the copy is, as [`sluice exec`](#sluice-exec)
+says it. `--at <revision>`
 reads the policy at that revision instead, whether or not its
 `[branches]` tables name the branch. The revision need not be one the
 branch has landed, so a worktree made from another revision is equipped
@@ -542,20 +547,26 @@ as its own policy says.
 
 ```console
 $ sluice equip main --at 2eb676c --json
-{"branch":"main","revision":"2eb676c8e45d…","steps":[{"step":"toolchain","passed":true,"words":""},{"step":"proto install","passed":true,"words":""},{"step":"moon --version","passed":true,"words":"moon 2.6.1"},{"step":"moon setup","passed":true,"words":""}]}
+{"branch":"main","copy":null,"revision":"2eb676c8e45d…","steps":[{"step":"toolchain","passed":true,"words":""},{"step":"proto install","passed":true,"words":""},{"step":"moon --version","passed":true,"words":"moon 2.6.1"},{"step":"moon setup","passed":true,"words":""}]}
 ```
 
 `steps` lists each step as it ran: its name, whether it passed, and its
 words, what it printed, its output then its error stream. The
 toolchain's words are its error stream alone, since its output is the
 environment. `revision` names in full the revision whose policy was
-read.
+read. `copy` gives this host's copy of the branch's remote that it read,
+as `sluice exec`'s `copy` does. It is null for a branch in this host's
+own refs, and under `--at`, which reads nothing of the branch.
 
 It exits `0` when every step passed, or when there was none, and `1`
 when one failed. It refuses, runs nothing and exits `2` for a branch it
 can't read, a revision that is no commit here or holds no
 `.config/sluice.toml`, and a folder in no worktree. Without `--at`, it
-refuses a branch whose policy names no `[branches]` table for it. Under
+refuses a branch whose policy names no `[branches]` table for it. It
+refuses a branch on a remote that this host's copy holds none of, as
+`sluice exec` refuses it, with nothing fetched: `refused: this host's
+copy of origin holds no bolt/x: origin as fetched at
+2026-12-12T09:58:02Z`. Under
 `--json` a refusal is the error document, with no `steps`.
 
 It holds nothing: no ports, no record of the worktree and no part of
