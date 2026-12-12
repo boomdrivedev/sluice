@@ -207,6 +207,7 @@ fn land(stores: &Arc<Stores>, drive: &str) -> u64 {
                 driver: &fakes.driver,
                 state: &recorded,
                 deliveries: &fakes.deliveries,
+                approvals: &fakes.approvals,
             },
             &fakes.clock,
         )

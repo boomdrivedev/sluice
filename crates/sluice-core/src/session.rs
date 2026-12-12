@@ -917,6 +917,7 @@ mod tests {
             driver: &f.driver,
             state: &f.state,
             deliveries: &f.deliveries,
+            approvals: &f.approvals,
         };
         let freed = Sluice::new(seams, &Noon).release_abandoned().unwrap();
         let freed: Vec<_> = freed
@@ -953,6 +954,7 @@ mod tests {
             driver: &f.driver,
             state: &f.state,
             deliveries: &f.deliveries,
+            approvals: &f.approvals,
         };
         let s = Sluice::new(seams, &Noon).releasing_apart();
         let round = s.round("main").unwrap();
@@ -1013,6 +1015,7 @@ mod tests {
                 driver: &f.driver,
                 state: &f.state,
                 deliveries: &f.deliveries,
+                approvals: &f.approvals,
             };
             let s = Sluice::new(seams, &Noon);
             // A fail, then a pass, of one key, both recorded.

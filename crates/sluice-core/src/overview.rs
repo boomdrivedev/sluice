@@ -1648,6 +1648,7 @@ mod tests {
                 driver: &f.driver,
                 state: &f.state,
                 deliveries: &f.deliveries,
+                approvals: &f.approvals,
             },
             &Noon,
         );

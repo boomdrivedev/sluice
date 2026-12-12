@@ -493,6 +493,23 @@ impl Harness {
         self.as_peer(peer)
     }
 
+    /// `approver` approves `head`, a full commit id, in the `local`
+    /// drive's store, an approval the host reads verified.
+    pub fn approve(&self, head: &str, approver: &str) {
+        self.approve_in("local", head, approver);
+    }
+
+    /// `approver` approves `head` in `drive`'s store.
+    pub fn approve_in(&self, drive: &str, head: &str, approver: &str) {
+        self.f.approvals.approve(drive, head, approver);
+    }
+
+    /// Each read of the approvals fails from now with `why`, or, with
+    /// `None`, reads again.
+    pub fn unread(&self, why: Option<&str>) {
+        self.f.approvals.unread(why);
+    }
+
     /// Each line the host said on its log, in order.
     pub fn said(&self) -> Vec<String> {
         self.f.world.said()

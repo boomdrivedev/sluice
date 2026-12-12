@@ -579,6 +579,7 @@ impl Fakes {
             driver: &self.driver,
             state: &self.state,
             deliveries: &self.deliveries,
+            approvals: &self.approvals,
         }
     }
 }

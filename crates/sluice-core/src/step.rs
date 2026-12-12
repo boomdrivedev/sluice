@@ -6556,6 +6556,7 @@ mod tests {
             driver: &f.driver,
             state: &f.state,
             deliveries: &f.deliveries,
+            approvals: &f.approvals,
         };
         Sluice::new(seams, &Noon)
     }
@@ -7097,6 +7098,7 @@ mod tests {
             driver: &f.driver,
             state: &f.state,
             deliveries: &f.deliveries,
+            approvals: &f.approvals,
         };
         let s = Sluice::new(seams, &clock);
         let one = submit(&s, "unit/a");
@@ -7128,6 +7130,7 @@ mod tests {
             driver: &f.driver,
             state: &f.state,
             deliveries: &f.deliveries,
+            approvals: &f.approvals,
         }
     }
 
@@ -7401,6 +7404,7 @@ mod tests {
             driver: &f.driver,
             state: &f.state,
             deliveries: &f.deliveries,
+            approvals: &f.approvals,
         };
         let s = Sluice::new(seams, &clock).as_peer(crate::Peer {
             systems: Some(vec!["linux-x64".into()]),
