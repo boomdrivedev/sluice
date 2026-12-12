@@ -2,7 +2,8 @@
 
 Lets a host keep its copies of every repository fresh for a person who
 reads them with no network: the host's settings name the root of its
-clones, and turn on a refresh of each clone under it at an interval
+clones, and turn on the refresh of the copies, a fetch of each clone
+under it at an interval
 (`sluice-host-alone-fetches-and-only-when-an-act-asks@8b34f363a28c`,
 items 1 and 5).
 
@@ -40,16 +41,16 @@ A clone under the root SHALL be a bare repository at
 and `refs` folders, as flume host finds the host's clone of
 `<owner>/<name>`. A folder or file under the root that is no such clone
 SHALL be passed over, and nothing under the root SHALL be made, moved or
-removed by the refresh.
+removed by the refresh of the copies.
 
 #### Scenario: A plain folder beside a clone
 
 - **WHEN** the root holds a bare repository at `acme/atlas/atlas.git`, a
   plain folder at `acme/other/other.git`, and a file at `acme/notes`
 - **THEN** the clones under the root are `acme/atlas` alone, and the
-  root holds the same entries after a refresh
+  root holds the same entries after the refresh of the copies
   (`the_clones_under_the_root_are_its_bare_repositories` in
-  `crates/sluice/src/host_process/refresh.rs`)
+  `crates/sluice/src/host_process/clones.rs`)
 
 ### Requirement: The refresh of the copies is off unless the host turns it on
 
@@ -66,7 +67,7 @@ host SHALL fetch no clone on a schedule. `refresh = true` with no
   act
 - **THEN** no clone's remote is asked
   (`with_the_refresh_off_no_clone_is_fetched` in
-  `crates/sluice/src/host_process/refresh.rs`)
+  `crates/sluice/src/host_process/clones.rs`)
 
 #### Scenario: A refresh with no root
 
@@ -91,9 +92,9 @@ naming the key and the least it takes.
   (`an_interval_under_a_minute_is_refused` in
   `crates/sluice/src/instance.rs`)
 
-### Requirement: A refresh fetches as an act's ask does
+### Requirement: The refresh of the copies fetches as an act's ask does
 
-Each fetch of the refresh SHALL be the fetch an act's ask makes of the
+Each fetch of the refresh of the copies SHALL be the fetch an act's ask makes of the
 clone's remote: one call for its branches and sluice's records, through
 the repository's one fetcher. An ask within the floor SHALL join it, a
 refusal's wait SHALL hold it back, and the age of the copy SHALL move
@@ -102,34 +103,35 @@ refusal shown in the overview's `copies`.
 
 #### Scenario: The remote refuses the refresh
 
-- **WHEN** the refresh is on and a clone's `origin` refuses the
-  refresh's fetch
+- **WHEN** the refresh of the copies is on and a clone's `origin`
+  refuses its fetch
 - **THEN** the copy reads as last fetched, `sluice overview --json` in
   the clone gives `origin`'s copy with the remote's words as `refused`,
   and an act that asks within the wait gets that refusal with no call
   (`a_refused_refresh_holds_back_the_clone_as_an_act_does` in
-  `crates/sluice/src/host_process/refresh.rs`)
+  `crates/sluice/src/host_process/clones.rs`)
 
 #### Scenario: The age of the copy moves
 
-- **WHEN** the refresh fetches a clone's `origin` and the remote answers
+- **WHEN** the refresh of the copies fetches a clone's `origin` and the
+  remote answers
 - **THEN** `sluice overview --json` in the clone gives `origin`'s copy
-  with `began` the refresh's start
+  with `began` that fetch's start
   (`a_refresh_moves_the_age_of_the_copy` in
-  `crates/sluice/src/host_process/refresh.rs`)
+  `crates/sluice/src/host_process/clones.rs`)
 
-### Requirement: A change of the refresh is taken up between passes
+### Requirement: A change of the refresh of the copies is taken up between passes
 
 sluice host SHALL take up a change of `[clones]` as it takes up every
 change of the host's settings, with nothing restarted by hand: the root,
-the refresh and its interval count from the change.
+the refresh of the copies and its interval count from the change.
 
 #### Scenario: The refresh turned on
 
-- **WHEN** sluice host runs with the refresh off, and the host's file is
+- **WHEN** sluice host runs with the refresh of the copies off, and the host's file is
   changed to hold `[clones] root` with one clone under it and
   `refresh = true`
 - **THEN** within one interval of the change, the clone's remote is
   asked once
   (`the_refresh_turned_on_is_taken_up` in
-  `crates/sluice/src/host_process/refresh.rs`)
+  `crates/sluice/src/host_process/clones.rs`)

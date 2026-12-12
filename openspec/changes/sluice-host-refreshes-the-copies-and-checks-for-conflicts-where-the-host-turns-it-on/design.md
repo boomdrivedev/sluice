@@ -18,6 +18,13 @@ What stands on the bolt this change is cut from:
 - `PushedRefs::open_as(path, remote, identity, retry policy, programs)`
   opens a repository's remote with no sluice policy of its own, so a
   clone that sluice serves no branch of can be asked through it.
+  `profiles::forge_app` gives sluice's identity on GitHub from the
+  host's settings, which a binding of the queue and `sluice refresh`
+  reach each remote as.
+- `sluice refresh` is an act: `crate::refresh` asks each remote of the
+  repository, or a branch's, through its one fetcher, over the
+  repository's branches bound for it, and `host_process/refresh.rs`
+  answers it on sluice host's socket.
 - The host's settings are `Instance` (`crates/sluice/src/instance.rs`),
   read from `ConfigForm`, which refuses an unknown field. The host process
   takes a change of the file up between passes (`host_settings.rs`), and
@@ -38,11 +45,8 @@ What stands on the bolt this change is cut from:
   (`flume-hosts-clone-is-the-hosts-one-clone-of-a-repository@687b55780d3a`;
   flume's `crates/flume/src/host/clones.rs`).
 
-Sibling changes on the same bolt edit `fetches.rs` and the count's
-filter: `sluice-host-fetches-only-for-the-acts-it-names` and
-`sluice-host-bounds-its-fetches-across-the-whole-host`. This change uses
-only what the bolt holds already: the fetcher's `ask`, and the age kept
-in `sluice-fetched`.
+This change uses only what the bolt holds already: the fetcher's `ask`,
+the age kept in `sluice-fetched`, and `forge_app`.
 
 ## Goals / Non-Goals
 
@@ -109,9 +113,16 @@ to change later, and it is proposed to Boom as a claim (task 1.4).
 *Alternative.* The floor, 10 seconds, as the least: a refresh of thirty
 clones would then start three fetches a second.
 
-### D3. The refresh: one timer, its clones spread across the interval
+### D3. The refresh of the copies: one timer, its clones spread across the interval
 
-A task on the host process's edge holds the refresh's timer. At the
+A task on the host process's edge holds the timer of the refresh of the
+copies, in `host_process/clones.rs`, named for the `[clones]` it
+follows. `host_process/refresh.rs` answers `sluice refresh`, an act; the
+two share the fetcher, which owns every fetch, and `forge_app`, which
+owns sluice's identity, and nothing else. `sluice refresh` binds the
+repository's branches, while most clones under the root are of
+repositories sluice serves no branch of, so the refresh of the copies
+opens each remote alone. At the
 start of each interval it lists the clones under the root, each bare
 repository at `<root>/<owner>/<name>/<name>.git` as flume's
 `clone_of` finds one, sorted by `<owner>/<name>`. With `n` clones and
@@ -125,7 +136,8 @@ For each remote the clone's config names, it reads the copy's age with
 within the interval: one other than the fetch its own last ask left,
 which began one interval before. Otherwise it opens the remote with
 `PushedRefs::open_as`, reaching it as sluice's identity on that forge
-where the host has one, as a round reaches it, and calls `ask`. So the
+where the host has one (`forge_app`), as a round reaches it, and calls
+`ask`. So the
 floor, the wait after a refusal, the hold of the remote host and the
 bound on fetches at one time hold for it, and the copy's age moves.
 
@@ -225,12 +237,19 @@ sibling change also adds names, the later one to land keeps both sets.
 
 ### D8. `reader-tick`'s rule of acts
 
-`reader-tick`'s "sluice host asks a remote only for an act" stays as
-the sibling change `sluice-host-fetches-only-for-the-acts-it-names`
-words it, and this change adds its own requirements beside it, each
-where the host's settings turn it on, as item 5 has it. Two changes on
-one bolt that replace one requirement would each write over the other
-at archive.
+`reader-tick`'s "sluice host asks a remote only for an act" names the
+acts, a refresh among them, and no ask on a schedule. This change
+modifies it to name the refresh of the copies and the early check as
+the only asks of a remote on a schedule, each where the host's settings
+turn it on, as the decision's "no host fetches on a schedule, unless its
+settings turn on the refresh of the copies" has it, and adds a
+requirement for each. The acts stay as the bolt words them. The
+change's specs say "the refresh of the copies" wherever a bare
+"refresh" would read as `sluice refresh`.
+
+*Alternative.* The rule left as it stands, with the two requirements
+beside it: the spec would then say both that only an act asks a remote
+and that two timers ask it.
 
 ## Risks / Trade-offs
 

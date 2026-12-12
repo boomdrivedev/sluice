@@ -38,14 +38,14 @@ setting yet, and its module writes neither.
 - An interval is a duration of one minute or more. Each setting is off
   unless the host sets it, and a change of it is taken up between
   passes, as every setting of the host is.
-- The refresh and the check run while sluice host runs. A host that
+- The refresh of the copies and the check run while sluice host runs. A host that
   turns either on keeps `sluice daemon` running under its service
   manager, as `the-service-manager-starts-each-resident@9df5246047d7`
   has each resident run.
 - sluice's module for nix-darwin and NixOS declares `clones` and
   `conflicts` with their keys, and writes them into the host's file.
 - The count of the calls to a remote (`cli:count`) runs the tests of the
-  refresh and the check.
+  refresh of the copies and the check, beside those of `sluice refresh`.
 
 ## Capabilities
 
@@ -61,9 +61,11 @@ setting yet, and its module writes neither.
 
 - `host-settings-module`: the module declares `clones` and `conflicts`,
   their file holds them, and sluice reads them as written.
-- `reader-tick`: the refresh and the early check are the only asks of a
-  remote on a schedule, each only where the host turns it on, and the
-  count of calls under load takes their tests.
+- `reader-tick`: "sluice host asks a remote only for an act" names the
+  refresh of the copies and the early check as the only asks of a remote
+  on a schedule, each only where the host turns it on, beside the acts,
+  a refresh among them; and the count of calls under load takes their
+  tests.
 
 ## Out of scope
 
@@ -77,8 +79,9 @@ setting yet, and its module writes neither.
 - The pack and the prune of each clone under the root, which item 1
   gives sluice host: no change carries it yet.
 - The fence of the modules that run git's remote calls: change
-  `sluices-gate-fences-its-git-remote-calls`. The refresh's fetch is the
-  fetcher's, in the module that already makes an act's fetch.
+  `sluices-gate-fences-its-git-remote-calls`. Each fetch of the refresh
+  of the copies is the fetcher's, in the module that already makes an
+  act's fetch.
 - The floor as a setting of the host: no change carries it yet.
 - `sluice exec` saying a worktree's `base_check` at its start: change
   `sluice-exec-and-equip-read-the-branch-from-the-copy` reworks exec's
@@ -88,8 +91,9 @@ setting yet, and its module writes neither.
 
 - `crates/sluice/src/instance.rs`: `[clones]` and `[conflicts]` read,
   with their refusals.
-- `crates/sluice/src/host_process/`: the refresh's and the check's
-  timers.
+- `crates/sluice/src/host_process/clones.rs`, `conflicts.rs`: the timers
+  of the refresh of the copies and of the check. `host_process/refresh.rs`,
+  which answers `sluice refresh`, stays as it is.
 - `crates/sluice/src/profiles/fetches.rs`, `pushed_refs.rs`: a fetch of
   a clone under the root that sluice serves no branch of.
 - `crates/sluice-seams/src/lib.rs`, `crates/sluice/src/profiles/places.rs`,
