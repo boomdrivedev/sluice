@@ -139,7 +139,14 @@ every repository on the host and never pushed:
   host/lock            held by sluice's host process for as long as it runs
   host/start.lock      held by a command starting the host process, and by
                        the process as it decides to end or hands over
-  host/version         the host process's version, pid and when it started
+  host/version         the host process's version, empty where its package
+                       names none, the revision and the build it was made
+                       from, its pid and when it started
+  host/newest          the newest sluice that has run as the host process,
+                       and its executable: a sluice older than it starts no
+                       host process. A host process raises it and never
+                       lowers it; one of no version writes it, naming no
+                       version, only where it is absent or does not read
   host/log             what the host process says: its passes, the branches
                        it passed by, its warnings; the process before's kept
                        as host/log.1

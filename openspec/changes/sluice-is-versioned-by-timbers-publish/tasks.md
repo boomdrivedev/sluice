@@ -145,7 +145,7 @@ are in brackets.
   bolt/sluice-is-released-by-timbers-publish -- cargo test -p sluice
   --features tools --test end_to_end
   a_sluice_of_no_version_uses_a_versioned_host_process_as_it_is`.
-- [ ] 3.6 Change the site's pages:
+- [x] 3.6 Change the site's pages:
   - `site/src/content/docs/reference/commands.md`: what `--version`
     prints; where a sluice finds its version; `sluice hand-over` and the
     start refusal for a sluice of no version.

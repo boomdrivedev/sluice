@@ -162,7 +162,7 @@ Your steps hold the credential you give them, never one of sluice's:
 - **A secret of the repository's**, `${{ secrets.NAME }}`, allowed to
   write your store's cache and nothing else.
 - **For a store on GitHub's registry**, the job's own token, given
-  `packages: write` on the line directly after `contents: read` in the
+  `packages: write` directly below `contents: read` in the
   run job's `permissions`:
 
   ```yaml
@@ -188,7 +188,7 @@ release's workflow. A step you added after the step that runs
 it between the lines first. A line between them that would reach past
 the run job's steps, such as `environment:` at the job's own
 indentation, is refused, by `sluice init actions` with `--force` or not
-and by `sluice forge check`, which names the line.
+and by `sluice forge check`, which names that line of the workflow.
 
 ### Pull requests
 
@@ -429,7 +429,8 @@ existed would be written over: move it between the lines first. A line
 between them that would reach past the `post_build` commands, such as
 `artifacts:` at the buildspec's top level, is refused, by
 `sluice init codebuild` with `--force` or not and by
-`sluice pool check`, which names the run project and the line.
+`sluice pool check`, which names the run project and that line of the
+buildspec.
 
 ### What it costs
 
