@@ -398,7 +398,7 @@ are in brackets.
 
   Check: `sluice exec bolt/sluice-is-released-by-timbers-publish -- moon
   run root:format`.
-- [ ] 9.3 Write `check-release.sh` again as decision 19 has it. It holds
+- [x] 9.3 Write `check-release.sh` again as decision 19 has it. It holds
   the tree to each requirement of `releases` and fails one line
   `release: <what>` per finding:
   - the component's outputs, tasks and paths against `cli`'s tasks;
