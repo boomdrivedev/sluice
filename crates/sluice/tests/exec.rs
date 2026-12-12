@@ -230,16 +230,12 @@ fn exec_forms_no_forecast_on_work_this_host_lacks() {
     assert_eq!(code, LANDED, "{}", String::from_utf8_lossy(&out));
 
     f.world.lack(&theirs, true);
-    let fetched = (f.world.fetches(), f.world.state_fetches());
+    let fetched = f.world.fetches();
     let (code, out) = exec_on(&f, &host, &rounds(), "main", &["--json"]);
     assert_eq!(code, LANDED, "{out}");
     assert_eq!(json(&out)["forecast"], serde_json::Value::Null, "{out}");
     assert_eq!(f.world.requests().len(), 1, "the checks ran");
-    assert_eq!(
-        (f.world.fetches(), f.world.state_fetches()),
-        fetched,
-        "nothing is fetched"
-    );
+    assert_eq!(f.world.fetches(), fetched, "nothing is fetched");
 
     f.world.lack(&theirs, false);
     let (code, out) = exec_on(&f, &host, &rounds(), "main", &[]);
@@ -248,11 +244,7 @@ fn exec_forms_no_forecast_on_work_this_host_lacks() {
         out.contains("would conflict: a/lib with #1 (agent-b, unit/b)\n"),
         "{out}"
     );
-    assert_eq!(
-        (f.world.fetches(), f.world.state_fetches()),
-        fetched,
-        "nothing is fetched"
-    );
+    assert_eq!(f.world.fetches(), fetched, "nothing is fetched");
 }
 
 /// `sluice-host-alone-fetches-and-only-when-an-act-asks@34b95f7bcec1`,

@@ -534,7 +534,7 @@ impl Sluice<'_> {
         let branch = &session.from.worktree;
         // A name that is no branch, as a pull request's `pull/<n>`, reads
         // none.
-        let Some(at) = self.seams.branch.read(branch)? else {
+        let Some(at) = self.seams.branch.fetch(branch)? else {
             return Ok(own);
         };
         let Some(rules) = self.rules_at(branch, &at)? else {
@@ -704,7 +704,7 @@ impl Sluice<'_> {
                 refused.push((h.name().to_string(), r.clone()));
             }
         };
-        let tip = self.seams.branch.read(&req.branch)?;
+        let tip = self.seams.branch.fetch(&req.branch)?;
         match &tip {
             None => whole(SubmitRefusal::NoBranch),
             Some(tip) if self.rules_at(&req.branch, tip)?.is_none() => {
@@ -852,7 +852,7 @@ impl Sluice<'_> {
         if branch == target {
             return Ok(Err(SubmitRefusal::ToItself));
         }
-        let Some(at) = self.seams.branch.read(branch)? else {
+        let Some(at) = self.seams.branch.fetch(branch)? else {
             return Ok(Err(SubmitRefusal::NoHead(branch.into())));
         };
         if self.rules_at(branch, &at)?.is_none() {
@@ -1076,8 +1076,7 @@ impl Sluice<'_> {
             if !fetch {
                 return Err(crate::Unheld::Work(branch.into()).into());
             }
-            self.seams.state.fetch_heads(branch)?;
-            self.seams.state.fetch_candidates(branch)?;
+            self.seams.state.fetch_work(branch)?;
         }
         self.forecast_on(&queue, head, own, after)
     }
@@ -2178,12 +2177,12 @@ mod tests {
     }
 
     impl Branch for Host {
-        fn read(&self, branch: &str) -> Result<Option<Rev>> {
-            Ok((branch == BRANCH).then(|| Rev::new("tip")))
+        fn fetch(&self, branch: &str) -> Result<Option<Rev>> {
+            Branch::held(self, branch)
         }
 
         fn held(&self, branch: &str) -> Result<Option<Rev>> {
-            Branch::read(self, branch)
+            Ok((branch == BRANCH).then(|| Rev::new("tip")))
         }
 
         fn copy(&self, _: &str) -> Result<HostCopy> {
@@ -2234,10 +2233,6 @@ mod tests {
 
         fn wait_lock<'a>(&'a self, _: &str) -> Result<Box<dyn Guard + 'a>> {
             Ok(Box::new(Held))
-        }
-
-        fn refresh(&self) -> Result<()> {
-            Ok(())
         }
 
         fn read_held(&self, branch: &str) -> Result<Snapshot> {

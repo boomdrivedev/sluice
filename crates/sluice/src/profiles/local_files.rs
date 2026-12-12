@@ -526,11 +526,6 @@ impl State for LocalFiles {
         Ok(read)
     }
 
-    /// The host's own files: nothing to ask.
-    fn refresh(&self) -> Result<()> {
-        Ok(())
-    }
-
     /// The host's own files are the records: as [`LocalFiles::read`].
     fn read_held(&self, branch: &str) -> Result<Snapshot> {
         self.read(branch)

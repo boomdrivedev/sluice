@@ -41,8 +41,8 @@ use sluice_core::records::{
     parse_lines, to_line, HomeDoc, ResultKind, ResultLine, HOME_FILE, RESULT_SCHEMA,
 };
 use sluice_seams::{
-    read_refused, Changes, Enforced, Guard, ReadRefused, ResultAsk, Rev, RunLogs, Snapshot, State,
-    TaskProgress, Written, FINISHED, KEPT_LOGS, RUN_LOG,
+    Changes, Enforced, Guard, ReadRefused, ResultAsk, Rev, RunLogs, Snapshot, State, TaskProgress,
+    Written, FINISHED, KEPT_LOGS, RUN_LOG,
 };
 
 use super::local_files::LocalFiles;
@@ -975,11 +975,6 @@ impl State for RemoteRefs {
         Ok(())
     }
 
-    /// An act's ask of the remote, which brings every submitted head.
-    fn fetch_heads(&self, _branch: &str) -> Result<()> {
-        self.pushed.ask()
-    }
-
     /// A host's sign of life, `refs/sluice/hosts/<host>`, rewritten by that
     /// host alone, one write at a time.
     fn beat(&self, host: &str, beat: &[u8]) -> Result<()> {
@@ -1058,9 +1053,9 @@ impl State for RemoteRefs {
         self.delete_if_present(&format!("refs/sluice/combinations/{branch}/{id}"))
     }
 
-    /// An act's ask of the remote, which brings every combination open
-    /// to claims.
-    fn fetch_candidates(&self, branch: &str) -> Result<()> {
+    /// An act's ask of the remote, which brings every submitted head and
+    /// every combination open to claims.
+    fn fetch_work(&self, branch: &str) -> Result<()> {
         state_ref(branch)?;
         self.pushed.ask()
     }
@@ -1155,15 +1150,6 @@ impl State for RemoteRefs {
 
     fn read(&self, branch: &str) -> Result<Snapshot> {
         Ok(snapshot(self.read_remote(branch)?))
-    }
-
-    /// An act's ask of the remote, a refusal read as every branch on it
-    /// stale.
-    fn refresh(&self) -> Result<()> {
-        match self.pushed.ask() {
-            Err(e) if read_refused(&e).is_none() => Err(e),
-            _ => Ok(()),
-        }
     }
 
     fn read_held(&self, branch: &str) -> Result<Snapshot> {
@@ -1870,7 +1856,7 @@ mod tests {
                 (fake.clone(), fake)
             );
             let own = host(&world, &b, None);
-            own.refresh().unwrap();
+            own.fetch_work("main").unwrap();
             assert_eq!(
                 own.write("main", 1, put(&[("branch.json", "{\"b\":1}\n")]))
                     .unwrap(),
@@ -1904,7 +1890,7 @@ mod tests {
                     Written::Written(1)
                 );
             }
-            hb.refresh().unwrap();
+            hb.fetch_work("main").unwrap();
             let seen = hb.read("main").unwrap();
             assert_eq!(seen.version, 1);
             assert_eq!(seen.files["branch.json"], b"{}\n");
@@ -1942,7 +1928,7 @@ mod tests {
                     .unwrap(),
                 Written::Written(1)
             );
-            ha.refresh().unwrap();
+            ha.fetch_work("main").unwrap();
             let round = ha.lock("main").unwrap().unwrap();
             assert_eq!(ha.read("main").unwrap().version, 1);
             assert_eq!(
@@ -1970,7 +1956,7 @@ mod tests {
             assert_eq!(own.version, 3);
             assert_eq!(own.files["branch.json"], b"{\"a\":2}\n");
             drop(round);
-            hb.refresh().unwrap();
+            hb.fetch_work("main").unwrap();
             assert_eq!(
                 hb.write("main", 3, put(&[("branch.json", "{\"b\":2}\n")]))
                     .unwrap(),
@@ -1979,7 +1965,7 @@ mod tests {
             let _next = ha.lock("main").unwrap().unwrap();
             assert_eq!(ha.read("main").unwrap().version, 3, "as last asked");
             super::super::fetches::floor_passes();
-            ha.refresh().unwrap();
+            ha.fetch_work("main").unwrap();
             assert_eq!(ha.read("main").unwrap().version, 4, "the next ask");
         })
     }
@@ -2024,7 +2010,7 @@ mod tests {
             let mut c = put(&[(".finished/5.json", delivered)]);
             c.append.insert("log.jsonl".into(), b"delivered\n".to_vec());
             assert_eq!(ha.write("bolt/x", 1, c).unwrap(), Written::Written(2));
-            hb.refresh().unwrap();
+            hb.fetch_work("main").unwrap();
             for h in [&ha, &hb] {
                 assert_eq!(
                     h.read_finished("bolt/x", "5.json").unwrap().unwrap(),
@@ -2055,18 +2041,17 @@ mod tests {
                 let _g = h.lock("main").unwrap().unwrap();
                 h.write("main", 0, put(&[("branch.json", "{}\n")])).unwrap();
             }
-            h.refresh().unwrap();
+            h.fetch_work("main").unwrap();
             assert_eq!(h.read("main").unwrap().version, 1);
             assert_eq!(h.stale("main"), None);
             let aside = world.origin.path().with_extension("aside");
             std::fs::rename(world.origin.path(), &aside).unwrap();
             super::super::fetches::floor_passes();
-            let refreshed = h.refresh();
+            let asked = h.fetch_work("main");
             let last = h.read("main").map(|s| s.version);
             let stale = h.stale("main");
-            let others = [h.fetch_heads("main"), h.fetch_candidates("main")];
+            let again = h.fetch_work("main");
             std::fs::rename(&aside, world.origin.path()).unwrap();
-            refreshed.unwrap();
             assert_eq!(last.unwrap(), 1, "the state last fetched");
             let stale = stale.expect("a stale read");
             assert_eq!(stale.remote, "origin");
@@ -2077,14 +2062,14 @@ mod tests {
                     .contains("does not appear to be a git repository"),
                 "{stale:?}"
             );
-            for e in others {
+            for (e, said) in [(asked, "the ask's refusal"), (again, "the wait's refusal")] {
                 let e = e.unwrap_err();
                 let refused = read_refused(&e).expect("a refused read");
-                assert_eq!(refused, &stale, "the wait's refusal");
+                assert_eq!(refused, &stale, "{said}");
             }
             assert_eq!(h.read("main").unwrap().version, 1);
             super::super::fetches::floor_passes();
-            h.refresh().unwrap();
+            h.fetch_work("main").unwrap();
             assert_eq!(h.stale("main"), None);
         })
     }
@@ -2158,7 +2143,7 @@ mod tests {
                 .record_results(&lines(&[ran("a:test", Outcome::Pass)]))
                 .unwrap();
             let h = host(&world, &b, None);
-            h.refresh().unwrap();
+            h.fetch_work("main").unwrap();
             let read = |signers: &BTreeMap<String, SignerKey>| -> Vec<String> {
                 parse_lines::<ResultLine>(&h.results_with(signers).unwrap())
                     .unwrap()
@@ -2198,7 +2183,7 @@ mod tests {
             ))
             .unwrap();
             let reader = host(&world, &a, None);
-            reader.refresh().unwrap();
+            reader.fetch_work("main").unwrap();
             let signers = BTreeMap::from([("sessions".into(), both)]);
             let mut tasks: Vec<String> =
                 parse_lines::<ResultLine>(&reader.results_with(&signers).unwrap())
@@ -2351,7 +2336,7 @@ mod tests {
             assert!(!holds(&head) && !holds(&combination));
 
             let fetches = world.remotes.made("fetch");
-            ha.refresh().unwrap();
+            ha.fetch_work("main").unwrap();
             assert_eq!(world.remotes.made("fetch"), fetches + 1, "one fetch");
             let read = ha.read_held("main").unwrap();
             assert_eq!(read.version, 1);
@@ -2380,7 +2365,7 @@ mod tests {
                 .unwrap()
                 .delete_ref("refs/heads/main")
                 .unwrap();
-            h.refresh().unwrap();
+            h.fetch_work("main").unwrap();
             let read = h.read_held("main").unwrap();
             assert_eq!(read.version, 1);
             assert_eq!(read.files["branch.json"], b"{}\n");
@@ -2402,16 +2387,19 @@ mod tests {
                 let _g = h.lock("main").unwrap().unwrap();
                 h.write("main", 0, put(&[("branch.json", "{}\n")])).unwrap();
             }
-            h.refresh().unwrap();
+            h.fetch_work("main").unwrap();
             assert_eq!(h.read_held("main").unwrap().version, 1);
             let tracked = ref_at(&a, "refs/remotes/origin/main");
             let aside = world.origin.path().with_extension("aside");
             std::fs::rename(world.origin.path(), &aside).unwrap();
             super::super::fetches::floor_passes();
-            let refreshed = h.refresh();
+            let asked = h.fetch_work("main");
             let read = h.read_held("main").unwrap();
             std::fs::rename(&aside, world.origin.path()).unwrap();
-            refreshed.unwrap();
+            assert!(
+                read_refused(&asked.unwrap_err()).is_some(),
+                "the ask refused"
+            );
             assert_eq!(read.version, 1, "the records last fetched");
             let stale = h.stale("main").expect("a stale read");
             assert_eq!(stale.remote, "origin");
@@ -2443,7 +2431,7 @@ mod tests {
             h.allocate_id("main").unwrap();
             h.raise_ids_past(7).unwrap();
             h.publish_head("main", &head).unwrap();
-            h.fetch_heads("main").unwrap();
+            h.fetch_work("main").unwrap();
             h.unpublish_head("main", &head).unwrap();
             h.publish_candidate("main", "c1", &head).unwrap();
             h.unpublish_candidate("main", "c1").unwrap();
@@ -2497,9 +2485,9 @@ mod tests {
             let main = world.on_origin("refs/heads/main").unwrap();
             world.origin.set_ref("refs/sluice/intake/main", &main);
             let pushes = world.remotes.made("push");
-            h.refresh().unwrap();
+            h.fetch_work("main").unwrap();
             h.read("main").unwrap();
-            sluice_seams::Branch::read(&world.pushed(&a), "main").unwrap();
+            sluice_seams::Branch::fetch(&world.pushed(&a), "main").unwrap();
             let fetched = LocalRefs::open(a.path())
                 .unwrap()
                 .refs_under("refs/sluice-fetched/origin/intake/")
@@ -2524,7 +2512,7 @@ mod tests {
             let (world, a, _b) = two_hosts(&kit, "rr-late-branch");
             let h = host(&world, &a, None);
             let reads = world.pushed(&a);
-            h.refresh().unwrap();
+            h.fetch_work("main").unwrap();
             let main = world.on_origin("refs/heads/main").unwrap();
             let late = world.origin.commit(&[&main], &[("late.txt", "late\n")]);
             world.origin.set_ref("refs/heads/bolt/late", &late);
@@ -2533,7 +2521,7 @@ mod tests {
                 None
             );
             super::super::fetches::floor_passes();
-            h.refresh().unwrap();
+            h.fetch_work("main").unwrap();
             let fetches = world.remotes.made("fetch");
             assert_eq!(
                 sluice_seams::Branch::held(&reads, "bolt/late").unwrap(),

@@ -276,6 +276,13 @@ let
   # (`tools-at-their-pinned-versions`).
   nextestVersion = "0.9.143";
 
+  # The code rules that clippy cannot limit to a path, root:fence's
+  # (`the-gates-use-cargo-deny-ast-grep-and-gitleaks`): nixpkgs' build,
+  # pinned by devenv.lock and asserted to be this version, so every host
+  # that runs the gate reads the rules alike
+  # (`tools-at-their-pinned-versions`).
+  astGrepVersion = "0.45.1";
+
   # The linter of the CloudFormation template `sluice init codebuild`
   # writes, which treefmt.nix runs over its source as actionlint runs over
   # the workflows': nixpkgs' build, pinned by devenv.lock and asserted to be
@@ -372,6 +379,10 @@ in
     (
       assert pkgs.cargo-nextest.version == nextestVersion;
       pkgs.cargo-nextest
+    )
+    (
+      assert pkgs.ast-grep.version == astGrepVersion;
+      pkgs.ast-grep
     )
   ];
 

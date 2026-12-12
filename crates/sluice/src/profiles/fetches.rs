@@ -162,11 +162,28 @@ struct Last {
 }
 
 /// How a call was refused: the remote's refusal, or a failure of sluice's
-/// own in its words.
-#[derive(Clone)]
-enum Refusal {
+/// own, which keeps its words.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Refusal {
     Read(ReadRefused),
     Other(String),
+}
+
+impl Refusal {
+    /// The refusal as a read of `remote`, asking `asked`, that could not be
+    /// made: the remote's own as the remote said it, and a failure of
+    /// sluice's own in its own words.
+    pub(crate) fn read(self, remote: &str, asked: &str) -> ReadRefused {
+        match self {
+            Refusal::Read(r) => r,
+            Refusal::Other(said) => ReadRefused {
+                remote: remote.into(),
+                asked: asked.into(),
+                said,
+                note: None,
+            },
+        }
+    }
 }
 
 impl Last {
@@ -181,7 +198,7 @@ impl Last {
 }
 
 impl Fetcher {
-    fn new(floor: Duration) -> Fetcher {
+    pub(crate) fn new(floor: Duration) -> Fetcher {
         Fetcher {
             floor,
             calls: Mutex::default(),
@@ -266,14 +283,8 @@ impl Fetcher {
             }
             return calls.last.as_ref().map_or(Ok(()), Last::answer);
         }
-        if let Some(last) = &calls.last {
-            let wait = match last.refused {
-                None => self.floor,
-                Some(_) => self.wait(calls.refused),
-            };
-            if Instant::now().saturating_duration_since(last.began) < wait {
-                return last.answer();
-            }
+        if let Some(last) = self.standing(&calls) {
+            return last.answer();
         }
         calls.flying = true;
         drop(calls);
@@ -292,14 +303,32 @@ impl Fetcher {
         ran
     }
 
-    /// The refusal that stands: the last call's, where the remote refused
-    /// it.
-    pub(crate) fn refusal(&self) -> Option<ReadRefused> {
+    /// The refusal that stands: the last call's, where it was refused,
+    /// the remote's or sluice's own, until a call is answered.
+    pub(crate) fn refusal(&self) -> Option<Refusal> {
+        self.calls.locked().last.as_ref()?.refused.clone()
+    }
+
+    /// The refusal an ask gets now with no call: the last call's, while
+    /// the wait after it stands and no call is under way. None where an
+    /// ask now makes a call, joins one, or gets an answered call's answer.
+    pub(crate) fn holds_back(&self) -> Option<Refusal> {
         let calls = self.calls.locked();
-        match calls.last.as_ref()?.refused.as_ref()? {
-            Refusal::Read(r) => Some(r.clone()),
-            Refusal::Other(_) => None,
+        if calls.flying {
+            return None;
         }
+        self.standing(&calls)?.refused.clone()
+    }
+
+    /// The last call, where an ask now gets its answer with no call: it
+    /// began within the floor, or within the wait after its refusal.
+    fn standing<'a>(&self, calls: &'a Calls) -> Option<&'a Last> {
+        let last = calls.last.as_ref()?;
+        let wait = match last.refused {
+            None => self.floor,
+            Some(_) => self.wait(calls.refused),
+        };
+        (Instant::now().saturating_duration_since(last.began) < wait).then_some(last)
     }
 
     /// How long the remote goes unasked after `refused` calls refused in
@@ -419,6 +448,31 @@ mod tests {
             tokio::time::advance(FLOOR).await;
             assert!(f.ask(refusing).is_err());
             assert_eq!(made.load(Ordering::SeqCst), calls + 1, "one floor again");
+        });
+    }
+
+    /// A refusal of sluice's own, no remote's, stands in its own words as
+    /// the remote's does, and holds an ask back for the wait after it;
+    /// once the wait passes, an ask is held back no more, though the
+    /// refusal stands until a call is answered.
+    #[test]
+    fn a_refusal_of_sluices_own_keeps_its_words() {
+        weir_resident::kit::run(crate::kit_setup(), |_kit| async move {
+            let f = Fetcher::new(FLOOR);
+            let words = "locking the fetch failed: busy";
+            assert!(f.ask(|| Err(anyhow!("{words}"))).is_err());
+            assert_eq!(f.refusal(), Some(Refusal::Other(words.into())));
+            let read = f.refusal().unwrap().read("origin", "every branch");
+            assert_eq!(
+                (read.remote.as_str(), read.said.as_str()),
+                ("origin", words)
+            );
+            assert_eq!(f.holds_back(), f.refusal(), "within the wait");
+            tokio::time::advance(FLOOR).await;
+            assert_eq!(f.holds_back(), None, "the wait passed");
+            assert!(f.refusal().is_some(), "it stands until a call is answered");
+            f.ask(|| Ok(())).unwrap();
+            assert_eq!((f.refusal(), f.holds_back()), (None, None));
         });
     }
 
