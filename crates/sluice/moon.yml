@@ -29,6 +29,18 @@ tasks:
     inputs: ['/tests/leaks.sh', '/crates/sluice/**/*', '/crates/sluice-seams/**/*', '/crates/sluice-core/**/*', '/crates/sluice-store/**/*', '/schema/**/*', '/crates/sluice-fakes/**/*', '/crates/sluice-forge/**/*', '/crates/sluice-forge-fake/**/*', '/plugins/sluice/skills/**/*', '/e2e/check.sh', '/nix/tests/files/**/*', '/nix/modules/options.nix', '/Cargo.toml', '/Cargo.lock', '/.config/nextest.toml', '/devenv.nix', '/devenv.lock']
     tags: [cargo-test, check-fast]
     options: {runFromWorkspaceRoot: true}
+  # The count of a repository's calls to its remote, on tokio's paused
+  # clock: none in ten minutes under load with no act, one for the acts
+  # within a floor, and the waits after refusals in a row
+  # (`a-host-fetches-only-for-an-act-even-under-load@c0d95988d7a2`). Every
+  # branch's gate runs it, tagged check-static, so each landing does: the
+  # one cargo test the gate runs. Its filter names each of its tests.
+  count:
+    script: "sh tests/leaks.sh cargo nextest run -p sluice --lib -E 'test(/::(under_load_a_repository_asks_its_remote_only_for_an_act|reads_call_no_remote|acts_within_a_floor_make_one_call|refusals_in_a_row_double_the_wait_to_a_minute|an_ask_in_flight_joins_the_call|an_ask_fetches_every_branch_and_the_records_in_one_call|the_remotes_head_is_read_once_an_hour_where_unset)$/)'"
+    inputs: ['/tests/leaks.sh', '/crates/sluice/**/*', '/crates/sluice-seams/**/*', '/crates/sluice-core/**/*', '/crates/sluice-store/**/*', '/schema/**/*', '/crates/sluice-fakes/**/*', '/crates/sluice-forge/**/*', '/crates/sluice-forge-fake/**/*', '/plugins/sluice/skills/**/*', '/e2e/check.sh', '/nix/tests/files/**/*', '/nix/modules/options.nix', '/Cargo.toml', '/Cargo.lock', '/.config/nextest.toml', '/devenv.nix', '/devenv.lock']
+    tags: [check-static]
+    env: {CARGO_TARGET_DIR: 'target/count'}
+    options: {runFromWorkspaceRoot: true}
   # Never cached, in no tier and never run in CI: `test` narrowed to the
   # tests named after `--`, `moon run cli:test-files -- --test moon a_key`,
   # for a place at work, and is no check (.moon/workspace.yml).

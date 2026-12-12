@@ -797,9 +797,10 @@ impl Pulls {
             self.register(&held.repo, &subs);
             return Ok(true);
         }
-        // The branch where it is kept, fetched, and its pull requests as
-        // its revision there names them.
-        let Some(tip) = s.seams().branch.read(branch)? else {
+        // The branch where it is kept, as the last ask of its remote
+        // fetched it, and its pull requests as its revision there names
+        // them; a pull request taken in fetches its own head.
+        let Some(tip) = s.seams().branch.held(branch)? else {
             return Ok(false);
         };
         let t = match tip == held.tip {
@@ -840,9 +841,11 @@ impl Pulls {
 
         // A submitted pull request closed, back in draft or on another head
         // leaves the queue. One that left the open list because the branch
-        // as fetched holds its head, as another queue's landing leaves it
-        // and GitHub reads as merged, has landed: it is never withdrawn,
-        // and the round finds it landed.
+        // holds its head, as another queue's landing leaves it and GitHub
+        // reads as merged, has landed: it is never withdrawn, and the round
+        // finds it landed. Where the branch as last fetched lacks its head,
+        // the withdrawal is an act: it asks the remote, and reads the branch
+        // as that ask brought it.
         let mut withdrew = false;
         for sub in &status.submissions {
             let Some(n) = number(&sub.from.worktree) else {
@@ -852,7 +855,7 @@ impl Pulls {
                 continue;
             }
             let gone = match pulls.iter().find(|p| p.number == n) {
-                None => !s.seams().branch.contains(&t.tip, &sub.head)?,
+                None => !holds_now(s, branch, &t.tip, &sub.head)?,
                 Some(p) => p.draft || p.head != sub.head.0,
             };
             if gone {
@@ -2917,6 +2920,22 @@ fn comment(
 /// The branch seam, each branch read once: an intake pass reads the branch
 /// for each pull request it forecasts and submits, and one fetch serves
 /// them all. Built for one pass, so no revision outlives it.
+/// Whether `branch` holds `head`: at `tip`, its revision as last fetched,
+/// and, where that lacks it, as an act's ask of its remote brings it, so a
+/// landing another queue made is never read as a pull request closed
+/// without landing.
+fn holds_now(s: &Sluice<'_>, branch: &str, tip: &Rev, head: &Rev) -> Result<bool> {
+    let b = s.seams().branch;
+    if b.contains(tip, head)? {
+        return Ok(true);
+    }
+    b.ask(branch)?;
+    match b.held(branch)? {
+        Some(now) => b.contains(&now, head),
+        None => Ok(false),
+    }
+}
+
 struct ReadOnce<'a> {
     branch: &'a dyn Branch,
     read: Mutex<BTreeMap<String, Option<Rev>>>,
@@ -2930,6 +2949,10 @@ impl Branch for ReadOnce<'_> {
         let r = self.branch.read(branch)?;
         self.read.locked().insert(branch.into(), r.clone());
         Ok(r)
+    }
+
+    fn ask(&self, branch: &str) -> Result<()> {
+        self.branch.ask(branch)
     }
 
     fn held(&self, branch: &str) -> Result<Option<Rev>> {
@@ -3381,16 +3404,24 @@ impl crate::PullRequests for Pulls {
         }
         if !pull.as_ref().is_some_and(|p| p.open) {
             // Closed as the branch took its head, whichever landing took it:
-            // landed, as the commit that landed it. The branch is read as a
-            // round reads it, from its remote, never from the host's copy
-            // alone, which no fetch may have moved since another queue's
-            // landing closed it; a read that fails is the follow's error,
+            // landed, as the commit that landed it. The branch is read as the
+            // last ask of its remote fetched it, and, where that lacks the
+            // head, as the remote holds it now, never from the host's copy
+            // alone: a closing read so is the submission's end, an act, which
+            // asks within the floor; a read that fails is the follow's error,
             // never a closing.
             if let Some(e) = latest.filter(|e| e.state != State::Landed) {
                 let branches = s.seams().branch;
-                let to = match branches.read(branch)? {
-                    Some(tip) => branches.landed_by(&tip, &e.head)?,
-                    None => None,
+                let landed = |tip: Option<Rev>| match tip {
+                    Some(tip) => branches.landed_by(&tip, &e.head),
+                    None => Ok(None),
+                };
+                let to = match landed(branches.held(branch)?)? {
+                    Some(to) => Some(to),
+                    None => {
+                        branches.ask(branch)?;
+                        landed(branches.held(branch)?)?
+                    }
                 };
                 if let Some(to) = to {
                     let landed = Submission {

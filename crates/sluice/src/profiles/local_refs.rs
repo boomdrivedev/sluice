@@ -479,6 +479,57 @@ impl LocalRefs {
         }
     }
 
+    /// The branch `refs/remotes/<remote>/HEAD` names, as `git remote
+    /// set-head` set it; `None` where it is unset. Read with no process.
+    pub fn default_branch_of(&self, remote: &str) -> Result<Option<String>> {
+        let name = format!("refs/remotes/{remote}/HEAD");
+        let repo = self.repo();
+        let head = repo
+            .try_find_reference(name.as_str())
+            .map_err(|e| anyhow!("reading {name}: {e}"))?;
+        let prefix = format!("refs/remotes/{remote}/");
+        Ok(head.and_then(|h| match h.target() {
+            gix::refs::TargetRef::Symbolic(to) => to
+                .as_bstr()
+                .to_string()
+                .strip_prefix(&prefix)
+                .map(str::to_string),
+            gix::refs::TargetRef::Object(_) => None,
+        }))
+    }
+
+    /// Whether the ref `name` is there, a symbolic ref whose target is
+    /// not among them, read with no process.
+    pub fn has_ref(&self, name: &str) -> Result<bool> {
+        Ok(self
+            .repo()
+            .try_find_reference(name)
+            .map_err(|e| anyhow!("reading {name}: {e}"))?
+            .is_some())
+    }
+
+    /// Point the symbolic ref `name` at the ref `to`, as `git remote
+    /// set-head` points `refs/remotes/<remote>/HEAD`, with no process.
+    pub fn write_symbolic(&self, name: &str, to: &str) -> Result<()> {
+        let change = Change::Update {
+            log: LogChange {
+                mode: RefLog::AndReference,
+                force_create_reflog: false,
+                message: "sluice: the remote's HEAD".into(),
+            },
+            expected: PreviousValue::Any,
+            new: Target::Symbolic(
+                to.try_into()
+                    .map_err(|e| anyhow!("{to} is not a ref name: {e}"))?,
+            ),
+        };
+        match self.transact(name, change)? {
+            Moved::Moved => Ok(()),
+            Moved::Elsewhere(_) => bail!("{name} could not be written"),
+            Moved::Refused(words) => bail!("{name} could not be written: {words}"),
+        }
+    }
+
     /// Remove the ref `name`, whatever it holds: a pushed branch's local
     /// copies once the remote's is gone. Removing one that is absent does
     /// nothing.
