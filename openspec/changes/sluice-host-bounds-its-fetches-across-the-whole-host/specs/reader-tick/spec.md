@@ -161,3 +161,38 @@ wait from the refusals kept.
 - **THEN** asks of `origin` make no call until the third's wait of four
   floors ends, each getting the refusal, and a fourth refusal after it
   waits a minute
+
+## MODIFIED Requirements
+
+### Requirement: The cloud's asks of previews wait out a refusal
+
+sluice host SHALL take none of the cloud's asks of a repository's
+previews while a refused ask of the repository's remote holds asks of it
+back, within the wait after the refusal, or while a hold of the remote's
+remote host holds asks of it back, until the hold ends, and SHALL take
+them once the wait or the hold passes, when a preview's own fetch asks
+the remote again
+(`sluice-host-alone-fetches-and-only-when-an-act-asks@34b95f7bcec1`,
+item 4).
+
+#### Scenario: A refusal's wait
+
+- **WHEN** an ask of `origin` is refused, and the cloud has asked for a
+  preview of the repository
+- **THEN** the repository's remote holds asks back within the wait
+  after the refusal, so no ask of the preview is taken, and holds
+  nothing back once the wait passes, the refusal still standing until
+  an ask is answered
+  (`a_refused_ask_holds_asks_back_for_its_wait` in
+  `crates/sluice/src/profiles/branches.rs`)
+
+#### Scenario: A hold of the remote host
+
+- **WHEN** `o/a` and `o/b` each have `origin` on `https://github.com/`,
+  an act's fetch of `o/a` is refused for its rate, and the cloud has
+  asked for a preview of `o/b`
+- **THEN** `o/b`'s `origin` holds asks back while `github.com` is held,
+  with the hold's refusal naming `github.com`, so no ask of `o/b`'s
+  preview is taken; and before `o/a`'s refusal it held nothing back
+  (`a_hold_of_the_remote_host_holds_asks_back` in
+  `crates/sluice/src/profiles/pushed_refs.rs`)
