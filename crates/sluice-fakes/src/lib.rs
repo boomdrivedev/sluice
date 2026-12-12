@@ -369,6 +369,9 @@ struct Inner {
     beats: BTreeMap<String, (u64, Vec<u8>)>,
     /// Each host's view of every other host's beats.
     seen_beats: BTreeMap<(String, String), (String, String)>,
+    /// When each host last pushed each branch's held landing, by host and
+    /// branch.
+    held_pushed: BTreeMap<(String, String), String>,
     /// Whether each host reads the hosts' beats as its last ask brought
     /// them, rather than as they stand.
     beats_by_ask: bool,
@@ -4445,6 +4448,19 @@ impl State for FakeState {
             .seen_beats
             .get(&(inner.host.clone(), host.to_string()))
             .cloned())
+    }
+
+    fn held_pushed(&self, branch: &str) -> Result<Option<String>> {
+        let inner = self.0 .0.locked();
+        let key = (inner.host.clone(), branch.to_string());
+        Ok(inner.held_pushed.get(&key).cloned())
+    }
+
+    fn note_held_pushed(&self, branch: &str, at: &str) -> Result<()> {
+        let mut inner = self.0 .0.locked();
+        let key = (inner.host.clone(), branch.to_string());
+        inner.held_pushed.insert(key, at.into());
+        Ok(())
     }
 
     fn observe_beat(&self, host: &str, marker: &str, at: &str) -> Result<()> {

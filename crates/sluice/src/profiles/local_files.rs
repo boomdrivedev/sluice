@@ -42,6 +42,9 @@ const REFUSED: &str = ".refused";
 const INTAKE_REFUSED: &str = ".intake";
 /// This host's refusal of the reads of a branch's pools' jobs.
 const POOL_REFUSED: &str = ".pool";
+/// When this host last pushed a branch's held landing, in the branch's own
+/// folder.
+const HELD_PUSHED: &str = ".held-pushed.json";
 const PROGRESS_SCHEMA: &str = "sluice/progress@1";
 
 /// One candidate's tasks as kept: the candidate is named inside, since a
@@ -749,6 +752,17 @@ impl State for LocalFiles {
 
     fn refusal(&self, branch: &str) -> Result<Option<Vec<u8>>> {
         self.read_kept(REFUSED, branch)
+    }
+
+    /// Kept in the branch's own folder, under a name no read of its records
+    /// takes.
+    fn held_pushed(&self, branch: &str) -> Result<Option<String>> {
+        super::remote_refs::read_pushed(&self.dir(branch)?.join(HELD_PUSHED))
+    }
+
+    fn note_held_pushed(&self, branch: &str, at: &str) -> Result<()> {
+        let doc = crate::json::line(&serde_json::json!({ "pushed": at }));
+        write_atomic(&self.dir(branch)?, HELD_PUSHED, doc.as_bytes())
     }
 
     fn keep_refusal(&self, branch: &str, doc: Option<&[u8]>) -> Result<()> {

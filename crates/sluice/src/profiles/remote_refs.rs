@@ -697,6 +697,19 @@ impl crate::host_process::results::SignerRef for FetchedRuns<'_> {
 }
 
 /// Keep `doc` at `path`, written whole, or remove it with `None`.
+/// When this host last pushed a held landing, as the file at `path` keeps
+/// it, `{"pushed": "<time>"}`; `None` where none is kept, or it cannot be
+/// read, as a push long ago.
+pub(super) fn read_pushed(path: &Path) -> Result<Option<String>> {
+    match std::fs::read(path) {
+        Ok(b) => Ok(serde_json::from_slice::<serde_json::Value>(&b)
+            .ok()
+            .and_then(|v| v["pushed"].as_str().map(str::to_string))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
+
 fn keep_file(path: &Path, doc: Option<&[u8]>) -> Result<()> {
     let Some(doc) = doc else {
         return match std::fs::remove_file(path) {
@@ -1097,6 +1110,17 @@ impl State for RemoteRefs {
         )?;
         std::fs::rename(&tmp, &path)?;
         Ok(())
+    }
+
+    fn held_pushed(&self, branch: &str) -> Result<Option<String>> {
+        read_pushed(&self.own_file("held", branch)?)
+    }
+
+    fn note_held_pushed(&self, branch: &str, at: &str) -> Result<()> {
+        keep_file(
+            &self.own_file("held", branch)?,
+            Some(crate::json::line(&serde_json::json!({ "pushed": at })).as_bytes()),
+        )
     }
 
     /// Every branch on the remote reads as last fetched while the

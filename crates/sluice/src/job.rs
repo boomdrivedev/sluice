@@ -904,6 +904,10 @@ impl State for Unwritten<'_> {
         self.inner.observed(branch)
     }
 
+    fn held_pushed(&self, branch: &str) -> Result<Option<String>> {
+        self.inner.held_pushed(branch)
+    }
+
     fn fetch_heads(&self, branch: &str) -> Result<()> {
         self.inner.fetch_heads(branch)
     }

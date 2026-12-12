@@ -884,14 +884,19 @@ impl Sluice<'_> {
     /// never retried
     /// (`a-landing-moves-the-branch-only-from-the-revision-it-expects`).
     ///
-    /// A landing the forge refused is pushed again at each round, as the
-    /// same landing, before the round forms anything
-    /// (`rounds-alone-push-a-held-landing-once-a-minute-at-most`). Taken,
-    /// its submissions land as the landing it formed, with no run; refused
-    /// again in the words it was held with, nothing is written; refused in
-    /// other words, they are written on the held landing and logged once
-    /// more. One of whose submissions has left the queue is dropped first,
-    /// pushing nothing, the rest back in the queue.
+    /// A landing the forge refused is pushed again by a round, as the same
+    /// landing, before the round forms anything, once a minute at most by
+    /// the round's clock since this host last pushed it, which it keeps on
+    /// its own ([`State::held_pushed`]), so a branch with work waiting
+    /// behind it pushes it no more often
+    /// (`rounds-alone-push-a-held-landing-once-a-minute-at-most@a3fb6ab1d08d`).
+    /// Taken, its submissions land as the landing it formed, with no run;
+    /// refused again in the words it was held with, nothing is written;
+    /// refused in other words, they are written on the held landing and
+    /// logged once more. One of whose submissions has left the queue is
+    /// dropped first, pushing nothing, the rest back in the queue.
+    ///
+    /// [`State::held_pushed`]: sluice_seams::State::held_pushed
     fn perform_landing(&self, branch: &str) -> Result<()> {
         let line = self.read_line(branch)?;
         let Some(intent) = line.doc.landing.clone() else {
@@ -903,6 +908,18 @@ impl Sluice<'_> {
                 .is_some()
         {
             return Ok(());
+        }
+        if intent.refused.is_some() {
+            let now = self.now();
+            let due = self
+                .seams
+                .state
+                .held_pushed(branch)?
+                .and_then(|at| seconds_between(&at, &now))
+                .is_none_or(|s| s >= MINUTE.as_secs_f64());
+            if !due {
+                return Ok(());
+            }
         }
         let span = info_span!(
             "sluice.land",
@@ -932,6 +949,15 @@ impl Sluice<'_> {
             _ => Moved::Elsewhere(found.clone()),
         };
         let now = self.now();
+        // A push the forge refused is held; the next is a minute on.
+        if matches!(moved, Moved::Refused(_)) {
+            if let Err(e) = self.seams.state.note_held_pushed(branch, &now) {
+                warn!(
+                    sluice.branch = branch,
+                    "keeping when the held landing was pushed failed: {e:#}"
+                );
+            }
+        }
         // A landing that changes the gate leaves the branch covered by no
         // verdict under the gate it now carries.
         let same_gate = matches!(moved, Moved::Moved)
@@ -8337,5 +8363,40 @@ mod tests {
             after.sub(two).unwrap().state,
             before.sub(two).unwrap().state
         );
+    }
+
+    /// `rounds-alone-push-a-held-landing-once-a-minute-at-most@a3fb6ab1d08d`:
+    /// the forge refuses every push of #1's landing on `main`, #2 waits
+    /// behind it, and a round of `main` runs every second for three
+    /// minutes. The landing is pushed again one time in each minute, each
+    /// push asks `origin` first, and no other round asks it.
+    #[test]
+    fn a_held_landing_with_work_behind_it_is_pushed_once_a_minute() {
+        let (f, tip) = on_origin(POLICY);
+        f.world.forge_refuses("main", Some("push declined"));
+        let s = world_sluice(&f);
+        let one = submitted(&f, &s, &tip, "a/lib");
+        for _ in 0..10 {
+            if s.holds_refused_landing("main").unwrap() {
+                break;
+            }
+            f.world.complete_all();
+            s.round("main").unwrap();
+        }
+        assert!(
+            s.holds_refused_landing("main").unwrap(),
+            "#1's landing held"
+        );
+        let two = submitted(&f, &s, &tip, "b/lib");
+        for minute in 0..3 {
+            let pushed = f.world.refused_moves().len();
+            let calls = rounds_each_second(&f, &s, 60);
+            assert_eq!(f.world.refused_moves().len(), pushed + 1, "minute {minute}");
+            assert_eq!(calls, 1, "the push's ask alone, minute {minute}");
+        }
+        assert_eq!(s.state(one).unwrap().unwrap().state, State::Refused);
+        assert_eq!(s.state(two).unwrap().unwrap().state, State::Waiting);
+        let line = s.read_line("main").unwrap();
+        assert!(holding(&line, &[two]).is_none(), "nothing formed for #2");
     }
 }

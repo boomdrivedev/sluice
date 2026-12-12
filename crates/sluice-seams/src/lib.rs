@@ -2322,6 +2322,20 @@ pub trait State {
         Ok(())
     }
 
+    /// When this host last pushed `branch`'s landing that the forge refused,
+    /// by its own clock; kept on this host alone, beside what it observed of
+    /// the branch and never in its records, since a refusal in the same
+    /// words writes nothing
+    /// (`rounds-alone-push-a-held-landing-once-a-minute-at-most@a3fb6ab1d08d`).
+    fn held_pushed(&self, _branch: &str) -> Result<Option<String>> {
+        Ok(None)
+    }
+
+    /// Note that this host pushed `branch`'s held landing at `at`.
+    fn note_held_pushed(&self, _branch: &str, _at: &str) -> Result<()> {
+        Ok(())
+    }
+
     /// Make a submitted head fetchable by every host that may run its checks or
     /// keep its branch, before its submission is written
     /// (`a-head-and-a-candidate-are-fetchable-by-every-host-that-can-act-on-them`).
