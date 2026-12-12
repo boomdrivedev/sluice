@@ -1,0 +1,29 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 36,
+  "branch": "bolt/sluice-host-fetches-only-for-its-acts",
+  "head": "561f9c89036b17a3d1df051132a81e9b21d85474",
+  "from": {
+    "agent": "chore/sluices-gate-fences-its-git-remote-calls",
+    "worktree": "chore/sluices-gate-fences-its-git-remote-calls",
+    "path": "/Users/chuck/.local/share/flume/places/2db1db6f889b/chore--sluices-gate-fences-its-git-remote-calls",
+    "host": "deneb"
+  },
+  "submitted": "2026-12-12T16:30:51Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 1,
+  "state": "landed",
+  "tested": {
+    "combination": "f6635e0c5d2594ee627fe88348188a5b0ef0a8bd",
+    "on": "dcf902d419e3d176d3de1a5c5addb283ef65a7e1",
+    "submissions": [
+      36
+    ]
+  },
+  "result": "passed",
+  "landed_as": "77c79181c8867ea0419c12999809400a75a70595",
+  "drive": "32eaa027-ca86-8bc8-aaa8-f77481c0a7c1",
+  "under_test_ms": 26000,
+  "span": "00-89b217373a488e477f61b56f075625de-b6bef7c3fbe239ff-01"
+}
