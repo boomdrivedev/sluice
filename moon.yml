@@ -85,9 +85,36 @@ tasks:
       - '!/.ruff_cache/**'
     tags: [check-fast, check-static]
     options: {runFromWorkspaceRoot: true}
-  # rustc, cargo, clippy and rustfmt are the build .prototools pins, on
-  # whichever host runs the gate (`tools-at-their-pinned-versions`). It
-  # reads the tools it checks from outside the tree, so it never replays.
+  # The license of each crate that the workspace's build resolves, for
+  # every target and every feature, dev-dependencies among them, by the
+  # cargo-deny devenv.nix pins, against what deny.toml allows: a crate with
+  # no license, or with only one that would bind sluice's own, MIT OR
+  # Apache-2.0, fails it (`a-tools-dependencies-leave-its-license-free`;
+  # `the-gates-use-cargo-deny-ast-grep-and-gitleaks`). A check of its own
+  # beside clippy's lint (`one-task-per-check`). It reads the manifests and
+  # the lock and builds nothing. It takes the crates Cargo.lock names from
+  # the host's cargo cache, fetching any the cache lacks as each other
+  # cargo task does, and --locked keeps it from writing Cargo.lock. Its key
+  # names the manifests, the lock and deny.toml, and no source file, which
+  # names no license.
+  licenses:
+    command: 'cargo deny --locked --workspace check licenses'
+    inputs: ['/deny.toml', '/Cargo.toml', '/Cargo.lock', '/crates/*/Cargo.toml', '/devenv.nix', '/devenv.lock', '/.prototools', '/rust-toolchain.toml']
+    tags: [check-fast, check-static]
+    options: {runFromWorkspaceRoot: true}
+  # root:licenses' cases, each a scratch workspace of its own whose crate
+  # takes a path crate under a license deny.toml allows or does not, by a
+  # feature or for another platform among them, read by cargo-deny with the
+  # tree's deny.toml (check-licenses-cases.sh). It needs no network.
+  licenses-cases:
+    command: 'sh check-licenses-cases.sh'
+    inputs: ['/deny.toml', '/check-licenses-cases.sh', '/devenv.nix', '/devenv.lock', '/.prototools', '/rust-toolchain.toml']
+    tags: [check-fast]
+    options: {runFromWorkspaceRoot: true}
+  # rustc, cargo, clippy and rustfmt are the build .prototools pins, and
+  # cargo-nextest and cargo-deny the releases devenv.nix pins, on whichever
+  # host runs the gate (`tools-at-their-pinned-versions`). It reads the
+  # tools it checks from outside the tree, so it never replays.
   toolchain:
     command: 'sh check-toolchain.sh'
     tags: [check-fast]
