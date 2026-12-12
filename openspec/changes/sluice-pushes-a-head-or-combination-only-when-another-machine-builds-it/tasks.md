@@ -36,4 +36,4 @@
 
 ## 7. The specs
 
-- [ ] 7.1 The change's delta specs pass the repository's check of open changes. Proved by `moon run root:changes`, whose report marks `change/sluice-pushes-a-head-or-combination-only-when-another-machine-builds-it` passed and names no refusal of its deltas; on 2026-12-12 the check already refused three other open changes on main (`a-places-scratch-fits-a-socket`, `sluice-host-makes-each-change`, `the-git-hook-asks-sluice-host`), which are not this change's.
+- [x] 7.1 The change's delta specs pass the repository's check of open changes. Proved by `moon run root:changes`, whose report marks `change/sluice-pushes-a-head-or-combination-only-when-another-machine-builds-it` passed and names no refusal of its deltas; on 2026-12-12 the check already refused three other open changes on main (`a-places-scratch-fits-a-socket`, `sluice-host-makes-each-change`, `the-git-hook-asks-sluice-host`), which are not this change's.
