@@ -12,7 +12,15 @@
 //!                                    only added to
 //! refs/sluice/ids                    the next submission id
 //! refs/sluice/logs/<branch>/<cand>   a failed candidate's task outputs
+//! refs/sluice/heads/<oid>            a submitted head another machine
+//!                                    forms combinations of
+//! refs/sluice/combinations/<b>/<id>  a combination another machine runs
 //! ```
+//!
+//! The core decides when a head or a combination is pushed; this profile
+//! pushes one only where its copy of the remote's refs lacks it, and
+//! removes one only where the copy holds it, so a call made again costs
+//! nothing.
 //!
 //! Every read reads these refs as the last ask of the remote fetched them,
 //! into `refs/sluice-fetched/<remote>/`, or as this host last wrote them,
@@ -469,6 +477,18 @@ impl RemoteRefs {
             bail!("removing {name} from {} failed: {why}", self.remote());
         }
         Ok(())
+    }
+
+    /// Remove `name` from the remote where the copy of the remote's refs
+    /// holds it, by this host's push or its last ask, and clear the copy's
+    /// ref after; a ref the copy lacks costs no call.
+    fn unpublish(&self, name: &str) -> Result<()> {
+        let fetched = self.fetched(name);
+        if self.pushed.read_ref(&fetched)?.is_none() {
+            return Ok(());
+        }
+        self.delete_if_present(name)?;
+        self.pushed.local().delete_ref(&fetched)
     }
 
     /// Remove `name` from the remote when it holds it.
@@ -953,26 +973,26 @@ impl State for RemoteRefs {
         self.locks.wait_lock(branch)
     }
 
+    /// Pushed only where the copy of the remote's refs lacks the head, and
+    /// a push the remote took writes the copy's ref, so a head on the
+    /// remote, by this host's push or its last ask, is pushed no more.
     fn publish_head(&self, _branch: &str, head: &Rev) -> Result<()> {
         let name = format!("refs/sluice/heads/{head}");
+        if self.pushed.read_ref(&self.fetched(&name))?.is_some() {
+            return Ok(());
+        }
         let spec = format!("{head}:{name}");
         if let Some(why) = self.push(None, &spec, &name, Some(head.as_str()))?.why() {
             bail!("pushing the head {head} to {} failed: {why}", self.remote());
         }
-        Ok(())
+        self.wrote(&name, head.as_str())
     }
 
-    /// Only a head the last fetch of heads found on the remote is removed,
-    /// so a round removes each once.
+    /// Only a head the copy of the remote's refs holds, by this host's push
+    /// or its last ask, is removed, so a round removes each once and a head
+    /// never pushed costs no call.
     fn unpublish_head(&self, _branch: &str, head: &Rev) -> Result<()> {
-        let name = format!("refs/sluice/heads/{head}");
-        let fetched = self.fetched(&name);
-        if self.pushed.read_ref(&fetched)?.is_none() {
-            return Ok(());
-        }
-        self.delete(&name)?;
-        self.pushed.local().delete_ref(&fetched)?;
-        Ok(())
+        self.unpublish(&format!("refs/sluice/heads/{head}"))
     }
 
     /// An act's ask of the remote, which brings every submitted head.
@@ -1041,9 +1061,15 @@ impl State for RemoteRefs {
         Ok(())
     }
 
+    /// Pushed only where the copy of the remote's refs lacks the
+    /// combination at `rev`, and a push the remote took writes the copy's
+    /// ref.
     fn publish_candidate(&self, branch: &str, id: &str, rev: &Rev) -> Result<()> {
         state_ref(branch)?;
         let name = format!("refs/sluice/combinations/{branch}/{id}");
+        if self.pushed.read_ref(&self.fetched(&name))?.as_ref() == Some(rev) {
+            return Ok(());
+        }
         let spec = format!("+{rev}:{name}");
         if let Some(why) = self.push(None, &spec, &name, Some(rev.as_str()))?.why() {
             bail!(
@@ -1051,11 +1077,13 @@ impl State for RemoteRefs {
                 self.remote()
             );
         }
-        Ok(())
+        self.wrote(&name, rev.as_str())
     }
 
+    /// Only a combination the copy of the remote's refs holds is removed,
+    /// so one never pushed costs no call.
     fn unpublish_candidate(&self, branch: &str, id: &str) -> Result<()> {
-        self.delete_if_present(&format!("refs/sluice/combinations/{branch}/{id}"))
+        self.unpublish(&format!("refs/sluice/combinations/{branch}/{id}"))
     }
 
     /// An act's ask of the remote, which brings every combination open
@@ -1264,7 +1292,7 @@ impl State for RemoteRefs {
                 .ok()
                 .and_then(|v| v["head"].as_str().map(str::to_string));
             if let Some(head) = head {
-                self.delete_if_present(&format!("refs/sluice/heads/{head}"))?;
+                self.unpublish(&format!("refs/sluice/heads/{head}"))?;
             }
         }
         Ok(Written::Written(version))
@@ -2570,6 +2598,76 @@ mod tests {
             assert_eq!(
                 world.on_origin(&format!("refs/sluice/heads/{two}")),
                 Some(two)
+            );
+            let kept = a.commit(&[&base], &[("kept", "3\n")]);
+            let pushes = world.remotes.made("push");
+            let doc = format!("{{\"id\":2,\"head\":\"{kept}\"}}\n");
+            assert_eq!(
+                h.write("main", 1, put(&[(".finished/2.json", &doc)]))
+                    .unwrap(),
+                Written::Written(2)
+            );
+            assert_eq!(
+                world.remotes.made("push"),
+                pushes + 1,
+                "the records' write alone: a head never pushed is removed with no call"
+            );
+        })
+    }
+
+    /// A head on the remote, by this host's push or by its last ask, is
+    /// pushed no more.
+    #[test]
+    fn a_head_on_the_remote_is_pushed_no_more() {
+        crate::in_kit(|kit, _| {
+            let (world, a, b) = two_hosts(&kit, "rr-head-once");
+            let (ha, hb) = (host(&world, &a, None), host(&world, &b, None));
+            let base = ref_at(&a, "refs/heads/main").unwrap();
+            let head = a.commit(&[&base], &[("work", "a's\n")]);
+            let pushes = world.remotes.made("push");
+            ha.publish_head("main", &head).unwrap();
+            ha.publish_head("main", &head).unwrap();
+            assert_eq!(world.remotes.made("push"), pushes + 1, "pushed once");
+            assert_eq!(
+                world.on_origin(&format!("refs/sluice/heads/{head}")),
+                Some(head.clone())
+            );
+            hb.fetch_heads("main").unwrap();
+            let pushes = world.remotes.made("push");
+            hb.publish_head("main", &head).unwrap();
+            assert_eq!(
+                world.remotes.made("push"),
+                pushes,
+                "a head the last ask found is not pushed again"
+            );
+        })
+    }
+
+    /// A combination this host never pushed, and the remote does not hold,
+    /// is removed with no call to the remote; one it pushed is removed with
+    /// one call, and the copy of the remote's refs no longer holds it.
+    #[test]
+    fn a_combination_never_pushed_is_removed_with_no_call() {
+        crate::in_kit(|kit, _| {
+            let (world, a, _b) = two_hosts(&kit, "rr-combination-unpushed");
+            let h = host(&world, &a, None);
+            let base = ref_at(&a, "refs/heads/main").unwrap();
+            let rev = a.commit(&[&base], &[("work", "a's\n")]);
+            let pushes = world.remotes.made("push");
+            h.unpublish_candidate("main", "c1").unwrap();
+            assert_eq!(world.remotes.made("push"), pushes, "no call");
+            h.publish_candidate("main", "c2", &rev).unwrap();
+            h.publish_candidate("main", "c2", &rev).unwrap();
+            assert_eq!(world.remotes.made("push"), pushes + 1, "pushed once");
+            let name = "refs/sluice/combinations/main/c2";
+            assert_eq!(world.on_origin(name), Some(rev));
+            h.unpublish_candidate("main", "c2").unwrap();
+            h.unpublish_candidate("main", "c2").unwrap();
+            assert_eq!(world.remotes.made("push"), pushes + 2, "removed once");
+            assert_eq!(world.on_origin(name), None);
+            assert_eq!(
+                ref_at(&a, "refs/sluice-fetched/origin/combinations/main/c2"),
+                None
             );
         })
     }
