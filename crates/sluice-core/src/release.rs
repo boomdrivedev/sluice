@@ -181,12 +181,13 @@ fn failed_try(
 
 impl Sluice<'_> {
     /// How many more times a failed release of a place on `branch` is
-    /// tried, read from the branch's current revision, and the host to name
+    /// tried, read from the branch's revision as the host holds it, with no
+    /// fetch, and the host to name
     /// as the place's maker on a branch whose records are on its remote.
     /// The default bound when the branch names none or cannot be read, so a
     /// branch that cannot be read never stops a release.
     fn release_rules(&self, branch: &str) -> (u32, Option<String>) {
-        let rules = match self.seams.branch.read(branch) {
+        let rules = match self.seams.branch.held(branch) {
             Ok(Some(tip)) => self.rules_at(branch, &tip).ok().flatten(),
             _ => None,
         };

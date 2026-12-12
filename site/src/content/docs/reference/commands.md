@@ -799,6 +799,7 @@ line or a script. Fields are only ever added to it.
 | `previews[]` | the previews on the host, as `sluice previews --json` lists them |
 | `set_up` | `false` on a watch's last line, where the repository has no sluice: no branch has state, and no branch here or a remote's as last fetched holds `.config/sluice.toml`. Left out otherwise |
 | `room` | the host's runs: `bound`, `queue` (the combinations under test, and those about to start), `sessions` (every `sluice exec` and preview command running on the host) and `reserve` (the part of the bound `[runs] reserved` keeps from `sluice exec`). `waiting` gives the runs waiting for room by kind, as sluice's host process holds them: `queue`, combinations whose round asked for room within thirty seconds, and `sessions`, every `sluice exec` and preview command waiting. `turn` is whose the next run a combination and an agent's check both want is: `queue` or `sessions`. `repositories` gives each repository on the host with a run under test or waiting, by its git directory: `under_test`, its runs holding a part of the bound of any kind, and `waiting`, its runs waiting. A run that frees goes to the repository with a combination waiting and the fewest under test. Where no host process answers, nothing waits, `turn` is `queue` and `repositories` is empty |
+| `copies[]` | this host's copy of each of the repository's remotes, which sluice host fetches only when an act needs it: `remote`, and `began` and `ended`, when its last answered fetch began and ended, `null` where none is kept. The copy's age is the time since `began`. `refused` holds the remote's words while a later fetch's refusal stands, and is `null` otherwise. sluice host keeps them in its own state, so a restart keeps them |
 | `host_process` | sluice's host process that answers, which runs the rounds and holds the room: its `version`, `pid` and `since`, when it started, and `daemon`, `true` where it is [`sluice daemon`](#sluice-daemon). `null` where none answers. `host` stays the host's name |
 
 A combination's `tasks` say how far its tests have got and decide
@@ -853,12 +854,15 @@ branch it counts against. The line holds:
 | `branch` | The branch checked out. `null` for a detached head. |
 | `head` | The commit of the head. `null` where the branch has no commit yet. |
 | `ahead` | For each branch the overview lists at a revision, how many commits of the head aren't on that revision. |
+| `behind` | For each branch the overview lists at a revision, how many commits of that revision aren't on the head. |
 | `remotes` | Each remote's address as it's configured, before any `insteadOf`. |
 | `error` | Present only where the last read failed, in its words. The other fields stay as the last read that didn't fail gave them, and the host process reads again at the next change or within a minute. A read that fails ends no follow. |
 
 The host process reads the worktree's line itself, with no git, at each change of
-the repository's refs, `HEAD`s or `config`, and once a minute. A line
-the same as the last one isn't printed again.
+the repository's refs, `HEAD`s or `config`, and once a minute. It
+counts `ahead` and `behind` of a branch again only once the head or that
+branch's revision has moved, so a read where neither moved walks no
+history. A line the same as the last one isn't printed again.
 
 The watch ends when its input ends and it serves no folder and follows
 no worktree, or when it is stopped, and exits `3` where the host process
@@ -2204,14 +2208,18 @@ an outcome its reader already got. `sluice overview --watch`, `sluice
 protect --list`, `sluice forge check` and `sluice pool check` are reads
 too.
 
-A reading asks the repository's remote at every pass while work is in
-play there. Where nothing is, the host process asks the remote once a
-minute at most, and reads every branch on it between as that ask
-fetched it, so a branch only another host moves is shown up to a
-minute late. A submit, or any other command of sluice's that changes a
-queue, has the next reading ask at once. A repository that only a watch
-follows, and that no command of sluice's has changed on this host, is
-read by looks that ask no remote and take no pass.
+No reading asks the repository's remote. The host process asks it only
+for an act that needs what the remote holds: a submit, and a round that
+forms a combination, lands one, reads a result whose runs ended or waits
+on a run another host holds. Each ask fetches every branch and sluice's
+records on the remote in one call, and the asks within 10 seconds of a
+call share it. Every other read shows each branch on the remote as the
+last ask fetched it, so a branch only another host moves is shown as of
+this host's last act. After the remote refuses an ask, it is asked again
+no sooner than 10 seconds later, then 20, then 40, then once a minute,
+until it answers. A repository that only a watch follows, and that no
+command of sluice's has changed on this host, is read by looks that take
+no pass.
 
 The host process waits for the reading a change started for the bound a
 round's calls to a remote are tried for and a tick, about half a minute.
