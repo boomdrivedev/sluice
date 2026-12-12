@@ -93,6 +93,7 @@ fn document_held(
         "hosts": hosts,
         "room": room,
         "host_process": process,
+        "copies": host.copies().unwrap_or_default(),
     });
     Ok((branches, doc))
 }
@@ -135,6 +136,23 @@ pub(crate) fn room_and_process(
             (room, serde_json::Value::Null)
         }
     })
+}
+
+/// This host's copy of one remote on one line, from the overview's
+/// `copies`: when its last answered fetch began, or that none was, and the
+/// first line of the remote's words while a refusal of a later fetch
+/// stands.
+fn copy_line(copy: &serde_json::Value) -> String {
+    let remote = copy["remote"].as_str().unwrap_or("");
+    let mut line = match copy["began"].as_str() {
+        Some(at) => format!("{remote} as fetched at {at}"),
+        None => format!("{remote} never fetched on this host"),
+    };
+    if let Some(words) = copy["refused"].as_str() {
+        let first = words.lines().next().unwrap_or(words);
+        line.push_str(&format!(" · its last fetch was refused: {first}"));
+    }
+    line
 }
 
 /// The host's room on one line, as the overview, the home view and
@@ -465,6 +483,9 @@ fn write_overview(
     if let Some(line) = room_line(&doc["room"]) {
         writeln!(out, "{line}")?;
     }
+    for copy in doc["copies"].as_array().into_iter().flatten() {
+        writeln!(out, "{}", copy_line(copy))?;
+    }
     let held = sessions.iter().filter(|w| w.get("ports").is_some()).count();
     let previews = doc["previews"].as_array().map_or(0, Vec::len);
     if held + previews > 0 {
@@ -780,5 +801,45 @@ fn recent_line(r: &serde_json::Value, names: &Names) -> String {
             format!("{at}  conflict {} on {}", id(&r["id"]), paths.join(", "))
         }
         _ => at.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::copy_line;
+
+    /// Each remote's copy on a line of its own: when its last answered
+    /// fetch began, or that none was, and the first line of a refusal that
+    /// stands (`sluice-host-alone-fetches-and-only-when-an-act-asks@6356e2d574f7`).
+    #[test]
+    fn a_copys_line_says_when_it_was_fetched_and_a_refusal_that_stands() {
+        let fetched = serde_json::json!({
+            "remote": "origin",
+            "began": "2026-12-12T05:00:00Z",
+            "ended": "2026-12-12T05:00:02Z",
+            "refused": null,
+        });
+        assert_eq!(
+            copy_line(&fetched),
+            "origin as fetched at 2026-12-12T05:00:00Z"
+        );
+        let refused = serde_json::json!({
+            "remote": "origin",
+            "began": "2026-12-12T05:00:00Z",
+            "ended": "2026-12-12T05:00:02Z",
+            "refused": "fatal: unable to access\nmore",
+        });
+        assert_eq!(
+            copy_line(&refused),
+            "origin as fetched at 2026-12-12T05:00:00Z · its last fetch was refused: \
+             fatal: unable to access"
+        );
+        let never = serde_json::json!({
+            "remote": "upstream",
+            "began": null,
+            "ended": null,
+            "refused": null,
+        });
+        assert_eq!(copy_line(&never), "upstream never fetched on this host");
     }
 }

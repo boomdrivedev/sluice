@@ -2326,6 +2326,10 @@ mod tests {
                 Some("main")
             );
             let line = calls[before].join(" ");
+            let common = p.local().common_dir().unwrap();
+            let copy = &super::super::fetches::copies(&common, &["origin".into()])[0];
+            assert!(copy.began.is_some() && copy.ended.is_some(), "{copy:?}");
+            assert_eq!(copy.refused, None);
             for spec in [
                 "+refs/heads/*:refs/remotes/origin/*",
                 "+refs/sluice/state/*:refs/sluice-fetched/origin/state/*",

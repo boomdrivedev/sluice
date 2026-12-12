@@ -786,6 +786,13 @@ impl crate::exec::Host for Bound {
         Ok(self.branch.common_dir()?.to_string_lossy().into_owned())
     }
 
+    fn copies(&self) -> Result<Vec<fetches::CopyAge>> {
+        Ok(fetches::copies(
+            &self.branch.common_dir()?,
+            &self.branch.remotes()?,
+        ))
+    }
+
     fn repository_gone(&self, repository: &str) -> bool {
         repository_gone(Path::new(repository))
     }

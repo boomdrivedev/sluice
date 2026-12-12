@@ -19,6 +19,14 @@
 //! Every other read reads the repository as the last call left it. The
 //! clock is tokio's, so a test that pauses tokio's clock and moves it
 //! moves the floor and the waits.
+//!
+//! The age of that copy is kept in the host's own state, so a restart
+//! keeps it: for each repository and remote, when the last answered call
+//! began and ended, and the words of a refusal that stands, in
+//! `<common>/sluice-fetched/<remote>.json` ([`CopyAge`];
+//! `sluice-host-alone-fetches-and-only-when-an-act-asks@6356e2d574f7`,
+//! item 6). The overview gives each remote's, and so does its document on
+//! sluice host's socket.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -48,13 +56,52 @@ static FETCHERS: LazyLock<Mutex<BTreeMap<(PathBuf, String), Arc<Fetcher>>>> =
     LazyLock::new(Mutex::default);
 
 /// The fetcher of `remote` of the repository whose common git directory is
-/// `common`, made at its first ask in this process.
+/// `common`, made at its first ask in this process, keeping the age of the
+/// copy where the host last kept it.
 pub(crate) fn of(common: &Path, remote: &str) -> Arc<Fetcher> {
     FETCHERS
         .locked()
         .entry((common.to_path_buf(), remote.to_string()))
-        .or_insert_with(|| Arc::new(Fetcher::new(FLOOR)))
+        .or_insert_with(|| Arc::new(Fetcher::new(FLOOR).keeping(kept_at(common, remote))))
         .clone()
+}
+
+/// The age of this host's copy of one remote of a repository, as the
+/// overview gives it in `copies`: when the last answered fetch of it began
+/// and ended, `null` where none was, and the remote's words while a
+/// refusal of a later fetch stands. A reader's age of the copy is the time
+/// since `began`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct CopyAge {
+    pub remote: String,
+    pub began: Option<String>,
+    pub ended: Option<String>,
+    pub refused: Option<String>,
+}
+
+/// Where the age of the copy of `remote` of the repository whose common git
+/// directory is `common` is kept.
+fn kept_at(common: &Path, remote: &str) -> PathBuf {
+    common.join("sluice-fetched").join(format!("{remote}.json"))
+}
+
+/// The age of the copy of each of `remotes` of the repository whose common
+/// git directory is `common`, as the host last kept it, read with no
+/// process: an entry for each, with no time where no answered fetch is
+/// kept.
+pub fn copies(common: &Path, remotes: &[String]) -> Vec<CopyAge> {
+    remotes
+        .iter()
+        .map(|remote| CopyAge {
+            remote: remote.clone(),
+            ..read_copy(&kept_at(common, remote)).unwrap_or_default()
+        })
+        .collect()
+}
+
+/// The copy kept at `path`; `None` where none is, or it cannot be read.
+fn read_copy(path: &Path) -> Option<CopyAge> {
+    serde_json::from_slice(&std::fs::read(path).ok()?).ok()
 }
 
 /// Move tokio's paused clock past the floor, from a test's core call on
@@ -72,6 +119,8 @@ pub(crate) struct Fetcher {
     ended: Condvar,
     /// When an ask last read the remote's HEAD.
     head_read: Mutex<Option<Instant>>,
+    /// The age of the copy, and the file it is kept in, where it is kept.
+    copy: Mutex<(CopyAge, Option<PathBuf>)>,
 }
 
 /// What a fetcher knows of its calls.
@@ -120,6 +169,55 @@ impl Fetcher {
             calls: Mutex::default(),
             ended: Condvar::new(),
             head_read: Mutex::default(),
+            copy: Mutex::default(),
+        }
+    }
+
+    /// The same fetcher, keeping the age of its copy in the file `path`,
+    /// read from it as the host last kept it.
+    fn keeping(self, path: PathBuf) -> Fetcher {
+        let copy = read_copy(&path).unwrap_or_default();
+        *self.copy.locked() = (copy, Some(path));
+        self
+    }
+
+    /// The age of the copy, as the last call left it.
+    #[cfg(test)]
+    pub(crate) fn copy(&self) -> CopyAge {
+        self.copy.locked().0.clone()
+    }
+
+    /// The age of the copy after a call that began at `began` and ended
+    /// now, `refused` with the remote's words where it was, kept in its
+    /// file: an answered call's times replace the last, and its refusal
+    /// goes; a refused call leaves the times as they were, with its words.
+    fn note(&self, began: chrono::DateTime<chrono::Utc>, refused: Option<String>) {
+        let mut kept = self.copy.locked();
+        let (copy, path) = &mut *kept;
+        let at = |t: chrono::DateTime<chrono::Utc>| {
+            Some(t.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
+        };
+        if refused.is_none() {
+            copy.began = at(began);
+            copy.ended = at(chrono::Utc::now());
+        }
+        copy.refused = refused;
+        let Some(path) = path else {
+            return;
+        };
+        let written = path
+            .parent()
+            .map_or(Ok(()), std::fs::create_dir_all)
+            .and_then(|()| {
+                let tmp = path.with_extension("json.tmp");
+                std::fs::write(&tmp, crate::json::line(&serde_json::json!(copy)))?;
+                std::fs::rename(&tmp, &*path)
+            });
+        if let Err(e) = written {
+            tracing::warn!(
+                "keeping the age of the copy in {} failed: {e}",
+                path.display()
+            );
         }
     }
 
@@ -164,6 +262,7 @@ impl Fetcher {
         let mut flight = Flight {
             fetcher: self,
             began: Instant::now(),
+            began_at: chrono::Utc::now(),
             refused: Some(Refusal::Other("the fetch ended before it answered".into())),
         };
         let ran = call();
@@ -199,11 +298,20 @@ impl Fetcher {
 struct Flight<'a> {
     fetcher: &'a Fetcher,
     began: Instant,
+    /// When it began, on the wall clock, for the age of the copy.
+    began_at: chrono::DateTime<chrono::Utc>,
     refused: Option<Refusal>,
 }
 
 impl Drop for Flight<'_> {
     fn drop(&mut self) {
+        self.fetcher.note(
+            self.began_at,
+            self.refused.as_ref().map(|r| match r {
+                Refusal::Read(r) => r.said.clone(),
+                Refusal::Other(words) => words.clone(),
+            }),
+        );
         let mut calls = self.fetcher.calls.locked();
         calls.flying = false;
         calls.made += 1;
@@ -349,6 +457,60 @@ mod tests {
             })
             .unwrap();
             assert_eq!(made.load(Ordering::SeqCst), 1);
+        });
+    }
+
+    /// `sluice-host-alone-fetches-and-only-when-an-act-asks@6356e2d574f7`,
+    /// item 6: the age of the copy is when the last answered call began
+    /// and ended, with the remote's words while a refusal stands, kept in
+    /// the host's own state, so a fetcher made afresh, as after a restart,
+    /// reads it; a repository never fetched has no times.
+    #[test]
+    fn the_age_of_the_copy_is_kept_across_a_restart() {
+        weir_resident::kit::run(crate::kit_setup(), |kit| async move {
+            let common = kit.state().join("repo.git");
+            let remotes = ["origin".to_string(), "upstream".to_string()];
+            let never = copies(&common, &remotes);
+            assert_eq!(
+                never[0],
+                CopyAge {
+                    remote: "origin".into(),
+                    ..CopyAge::default()
+                }
+            );
+            let f = Fetcher::new(FLOOR).keeping(kept_at(&common, "origin"));
+            f.ask(|| Ok(())).unwrap();
+            let answered = f.copy();
+            assert!(
+                answered.began.is_some() && answered.ended.is_some(),
+                "{answered:?}"
+            );
+            assert_eq!(answered.refused, None);
+            tokio::time::advance(FLOOR).await;
+            assert!(f.ask(|| Err(refused())).is_err());
+            let standing = f.copy();
+            assert_eq!(standing.began, answered.began, "the last answered call's");
+            assert_eq!(standing.refused.as_deref(), Some("fatal: unable to access"));
+            let after = Fetcher::new(FLOOR).keeping(kept_at(&common, "origin"));
+            assert_eq!(after.copy(), standing, "a restart keeps it");
+            let read = copies(&common, &remotes);
+            assert_eq!(
+                read[0],
+                CopyAge {
+                    remote: "origin".into(),
+                    ..standing
+                }
+            );
+            assert_eq!(
+                read[1],
+                CopyAge {
+                    remote: "upstream".into(),
+                    ..CopyAge::default()
+                }
+            );
+            tokio::time::advance(LONGEST_WAIT).await;
+            after.ask(|| Ok(())).unwrap();
+            assert_eq!(after.copy().refused, None, "an answered call ends it");
         });
     }
 
