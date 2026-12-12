@@ -1349,7 +1349,7 @@ hold = "5m"
     }
 
     /// The branch patterns that name no check under the moon runner: a
-    /// branch with no `required` plans no task, so every submission to it
+    /// branch with no `require` plans no task, so every submission to it
     /// lands untested.
     fn unchecked_under_moon(p: &Policy) -> Vec<&str> {
         if p.tests.get("runner") != Some(&Setting::Text("moon".into())) {
@@ -1408,13 +1408,19 @@ hold = "5m"
         ),
     ];
 
-    /// The Claude Code plugin's example policies read, gate the branches
-    /// their comments say, and hold every branch under moon to a check.
+    /// The Claude Code plugin's example policies read with no warning, so
+    /// none teaches the old word `required`, gate the branches their
+    /// comments say, and hold every branch under moon to a check.
     #[test]
     fn the_plugins_example_policies_read() {
         let examples = EXAMPLES;
         for (name, text, branch) in examples {
             let p = Policy::parse(text).unwrap_or_else(|e| panic!("{DIR}/{name}: {e:#}"));
+            assert!(
+                p.warnings.is_empty(),
+                "{DIR}/{name} reads with a warning: {}",
+                p.warnings.join("; ")
+            );
             assert!(
                 p.rules_for(branch).unwrap().is_some(),
                 "{DIR}/{name}: {branch}"
