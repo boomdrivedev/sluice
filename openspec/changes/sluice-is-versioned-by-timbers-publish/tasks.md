@@ -207,7 +207,7 @@ are in brackets.
   --format-version 1 --no-deps --locked` exits 0, and
   `sluice exec bolt/sluice-is-released-by-timbers-publish -- moon run
   plugin-herdr:manifest` passes.
-- [ ] 5.2 Write `check-versions.sh [<root>]` again as decision 8 has it.
+- [x] 5.2 Write `check-versions.sh [<root>]` again as decision 8 has it.
   It fails, one line `versions: <file>: <what>` per finding, on:
   - a version in `Cargo.toml` or a crate's manifest;
   - a version in a plugin's `plugin.json` or a marketplace entry;
@@ -219,7 +219,7 @@ are in brackets.
   Rewrite `root:versions`' comment and inputs in `moon.yml`. Check:
   `sluice exec bolt/sluice-is-released-by-timbers-publish -- moon run
   root:versions`.
-- [ ] 5.3 Add `check-versions-cases.sh`, after `check-changes-cases.sh`.
+- [x] 5.3 Add `check-versions-cases.sh`, after `check-changes-cases.sh`.
   It plants each break of 5.2 in a scratch copy of the files that the
   check reads, and checks the exit and the line for each:
   - a plugin manifest's `0.1.0`;
@@ -233,7 +233,7 @@ are in brackets.
   and `devenv.nix`/`devenv.lock`. Check: `sluice exec
   bolt/sluice-is-released-by-timbers-publish -- moon run
   root:versions-cases`.
-- [ ] 5.4 Change `.github/workflows/ci.yml` [9]:
+- [x] 5.4 Change `.github/workflows/ci.yml` [9]:
   - Remove the `version`, `binaries` and `release` jobs and the
     workflow-wide `concurrency` block.
   - Rewrite the header comment, and `conventional`'s comment, which
