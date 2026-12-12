@@ -382,7 +382,9 @@ refs/sluice/runs/<signer>        each signer's signed results, only ever added t
                                  <combination>/<system>/<n>.json, one run's results
                                  in a signed envelope
 refs/sluice/ids                  the next submission's id, for every host
-refs/sluice/heads/<commit>       a submitted head, until the submission leaves the queue
+refs/sluice/heads/<commit>       a submitted head, only where another host leads its
+                                 branch or its host may not lead it, until the
+                                 submission leaves the queue
 refs/sluice/combinations/<branch>/<id>
                                  a combination open to any host with room
 refs/sluice/logs/<branch>/<id>   what a failed combination's run printed, run.out,
