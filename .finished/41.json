@@ -1,0 +1,29 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 41,
+  "branch": "bolt/sluices-overview-counts-a-lead-once",
+  "head": "9dc2029bbf29c4f1144df1882cef945c4b230db7",
+  "from": {
+    "agent": "change/sluice-host-counts-a-worktrees-lead-only-when-its-head-or-base-moves",
+    "worktree": "change/sluice-host-counts-a-worktrees-lead-only-when-its-head-or-base-moves",
+    "path": "/Users/chuck/.local/share/flume/places/2db1db6f889b/change--sluice-host-counts-a-worktrees-lead-only-when-its-head-or-base-moves",
+    "host": "deneb"
+  },
+  "submitted": "2026-12-12T17:51:03Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 1,
+  "state": "landed",
+  "tested": {
+    "combination": "e6326d23adaf992da381c64e34947883e86370e1",
+    "on": "dcf902d419e3d176d3de1a5c5addb283ef65a7e1",
+    "submissions": [
+      41
+    ]
+  },
+  "result": "passed",
+  "landed_as": "220c3b14cbf58c1a7928c2e5d79d7a07f9c3fd24",
+  "drive": "32eaa027-ca86-8bc8-aaa8-f77481c0a7c1",
+  "under_test_ms": 41000,
+  "span": "00-fea778bf591f15d2e8f30ae74856d694-deb7dc4d0252b8e8-01"
+}
