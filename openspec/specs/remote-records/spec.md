@@ -50,21 +50,6 @@ signer wrote, and SHALL never wait on the branch's state (109).
 - **WHEN** two session hosts that both sign as `sessions` record results at the same moment
 - **THEN** both results are kept under `refs/sluice/runs/sessions`, and no earlier result is lost
 
-### Requirement: Submitted heads and open combinations are fetchable by every host
-From the moment a submission is written until it leaves sluice, its head
-SHALL be on the remote under `refs/sluice/heads/<oid>`. A combination
-SHALL be open to claims only while it is on the remote under
-`refs/sluice/combinations/<branch>/<id>` (82). Each
-SHALL be removed from the remote once nothing needs it.
-
-#### Scenario: A head another host can test
-- **WHEN** a session on host A submits to `main`
-- **THEN** host B can fetch the submission's head from `refs/sluice/heads/<oid>` before any combination holding it is tested
-
-#### Scenario: Gone once landed
-- **WHEN** a submission lands and no combination holds it
-- **THEN** its `refs/sluice/heads/<oid>` and every combination ref that held it are gone from the remote
-
 ### Requirement: A failed result's output is kept on the remote
 The output kept of a failed combination's run and of its tasks SHALL be
 pushed under `refs/sluice/logs/<branch>/<run>`, the run's own as `run.out`
