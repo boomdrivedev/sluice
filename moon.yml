@@ -44,6 +44,47 @@ tasks:
     inputs: ['/crates/**/*', '/Cargo.toml', '/Cargo.lock', '/devenv.nix', '/devenv.lock', '/.prototools', '/rust-toolchain.toml']
     tags: [check-fast, check-static]
     options: {runFromWorkspaceRoot: true}
+  # The fence of sluice's calls to a remote
+  # (`a-host-fetches-only-for-an-act-even-under-load@19964faff924`): only
+  # the files .config/ast-grep/rules/git-remote-calls.yml lists run git's
+  # fetch, ls-remote, pull or remote update, each rule proven by its cases
+  # first (check-fence.sh). ast-grep, devenv's
+  # (`tools-at-their-pinned-versions`), reads every file of the languages
+  # the rules name; the inputs are those files, and leave out each line of
+  # .gitignore as format's do.
+  fence:
+    command: 'sh check-fence.sh'
+    inputs:
+      - '/check-fence.sh'
+      - '/.config/sgconfig.yml'
+      - '/.config/ast-grep/**/*'
+      - '/**/*.rs'
+      - '/**/*.sh'
+      - '/**/*.yml'
+      - '/**/*.yaml'
+      - '/**/*.nix'
+      - '/**/*.ts'
+      - '/**/*.tsx'
+      - '/**/*.js'
+      - '/**/*.mjs'
+      - '/**/*.py'
+      - '/devenv.lock'
+      - '!/target/**'
+      - '!/**/.devenv/**'
+      - '!/**/.devenv.flake.nix'
+      - '!/**/devenv.local.nix'
+      - '!/**/.pre-commit-config.yaml'
+      - '!/**/.moon/cache/**'
+      - '!/result'
+      - '!/result/**'
+      - '!/site/node_modules/**'
+      - '!/site/dist/**'
+      - '!/site/.astro/**'
+      - '!/site/src/generated/**'
+      - '!/site/public/screenshots/**'
+      - '!/.ruff_cache/**'
+    tags: [check-fast, check-static]
+    options: {runFromWorkspaceRoot: true}
   # rustc, cargo, clippy and rustfmt are the build .prototools pins, on
   # whichever host runs the gate (`tools-at-their-pinned-versions`). It
   # reads the tools it checks from outside the tree, so it never replays.
