@@ -1259,6 +1259,61 @@ takes its submission out. The landing is then dropped, no round pushes
 it again, and the rest of its submissions go back to the queue and are
 formed again on the branch.
 
+## A submission waiting for an approval
+
+On a branch whose [`policy`](/sluice/reference/configuration/#policy) is
+`"manual"`, a submission waits, untested, until an approval of its head
+counts. `sluice status <branch>` says which head waits and who may
+approve it: one of the branch's
+[`approvers`](/sluice/reference/configuration/#approvers), or any member
+of the drive where the branch names none. Its row reads `waiting`, and
+the submissions behind it are tested and land past it:
+
+```console
+$ sluice status main
+main at b7d2e94 · 2 in the queue · testing 1 at once (up to 2)
+#4 waits for an approval of abc1234 by one of member-7f3a, member-91c2
+  #4 retry-docs  waiting   agent-1  retry-docs
+  #5 cache-keys  testing   agent-2  cache-keys   main + #5
+```
+
+A branch that names one approver says `by member-7f3a`, and one that
+names none says `by a member of the drive`.
+
+When the approvals can't be read, the branch's rounds start, drop and
+land nothing until they can, and `sluice status` says why under the
+branch, with every queued submission waiting. A host that reads no
+approvals says so:
+
+```console
+$ sluice status main
+main at b7d2e94 · 2 in the queue · testing 0 at once (up to 2)
+the approvals could not be read: this host reads no approvals
+#4 waits for an approval of abc1234 by one of member-7f3a, member-91c2
+#5 waits for an approval of 9f2c1e0 by one of member-7f3a, member-91c2
+  #4 retry-docs  waiting   agent-1  retry-docs
+  #5 cache-keys  waiting   agent-2  cache-keys
+```
+
+With `--json`, `awaiting_approval` lists each waiting submission with
+its `submission` number, `artifact`, its full head, and the branch's
+`approvers`, empty where any member may approve. `approvals_unread`
+holds the words of a read that failed. A branch with neither, such as
+any whose policy is `"auto"`, has neither field:
+
+```json
+{
+  "awaiting_approval": [
+    {
+      "submission": 4,
+      "artifact": "abc1234e5f60718293a4b5c6d7e8f90a1b2c3d4e",
+      "approvers": ["member-7f3a", "member-91c2"]
+    }
+  ],
+  "approvals_unread": "this host reads no approvals"
+}
+```
+
 ## `sluice init actions`
 
 Sets up a pool on GitHub Actions in the working copy it runs in, or
