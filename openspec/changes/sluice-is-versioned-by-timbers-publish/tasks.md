@@ -349,7 +349,7 @@ are in brackets.
     asserts each of these.
 
   Check: `cargo test -p sluice-core --lib sluices_own_policy_reads`.
-- [ ] 8.2 Write `.github/workflows/sluice.yml` and `sluice-pr.yml`:
+- [x] 8.2 Write `.github/workflows/sluice.yml` and `sluice-pr.yml`:
   - Run `sluice init actions` from the released sluice installed on
     this host, which has a version.
   - Add one of the repository's own steps to `sluice.yml`'s run job,
