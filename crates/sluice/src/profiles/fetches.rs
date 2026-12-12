@@ -79,6 +79,24 @@ pub struct CopyAge {
     pub refused: Option<String>,
 }
 
+impl CopyAge {
+    /// The copy on one line, as the overview, exec and equip say it: when
+    /// its last answered fetch began, or that none was, and the first line
+    /// of the remote's words while a refusal of a later fetch stands.
+    pub fn words(&self) -> String {
+        let remote = &self.remote;
+        let mut line = match &self.began {
+            Some(at) => format!("{remote} as fetched at {at}"),
+            None => format!("{remote} never fetched on this host"),
+        };
+        if let Some(words) = &self.refused {
+            let first = words.lines().next().unwrap_or(words);
+            line.push_str(&format!(" · its last fetch was refused: {first}"));
+        }
+        line
+    }
+}
+
 /// Where the age of the copy of `remote` of the repository whose common git
 /// directory is `common` is kept.
 fn kept_at(common: &Path, remote: &str) -> PathBuf {

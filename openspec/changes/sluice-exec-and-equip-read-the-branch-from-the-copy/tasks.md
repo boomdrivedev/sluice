@@ -2,7 +2,7 @@
 
 ## 1. One function says a copy
 
-- [ ] 1.1 In `crates/sluice/src/profiles/fetches.rs`, `CopyAge::words` says a copy as the overview's `copy_line` says it today: `<remote> as fetched at <began>`, or `<remote> never fetched on this host`, with ` · its last fetch was refused: ` and the first line of the remote's words where `refused` is set. The overview's `copy_line` parses each entry of `copies` into a `CopyAge` and says its words, so its text does not change (design D3). Proved by `cargo test -p sluice --lib a_copys_line_says_when_it_was_fetched_and_a_refusal_that_stands`.
+- [x] 1.1 In `crates/sluice/src/profiles/fetches.rs`, `CopyAge::words` says a copy as the overview's `copy_line` says it today: `<remote> as fetched at <began>`, or `<remote> never fetched on this host`, with ` · its last fetch was refused: ` and the first line of the remote's words where `refused` is set. The overview's `copy_line` parses each entry of `copies` into a `CopyAge` and says its words, so its text does not change (design D3). Proved by `cargo test -p sluice --lib a_copys_line_says_when_it_was_fetched_and_a_refusal_that_stands`.
 
 ## 2. The tests can put a branch on a remote
 
