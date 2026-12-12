@@ -276,6 +276,15 @@ let
   # (`tools-at-their-pinned-versions`).
   nextestVersion = "0.9.143";
 
+  # cargo-deny, which root:licenses runs over the license of each crate
+  # that the workspace's build resolves, by deny.toml
+  # (`a-tools-dependencies-leave-its-license-free`;
+  # `the-gates-use-cargo-deny-ast-grep-and-gitleaks`): nixpkgs' build,
+  # pinned by devenv.lock and asserted to be boom's version, so every host
+  # that runs the gate reads the licenses alike
+  # (`tools-at-their-pinned-versions`).
+  cargoDenyVersion = "0.20.2";
+
   # The linter of the CloudFormation template `sluice init codebuild`
   # writes, which treefmt.nix runs over its source as actionlint runs over
   # the workflows': nixpkgs' build, pinned by devenv.lock and asserted to be
@@ -372,6 +381,10 @@ in
     (
       assert pkgs.cargo-nextest.version == nextestVersion;
       pkgs.cargo-nextest
+    )
+    (
+      assert pkgs.cargo-deny.version == cargoDenyVersion;
+      pkgs.cargo-deny
     )
   ];
 
