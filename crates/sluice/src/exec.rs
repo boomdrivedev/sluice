@@ -1058,16 +1058,16 @@ impl Exec<'_> {
 /// session's place itself
 /// (`a-candidates-place-is-released-at-its-verdict-and-a-sessions-place-never`).
 /// Where sluice holds a place for `dir`, the release command is the
-/// policy's, read from its branch's current revision; only when the branch
-/// cannot be read is it the one the last run carried, and the output says
-/// so. A release that fails leaves the place held with what failed
+/// policy's, read from its branch's current revision as this host last
+/// fetched it, with nothing fetched; only when the branch cannot be read is
+/// it the one the last run carried, and the output says so. A release that fails leaves the place held with what failed
 /// (`a-failed-release-holds-its-place-and-never-its-branch`); with
 /// `accept`, the place is freed with nothing run and the worktree left.
 ///
 /// Where sluice holds nothing for it, the worktree released is the top of
 /// the git worktree that holds `dir`, by the same path: the release
 /// command is the one the repository's default branch's policy names at
-/// its current revision, run with no ports, and nothing is kept for the
+/// its current revision as this host last fetched it, run with no ports, and nothing is kept for the
 /// worktree once it answers
 /// (`a-worktrees-release-that-frees-nothing-writes-nothing-and-starts-no-host-process`),
 /// so `sluice release` runs it again when asked again. It says `nothing to

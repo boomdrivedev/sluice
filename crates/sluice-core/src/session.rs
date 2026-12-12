@@ -710,13 +710,16 @@ impl Sluice<'_> {
     }
 
     /// What a session's place on `branch` is released under, read from the
-    /// branch's current revision; an error when the branch cannot be read.
-    /// A branch whose revision names no policy names no release command.
+    /// branch's current revision, a branch on a remote as this host last
+    /// fetched it, with nothing fetched: a release is no act that fetches
+    /// (`sluice-host-alone-fetches-and-only-when-an-act-asks@34b95f7bcec1`).
+    /// An error when the branch cannot be read. A branch whose revision
+    /// names no policy names no release command.
     pub fn release_policy(&self, branch: &str) -> Result<ReleasePolicy> {
         let rev = self
             .seams
             .branch
-            .read(branch)?
+            .held(branch)?
             .ok_or_else(|| anyhow!("no branch {branch}"))?;
         Ok(match self.policy_at(&rev)? {
             Some(p) => ReleasePolicy {
