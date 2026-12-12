@@ -2391,6 +2391,10 @@ mod tests {
             unreachable!("a submit runs nothing")
         }
 
+        fn checked(&self, _: &str, _: Option<&sluice_seams::BaseCheck>) -> Result<()> {
+            unreachable!("a submit checks no place")
+        }
+
         fn checked_out(&self) -> Result<Vec<CheckedOut>> {
             unreachable!("a submit reads no worktree")
         }

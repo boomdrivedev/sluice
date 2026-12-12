@@ -22,14 +22,14 @@ use sluice_core::records::{HomeDoc, HomeState, HERE, HOME_FILE};
 use sluice_core::{Clock, Seams, Sluice};
 use sluice_seams::NumberedEvent;
 use sluice_seams::{
-    Adopted, AtBound, Branch, Carried, Changes, CheckedOut, Checkout, Deliveries, Delivery, Driver,
-    Enforced, Equip, EquipStep, Equipped, Formed, GoneRelease, Guard, HostCopy, HostRun,
-    KeptOutTask, LandingCommit, LastResult, Merges, Moved, Network, NotRun, Notification, Outcome,
-    Part, Place, PreviewPlace, Progress, Proof, ReadRefused, Reading, Reads, ReleaseFailure,
-    ReleasePolicy, Released, ResultAsk, Rev, RunHandle, RunKind, RunLogs, RunReport, RunRequest,
-    Running, Session, SessionPlace, Settings, Snapshot, Source, StartFailed, State, Stopped,
-    StoreEvent, Submitter, TaskLog, TaskProgress, TaskResult, TaskState, Tests, Unanswered,
-    Written, RUN_LOG,
+    Adopted, AtBound, BaseCheck, Branch, Carried, Changes, CheckedOut, Checkout, Deliveries,
+    Delivery, Driver, Enforced, Equip, EquipStep, Equipped, Formed, GoneRelease, Guard, HostCopy,
+    HostRun, KeptOutTask, LandingCommit, LastResult, Merges, Moved, Network, NotRun, Notification,
+    Outcome, Part, Place, PreviewPlace, Progress, Proof, ReadRefused, Reading, Reads,
+    ReleaseFailure, ReleasePolicy, Released, ResultAsk, Rev, RunHandle, RunKind, RunLogs,
+    RunReport, RunRequest, Running, Session, SessionPlace, Settings, Snapshot, Source, StartFailed,
+    State, Stopped, StoreEvent, Submitter, TaskLog, TaskProgress, TaskResult, TaskState, Tests,
+    Unanswered, Written, RUN_LOG,
 };
 
 /// A lock of the fakes' shared state, which a thread's panic does not
@@ -391,6 +391,8 @@ struct Inner {
     adopted_at: BTreeMap<String, String>,
     /// How each session place's last run ended.
     last_results: BTreeMap<String, LastResult>,
+    /// The early check's last finding of each session place.
+    base_checks: BTreeMap<String, BaseCheck>,
     /// How long the results log was when each session place's last result
     /// was kept.
     results_when_ran: BTreeMap<String, usize>,
@@ -3653,6 +3655,7 @@ impl FakeCheckout {
         inner.adopted_for.remove(name);
         inner.adopted_at.remove(name);
         inner.last_results.remove(name);
+        inner.base_checks.remove(name);
         inner.session_release_failed.remove(name);
         inner.deleted.remove(name);
         if inner.places.remove(name).is_some() {
@@ -3878,6 +3881,7 @@ impl Checkout for FakeCheckout {
                     gone: !inner.worktrees.contains_key(worktree),
                     last_result: inner.last_results.get(name).cloned(),
                     release_failed: inner.session_release_failed.get(name).cloned(),
+                    base_check: inner.base_checks.get(name).cloned(),
                 }
             })
             .collect())
@@ -3898,6 +3902,24 @@ impl Checkout for FakeCheckout {
         inner.last_results.insert(name.into(), last.clone());
         let len = inner.results.len();
         inner.results_when_ran.insert(name.into(), len);
+        Ok(())
+    }
+
+    fn checked(&self, name: &str, check: Option<&BaseCheck>) -> Result<()> {
+        let mut inner = self.0 .0.locked();
+        if inner.keeping_fails {
+            bail!("the place's record could not be written");
+        }
+        if !inner.adopted.iter().any(|a| a == name) {
+            if inner.places.contains_key(name) {
+                bail!("place {name} is no session's");
+            }
+            return Ok(());
+        }
+        match check {
+            Some(c) => inner.base_checks.insert(name.into(), c.clone()),
+            None => inner.base_checks.remove(name),
+        };
         Ok(())
     }
 

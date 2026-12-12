@@ -220,6 +220,10 @@ impl<C: Checkout> Checkout for Previewed<C> {
         self.checkout.ran(name, last)
     }
 
+    fn checked(&self, name: &str, check: Option<&sluice_seams::BaseCheck>) -> Result<()> {
+        self.checkout.checked(name, check)
+    }
+
     fn checked_out(&self) -> Result<Vec<CheckedOut>> {
         self.checkout.checked_out()
     }

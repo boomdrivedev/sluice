@@ -127,8 +127,9 @@ use std::time::Duration;
 use anyhow::{anyhow, bail, Context as _, Result};
 use serde::{Deserialize, Serialize};
 use sluice_seams::{
-    Adopted, Asked, CheckedOut, Checkout, GoneRelease, LastResult, Limits, Place, PreviewPlace,
-    ReleaseFailure, ReleasePolicy, Released, Rev, RunHandle, SessionPlace, Setting, Settings,
+    Adopted, Asked, BaseCheck, CheckedOut, Checkout, GoneRelease, LastResult, Limits, Place,
+    PreviewPlace, ReleaseFailure, ReleasePolicy, Released, Rev, RunHandle, SessionPlace, Setting,
+    Settings,
 };
 
 use crate::runs::{dir_name, flat_name, ReleaseWith, Request, Runs, SESSION};
@@ -259,6 +260,9 @@ struct Made {
     /// A session's place: how its last run ended.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     last_result: Option<LastResult>,
+    /// A session's place: the early check's last finding.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    base_check: Option<BaseCheck>,
     /// A session's place or a preview: its release failed, and how.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     release_failed: Option<ReleaseFailure>,
@@ -302,6 +306,7 @@ impl Made {
             run: None,
             failed: None,
             last_result: None,
+            base_check: None,
             release_failed: None,
             gone_release: None,
             drive: None,
@@ -1844,6 +1849,7 @@ impl Checkout for Places {
                 last_run: made.last_run,
                 last_result: made.last_result,
                 release_failed: made.release_failed,
+                base_check: made.base_check,
             });
         }
         out.sort_by(|a, b| a.worktree.cmp(&b.worktree));
@@ -1862,6 +1868,22 @@ impl Checkout for Places {
             Some(_) => bail!("place {name} is no session's"),
         };
         made.last_result = Some(last.clone());
+        self.write_record(name, &made)
+    }
+
+    fn checked(&self, name: &str, check: Option<&BaseCheck>) -> Result<()> {
+        // Under the lock `let_go` removes a session's record under, as
+        // `ran` writes.
+        let _lock = self.lock_records()?;
+        let mut made = match self.read_record(name)? {
+            Some(m) if m.kind == Kind::Session => m,
+            None => return Ok(()),
+            Some(_) => bail!("place {name} is no session's"),
+        };
+        if made.base_check.as_ref() == check {
+            return Ok(());
+        }
+        made.base_check = check.cloned();
         self.write_record(name, &made)
     }
 
@@ -2073,7 +2095,7 @@ mod tests {
     use crate::runs::{ReleaseWith, Runs};
     use crate::Locked as _;
     use sluice_seams::{
-        CheckedOut, Checkout, LastResult, Rev, RunOutcome, SessionRunKind, Settings,
+        BaseCheck, CheckedOut, Checkout, LastResult, Rev, RunOutcome, SessionRunKind, Settings,
     };
     use std::collections::BTreeMap;
     use std::path::Path;
@@ -2269,6 +2291,62 @@ mod tests {
                 keeping.join().unwrap().unwrap();
             });
             assert!(!record.exists(), "a released place's record written again");
+        })
+    }
+
+    /// conflict-check's "The worktree released": a session's place keeps
+    /// the early check's last finding, each one replacing the last and
+    /// `None` keeping none, until its release removes the place and its
+    /// finding with it; a finding of a released place writes nothing.
+    #[test]
+    fn a_places_base_check_is_kept_until_its_release() {
+        crate::in_kit(|kit, programs| {
+            let root = kit.state().join("checked");
+            let worktree = root.join("wt");
+            std::fs::create_dir_all(&worktree).unwrap();
+            let places = Places::new(
+                &root,
+                Arc::new(GitWorktrees::new(&root, programs.clone())),
+                Arc::new(Runs::new(&root, "sluice".into(), programs.clone())),
+            )
+            .with_ports(root.join("blocks"));
+            let name = format!("session/{}", worktree.display());
+            let made = Made {
+                path: Some(worktree.clone()),
+                branch: Some("main".into()),
+                ..Made::new(Kind::Session, "session", root.join("tmp"))
+            };
+            places.write_record(&name, &made).unwrap();
+            let check = |merges: bool| BaseCheck {
+                at: "2026-12-12T09:00:00Z".into(),
+                branch: "main".into(),
+                onto: Rev("abc1234".into()),
+                head: Rev("def5678".into()),
+                merges,
+                paths: match merges {
+                    true => Vec::new(),
+                    false => vec!["src/lib.rs".into()],
+                },
+            };
+            let kept = || places.session_places().unwrap()[0].base_check.clone();
+            assert_eq!(kept(), None);
+            places.checked(&name, Some(&check(false))).unwrap();
+            assert_eq!(kept(), Some(check(false)));
+            places.checked(&name, Some(&check(true))).unwrap();
+            assert_eq!(kept(), Some(check(true)), "the later replaces the last");
+            places.checked(&name, None).unwrap();
+            assert_eq!(kept(), None);
+            places.checked(&name, Some(&check(false))).unwrap();
+            places.ran(&name, &last()).unwrap();
+            assert_eq!(kept(), Some(check(false)), "a run's end keeps it");
+            let held = places.read_record(&name).unwrap().unwrap();
+            places.let_go(&name, Some(&held)).unwrap();
+            assert!(places.session_places().unwrap().is_empty(), "released");
+            places.checked(&name, Some(&check(false))).unwrap();
+            assert!(
+                !places.record(&name).exists(),
+                "a released place written again"
+            );
         })
     }
 
