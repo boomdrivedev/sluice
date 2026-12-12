@@ -4,7 +4,10 @@
 //! (`every-working-copy-is-equipped-by-one-sequence`).
 //!
 //! The policy is read at the revision named, or at the branch's current
-//! revision where none is. An equip writes nothing and takes no lock: it
+//! revision where none is, a branch on a remote as this host last fetched
+//! it, with nothing fetched
+//! (`sluice-host-alone-fetches-and-only-when-an-act-asks@34b95f7bcec1`,
+//! item 2). An equip writes nothing and takes no lock: it
 //! is no step of a branch, and nothing it does is the records'. Unlike a
 //! preview, it needs no revision the branch has landed: a preview shows a
 //! person what landed
@@ -42,9 +45,9 @@ impl Sluice<'_> {
     /// Equip `working_copy` for `branch`'s runner, through the setup. With
     /// `at`, by the policy at that revision, whether or not its
     /// `[branches]` names the branch, and nothing of the branch read;
-    /// without it, by the policy at the branch's current revision, as a
-    /// session run reads it, which must manage the branch. It writes
-    /// nothing and takes no lock.
+    /// without it, by the policy at the branch's current revision as this
+    /// host last fetched it, as a session run reads it, which must manage
+    /// the branch. It fetches nothing, writes nothing and takes no lock.
     pub fn equip(
         &self,
         branch: &str,
@@ -57,7 +60,7 @@ impl Sluice<'_> {
                 None => return Ok(Err(EquipRefusal::NoPolicy(rev.clone()))),
             },
             None => {
-                let Some(tip) = self.seams.branch.fetch(branch)? else {
+                let Some(tip) = self.seams.branch.held(branch)? else {
                     return Ok(Err(EquipRefusal::NoBranch));
                 };
                 let Some(policy) = self.policy_at(&tip)? else {

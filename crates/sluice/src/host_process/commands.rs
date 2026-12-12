@@ -1182,7 +1182,8 @@ pub(crate) mod tests {
     }
 
     /// Where a `sluice exec` of `unit/a` had got: following its run, part
-    /// of its output sent.
+    /// of its output sent, its branch read from this host's copy of
+    /// `origin`.
     pub(crate) fn carried() -> crate::exec::Carried {
         use sluice_seams::{Place, Rev, RunHandle, Session};
         crate::exec::Carried {
@@ -1201,6 +1202,12 @@ pub(crate) mod tests {
             work: sluice_core::session::SessionWork::Command("sh run.sh".into()),
             since: None,
             forecast: Some(serde_json::json!({"forms": true})),
+            copy: Some(crate::profiles::fetches::CopyAge {
+                remote: "origin".into(),
+                began: Some("2026-12-12T09:58:02Z".into()),
+                ended: Some("2026-12-12T09:58:04Z".into()),
+                refused: None,
+            }),
             first: None,
             at: crate::exec::At::Running(crate::exec::Following {
                 place: Place {
@@ -1233,18 +1240,33 @@ pub(crate) mod tests {
     }
 
     /// Where an exec had got, and its request, read back as the image that
-    /// passed it on wrote them.
+    /// passed it on wrote them, the copy its branch was read from among
+    /// it, so the run followed on gives the `copy` it started under. One an
+    /// older image wrote, which kept no copy, reads back with none.
     #[test]
     fn where_an_exec_had_got_reads_back_as_written() {
         let doc = PassedDoc {
             request: exec_request(),
             carried: carried(),
         };
-        let read: PassedDoc = serde_json::from_value(serde_json::to_value(&doc).unwrap()).unwrap();
+        let written = serde_json::to_value(&doc).unwrap();
+        assert_eq!(written["carried"]["copy"]["remote"], "origin", "{written}");
+        let read: PassedDoc = serde_json::from_value(written.clone()).unwrap();
         assert_eq!(read.carried, doc.carried);
         assert_eq!(
             serde_json::to_value(&read.request).unwrap(),
             serde_json::to_value(&doc.request).unwrap()
+        );
+        let mut older = written;
+        older["carried"].as_object_mut().unwrap().remove("copy");
+        let read: PassedDoc = serde_json::from_value(older).unwrap();
+        assert_eq!(read.carried.copy, None);
+        assert_eq!(
+            read.carried,
+            crate::exec::Carried {
+                copy: None,
+                ..carried()
+            }
         );
     }
 

@@ -165,9 +165,13 @@ pub enum SessionRefusal {
 impl Sluice<'_> {
     /// The branch's revision, and the policy and gate read from it, never
     /// from the session's place
-    /// (`a-branchs-gate-is-read-from-its-current-revision`).
+    /// (`a-branchs-gate-is-read-from-its-current-revision@69972742d595`):
+    /// a branch on a remote as this host last fetched it, with nothing
+    /// fetched, since a session's run is a read
+    /// (`sluice-host-alone-fetches-and-only-when-an-act-asks@34b95f7bcec1`,
+    /// item 2).
     pub fn session_plan(&self, branch: &str) -> Result<Result<SessionPlan, SessionRefusal>> {
-        let Some(base) = self.seams.branch.fetch(branch)? else {
+        let Some(base) = self.seams.branch.held(branch)? else {
             return Ok(Err(SessionRefusal::NoBranch));
         };
         self.session_plan_at(branch, base)
@@ -197,10 +201,14 @@ impl Sluice<'_> {
     }
 
     /// What the session's head would meet were it submitted now, on the
-    /// branch's revision the plan read. A session's run is told it before
-    /// it runs; it refuses nothing and is never recorded or read as a
-    /// verdict (`a-forecast-forms-what-a-submit-would-and-changes-nothing`).
-    /// `None` for a place on no branch, which cannot submit.
+    /// branch's revision the plan read, from the submissions and
+    /// combinations as this host last fetched them, with nothing fetched
+    /// (`sluice-host-alone-fetches-and-only-when-an-act-asks@34b95f7bcec1`,
+    /// item 2): where this host lacks one, it is [`crate::Unheld::Work`].
+    /// A session's run is told it before it runs; it refuses nothing and is
+    /// never recorded or read as a verdict
+    /// (`a-forecast-forms-what-a-submit-would-and-changes-nothing`). `None`
+    /// for a place on no branch, which cannot submit.
     pub fn session_forecast(
         &self,
         plan: &SessionPlan,
@@ -215,6 +223,7 @@ impl Sluice<'_> {
             &plan.branch,
             plan.base.clone(),
             &[],
+            false,
         )?))
     }
 
@@ -701,13 +710,16 @@ impl Sluice<'_> {
     }
 
     /// What a session's place on `branch` is released under, read from the
-    /// branch's current revision; an error when the branch cannot be read.
-    /// A branch whose revision names no policy names no release command.
+    /// branch's current revision, a branch on a remote as this host last
+    /// fetched it, with nothing fetched: a release is no act that fetches
+    /// (`sluice-host-alone-fetches-and-only-when-an-act-asks@34b95f7bcec1`).
+    /// An error when the branch cannot be read. A branch whose revision
+    /// names no policy names no release command.
     pub fn release_policy(&self, branch: &str) -> Result<ReleasePolicy> {
         let rev = self
             .seams
             .branch
-            .fetch(branch)?
+            .held(branch)?
             .ok_or_else(|| anyhow!("no branch {branch}"))?;
         Ok(match self.policy_at(&rev)? {
             Some(p) => ReleasePolicy {

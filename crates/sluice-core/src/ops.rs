@@ -1003,7 +1003,9 @@ impl Sluice<'_> {
         if self.rules_at(branch, &tip)?.is_none() {
             return Ok(Err(SubmitRefusal::NotManaged));
         }
-        Ok(Ok(self.forecast_onto(head, own, branch, tip, after)?))
+        Ok(Ok(self.forecast_onto(
+            head, own, branch, tip, after, !self.held,
+        )?))
     }
 
     /// The forecast of `head` as a submission of `own` to the branch `view`
@@ -1053,9 +1055,12 @@ impl Sluice<'_> {
     }
 
     /// The forecast on `tip`, the branch's revision as its caller just read
-    /// it: `sluice exec`'s, which read it for its run. Work submitted from
-    /// another host, or a combination one formed, that is not on this host
-    /// is fetched first, as a round fetches it.
+    /// it. Work submitted from another host, or a combination one formed,
+    /// that is not on this host is fetched first, as a round fetches it,
+    /// where `fetch` lets it: a submit's forecast. Where it does not, as for
+    /// `sluice exec`'s, which reads
+    /// (`sluice-host-alone-fetches-and-only-when-an-act-asks@34b95f7bcec1`,
+    /// item 2), work this host lacks is [`crate::Unheld::Work`].
     pub(crate) fn forecast_onto(
         &self,
         head: &Rev,
@@ -1063,12 +1068,12 @@ impl Sluice<'_> {
         branch: &str,
         tip: Rev,
         after: &[u64],
+        fetch: bool,
     ) -> Result<Forecasted> {
         let line = self.read_line(branch)?;
         let queue = Queue::from_line(&line, tip);
         if self.lacks(&queue)? {
-            // A forecast read held fetches nothing.
-            if self.held {
+            if !fetch {
                 return Err(crate::Unheld::Work(branch.into()).into());
             }
             self.seams.state.fetch_work(branch)?;
@@ -3561,7 +3566,9 @@ mod forecasts {
         let view = view(&s);
         assert_eq!(view.revision.as_ref(), Some(&tip));
         assert!(view.candidates.iter().any(|c| c.on.as_ref() == Some(&tip)));
-        let records = s.forecast_onto(&head, "unit/c", "main", tip, &[]).unwrap();
+        let records = s
+            .forecast_onto(&head, "unit/c", "main", tip, &[], true)
+            .unwrap();
         let read = s
             .forecast_read(&view, &head, "unit/c", &[])
             .unwrap()
@@ -3619,7 +3626,9 @@ mod forecasts {
         assert_eq!(s.forecast_read(&read, &head, "unit/c", &[]).unwrap(), None);
         f.world.lack(&head, false);
         f.world.lack(&one, true);
-        let formed = s.forecast_onto(&head, "unit/c", "main", tip, &[]).unwrap();
+        let formed = s
+            .forecast_onto(&head, "unit/c", "main", tip, &[], true)
+            .unwrap();
         assert_eq!(formed.ahead, [1, 2]);
     }
 }
