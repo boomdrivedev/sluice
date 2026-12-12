@@ -11,10 +11,10 @@
 //! - an ask while a call is under way joins it, and gets its answer;
 //! - an ask within one floor of the last call's start, [`FLOOR`], gets that
 //!   call's answer, so a burst of acts makes one call;
-//! - after a refused call, an ask within the wait gets that refusal, and
-//!   no call is made: the wait is one floor, doubled at each further
-//!   refusal in a row, to [`LONGEST_WAIT`] at most; an answered call sets
-//!   it back to the floor.
+//! - after a refused call, an ask within the wait, counted from the end of
+//!   the refused call, gets that refusal, and no call is made: the wait is
+//!   one floor, doubled at each further refusal in a row, to
+//!   [`LONGEST_WAIT`] at most; an answered call sets it back to the floor.
 //!
 //! Every other read reads the repository as the last call left it. The
 //! clock is tokio's, so a test that pauses tokio's clock and moves it
@@ -136,10 +136,13 @@ struct Calls {
     refused: u32,
 }
 
-/// A call that ended: when it began, and how it was refused, if it was.
+/// A call that ended: when it began and ended, and how it was refused, if
+/// it was.
 #[derive(Clone)]
 struct Last {
     began: Instant,
+    /// When [`Flight::drop`] ended it, from which a refusal's wait counts.
+    ended: Instant,
     refused: Option<Refusal>,
 }
 
@@ -234,8 +237,9 @@ impl Fetcher {
     }
 
     /// An act's ask: `call` made where no call is under way, none began
-    /// within the floor and no refusal's wait stands; otherwise the answer
-    /// of the call that is under way, or of the last.
+    /// within the floor and no refusal's wait, counted from the refused
+    /// call's end, stands; otherwise the answer of the call that is under
+    /// way, or of the last.
     pub(crate) fn ask(&self, call: impl FnOnce() -> Result<()>) -> Result<()> {
         let mut calls = self.calls.locked();
         if calls.flying {
@@ -249,11 +253,11 @@ impl Fetcher {
             return calls.last.as_ref().map_or(Ok(()), Last::answer);
         }
         if let Some(last) = &calls.last {
-            let wait = match last.refused {
-                None => self.floor,
-                Some(_) => self.wait(calls.refused),
+            let (from, wait) = match last.refused {
+                None => (last.began, self.floor),
+                Some(_) => (last.ended, self.wait(calls.refused)),
             };
-            if Instant::now().saturating_duration_since(last.began) < wait {
+            if Instant::now().saturating_duration_since(from) < wait {
                 return last.answer();
             }
         }
@@ -321,6 +325,7 @@ impl Drop for Flight<'_> {
         };
         calls.last = Some(Last {
             began: self.began,
+            ended: Instant::now(),
             refused: self.refused.take(),
         });
         drop(calls);
@@ -368,39 +373,71 @@ mod tests {
         });
     }
 
+    /// Move tokio's paused clock by `by`, from a test's core call, as a
+    /// call that takes `by` does.
+    fn pass(by: Duration) {
+        tokio::runtime::Handle::current().block_on(tokio::time::advance(by));
+    }
+
     /// After refused calls in a row, the next call waits one floor, then
-    /// two, then four, to a minute at most; each ask in the wait gets the
-    /// refusal, and an answered call sets the wait back to the floor.
+    /// two, then four, to a minute at most, each counted from the refused
+    /// call's end; each ask in the wait gets the refusal, and an answered
+    /// call sets the wait back to the floor.
     #[test]
     fn refusals_in_a_row_double_the_wait_to_a_minute() {
-        weir_resident::kit::run(crate::kit_setup(), |_kit| async move {
+        crate::in_kit(|_kit, _| {
             let f = Fetcher::new(FLOOR);
             let made = AtomicUsize::new(0);
             let refusing = || {
                 made.fetch_add(1, Ordering::SeqCst);
+                pass(Duration::from_secs(3));
                 Err(refused())
             };
             let second = Duration::from_secs(1);
             assert!(f.ask(refusing).is_err());
             for (n, floors) in [(2, 1), (3, 2), (4, 4), (5, 6), (6, 6)] {
-                tokio::time::advance(FLOOR * floors - second).await;
+                pass(FLOOR * floors - second);
                 let held = f.ask(refusing).unwrap_err();
                 assert!(read_refused(&held).is_some(), "{held:#}");
                 assert_eq!(made.load(Ordering::SeqCst), n - 1, "waiting {floors}");
-                tokio::time::advance(second).await;
+                pass(second);
                 assert!(f.ask(refusing).is_err());
                 assert_eq!(made.load(Ordering::SeqCst), n, "after {floors}");
             }
             assert!(f.refusal().is_some());
-            tokio::time::advance(LONGEST_WAIT).await;
+            pass(LONGEST_WAIT);
             f.ask(|| Ok(())).unwrap();
             assert!(f.refusal().is_none());
-            tokio::time::advance(FLOOR).await;
+            pass(FLOOR);
             assert!(f.ask(refusing).is_err());
             let calls = made.load(Ordering::SeqCst);
-            tokio::time::advance(FLOOR).await;
+            pass(FLOOR);
             assert!(f.ask(refusing).is_err());
             assert_eq!(made.load(Ordering::SeqCst), calls + 1, "one floor again");
+        });
+    }
+
+    /// A refusal's wait counts from its end: after a refusal that took 30
+    /// seconds to come, an act 5 seconds after it gets the refusal with no
+    /// call, and an act 10 seconds after it makes one.
+    #[test]
+    fn a_refusals_wait_counts_from_its_end() {
+        crate::in_kit(|_kit, _| {
+            let f = Fetcher::new(FLOOR);
+            let made = AtomicUsize::new(0);
+            let refusing = || {
+                made.fetch_add(1, Ordering::SeqCst);
+                pass(Duration::from_secs(30));
+                Err(refused())
+            };
+            assert!(f.ask(refusing).is_err());
+            pass(Duration::from_secs(5));
+            let held = f.ask(refusing).unwrap_err();
+            assert!(read_refused(&held).is_some(), "{held:#}");
+            assert_eq!(made.load(Ordering::SeqCst), 1, "5 seconds after it came");
+            pass(Duration::from_secs(5));
+            assert!(f.ask(refusing).is_err());
+            assert_eq!(made.load(Ordering::SeqCst), 2, "10 seconds after it came");
         });
     }
 
