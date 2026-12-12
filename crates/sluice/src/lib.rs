@@ -3484,11 +3484,12 @@ fn refusal_next(r: &SubmitRefusal, branch: &str) -> Vec<String> {
 /// nothing, where that reader keeps its tick and its read holds all the
 /// forecast forms from. Otherwise the forecast forms on every branch as the
 /// host holds it since the host process's reading, fetching nothing; where
-/// the host lacks what it forms from, it asks a reading afresh once. A
-/// branch that current reading still brings no revision of is no branch,
-/// refused as one (exit 2); anything else still lacking, or a branch
-/// lacking where the reading was not current or a remote refused it, is a
-/// read it could not make, exit 3.
+/// the host lacks a branch it forms on, or its forecast left out a
+/// submission whose head the host lacks, it asks a reading afresh once and
+/// forms again. A branch that current reading still brings no revision of
+/// is no branch, refused as one (exit 2); a branch lacking where the
+/// reading was not current or a remote refused it is a read it could not
+/// make, exit 3; a head still lacking is left out, and named.
 #[allow(clippy::too_many_arguments)]
 fn forecast(
     here: &host_process::Here<'_, '_>,
@@ -3510,8 +3511,15 @@ fn forecast(
             None => s.forecast(worktree, branch, after)?,
         })
     };
-    let got = match formed() {
-        Err(e) if e.downcast_ref::<sluice_core::Unheld>().is_some() => {
+    let first = formed();
+    // A head left out may be on the remote, which a reading afresh brings.
+    let again = match &first {
+        Err(e) => e.downcast_ref::<sluice_core::Unheld>().is_some(),
+        Ok(Ok(f)) => !f.left_out.is_empty(),
+        Ok(Err(_)) => false,
+    };
+    let got = match first {
+        _ if again => {
             let reading = host_process::ask::read(here, true);
             let whole = reading.is_some_and(|r| r.current && r.refused.is_none());
             match formed() {
@@ -3548,7 +3556,7 @@ fn forecast(
     if json {
         writeln!(out, "{}", crate::json::line(&forecast_json(&f)))?;
     } else {
-        writeln!(out, "{}", forecast_text(&f.forecast, branch))?;
+        writeln!(out, "{}", forecast_text(&f, branch))?;
     }
     Ok(match f.forecast {
         Forecast::Clear => LANDED,
@@ -3557,21 +3565,40 @@ fn forecast(
 }
 
 /// A forecast as `submit --check --json` and `exec --json` print it: its
-/// conflict, or null, and what it was formed from.
+/// conflict, or null, what it was formed from, and each submission it
+/// left out, with the host that holds its head.
 pub(crate) fn forecast_json(f: &Forecasted) -> serde_json::Value {
     let conflict = match &f.forecast {
         Forecast::Clear => serde_json::Value::Null,
         Forecast::Conflict { paths, with } => serde_json::json!({ "paths": paths, "with": with }),
     };
+    let left_out: Vec<_> = f
+        .left_out
+        .iter()
+        .map(|l| serde_json::json!({ "id": l.id, "host": l.host }))
+        .collect();
     serde_json::json!({
         "conflict": conflict,
         "head": f.head,
         "onto": f.onto,
         "ahead": f.ahead,
+        "left_out": left_out,
     })
 }
 
-pub(crate) fn forecast_text(f: &Forecast, branch: &str) -> String {
+/// A forecast as a person reads it: whether it would conflict, then a line
+/// for each submission it left out.
+pub(crate) fn forecast_text(f: &Forecasted, branch: &str) -> String {
+    let mut lines = vec![conflict_text(&f.forecast, branch)];
+    lines.extend(
+        f.left_out
+            .iter()
+            .map(|l| words::left_out(l.id, l.host.as_deref())),
+    );
+    lines.join("\n")
+}
+
+fn conflict_text(f: &Forecast, branch: &str) -> String {
     match f {
         Forecast::Clear => format!("no conflict with {branch} or anything queued"),
         Forecast::Conflict { paths, with } => {
@@ -7871,6 +7898,22 @@ fn write_status(
     for s in subs {
         // A row's own number stands alone in its detail.
         let mut said = BTreeSet::from([s.id]);
+        let mut shown = detail(
+            &status.branch,
+            s,
+            status.landing_refused.as_ref(),
+            Some(names),
+            &mut said,
+        );
+        // A head only its host holds, which this host waits for it to push
+        // (`a-submission-reaches-its-outcome-with-its-submitters-host-off`).
+        if let Some(host) = status.waits_for_head.get(&s.id) {
+            let waits = words::waits_for_head(host);
+            shown = match shown.is_empty() {
+                true => waits,
+                false => format!("{shown} · {waits}"),
+            };
+        }
         let line = format!(
             "  #{:<iw$} {:<nw$}  {:<8}  {:<aw$}  {:<ww$}   {}",
             s.id,
@@ -7878,13 +7921,7 @@ fn write_status(
             s.state.word(),
             s.from.agent,
             s.from.worktree,
-            detail(
-                &status.branch,
-                s,
-                status.landing_refused.as_ref(),
-                Some(names),
-                &mut said
-            ),
+            shown,
         );
         writeln!(out, "{}", line.trim_end())?;
     }
@@ -8591,6 +8628,115 @@ mod tests {
             );
             assert!(api.requests().is_empty(), "{:?}", api.requests());
         })
+    }
+
+    /// A forecast's text names each submission it left out with the host
+    /// that holds its head, after whether it would conflict, and its
+    /// `--json` carries them as `left_out`, each its `id` and `host`
+    /// (`a-forecast-forms-what-a-submit-would-and-changes-nothing`).
+    #[test]
+    fn a_forecast_names_what_it_left_out() {
+        let f = Forecasted {
+            head: Rev::new("h"),
+            onto: Rev::new("o"),
+            ahead: vec![3],
+            forecast: Forecast::Clear,
+            left_out: vec![
+                sluice_core::LeftOut {
+                    id: 4,
+                    host: Some("deneb".into()),
+                },
+                sluice_core::LeftOut { id: 6, host: None },
+            ],
+        };
+        assert_eq!(
+            forecast_text(&f, "main"),
+            "no conflict with main or anything queued\n\
+             left out #4: its head is on deneb\n\
+             left out #6: its head is on another host"
+        );
+        let json = forecast_json(&f);
+        assert_eq!(json["ahead"], serde_json::json!([3]));
+        assert_eq!(
+            json["left_out"],
+            serde_json::json!([{"id": 4, "host": "deneb"}, {"id": 6, "host": null}])
+        );
+        let none = Forecasted {
+            left_out: Vec::new(),
+            ..f
+        };
+        assert_eq!(
+            forecast_text(&none, "main"),
+            "no conflict with main or anything queued"
+        );
+        assert_eq!(forecast_json(&none)["left_out"], serde_json::json!([]));
+    }
+
+    /// `sluice status` of a branch, on a host that lacks the head of a
+    /// submission another host made and that no combination holds, says it
+    /// waits for its head from that host; the host that holds it says
+    /// nothing of it
+    /// (`a-submission-reaches-its-outcome-with-its-submitters-host-off`).
+    #[test]
+    fn a_submission_waiting_for_its_head_names_its_host() {
+        use sluice_conformance::{policy, Harness, Rig, BRANCH};
+        let p = policy(false, "fail", 4).replace(
+            "trust = [\"open\", \"sandbox\", \"container\"]\n",
+            "trust = [\"box\"]\nremote = \"origin\"\n",
+        ) + "\n[signers.box]\nssh = \"box ssh-ed25519 AAAA\"\n";
+        let h = Harness::new(&p);
+        h.w().signs_as("box");
+        h.w().hosts_apart(true);
+        let on = |host: &str| {
+            h.w().be_host(host);
+            h.sluice().as_peer(sluice_core::Peer {
+                name: host.into(),
+                signer: Some("box".into()),
+                ..sluice_core::Peer::default()
+            })
+        };
+        h.w().be_host("a");
+        h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+        h.w().from_host("unit/a", "a");
+        let id = on("a")
+            .submit(&sluice_core::SubmitRequest {
+                head: sluice_core::SubmitHead::Worktree(h.place("unit/a")),
+                branch: BRANCH.into(),
+                after: Vec::new(),
+                priority: 0,
+                subject: None,
+                trace: None,
+                drive: None,
+            })
+            .unwrap()
+            .expect("accepted")
+            .id;
+        assert!(h.w().remote_heads().is_empty(), "a's head stays on a");
+        assert!(on("b").keeps(BRANCH).unwrap());
+        let status = on("b").status(BRANCH).unwrap();
+        assert_eq!(
+            status.waits_for_head,
+            BTreeMap::from([(id, "a".to_string())])
+        );
+        let names = status_names(&status, &[]);
+        let mut out = Vec::new();
+        write_status(
+            &status,
+            None,
+            &[],
+            &status.submissions,
+            &names,
+            None,
+            &mut out,
+        )
+        .unwrap();
+        let said = String::from_utf8(out).unwrap();
+        let row = said
+            .lines()
+            .find(|l| l.contains(&format!("#{id}")))
+            .unwrap_or_else(|| panic!("no row of #{id}: {said}"));
+        assert!(row.contains("waits for its head from a"), "{row}");
+        assert!(on("a").status(BRANCH).unwrap().waits_for_head.is_empty());
     }
 
     /// A branch whose revision cannot be read is refused, saying how to

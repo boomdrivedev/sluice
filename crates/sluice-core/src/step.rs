@@ -613,6 +613,33 @@ impl Sluice<'_> {
         }
     }
 
+    /// Whether another machine forms the combinations of a head this host
+    /// submits to the branch `line` reads, so the submit pushes the head
+    /// before it writes: the records name another host as the branch's
+    /// lead, or the rules at `tip` do not accept this host as one
+    /// ([`Sluice::accepted`]). It reads the lead as written, and measures
+    /// no lease. A branch whose records are this host's own pushes no head
+    /// (`sluice-host-alone-fetches-and-only-when-an-act-asks`, item 16).
+    pub(crate) fn another_forms(&self, line: &Line, tip: &Rev) -> Result<bool> {
+        if line.home.as_ref().is_some_and(|h| h.at == HERE) {
+            return Ok(false);
+        }
+        let rules = self.rules_at(&line.branch, tip)?;
+        let signed = rules.as_ref().is_some_and(|r| r.signed);
+        if line.home.is_none() && !signed {
+            return Ok(false);
+        }
+        if line
+            .doc
+            .lead
+            .as_deref()
+            .is_some_and(|l| l != self.peer.name)
+        {
+            return Ok(true);
+        }
+        Ok(signed && !self.accepted(&line.branch, tip, rules.as_ref())?)
+    }
+
     /// Whether the rules at `tip`, a branch whose records are on its
     /// remote, accept this instance: it signs as a signer they trust, and
     /// the records say they list the key it signs with
@@ -2302,17 +2329,17 @@ impl Sluice<'_> {
                 .in_scope(|| self.choose_beside(&mut line, &rules, &tip, &now))?;
         if !beside {
             let arranged = |line: &mut Line| loop {
-                let (chain, removed) = self.arrange(line, &rules, moving, &now)?;
+                let (chain, removed, unformed) = self.arrange(line, &rules, moving, &now)?;
                 if !removed {
-                    break anyhow::Ok(chain);
+                    break anyhow::Ok((chain, unformed));
                 }
             };
-            let mut chain = arranged(&mut line)?;
+            let (mut chain, mut unformed) = arranged(&mut line)?;
             // A pass read unsigned is read failed: its entry is blamed and
             // the chain formed again without it, in this round.
             let chose = loop {
                 match self.choose_landing(&mut line, &rules, &chain, &now)? {
-                    Chose::Unsigned => chain = arranged(&mut line)?,
+                    Chose::Unsigned => (chain, unformed) = arranged(&mut line)?,
                     chose => break chose,
                 }
             };
@@ -2337,7 +2364,13 @@ impl Sluice<'_> {
                 )?;
                 self.note_declined(&mut line, &rules, home.as_deref(), listed, &unmet, &now);
             }
-            derive_states(&mut line, &chain, moving);
+            derive_states(&mut line, &chain, moving, &unformed);
+        }
+        // A combination under test with a run still open is pushed once
+        // another host that may take it shows a sign of life, before the
+        // write that keeps the run open to its claim.
+        for c in line.doc.candidates.iter().filter(|c| c.state.under_test()) {
+            self.offer(branch, &c.id, &c.revision, &c.runs, &rules, &now)?;
         }
         self.keep_tasks(&line)?;
         self.keep_lead(&mut line, &now);
@@ -3520,8 +3553,9 @@ impl Sluice<'_> {
 
     /// Order the queue into the branch's chain, form every candidate of
     /// it, drop candidates it does not hold, and attribute failures.
-    /// Returns the chain's candidates, and whether a submission was
-    /// removed, in which case the chain is arranged again.
+    /// Returns the chain's candidates, whether a submission was removed,
+    /// in which case the chain is arranged again, and the submissions of
+    /// the chain left unformed behind a head this host lacks.
     ///
     /// While the queue's move is written, nothing is formed: the chain
     /// holds only the combinations under test or judged on the base, and
@@ -3532,7 +3566,7 @@ impl Sluice<'_> {
         rules: &Rules,
         moving: bool,
         now: &str,
-    ) -> Result<(Vec<String>, bool)> {
+    ) -> Result<(Vec<String>, bool, BTreeSet<u64>)> {
         let base = line.doc.base.clone().expect("decide reads the base first");
         let ord = line.order(Some(&base), false);
         let mut removed = false;
@@ -3562,7 +3596,8 @@ impl Sluice<'_> {
         let mut prefix: Vec<u64> = Vec::new();
         let mut ahead: Vec<(u64, Rev)> = Vec::new();
         let mut ids: Vec<String> = Vec::new();
-        for &id in &chain_ids {
+        let mut unformed: BTreeSet<u64> = BTreeSet::new();
+        for (k, &id) in chain_ids.iter().enumerate() {
             prefix.push(id);
             let reused = line
                 .doc
@@ -3596,6 +3631,14 @@ impl Sluice<'_> {
                 continue;
             }
             let head = line.sub(id)?.head.clone();
+            // A head this host lacks after the round's ask ends the chain:
+            // nothing holding it or behind it is formed, and nothing is
+            // blamed, withdrawn or removed for it, until its host pushes it
+            // (`a-submission-reaches-its-outcome-with-its-submitters-host-off`).
+            if !self.seams.branch.holds(&head)? {
+                unformed.extend(&chain_ids[k..]);
+                break;
+            }
             let _span = info_span!("sluice.form", sluice.submission = id).entered();
             match self.seams.branch.form(&prev, &head)? {
                 Formed::Revision(rev) => {
@@ -3665,7 +3708,7 @@ impl Sluice<'_> {
             }
             break;
         }
-        Ok((ids, removed))
+        Ok((ids, removed, unformed))
     }
 
     /// Every submission ahead the head conflicts with alone, or, when none
@@ -3930,6 +3973,11 @@ impl Sluice<'_> {
                     a.priority > sub.priority || (a.priority == sub.priority && a.id < sub.id)
                 })
                 .collect();
+            // Work this host lacks, its own or an entry's ahead of it, is
+            // read beside nothing: it waits in the chain for its head.
+            if !self.holds_all(std::iter::once(sub).chain(ahead.iter().copied()))? {
+                continue;
+            }
             let read = self.read_beside(sub, &tip, &reading, &ahead, rules, &policy.tests)?;
             match read {
                 Read::Chain => {}
@@ -4432,18 +4480,13 @@ impl Sluice<'_> {
                 }
                 None => String::new(),
             };
-            if rules.signed {
-                // Open to claims only once every host can fetch it
-                // (`a-head-and-a-candidate-are-fetchable-by-every-host-that-can-act-on-them`).
-                let rev = line
-                    .candidate(&id)
-                    .expect("a chain's candidate")
-                    .revision
-                    .clone();
-                self.seams
-                    .state
-                    .publish_candidate(&line.branch, &id, &rev)?;
-            }
+            // Open to another host's claim only once that host can fetch it.
+            let rev = line
+                .candidate(&id)
+                .expect("a chain's candidate")
+                .revision
+                .clone();
+            self.offer(&line.branch, &id, &rev, &runs, rules, now)?;
             let c = line.candidate_mut(&id).expect("a chain's candidate");
             c.state = CandidateState::Testing;
             for r in &mut runs {
@@ -4795,6 +4838,14 @@ impl Sluice<'_> {
             let Some(pool) = pool else {
                 continue;
             };
+            // The job's `sluice job run` fetches the combination by its own
+            // ref, so it is on the remote before the claim is written.
+            let rev = line
+                .candidate(&id)
+                .expect("a chain's candidate")
+                .revision
+                .clone();
+            self.seams.state.publish_candidate(branch, &id, &rev)?;
             let place = self.next_place(line);
             let claim = format!("pool/{}/{}", pool.name, line.doc.next_place - 1);
             // The claim is written first; the job is dispatched by the
@@ -5039,6 +5090,24 @@ impl Sluice<'_> {
         }) {
             return Ok(true);
         }
+        self.another_host_takes(run, rules, now)
+    }
+
+    /// Whether a host other than this one, and no pool, may take `run`: its
+    /// sign of life has not lapsed by this host's own observation, it takes
+    /// the run's system, it signs as a signer the gate trusts and lets claim
+    /// that system, and it has not turned the run down.
+    fn another_host_takes(&self, run: &SystemRun, rules: &Rules, now: &str) -> Result<bool> {
+        // A signer that may claim no run of the system takes none
+        // (`a-claim-counts-only-when-its-signer-may-make-it`;
+        // boomdrive-design's ruling of 2026-11-16).
+        let trusted = |signer: &str| {
+            rules
+                .claims
+                .get(signer)
+                .is_some_and(|(confined, _)| !rules.confined || *confined)
+                && rules.may_claim(signer, run.system.as_deref())
+        };
         for (host, (_, beat)) in self.seams.state.beats()? {
             if host == self.peer.name
                 || host.starts_with("pool/")
@@ -5064,6 +5133,36 @@ impl Sluice<'_> {
             }
         }
         Ok(false)
+    }
+
+    /// Push the combination `id` at `rev`, under test, where one of its
+    /// `runs` is open with no claim and another host may take it
+    /// ([`Sluice::another_host_takes`]), so that host can fetch it before
+    /// it claims. A combination whose runs this host claimed, or that no
+    /// other live host may take, stays in this host's clone
+    /// (`a-head-and-a-candidate-are-fetchable-by-every-host-that-can-act-on-them`).
+    /// A branch whose records are this host's own pushes nothing.
+    fn offer(
+        &self,
+        branch: &str,
+        id: &str,
+        rev: &Rev,
+        runs: &[SystemRun],
+        rules: &Rules,
+        now: &str,
+    ) -> Result<()> {
+        if !rules.signed {
+            return Ok(());
+        }
+        for run in runs
+            .iter()
+            .filter(|r| r.state == RunState::Open && r.claim.is_none())
+        {
+            if self.another_host_takes(run, rules, now)? {
+                return self.seams.state.publish_candidate(branch, id, rev);
+            }
+        }
+        Ok(())
     }
 
     /// Whether `host` has shown no sign of life for the bound, by this
@@ -5153,6 +5252,14 @@ impl Sluice<'_> {
         }
     }
 
+    /// Whether this host holds the head of each of `subs`.
+    fn holds_all<'s>(
+        &self,
+        subs: impl Iterator<Item = &'s crate::records::Submission>,
+    ) -> Result<bool> {
+        Ok(!self.lacks_any(subs.map(|s| &s.head))?)
+    }
+
     /// Whether this host lacks any of `revs`, so an act's ask must bring it.
     fn lacks_any<'r>(&self, revs: impl Iterator<Item = &'r Rev>) -> Result<bool> {
         for rev in revs {
@@ -5191,6 +5298,26 @@ impl Sluice<'_> {
         let me = self.peer.name.clone();
         let line = self.read_line(branch)?;
         self.show_alive(home.as_deref())?;
+
+        // The heads of this host's own live submissions go to the remote,
+        // so the host that leads the branch forms them; one the remote
+        // holds costs nothing. A push that fails is tried again by the next
+        // round, and stops none of this one
+        // (`a-head-and-a-candidate-are-fetchable-by-every-host-that-can-act-on-them`).
+        for s in line
+            .subs
+            .values()
+            .filter(|s| !s.state.is_out() && s.from.host.as_deref() == Some(me.as_str()))
+        {
+            if let Err(e) = self.seams.state.publish_head(branch, &s.head) {
+                warn!(
+                    sluice.branch = branch,
+                    sluice.submission = s.id,
+                    "pushing the head of #{} for the lead failed: {e:#}",
+                    s.id
+                );
+            }
+        }
 
         // This host's copy follows the landings its rounds read, the
         // lead's among them, unless the read lacks the last.
@@ -5322,6 +5449,15 @@ impl Sluice<'_> {
         )? {
             self.seams.state.fetch_candidates(branch)?;
         }
+        // Only a combination this host holds after the ask is claimed: one
+        // the lead has not pushed stays open, its checkout not to be made
+        // here.
+        let mut held: BTreeSet<String> = BTreeSet::new();
+        for c in line.doc.candidates.iter().filter(|c| c.state.under_test()) {
+            if self.seams.branch.holds(&c.revision)? {
+                held.insert(c.id.clone());
+            }
+        }
         let mut parts = Parts::new();
         while let Some(part) = self.seams.tests.hold(RunKind::Queue, branch)? {
             let mut part = Some(part);
@@ -5331,7 +5467,7 @@ impl Sluice<'_> {
                     .doc
                     .candidates
                     .iter()
-                    .filter(|c| c.state.under_test())
+                    .filter(|c| c.state.under_test() && held.contains(&c.id))
                     .flat_map(|c| {
                         c.runs
                             .iter()
@@ -6467,9 +6603,11 @@ fn held(
 /// Each queued submission's state, read from the chain. While the queue's
 /// move is written, a submission no combination holds is queued, never
 /// waiting: the chain stops at what is under test, not at what it
-/// waits on. The round reads every live submission, so it takes each in
-/// intake in ([`Line::take_in`]).
-fn derive_states(line: &mut Line, chain: &[String], moving: bool) {
+/// waits on. So is one the chain left `unformed` behind a head the lead
+/// lacks: it waits for that head, not on an entry it names. The round
+/// reads every live submission, so it takes each in intake in
+/// ([`Line::take_in`]).
+fn derive_states(line: &mut Line, chain: &[String], moving: bool, unformed: &BTreeSet<u64>) {
     line.take_in();
     let base = line.doc.base.clone();
     let mut under_test: BTreeSet<u64> = BTreeSet::new();
@@ -6494,7 +6632,7 @@ fn derive_states(line: &mut Line, chain: &[String], moving: bool) {
         // Its own candidate passed: passed, though a deeper one holding it
         // is under test, as when a hold keeps it.
         s.state = if !in_chain.contains(&s.id) {
-            match moving {
+            match moving || unformed.contains(&s.id) {
                 true => State::Queued,
                 false => State::Waiting,
             }

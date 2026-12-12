@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use sluice_conformance::{policy, Crash, Harness, Rig, BRANCH};
 use sluice_core::records::{Event, State};
-use sluice_core::{Peer, Sluice, Step};
+use sluice_core::{Peer, Sluice, Step, SubmitHead, SubmitRequest};
 use sluice_seams::RunKind;
 
 /// The bolt policy with its records on `origin`, trusting the signer
@@ -1454,20 +1454,198 @@ fn s1_two_heads_pass_and_land_in_order_with_the_records_on_the_remote() {
     sluice_conformance::shared::s1_two_heads_pass_and_land_in_order(&peer_host("box-host"));
 }
 
+/// `worktree`'s head submitted to the branch through `s`, a session's
+/// sluice on its host.
+fn submit_through(h: &Harness, s: Sluice<'_>, worktree: &str) -> u64 {
+    s.submit(&SubmitRequest {
+        head: SubmitHead::Worktree(h.place(worktree)),
+        branch: BRANCH.into(),
+        after: Vec::new(),
+        priority: 0,
+        subject: None,
+        trace: None,
+        drive: None,
+    })
+    .expect("submit runs")
+    .expect("accepted")
+    .id
+}
+
+/// `worktree`'s head submitted by a session on host `host`, which signs as
+/// `box`, its driver naming that host.
+fn submit_on(h: &Harness, host: &str, worktree: &str) -> u64 {
+    h.w().from_host(worktree, host);
+    submit_through(h, on(h, host), worktree)
+}
+
+/// Whether any combination of the branch holds the submission `id`.
+fn formed(h: &Harness, id: u64) -> bool {
+    h.doc()
+        .candidates
+        .iter()
+        .any(|c| c.submissions.contains(&id))
+}
+
+/// Whether the branch's log blames any submission.
+fn blamed_any(h: &Harness) -> bool {
+    h.events().iter().any(|e| matches!(e, Event::Blamed { .. }))
+}
+
+/// Host `host` takes the branch from the lead that wrote last, once the
+/// lease has passed by its own observation.
+fn take_after_the_lease(h: &Harness, host: &str) {
+    assert_eq!(on(h, host).step(BRANCH).unwrap(), Step::Led);
+    h.w().advance(chrono::Duration::minutes(6));
+    on(h, host).step(BRANCH).unwrap();
+    assert_eq!(h.doc().lead.as_deref(), Some(host));
+}
+
+/// satisfies: `a-head-and-a-candidate-are-fetchable-by-every-host-that-can-act-on-them`:
+/// host `a` submitted `#1` while it led the branch, so its head stayed in
+/// `a`'s clone; `a` went quiet and `b` took the branch. Back, `a`'s first
+/// round pushes the head, `b`'s next round forms it, and none of `a`'s
+/// later rounds pushes it again.
+#[test]
+fn a_host_back_after_another_took_its_branch_pushes_its_head_once() {
+    let h = peers();
+    h.w().hosts_apart(true);
+    assert!(on(&h, "a").keeps(BRANCH).unwrap());
+    let head = h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+    let one = submit_on(&h, "a", "unit/a");
+    assert_eq!(h.w().head_pushes(), 0, "a leads: its head stays");
+    take_after_the_lease(&h, "b");
+    assert!(!formed(&h, one), "b lacks the head");
+    assert_eq!(h.sub(one).state, State::Queued);
+    on(&h, "a").step(BRANCH).unwrap();
+    assert_eq!(h.w().remote_heads(), std::slice::from_ref(&head));
+    assert_eq!(h.w().head_pushes(), 1);
+    on(&h, "b").step(BRANCH).unwrap();
+    assert!(formed(&h, one), "b formed it once the head arrived");
+    for _ in 0..3 {
+        on(&h, "a").step(BRANCH).unwrap();
+    }
+    assert_eq!(h.w().head_pushes(), 1, "pushed once");
+}
+
+/// The branch led by `b`, with `#3` and `#5` submitted on `b` and `#4`
+/// between them on `a`, whose head stayed in `a`'s clone: `a`, `b` and
+/// `b`'s submissions, by number.
+fn a_head_only_a_quiet_host_holds(h: &Harness) -> (u64, u64, u64) {
+    h.w().hosts_apart(true);
+    h.w().be_host("b");
+    h.work("unit/c", "agent-c", &[("c/lib", Some("c2"))]);
+    let three = submit_on(h, "b", "unit/c");
+    h.w().be_host("a");
+    h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+    let four = submit_on(h, "a", "unit/a");
+    h.w().be_host("b");
+    h.work("unit/b", "agent-b", &[("b/lib", Some("b2"))]);
+    let five = submit_on(h, "b", "unit/b");
+    assert_eq!(h.w().head_pushes(), 0, "no host led: each head stayed");
+    (three, four, five)
+}
+
+/// satisfies: `a-submission-reaches-its-outcome-with-its-submitters-host-off`,
+/// `every-entry-is-in-the-branchs-one-chain-and-lands-in-its-order`: the
+/// lead lacks `#4`'s head after its ask, since only quiet `a` holds it. It
+/// tests and lands `#3`, ahead of it, forms nothing holding `#4` or `#5`
+/// behind it, and blames, withdraws and removes no one.
+#[test]
+fn a_lead_lacking_a_head_lands_what_is_ahead_and_blames_no_one() {
+    let h = peers();
+    let (three, four, five) = a_head_only_a_quiet_host_holds(&h);
+    for _ in 0..8 {
+        on(&h, "b").step(BRANCH).unwrap();
+    }
+    assert_eq!(h.doc().lead.as_deref(), Some("b"));
+    assert_eq!(h.sub(three).state, State::Landed);
+    for id in [four, five] {
+        assert_eq!(h.sub(id).state, State::Queued, "#{id} waits");
+        assert!(!formed(&h, id), "nothing holds #{id}");
+    }
+    assert!(!blamed_any(&h));
+    assert!(h.w().delivered_to("agent-a").is_empty());
+    assert_eq!(h.w().moves().len(), 1);
+}
+
+/// satisfies: `a-submission-reaches-its-outcome-with-its-submitters-host-off`:
+/// once `a` starts and pushes `#4`'s head, the lead's next round that asks
+/// the remote forms `#4` and `#5` behind it, and both land in order.
+#[test]
+fn a_lead_forms_a_head_once_it_arrives() {
+    let h = peers();
+    let (three, four, five) = a_head_only_a_quiet_host_holds(&h);
+    for _ in 0..8 {
+        on(&h, "b").step(BRANCH).unwrap();
+    }
+    assert_eq!(h.sub(three).state, State::Landed);
+    on(&h, "a").step(BRANCH).unwrap();
+    assert_eq!(h.w().head_pushes(), 1);
+    on(&h, "b").step(BRANCH).unwrap();
+    assert!(formed(&h, four));
+    for _ in 0..8 {
+        on(&h, "b").step(BRANCH).unwrap();
+    }
+    assert_eq!(h.sub(four).state, State::Landed);
+    assert_eq!(h.sub(five).state, State::Landed);
+    assert!(!blamed_any(&h));
+    let landed: Vec<u64> = h
+        .events()
+        .into_iter()
+        .filter_map(|e| match e {
+            Event::Landed { ids, .. } => Some(ids),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    assert_eq!(landed, [three, four, five], "in the chain's order");
+}
+
+/// satisfies: `a-submission-reaches-its-outcome-with-its-submitters-host-off`:
+/// host `a` leads the branch and a session on it submits `#1`; `a` is
+/// switched off before a run of it opens anywhere else. `b` takes the
+/// branch after the lease, and `#1` waits for its head from `a`, blamed by
+/// no one; once `a` starts again and pushes it, `b` tests `#1` and lands
+/// it.
+#[test]
+fn the_leads_own_submission_waits_for_its_host() {
+    let h = peers();
+    h.w().hosts_apart(true);
+    assert!(on(&h, "a").keeps(BRANCH).unwrap());
+    h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+    let one = submit_on(&h, "a", "unit/a");
+    take_after_the_lease(&h, "b");
+    for _ in 0..4 {
+        on(&h, "b").step(BRANCH).unwrap();
+    }
+    assert_eq!(h.sub(one).state, State::Queued, "it waits for a");
+    assert!(!formed(&h, one));
+    assert!(!blamed_any(&h));
+    on(&h, "a").step(BRANCH).unwrap();
+    for _ in 0..8 {
+        on(&h, "b").step(BRANCH).unwrap();
+    }
+    assert_eq!(h.sub(one).state, State::Landed);
+    assert_eq!(h.w().moves().len(), 1);
+    assert!(h.message(&h.tip()).contains(&format!("#{one}")));
+}
+
 /// satisfies: `a-submission-reaches-its-outcome-with-its-submitters-host-off`,
 /// `a-head-and-a-candidate-are-fetchable-by-every-host-that-can-act-on-them`,
-/// `a-run-counts-only-through-a-signer-the-gate-trusts`: a session's host
-/// submits, publishing its head, and goes away; another host, with no session
-/// of its own, keeps the branch, tests the submission and lands it, naming
-/// it; the first host reads it landed from the records. The head leaves the
-/// remote with the write of its finished record
+/// `a-run-counts-only-through-a-signer-the-gate-trusts`: a session on a host
+/// the branch does not accept as its lead submits, pushing its head, and its
+/// host goes away; another host, with no session of its own, fetches the
+/// head, keeps the branch, tests the submission and lands it, naming it; the
+/// first host reads it landed from the records. The head leaves the remote
+/// with the write of its finished record
 /// (`remote_refs::tests::a_finished_submissions_head_leaves_the_remote_with_its_write`).
 #[test]
 fn a_submission_one_host_made_lands_by_another() {
     let h = peers();
+    h.w().hosts_apart(true);
     h.w().be_host("a");
     let head = h.work("unit/x", "agent-x", &[("a/lib", Some("a2"))]);
-    let id = h.submit("unit/x");
+    let id = submit_through(&h, as_signer(&h, "a", None), "unit/x");
     assert_eq!(h.w().published(), std::slice::from_ref(&head));
     for _ in 0..8 {
         if h.sub(id).state == State::Landed {
@@ -1481,6 +1659,61 @@ fn a_submission_one_host_made_lands_by_another() {
     assert!(h.message(&h.tip()).contains(&format!("#{id}")));
     h.w().be_host("a");
     assert_eq!(h.sub(id).state, State::Landed, "read landed on a");
+}
+
+/// satisfies: `a-head-and-a-candidate-are-fetchable-by-every-host-that-can-act-on-them`:
+/// with the branch's records on its remote, a session on the host that leads
+/// the branch submits, and its head stays in that host's clone: the remote
+/// holds no head of it.
+#[test]
+fn the_lead_submits_and_pushes_no_head() {
+    let h = peers();
+    h.w().hosts_apart(true);
+    h.w().be_host("a");
+    h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+    submit_on(&h, "a", "unit/a");
+    on(&h, "a").step(BRANCH).unwrap();
+    assert_eq!(h.doc().lead.as_deref(), Some("a"));
+    h.work("unit/b", "agent-b", &[("b/lib", Some("b2"))]);
+    let two = submit_on(&h, "a", "unit/b");
+    assert_eq!(h.sub(two).state, State::Queued, "the submission is written");
+    assert!(h.w().remote_heads().is_empty());
+    assert_eq!(h.w().head_pushes(), 0);
+}
+
+/// satisfies: `a-head-and-a-candidate-are-fetchable-by-every-host-that-can-act-on-them`:
+/// a session on a host submits to a branch whose records name another host
+/// as its lead, and its head is on the remote before the submission is
+/// written.
+#[test]
+fn a_submit_to_a_branch_another_host_leads_pushes_its_head() {
+    let h = peers();
+    h.w().hosts_apart(true);
+    assert!(on(&h, "b").keeps(BRANCH).unwrap());
+    assert_eq!(h.doc().lead.as_deref(), Some("b"));
+    h.w().be_host("a");
+    let head = h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+    let one = submit_on(&h, "a", "unit/a");
+    assert_eq!(h.sub(one).head, head);
+    assert_eq!(h.w().remote_heads(), std::slice::from_ref(&head));
+    assert_eq!(h.w().head_pushes(), 1);
+}
+
+/// satisfies: `a-head-and-a-candidate-are-fetchable-by-every-host-that-can-act-on-them`:
+/// a session on a host that signs as no one the branch's policy trusts
+/// submits while no host leads the branch, and its head is on the remote
+/// before the submission is written.
+#[test]
+fn a_host_the_branch_does_not_accept_as_its_lead_pushes_its_head() {
+    let h = peers();
+    h.w().hosts_apart(true);
+    h.w().be_host("s");
+    let head = h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+    let one = submit_through(&h, as_signer(&h, "s", None), "unit/a");
+    assert_eq!(h.doc().lead, None, "no host leads it");
+    assert_eq!(h.sub(one).head, head);
+    assert_eq!(h.w().remote_heads(), std::slice::from_ref(&head));
+    assert_eq!(h.w().head_pushes(), 1);
 }
 
 /// satisfies: `a-candidates-place-is-released-at-its-verdict-and-a-sessions-place-never`,
@@ -1568,4 +1801,161 @@ fn a_branch_read_stale_is_shown_as_last_fetched_naming_no_revision() {
     let view = h.sluice().branch_view_of(BRANCH).unwrap();
     assert_eq!(view.stale, None);
     assert!(view.revision.is_some());
+}
+
+/// satisfies: `a-head-and-a-candidate-are-fetchable-by-every-host-that-can-act-on-them`,
+/// `sluice-host-alone-fetches-and-only-when-an-act-asks`: one host leads the
+/// branch with room, no other host shows a sign of life and the policy names
+/// no pool; it tests and lands its own submission, and pushes the branch
+/// alone: no head and no combination reaches the remote, and none is
+/// removed from it.
+#[test]
+fn one_host_alone_pushes_no_head_and_no_combination() {
+    let h = peers();
+    h.w().hosts_apart(true);
+    h.w().be_host("a");
+    h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+    let one = submit_on(&h, "a", "unit/a");
+    for _ in 0..8 {
+        on(&h, "a").step(BRANCH).unwrap();
+    }
+    assert_eq!(h.sub(one).state, State::Landed);
+    assert_eq!(h.w().moves().len(), 1);
+    assert_eq!(
+        (h.w().head_pushes(), h.w().combination_pushes()),
+        (0, 0),
+        "nothing but the branch pushed"
+    );
+    assert_eq!(
+        (h.w().head_removals(), h.w().combination_removals()),
+        (0, 0),
+        "nothing removed"
+    );
+}
+
+/// Host `a` leads the branch with no room of its own, and `#1`, submitted on
+/// `a`, queued: `#1`'s number.
+fn led_by_a_with_no_room(h: &Harness) -> u64 {
+    h.w().hosts_apart(true);
+    h.w().hold_runs(true);
+    assert!(on(h, "a").keeps(BRANCH).unwrap());
+    h.w().no_room();
+    h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+    submit_on(h, "a", "unit/a")
+}
+
+/// The revision of the branch's first combination.
+fn first_combination(h: &Harness) -> sluice_seams::Rev {
+    h.doc().candidates[0].revision.clone()
+}
+
+/// satisfies: `a-head-and-a-candidate-are-fetchable-by-every-host-that-can-act-on-them`:
+/// the lead has no room, and host `b`, which the branch accepts, shows a
+/// sign of life with room; the lead pushes the combination before its run
+/// is open to claims, and `b` claims the run and makes its checkout at the
+/// combination.
+#[test]
+fn a_combination_is_pushed_before_its_run_opens_to_another_live_host() {
+    use sluice_core::records::RunState;
+    let h = peers();
+    led_by_a_with_no_room(&h);
+    assert_eq!(on(&h, "b").step(BRANCH).unwrap(), Step::Led);
+    on(&h, "a").step(BRANCH).unwrap();
+    let combination = first_combination(&h);
+    assert_eq!(runs(&h), [(None, RunState::Open)]);
+    assert_eq!(h.w().combination_pushes(), 1);
+    assert_eq!(
+        h.w()
+            .remote_combinations()
+            .into_values()
+            .collect::<Vec<_>>(),
+        std::slice::from_ref(&combination)
+    );
+    on(&h, "b").step(BRANCH).unwrap();
+    assert_eq!(claims(&h), ["b"]);
+    let asked = h.w().requests();
+    assert_eq!(asked.len(), 1);
+    assert_eq!(asked[0].revision, combination, "its checkout is at it");
+}
+
+/// satisfies: `a-head-and-a-candidate-are-fetchable-by-every-host-that-can-act-on-them`:
+/// the lead opened a run it had no room for while no other host showed a
+/// sign of life, and kept the combination; `b`, which may claim it, shows
+/// one, and the lead's next round pushes the combination while the run is
+/// still open, so `b` claims it.
+#[test]
+fn a_combination_is_pushed_once_another_host_shows_a_sign_of_life() {
+    use sluice_core::records::RunState;
+    let h = peers();
+    led_by_a_with_no_room(&h);
+    on(&h, "a").step(BRANCH).unwrap();
+    assert_eq!(runs(&h), [(None, RunState::Open)]);
+    assert_eq!(h.w().combination_pushes(), 0, "no other host is live");
+    on(&h, "b").step(BRANCH).unwrap();
+    assert!(claims(&h).is_empty());
+    on(&h, "a").step(BRANCH).unwrap();
+    assert_eq!(runs(&h), [(None, RunState::Open)], "still open");
+    assert_eq!(h.w().combination_pushes(), 1);
+    on(&h, "b").step(BRANCH).unwrap();
+    assert_eq!(claims(&h), ["b"]);
+    assert_eq!(h.w().requests()[0].revision, first_combination(&h));
+}
+
+/// satisfies: `a-head-and-a-candidate-are-fetchable-by-every-host-that-can-act-on-them`:
+/// the lead opened a run whose combination is not on the remote, and `b`,
+/// which may claim it and has room, steps the branch: it claims nothing of
+/// that run, which stays open, and starts nothing.
+#[test]
+fn a_host_claims_no_run_of_a_combination_it_cannot_fetch() {
+    use sluice_core::records::RunState;
+    let h = peers();
+    led_by_a_with_no_room(&h);
+    on(&h, "a").step(BRANCH).unwrap();
+    assert!(h.w().remote_combinations().is_empty());
+    on(&h, "b").step(BRANCH).unwrap();
+    assert!(!h.w().held_on("b", &first_combination(&h)));
+    assert!(claims(&h).is_empty());
+    assert_eq!(runs(&h), [(None, RunState::Open)]);
+    assert!(h.w().requests().is_empty(), "nothing started");
+}
+
+/// The bolt policy with its records on `origin`, its runs taken by the
+/// signer `box` or launched on the forge's pool.
+fn peers_with_a_pool() -> Harness {
+    let p = policy(false, "fail", 4).replace(
+        "trust = [\"open\", \"sandbox\", \"container\"]\n",
+        "trust = [\"box\", \"forge\"]\nremote = \"origin\"\nsystems = [\"linux-x64\"]\n",
+    ) + "\n[signers.box]\nssh = \"box ssh-ed25519 AAAA\"\nsystems = [\"linux-x64\"]\n\
+         \n[signers.forge]\ngithub = { workflow = \".github/workflows/sluice.yml\", ref = \"refs/heads/main\" }\n\
+         \n[pools.forge]\ngithub = { workflow = \".github/workflows/sluice.yml\" }\nsigner = \"forge\"\n\
+         runners = { linux-x64 = \"ubuntu-24.04\" }\n\
+         \n[systems]\nlinux-x64 = { os = \"linux\", arch = \"x86_64\" }\n";
+    let h = Harness::new(&p);
+    h.w().signs_as("box");
+    h
+}
+
+/// satisfies: `a-head-and-a-candidate-are-fetchable-by-every-host-that-can-act-on-them`,
+/// `a-pool-gets-a-run-only-when-no-live-host-has-room`: no live host has
+/// room for the run, and the lead claims it for the forge's pool; the
+/// combination is on the remote before the pool's job is dispatched, so the
+/// job fetches it by its own ref.
+#[test]
+fn a_pools_combination_is_on_the_remote_before_its_dispatch() {
+    let h = peers_with_a_pool();
+    h.w().hosts_apart(true);
+    h.w().hold_runs(true);
+    h.w().be_host("lead");
+    h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+    h.submit("unit/a");
+    keeper(&h).step(BRANCH).unwrap();
+    let claim = claims(&h).pop().expect("the pool's claim");
+    assert!(claim.starts_with("pool/forge/"), "{claim}");
+    assert_eq!(h.w().launches().len(), 1, "dispatched");
+    let c = h.doc().candidates[0].clone();
+    assert_eq!(
+        h.w().remote_combinations(),
+        std::collections::BTreeMap::from([((BRANCH.to_string(), c.id), c.revision)])
+    );
+    assert_eq!(h.w().combination_pushes(), 1);
 }

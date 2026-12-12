@@ -251,11 +251,28 @@ struct Inner {
     equips: Vec<Equip>,
     /// The steps an equip answers.
     equip_steps: Vec<EquipStep>,
-    /// Every head published for its submission, in order.
+    /// Every head pushed to the remote, in order.
     published: Vec<Rev>,
-    /// The candidates open to claims on the remote, by branch and id,
-    /// each at its revision.
+    /// The submitted heads on the remote.
+    remote_heads: BTreeSet<Rev>,
+    /// How many heads were pushed to the remote, and how many removed.
+    head_pushes: usize,
+    head_removals: usize,
+    /// The combinations on the remote, by branch and id, each at its
+    /// revision.
     candidates: BTreeMap<(String, String), Rev>,
+    /// How many combinations were pushed to the remote, and how many
+    /// removed.
+    combination_pushes: usize,
+    combination_removals: usize,
+    /// Each commit made with [`World::work`] and each combination formed
+    /// is held by the host that made it alone, as each host's own clone
+    /// holds it ([`World::hosts_apart`]).
+    apart: bool,
+    /// The revisions only some hosts hold, each by the hosts that hold it:
+    /// the host that made it while hosts were apart, and each host that
+    /// fetched it from the remote since.
+    held_by: BTreeMap<Rev, BTreeSet<String>>,
     /// Every fetch of one candidate by its own ref, by the host that
     /// fetched it, its branch and its id, in order.
     candidate_fetches: Vec<(String, String, String)>,
@@ -676,7 +693,9 @@ impl World {
                 None => tree.remove(*p),
             };
         }
-        Self::put_commit(&mut inner, tree, vec![on.clone()], message)
+        let rev = Self::put_commit(&mut inner, tree, vec![on.clone()], message);
+        Self::made_here(&mut inner, &rev);
+        rev
     }
 
     /// A merge of `other` into `on` keeping `on`'s files, as `git merge
@@ -1004,9 +1023,90 @@ impl World {
         self.0.locked().read_pairs.clone()
     }
 
-    /// Every head published for its submission, in order.
+    /// Every head pushed to the remote, in order.
     pub fn published(&self) -> Vec<Rev> {
         self.0.locked().published.clone()
+    }
+
+    /// From now, each commit made with [`World::work`] and each combination
+    /// formed is held by the host that made it alone, and another host
+    /// holds it only once it is on the remote and that host fetched it.
+    /// With `false`, the default, every host holds every revision made from
+    /// then.
+    pub fn hosts_apart(&self, apart: bool) {
+        self.0.locked().apart = apart;
+    }
+
+    /// Whether the host `host` holds `rev`, as its own clone would.
+    pub fn held_on(&self, host: &str, rev: &Rev) -> bool {
+        let inner = self.0.locked();
+        inner.commits.contains_key(rev)
+            && !inner.lacking.contains(rev)
+            && World::held_by(&inner, host, rev)
+    }
+
+    /// The submitted heads on the remote.
+    pub fn remote_heads(&self) -> Vec<Rev> {
+        self.0.locked().remote_heads.iter().cloned().collect()
+    }
+
+    /// How many heads were pushed to the remote.
+    pub fn head_pushes(&self) -> usize {
+        self.0.locked().head_pushes
+    }
+
+    /// How many heads were removed from the remote.
+    pub fn head_removals(&self) -> usize {
+        self.0.locked().head_removals
+    }
+
+    /// The combinations on the remote, by branch and id.
+    pub fn remote_combinations(&self) -> BTreeMap<(String, String), Rev> {
+        self.0.locked().candidates.clone()
+    }
+
+    /// How many combinations were pushed to the remote.
+    pub fn combination_pushes(&self) -> usize {
+        self.0.locked().combination_pushes
+    }
+
+    /// How many combinations were removed from the remote.
+    pub fn combination_removals(&self) -> usize {
+        self.0.locked().combination_removals
+    }
+
+    /// Whether `host` holds `rev` by what it made or fetched: a revision
+    /// no host was held apart for is held by each.
+    fn held_by(inner: &Inner, host: &str, rev: &Rev) -> bool {
+        inner.held_by.get(rev).is_none_or(|h| h.contains(host))
+    }
+
+    /// Whether this world's host lacks `rev`'s objects.
+    fn lacks_here(inner: &Inner, rev: &Rev) -> bool {
+        inner.lacking.contains(rev) || !World::held_by(inner, &inner.host, rev)
+    }
+
+    /// `rev`, made or formed on this world's host, held there alone where
+    /// hosts are apart, and by this host too where another made it.
+    fn made_here(inner: &mut Inner, rev: &Rev) {
+        let host = inner.host.clone();
+        match inner.held_by.get_mut(rev) {
+            Some(h) => {
+                h.insert(host);
+            }
+            None if inner.apart => {
+                inner.held_by.insert(rev.clone(), BTreeSet::from([host]));
+            }
+            None => {}
+        }
+    }
+
+    /// `rev`, on the remote, fetched to this world's host.
+    fn fetched_here(inner: &mut Inner, rev: &Rev) {
+        let host = inner.host.clone();
+        if let Some(h) = inner.held_by.get_mut(rev) {
+            h.insert(host);
+        }
     }
 
     /// Every fetch of one candidate by its own ref, by the host that
@@ -2767,10 +2867,11 @@ impl Branch for FakeBranch {
         Ok(inner.fetched.get(&key).unwrap_or(start).clone())
     }
 
-    /// A revision of the world the host was not made to lack.
+    /// A revision of the world the host was not made to lack, and one it
+    /// made or fetched where hosts are apart.
     fn holds(&self, rev: &Rev) -> Result<bool> {
         let inner = self.0 .0.locked();
-        Ok(inner.commits.contains_key(rev) && !inner.lacking.contains(rev))
+        Ok(inner.commits.contains_key(rev) && !World::lacks_here(&inner, rev))
     }
 
     fn copy(&self, branch: &str) -> Result<HostCopy> {
@@ -2821,6 +2922,12 @@ impl Branch for FakeBranch {
     /// A three-way merge per path, on the merge base of the two.
     fn form(&self, onto: &Rev, head: &Rev) -> Result<Formed> {
         let mut inner = self.0 .0.locked();
+        let host = inner.host.clone();
+        for rev in [onto, head] {
+            if !World::held_by(&inner, &host, rev) {
+                bail!("merging {head} onto {onto}: {rev} is not on {host}");
+            }
+        }
         inner.forms += 1;
         let base = World::merge_base(&inner, onto, head);
         let b = base
@@ -2854,6 +2961,7 @@ impl Branch for FakeBranch {
             vec![onto.clone(), head.clone()],
             "candidate",
         );
+        World::made_here(&mut inner, &rev);
         Ok(Formed::Revision(rev))
     }
 
@@ -3736,7 +3844,7 @@ impl Checkout for FakeCheckout {
             bail!("no revision {rev}");
         }
         // git's worktree, at a revision whose objects the host lacks.
-        if inner.lacking.contains(rev) {
+        if World::lacks_here(&inner, rev) {
             bail!("git worktree add /fake/places/{name}: fatal: invalid reference: {rev}");
         }
         inner.places.insert(name.into(), rev.clone());
@@ -4495,16 +4603,43 @@ impl State for FakeState {
         Ok(all)
     }
 
+    /// Pushed where the remote lacks it, and only by a host that holds it.
     fn publish_head(&self, _branch: &str, head: &Rev) -> Result<()> {
-        self.0 .0.locked().published.push(head.clone());
+        let mut inner = self.0 .0.locked();
+        if inner.remote_heads.contains(head) {
+            return Ok(());
+        }
+        let host = inner.host.clone();
+        if !World::held_by(&inner, &host, head) {
+            bail!(
+                "pushing the head {head} to origin failed: src refspec {head} does not match any"
+            );
+        }
+        inner.remote_heads.insert(head.clone());
+        inner.head_pushes += 1;
+        inner.published.push(head.clone());
         Ok(())
     }
 
-    fn fetch_heads(&self, branch: &str) -> Result<()> {
-        match World::state_refused(&self.0 .0.locked(), branch) {
-            Some(said) => Err(World::refused("refs/sluice/heads/*".into(), &said)),
-            None => Ok(()),
+    /// Removed where the remote holds it.
+    fn unpublish_head(&self, _branch: &str, head: &Rev) -> Result<()> {
+        let mut inner = self.0 .0.locked();
+        if inner.remote_heads.remove(head) {
+            inner.head_removals += 1;
         }
+        Ok(())
+    }
+
+    /// Every head the remote holds comes to the host.
+    fn fetch_heads(&self, branch: &str) -> Result<()> {
+        let mut inner = self.0 .0.locked();
+        if let Some(said) = World::state_refused(&inner, branch) {
+            return Err(World::refused("refs/sluice/heads/*".into(), &said));
+        }
+        for head in inner.remote_heads.clone() {
+            World::fetched_here(&mut inner, &head);
+        }
+        Ok(())
     }
 
     /// Every candidate the remote holds of the branch comes to the host.
@@ -4524,25 +4659,33 @@ impl State for FakeState {
             .collect();
         for rev in fetched {
             inner.lacking.remove(&rev);
+            World::fetched_here(&mut inner, &rev);
         }
         Ok(())
     }
 
+    /// Pushed where the remote lacks it at `rev`.
     fn publish_candidate(&self, branch: &str, id: &str, rev: &Rev) -> Result<()> {
-        self.0
-             .0
-            .locked()
-            .candidates
-            .insert((branch.into(), id.into()), rev.clone());
+        let mut inner = self.0 .0.locked();
+        let key = (branch.to_string(), id.to_string());
+        if inner.candidates.get(&key) == Some(rev) {
+            return Ok(());
+        }
+        inner.candidates.insert(key, rev.clone());
+        inner.combination_pushes += 1;
         Ok(())
     }
 
+    /// Removed where the remote holds it.
     fn unpublish_candidate(&self, branch: &str, id: &str) -> Result<()> {
-        self.0
-             .0
-            .locked()
+        let mut inner = self.0 .0.locked();
+        if inner
             .candidates
-            .remove(&(branch.to_string(), id.to_string()));
+            .remove(&(branch.to_string(), id.to_string()))
+            .is_some()
+        {
+            inner.combination_removals += 1;
+        }
         Ok(())
     }
 
@@ -4562,6 +4705,7 @@ impl State for FakeState {
         if let Some(rev) = inner.candidates.get(&(branch.to_string(), id.to_string())) {
             let rev = rev.clone();
             inner.lacking.remove(&rev);
+            World::fetched_here(&mut inner, &rev);
         }
         Ok(())
     }
@@ -4889,6 +5033,80 @@ mod tests {
 
     fn line(f: &Fakes) -> sluice_core::line::Line {
         sluice_core::line::Line::load("bolt/x", f.state.read("bolt/x").unwrap()).unwrap()
+    }
+
+    /// With hosts apart, a head made on one host is held there alone,
+    /// another host lacks it until it is on the remote and that host
+    /// fetched it, and so for a combination formed; a push or a removal is
+    /// counted only where it changes the remote.
+    #[test]
+    fn a_host_lacks_another_hosts_head_until_it_is_pushed_and_fetched() {
+        let f = Fakes::new();
+        let base = f.world.init("bolt/x", &[(POLICY_PATH, SIGNED)]);
+        f.world.hosts_apart(true);
+        f.world.be_host("a");
+        let head = f.world.work(&base, &[("a/lib", Some("a2"))]);
+        assert!(f.branch.holds(&head).unwrap());
+        f.world.be_host("b");
+        assert!(!f.branch.holds(&head).unwrap());
+        assert!(
+            f.branch.form(&base, &head).is_err(),
+            "b forms nothing of it"
+        );
+        assert!(
+            f.state.publish_head("bolt/x", &head).is_err(),
+            "b pushes nothing it lacks"
+        );
+        f.state.fetch_heads("bolt/x").unwrap();
+        assert!(!f.branch.holds(&head).unwrap(), "the remote holds nothing");
+        f.world.be_host("a");
+        f.state.publish_head("bolt/x", &head).unwrap();
+        f.state.publish_head("bolt/x", &head).unwrap();
+        assert_eq!(f.world.head_pushes(), 1);
+        assert_eq!(f.world.remote_heads(), std::slice::from_ref(&head));
+        f.world.be_host("b");
+        f.state.fetch_heads("bolt/x").unwrap();
+        assert!(f.branch.holds(&head).unwrap());
+        assert!(f.world.held_on("b", &head));
+        assert!(!f.world.held_on("c", &head));
+        f.state.unpublish_head("bolt/x", &head).unwrap();
+        f.state.unpublish_head("bolt/x", &head).unwrap();
+        assert_eq!(f.world.head_removals(), 1);
+        assert!(f.world.remote_heads().is_empty());
+
+        let Formed::Revision(formed) = f.branch.form(&base, &head).unwrap() else {
+            panic!("the head forms on its base");
+        };
+        f.world.be_host("a");
+        assert!(!f.branch.holds(&formed).unwrap());
+        f.state.fetch_candidates("bolt/x").unwrap();
+        assert!(!f.branch.holds(&formed).unwrap());
+        f.world.be_host("b");
+        f.state.publish_candidate("bolt/x", "c1", &formed).unwrap();
+        f.state.publish_candidate("bolt/x", "c1", &formed).unwrap();
+        assert_eq!(f.world.combination_pushes(), 1);
+        f.world.be_host("a");
+        f.state.fetch_candidates("bolt/x").unwrap();
+        assert!(f.branch.holds(&formed).unwrap());
+        f.state.unpublish_candidate("bolt/x", "c1").unwrap();
+        f.state.unpublish_candidate("bolt/x", "c1").unwrap();
+        assert_eq!(f.world.combination_removals(), 1);
+        assert!(f.world.remote_combinations().is_empty());
+    }
+
+    /// With hosts not apart, every host holds every revision made.
+    #[test]
+    fn every_host_holds_what_any_made_while_hosts_are_not_apart() {
+        let f = Fakes::new();
+        let base = f.world.init("bolt/x", &[(POLICY_PATH, SIGNED)]);
+        f.world.be_host("a");
+        let head = f.world.work(&base, &[("a/lib", Some("a2"))]);
+        f.world.be_host("b");
+        assert!(f.branch.holds(&head).unwrap());
+        assert!(matches!(
+            f.branch.form(&base, &head).unwrap(),
+            Formed::Revision(_)
+        ));
     }
 
     /// A branch with no home anywhere is routed by the policy at its head,
