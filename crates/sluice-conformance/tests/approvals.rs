@@ -246,6 +246,11 @@ fn approvals_that_cannot_be_read_hold_the_manual_branchs_round_alone() {
     assert_eq!(h.version(), version, "nothing written on {BRANCH}");
     assert_eq!(h.tip(), tip);
     assert_eq!(h.sub(a).state, State::Testing);
+    let status = h.sluice().status(BRANCH).expect("status reads");
+    assert_eq!(
+        status.approvals_unread.as_deref(),
+        Some("rollway_local could not be read: the store is locked")
+    );
 
     // bolt/a's round lands as before.
     let on_a = h.w().work(&h.w().tip(other), &[("a/other", Some("x"))]);
@@ -278,7 +283,7 @@ fn approvals_that_cannot_be_read_hold_the_manual_branchs_round_alone() {
 /// satisfies:
 /// `a-manual-branchs-submission-waits-outside-the-chain-until-an-approval-names-its-head@c7c5a90c0d75`:
 /// on a host whose binding reads no approvals, every submission to a manual
-/// branch waits untested.
+/// branch waits untested, and its status says that this host reads none.
 #[test]
 fn a_host_that_reads_no_approvals_holds_every_submission_to_a_manual_branch() {
     let h = manual("[]");
@@ -299,12 +304,24 @@ fn a_host_that_reads_no_approvals_holds_every_submission_to_a_manual_branch() {
     assert!(h.started().is_empty());
     assert!(!in_a_combination(&h, a));
     assert_eq!(h.version(), version, "nothing written on {BRANCH}");
+    let status = s.status(BRANCH).expect("status reads");
+    assert_eq!(
+        status.approvals_unread.as_deref(),
+        Some("this host reads no approvals")
+    );
+    let waiting: Vec<u64> = status
+        .awaiting_approval
+        .iter()
+        .map(|w| w.submission)
+        .collect();
+    assert_eq!(waiting, [a]);
 }
 
 /// satisfies: `work-no-required-check-reads-lands-beside-the-chain`,
 /// `a-manual-branchs-submission-waits-outside-the-chain-until-an-approval-names-its-head@c7c5a90c0d75`:
 /// work no required check reads lands beside a manual branch only once an
-/// approval names its head, with nothing run.
+/// approval names its head, with nothing run; until then its status says
+/// it waits for an approval of its head.
 #[test]
 fn docs_land_beside_a_manual_branch_only_once_approved() {
     let h = manual(&format!("[\"{APPROVER}\"]"));
@@ -322,6 +339,13 @@ fn docs_land_beside_a_manual_branch_only_once_approved() {
     assert_eq!(h.sub(d).beside, None);
     assert_eq!(h.tip(), before);
     assert_eq!(h.started().len(), started);
+    let status = h.sluice().status(BRANCH).expect("status reads");
+    let waits: Vec<(u64, String)> = status
+        .awaiting_approval
+        .iter()
+        .map(|w| (w.submission, w.artifact.as_str().to_string()))
+        .collect();
+    assert_eq!(waits, [(d, head(&h, d))]);
 
     h.approve(&head(&h, d), APPROVER);
     h.step();

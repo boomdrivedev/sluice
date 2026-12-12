@@ -484,6 +484,24 @@ pub struct Status {
     /// the forge's refusal
     /// (`a-landing-the-forge-refused-is-held-with-its-words-for-its-submitters`).
     pub landing_refused: Option<(Vec<u64>, crate::records::LandingRefused)>,
+    /// Each submission to a manual branch whose head no approval the gate
+    /// counts names, out of `chain`, in order of submission; each queued
+    /// submission where the approvals could not be read (design.md D6).
+    pub awaiting_approval: Vec<AwaitingApproval>,
+    /// The words of a read of the approvals that failed.
+    pub approvals_unread: Option<String>,
+}
+
+/// A submission that waits for an approval of its head
+/// (`a-manual-branchs-submission-waits-outside-the-chain-until-an-approval-names-its-head@c7c5a90c0d75`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct AwaitingApproval {
+    pub submission: u64,
+    /// Its full head, the artifact an approval names.
+    pub artifact: Rev,
+    /// The branch's approvers; empty where any member of the drive may
+    /// approve.
+    pub approvers: Vec<String>,
 }
 
 /// What this host's rounds of a branch could not read of its remote, as the
@@ -1744,10 +1762,11 @@ impl Sluice<'_> {
             Some(rev) => self.policy_at(&rev)?,
             None => None,
         };
-        let parallel = match &policy {
-            Some(p) => p.rules_for(branch)?.map(|r| r.parallel),
+        let rules = match &policy {
+            Some(p) => p.rules_for(branch)?.cloned(),
             None => None,
         };
+        let parallel = rules.as_ref().map(|r| r.parallel);
         let mut warnings = policy.map(|p| p.warnings).unwrap_or_default();
         warnings.extend(kept_out.iter().map(|t| kept_out_warning(branch, t)));
         let refused = self
@@ -1780,9 +1799,44 @@ impl Sluice<'_> {
             crate::refused_writes::standing(&line.doc.refused_writes, || self.now());
         let on_remote =
             !refused_writes.is_empty() && self.seams.branch.copy(branch)? != HostCopy::Itself;
-        let chain = line.order(at.as_ref(), true, &BTreeSet::new()).chain;
+        // The approvals read as a round reads them; where they cannot be,
+        // every queued submission waits, as the round holds them.
+        let (awaiting, approvals_unread) = match &rules {
+            Some(r) => match crate::approvals::awaiting_approval(
+                r,
+                line.subs.values(),
+                self.seams.approvals,
+            ) {
+                Ok(awaiting) => (awaiting, None),
+                Err(why) => {
+                    let queued = line
+                        .subs
+                        .values()
+                        .filter(|s| crate::approvals::before_the_gate(s.state))
+                        .map(|s| s.id)
+                        .collect();
+                    (queued, Some(why))
+                }
+            },
+            None => (BTreeSet::new(), None),
+        };
+        let awaiting_approval = awaiting
+            .iter()
+            .filter_map(|id| line.subs.get(id))
+            .map(|s| AwaitingApproval {
+                submission: s.id,
+                artifact: s.head.clone(),
+                approvers: rules
+                    .as_ref()
+                    .map(|r| r.approvers.clone())
+                    .unwrap_or_default(),
+            })
+            .collect();
+        let chain = line.order(at.as_ref(), true, &awaiting).chain;
         let home = crate::overview::HomeView::of(&line);
         Ok(Status {
+            awaiting_approval,
+            approvals_unread,
             home,
             branch: branch.into(),
             at,
@@ -3445,6 +3499,100 @@ mod tests {
         assert!(!h.sluice().guarding().protects("unit/x", &tip).unwrap());
         let e = format!("{:#}", h.sluice().protects(BRANCH, &tip).unwrap_err());
         assert!(e.contains("later"), "{e}");
+    }
+
+    /// A manual branch's status lists each submission whose head no
+    /// approval the gate counts names, with its full head and the branch's
+    /// approvers, and leaves it out of the chain; where the approvals
+    /// cannot be read, it lists every queued submission with the read's
+    /// words. An auto branch's status holds neither (design.md D6).
+    #[test]
+    fn status_says_which_head_waits_for_an_approval() {
+        let f = sluice_fakes::Fakes::new();
+        f.world.init(
+            "main",
+            &[(
+                POLICY_PATH,
+                "[branches.main]\nrequire = [\"#gate\"]\npolicy = \"manual\"\n\
+                 approvers = [\"member-7f3a\", \"member-91c2\"]\n",
+            )],
+        );
+        f.world.init(
+            "bolt/a",
+            &[(
+                POLICY_PATH,
+                "[branches.\"bolt/a\"]\nrequire = [\"#gate\"]\n",
+            )],
+        );
+        let seams = Seams {
+            checkout: &f.checkout,
+            tests: &f.tests,
+            branch: &f.branch,
+            driver: &f.driver,
+            state: &f.state,
+            deliveries: &f.deliveries,
+            approvals: &f.approvals,
+        };
+        let s = Sluice::new(seams, &Noon);
+        let submit = |branch: &str, worktree: &str| -> (u64, Rev) {
+            let head = f.world.work(&f.world.tip(branch), &[(worktree, Some("1"))]);
+            f.world.session(worktree, "agent", &head);
+            let id = s
+                .submit(&SubmitRequest {
+                    head: SubmitHead::Worktree(worktree.into()),
+                    branch: branch.into(),
+                    after: vec![],
+                    priority: 0,
+                    subject: None,
+                    trace: None,
+                    drive: None,
+                })
+                .unwrap()
+                .unwrap()
+                .id;
+            (id, head)
+        };
+        let (four, head) = submit("main", "unit/a");
+        let (five, approved) = submit("main", "unit/b");
+        f.approvals
+            .approve("local", approved.as_str(), "member-91c2");
+        let approvers = vec!["member-7f3a".to_string(), "member-91c2".to_string()];
+
+        let main = s.status("main").unwrap();
+        assert_eq!(
+            main.awaiting_approval,
+            [AwaitingApproval {
+                submission: four,
+                artifact: head,
+                approvers: approvers.clone(),
+            }]
+        );
+        assert_eq!(main.approvals_unread, None);
+        assert_eq!(main.chain, [five]);
+
+        f.approvals.unread(Some("this host reads no approvals"));
+        let main = s.status("main").unwrap();
+        let waiting: Vec<u64> = main
+            .awaiting_approval
+            .iter()
+            .map(|a| a.submission)
+            .collect();
+        assert_eq!(waiting, [four, five]);
+        assert!(main
+            .awaiting_approval
+            .iter()
+            .all(|a| a.approvers == approvers));
+        assert_eq!(
+            main.approvals_unread.as_deref(),
+            Some("this host reads no approvals")
+        );
+        assert!(main.chain.is_empty(), "{:?}", main.chain);
+
+        let (one, _) = submit("bolt/a", "unit/c");
+        let auto = s.status("bolt/a").unwrap();
+        assert!(auto.awaiting_approval.is_empty());
+        assert_eq!(auto.approvals_unread, None);
+        assert_eq!(auto.chain, [one]);
     }
 
     /// Whether a branch is in play is read from its records alone, no
