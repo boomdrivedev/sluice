@@ -237,6 +237,12 @@ pub fn waits_beside(behind: u64, why: BesideWhy) -> String {
     }
 }
 
+/// What a submission from another host waits for while this host lacks its
+/// head and no combination holds it: that host's push of the head.
+pub fn waits_for_head(host: &str) -> String {
+    format!("waits for its head from {host}")
+}
+
 /// The line `sluice inbox` ends an outcome with, naming the key to
 /// confirm it by; an expired one's opening with when it expired, still
 /// owed (`an-expired-outcome-stays-shown-until-its-reader-confirms`).

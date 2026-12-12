@@ -481,6 +481,12 @@ pub struct Status {
     /// the forge's refusal
     /// (`a-landing-the-forge-refused-is-held-with-its-words-for-its-submitters`).
     pub landing_refused: Option<(Vec<u64>, crate::records::LandingRefused)>,
+    /// Each live submission from another host whose head this host lacks
+    /// and which no combination holds, by number, with the host it was
+    /// submitted on: it waits for that host to push its head
+    /// (`a-submission-reaches-its-outcome-with-its-submitters-host-off`).
+    /// Read from this host's clone, and never written.
+    pub waits_for_head: BTreeMap<u64, String>,
 }
 
 /// What this host's rounds of a branch could not read of its remote, as the
@@ -1751,8 +1757,10 @@ impl Sluice<'_> {
             !refused_writes.is_empty() && self.seams.branch.copy(branch)? != HostCopy::Itself;
         let chain = line.order(at.as_ref(), true).chain;
         let home = crate::overview::HomeView::of(&line);
+        let waits_for_head = self.waits_for_head(&line)?;
         Ok(Status {
             home,
+            waits_for_head,
             branch: branch.into(),
             at,
             gone,
@@ -1790,6 +1798,32 @@ impl Sluice<'_> {
             refused,
             intake_refused,
         })
+    }
+}
+
+impl Sluice<'_> {
+    /// Each live submission of `line` from another host whose head this
+    /// host lacks, and which no combination holds, with that host.
+    fn waits_for_head(&self, line: &Line) -> Result<BTreeMap<u64, String>> {
+        let formed: BTreeSet<u64> = line
+            .doc
+            .candidates
+            .iter()
+            .flat_map(|c| c.submissions.iter().copied())
+            .collect();
+        let mut waits = BTreeMap::new();
+        for s in line.subs.values() {
+            let Some(host) = s.from.host.as_deref() else {
+                continue;
+            };
+            if s.state.is_out() || host == self.peer.name || formed.contains(&s.id) {
+                continue;
+            }
+            if !self.seams.branch.holds(&s.head)? {
+                waits.insert(s.id, host.to_string());
+            }
+        }
+        Ok(waits)
     }
 }
 

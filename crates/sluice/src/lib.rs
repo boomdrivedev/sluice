@@ -7871,6 +7871,22 @@ fn write_status(
     for s in subs {
         // A row's own number stands alone in its detail.
         let mut said = BTreeSet::from([s.id]);
+        let mut shown = detail(
+            &status.branch,
+            s,
+            status.landing_refused.as_ref(),
+            Some(names),
+            &mut said,
+        );
+        // A head only its host holds, which this host waits for it to push
+        // (`a-submission-reaches-its-outcome-with-its-submitters-host-off`).
+        if let Some(host) = status.waits_for_head.get(&s.id) {
+            let waits = words::waits_for_head(host);
+            shown = match shown.is_empty() {
+                true => waits,
+                false => format!("{shown} · {waits}"),
+            };
+        }
         let line = format!(
             "  #{:<iw$} {:<nw$}  {:<8}  {:<aw$}  {:<ww$}   {}",
             s.id,
@@ -7878,13 +7894,7 @@ fn write_status(
             s.state.word(),
             s.from.agent,
             s.from.worktree,
-            detail(
-                &status.branch,
-                s,
-                status.landing_refused.as_ref(),
-                Some(names),
-                &mut said
-            ),
+            shown,
         );
         writeln!(out, "{}", line.trim_end())?;
     }
@@ -8591,6 +8601,73 @@ mod tests {
             );
             assert!(api.requests().is_empty(), "{:?}", api.requests());
         })
+    }
+
+    /// `sluice status` of a branch, on a host that lacks the head of a
+    /// submission another host made and that no combination holds, says it
+    /// waits for its head from that host; the host that holds it says
+    /// nothing of it
+    /// (`a-submission-reaches-its-outcome-with-its-submitters-host-off`).
+    #[test]
+    fn a_submission_waiting_for_its_head_names_its_host() {
+        use sluice_conformance::{policy, Harness, Rig, BRANCH};
+        let p = policy(false, "fail", 4).replace(
+            "trust = [\"open\", \"sandbox\", \"container\"]\n",
+            "trust = [\"box\"]\nremote = \"origin\"\n",
+        ) + "\n[signers.box]\nssh = \"box ssh-ed25519 AAAA\"\n";
+        let h = Harness::new(&p);
+        h.w().signs_as("box");
+        h.w().hosts_apart(true);
+        let on = |host: &str| {
+            h.w().be_host(host);
+            h.sluice().as_peer(sluice_core::Peer {
+                name: host.into(),
+                signer: Some("box".into()),
+                ..sluice_core::Peer::default()
+            })
+        };
+        h.w().be_host("a");
+        h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+        h.w().from_host("unit/a", "a");
+        let id = on("a")
+            .submit(&sluice_core::SubmitRequest {
+                head: sluice_core::SubmitHead::Worktree(h.place("unit/a")),
+                branch: BRANCH.into(),
+                after: Vec::new(),
+                priority: 0,
+                subject: None,
+                trace: None,
+                drive: None,
+            })
+            .unwrap()
+            .expect("accepted")
+            .id;
+        assert!(h.w().remote_heads().is_empty(), "a's head stays on a");
+        assert!(on("b").keeps(BRANCH).unwrap());
+        let status = on("b").status(BRANCH).unwrap();
+        assert_eq!(
+            status.waits_for_head,
+            BTreeMap::from([(id, "a".to_string())])
+        );
+        let names = status_names(&status, &[]);
+        let mut out = Vec::new();
+        write_status(
+            &status,
+            None,
+            &[],
+            &status.submissions,
+            &names,
+            None,
+            &mut out,
+        )
+        .unwrap();
+        let said = String::from_utf8(out).unwrap();
+        let row = said
+            .lines()
+            .find(|l| l.contains(&format!("#{id}")))
+            .unwrap_or_else(|| panic!("no row of #{id}: {said}"));
+        assert!(row.contains("waits for its head from a"), "{row}");
+        assert!(on("a").status(BRANCH).unwrap().waits_for_head.is_empty());
     }
 
     /// A branch whose revision cannot be read is refused, saying how to
