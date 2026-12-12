@@ -400,12 +400,14 @@ pub fn in_play(s: &Sluice<'_>, asks: Option<(&super::asks::Asks, &std::path::Pat
 /// pull request this host follows into a branch it does not keep, as each
 /// falls due at the host's one bound, so a status and the overview show it
 /// as fresh as that bound allows; a read that fails is warned of, and the
-/// request shown as last read. A held landing is pushed again at the look,
-/// once a minute at most
-/// (`rounds-alone-push-a-held-landing-once-a-minute-at-most`). Then whether
-/// work is in play, read as [`in_play`] reads it with the repository's open
-/// `asks`. What its remotes refused is the caller's to add, from its
-/// binding.
+/// request shown as last read. Then whether work is in play, read as
+/// [`in_play`] reads it with the repository's open `asks`, and whether a
+/// branch holds a landing the forge refused, which the look pushes no
+/// more than it runs a round: the minute's backstop has the worker's pass
+/// round the branch, which pushes it again
+/// (`a-read-of-sluice-changes-nothing@0da3064ddbf7`,
+/// `rounds-alone-push-a-held-landing-once-a-minute-at-most@a3fb6ab1d08d`).
+/// What its remotes refused is the caller's to add, from its binding.
 pub fn look(
     s: &Sluice<'_>,
     pulls: &dyn PullRequests,
@@ -416,9 +418,6 @@ pub fn look(
         for branch in branches {
             let _ = pulls.across(s.seams(), clock, &branch);
         }
-    }
-    if held(s) {
-        push_held(s);
     }
     super::tasks::Looked {
         in_play: in_play(s, asks),
@@ -440,23 +439,6 @@ pub fn held(s: &Sluice<'_>) -> bool {
         b.iter()
             .any(|b| s.holds_refused_landing(b).unwrap_or(false))
     })
-}
-
-/// Each round of the branches of the repository `s` binds that hold a
-/// landing the forge refused, as a look of a repository with nothing else
-/// in play takes them, once a minute. A round that fails is the
-/// branch's alone.
-pub fn push_held(s: &Sluice<'_>) {
-    let Ok(branches) = s.seams().state.branches() else {
-        return;
-    };
-    for branch in branches {
-        if s.holds_refused_landing(&branch).unwrap_or(false) {
-            if let Err(e) = s.round(&branch) {
-                telemetry::warn(&format!("sluice: warning: {branch}: {e:#}"));
-            }
-        }
-    }
 }
 
 /// `sluice step`'s round of `branch`, as the host process runs it between

@@ -1286,12 +1286,13 @@ failed  any branch may use acme/widgets's sluice environment, and so its key: le
 A landing the forge refuses, for a rule on the branch or push
 protection finding what looks like a secret, is held: nothing is formed
 on the branch for it, and each of its submissions is `refused`, with
-the forge's words. Each round of the branch pushes the held landing
-again, as the same landing, before it forms anything, so once the
-forge's rule allows it, it lands as the same landing with no tests run
-again, and nobody has to push it. Where the held landing is the
-branch's one work, its round comes once a minute at most, so the forge
-is asked once a minute.
+the forge's words. A round of the branch pushes the held landing again,
+as the same landing, before it forms anything, once a minute at most
+since this host last pushed it, even with submissions waiting behind
+it. So once the forge's rule allows it, it lands as the same landing
+with no tests run again, and nobody has to push it. Where the held
+landing is the branch's one work, its round comes once a minute at
+most too.
 
 Refused again in the same words, it stays held, and nothing more is
 written. Refused in other words, it is held with them: the branch's log
@@ -2062,7 +2063,7 @@ not start afresh within seventy seconds.
 | `2` | a conflict, or a refusal |
 | `4` | withdrawn, and none of its work landed |
 | `5` | `sluice wait --timeout` ran out; the submission stays queued |
-| `6` | the forge refused its landing: held, with the forge's words, and pushed again at each round until the forge takes it or one of its submissions is withdrawn ([above](#a-landing-the-forge-refused)). Under `--json`, the submission's record carries `refused`, the forge's `words` and `at` |
+| `6` | the forge refused its landing: held, with the forge's words, and pushed again by a round once a minute at most, even with submissions waiting behind it, until the forge takes it or one of its submissions is withdrawn ([above](#a-landing-the-forge-refused)). Under `--json`, the submission's record carries `refused`, the forge's `words` and `at` |
 | `7` | refused: the worktree or the branch is claimed, and only its submitter submits it; nothing was submitted ([above](#a-worktrees-submitter)). Under `--json`, the error is of kind `claimed` |
 | `130` | stopped with Ctrl-C; the submission stays queued |
 
@@ -2194,33 +2195,41 @@ protect --list`, `sluice forge check` and `sluice pool check` are reads
 too.
 
 No reading asks the repository's remote. The host process asks it only
-for an act that needs what the remote holds: a submit, and a round that
-forms a combination, lands one, reads a result whose runs ended or waits
-on a run another host holds. Each ask fetches every branch and sluice's
-records on the remote in one call, and the asks within 10 seconds of a
-call share it. Every other read shows each branch on the remote as the
+for an act that needs what the remote holds: a submit, `sluice step`'s
+round, and a round about to write a combination or a landing, or to
+push a landing. A round that waits on a result another host or system
+gives asks once a minute, and once more when the bound of another
+host's claim on a run passes. A round that waits on this host's own
+tests, on a hold or on another combination asks nothing. A round pushes
+a landing the forge refused again once a minute at most, even with
+submissions waiting behind it. Each ask fetches every branch and
+sluice's records on the remote in one call, and the asks within 10
+seconds of a call share it. Every other read shows each branch on the remote as the
 last ask fetched it, so a branch only another host moves is shown as of
 this host's last act. After the remote refuses an ask, it is asked again
-no sooner than 10 seconds later, then 20, then 40, then once a minute,
-until it answers. Where the remote's words name a longer wait, such as
-`Retry-After: 300` or `try again in 5 minutes`, it is asked again no
-sooner than that, past the minute. A remote host that refuses the
-sign-in or the rate, as git's `Authentication failed`, `error: 429` or
-`rate limit` say, holds back every repository on it until the refused
-one's wait ends. Each of the user's sluice host processes on the host
-honours it. An act's ask of a held repository makes no call. The act
-reads the repository as last fetched, and gets the remote's refusal.
-sluice's words below it name the remote host, the refused repository and
-when the hold ends. A refusal of one repository, such as `Repository not found`,
-holds back that repository alone. At most 4 reads of a remote, fetches
-and listings of every repository, run at one time on the host, across
-the user's sluice host processes. A fifth waits for one to end, for as
-long as a try may take. A push waits for none. The host process keeps when it last asked each remote
-and how many asks in a row the remote refused. So a host process that
-starts again keeps the wait after a refusal, and the 10 seconds after a
-call. A repository that only a watch follows, and that no
-command of sluice's has changed on this host, is read by looks that take
-no pass.
+no sooner than 10 seconds after the refusal ended, then 20, then 40,
+then once a minute, until it answers. Where the remote's words name a
+longer wait, such as `Retry-After: 300` or `try again in 5 minutes`, it
+is asked again no sooner than that, past the minute. A remote host that
+refuses the sign-in or the rate, as git's `Authentication failed`,
+`error: 429` or `rate limit` say, holds back every repository on it
+until the refused one's wait ends. Each of the user's sluice host
+processes on the host honours it. An act's ask of a held repository
+makes no call. The act reads the repository as last fetched, and gets
+the remote's refusal. sluice's words below it name the remote host, the
+refused repository and when the hold ends. A refusal of one repository,
+such as `Repository not found`, holds back that repository alone. At
+most 4 reads of a remote, fetches and listings of every repository, run
+at one time on the host, across the user's sluice host processes. A
+fifth waits for one to end, for as long as a try may take. A push waits
+for none. The host process keeps when it last asked each remote and how
+many asks in a row the remote refused. So a host process that starts
+again keeps the wait after a refusal, and the 10 seconds after a call.
+A watch, a wait and a look take no pass, and fetch and push nothing:
+the reading each makes, at a watch's opening, at a wait's step and at
+its end, is a look, which runs no round. A repository that only a watch
+follows, and that no command of sluice's has changed on this host, is
+read by looks alone.
 
 The host process waits for the reading a change started for the bound a
 round's calls to a remote are tried for and a tick, about half a minute.

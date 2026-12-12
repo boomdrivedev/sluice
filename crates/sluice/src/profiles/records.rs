@@ -778,6 +778,20 @@ impl State for Records {
         }
     }
 
+    fn held_pushed(&self, branch: &str) -> Result<Option<String>> {
+        match self.route(branch)? {
+            None => self.local.held_pushed(branch),
+            Some(r) => r.held_pushed(branch),
+        }
+    }
+
+    fn note_held_pushed(&self, branch: &str, at: &str) -> Result<()> {
+        match self.route(branch)? {
+            None => self.local.note_held_pushed(branch, at),
+            Some(r) => r.note_held_pushed(branch, at),
+        }
+    }
+
     /// The core's one carry, between the host's own files and a remote's
     /// refs. Where the home the branch is routed to is moving, which only
     /// the round that keeps it asks, its queue goes to the home the move

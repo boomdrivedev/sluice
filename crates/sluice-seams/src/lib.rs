@@ -1613,6 +1613,15 @@ pub trait Branch {
         Ok(())
     }
 
+    /// The ask of a round that waits on another host or system: the remote
+    /// asked as [`Branch::ask`] asks it, but only where its last answered
+    /// call began `age` or more ago; otherwise nothing is done, save that
+    /// a refusal whose wait stands answers it
+    /// (`sluice-host-alone-fetches-and-only-when-an-act-asks@34b95f7bcec1`).
+    fn ask_older(&self, branch: &str, _age: std::time::Duration) -> Result<()> {
+        self.ask(branch)
+    }
+
     /// The branch's revision as the host's own files hold it, with no
     /// fetch: a branch in the host's own refs as it stands, and a branch
     /// on a remote at its revision as the last ask fetched
@@ -2293,6 +2302,20 @@ pub trait State {
     /// Note that this host first saw `version` of the branch's records at
     /// `at`.
     fn observe(&self, _branch: &str, _version: u64, _at: &str) -> Result<()> {
+        Ok(())
+    }
+
+    /// When this host last pushed `branch`'s landing that the forge refused,
+    /// by its own clock; kept on this host alone, beside what it observed of
+    /// the branch and never in its records, since a refusal in the same
+    /// words writes nothing
+    /// (`rounds-alone-push-a-held-landing-once-a-minute-at-most@a3fb6ab1d08d`).
+    fn held_pushed(&self, _branch: &str) -> Result<Option<String>> {
+        Ok(None)
+    }
+
+    /// Note that this host pushed `branch`'s held landing at `at`.
+    fn note_held_pushed(&self, _branch: &str, _at: &str) -> Result<()> {
         Ok(())
     }
 

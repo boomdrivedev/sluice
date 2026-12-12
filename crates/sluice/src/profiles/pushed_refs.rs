@@ -209,18 +209,34 @@ impl PushedRefs {
     /// that ref is unset the ask reads the remote's HEAD too, one time in
     /// each hour at most ([`PushedRefs::set_head`]).
     pub fn ask(&self) -> Result<()> {
+        self.ask_within(None)
+    }
+
+    /// The ask of a round that waits on another host or system: as
+    /// [`PushedRefs::ask`], but no call where the last answered one began
+    /// within `age` ([`super::fetches::Fetcher::ask_older`]).
+    pub fn ask_older(&self, age: std::time::Duration) -> Result<()> {
+        self.ask_within(Some(age))
+    }
+
+    /// The ask, taking a copy younger than `age` where one is named.
+    fn ask_within(&self, age: Option<std::time::Duration>) -> Result<()> {
         let fetcher = super::fetches::of(&self.local.common_dir()?, &self.remote);
         let held = self.held_under()?;
         let on = held
             .as_ref()
             .map(|(host, holds)| super::fetches::OnHost { host, holds });
-        fetcher.ask(on, || {
+        let call = || {
             let specs = asked(&self.remote);
             let specs: Vec<&str> = specs.iter().map(String::as_str).collect();
             self.fetch_specs(ASKED_NAMED, &specs, true)?;
             self.set_head(&fetcher);
             Ok(())
-        })
+        };
+        match age {
+            Some(age) => fetcher.ask_older(age, on, call),
+            None => fetcher.ask(on, call),
+        }
     }
 
     /// Where `refs/remotes/<remote>/HEAD` is unset and `fetcher` has read
@@ -1228,6 +1244,19 @@ fn quoted(path: &Path) -> String {
     format!("'{}'", path.display().to_string().replace('\'', "'\\''"))
 }
 
+/// A refusal of an ask, naming `branch`, the branch the act needed; any
+/// other failure as it is.
+fn naming(e: anyhow::Error, branch: &str) -> anyhow::Error {
+    match read_refused(&e) {
+        Some(r) => ReadRefused {
+            asked: format!("refs/heads/{branch}"),
+            ..r.clone()
+        }
+        .into(),
+        None => e,
+    }
+}
+
 impl Branch for PushedRefs {
     /// The remote's revision of the branch, as an act's ask of the remote
     /// brings it ([`PushedRefs::ask`]): `None` when the remote has no such
@@ -1241,14 +1270,13 @@ impl Branch for PushedRefs {
     /// An act's ask of the remote, for every branch on it; a refusal names
     /// `branch`, the branch the act needed.
     fn ask(&self, branch: &str) -> Result<()> {
-        PushedRefs::ask(self).map_err(|e| match read_refused(&e) {
-            Some(r) => ReadRefused {
-                asked: format!("refs/heads/{branch}"),
-                ..r.clone()
-            }
-            .into(),
-            None => e,
-        })
+        PushedRefs::ask(self).map_err(|e| naming(e, branch))
+    }
+
+    /// The ask of a round that waits on another host or system, where the
+    /// copy is `age` or older; a refusal names `branch`.
+    fn ask_older(&self, branch: &str, age: std::time::Duration) -> Result<()> {
+        PushedRefs::ask_older(self, age).map_err(|e| naming(e, branch))
     }
 
     /// The remote's tracking ref of the branch as last fetched, with

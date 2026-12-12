@@ -2955,6 +2955,10 @@ impl Branch for FetchedOnce<'_> {
         self.branch.ask(branch)
     }
 
+    fn ask_older(&self, branch: &str, age: std::time::Duration) -> Result<()> {
+        self.branch.ask_older(branch, age)
+    }
+
     fn held(&self, branch: &str) -> Result<Option<Rev>> {
         self.branch.held(branch)
     }

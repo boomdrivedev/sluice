@@ -1114,9 +1114,10 @@ pub struct LandingIntent {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub covering: Option<CoveringVerdict>,
     /// The forge refused it, the branch where it expected it: the forge's
-    /// words and when. A landing so refused is held, never pushed again
-    /// by itself
-    /// (`a-landing-the-forge-refused-is-held-with-its-words-for-its-submitters`).
+    /// words and when. A landing so refused is held, and pushed again by
+    /// its rounds alone, once a minute at most
+    /// (`a-landing-the-forge-refused-is-held-with-its-words-for-its-submitters`,
+    /// `rounds-alone-push-a-held-landing-once-a-minute-at-most@a3fb6ab1d08d`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refused: Option<LandingRefused>,
 }

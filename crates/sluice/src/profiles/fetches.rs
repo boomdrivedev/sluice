@@ -11,11 +11,14 @@
 //! - an ask while a call is under way joins it, and gets its answer;
 //! - an ask within one floor of the last call's start, [`FLOOR`], gets that
 //!   call's answer, so a burst of acts makes one call;
-//! - after a refused call, an ask within the wait gets that refusal, and
-//!   no call is made: the wait is one floor, doubled at each further
-//!   refusal in a row, to [`LONGEST_WAIT`] at most, or longer where the
-//!   remote's words name a longer wait, which is kept whole; an answered
-//!   call sets it back to the floor.
+//! - after a refused call, an ask within the wait, counted from the end of
+//!   the refused call, gets that refusal, and no call is made: the wait is
+//!   one floor, doubled at each further refusal in a row, to
+//!   [`LONGEST_WAIT`] at most, or longer where the remote's words name a
+//!   longer wait, which is kept whole; an answered call sets it back to the
+//!   floor;
+//! - an ask that takes a copy of an age, [`Fetcher::ask_older`], makes no
+//!   call where an answered call began within that age.
 //!
 //! Every other read reads the repository as the last call left it. The
 //! clock is tokio's, and the wall time is read from one clock of tokio's
@@ -216,6 +219,8 @@ struct Calls {
     last: Option<Last>,
     /// The calls refused in a row, up to the last.
     refused: u32,
+    /// When the last answered call began.
+    answered: Option<Instant>,
     /// The last flight's refusal, which each ask that joined it gets:
     /// `None` where the remote answered it.
     outcome: Option<Refusal>,
@@ -224,14 +229,16 @@ struct Calls {
 impl Calls {
     /// The calls `record` keeps of `remote`: its last fetch, refused in
     /// the remote's words where the record keeps a refusal that stands, with
-    /// the end of a wait they named, and the refusals in a row up to it.
+    /// the end of a wait they named, the refusals in a row up to it, and
+    /// when the last answered fetch began, the age of the copy.
     fn resumed(record: &Record, remote: &str) -> Calls {
         let last = record
             .last_fetch
             .as_ref()
-            .and_then(|f| instant_of(&f.began))
-            .map(|began| Last {
+            .and_then(|f| Some((instant_of(&f.began)?, instant_of(&f.ended)?)))
+            .map(|(began, ended)| Last {
                 began,
+                ended,
                 refused: record.copy.refused.clone().map(|said| {
                     Refusal::Read(ReadRefused {
                         remote: remote.into(),
@@ -245,6 +252,7 @@ impl Calls {
         Calls {
             last,
             refused: record.refusals_in_a_row,
+            answered: record.copy.began.as_deref().and_then(instant_of),
             ..Calls::default()
         }
     }
@@ -265,11 +273,13 @@ fn instant_of(at: &str) -> Option<Instant> {
     }
 }
 
-/// A call that ended: when it began, how it was refused, if it was, and
-/// when a wait the remote's words named ends.
+/// A call that ended: when it began and ended, how it was refused, if it
+/// was, and when a wait the remote's words named ends.
 #[derive(Clone)]
 struct Last {
     began: Instant,
+    /// When [`Flight::drop`] ended it, from which a refusal's wait counts.
+    ended: Instant,
     refused: Option<Refusal>,
     named_until: Option<Instant>,
 }
@@ -419,9 +429,9 @@ impl Fetcher {
     }
 
     /// An act's ask: `call` made where no call is under way, none began
-    /// within the floor and no refusal's wait stands, nor a wait the
-    /// remote's words named; otherwise the answer of the call that is under
-    /// way, or of the last.
+    /// within the floor and no refusal's wait, counted from the refused
+    /// call's end, stands, nor a wait the remote's words named; otherwise
+    /// the answer of the call that is under way, or of the last.
     ///
     /// Where the remote's address names a remote host and its holds are
     /// kept, `on`, an ask that would make a call while a hold of that host
@@ -480,6 +490,36 @@ impl Fetcher {
         ran
     }
 
+    /// The ask of a round that waits on another host or system, which
+    /// takes a copy younger than `age`
+    /// (`sluice-host-alone-fetches-and-only-when-an-act-asks@34b95f7bcec1`):
+    /// where an answered call began within `age` and none is under way,
+    /// no call, and the answer is the refusal whose wait stands, if one
+    /// does; otherwise an [`ask`](Fetcher::ask), within the floor, the
+    /// refusal's wait and the hold of the remote host, `on`, as every ask
+    /// is.
+    pub(crate) fn ask_older(
+        &self,
+        age: Duration,
+        on: Option<OnHost<'_>>,
+        call: impl FnOnce() -> Result<()>,
+    ) -> Result<()> {
+        let calls = self.calls.locked();
+        let young = calls
+            .answered
+            .is_some_and(|at| Instant::now().saturating_duration_since(at) < age);
+        if young && !calls.flying {
+            return match &calls.last {
+                Some(Last {
+                    refused: Some(_), ..
+                }) => self.standing(&calls).map_or(Ok(()), Last::answer),
+                _ => Ok(()),
+            };
+        }
+        drop(calls);
+        self.ask(on, call)
+    }
+
     /// The refusal that stands: the last call's, where it was refused,
     /// the remote's or sluice's own, until a call is answered.
     pub(crate) fn refusal(&self) -> Option<Refusal> {
@@ -504,16 +544,15 @@ impl Fetcher {
     }
 
     /// The last call, where an ask now gets its answer with no call: it
-    /// began within the floor, or within the wait after its refusal, or a
-    /// wait the remote's words named stands.
+    /// began within the floor, or it was refused and the wait counted from
+    /// its end stands, or a wait the remote's words named stands.
     fn standing<'a>(&self, calls: &'a Calls) -> Option<&'a Last> {
         let last = calls.last.as_ref()?;
         let now = Instant::now();
-        let since = now.saturating_duration_since(last.began);
         let stands = match last.refused {
-            None => since < self.floor,
+            None => now.saturating_duration_since(last.began) < self.floor,
             Some(_) => {
-                since < self.wait(calls.refused)
+                now.saturating_duration_since(last.ended) < self.wait(calls.refused)
                     || last.named_until.is_some_and(|until| now < until)
             }
         };
@@ -916,13 +955,14 @@ impl Drop for Flight<'_> {
             named_until_at,
         );
         // A refusal of the sign-in or the rate holds the remote host until
-        // this repository's wait ends: the wait after refusals in a row, or
-        // the wait the remote named where it ends later.
+        // this repository's wait ends: the wait after refusals in a row,
+        // counted from the refused call's end, or the wait the remote named
+        // where it ends later.
         if let (Some(on), Some(Refusal::Read(r))) = (self.on, &refused) {
             if holds_the_host(&r.said) {
                 let wait =
                     chrono::TimeDelta::from_std(self.fetcher.wait(in_a_row)).unwrap_or_default();
-                let until = (self.began_at + wait).max(named_until_at.unwrap_or_default());
+                let until = (ended_at + wait).max(named_until_at.unwrap_or_default());
                 on.holds.hold(&Hold {
                     remote_host: on.host.into(),
                     until: kept(until, chrono::SecondsFormat::Millis),
@@ -937,8 +977,12 @@ impl Drop for Flight<'_> {
         calls.made += 1;
         calls.refused = in_a_row;
         calls.outcome = refused.clone();
+        if refused.is_none() {
+            calls.answered = Some(self.began);
+        }
         calls.last = Some(Last {
             began: self.began,
+            ended,
             refused,
             named_until,
         });
@@ -987,39 +1031,136 @@ mod tests {
         });
     }
 
+    /// Move tokio's paused clock by `by`, from a test's core call, as a
+    /// call that takes `by` does.
+    fn pass(by: Duration) {
+        tokio::runtime::Handle::current().block_on(tokio::time::advance(by));
+    }
+
     /// After refused calls in a row, the next call waits one floor, then
-    /// two, then four, to a minute at most; each ask in the wait gets the
-    /// refusal, and an answered call sets the wait back to the floor.
+    /// two, then four, to a minute at most, each counted from the refused
+    /// call's end; each ask in the wait gets the refusal, and an answered
+    /// call sets the wait back to the floor.
     #[test]
     fn refusals_in_a_row_double_the_wait_to_a_minute() {
-        weir_resident::kit::run(crate::kit_setup(), |_kit| async move {
+        crate::in_kit(|_kit, _| {
             let f = Fetcher::new(FLOOR);
             let made = AtomicUsize::new(0);
             let refusing = || {
                 made.fetch_add(1, Ordering::SeqCst);
+                pass(Duration::from_secs(3));
                 Err(refused())
             };
             let second = Duration::from_secs(1);
             assert!(f.ask(None, refusing).is_err());
             for (n, floors) in [(2, 1), (3, 2), (4, 4), (5, 6), (6, 6)] {
-                tokio::time::advance(FLOOR * floors - second).await;
+                pass(FLOOR * floors - second);
                 let held = f.ask(None, refusing).unwrap_err();
                 assert!(read_refused(&held).is_some(), "{held:#}");
                 assert_eq!(made.load(Ordering::SeqCst), n - 1, "waiting {floors}");
-                tokio::time::advance(second).await;
+                pass(second);
                 assert!(f.ask(None, refusing).is_err());
                 assert_eq!(made.load(Ordering::SeqCst), n, "after {floors}");
             }
             assert!(f.refusal().is_some());
-            tokio::time::advance(LONGEST_WAIT).await;
+            pass(LONGEST_WAIT);
             f.ask(None, || Ok(())).unwrap();
             assert!(f.refusal().is_none());
-            tokio::time::advance(FLOOR).await;
+            pass(FLOOR);
             assert!(f.ask(None, refusing).is_err());
             let calls = made.load(Ordering::SeqCst);
-            tokio::time::advance(FLOOR).await;
+            pass(FLOOR);
             assert!(f.ask(None, refusing).is_err());
             assert_eq!(made.load(Ordering::SeqCst), calls + 1, "one floor again");
+        });
+    }
+
+    /// A refusal's wait counts from its end: after a refusal that took 30
+    /// seconds to come, an act 5 seconds after it gets the refusal with no
+    /// call, and an act 10 seconds after it makes one.
+    #[test]
+    fn a_refusals_wait_counts_from_its_end() {
+        crate::in_kit(|_kit, _| {
+            let f = Fetcher::new(FLOOR);
+            let made = AtomicUsize::new(0);
+            let refusing = || {
+                made.fetch_add(1, Ordering::SeqCst);
+                pass(Duration::from_secs(30));
+                Err(refused())
+            };
+            assert!(f.ask(None, refusing).is_err());
+            pass(Duration::from_secs(5));
+            let held = f.ask(None, refusing).unwrap_err();
+            assert!(read_refused(&held).is_some(), "{held:#}");
+            assert_eq!(made.load(Ordering::SeqCst), 1, "5 seconds after it came");
+            pass(Duration::from_secs(5));
+            assert!(f.ask(None, refusing).is_err());
+            assert_eq!(made.load(Ordering::SeqCst), 2, "10 seconds after it came");
+        });
+    }
+
+    /// An ask that takes a copy younger than a minute makes no call where
+    /// an answered call began within the minute, and calls once one did
+    /// not; within a refusal's wait it gets the refusal, with no call. A
+    /// fetcher made afresh, as after a restart, reads when the last answered
+    /// call began from the age of the copy the host keeps.
+    #[test]
+    fn an_ask_older_than_its_age_makes_no_call() {
+        crate::in_kit(|kit, _| {
+            let minute = Duration::from_secs(60);
+            let f = Fetcher::new(FLOOR);
+            let made = AtomicUsize::new(0);
+            let answering = || {
+                made.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            };
+            let refusing = || {
+                made.fetch_add(1, Ordering::SeqCst);
+                Err(refused())
+            };
+            f.ask_older(minute, None, answering).unwrap();
+            assert_eq!(made.load(Ordering::SeqCst), 1, "no answered call yet");
+            for _ in 0..5 {
+                pass(FLOOR);
+                f.ask_older(minute, None, answering).unwrap();
+            }
+            assert_eq!(made.load(Ordering::SeqCst), 1, "within the minute");
+            pass(FLOOR);
+            f.ask_older(minute, None, answering).unwrap();
+            assert_eq!(made.load(Ordering::SeqCst), 2, "a minute after");
+            pass(FLOOR);
+            assert!(f.ask(None, refusing).is_err());
+            assert_eq!(made.load(Ordering::SeqCst), 3, "an act's ask, refused");
+            let held = f.ask_older(minute, None, answering).unwrap_err();
+            assert!(read_refused(&held).is_some(), "{held:#}");
+            pass(FLOOR);
+            f.ask_older(minute, None, answering).unwrap();
+            assert_eq!(
+                made.load(Ordering::SeqCst),
+                3,
+                "past the wait, within the minute"
+            );
+            pass(FLOOR * 4);
+            assert!(f.ask_older(minute, None, refusing).is_err());
+            assert_eq!(made.load(Ordering::SeqCst), 4, "a minute after the answer");
+            pass(FLOOR - Duration::from_secs(1));
+            assert!(f.ask_older(minute, None, answering).is_err());
+            assert_eq!(made.load(Ordering::SeqCst), 4, "within the refusal's wait");
+
+            // sluice host starts again within the minute.
+            let common = kit.state().join("restart.git");
+            Fetcher::new(FLOOR)
+                .keeping(&common, "origin")
+                .ask(None, answering)
+                .unwrap();
+            assert_eq!(made.load(Ordering::SeqCst), 5, "the answered call");
+            pass(FLOOR * 2);
+            let after = Fetcher::new(FLOOR).keeping(&common, "origin");
+            after.ask_older(minute, None, answering).unwrap();
+            assert_eq!(made.load(Ordering::SeqCst), 5, "within its minute");
+            pass(FLOOR * 4);
+            after.ask_older(minute, None, answering).unwrap();
+            assert_eq!(made.load(Ordering::SeqCst), 6, "a minute after it");
         });
     }
 
@@ -1530,9 +1671,9 @@ mod tests {
             let a_last = read_record(&kept_at(&kit.state().join("a.git"), "origin")).unwrap();
             let ends = |at: &str| chrono::DateTime::parse_from_rfc3339(at).unwrap();
             assert_eq!(
-                ends(&hold.until) - ends(&a_last.last_fetch.unwrap().began),
+                ends(&hold.until) - ends(&a_last.last_fetch.unwrap().ended),
                 chrono::TimeDelta::from_std(FLOOR).unwrap(),
-                "the hold ends with a's wait"
+                "the hold ends with a's wait, counted from its fetch's end"
             );
             tokio::time::advance(FLOOR / 2).await;
             let held = b.ask(github, n.answering()).unwrap_err();

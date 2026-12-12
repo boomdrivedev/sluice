@@ -316,6 +316,14 @@ impl<R: State> State for Recorded<R> {
         self.records.observe(branch, version, at)
     }
 
+    fn held_pushed(&self, branch: &str) -> Result<Option<String>> {
+        self.records.held_pushed(branch)
+    }
+
+    fn note_held_pushed(&self, branch: &str, at: &str) -> Result<()> {
+        self.records.note_held_pushed(branch, at)
+    }
+
     fn publish_head(&self, branch: &str, head: &Rev) -> Result<()> {
         self.records.publish_head(branch, head)
     }
