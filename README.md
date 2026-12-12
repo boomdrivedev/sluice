@@ -151,13 +151,17 @@ nix profile install github:boomdrivedev/sluice
 ARM:
 
 ```sh
-curl -fsSL https://github.com/boomdrivedev/sluice/releases/latest/download/sluice-aarch64-darwin.tar.gz \
+tag=$(curl -fsSLI -o /dev/null -w '%{url_effective}' https://github.com/boomdrivedev/sluice/releases/latest | sed 's|.*/tag/||')
+curl -fsSL "https://github.com/boomdrivedev/sluice/releases/download/$tag/sluice-aarch64-darwin.tar.gz" \
   | tar -xz -C ~/.local/bin sluice wt-submit
+echo "${tag#v}" > ~/.local/bin/sluice.version
 ```
 
 Linux: `sluice-x86_64-linux.tar.gz` or `sluice-aarch64-linux.tar.gz`.
+A sluice reads its version from `sluice.version` beside it, which the
+install writes: the pools' setup needs it.
 
-**With cargo** (Rust 1.99 or later):
+**With cargo** (Rust 1.99 or later), a sluice of no version:
 
 ```sh
 cargo install --locked --git https://github.com/boomdrivedev/sluice sluice
@@ -170,9 +174,13 @@ inputs.sluice.url = "github:boomdrivedev/sluice";
 # then: inputs.sluice.packages.${system}.default
 ```
 
-A build of `main` reports `0.0.0`; a release's tag, as in
-`github:boomdrivedev/sluice/v<x.y.z>`, builds that release, which reports
-its version with nothing given.
+A build names the revision it was built from, and no version:
+`sluice --version` says `sluice revision <revision>, built by <compiler>
+for <target>`. The package names no version either.
+`packages.${system}.default.withVersion "<x.y.z>"` gives the same
+binaries with `sluice.version` beside them, building nothing again, for
+an installer that takes a version's tag, as in
+`github:boomdrivedev/sluice/v<x.y.z>`.
 
 Its modules, `darwinModules.sluice` and `nixosModules.sluice`, install
 the package and write the host's own settings from
@@ -382,12 +390,11 @@ moon run ':#check-fast' ':#check-tools' ':#check-e2e'
 ```
 
 Commits follow [Conventional Commits](https://www.conventionalcommits.org),
-checked by a commit hook. Each push to `main` with a feature, a fix or a
-docs change is tagged and released, with notes by
-[git-cliff](https://git-cliff.org); `release-preview` shows the next one.
-Each release's tag names a release commit cut from the pushed commit, in
-which `set-version.sh` writes the version into `Cargo.toml` and the
-plugins' manifests; `main`'s tree names `0.0.0`.
+checked by a commit hook. No file of the tree carries sluice's version.
+timber's publish names, tags and releases each version: it names the
+version from the commits under `cliff.toml`, with notes by
+[git-cliff](https://git-cliff.org), and tags the commit `main` landed;
+`release-preview` shows the next one.
 
 ## License
 

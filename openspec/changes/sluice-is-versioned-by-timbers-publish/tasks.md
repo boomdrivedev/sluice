@@ -247,7 +247,7 @@ are in brackets.
   Check: `sluice exec bolt/sluice-is-released-by-timbers-publish -- moon
   run root:format`, whose actionlint reads the workflow, and
   `root:versions`.
-- [ ] 5.5 Rewrite comments, keeping their settings [9]:
+- [x] 5.5 Rewrite comments, keeping their settings [9]:
   - `cliff.toml`'s head: timber's publish reads it, it names no output,
     and sluice takes no release commit;
   - `devenv.nix`'s `release-preview` and the commit hook's comment.

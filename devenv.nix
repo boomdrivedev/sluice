@@ -544,7 +544,9 @@ in
     description = "The lint gate: cargo clippy -D warnings";
     exec = ''exec ${lint}/bin/lint "$@"'';
   };
-  # What CI would release from here: the next version and its notes.
+  # What timber's publish would name next from here, under cliff.toml, and
+  # its notes: git-cliff's reading of the commits since the newest v* tag.
+  # Only timber's publish names, tags and releases a version.
   scripts.release-preview = {
     description = "The next release's version and notes: git cliff --unreleased --bump";
     exec = ''
@@ -568,7 +570,8 @@ in
 
   # The floor under every commit, installed into the common hooks directory
   # on `devenv shell`. convco refuses a message that is not a conventional
-  # commit (.versionrc), since git-cliff releases from them.
+  # commit (.versionrc), since timber's publish names each version from
+  # them under cliff.toml.
   git-hooks.hooks = {
     convco = {
       enable = true;
