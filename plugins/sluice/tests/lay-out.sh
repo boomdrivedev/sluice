@@ -24,10 +24,12 @@ scratch=$(mktemp -d "${SLUICE_TMP:-${TMPDIR:-/tmp}}/l.XXXX")
 trap 'rm -rf "$scratch"' EXIT
 scratch=$(cd "$scratch" && pwd -P)
 
-export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0
+# Its git reaches only the repositories in its folder (tests/git-fence.sh).
+sh "$here/../../../tests/git-fence.sh" "$scratch" >"$scratch/gitconfig"
+export GIT_CONFIG_GLOBAL="$scratch/gitconfig" GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0
 export GIT_AUTHOR_NAME=test GIT_AUTHOR_EMAIL=test@localhost
 export GIT_COMMITTER_NAME=test GIT_COMMITTER_EMAIL=test@localhost
-unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_ASKPASS SSH_ASKPASS
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_ASKPASS SSH_ASKPASS GIT_ALLOW_PROTOCOL
 
 # A stand-in lsof: it leaves LSOF_RAN behind, and prints what FAKE_LSOF
 # holds, in lsof's -F form, or fails when FAKE_LSOF_FAIL is set.

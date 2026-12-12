@@ -20,6 +20,7 @@ use sluice_seams::{
     Source, TaskProgress,
 };
 
+use crate::profiles::fetches::CopyAge;
 use crate::sessions::SessionRun;
 use crate::telemetry;
 use crate::told::{self, Kind};
@@ -119,7 +120,8 @@ pub struct Exec<'a> {
     /// Release the worktree once the run ends.
     pub release: bool,
     pub host: &'a dyn Host,
-    /// Where each branch lives, to say so when it cannot be read.
+    /// Where each branch lives: the remote whose copy it is read from, and
+    /// what to say when it cannot be read.
     pub pushers: &'a dyn Pushers,
     pub clock: &'a dyn Clock,
     pub pause: &'a dyn Pause,
@@ -340,6 +342,11 @@ pub struct Carried {
     /// What the forecast said, as the JSON document gives it.
     #[serde(default)]
     pub forecast: Option<serde_json::Value>,
+    /// The age of this host's copy of the remote the branch is on, as the
+    /// run read the branch from it; `None` for a branch in this host's own
+    /// refs, and for a run an older image passed on, which kept none.
+    #[serde(default)]
+    pub copy: Option<CopyAge>,
     /// The first run, finished, where `work` runs its replays again.
     #[serde(default)]
     pub first: Option<FirstRun>,
@@ -464,7 +471,7 @@ impl Exec<'_> {
         let plan: SessionPlan = match s.session_plan(&self.branch)? {
             Ok(p) => p,
             Err(SessionRefusal::NoBranch) => {
-                let text = crate::no_branch(&self.branch, self.pushers)?;
+                let text = not_held(self.host, self.pushers, &self.branch)?;
                 told::tell(out, json, Kind::Refused, &text, &overview())?;
                 return Ok(CONFLICT);
             }
@@ -492,6 +499,14 @@ impl Exec<'_> {
                 return Ok(CONFLICT);
             }
         }
+        // The branch was read from this host's copy of its remote, with
+        // nothing fetched: said first, with how old the copy is
+        // (`sluice-host-alone-fetches-and-only-when-an-act-asks@34b95f7bcec1`,
+        // item 2).
+        let copy = copy_of(self.host, self.pushers, &self.branch)?;
+        if let Some(copy) = &copy {
+            say(out, json, &copy_line(&self.branch, &plan.base, copy))?;
+        }
         // A session's place whose worktree is gone is released by the next
         // run on the host, before this one
         // counts (`a-place-whose-working-copy-is-gone-is-released-once-and-freed`).
@@ -500,8 +515,8 @@ impl Exec<'_> {
         // Told before it runs whether its head would form if submitted now.
         // It decides nothing
         // (`a-forecast-forms-what-a-submit-would-and-changes-nothing`), so
-        // one that cannot be formed is passed over, and the run goes on
-        // either way.
+        // one that cannot be formed, as on work this host lacks, which it
+        // does not fetch, is passed over, and the run goes on either way.
         let forecast = s.session_forecast(&plan, &session).ok().flatten();
         if let Some(f) = &forecast {
             if matches!(f.forecast, Forecast::Conflict { .. }) {
@@ -528,6 +543,7 @@ impl Exec<'_> {
                 work,
                 since,
                 forecast,
+                copy,
                 first: None,
                 at: At::Waiting {
                     told: Default::default(),
@@ -608,8 +624,7 @@ impl Exec<'_> {
                         false,
                         None,
                         &following.place.env,
-                        c.since.as_ref(),
-                        c.forecast.as_ref(),
+                        &c,
                         FAILED,
                     )?;
                     return Ok(FAILED);
@@ -746,8 +761,7 @@ impl Exec<'_> {
             recorded,
             Some(report.timed_out),
             &place.env,
-            c.since.as_ref(),
-            c.forecast.as_ref(),
+            c,
             code,
         )?;
         Ok(code)
@@ -999,8 +1013,7 @@ impl Exec<'_> {
         recorded: bool,
         timed_out: Option<bool>,
         env: &std::collections::BTreeMap<String, String>,
-        since: Option<&Rev>,
-        forecast: Option<&serde_json::Value>,
+        c: &Carried,
         code: i32,
     ) -> Result<()> {
         if !self.json {
@@ -1037,7 +1050,7 @@ impl Exec<'_> {
             "{}",
             crate::json::line(&serde_json::json!({
                 "branch": self.branch,
-                "since": since.map(Rev::as_str),
+                "since": c.since.as_ref().map(Rev::as_str),
                 "tasks": tasks,
                 "dependencies": dependencies,
                 "failed_by": report.map(|r| r.failed_by.as_slice()).unwrap_or_default(),
@@ -1045,7 +1058,8 @@ impl Exec<'_> {
                 "not_run": report.map(|r| r.not_run.as_slice()).unwrap_or_default(),
                 "timed_out": timed_out.unwrap_or(false),
                 "ports": ports,
-                "forecast": forecast,
+                "forecast": c.forecast,
+                "copy": c.copy,
                 "exit": code,
             }))
         )?;
@@ -1058,17 +1072,18 @@ impl Exec<'_> {
 /// session's place itself
 /// (`a-candidates-place-is-released-at-its-verdict-and-a-sessions-place-never`).
 /// Where sluice holds a place for `dir`, the release command is the
-/// policy's, read from its branch's current revision; only when the branch
-/// cannot be read is it the one the last run carried, and the output says
-/// so. A release that fails leaves the place held with what failed
+/// policy's, read from its branch's current revision as this host last
+/// fetched it, with nothing fetched; only when the branch cannot be read is
+/// it the one the last run carried, and the output says so. A release that
+/// fails leaves the place held with what failed
 /// (`a-failed-release-holds-its-place-and-never-its-branch`); with
 /// `accept`, the place is freed with nothing run and the worktree left.
 ///
 /// Where sluice holds nothing for it, the worktree released is the top of
 /// the git worktree that holds `dir`, by the same path: the release
 /// command is the one the repository's default branch's policy names at
-/// its current revision, run with no ports, and nothing is kept for the
-/// worktree once it answers
+/// its current revision as this host last fetched it, run with no ports,
+/// and nothing is kept for the worktree once it answers
 /// (`a-worktrees-release-that-frees-nothing-writes-nothing-and-starts-no-host-process`),
 /// so `sluice release` runs it again when asked again. It says `nothing to
 /// release` only where that policy names no release command, or where `dir`
@@ -1311,6 +1326,56 @@ fn show(
         }
     }
     Ok(())
+}
+
+/// The age of this host's copy of the remote `branch` is on, by the route
+/// [`Pushers`] gives it, as an entry of the overview's `copies`; `None` for
+/// a branch in this host's own refs. A remote the host keeps no age of is
+/// one never fetched on this host.
+pub(crate) fn copy_of(
+    host: &dyn Host,
+    pushers: &dyn Pushers,
+    branch: &str,
+) -> Result<Option<CopyAge>> {
+    let Some(pusher) = pushers.pusher(branch)? else {
+        return Ok(None);
+    };
+    let copy = host
+        .copies()?
+        .into_iter()
+        .find(|c| c.remote == pusher.remote);
+    Ok(Some(copy.unwrap_or(CopyAge {
+        remote: pusher.remote,
+        ..CopyAge::default()
+    })))
+}
+
+/// The refusal of `branch` where a read of it, which fetched nothing, found
+/// no revision: for a branch on a remote, that this host's copy of the
+/// remote holds no such branch, with how old the copy is, since a read that
+/// did not fetch cannot tell that the remote lacks it; for one in this
+/// host's own refs, that there is none
+/// (`sluice-host-alone-fetches-and-only-when-an-act-asks@34b95f7bcec1`,
+/// item 2).
+pub(crate) fn not_held(host: &dyn Host, pushers: &dyn Pushers, branch: &str) -> Result<String> {
+    Ok(match copy_of(host, pushers, branch)? {
+        Some(copy) => format!(
+            "refused: this host's copy of {} holds no {branch}: {}",
+            copy.remote,
+            copy.words()
+        ),
+        None => format!("refused: no branch {branch}"),
+    })
+}
+
+/// The line that says `branch` was read at `revision` from this host's
+/// `copy`, and how old the copy is, in the overview's words.
+pub(crate) fn copy_line(branch: &str, revision: &Rev, copy: &CopyAge) -> String {
+    format!(
+        "read {branch} at {} from this host's copy: {}",
+        revision.short(),
+        copy.words()
+    )
 }
 
 /// What a run says it runs, first: a command, the replays it runs again,

@@ -40,21 +40,25 @@ use weir_resident::kit::Kit;
 /// The environment of a `sluice` a test starts in the kit: this
 /// process's, with its state folder, its settings folder, its temporary
 /// folder and its user's short folder under the kit's state folder, so it
-/// reaches no host but its own and leaves nothing behind the kit.
+/// reaches no host but its own and leaves nothing behind the kit, and its
+/// git fenced to the remotes the test makes ([`fenced_git`]).
 pub fn host_env(kit: &Kit) -> Vec<(OsString, OsString)> {
     let at = |name: &str| {
         let folder = kit.state().join(name);
         std::fs::create_dir_all(&folder).expect("a folder of the kit's");
         folder.into_os_string()
     };
+    let fenced = fenced_git_env(kit);
     let mut env: Vec<_> = std::env::vars_os()
         .filter(|(k, _)| {
             !["XDG_STATE_HOME", "XDG_CONFIG_HOME", "TMPDIR"]
                 .iter()
                 .any(|v| k == v)
                 && k != sluice::profiles::places::USER_SCRATCH_VAR
+                && !fenced.iter().any(|(v, _)| k == v)
         })
         .collect();
+    env.extend(fenced.into_iter().filter_map(|(k, v)| Some((k.into(), v?))));
     env.extend([
         ("XDG_STATE_HOME".into(), at("state")),
         ("XDG_CONFIG_HOME".into(), settings(kit).into_os_string()),
@@ -129,14 +133,33 @@ pub fn stops_host(kit: &Kit, env: &[(OsString, OsString)]) {
 /// work: each runs through the kit's children, and a run's supervisor
 /// starts through a `Direct` on the kit's state folder, as a pool's job
 /// starts it, so that its start waits until it holds its run, and its
-/// record is among the records of the kit's children.
+/// record is among the records of the kit's children. Each runs its git
+/// fenced to the remotes the test makes ([`fenced_git`]): sluice's own
+/// calls to a remote, made in the test's process, among them.
 pub fn programs(kit: &Kit) -> Programs {
     let children = tokio::runtime::Handle::current().block_on(kit.children());
     Programs::new(
-        Arc::new(children),
+        Arc::new(Fenced {
+            run: children,
+            kit: kit.clone(),
+        }),
         None,
         Arc::new(sluice::runs::DirectSupervisors::new(kit.state())),
     )
+}
+
+/// A child call whose every child runs its git fenced to the remotes the
+/// test makes ([`fenced_git`]).
+struct Fenced<R> {
+    run: R,
+    kit: Kit,
+}
+
+impl<R: weir_resident::children::Run> weir_resident::children::Run for Fenced<R> {
+    fn output(&self, mut call: Call) -> std::io::Result<weir_resident::children::Ended> {
+        fenced_git(call.command_mut(), &self.kit);
+        self.run.output(call)
+    }
 }
 
 #[cfg(feature = "tools")]
@@ -165,10 +188,12 @@ pub fn no_programs(kit: &Kit) -> Programs {
 /// `command`, a child that the test calls `what`, started through the
 /// kit's children, from a body on the kit's pool for blocking work: the
 /// leader of a group of its own, killed whole where it drops, and ended
-/// at the kit's end where it still runs.
-pub fn started(kit: &Kit, what: &str, command: Command) -> Child {
+/// at the kit's end where it still runs. Its git is fenced to the remotes
+/// the test makes ([`fenced_git`]).
+pub fn started(kit: &Kit, what: &str, mut command: Command) -> Child {
     let handle = tokio::runtime::Handle::current();
     let children = handle.block_on(kit.children());
+    fenced_git(&mut command, kit);
     handle
         .block_on(children.start(Call::new(what, command)))
         .unwrap_or_else(|e| panic!("the child `{what}` did not start: {e}"))

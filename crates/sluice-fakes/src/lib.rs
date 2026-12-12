@@ -160,8 +160,19 @@ fn own_home(host: &str) -> String {
 /// (`a-host-fetches-only-for-an-act-even-under-load@c0d95988d7a2`).
 pub const FLOOR: Span = Span::seconds(10);
 
+/// The way a test puts each call the fakes make to the remote: given the
+/// call, it makes it, or answers it as the host's fetcher would without
+/// making it, and gives its answer. A test sets one to put the real
+/// fetcher, its floor and its waits, between the fakes and the rounds
+/// that ask them, so the fakes count the calls a host makes and not its
+/// asks.
+pub type Through = Arc<dyn Fn(&mut dyn FnMut() -> Result<()>) -> Result<()> + Send + Sync>;
+
 #[derive(Default)]
 struct Inner {
+    /// The way each call to the remote is made, where a test sets one
+    /// ([`World::fetch_through`]).
+    through: Option<Through>,
     // the repository
     commits: BTreeMap<Rev, Commit>,
     refs: BTreeMap<String, Rev>,
@@ -189,7 +200,8 @@ struct Inner {
     /// by host and branch, once a read fetched it: until then, the value
     /// its copy starts at.
     fetched: BTreeMap<(String, String), Option<Rev>>,
-    /// How many reads fetched a branch kept on a remote.
+    /// How many reads and asks fetched a branch kept on a remote, or the
+    /// work submitted to it.
     fetches: usize,
     /// How many of those fetches made a call, each ask within [`FLOOR`] of
     /// the host's last call joining it, as a fetcher joins them.
@@ -805,7 +817,8 @@ impl World {
         self.0.locked().forms
     }
 
-    /// How many reads fetched a branch kept on a remote.
+    /// How many reads and asks fetched a branch kept on a remote, or the
+    /// work submitted to it.
     pub fn fetches(&self) -> usize {
         self.0.locked().fetches
     }
@@ -845,6 +858,54 @@ impl World {
 
     /// `branch` is kept on a remote, `refs` holding the remote's revision;
     /// every host's copy of it starts at that revision.
+    /// Each call to the remote from now on made through `through`: an ask
+    /// of a branch kept on a remote, its fetch, and the fetch of the work
+    /// submitted to it. Each call so made is one fetch that brings every
+    /// branch kept on the remote and every candidate it holds, as one call
+    /// of a remote brings them, refused as the asking branch's reads are.
+    pub fn fetch_through(&self, through: Through) {
+        self.0.locked().through = Some(through);
+    }
+
+    /// The way a call to the remote is made for `branch`, where a test set
+    /// one and `branch` is kept on a remote.
+    fn through_for(&self, branch: &str) -> Option<Through> {
+        let inner = self.0.locked();
+        inner
+            .through
+            .clone()
+            .filter(|_| inner.remote.contains_key(branch))
+    }
+
+    /// One call of the remote, as [`World::fetch_through`] makes it: a
+    /// fetch and a call, which the fetcher put there, refused as
+    /// [`FakeBranch::ask`] is.
+    fn call_remote(&self, branch: &str) -> Result<()> {
+        let mut inner = self.0.locked();
+        inner.fetches += 1;
+        inner.calls += 1;
+        let (host, now) = (inner.host.clone(), inner.now);
+        inner.asked_at.insert(host, now);
+        if let Some(refused) = World::ask_refused(&inner, branch) {
+            return Err(refused);
+        }
+        let host = inner.host.clone();
+        let on: Vec<(String, Option<Rev>)> = inner
+            .remote
+            .keys()
+            .map(|b| (b.clone(), inner.refs.get(b).cloned()))
+            .collect();
+        for (b, at) in on {
+            inner.fetched.insert((host.clone(), b), at);
+        }
+        let candidates: Vec<Rev> = inner.candidates.values().cloned().collect();
+        for rev in candidates {
+            inner.lacking.remove(&rev);
+        }
+        World::bring_beats(&mut inner);
+        Ok(())
+    }
+
     pub fn on_remote(&self, branch: &str) {
         let mut inner = self.0.locked();
         let at = inner.refs.get(branch).cloned();
@@ -2799,7 +2860,11 @@ impl Deliveries for FakeDeliveries {
 impl Branch for FakeBranch {
     /// A branch kept on a remote is fetched: this host holds it as read
     /// from then.
-    fn read(&self, branch: &str) -> Result<Option<Rev>> {
+    fn fetch(&self, branch: &str) -> Result<Option<Rev>> {
+        if let Some(through) = self.0.through_for(branch) {
+            through(&mut || self.0.call_remote(branch))?;
+            return self.held(branch);
+        }
         let mut inner = self.0 .0.locked();
         inner.revision_reads += 1;
         let key = (inner.host.clone(), branch.to_string());
@@ -2825,9 +2890,12 @@ impl Branch for FakeBranch {
     /// An act's ask of the remote `branch` is on: one call, counted as a
     /// fetch, that brings every branch kept on a remote to this host as
     /// the remote holds it; a refusal of `branch`'s reads refuses it, as
-    /// [`FakeBranch::read`] is refused, and so does a refusal of its
+    /// [`FakeBranch::fetch`] is refused, and so does a refusal of its
     /// records, which the same call fetches.
     fn ask(&self, branch: &str) -> Result<()> {
+        if let Some(through) = self.0.through_for(branch) {
+            return through(&mut || self.0.call_remote(branch));
+        }
         let mut inner = self.0 .0.locked();
         let on_remote = inner.remote.contains_key(branch);
         if on_remote {
@@ -2875,7 +2943,7 @@ impl Branch for FakeBranch {
     }
 
     /// A branch kept on a remote as this host last fetched it, with no
-    /// fetch; any other as [`FakeBranch::read`] reads it.
+    /// fetch; any other as [`FakeBranch::fetch`] reads it.
     fn held(&self, branch: &str) -> Result<Option<Rev>> {
         let mut inner = self.0 .0.locked();
         inner.revision_reads += 1;
@@ -4503,11 +4571,6 @@ impl State for FakeState {
             .ok_or_else(|| anyhow!("{branch}'s lock is held, and nothing here lets it go"))
     }
 
-    /// The fakes' records are the host's own: nothing to ask.
-    fn refresh(&self) -> Result<()> {
-        Ok(())
-    }
-
     /// As the host holds them: no read afresh is counted.
     fn read_held(&self, branch: &str) -> Result<Snapshot> {
         let read = self.read(branch);
@@ -4636,16 +4699,17 @@ impl State for FakeState {
         Ok(())
     }
 
-    fn fetch_heads(&self, branch: &str) -> Result<()> {
-        match World::state_refused(&self.0 .0.locked(), branch) {
-            Some(said) => Err(World::refused("refs/sluice/heads/*".into(), &said)),
-            None => Ok(()),
+    /// An act's ask of the remote the branch is on, counted as a fetch:
+    /// every head submitted to it and every candidate the remote holds of
+    /// it come to the host.
+    fn fetch_work(&self, branch: &str) -> Result<()> {
+        if let Some(through) = self.0.through_for(branch) {
+            return through(&mut || self.0.call_remote(branch));
         }
-    }
-
-    /// Every candidate the remote holds of the branch comes to the host.
-    fn fetch_candidates(&self, branch: &str) -> Result<()> {
         let mut inner = self.0 .0.locked();
+        if inner.remote.contains_key(branch) {
+            inner.fetches += 1;
+        }
         if let Some(said) = World::state_refused(&inner, branch) {
             return Err(World::refused(
                 format!("refs/sluice/combinations/{branch}/*"),
@@ -5895,7 +5959,7 @@ mod tests {
         let tip = f.world.init("main", &[("a", "1")]);
         f.world
             .refuse_reads("main", Some("remote: Repository not found."));
-        let err = f.branch.read("main").unwrap_err();
+        let err = f.branch.fetch("main").unwrap_err();
         assert_eq!(
             sluice_seams::read_refused(&err),
             Some(&ReadRefused {
@@ -5906,10 +5970,10 @@ mod tests {
             })
         );
         f.world.be_host("other");
-        assert_eq!(f.branch.read("main").unwrap(), Some(tip.clone()));
+        assert_eq!(f.branch.fetch("main").unwrap(), Some(tip.clone()));
         f.world.be_host("fake-host");
         f.world.refuse_reads("main", None);
-        assert_eq!(f.branch.read("main").unwrap(), Some(tip));
+        assert_eq!(f.branch.fetch("main").unwrap(), Some(tip));
 
         f.world.refuse_state_reads("main", Some("HTTP 503"));
         let err = f.state.read("main").unwrap_err();
@@ -5923,9 +5987,8 @@ mod tests {
             assert_eq!(f.state.read("main").unwrap().version, 1);
             assert_eq!(f.state.stale("main").unwrap().said, "HTTP 503");
             assert!(f.state.write("main", 1, Changes::default()).is_err());
-            let err = f.state.fetch_heads("main").unwrap_err();
+            let err = f.state.fetch_work("main").unwrap_err();
             assert_eq!(sluice_seams::read_refused(&err).unwrap().said, "HTTP 503");
-            assert!(f.state.fetch_candidates("main").is_err());
         }
         f.world.refuse_state_reads("main", None);
         assert_eq!(f.state.stale("main"), None);

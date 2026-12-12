@@ -1,11 +1,23 @@
 //! The branch seam's `pushed refs` profile: a branch whose shared copy lives
-//! on the git remote its policy's `remote` names. Every read fetches it; a
-//! landing is a push leased on the revision the combination was formed on
-//! (`a-landing-moves-the-branch-only-from-the-revision-it-expects`). Forming
-//! and committing stay local refs: every object is on this host.
+//! on the git remote its policy's `remote` names. Only an act asks the
+//! remote, through the repository's one fetcher ([`super::fetches`]): one
+//! fetch of every branch and of sluice's records, submitted heads,
+//! combinations, signed runs and hosts' signs of life, which every ask
+//! within the floor of its start joins
+//! (`sluice-host-alone-fetches-and-only-when-an-act-asks@34b95f7bcec1`).
+//! Every other read reads the remote-tracking refs as the last ask left
+//! them, with no fetch. An act that needs one ref the ask does not bring,
+//! a pull request's head or one combination by its own ref, fetches that
+//! ref alone, at once. A landing is a push leased on the revision the
+//! combination was formed on
+//! (`a-landing-moves-the-branch-only-from-the-revision-it-expects`); a push
+//! the remote refused or answered at the ref fetches that branch alone, at
+//! once and outside the floor, as the write's own. Forming and committing
+//! stay local refs: every object is on this host.
 //!
-//! Reading writes only the remote-tracking ref, never the local branch, so
-//! the submit operation, which reads the branch, moves no branch
+//! A fetch writes only the remote-tracking refs and sluice's fetched refs,
+//! never the local branch, so the submit operation, which fetches the
+//! branch, moves no branch
 //! (`a-session-submits-a-head-and-never-moves-a-branch`). The local branch
 //! is sluice's copy of the remote's: a landing's push leaves it, and only a
 //! round levels it
@@ -225,10 +237,21 @@ impl PushedRefs {
         }
     }
 
-    /// The remote's refusal of the last ask, while it stands.
+    /// The refusal of the last ask, while it stands: in the remote's words
+    /// where the remote refused it, and in sluice's own where it failed
+    /// for a cause of sluice's.
     pub fn refusal(&self) -> Option<ReadRefused> {
         let common = self.local.common_dir().ok()?;
-        super::fetches::of(&common, &self.remote).refusal()
+        let refused = super::fetches::of(&common, &self.remote).refusal()?;
+        Some(refused.read(&self.remote, ASKED_NAMED))
+    }
+
+    /// The refusal an ask now gets with no call, as [`PushedRefs::refusal`]
+    /// gives it, while the wait after it stands.
+    pub fn holds_back(&self) -> Option<ReadRefused> {
+        let common = self.local.common_dir().ok()?;
+        let refused = super::fetches::of(&common, &self.remote).holds_back()?;
+        Some(refused.read(&self.remote, ASKED_NAMED))
     }
 
     /// The identity sluice reaches the remote as at its address now;
@@ -538,7 +561,7 @@ impl PushedRefs {
     /// remote has no such branch, a [`ReadRefused`] when it cannot be
     /// read. An intake mark an older sluice left on the remote is fetched
     /// by nothing.
-    fn fetch(&self, branch: &str) -> Result<Option<Rev>> {
+    fn fetch_alone(&self, branch: &str) -> Result<Option<Rev>> {
         let src = format!("refs/heads/{branch}");
         let spec = format!("+{src}:{}", self.tracking(branch));
         if !self.fetch_specs(&src, &[&spec], false)? {
@@ -1131,7 +1154,7 @@ impl Branch for PushedRefs {
     /// brings it ([`PushedRefs::ask`]): `None` when the remote has no such
     /// branch, a [`ReadRefused`] naming the branch when the ask was
     /// refused.
-    fn read(&self, branch: &str) -> Result<Option<Rev>> {
+    fn fetch(&self, branch: &str) -> Result<Option<Rev>> {
         Branch::ask(self, branch)?;
         self.local.read_ref(&self.tracking(branch))
     }
@@ -1162,7 +1185,7 @@ impl Branch for PushedRefs {
     /// The host's `refs/heads/<branch>`, sluice's copy of the remote's
     /// branch, read with no fetch.
     fn copy(&self, branch: &str) -> Result<HostCopy> {
-        Ok(HostCopy::At(self.local.read(branch)?))
+        Ok(HostCopy::At(self.local.held(branch)?))
     }
 
     /// Set the copy with gix, from exactly the value expected.
@@ -1250,7 +1273,7 @@ impl PushedRefs {
                 .lines()
                 .any(|l| l.starts_with('!') && l.contains("[rejected]"));
             if refused_at_the_ref {
-                return Ok(Moved::Elsewhere(self.fetch(branch)?));
+                return Ok(Moved::Elsewhere(self.fetch_alone(branch)?));
             }
             // A refusal the remote answered for the ref, `[remote rejected]`
             // by a hook, a ruleset or push protection, is read against the
@@ -1259,7 +1282,12 @@ impl PushedRefs {
             // elsewhere, it was moved meanwhile.
             let answered_for_the_ref = report.lines().any(|l| l.starts_with('!'));
             if answered_for_the_ref {
-                return Ok(answered_refusal(self.fetch(branch)?, expected, to, out));
+                return Ok(answered_refusal(
+                    self.fetch_alone(branch)?,
+                    expected,
+                    to,
+                    out,
+                ));
             }
         }
         match pushed.why() {
@@ -1308,11 +1336,13 @@ mod tests {
                     host,
                     crate::runs::fake::Unscripted::given(),
                 );
-                let fetch = super::command(
-                    &programs,
-                    std::path::Path::new("/r/.git"),
-                    &["fetch", "origin"],
-                );
+                let line = super::transport::Call::Fetch {
+                    refspecs: &[],
+                    prune: false,
+                }
+                .line("origin");
+                let args: Vec<&str> = line.iter().map(String::as_str).collect();
+                let fetch = super::command(&programs, std::path::Path::new("/r/.git"), &args);
                 fetch
                     .get_envs()
                     .find(|(k, _)| *k == crate::protect::HOST_VAR)
@@ -1619,7 +1649,7 @@ mod tests {
                 "[branches.main]\nremote = \"origin\"\n[branches.\"bolt/*\"]\nremote = \"nowhere\"\n";
             let (_repo, b, _) = routed(&kit, "router-remote", policy, None);
             assert_eq!(b.remote("main").unwrap().as_deref(), Some("origin"));
-            let err = format!("{:#}", b.read("bolt/x").unwrap_err());
+            let err = format!("{:#}", b.fetch("bolt/x").unwrap_err());
             assert!(err.contains("\"nowhere\""), "{err}");
         })
     }
@@ -2319,10 +2349,10 @@ mod tests {
         crate::in_kit(|kit, _| {
             let (world, repo, p, base) = cloned(&kit, "pushed-read");
             let pushed = world.moved("main", &[("b", "2\n")]);
-            assert_eq!(p.read("main").unwrap(), Some(pushed.clone()));
+            assert_eq!(p.fetch("main").unwrap(), Some(pushed.clone()));
             assert_eq!(at(&repo, "refs/heads/main"), Some(base));
             assert_eq!(at(&repo, "refs/remotes/origin/main"), Some(pushed));
-            assert_eq!(p.read("none").unwrap(), None);
+            assert_eq!(p.fetch("none").unwrap(), None);
         })
     }
 
@@ -2379,14 +2409,14 @@ mod tests {
                 Some(bolt.clone())
             );
             for _ in 0..20 {
-                assert_eq!(p.read("bolt/x").unwrap(), Some(bolt.clone()));
+                assert_eq!(p.fetch("bolt/x").unwrap(), Some(bolt.clone()));
                 assert_eq!(p.held("main").unwrap(), Some(main.clone()));
             }
             assert_eq!(world.remotes.calls().len(), before + 2, "within the floor");
             let moved = world.moved("main", &[("b", "2\n")]);
             assert_eq!(p.held("main").unwrap(), Some(main.clone()), "as last asked");
             super::super::fetches::floor_passes();
-            assert_eq!(p.read("main").unwrap(), Some(moved));
+            assert_eq!(p.fetch("main").unwrap(), Some(moved));
             assert_eq!(world.remotes.calls().len(), before + 3, "a floor later");
         })
     }
@@ -2476,7 +2506,7 @@ mod tests {
                 }
                 other => panic!("{other:?}"),
             }
-            assert_eq!(p.read("main").unwrap(), Some(base));
+            assert_eq!(p.fetch("main").unwrap(), Some(base));
         })
     }
 
@@ -2489,7 +2519,7 @@ mod tests {
             let (world, _repo, p, _) = cloned(&kit, "pushed-not-there");
             let aside = world.origin.path().with_extension("aside");
             std::fs::rename(world.origin.path(), &aside).unwrap();
-            let err = p.read("main").unwrap_err();
+            let err = p.fetch("main").unwrap_err();
             std::fs::rename(&aside, world.origin.path()).unwrap();
             let refused = sluice_seams::read_refused(&err).expect("a refused read");
             assert_eq!(
@@ -2529,7 +2559,7 @@ mod tests {
             let push = push.unwrap_err();
             assert!(push.contains("pushing main to origin failed"), "{push}");
             assert_eq!(at(&repo, "refs/heads/main"), Some(base.clone()));
-            assert_eq!(p.read("main").unwrap(), Some(base));
+            assert_eq!(p.fetch("main").unwrap(), Some(base));
         })
     }
 
@@ -2611,7 +2641,7 @@ mod tests {
                 recorded(),
                 |_| tried(not_found()),
             );
-            let err = p.read("main").unwrap_err();
+            let err = p.fetch("main").unwrap_err();
             let tries = way.tries.locked().clone();
             assert!(tries.len() > 2, "more than two tries: {}", tries.len());
             let given: Vec<Option<String>> = tries.into_iter().map(|(_, p)| p).collect();
@@ -2702,7 +2732,7 @@ mod tests {
                 fetched_into(reach.git_dir, "refs/remotes/origin/main", &tip);
                 tried(done())
             });
-            assert_eq!(p.read("main").unwrap(), Some(base));
+            assert_eq!(p.fetch("main").unwrap(), Some(base));
             assert!(other.locked().is_none(), "the other fetch let go first");
             assert_eq!(way.tries.locked().len(), 1, "no try beside the other");
         })
@@ -2719,7 +2749,7 @@ mod tests {
                 .recording()
                 .trying_for(Duration::from_millis(300));
             let (p, way) = answered_by(programs.clone(), &repo, None, policy, |_| tried(stopped()));
-            let err = p.read("main").unwrap_err();
+            let err = p.fetch("main").unwrap_err();
             assert!(way.tries.locked().len() > 1, "tried again");
             let refused = sluice_seams::read_refused(&err).expect("a refused read");
             assert!(

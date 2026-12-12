@@ -1661,7 +1661,7 @@ impl Sluice<'_> {
         let base = self
             .seams
             .branch
-            .read(branch)?
+            .fetch(branch)?
             .ok_or_else(|| anyhow!("no branch {branch}"))?;
         let policy = self
             .policy_at(&base)?
@@ -2398,8 +2398,7 @@ impl Sluice<'_> {
                 .map(|s| &s.head)
                 .chain(line.doc.candidates.iter().map(|c| &c.revision)),
         )? {
-            self.seams.state.fetch_heads(branch)?;
-            self.seams.state.fetch_candidates(branch)?;
+            self.seams.state.fetch_work(branch)?;
         }
         let queued: BTreeSet<&Rev> = line
             .subs
@@ -5486,7 +5485,7 @@ impl Sluice<'_> {
                 .filter(|c| c.state.under_test())
                 .map(|c| &c.revision),
         )? {
-            self.seams.state.fetch_candidates(branch)?;
+            self.seams.state.fetch_work(branch)?;
         }
         let mut parts = Parts::new();
         while let Some(part) = self.seams.tests.hold(RunKind::Queue, branch)? {
@@ -7040,7 +7039,7 @@ mod tests {
             delivery.message()
         );
 
-        let tip = f.branch.read("main").unwrap().unwrap();
+        let tip = f.branch.fetch("main").unwrap().unwrap();
         let b = f.world.work(&tip, &[("b/lib", Some("broken"))]);
         f.world.session("unit/b", "agent-b", &b);
         let req = SubmitRequest {
@@ -7221,7 +7220,7 @@ mod tests {
             let id = submit(&s, worktree);
             let state = settle(&s, id);
             s.step("main").unwrap();
-            *tip.borrow_mut() = f.branch.read("main").unwrap().unwrap();
+            *tip.borrow_mut() = f.branch.fetch("main").unwrap().unwrap();
             (id, state)
         };
         let me = |worktree: &str| f.driver.session(worktree).unwrap().from;

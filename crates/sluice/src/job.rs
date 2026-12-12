@@ -513,7 +513,7 @@ struct Signed {
 fn base_of(s: &Sluice<'_>, branch: &str) -> Result<Rev> {
     s.seams()
         .branch
-        .read(branch)?
+        .fetch(branch)?
         .ok_or_else(|| anyhow::anyhow!("no branch {branch}"))
 }
 
@@ -864,16 +864,8 @@ impl State for Unwritten<'_> {
         self.overlaid(branch, || self.inner.read(branch))
     }
 
-    fn refresh(&self) -> Result<()> {
-        self.inner.refresh()
-    }
-
     fn read_held(&self, branch: &str) -> Result<Snapshot> {
         self.overlaid(branch, || self.inner.read_held(branch))
-    }
-
-    fn hold(&self) {
-        self.inner.hold()
     }
 
     fn stale(&self, branch: &str) -> Option<ReadRefused> {
@@ -908,12 +900,8 @@ impl State for Unwritten<'_> {
         self.inner.held_pushed(branch)
     }
 
-    fn fetch_heads(&self, branch: &str) -> Result<()> {
-        self.inner.fetch_heads(branch)
-    }
-
-    fn fetch_candidates(&self, branch: &str) -> Result<()> {
-        self.inner.fetch_candidates(branch)
+    fn fetch_work(&self, branch: &str) -> Result<()> {
+        self.inner.fetch_work(branch)
     }
 
     fn fetch_candidate(&self, branch: &str, id: &str) -> Result<()> {

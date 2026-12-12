@@ -159,11 +159,12 @@ later refusal SHALL be logged again (87, 129).
 ### Requirement: A refused ask waits, and leaves each branch read as last fetched
 
 When an ask of a remote is refused, every branch on that remote SHALL be
-read as last fetched and said to be so, in the remote's words. The
-remote SHALL go unasked for one floor counted from the end of the
-refused call, each further refusal in a row doubling the wait, to a
-minute at most, and an answered ask SHALL set it back to the floor. An
-act within the wait SHALL get the refusal (80, 133).
+read as last fetched and said to be so, in the remote's words, or in
+sluice's own where the ask failed for a cause of sluice's, until an ask
+is answered. The remote SHALL go unasked for one floor counted from the
+end of the refused call, each further refusal in a row doubling the
+wait, to a minute at most, and an answered ask SHALL set it back to the
+floor. An act within the wait SHALL get the refusal (80, 133).
 
 #### Scenario: The remote refuses an act's ask
 
@@ -191,25 +192,48 @@ act within the wait SHALL get the refusal (80, 133).
   (`a_refusals_wait_counts_from_its_end` in
   `crates/sluice/src/profiles/fetches.rs`)
 
+#### Scenario: An ask that fails for a cause of sluice's
+
+- **WHEN** an ask of `origin` fails before the remote answers, for a
+  cause of sluice's own
+- **THEN** the failure stands in its own words, as a refusal of the
+  remote's does, and holds an ask back for the floor; once the floor
+  passes, nothing is held back, and once an ask is answered, nothing
+  stands
+  (`a_refusal_of_sluices_own_keeps_its_words` in
+  `crates/sluice/src/profiles/fetches.rs`)
+
 ### Requirement: sluice host asks a remote only for an act
 
 sluice host SHALL ask a repository's remote only for an act: a submit,
-`sluice step`'s round, a round that writes a combination the records
-lack or a landing, the push of a landing, and the ask of a round that
-waits on a verdict that another host or system signs or on a claim that
-another host holds. No tick, backstop, look, watch, wait, end of a wait,
-forecast or read SHALL ask it
+the intake of a pull request, `sluice step`'s round, a round that writes
+a combination the records lack or a landing, the push of a landing, and
+the ask of a round that waits on a verdict that another host or system
+signs or on a claim that another host holds. No tick, backstop, look,
+watch, wait, end of a wait, forecast or read SHALL ask it
 (`sluice-host-alone-fetches-and-only-when-an-act-asks@34b95f7bcec1`).
 
 #### Scenario: Ten minutes under load
 
-- **WHEN** `main` is on a remote with one submission under test in a run
-  this host holds and one queued behind it, a watch and a wait follow
-  the repository, another branch's records cannot be read, and for ten
-  minutes a file event comes every 100 milliseconds, and a read, a status
-  and a forecast every second
-- **THEN** the remote is asked nothing, and once the run ends, the round
-  that lands asks it
+- **WHEN** `main` and its records are on a remote, with two submissions
+  under test in runs this host holds, as `main`'s `parallel = 2` lets
+  it, one queued behind them and a pull request the intake took in; a
+  watch and a wait follow the repository; another branch's records
+  cannot be read; and for ten minutes a file event comes every 100
+  milliseconds, and each second a read, a look, a status, a forecast and
+  a wait's step on each queued submission
+- **THEN** no remote is called
+  (`under_load_a_repository_asks_its_remote_only_for_an_act` in
+  `crates/sluice/src/host_process/tasks.rs`)
+
+#### Scenario: The landing asks a remote that refuses slowly
+
+- **WHEN** the runs under test end while the remote refuses each call,
+  each call taking twenty seconds, for three minutes, and then answers
+- **THEN** the round that lands calls the remote, no two calls are under
+  way at once, each begins a floor or more after the last began, and
+  nothing lands while it refuses; once it answers and the wait passes,
+  the landing is made
   (`under_load_a_repository_asks_its_remote_only_for_an_act` in
   `crates/sluice/src/host_process/tasks.rs`)
 
@@ -378,3 +402,89 @@ SHALL be a pass, as before
   `crates/sluice/src/host_process/index.rs`;
   `a_held_landing_has_the_backstop_take_a_pass` in
   `crates/sluice/src/host_process/tasks.rs`)
+
+### Requirement: The cloud's asks of previews wait out a refusal
+
+sluice host SHALL take none of the cloud's asks of a repository's
+previews while a refused ask of the repository's remote holds asks of it
+back, within the wait after the refusal, and SHALL take them once the
+wait passes, when a preview's own fetch asks the remote again
+(`sluice-host-alone-fetches-and-only-when-an-act-asks@34b95f7bcec1`,
+item 4).
+
+#### Scenario: A refusal's wait
+
+- **WHEN** an ask of `origin` is refused, and the cloud has asked for a
+  preview of the repository
+- **THEN** the repository's remote holds asks back within the wait
+  after the refusal, so no ask of the preview is taken, and holds
+  nothing back once the wait passes, the refusal still standing until
+  an ask is answered
+  (`a_refused_ask_holds_asks_back_for_its_wait` in
+  `crates/sluice/src/profiles/branches.rs`)
+
+### Requirement: The count drives sluice host's own code
+
+The count under load SHALL drive sluice host's own scheduler, pass,
+look, wait and pull request intake, never a stand-in for one, and SHALL
+make each call to the remote through a fetcher of sluice host's own, so
+that it counts calls and not asks
+(`a-host-fetches-only-for-an-act-even-under-load@19964faff924`;
+`sluice-host-alone-fetches-and-only-when-an-act-asks@34b95f7bcec1`,
+item 13).
+
+#### Scenario: A pass that asks
+
+- **WHEN** sluice host's pass is made to ask the remote at each pass
+- **THEN** the count fails within the first floor of its load
+  (`under_load_a_repository_asks_its_remote_only_for_an_act` in
+  `crates/sluice/src/host_process/tasks.rs`)
+
+### Requirement: The gate fences the files that call a remote
+
+Every branch's gate SHALL run `root:fence`, tagged `check-static`, which
+SHALL fail where a file that the fence does not list runs git's `fetch`,
+`ls-remote`, `pull` or `remote update`, naming the file and the line
+(`a-host-fetches-only-for-an-act-even-under-load@19964faff924`).
+
+#### Scenario: sluice host calls a remote from one module
+
+- **WHEN** the fence's list, `.config/ast-grep/rules/git-remote-calls.yml`,
+  is read
+- **THEN** of sluice host's own code it lists
+  `crates/sluice/src/profiles/pushed_refs/transport.rs` alone, each entry
+  saying what it calls the remote for
+  (`sluice-host-alone-fetches-and-only-when-an-act-asks@34b95f7bcec1`)
+
+#### Scenario: A file outside the fence runs a fetch
+
+- **WHEN** a file that the fence does not list runs `git fetch`, by an
+  argument list or by a command line, in Rust, shell, YAML, Nix,
+  TypeScript, JavaScript or Python
+- **THEN** `root:fence` fails, naming the file and the line (the rules'
+  cases in `.config/ast-grep/tests/git-remote-calls-test.yml`, run by
+  `check-fence.sh`)
+
+#### Scenario: A word that runs nothing
+
+- **WHEN** a test counts a fake remote's fetches by the key `fetch`, a
+  message says `git fetch`, or a command sets `remote.origin.fetch`
+- **THEN** `root:fence` passes
+
+### Requirement: Each test's git reaches only the remotes the test makes
+
+Every git that a test of sluice runs, sluice's own among them, SHALL reach
+only the repositories in the test's own folder and the servers that the
+test starts on the loopback, and SHALL refuse any other remote before it
+reaches it
+(`a-host-fetches-only-for-an-act-even-under-load@19964faff924`).
+
+#### Scenario: A test's git names a remote it did not make
+
+- **WHEN** a test's git, or a call that sluice makes to a remote in the
+  test's process, names GitHub, an http address off the loopback, or a
+  repository outside the test's folder
+- **THEN** git fails, saying that the transport is not allowed, and
+  reaches nothing; and the test's own repositories are reached
+  (`a_tests_git_reaches_only_the_remotes_the_test_makes` in
+  `crates/sluice/tests/end_to_end/git.rs`)
