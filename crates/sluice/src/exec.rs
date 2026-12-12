@@ -20,6 +20,7 @@ use sluice_seams::{
     Source, TaskProgress,
 };
 
+use crate::profiles::fetches::CopyAge;
 use crate::sessions::SessionRun;
 use crate::telemetry;
 use crate::told::{self, Kind};
@@ -340,6 +341,11 @@ pub struct Carried {
     /// What the forecast said, as the JSON document gives it.
     #[serde(default)]
     pub forecast: Option<serde_json::Value>,
+    /// The age of this host's copy of the remote the branch is on, as the
+    /// run read the branch from it; `None` for a branch in this host's own
+    /// refs, and for a run an older image passed on, which kept none.
+    #[serde(default)]
+    pub copy: Option<CopyAge>,
     /// The first run, finished, where `work` runs its replays again.
     #[serde(default)]
     pub first: Option<FirstRun>,
@@ -492,6 +498,14 @@ impl Exec<'_> {
                 return Ok(CONFLICT);
             }
         }
+        // The branch was read from this host's copy of its remote, with
+        // nothing fetched: said first, with how old the copy is
+        // (`sluice-host-alone-fetches-and-only-when-an-act-asks@34b95f7bcec1`,
+        // item 2).
+        let copy = copy_of(self.host, self.pushers, &self.branch)?;
+        if let Some(copy) = &copy {
+            say(out, json, &copy_line(&self.branch, &plan.base, copy))?;
+        }
         // A session's place whose worktree is gone is released by the next
         // run on the host, before this one
         // counts (`a-place-whose-working-copy-is-gone-is-released-once-and-freed`).
@@ -528,6 +542,7 @@ impl Exec<'_> {
                 work,
                 since,
                 forecast,
+                copy,
                 first: None,
                 at: At::Waiting {
                     told: Default::default(),
@@ -608,8 +623,7 @@ impl Exec<'_> {
                         false,
                         None,
                         &following.place.env,
-                        c.since.as_ref(),
-                        c.forecast.as_ref(),
+                        &c,
                         FAILED,
                     )?;
                     return Ok(FAILED);
@@ -746,8 +760,7 @@ impl Exec<'_> {
             recorded,
             Some(report.timed_out),
             &place.env,
-            c.since.as_ref(),
-            c.forecast.as_ref(),
+            c,
             code,
         )?;
         Ok(code)
@@ -999,8 +1012,7 @@ impl Exec<'_> {
         recorded: bool,
         timed_out: Option<bool>,
         env: &std::collections::BTreeMap<String, String>,
-        since: Option<&Rev>,
-        forecast: Option<&serde_json::Value>,
+        c: &Carried,
         code: i32,
     ) -> Result<()> {
         if !self.json {
@@ -1037,7 +1049,7 @@ impl Exec<'_> {
             "{}",
             crate::json::line(&serde_json::json!({
                 "branch": self.branch,
-                "since": since.map(Rev::as_str),
+                "since": c.since.as_ref().map(Rev::as_str),
                 "tasks": tasks,
                 "dependencies": dependencies,
                 "failed_by": report.map(|r| r.failed_by.as_slice()).unwrap_or_default(),
@@ -1045,7 +1057,8 @@ impl Exec<'_> {
                 "not_run": report.map(|r| r.not_run.as_slice()).unwrap_or_default(),
                 "timed_out": timed_out.unwrap_or(false),
                 "ports": ports,
-                "forecast": forecast,
+                "forecast": c.forecast,
+                "copy": c.copy,
                 "exit": code,
             }))
         )?;
@@ -1317,6 +1330,38 @@ fn show(
 /// or where the worktree's own changes are read from, the merge base of
 /// its head on the branch, and the branch's revision where it moved on
 /// past it.
+/// The age of this host's copy of the remote `branch` is on, by the route
+/// [`Pushers`] gives it, as an entry of the overview's `copies`; `None` for
+/// a branch in this host's own refs. A remote the host keeps no age of is
+/// one never fetched on this host.
+pub(crate) fn copy_of(
+    host: &dyn Host,
+    pushers: &dyn Pushers,
+    branch: &str,
+) -> Result<Option<CopyAge>> {
+    let Some(pusher) = pushers.pusher(branch)? else {
+        return Ok(None);
+    };
+    let copy = host
+        .copies()?
+        .into_iter()
+        .find(|c| c.remote == pusher.remote);
+    Ok(Some(copy.unwrap_or(CopyAge {
+        remote: pusher.remote,
+        ..CopyAge::default()
+    })))
+}
+
+/// The line that says `branch` was read at `revision` from this host's
+/// `copy`, and how old the copy is, in the overview's words.
+pub(crate) fn copy_line(branch: &str, revision: &Rev, copy: &CopyAge) -> String {
+    format!(
+        "read {branch} at {} from this host's copy: {}",
+        revision.short(),
+        copy.words()
+    )
+}
+
 fn opening(work: &SessionWork, branch: &str, base: &Rev) -> String {
     match work {
         SessionWork::Command(c) => format!("running {c}"),

@@ -255,6 +255,67 @@ fn exec_forms_no_forecast_on_work_this_host_lacks() {
     );
 }
 
+/// `sluice-host-alone-fetches-and-only-when-an-act-asks@34b95f7bcec1`,
+/// item 2: for a branch on a remote, exec says first which revision it
+/// read from this host's copy and how old the copy is, in the overview's
+/// words, with the first line of a refusal that stands, and goes on;
+/// `--json` gives the copy as `copy`. A branch in this host's own refs has
+/// no copy: no line, and `copy` is `null`.
+#[test]
+fn exec_says_how_old_the_copy_is() {
+    let (f, r1) = on_origin();
+    let fetched = sluice::profiles::fetches::CopyAge {
+        remote: "origin".into(),
+        began: Some("2026-12-12T09:58:02Z".into()),
+        ended: Some("2026-12-12T09:58:04Z".into()),
+        refused: None,
+    };
+    let mut host = support::FakeHost::new(f.world.clone(), 0);
+    host.copies = vec![fetched.clone()];
+    let line = format!(
+        "read main at {} from this host's copy: origin as fetched at 2026-12-12T09:58:02Z",
+        r1.short()
+    );
+    let (code, out) = exec_on(&f, &host, &rounds(), "main", &["--", "true"]);
+    assert_eq!(code, LANDED, "{out}");
+    assert_eq!(out.lines().next(), Some(line.as_str()), "{out}");
+    let (code, out) = exec_on(&f, &host, &rounds(), "main", &["--json", "--", "true"]);
+    assert_eq!(code, LANDED, "{out}");
+    assert_eq!(
+        json(&out)["copy"],
+        serde_json::json!({
+            "remote": "origin",
+            "began": "2026-12-12T09:58:02Z",
+            "ended": "2026-12-12T09:58:04Z",
+            "refused": null,
+        })
+    );
+
+    host.copies = vec![sluice::profiles::fetches::CopyAge {
+        refused: Some("remote: Repository not found.\nfatal: could not read".into()),
+        ..fetched
+    }];
+    let (code, out) = exec_on(&f, &host, &rounds(), "main", &["--", "true"]);
+    assert_eq!(code, LANDED, "the run goes on: {out}");
+    assert_eq!(
+        out.lines().next(),
+        Some(
+            format!("{line} · its last fetch was refused: remote: Repository not found.").as_str()
+        ),
+        "{out}"
+    );
+
+    let f = setup(POLICY);
+    work(&f, &[("a/lib", Some("2"))]);
+    let host = support::FakeHost::new(f.world.clone(), 0);
+    let (code, out) = exec_on(&f, &host, &rounds(), BRANCH, &["--", "true"]);
+    assert_eq!(code, LANDED, "{out}");
+    assert!(!out.contains("from this host's copy"), "{out}");
+    let (code, out) = exec_on(&f, &host, &rounds(), BRANCH, &["--json", "--", "true"]);
+    assert_eq!(code, LANDED, "{out}");
+    assert_eq!(json(&out)["copy"], serde_json::Value::Null, "{out}");
+}
+
 /// The tests are refused, and a command runs
 /// (`a-run-that-needs-an-engine-goes-only-to-a-host-with-one`): on a host
 /// whose container engine does not answer, the tests of a branch that asks

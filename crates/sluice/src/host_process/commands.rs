@@ -1201,6 +1201,7 @@ pub(crate) mod tests {
             work: sluice_core::session::SessionWork::Command("sh run.sh".into()),
             since: None,
             forecast: Some(serde_json::json!({"forms": true})),
+            copy: None,
             first: None,
             at: crate::exec::At::Running(crate::exec::Following {
                 place: Place {
