@@ -3484,11 +3484,12 @@ fn refusal_next(r: &SubmitRefusal, branch: &str) -> Vec<String> {
 /// nothing, where that reader keeps its tick and its read holds all the
 /// forecast forms from. Otherwise the forecast forms on every branch as the
 /// host holds it since the host process's reading, fetching nothing; where
-/// the host lacks what it forms from, it asks a reading afresh once. A
-/// branch that current reading still brings no revision of is no branch,
-/// refused as one (exit 2); anything else still lacking, or a branch
-/// lacking where the reading was not current or a remote refused it, is a
-/// read it could not make, exit 3.
+/// the host lacks a branch it forms on, or its forecast left out a
+/// submission whose head the host lacks, it asks a reading afresh once and
+/// forms again. A branch that current reading still brings no revision of
+/// is no branch, refused as one (exit 2); a branch lacking where the
+/// reading was not current or a remote refused it is a read it could not
+/// make, exit 3; a head still lacking is left out, and named.
 #[allow(clippy::too_many_arguments)]
 fn forecast(
     here: &host_process::Here<'_, '_>,
@@ -3510,8 +3511,15 @@ fn forecast(
             None => s.forecast(worktree, branch, after)?,
         })
     };
-    let got = match formed() {
-        Err(e) if e.downcast_ref::<sluice_core::Unheld>().is_some() => {
+    let first = formed();
+    // A head left out may be on the remote, which a reading afresh brings.
+    let again = match &first {
+        Err(e) => e.downcast_ref::<sluice_core::Unheld>().is_some(),
+        Ok(Ok(f)) => !f.left_out.is_empty(),
+        Ok(Err(_)) => false,
+    };
+    let got = match first {
+        _ if again => {
             let reading = host_process::ask::read(here, true);
             let whole = reading.is_some_and(|r| r.current && r.refused.is_none());
             match formed() {

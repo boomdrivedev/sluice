@@ -975,11 +975,12 @@ fn a_forecast_beside_a_reader_with_no_revision_forms_as_the_host_holds_it() {
 }
 
 /// Where the host lacks `#4`'s head, the reader's read is no read to form
-/// on, and the host holds too little to form on either: the forecast asks
-/// a reading afresh once and, where the head is still not on the host, says
-/// so as a read it could not make, fetching nothing.
+/// on, and the host's records hold a submission whose head the host lacks:
+/// the forecast asks a reading afresh once and, where the head is still
+/// not on the host, forms without it and names it as left out, fetching
+/// nothing.
 #[test]
-fn a_forecast_lacking_a_head_is_a_read_it_could_not_make() {
+fn a_forecast_lacking_a_head_leaves_it_out_after_a_reading_afresh() {
     let f = setup();
     let (_reader, _, _, one) = reader_of_four(&f, 3);
     f.world.lack(&one, true);
@@ -1001,7 +1002,7 @@ fn a_forecast_lacking_a_head_is_a_read_it_could_not_make() {
     .unwrap();
     let mut out = Vec::new();
     let host = support::FakeHost::new(f.world.clone(), 0);
-    let e = settled(|| {
+    let code = settled(|| {
         run(
             cli,
             f.seams(),
@@ -1013,15 +1014,16 @@ fn a_forecast_lacking_a_head_is_a_read_it_could_not_make() {
             &mut out,
         )
     })
-    .unwrap_err();
+    .unwrap();
+    let said = String::from_utf8_lossy(&out);
+    assert_eq!(code, 0, "{said}");
     assert_eq!(
-        format!("{e:#}"),
+        said,
         format!(
-            "could not read what a forecast of {BRANCH} forms from: the host process's reading \
-             did not bring the work queued on {BRANCH} or a combination formed on it to this host"
+            "no conflict with {BRANCH} or anything queued\n\
+             left out #1: its head is on another host\n"
         )
     );
-    assert!(out.is_empty(), "{}", String::from_utf8_lossy(&out));
     assert_eq!(f.world.fetches(), fetches, "the forecast fetched");
     assert_eq!(f.world.state_reads(), reads, "the forecast read afresh");
 }

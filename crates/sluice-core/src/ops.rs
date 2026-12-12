@@ -3674,14 +3674,21 @@ mod forecasts {
     }
 
     /// Where the host lacks a queued submission's head, or the head
-    /// forecast, the read is not formed on; the records' forecast forms all
-    /// the same.
+    /// forecast, the read is not formed on. The records' forecast, after its
+    /// ask, leaves out a submission whose head the host still lacks, naming
+    /// it, and forms again a round's combination the host lacks, which
+    /// gives the same forecast as taking it.
     #[test]
     fn a_missing_head_gives_none() {
         let (f, head, one) = queued();
         let s = sluice(&f);
         let tip = f.world.tip("main");
         let read = view(&s);
+        let whole = s
+            .forecast_onto(&head, "unit/c", "main", tip.clone(), &[])
+            .unwrap();
+        assert_eq!(whole.ahead, [1, 2]);
+        assert!(whole.left_out.is_empty());
         f.world.lack(&one, true);
         assert_eq!(s.forecast_read(&read, &head, "unit/c", &[]).unwrap(), None);
         f.world.lack(&one, false);
@@ -3689,7 +3696,25 @@ mod forecasts {
         assert_eq!(s.forecast_read(&read, &head, "unit/c", &[]).unwrap(), None);
         f.world.lack(&head, false);
         f.world.lack(&one, true);
-        let formed = s.forecast_onto(&head, "unit/c", "main", tip, &[]).unwrap();
-        assert_eq!(formed.ahead, [1, 2]);
+        let formed = s
+            .forecast_onto(&head, "unit/c", "main", tip.clone(), &[])
+            .unwrap();
+        assert_eq!(formed.ahead, [2]);
+        assert_eq!(formed.left_out, [LeftOut { id: 1, host: None }]);
+        assert_eq!(formed.forecast, Forecast::Clear, "#1 left out");
+        f.world.lack(&one, false);
+        let combination = s
+            .read_line("main")
+            .unwrap()
+            .doc
+            .candidates
+            .iter()
+            .find(|c| c.submissions == [1])
+            .expect("#1's combination")
+            .revision
+            .clone();
+        f.world.lack(&combination, true);
+        let again = s.forecast_onto(&head, "unit/c", "main", tip, &[]).unwrap();
+        assert_eq!(again, whole, "formed again, the same forecast");
     }
 }
