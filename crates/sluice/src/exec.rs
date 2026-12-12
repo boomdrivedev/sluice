@@ -505,7 +505,7 @@ impl Exec<'_> {
         let forecast = s.session_forecast(&plan, &session).ok().flatten();
         if let Some(f) = &forecast {
             if matches!(f.forecast, Forecast::Conflict { .. }) {
-                say(out, json, &crate::forecast_text(&f.forecast, &self.branch))?;
+                say(out, json, &crate::forecast_text(f, &self.branch))?;
             }
         }
         let forecast = forecast.as_ref().map(crate::forecast_json);

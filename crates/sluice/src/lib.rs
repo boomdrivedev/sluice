@@ -3548,7 +3548,7 @@ fn forecast(
     if json {
         writeln!(out, "{}", crate::json::line(&forecast_json(&f)))?;
     } else {
-        writeln!(out, "{}", forecast_text(&f.forecast, branch))?;
+        writeln!(out, "{}", forecast_text(&f, branch))?;
     }
     Ok(match f.forecast {
         Forecast::Clear => LANDED,
@@ -3557,21 +3557,40 @@ fn forecast(
 }
 
 /// A forecast as `submit --check --json` and `exec --json` print it: its
-/// conflict, or null, and what it was formed from.
+/// conflict, or null, what it was formed from, and each submission it
+/// left out, with the host that holds its head.
 pub(crate) fn forecast_json(f: &Forecasted) -> serde_json::Value {
     let conflict = match &f.forecast {
         Forecast::Clear => serde_json::Value::Null,
         Forecast::Conflict { paths, with } => serde_json::json!({ "paths": paths, "with": with }),
     };
+    let left_out: Vec<_> = f
+        .left_out
+        .iter()
+        .map(|l| serde_json::json!({ "id": l.id, "host": l.host }))
+        .collect();
     serde_json::json!({
         "conflict": conflict,
         "head": f.head,
         "onto": f.onto,
         "ahead": f.ahead,
+        "left_out": left_out,
     })
 }
 
-pub(crate) fn forecast_text(f: &Forecast, branch: &str) -> String {
+/// A forecast as a person reads it: whether it would conflict, then a line
+/// for each submission it left out.
+pub(crate) fn forecast_text(f: &Forecasted, branch: &str) -> String {
+    let mut lines = vec![conflict_text(&f.forecast, branch)];
+    lines.extend(
+        f.left_out
+            .iter()
+            .map(|l| words::left_out(l.id, l.host.as_deref())),
+    );
+    lines.join("\n")
+}
+
+fn conflict_text(f: &Forecast, branch: &str) -> String {
     match f {
         Forecast::Clear => format!("no conflict with {branch} or anything queued"),
         Forecast::Conflict { paths, with } => {
@@ -8601,6 +8620,48 @@ mod tests {
             );
             assert!(api.requests().is_empty(), "{:?}", api.requests());
         })
+    }
+
+    /// A forecast's text names each submission it left out with the host
+    /// that holds its head, after whether it would conflict, and its
+    /// `--json` carries them as `left_out`, each its `id` and `host`
+    /// (`a-forecast-forms-what-a-submit-would-and-changes-nothing`).
+    #[test]
+    fn a_forecast_names_what_it_left_out() {
+        let f = Forecasted {
+            head: Rev::new("h"),
+            onto: Rev::new("o"),
+            ahead: vec![3],
+            forecast: Forecast::Clear,
+            left_out: vec![
+                sluice_core::LeftOut {
+                    id: 4,
+                    host: Some("deneb".into()),
+                },
+                sluice_core::LeftOut { id: 6, host: None },
+            ],
+        };
+        assert_eq!(
+            forecast_text(&f, "main"),
+            "no conflict with main or anything queued\n\
+             left out #4: its head is on deneb\n\
+             left out #6: its head is on another host"
+        );
+        let json = forecast_json(&f);
+        assert_eq!(json["ahead"], serde_json::json!([3]));
+        assert_eq!(
+            json["left_out"],
+            serde_json::json!([{"id": 4, "host": "deneb"}, {"id": 6, "host": null}])
+        );
+        let none = Forecasted {
+            left_out: Vec::new(),
+            ..f
+        };
+        assert_eq!(
+            forecast_text(&none, "main"),
+            "no conflict with main or anything queued"
+        );
+        assert_eq!(forecast_json(&none)["left_out"], serde_json::json!([]));
     }
 
     /// `sluice status` of a branch, on a host that lacks the head of a

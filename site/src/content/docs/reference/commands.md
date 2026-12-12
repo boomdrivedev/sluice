@@ -54,10 +54,16 @@ would conflict: docs/architecture/builds.md with #217 (wldn-design, design/runne
 It exits `0` with no conflict, `2` with one or on a refusal. `--json`
 prints `conflict`, null or `{paths, with}`, and what the forecast was
 formed from: `head`, the revision forecast; `onto`, the branch's
-revision; and `ahead`, the submissions formed ahead of it, in order. A
-tool forecasts again only when one of them has moved. A forecast takes
-the combinations the queue has already formed on the branch's revision,
-so it costs one merge behind them.
+revision; `ahead`, the submissions formed ahead of it, in order; and
+`left_out`, each submission it left out, `{id, host}`. A tool forecasts
+again only when one of them has moved. A forecast takes the combinations
+the queue has already formed on the branch's revision, so it costs one
+merge behind them; a combination another host formed and kept, it forms
+again.
+
+A submission whose head is still on the host that submitted it, since
+another host formed nothing of it yet, is left out, and the forecast
+says so: `left out #4: its head is on build-2`.
 
 A forecast asks the remote nothing. Where a watch or a wait on the host
 is reading the queue and keeping up, it takes the branch, the
@@ -66,13 +72,14 @@ Otherwise it asks sluice's host process for a reading, starting it
 where none answers, and forms on the branch, its queue and the work
 queued from other hosts as that reading brought them to this host
 ([below](#one-shot-reads)). Where the reading did not bring something
-it forms from, it asks for a reading once more; what is still missing
-it says as a read it could not make, and exits `3`. Where the reading
+it forms from, it asks for a reading once more. A revision of the
+branch still missing it says as a read it could not make, and exits
+`3`; a head still missing it leaves out. Where the reading
 could not ask the branch's remote, it says so on stderr in the remote's
 words and forms on what was last fetched.
 
 ```json
-{"conflict":{"paths":["docs/architecture/builds.md"],"with":[{"id":217,"from":{"agent":"wldn-design","worktree":"design/runner-credential"}}]},"head":"4f0c2a1…","onto":"9b7e3d0…","ahead":[217]}
+{"conflict":{"paths":["docs/architecture/builds.md"],"with":[{"id":217,"from":{"agent":"wldn-design","worktree":"design/runner-credential"}}]},"head":"4f0c2a1…","onto":"9b7e3d0…","ahead":[217],"left_out":[]}
 ```
 
 ## Submitting a branch by name

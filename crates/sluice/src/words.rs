@@ -243,6 +243,15 @@ pub fn waits_for_head(host: &str) -> String {
     format!("waits for its head from {host}")
 }
 
+/// What a forecast says of a submission it left out, since this host lacks
+/// its head: the host that holds it, where its records name one.
+pub fn left_out(id: u64, host: Option<&str>) -> String {
+    format!(
+        "left out #{id}: its head is on {}",
+        host.unwrap_or("another host")
+    )
+}
+
 /// The line `sluice inbox` ends an outcome with, naming the key to
 /// confirm it by; an expired one's opening with when it expired, still
 /// owed (`an-expired-outcome-stays-shown-until-its-reader-confirms`).
