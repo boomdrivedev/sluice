@@ -1,6 +1,6 @@
 ---
 title: GitHub integration
-description: "Keep main on GitHub, with sluice landing on it: every round fetches it, and every landing is a push that only goes through if main hasn't moved."
+description: "Keep main on GitHub, with sluice landing on it: a round fetches it before it forms or lands, and every landing is a push that only goes through if main hasn't moved."
 sidebar:
   order: 4
 ---
@@ -42,10 +42,13 @@ queue is formed on it from then on.
 
 With `remote` set, GitHub's copy of `main` is the real one:
 
-- **Every round fetches it first.** Each round, whether sluice's own
-  process runs it or `sluice step` asks it of that process, fetches `main` from
-  `origin` into `origin/main` before reading the branch, and forms every
-  combination on it. Fetching leaves your local `main` where it is.
+- **A round fetches it before it forms or lands.** A round that forms a
+  combination or lands one, whether sluice's own process runs it or
+  `sluice step` asks it of that process, first fetches `main` from
+  `origin` into `origin/main`, and forms every combination on it. A
+  round that only waits for a test reads `origin/main` as last fetched,
+  and fetches nothing. Rounds within 10 seconds of a fetch share it.
+  Fetching leaves your local `main` where it is.
 - **A landing is a push.** When a combination passes, sluice pushes its
   merge commit to GitHub's `main`, and the push only succeeds if `main`
   is still where the combination started.

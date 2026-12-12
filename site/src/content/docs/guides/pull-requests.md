@@ -140,7 +140,7 @@ a watch going, which the host process lives for:
 sluice overview --json --watch
 ```
 
-Each pass fetches `main` and moves the queue. Once a minute it also asks
+Each pass moves the queue, and a round that forms or lands fetches `main` first. Once a minute it also asks
 GitHub for the open pull requests into `main` and posts their states.
 It asks at once when a submit on the host opened or updated a pull
 request, or when the queue changed. A pull request opened by hand, a review, or another
