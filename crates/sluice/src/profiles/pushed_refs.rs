@@ -1,11 +1,23 @@
 //! The branch seam's `pushed refs` profile: a branch whose shared copy lives
-//! on the git remote its policy's `remote` names. Every read fetches it; a
-//! landing is a push leased on the revision the combination was formed on
-//! (`a-landing-moves-the-branch-only-from-the-revision-it-expects`). Forming
-//! and committing stay local refs: every object is on this host.
+//! on the git remote its policy's `remote` names. Only an act asks the
+//! remote, through the repository's one fetcher ([`super::fetches`]): one
+//! fetch of every branch and of sluice's records, submitted heads,
+//! combinations, signed runs and hosts' signs of life, which every ask
+//! within the floor of its start joins
+//! (`sluice-host-alone-fetches-and-only-when-an-act-asks@34b95f7bcec1`).
+//! Every other read reads the remote-tracking refs as the last ask left
+//! them, with no fetch. An act that needs one ref the ask does not bring,
+//! a pull request's head or one combination by its own ref, fetches that
+//! ref alone, at once. A landing is a push leased on the revision the
+//! combination was formed on
+//! (`a-landing-moves-the-branch-only-from-the-revision-it-expects`); a push
+//! the remote refused or answered at the ref fetches that branch alone, at
+//! once and outside the floor, as the write's own. Forming and committing
+//! stay local refs: every object is on this host.
 //!
-//! Reading writes only the remote-tracking ref, never the local branch, so
-//! the submit operation, which reads the branch, moves no branch
+//! A fetch writes only the remote-tracking refs and sluice's fetched refs,
+//! never the local branch, so the submit operation, which fetches the
+//! branch, moves no branch
 //! (`a-session-submits-a-head-and-never-moves-a-branch`). The local branch
 //! is sluice's copy of the remote's: a landing's push leaves it, and only a
 //! round levels it
