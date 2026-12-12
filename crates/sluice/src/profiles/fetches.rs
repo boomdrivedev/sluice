@@ -17,8 +17,9 @@
 //!   it back to the floor.
 //!
 //! Every other read reads the repository as the last call left it. The
-//! clock is tokio's, so a test that pauses tokio's clock and moves it
-//! moves the floor and the waits.
+//! clock is tokio's, and the wall time is read from one clock of tokio's
+//! for the process, so a test that pauses tokio's clock and moves it moves
+//! the floor, the waits and every time the fetchers keep.
 //!
 //! The age of that copy is kept in the host's own state, so a restart
 //! keeps it: for each repository and remote, when the last answered call
@@ -34,9 +35,11 @@ use std::sync::{Arc, Condvar, LazyLock, Mutex};
 use std::time::Duration;
 
 use anyhow::{anyhow, Result};
+use sluice_core::Clock as _;
 use sluice_seams::{read_refused, ReadRefused};
 use tokio::time::Instant;
 
+use crate::host_process::clock::TokioClock;
 use crate::Locked as _;
 
 /// The floor: an ask within it of the last call's start joins that call
@@ -49,6 +52,16 @@ pub const LONGEST_WAIT: Duration = Duration::from_secs(60);
 /// How often, at most, an ask reads the remote's HEAD for a repository
 /// whose `refs/remotes/<remote>/HEAD` is unset.
 pub const HEAD_EVERY: Duration = Duration::from_secs(60 * 60);
+
+/// The fetchers' clock: the wall time read from tokio's clock, one for the
+/// process, so a test that pauses tokio's clock and moves it moves the age
+/// of the copy and every time the fetchers keep.
+static CLOCK: LazyLock<TokioClock> = LazyLock::new(TokioClock::new);
+
+/// The wall time now, on the fetchers' clock.
+fn wall() -> chrono::DateTime<chrono::Utc> {
+    CLOCK.now()
+}
 
 /// Every repository's fetcher in this process, by its common git directory
 /// and its remote's name.
@@ -199,7 +212,7 @@ impl Fetcher {
         };
         if refused.is_none() {
             copy.began = at(began);
-            copy.ended = at(chrono::Utc::now());
+            copy.ended = at(wall());
         }
         copy.refused = refused;
         let Some(path) = path else {
@@ -262,7 +275,7 @@ impl Fetcher {
         let mut flight = Flight {
             fetcher: self,
             began: Instant::now(),
-            began_at: chrono::Utc::now(),
+            began_at: wall(),
             refused: Some(Refusal::Other("the fetch ended before it answered".into())),
         };
         let ran = call();
@@ -511,6 +524,14 @@ mod tests {
             tokio::time::advance(LONGEST_WAIT).await;
             after.ask(|| Ok(())).unwrap();
             assert_eq!(after.copy().refused, None, "an answered call ends it");
+            let read = |at: &Option<String>| {
+                chrono::DateTime::parse_from_rfc3339(at.as_deref().unwrap()).unwrap()
+            };
+            assert_eq!(
+                read(&after.copy().began) - read(&answered.began),
+                chrono::TimeDelta::from_std(FLOOR + LONGEST_WAIT).unwrap(),
+                "the times move with tokio's paused clock"
+            );
         });
     }
 
