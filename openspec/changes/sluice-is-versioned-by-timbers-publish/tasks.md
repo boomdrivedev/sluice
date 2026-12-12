@@ -472,7 +472,7 @@ are in brackets.
 
 ## 11. The decisions
 
-- [ ] 11.1 Propose to Boom, with the `boom:proposing-claims` skill, the
+- [x] 11.1 Propose to Boom, with the `boom:proposing-claims` skill, the
   decisions this change makes beyond the ruling that it cites. Each
   names this change's design as its provenance and the path not taken:
   - sluice's version line is timber's form [1];
