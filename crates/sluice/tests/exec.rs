@@ -316,6 +316,46 @@ fn exec_says_how_old_the_copy_is() {
     assert_eq!(json(&out)["copy"], serde_json::Value::Null, "{out}");
 }
 
+/// `sluice-host-alone-fetches-and-only-when-an-act-asks@34b95f7bcec1`,
+/// item 2: a branch on a remote that this host never fetched, a bolt
+/// another host pushed after this host's last fetch, is refused naming
+/// this host's copy and how old it is, with nothing fetched to tell and
+/// nothing run; a branch in this host's own refs that is not there is
+/// refused as no branch.
+#[test]
+fn exec_refuses_a_branch_this_host_never_fetched() {
+    let (f, r1) = on_origin();
+    f.world.on_remote("bolt/x");
+    f.world.set_branch("bolt/x", &r1);
+    let mut host = support::FakeHost::new(f.world.clone(), 0);
+    host.copies = vec![sluice::profiles::fetches::CopyAge {
+        remote: "origin".into(),
+        began: Some("2026-12-12T09:58:02Z".into()),
+        ended: Some("2026-12-12T09:58:04Z".into()),
+        refused: None,
+    }];
+    let fetches = f.world.fetches();
+    let (code, out) = exec_on(&f, &host, &rounds(), "bolt/x", &[]);
+    assert_eq!(code, CONFLICT, "{out}");
+    assert_eq!(
+        out,
+        "refused: this host's copy of origin holds no bolt/x: \
+         origin as fetched at 2026-12-12T09:58:02Z\n"
+    );
+    let (code, out) = exec_on(&f, &host, &rounds(), "bolt/x", &["--json"]);
+    assert_eq!(code, CONFLICT, "{out}");
+    assert_eq!(
+        json(&out)["error"]["next"],
+        serde_json::json!(["sluice overview"])
+    );
+    assert!(f.world.requests().is_empty(), "nothing runs");
+    assert_eq!(f.world.fetches(), fetches, "nothing is fetched");
+
+    let (code, out) = exec_on(&f, &host, &rounds(), "bolt/none", &[]);
+    assert_eq!(code, CONFLICT, "{out}");
+    assert_eq!(out, "refused: no branch bolt/none\n");
+}
+
 /// The tests are refused, and a command runs
 /// (`a-run-that-needs-an-engine-goes-only-to-a-host-with-one`): on a host
 /// whose container engine does not answer, the tests of a branch that asks

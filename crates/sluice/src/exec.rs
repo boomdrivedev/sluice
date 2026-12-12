@@ -470,7 +470,7 @@ impl Exec<'_> {
         let plan: SessionPlan = match s.session_plan(&self.branch)? {
             Ok(p) => p,
             Err(SessionRefusal::NoBranch) => {
-                let text = crate::no_branch(&self.branch, self.pushers)?;
+                let text = not_held(self.host, self.pushers, &self.branch)?;
                 told::tell(out, json, Kind::Refused, &text, &overview())?;
                 return Ok(CONFLICT);
             }
@@ -1350,6 +1350,24 @@ pub(crate) fn copy_of(
         remote: pusher.remote,
         ..CopyAge::default()
     })))
+}
+
+/// The refusal of `branch` where a read of it, which fetched nothing, found
+/// no revision: for a branch on a remote, that this host's copy of the
+/// remote holds no such branch, with how old the copy is, since a read that
+/// did not fetch cannot tell that the remote lacks it; for one in this
+/// host's own refs, that there is none
+/// (`sluice-host-alone-fetches-and-only-when-an-act-asks@34b95f7bcec1`,
+/// item 2).
+pub(crate) fn not_held(host: &dyn Host, pushers: &dyn Pushers, branch: &str) -> Result<String> {
+    Ok(match copy_of(host, pushers, branch)? {
+        Some(copy) => format!(
+            "refused: this host's copy of {} holds no {branch}: {}",
+            copy.remote,
+            copy.words()
+        ),
+        None => format!("refused: no branch {branch}"),
+    })
 }
 
 /// The line that says `branch` was read at `revision` from this host's
