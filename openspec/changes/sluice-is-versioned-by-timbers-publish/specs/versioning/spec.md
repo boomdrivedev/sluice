@@ -40,14 +40,15 @@ gives a version.
   cargo writes it for a crate whose manifest gives no version
 - **THEN** `root:versions` passes
 
-### Requirement: sluice makes no release and takes no release commit
+### Requirement: Only timber names, tags and releases a version
 
-No script or workflow of the tree SHALL write a version, commit one,
-make a tag or make a GitHub release. timber's publish names each version
-under `cliff.toml` and tags the commit that `main` landed. `cliff.toml`
-SHALL name no file for git-cliff to write, so sluice takes no release
-commit. `root:versions` SHALL fail naming a workflow line that makes a
-tag or a GitHub release, and a `cliff.toml` that names an output.
+No script or workflow of the tree SHALL itself write a version, commit
+one, make a tag or make a GitHub release. timber's publish names each
+version under `cliff.toml` and tags the commit that `main` landed.
+`cliff.toml` SHALL name no file for git-cliff to write, so sluice takes
+no release commit. `root:versions` SHALL fail naming a workflow line
+that makes a tag or a GitHub release, and a `cliff.toml` that names an
+output.
 
 #### Scenario: The workflow
 

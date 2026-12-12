@@ -30,6 +30,10 @@ The claims that bind this change:
 - `a-release-commit-is-an-option-that-writes-only-git-cliffs-outputs@f9ee780abce3`
 - `a-newer-command-replaces-an-older-host-process@0bd99319aba5`
 - `an-older-client-never-ends-a-newer-resident@354bd512a4c9`
+- `a-bolts-gate-runs-the-unit-and-seam-tiers-and-mains-gate-adds-the-binary-tier@fe209f764601`
+- `a-publish-with-verdicts-asks-the-build-seam-for-nothing@46d5e8f58815`
+- `mains-ci-job-runs-timber-follow-after-its-publish@5271b38ab406`
+- `beta-takes-each-landing-and-stable-waits-where-others-take-it@aafdb71b8de2`
 
 This change makes `a-tool-reads-its-version-from-the-package-that-installed-it@41afd6e985c5`
 hold for sluice. That is the design agent's ruling of 2026-12-12 on this
@@ -45,13 +49,24 @@ proposed: it waits for the person's accept.
 - A running sluice gets its version from the package that installed it.
   Only a published release hands over the host process.
 - The pools keep pinning the release of the sluice that wrote them.
-- Nothing of sluice's makes a version, a tag or a release.
+- Only timber's publish names, tags and releases a version. It takes the
+  archives that main's gate built on sluice's pool, with no build of its
+  own.
+- The release's pattern is one that boom's, flume's and weir's changes of
+  this name follow for their binaries.
 
 **Non-Goals:**
 
-- Declaring sluice to timber, in `.config/timber.toml` with its outputs
-  and installations, and main's job that runs `timber publish` and
-  `timber follow`. The proposal says why.
+- `stable`'s policy. It stays as timber gives it, until a change has
+  `stable` require the verdict of sluice's slower suite
+  (`beta-takes-each-landing-and-stable-waits-where-others-take-it@aafdb71b8de2`).
+- The job that applies the GitHub release. timber's setup writes it,
+  with `boomdrivedev/timber-action`
+  (`timber-runs-in-a-ci-job-by-its-own-action@0c68e560ce61`), and neither
+  is built yet.
+- What runs sluice's pool under the open executor and equips its
+  toolchain (`a-pools-runner-holds-the-sandbox-as-the-runs-own-machine@54ff29c383d8`).
+  This change names that work as a prerequisite and does not build it.
 - The Boomdrive set's use of `withVersion`, and its write of the version
   into the herdr manifest it copies. Both are the set's own change.
 - Moving sluice's version comparison into weir-resident.
@@ -265,15 +280,17 @@ by default. It fails, one line per finding, naming the file:
 `check-versions-cases.sh` plants each break in a scratch copy and checks
 the exit and the words. It follows `check-changes-cases.sh`. The two
 moon tasks are `root:versions` and `root:versions-cases`, both
-`check-fast`. The tasks `root:release` and `root:next-version` go, with
-their scripts and `set-version.sh`.
+`check-fast`. The task `root:next-version` goes, with its scripts and
+`set-version.sh`. `root:release` stays, and checks the release's wiring
+(decision 19).
 
 ### 9. CI and git-cliff
 
 - `.github/workflows/ci.yml` loses the `version`, `binaries` and
-  `release` jobs. It also loses its `release` concurrency group, which
-  only serialized the reckoning of versions. The jobs `landing`, `build`,
-  `fast`, `linux` and `conventional` stay.
+  `release` jobs. It also loses its workflow-wide `release` concurrency
+  group, which only serialized the reckoning of versions. The jobs
+  `landing`, `build`, `fast`, `linux` and `conventional` stay. The job
+  `publish` is new (decision 17).
 - `conventional` still checks the commits since the newest `v*` tag by
   version. Each such tag now names a commit on `main`'s history.
 - `cliff.toml` stays as timber's publish reads it, with its comment
@@ -308,8 +325,214 @@ template functions keep taking the version as an argument.
 
 A delta cannot rewrite a spec's Purpose. `release-version`'s Purpose
 describes the release that sluice's own CI made. So the change retires
-the capability (`retire_capabilities: true`) and adds `versioning`,
-whose Purpose says what holds now.
+the capability (`retire_capabilities: true`). It adds `versioning` and
+`releases`, whose Purposes say what holds now.
+
+### 13. The release's pattern: main's gate builds the binaries on the pool
+
+This is the design agent's ruling of 2026-12-12, and it departs from no
+claim:
+
+- **The build is the binary tier.** Main's gate runs the binary tier for
+  each candidate it lands
+  (`a-bolts-gate-runs-the-unit-and-seam-tiers-and-mains-gate-adds-the-binary-tier@fe209f764601`).
+  A release build is that tier, not a slow test. The cloud already does
+  the same (`mains-gate-builds-and-runs-the-control-planes-archive@a7dfa4ae103b`).
+- **The gate's verdicts name the builds.** A publish takes each archive
+  from the cache entry that a passing verdict of the landing names
+  (`a-publish-with-verdicts-asks-the-build-seam-for-nothing@46d5e8f58815`),
+  so the landing's verdicts name the build of each archive.
+- **All three build on sluice's Actions pool**, on GitHub's runners, the
+  macOS archive on the pool's macOS runner. deneb's processor is
+  saturated, and `boomdrivedev/sluice` is public, so the runners cost
+  nothing.
+- **Each tool follows this pattern.** boom, flume and weir each release
+  binaries, and their changes of this name follow it: main's gate builds
+  each system's archive on the pool, the pool's run job pushes the cache
+  entry, and CI's `publish` job publishes and follows.
+
+`.config/sluice.toml`'s comment that cites the ruling of 2026-12-03 for
+"no cargo build in any gate" reads that ruling wider than
+`fe209f764601`. It is rewritten to say that the slow tests stay out of
+every gate, and that main's gate runs the binary tier.
+
+### 14. The dist tasks
+
+Each of `cli:dist-aarch64-darwin`, `cli:dist-x86_64-linux` and
+`cli:dist-aarch64-linux` runs one script, `crates/sluice/dist.sh
+<system>`. The targets are `aarch64-apple-darwin`,
+`x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl`. The
+script:
+
+1. refuses, naming both systems, where the host's operating system and
+   architecture are not the task's;
+2. builds with `CARGO_TARGET_DIR=target/dist`, `cargo build --release
+   --locked -p sluice --target <target>`, in a folder of its own, as
+   `tests/gate_targets.rs` holds each binary's task to;
+3. fails unless the built `sluice --version` starts `sluice revision `;
+4. on Linux, fails unless both binaries are static;
+5. packs `sluice` and `wt-submit` into
+   `crates/sluice/dist/sluice-<system>.tar.gz`, the task's one output.
+
+Each task is tagged `check-binary`. Its inputs are everything a version
+of sluice is made from:
+
+- the crates, `schema/**`, `Cargo.toml`, `Cargo.lock`,
+  `rust-toolchain.toml`, `.prototools`, `devenv.nix` and `devenv.lock`;
+- the plugins, `.claude-plugin/**`, `flake.nix`, `flake.lock` and
+  `nix/**`, because the set takes the plugins and the flake at the
+  version's tag (`plugins-come-from-the-tools-flake`);
+- the script.
+
+The component's paths are those same inputs. So each landing that
+changes a version builds the archives again and has their verdicts, and
+no other landing makes a version.
+
+- Not taken: paths of the crates alone. A change to a plugin would then
+  make no version, and the set would never take it.
+
+For musl, `rust-toolchain.toml` lists the two targets. On Linux,
+`devenv.nix` gives the musl C compiler of the host's architecture and
+the linker settings that cargo reads for that target. The C code that
+LiveStore's crates build is the reason.
+
+### 15. sluice's own policy
+
+`.config/sluice.toml` gains these entries:
+
+- `[systems]`: `macos-arm64`, `pool-macos-arm64`, `linux-x64` and
+  `linux-arm64`. The two macOS names are of one operating system and one
+  architecture.
+- `[signers.sessions]` claims `systems = ["macos-arm64"]` alone.
+- `[signers.forge]`: `github = { workflow = ".github/workflows/sluice.yml",
+  ref = "refs/heads/main" }`.
+- `[pools.forge]`, with runners `pool-macos-arm64 = "macos-15"`,
+  `linux-x64 = "ubuntu-24.04"` and `linux-arm64 = "ubuntu-24.04-arm"`.
+
+`main` changes:
+
+- It requires `#check-static` and the three dist tasks by name.
+- `systems = ["macos-arm64"]`, so `#check-static` stays on deneb, and
+  joins no pool's run.
+- `systems_for` names each dist task's system.
+- `trust` adds `forge`.
+
+`bolt/*` does not change.
+
+A run of `pool-macos-arm64` goes to the pool because only a signer that
+claims that name takes it (check-systems, "A run is taken only on its
+system"). deneb's signer does not claim it. So
+`a-pool-gets-a-run-only-when-no-live-host-has-room` gives it to the pool
+even while deneb has room.
+
+- Not taken: one name, `macos-arm64`, for the macOS archive. deneb would
+  take that run whenever it had room.
+
+The pool's workflows, `sluice.yml` and `sluice-pr.yml`, are the ones
+that `sluice init actions` writes, run from a released sluice. The run
+job's own step (decision 16) is the one line this change adds.
+
+### 16. The pool's run job pushes the cache entries
+
+The run job's own step, after the checks, runs `timber push --left` in
+`$SLUICE_CHECKOUT` (timber's cache-push: "A check job's push replays on
+a fresh host after the landing").
+
+- It runs timber with `nix run` from `github:boomdrivedev/timber/<tag>`,
+  the same tag the `publish` job names.
+- It writes timber's bindings file with `[store] registry` from the
+  repository's variable `TIMBER_REGISTRY`, which ops sets at
+  registration.
+- It gives the registry the job's `GITHUB_TOKEN` through the run job's
+  `packages: write`. That permission is the repository's own, which
+  `sluice init actions` keeps (repository-steps).
+
+Ops' values stay out of the tree.
+
+- Not taken: pinning timber in `devenv.nix`. Every place's shell on deneb
+  would then build timber.
+- Not taken: the sign job pushes. It runs none of the combination's code,
+  and the ruling puts the push in the repository's own step.
+
+### 17. Main's publish job
+
+`ci.yml`'s new job `publish`:
+
+- needs `landing`, and runs only on a push to `main` whose head carries
+  a `Sluice-Tested` trailer;
+- is granted `contents: write`, for timber's tag, and `id-token: write`.
+  No other job has `id-token`;
+- belongs to `concurrency: { group: timber-publish, cancel-in-progress:
+  false }`;
+- checks out the whole history and its tags, installs Nix, and writes
+  timber's bindings: the registry, and the drive from the variable
+  `TIMBER_DRIVE`, which ops sets at registration;
+- signs as `[signing] workflow = "github-actions"`
+  (`timber-signs-in-a-ci-job-by-its-workflow-identity`);
+- runs `timber publish "$GITHUB_SHA" --json`, reads the version it named,
+  and runs `timber follow <version>`;
+- runs no step of the build or of its tests.
+
+This departs, in one case, from
+`mains-ci-job-runs-timber-follow-after-its-publish@5271b38ab406`'s "and
+cancels none". GitHub keeps one pending job in a group, and a later push
+replaces a pending one. The next publish versions every commit since the
+last tag, so the replaced landing's work is in the next version. No
+publish or follow that has started is cancelled.
+
+- Not taken: `boomdrivedev/timber-action`. It applies an installation
+  and is not built.
+- Not taken: one publish job for each landing with no group. Two follows
+  from one head would race, and timber's ledger would refuse one.
+
+### 18. The GitHub release follows beta
+
+`.config/timber.toml` holds `[installations.sluice.github]` with:
+
+- `channel = "beta"`;
+- `runs = { ci = "github-actions" }`;
+- `target.github_release = { credential = "sluice-releases", assets =
+  [the three archives] }`.
+
+Every stable version was a beta version first, so each version that a
+host runs has its archives, and a pool can pin it.
+
+The job that applies the installation is timber's setup's, with
+`boomdrivedev/timber-action` (`timber-runs-in-a-ci-job-by-its-own-action`).
+Neither is built, so no GitHub release is made until they are. The
+releases made before this change stay.
+
+### 19. root:release checks the release's wiring
+
+`check-release.sh` is written again. It reads `.config/timber.toml`,
+`.config/sluice.toml`, `cli`'s tasks as `moon query tasks` gives them,
+`ci.yml` and `sluice.yml`, and holds the requirements of `releases` to
+them. It fails one line `release: <what>` per finding.
+
+`check-release-cases.sh` plants each break in a scratch copy, as
+`check-changes-cases.sh` does. The tasks are `root:release` and
+`root:release-cases`, both `check-fast`.
+
+### 20. The policy of timber
+
+`.config/timber.toml` holds:
+
+- `[[component]]` `sluice`: its three outputs, its paths (decision 14),
+  `prefix = "v"`, and `projections` naming `file` for each output;
+- `[build.outputs."<output>"] task` for each output;
+- `[signers.forge]`: `workflow =
+  "https://github.com/boomdrivedev/sluice/.github/workflows/sluice.yml@refs/heads/main"`,
+  `kinds = ["verdict"]`, and `checks` naming the three tasks;
+- `[signers.main]`: `ci.yml`'s identity on `main`, with `kinds =
+  ["provenance", "promotion"]`;
+- `[acceptance] require`: a verdict of each dist task, signed by
+  `forge`;
+- the installation of decision 18.
+
+`beta` and `stable` are timber's givens. The prefix `v` carries on from
+sluice's releases. Their tags, up to `v0.126`, name release commits off
+`main`. timber orders tags by version, so the first publish bumps from
+the newest of them.
 
 ## Risks / Trade-offs
 
@@ -328,10 +551,39 @@ whose Purpose says what holds now.
   so a host's board and sluice move together.
 - [`build.rs` reruns on each commit] → Each commit relinks the `sluice`
   crate in a checkout. timber accepted the same cost.
-- [No release until the timber change lands] → Existing workflows pin
-  released versions, and those releases stay.
+- [No GitHub release until timber's setup and its action exist] →
+  Existing workflows pin released versions, and those releases stay. The
+  bolt does not land until sluice releases through timber's publish.
+- [sluice may refuse two system names of one operating system and one
+  architecture] → check-systems forbids it nowhere. Where the code
+  refuses, the apply stage stops short and names it. Decision 15 rests
+  on it.
+- [The run job holds a registry credential while the combination's code
+  runs] → A publish takes an entry only where the pool's signed verdict
+  names its build identity. The design agent's ruling puts the push in
+  that job.
+- [The first publish reads tags off `main`'s history] → timber orders
+  tags by version, and the commits after the newest tag's parent are the
+  ones on `main` since that release.
+- [A Linux musl build differs on the runner from what deneb can try] →
+  The Linux tasks run only on the pool. Their first build is in the
+  pool's live trial, before the first publish.
 
 ## Migration Plan
+
+Before the first publish, these must stand. The planner orders them:
+
+1. ops registers `boomdrivedev/sluice` with the drive
+   (`a-ci-job-reaches-its-drives-timber-store-by-its-forge-identity@d49745a67d91`),
+   and sets the repository's variables `TIMBER_DRIVE` and
+   `TIMBER_REGISTRY`.
+2. The pool's live trial passes (`sluices-actions-pool-is-proven-live`).
+3. sluice's pool runs under the open executor and equips the policy's
+   toolchain (`a-pools-runner-holds-the-sandbox-as-the-runs-own-machine@54ff29c383d8`).
+4. For the GitHub release only: timber's setup and
+   `boomdrivedev/timber-action` exist.
+
+The rest of the migration:
 
 - `host/version` and `host/newest` gain fields with defaults. Older
   records read, and older commands read the new ones. No state moves.

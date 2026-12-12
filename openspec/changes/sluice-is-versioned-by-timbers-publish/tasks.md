@@ -192,7 +192,7 @@ are in brackets.
   `sluice exec bolt/sluice-is-released-by-timbers-publish -- moon run
   root:format`.
 
-## 5. No file of the tree carries a version, and sluice releases nothing
+## 5. No file of the tree carries a version, and CI makes none
 
 - [ ] 5.1 Remove the versions from the manifests [6, 7]:
   - `version` from `Cargo.toml`'s `[workspace.package]`, with its
@@ -235,12 +235,14 @@ are in brackets.
   root:versions-cases`.
 - [ ] 5.4 Change `.github/workflows/ci.yml` [9]:
   - Remove the `version`, `binaries` and `release` jobs and the
-    `concurrency` block.
+    workflow-wide `concurrency` block.
   - Rewrite the header comment, and `conventional`'s comment, which
     keeps its range from the newest `v*` tag by version.
-  - Delete `set-version.sh`, `next-version.sh`, `check-next-version.sh`
-    and `check-release.sh`, and the tasks `root:release` and
-    `root:next-version` from `moon.yml`.
+  - Delete `set-version.sh`, `next-version.sh` and
+    `check-next-version.sh`, and the task `root:next-version` from
+    `moon.yml`.
+  - Delete `check-release.sh`'s checks of the removed jobs. Task 9.3
+    writes the script again, and `root:release` fails until then.
 
   Check: `sluice exec bolt/sluice-is-released-by-timbers-publish -- moon
   run root:format`, whose actionlint reads the workflow, and
@@ -299,9 +301,146 @@ are in brackets.
   run nix:build` for the first. The second is run by hand, since it
   needs the nix daemon and the network, as `nix:build` does.
 
-## 7. The plugins
+## 7. The archives
 
-- [ ] 7.1 In `plugins/sluice-board/hooks/board.ts`, make `releaseOf`
+- [ ] 7.1 Make the musl builds possible on Linux [14]:
+  - `rust-toolchain.toml` lists the targets `x86_64-unknown-linux-musl`
+    and `aarch64-unknown-linux-musl`, and `check-toolchain.sh` holds the
+    list.
+  - On Linux, `devenv.nix` gives the musl C compiler of the host's
+    architecture, and the variables that cargo and the `cc` crate read
+    for that target's compiler and linker. It gives nothing new on macOS.
+
+  Check: `sluice exec bolt/sluice-is-released-by-timbers-publish -- moon
+  run root:toolchain`.
+- [ ] 7.2 Add `crates/sluice/dist.sh <system>` and the three tasks
+  `cli:dist-aarch64-darwin`, `cli:dist-x86_64-linux` and
+  `cli:dist-aarch64-linux` to `crates/sluice/moon.yml` [14]:
+  - Each is tagged `check-binary`, and its one output is
+    `dist/sluice-<system>.tar.gz`.
+  - Each task's inputs are the paths of decision 14.
+  - The script refuses another system, naming both. It builds into
+    `target/dist`, checks the revision line and, on Linux, that both
+    binaries are static, and then packs `sluice` and `wt-submit`.
+  - `crates/sluice/tests/gate_targets.rs` holds the tasks to their
+    folder.
+
+  Check: `cargo test -p sluice --test gate_targets`, and `sluice exec
+  bolt/sluice-is-released-by-timbers-publish -- moon run
+  cli:dist-x86_64-linux` on deneb exits non-zero, naming
+  `x86_64-linux` and `aarch64-darwin` and packing nothing. A build is
+  not run on deneb, whose processor the user keeps free (decision 13).
+  The builds' first run is on the pool.
+
+## 8. sluice's own pool and main's gate
+
+- [ ] 8.1 Change `.config/sluice.toml` [15]:
+  - Add `[systems]`, `[signers.sessions] systems = ["macos-arm64"]`,
+    `[signers.forge]` and `[pools.forge]` as decision 15 has them.
+  - `main` requires `#check-static` and the three dist tasks, with
+    `systems = ["macos-arm64"]`, `systems_for` naming each dist task's
+    system, and `trust = ["sessions", "forge"]`.
+  - `bolt/*` stays as it is.
+  - Rewrite the comment that cites 2026-12-03, to say that the slow
+    tests stay out of every gate, and that main's gate runs the binary
+    tier
+    (`a-bolts-gate-runs-the-unit-and-seam-tiers-and-mains-gate-adds-the-binary-tier@fe209f764601`).
+  - `sluices_own_policy_reads` in `crates/sluice-core/src/policy.rs`
+    asserts each of these.
+
+  Check: `cargo test -p sluice-core --lib sluices_own_policy_reads`.
+- [ ] 8.2 Write `.github/workflows/sluice.yml` and `sluice-pr.yml`:
+  - Run `sluice init actions` from the released sluice installed on
+    this host, which has a version.
+  - Add one of the repository's own steps to `sluice.yml`'s run job,
+    between its `# sluice:` lines: install Nix where the job has none,
+    write timber's bindings with `[store] registry` from
+    `vars.TIMBER_REGISTRY`, give the registry `GITHUB_TOKEN`, and run
+    `nix run "$TIMBER" -- push --left --json` in `$SLUICE_CHECKOUT`
+    [16].
+  - `TIMBER` is the job's env, `github:boomdrivedev/timber/<tag>`, the
+    newest timber release that has `push --left`, `publish`, `follow`
+    and the workflow identity.
+  - Grant the run job `packages: write` as the repository's own.
+
+  Check: `sluice exec bolt/sluice-is-released-by-timbers-publish -- moon
+  run root:format`, whose actionlint reads both workflows.
+
+## 9. timber's policy and the publish job
+
+- [ ] 9.1 Write `.config/timber.toml` as decision 20 has it:
+  - the component `sluice`, its outputs, paths, prefix and projections;
+  - each output's task;
+  - the signers `forge` and `main`;
+  - `[acceptance]`;
+  - `[installations.sluice.github]`.
+
+  Each table has a comment that says why, as boomdrive-cloud's does.
+  Check: `sluice exec bolt/sluice-is-released-by-timbers-publish -- moon
+  run root:format`, whose taplo reads the file. Task 9.3's
+  `root:release` holds the file's content. `timber policy` reads only a
+  landed revision, so it cannot read the file in a place.
+- [ ] 9.2 Add `ci.yml`'s job `publish` [17]:
+  - It needs `landing`, and runs where `needs.landing.outputs.tested`
+    is not empty on a push to `main`.
+  - It is granted `contents: write` and `id-token: write`.
+  - It is in `concurrency: { group: timber-publish, cancel-in-progress:
+    false }`.
+  - It checks out the whole history with its tags, installs Nix, and
+    writes timber's bindings: the registry, the drive from
+    `vars.TIMBER_DRIVE`, and `[signing] workflow = "github-actions"`.
+  - It runs `nix run "$TIMBER" -- publish "$GITHUB_SHA" --json`, reads
+    the version it named, and runs `nix run "$TIMBER" -- follow
+    <version>`.
+  - `TIMBER` names the tag that `sluice.yml` names.
+  - No other job is granted `id-token`.
+  - Rewrite the header comment to say how a landing is released.
+
+  Check: `sluice exec bolt/sluice-is-released-by-timbers-publish -- moon
+  run root:format`.
+- [ ] 9.3 Write `check-release.sh` again as decision 19 has it. It holds
+  the tree to each requirement of `releases` and fails one line
+  `release: <what>` per finding:
+  - the component's outputs, tasks and paths against `cli`'s tasks;
+  - main's and the bolts' gates, the systems, the signers and the pool;
+  - the run job's own step and its `TIMBER`;
+  - the acceptance and the signers of timber's policy against sluice's;
+  - the `publish` job, its trigger, its group, its identity and its
+    `TIMBER`;
+  - the installation.
+
+  Rewrite `root:release`'s comment and inputs in `moon.yml`. Check:
+  `sluice exec bolt/sluice-is-released-by-timbers-publish -- moon run
+  root:release`.
+- [ ] 9.4 Add `check-release-cases.sh`, after `check-changes-cases.sh`.
+  It plants each break of the scenarios of `releases` in a scratch copy
+  of the files that the check reads, and checks the exit and the line
+  for each:
+  - "a task moon lacks";
+  - an input outside the component;
+  - a dist task that deneb could take;
+  - another workflow as the verdicts' signer;
+  - a test job given the identity;
+  - two `TIMBER` tags that differ.
+
+  It also checks that the tree's own files pass. Add the task
+  `root:release-cases`, `check-fast`. Check: `sluice exec
+  bolt/sluice-is-released-by-timbers-publish -- moon run
+  root:release-cases`.
+- [ ] 9.5 Change the site's pages so that they say how sluice is
+  released:
+  - `site/src/content/docs/reference/configuration.md`'s example of two
+    names for one system, used to keep a run off a host;
+  - the README's development section: main's gate builds the archives
+    on the pool, and timber's publish releases each landing.
+
+  Each warning of Vale is cleared. Check: `devenv shell -- prose` by
+  hand, then `sluice exec bolt/sluice-is-released-by-timbers-publish --
+  moon run root:format`.
+
+## 10. The plugins
+
+- [ ] 10.1 In `plugins/sluice-board/hooks/board.ts`, make `releaseOf`
   read a release only where the first line is `sluice <x.y.z>`. Add the
   test "a sluice that names its revision" to
   `plugins/sluice-board/tests/board.test.ts`: `unsupported` of `sluice
@@ -310,7 +449,7 @@ are in brackets.
   `sluice 0.114.0` is still refused. Check: `sluice exec
   bolt/sluice-is-released-by-timbers-publish -- moon run
   plugin-board:test`.
-- [ ] 7.2 Change `plugins/sluice/skills/setting-up-sluice/SKILL.md` [11]:
+- [ ] 10.2 Change `plugins/sluice/skills/setting-up-sluice/SKILL.md` [11]:
   - A `--version` that names a revision is a sluice newer than 0.12.
   - The archive install finds the latest release's tag, downloads that
     tag's archive, and writes its version to `~/.local/bin/sluice.version`.
@@ -323,15 +462,23 @@ are in brackets.
   words are read by hand, since no task reads Markdown
   (`no-task-reads-markdown`).
 
-## 8. The decisions
+## 11. The decisions
 
-- [ ] 8.1 Propose to Boom, with the `boom:proposing-claims` skill, the
+- [ ] 11.1 Propose to Boom, with the `boom:proposing-claims` skill, the
   decisions this change makes beyond the ruling that it cites. Each
   names this change's design as its provenance and the path not taken:
   - sluice's version line is timber's form [1];
   - a running sluice reads `sluice.version` beside its executable,
     resolved through links, and the flake's `withVersion` writes it [2, 5];
   - the herdr manifest gives `unversioned` [6];
-  - `Cargo.lock`'s `0.0.0` is cargo's record and carries no version [7].
+  - `Cargo.lock`'s `0.0.0` is cargo's record and carries no version [7];
+  - a second system name, `pool-macos-arm64`, keeps the macOS archive's
+    run off deneb [15];
+  - timber runs in CI from the tag that the workflows name, not from
+    the devenv shell [16];
+  - the component's paths are the dist tasks' inputs, plugins and flake
+    among them [14];
+  - the `publish` jobs share one group, and a pending one that GitHub
+    replaces is published within the next version [17].
 
   Check: `boom search --proposed` lists each proposal under sluice.

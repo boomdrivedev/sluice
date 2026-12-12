@@ -41,21 +41,23 @@ reads its version from its package".
 **Reason**: A version's tag names a commit that `main` landed, and timber
 makes it
 (`a-versions-tag-names-the-commit-that-main-landed@ade12a012b73`).
-**Migration**: `versioning`'s "sluice makes no release and takes no
-release commit".
+**Migration**: `versioning`'s "Only timber names, tags and releases a
+version", and `releases`' "Main's publish job publishes and follows each
+landing".
 
 ### Requirement: Nothing of a release reaches main, and no tag moves
 
 **Reason**: sluice's CI makes no release. timber tags the landed commit.
-**Migration**: `versioning`'s "sluice makes no release and takes no
-release commit".
+**Migration**: `versioning`'s "Only timber names, tags and releases a
+version", and `releases`' "Main's publish job publishes and follows each
+landing".
 
 ### Requirement: A release's binaries are built from the tree its tag names, with nothing given
 
 **Reason**: timber publishes the bytes that the gate built, and no job of
-sluice's builds a release.
-**Migration**: The binaries that timber publishes come with the change
-that declares sluice to timber.
+sluice's CI builds a release.
+**Migration**: `releases`' "Each archive is built on its own system" and
+"Main's gate requires the archives, built on the pool".
 
 ### Requirement: CI reckons the next release from the newest tag by version
 
