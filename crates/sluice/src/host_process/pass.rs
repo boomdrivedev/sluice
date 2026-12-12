@@ -394,6 +394,38 @@ pub fn in_play(s: &Sluice<'_>, asks: Option<(&super::asks::Asks, &std::path::Pat
         || asks.is_some_and(|(asks, repository)| asks.in_play(s, repository))
 }
 
+/// The look of the repository `s` binds, as this host's peer, that no
+/// worker holds: what an idle tick reads, asking no remote. It reads each
+/// pull request this host follows into a branch it does not keep, as each
+/// falls due at the host's one bound, so a status and the overview show it
+/// as fresh as that bound allows; a read that fails is warned of, and the
+/// request shown as last read. A held landing is pushed again at the look,
+/// once a minute at most
+/// (`rounds-alone-push-a-held-landing-once-a-minute-at-most`). Then whether
+/// work is in play, read as [`in_play`] reads it with the repository's open
+/// `asks`. What its remotes refused is the caller's to add, from its
+/// binding.
+pub fn look(
+    s: &Sluice<'_>,
+    pulls: &dyn PullRequests,
+    clock: &dyn Clock,
+    asks: Option<(&super::asks::Asks, &std::path::Path)>,
+) -> super::tasks::Looked {
+    if let Ok(branches) = pulls.branches(s.seams()) {
+        for branch in branches {
+            let _ = pulls.across(s.seams(), clock, &branch);
+        }
+    }
+    if held(s) {
+        push_held(s);
+    }
+    super::tasks::Looked {
+        in_play: in_play(s, asks),
+        held: held(s),
+        ..super::tasks::Looked::default()
+    }
+}
+
 /// How often a branch whose one work is a held landing has its round: a
 /// minute, the pace of a repository with nothing in
 /// play (`rounds-alone-push-a-held-landing-once-a-minute-at-most`).

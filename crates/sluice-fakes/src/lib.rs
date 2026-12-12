@@ -155,8 +155,19 @@ fn own_home(host: &str) -> String {
     format!("here@{host}")
 }
 
+/// The way a test puts each call the fakes make to the remote: given the
+/// call, it makes it, or answers it as the host's fetcher would without
+/// making it, and gives its answer. A test sets one to put the real
+/// fetcher, its floor and its waits, between the fakes and the rounds
+/// that ask them, so the fakes count the calls a host makes and not its
+/// asks.
+pub type Through = Arc<dyn Fn(&mut dyn FnMut() -> Result<()>) -> Result<()> + Send + Sync>;
+
 #[derive(Default)]
 struct Inner {
+    /// The way each call to the remote is made, where a test sets one
+    /// ([`World::fetch_through`]).
+    through: Option<Through>,
     // the repository
     commits: BTreeMap<Rev, Commit>,
     refs: BTreeMap<String, Rev>,
@@ -818,6 +829,49 @@ impl World {
 
     /// `branch` is kept on a remote, `refs` holding the remote's revision;
     /// every host's copy of it starts at that revision.
+    /// Each call to the remote from now on made through `through`: an ask
+    /// of a branch kept on a remote, its fetch, and the fetch of the work
+    /// submitted to it. Each call so made is one fetch that brings every
+    /// branch kept on the remote and every candidate it holds, as one call
+    /// of a remote brings them, refused as the asking branch's reads are.
+    pub fn fetch_through(&self, through: Through) {
+        self.0.locked().through = Some(through);
+    }
+
+    /// The way a call to the remote is made for `branch`, where a test set
+    /// one and `branch` is kept on a remote.
+    fn through_for(&self, branch: &str) -> Option<Through> {
+        let inner = self.0.locked();
+        inner
+            .through
+            .clone()
+            .filter(|_| inner.remote.contains_key(branch))
+    }
+
+    /// One call of the remote, as [`World::fetch_through`] makes it.
+    fn call_remote(&self, branch: &str) -> Result<()> {
+        let mut inner = self.0.locked();
+        inner.fetches += 1;
+        let key = (inner.host.clone(), branch.to_string());
+        if let Some(said) = inner.refused_branch.get(&key) {
+            return Err(World::refused(format!("refs/heads/{branch}"), said));
+        }
+        let host = inner.host.clone();
+        let on: Vec<(String, Option<Rev>)> = inner
+            .remote
+            .keys()
+            .map(|b| (b.clone(), inner.refs.get(b).cloned()))
+            .collect();
+        for (b, at) in on {
+            inner.fetched.insert((host.clone(), b), at);
+        }
+        let candidates: Vec<Rev> = inner.candidates.values().cloned().collect();
+        for rev in candidates {
+            inner.lacking.remove(&rev);
+        }
+        Ok(())
+    }
+
     pub fn on_remote(&self, branch: &str) {
         let mut inner = self.0.locked();
         let at = inner.refs.get(branch).cloned();
@@ -2711,6 +2765,10 @@ impl Branch for FakeBranch {
     /// A branch kept on a remote is fetched: this host holds it as read
     /// from then.
     fn fetch(&self, branch: &str) -> Result<Option<Rev>> {
+        if let Some(through) = self.0.through_for(branch) {
+            through(&mut || self.0.call_remote(branch))?;
+            return self.held(branch);
+        }
         let mut inner = self.0 .0.locked();
         inner.revision_reads += 1;
         let key = (inner.host.clone(), branch.to_string());
@@ -2733,6 +2791,9 @@ impl Branch for FakeBranch {
     /// the remote holds it; a refusal of `branch`'s reads refuses it, as
     /// [`FakeBranch::fetch`] is refused.
     fn ask(&self, branch: &str) -> Result<()> {
+        if let Some(through) = self.0.through_for(branch) {
+            return through(&mut || self.0.call_remote(branch));
+        }
         let mut inner = self.0 .0.locked();
         let on_remote = inner.remote.contains_key(branch);
         if on_remote {
@@ -4501,6 +4562,9 @@ impl State for FakeState {
     /// every head submitted to it and every candidate the remote holds of
     /// it come to the host.
     fn fetch_work(&self, branch: &str) -> Result<()> {
+        if let Some(through) = self.0.through_for(branch) {
+            return through(&mut || self.0.call_remote(branch));
+        }
         let mut inner = self.0 .0.locked();
         if inner.remote.contains_key(branch) {
             inner.fetches += 1;

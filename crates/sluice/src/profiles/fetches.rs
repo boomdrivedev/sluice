@@ -180,7 +180,7 @@ impl Last {
 }
 
 impl Fetcher {
-    fn new(floor: Duration) -> Fetcher {
+    pub(crate) fn new(floor: Duration) -> Fetcher {
         Fetcher {
             floor,
             calls: Mutex::default(),

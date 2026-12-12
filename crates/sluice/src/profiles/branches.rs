@@ -671,6 +671,44 @@ mod tests {
         })
     }
 
+    /// A refused ask of a repository's remote holds asks of it back for
+    /// the wait after it, as the cloud's asks of its previews read it, and
+    /// nothing once the wait passes, though the refusal stands until an
+    /// ask is answered.
+    #[test]
+    fn a_refused_ask_holds_asks_back_for_its_wait() {
+        crate::in_kit(|kit, programs| {
+            use crate::profiles::pushed_refs::fake::World;
+            let world = World::new(
+                &kit,
+                "branches-held-back",
+                &[(".config/sluice.toml", ORIGIN)],
+            );
+            let repo = world.clone("host");
+            let b = Branches::open_as(
+                repo.path(),
+                None,
+                Arc::new(retry::Policy::command().recording()),
+                programs.clone(),
+            )
+            .unwrap()
+            .through(world.remotes.clone());
+            assert_eq!(b.holds_back(), None, "never asked");
+            let away = world.origin.path().with_extension("away");
+            std::fs::rename(world.origin.path(), &away).unwrap();
+            assert!(b.ask("main").is_err(), "the remote out of reach");
+            std::fs::rename(&away, world.origin.path()).unwrap();
+            let held = b.holds_back().expect("held back within the wait");
+            assert_eq!(held.remote, "origin");
+            assert!(held.said.contains("does not appear to be a git repository"));
+            super::super::fetches::floor_passes();
+            assert_eq!(b.holds_back(), None, "the wait passed");
+            assert!(b.pushed_refs("origin").unwrap().refusal().is_some());
+            b.ask("main").unwrap();
+            assert_eq!(b.pushed_refs("origin").unwrap().refusal(), None);
+        })
+    }
+
     /// A bolt another host made is on the remote and, here, only as its
     /// tracking ref: it is routed by the policy that ref holds to its
     /// remote, read there, and a landing on it goes to the remote.
