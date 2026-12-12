@@ -616,10 +616,11 @@ combination's runs.
 A landing the forge refused stays in `landing`, with `refused`:
 `{"words": "remote: error: GH013: Repository rule violations found for
 refs/heads/main.", "at": "2026-11-16T09:16:40Z"}`, the forge's words
-whole. Nothing is formed on the branch while it stands. Each round of
-the branch pushes it again, as the same landing, once a minute at most
-where it is the branch's one work, until the forge takes it. Refused in
-other words, `refused` takes the newest. It is dropped once any of its
+whole. Nothing is formed on the branch while it stands. A round of the
+branch pushes it again, as the same landing, once a minute at most
+since this host last pushed it, even with submissions waiting behind
+it, until the forge takes it. Refused in other words, `refused` takes
+the newest. It is dropped once any of its
 submissions is withdrawn ([a landing the forge
 refused](/sluice/reference/commands/#a-landing-the-forge-refused)).
 
@@ -650,8 +651,8 @@ refused](/sluice/reference/commands/#a-landing-the-forge-refused)).
 `state` is one of `queued`, `waiting` (behind the submissions in
 `after`), `testing`, `passed`, `landing`, `landed`, `failed`,
 `conflict`, `withdrawn` and `refused`, a submission whose landing the
-forge refused, held and pushed again at each round until the forge
-takes it or one of its submissions is withdrawn. These ten
+forge refused, held and pushed again by a round once a minute at most
+until the forge takes it or one of its submissions is withdrawn. These ten
 are stable: under `sluice/submission@1` none of them is renamed or
 removed, so a script that reads `state`, such as an agent looping on
 `sluice wait --json`, can match all of them.
