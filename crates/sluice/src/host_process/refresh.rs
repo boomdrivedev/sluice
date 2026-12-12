@@ -157,8 +157,8 @@ impl Memory {
     }
 }
 
-/// What woke a wait of the timer.
-enum Woke {
+/// What woke a wait of a timer.
+pub(super) enum Woke {
     /// Its time came.
     Due,
     /// A change of `[clones]` was taken up.
@@ -185,7 +185,7 @@ impl Refresh {
             let instance = Arc::new(self.settings.instance());
             let held = instance.clones.clone();
             let (Some(root), Some(interval)) = (held.root.clone(), held.refresh) else {
-                match self.until(None, &held, &mut changes, &stop).await {
+                match until(&self.settings, clones_of, &held, None, &mut changes, &stop).await {
                     Woke::Stopped => return,
                     Woke::Due | Woke::Changed => continue,
                 }
@@ -201,7 +201,16 @@ impl Refresh {
             let n = u32::try_from(listed.len()).unwrap_or(u32::MAX);
             for (k, clone) in (0..n).zip(listed) {
                 let at = start + interval * k / n;
-                match self.until(Some(at), &held, &mut changes, &stop).await {
+                match until(
+                    &self.settings,
+                    clones_of,
+                    &held,
+                    Some(at),
+                    &mut changes,
+                    &stop,
+                )
+                .await
+                {
                     Woke::Stopped => return,
                     Woke::Changed => continue 'intervals,
                     Woke::Due => {}
@@ -220,42 +229,48 @@ impl Refresh {
                     (self.say)(&format!("sluice host: refreshing {name}: {panicked}"));
                 }
             }
-            if let Woke::Stopped = self
-                .until(Some(start + interval), &held, &mut changes, &stop)
-                .await
+            let end = Some(start + interval);
+            if let Woke::Stopped =
+                until(&self.settings, clones_of, &held, end, &mut changes, &stop).await
             {
                 return;
             }
         }
     }
+}
 
-    /// Wait until `at`, none for no time, a change of the settings'
-    /// `[clones]` from `held`, or the stop.
-    async fn until(
-        &self,
-        at: Option<Instant>,
-        held: &Clones,
-        changes: &mut tokio::sync::watch::Receiver<u64>,
-        stop: &CancellationToken,
-    ) -> Woke {
-        let due = async {
-            match at {
-                Some(at) => tokio::time::sleep_until(at).await,
-                None => std::future::pending().await,
-            }
-        };
-        tokio::pin!(due);
-        loop {
-            tokio::select! {
-                () = stop.cancelled() => return Woke::Stopped,
-                () = &mut due => return Woke::Due,
-                changed = changes.changed() => {
-                    if changed.is_err() {
-                        return Woke::Stopped;
-                    }
-                    if self.settings.instance().clones != *held {
-                        return Woke::Changed;
-                    }
+/// The settings' `[clones]`, which the refresh's timer follows.
+fn clones_of(instance: &Instance) -> Clones {
+    instance.clones.clone()
+}
+
+/// Wait until `at`, none for no time, a change taken up of what `read`
+/// reads of `settings` from `held`, or the stop.
+pub(super) async fn until<K: PartialEq>(
+    settings: &Settings,
+    read: impl Fn(&Instance) -> K,
+    held: &K,
+    at: Option<Instant>,
+    changes: &mut tokio::sync::watch::Receiver<u64>,
+    stop: &CancellationToken,
+) -> Woke {
+    let due = async {
+        match at {
+            Some(at) => tokio::time::sleep_until(at).await,
+            None => std::future::pending().await,
+        }
+    };
+    tokio::pin!(due);
+    loop {
+        tokio::select! {
+            () = stop.cancelled() => return Woke::Stopped,
+            () = &mut due => return Woke::Due,
+            changed = changes.changed() => {
+                if changed.is_err() {
+                    return Woke::Stopped;
+                }
+                if read(&settings.instance()) != *held {
+                    return Woke::Changed;
                 }
             }
         }

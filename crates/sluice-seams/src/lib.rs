@@ -352,7 +352,8 @@ pub struct SessionPlace {
 /// it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BaseCheck {
-    /// When the check ran.
+    /// When a check found it: a later check that finds the same keeps
+    /// it as it was.
     pub at: String,
     /// The branch it checked against, the one the place's last
     /// `sluice exec` named.

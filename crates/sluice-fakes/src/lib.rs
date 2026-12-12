@@ -2216,6 +2216,16 @@ impl World {
         self.0.locked().now += by;
     }
 
+    /// The head `worktree` holds, as its `HEAD` names it; none for no
+    /// worktree.
+    pub fn head_of(&self, worktree: &str) -> Option<Rev> {
+        self.0
+            .locked()
+            .worktrees
+            .get(worktree)
+            .map(|s| s.head.clone())
+    }
+
     /// The session's worktree is removed, as its driver or a person
     /// removes it, with nothing released first.
     pub fn remove_worktree(&self, worktree: &str) {

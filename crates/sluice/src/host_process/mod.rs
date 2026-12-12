@@ -60,6 +60,7 @@ pub mod claims;
 pub mod client;
 pub mod clock;
 pub mod commands;
+pub mod conflicts;
 pub mod environment;
 pub mod folder;
 pub mod index;
@@ -2011,6 +2012,27 @@ async fn serve(
             hosting.stores.clone(),
             hosting.programs.clone(),
         ),
+        say: Arc::new(log),
+    }
+    .start(&hosting.resident);
+    // The early check for conflicts, on its own timer, which checks
+    // nothing while the host's settings leave it off. A finding that
+    // changed wakes the repository's readers as a file event does.
+    let folder = hosting.folder.clone();
+    let tasks = hosting.tasks.clone();
+    conflicts::Check {
+        settings: hosting.settings.clone(),
+        repositories: Arc::new(move || {
+            index::Index::held(folder.clone())
+                .list()
+                .unwrap_or_default()
+        }),
+        bind: conflicts::binder(
+            hosting.tokens.clone(),
+            hosting.stores.clone(),
+            hosting.programs.clone(),
+        ),
+        wake: Arc::new(move |repository: &Path| tasks.event(repository)),
         say: Arc::new(log),
     }
     .start(&hosting.resident);
