@@ -1,0 +1,29 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 49,
+  "branch": "bolt/sluice-keeps-a-branchs-records-in-its-store",
+  "head": "b1154db8a0ccee6f8d03f660f58ec6059fae45ad",
+  "from": {
+    "agent": "change/sluice-pushes-a-head-or-combination-only-when-another-machine-builds-it",
+    "worktree": "change/sluice-pushes-a-head-or-combination-only-when-another-machine-builds-it",
+    "path": "/Users/chuck/.local/share/flume/places/2db1db6f889b/change--sluice-pushes-a-head-or-combination-only-when-another-machine-builds-it",
+    "host": "deneb"
+  },
+  "submitted": "2026-12-12T19:37:48Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 1,
+  "state": "landed",
+  "tested": {
+    "combination": "bb9b5b1d34b650f30c975a1f9e84254eae7f3247",
+    "on": "dcf902d419e3d176d3de1a5c5addb283ef65a7e1",
+    "submissions": [
+      49
+    ]
+  },
+  "result": "passed",
+  "landed_as": "7cbcb04363a7986511666ee9d28183beda25573f",
+  "drive": "32eaa027-ca86-8bc8-aaa8-f77481c0a7c1",
+  "under_test_ms": 50000,
+  "span": "00-2d622d77afca0f51172571e231cfccdb-a810d4134c4aa420-01"
+}

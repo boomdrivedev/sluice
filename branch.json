@@ -1,0 +1,23 @@
+{
+  "schema": "sluice/branch@1",
+  "branch": "bolt/sluice-keeps-a-branchs-records-in-its-store",
+  "log": "sluice/log@1",
+  "base": "7cbcb04363a7986511666ee9d28183beda25573f",
+  "verified": true,
+  "covered_by": {
+    "at": "7cbcb04363a7986511666ee9d28183beda25573f",
+    "result": "passed",
+    "ran": 1,
+    "replayed": 6
+  },
+  "window": 4,
+  "next_place": 2,
+  "next_candidate": 2,
+  "candidates": [],
+  "landing": null,
+  "release": [],
+  "outbox": [],
+  "lead": "deneb",
+  "landed": "7cbcb04363a7986511666ee9d28183beda25573f",
+  "kept": "2026-12-12T19:38:58Z"
+}
