@@ -7,7 +7,7 @@ has no read call a remote. The two changes already on this bolt built
 what this change reads:
 
 - `Branch::held` reads a branch on a remote at its tracking ref as the
-  last ask fetched it, with no fetch. `Branch::read` asks the remote
+  last ask fetched it, with no fetch. `Branch::fetch` asks the remote
   first, and is what a submit and a round that acts read with.
 - `Host::copies` reads, for each remote, when this host's last answered
   fetch began and ended and the words of a refusal that stands. It
@@ -19,10 +19,10 @@ Four reads on exec's and equip's paths still ask the remote:
 
 | Read | Where | Serves |
 | --- | --- | --- |
-| `Branch::read` | `Sluice::session_plan` | `sluice exec`: the run's base, policy and gate |
-| `State::fetch_heads`, `State::fetch_candidates` | `Sluice::forecast_onto`, where this host lacks work | exec's forecast |
-| `Branch::read` | `Sluice::release_policy` | `sluice exec --release`, `sluice release` |
-| `Branch::read` | `Sluice::equip` with no `at` | `sluice equip` |
+| `Branch::fetch` | `Sluice::session_plan` | `sluice exec`: the run's base, policy and gate |
+| `State::fetch_work` | `Sluice::forecast_onto`, where this host lacks work | exec's forecast |
+| `Branch::fetch` | `Sluice::release_policy` | `sluice exec --release`, `sluice release` |
+| `Branch::fetch` | `Sluice::equip` with no `at` | `sluice equip` |
 
 The state's own reads, `State::read` and `State::read_held`, fetch
 nothing for records a remote keeps. The writes on exec's path push: the
@@ -55,7 +55,7 @@ last fetched, and never a place's or a candidate's.
 
 `Sluice::session_plan`, `Sluice::equip` with no `at`, and
 `Sluice::release_policy` read the branch with `Branch::held` in place
-of `Branch::read`. A branch in the host's own refs reads the same either
+of `Branch::fetch`. A branch in the host's own refs reads the same either
 way. `session_plan_at`, which a hand-over's run is held to, reads no
 branch, and is left as it is.
 
@@ -130,18 +130,16 @@ that did not fetch cannot tell that the remote lacks the branch.
 
 ### D5. The tests count the calls over the fakes
 
-The fakes' branch counts each asking read and each ask in
-`world.fetches()`, and reads a branch on a remote held at what this host
-last fetched. `on_remote` starts this host there, and a later commit
-moves only the remote. So each test puts the branch on a remote, moves
-the remote on, runs the command, and asserts that the revision read is
-the one last fetched and that `world.fetches()` did not move. The fakes
-do not count a fetch of the submitted heads or the combinations yet, so
-they gain `world.state_fetches()` for those. It is a counter of its own
-because other tests hold the counts of `world.fetches()`. `world.lack`
-makes this host lack a head, as another host's submission would be
-lacked. The test host gains copies a test sets. The tests pass a
-`Pushers` that names `origin` for the branch.
+The fakes count each fetch of a branch, each ask, and each fetch of
+the work submitted to a branch on a remote in `world.fetches()`, and
+read a branch on a remote held at what this host last fetched.
+`on_remote` starts this host there, and a later commit moves only the
+remote. So each test puts the branch on a remote, moves the remote on,
+runs the command, and asserts that the revision read is the one last
+fetched and that `world.fetches()` did not move. `world.lack` makes
+this host lack a head, as another host's submission would be lacked.
+The test host gains copies a test sets. The tests pass a `Pushers` that
+names `origin` for the branch.
 
 These tests run in the tiers, `cli:test` and `core:test`. They are not
 in `cli:count`. The count drives sluice host's own pass, look, wait and

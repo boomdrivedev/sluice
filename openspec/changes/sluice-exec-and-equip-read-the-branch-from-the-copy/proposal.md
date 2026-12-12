@@ -4,7 +4,7 @@ The decision `sluice-host-alone-fetches-and-only-when-an-act-asks@34b95f7bcec1`,
 item 2, names `sluice exec` and an equip among the reads: each reads the
 branch and its gate from this host's copy, gives the copy's age, and
 asks no remote. Today both ask the branch's remote first. `sluice exec`
-and `sluice equip` read the branch with `Branch::read`, which asks the
+and `sluice equip` read the branch with `Branch::fetch`, which asks the
 remote before it reads. exec's forecast fetches the submitted heads and
 the combinations where this host lacks one. `sluice exec --release`
 reads the release command the same way. So each agent's run of its
