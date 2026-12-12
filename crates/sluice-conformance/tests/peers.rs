@@ -1472,9 +1472,162 @@ fn submit_through(h: &Harness, s: Sluice<'_>, worktree: &str) -> u64 {
 }
 
 /// `worktree`'s head submitted by a session on host `host`, which signs as
-/// `box`.
+/// `box`, its driver naming that host.
 fn submit_on(h: &Harness, host: &str, worktree: &str) -> u64 {
+    h.w().from_host(worktree, host);
     submit_through(h, on(h, host), worktree)
+}
+
+/// Whether any combination of the branch holds the submission `id`.
+fn formed(h: &Harness, id: u64) -> bool {
+    h.doc()
+        .candidates
+        .iter()
+        .any(|c| c.submissions.contains(&id))
+}
+
+/// Whether the branch's log blames any submission.
+fn blamed_any(h: &Harness) -> bool {
+    h.events().iter().any(|e| matches!(e, Event::Blamed { .. }))
+}
+
+/// Host `host` takes the branch from the lead that wrote last, once the
+/// lease has passed by its own observation.
+fn take_after_the_lease(h: &Harness, host: &str) {
+    assert_eq!(on(h, host).step(BRANCH).unwrap(), Step::Led);
+    h.w().advance(chrono::Duration::minutes(6));
+    on(h, host).step(BRANCH).unwrap();
+    assert_eq!(h.doc().lead.as_deref(), Some(host));
+}
+
+/// satisfies: `a-head-and-a-candidate-are-fetchable-by-every-host-that-can-act-on-them`:
+/// host `a` submitted `#1` while it led the branch, so its head stayed in
+/// `a`'s clone; `a` went quiet and `b` took the branch. Back, `a`'s first
+/// round pushes the head, `b`'s next round forms it, and none of `a`'s
+/// later rounds pushes it again.
+#[test]
+fn a_host_back_after_another_took_its_branch_pushes_its_head_once() {
+    let h = peers();
+    h.w().hosts_apart(true);
+    assert!(on(&h, "a").keeps(BRANCH).unwrap());
+    let head = h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+    let one = submit_on(&h, "a", "unit/a");
+    assert_eq!(h.w().head_pushes(), 0, "a leads: its head stays");
+    take_after_the_lease(&h, "b");
+    assert!(!formed(&h, one), "b lacks the head");
+    assert_eq!(h.sub(one).state, State::Queued);
+    on(&h, "a").step(BRANCH).unwrap();
+    assert_eq!(h.w().remote_heads(), std::slice::from_ref(&head));
+    assert_eq!(h.w().head_pushes(), 1);
+    on(&h, "b").step(BRANCH).unwrap();
+    assert!(formed(&h, one), "b formed it once the head arrived");
+    for _ in 0..3 {
+        on(&h, "a").step(BRANCH).unwrap();
+    }
+    assert_eq!(h.w().head_pushes(), 1, "pushed once");
+}
+
+/// The branch led by `b`, with `#3` and `#5` submitted on `b` and `#4`
+/// between them on `a`, whose head stayed in `a`'s clone: `a`, `b` and
+/// `b`'s submissions, by number.
+fn a_head_only_a_quiet_host_holds(h: &Harness) -> (u64, u64, u64) {
+    h.w().hosts_apart(true);
+    h.w().be_host("b");
+    h.work("unit/c", "agent-c", &[("c/lib", Some("c2"))]);
+    let three = submit_on(h, "b", "unit/c");
+    h.w().be_host("a");
+    h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+    let four = submit_on(h, "a", "unit/a");
+    h.w().be_host("b");
+    h.work("unit/b", "agent-b", &[("b/lib", Some("b2"))]);
+    let five = submit_on(h, "b", "unit/b");
+    assert_eq!(h.w().head_pushes(), 0, "no host led: each head stayed");
+    (three, four, five)
+}
+
+/// satisfies: `a-submission-reaches-its-outcome-with-its-submitters-host-off`,
+/// `every-entry-is-in-the-branchs-one-chain-and-lands-in-its-order`: the
+/// lead lacks `#4`'s head after its ask, since only quiet `a` holds it. It
+/// tests and lands `#3`, ahead of it, forms nothing holding `#4` or `#5`
+/// behind it, and blames, withdraws and removes no one.
+#[test]
+fn a_lead_lacking_a_head_lands_what_is_ahead_and_blames_no_one() {
+    let h = peers();
+    let (three, four, five) = a_head_only_a_quiet_host_holds(&h);
+    for _ in 0..8 {
+        on(&h, "b").step(BRANCH).unwrap();
+    }
+    assert_eq!(h.doc().lead.as_deref(), Some("b"));
+    assert_eq!(h.sub(three).state, State::Landed);
+    for id in [four, five] {
+        assert_eq!(h.sub(id).state, State::Queued, "#{id} waits");
+        assert!(!formed(&h, id), "nothing holds #{id}");
+    }
+    assert!(!blamed_any(&h));
+    assert!(h.w().delivered_to("agent-a").is_empty());
+    assert_eq!(h.w().moves().len(), 1);
+}
+
+/// satisfies: `a-submission-reaches-its-outcome-with-its-submitters-host-off`:
+/// once `a` starts and pushes `#4`'s head, the lead's next round that asks
+/// the remote forms `#4` and `#5` behind it, and both land in order.
+#[test]
+fn a_lead_forms_a_head_once_it_arrives() {
+    let h = peers();
+    let (three, four, five) = a_head_only_a_quiet_host_holds(&h);
+    for _ in 0..8 {
+        on(&h, "b").step(BRANCH).unwrap();
+    }
+    assert_eq!(h.sub(three).state, State::Landed);
+    on(&h, "a").step(BRANCH).unwrap();
+    assert_eq!(h.w().head_pushes(), 1);
+    on(&h, "b").step(BRANCH).unwrap();
+    assert!(formed(&h, four));
+    for _ in 0..8 {
+        on(&h, "b").step(BRANCH).unwrap();
+    }
+    assert_eq!(h.sub(four).state, State::Landed);
+    assert_eq!(h.sub(five).state, State::Landed);
+    assert!(!blamed_any(&h));
+    let landed: Vec<u64> = h
+        .events()
+        .into_iter()
+        .filter_map(|e| match e {
+            Event::Landed { ids, .. } => Some(ids),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    assert_eq!(landed, [three, four, five], "in the chain's order");
+}
+
+/// satisfies: `a-submission-reaches-its-outcome-with-its-submitters-host-off`:
+/// host `a` leads the branch and a session on it submits `#1`; `a` is
+/// switched off before a run of it opens anywhere else. `b` takes the
+/// branch after the lease, and `#1` waits for its head from `a`, blamed by
+/// no one; once `a` starts again and pushes it, `b` tests `#1` and lands
+/// it.
+#[test]
+fn the_leads_own_submission_waits_for_its_host() {
+    let h = peers();
+    h.w().hosts_apart(true);
+    assert!(on(&h, "a").keeps(BRANCH).unwrap());
+    h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+    let one = submit_on(&h, "a", "unit/a");
+    take_after_the_lease(&h, "b");
+    for _ in 0..4 {
+        on(&h, "b").step(BRANCH).unwrap();
+    }
+    assert_eq!(h.sub(one).state, State::Queued, "it waits for a");
+    assert!(!formed(&h, one));
+    assert!(!blamed_any(&h));
+    on(&h, "a").step(BRANCH).unwrap();
+    for _ in 0..8 {
+        on(&h, "b").step(BRANCH).unwrap();
+    }
+    assert_eq!(h.sub(one).state, State::Landed);
+    assert_eq!(h.w().moves().len(), 1);
+    assert!(h.message(&h.tip()).contains(&format!("#{one}")));
 }
 
 /// satisfies: `a-submission-reaches-its-outcome-with-its-submitters-host-off`,
