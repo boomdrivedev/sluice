@@ -387,6 +387,15 @@ impl Branch for Branches {
         }
     }
 
+    /// The remote the branch is on asked, where its copy is `age` or
+    /// older; a branch in the host's own refs needs no asking.
+    fn ask_older(&self, branch: &str, age: std::time::Duration) -> Result<()> {
+        match self.route(branch)? {
+            Some(p) => p.ask_older(age),
+            None => Ok(()),
+        }
+    }
+
     fn held(&self, branch: &str) -> Result<Option<Rev>> {
         match self.route(branch)? {
             Some(p) => p.held(branch),

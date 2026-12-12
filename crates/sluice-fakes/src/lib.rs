@@ -186,6 +186,8 @@ struct Inner {
     fetched: BTreeMap<(String, String), Option<Rev>>,
     /// How many reads fetched a branch kept on a remote.
     fetches: usize,
+    /// When each host last asked the remote, on the world's clock.
+    asked_at: BTreeMap<String, DateTime<Utc>>,
     /// How many times a branch's revision was read, fetched or as held.
     revision_reads: usize,
     /// How many times each file of a revision was read, by path.
@@ -2735,6 +2737,8 @@ impl Branch for FakeBranch {
         let on_remote = inner.remote.contains_key(branch);
         if on_remote {
             inner.fetches += 1;
+            let (host, now) = (inner.host.clone(), inner.now);
+            inner.asked_at.insert(host, now);
         }
         let key = (inner.host.clone(), branch.to_string());
         if let Some(said) = inner.refused_branch.get(&key) {
@@ -2753,6 +2757,29 @@ impl Branch for FakeBranch {
             inner.fetched.insert((host.clone(), b), at);
         }
         Ok(())
+    }
+
+    /// The ask of a round that waits on another host or system: one call
+    /// as [`FakeBranch::ask`] makes it, where this host's last ask is
+    /// `age` or more ago on the world's clock; otherwise none counted, and
+    /// a refusal of `branch`'s reads answers it.
+    fn ask_older(&self, branch: &str, age: std::time::Duration) -> Result<()> {
+        {
+            let inner = self.0 .0.locked();
+            let age = Span::from_std(age).unwrap_or(Span::MAX);
+            let young = inner
+                .asked_at
+                .get(&inner.host)
+                .is_some_and(|at| inner.now - *at < age);
+            if young && inner.remote.contains_key(branch) {
+                let key = (inner.host.clone(), branch.to_string());
+                return match inner.refused_branch.get(&key) {
+                    Some(said) => Err(World::refused(format!("refs/heads/{branch}"), said)),
+                    None => Ok(()),
+                };
+            }
+        }
+        self.ask(branch)
     }
 
     /// A branch kept on a remote as this host last fetched it, with no

@@ -1611,6 +1611,15 @@ pub trait Branch {
         Ok(())
     }
 
+    /// The ask of a round that waits on another host or system: the remote
+    /// asked as [`Branch::ask`] asks it, but only where its last answered
+    /// call began `age` or more ago; otherwise nothing is done, save that
+    /// a refusal whose wait stands answers it
+    /// (`sluice-host-alone-fetches-and-only-when-an-act-asks@34b95f7bcec1`).
+    fn ask_older(&self, branch: &str, _age: std::time::Duration) -> Result<()> {
+        self.ask(branch)
+    }
+
     /// The branch's revision as the host's own files hold it, with no
     /// fetch: a branch in the host's own refs as [`Branch::read`] reads it,
     /// and a branch on a remote at its revision as the last ask fetched
