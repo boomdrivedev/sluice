@@ -6,7 +6,7 @@
 
 ## 2. The tests can put a branch on a remote
 
-- [ ] 2.1 In `crates/sluice/tests/support/`, `FakeHost` gains copies that a test sets, which `Host::copies` gives. A `Pushers` that names `origin` for each branch the world keeps on a remote, as `OnOrigin` does in `crates/sluice/src/lib.rs`'s tests, is there for a test to pass to `run`. In `crates/sluice-fakes/src/lib.rs`, the fakes count each `State::fetch_heads` and `State::fetch_candidates` in `world.state_fetches()`, apart from `world.fetches()`, whose counts other tests hold (design D5). Proved by `cargo test -p sluice --test exec exec_tells_a_conflict_before_it_runs_and_runs_anyway`, which still passes on the support it builds on.
+- [x] 2.1 In `crates/sluice/tests/support/`, `FakeHost` gains copies that a test sets, which `Host::copies` gives. A `Pushers` that names `origin` for each branch the world keeps on a remote, as `OnOrigin` does in `crates/sluice/src/lib.rs`'s tests, is there for a test to pass to `run`. In `crates/sluice-fakes/src/lib.rs`, the fakes count each `State::fetch_heads` and `State::fetch_candidates` in `world.state_fetches()`, apart from `world.fetches()`, whose counts other tests hold (design D5). Proved by `cargo test -p sluice --test exec exec_tells_a_conflict_before_it_runs_and_runs_anyway`, which still passes on the support it builds on.
 
 ## 3. exec reads its branch as this host last fetched it
 

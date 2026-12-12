@@ -186,6 +186,9 @@ struct Inner {
     fetched: BTreeMap<(String, String), Option<Rev>>,
     /// How many reads fetched a branch kept on a remote.
     fetches: usize,
+    /// How many fetches of the submitted heads and of the combinations
+    /// were made, apart from [`World::fetches`].
+    state_fetches: usize,
     /// How many times a branch's revision was read, fetched or as held.
     revision_reads: usize,
     /// How many times each file of a revision was read, by path.
@@ -786,6 +789,13 @@ impl World {
     /// How many reads fetched a branch kept on a remote.
     pub fn fetches(&self) -> usize {
         self.0.locked().fetches
+    }
+
+    /// How many fetches of a branch's submitted heads, and of its
+    /// combinations, were made: each [`State::fetch_heads`] and
+    /// [`State::fetch_candidates`], counted apart from [`World::fetches`].
+    pub fn state_fetches(&self) -> usize {
+        self.0.locked().state_fetches
     }
 
     /// How many times a branch's records were read afresh, as a round
@@ -4500,16 +4510,21 @@ impl State for FakeState {
         Ok(())
     }
 
+    /// Counted in [`World::state_fetches`].
     fn fetch_heads(&self, branch: &str) -> Result<()> {
-        match World::state_refused(&self.0 .0.locked(), branch) {
+        let mut inner = self.0 .0.locked();
+        inner.state_fetches += 1;
+        match World::state_refused(&inner, branch) {
             Some(said) => Err(World::refused("refs/sluice/heads/*".into(), &said)),
             None => Ok(()),
         }
     }
 
-    /// Every candidate the remote holds of the branch comes to the host.
+    /// Every candidate the remote holds of the branch comes to the host,
+    /// counted in [`World::state_fetches`].
     fn fetch_candidates(&self, branch: &str) -> Result<()> {
         let mut inner = self.0 .0.locked();
+        inner.state_fetches += 1;
         if let Some(said) = World::state_refused(&inner, branch) {
             return Err(World::refused(
                 format!("refs/sluice/combinations/{branch}/*"),
