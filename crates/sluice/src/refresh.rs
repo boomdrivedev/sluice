@@ -280,6 +280,61 @@ mod tests {
         })
     }
 
+    /// Spec remote-refresh, "A refused remote gives the copy, its age and
+    /// its words": once `origin` refuses, two refreshes of `main` within
+    /// one floor each answer this host's `origin/main` as the answered
+    /// fetch left it, that fetch's `began` and `ended`, and git's words;
+    /// only the first calls `origin`, and a refresh of the copies in the
+    /// refusal's wait calls it no more.
+    #[test]
+    fn a_refused_refresh_gives_the_copy_its_age_and_the_words() {
+        crate::in_kit(|kit, _| {
+            let world = World::new(&kit, "refresh-refused", &[(".config/sluice.toml", ORIGIN)]);
+            let repo = world.clone("host");
+            let r1 = world.on_origin("refs/heads/main").unwrap();
+            let b = bound(&world, &repo);
+            let Refreshed::Head(answered) = refresh(&b, &asked(Some("main"), None)).unwrap() else {
+                panic!("a head");
+            };
+            assert_eq!(answered.refused, None);
+            fetches::floor_passes();
+            let aside = world.origin.path().with_extension("aside");
+            std::fs::rename(world.origin.path(), &aside).unwrap();
+            let before = world.remotes.calls().len();
+            let first = refresh(&b, &asked(Some("main"), None));
+            let calls = world.remotes.calls().len();
+            assert!(calls > before, "the first refresh calls origin");
+            let second = refresh(&b, &asked(Some("main"), None));
+            let copies = refresh(&b, &asked(None, None));
+            let after = world.remotes.calls().len();
+            std::fs::rename(&aside, world.origin.path()).unwrap();
+            assert_eq!(after, calls, "only the first refresh calls origin");
+            for refused in [first.unwrap(), second.unwrap()] {
+                let Refreshed::Head(head) = refused else {
+                    panic!("{refused:?}");
+                };
+                assert_eq!(head.remote.as_deref(), Some("origin"));
+                assert_eq!(
+                    head.revision,
+                    Some(r1.to_string()),
+                    "the copy as last fetched"
+                );
+                assert_eq!(head.began, answered.began, "the answered fetch's");
+                assert_eq!(head.ended, answered.ended);
+                let words = head.refused.expect("the remote's words");
+                assert!(
+                    words.contains("does not appear to be a git repository"),
+                    "{words}"
+                );
+            }
+            let Refreshed::Copies(copies) = copies.unwrap() else {
+                panic!("the copies");
+            };
+            assert_eq!(copies[0].began, answered.began);
+            assert!(copies[0].refused.is_some(), "{copies:?}");
+        })
+    }
+
     /// Spec remote-refresh, "A branch kept in this host's own refs is
     /// answered with nothing fetched": `main`'s policy names no remote, so
     /// its head is this host's own `main`, and no remote is called.
