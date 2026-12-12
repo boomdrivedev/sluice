@@ -2159,7 +2159,10 @@ call share it. Every other read shows each branch on the remote as the
 last ask fetched it, so a branch only another host moves is shown as of
 this host's last act. After the remote refuses an ask, it is asked again
 no sooner than 10 seconds later, then 20, then 40, then once a minute,
-until it answers. A repository that only a watch follows, and that no
+until it answers. The host process keeps when it last asked each remote
+and how many asks in a row the remote refused. So a host process that
+starts again keeps the wait after a refusal, and the 10 seconds after a
+call. A repository that only a watch follows, and that no
 command of sluice's has changed on this host, is read by looks that take
 no pass.
 
