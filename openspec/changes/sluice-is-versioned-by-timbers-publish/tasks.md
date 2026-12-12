@@ -159,7 +159,7 @@ are in brackets.
 
 ## 4. The pools need a version
 
-- [ ] 4.1 `sluice init actions` takes the host's version [10]:
+- [x] 4.1 `sluice init actions` takes the host's version [10]:
   - Its workflows render with that version.
   - With none, it writes nothing and exits 2, saying `sluice init
     actions needs a sluice installed from a release: this sluice's
@@ -173,7 +173,7 @@ are in brackets.
 
   Check: `cargo test -p sluice --test cli
   init_actions_refuses_a_sluice_of_no_version`.
-- [ ] 4.2 `sluice init codebuild` and `sluice pool check` take the host's
+- [x] 4.2 `sluice init codebuild` and `sluice pool check` take the host's
   version in place of `crate::VERSION` [10]:
   - With none, each writes and reads nothing of the pool, exits 2, and
     gives the same words, naming its own command.

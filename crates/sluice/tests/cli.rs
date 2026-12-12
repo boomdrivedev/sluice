@@ -130,6 +130,31 @@ fn fakes() -> String {
     support::FAKES_VERSION.to_string()
 }
 
+/// The fakes' host on this thread is a sluice of `version` while `run`
+/// runs, `None` for a sluice whose package names no version; then of the
+/// fakes' version again.
+fn as_sluice_of<T>(version: Option<&str>, run: impl FnOnce() -> T) -> T {
+    let version = version.map(|v| {
+        &*Box::leak(Box::new(
+            sluice::version::Version::parse(v).expect("a version"),
+        ))
+    });
+    support::VERSION.with(|c| c.set(version));
+    let ran = run();
+    support::VERSION.with(|c| c.set(Some(&support::FAKES_VERSION)));
+    ran
+}
+
+/// What a pool's setup or check says from a sluice of no version, as
+/// `sluice <command>`.
+fn needs_a_release(command: &str) -> String {
+    format!(
+        "sluice {command} needs a sluice installed from a release: this sluice's package names \
+         no version (revision {})",
+        sluice::REVISION
+    )
+}
+
 /// The error `sluice <args>` stops with, in its words.
 fn sluice_err(f: &Fakes, args: &[&str]) -> String {
     let cli = Cli::try_parse_from(std::iter::once("sluice").chain(args.iter().copied())).unwrap();
@@ -11506,6 +11531,55 @@ fn init_actions_writes_both_workflows_and_the_pool() {
     });
 }
 
+/// Both workflows that `sluice init actions` writes download the release
+/// of the version that the writing sluice's package names, and say that
+/// sluice wrote them
+/// (`a-tool-reads-its-version-from-the-package-that-installed-it`).
+#[test]
+fn init_actions_pins_the_version_its_package_names() {
+    support::in_kit(|kit| {
+        let f = setup();
+        let dir = copy_with(&kit, INIT_POLICY);
+        let (code, said) = as_sluice_of(Some("9.8.7"), || init_actions(&f, dir.as_path(), false));
+        assert_eq!(code, 0, "{said}");
+        for name in ["sluice.yml", "sluice-pr.yml"] {
+            let written =
+                std::fs::read_to_string(dir.as_path().join(".github/workflows").join(name))
+                    .unwrap();
+            for words in [
+                "# Written by `sluice init actions`, sluice 9.8.7:",
+                "SLUICE_VERSION: \"9.8.7\"",
+                "/releases/download/v${SLUICE_VERSION}/",
+            ] {
+                assert!(written.contains(words), "{name}: {words:?} in {written}");
+            }
+        }
+    });
+}
+
+/// `sluice init actions` from a sluice whose package names no version
+/// writes no workflow and no policy line, exits 2, and says it needs a
+/// sluice installed from a release, naming its revision.
+#[test]
+fn init_actions_refuses_a_sluice_of_no_version() {
+    support::in_kit(|kit| {
+        let f = setup();
+        let dir = copy_with(&kit, INIT_POLICY);
+        let (code, said) = as_sluice_of(None, || init_actions(&f, dir.as_path(), false));
+        assert_eq!(code, 2, "{said}");
+        assert!(said.contains(&needs_a_release("init actions")), "{said}");
+        assert!(
+            !dir.as_path().join(".github").exists(),
+            "a workflow written"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.as_path().join(POLICY_PATH)).unwrap(),
+            INIT_POLICY,
+            "the policy changed"
+        );
+    });
+}
+
 /// A workflow that differs is left unless forced.
 #[test]
 fn init_actions_leaves_a_differing_workflow_unless_forced() {
@@ -11833,6 +11907,59 @@ fn init_codebuild_writes_the_stack() {
             "{e}"
         );
     });
+}
+
+/// The stack that `sluice init codebuild` writes downloads the release of
+/// the version that the writing sluice's package names, and its
+/// description names that sluice
+/// (`a-tool-reads-its-version-from-the-package-that-installed-it`).
+#[test]
+fn init_codebuild_pins_the_version_its_package_names() {
+    support::in_kit(|kit| {
+        let f = setup();
+        let dir = codebuild_copy(&kit, INIT_POLICY);
+        let (code, said) = as_sluice_of(Some("9.8.7"), || {
+            init_codebuild(&f, dir.as_path(), &["--systems", "linux-x64"])
+        });
+        assert_eq!(code, 0, "{said}");
+        let written =
+            std::fs::read_to_string(dir.as_path().join(".config/sluice-codebuild.yml")).unwrap();
+        for words in [
+            "written by sluice 9.8.7",
+            "SLUICE_VERSION: \"9.8.7\"",
+            "/releases/download/v$SLUICE_VERSION/",
+        ] {
+            assert!(written.contains(words), "{words:?} in {written}");
+        }
+    });
+}
+
+/// `sluice init codebuild` and `sluice pool check` from a sluice whose
+/// package names no version write no stack and read no pool, exit 2, and
+/// say they need a sluice installed from a release, naming its revision.
+#[test]
+fn pool_setup_refuses_a_sluice_of_no_version() {
+    support::in_kit(|kit| {
+        let f = setup();
+        let dir = codebuild_copy(&kit, INIT_POLICY);
+        let (code, said) = as_sluice_of(None, || {
+            init_codebuild(&f, dir.as_path(), &["--systems", "linux-x64"])
+        });
+        assert_eq!(code, 2, "{said}");
+        assert!(said.contains(&needs_a_release("init codebuild")), "{said}");
+        assert!(
+            !dir.as_path().join(".config/sluice-codebuild.yml").exists(),
+            "a stack written"
+        );
+    });
+    let (aws, key) = fleet_deployed();
+    let f = Fakes::new();
+    let policy = fleet_policy(&support::aws::public(&key), "");
+    f.world.init("main", &[(POLICY_PATH, policy.as_str())]);
+    let (code, said) = as_sluice_of(None, || sluice(&f, &["pool", "check", "main"]));
+    assert_eq!(code, 2, "{said}");
+    assert!(said.contains(&needs_a_release("pool check")), "{said}");
+    assert!(aws.operations().is_empty(), "{:?}", aws.operations());
 }
 
 /// A template already there: one that differs is left, said how, exit 1,

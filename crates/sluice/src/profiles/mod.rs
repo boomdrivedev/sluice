@@ -977,6 +977,19 @@ mod tests {
         host: &Instance,
         api: &Api,
     ) -> Vec<github::check::Finding> {
+        checked_by(kit, repo, branch, host, api, Some(VERSION))
+    }
+
+    /// What `sluice forge check <branch>` of a sluice of `version`, `None`
+    /// where its package names none, finds as [`checked`] has it.
+    fn checked_by(
+        kit: &weir_resident::kit::Kit,
+        repo: &ScratchRepo,
+        branch: &str,
+        host: &Instance,
+        api: &Api,
+        version: Option<&str>,
+    ) -> Vec<github::check::Finding> {
         let open = |_: &crate::instance::Forge| {
             Ok(github::App::new(
                 4242,
@@ -989,7 +1002,7 @@ mod tests {
         };
         findings(
             repo.path(),
-            crate::version::Version::parse(VERSION).as_ref(),
+            version.and_then(crate::version::Version::parse).as_ref(),
             branch,
             host,
             &open,
@@ -1135,6 +1148,23 @@ mod tests {
             for line in pools {
                 assert!(lines.contains(line), "{line}\n{lines}");
             }
+            // A sluice of no version reads no pool's workflow, which pins
+            // the version of the sluice that wrote it.
+            let found = checked_by(&kit, &repo, "main", &host(true), &github(&kit, None), None);
+            let (code, lines) = said("main", &found, false);
+            assert_eq!(code, 1, "{lines}");
+            assert!(
+                lines.contains(&format!(
+                    "failed  [pools.forge]'s workflow is read only by a sluice installed from a \
+                     release: this sluice's package names no version (revision {})",
+                    crate::REVISION
+                )),
+                "{lines}"
+            );
+            assert!(
+                !lines.contains("holds no .github/workflows/sluice.yml"),
+                "{lines}"
+            );
             // A branch not yet made: its pools are main's, which it is made from.
             let found = checked(&kit, &repo, "feature/x", &host(true), &github(&kit, None));
             let (code, lines) = said("feature/x", &found, false);
