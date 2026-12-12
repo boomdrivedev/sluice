@@ -233,6 +233,65 @@ fn equip_reads_the_branchs_policy_as_last_fetched() {
     assert_eq!(f.world.fetches(), fetches, "nothing is fetched");
 }
 
+/// `sluice-host-alone-fetches-and-only-when-an-act-asks@34b95f7bcec1`,
+/// item 2: for a branch on a remote read with no `--at`, equip says after
+/// its `equipping` line which revision it read from this host's copy and
+/// how old the copy is, and its document gives the copy as `copy`, beside
+/// `revision` and `steps`. Under `--at`, and for a branch in this host's
+/// own refs, there is no line, and `copy` is `null`.
+#[test]
+fn equip_says_how_old_the_copy_is() {
+    let f = setup();
+    f.world.on_remote("main");
+    let r1 = f.world.tip("main");
+    let mut host = support::FakeHost::new(f.world.clone(), 0);
+    host.copies = vec![sluice::profiles::fetches::CopyAge {
+        remote: "origin".into(),
+        began: Some("2026-12-12T09:58:02Z".into()),
+        ended: Some("2026-12-12T09:58:04Z".into()),
+        refused: None,
+    }];
+    let (code, out) = sluice_on(&f, &host, &["equip", "main"]);
+    assert_eq!(code, LANDED, "{out}");
+    let lines: Vec<&str> = out.lines().collect();
+    assert!(
+        lines[0].starts_with("equipping ")
+            && lines[0].ends_with(&format!(" for main at {}", r1.short())),
+        "{out}"
+    );
+    assert_eq!(
+        lines[1],
+        format!(
+            "read main at {} from this host's copy: origin as fetched at 2026-12-12T09:58:02Z",
+            r1.short()
+        ),
+        "{out}"
+    );
+    let (code, out) = sluice_on(&f, &host, &["equip", "main", "--json"]);
+    assert_eq!(code, LANDED, "{out}");
+    let doc = json(&out);
+    assert_eq!(doc["copy"]["remote"], "origin", "{doc}");
+    assert_eq!(doc["copy"]["began"], "2026-12-12T09:58:02Z", "{doc}");
+    let keys: Vec<&String> = doc.as_object().unwrap().keys().collect();
+    assert_eq!(keys, ["branch", "copy", "revision", "steps"], "{doc}");
+
+    let (code, out) = sluice_on(&f, &host, &["equip", "main", "--at", r1.as_str(), "--json"]);
+    assert_eq!(code, LANDED, "{out}");
+    assert_eq!(json(&out)["copy"], serde_json::Value::Null, "{out}");
+    let (code, out) = sluice_on(&f, &host, &["equip", "main", "--at", r1.as_str()]);
+    assert_eq!(code, LANDED, "{out}");
+    assert!(!out.contains("from this host's copy"), "{out}");
+
+    let f = setup();
+    let host = support::FakeHost::new(f.world.clone(), 0);
+    let (code, out) = sluice_on(&f, &host, &["equip", "main", "--json"]);
+    assert_eq!(code, LANDED, "{out}");
+    assert_eq!(json(&out)["copy"], serde_json::Value::Null, "{out}");
+    let (code, out) = sluice_on(&f, &host, &["equip", "main"]);
+    assert_eq!(code, LANDED, "{out}");
+    assert!(!out.contains("from this host's copy"), "{out}");
+}
+
 /// A branch it cannot read is refused with no steps, nothing
 /// asked, exiting 2.
 #[test]

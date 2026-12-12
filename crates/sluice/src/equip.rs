@@ -15,6 +15,7 @@ use sluice_core::Sluice;
 use sluice_seams::Rev;
 
 use crate::exec::Host;
+use crate::profiles::fetches::CopyAge;
 use crate::told::{self, Kind};
 use crate::{Pushers, CONFLICT, FAILED, LANDED};
 
@@ -74,9 +75,21 @@ impl Equip<'_> {
                 return refuse(out, &text, &overview);
             }
         };
+        // A branch read with no `--at` was read from this host's copy of
+        // its remote, with nothing fetched: said with how old the copy is
+        // (`sluice-host-alone-fetches-and-only-when-an-act-asks@34b95f7bcec1`,
+        // item 2). `--at` reads nothing of the branch.
+        let copy = match at {
+            Some(_) => None,
+            None => crate::exec::copy_of(self.host, self.pushers, &self.branch)?,
+        };
         match json {
-            true => writeln!(out, "{}", crate::json::line(&document(&equipment)))?,
-            false => write_text(&equipment, &working_copy, out)?,
+            true => writeln!(
+                out,
+                "{}",
+                crate::json::line(&document(&equipment, copy.as_ref()))
+            )?,
+            false => write_text(&equipment, copy.as_ref(), &working_copy, out)?,
         }
         Ok(match equipment.equipped.failed() {
             Some(_) => FAILED,
@@ -86,24 +99,39 @@ impl Equip<'_> {
 }
 
 /// `--json`'s document: the branch, the revision whose policy was read,
-/// and each step as it ran.
-fn document(e: &Equipment) -> serde_json::Value {
+/// this host's copy it was read from, `null` where none was, and each
+/// step as it ran.
+fn document(e: &Equipment, copy: Option<&CopyAge>) -> serde_json::Value {
     serde_json::json!({
         "branch": e.branch,
         "revision": e.revision,
+        "copy": copy,
         "steps": e.equipped.steps,
     })
 }
 
-/// For a person: what is equipped, then each step and its outcome, a
-/// failed step's words beneath it.
-fn write_text(e: &Equipment, working_copy: &str, out: &mut dyn Write) -> Result<()> {
+/// For a person: what is equipped, the copy of the branch it was read
+/// from, then each step and its outcome, a failed step's words beneath
+/// it.
+fn write_text(
+    e: &Equipment,
+    copy: Option<&CopyAge>,
+    working_copy: &str,
+    out: &mut dyn Write,
+) -> Result<()> {
     writeln!(
         out,
         "equipping {working_copy} for {} at {}",
         e.branch,
         e.revision.short()
     )?;
+    if let Some(copy) = copy {
+        writeln!(
+            out,
+            "{}",
+            crate::exec::copy_line(&e.branch, &e.revision, copy)
+        )?;
+    }
     if e.equipped.steps.is_empty() {
         writeln!(
             out,
