@@ -336,13 +336,25 @@ change to the runner's own configuration among them, under moon a
 that shares no history with the branch. A worktree with nothing of its
 own runs no test and exits `0`.
 
-The first line names the commit its changes are read from, and the
-branch's revision where the branch has moved on past it. A head with no
-commit in common with the branch says `running every required check:
-the worktree's head shares no history with <branch>`.
+exec reads the branch's revision, and the policy and gate at it, as this
+host last fetched the branch, and fetches nothing. For a branch on a
+remote, its first line says which revision it read and how old this
+host's copy of the remote is, in the words of
+[`sluice overview`](#sluice-overview). It says when the last fetch of the
+remote began, or that this host never fetched it, with the first line of
+the remote's words while a refusal of a later fetch stands. A branch in this
+host's own refs has no copy, and exec says no such line. The round that
+lands the work reads the gate again after its own fetch, so nothing
+lands on a gate exec read before the branch moved on.
+
+The line that starts the run names the commit its changes are read
+from, and the branch's revision where the branch has moved on past it.
+A head with no commit in common with the branch says `running every
+required check: the worktree's head shares no history with <branch>`.
 
 ```console
 $ sluice exec feature/concurrent-units
+read feature/concurrent-units at c41e8f2 from this host's copy: origin as fetched at 2026-12-12T09:58:02Z
 running the checks the worktree's own changes affect since 1a2b3c4 on feature/concurrent-units, now at c41e8f2
 ports: SLUICE_PORT_DB=20001 SLUICE_PORT_WEB=20000
 …what the tests print…
@@ -375,10 +387,29 @@ tests, records nothing, and says `not recorded: worktree is not clean`.
 
 Before it runs, exec forecasts the head against the branch, as `sluice
 submit --check` does, and says when it would conflict: `would conflict:
-<files> with <what>`. The run goes on either way, its exit is the
-run's, and nothing of the forecast is recorded. `--json` carries it as
-`forecast`, in `--check --json`'s shape, or null for a detached
-worktree.
+<files> with <what>`. It forms the forecast on the branch's revision it
+read and on the submissions and combinations as this host last fetched
+them, and fetches nothing. Where this host lacks the work of a queued
+submission or a combination, as another host's that it never fetched,
+exec forms no forecast and says nothing of one. The run goes on either
+way, its exit is the run's, and nothing of the forecast is recorded.
+`--json` carries it as `forecast`, in `--check --json`'s shape, or null
+for a detached worktree and where this host could not form it. Beside
+it, `copy` gives this host's copy of the branch's remote as `sluice
+overview`'s `copies` gives each, `{remote, began, ended, refused}`, or
+null for a branch in this host's own refs.
+
+Where the branch is on a remote and this host's copy of the remote holds
+no such branch, exec refuses, runs nothing and exits `2`, naming `sluice
+overview` as the next step. A bolt another host made since this host
+last fetched is such a branch. It fetches nothing to tell, so it can't say
+whether the remote holds the branch: the next act that fetches, a
+`sluice submit` among them, brings the branch to this host.
+
+```console
+$ sluice exec bolt/x
+refused: this host's copy of origin holds no bolt/x: origin as fetched at 2026-12-12T09:58:02Z
+```
 
 A test that could not run is listed as `could not run: <test>: <why>`
 and has no result, so nothing is recorded under its key. A test could
@@ -578,7 +609,8 @@ sluice reads nothing from the worktree to list it.
 A worktree sluice holds nothing for, one where no `sluice exec` ran or
 one already released, is released all the same. `sluice release` there
 runs the release command the policy of the repository's default branch
-names, in the worktree and with no ports, and sluice keeps nothing for
+names, at the branch's revision as this host last fetched it, in the
+worktree and with no ports, and sluice keeps nothing for
 the worktree after. It exits `0` when the command passed and `1` with
 what the command printed when it failed, and says `nothing to release`
 only when the policy names no release command. So a driver that removes
