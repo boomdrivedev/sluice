@@ -43,7 +43,7 @@ are in brackets.
 
 ## 2. A running sluice reads its version from its package
 
-- [ ] 2.1 Add `crates/sluice/src/version.rs` [2]:
+- [x] 2.1 Add `crates/sluice/src/version.rs` [2]:
   - `Version` is three release numbers, with `parse`, `Display` and
     `Ord`.
   - `beside(exe: &Path) -> Option<Version>` canonicalizes `exe` and reads

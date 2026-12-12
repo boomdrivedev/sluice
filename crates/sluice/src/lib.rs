@@ -43,6 +43,7 @@ pub mod signing;
 pub mod subscriber;
 pub mod telemetry;
 pub mod told;
+pub mod version;
 pub mod words;
 
 use std::collections::{BTreeMap, BTreeSet};
