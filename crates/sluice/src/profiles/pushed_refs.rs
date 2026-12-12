@@ -912,7 +912,7 @@ fn asked(remote: &str) -> Vec<String> {
 pub(crate) const ASKED: [&str; 5] = ["state", "hosts", "heads", "combinations", "runs"];
 
 /// How a refusal of an ask names what it asked.
-const ASKED_NAMED: &str = "every branch and sluice's records";
+pub(crate) const ASKED_NAMED: &str = "every branch and sluice's records";
 
 /// The file in the repository's git directory whose lock one fetch holds
 /// at a time ([`PushedRefs::fetching`]).

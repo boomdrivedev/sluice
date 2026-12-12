@@ -39,6 +39,7 @@ use sluice_core::Clock as _;
 use sluice_seams::{read_refused, ReadRefused};
 use tokio::time::Instant;
 
+use super::pushed_refs::ASKED_NAMED;
 use crate::host_process::clock::TokioClock;
 use crate::Locked as _;
 
@@ -69,13 +70,13 @@ static FETCHERS: LazyLock<Mutex<BTreeMap<(PathBuf, String), Arc<Fetcher>>>> =
     LazyLock::new(Mutex::default);
 
 /// The fetcher of `remote` of the repository whose common git directory is
-/// `common`, made at its first ask in this process, keeping the age of the
-/// copy where the host last kept it.
+/// `common`, made at its first ask in this process, resuming its calls where
+/// the host last kept them.
 pub(crate) fn of(common: &Path, remote: &str) -> Arc<Fetcher> {
     FETCHERS
         .locked()
         .entry((common.to_path_buf(), remote.to_string()))
-        .or_insert_with(|| Arc::new(Fetcher::new(FLOOR).keeping(kept_at(common, remote))))
+        .or_insert_with(|| Arc::new(Fetcher::new(FLOOR).keeping(common, remote)))
         .clone()
 }
 
@@ -187,6 +188,49 @@ struct Calls {
     refused: u32,
 }
 
+impl Calls {
+    /// The calls `record` keeps of `remote`: its last fetch, refused in
+    /// the remote's words where the record keeps a refusal that stands, and
+    /// the refusals in a row up to it.
+    fn resumed(record: &Record, remote: &str) -> Calls {
+        let last = record
+            .last_fetch
+            .as_ref()
+            .and_then(|f| instant_of(&f.began))
+            .map(|began| Last {
+                began,
+                refused: record.copy.refused.clone().map(|said| {
+                    Refusal::Read(ReadRefused {
+                        remote: remote.into(),
+                        asked: ASKED_NAMED.into(),
+                        said,
+                        note: None,
+                    })
+                }),
+            });
+        Calls {
+            last,
+            refused: record.refusals_in_a_row,
+            ..Calls::default()
+        }
+    }
+}
+
+/// The instant of tokio's clock the wall time `at`, as a record keeps it,
+/// stands for: as far before now, or after it, as `at` is from the wall time
+/// now. `None` where it does not read, or lies before any instant the clock
+/// holds, so long ago that no floor or wait of it stands.
+fn instant_of(at: &str) -> Option<Instant> {
+    let at = chrono::DateTime::parse_from_rfc3339(at)
+        .ok()?
+        .with_timezone(&chrono::Utc);
+    let (now, wall_now) = (Instant::now(), wall());
+    match (at - wall_now).to_std() {
+        Ok(ahead) => now.checked_add(ahead),
+        Err(_) => now.checked_sub((wall_now - at).to_std().ok()?),
+    }
+}
+
 /// A call that ended: when it began, and how it was refused, if it was.
 #[derive(Clone)]
 struct Last {
@@ -234,10 +278,17 @@ impl Fetcher {
         }
     }
 
-    /// The same fetcher, keeping the record of its calls in the file
-    /// `path`, read from it as the host last kept it.
-    fn keeping(self, path: PathBuf) -> Fetcher {
+    /// The same fetcher, the one of `remote` of the repository whose common
+    /// git directory is `common`, keeping the record of its calls in the
+    /// host's state and resuming them from it as the host last kept it: its
+    /// last call and its refusals in a row, each wall time an instant of
+    /// tokio's clock as far before now, so the floor and the wait run on as
+    /// for a call made in this process. A record with no last fetch, one
+    /// kept before the last fetch was, resumes nothing.
+    fn keeping(self, common: &Path, remote: &str) -> Fetcher {
+        let path = kept_at(common, remote);
         let record = read_record(&path).unwrap_or_default();
+        *self.calls.locked() = Calls::resumed(&record, remote);
         *self.record.locked() = (record, Some(path));
         self
     }
@@ -553,7 +604,7 @@ mod tests {
                     ..CopyAge::default()
                 }
             );
-            let f = Fetcher::new(FLOOR).keeping(kept_at(&common, "origin"));
+            let f = Fetcher::new(FLOOR).keeping(&common, "origin");
             let file = || -> serde_json::Value {
                 serde_json::from_slice(&std::fs::read(kept_at(&common, "origin")).unwrap()).unwrap()
             };
@@ -584,7 +635,7 @@ mod tests {
             assert_eq!(at(&last["ended"]), at(&last["began"]), "{file}");
             assert_eq!(file["refusals_in_a_row"], 1, "{file}");
             assert_eq!(file["named_wait_until"], serde_json::Value::Null, "{file}");
-            let after = Fetcher::new(FLOOR).keeping(kept_at(&common, "origin"));
+            let after = Fetcher::new(FLOOR).keeping(&common, "origin");
             assert_eq!(after.copy(), standing, "a restart keeps it");
             let read = copies(&common, &remotes);
             assert_eq!(
@@ -612,6 +663,92 @@ mod tests {
                 chrono::TimeDelta::from_std(FLOOR + LONGEST_WAIT).unwrap(),
                 "the times move with tokio's paused clock"
             );
+        });
+    }
+
+    /// `sluice-host-alone-fetches-and-only-when-an-act-asks@34b95f7bcec1`,
+    /// item 4: a fetcher made afresh, as after a restart, resumes the floor
+    /// and the wait from the record of the last fetch. An ask within the
+    /// floor after an answered fetch makes no call; asks within the wait
+    /// after three refusals in a row each get the refusal with no call, and
+    /// a fourth refusal waits a minute. A record kept before the last fetch
+    /// was resumes nothing.
+    #[test]
+    fn the_floor_and_the_wait_resume_after_a_restart() {
+        weir_resident::kit::run(crate::kit_setup(), |kit| async move {
+            let second = Duration::from_secs(1);
+            let made = AtomicUsize::new(0);
+            let answering = || {
+                made.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            };
+            let refusing = || {
+                made.fetch_add(1, Ordering::SeqCst);
+                Err(refused())
+            };
+            let calls = || made.load(Ordering::SeqCst);
+
+            // A restart within the floor.
+            let common = kit.state().join("floor.git");
+            Fetcher::new(FLOOR)
+                .keeping(&common, "origin")
+                .ask(answering)
+                .unwrap();
+            tokio::time::advance(FLOOR / 2).await;
+            let after = Fetcher::new(FLOOR).keeping(&common, "origin");
+            after.ask(answering).unwrap();
+            assert_eq!(
+                calls(),
+                1,
+                "within the floor of the fetch before the restart"
+            );
+            tokio::time::advance(FLOOR / 2).await;
+            after.ask(answering).unwrap();
+            assert_eq!(calls(), 2, "a floor after it");
+
+            // A restart within the wait after three refusals in a row.
+            let common = kit.state().join("wait.git");
+            let before = Fetcher::new(FLOOR).keeping(&common, "origin");
+            for floors in [1, 2] {
+                assert!(before.ask(refusing).is_err());
+                tokio::time::advance(FLOOR * floors).await;
+            }
+            assert!(before.ask(refusing).is_err());
+            assert_eq!(calls(), 5, "three refusals in a row");
+            tokio::time::advance(FLOOR).await;
+            let after = Fetcher::new(FLOOR).keeping(&common, "origin");
+            for _ in 0..3 {
+                let held = after.ask(refusing).unwrap_err();
+                let r = read_refused(&held).expect("the refusal");
+                assert_eq!(r.said, "fatal: unable to access");
+                assert_eq!(calls(), 5, "within the third's wait of four floors");
+                tokio::time::advance(FLOOR - second).await;
+            }
+            tokio::time::advance(second * 3).await;
+            assert!(after.ask(refusing).is_err());
+            assert_eq!(calls(), 6, "once the third's wait ends");
+            tokio::time::advance(LONGEST_WAIT - second).await;
+            assert!(after.ask(refusing).is_err());
+            assert_eq!(calls(), 6, "a fourth refusal waits a minute");
+            tokio::time::advance(second).await;
+            assert!(after.ask(refusing).is_err());
+            assert_eq!(calls(), 7, "a minute after the fourth");
+
+            // A record kept before the last fetch was resumes nothing.
+            let common = kit.state().join("older.git");
+            std::fs::create_dir_all(common.join("sluice-fetched")).unwrap();
+            let older = serde_json::json!({
+                "remote": "origin",
+                "began": crate::kit_now(&kit).to_rfc3339(),
+                "ended": crate::kit_now(&kit).to_rfc3339(),
+                "refused": "fatal: unable to access",
+            });
+            std::fs::write(kept_at(&common, "origin"), older.to_string()).unwrap();
+            Fetcher::new(FLOOR)
+                .keeping(&common, "origin")
+                .ask(answering)
+                .unwrap();
+            assert_eq!(calls(), 8, "nothing resumed");
         });
     }
 
