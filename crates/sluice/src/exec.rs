@@ -120,7 +120,8 @@ pub struct Exec<'a> {
     /// Release the worktree once the run ends.
     pub release: bool,
     pub host: &'a dyn Host,
-    /// Where each branch lives, to say so when it cannot be read.
+    /// Where each branch lives: the remote whose copy it is read from, and
+    /// what to say when it cannot be read.
     pub pushers: &'a dyn Pushers,
     pub clock: &'a dyn Clock,
     pub pause: &'a dyn Pause,

@@ -292,6 +292,41 @@ fn equip_says_how_old_the_copy_is() {
     assert!(!out.contains("from this host's copy"), "{out}");
 }
 
+/// `sluice-host-alone-fetches-and-only-when-an-act-asks@34b95f7bcec1`,
+/// item 2: a branch on a remote that this host never fetched, a bolt
+/// another host pushed after this host's last fetch, is refused as exec
+/// refuses it, naming this host's copy and how old it is, with nothing
+/// fetched and nothing equipped, exiting 2.
+#[test]
+fn equip_refuses_a_branch_this_host_never_fetched() {
+    let f = setup();
+    f.world.on_remote("main");
+    f.world.on_remote("bolt/x");
+    f.world.set_branch("bolt/x", &f.world.tip("main"));
+    let mut host = support::FakeHost::new(f.world.clone(), 0);
+    host.copies = vec![sluice::profiles::fetches::CopyAge {
+        remote: "origin".into(),
+        began: Some("2026-12-12T09:58:02Z".into()),
+        ended: Some("2026-12-12T09:58:04Z".into()),
+        refused: None,
+    }];
+    let fetches = f.world.fetches();
+    let (code, out) = sluice_on(&f, &host, &["equip", "bolt/x"]);
+    assert_eq!(code, CONFLICT, "{out}");
+    assert_eq!(
+        out,
+        "refused: this host's copy of origin holds no bolt/x: \
+         origin as fetched at 2026-12-12T09:58:02Z\n"
+    );
+    let (code, out) = sluice_on(&f, &host, &["equip", "bolt/x", "--json"]);
+    assert_eq!(code, CONFLICT, "{out}");
+    let doc = json(&out);
+    assert_eq!(doc["error"]["next"], serde_json::json!(["sluice overview"]));
+    assert!(doc.get("steps").is_none(), "{doc}");
+    assert!(f.tests.equips().is_empty(), "nothing is equipped");
+    assert_eq!(f.world.fetches(), fetches, "nothing is fetched");
+}
+
 /// A branch it cannot read is refused with no steps, nothing
 /// asked, exiting 2.
 #[test]

@@ -26,7 +26,8 @@ pub struct Equip<'a> {
     pub at: Option<String>,
     pub json: bool,
     pub host: &'a dyn Host,
-    /// Where each branch lives, to say so when it cannot be read.
+    /// Where each branch lives: the remote whose copy it is read from, and
+    /// what to say when it cannot be read.
     pub pushers: &'a dyn Pushers,
 }
 
@@ -58,7 +59,7 @@ impl Equip<'_> {
             Err(EquipRefusal::NoBranch) => {
                 return refuse(
                     out,
-                    &crate::no_branch(&self.branch, self.pushers)?,
+                    &crate::exec::not_held(self.host, self.pushers, &self.branch)?,
                     &overview,
                 );
             }
