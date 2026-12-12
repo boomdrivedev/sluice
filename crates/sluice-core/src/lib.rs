@@ -6,6 +6,7 @@
 //! (`each-seam-is-bound-by-naming-one-profile`), names no tool, and holds
 //! nothing between steps outside the records.
 
+pub mod approvals;
 pub mod branches;
 pub mod deliveries;
 pub mod equip;

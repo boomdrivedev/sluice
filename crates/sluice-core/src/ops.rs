@@ -322,6 +322,8 @@ struct Queued {
     state: State,
     priority: i64,
     after: Vec<u64>,
+    /// The drive its submit named, where its head's approvals are read.
+    drive: Option<String>,
 }
 
 /// A combination formed on the branch, as a forecast takes it.
@@ -341,6 +343,7 @@ impl Queued {
             state: s.state,
             priority: s.priority,
             after: s.after.clone(),
+            drive: s.drive.clone(),
         }
     }
 }
@@ -1034,7 +1037,13 @@ impl Sluice<'_> {
         if self.rules_at(&view.branch, &queue.tip)?.is_none() {
             return Ok(Some(Err(SubmitRefusal::NotManaged)));
         }
-        Ok(Some(Ok(self.forecast_on(&queue, head, own, after)?)))
+        Ok(Some(Ok(self.forecast_on(
+            &view.branch,
+            &queue,
+            head,
+            own,
+            after,
+        )?)))
     }
 
     /// Whether this host lacks work a forecast on `queue` may form from:
@@ -1076,7 +1085,7 @@ impl Sluice<'_> {
             self.seams.state.fetch_heads(branch)?;
             self.seams.state.fetch_candidates(branch)?;
         }
-        self.forecast_on(&queue, head, own, after)
+        self.forecast_on(branch, &queue, head, own, after)
     }
 
     /// The forecast of `head`, submitted by `own`, on `queue`, read from
@@ -1085,6 +1094,7 @@ impl Sluice<'_> {
     /// (`a-conflict-names-what-is-contested-and-every-entry-it-is-contested-with`).
     fn forecast_on(
         &self,
+        branch: &str,
         queue: &Queue,
         head: &Rev,
         own: &str,
@@ -1116,7 +1126,29 @@ impl Sluice<'_> {
             .filter(|c| c.on == tip && c.state.pins())
             .map(|c| c.submissions.clone())
             .collect();
-        let ord = order::order(&entries, &queue.landed, &pinned, &BTreeSet::new());
+        // A manual branch's submissions whose head no approval the gate
+        // counts names wait out of the chain, ahead of nothing; where the
+        // approvals cannot be read, each one waits, as the round holds them
+        // (design.md D3, D4).
+        let awaiting = match self.rules_at(branch, &tip)? {
+            None => BTreeSet::new(),
+            Some(rules) => {
+                let queued = || {
+                    queue
+                        .subs
+                        .iter()
+                        .map(|(id, s)| (*id, &s.head, s.drive.as_deref(), s.state))
+                };
+                crate::approvals::awaiting_of(&rules, queued(), self.seams.approvals)
+                    .unwrap_or_else(|_| {
+                        queued()
+                            .filter(|q| crate::approvals::before_the_gate(q.3))
+                            .map(|q| q.0)
+                            .collect()
+                    })
+            }
+        };
+        let ord = order::order(&entries, &queue.landed, &pinned, &awaiting);
         // Its `after` entries are ahead of it, waiting or not.
         let mut ahead_ids: Vec<u64> = ord.chain.into_iter().filter(|i| *i != PROBE).collect();
         for a in after {
