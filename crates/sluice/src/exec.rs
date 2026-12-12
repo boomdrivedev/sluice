@@ -500,8 +500,8 @@ impl Exec<'_> {
         // Told before it runs whether its head would form if submitted now.
         // It decides nothing
         // (`a-forecast-forms-what-a-submit-would-and-changes-nothing`), so
-        // one that cannot be formed is passed over, and the run goes on
-        // either way.
+        // one that cannot be formed, as on work this host lacks, which it
+        // does not fetch, is passed over, and the run goes on either way.
         let forecast = s.session_forecast(&plan, &session).ok().flatten();
         if let Some(f) = &forecast {
             if matches!(f.forecast, Forecast::Conflict { .. }) {

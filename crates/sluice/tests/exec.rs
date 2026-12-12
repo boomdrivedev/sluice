@@ -192,6 +192,69 @@ fn exec_reads_the_branch_and_its_gate_as_last_fetched() {
     assert_eq!(f.world.fetches(), fetches, "nothing is fetched");
 }
 
+/// `sluice-host-alone-fetches-and-only-when-an-act-asks@34b95f7bcec1`,
+/// item 2: exec's forecast forms on the submissions as this host last
+/// fetched them, and fetches nothing. Where this host lacks a queued
+/// submission's head, as another host's would be lacked, it forms none:
+/// `forecast` is `null`, and the checks run. Where it holds it, a conflict
+/// with it is said first.
+#[test]
+fn exec_forms_no_forecast_on_work_this_host_lacks() {
+    let (f, _) = on_origin();
+    let host = support::FakeHost::new(f.world.clone(), 0);
+    let theirs = f
+        .world
+        .work(&f.world.tip("main"), &[("a/lib", Some("theirs"))]);
+    f.world.session("unit/b", "agent-b", &theirs);
+    let cli = Cli::try_parse_from([
+        "sluice",
+        "submit",
+        "main",
+        "--worktree",
+        "unit/b",
+        "--no-wait",
+    ])
+    .unwrap();
+    let mut out = Vec::new();
+    let code = run(
+        cli,
+        f.seams(),
+        &host,
+        &host,
+        &(),
+        &f.clock,
+        &rounds(),
+        &mut out,
+    )
+    .unwrap();
+    assert_eq!(code, LANDED, "{}", String::from_utf8_lossy(&out));
+
+    f.world.lack(&theirs, true);
+    let fetched = (f.world.fetches(), f.world.state_fetches());
+    let (code, out) = exec_on(&f, &host, &rounds(), "main", &["--json"]);
+    assert_eq!(code, LANDED, "{out}");
+    assert_eq!(json(&out)["forecast"], serde_json::Value::Null, "{out}");
+    assert_eq!(f.world.requests().len(), 1, "the checks ran");
+    assert_eq!(
+        (f.world.fetches(), f.world.state_fetches()),
+        fetched,
+        "nothing is fetched"
+    );
+
+    f.world.lack(&theirs, false);
+    let (code, out) = exec_on(&f, &host, &rounds(), "main", &[]);
+    assert_eq!(code, LANDED, "{out}");
+    assert!(
+        out.contains("would conflict: a/lib with #1 (agent-b, unit/b)\n"),
+        "{out}"
+    );
+    assert_eq!(
+        (f.world.fetches(), f.world.state_fetches()),
+        fetched,
+        "nothing is fetched"
+    );
+}
+
 /// The tests are refused, and a command runs
 /// (`a-run-that-needs-an-engine-goes-only-to-a-host-with-one`): on a host
 /// whose container engine does not answer, the tests of a branch that asks

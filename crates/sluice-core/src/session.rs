@@ -201,10 +201,14 @@ impl Sluice<'_> {
     }
 
     /// What the session's head would meet were it submitted now, on the
-    /// branch's revision the plan read. A session's run is told it before
-    /// it runs; it refuses nothing and is never recorded or read as a
-    /// verdict (`a-forecast-forms-what-a-submit-would-and-changes-nothing`).
-    /// `None` for a place on no branch, which cannot submit.
+    /// branch's revision the plan read, from the submissions and
+    /// combinations as this host last fetched them, with nothing fetched
+    /// (`sluice-host-alone-fetches-and-only-when-an-act-asks@34b95f7bcec1`,
+    /// item 2): where this host lacks one, it is [`crate::Unheld::Work`].
+    /// A session's run is told it before it runs; it refuses nothing and is
+    /// never recorded or read as a verdict
+    /// (`a-forecast-forms-what-a-submit-would-and-changes-nothing`). `None`
+    /// for a place on no branch, which cannot submit.
     pub fn session_forecast(
         &self,
         plan: &SessionPlan,
@@ -219,6 +223,7 @@ impl Sluice<'_> {
             &plan.branch,
             plan.base.clone(),
             &[],
+            false,
         )?))
     }
 
