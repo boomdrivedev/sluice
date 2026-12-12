@@ -1836,7 +1836,7 @@ mod tests {
         let text = Settings::from([("cold".to_string(), Setting::Text("#bench".into()))]);
         assert_eq!(
             cold_tests(&text).unwrap_err().to_string(),
-            "[tests] cold must be a list of tests, named as required names them"
+            "[tests] cold must be a list of tests, named as require names them"
         );
     }
 

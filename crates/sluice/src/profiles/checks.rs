@@ -725,12 +725,12 @@ fn regex_escape(s: &str) -> String {
 }
 
 /// `[tests] cold`: the tests a run holding any of is given no cache, named
-/// as the gate's `required` names them, a target or a `#tag`.
+/// as the gate's `require` names them, a target or a `#tag`.
 pub fn cold_tests(tests: &Settings) -> Result<Vec<String>> {
     match tests.get("cold") {
         None => Ok(Vec::new()),
         Some(Setting::List(xs)) => Ok(xs.clone()),
-        Some(_) => bail!("[tests] cold must be a list of tests, named as required names them"),
+        Some(_) => bail!("[tests] cold must be a list of tests, named as require names them"),
     }
 }
 

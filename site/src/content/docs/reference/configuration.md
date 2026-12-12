@@ -22,7 +22,7 @@ network = "localhost"
 subject = "chore(land): #{id} {from}"
 
 [branches."feature/*"]
-required = ["#suite"]
+require = ["#suite"]
 parallel = 4
 batch = false
 flaky = "fail"
@@ -30,7 +30,7 @@ timeout = "20m"
 trust = ["open", "sandbox", "container"]
 
 [branches.main]
-required = ["#suite", "#live"]
+require = ["#suite", "#live"]
 parallel = 2
 batch = true
 hold = "5m"
@@ -47,11 +47,11 @@ trust = ["confined", "sandbox"]
 | `release` | a command | The release command: what removes what the tests handed to another process to keep, a container above all. It runs once a checkout is released, under the same executor, toolchain and environment as the tests, ports included. It runs for a worktree too when `sluice release` runs in it, whether or not sluice holds anything for it. In a worktree sluice holds nothing for, the default branch's command runs, with no ports. One that fails holds the checkout; see [`release_retries`](#release_retries). A list, the command first, or a string run by `sh -c`. |
 | `toolchain` | a command | Prints the shell the tests run in, e.g. `["devenv", "print-dev-env"]`. It is the first step of [equipping](#equipping-a-checkout) the checkout: it runs there, outside the sandbox, and every later step and the tests run inside it with what it printed. sluice reads nothing from it. A toolchain that fails runs nothing: no result is recorded, the checkout is released, and the combination is tested again, blaming nobody. After three runs in a row whose tests could not run, the combination is not passed, and each test is named with the toolchain's exit and what it printed. |
 | `not_run` | an exit or a list of them | Exits by which a test says it could not run here, e.g. `[77]`. A test that exits with one has no result. Unset, every exit but `0` is a fail. A test that needs a container engine, a database or a stack starts it, waits for it within the branch's [`timeout`](#timeout), and exits with one of these when it could not set up. |
-| `cold` | a list of tests | Tests that run with none of the host's [caches](#caches), e.g. `["#bench"]` for timings a warm cache would skew. Each is named as `required` names it: a moon target or a `#tag`, or the command with `runner = "command"`. A run that holds one gets no cache directory, no cache socket and none of the caches' variables, and its other tests lose only speed. |
+| `cold` | a list of tests | Tests that run with none of the host's [caches](#caches), e.g. `["#bench"]` for timings a warm cache would skew. Each is named as `require` names it: a moon target or a `#tag`, or the command with `runner = "command"`. A run that holds one gets no cache directory, no cache socket and none of the caches' variables, and its other tests lose only speed. |
 
 Nothing in `[tests]` chooses what runs on a branch. With
 `runner = "command"`, its command runs on every gated branch; with
-`runner = "moon"`, each branch's [`required`](#required) names the tasks
+`runner = "moon"`, each branch's [`require`](#require) names the tasks
 that must pass there.
 
 ### Equipping a checkout
@@ -74,8 +74,8 @@ worktree sluice did not make.
 With `runner = "moon"`, sluice runs moon in its CI mode, as `moon ci`
 does, with three differences:
 
-- **The targets.** sluice runs the branch's `required` tasks that the
-  combination affects, with everything that depends on them, where
+- **The targets.** sluice runs the tasks the branch's `require` names
+  that the combination affects, with everything that depends on them, where
   `moon ci` runs every affected task.
 - **Base and head.** sluice sets `MOON_BASE` and `MOON_HEAD` to the
   branch's tested revision and the combination, so moon never has to
@@ -362,18 +362,24 @@ runners = { linux-x64 = "sluice-run-linux-x64" }
 One table per pattern of branch names. Every branch that matches one is
 protected: only sluice moves it.
 
-### `required`
+### `require`
 
 The moon targets that must pass for a submission to land on this branch,
 run only where the combination affects them. A repository that tags
 every test `suite` requires `#suite`; a slower tag such as `#live` can be
 required on `main` and not on feature branches. With `runner = "command"` the
-command is the only test and `required` is left out.
+command is the only test and `require` is left out.
 
-With `runner = "moon"`, a branch with no `required`, or one whose tags no
+With `runner = "moon"`, a branch with no `require`, or one whose tags no
 task carries, runs no tests: every submission to it lands untested. The
 [Claude Code plugin](/sluice/guides/claude-code/)'s setup skill warns of
 such a branch when it reads the policy back.
+
+`required` is the old word for `require`. A table that still writes
+`required` is read as if it wrote `require`, and `sluice status` warns
+that the table spells its required checks `required`. Rename the key to
+clear the warning. A table that writes both is refused, naming the table
+and both keys.
 
 ### `parallel`
 
@@ -572,7 +578,7 @@ log_lines = 40               # post the end of a failed test's output
 
 The conditions are read from the branch itself, so a pull request that
 changes `.config/sluice.toml` can't loosen its own. They decide when
-sluice takes a pull request, never what it tests: that is `required`.
+sluice takes a pull request, never what it tests: that is `require`.
 The table needs `remote`, and sluice refuses a policy that has it
 without one. It needs
 [`[signers]`](#signersname-who-may-sign-results) too: then the branch's
