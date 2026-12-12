@@ -1776,7 +1776,7 @@ pub fn a_branch_is_held_as_the_host_last_read_it(h: &impl Rig) {
     assert_eq!(b.held(BRANCH).unwrap(), Some(moved));
 }
 
-/// A branch's records as the host holds them after a tick's ask are the
+/// A branch's records as the host holds them after an ask are the
 /// records a read reads, before and after a round writes them.
 pub fn records_held_after_a_refresh_are_the_records_read(h: &impl Rig) {
     h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);

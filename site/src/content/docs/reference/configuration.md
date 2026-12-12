@@ -526,8 +526,9 @@ counts the runs this costs.
 
 ### `remote`
 
-The git remote the branch lives on, such as `"origin"`. Every round
-fetches the branch from it and tests on what the remote holds. A
+The git remote the branch lives on, such as `"origin"`. A round that
+forms a combination or lands one fetches the branch from it first, and
+tests on what the remote holds. A
 landing is a push that the remote takes only if its branch has not moved
 since the combination was formed. The local branch is then moved to
 match. A push the remote refuses because someone else pushed is

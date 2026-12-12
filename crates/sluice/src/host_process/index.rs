@@ -150,21 +150,20 @@ pub fn has_sluice(repository: &Path, programs: &crate::programs::Programs) -> Re
 }
 
 /// Whether the repository at the common git directory `repository` has
-/// work in play, read as an idle tick reads it: where it `asks`, each
-/// remote that keeps branches' records asked once, so work another host
-/// wrote there is found, and otherwise each read as the last ask fetched
-/// it; then its branches' records and its previews, and the cloud's open
-/// asks of its previews that `asked` keeps, with no other process started. Records in the host's own files cost no process at all, and a
-/// remote that refuses leaves its branches read as last fetched. A
-/// repository that is gone has none, and the look says it is gone. The ask
-/// is a round's, which passes a spent allowance by rather than waiting
-/// it out.
+/// work in play, read as an idle tick reads it: each remote that keeps
+/// branches' records read as the last ask of it fetched them, asking none
+/// (`a-remote-is-asked-once-a-tick-and-an-idle-one-once-a-minute@9a7d29380509`);
+/// then its branches' records and its previews, and the cloud's open asks
+/// of its previews that `asked` keeps, with no process started. A
+/// repository that is gone has none, and the look says it is gone. A
+/// branch whose one work is a landing the forge refused has its round,
+/// which asks the remote as it pushes the landing again, at most once a
+/// minute, the pace of the look.
 pub fn in_play(
     repository: &Path,
     instance: crate::instance::Instance,
     tokens: &crate::profiles::Tokens,
     stores: &std::sync::Arc<crate::profiles::Stores>,
-    asks: bool,
     programs: &crate::programs::Programs,
     asked: Option<&super::asks::Asks>,
 ) -> Result<super::tasks::Looked> {
@@ -183,19 +182,7 @@ pub fn in_play(
         Some(stores),
         programs,
     )?;
-    // A refusal leaves the branches as last fetched, as a pass's ask does,
-    // and is the reading's words. A look that asks nothing reads
-    // every remote as the last ask fetched it, and lists no branch by
-    // asking it.
-    let refused = match asks {
-        true => sluice_seams::State::refresh(&bound.state)
-            .err()
-            .map(|e| format!("{e:#}")),
-        false => {
-            sluice_seams::State::hold(&bound.state);
-            None
-        }
-    };
+    sluice_seams::State::hold(&bound.state);
     let s = sluice_core::Sluice::new(bound.seams(), &sluice_core::SystemClock);
     // The reading reads each pull request this host follows into a branch
     // it does not keep, as each falls due at the host's one bound, so a
@@ -211,18 +198,19 @@ pub fn in_play(
             );
         }
     }
-    // A held landing is pushed again at the look that asks the remote, once
-    // a minute (`rounds-alone-push-a-held-landing-once-a-minute-at-most`).
-    if asks && super::pass::held(&s) {
+    // A held landing is pushed again at the look, once a minute at most
+    // (`rounds-alone-push-a-held-landing-once-a-minute-at-most`).
+    if super::pass::held(&s) {
         let s = sluice_core::Sluice::new(bound.seams(), &sluice_core::SystemClock)
             .as_peer(crate::exec::Host::peer(&bound));
         super::pass::push_held(&s);
     }
+    let stale = bound.state.stale_all();
     Ok(super::tasks::Looked {
         in_play: super::pass::in_play(&s, asked.map(|asked| (asked, repository))),
         held: super::pass::held(&s),
-        refused,
-        stale: bound.state.stale_all(),
+        refused: stale.values().next().map(ToString::to_string),
+        stale,
         gone: false,
     })
 }

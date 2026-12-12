@@ -1,0 +1,363 @@
+//! The host's one fetcher of each repository's remote
+//! (`sluice-host-alone-fetches-and-only-when-an-act-asks@6356e2d574f7`,
+//! `a-remote-is-asked-once-a-tick-and-an-idle-one-once-a-minute@9a7d29380509`).
+//!
+//! sluice asks a remote only for an act that needs the remote's state: a
+//! round that forms a combination or lands one, a submit, or a refresh a
+//! person or an agent asks for. Each ask goes to the repository's
+//! [`Fetcher`], one for each repository and remote in the process, which
+//! makes one call for all of them:
+//!
+//! - an ask while a call is under way joins it, and gets its answer;
+//! - an ask within one floor of the last call's start, [`FLOOR`], gets that
+//!   call's answer, so a burst of acts makes one call;
+//! - after a refused call, an ask within the wait gets that refusal, and
+//!   no call is made: the wait is one floor, doubled at each further
+//!   refusal in a row, to [`LONGEST_WAIT`] at most; an answered call sets
+//!   it back to the floor.
+//!
+//! Every other read reads the repository as the last call left it. The
+//! clock is tokio's, so a test that pauses tokio's clock and moves it
+//! moves the floor and the waits.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Condvar, LazyLock, Mutex};
+use std::time::Duration;
+
+use anyhow::{anyhow, Result};
+use sluice_seams::{read_refused, ReadRefused};
+use tokio::time::Instant;
+
+use crate::Locked as _;
+
+/// The floor: an ask within it of the last call's start joins that call
+/// (`a-host-fetches-only-for-an-act-even-under-load@c0d95988d7a2`).
+pub const FLOOR: Duration = Duration::from_secs(10);
+
+/// The longest a repository's remote goes unasked after refusals in a row.
+pub const LONGEST_WAIT: Duration = Duration::from_secs(60);
+
+/// How often, at most, an ask reads the remote's HEAD for a repository
+/// whose `refs/remotes/<remote>/HEAD` is unset.
+pub const HEAD_EVERY: Duration = Duration::from_secs(60 * 60);
+
+/// Every repository's fetcher in this process, by its common git directory
+/// and its remote's name.
+static FETCHERS: LazyLock<Mutex<BTreeMap<(PathBuf, String), Arc<Fetcher>>>> =
+    LazyLock::new(Mutex::default);
+
+/// The fetcher of `remote` of the repository whose common git directory is
+/// `common`, made at its first ask in this process.
+pub(crate) fn of(common: &Path, remote: &str) -> Arc<Fetcher> {
+    FETCHERS
+        .locked()
+        .entry((common.to_path_buf(), remote.to_string()))
+        .or_insert_with(|| Arc::new(Fetcher::new(FLOOR)))
+        .clone()
+}
+
+/// Move tokio's paused clock past the floor, from a test's core call on
+/// the kit's pool for blocking work, so the next ask makes a call.
+#[cfg(test)]
+pub(crate) fn floor_passes() {
+    tokio::runtime::Handle::current().block_on(tokio::time::advance(FLOOR));
+}
+
+/// One repository's asks of one remote, made one call at a time, within
+/// the floor and the wait after refusals.
+pub(crate) struct Fetcher {
+    floor: Duration,
+    calls: Mutex<Calls>,
+    ended: Condvar,
+    /// When an ask last read the remote's HEAD.
+    head_read: Mutex<Option<Instant>>,
+}
+
+/// What a fetcher knows of its calls.
+#[derive(Default)]
+struct Calls {
+    /// A call is under way.
+    flying: bool,
+    /// How many calls ended, so an ask that joined one knows its end.
+    made: u64,
+    /// The last call's start, and its refusal where the remote refused it.
+    last: Option<Last>,
+    /// The calls refused in a row, up to the last.
+    refused: u32,
+}
+
+/// A call that ended: when it began, and how it was refused, if it was.
+#[derive(Clone)]
+struct Last {
+    began: Instant,
+    refused: Option<Refusal>,
+}
+
+/// How a call was refused: the remote's refusal, or a failure of sluice's
+/// own in its words.
+#[derive(Clone)]
+enum Refusal {
+    Read(ReadRefused),
+    Other(String),
+}
+
+impl Last {
+    /// Its answer to an ask that joins it.
+    fn answer(&self) -> Result<()> {
+        match &self.refused {
+            None => Ok(()),
+            Some(Refusal::Read(r)) => Err(r.clone().into()),
+            Some(Refusal::Other(words)) => Err(anyhow!("{words}")),
+        }
+    }
+}
+
+impl Fetcher {
+    fn new(floor: Duration) -> Fetcher {
+        Fetcher {
+            floor,
+            calls: Mutex::default(),
+            ended: Condvar::new(),
+            head_read: Mutex::default(),
+        }
+    }
+
+    /// Whether an ask may read the remote's HEAD now: none read it within
+    /// [`HEAD_EVERY`]. Where it may, the read is marked now.
+    pub(crate) fn head_due(&self) -> bool {
+        let mut read = self.head_read.locked();
+        let now = Instant::now();
+        if read.is_some_and(|at| now.saturating_duration_since(at) < HEAD_EVERY) {
+            return false;
+        }
+        *read = Some(now);
+        true
+    }
+
+    /// An act's ask: `call` made where no call is under way, none began
+    /// within the floor and no refusal's wait stands; otherwise the answer
+    /// of the call that is under way, or of the last.
+    pub(crate) fn ask(&self, call: impl FnOnce() -> Result<()>) -> Result<()> {
+        let mut calls = self.calls.locked();
+        if calls.flying {
+            let joined = calls.made;
+            while calls.made == joined {
+                calls = self
+                    .ended
+                    .wait(calls)
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+            }
+            return calls.last.as_ref().map_or(Ok(()), Last::answer);
+        }
+        if let Some(last) = &calls.last {
+            let wait = match last.refused {
+                None => self.floor,
+                Some(_) => self.wait(calls.refused),
+            };
+            if Instant::now().saturating_duration_since(last.began) < wait {
+                return last.answer();
+            }
+        }
+        calls.flying = true;
+        drop(calls);
+        let mut flight = Flight {
+            fetcher: self,
+            began: Instant::now(),
+            refused: Some(Refusal::Other("the fetch ended before it answered".into())),
+        };
+        let ran = call();
+        flight.refused = ran.as_ref().err().map(|e| match read_refused(e) {
+            Some(r) => Refusal::Read(r.clone()),
+            None => Refusal::Other(format!("{e:#}")),
+        });
+        drop(flight);
+        ran
+    }
+
+    /// The refusal that stands: the last call's, where the remote refused
+    /// it.
+    pub(crate) fn refusal(&self) -> Option<ReadRefused> {
+        let calls = self.calls.locked();
+        match calls.last.as_ref()?.refused.as_ref()? {
+            Refusal::Read(r) => Some(r.clone()),
+            Refusal::Other(_) => None,
+        }
+    }
+
+    /// How long the remote goes unasked after `refused` calls refused in
+    /// a row: one floor after the first, doubled at each further one, to
+    /// [`LONGEST_WAIT`] at most.
+    fn wait(&self, refused: u32) -> Duration {
+        let doubled = 2u32.saturating_pow(refused.saturating_sub(1));
+        self.floor.saturating_mul(doubled).min(LONGEST_WAIT)
+    }
+}
+
+/// A call under way: when it ends, even by a panic, the fetcher knows
+/// how, and each ask that joined it is answered.
+struct Flight<'a> {
+    fetcher: &'a Fetcher,
+    began: Instant,
+    refused: Option<Refusal>,
+}
+
+impl Drop for Flight<'_> {
+    fn drop(&mut self) {
+        let mut calls = self.fetcher.calls.locked();
+        calls.flying = false;
+        calls.made += 1;
+        calls.refused = match self.refused {
+            Some(_) => calls.refused.saturating_add(1),
+            None => 0,
+        };
+        calls.last = Some(Last {
+            began: self.began,
+            refused: self.refused.take(),
+        });
+        drop(calls);
+        self.fetcher.ended.notify_all();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    fn refused() -> anyhow::Error {
+        ReadRefused {
+            remote: "origin".into(),
+            asked: "refs/heads/*".into(),
+            said: "fatal: unable to access".into(),
+            note: None,
+        }
+        .into()
+    }
+
+    /// `a-host-fetches-only-for-an-act-even-under-load@c0d95988d7a2`: 20
+    /// acts within one floor make one call, and acts one floor apart make
+    /// one call each.
+    #[test]
+    fn acts_within_a_floor_make_one_call() {
+        weir_resident::kit::run(crate::kit_setup(), |_kit| async move {
+            let f = Fetcher::new(FLOOR);
+            let made = AtomicUsize::new(0);
+            let call = || {
+                made.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            };
+            for _ in 0..20 {
+                f.ask(call).unwrap();
+                tokio::time::advance(FLOOR / 40).await;
+            }
+            assert_eq!(made.load(Ordering::SeqCst), 1, "20 acts within a floor");
+            for n in 2..=4 {
+                tokio::time::advance(FLOOR).await;
+                f.ask(call).unwrap();
+                assert_eq!(made.load(Ordering::SeqCst), n, "acts a floor apart");
+            }
+        });
+    }
+
+    /// After refused calls in a row, the next call waits one floor, then
+    /// two, then four, to a minute at most; each ask in the wait gets the
+    /// refusal, and an answered call sets the wait back to the floor.
+    #[test]
+    fn refusals_in_a_row_double_the_wait_to_a_minute() {
+        weir_resident::kit::run(crate::kit_setup(), |_kit| async move {
+            let f = Fetcher::new(FLOOR);
+            let made = AtomicUsize::new(0);
+            let refusing = || {
+                made.fetch_add(1, Ordering::SeqCst);
+                Err(refused())
+            };
+            let second = Duration::from_secs(1);
+            assert!(f.ask(refusing).is_err());
+            for (n, floors) in [(2, 1), (3, 2), (4, 4), (5, 6), (6, 6)] {
+                tokio::time::advance(FLOOR * floors - second).await;
+                let held = f.ask(refusing).unwrap_err();
+                assert!(read_refused(&held).is_some(), "{held:#}");
+                assert_eq!(made.load(Ordering::SeqCst), n - 1, "waiting {floors}");
+                tokio::time::advance(second).await;
+                assert!(f.ask(refusing).is_err());
+                assert_eq!(made.load(Ordering::SeqCst), n, "after {floors}");
+            }
+            assert!(f.refusal().is_some());
+            tokio::time::advance(LONGEST_WAIT).await;
+            f.ask(|| Ok(())).unwrap();
+            assert!(f.refusal().is_none());
+            tokio::time::advance(FLOOR).await;
+            assert!(f.ask(refusing).is_err());
+            let calls = made.load(Ordering::SeqCst);
+            tokio::time::advance(FLOOR).await;
+            assert!(f.ask(refusing).is_err());
+            assert_eq!(made.load(Ordering::SeqCst), calls + 1, "one floor again");
+        });
+    }
+
+    /// An ask while a call is under way joins it, and gets its answer.
+    #[test]
+    fn an_ask_in_flight_joins_the_call() {
+        let f = Arc::new(Fetcher::new(FLOOR));
+        let made = Arc::new(AtomicUsize::new(0));
+        let (started, wait) = std::sync::mpsc::channel();
+        let (go, release) = std::sync::mpsc::channel::<()>();
+        let first = {
+            let (f, made) = (f.clone(), made.clone());
+            std::thread::spawn(move || {
+                f.ask(|| {
+                    made.fetch_add(1, Ordering::SeqCst);
+                    started.send(()).unwrap();
+                    release.recv().unwrap();
+                    Err(refused())
+                })
+            })
+        };
+        wait.recv().unwrap();
+        let joined = {
+            let (f, made) = (f.clone(), made.clone());
+            std::thread::spawn(move || {
+                f.ask(|| {
+                    made.fetch_add(1, Ordering::SeqCst);
+                    Ok(())
+                })
+            })
+        };
+        std::thread::sleep(Duration::from_millis(50));
+        go.send(()).unwrap();
+        assert!(first.join().unwrap().is_err());
+        assert!(joined.join().unwrap().is_err(), "the joined ask's answer");
+        assert_eq!(made.load(Ordering::SeqCst), 1);
+    }
+
+    /// A call that panics ends its flight: the next ask after the wait
+    /// calls again.
+    #[test]
+    fn a_call_that_panics_ends_its_flight() {
+        weir_resident::kit::run(crate::kit_setup(), |_kit| async move {
+            let f = Fetcher::new(FLOOR);
+            let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                f.ask(|| panic!("a fetch that panics"))
+            }));
+            assert!(panicked.is_err());
+            tokio::time::advance(FLOOR).await;
+            let made = AtomicUsize::new(0);
+            f.ask(|| {
+                made.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!(made.load(Ordering::SeqCst), 1);
+        });
+    }
+
+    /// One fetcher for each repository and remote.
+    #[test]
+    fn one_fetcher_for_each_repository_and_remote() {
+        let a = of(Path::new("/r/a.git"), "origin");
+        assert!(Arc::ptr_eq(&a, &of(Path::new("/r/a.git"), "origin")));
+        assert!(!Arc::ptr_eq(&a, &of(Path::new("/r/a.git"), "upstream")));
+        assert!(!Arc::ptr_eq(&a, &of(Path::new("/r/b.git"), "origin")));
+    }
+}

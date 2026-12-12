@@ -14,6 +14,14 @@
 //! refs/sluice/logs/<branch>/<cand>   a failed candidate's task outputs
 //! ```
 //!
+//! Every read reads these refs as the last ask of the remote fetched them,
+//! into `refs/sluice-fetched/<remote>/`, or as this host last wrote them,
+//! and fetches nothing: only an act asks the remote, through the
+//! repository's one fetcher ([`PushedRefs::ask`];
+//! `sluice-host-alone-fetches-and-only-when-an-act-asks@6356e2d574f7`). A
+//! write leased on a ref the remote moved since fetches that ref again, as
+//! a part of the write.
+//!
 //! What a host keeps of its own, its runs' tasks and the logs it read, is in
 //! `<common>/sluice-remote/<remote>/`, a `local files` of its own. A replay
 //! is recorded there too: it is no one's observation
@@ -44,11 +52,6 @@ use crate::signing::dsse::Envelope;
 use crate::signing::ssh;
 use crate::signing::statement::{Claims, Held, Run, RunResult, Statement};
 use crate::Locked as _;
-
-/// Every head submitted to the remote, by its revision, so every host that
-/// may act on it can fetch it
-/// (`a-head-and-a-candidate-are-fetchable-by-every-host-that-can-act-on-them`).
-const HEADS: &str = "refs/sluice/heads/*";
 
 /// The file of a branch's state commit holding its version.
 const VERSION: &str = "version";
@@ -162,65 +165,14 @@ pub struct RemoteRefs {
     locks: Arc<LocalFiles>,
     signing: Option<Signing>,
     read: Mutex<BTreeMap<String, Read>>,
-    /// The branches whose last read could not reach the remote, and why.
-    stale: Mutex<BTreeMap<String, ReadRefused>>,
     /// Statements already verified, by their blob, the signer they were
     /// read for and the digest of the key they were verified with, so a
     /// round verifies only what it has not seen and a statement verified
     /// with one branch's key is never read as verified with another's.
     verified: Mutex<BTreeMap<(String, String, String), Option<Vec<ResultLine>>>>,
-    /// A tick's ask fetched the hosts' signs of life since [`State::beats`]
-    /// last answered: the next answers from it.
-    asked: std::sync::atomic::AtomicBool,
-    /// Every answer reads what the host process's last ask fetched, and
-    /// none fetches ([`RemoteRefs::hold`]).
-    held: std::sync::atomic::AtomicBool,
-    /// The branches whose lock this binding holds, each with whether its
-    /// state was fetched, or written, since the lock was taken: a round
-    /// fetches a branch's state once and reads what it fetched or wrote
-    /// from then on, since each write is a push leased on the commit it
-    /// read (`a-records-write-is-all-or-nothing-from-the-version-it-read`).
-    /// A refused write, and the lock's end, fetch again.
-    rounds: Rounds,
     /// Held while this host's sign of life is written, so a round's and the
     /// one `sluice host` shows on its own clock never push its ref at once.
     beating: Mutex<()>,
-}
-
-/// The branches whose lock a binding holds, each with the remotes whose
-/// copy of its state was fetched or written since ([`RemoteRefs::rounds`]).
-pub(crate) type Rounds = Arc<Mutex<BTreeMap<String, BTreeSet<String>>>>;
-
-/// `lock`, a branch's lock taken for a round: `rounds` knows the branch
-/// is locked, its state not yet fetched, while the lock lives, and
-/// forgets it when it ends.
-pub(crate) fn round<'a>(
-    rounds: &Rounds,
-    branch: &str,
-    lock: Box<dyn Guard + 'a>,
-) -> Box<dyn Guard + 'a> {
-    rounds.locked().insert(branch.to_string(), BTreeSet::new());
-    Box::new(RoundGuard {
-        _lock: lock,
-        rounds: rounds.clone(),
-        branch: branch.to_string(),
-    })
-}
-
-/// A branch's lock, held by a round: [`RemoteRefs::rounds`] knows the
-/// branch is locked while it lives, and forgets it when it ends.
-struct RoundGuard<'a> {
-    _lock: Box<dyn Guard + 'a>,
-    rounds: Rounds,
-    branch: String,
-}
-
-impl Guard for RoundGuard<'_> {}
-
-impl Drop for RoundGuard<'_> {
-    fn drop(&mut self) {
-        self.rounds.locked().remove(&self.branch);
-    }
 }
 
 impl RemoteRefs {
@@ -236,41 +188,9 @@ impl RemoteRefs {
             locks,
             signing,
             read: Mutex::default(),
-            stale: Mutex::default(),
             verified: Mutex::default(),
-            asked: std::sync::atomic::AtomicBool::new(false),
-            held: std::sync::atomic::AtomicBool::new(false),
-            rounds: Arc::default(),
             beating: Mutex::default(),
         }
-    }
-
-    /// The same profile, knowing the rounds of the binding that holds the
-    /// branches' locks, as [`RemoteRefs::sharing_locks`] shares the locks.
-    pub(crate) fn sharing_rounds(self, rounds: Rounds) -> Self {
-        RemoteRefs { rounds, ..self }
-    }
-
-    /// Whether `branch`'s state on this remote is fetched in the round
-    /// that holds its lock, or `known` sets it so.
-    fn fresh(&self, branch: &str, known: Option<bool>) -> bool {
-        let mut rounds = self.rounds.locked();
-        let remote = self.remote();
-        match (rounds.get_mut(branch), known) {
-            (Some(fresh), Some(true)) => fresh.insert(remote.to_string()) || true,
-            (Some(fresh), Some(false)) => {
-                fresh.remove(remote);
-                false
-            }
-            (Some(fresh), None) => fresh.contains(remote),
-            (None, _) => false,
-        }
-    }
-
-    /// From now on the hosts' signs of life are read as the host process's
-    /// last ask fetched them, with no fetch: a one-shot read's.
-    pub fn hold(&self) {
-        self.held.store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
     /// The same profile, its branches locked through `locks`, the lock the
@@ -280,31 +200,39 @@ impl RemoteRefs {
         RemoteRefs { locks, ..self }
     }
 
-    /// A tick's ask of the remote was made: `refused` when it was refused.
-    /// Every branch on it, as fetched, is read as last fetched with the
-    /// refusal as its stale read, or as fetched now with none, and the next
-    /// [`State::beats`] answers from what was fetched.
-    pub fn asked(&self, refused: Option<&ReadRefused>) -> Result<()> {
-        self.asked.store(true, std::sync::atomic::Ordering::SeqCst);
-        let fetched = fetched_branches(&self.pushed)?;
-        let mut stale = self.stale.locked();
-        for (branch, _) in fetched {
-            match refused {
-                Some(r) => stale.insert(branch, r.clone()),
-                None => stale.remove(&branch),
-            };
-        }
-        Ok(())
-    }
-
     pub fn remote(&self) -> &str {
         self.pushed.remote()
     }
 
-    /// Each branch it reads as last fetched, with the refusal, so each read
-    /// it answers says so in the remote's words.
+    /// Each branch it reads as last fetched, with the remote's refusal of
+    /// the last ask, while it stands, so each read it answers says so in
+    /// the remote's words.
     pub fn stale_all(&self) -> BTreeMap<String, ReadRefused> {
-        self.stale.locked().clone()
+        let Some(refused) = self.pushed.refusal() else {
+            return BTreeMap::new();
+        };
+        fetched_branches(&self.pushed)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(branch, _)| (branch, refused.clone()))
+            .collect()
+    }
+
+    /// The tip of `name` that a leased write is made on: as this host last
+    /// fetched or wrote it at the write's first try, and fetched again at
+    /// each try after the remote refused the lease, as a part of the write.
+    fn tip_for_write(&self, name: &str, again: bool) -> Result<Option<String>> {
+        match again {
+            false => Ok(self.pushed.read_ref(&self.fetched(name))?.map(|r| r.0)),
+            true => self.fetch(name),
+        }
+    }
+
+    /// `commit`, which the remote took as `name`, read here as fetched.
+    fn wrote(&self, name: &str, commit: &str) -> Result<()> {
+        self.pushed
+            .local()
+            .write_ref(&self.fetched(name), &Rev(commit.to_string()))
     }
 
     /// Raise the remote's count past `number`, so it gives no number up to
@@ -313,8 +241,8 @@ impl RemoteRefs {
     /// (`a-carried-submission-keeps-its-number-where-the-new-home-holds-none`).
     pub fn raise_ids_past(&self, number: u64) -> Result<()> {
         let name = "refs/sluice/ids";
-        for _ in 0..ADD_TRIES {
-            let tip = self.fetch(name)?;
+        for n in 0..ADD_TRIES {
+            let tip = self.tip_for_write(name, n > 0)?;
             let next: u64 = match &tip {
                 Some(c) => match self.tree(c)?.get("next") {
                     Some((_, b)) => std::str::from_utf8(b)?.trim().parse()?,
@@ -331,7 +259,7 @@ impl RemoteRefs {
             )]);
             let commit = self.commit(&files, None, &format!("next id {}", number + 1))?;
             if self.push_leased(&commit, name, tip.as_deref())? {
-                return Ok(());
+                return self.wrote(name, &commit);
             }
         }
         bail!(
@@ -383,17 +311,6 @@ impl RemoteRefs {
     fn fetched(&self, name: &str) -> String {
         let rest = name.strip_prefix("refs/sluice/").unwrap_or(name);
         format!("refs/sluice-fetched/{}/{rest}", self.remote())
-    }
-
-    /// The refspec that fetches every head submitted to the remote.
-    fn heads_spec(&self) -> String {
-        format!("+{HEADS}:refs/sluice-fetched/{}/heads/*", self.remote())
-    }
-
-    /// The refspec that fetches `branch`'s combinations open to claims.
-    fn combinations_spec(&self, branch: &str) -> String {
-        let remote = self.remote();
-        format!("+refs/sluice/combinations/{branch}/*:refs/sluice-fetched/{remote}/combinations/{branch}/*")
     }
 
     /// Fetch `name` from the remote; `None` when it has none.
@@ -581,8 +498,8 @@ impl RemoteRefs {
         for (path, bytes) in files {
             blobs.insert(path.clone(), self.blob(bytes)?);
         }
-        for _ in 0..ADD_TRIES {
-            let tip = self.fetch(name)?;
+        for n in 0..ADD_TRIES {
+            let tip = self.tip_for_write(name, n > 0)?;
             let mut all: BTreeMap<String, String> = match &tip {
                 Some(c) => self
                     .tree(c)?
@@ -608,41 +525,11 @@ impl RemoteRefs {
         )
     }
 
-    /// Read `branch`'s state from the remote, keeping it for a write; in a
-    /// round that fetched it already, as it fetched or wrote it.
+    /// `branch`'s state as the last ask fetched it, or as this host last
+    /// wrote it, kept for a write: nothing is fetched. A write leased on
+    /// it that the remote refuses fetches it again.
     fn read_remote(&self, branch: &str) -> Result<Read> {
-        if self.fresh(branch, None) {
-            return self.read_fetched(branch);
-        }
-        let name = state_ref(branch)?;
-        // A remote that cannot be reached leaves the state as it was last
-        // fetched, readable, and the read says so
-        // (`each-host-reads-a-shared-branchs-records-while-another-is-unreachable`).
-        let fetched = match self.fetch(&name) {
-            Ok(f) => {
-                self.stale.locked().remove(branch);
-                self.fresh(branch, Some(true));
-                f
-            }
-            Err(e) => {
-                let last = self.pushed.read_ref(&self.fetched(&name))?;
-                let Some(last) = last else { return Err(e) };
-                tracing::warn!(
-                    sluice.branch = branch,
-                    "reading {name} from {} failed, so the state last fetched is read: {e:#}",
-                    self.remote()
-                );
-                let refused = read_refused(&e).cloned().unwrap_or_else(|| ReadRefused {
-                    remote: self.remote().into(),
-                    asked: name.clone(),
-                    said: format!("{e:#}"),
-                    note: None,
-                });
-                self.stale.locked().insert(branch.into(), refused);
-                Some(last.0)
-            }
-        };
-        self.state_at(branch, &name, fetched)
+        self.read_fetched(branch)
     }
 
     /// `branch`'s state as last fetched, with no fetch: read whole only
@@ -653,11 +540,12 @@ impl RemoteRefs {
         self.state_at(branch, &name, at)
     }
 
-    /// The statements under a signer's ref, verified, as result lines;
-    /// one that does not verify is left out and logged.
+    /// The statements under a signer's ref as the last ask fetched it, or
+    /// as this host last added to it, verified, as result lines; one that
+    /// does not verify is left out and logged.
     fn signed(&self, signer: &str, key: &SignerKey) -> Result<Vec<ResultLine>> {
         let name = format!("refs/sluice/runs/{signer}");
-        let Some(commit) = self.fetch(&name)? else {
+        let Some(commit) = self.pushed.read_ref(&self.fetched(&name))?.map(|r| r.0) else {
             return Ok(Vec::new());
         };
         let mut out = Vec::new();
@@ -684,23 +572,12 @@ impl RemoteRefs {
         Ok(out)
     }
 
-    /// The branches whose state is on the remote.
+    /// The branches whose state is on the remote, as the last ask fetched
+    /// them.
     fn remote_branches(&self) -> Result<Vec<String>> {
-        let out = self.pushed.remote_git(Call::List {
-            patterns: &["refs/sluice/state/*"],
-        })?;
-        if !out.status.success() {
-            bail!(
-                "listing {}'s branches failed: {}",
-                self.remote(),
-                String::from_utf8_lossy(&out.stderr).trim()
-            );
-        }
-        Ok(String::from_utf8_lossy(&out.stdout)
-            .lines()
-            .filter_map(|l| l.split('\t').nth(1))
-            .filter_map(|r| r.strip_prefix("refs/sluice/state/"))
-            .map(str::to_string)
+        Ok(fetched_branches(&self.pushed)?
+            .into_iter()
+            .map(|(branch, _)| branch)
             .collect())
     }
 }
@@ -751,33 +628,6 @@ fn snapshot(r: Read) -> Snapshot {
             .map(|(p, (_, b))| (p, b))
             .collect(),
     }
-}
-
-/// A tick's one ask of `pushed`'s remote, under the retry policy
-/// (`every-call-to-a-remote-runs-under-one-retry-policy`): the records of
-/// every branch on it and every host's sign of life, in one fetch, each
-/// replacing what was last fetched; a branch's records or a host's sign of
-/// life gone from the remote is gone here. The same fetch brings every
-/// branch on the remote into its tracking ref, the work submitted to it and
-/// the combinations formed on its branches, so a reader's read holds all a
-/// forecast forms from and asks the remote nothing more for it; a branch
-/// gone from the remote is gone from its tracking refs, so no revision of
-/// it is named as the remote's. A remote that cannot be read is a
-/// [`ReadRefused`] naming what was asked.
-pub(crate) fn ask(pushed: &PushedRefs) -> Result<()> {
-    let remote = pushed.remote();
-    let state = format!("+refs/sluice/state/*:refs/sluice-fetched/{remote}/state/*");
-    let hosts = format!("+refs/sluice/hosts/*:refs/sluice-fetched/{remote}/hosts/*");
-    let branches = format!("+refs/heads/*:refs/remotes/{remote}/*");
-    let heads = format!("+{HEADS}:refs/sluice-fetched/{remote}/heads/*");
-    let combinations =
-        format!("+refs/sluice/combinations/*:refs/sluice-fetched/{remote}/combinations/*");
-    // Each signer's runs, which the host process's results index reads as
-    // this ask last fetched them.
-    let runs = format!("+refs/sluice/runs/*:refs/sluice-fetched/{remote}/runs/*");
-    let specs = [&state, &hosts, &branches, &heads, &combinations, &runs].map(String::as_str);
-    pushed.fetch_specs("refs/sluice/*", &specs, true)?;
-    Ok(())
 }
 
 /// `branch`'s home document in its state on `remote` as this host last
@@ -1096,15 +946,11 @@ pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
 
 impl State for RemoteRefs {
     fn lock<'a>(&'a self, branch: &str) -> Result<Option<Box<dyn Guard + 'a>>> {
-        Ok(self
-            .locks
-            .lock(branch)?
-            .map(|lock| round(&self.rounds, branch, lock)))
+        self.locks.lock(branch)
     }
 
     fn wait_lock<'a>(&'a self, branch: &str) -> Result<Box<dyn Guard + 'a>> {
-        let lock = self.locks.wait_lock(branch)?;
-        Ok(round(&self.rounds, branch, lock))
+        self.locks.wait_lock(branch)
     }
 
     fn publish_head(&self, _branch: &str, head: &Rev) -> Result<()> {
@@ -1129,9 +975,9 @@ impl State for RemoteRefs {
         Ok(())
     }
 
+    /// An act's ask of the remote, which brings every submitted head.
     fn fetch_heads(&self, _branch: &str) -> Result<()> {
-        self.pushed.fetch_spec(HEADS, &self.heads_spec(), true)?;
-        Ok(())
+        self.pushed.ask()
     }
 
     /// A host's sign of life, `refs/sluice/hosts/<host>`, rewritten by that
@@ -1153,30 +999,8 @@ impl State for RemoteRefs {
     }
 
     /// Every host's last beat: its commit, which changes with every beat,
-    /// and its document.
-    ///
-    /// Once a tick's ask fetched them, the next answer reads what it
-    /// fetched, with no fetch of its own.
+    /// and its document, as the last ask fetched them, with no fetch.
     fn beats(&self) -> Result<BTreeMap<String, (String, Vec<u8>)>> {
-        if !self.asked.swap(false, std::sync::atomic::Ordering::SeqCst)
-            && !self.held.load(std::sync::atomic::Ordering::SeqCst)
-        {
-            let spec = format!(
-                "+refs/sluice/hosts/*:refs/sluice-fetched/{}/hosts/*",
-                self.remote()
-            );
-            let out = self.pushed.remote_git(Call::Fetch {
-                refspecs: &[&spec],
-                prune: true,
-            })?;
-            if !out.status.success() {
-                bail!(
-                    "reading hosts' signs of life from {} failed: {}",
-                    self.remote(),
-                    String::from_utf8_lossy(&out.stderr).trim()
-                );
-            }
-        }
         let prefix = format!("refs/sluice-fetched/{}/hosts/", self.remote());
         let mut out = BTreeMap::new();
         for (host, at) in self.pushed.local().refs_under(&prefix)? {
@@ -1234,12 +1058,11 @@ impl State for RemoteRefs {
         self.delete_if_present(&format!("refs/sluice/combinations/{branch}/{id}"))
     }
 
+    /// An act's ask of the remote, which brings every combination open
+    /// to claims.
     fn fetch_candidates(&self, branch: &str) -> Result<()> {
         state_ref(branch)?;
-        let asked = format!("refs/sluice/combinations/{branch}/*");
-        self.pushed
-            .fetch_spec(&asked, &self.combinations_spec(branch), true)?;
-        Ok(())
+        self.pushed.ask()
     }
 
     /// Into the ref the branch's fetch of every candidate fills, so the
@@ -1276,8 +1099,10 @@ impl State for RemoteRefs {
         Ok(())
     }
 
-    fn stale(&self, branch: &str) -> Option<ReadRefused> {
-        self.stale.locked().get(branch).cloned()
+    /// Every branch on the remote reads as last fetched while the
+    /// remote's refusal of the last ask stands.
+    fn stale(&self, _branch: &str) -> Option<ReadRefused> {
+        self.pushed.refusal()
     }
 
     fn intake_refusal(&self, branch: &str) -> Result<Option<Vec<u8>>> {
@@ -1332,14 +1157,13 @@ impl State for RemoteRefs {
         Ok(snapshot(self.read_remote(branch)?))
     }
 
-    /// The tick's one ask of the remote, a refusal read as every branch on
-    /// it stale.
+    /// An act's ask of the remote, a refusal read as every branch on it
+    /// stale.
     fn refresh(&self) -> Result<()> {
-        let refused = match ask(&self.pushed) {
-            Ok(()) => None,
-            Err(e) => Some(read_refused(&e).cloned().ok_or(e)?),
-        };
-        self.asked(refused.as_ref())
+        match self.pushed.ask() {
+            Err(e) if read_refused(&e).is_none() => Err(e),
+            _ => Ok(()),
+        }
     }
 
     fn read_held(&self, branch: &str) -> Result<Snapshot> {
@@ -1410,7 +1234,16 @@ impl State for RemoteRefs {
         let name = state_ref(branch)?;
         if !self.push_leased(&commit, &name, read.commit.as_deref())? {
             self.read.locked().remove(branch);
-            self.fresh(branch, Some(false));
+            // The write's own fetch, so the next read reads what the
+            // remote holds; one that fails leaves the next write to fetch
+            // again.
+            if let Err(e) = self.fetch(&name) {
+                tracing::warn!(
+                    sluice.branch = branch,
+                    "reading {name} again from {} after its write was refused failed: {e:#}",
+                    self.remote()
+                );
+            }
             return Ok(Written::Refused);
         }
         self.read.locked().remove(branch);
@@ -1420,7 +1253,6 @@ impl State for RemoteRefs {
         self.pushed
             .local()
             .write_ref(&self.fetched(&name), &Rev(commit.clone()))?;
-        self.fresh(branch, Some(true));
         // A submission moved to the finished records has left sluice, and
         // its head with it.
         let prefix = format!("{FINISHED}/");
@@ -1446,8 +1278,8 @@ impl State for RemoteRefs {
     /// across every host.
     fn allocate_id(&self, _branch: &str) -> Result<u64> {
         let name = "refs/sluice/ids";
-        for _ in 0..ADD_TRIES {
-            let tip = self.fetch(name)?;
+        for n in 0..ADD_TRIES {
+            let tip = self.tip_for_write(name, n > 0)?;
             let next: u64 = match &tip {
                 Some(c) => match self.tree(c)?.get("next") {
                     Some((_, b)) => std::str::from_utf8(b)?.trim().parse()?,
@@ -1461,6 +1293,7 @@ impl State for RemoteRefs {
             )]);
             let commit = self.commit(&files, None, &format!("next id {}", next + 1))?;
             if self.push_leased(&commit, name, tip.as_deref())? {
+                self.wrote(name, &commit)?;
                 return Ok(next);
             }
         }
@@ -2037,6 +1870,7 @@ mod tests {
                 (fake.clone(), fake)
             );
             let own = host(&world, &b, None);
+            own.refresh().unwrap();
             assert_eq!(
                 own.write("main", 1, put(&[("branch.json", "{\"b\":1}\n")]))
                     .unwrap(),
@@ -2051,9 +1885,10 @@ mod tests {
     }
 
     /// `a-records-write-is-all-or-nothing-from-the-version-it-read`: the
-    /// state is one ref on the remote, read from any host, its version
-    /// apart from its files; of two writes from one version exactly one is
-    /// written, and the branch is listed.
+    /// state is one ref on the remote, read from any host once it asked,
+    /// its version apart from its files; of two writes from one version
+    /// exactly one is written, the other's write fetching it again, and
+    /// the branch is listed.
     #[test]
     fn two_hosts_write_one_version_and_one_is_refused() {
         crate::in_kit(|kit, _| {
@@ -2069,6 +1904,7 @@ mod tests {
                     Written::Written(1)
                 );
             }
+            hb.refresh().unwrap();
             let seen = hb.read("main").unwrap();
             assert_eq!(seen.version, 1);
             assert_eq!(seen.files["branch.json"], b"{}\n");
@@ -2090,13 +1926,14 @@ mod tests {
         })
     }
 
-    /// A round, which holds its branch's lock, fetches the branch's state
-    /// once and reads what it fetched or wrote from then on; its write is
-    /// leased on what it read, so a write another host made meanwhile
-    /// refuses it, and the read after that fetches again, as the next
-    /// round's first read does.
+    /// `a-host-fetches-only-for-an-act-even-under-load@c0d95988d7a2`: a
+    /// round, which holds its branch's lock, reads the branch's state as
+    /// the last ask fetched it, or as it wrote it, and fetches nothing; its
+    /// write is leased on what it read, so a write another host made
+    /// meanwhile refuses it, and fetches the state again as a part of the
+    /// write; the next round reads what the last ask fetched.
     #[test]
-    fn a_round_fetches_the_state_once() {
+    fn a_round_reads_the_state_as_last_asked() {
         crate::in_kit(|kit, _| {
             let (world, a, b) = two_hosts(&kit, "rr-round");
             let (ha, hb) = (host(&world, &a, None), host(&world, &b, None));
@@ -2105,6 +1942,7 @@ mod tests {
                     .unwrap(),
                 Written::Written(1)
             );
+            ha.refresh().unwrap();
             let round = ha.lock("main").unwrap().unwrap();
             assert_eq!(ha.read("main").unwrap().version, 1);
             assert_eq!(
@@ -2120,8 +1958,9 @@ mod tests {
                     .unwrap(),
                 Written::Refused
             );
+            assert_eq!(world.remotes.made("fetch"), fetches + 1, "the write's own");
             let again = ha.read("main").unwrap();
-            assert_eq!(again.version, 2, "fetched again after the refusal");
+            assert_eq!(again.version, 2, "fetched again by the refused write");
             assert_eq!(
                 ha.write("main", 2, put(&[("branch.json", "{\"a\":2}\n")]))
                     .unwrap(),
@@ -2131,17 +1970,17 @@ mod tests {
             assert_eq!(own.version, 3);
             assert_eq!(own.files["branch.json"], b"{\"a\":2}\n");
             drop(round);
+            hb.refresh().unwrap();
             assert_eq!(
                 hb.write("main", 3, put(&[("branch.json", "{\"b\":2}\n")]))
                     .unwrap(),
                 Written::Written(4)
             );
             let _next = ha.lock("main").unwrap().unwrap();
-            assert_eq!(
-                ha.read("main").unwrap().version,
-                4,
-                "the next round fetches"
-            );
+            assert_eq!(ha.read("main").unwrap().version, 3, "as last asked");
+            super::super::fetches::floor_passes();
+            ha.refresh().unwrap();
+            assert_eq!(ha.read("main").unwrap().version, 4, "the next ask");
         })
     }
 
@@ -2185,6 +2024,7 @@ mod tests {
             let mut c = put(&[(".finished/5.json", delivered)]);
             c.append.insert("log.jsonl".into(), b"delivered\n".to_vec());
             assert_eq!(ha.write("bolt/x", 1, c).unwrap(), Written::Written(2));
+            hb.refresh().unwrap();
             for h in [&ha, &hb] {
                 assert_eq!(
                     h.read_finished("bolt/x", "5.json").unwrap().unwrap(),
@@ -2202,12 +2042,12 @@ mod tests {
     }
 
     /// `each-host-reads-a-shared-branchs-records-while-another-is-unreachable`:
-    /// a state fetch the remote refuses reads the state last fetched, and
-    /// says why: the remote, the ref asked for and git's words; the
-    /// records' other fetches are refused reads too, and the next read that
-    /// reaches the remote is current again.
+    /// an ask the remote refuses leaves the state last fetched, and says
+    /// why: the remote, what the ask asked and git's words; the records'
+    /// other asks within the wait are refused reads too, and the next ask
+    /// that reaches the remote after the wait is current again.
     #[test]
-    fn a_refused_state_fetch_is_stale_with_why() {
+    fn a_refused_ask_is_stale_with_why() {
         crate::in_kit(|kit, _| {
             let (world, a, _b) = two_hosts(&kit, "rr-refused");
             let h = host(&world, &a, None);
@@ -2215,18 +2055,22 @@ mod tests {
                 let _g = h.lock("main").unwrap().unwrap();
                 h.write("main", 0, put(&[("branch.json", "{}\n")])).unwrap();
             }
+            h.refresh().unwrap();
             assert_eq!(h.read("main").unwrap().version, 1);
             assert_eq!(h.stale("main"), None);
             let aside = world.origin.path().with_extension("aside");
             std::fs::rename(world.origin.path(), &aside).unwrap();
+            super::super::fetches::floor_passes();
+            let refreshed = h.refresh();
             let last = h.read("main").map(|s| s.version);
             let stale = h.stale("main");
             let others = [h.fetch_heads("main"), h.fetch_candidates("main")];
             std::fs::rename(&aside, world.origin.path()).unwrap();
+            refreshed.unwrap();
             assert_eq!(last.unwrap(), 1, "the state last fetched");
             let stale = stale.expect("a stale read");
             assert_eq!(stale.remote, "origin");
-            assert_eq!(stale.asked, "refs/sluice/state/main");
+            assert_eq!(stale.asked, "every branch and sluice's records");
             assert!(
                 stale
                     .said
@@ -2236,10 +2080,11 @@ mod tests {
             for e in others {
                 let e = e.unwrap_err();
                 let refused = read_refused(&e).expect("a refused read");
-                assert_eq!(refused.remote, "origin");
-                assert!(refused.asked.starts_with("refs/sluice/"), "{refused:?}");
+                assert_eq!(refused, &stale, "the wait's refusal");
             }
             assert_eq!(h.read("main").unwrap().version, 1);
+            super::super::fetches::floor_passes();
+            h.refresh().unwrap();
             assert_eq!(h.stale("main"), None);
         })
     }
@@ -2313,6 +2158,7 @@ mod tests {
                 .record_results(&lines(&[ran("a:test", Outcome::Pass)]))
                 .unwrap();
             let h = host(&world, &b, None);
+            h.refresh().unwrap();
             let read = |signers: &BTreeMap<String, SignerKey>| -> Vec<String> {
                 parse_lines::<ResultLine>(&h.results_with(signers).unwrap())
                     .unwrap()
@@ -2352,6 +2198,7 @@ mod tests {
             ))
             .unwrap();
             let reader = host(&world, &a, None);
+            reader.refresh().unwrap();
             let signers = BTreeMap::from([("sessions".into(), both)]);
             let mut tasks: Vec<String> =
                 parse_lines::<ResultLine>(&reader.results_with(&signers).unwrap())
@@ -2478,7 +2325,7 @@ mod tests {
         })
     }
 
-    /// A tick's ask of the remote brings, in its one fetch, the records,
+    /// An ask of the remote brings, in its one fetch, the records,
     /// the branch into its tracking ref, the work another host submitted
     /// and the combinations formed on the branch.
     #[test]
@@ -2516,7 +2363,7 @@ mod tests {
         })
     }
 
-    /// Where the remote no longer holds the branch, the tick's ask brings
+    /// Where the remote no longer holds the branch, an ask brings
     /// its records all the same, and leaves no revision of the branch to
     /// name as the remote's.
     #[test]
@@ -2543,7 +2390,7 @@ mod tests {
     }
 
     /// `each-host-reads-a-shared-branchs-records-while-another-is-unreachable`:
-    /// a remote out of reach at a tick's ask leaves the records as last
+    /// a remote out of reach at an ask leaves the records as last
     /// fetched, and the read says it is stale, in the remote's words; the
     /// branch's tracking ref stays as it was.
     #[test]
@@ -2560,6 +2407,7 @@ mod tests {
             let tracked = ref_at(&a, "refs/remotes/origin/main");
             let aside = world.origin.path().with_extension("aside");
             std::fs::rename(world.origin.path(), &aside).unwrap();
+            super::super::fetches::floor_passes();
             let refreshed = h.refresh();
             let read = h.read_held("main").unwrap();
             std::fs::rename(&aside, world.origin.path()).unwrap();
@@ -2684,6 +2532,7 @@ mod tests {
                 sluice_seams::Branch::held(&reads, "bolt/late").unwrap(),
                 None
             );
+            super::super::fetches::floor_passes();
             h.refresh().unwrap();
             let fetches = world.remotes.made("fetch");
             assert_eq!(

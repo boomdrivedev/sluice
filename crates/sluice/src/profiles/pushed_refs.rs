@@ -42,7 +42,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
-use sluice_seams::{Branch, Formed, HostCopy, LandingCommit, Moved, ReadRefused, Rev};
+use sluice_seams::{
+    read_refused, Branch, Formed, HostCopy, LandingCommit, Moved, ReadRefused, Rev,
+};
 use weir_bounded::span;
 
 use super::local_refs::LocalRefs;
@@ -150,6 +152,67 @@ impl PushedRefs {
     /// The remote's name.
     pub fn remote(&self) -> &str {
         &self.remote
+    }
+
+    /// An act's ask of the remote
+    /// (`sluice-host-alone-fetches-and-only-when-an-act-asks@6356e2d574f7`):
+    /// one fetch of every branch and of sluice's records, submitted
+    /// heads, combinations, signed runs and hosts' signs of life on it
+    /// ([`ASKED`]), each replacing what was last fetched and pruned of
+    /// what the remote lost. The repository's one fetcher makes it, and
+    /// answers an ask while it is under way, or within the floor after it
+    /// began, with its answer, and an ask in the wait after a refusal with
+    /// that refusal ([`super::fetches`]). A refusal is a [`ReadRefused`],
+    /// and everything reads as the last answered ask left it. A fetch with
+    /// refspecs of its own sets no `refs/remotes/<remote>/HEAD`, so where
+    /// that ref is unset the ask reads the remote's HEAD too, one time in
+    /// each hour at most ([`PushedRefs::set_head`]).
+    pub fn ask(&self) -> Result<()> {
+        let fetcher = super::fetches::of(&self.local.common_dir()?, &self.remote);
+        fetcher.ask(|| {
+            let specs = asked(&self.remote);
+            let specs: Vec<&str> = specs.iter().map(String::as_str).collect();
+            self.fetch_specs(ASKED_NAMED, &specs, true)?;
+            self.set_head(&fetcher);
+            Ok(())
+        })
+    }
+
+    /// Where `refs/remotes/<remote>/HEAD` is unset and `fetcher` has read
+    /// no HEAD of the remote within the hour, the remote's HEAD read with
+    /// `git ls-remote --symref`, and the ref pointed at the branch it names,
+    /// as `git remote set-head` points it, so a reader finds the remote's
+    /// default branch with no call. A read that fails is logged, and fails
+    /// no ask.
+    fn set_head(&self, fetcher: &super::fetches::Fetcher) {
+        let name = format!("refs/remotes/{}/HEAD", self.remote);
+        if self.local.has_ref(&name).unwrap_or(true) || !fetcher.head_due() {
+            return;
+        }
+        let set = self.remote_git(Call::Head).and_then(|out| {
+            if !out.status.success() {
+                bail!("{}", String::from_utf8_lossy(&out.stderr).trim());
+            }
+            let said = String::from_utf8_lossy(&out.stdout);
+            let branch = said.lines().find_map(|l| {
+                l.strip_prefix("ref: refs/heads/")?
+                    .strip_suffix("\tHEAD")
+                    .map(str::to_string)
+            });
+            match branch {
+                Some(b) => self.local.write_symbolic(&name, &self.tracking(&b)),
+                None => Ok(()),
+            }
+        });
+        if let Err(e) = set {
+            tracing::warn!("reading {}'s HEAD to set {name} failed: {e:#}", self.remote);
+        }
+    }
+
+    /// The remote's refusal of the last ask, while it stands.
+    pub fn refusal(&self) -> Option<ReadRefused> {
+        let common = self.local.common_dir().ok()?;
+        super::fetches::of(&common, &self.remote).refusal()
     }
 
     /// The identity sluice reaches the remote as at its address now;
@@ -453,9 +516,12 @@ impl PushedRefs {
         format!("refs/remotes/{}/{branch}", self.remote)
     }
 
-    /// Fetch `branch` into its remote-tracking ref; `None` when the remote
-    /// has no such branch, a [`ReadRefused`] when it cannot be read. An
-    /// intake mark an older sluice left on the remote is fetched by nothing.
+    /// Fetch `branch` alone into its remote-tracking ref, at once and
+    /// outside the floor: the fetch of a push the remote refused at the
+    /// ref, or answered for it, which is that write's own. `None` when the
+    /// remote has no such branch, a [`ReadRefused`] when it cannot be
+    /// read. An intake mark an older sluice left on the remote is fetched
+    /// by nothing.
     fn fetch(&self, branch: &str) -> Result<Option<Rev>> {
         let src = format!("refs/heads/{branch}");
         let spec = format!("+{src}:{}", self.tracking(branch));
@@ -827,6 +893,27 @@ const NO_SUCH_COMMIT: &[&str] = &[NOT_OUR_REF, UNADVERTISED];
 const NOT_OUR_REF: &str = "upload-pack: not our ref";
 const UNADVERTISED: &str = "does not allow request for unadvertised object";
 
+/// What an ask fetches from `remote`, as [`PushedRefs::ask`] makes it:
+/// every branch into its remote-tracking ref, and each of sluice's refs
+/// under [`ASKED`] into `refs/sluice-fetched/<remote>/`.
+fn asked(remote: &str) -> Vec<String> {
+    let mut specs = vec![format!("+refs/heads/*:refs/remotes/{remote}/*")];
+    specs.extend(
+        ASKED
+            .iter()
+            .map(|kind| format!("+refs/sluice/{kind}/*:refs/sluice-fetched/{remote}/{kind}/*")),
+    );
+    specs
+}
+
+/// The kinds of sluice's refs an ask fetches: each branch's records, the
+/// hosts' signs of life, the submitted heads, the combinations open to
+/// claims and the signed runs.
+pub(crate) const ASKED: [&str; 5] = ["state", "hosts", "heads", "combinations", "runs"];
+
+/// How a refusal of an ask names what it asked.
+const ASKED_NAMED: &str = "every branch and sluice's records";
+
 /// The file in the repository's git directory whose lock one fetch holds
 /// at a time ([`PushedRefs::fetching`]).
 const FETCH_LOCK: &str = "sluice-fetch.lock";
@@ -1011,9 +1098,26 @@ fn quoted(path: &Path) -> String {
 }
 
 impl Branch for PushedRefs {
-    /// The remote's revision of the branch, fetched on every read.
+    /// The remote's revision of the branch, as an act's ask of the remote
+    /// brings it ([`PushedRefs::ask`]): `None` when the remote has no such
+    /// branch, a [`ReadRefused`] naming the branch when the ask was
+    /// refused.
     fn read(&self, branch: &str) -> Result<Option<Rev>> {
-        self.fetch(branch)
+        Branch::ask(self, branch)?;
+        self.local.read_ref(&self.tracking(branch))
+    }
+
+    /// An act's ask of the remote, for every branch on it; a refusal names
+    /// `branch`, the branch the act needed.
+    fn ask(&self, branch: &str) -> Result<()> {
+        PushedRefs::ask(self).map_err(|e| match read_refused(&e) {
+            Some(r) => ReadRefused {
+                asked: format!("refs/heads/{branch}"),
+                ..r.clone()
+            }
+            .into(),
+            None => e,
+        })
     }
 
     /// The remote's tracking ref of the branch as last fetched, with
@@ -1131,7 +1235,16 @@ impl PushedRefs {
             }
         }
         match pushed.why() {
-            None => Ok(Moved::Moved),
+            None => {
+                // What the remote took is what this host holds of it, so a
+                // read with no ask reads the move, as the next ask would
+                // bring it.
+                match to {
+                    Some(to) => self.local.write_ref(&self.tracking(branch), to)?,
+                    None => self.local.delete_ref(&self.tracking(branch))?,
+                }
+                Ok(Moved::Moved)
+            }
             Some(why) => bail!("pushing {branch} to {} failed: {why}", self.remote),
         }
     }
@@ -2185,6 +2298,92 @@ mod tests {
         })
     }
 
+    /// `a-remote-is-asked-once-a-tick-and-an-idle-one-once-a-minute@9a7d29380509`:
+    /// an ask fetches every branch and sluice's records in one call, and,
+    /// where the clone has no `refs/remotes/origin/HEAD`, reads the
+    /// remote's HEAD once and sets it; a branch's read within the floor
+    /// joins the ask with no call of its own, and a held read calls
+    /// nothing; the first read a floor later asks again, in one call.
+    #[test]
+    fn an_ask_fetches_every_branch_and_the_records_in_one_call() {
+        crate::in_kit(|kit, _| {
+            let (world, repo, p, _) = cloned(&kit, "pushed-one-call");
+            let main = world.on_origin("refs/heads/main").unwrap();
+            let bolt = world.origin.commit(&[&main], &[("bolt", "1\n")]);
+            world.origin.set_ref("refs/heads/bolt/x", &bolt);
+            world.origin.set_ref("refs/sluice/state/main", &bolt);
+            world.origin.set_ref("refs/sluice/runs/box", &bolt);
+            let before = world.remotes.calls().len();
+            p.ask().unwrap();
+            let calls = world.remotes.calls();
+            assert_eq!(calls.len(), before + 2, "a fetch, and the HEAD unset here");
+            assert_eq!(
+                calls[before + 1],
+                ["ls-remote", "--symref", "origin", "HEAD"]
+            );
+            assert_eq!(
+                p.local().default_branch_of("origin").unwrap().as_deref(),
+                Some("main")
+            );
+            let line = calls[before].join(" ");
+            for spec in [
+                "+refs/heads/*:refs/remotes/origin/*",
+                "+refs/sluice/state/*:refs/sluice-fetched/origin/state/*",
+                "+refs/sluice/hosts/*:refs/sluice-fetched/origin/hosts/*",
+                "+refs/sluice/heads/*:refs/sluice-fetched/origin/heads/*",
+                "+refs/sluice/combinations/*:refs/sluice-fetched/origin/combinations/*",
+                "+refs/sluice/runs/*:refs/sluice-fetched/origin/runs/*",
+            ] {
+                assert!(line.contains(spec), "{line}");
+            }
+            assert!(line.contains("--prune"), "{line}");
+            assert_eq!(at(&repo, "refs/remotes/origin/bolt/x"), Some(bolt.clone()));
+            assert_eq!(
+                at(&repo, "refs/sluice-fetched/origin/state/main"),
+                Some(bolt.clone())
+            );
+            assert_eq!(
+                at(&repo, "refs/sluice-fetched/origin/runs/box"),
+                Some(bolt.clone())
+            );
+            for _ in 0..20 {
+                assert_eq!(p.read("bolt/x").unwrap(), Some(bolt.clone()));
+                assert_eq!(p.held("main").unwrap(), Some(main.clone()));
+            }
+            assert_eq!(world.remotes.calls().len(), before + 2, "within the floor");
+            let moved = world.moved("main", &[("b", "2\n")]);
+            assert_eq!(p.held("main").unwrap(), Some(main.clone()), "as last asked");
+            super::super::fetches::floor_passes();
+            assert_eq!(p.read("main").unwrap(), Some(moved));
+            assert_eq!(world.remotes.calls().len(), before + 3, "a floor later");
+        })
+    }
+
+    /// Where the clone's `refs/remotes/origin/HEAD` is unset, an ask reads
+    /// the remote's HEAD one time in each hour at most, and sets it.
+    #[test]
+    fn the_remotes_head_is_read_once_an_hour_where_unset() {
+        crate::in_kit(|kit, _| {
+            let (world, _repo, p, _) = cloned(&kit, "pushed-head");
+            let heads = || world.remotes.made("ls-remote");
+            p.ask().unwrap();
+            assert_eq!(heads(), 1);
+            p.local().delete_ref("refs/remotes/origin/HEAD").unwrap();
+            assert_eq!(p.local().default_branch_of("origin").unwrap(), None);
+            super::super::fetches::floor_passes();
+            p.ask().unwrap();
+            assert_eq!(heads(), 1, "within the hour");
+            tokio::runtime::Handle::current()
+                .block_on(tokio::time::advance(super::super::fetches::HEAD_EVERY));
+            p.ask().unwrap();
+            assert_eq!(heads(), 2, "an hour later");
+            assert_eq!(
+                p.local().default_branch_of("origin").unwrap().as_deref(),
+                Some("main")
+            );
+        })
+    }
+
     /// A push the lease allows lands on the remote, and leaves the host's
     /// copy where it was for a round to level, even while git holds the
     /// copy's lock.
@@ -2442,6 +2641,12 @@ mod tests {
     fn a_fetch_waits_for_another_fetch_of_its_repository() {
         crate::in_kit(|kit, programs| {
             let (repo, _, base) = on_origin(&kit, "pushed-fetch-lock");
+            // The remote's HEAD as the clone holds it, so the ask makes its
+            // one fetch alone.
+            crate::profiles::local_refs::LocalRefs::open(repo.path())
+                .unwrap()
+                .write_symbolic("refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+                .unwrap();
             let lock_path = repo.git_dir().join("sluice-fetch.lock");
             let held = std::fs::File::create(&lock_path).unwrap();
             held.lock().unwrap();

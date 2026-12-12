@@ -23,11 +23,12 @@
 //! repository and three seconds otherwise. Each wait is a timer on tokio's
 //! clock. No wait sleeps and looks again.
 //!
-//! A pass, as a look, asks the repository's remote at every reading where
-//! work is in play, and where nothing is, once a minute at most, a
-//! command's change, a watch's opening and a forecast's second ask having
-//! the next reading ask at once
-//! (`a-remote-is-asked-once-a-tick-and-an-idle-one-once-a-minute`). The
+//! No reading asks the repository's remote: a pass and a look read every
+//! branch and its records as the last ask of the remote left them, and
+//! only an act asks, a round that forms or lands among them
+//! (`a-remote-is-asked-once-a-tick-and-an-idle-one-once-a-minute@9a7d29380509`).
+//! A look at a repository that no worker holds is taken once a minute at
+//! most, at once after a command's change. The
 //! worker is the repository's one reader on the host, and moves each
 //! repository that the host process holds. After each reading that a
 //! follower holds the repository for, the scheduler sends the repository's
@@ -80,21 +81,20 @@ pub struct Looked {
     pub gone: bool,
 }
 
-/// How the host process looks at a repository that no worker holds, and
-/// whether the look asks the repository's remote or reads it as last
-/// fetched (`a-remote-is-asked-once-a-tick-and-an-idle-one-once-a-minute`).
+/// How the host process looks at a repository that no worker holds, as
+/// the last ask of its remote left it, asking nothing
+/// (`a-remote-is-asked-once-a-tick-and-an-idle-one-once-a-minute@9a7d29380509`).
 /// It runs on tokio's pool for blocking work.
-pub type InPlay = Arc<dyn Fn(&Path, bool) -> Looked + Send + Sync>;
+pub type InPlay = Arc<dyn Fn(&Path) -> Looked + Send + Sync>;
 
 /// A repository's binding, as its worker holds it on one thread.
 pub trait Worker: Send {
     /// Whether work is in play, read as an idle tick reads it.
     fn in_play(&mut self) -> bool;
-    /// One pass, which asks the remote where `asks`, at its asker's time
-    /// `at` where it names one, its tick `tick`.
+    /// One pass, at its asker's time `at` where it names one, its tick
+    /// `tick`. It asks the remote nothing but what a round that acts asks.
     fn pass(
         &mut self,
-        asks: bool,
         at: Option<chrono::DateTime<chrono::Utc>>,
         tick: Duration,
     ) -> Result<Report, String>;
@@ -186,9 +186,9 @@ impl Stamp {
 }
 
 /// One repository's reading, as the host process marks it: when its last
-/// pass or look began and ended, whether the look made it, what a remote
-/// refused it, when a command last told of a change to the repository,
-/// and when its remote was last asked and whether work was in play then.
+/// pass or look began and ended, whether the look made it, the refusal of
+/// the last ask of a remote that stands, when a command last told of a
+/// change to the repository, and whether work was in play.
 /// It also says whether the scheduler is busy, a worker holds the
 /// repository, or a look is in flight.
 #[derive(Clone, Debug, Default)]
@@ -198,24 +198,19 @@ pub struct Marks {
     /// When the reading that last ended began.
     ended_began: Option<Stamp>,
     ended_at: Option<String>,
-    /// The words the remote refused the last ask with, kept by the
-    /// readings that ask nothing until the next ask.
+    /// The words the remote refused the last ask with, while the refusal
+    /// stands.
     refused: Option<String>,
     /// Whether the look made the last reading, which writes no reader's
     /// document.
     looked: bool,
-    /// The branches the last ask read as last fetched, with the remote's
-    /// refusal, kept as `refused` is.
+    /// The branches read as last fetched, with the remote's refusal, while
+    /// it stands.
     stale: BTreeMap<String, sluice_seams::ReadRefused>,
     /// When a command last told of a change, its `serve`.
     told: Option<Stamp>,
-    /// When a reading last began that asked the repository's remote.
-    asked: Option<Stamp>,
     /// Whether the last reading to end found work in play.
     in_play: bool,
-    /// When something last called for the remote to be asked at once: a
-    /// watch's opening, a forecast's second ask, a binding made afresh.
-    due: Option<Stamp>,
     /// Work is in flight, or a worker holds the repository: what keeps the
     /// host process from ending.
     busy: bool,
@@ -224,7 +219,7 @@ pub struct Marks {
     /// A look is in flight.
     looking: bool,
     /// A watch made the repository's task and no change noted it: its
-    /// readings are looks that ask no remote, and it binds no worker
+    /// readings are looks, and it binds no worker
     /// (`a-read-of-sluice-changes-nothing`).
     unserved: bool,
     /// The number of the last pass whose report went to the followers,
@@ -234,21 +229,18 @@ pub struct Marks {
 }
 
 impl Marks {
-    /// Whether a reading beginning at `now` asks the repository's remote
-    /// (`a-remote-is-asked-once-a-tick-and-an-idle-one-once-a-minute`):
-    /// where none has asked yet, where the last reading found work in
-    /// play, where the last ask began `every` ago or longer, and where a
-    /// command told of a change or something called for an ask since the
-    /// last ask began. Otherwise it reads the remote as the last ask
-    /// fetched it.
-    fn asks(&self, now: Stamp, every: Duration) -> bool {
-        let Some(at) = self.asked else {
+    /// Whether the host process's look at the repository is due at `now`:
+    /// where none has read it yet, where the last reading found work in
+    /// play, where the last reading began `every` ago or longer, and where
+    /// a command told of a change since it began. A look reads the
+    /// repository on the host and asks its remote nothing.
+    fn looks(&self, now: Stamp, every: Duration) -> bool {
+        let Some(at) = self.began else {
             return true;
         };
         self.in_play
             || now.at.saturating_duration_since(at.at) >= every
             || self.told.is_some_and(|t| t.n > at.n)
-            || self.due.is_some_and(|d| d.n > at.n)
     }
 
     /// Whether the reading is current at `now` with `tick`: one that ended
@@ -288,14 +280,10 @@ impl Marks {
     }
 
     /// What the minute's backstop of a repository with nothing in play
-    /// runs from: the last reading that asked its remote; for an unserved
-    /// repository, whose readings ask none, its last reading. `None` where
-    /// no such reading began, which has the backstop fall at once.
+    /// runs from: its last reading. `None` where no reading began, which
+    /// has the backstop fall at once.
     fn backstop_from(&self) -> Option<Stamp> {
-        match self.unserved {
-            true => self.began,
-            false => self.asked,
-        }
+        self.began
     }
 
     fn read_since(&self, asked: Stamp) -> bool {
@@ -392,12 +380,11 @@ struct Inner {
     said: Mutex<BTreeMap<PathBuf, String>>,
     bind: Bind,
     look: InPlay,
-    /// Passes are taken only when asked: a freed part wakes nothing,
-    /// and every reading asks the remote, as a command's ask.
+    /// Passes are taken only when asked: a freed part wakes nothing.
     asked_only: AtomicBool,
-    /// How often a repository with nothing in play has its remote asked,
-    /// at most: the minute's backstop.
-    idle_ask: Duration,
+    /// How often a repository with nothing in play is read, at most: the
+    /// minute's backstop.
+    idle_read: Duration,
     next: AtomicU64,
     /// The host process's tasks, of which the schedulers that run now are
     /// a scope, each repository's scheduler a scope of it in turn
@@ -439,7 +426,7 @@ impl Tasks {
             bind,
             look,
             asked_only: AtomicBool::new(false),
-            idle_ask: super::IDLE_ASK,
+            idle_read: super::IDLE_READ,
             next: AtomicU64::new(1),
             host: host.clone(),
             running: Mutex::new(host.scope()),
@@ -589,7 +576,6 @@ impl Tasks {
         Handle {
             repo,
             tasks: self.clone(),
-            repository: repository.to_path_buf(),
         }
     }
 
@@ -615,7 +601,7 @@ impl Tasks {
 
     /// A command told of a change to `repository`, its `serve`: no reading
     /// begun before now is current, so the next one-shot read waits for one
-    /// that reads the change, and that reading asks the remote at once.
+    /// that reads the change.
     pub fn told(&self, repository: &Path) {
         if let Some(r) = self.repo(repository) {
             r.marks.send_modify(|m| {
@@ -627,15 +613,14 @@ impl Tasks {
 
     /// `repository` as a watch follows it (`a-read-of-sluice-changes-nothing`):
     /// its scheduler, started where none runs, a task it makes marked
-    /// unserved, so that it binds no worker for the watch and its looks ask
-    /// no remote, until a change notes it.
+    /// unserved, so that it binds no worker for the watch, until a change
+    /// notes it.
     pub fn watched(&self, repository: &Path) {
         drop(self.repo_as(repository, true));
     }
 
-    /// A change noted `repository`: its readings ask its remote, and a
-    /// follow or work in play binds its worker, as any repository's the
-    /// host serves.
+    /// A change noted `repository`: a follow or work in play binds its
+    /// worker, as any repository's the host serves.
     pub fn served(&self, repository: &Path) {
         let repo = locked(&self.0.repos).get(repository).cloned();
         if let Some(r) = repo {
@@ -667,7 +652,7 @@ impl Tasks {
         let Some(repo) = repo else {
             return Marks::default().answer(false);
         };
-        let fresh = self.0.idle_ask + tick;
+        let fresh = self.0.idle_read + tick;
         let mut marks = repo.marks.subscribe();
         let until = Instant::now() + within;
         loop {
@@ -690,15 +675,6 @@ impl Tasks {
         self.marks(repository).told.map(|t| t.n)
     }
 
-    /// The next reading of `repository` asks its remote at once, whatever
-    /// is in play: a watch opened, a forecast asks a reading afresh, or a
-    /// worker bound the repository afresh.
-    pub fn due(&self, repository: &Path) {
-        if let Some(r) = self.repo(repository) {
-            r.marks.send_modify(|m| m.due = Some(Stamp::now()));
-        }
-    }
-
     /// `repository` read for a one-shot read: answered at once where a
     /// reading of it is current, one that ended within `tick`, or one
     /// under way that began within a tick of the last one's end. Where
@@ -711,10 +687,9 @@ impl Tasks {
     /// submit reads what it changed. Where passes are taken only when
     /// asked, the reading is a look, which runs no round, so a test's
     /// rounds stay those its commands ask for. With `afresh`, no reading
-    /// is current but one begun after the ask, and that one asks the
-    /// remote: a forecast's second ask, where the first reading lacked
-    /// what it forms from. A reading made for a read asks the remote only
-    /// where it is due ([`Marks::asks`]).
+    /// is current but one begun after the ask: a forecast's second ask,
+    /// where the first reading lacked what it forms from. No reading made
+    /// for a read asks the remote.
     pub async fn read(
         &self,
         repository: &Path,
@@ -725,9 +700,6 @@ impl Tasks {
         let Some(repo) = self.repo(repository) else {
             return Marks::default().answer(false);
         };
-        if afresh {
-            repo.marks.send_modify(|m| m.due = Some(Stamp::now()));
-        }
         let asked = Stamp::now();
         let mut marks = repo.marks.subscribe();
         let now = marks.borrow_and_update().clone();
@@ -856,7 +828,6 @@ impl Tasks {
 pub struct Handle {
     repo: Option<Repo>,
     tasks: Tasks,
-    repository: PathBuf,
 }
 
 impl Handle {
@@ -917,11 +888,6 @@ impl Handle {
                 jobs: None,
             };
         };
-        // A wait's coming asks the remote at once; a watch's, a read's,
-        // calls for no ask (`a-read-of-sluice-changes-nothing`).
-        if kind == FollowKind::Wait {
-            self.tasks.due(&self.repository);
-        }
         locked(&repo.followers).push(Slot {
             id,
             kind,
@@ -973,7 +939,6 @@ impl Drop for Follower {
 /// What a scheduler asks its worker.
 enum Work {
     Pass {
-        asks: bool,
         at: Option<chrono::DateTime<chrono::Utc>>,
         tick: Duration,
         reply: oneshot::Sender<Result<Report, String>>,
@@ -1008,7 +973,6 @@ enum Flight {
     /// A pass, its reply to each command that asked for it.
     Pass {
         rx: oneshot::Receiver<Result<Report, String>>,
-        asks: bool,
         replies: Vec<oneshot::Sender<Result<Report, String>>>,
     },
     Step {
@@ -1024,14 +988,13 @@ enum Landed {
     Bound(Result<bool, String>, WorkerLink),
     Passed(
         Option<Result<Report, String>>,
-        bool,
         Vec<oneshot::Sender<Result<Report, String>>>,
     ),
     Stepped(
         Option<(Result<serde_json::Value, String>, bool)>,
         oneshot::Sender<Result<serde_json::Value, String>>,
     ),
-    Looked(Looked, bool),
+    Looked(Looked),
     Unbound(Result<WorkerEnd, String>),
 }
 
@@ -1068,10 +1031,10 @@ async fn land(flight: &mut Option<Flight>) -> Landed {
             return Landed::Unbound(ended);
         }
     };
-    let Some(Flight::Pass { asks, replies, .. }) = flight.take() else {
+    let Some(Flight::Pass { replies, .. }) = flight.take() else {
         unreachable!()
     };
-    Landed::Passed(landed, asks, replies)
+    Landed::Passed(landed, replies)
 }
 
 /// A command that waits for the worker.
@@ -1119,7 +1082,7 @@ struct Scheduler {
     /// beside work of the worker's lane that is no reading, a step among
     /// it, so a one-shot read during a long step is answered at once. A
     /// pass and a look never run at once: one reading is in flight.
-    looking: Option<(JoinHandle<Looked>, bool)>,
+    looking: Option<JoinHandle<Looked>>,
     commands: VecDeque<Command>,
     wants_worker: bool,
     reading_due: bool,
@@ -1157,18 +1120,18 @@ impl Scheduler {
                 }
                 looked = async {
                     match self.looking.as_mut() {
-                        Some((join, _)) => join.await,
+                        Some(join) => join.await,
                         None => std::future::pending().await,
                     }
                 }, if self.looking.is_some() => {
                     wakes.landed.fetch_add(1, Ordering::SeqCst);
-                    let (_, asks) = self.looking.take().expect("a look");
+                    self.looking.take().expect("a look");
                     let looked = looked.unwrap_or(Looked {
                         in_play: true,
                         refused: None,
                         ..Looked::default()
                     });
-                    self.landed(Landed::Looked(looked, asks));
+                    self.landed(Landed::Looked(looked));
                 }
                 () = self.token.cancelled(), if !self.stopping => {
                     self.stopping = true;
@@ -1265,9 +1228,8 @@ impl Scheduler {
     }
 
     /// The minute's backstop, where nothing is in play: a reading a minute
-    /// after the last that asked the remote, or, for an unserved
-    /// repository, after its last reading, for a change no event told of;
-    /// at once where none has begun yet.
+    /// after the last, for a change no event told of; at once where none
+    /// has begun yet.
     fn backstop_at(&self) -> Option<Instant> {
         if self.in_play
             || (self.worker.is_none() && self.refused())
@@ -1276,7 +1238,7 @@ impl Scheduler {
             return None;
         }
         let from = self.marks.borrow().backstop_from();
-        Some(from.map_or_else(Instant::now, |at| at.at + self.tasks.0.idle_ask))
+        Some(from.map_or_else(Instant::now, |at| at.at + self.tasks.0.idle_read))
     }
 
     /// Show what the scheduler holds and does in its marks, and move the
@@ -1372,7 +1334,7 @@ impl Scheduler {
                     || self
                         .marks
                         .borrow()
-                        .asks(Stamp::now(), self.tasks.0.idle_ask);
+                        .looks(Stamp::now(), self.tasks.0.idle_read);
                 if !self.holds_or_binds() && !self.refused() && due {
                     self.reading_due = true;
                 }
@@ -1398,21 +1360,19 @@ impl Scheduler {
     }
 
     /// Whether the reading that ended now, having found work in play where
-    /// `in_play` and having asked the repository's remote where `asked`,
-    /// can show the followers what their document does not:
+    /// `in_play`, can show the followers what their document does not:
     /// none was read for this holding yet, work was in play as the reading
-    /// began or as it ended, it asked the remote, or something told of a
-    /// change since the last document's read began. A reading a timer
-    /// alone started with nothing in play reads the files a file event
-    /// tells of, and shows nothing new.
-    fn shows_change(&self, in_play: bool, asked: bool) -> bool {
+    /// began or as it ended, or something told of a change since the last
+    /// document's read began. A reading a timer alone started with nothing
+    /// in play reads the files a file event tells of, and shows nothing
+    /// new.
+    fn shows_change(&self, in_play: bool) -> bool {
         let told = self.marks.borrow().told.map(|t| t.n);
         let since =
             |at: Option<Moment>| at.is_some_and(|at| self.documented.is_none_or(|d| at > d));
         self.documents.borrow().is_none()
             || in_play
             || self.began_in_play
-            || asked
             || since(self.changed)
             || since(told)
     }
@@ -1422,11 +1382,8 @@ impl Scheduler {
     /// receiver takes its documents and the reading can show a change
     /// ([`Scheduler::shows_change`]), and send it where it changed in a
     /// part other than its time. It names its tick.
-    fn document(&mut self, in_play: bool, asked: bool) {
-        if !self.followed()
-            || self.documents.receiver_count() == 0
-            || !self.shows_change(in_play, asked)
-        {
+    fn document(&mut self, in_play: bool) {
+        if !self.followed() || self.documents.receiver_count() == 0 || !self.shows_change(in_play) {
             return;
         }
         let Some(read) = self.tasks.0.document.get().cloned() else {
@@ -1547,35 +1504,19 @@ impl Scheduler {
         self.flight = Some(Flight::Bind(rx, WorkerLink { work, join }));
     }
 
-    /// Its reading begins now: whether it asks the repository's remote,
-    /// decided and marked as it begins
-    /// (`a-remote-is-asked-once-a-tick-and-an-idle-one-once-a-minute`), and
-    /// whether work is in play as it begins.
-    fn begin_reading(&mut self) -> bool {
+    /// Its reading begins now, marked so, with whether work is in play as
+    /// it begins.
+    fn begin_reading(&mut self) {
         self.began_in_play = self.in_play || self.held;
-        let asked_only = self.asked_only();
-        let idle_ask = self.tasks.0.idle_ask;
-        let mut asks = false;
-        self.marks.send_modify(|m| {
-            let now = Stamp::now();
-            m.began = Some(now);
-            // An unserved repository's reading asks no remote
-            // (`a-read-of-sluice-changes-nothing`).
-            asks = !m.unserved && (asked_only || m.asks(now, idle_ask));
-            if asks {
-                m.asked = Some(now);
-            }
-        });
-        asks
+        self.marks.send_modify(|m| m.began = Some(Stamp::now()));
     }
 
     /// Its reading ends now, having found work in play where `in_play`,
-    /// a look having made it where `looked`. Where it `asked` the
-    /// remote, its words are the remote's refusal, `refused`, or none; a
-    /// reading that asked nothing keeps the last ask's.
+    /// a look having made it where `looked`, with the remote's refusal of
+    /// the last ask that stands, `refused`, and the branches it leaves read
+    /// as last fetched, `stale`.
     fn end_reading(
         &self,
-        asked: bool,
         refused: Option<String>,
         stale: BTreeMap<String, sluice_seams::ReadRefused>,
         in_play: bool,
@@ -1586,10 +1527,8 @@ impl Scheduler {
             m.ended_began = m.began;
             m.ended_at =
                 Some(chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true));
-            if asked {
-                m.refused = refused;
-                m.stale = stale;
-            }
+            m.refused = refused;
+            m.stale = stale;
             m.in_play = in_play;
             m.looked = looked;
         });
@@ -1604,11 +1543,10 @@ impl Scheduler {
         for s in locked(&self.followers).iter_mut() {
             s.armed = true;
         }
-        let asks = self.begin_reading();
+        self.begin_reading();
         let (tx, rx) = oneshot::channel();
         let sent = self.worker.as_ref().map(|w| {
             w.work.send(Work::Pass {
-                asks,
                 at,
                 tick: tick(self.watched()),
                 reply: tx,
@@ -1617,7 +1555,7 @@ impl Scheduler {
         if !matches!(sent, Some(Ok(()))) {
             self.broken = true;
         }
-        self.flight = Some(Flight::Pass { rx, asks, replies });
+        self.flight = Some(Flight::Pass { rx, replies });
     }
 
     /// A reading due during a step is a look made beside the step, so a
@@ -1639,14 +1577,14 @@ impl Scheduler {
     /// A look, a core call on the host's pool for blocking work, as a
     /// task of the repository's scope.
     fn look(&mut self) {
-        let asks = self.begin_reading();
+        self.begin_reading();
         let look = self.tasks.0.look.clone();
         let repository = self.repository.clone();
         let scope = self.scope.clone();
         let join = self
             .scope
-            .spawn(move |_| async move { scope.core(move || look(&repository, asks)).await });
-        self.looking = Some((join, asks));
+            .spawn(move |_| async move { scope.core(move || look(&repository)).await });
+        self.looking = Some(join);
     }
 
     /// Take in work that ended.
@@ -1656,9 +1594,6 @@ impl Scheduler {
                 self.worker = Some(link);
                 locked(&self.tasks.0.refused).remove(&self.repository);
                 locked(&self.tasks.0.said).remove(&self.repository);
-                // A binding that has asked nothing lists the branches on a
-                // remote by asking it, so its first pass asks.
-                self.marks.send_modify(|m| m.due = Some(Stamp::now()));
                 self.changed = Some(Moment::now());
                 if self.asked_only() {
                     self.in_play = in_play;
@@ -1693,7 +1628,7 @@ impl Scheduler {
                     }
                 }
             }
-            Landed::Passed(report, asks, replies) => {
+            Landed::Passed(report, replies) => {
                 let report = match report {
                     Some(r) => r,
                     None => {
@@ -1720,7 +1655,6 @@ impl Scheduler {
                     self.marks.send_modify(|m| m.passes = n);
                 }
                 self.end_reading(
-                    asks,
                     report.as_ref().ok().and_then(|r| r.refused.clone()),
                     report.as_ref().map(|r| r.stale.clone()).unwrap_or_default(),
                     self.in_play,
@@ -1730,7 +1664,7 @@ impl Scheduler {
                 for reply in replies {
                     let _ = reply.send(report.clone());
                 }
-                self.document(self.in_play || self.held, asks);
+                self.document(self.in_play || self.held);
             }
             Landed::Stepped(stepped, reply) => match stepped {
                 Some((answer, in_play)) => {
@@ -1744,22 +1678,21 @@ impl Scheduler {
                     ));
                 }
             },
-            Landed::Looked(looked, _) if looked.gone => {
+            Landed::Looked(looked) if looked.gone => {
                 // A look that found the repository gone: held no longer,
                 // whatever reading went before it.
                 self.wants_worker = false;
                 self.ended = true;
                 self.gone();
             }
-            Landed::Looked(looked, asks) => {
+            Landed::Looked(looked) => {
                 self.end_reading(
-                    asks,
                     looked.refused.clone(),
                     looked.stale.clone(),
                     looked.in_play,
                     true,
                 );
-                self.document(looked.in_play || looked.held, asks);
+                self.document(looked.in_play || looked.held);
                 self.in_play = looked.in_play;
                 self.held = looked.held;
                 // An unserved repository's work binds no worker: it is
@@ -1916,13 +1849,8 @@ async fn worker(
                 }
                 let _sharing = changing.read().unwrap_or_else(|e| e.into_inner());
                 match work {
-                    Work::Pass {
-                        asks,
-                        at,
-                        tick,
-                        reply,
-                    } => {
-                        let _ = reply.send(held.pass(asks, at, tick));
+                    Work::Pass { at, tick, reply } => {
+                        let _ = reply.send(held.pass(at, tick));
                     }
                     Work::Step { branch, reply } => {
                         let _ = reply.send(held.step(&branch));
@@ -2200,7 +2128,6 @@ impl Worker for RepositoryWorker {
 
     fn pass(
         &mut self,
-        asks: bool,
         at: Option<chrono::DateTime<chrono::Utc>>,
         tick: Duration,
     ) -> Result<Report, String> {
@@ -2231,9 +2158,10 @@ impl Worker for RepositoryWorker {
             }
             false => self.apart.told(),
         };
-        let report = self.task.pass(&s, &self.bound, clock, asks, &released);
+        let report = self.task.pass(&s, &self.bound, clock, &released);
         // The cloud's asks of the repository's previews are acted on after
-        // the pass, once its remote ask answered, one release at a time.
+        // the pass, where no refusal of the remote's last ask stands, one
+        // release at a time.
         if let (Some(held), Ok(r)) = (&self.asks, &report) {
             let _one = locked(&self.apart.one_release);
             pass::release_asks(
@@ -2256,10 +2184,16 @@ impl Worker for RepositoryWorker {
         self.apart.ended(self.task.in_play);
         // A release whose words no pass has told yet keeps the worker, so
         // the next pass tells them.
-        let report = report.map(|r| crate::host_process::pass::Report {
-            stale: self.bound.state.stale_all(),
-            in_play: r.in_play || self.apart.untold(),
-            ..r
+        let report = report.map(|r| {
+            let stale = self.bound.state.stale_all();
+            crate::host_process::pass::Report {
+                refused: r
+                    .refused
+                    .or_else(|| stale.values().next().map(ToString::to_string)),
+                stale,
+                in_play: r.in_play || self.apart.untold(),
+                ..r
+            }
         });
         if self.asked_only && at.is_none() {
             self.skipped.pause();
@@ -2517,19 +2451,10 @@ impl Task {
         s: &Sluice<'_>,
         bound: &Bound,
         clock: &dyn Clock,
-        asks: bool,
         released: &Released,
     ) -> Result<Report, String> {
-        let report = pass::pass(
-            s,
-            bound,
-            &*bound.pulls,
-            clock,
-            asks,
-            &mut self.kept,
-            released,
-        )
-        .map_err(|e| format!("{e:#}"));
+        let report = pass::pass(s, bound, &*bound.pulls, clock, &mut self.kept, released)
+            .map_err(|e| format!("{e:#}"));
         match &report {
             Ok(r) => {
                 for line in r.logged(&self.repository) {
@@ -2558,8 +2483,8 @@ mod tests {
     #[derive(Clone, Default)]
     struct Seen {
         binds: Arc<Mutex<Vec<PathBuf>>>,
-        passes: Arc<Mutex<Vec<(PathBuf, bool)>>>,
-        looks: Arc<Mutex<Vec<(PathBuf, bool)>>>,
+        passes: Arc<Mutex<Vec<PathBuf>>>,
+        looks: Arc<Mutex<Vec<PathBuf>>>,
         moved: Moved,
     }
 
@@ -2637,20 +2562,12 @@ mod tests {
             locked(&self.binds).iter().filter(|b| *b == r).count()
         }
 
-        fn passes(&self, r: &Path) -> Vec<bool> {
-            locked(&self.passes)
-                .iter()
-                .filter(|(p, _)| p == r)
-                .map(|(_, asks)| *asks)
-                .collect()
+        fn passes(&self, r: &Path) -> usize {
+            locked(&self.passes).iter().filter(|p| *p == r).count()
         }
 
-        fn looks(&self, r: &Path) -> Vec<bool> {
-            locked(&self.looks)
-                .iter()
-                .filter(|(p, _)| p == r)
-                .map(|(_, asks)| *asks)
-                .collect()
+        fn looks(&self, r: &Path) -> usize {
+            locked(&self.looks).iter().filter(|p| *p == r).count()
         }
     }
 
@@ -2702,7 +2619,6 @@ mod tests {
 
         fn pass(
             &mut self,
-            asks: bool,
             _: Option<chrono::DateTime<chrono::Utc>>,
             _: Duration,
         ) -> Result<Report, String> {
@@ -2710,11 +2626,11 @@ mod tests {
                 panic!("a fault in one repository's pass");
             }
             self.held.wait();
-            locked(&self.seen.passes).push((self.repository.clone(), asks));
+            locked(&self.seen.passes).push(self.repository.clone());
             self.seen.moved.mark();
             Ok(Report {
                 in_play: self.work.load(Ordering::SeqCst),
-                refused: self.refused.clone().filter(|_| asks),
+                refused: self.refused.clone(),
                 failed: self
                     .failed
                     .iter()
@@ -2848,18 +2764,19 @@ mod tests {
             })
         }
 
-        /// A look that finds work in play where `work` says, its remote's
-        /// refusal `refused` where it asks, waiting at `held`.
+        /// A look that finds work in play where `work` says, the refusal
+        /// of its remote's last ask that stands `refused`, waiting at
+        /// `held`.
         fn look(&self, refused: Option<&str>) -> InPlay {
             let (seen, work, held) = (self.seen.clone(), self.work.clone(), self.held.clone());
             let refused = refused.map(str::to_string);
-            Arc::new(move |r: &Path, asks: bool| {
+            Arc::new(move |r: &Path| {
                 held.wait();
-                locked(&seen.looks).push((r.to_path_buf(), asks));
+                locked(&seen.looks).push(r.to_path_buf());
                 seen.moved.mark();
                 Looked {
                     in_play: work.load(Ordering::SeqCst),
-                    refused: refused.clone().filter(|_| asks),
+                    refused: refused.clone(),
                     ..Looked::default()
                 }
             })
@@ -2912,10 +2829,7 @@ mod tests {
             let tasks = fakes.tasks(&kit);
             let repo = PathBuf::from("/host/idle.git");
             tasks.look(&repo);
-            until(&fakes.seen.moved, &[], || {
-                fakes.seen.looks(&repo).len() == 1
-            })
-            .await;
+            until(&fakes.seen.moved, &[], || fakes.seen.looks(&repo) == 1).await;
             settled().await;
             let wakes = tasks.wakes();
             let load = |n: &AtomicU64| n.load(Ordering::SeqCst);
@@ -2928,7 +2842,7 @@ mod tests {
                 assert_eq!(load(&wakes.landed) - landed, minute, "its readings");
                 assert_eq!(load(&wakes.jobs) - jobs, 0, "no job came");
             }
-            assert_eq!(fakes.seen.looks(&repo).len(), 11);
+            assert_eq!(fakes.seen.looks(&repo), 11);
             assert!(!tasks.any(), "nothing keeps the host process");
         });
     }
@@ -2950,7 +2864,7 @@ mod tests {
                 tasks.look(r);
             }
             until(&fakes.seen.moved, &[], || {
-                repos.iter().all(|r| fakes.seen.looks(r).len() == 1)
+                repos.iter().all(|r| fakes.seen.looks(r) == 1)
             })
             .await;
             settled().await;
@@ -2959,7 +2873,7 @@ mod tests {
                 settled().await;
                 let want = if second < 59 { 1 } else { 2 };
                 for r in &repos {
-                    let looks = fakes.seen.looks(r).len();
+                    let looks = fakes.seen.looks(r);
                     assert_eq!(looks, want, "{} at {}s", r.display(), second + 1);
                 }
             }
@@ -2988,16 +2902,13 @@ mod tests {
             })
             .await;
             assert!(!tasks.holds(&repo));
-            assert!(fakes.seen.passes(&repo).is_empty());
+            assert!(fakes.seen.passes(&repo) == 0);
             // Another repository's worker passes meanwhile.
             let other = PathBuf::from("/host/b.git");
             assert!(tasks.handle(&other).pass(None).await.is_ok());
             // Its next tick, three seconds on, binds it again, and it passes.
             tokio::time::advance(tick(false)).await;
-            until(&fakes.seen.moved, &[], || {
-                !fakes.seen.passes(&repo).is_empty()
-            })
-            .await;
+            until(&fakes.seen.moved, &[], || fakes.seen.passes(&repo) > 0).await;
             assert_eq!(fakes.seen.binds(&repo), 2);
         });
     }
@@ -3026,13 +2937,13 @@ mod tests {
                 tokio::time::advance(Duration::from_secs(60)).await;
                 until(&fakes.seen.moved, &[], || apart.shows() == minute).await;
             }
-            assert!(fakes.seen.passes(&repo).is_empty(), "the pass waits still");
+            assert!(fakes.seen.passes(&repo) == 0, "the pass waits still");
             // The pass ends with nothing in play, and the worker lets its
             // binding go.
             fakes.work.store(false, Ordering::SeqCst);
             fakes.held.open();
             until(&fakes.seen.moved, &[(&tasks, &repo)], || {
-                fakes.seen.passes(&repo).len() == 1 && !tasks.holds(&repo)
+                fakes.seen.passes(&repo) == 1 && !tasks.holds(&repo)
             })
             .await;
             settled().await;
@@ -3059,7 +2970,7 @@ mod tests {
             fakes.work.store(true, Ordering::SeqCst);
             let tasks = fakes.tasks(&kit);
             // Each pass counted and ended, its next tick set from its end.
-            let passed = |n: usize| fakes.seen.passes(&repo).len() == n && !reading(&tasks, &repo);
+            let passed = |n: usize| fakes.seen.passes(&repo) == n && !reading(&tasks, &repo);
             tasks.handle(&repo).wake();
             until(&fakes.seen.moved, &[(&tasks, &repo)], || {
                 passed(1) && apart.releases() == 1
@@ -3111,16 +3022,12 @@ mod tests {
             assert!(passed.failed.is_empty(), "{:?}", passed.failed);
             assert!(tasks.handle(&other).step("main").await.is_ok());
             for _ in 0..3 {
-                let before = (
-                    fakes.seen.passes(&refused).len(),
-                    fakes.seen.passes(&other).len(),
-                );
+                let before = (fakes.seen.passes(&refused), fakes.seen.passes(&other));
                 // The paused clock runs through the tick, each pass due in it
                 // run as it falls due.
                 tokio::time::sleep(tick(false) + Duration::from_millis(1)).await;
                 until(&fakes.seen.moved, &[], || {
-                    fakes.seen.passes(&refused).len() > before.0
-                        && fakes.seen.passes(&other).len() > before.1
+                    fakes.seen.passes(&refused) > before.0 && fakes.seen.passes(&other) > before.1
                 })
                 .await;
             }
@@ -3147,7 +3054,6 @@ mod tests {
 
         fn pass(
             &mut self,
-            _: bool,
             _: Option<chrono::DateTime<chrono::Utc>>,
             _: Duration,
         ) -> Result<Report, String> {
@@ -3201,7 +3107,7 @@ mod tests {
                     }) as Box<dyn Worker>)
                 })
             };
-            let look: InPlay = Arc::new(|_: &Path, _: bool| Looked {
+            let look: InPlay = Arc::new(|_: &Path| Looked {
                 in_play: true,
                 ..Looked::default()
             });
@@ -3268,14 +3174,11 @@ mod tests {
                 drop(part);
                 tokio::time::sleep(Duration::from_millis(300)).await;
                 if asked_only {
-                    assert!(fakes.seen.passes(&idle).is_empty());
+                    assert!(fakes.seen.passes(&idle) == 0);
                 } else {
-                    until(&fakes.seen.moved, &[], || {
-                        !fakes.seen.passes(&idle).is_empty()
-                    })
-                    .await;
+                    until(&fakes.seen.moved, &[], || fakes.seen.passes(&idle) > 0).await;
                 }
-                assert!(fakes.seen.passes(&busy).is_empty());
+                assert!(fakes.seen.passes(&busy) == 0);
             }
         });
     }
@@ -3306,44 +3209,40 @@ mod tests {
                 read.refused.as_deref(),
                 Some("origin: 503 Service Unavailable")
             );
-            assert_eq!(fakes.seen.looks(&repo).len(), 1);
+            assert_eq!(fakes.seen.looks(&repo), 1);
             // One ended within its tick: at once, nothing read again.
             let began = Instant::now();
             assert!(tasks.read(&repo, tick, within, false).await.current);
             assert!(began.elapsed() < Duration::from_millis(50));
-            assert_eq!(fakes.seen.looks(&repo).len(), 1);
+            assert_eq!(fakes.seen.looks(&repo), 1);
             // Past its tick: read again.
             tokio::time::sleep(tick).await;
             assert!(tasks.read(&repo, tick, within, false).await.current);
-            assert_eq!(fakes.seen.looks(&repo).len(), 2);
+            assert_eq!(fakes.seen.looks(&repo), 2);
 
             // With a worker holding it, its next pass is the reading: a wait's
-            // follow asks a pass of its own first, which asks the remote,
-            // as a binding made afresh has asked nothing yet.
+            // follow asks a pass of its own first.
             let _held = tasks.handle(&repo).follow(FollowKind::Wait);
             // The bind's own pass and the follow's are one pass, or two where
             // the follow came while the first was under way.
             until(&fakes.seen.moved, &[(&tasks, &repo)], || {
-                !fakes.seen.passes(&repo).is_empty() && !reading(&tasks, &repo)
+                fakes.seen.passes(&repo) > 0 && !reading(&tasks, &repo)
             })
             .await;
             tokio::time::sleep(Duration::from_millis(300)).await;
             assert!(!reading(&tasks, &repo));
-            let passed = fakes.seen.passes(&repo).len();
-            assert!(fakes.seen.passes(&repo)[0], "the first pass asks");
+            let passed = fakes.seen.passes(&repo);
             tokio::time::sleep(tick).await;
             let read = tasks.read(&repo, tick, within, false).await;
             assert!(read.current, "{read:?}");
-            // Nothing in play and the remote asked within the minute: the pass
-            // asked nothing, and the last ask's refusal stands
-            // (`a-remote-is-asked-once-a-tick-and-an-idle-one-once-a-minute`).
+            // The refusal of the remote's last ask stands, and the pass says it
+            // (`a-remote-is-asked-once-a-tick-and-an-idle-one-once-a-minute@9a7d29380509`).
             assert_eq!(
                 read.refused.as_deref(),
                 Some("origin: 503 Service Unavailable")
             );
-            assert_eq!(fakes.seen.passes(&repo).len(), passed + 1);
-            assert_eq!(fakes.seen.passes(&repo).last(), Some(&false));
-            assert_eq!(fakes.seen.looks(&repo).len(), 2);
+            assert_eq!(fakes.seen.passes(&repo), passed + 1);
+            assert_eq!(fakes.seen.looks(&repo), 2);
 
             // Under passes when asked, a look reads, running no pass, though a
             // worker holds the repository.
@@ -3351,17 +3250,13 @@ mod tests {
             let _task = asked.handle(&repo).follow(FollowKind::Wait);
             let read = asked.read(&repo, tick, within, false).await;
             assert!(read.current && read.ended.is_some(), "{read:?}");
-            assert_eq!(
-                fakes.seen.passes(&repo).len(),
-                passed + 1,
-                "no pass was run"
-            );
-            assert_eq!(fakes.seen.looks(&repo).len(), 3);
+            assert_eq!(fakes.seen.passes(&repo), passed + 1, "no pass was run");
+            assert_eq!(fakes.seen.looks(&repo), 3);
             // Asked afresh, it reads again though its reading is current.
             assert!(asked.read(&repo, tick, within, false).await.current);
-            assert_eq!(fakes.seen.looks(&repo).len(), 3);
+            assert_eq!(fakes.seen.looks(&repo), 3);
             assert!(asked.read(&repo, tick, within, true).await.current);
-            assert_eq!(fakes.seen.looks(&repo).len(), 4);
+            assert_eq!(fakes.seen.looks(&repo), 4);
         });
     }
 
@@ -3399,9 +3294,9 @@ mod tests {
                 bind(r)
             });
             let (look, gate) = (fakes.look(None), looks.clone());
-            let look: InPlay = Arc::new(move |r: &Path, asks: bool| {
+            let look: InPlay = Arc::new(move |r: &Path| {
                 wait(&gate);
-                look(r, asks)
+                look(r)
             });
             let tasks = Tasks::new(bind, look, kit.tasks()).passes_when_asked();
             let (tick, within) = (Duration::from_millis(300), Duration::from_secs(1));
@@ -3450,20 +3345,20 @@ mod tests {
             let (tick, within) = (Duration::from_secs(60), Duration::from_secs(5));
             let _task = tasks.handle(&repo).follow(FollowKind::Wait);
             tokio::time::sleep(Duration::from_millis(300)).await;
-            let looked = fakes.seen.looks(&repo).len();
+            let looked = fakes.seen.looks(&repo);
             // A pass's reading: current, and no look's.
             tasks.handle(&repo).pass(None).await.unwrap();
             let read = tasks.read(&repo, tick, within, false).await;
             assert!(read.current && !read.looked, "{read:?}");
-            assert_eq!(fakes.seen.looks(&repo).len(), looked);
+            assert_eq!(fakes.seen.looks(&repo), looked);
             // Told of a change: read again, by a look, though within its tick.
             tasks.told(&repo);
             let read = tasks.read(&repo, tick, within, false).await;
             assert!(read.current && read.looked, "{read:?}");
-            assert_eq!(fakes.seen.looks(&repo).len(), looked + 1);
+            assert_eq!(fakes.seen.looks(&repo), looked + 1);
             // The look's reading began after the change: current, read once.
             assert!(tasks.read(&repo, tick, within, false).await.current);
-            assert_eq!(fakes.seen.looks(&repo).len(), looked + 1);
+            assert_eq!(fakes.seen.looks(&repo), looked + 1);
         });
     }
 
@@ -3489,11 +3384,11 @@ mod tests {
             fakes.held.open();
             let read = tasks.read(&repo, tick, within, false).await;
             assert!(read.current && read.looked, "{read:?}");
-            assert_eq!(fakes.seen.looks(&repo).len(), 2, "looked again once told");
+            assert_eq!(fakes.seen.looks(&repo), 2, "looked again once told");
             let began = Instant::now();
             assert!(tasks.read(&repo, tick, within, false).await.current);
             assert!(began.elapsed() < Duration::from_millis(50));
-            assert_eq!(fakes.seen.looks(&repo).len(), 2);
+            assert_eq!(fakes.seen.looks(&repo), 2);
         });
     }
 
@@ -3518,8 +3413,8 @@ mod tests {
             let work = busy_work.clone();
             let busy_too = busy.clone();
             let idle_look = fakes.look(None);
-            let looks: InPlay = Arc::new(move |r: &Path, asks: bool| {
-                let looked = idle_look(r, asks);
+            let looks: InPlay = Arc::new(move |r: &Path| {
+                let looked = idle_look(r);
                 Looked {
                     in_play: r != Path::new("/host/idle.git")
                         && (r != busy_too.as_path() || work.load(Ordering::SeqCst)),
@@ -3529,10 +3424,7 @@ mod tests {
             let tasks = Tasks::new(fakes.bind(), looks, kit.tasks());
 
             tasks.look(&idle);
-            until(&fakes.seen.moved, &[], || {
-                fakes.seen.looks(&idle).len() == 1
-            })
-            .await;
+            until(&fakes.seen.moved, &[], || fakes.seen.looks(&idle) == 1).await;
             settle().await;
             assert_eq!(
                 fakes.seen.binds(&idle),
@@ -3660,7 +3552,7 @@ mod tests {
             let fakes = Fakes::default();
             let tasks = Tasks::new(
                 fakes.bind(),
-                Arc::new(|_: &Path, _: bool| Looked {
+                Arc::new(|_: &Path| Looked {
                     gone: true,
                     ..Looked::default()
                 }),
@@ -3797,7 +3689,7 @@ mod tests {
             let repo = PathBuf::from("/host/slow-reading.git");
             let held = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
             let gate = held.clone();
-            let look: InPlay = Arc::new(move |_: &Path, _: bool| {
+            let look: InPlay = Arc::new(move |_: &Path| {
                 let (blocked, ended) = &*gate;
                 let mut b = locked(blocked);
                 while *b {
@@ -3835,17 +3727,17 @@ mod tests {
         });
     }
 
-    /// `a-remote-is-asked-once-a-tick-and-an-idle-one-once-a-minute`: the
-    /// look at an idle repository asks its remote, and is not taken again
-    /// until a minute after that ask; a one-shot read within the minute
-    /// reads it by a look that asks nothing, keeping the last ask's
-    /// refusal; a command's change, a forecast's second ask and the
-    /// minute's end each have the next reading ask. Under passes when
-    /// asked, every reading asks.
+    /// `residents-learn-of-change-from-events-and-poll-once-a-minute-as-a-backstop`:
+    /// the host process looks at an idle repository once a minute at most,
+    /// and a look asks no remote; a one-shot read past its tick reads by a
+    /// look that keeps the refusal of the remote's last ask that stands; a
+    /// command's change, a forecast's second ask and the minute's end each
+    /// have it looked at again. Under passes when asked, every look is
+    /// taken.
     #[test]
-    fn an_idle_repositorys_remote_is_asked_once_a_minute() {
+    fn an_idle_repository_is_looked_at_once_a_minute() {
         kit::run(crate::kit_setup(), |kit| async move {
-            let repo = PathBuf::from("/host/idle-asks.git");
+            let repo = PathBuf::from("/host/idle-looks.git");
             let fakes = Fakes::default();
             let tasks = Tasks::new(
                 fakes.bind(),
@@ -3856,14 +3748,13 @@ mod tests {
             let looks = || fakes.seen.looks(&repo);
 
             tasks.look(&repo);
-            until(&fakes.seen.moved, &[], || looks().len() == 1).await;
-            assert_eq!(looks(), [true], "the first look asks");
+            until(&fakes.seen.moved, &[], || looks() == 1).await;
             // Within the minute, the host process's look passes it by.
             tasks.look(&repo);
             settle().await;
-            assert_eq!(looks(), [true], "no look within the minute");
-            // A one-shot read past its tick reads by a look that asks nothing,
-            // and keeps the last ask's refusal.
+            assert_eq!(looks(), 1, "no look within the minute");
+            // A one-shot read past its tick reads by a look, which keeps the
+            // refusal that stands.
             tokio::time::advance(tick).await;
             let read = tasks.read(&repo, tick, within, false).await;
             assert!(read.current, "{read:?}");
@@ -3871,96 +3762,30 @@ mod tests {
                 read.refused.as_deref(),
                 Some("origin: 503 Service Unavailable")
             );
-            assert_eq!(looks(), [true, false]);
-            // A command's change has the next reading ask.
+            assert_eq!(looks(), 2);
+            // A command's change has the next reading read it.
             tasks.told(&repo);
             tasks.read(&repo, tick, within, false).await;
-            assert_eq!(looks(), [true, false, true]);
+            assert_eq!(looks(), 3);
             // So does a forecast's second ask.
             tasks.read(&repo, tick, within, true).await;
-            assert_eq!(looks(), [true, false, true, true]);
-            // A minute after the last ask, the backstop asks again, with no
-            // look of the host process's.
+            assert_eq!(looks(), 4);
+            // A minute after the last reading, the backstop reads it again,
+            // with no look of the host process's.
             tokio::time::advance(Duration::from_secs(59)).await;
             settle().await;
-            assert_eq!(looks().len(), 4, "not yet due");
+            assert_eq!(looks(), 4, "not yet due");
             tokio::time::advance(Duration::from_secs(1)).await;
-            until(&fakes.seen.moved, &[], || looks().len() == 5).await;
-            assert!(looks()[4], "the backstop at the minute's end asks");
+            until(&fakes.seen.moved, &[], || looks() == 5).await;
 
-            // Under passes when asked, every reading asks.
-            let repo = PathBuf::from("/host/idle-asks-asked.git");
+            // Under passes when asked, every look is taken.
+            let repo = PathBuf::from("/host/idle-looks-asked.git");
             let asked_only =
                 Tasks::new(fakes.bind(), fakes.look(None), kit.tasks()).passes_when_asked();
             asked_only.look(&repo);
-            until(&fakes.seen.moved, &[], || {
-                fakes.seen.looks(&repo).len() == 1
-            })
-            .await;
+            until(&fakes.seen.moved, &[], || fakes.seen.looks(&repo) == 1).await;
             asked_only.look(&repo);
-            until(&fakes.seen.moved, &[], || {
-                fakes.seen.looks(&repo).len() == 2
-            })
-            .await;
-            assert_eq!(fakes.seen.looks(&repo), [true, true]);
-        });
-    }
-
-    /// `a-remote-is-asked-once-a-tick-and-an-idle-one-once-a-minute`: a
-    /// worker's pass asks the remote where the last reading found work in
-    /// play, at a watch's opening and after a command's change, and
-    /// otherwise not within the minute.
-    #[test]
-    fn a_pass_asks_where_work_is_in_play_or_a_watch_opens() {
-        kit::run(crate::kit_setup(), |kit| async move {
-            let repo = PathBuf::from("/host/pass-asks.git");
-            let fakes = Fakes::default();
-            let tasks = fakes.tasks(&kit);
-            let passes = || fakes.seen.passes(&repo);
-            let pass = |n: usize| {
-                tasks.handle(&repo).wake();
-                let (seen, repo, tasks) = (fakes.seen.clone(), repo.clone(), tasks.clone());
-                async move {
-                    until(&seen.moved, &[(&tasks, &repo)], || {
-                        seen.passes(&repo).len() == n && !reading(&tasks, &repo)
-                    })
-                    .await
-                }
-            };
-
-            tasks.look(&repo);
-            until(&fakes.seen.moved, &[], || {
-                fakes.seen.looks(&repo).len() == 1
-            })
-            .await;
-            assert_eq!(fakes.seen.looks(&repo), [true]);
-            // A watch's opening asks at once, though the look just asked.
-            let watch = tasks.handle(&repo).follow(FollowKind::Watch);
-            until(&fakes.seen.moved, &[], || passes().len() == 1).await;
-            assert_eq!(passes(), [true]);
-            // Its passes after ask nothing while nothing is in play.
-            pass(2).await;
-            pass(3).await;
-            assert_eq!(passes(), [true, false, false]);
-            // A pass that finds work in play has the next one ask, and each
-            // after while work stays in play.
-            fakes.work.store(true, Ordering::SeqCst);
-            pass(4).await;
-            pass(5).await;
-            pass(6).await;
-            assert_eq!(&passes()[3..], [false, true, true]);
-            // Once nothing is in play, the pass after the last that found work
-            // asks, and none after it within the minute.
-            fakes.work.store(false, Ordering::SeqCst);
-            pass(7).await;
-            pass(8).await;
-            assert_eq!(&passes()[6..], [true, false]);
-            // A command's change has the next pass ask.
-            tasks.told(&repo);
-            pass(9).await;
-            pass(10).await;
-            assert_eq!(&passes()[8..], [true, false]);
-            drop(watch);
+            until(&fakes.seen.moved, &[], || fakes.seen.looks(&repo) == 2).await;
         });
     }
 
@@ -3985,7 +3810,7 @@ mod tests {
             let (waiting, counted) = (answer.clone(), reads.clone());
             let tasks = Tasks::new(
                 fakes.bind(),
-                Arc::new(move |r: &Path, _: bool| {
+                Arc::new(move |r: &Path| {
                     if r == Path::new("/host/slow.git") {
                         counted.fetch_add(1, Ordering::SeqCst);
                         // A remote that does not answer until the test lets it.
@@ -4033,7 +3858,7 @@ mod tests {
                 reading(&tasks, &repo)
             })
             .await;
-            let before = fakes.seen.passes(&repo).len();
+            let before = fakes.seen.passes(&repo);
             for _ in 0..5 {
                 tasks.handle(&repo).wake();
                 tasks.event(&repo);
@@ -4042,11 +3867,11 @@ mod tests {
             settle().await;
             fakes.held.open();
             until(&fakes.seen.moved, &[], || {
-                fakes.seen.passes(&repo).len() == before + 2
+                fakes.seen.passes(&repo) == before + 2
             })
             .await;
             tokio::time::sleep(Duration::from_millis(500)).await;
-            assert_eq!(fakes.seen.passes(&repo).len(), before + 2, "no third");
+            assert_eq!(fakes.seen.passes(&repo), before + 2, "no third");
         });
     }
 
@@ -4143,21 +3968,17 @@ mod tests {
             // The watch's opening reads it: once no reading is in flight and
             // each reading's document is read, nothing more is due.
             let settled = || {
-                let passes = fakes.seen.passes(&repo).len();
+                let passes = fakes.seen.passes(&repo);
                 passes > 0 && !reading(&tasks, &repo) && read.load(Ordering::SeqCst) == passes
             };
             until(&fakes.seen.moved, &[(&tasks, &repo)], settled).await;
-            let before = fakes.seen.passes(&repo).len();
+            let before = fakes.seen.passes(&repo);
             tasks.event(&repo);
             until(&fakes.seen.moved, &[], || {
                 read.load(Ordering::SeqCst) == before + 1
             })
             .await;
-            assert_eq!(
-                fakes.seen.passes(&repo).len(),
-                before + 1,
-                "the event's reading"
-            );
+            assert_eq!(fakes.seen.passes(&repo), before + 1, "the event's reading");
             let newest = serde_json::Value::from(before + 1);
             sent(&documents, |d| d.as_ref().is_some_and(|d| d["n"] == newest)).await;
         });
@@ -4182,18 +4003,18 @@ mod tests {
                 "a read made a task"
             );
             settled().await;
-            assert!(fakes.seen.looks(&unheld).is_empty(), "a read made a look");
+            assert!(fakes.seen.looks(&unheld) == 0, "a read made a look");
 
             let repo = PathBuf::from("/host/held.git");
             tasks.look(&repo);
             until(&fakes.seen.moved, &[(&tasks, &repo)], || {
-                fakes.seen.looks(&repo).len() == 1 && !reading(&tasks, &repo)
+                fakes.seen.looks(&repo) == 1 && !reading(&tasks, &repo)
             })
             .await;
             let read = tasks.kept(&repo, tick, within).await;
             assert!(read.current && read.ended.is_some(), "{read:?}");
             settle().await;
-            assert_eq!(fakes.seen.looks(&repo).len(), 1, "a read made a look");
+            assert_eq!(fakes.seen.looks(&repo), 1, "a read made a look");
             assert!(!reading(&tasks, &repo), "a read began a reading");
             assert_eq!(fakes.seen.binds(&repo), 0);
         });
@@ -4212,7 +4033,7 @@ mod tests {
             let repo = PathBuf::from("/host/changed.git");
             tasks.look(&repo);
             until(&fakes.seen.moved, &[(&tasks, &repo)], || {
-                fakes.seen.looks(&repo).len() == 1 && !reading(&tasks, &repo)
+                fakes.seen.looks(&repo) == 1 && !reading(&tasks, &repo)
             })
             .await;
             tasks.told(&repo);
@@ -4221,7 +4042,7 @@ mod tests {
                 tokio::spawn(async move { tasks.kept(&repo, tick, within).await })
             };
             settle().await;
-            assert_eq!(fakes.seen.looks(&repo).len(), 1, "the read began a look");
+            assert_eq!(fakes.seen.looks(&repo), 1, "the read began a look");
             tokio::time::advance(within).await;
             let late = late.await.unwrap();
             assert!(!late.current, "{late:?}");
@@ -4235,14 +4056,14 @@ mod tests {
             tasks.event(&repo);
             let read = waiting.await.unwrap();
             assert!(read.current, "{read:?}");
-            assert_eq!(fakes.seen.looks(&repo).len(), 2, "the change's look");
+            assert_eq!(fakes.seen.looks(&repo), 2, "the change's look");
         });
     }
 
     /// `a-read-of-sluice-changes-nothing`: a watch of a repository that a
     /// watch made the task of, with work in play, has it looked at alone,
-    /// each look asking no remote, and binds no worker; once a change notes
-    /// it, its work binds the worker and its readings ask the remote.
+    /// and binds no worker; once a change notes it, its work binds the
+    /// worker, which passes.
     #[test]
     fn a_watch_of_an_unserved_repository_takes_looks_alone() {
         kit::run(crate::kit_setup(), |kit| async move {
@@ -4253,7 +4074,7 @@ mod tests {
             tasks.watched(&repo);
             let _watch = tasks.handle(&repo).follow(FollowKind::Watch);
             until(&fakes.seen.moved, &[(&tasks, &repo)], || {
-                !fakes.seen.looks(&repo).is_empty() && !reading(&tasks, &repo)
+                fakes.seen.looks(&repo) > 0 && !reading(&tasks, &repo)
             })
             .await;
             for _ in 0..5 {
@@ -4261,23 +4082,17 @@ mod tests {
                 settled().await;
             }
             assert_eq!(fakes.seen.binds(&repo), 0, "a watch bound a worker");
-            assert!(fakes.seen.passes(&repo).is_empty(), "a watch took a pass");
+            assert!(fakes.seen.passes(&repo) == 0, "a watch took a pass");
             let looks = fakes.seen.looks(&repo);
-            assert!(looks.len() >= 2, "{looks:?}");
-            assert!(looks.iter().all(|asks| !asks), "a look asked: {looks:?}");
+            assert!(looks >= 2, "{looks} looks");
 
             tasks.served(&repo);
             tokio::time::advance(tick(true)).await;
             until(&fakes.seen.moved, &[(&tasks, &repo)], || {
-                !fakes.seen.passes(&repo).is_empty()
+                fakes.seen.passes(&repo) > 0
             })
             .await;
             assert_eq!(fakes.seen.binds(&repo), 1);
-            assert_eq!(
-                fakes.seen.passes(&repo).first(),
-                Some(&true),
-                "the remote asked"
-            );
         });
     }
 
@@ -4309,7 +4124,7 @@ mod tests {
             let _watch = tasks.handle(&repo).follow(FollowKind::Watch);
             until(&fakes.seen.moved, &[], || read.load(Ordering::SeqCst) > 0).await;
             settled().await;
-            let looks = fakes.seen.looks(&repo).len();
+            let looks = fakes.seen.looks(&repo);
             let documents = read.load(Ordering::SeqCst);
 
             for _ in 0..10 {
@@ -4317,7 +4132,7 @@ mod tests {
                 settled().await;
             }
             assert_eq!(
-                fakes.seen.looks(&repo).len(),
+                fakes.seen.looks(&repo),
                 looks,
                 "looked at again within the minute, nothing in play"
             );
@@ -4325,11 +4140,7 @@ mod tests {
 
             tokio::time::advance(IDLE_ASK_TEST).await;
             settled().await;
-            assert_eq!(
-                fakes.seen.looks(&repo).len(),
-                looks + 1,
-                "the minute's backstop"
-            );
+            assert_eq!(fakes.seen.looks(&repo), looks + 1, "the minute's backstop");
             assert_eq!(
                 read.load(Ordering::SeqCst),
                 documents,
@@ -4342,10 +4153,9 @@ mod tests {
             })
             .await;
             settled().await;
-            assert_eq!(fakes.seen.looks(&repo).len(), looks + 2, "the event's look");
+            assert_eq!(fakes.seen.looks(&repo), looks + 2, "the event's look");
             assert_eq!(read.load(Ordering::SeqCst), documents + 1);
             assert_eq!(fakes.seen.binds(&repo), 0);
-            assert!(fakes.seen.looks(&repo).iter().all(|asks| !asks));
         });
     }
 
@@ -4370,7 +4180,6 @@ mod tests {
 
         fn pass(
             &mut self,
-            _: bool,
             _: Option<chrono::DateTime<chrono::Utc>>,
             _: Duration,
         ) -> Result<Report, String> {
@@ -4391,6 +4200,163 @@ mod tests {
         fn gone(&mut self) -> bool {
             false
         }
+    }
+
+    /// A repository's worker whose passes are the core's rounds of each
+    /// branch of the fakes `f` with work in play, as a pass of the host
+    /// process takes them: a branch that cannot be read is passed by and
+    /// counts as work in play. It counts its passes in `passed`.
+    struct Passes {
+        f: Arc<sluice_fakes::Fakes>,
+        passed: Arc<AtomicUsize>,
+        moved: Moved,
+    }
+
+    impl Worker for Passes {
+        fn in_play(&mut self) -> bool {
+            true
+        }
+
+        fn pass(
+            &mut self,
+            _: Option<chrono::DateTime<chrono::Utc>>,
+            _: Duration,
+        ) -> Result<Report, String> {
+            let s = Sluice::new(self.f.seams(), &self.f.clock);
+            let branches = s.seams().state.branches().map_err(|e| format!("{e:#}"))?;
+            let mut in_play = false;
+            for branch in &branches {
+                let ran = s.in_play(branch).and_then(|play| match play {
+                    true => s.round(branch).map(|_| ()),
+                    false => Ok(()),
+                });
+                in_play |= ran.is_err() || s.in_play(branch).unwrap_or(true);
+            }
+            self.passed.fetch_add(1, Ordering::SeqCst);
+            self.moved.mark();
+            Ok(Report {
+                in_play,
+                ..Report::default()
+            })
+        }
+
+        fn step(&mut self, _: &str) -> (Result<serde_json::Value, String>, bool) {
+            (Ok(serde_json::Value::Null), true)
+        }
+
+        fn gone(&mut self) -> bool {
+            false
+        }
+    }
+
+    /// `a-host-fetches-only-for-an-act-even-under-load@c0d95988d7a2`: ten
+    /// minutes of tokio's paused clock under load ask the remote nothing.
+    /// The load is `main` on the remote with work in play, one submission
+    /// under test in a run this host holds and one queued behind it, a
+    /// watch and a wait that follow the repository, a branch whose records
+    /// cannot be read, a file event every 100 milliseconds, and each second
+    /// a read, a status and a forecast, as a settle asks for a bolt's work.
+    /// The run's end is an act: the round that lands asks.
+    #[test]
+    fn under_load_a_repository_asks_its_remote_only_for_an_act() {
+        use sluice_core::ops::{SubmitHead, SubmitRequest};
+        kit::run(crate::kit_setup(), |kit| async move {
+            let f = Arc::new(sluice_fakes::Fakes::new());
+            let policy = "[branches.main]\nrequired = [\"#gate\"]\nparallel = 1\n\n\
+                          [branches.broken]\nrequired = [\"#gate\"]\n";
+            let tip = f.world.init(
+                "main",
+                &[
+                    (sluice_core::policy::POLICY_PATH, policy),
+                    ("p0/lib", "1"),
+                    ("p1/lib", "1"),
+                ],
+            );
+            f.world.set_branch("broken", &tip);
+            f.world.on_remote("main");
+            f.world.hold_runs(true);
+            f.world.task("p0:test", "p0/");
+            f.world.task("p1:test", "p1/");
+            let s = Sluice::new(f.seams(), &f.clock);
+            for (branch, n) in [("main", 0), ("main", 1), ("broken", 0)] {
+                let head = f.world.work(&tip, &[(&format!("p{n}/lib"), Some("2"))]);
+                let worktree = format!("unit/{branch}/{n}");
+                f.world.session(&worktree, "agent", &head);
+                let asked = SubmitRequest {
+                    head: SubmitHead::Worktree(worktree),
+                    branch: branch.into(),
+                    after: Vec::new(),
+                    priority: 0,
+                    subject: None,
+                    trace: None,
+                    drive: None,
+                };
+                s.submit(&asked).unwrap().unwrap();
+            }
+            s.step("main").unwrap();
+            assert_eq!(f.world.live_places().len(), 1, "one under test");
+            f.world
+                .fail_state_reads("broken", Some("broken's records cannot be read"));
+            let fetched = f.world.fetches();
+
+            let (passed, moved) = (Arc::new(AtomicUsize::new(0)), Moved::default());
+            let bind: Bind = {
+                let (f, passed, moved) = (f.clone(), passed.clone(), moved.clone());
+                Arc::new(move |_: &Path| {
+                    Ok(Box::new(Passes {
+                        f: f.clone(),
+                        passed: passed.clone(),
+                        moved: moved.clone(),
+                    }) as Box<dyn Worker>)
+                })
+            };
+            let look: InPlay = Arc::new(|_: &Path| Looked {
+                in_play: true,
+                ..Looked::default()
+            });
+            let tasks = Tasks::new(bind, look, kit.tasks());
+            let repo = PathBuf::from("/host/under-load.git");
+            let watch = tasks.handle(&repo).follow(FollowKind::Watch);
+            let wait = tasks.handle(&repo).follow(FollowKind::Wait);
+            // A settle's forecast of a bolt's work and a status, each second,
+            // as the host answers them: reads, held, that fetch nothing.
+            let head = f.world.work(&tip, &[("p1/lib", Some("3"))]);
+            f.world.session("unit/forecast", "agent", &head);
+            for second in 0..600 {
+                for _ in 0..10 {
+                    tasks.event(&repo);
+                    tokio::time::advance(Duration::from_millis(100)).await;
+                }
+                let _ = tasks
+                    .kept(&repo, super::super::READ_TICK, Duration::ZERO)
+                    .await;
+                let held = Sluice::new(f.seams(), &f.clock).holding();
+                let _ = held.forecast("unit/forecast", "main", &[]);
+                let _ = held.status("main");
+                tasks.settled(&repo, Duration::from_secs(30)).await;
+                assert_eq!(
+                    f.world.fetches(),
+                    fetched,
+                    "the remote asked at second {second}, with no act"
+                );
+            }
+            assert!(passed.load(Ordering::SeqCst) >= 300, "the passes went on");
+
+            // The run ends: the round that lands asks the remote first.
+            f.world.complete_all();
+            let landed = || {
+                Sluice::new(f.seams(), &f.clock)
+                    .status("main")
+                    .is_ok_and(|st| st.chain.len() == 1)
+            };
+            until(&moved, &[], || {
+                tasks.handle(&repo).wake();
+                landed()
+            })
+            .await;
+            assert!(f.world.fetches() > fetched, "the landing asked");
+            drop((watch, wait));
+        });
     }
 
     /// Six submissions under test on the fakes' `main`, each changing a
@@ -4461,7 +4427,7 @@ mod tests {
                     }) as Box<dyn Worker>)
                 })
             };
-            let look: InPlay = Arc::new(|_: &Path, _: bool| Looked {
+            let look: InPlay = Arc::new(|_: &Path| Looked {
                 in_play: true,
                 ..Looked::default()
             });

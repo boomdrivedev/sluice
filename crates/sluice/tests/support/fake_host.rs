@@ -200,7 +200,6 @@ impl sluice::host_process::HostProcess for FakeProcess {
             here.host,
             here.pulls,
             here.clock,
-            true,
             &mut self.kept.locked(),
             &released,
         )

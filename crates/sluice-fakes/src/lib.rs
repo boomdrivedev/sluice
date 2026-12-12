@@ -2726,6 +2726,35 @@ impl Branch for FakeBranch {
         Ok(at)
     }
 
+    /// An act's ask of the remote `branch` is on: one call, counted as a
+    /// fetch, that brings every branch kept on a remote to this host as
+    /// the remote holds it; a refusal of `branch`'s reads refuses it, as
+    /// [`FakeBranch::read`] is refused.
+    fn ask(&self, branch: &str) -> Result<()> {
+        let mut inner = self.0 .0.locked();
+        let on_remote = inner.remote.contains_key(branch);
+        if on_remote {
+            inner.fetches += 1;
+        }
+        let key = (inner.host.clone(), branch.to_string());
+        if let Some(said) = inner.refused_branch.get(&key) {
+            return Err(World::refused(format!("refs/heads/{branch}"), said));
+        }
+        if !on_remote {
+            return Ok(());
+        }
+        let host = inner.host.clone();
+        let on: Vec<(String, Option<Rev>)> = inner
+            .remote
+            .keys()
+            .map(|b| (b.clone(), inner.refs.get(b).cloned()))
+            .collect();
+        for (b, at) in on {
+            inner.fetched.insert((host.clone(), b), at);
+        }
+        Ok(())
+    }
+
     /// A branch kept on a remote as this host last fetched it, with no
     /// fetch; any other as [`FakeBranch::read`] reads it.
     fn held(&self, branch: &str) -> Result<Option<Rev>> {
@@ -2879,6 +2908,11 @@ impl Branch for FakeBranch {
             return Ok(Moved::Refused(words));
         }
         inner.refs.insert(branch.into(), to.clone());
+        // What the remote took is what this host holds of it.
+        if inner.remote.contains_key(branch) {
+            let key = (inner.host.clone(), branch.to_string());
+            inner.fetched.insert(key, Some(to.clone()));
+        }
         inner.moves.push(MoveRecord {
             branch: branch.into(),
             from: expected.clone(),

@@ -1455,7 +1455,7 @@ impl Sluice<'_> {
         let Some(commit) = intent.commits.iter().find(|c| c.id == id) else {
             return Ok(None);
         };
-        let moved = match self.seams.branch.read(&branch)? {
+        let moved = match self.seams.branch.held(&branch)? {
             Some(at) => at == intent.to || self.seams.branch.contains(&at, &intent.to)?,
             None => false,
         };

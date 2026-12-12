@@ -2149,14 +2149,18 @@ an outcome its reader already got. `sluice overview --watch`, `sluice
 protect --list`, `sluice forge check` and `sluice pool check` are reads
 too.
 
-A reading asks the repository's remote at every pass while work is in
-play there. Where nothing is, the host process asks the remote once a
-minute at most, and reads every branch on it between as that ask
-fetched it, so a branch only another host moves is shown up to a
-minute late. A submit, or any other command of sluice's that changes a
-queue, has the next reading ask at once. A repository that only a watch
-follows, and that no command of sluice's has changed on this host, is
-read by looks that ask no remote and take no pass.
+No reading asks the repository's remote. The host process asks it only
+for an act that needs what the remote holds: a submit, and a round that
+forms a combination, lands one, reads a result whose runs ended or waits
+on a run another host holds. Each ask fetches every branch and sluice's
+records on the remote in one call, and the asks within 10 seconds of a
+call share it. Every other read shows each branch on the remote as the
+last ask fetched it, so a branch only another host moves is shown as of
+this host's last act. After the remote refuses an ask, it is asked again
+no sooner than 10 seconds later, then 20, then 40, then once a minute,
+until it answers. A repository that only a watch follows, and that no
+command of sluice's has changed on this host, is read by looks that take
+no pass.
 
 The host process waits for the reading a change started for the bound a
 round's calls to a remote are tried for and a tick, about half a minute.

@@ -3,8 +3,12 @@
 # (`each-part-is-a-moon-project`); the root holds what spans the tree. A
 # branch's policy requires checks by tag:
 #   check-static  each project's format, lint and typecheck tasks, which
-#                 run no test and build nothing: the one tag every branch
-#                 of every boomdrive kit requires (the user, 2026-12-03)
+#                 run no test and build nothing, and cli:count, the count
+#                 of a repository's calls to its remote under load, which
+#                 every gate runs
+#                 (`a-host-fetches-only-for-an-act-even-under-load@c0d95988d7a2`):
+#                 the one tag every branch of every boomdrive kit requires
+#                 (the user, 2026-12-03)
 # Each check is tagged with its tier too, which agents and people run by
 # hand and no gate requires:
 #   check-fast    the cargo tests over the fakes, format and lint: seconds
