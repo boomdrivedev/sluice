@@ -1,0 +1,27 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 25,
+  "branch": "main",
+  "head": "a8abc878ebf85d5f3af2ef722deb3b309f9916c5",
+  "from": {
+    "agent": "bolt/sluice-records-each-worktrees-claim",
+    "worktree": "pull/415",
+    "head": "bolt/sluice-records-each-worktrees-claim"
+  },
+  "submitted": "2026-12-10T00:10:39Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 1,
+  "state": "landed",
+  "tested": {
+    "combination": "9a72316c4374da27dea35ffa2aa6dadba8ef76dd",
+    "on": "e1142f9ec2a2d6df499581e375b2d376737adc45",
+    "submissions": [
+      25
+    ]
+  },
+  "result": "passed",
+  "landed_as": "5c42b82716a698779f1fcf8f137adec74ec0f682",
+  "subject": "bolt/sluice-records-each-worktrees-claim",
+  "under_test_ms": 28000
+}

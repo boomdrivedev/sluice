@@ -1,0 +1,28 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 33,
+  "branch": "main",
+  "head": "48d67fe60e6d669cf24a2fe2c5c0d687a7273b82",
+  "from": {
+    "agent": "bolt/a-macs-first-switch-starts-sluice",
+    "worktree": "pull/422",
+    "head": "bolt/a-macs-first-switch-starts-sluice"
+  },
+  "submitted": "2026-12-11T20:38:28Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 1,
+  "state": "landed",
+  "tested": {
+    "combination": "e76c0d65b0e1aaa8f1b7c90a7eab0ad463704101",
+    "on": "da1601242a20dcde4662b7ee8ae5b696386c2981",
+    "submissions": [
+      33
+    ]
+  },
+  "result": "passed",
+  "landed_as": "480fd070dbedf477829c7fdfb9fe9525092d6adb",
+  "subject": "bolt/a-macs-first-switch-starts-sluice",
+  "under_test_ms": 42000,
+  "span": "00-22448945940727fba60be6b7a7f926b3-f713702b529b204c-01"
+}

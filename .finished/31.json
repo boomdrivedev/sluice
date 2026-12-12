@@ -1,0 +1,29 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 31,
+  "branch": "main",
+  "head": "9af6dc382787e5781e865b4cfd843b3286d923b3",
+  "from": {
+    "agent": "fix/main--a-submit-the-host-took-is-never-reported-lost",
+    "worktree": "pull/420",
+    "head": "fix/main--a-submit-the-host-took-is-never-reported-lost"
+  },
+  "submitted": "2026-12-11T12:14:41Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 1,
+  "state": "landed",
+  "tested": {
+    "combination": "15898ffc9afdfad2bf2d9b1ddc683d81b0fa46c9",
+    "on": "aa53b3cff5a71fff75008d3f34182511da866632",
+    "submissions": [
+      29,
+      30,
+      31
+    ]
+  },
+  "result": "passed",
+  "landed_as": "b4f6052cfd7d9232d7b71877d0ac7c7f26d830f5",
+  "subject": "fix/main--a-submit-the-host-took-is-never-reported-lost",
+  "under_test_ms": 97000
+}

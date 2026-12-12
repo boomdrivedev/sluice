@@ -1,0 +1,29 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 20,
+  "branch": "main",
+  "head": "626760c90c65ed5a73f38753f1f5d9328c6bd2b6",
+  "from": {
+    "agent": "fix/main--its-flake-builds-its-package-again",
+    "worktree": "pull/412",
+    "head": "fix/main--its-flake-builds-its-package-again"
+  },
+  "submitted": "2026-12-09T16:22:36Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 1,
+  "state": "landed",
+  "tested": {
+    "combination": "4f5da1372760e95a70d22d533526ca46e2444de8",
+    "on": "f4d79a9dbbcfa3261b91e5ca2b6fe657f1c8507a",
+    "submissions": [
+      18,
+      19,
+      20
+    ]
+  },
+  "result": "passed",
+  "landed_as": "b8077d4d82a4f0975e90bafe0c535da545dda6aa",
+  "subject": "fix/main--its-flake-builds-its-package-again",
+  "under_test_ms": 101000
+}

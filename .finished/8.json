@@ -1,0 +1,27 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 8,
+  "branch": "main",
+  "head": "6fa4dc7abd00b04c77fef1458842fe63ae314937",
+  "from": {
+    "agent": "bolt/sluices-comments-say-their-point-plainly",
+    "worktree": "pull/402",
+    "head": "bolt/sluices-comments-say-their-point-plainly"
+  },
+  "submitted": "2026-12-07T00:35:17Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 1,
+  "state": "landed",
+  "tested": {
+    "combination": "203aa737b6f2235b82e28013cc51337755f756c7",
+    "on": "ca08f2a97a5dab23a86baa9f8ffa4a0e535062cc",
+    "submissions": [
+      8
+    ]
+  },
+  "result": "passed",
+  "landed_as": "20508552ccef59c3947becf8215666d9b9318a1c",
+  "subject": "bolt/sluices-comments-say-their-point-plainly",
+  "under_test_ms": 33000
+}

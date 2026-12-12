@@ -1,0 +1,28 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 34,
+  "branch": "main",
+  "head": "410599c5463861ea6a8adaa5b062cbc18898352f",
+  "from": {
+    "agent": "fix/main--sluice-host-fetches-a-repository-only-when-an-act-asks",
+    "worktree": "pull/423",
+    "head": "fix/main--sluice-host-fetches-a-repository-only-when-an-act-asks"
+  },
+  "submitted": "2026-12-12T04:58:54Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 1,
+  "state": "landed",
+  "tested": {
+    "combination": "536fdc9aca2c10b0863b6be6e567d304326f81ea",
+    "on": "480fd070dbedf477829c7fdfb9fe9525092d6adb",
+    "submissions": [
+      34
+    ]
+  },
+  "result": "passed",
+  "landed_as": "34f6302306d51da1f6853581cd6d42fb56babbd0",
+  "subject": "fix/main--sluice-host-fetches-a-repository-only-when-an-act-asks",
+  "under_test_ms": 30000,
+  "span": "00-7d70ae0a265f9e616712ab32419f88fd-b46f250041b79cbe-01"
+}

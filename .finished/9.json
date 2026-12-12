@@ -1,0 +1,27 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 9,
+  "branch": "main",
+  "head": "de2850f3429468710514c57a603a159562ea230b",
+  "from": {
+    "agent": "bolt/sluices-store-gives-each-whole-number-a-limit",
+    "worktree": "pull/403",
+    "head": "bolt/sluices-store-gives-each-whole-number-a-limit"
+  },
+  "submitted": "2026-12-07T14:59:28Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 1,
+  "state": "landed",
+  "tested": {
+    "combination": "84b68b3a69dca1db04714441093f8c1b7df02855",
+    "on": "20508552ccef59c3947becf8215666d9b9318a1c",
+    "submissions": [
+      9
+    ]
+  },
+  "result": "passed",
+  "landed_as": "e0cb6642942959531d0e39fee48955a2a5326691",
+  "subject": "bolt/sluices-store-gives-each-whole-number-a-limit",
+  "under_test_ms": 46000
+}

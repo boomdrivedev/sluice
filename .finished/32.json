@@ -1,0 +1,28 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 32,
+  "branch": "main",
+  "head": "71fe90acddf903985e76aac08bcc39bcf3104c47",
+  "from": {
+    "agent": "fix/main--an-attached-host-asks-the-cloud-for-its-forge-tokens",
+    "worktree": "pull/421",
+    "head": "fix/main--an-attached-host-asks-the-cloud-for-its-forge-tokens"
+  },
+  "submitted": "2026-12-11T18:00:19Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 1,
+  "state": "landed",
+  "tested": {
+    "combination": "dc27cdbb0669df94144ab17faf4add8af25f059e",
+    "on": "b4f6052cfd7d9232d7b71877d0ac7c7f26d830f5",
+    "submissions": [
+      32
+    ]
+  },
+  "result": "passed",
+  "landed_as": "da1601242a20dcde4662b7ee8ae5b696386c2981",
+  "subject": "fix/main--an-attached-host-asks-the-cloud-for-its-forge-tokens",
+  "under_test_ms": 34000,
+  "span": "00-93354ac60716928860b1af3f5bff4add-a6b91c7d016c9cb3-01"
+}

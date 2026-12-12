@@ -1,0 +1,27 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 26,
+  "branch": "main",
+  "head": "bd22471633711e05f41130519d71b8cb4a492f1e",
+  "from": {
+    "agent": "bolt/sluice-keeps-a-failed-checks-output",
+    "worktree": "pull/416",
+    "head": "bolt/sluice-keeps-a-failed-checks-output"
+  },
+  "submitted": "2026-12-10T21:22:31Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 1,
+  "state": "landed",
+  "tested": {
+    "combination": "6c82782a11ea2696a4558f5fa0b68c57572e2cec",
+    "on": "5c42b82716a698779f1fcf8f137adec74ec0f682",
+    "submissions": [
+      26
+    ]
+  },
+  "result": "passed",
+  "landed_as": "28a23a8283344872238975e97c7c97f1a98d0371",
+  "subject": "bolt/sluice-keeps-a-failed-checks-output",
+  "under_test_ms": 89000
+}

@@ -1,0 +1,29 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 29,
+  "branch": "main",
+  "head": "a9d2d39b802751dfe5dab8d0c20f3a97d9245741",
+  "from": {
+    "agent": "fix/main--an-unsigned-pass-ends-its-submission-and-says-why",
+    "worktree": "pull/418",
+    "head": "fix/main--an-unsigned-pass-ends-its-submission-and-says-why"
+  },
+  "submitted": "2026-12-11T12:14:03Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 1,
+  "state": "landed",
+  "tested": {
+    "combination": "15898ffc9afdfad2bf2d9b1ddc683d81b0fa46c9",
+    "on": "aa53b3cff5a71fff75008d3f34182511da866632",
+    "submissions": [
+      29,
+      30,
+      31
+    ]
+  },
+  "result": "passed",
+  "landed_as": "ba1dd7d8eaac7e4501021ce1308f86ba142b6d99",
+  "subject": "fix/main--an-unsigned-pass-ends-its-submission-and-says-why",
+  "under_test_ms": 97000
+}

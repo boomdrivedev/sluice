@@ -1,0 +1,27 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 28,
+  "branch": "main",
+  "head": "c61814f43c99fcbac99c3343409cbb134673df14",
+  "from": {
+    "agent": "bolt/sluice-traces-each-submission",
+    "worktree": "pull/417",
+    "head": "bolt/sluice-traces-each-submission"
+  },
+  "submitted": "2026-12-10T22:27:52Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 1,
+  "state": "landed",
+  "tested": {
+    "combination": "65cb08047118d9ee3372be7cfcc5ee2fe407ae9b",
+    "on": "28a23a8283344872238975e97c7c97f1a98d0371",
+    "submissions": [
+      28
+    ]
+  },
+  "result": "passed",
+  "landed_as": "aa53b3cff5a71fff75008d3f34182511da866632",
+  "subject": "bolt/sluice-traces-each-submission",
+  "under_test_ms": 37000
+}

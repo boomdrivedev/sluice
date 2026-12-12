@@ -1,0 +1,28 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 35,
+  "branch": "main",
+  "head": "a9c292c585144ca8897f52da3aeb3f0b6a5d0eae",
+  "from": {
+    "agent": "fix/main--sluice-host-gives-the-age-of-its-copy-of-each-repository",
+    "worktree": "pull/424",
+    "head": "fix/main--sluice-host-gives-the-age-of-its-copy-of-each-repository"
+  },
+  "submitted": "2026-12-12T05:11:16Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 1,
+  "state": "landed",
+  "tested": {
+    "combination": "79b99f4896478ee0afaec3f3c77b04285e4249b1",
+    "on": "34f6302306d51da1f6853581cd6d42fb56babbd0",
+    "submissions": [
+      35
+    ]
+  },
+  "result": "passed",
+  "landed_as": "dcf902d419e3d176d3de1a5c5addb283ef65a7e1",
+  "subject": "fix/main--sluice-host-gives-the-age-of-its-copy-of-each-repository",
+  "under_test_ms": 30000,
+  "span": "00-e3a2ba77c0a99c587684f36b2470e65a-2b090097b848e12f-01"
+}
