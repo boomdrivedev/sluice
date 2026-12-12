@@ -57,7 +57,7 @@ impl Sluice<'_> {
                 None => return Ok(Err(EquipRefusal::NoPolicy(rev.clone()))),
             },
             None => {
-                let Some(tip) = self.seams.branch.read(branch)? else {
+                let Some(tip) = self.seams.branch.fetch(branch)? else {
                     return Ok(Err(EquipRefusal::NoBranch));
                 };
                 let Some(policy) = self.policy_at(&tip)? else {

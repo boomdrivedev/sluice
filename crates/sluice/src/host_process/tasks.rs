@@ -2160,16 +2160,16 @@ impl Worker for RepositoryWorker {
         };
         let report = self.task.pass(&s, &self.bound, clock, &released);
         // The cloud's asks of the repository's previews are acted on after
-        // the pass, where no refusal of the remote's last ask stands, one
-        // release at a time.
-        if let (Some(held), Ok(r)) = (&self.asks, &report) {
+        // the pass, where no refusal of the repository's remote holds an
+        // ask of it back, one release at a time.
+        if let (Some(held), Ok(_)) = (&self.asks, &report) {
             let _one = locked(&self.apart.one_release);
             pass::release_asks(
                 &s,
                 pass::Answered {
                     asks: held,
                     repository: &self.common,
-                    answered: r.refused.is_none(),
+                    answered: self.bound.branch.holds_back().is_none(),
                 },
             );
         }
@@ -4202,19 +4202,354 @@ mod tests {
         }
     }
 
-    /// A repository's worker whose passes are the core's rounds of each
-    /// branch of the fakes `f` with work in play, as a pass of the host
-    /// process takes them: a branch that cannot be read is passed by and
-    /// counts as work in play. It counts its passes in `passed`.
-    struct Passes {
-        f: Arc<sluice_fakes::Fakes>,
-        passed: Arc<AtomicUsize>,
+    use sluice_seams::Rev;
+
+    /// The count's GitHub, over the fakes' world: the file standing for its
+    /// API, and its git as the pull request driver reaches it, which holds
+    /// each open pull request's branch and `refs/pull/<n>/head` at its
+    /// head and serves each head by its id. Each fetch of one of its refs
+    /// is a call to the remote, counted.
+    struct GitHub {
+        world: sluice_fakes::World,
+        forge: Arc<crate::profiles::github::fake::FileForge>,
+        /// The host's own refs the driver fetched into.
+        own: Mutex<BTreeMap<String, Rev>>,
+        calls: AtomicUsize,
+    }
+
+    /// The address of the count's repository on GitHub.
+    const GITHUB: &str = "https://github.com/o/r.git";
+
+    impl GitHub {
+        /// What GitHub's git holds at `name`: an open pull request's
+        /// branch, or a pull request's `refs/pull/<n>/head`.
+        fn on_github(&self, name: &str) -> anyhow::Result<Option<Rev>> {
+            let pulls = self.forge.held()?.pulls;
+            let pull = match name.strip_prefix("refs/heads/") {
+                Some(branch) => pulls.iter().find(|p| p.open && p.head_ref == branch),
+                None => {
+                    let n = name
+                        .strip_prefix("refs/pull/")
+                        .and_then(|s| s.strip_suffix("/head"))
+                        .and_then(|n| n.parse::<u64>().ok());
+                    pulls.iter().find(|p| Some(p.number) == n)
+                }
+            };
+            Ok(pull.map(|p| Rev::new(&p.head)))
+        }
+    }
+
+    impl crate::profiles::github::request_refs::RequestRefs for GitHub {
+        fn remote_url(&self, remote: &str) -> anyhow::Result<String> {
+            match remote {
+                "origin" => Ok(GITHUB.into()),
+                other => anyhow::bail!("no remote {other}"),
+            }
+        }
+
+        fn default_branch(&self) -> anyhow::Result<Option<String>> {
+            Ok(self.world.head().map(|(name, _)| name))
+        }
+
+        fn branch_names(&self) -> anyhow::Result<Vec<String>> {
+            Ok(self.world.branches())
+        }
+
+        fn messages(&self, tip: &Rev, head: &Rev) -> anyhow::Result<Vec<String>> {
+            let mut out = Vec::new();
+            let mut at = Some(head.clone());
+            while let Some(rev) = at.filter(|r| r != tip) {
+                out.push(self.world.message(&rev));
+                at = self.world.parents(&rev).first().cloned();
+            }
+            out.reverse();
+            Ok(out)
+        }
+
+        fn remote(
+            &self,
+            remote: &str,
+        ) -> anyhow::Result<Box<dyn crate::profiles::github::request_refs::RemoteRefs + '_>>
+        {
+            self.remote_url(remote)?;
+            Ok(Box::new(GitHubsGit(self)))
+        }
+    }
+
+    /// GitHub's git as the pull request driver fetches from it.
+    struct GitHubsGit<'a>(&'a GitHub);
+
+    impl crate::profiles::github::request_refs::RemoteRefs for GitHubsGit<'_> {
+        fn name(&self) -> &str {
+            "origin"
+        }
+
+        fn read_ref(&self, name: &str) -> anyhow::Result<Option<Rev>> {
+            Ok(locked(&self.0.own).get(name).cloned())
+        }
+
+        fn fetch_ref(&self, src: &str, dst: &str) -> anyhow::Result<Option<Rev>> {
+            self.0.calls.fetch_add(1, Ordering::SeqCst);
+            let got = self.0.on_github(src)?;
+            if let Some(rev) = &got {
+                locked(&self.0.own).insert(dst.into(), rev.clone());
+            }
+            Ok(got)
+        }
+
+        fn fetch_commit(&self, rev: &Rev, dst: &str) -> anyhow::Result<Option<Rev>> {
+            self.0.calls.fetch_add(1, Ordering::SeqCst);
+            if !self.0.forge.held()?.pulls.iter().any(|p| p.head == rev.0) {
+                return Ok(None);
+            }
+            locked(&self.0.own).insert(dst.into(), rev.clone());
+            Ok(Some(rev.clone()))
+        }
+
+        fn push_branch(&self, _: &Rev, _: &str) -> anyhow::Result<()> {
+            unreachable!("the count pushes no session's branch")
+        }
+    }
+
+    /// The driver seam as the host binds it: a pull request's place,
+    /// `pull/<n>`, to the pull request driver, and every other to the
+    /// fakes'.
+    struct Drivers<'a> {
+        sessions: &'a dyn sluice_seams::Driver,
+        pulls: &'a crate::profiles::github::pulls::Pulls,
+    }
+
+    impl sluice_seams::Driver for Drivers<'_> {
+        fn session(&self, worktree: &str) -> anyhow::Result<sluice_seams::Session> {
+            match crate::profiles::github::pulls::number(worktree) {
+                Some(_) => self.pulls.session(worktree),
+                None => self.sessions.session(worktree),
+            }
+        }
+
+        fn recipient(&self, folder: &str) -> anyhow::Result<Option<sluice_seams::Submitter>> {
+            self.sessions.recipient(folder)
+        }
+
+        fn named(&self, branch: &str) -> anyhow::Result<sluice_seams::Submitter> {
+            self.sessions.named(branch)
+        }
+
+        fn notify(&self, n: &sluice_seams::Notification) -> anyhow::Result<sluice_seams::Delivery> {
+            match crate::profiles::github::pulls::number(&n.to.worktree) {
+                Some(_) => self.pulls.notify(n),
+                None => self.sessions.notify(n),
+            }
+        }
+    }
+
+    /// The host the count's passes and waits run on, over the fakes: what
+    /// a pass and a wait read of it, and nothing else.
+    struct Here(sluice_fakes::World);
+
+    impl crate::exec::Host for Here {
+        fn reserved(&self) -> usize {
+            0
+        }
+        fn programs(&self) -> anyhow::Result<crate::programs::Programs> {
+            unreachable!("the count runs no program")
+        }
+        fn host_process(&self) -> &dyn crate::host_process::HostProcess {
+            unreachable!("the count's host process is its scheduler")
+        }
+        fn worktree(&self, dir: &str) -> anyhow::Result<String> {
+            Ok(dir.into())
+        }
+        fn lock_sessions(&self) -> anyhow::Result<Box<dyn std::any::Any>> {
+            unreachable!("the count begins no session")
+        }
+        fn begin_session(
+            &self,
+            _: &dyn std::any::Any,
+            _: &crate::sessions::SessionRun,
+        ) -> anyhow::Result<()> {
+            unreachable!("the count begins no session")
+        }
+        fn end_session(&self, _: &str) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn session_tasks(&self, _: &str, _: &[sluice_seams::TaskProgress]) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn run_dir(&self, _: &sluice_seams::RunHandle) -> Option<PathBuf> {
+            None
+        }
+        fn end_run(&self, _: &sluice_seams::RunHandle) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn revision(&self, _: &str) -> anyhow::Result<Option<String>> {
+            Ok(None)
+        }
+        fn name(&self) -> String {
+            "a".into()
+        }
+        fn repository(&self) -> anyhow::Result<String> {
+            Ok(UNDER_LOAD.into())
+        }
+        fn repository_gone(&self, _: &str) -> bool {
+            false
+        }
+        fn tips(&self) -> anyhow::Result<Vec<Rev>> {
+            Ok(vec![self.0.tip("main")])
+        }
+        fn holds_policy(&self, _: &[Rev]) -> anyhow::Result<bool> {
+            Ok(true)
+        }
+        fn default_branch(&self) -> anyhow::Result<Option<sluice_core::overview::OrderFrom>> {
+            Ok(None)
+        }
+    }
+
+    /// The repository the count loads.
+    const UNDER_LOAD: &str = "/host/under-load.git";
+
+    /// The count's remote as the fakes reach it through the host's own
+    /// fetcher: each call it made, when it began and ended, and, where a
+    /// test sets them, how long each call takes and the words each is
+    /// refused with.
+    #[derive(Default)]
+    struct Remote {
+        calls: Mutex<Vec<(tokio::time::Instant, tokio::time::Instant)>>,
+        takes: Mutex<Duration>,
+        refusing: Mutex<Option<String>>,
+    }
+
+    impl Remote {
+        /// One call, `call` the fakes' own: it takes its time on tokio's
+        /// clock, on the thread of the pass that made it, and is refused
+        /// where the remote refuses.
+        fn call(&self, call: &mut dyn FnMut() -> anyhow::Result<()>) -> anyhow::Result<()> {
+            let began = tokio::time::Instant::now();
+            let takes = *locked(&self.takes);
+            if !takes.is_zero() {
+                tokio::runtime::Handle::current().block_on(tokio::time::sleep(takes));
+            }
+            let refused = locked(&self.refusing).clone();
+            let answer = match refused {
+                Some(said) => Err(sluice_seams::ReadRefused {
+                    remote: "origin".into(),
+                    asked: "every branch and sluice's records".into(),
+                    said,
+                    note: None,
+                }
+                .into()),
+                None => call(),
+            };
+            locked(&self.calls).push((began, tokio::time::Instant::now()));
+            answer
+        }
+
+        fn made(&self) -> usize {
+            locked(&self.calls).len()
+        }
+    }
+
+    /// The repository under load as the host process holds it over the
+    /// fakes: the fakes, each call to their remote made through a fetcher
+    /// of the host's own; its pull request driver over the fakes' GitHub;
+    /// the host its passes and waits run on; this host as its peers name
+    /// it; and what its passes keep. `moved` moves at each pass.
+    struct UnderLoad {
+        f: sluice_fakes::Fakes,
+        remote: Arc<Remote>,
+        github: Arc<GitHub>,
+        pulls: crate::profiles::github::pulls::Pulls,
+        here: Here,
+        peer: sluice_core::Peer,
+        kept: Mutex<pass::Kept>,
+        passes: AtomicUsize,
         moved: Moved,
     }
 
-    impl Worker for Passes {
+    impl UnderLoad {
+        /// `body` given a sluice over the repository, as this host's peer,
+        /// its driver the host's, reading every branch as the host holds
+        /// it where `held`.
+        fn with<T>(&self, held: bool, body: impl FnOnce(&Sluice<'_>) -> T) -> T {
+            let seams = self.f.seams();
+            let drivers = Drivers {
+                sessions: seams.driver,
+                pulls: &self.pulls,
+            };
+            let s = Sluice::new(
+                sluice_core::Seams {
+                    driver: &drivers,
+                    ..seams
+                },
+                &self.f.clock,
+            )
+            .as_peer(self.peer.clone());
+            match held {
+                true => body(&s.holding()),
+                false => body(&s),
+            }
+        }
+
+        /// The host's own pass of the repository.
+        fn pass(&self) -> Result<Report, String> {
+            let report = self.with(false, |s| {
+                pass::pass(
+                    s,
+                    &self.here,
+                    &self.pulls,
+                    &self.f.clock,
+                    &mut locked(&self.kept),
+                    &pass::Released::default(),
+                )
+            });
+            self.passes.fetch_add(1, Ordering::SeqCst);
+            self.moved.mark();
+            report.map_err(|e| format!("{e:#}"))
+        }
+
+        /// The host's own look at the repository.
+        fn look(&self) -> Looked {
+            self.with(false, |s| pass::look(s, &self.pulls, &self.f.clock, None))
+        }
+
+        /// One step of a wait on submission `id` to `main`, as the host
+        /// answers it: what it says.
+        fn wait_step(&self, id: u64) -> anyhow::Result<crate::WaitStepped> {
+            let ask = super::super::protocol::WaitAsk {
+                target: id.to_string(),
+                own: Some(super::super::protocol::Followed {
+                    id,
+                    branch: "main".into(),
+                }),
+                at: self.f.world.now(),
+                ..Default::default()
+            };
+            self.with(true, |s| {
+                crate::wait_step(
+                    s,
+                    &self.here,
+                    &self.pulls,
+                    &self.f.clock,
+                    &ask,
+                    &mut Vec::new(),
+                )
+            })
+        }
+
+        /// Every call to a remote so far: the fakes' remote's, through the
+        /// host's fetcher, and GitHub's git's.
+        fn calls(&self) -> usize {
+            self.remote.made() + self.github.calls.load(Ordering::SeqCst)
+        }
+    }
+
+    /// The host process's worker of the repository under load: each pass
+    /// the host's own.
+    struct LoadedWorker(Arc<UnderLoad>);
+
+    impl Worker for LoadedWorker {
         fn in_play(&mut self) -> bool {
-            true
+            self.0.with(false, |s| pass::in_play(s, None))
         }
 
         fn pass(
@@ -4222,26 +4557,11 @@ mod tests {
             _: Option<chrono::DateTime<chrono::Utc>>,
             _: Duration,
         ) -> Result<Report, String> {
-            let s = Sluice::new(self.f.seams(), &self.f.clock);
-            let branches = s.seams().state.branches().map_err(|e| format!("{e:#}"))?;
-            let mut in_play = false;
-            for branch in &branches {
-                let ran = s.in_play(branch).and_then(|play| match play {
-                    true => s.round(branch).map(|_| ()),
-                    false => Ok(()),
-                });
-                in_play |= ran.is_err() || s.in_play(branch).unwrap_or(true);
-            }
-            self.passed.fetch_add(1, Ordering::SeqCst);
-            self.moved.mark();
-            Ok(Report {
-                in_play,
-                ..Report::default()
-            })
+            self.0.pass()
         }
 
         fn step(&mut self, _: &str) -> (Result<serde_json::Value, String>, bool) {
-            (Ok(serde_json::Value::Null), true)
+            unreachable!("the count asks for no step")
         }
 
         fn gone(&mut self) -> bool {
@@ -4249,39 +4569,116 @@ mod tests {
         }
     }
 
-    /// `a-host-fetches-only-for-an-act-even-under-load@c0d95988d7a2`: ten
-    /// minutes of tokio's paused clock under load ask the remote nothing.
-    /// The load is `main` on the remote with work in play, one submission
-    /// under test in a run this host holds and one queued behind it, a
-    /// watch and a wait that follow the repository, a branch whose records
-    /// cannot be read, a file event every 100 milliseconds, and each second
-    /// a read, a status and a forecast, as a settle asks for a bolt's work.
-    /// The run's end is an act: the round that lands asks.
+    /// `a-host-fetches-only-for-an-act-even-under-load@19964faff924`, as
+    /// `sluice-host-alone-fetches-and-only-when-an-act-asks@34b95f7bcec1`
+    /// item 13 counts it: the host process's scheduler drives the host's
+    /// own pass, look, wait and pull request intake over the fakes, each
+    /// call to their remote made through a fetcher of the host's own, on
+    /// tokio's paused clock. The load is `main` on the remote, its records
+    /// there, with two submissions under test in runs this host holds, as
+    /// its `parallel = 2` lets it, one queued behind them and a pull
+    /// request the intake took in; a watch and a wait that follow the
+    /// repository; a branch whose records cannot be read; a file event
+    /// every 100 milliseconds; and each second a read, a look, a status, a
+    /// forecast as a settle asks for a bolt's work, and a wait's step on
+    /// each queued submission. Ten minutes of it call no remote. Then the
+    /// runs end, and the round that lands asks: the remote refuses each
+    /// call, and each takes twenty seconds, for three minutes, through
+    /// which no two calls overlap and each begins a floor or more after
+    /// the last began; once the remote answers, the landing is made.
     #[test]
     fn under_load_a_repository_asks_its_remote_only_for_an_act() {
+        use crate::profiles::fetches::{Fetcher, FLOOR};
+        use crate::profiles::github::fake::FileForge;
         use sluice_core::ops::{SubmitHead, SubmitRequest};
         kit::run(crate::kit_setup(), |kit| async move {
-            let f = Arc::new(sluice_fakes::Fakes::new());
-            let policy = "[branches.main]\nrequired = [\"#gate\"]\nparallel = 1\n\n\
+            let f = sluice_fakes::Fakes::new();
+            let policy = "[signers.a]\nssh = \"a ssh-ed25519 AAAA\"\n\n\
+                          [signers.b]\nssh = \"b ssh-ed25519 BBBB\"\n\n\
+                          [branches.main]\nrequired = [\"#gate\"]\ntrust = [\"a\", \"b\"]\n\
+                          remote = \"origin\"\nparallel = 2\n\n\
+                          [branches.main.pull_requests]\nreviews = 0\n\n\
                           [branches.broken]\nrequired = [\"#gate\"]\n";
-            let tip = f.world.init(
-                "main",
-                &[
-                    (sluice_core::policy::POLICY_PATH, policy),
-                    ("p0/lib", "1"),
-                    ("p1/lib", "1"),
-                ],
+            let projects = ["p0", "p1", "p2", "p3", "p4"];
+            let mut files = vec![(
+                sluice_core::policy::POLICY_PATH.to_string(),
+                policy.to_string(),
+            )];
+            files.extend(
+                projects
+                    .iter()
+                    .map(|p| (format!("{p}/lib"), "1".to_string())),
             );
+            let files: Vec<(&str, &str)> = files
+                .iter()
+                .map(|(p, c)| (p.as_str(), c.as_str()))
+                .collect();
+            let tip = f.world.init("main", &files);
+            for p in projects {
+                f.world.task(&format!("{p}:test"), &format!("{p}/"));
+            }
             f.world.set_branch("broken", &tip);
             f.world.on_remote("main");
+            f.world.be_host("a");
+            f.world.signs_as("a");
             f.world.hold_runs(true);
-            f.world.task("p0:test", "p0/");
-            f.world.task("p1:test", "p1/");
-            let s = Sluice::new(f.seams(), &f.clock);
-            for (branch, n) in [("main", 0), ("main", 1), ("broken", 0)] {
-                let head = f.world.work(&tip, &[(&format!("p{n}/lib"), Some("2"))]);
+
+            // Each call to the remote is made through the host's own
+            // fetcher.
+            let remote = Arc::new(Remote::default());
+            let fetcher = Arc::new(Fetcher::new(FLOOR));
+            f.world.fetch_through({
+                let (remote, fetcher) = (remote.clone(), fetcher.clone());
+                Arc::new(move |call: &mut dyn FnMut() -> anyhow::Result<()>| {
+                    fetcher.ask(|| remote.call(call))
+                })
+            });
+            let dir = kit.state().join("under-load");
+            std::fs::create_dir_all(&dir).unwrap();
+            let repo = crate::profiles::github::Repo::from_url(GITHUB).unwrap();
+            let forge = Arc::new(FileForge::new(&dir.join("github.json"), &repo));
+            forge.stamp_at(f.world.now());
+            let github = Arc::new(GitHub {
+                world: f.world.clone(),
+                forge: forge.clone(),
+                own: Mutex::default(),
+                calls: AtomicUsize::new(0),
+            });
+            let peer = sluice_core::Peer {
+                name: "a".into(),
+                repository: "this-repository".into(),
+                signer: Some("a".into()),
+                ..sluice_core::Peer::default()
+            };
+            let pulls = crate::profiles::github::pulls::Pulls::new(
+                github.clone(),
+                &dir,
+                Some(forge.clone()),
+                crate::profiles::github::kept::Kept::new(&dir.join("state")),
+                crate::instance::DISCOVERY,
+                peer.clone(),
+            );
+            let world = f.world.clone();
+            let load = Arc::new(UnderLoad {
+                here: Here(world.clone()),
+                f,
+                remote,
+                github,
+                pulls,
+                peer,
+                kept: Mutex::default(),
+                passes: AtomicUsize::new(0),
+                moved: Moved::default(),
+            });
+
+            // This host keeps main; three sessions submit, two to `main`
+            // and one to `broken`, and a third to `main` after a round put
+            // two under test; a person opens a pull request into `main`.
+            load.with(false, |s| s.step("main")).unwrap();
+            let submit = |branch: &str, n: usize| -> u64 {
+                let head = world.work(&tip, &[(&format!("p{n}/lib"), Some("2"))]);
                 let worktree = format!("unit/{branch}/{n}");
-                f.world.session(&worktree, "agent", &head);
+                world.session(&worktree, "agent", &head);
                 let asked = SubmitRequest {
                     head: SubmitHead::Worktree(worktree),
                     branch: branch.into(),
@@ -4291,70 +4688,131 @@ mod tests {
                     trace: None,
                     drive: None,
                 };
-                s.submit(&asked).unwrap().unwrap();
-            }
-            s.step("main").unwrap();
-            assert_eq!(f.world.live_places().len(), 1, "one under test");
-            f.world
-                .fail_state_reads("broken", Some("broken's records cannot be read"));
-            let fetched = f.world.fetches();
-
-            let (passed, moved) = (Arc::new(AtomicUsize::new(0)), Moved::default());
-            let bind: Bind = {
-                let (f, passed, moved) = (f.clone(), passed.clone(), moved.clone());
-                Arc::new(move |_: &Path| {
-                    Ok(Box::new(Passes {
-                        f: f.clone(),
-                        passed: passed.clone(),
-                        moved: moved.clone(),
-                    }) as Box<dyn Worker>)
-                })
+                load.with(false, |s| s.submit(&asked)).unwrap().unwrap().id
             };
-            let look: InPlay = Arc::new(|_: &Path| Looked {
-                in_play: true,
-                ..Looked::default()
-            });
+            submit("main", 0);
+            submit("main", 1);
+            submit("broken", 0);
+            load.with(false, |s| s.step("main")).unwrap();
+            assert_eq!(world.live_places().len(), 2, "two under test");
+            let queued = submit("main", 2);
+            let pr = world.work(&tip, &[("p3/lib", Some("2"))]);
+            let n = forge
+                .open_by("person", "main", "unit/pr", &pr.0, false, None)
+                .unwrap();
+            world.fail_state_reads("broken", Some("broken's records cannot be read"));
+
+            let bind: Bind = {
+                let load = load.clone();
+                Arc::new(
+                    move |_: &Path| Ok(Box::new(LoadedWorker(load.clone())) as Box<dyn Worker>),
+                )
+            };
+            let look: InPlay = {
+                let load = load.clone();
+                Arc::new(move |_: &Path| load.look())
+            };
             let tasks = Tasks::new(bind, look, kit.tasks());
-            let repo = PathBuf::from("/host/under-load.git");
+            let repo = PathBuf::from(UNDER_LOAD);
             let watch = tasks.handle(&repo).follow(FollowKind::Watch);
             let wait = tasks.handle(&repo).follow(FollowKind::Wait);
-            // A settle's forecast of a bolt's work and a status, each second,
-            // as the host answers them: reads, held, that fetch nothing.
-            let head = f.world.work(&tip, &[("p1/lib", Some("3"))]);
-            f.world.session("unit/forecast", "agent", &head);
+            // The intake's pass takes the pull request in: an act, which
+            // fetches its head.
+            let from_pr = |l: &UnderLoad| {
+                l.with(true, |s| s.status("main")).ok().and_then(|st| {
+                    st.submissions
+                        .iter()
+                        .find(|s| s.from.worktree == format!("pull/{n}"))
+                        .map(|s| s.id)
+                })
+            };
+            until(&load.moved, &[], || {
+                tasks.handle(&repo).wake();
+                from_pr(&load).is_some()
+            })
+            .await;
+            let taken = from_pr(&load).expect("the pull request taken in");
+            tasks.settled(&repo, Duration::from_secs(30)).await;
+            let calls = load.calls();
+            assert!(calls > 0, "the acts asked");
+
+            // Ten minutes under load: no call.
+            let head = world.work(&tip, &[("p4/lib", Some("3"))]);
+            world.session("unit/forecast", "agent", &head);
+            let passed = load.passes.load(Ordering::SeqCst);
             for second in 0..600 {
                 for _ in 0..10 {
                     tasks.event(&repo);
                     tokio::time::advance(Duration::from_millis(100)).await;
                 }
+                world.advance(chrono::Duration::seconds(1));
                 let _ = tasks
                     .kept(&repo, super::super::READ_TICK, Duration::ZERO)
                     .await;
-                let held = Sluice::new(f.seams(), &f.clock).holding();
-                let _ = held.forecast("unit/forecast", "main", &[]);
-                let _ = held.status("main");
+                assert!(!load.look().gone, "the look");
+                load.with(true, |s| {
+                    let _ = s.forecast("unit/forecast", "main", &[]);
+                    let _ = s.status("main");
+                });
+                for id in [queued, taken] {
+                    assert!(load.wait_step(id).is_ok(), "the wait's step on {id}");
+                }
                 tasks.settled(&repo, Duration::from_secs(30)).await;
                 assert_eq!(
-                    f.world.fetches(),
-                    fetched,
-                    "the remote asked at second {second}, with no act"
+                    load.calls(),
+                    calls,
+                    "a remote called at second {second}, with no act"
                 );
             }
-            assert!(passed.load(Ordering::SeqCst) >= 300, "the passes went on");
+            let passes = load.passes.load(Ordering::SeqCst) - passed;
+            assert!(passes >= 300, "the passes went on: {passes}");
 
-            // The run ends: the round that lands asks the remote first.
-            f.world.complete_all();
-            let landed = || {
-                Sluice::new(f.seams(), &f.clock)
-                    .status("main")
-                    .is_ok_and(|st| st.chain.len() == 1)
-            };
-            until(&moved, &[], || {
+            // The runs end, and the round that lands asks: the remote
+            // refuses each call, and each takes twenty seconds.
+            *locked(&load.remote.refusing) = Some(
+                "fatal: unable to access 'https://github.com/o/r.git/': \
+                 The requested URL returned error: 503"
+                    .into(),
+            );
+            *locked(&load.remote.takes) = Duration::from_secs(20);
+            let refused_from = load.remote.made();
+            world.complete_all();
+            tasks.handle(&repo).wake();
+            for _ in 0..180 {
+                settle().await;
+                tokio::time::advance(Duration::from_secs(1)).await;
+                let read = tasks
+                    .kept(&repo, super::super::READ_TICK, Duration::ZERO)
+                    .await;
+                assert!(read.ended.is_some(), "a read answered meanwhile");
+            }
+            let refused: Vec<_> = locked(&load.remote.calls)[refused_from..].to_vec();
+            assert!(!refused.is_empty(), "the landing asked");
+            for pair in refused.windows(2) {
+                let ((began, ended), (next, _)) = (pair[0], pair[1]);
+                assert!(next >= ended, "two calls at once: {refused:?}");
+                assert!(
+                    next - began >= FLOOR,
+                    "a call within the floor: {refused:?}"
+                );
+            }
+            assert_eq!(world.tip("main"), tip, "nothing landed while refused");
+
+            // The remote answers: once the wait after the last refusal
+            // passes, the landing is made.
+            *locked(&load.remote.refusing) = None;
+            *locked(&load.remote.takes) = Duration::ZERO;
+            settle().await;
+            tokio::time::advance(crate::profiles::fetches::LONGEST_WAIT).await;
+            until(&load.moved, &[], || {
                 tasks.handle(&repo).wake();
-                landed()
+                world.tip("main") != tip
             })
             .await;
-            assert!(f.world.fetches() > fetched, "the landing asked");
+            assert!(
+                load.remote.made() > refused_from + refused.len(),
+                "the landing's call"
+            );
             drop((watch, wait));
         });
     }

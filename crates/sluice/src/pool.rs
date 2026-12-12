@@ -70,7 +70,7 @@ pub fn check(s: &Sluice<'_>, branch: &str, chain: &Chain, out: &mut dyn Write) -
     let tip = s
         .seams()
         .branch
-        .read(branch)?
+        .fetch(branch)?
         .ok_or_else(|| anyhow!("no branch {branch}"))?;
     let policy = s
         .policy_at(&tip)?
