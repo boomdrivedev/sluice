@@ -313,7 +313,7 @@ are in brackets.
 
   Check: `sluice exec bolt/sluice-is-released-by-timbers-publish -- moon
   run root:toolchain`.
-- [ ] 7.2 Add `crates/sluice/dist.sh <system>` and the three tasks
+- [x] 7.2 Add `crates/sluice/dist.sh <system>` and the three tasks
   `cli:dist-aarch64-darwin`, `cli:dist-x86_64-linux` and
   `cli:dist-aarch64-linux` to `crates/sluice/moon.yml` [14]:
   - Each is tagged `check-binary`, and its one output is
