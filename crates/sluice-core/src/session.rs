@@ -167,7 +167,7 @@ impl Sluice<'_> {
     /// from the session's place
     /// (`a-branchs-gate-is-read-from-its-current-revision`).
     pub fn session_plan(&self, branch: &str) -> Result<Result<SessionPlan, SessionRefusal>> {
-        let Some(base) = self.seams.branch.read(branch)? else {
+        let Some(base) = self.seams.branch.fetch(branch)? else {
             return Ok(Err(SessionRefusal::NoBranch));
         };
         self.session_plan_at(branch, base)
@@ -707,7 +707,7 @@ impl Sluice<'_> {
         let rev = self
             .seams
             .branch
-            .read(branch)?
+            .fetch(branch)?
             .ok_or_else(|| anyhow!("no branch {branch}"))?;
         Ok(match self.policy_at(&rev)? {
             Some(p) => ReleasePolicy {

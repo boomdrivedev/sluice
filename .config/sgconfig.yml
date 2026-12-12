@@ -1,0 +1,6 @@
+# ast-grep's project: the code rules that clippy cannot limit to a path
+# (`the-gates-use-cargo-deny-ast-grep-and-gitleaks`), which root:fence
+# runs over the tree with the tests of each rule.
+ruleDirs: [ast-grep/rules]
+testConfigs:
+  - testDir: ast-grep/tests

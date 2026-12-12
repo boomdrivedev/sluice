@@ -642,7 +642,7 @@ fn judge(
         // stands is still the old one while the transaction is prepared.
         let (cur, copy) = match seams.branch.copy(branch)? {
             HostCopy::At(at) => (at, true),
-            HostCopy::Itself => (seams.branch.read(branch)?, false),
+            HostCopy::Itself => (seams.branch.held(branch)?, false),
         };
         let Some(cur) = cur else {
             continue; // a creation
