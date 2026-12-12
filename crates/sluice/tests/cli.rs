@@ -125,6 +125,11 @@ fn sluice_cli(f: &Fakes, cli: Cli) -> (i32, String) {
     (code, String::from_utf8(out).unwrap())
 }
 
+/// The version of sluice the fakes' host is, unless a test names another.
+fn fakes() -> String {
+    support::FAKES_VERSION.to_string()
+}
+
 /// The error `sluice <args>` stops with, in its words.
 fn sluice_err(f: &Fakes, args: &[&str]) -> String {
     let cli = Cli::try_parse_from(std::iter::once("sluice").chain(args.iter().copied())).unwrap();
@@ -4298,7 +4303,7 @@ fn the_overview_names_the_runs_waiting_and_the_turn() {
     );
     assert_eq!(doc["room"]["turn"], "queue", "{doc}");
     assert_eq!(doc["host_process"]["pid"], std::process::id(), "{doc}");
-    assert_eq!(doc["host_process"]["version"], sluice::VERSION, "{doc}");
+    assert_eq!(doc["host_process"]["version"], fakes(), "{doc}");
     let said = said.into_inner();
     assert!(
         said.contains("host: 1 of 1 runs · 1 queue · waiting: 1 agent\n"),
@@ -11431,13 +11436,10 @@ fn init_actions_writes_both_workflows_and_the_pool() {
             "linux-x64".to_string(),
             "ubuntu-24.04".to_string(),
         )]);
-        assert_eq!(
-            read("sluice.yml"),
-            workflows::sluice(sluice::VERSION, &runners)
-        );
+        assert_eq!(read("sluice.yml"), workflows::sluice(&fakes(), &runners));
         assert_eq!(
             read("sluice-pr.yml"),
-            workflows::sluice_pr(sluice::VERSION, &runners)
+            workflows::sluice_pr(&fakes(), &runners)
         );
         let policy = std::fs::read_to_string(dir.as_path().join(POLICY_PATH)).unwrap();
         assert!(
@@ -11516,7 +11518,7 @@ fn init_actions_leaves_a_differing_workflow_unless_forced() {
             "ubuntu-24.04".to_string(),
         )]);
         let edited =
-            workflows::sluice(sluice::VERSION, &runners).replace("name: sluice\n", "name: ours\n");
+            workflows::sluice(&fakes(), &runners).replace("name: sluice\n", "name: ours\n");
         std::fs::write(at.join("sluice.yml"), &edited).unwrap();
         let line = edited.lines().position(|l| l == "name: ours").unwrap() + 1;
         let (code, said) = init_actions(&f, dir.as_path(), false);
@@ -11535,7 +11537,7 @@ fn init_actions_leaves_a_differing_workflow_unless_forced() {
         assert_eq!(code, 0, "{said}");
         assert_eq!(
             std::fs::read_to_string(at.join("sluice.yml")).unwrap(),
-            workflows::sluice(sluice::VERSION, &runners)
+            workflows::sluice(&fakes(), &runners)
         );
     });
 }
@@ -11547,7 +11549,7 @@ fn with_own_steps(lines: &str) -> String {
     let runners =
         std::collections::BTreeMap::from([("linux-x64".to_string(), "ubuntu-24.04".to_string())]);
     let open = format!("      {}\n", workflows::ROOM_OPEN);
-    workflows::sluice(sluice::VERSION, &runners).replacen(&open, &format!("{open}{lines}"), 1)
+    workflows::sluice(&fakes(), &runners).replacen(&open, &format!("{open}{lines}"), 1)
 }
 
 /// Two steps of the repository's, after the checks, in their checkout.
@@ -11582,10 +11584,7 @@ fn init_actions_keeps_the_repositorys_own_steps() {
 
         // An earlier release's workflow, with the same steps: left unless
         // forced, and forced, this release's with the steps carried.
-        let earlier = ours.replace(
-            &format!("sluice {}", sluice::VERSION),
-            "sluice 0.0.1-earlier",
-        );
+        let earlier = ours.replace(&format!("sluice {}", fakes()), "sluice 0.0.1-earlier");
         assert_ne!(earlier, ours);
         std::fs::write(&at, &earlier).unwrap();
         let (code, said) = init_actions(&f, dir.as_path(), false);
@@ -11635,10 +11634,7 @@ fn init_actions_refuses_own_steps_that_leave_the_run_job() {
             assert_eq!(std::fs::read_to_string(&at).unwrap(), leaving, "left");
         }
         // An earlier release's, forced: left all the same.
-        let earlier = leaving.replace(
-            &format!("sluice {}", sluice::VERSION),
-            "sluice 0.0.1-earlier",
-        );
+        let earlier = leaving.replace(&format!("sluice {}", fakes()), "sluice 0.0.1-earlier");
         std::fs::write(&at, &earlier).unwrap();
         let (code, said) = init_actions(&f, dir.as_path(), true);
         assert_eq!(code, FAILED, "{said}");
@@ -11675,10 +11671,7 @@ fn init_actions_takes_the_run_jobs_packages_write_alone() {
             "{said}"
         );
         // Forced over an earlier release's, the line is kept.
-        let earlier = packages.replace(
-            &format!("sluice {}", sluice::VERSION),
-            "sluice 0.0.1-earlier",
-        );
+        let earlier = packages.replace(&format!("sluice {}", fakes()), "sluice 0.0.1-earlier");
         std::fs::write(&at, &earlier).unwrap();
         let (code, said) = init_actions(&f, dir.as_path(), true);
         assert_eq!(code, 0, "{said}");
@@ -11746,7 +11739,7 @@ fn init_codebuild_writes_the_stack() {
         let x64 = System::linux("linux-x64", "linux", "x86_64").unwrap();
         assert_eq!(
             written,
-            template::render(sluice::VERSION, "acme/widgets", std::slice::from_ref(&x64))
+            template::render(&fakes(), "acme/widgets", std::slice::from_ref(&x64))
         );
         assert_eq!(written.matches("Type: AWS::CodeBuild::Fleet").count(), 1);
         assert!(written.contains("RunLinuxX64:") && !written.contains("RunLinuxArm64:"));
@@ -11849,7 +11842,7 @@ fn init_codebuild_leaves_a_differing_template_unless_forced() {
         let f = setup();
         let dir = codebuild_copy(&kit, INIT_POLICY);
         let x64 = System::linux("linux-x64", "linux", "x86_64").unwrap();
-        let wants = template::render(sluice::VERSION, "acme/widgets", std::slice::from_ref(&x64));
+        let wants = template::render(&fakes(), "acme/widgets", std::slice::from_ref(&x64));
         let edited = wants.replace("    Default: 4\n", "    Default: 12\n");
         assert_ne!(edited, wants);
         std::fs::write(dir.as_path().join(".config/sluice-codebuild.yml"), &edited).unwrap();
@@ -11922,7 +11915,7 @@ fn init_codebuild_keeps_the_repositorys_own_commands() {
         let both = std::fs::read_to_string(&at).unwrap();
         let x64 = System::linux("linux-x64", "linux", "x86_64").unwrap();
         let arm = System::linux("linux-arm64", "linux", "aarch64").unwrap();
-        let rendered = template::render(sluice::VERSION, "acme/widgets", &[x64, arm]);
+        let rendered = template::render(&fakes(), "acme/widgets", &[x64, arm]);
         assert_eq!(both, rendered.replacen(&open, &format!("{open}{own}"), 1));
         let arm_at = both.find("  # system linux-arm64\n").unwrap();
         assert!(
@@ -12221,7 +12214,7 @@ fn pool_check_reads_a_buildspec_with_the_repositorys_own_commands() {
     assert!(
         said.contains(&format!(
             "ok      sluice-run-linux-x64's buildspec is as sluice {} writes it, cloning acme/widgets, with the repository's own commands",
-            sluice::VERSION
+            fakes()
         )),
         "{said}"
     );

@@ -95,13 +95,6 @@ pub const UNANSWERED_FOR: chrono::TimeDelta = chrono::TimeDelta::minutes(5);
 /// conflict.
 pub const USAGE: i32 = 64;
 
-/// sluice's version: the workspace's in `Cargo.toml`, as the tree it was
-/// built from gives it. main gives 0.0.0, which no release has; a release's
-/// tag names a release commit in which `set-version.sh` wrote the release's,
-/// so a build of the tag says it with nothing given
-/// (`a-build-takes-its-version-from-its-tree`, `main-names-version-0-0-0`).
-pub const VERSION: &str = env!("CARGO_PKG_VERSION");
-
 /// The revision this binary was built from, which it names with the build
 /// that made it and in place of any version, as timber's binary does
 /// (`timbers-binary-names-its-revision-and-its-build`): a host holding two
@@ -2378,7 +2371,7 @@ fn dispatch(
         // (`a-setup-command-runs-in-sluice-host-with-the-callers-token-and-aws-profile`).
         Command::Init {
             command: InitCommand::Actions { worktree, force },
-        } => init::actions(&caller::path(&worktree), force, out),
+        } => init::actions(&caller::path(&worktree), host.version(), force, out),
         Command::Init {
             command:
                 InitCommand::Codebuild {
@@ -2388,7 +2381,13 @@ fn dispatch(
                     stack: None,
                     ..
                 },
-        } => init::codebuild(&caller::path(&worktree), &systems, force, out),
+        } => init::codebuild(
+            &caller::path(&worktree),
+            host.version(),
+            &systems,
+            force,
+            out,
+        ),
         Command::Init {
             command:
                 InitCommand::Codebuild {
@@ -3035,12 +3034,13 @@ fn dispatch(
                 Some(p) => instance::Aws { profile: Some(p) },
                 None => instance::Instance::read()?.aws,
             };
-            pool::check(&s, &branch, &host.aws(&aws), out)
+            pool::check(&s, host.version(), &branch, &host.aws(&aws), out)
         }
         Command::Forge {
             command: ForgeCommand::Check { branch, json },
         } => profiles::forge_check(
             &caller::folder()?,
+            host.version(),
             branch.as_deref(),
             json,
             out,

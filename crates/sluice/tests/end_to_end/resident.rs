@@ -1607,7 +1607,10 @@ fn a_daemon_keeps_running_and_lands_what_it_is_given() {
             .collect();
         assert_eq!(starts.len(), 1, "one host process started: {starts:#?}");
         assert!(
-            starts[0].contains(&format!("sluice daemon {} started", sluice::VERSION)),
+            starts[0].contains(&format!(
+                "sluice daemon of no version (revision {}) started",
+                sluice::REVISION
+            )),
             "{starts:#?}"
         );
         assert!(alive(daemon.pid()), "{}", daemon.said());

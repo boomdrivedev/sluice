@@ -60,7 +60,7 @@ are in brackets.
     each none.
 
   Check: `cargo test -p sluice --lib version::tests`.
-- [ ] 2.2 Remove `crate::VERSION` and its comment of
+- [x] 2.2 Remove `crate::VERSION` and its comment of
   `a-build-takes-its-version-from-its-tree`. `Host::version()` in
   `crates/sluice/src/exec.rs` gives `Option<&Version>`: on a real host
   `version::own()`, and on the fakes' host the version that

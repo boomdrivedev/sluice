@@ -99,9 +99,12 @@ pub trait Host {
     /// what the host's profiles keep by revision and the last did not use
     /// is forgotten.
     fn next_pass(&self) {}
-    /// The version of sluice this process is, which a reader names.
-    fn version(&self) -> &str {
-        crate::VERSION
+    /// The version of sluice this process is, as its package names it,
+    /// which a reader names and the pools pin; `None` where its package
+    /// names none
+    /// (`a-tool-reads-its-version-from-the-package-that-installed-it`).
+    fn version(&self) -> Option<&crate::version::Version> {
+        crate::version::own()
     }
     /// The repository's default branch, its HEAD, with its revision here:
     /// whose policy orders the

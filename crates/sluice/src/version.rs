@@ -20,6 +20,11 @@ pub const FILE: &str = "sluice.version";
 pub struct Version([u64; 3]);
 
 impl Version {
+    /// The release `major.minor.patch`.
+    pub const fn new(major: u64, minor: u64, patch: u64) -> Version {
+        Version([major, minor, patch])
+    }
+
     /// `text` as three release numbers, dot-separated, each digits alone;
     /// `None` for anything else.
     pub fn parse(text: &str) -> Option<Version> {

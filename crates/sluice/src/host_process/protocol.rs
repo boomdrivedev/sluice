@@ -13,17 +13,60 @@ use serde::{Deserialize, Serialize};
 
 use super::pass::Report;
 use super::room::{Share, Turn, Waiting};
+use super::version::naming;
+use crate::version::Version;
 
-/// What a command says first on a connection.
+/// What a command says first on a connection: its version, its revision
+/// and its build
+/// (`a-tool-reads-its-version-from-the-package-that-installed-it`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Hello {
+    /// Its version, as its package names it; empty where it names none.
     pub hello: String,
+    /// The revision it was built from. A command of a release before it
+    /// says none.
+    #[serde(default)]
+    pub revision: String,
+    /// The build that made it: the compiler and the target.
+    #[serde(default)]
+    pub build: String,
+}
+
+impl Hello {
+    /// The hello of a command of `version`, built as this process was.
+    pub fn of(version: Option<&Version>) -> Hello {
+        Hello {
+            hello: version.map(ToString::to_string).unwrap_or_default(),
+            revision: crate::REVISION.to_string(),
+            build: crate::BUILD.to_string(),
+        }
+    }
+
+    /// The command's version; `None` where it says none.
+    pub fn version(&self) -> Option<Version> {
+        Version::parse(&self.hello)
+    }
+
+    /// How words name the command: its version, or its revision where it
+    /// has none.
+    pub fn naming(&self) -> String {
+        naming(self.version().as_ref(), &self.revision)
+    }
 }
 
 /// The process as it answers `hello`, and as `host/version` names it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Named {
+    /// Its version, as its package names it; empty where it names none, so
+    /// a command of an earlier release reads it still.
     pub version: String,
+    /// The revision it was built from. A process of a release before it
+    /// names none.
+    #[serde(default)]
+    pub revision: String,
+    /// The build that made it: the compiler and the target.
+    #[serde(default)]
+    pub build: String,
     pub pid: u32,
     /// When it started, RFC 3339, to the millisecond, so an image started
     /// afresh in place within the second its pid's last image started is
@@ -43,6 +86,18 @@ pub struct Named {
     /// process says nothing of it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub program: Option<PathBuf>,
+}
+
+impl Named {
+    /// Its version; `None` where it names none.
+    pub fn release(&self) -> Option<Version> {
+        Version::parse(&self.version)
+    }
+
+    /// How words name it: its version, or its revision where it has none.
+    pub fn naming(&self) -> String {
+        naming(self.release().as_ref(), &self.revision)
+    }
 }
 
 /// What follows the host process's passes of a repository, and how a
