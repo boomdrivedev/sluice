@@ -673,6 +673,10 @@ collector = "http://localhost:4318"  # a receiver on the host; needed where send
 root = "~/.local/share/boomdrive/repositories"  # the folder of the host's clones
 refresh = true          # default: false; fetch each clone once an interval
 refresh_interval = "5m" # default: 5m; a minute at least
+
+[conflicts]
+early_check = true          # default: false; check each worktree with work against its branch
+early_check_interval = "5m" # default: 5m; a minute at least
 ```
 
 | table | what it sets | a host needs it when |
@@ -688,6 +692,7 @@ refresh_interval = "5m" # default: 5m; a minute at least
 | [`[[caches]]`](#caches) | The caches every run on the host shares. | Its builds share a cache, a compile server's or the task runner's. |
 | [`[telemetry]`](#telemetry) | Whether sluice sends its telemetry, where, as what, which signals and how much of a failure. | It sends sluice's telemetry. |
 | [`[clones]`](#clones) | The folder of the host's clone of each repository, and whether sluice fetches each clone there once an interval. | Its people read the copies with no network, or want them fresh while no command fetches them. |
+| [`[conflicts]`](#conflicts) | Whether sluice checks each worktree with work against its branch once an interval, and tells it when it no longer merges. | Its agents want to learn of a conflict before they submit. |
 
 ### Who writes it
 
@@ -1186,6 +1191,56 @@ process takes a change of `[clones]` up with nothing to restart, and
 counts the next interval from it. sluice's nix-darwin and NixOS modules
 write the table from `services.sluice.settings.clones`, each key unset
 unless the host sets it.
+
+### `[conflicts]`
+
+Whether sluice tells each worktree with work, before it submits, that its
+head no longer merges with its branch. Without it, a conflict shows only
+when the submission's combination is formed.
+
+```toml
+[conflicts]
+early_check = true
+early_check_interval = "5m"
+```
+
+| key | meaning |
+|---|---|
+| `early_check` | `true` to check each worktree with work once in each `early_check_interval`. The default is `false`: sluice checks no worktree, and fetches nothing for it. |
+| `early_check_interval` | How often the check runs, a duration such as `"5m"` or `"15m"`, a minute at least. The default is `"5m"`. A shorter one, or one that is no duration, is refused, naming `[conflicts] early_check_interval` and `1m`. |
+
+The check reads the worktrees sluice holds: each one that ran
+[`sluice exec <branch>`](/sluice/reference/commands/#sluice-exec), against
+the branch it named, until `sluice release` releases it, as
+[Worktrees sluice holds](/sluice/reference/commands/#worktrees-sluice-holds)
+says. Of those, it checks each whose folder is there and whose head has a
+commit the branch lacks, as this host's copy holds the branch. A worktree
+that never ran `sluice exec` isn't checked.
+
+At each interval, sluice fetches each branch it checks against once, the
+fetch a submission's would be. It passes over a branch a command fetched
+within the interval, and a branch in this host's own refs needs no fetch. It then merges
+each worktree's head onto the branch as fetched, as a combination is
+formed, and keeps whether it merges and, where it doesn't, the files in
+conflict. `sluice status --json`'s `worktrees[]` and
+`sluice overview --json`'s `sessions[]` give it as the worktree's
+`base_check`, and `sluice status` says on the worktree's line that it no
+longer merges with its branch, naming the files. A watch prints a new
+finding. Each check replaces the last, and a release removes it.
+
+The check changes nothing: it writes no ref, no commit and nothing of
+any branch's state, submits nothing and runs nothing in the worktree.
+It decides no submission either. A submit still forms its own
+combination after its own fetch, and finds a conflict there whatever the
+check said.
+
+Like the refresh of [`[clones]`](#clones), the check runs while sluice's
+host process runs and keeps none running of its own, so a host that
+turns it on keeps `sluice daemon` running under its service manager. The
+host process takes a change of `[conflicts]` up with nothing to restart.
+sluice's nix-darwin and NixOS modules write the table from
+`services.sluice.settings.conflicts`, each key unset unless the host sets
+it.
 
 ## Environment
 
