@@ -1238,6 +1238,14 @@ ok      the app may run acme/widgets's workflows
 failed  any branch may use acme/widgets's sluice environment, and so its key: let only main deploy from it
 ```
 
+The pool's workflow downloads the release of the sluice that wrote it,
+so only a sluice installed from a release reads it. A sluice whose
+package names no version fails that line, and reads the rest:
+
+```console
+failed  [pools.forge]'s workflow is read only by a sluice installed from a release: this sluice's package names no version (revision 8d41b7c0e5a2f3d9b6c1e4a7f0d3b8c2e5f1a9d4)
+```
+
 ## A landing the forge refused
 
 A landing the forge refuses, for a rule on the branch or push
@@ -1287,6 +1295,17 @@ Then, on GitHub:
   - land these files on main, where the workflow runs from
 ```
 
+Its workflows download the release of this sluice's version, so it
+needs a sluice installed from a release, whose package names its
+version ([`sluice --version`](#sluice---version)). A sluice of no
+version, built from source or installed from the flake alone, writes
+nothing and exits `2`:
+
+```console
+$ sluice init actions
+sluice init actions needs a sluice installed from a release: this sluice's package names no version (revision 8d41b7c0e5a2f3d9b6c1e4a7f0d3b8c2e5f1a9d4)
+```
+
 [Running checks on a pool](/sluice/guides/pools/#github-actions) walks
 through it.
 
@@ -1328,6 +1347,12 @@ Then, in AWS:
 appends `[pools.codebuild]` too, naming the region, the sign project
 and each system's run project. The file's own lines stay as they were.
 
+Its builds install the release of this sluice's version, so, as
+`sluice init actions` does, it needs a sluice installed from a release.
+A sluice of no version writes nothing, reads no stack and exits `2`,
+saying that `sluice init codebuild` needs a sluice installed from a
+release.
+
 [Running checks on a pool](/sluice/guides/pools/#a-codebuild-fleet)
 walks through it.
 
@@ -1348,7 +1373,10 @@ key must be `ECC_NIST_P256` for signing, with the public half the policy
 lists. It says each thing it read and exits `1` when any fails, naming
 which. Where the branch tests with `batch = true` or a `parallel` other
 than the fleet's maximum, it says so, failing nothing. A pool on GitHub
-Actions is `sluice forge check`'s.
+Actions is `sluice forge check`'s. It reads the buildspecs against what
+this sluice's version writes, so it needs a sluice installed from a
+release. A sluice of no version reads no pool and exits `2`, saying that
+`sluice pool check` needs a sluice installed from a release.
 
 ```console
 $ sluice pool check main

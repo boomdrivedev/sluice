@@ -53,6 +53,18 @@ run again in a run of their own.
 
 ## GitHub Actions
 
+A pool's workflows and builds download the release of the sluice that
+wrote them, so `sluice init actions`, `sluice init codebuild` and
+`sluice pool check` need a sluice installed from a release, whose
+package names its version. A sluice built from source, or installed from
+the flake alone, has no version: each writes and reads nothing, and
+exits `2`:
+
+```console
+$ sluice init actions
+sluice init actions needs a sluice installed from a release: this sluice's package names no version (revision 8d41b7c0e5a2f3d9b6c1e4a7f0d3b8c2e5f1a9d4)
+```
+
 In a working copy of the branch the workflow runs from, such as `main`:
 
 ```console
@@ -214,7 +226,9 @@ again.
 
 ### Write the stack
 
-In a working copy of the branch, write the stack's template:
+In a working copy of the branch, write the stack's template, with a
+sluice installed from a release, as for
+[GitHub Actions](#github-actions):
 
 ```console
 $ sluice init codebuild

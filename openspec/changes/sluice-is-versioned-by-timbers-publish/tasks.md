@@ -185,7 +185,7 @@ are in brackets.
 
   Check: `cargo test -p sluice --test cli
   pool_setup_refuses_a_sluice_of_no_version`.
-- [ ] 4.3 Make the site's pages on `sluice init actions`, `sluice init
+- [x] 4.3 Make the site's pages on `sluice init actions`, `sluice init
   codebuild` and `sluice pool check` say that each needs a sluice
   installed from a release, and what it says without one. Each warning
   of Vale is cleared. Check: `devenv shell -- prose` by hand, then
