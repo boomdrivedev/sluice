@@ -263,7 +263,7 @@ are in brackets.
 
 ## 6. The flake
 
-- [ ] 6.1 Change `flake.nix` [5]:
+- [x] 6.1 Change `flake.nix` [5]:
   - The package takes `name = "sluice"` in place of `pname` and
     `version`.
   - It sets `env.SLUICE_REVISION = self.rev or self.dirtyRev or
@@ -277,7 +277,7 @@ are in brackets.
 
   Check: `sluice exec bolt/sluice-is-released-by-timbers-publish -- moon
   run nix:typecheck`.
-- [ ] 6.2 Write `nix/tests/version.nix` again with two cases:
+- [x] 6.2 Write `nix/tests/version.nix` again with two cases:
   - "The package names no version": no `version` attribute;
     `SLUICE_REVISION` is the flake's revision; no `SLUICE_VERSION`.
   - "withVersion writes the version beside the binaries": `version` is
