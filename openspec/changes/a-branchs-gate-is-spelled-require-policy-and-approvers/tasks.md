@@ -15,7 +15,7 @@
 
 ## 2. A branch's policy and approvers
 
-- [ ] 2.1 In `policy.rs`, `RulesForm` reads `policy` and `approvers`, and `Rules` gains `policy: Promotion`, an enum of `Auto` and `Manual`, `Auto` by default, and `approvers: Vec<String>` (D1). A `policy` other than `"auto"` or `"manual"` is refused: `[branches."main"] policy is "held"; it may be "auto" or "manual"`. An empty member id in `approvers` is refused, naming `[branches."main"] approvers`. `approvers` under `"auto"` reads with no warning. `Policy::guarding` is unchanged, and `guarding_reads_the_examples_as_parse_does` passes. A test `a_branchs_gate_reads_its_policy_and_approvers` holds each case (spec branch-gate: "A branch's policy is auto or manual", "A branch names its approvers with approvers"). Proved by `cargo test -p sluice-core policy::tests::a_branchs_gate_reads_its_policy_and_approvers`.
+- [x] 2.1 In `policy.rs`, `RulesForm` reads `policy` and `approvers`, and `Rules` gains `policy: Promotion`, an enum of `Auto` and `Manual`, `Auto` by default, and `approvers: Vec<String>` (D1). A `policy` other than `"auto"` or `"manual"` is refused: `[branches."main"] policy is "held"; it may be "auto" or "manual"`. An empty member id in `approvers` is refused, naming `[branches."main"] approvers`. `approvers` under `"auto"` reads with no warning. `Policy::guarding` is unchanged, and `guarding_reads_the_examples_as_parse_does` passes. A test `a_branchs_gate_reads_its_policy_and_approvers` holds each case (spec branch-gate: "A branch's policy is auto or manual", "A branch names its approvers with approvers"). Proved by `cargo test -p sluice-core policy::tests::a_branchs_gate_reads_its_policy_and_approvers`.
 
 ## 3. sluice reads approvals through Approvals
 

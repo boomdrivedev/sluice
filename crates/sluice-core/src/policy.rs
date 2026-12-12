@@ -125,7 +125,23 @@ pub enum Flaky {
     Fail,
 }
 
-/// One branch's gate (`a-branchs-gate-is-its-policys`).
+/// A branch's promotion policy, `policy`: whether work lands once its
+/// required checks pass, or only once an approval names its head as well
+/// (`promotion-policy@f4be8621a512`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Promotion {
+    /// `"auto"`, what a table that writes no `policy` reads: work lands
+    /// once its required checks pass.
+    #[default]
+    Auto,
+    /// `"manual"`: a submission waits, untested, until an approval that the
+    /// gate counts names its head.
+    Manual,
+}
+
+/// One branch's gate (`a-branchs-gate-is-its-policys`), spelled with
+/// `require`, `policy` and `approvers`
+/// (`every-tools-policy-spells-a-gate-with-require-policy-and-approvers@cbc088199b9d`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Rules {
     /// `require`: the checks that must pass before work lands, as the task
@@ -134,6 +150,14 @@ pub struct Rules {
     /// The line of `.config/sluice.toml` each of `require` is written on,
     /// in the same order, so a refusal can name it.
     pub require_lines: Vec<usize>,
+    /// `policy`: auto, or manual, where a submission waits for an approval
+    /// of its head.
+    pub policy: Promotion,
+    /// `approvers`: the member ids whose approval the gate counts; empty
+    /// for any member of the drive (`approver@1740f16fe7e9`). Read under
+    /// an auto policy too, where they approve a bolt whose own policy is
+    /// manual, and change nothing of the branch's own landings.
+    pub approvers: Vec<String>,
     /// The window's upper bound; its lower bound is one.
     pub parallel: usize,
     /// Deepest first, or every candidate.
@@ -291,6 +315,8 @@ impl Default for Rules {
         Rules {
             require: Vec::new(),
             require_lines: Vec::new(),
+            policy: Promotion::Auto,
+            approvers: Vec::new(),
             parallel: 4,
             batch: false,
             flaky: Flaky::Fail,
@@ -381,6 +407,8 @@ struct RulesForm {
     require: Option<Vec<toml::Spanned<String>>>,
     /// The gate's old word for `require`, read as it with a warning.
     required: Option<Vec<toml::Spanned<String>>>,
+    policy: Option<String>,
+    approvers: Option<Vec<String>>,
     parallel: Option<i64>,
     batch: Option<bool>,
     flaky: Option<String>,
@@ -711,6 +739,19 @@ impl Policy {
                 }
                 (None, None) => Vec::new(),
             };
+            let policy = match r.policy.as_deref() {
+                None | Some("auto") => Promotion::Auto,
+                Some("manual") => Promotion::Manual,
+                Some(other) => {
+                    bail!("{at} policy is {other:?}; it may be \"auto\" or \"manual\"")
+                }
+            };
+            // A member id is compared exactly with an approval's approver,
+            // so an empty one could never be matched.
+            let approvers = r.approvers.unwrap_or_default();
+            if approvers.iter().any(|a| a.is_empty()) {
+                bail!("{at} approvers names an empty member id; name each approver by their member id");
+            }
             let require_lines = require
                 .iter()
                 .map(|e| line_at(text, e.span().start))
@@ -720,6 +761,8 @@ impl Policy {
                 Rules {
                     require: require.into_iter().map(|e| e.into_inner()).collect(),
                     require_lines,
+                    policy,
+                    approvers,
                     parallel,
                     batch: r.batch.unwrap_or(d.batch),
                     flaky,
@@ -1489,6 +1532,43 @@ hold = "5m"
             ["bolt/*", "main"].map(|b| format!(
                 "[branches.\"{b}\"] spells its required checks required; the gate's word is require"
             ))
+        );
+    }
+
+    /// A branch's table reads its promotion policy, `"auto"` where it writes
+    /// none, and its approvers, none where it writes none or an empty list;
+    /// a policy other than `"auto"` or `"manual"` and an empty member id are
+    /// each refused, naming the table; approvers under auto read with no
+    /// warning.
+    #[test]
+    fn a_branchs_gate_reads_its_policy_and_approvers() {
+        let read = |table: &str| Policy::parse(&format!("[branches.main]\n{table}"));
+        let none = read("require = [\"#a\"]\n").unwrap();
+        let main = none.rules_for("main").unwrap().unwrap();
+        assert_eq!((main.policy, main.approvers.len()), (Promotion::Auto, 0));
+        let manual =
+            read("policy = \"manual\"\napprovers = [\"member-7f3a\", \"member-91c2\"]\n").unwrap();
+        let main = manual.rules_for("main").unwrap().unwrap();
+        assert_eq!(main.policy, Promotion::Manual);
+        assert_eq!(main.approvers, ["member-7f3a", "member-91c2"]);
+        let any = read("policy = \"manual\"\napprovers = []\n").unwrap();
+        assert!(any.rules_for("main").unwrap().unwrap().approvers.is_empty());
+        let auto = read("policy = \"auto\"\napprovers = [\"member-7f3a\"]\n").unwrap();
+        let main = auto.rules_for("main").unwrap().unwrap();
+        assert_eq!(main.policy, Promotion::Auto);
+        assert_eq!(main.approvers, ["member-7f3a"]);
+        assert!(auto.warnings.is_empty(), "{:?}", auto.warnings);
+        let held = format!("{:#}", read("policy = \"held\"\n").unwrap_err());
+        assert!(
+            held.contains(
+                "[branches.\"main\"] policy is \"held\"; it may be \"auto\" or \"manual\""
+            ),
+            "{held}"
+        );
+        let empty = format!("{:#}", read("approvers = [\"\"]\n").unwrap_err());
+        assert!(
+            empty.contains("[branches.\"main\"] approvers names an empty member id"),
+            "{empty}"
         );
     }
 
