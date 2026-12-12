@@ -415,7 +415,7 @@ impl<'a> Sluice<'a> {
     pub fn branch_read(&self, branch: &str) -> Result<Option<Rev>> {
         match self.held {
             true => self.seams.branch.held(branch),
-            false => self.seams.branch.read(branch),
+            false => self.seams.branch.fetch(branch),
         }
     }
 

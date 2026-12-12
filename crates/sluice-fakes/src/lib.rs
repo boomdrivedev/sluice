@@ -2710,7 +2710,7 @@ impl Deliveries for FakeDeliveries {
 impl Branch for FakeBranch {
     /// A branch kept on a remote is fetched: this host holds it as read
     /// from then.
-    fn read(&self, branch: &str) -> Result<Option<Rev>> {
+    fn fetch(&self, branch: &str) -> Result<Option<Rev>> {
         let mut inner = self.0 .0.locked();
         inner.revision_reads += 1;
         let key = (inner.host.clone(), branch.to_string());
@@ -2731,7 +2731,7 @@ impl Branch for FakeBranch {
     /// An act's ask of the remote `branch` is on: one call, counted as a
     /// fetch, that brings every branch kept on a remote to this host as
     /// the remote holds it; a refusal of `branch`'s reads refuses it, as
-    /// [`FakeBranch::read`] is refused.
+    /// [`FakeBranch::fetch`] is refused.
     fn ask(&self, branch: &str) -> Result<()> {
         let mut inner = self.0 .0.locked();
         let on_remote = inner.remote.contains_key(branch);
@@ -2758,7 +2758,7 @@ impl Branch for FakeBranch {
     }
 
     /// A branch kept on a remote as this host last fetched it, with no
-    /// fetch; any other as [`FakeBranch::read`] reads it.
+    /// fetch; any other as [`FakeBranch::fetch`] reads it.
     fn held(&self, branch: &str) -> Result<Option<Rev>> {
         let mut inner = self.0 .0.locked();
         inner.revision_reads += 1;
@@ -5752,7 +5752,7 @@ mod tests {
         let tip = f.world.init("main", &[("a", "1")]);
         f.world
             .refuse_reads("main", Some("remote: Repository not found."));
-        let err = f.branch.read("main").unwrap_err();
+        let err = f.branch.fetch("main").unwrap_err();
         assert_eq!(
             sluice_seams::read_refused(&err),
             Some(&ReadRefused {
@@ -5763,10 +5763,10 @@ mod tests {
             })
         );
         f.world.be_host("other");
-        assert_eq!(f.branch.read("main").unwrap(), Some(tip.clone()));
+        assert_eq!(f.branch.fetch("main").unwrap(), Some(tip.clone()));
         f.world.be_host("fake-host");
         f.world.refuse_reads("main", None);
-        assert_eq!(f.branch.read("main").unwrap(), Some(tip));
+        assert_eq!(f.branch.fetch("main").unwrap(), Some(tip));
 
         f.world.refuse_state_reads("main", Some("HTTP 503"));
         let err = f.state.read("main").unwrap_err();

@@ -513,7 +513,7 @@ struct Signed {
 fn base_of(s: &Sluice<'_>, branch: &str) -> Result<Rev> {
     s.seams()
         .branch
-        .read(branch)?
+        .fetch(branch)?
         .ok_or_else(|| anyhow::anyhow!("no branch {branch}"))
 }
 

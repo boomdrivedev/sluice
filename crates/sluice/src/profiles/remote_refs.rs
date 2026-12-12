@@ -2487,7 +2487,7 @@ mod tests {
             let pushes = world.remotes.made("push");
             h.fetch_work("main").unwrap();
             h.read("main").unwrap();
-            sluice_seams::Branch::read(&world.pushed(&a), "main").unwrap();
+            sluice_seams::Branch::fetch(&world.pushed(&a), "main").unwrap();
             let fetched = LocalRefs::open(a.path())
                 .unwrap()
                 .refs_under("refs/sluice-fetched/origin/intake/")

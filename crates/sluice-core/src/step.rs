@@ -1551,7 +1551,7 @@ impl Sluice<'_> {
         let base = self
             .seams
             .branch
-            .read(branch)?
+            .fetch(branch)?
             .ok_or_else(|| anyhow!("no branch {branch}"))?;
         let policy = self
             .policy_at(&base)?
@@ -6873,7 +6873,7 @@ mod tests {
             delivery.message()
         );
 
-        let tip = f.branch.read("main").unwrap().unwrap();
+        let tip = f.branch.fetch("main").unwrap().unwrap();
         let b = f.world.work(&tip, &[("b/lib", Some("broken"))]);
         f.world.session("unit/b", "agent-b", &b);
         let req = SubmitRequest {
@@ -7054,7 +7054,7 @@ mod tests {
             let id = submit(&s, worktree);
             let state = settle(&s, id);
             s.step("main").unwrap();
-            *tip.borrow_mut() = f.branch.read("main").unwrap().unwrap();
+            *tip.borrow_mut() = f.branch.fetch("main").unwrap().unwrap();
             (id, state)
         };
         let me = |worktree: &str| f.driver.session(worktree).unwrap().from;

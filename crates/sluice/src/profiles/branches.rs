@@ -183,7 +183,7 @@ impl Branches {
     /// is fetched.
     fn revisions(&self, branch: &str) -> Result<Vec<(String, Rev)>> {
         let mut out = Vec::new();
-        if let Some(rev) = self.local.read(branch)? {
+        if let Some(rev) = self.local.held(branch)? {
             out.push((branch.to_string(), rev));
         }
         for r in self.local.remotes()? {
@@ -371,10 +371,10 @@ impl Pushers for Branches {
 }
 
 impl Branch for Branches {
-    fn read(&self, branch: &str) -> Result<Option<Rev>> {
+    fn fetch(&self, branch: &str) -> Result<Option<Rev>> {
         match self.route(branch)? {
-            Some(p) => p.read(branch),
-            None => self.local.read(branch),
+            Some(p) => p.fetch(branch),
+            None => self.local.fetch(branch),
         }
     }
 
@@ -675,7 +675,7 @@ mod tests {
             world.origin.set_ref("refs/heads/bolt/y", &main);
             let repo = world.clone("host");
             let local = LocalRefs::open(repo.path()).unwrap();
-            assert_eq!(local.read("bolt/y").unwrap(), None, "no copy of its own");
+            assert_eq!(local.held("bolt/y").unwrap(), None, "no copy of its own");
             let b = Branches::open_as(
                 repo.path(),
                 None,
@@ -685,7 +685,7 @@ mod tests {
             .unwrap()
             .through(world.remotes.clone());
             assert_eq!(b.remote("bolt/y").unwrap().as_deref(), Some("origin"));
-            assert_eq!(b.read("bolt/y").unwrap(), Some(main.clone()));
+            assert_eq!(b.fetch("bolt/y").unwrap(), Some(main.clone()));
             let head = commit_over(&repo, &main, &[("b.txt", "b\n")]);
             let landing = LandingCommit {
                 parent: main.clone(),
@@ -700,7 +700,7 @@ mod tests {
             assert_eq!(b.move_to("bolt/y", &main, &to).unwrap(), Moved::Moved);
             assert_eq!(world.on_origin("refs/heads/bolt/y"), Some(to));
             assert_eq!(
-                local.read("bolt/y").unwrap(),
+                local.held("bolt/y").unwrap(),
                 None,
                 "still no copy of its own"
             );

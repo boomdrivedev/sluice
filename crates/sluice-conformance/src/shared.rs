@@ -1762,7 +1762,7 @@ pub fn a_withdrawn_combinations_failed_release_holds_its_checkout(h: &impl Rig) 
 pub fn a_branch_is_held_as_the_host_last_read_it(h: &impl Rig) {
     let s = h.sluice();
     let b = s.seams().branch;
-    let tip = b.read(BRANCH).unwrap();
+    let tip = b.fetch(BRANCH).unwrap();
     assert_eq!(tip, Some(h.tip()));
     assert_eq!(b.held(BRANCH).unwrap(), tip);
     let moved = h.elsewhere(&[("c/lib", Some("landed elsewhere"))]);
@@ -1772,7 +1772,7 @@ pub fn a_branch_is_held_as_the_host_last_read_it(h: &impl Rig) {
     } else {
         assert_eq!(b.held(BRANCH).unwrap(), Some(moved.clone()));
     }
-    assert_eq!(b.read(BRANCH).unwrap(), Some(moved.clone()));
+    assert_eq!(b.fetch(BRANCH).unwrap(), Some(moved.clone()));
     assert_eq!(b.held(BRANCH).unwrap(), Some(moved));
 }
 
@@ -2021,7 +2021,7 @@ mod tests {
         b.held(BRANCH).unwrap();
         b.held(BRANCH).unwrap();
         assert_eq!(h.w().fetches(), fetched);
-        b.read(BRANCH).unwrap();
+        b.fetch(BRANCH).unwrap();
         assert_eq!(h.w().fetches(), fetched + 1);
     }
 

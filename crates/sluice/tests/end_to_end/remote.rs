@@ -647,7 +647,7 @@ fn sluices_credential_helper_against_real_git() {
         let identity = Arc::new(FakeIdentity::new(&url, &token));
         let p = as_identity(&repo, &identity);
         assert_eq!(p.identity().unwrap().as_deref(), Some("a fake identity"));
-        assert!(sluice_seams::Branch::read(&p, "main").is_err());
+        assert!(sluice_seams::Branch::fetch(&p, "main").is_err());
         let tokens: Vec<String> = (0..=identity.renewed.load(std::sync::atomic::Ordering::SeqCst))
             .map(|n| basic("x-fake", &identity.token(n)))
             .collect();

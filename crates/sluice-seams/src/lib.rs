@@ -1596,10 +1596,12 @@ pub enum HostCopy {
 }
 
 pub trait Branch {
-    /// The branch's current revision, or `None` when it does not exist:
-    /// a branch on a remote asked of it first, as [`Branch::ask`] asks.
-    /// An act's read: a submit and a command that acts read with it.
-    fn read(&self, branch: &str) -> Result<Option<Rev>>;
+    /// Fetch the branch for an act: its remote asked first, as
+    /// [`Branch::ask`] asks, and its revision as that ask left it, or
+    /// `None` when it does not exist. A branch in the host's own refs is
+    /// read as it stands, with nothing to ask. A submit and a command
+    /// that acts read the branch with it.
+    fn fetch(&self, branch: &str) -> Result<Option<Rev>>;
 
     /// Ask the remote the branch is on for an act that needs what it
     /// holds now: one call for every branch on it and sluice's records
@@ -1612,8 +1614,8 @@ pub trait Branch {
     }
 
     /// The branch's revision as the host's own files hold it, with no
-    /// fetch: a branch in the host's own refs as [`Branch::read`] reads it,
-    /// and a branch on a remote at its revision as the last ask fetched
+    /// fetch: a branch in the host's own refs as it stands, and a branch
+    /// on a remote at its revision as the last ask fetched
     /// it. What every read and every round reads; a round that acts asks
     /// first. A reader names it beside the records it read, so a forecast
     /// forms on what that read found.
