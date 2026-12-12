@@ -618,7 +618,7 @@ mod tests {
     const NOON: &str = "2026-11-30T12:00:00Z";
 
     const POLICY: &str = "[tests]\nrunner = \"fake\"\n\n[checkout]\n\n\
-                          [branches.main]\nrequired = [\"#gate\"]\ntimeout = \"20m\"\n\n\
+                          [branches.main]\nrequire = [\"#gate\"]\ntimeout = \"20m\"\n\n\
                           [preview]\ncommand = \"make preview\"\n";
 
     /// A sluice over `f`'s seams.

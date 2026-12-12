@@ -19,13 +19,13 @@ const BRANCH: &str = "main";
 
 /// main's gate: the `gate` checks, each combination of one submission.
 const POLICY: &str = "[tests]\nrunner = \"fake\"\n\n[checkout]\n\n\
-    [branches.main]\nrequired = [\"#gate\"]\nparallel = 1\nbatch = false\n\
+    [branches.main]\nrequire = [\"#gate\"]\nparallel = 1\nbatch = false\n\
     flaky = \"fail\"\ntimeout = \"20m\"\ntrust = [\"open\", \"sandbox\", \"container\"]\n";
 
 /// main's gate, its one combination the deepest: every submission queued
 /// tested together.
 const BATCHED: &str = "[tests]\nrunner = \"fake\"\n\n[checkout]\n\n\
-    [branches.main]\nrequired = [\"#gate\"]\nparallel = 4\nbatch = true\n\
+    [branches.main]\nrequire = [\"#gate\"]\nparallel = 4\nbatch = true\n\
     flaky = \"fail\"\ntimeout = \"20m\"\ntrust = [\"open\", \"sandbox\", \"container\"]\n";
 
 struct Life {

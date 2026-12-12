@@ -3422,7 +3422,7 @@ mod tests {
         let f = sluice_fakes::Fakes::new();
         f.world.init(
             "main",
-            &[(POLICY_PATH, "[branches.main]\nrequired = [\"#gate\"]\n")],
+            &[(POLICY_PATH, "[branches.main]\nrequire = [\"#gate\"]\n")],
         );
         let seams = Seams {
             checkout: &f.checkout,
@@ -3492,7 +3492,7 @@ mod forecasts {
     use crate::policy::POLICY_PATH;
     use crate::{Clock, Seams};
 
-    const POLICY: &str = "[branches.main]\nrequired = [\"#gate\"]\nparallel = 4\n";
+    const POLICY: &str = "[branches.main]\nrequire = [\"#gate\"]\nparallel = 4\n";
 
     struct Noon;
 

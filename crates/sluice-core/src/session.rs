@@ -939,7 +939,7 @@ mod tests {
     fn a_round_that_releases_apart_leaves_a_gone_place_to_the_release() {
         let f = Fakes::new();
         let policy = "[tests]\nrunner = \"fake\"\n\n[branches.main]\n\
-                      required = [\"#gate\"]\ntimeout = \"20m\"\n";
+                      require = [\"#gate\"]\ntimeout = \"20m\"\n";
         let rev = f.world.init("main", &[(POLICY_PATH, policy), ("lib", "1")]);
         f.world.session("/w/a", "agent-a", &rev);
         f.checkout
@@ -998,7 +998,7 @@ mod tests {
             let f = Fakes::new();
             let policy = format!(
                 "[tests]\nrunner = \"fake\"\n\n[branches.\"bolt/*\"]\n\
-                 required = [\"#gate\"]\nflaky = \"{flaky}\"\ntimeout = \"20m\"\n"
+                 require = [\"#gate\"]\nflaky = \"{flaky}\"\ntimeout = \"20m\"\n"
             );
             let base = f
                 .world

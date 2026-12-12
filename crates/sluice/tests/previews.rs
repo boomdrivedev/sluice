@@ -17,7 +17,7 @@ use sluice_fakes::Fakes;
 const BRANCH: &str = "bolt/concurrent-units";
 
 const POLICY: &str = "[checkout]\nports = [\"web\", \"api\"]\n\n\
-[branches.\"bolt/*\"]\nrequired = [\"#gate\"]\nparallel = 4\n\n\
+[branches.\"bolt/*\"]\nrequire = [\"#gate\"]\nparallel = 4\n\n\
 [preview]\ncommand = [\"moon\", \"run\", \"app:preview\"]\n\
 addresses = { web = \"https://{name.web}.localhost\", api = \"http://localhost:{port.api}/docs\" }\n";
 

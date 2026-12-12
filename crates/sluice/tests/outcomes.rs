@@ -24,7 +24,7 @@ use sluice_fakes::Fakes;
 
 const BRANCH: &str = "bolt/x";
 
-const POLICY: &str = "[branches.\"bolt/*\"]\nrequired = [\"#gate\"]\ntrust = [\"open\"]\n";
+const POLICY: &str = "[branches.\"bolt/*\"]\nrequire = [\"#gate\"]\ntrust = [\"open\"]\n";
 
 thread_local! {
     /// How long this test's host owes an outcome once recorded, the

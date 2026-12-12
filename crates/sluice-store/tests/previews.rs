@@ -19,7 +19,7 @@ const BRANCH: &str = "main";
 
 /// main's gate, and a preview table whose command the fakes run.
 const POLICY: &str = "[tests]\nrunner = \"fake\"\n\n[checkout]\nports = [\"web\"]\n\n\
-    [branches.main]\nrequired = [\"#gate\"]\ntimeout = \"20m\"\n\n\
+    [branches.main]\nrequire = [\"#gate\"]\ntimeout = \"20m\"\n\n\
     [preview]\ncommand = \"make preview\"\n\
     addresses = { web = \"https://{name.web}.localhost\" }\n";
 

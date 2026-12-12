@@ -33,7 +33,7 @@ pub const BRANCH: &str = "bolt/x";
 pub fn policy(batch: bool, flaky: &str, parallel: usize) -> String {
     format!(
         "[tests]\nrunner = \"fake\"\n\n[checkout]\n\n\
-         [branches.\"bolt/*\"]\nrequired = [\"#gate\"]\nparallel = {parallel}\n\
+         [branches.\"bolt/*\"]\nrequire = [\"#gate\"]\nparallel = {parallel}\n\
          batch = {batch}\nflaky = \"{flaky}\"\ntimeout = \"20m\"\n\
          trust = [\"open\", \"sandbox\", \"container\"]\n"
     )

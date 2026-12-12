@@ -1081,7 +1081,7 @@ mod tests {
     #[test]
     fn a_branch_with_records_or_a_gate_is_one_sluice_lands_on() {
         let policy = Policy::parse(
-            "[branches.main]\nrequired = [\"#gate\"]\n[branches.\"bolt/*\"]\nrequired = [\"#gate\"]\n",
+            "[branches.main]\nrequire = [\"#gate\"]\n[branches.\"bolt/*\"]\nrequire = [\"#gate\"]\n",
         )
         .unwrap();
         let recorded = vec!["unit/queued".to_string()];
@@ -1148,10 +1148,10 @@ mod tests {
     /// in this host's repository names none.
     #[test]
     fn a_branch_names_its_remote_by_the_policys_name() {
-        let on = read("[branches.main]\nrequired = []\nremote = \"origin\"\n", &[]);
+        let on = read("[branches.main]\nrequire = []\nremote = \"origin\"\n", &[]);
         assert_eq!(on.remote.as_deref(), Some("origin"));
         assert_eq!(serde_json::to_value(&on).unwrap()["remote"], "origin");
-        let local = read("[branches.main]\nrequired = []\n", &[]);
+        let local = read("[branches.main]\nrequire = []\n", &[]);
         assert_eq!(local.remote, None);
         let json = serde_json::to_value(&local).unwrap();
         assert!(json.get("remote").is_none(), "{json}");
@@ -1162,7 +1162,7 @@ mod tests {
     /// with none an empty list.
     #[test]
     fn a_branch_lists_its_checkouts_whose_release_failed() {
-        const GATE: &str = "[branches.main]\nrequired = []\n";
+        const GATE: &str = "[branches.main]\nrequire = []\n";
         let mut doc = crate::records::BranchDoc::new("main");
         doc.failed_releases = vec![
             FailedRelease {
@@ -1226,7 +1226,7 @@ mod tests {
     /// submission names, or one still queued, is no part of it.
     #[test]
     fn a_branch_names_the_landed_submissions_its_queue_waits_behind() {
-        const GATE: &str = "[branches.main]\nrequired = []\n";
+        const GATE: &str = "[branches.main]\nrequire = []\n";
         let subs = [
             after(1, "landed", &[]),
             after(3, "landed", &[]),
@@ -1257,7 +1257,7 @@ mod tests {
     /// its own; a document from before it reads with none.
     #[test]
     fn a_combination_names_the_revision_it_was_formed_on() {
-        const GATE: &str = "[branches.main]\nrequired = []\n";
+        const GATE: &str = "[branches.main]\nrequire = []\n";
         let mut doc = crate::records::BranchDoc::new("main");
         doc.candidates = vec![serde_json::from_value(serde_json::json!({
             "id": "c1", "on": "r0", "submissions": [1, 2], "revision": "c12",
@@ -1290,7 +1290,7 @@ mod tests {
     /// branch, and says nothing of one.
     #[test]
     fn a_branch_read_alone_names_no_revision() {
-        let v = read("[branches.main]\nrequired = []\n", &[]);
+        let v = read("[branches.main]\nrequire = []\n", &[]);
         assert_eq!(v.revision, None);
         assert!(serde_json::to_value(&v).unwrap().get("revision").is_none());
     }
@@ -1300,7 +1300,7 @@ mod tests {
     /// themselves as written.
     #[test]
     fn a_branch_names_where_its_recent_submissions_came_from() {
-        const GATE: &str = "[branches.main]\nrequired = []\n";
+        const GATE: &str = "[branches.main]\nrequire = []\n";
         let mut log = String::new();
         log += &line("landed", ",\"ids\":[1],\"to\":\"b\"");
         log += &line("blamed", ",\"id\":2,\"combination\":\"c\"");
@@ -1338,7 +1338,7 @@ mod tests {
     /// or an index line written before subjects were kept.
     #[test]
     fn a_branch_names_the_subjects_of_its_recent_submissions() {
-        const GATE: &str = "[branches.main]\nrequired = []\n";
+        const GATE: &str = "[branches.main]\nrequire = []\n";
         let subject = |id: u64, worktree: &str, given: &str| {
             let (path, doc) = submission(id, worktree, "landed");
             let doc = doc.replacen(
@@ -1417,7 +1417,7 @@ mod tests {
         let (two, two_doc) = from_path(2, "unit/b", "/w/unit-b", "failed");
         let (three, three_doc) = from_path(3, "unit/c", "/w/unit-c", "conflict");
         let v = read(
-            "[branches.main]\nrequired = []\n",
+            "[branches.main]\nrequire = []\n",
             &[
                 (LOG_FILE, log),
                 (two.as_str(), two_doc),
@@ -1436,7 +1436,7 @@ mod tests {
     #[test]
     fn a_landed_submission_has_no_recent_path() {
         let v = read(
-            "[branches.main]\nrequired = []\n",
+            "[branches.main]\nrequire = []\n",
             &[
                 (LOG_FILE, line("landed", ",\"ids\":[1],\"to\":\"b\"")),
                 (
@@ -1456,7 +1456,7 @@ mod tests {
     fn a_pull_requests_submission_has_no_recent_path() {
         let (five, five_doc) = submission(5, "pull/41", "failed");
         let v = read(
-            "[branches.main]\nrequired = []\n",
+            "[branches.main]\nrequire = []\n",
             &[
                 (LOG_FILE, line("blamed", ",\"id\":5,\"combination\":\"c\"")),
                 (five.as_str(), five_doc),
@@ -1480,7 +1480,7 @@ mod tests {
             1,
         );
         let v = read(
-            "[branches.main]\nrequired = []\n",
+            "[branches.main]\nrequire = []\n",
             &[
                 (LOG_FILE, line("blamed", ",\"id\":2,\"combination\":\"c\"")),
                 (two.as_str(), two_doc),
@@ -1501,7 +1501,7 @@ mod tests {
         log += &line("conflict", ",\"id\":3,\"paths\":[\"p\"],\"with\":[1]");
         let (three, three_doc) = submission(3, "unit/c", "conflict");
         let v = read(
-            "[branches.main]\nrequired = []\n",
+            "[branches.main]\nrequire = []\n",
             &[(LOG_FILE, log), (three.as_str(), three_doc)],
         );
         assert_eq!(
@@ -1632,8 +1632,8 @@ mod tests {
                 (
                     crate::policy::POLICY_PATH,
                     "[tests]\nrunner = \"fake\"\n\n[checkout]\n\n\
-                     [branches.main]\nrequired = []\n\
-                     [branches.\"bolt/*\"]\nrequired = []\n",
+                     [branches.main]\nrequire = []\n\
+                     [branches.\"bolt/*\"]\nrequire = []\n",
                 ),
                 ("a/lib", "a1"),
             ],
@@ -1700,9 +1700,9 @@ mod tests {
     #[test]
     fn orders_branches_by_the_policy() {
         let policy = Policy::parse(
-            "[branches.main]\nrequired = []\n\
-             [branches.\"bolt/*\"]\nrequired = []\n\
-             [branches.release]\nrequired = []\n",
+            "[branches.main]\nrequire = []\n\
+             [branches.\"bolt/*\"]\nrequire = []\n\
+             [branches.release]\nrequire = []\n",
         )
         .unwrap();
         let names = |v: &[BranchView]| v.iter().map(|b| b.branch.clone()).collect::<Vec<_>>();

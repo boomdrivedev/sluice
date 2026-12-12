@@ -6417,7 +6417,7 @@ mod tests {
     #[test]
     fn a_landing_says_why_each_pass_is_not_signed() {
         let policy = crate::policy::Policy::parse(
-            "[tests]\nrunner = \"fake\"\n\n[branches.\"bolt/*\"]\nrequired = [\"#gate\"]\n\
+            "[tests]\nrunner = \"fake\"\n\n[branches.\"bolt/*\"]\nrequire = [\"#gate\"]\n\
              trust = [\"box\"]\nremote = \"origin\"\n\n[signers.box]\n\
              ssh = \"box ssh-ed25519 AAAA\"\n\n[signers.other]\n\
              ssh = \"other ssh-ed25519 AAAA\"\n",
@@ -6538,7 +6538,7 @@ mod tests {
         assert!(!read.waiting && !read.failed && read.follow.is_empty());
     }
 
-    const POLICY: &str = "[branches.main]\nrequired = [\"#gate\"]\nparallel = 4\n";
+    const POLICY: &str = "[branches.main]\nrequire = [\"#gate\"]\nparallel = 4\n";
 
     struct Noon;
 
@@ -7379,7 +7379,7 @@ mod tests {
     #[test]
     fn a_run_no_host_took_counts_as_no_outcome_on_its_submissions() {
         let f = Fakes::new();
-        let policy = "[branches.main]\nrequired = [\"#gate\"]\nparallel = 4\nbatch = true\n\
+        let policy = "[branches.main]\nrequire = [\"#gate\"]\nparallel = 4\nbatch = true\n\
                       timeout = \"20m\"\nsystems = [\"macos-arm64\"]\n\n[systems]\n\
                       linux-x64 = { os = \"linux\", arch = \"x86_64\" }\n\
                       macos-arm64 = { os = \"macos\", arch = \"aarch64\" }\n";
@@ -7508,7 +7508,7 @@ mod tests {
     fn six_under_test(f: &Fakes) {
         let mut files = vec![(
             POLICY_PATH.to_string(),
-            "[branches.main]\nrequired = [\"#gate\"]\nparallel = 6\n".to_string(),
+            "[branches.main]\nrequire = [\"#gate\"]\nparallel = 6\n".to_string(),
         )];
         for n in 0..6 {
             files.push((format!("p{n}/lib"), "1".to_string()));

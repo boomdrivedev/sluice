@@ -653,8 +653,8 @@ fn results(h: &Harness) -> Vec<sluice_core::records::ResultLine> {
 fn an_engine_gone_leaves_a_check_failed_by_a_dependency_unjudged() {
     const GONE: &str = "no container engine answers: /var/run/docker.sock refused the connection";
     let h = Harness::new(&docker().replace(
-        "required = [\"#gate\"]",
-        "required = [\"root:integration\", \"b:test\"]",
+        "require = [\"#gate\"]",
+        "require = [\"root:integration\", \"b:test\"]",
     ));
     h.w().task("api:integration", "a/");
     h.w().task("root:integration", "r/");

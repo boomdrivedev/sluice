@@ -1243,14 +1243,14 @@ command = "tests/run"
 method = "scratch"
 
 [branches."bolt/*"]
-required = ["#gate"]
+require = ["#gate"]
 parallel = 4
 batch = false
 flaky = "fail"
 timeout = "20m"
 
 [branches.main]
-required = ["#gate", "#live"]
+require = ["#gate", "#live"]
 parallel = 2
 batch = true
 hold = "5m"
@@ -1262,7 +1262,7 @@ hold = "5m"
     #[test]
     fn no_policy_key_chooses_how_a_queue_runs() {
         for (key, value) in [("runs", "\"daemon\""), ("lead", "\"box\"")] {
-            let text = format!("[branches.main]\nrequired = [\"#gate\"]\n{key} = {value}\n");
+            let text = format!("[branches.main]\nrequire = [\"#gate\"]\n{key} = {value}\n");
             let refused = match Policy::parse(&text) {
                 Ok(p) => format!("{:#}", p.rules_for("main").unwrap_err()),
                 Err(e) => format!("{e:#}"),
@@ -1314,7 +1314,7 @@ hold = "5m"
         let p = Policy::parse(
             "[tests]\nrunner = \"moon\"\n\n\
              [branches.main]\n\
-             required = [\n\
+             require = [\n\
              \x20 \"#check-fast\",\n\
              \x20 \"root:integration\",\n\
              ]\n",
@@ -1367,7 +1367,7 @@ hold = "5m"
         let p = Policy::parse(
             "[tests]\nrunner = \"moon\"\n\n\
              [branches.\"dev/*\"]\nparallel = 2\n\n\
-             [branches.main]\nrequired = [\"#test\"]\n",
+             [branches.main]\nrequire = [\"#test\"]\n",
         )
         .unwrap();
         assert_eq!(unchecked_under_moon(&p), ["dev/*"]);
@@ -1608,9 +1608,9 @@ hold = "5m"
     #[test]
     fn keeps_the_branches_tables_in_the_order_written() {
         let p = Policy::parse(
-            "[branches.zeta]\nrequired = []\n\
-             [branches.\"bolt/*\"]\nrequired = []\n\
-             [branches.alpha]\nrequired = []\n",
+            "[branches.zeta]\nrequire = []\n\
+             [branches.\"bolt/*\"]\nrequire = []\n\
+             [branches.alpha]\nrequire = []\n",
         )
         .unwrap();
         let order: Vec<&str> = p.branches.iter().map(|(n, _)| n.as_str()).collect();
@@ -1956,12 +1956,12 @@ runners = { linux-x64 = "ubuntu-24.04", linux-arm64 = "ubuntu-24.04-arm", macos-
 
 [branches."bolt/*"]
 remote = "origin"
-required = ["#check-fast"]
+require = ["#check-fast"]
 trust = ["sessions", "box", "forge"]
 
 [branches.main]
 remote = "origin"
-required = ["#check-fast", "#integration", "cli:build"]
+require = ["#check-fast", "#integration", "cli:build"]
 trust = ["box", "forge"]
 confined = true
 systems = ["linux-x64"]

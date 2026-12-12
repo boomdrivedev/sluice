@@ -39,7 +39,7 @@ const BRANCH: &str = "main";
 
 /// main's gate: the `gate` checks, each combination of one submission.
 const POLICY: &str = "[tests]\nrunner = \"fake\"\n\n[checkout]\n\n\
-    [branches.main]\nrequired = [\"#gate\"]\nparallel = 1\nbatch = false\n\
+    [branches.main]\nrequire = [\"#gate\"]\nparallel = 1\nbatch = false\n\
     flaky = \"fail\"\ntimeout = \"20m\"\ntrust = [\"open\", \"sandbox\", \"container\"]\n";
 
 /// How long the second host waits for the landing to reach it.

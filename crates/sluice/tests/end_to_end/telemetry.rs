@@ -79,7 +79,7 @@ fn telemetry_goes_to_the_tables_collector_as_otlp_over_http() {
             &[
                 (
                     ".config/sluice.toml",
-                    "[branches.\"bolt/*\"]\nrequired = [\"#gate\"]\n",
+                    "[branches.\"bolt/*\"]\nrequire = [\"#gate\"]\n",
                 ),
                 ("tests/t_a.py", "t"),
             ],
