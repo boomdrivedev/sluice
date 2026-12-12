@@ -24,8 +24,8 @@ use sluice_seams::NumberedEvent;
 use sluice_seams::{
     Adopted, AtBound, Branch, Carried, Changes, CheckedOut, Checkout, Deliveries, Delivery, Driver,
     Enforced, Equip, EquipStep, Equipped, Formed, GoneRelease, Guard, HostCopy, HostRun,
-    KeptOutTask, LandingCommit, LastResult, Moved, Network, NotRun, Notification, Outcome, Part,
-    Place, PreviewPlace, Progress, Proof, ReadRefused, Reading, Reads, ReleaseFailure,
+    KeptOutTask, LandingCommit, LastResult, Merges, Moved, Network, NotRun, Notification, Outcome,
+    Part, Place, PreviewPlace, Progress, Proof, ReadRefused, Reading, Reads, ReleaseFailure,
     ReleasePolicy, Released, ResultAsk, Rev, RunHandle, RunKind, RunLogs, RunReport, RunRequest,
     Running, Session, SessionPlace, Settings, Snapshot, Source, StartFailed, State, Stopped,
     StoreEvent, Submitter, TaskLog, TaskProgress, TaskResult, TaskState, Tests, Unanswered,
@@ -772,6 +772,43 @@ impl World {
             .into_iter()
             .filter(|r| ours.contains(r))
             .max_by_key(|r| (inner.commits[r].generation, r.clone()))
+    }
+
+    /// `head`'s tree merged onto `onto`'s, a three-way merge per path on
+    /// the merge base of the two; the paths in conflict where they do not
+    /// merge.
+    fn merge_trees(
+        inner: &Inner,
+        onto: &Rev,
+        head: &Rev,
+    ) -> std::result::Result<Tree, Vec<String>> {
+        let base = World::merge_base(inner, onto, head);
+        let b = base
+            .as_ref()
+            .map(|r| inner.commits[r].tree.clone())
+            .unwrap_or_default();
+        let ours = inner.commits[onto].tree.clone();
+        let theirs = inner.commits[head].tree.clone();
+        let mut tree = ours.clone();
+        let mut conflicts = Vec::new();
+        let paths: BTreeSet<&String> = b.keys().chain(theirs.keys()).collect();
+        for p in paths {
+            if b.get(p) == theirs.get(p) {
+                continue;
+            }
+            if ours.get(p) == b.get(p) || ours.get(p) == theirs.get(p) {
+                match theirs.get(p) {
+                    Some(c) => tree.insert(p.clone(), c.clone()),
+                    None => tree.remove(p),
+                };
+            } else {
+                conflicts.push(p.clone());
+            }
+        }
+        match conflicts.is_empty() {
+            true => Ok(tree),
+            false => Err(conflicts),
+        }
     }
 
     pub fn moves(&self) -> Vec<MoveRecord> {
@@ -2822,32 +2859,10 @@ impl Branch for FakeBranch {
     fn form(&self, onto: &Rev, head: &Rev) -> Result<Formed> {
         let mut inner = self.0 .0.locked();
         inner.forms += 1;
-        let base = World::merge_base(&inner, onto, head);
-        let b = base
-            .as_ref()
-            .map(|r| inner.commits[r].tree.clone())
-            .unwrap_or_default();
-        let ours = inner.commits[onto].tree.clone();
-        let theirs = inner.commits[head].tree.clone();
-        let mut tree = ours.clone();
-        let mut conflicts = Vec::new();
-        let paths: BTreeSet<&String> = b.keys().chain(theirs.keys()).collect();
-        for p in paths {
-            if b.get(p) == theirs.get(p) {
-                continue;
-            }
-            if ours.get(p) == b.get(p) || ours.get(p) == theirs.get(p) {
-                match theirs.get(p) {
-                    Some(c) => tree.insert(p.clone(), c.clone()),
-                    None => tree.remove(p),
-                };
-            } else {
-                conflicts.push(p.clone());
-            }
-        }
-        if !conflicts.is_empty() {
-            return Ok(Formed::Conflict { paths: conflicts });
-        }
+        let tree = match World::merge_trees(&inner, onto, head) {
+            Ok(tree) => tree,
+            Err(paths) => return Ok(Formed::Conflict { paths }),
+        };
         let rev = World::put_commit(
             &mut inner,
             tree,
@@ -2855,6 +2870,19 @@ impl Branch for FakeBranch {
             "candidate",
         );
         Ok(Formed::Revision(rev))
+    }
+
+    /// The merge [`Branch::form`] makes, from the fake's trees, with no
+    /// commit put and no form counted.
+    fn merges(&self, onto: &Rev, head: &Rev) -> Result<Merges> {
+        let inner = self.0 .0.locked();
+        if !inner.commits.contains_key(onto) || !inner.commits.contains_key(head) {
+            bail!("no revision {onto} or {head}");
+        }
+        Ok(match World::merge_trees(&inner, onto, head) {
+            Ok(_) => Merges::Clean,
+            Err(paths) => Merges::Conflict { paths },
+        })
     }
 
     fn commit(&self, _: &str, c: &LandingCommit) -> Result<Rev> {

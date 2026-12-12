@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 
 use anyhow::{anyhow, bail, Context, Result};
 use sluice_core::policy::{Policy, POLICY_PATH};
-use sluice_seams::{Branch, Formed, HostCopy, LandingCommit, Moved, Rev};
+use sluice_seams::{Branch, Formed, HostCopy, LandingCommit, Merges, Moved, Rev};
 
 use super::local_refs::LocalRefs;
 use super::pushed_refs::{Git, PushedRefs, Transport};
@@ -418,6 +418,10 @@ impl Branch for Branches {
 
     fn form(&self, onto: &Rev, head: &Rev) -> Result<Formed> {
         self.local.form(onto, head)
+    }
+
+    fn merges(&self, onto: &Rev, head: &Rev) -> Result<Merges> {
+        self.local.merges(onto, head)
     }
 
     /// A landing is written by the profile its branch is routed to, so one

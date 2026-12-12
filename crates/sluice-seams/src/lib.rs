@@ -1561,6 +1561,17 @@ pub enum Formed {
     },
 }
 
+/// Whether a head merges onto a revision, as [`Branch::form`] would merge
+/// them, with no commit made: [`Branch::merges`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Merges {
+    Clean,
+    /// The content contested.
+    Conflict {
+        paths: Vec<String>,
+    },
+}
+
 /// One landing commit. Its tree is the tree of `tree_of`, the candidate that
 /// was tested; its parents are `parent` and `head`
 /// (`a-landing-commit-holds-the-tested-tree`).
@@ -1643,6 +1654,12 @@ pub trait Branch {
     /// `head` merged onto `onto`, or the conflict
     /// (`a-candidate-is-its-head-merged-onto-its-revision`).
     fn form(&self, onto: &Rev, head: &Rev) -> Result<Formed>;
+
+    /// Whether `head` merges onto `onto`, and the paths in conflict where
+    /// it does not, merged as [`Branch::form`] merges them, with no commit
+    /// made and no ref moved: the early check's question of a worktree
+    /// with work.
+    fn merges(&self, onto: &Rev, head: &Rev) -> Result<Merges>;
 
     /// Write one landing commit for `branch`, the branch it lands on, which
     /// a profile that writes as whoever pushes the branch reads it by.
