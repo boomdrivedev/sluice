@@ -237,7 +237,8 @@ fn worktree_line(
 /// (`a-subscription-follows-a-worktrees-head-branch-commits-ahead-and-remotes`):
 /// asked, it reads the worktree's line with gix and sends it, its
 /// repository, top, branch, head and remotes, with the commits it is ahead
-/// of each branch the overview lists once that is read; a folder in no
+/// of and behind each branch the overview lists once that is read, counted
+/// once as the follow starts; a folder in no
 /// repository gets one line with no repository, and one in a repository
 /// sluice does not serve one line with `set_up` false, which the host's
 /// index does not list; the subscription serves on.
@@ -269,6 +270,7 @@ fn a_followed_worktree_gets_its_line() {
         assert_eq!(line.branch.as_deref(), Some("unit/a"));
         assert_eq!(line.head, Some(d.repo.rev("unit/a")));
         assert_eq!(line.ahead.get("main"), Some(&1), "{line:?}");
+        assert_eq!(line.behind.get("main"), Some(&0), "{line:?}");
         assert!(line.set_up, "{line:?}");
         assert_eq!(
             line.remotes,

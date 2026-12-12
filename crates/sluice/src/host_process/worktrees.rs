@@ -3,14 +3,21 @@
 //!
 //! `sluice host` reads a worktree's line with gix when a client asks to
 //! follow it: its repository, its top, its branch, its head, how many
-//! commits it is ahead of each branch the repository's overview lists, and
-//! its remotes. It reads the line again on each file event of the
+//! commits it is ahead of and behind each branch the repository's overview
+//! lists, and its remotes. It reads the line again on each file event of the
 //! repository that can change it, the refs, `packed-refs`, `config`, the
 //! common folder's `HEAD` and each linked worktree's `HEAD`; on each new
 //! document of the repository, as a round that moves a branch makes one;
 //! and at the host process's one backstop, its edge's tick once a minute
 //! (`residents-learn-of-change-from-events-and-poll-once-a-minute-as-a-backstop@93e1b76a8138`).
 //! A follow has no timer of its own.
+//!
+//! A follow keeps its counts ahead and behind by the worktree's head and
+//! each branch's revision, and walks the history for a branch again only
+//! when one of them moves, so a read where neither moved walks no history
+//! and opens no object
+//! (`a-read-of-sluices-overview-walks-no-history@c1635c88b06c`). A follow
+//! that starts, as after a restart, counts once.
 //!
 //! `sluice host` follows a folder only in a repository that sluice serves:
 //! one its index lists, or whose records or a revision it holds say so,
@@ -262,16 +269,26 @@ where
 /// the repository's overview, else the one its task holds: a line with
 /// only its folder and the failure's words where the read failed, and
 /// `None` where it panicked.
+///
+/// The follow keeps one set of counts, which each read takes out for
+/// [`line`] and puts back once done: its first read counts each pair, and
+/// each later read counts only a pair whose head or revision moved. A read
+/// that fails leaves the set as it was; one that panics loses it, and the
+/// next read counts each pair once again.
 fn reader(hosting: Arc<Hosting>, folder: PathBuf) -> Read {
+    let kept: Arc<Mutex<Counts>> = Arc::default();
     Box::new(move |overview| {
         let hosting = hosting.clone();
         let folder = folder.clone();
+        let kept = kept.clone();
         Box::pin(async move {
             let held = hosting.clone();
             hosting
                 .connected
                 .core_caught(move || {
-                    line(
+                    let held_counts = || kept.lock().unwrap_or_else(|e| e.into_inner());
+                    let mut counts = std::mem::take(&mut *held_counts());
+                    let read = line(
                         &folder,
                         |repository| {
                             let overview = overview.or_else(|| {
@@ -281,9 +298,10 @@ fn reader(hosting: Arc<Hosting>, folder: PathBuf) -> Read {
                             });
                             revisions(overview.as_ref())
                         },
-                        &mut Counts::new(),
-                    )
-                    .unwrap_or_else(|error| WorktreeLine {
+                        &mut counts,
+                    );
+                    *held_counts() = counts;
+                    read.unwrap_or_else(|error| WorktreeLine {
                         folder: folder.clone(),
                         error: Some(error),
                         ..Default::default()
