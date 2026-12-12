@@ -50,10 +50,17 @@ branch's revision, to its `Lead`: `ahead`, the commits of the head that
 the revision does not hold, and `behind`, the commits of the revision
 that the head does not hold. For each branch the read is given, `line`
 takes the pair's kept lead where the set holds the pair, and otherwise
-counts the pair and keeps it. After the read the set holds only the
-pairs that read used, so it stays as small as the overview's branch
-list. A pair whose head and revision are one commit is `0` and `0` with
-nothing looked up, as `ahead` does now.
+counts the pair and keeps it. After a read that used at least one
+pair, the set holds only the pairs that read used, so it stays as small
+as the overview's branch list. A read that used none leaves the set as
+it was: one with no head, or one given no branch at a revision, as
+before the repository's first document or with a document whose read of
+the queue failed. So a document that lists no branch, between two that
+list `main` at one revision, has the second count nothing again: a walk
+with neither the head nor the revision moved is what
+`a-read-of-sluices-overview-walks-no-history@c1635c88b06c` forbids. A
+pair whose head and revision are one commit is `0` and `0` with nothing
+looked up, as `ahead` does now.
 
 Two branches at one revision share one count, since a pair has one
 lead whatever branch names it.

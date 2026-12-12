@@ -48,6 +48,12 @@ A client SHALL follow a worktree on its subscription with a line `{"worktree": "
 - **THEN** `sluice host` counts the worktree against `main` again, and the client gets a line with the same `head` and `ahead`, and `behind` `{"main": 1}`
   (`a_line_walks_only_when_its_head_or_a_branchs_revision_moves` in `crates/sluice/src/host_process/worktrees.rs`)
 
+#### Scenario: A document that lists no branch between two that do
+
+- **WHEN** the repository's next document is one whose read of the queue failed, which lists no branch, and the one after it lists `main` at the revision it had before, with the worktree's head as it was
+- **THEN** `sluice host` gives `main`'s counts as it kept them, with no object of the repository opened
+  (`a_line_walks_only_when_its_head_or_a_branchs_revision_moves` in `crates/sluice/src/host_process/worktrees.rs`)
+
 #### Scenario: A follow that starts
 
 - **WHEN** `sluice host` starts afresh, and a subscription follows a worktree it never counted
