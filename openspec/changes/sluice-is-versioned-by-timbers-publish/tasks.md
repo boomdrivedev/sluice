@@ -289,7 +289,7 @@ are in brackets.
   case, and the comments of `nix/moon.yml` that name the workspace's
   version. Check: `sluice exec bolt/sluice-is-released-by-timbers-publish
   -- moon run nix:test`.
-- [ ] 6.3 Build the package and its versioned copy on this host:
+- [x] 6.3 Build the package and its versioned copy on this host:
   - `nix build .#default` gives a `bin/sluice` whose `--version` names
     the flake's revision.
   - `nix build --impure --expr
@@ -334,7 +334,7 @@ are in brackets.
 
 ## 8. sluice's own pool and main's gate
 
-- [ ] 8.1 Change `.config/sluice.toml` [15]:
+- [x] 8.1 Change `.config/sluice.toml` [15]:
   - Add `[systems]`, `[signers.sessions] systems = ["macos-arm64"]`,
     `[signers.forge]` and `[pools.forge]` as decision 15 has them.
   - `main` requires `#check-static` and the three dist tasks, with
