@@ -16,7 +16,7 @@ names the one that broke the build, and moves the branch only to code that passe
 
 [![ci](https://github.com/boomdrivedev/sluice/actions/workflows/ci.yml/badge.svg)](https://github.com/boomdrivedev/sluice/actions/workflows/ci.yml)
 [![release](https://img.shields.io/github/v/release/boomdrivedev/sluice?sort=semver)](https://github.com/boomdrivedev/sluice/releases/latest)
-[![license](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+[![license](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue)](#license)
 
 </div>
 
@@ -391,4 +391,15 @@ plugins' manifests; `main`'s tree names `0.0.0`.
 
 ## License
 
-[MIT](LICENSE)
+sluice is licensed under either of
+
+- the Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE)), or
+- the MIT license ([LICENSE-MIT](LICENSE-MIT)),
+
+at your option. Copyright (c) 2026 MadSwan LLC.
+
+A contribution comes in under the same two licenses, with a Developer
+Certificate of Origin sign-off on each of its commits
+([CONTRIBUTING.md](CONTRIBUTING.md)). The gate's `root:licenses` reads
+the license of each crate that sluice's build takes against
+`deny.toml`, and fails a crate whose license would bind sluice's.

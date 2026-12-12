@@ -279,9 +279,12 @@ fn with_the_state_on_the_refusing_remote_both_lines_land_in_the_first_write_afte
     h.w().refuse_reads(BRANCH, Some(NOT_FOUND));
     h.w().refuse_state_reads(BRANCH, Some(NOT_FOUND));
     let mut first = None;
+    // The round's first read of the remote is its ask, one call for the
+    // branch and its records, which names the branch
+    // (`sluice-host-alone-fetches-and-only-when-an-act-asks@6356e2d574f7`).
     for _ in 0..6 {
         let err = round(&h).unwrap_err();
-        assert_eq!(read_refused(&err).unwrap().asked, state_ref());
+        assert_eq!(read_refused(&err).unwrap().asked, branch_ref());
         first.get_or_insert_with(|| kept(&h).unwrap().since);
         h.w().advance(chrono::Duration::minutes(5));
     }
@@ -295,7 +298,7 @@ fn with_the_state_on_the_refusing_remote_both_lines_land_in_the_first_write_afte
         panic!("{lines:?}");
     };
     assert_eq!(Some(began), first.as_ref(), "timed when it happened");
-    assert_eq!(*opened, refused(HOST, &state_ref(), NOT_FOUND));
+    assert_eq!(*opened, refused(HOST, &branch_ref(), NOT_FOUND));
     assert!(ended > began, "{ended} after {began}");
     assert!(
         matches!(end, Event::ReadAgain { rounds: 6, stood, .. } if *stood >= 1800),

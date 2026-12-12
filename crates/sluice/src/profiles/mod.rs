@@ -9,6 +9,7 @@
 pub mod branches;
 pub mod checks;
 pub mod codebuild;
+pub mod fetches;
 pub mod git_read;
 pub mod github;
 pub mod local_files;
@@ -787,6 +788,13 @@ impl crate::exec::Host for Bound {
 
     fn repository(&self) -> Result<String> {
         Ok(self.branch.common_dir()?.to_string_lossy().into_owned())
+    }
+
+    fn copies(&self) -> Result<Vec<fetches::CopyAge>> {
+        Ok(fetches::copies(
+            &self.branch.common_dir()?,
+            &self.branch.remotes()?,
+        ))
     }
 
     fn repository_gone(&self, repository: &str) -> bool {

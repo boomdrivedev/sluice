@@ -224,7 +224,6 @@ mod tests {
 
         fn pass(
             &mut self,
-            _: bool,
             _: Option<chrono::DateTime<chrono::Utc>>,
             _: std::time::Duration,
         ) -> Result<super::super::pass::Report, String> {
@@ -263,7 +262,7 @@ mod tests {
                 gate: shut.clone(),
             }) as Box<dyn Worker>)
         });
-        let look: InPlay = Arc::new(|_: &Path, _: bool| Looked::default());
+        let look: InPlay = Arc::new(|_: &Path| Looked::default());
         let tasks = Tasks::new(bind, look, &weir_resident::tasks::Tasks::new()).passes_when_asked();
         let round = {
             let handle = tasks.handle(&repo);

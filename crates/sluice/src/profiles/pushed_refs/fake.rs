@@ -87,6 +87,7 @@ impl Transport for Remotes {
                     push(&local, &remote, &url, refspec, *lease, declined)?
                 }
                 Call::List { patterns } => list(&remote, patterns)?,
+                Call::Head => head(&remote)?,
             },
         };
         Ok(Tried {
@@ -103,6 +104,19 @@ impl Transport for Remotes {
             header: false,
         }
     }
+}
+
+/// `git ls-remote --symref`'s answer for the remote's HEAD: the branch it
+/// names and its revision, nothing where it names none that holds one.
+fn head(remote: &LocalRefs) -> Result<Output> {
+    let Some(branch) = remote.default_branch()? else {
+        return Ok(exited(0, "", ""));
+    };
+    let name = format!("refs/heads/{branch}");
+    Ok(match remote.read_ref(&name)? {
+        Some(at) => exited(0, &format!("ref: {name}\tHEAD\n{at}\tHEAD\n"), ""),
+        None => exited(0, "", ""),
+    })
 }
 
 /// What git prints for a remote whose address holds no repository.
