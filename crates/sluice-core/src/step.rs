@@ -488,7 +488,8 @@ impl Sluice<'_> {
     /// read from its records as the host holds them: on records the remote
     /// keeps, a run under test that is not done and that another host
     /// holds, a pool's job, or one open only to systems this host does not
-    /// run, waits on a [`Wait::Verdict`]; a run another host holds whose
+    /// run, waits on a [`Wait::Verdict`]; where this host leads the branch,
+    /// whose rounds alone lapse a claim, a run another host holds whose
     /// holder's sign of life this host first read a bound or more ago
     /// ([`Sluice::lapsed`]) waits on a [`Wait::Claim`], which outweighs a
     /// verdict. A round that waits on this host's own runs, a hold or
@@ -504,6 +505,7 @@ impl Sluice<'_> {
             None => None,
         };
         let now = self.now();
+        let leads = line.doc.lead.as_deref() == Some(self.peer.name.as_str());
         let mut wait = None;
         for r in line
             .doc
@@ -518,7 +520,10 @@ impl Sluice<'_> {
                 Some(by) if by.starts_with("pool/") => wait = Some(Wait::Verdict),
                 Some(by) => {
                     let claimed = r.claim.as_ref().map(|k| k.at.as_str());
-                    if r.state.held() && self.lapsed(branch, by, &now, &[], None, claimed)? {
+                    if leads
+                        && r.state.held()
+                        && self.lapsed(branch, by, &now, &[], None, claimed)?
+                    {
                         return Ok(Some(Wait::Claim));
                     }
                     wait = Some(Wait::Verdict);
