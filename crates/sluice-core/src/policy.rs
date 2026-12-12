@@ -125,13 +125,39 @@ pub enum Flaky {
     Fail,
 }
 
-/// One branch's gate (`a-branchs-gate-is-its-policys`).
+/// A branch's promotion policy, `policy`: whether work lands once its
+/// required checks pass, or only once an approval names its head as well
+/// (`promotion-policy@f4be8621a512`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Promotion {
+    /// `"auto"`, what a table that writes no `policy` reads: work lands
+    /// once its required checks pass.
+    #[default]
+    Auto,
+    /// `"manual"`: a submission waits, untested, until an approval that the
+    /// gate counts names its head.
+    Manual,
+}
+
+/// One branch's gate (`a-branchs-gate-is-its-policys`), spelled with
+/// `require`, `policy` and `approvers`
+/// (`every-tools-policy-spells-a-gate-with-require-policy-and-approvers@cbc088199b9d`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Rules {
-    pub required: Vec<String>,
-    /// The line of `.config/sluice.toml` each of `required` is written on,
+    /// `require`: the checks that must pass before work lands, as the task
+    /// runner names them.
+    pub require: Vec<String>,
+    /// The line of `.config/sluice.toml` each of `require` is written on,
     /// in the same order, so a refusal can name it.
-    pub required_lines: Vec<usize>,
+    pub require_lines: Vec<usize>,
+    /// `policy`: auto, or manual, where a submission waits for an approval
+    /// of its head.
+    pub policy: Promotion,
+    /// `approvers`: the member ids whose approval the gate counts; empty
+    /// for any member of the drive (`approver@1740f16fe7e9`). Read under
+    /// an auto policy too, where they approve a bolt whose own policy is
+    /// manual, and change nothing of the branch's own landings.
+    pub approvers: Vec<String>,
     /// The window's upper bound; its lower bound is one.
     pub parallel: usize,
     /// Deepest first, or every candidate.
@@ -287,8 +313,10 @@ impl Default for Rules {
     /// (`a-policy-with-no-trust-trusts-its-hosts-runs-or-no-signer`).
     fn default() -> Self {
         Rules {
-            required: Vec::new(),
-            required_lines: Vec::new(),
+            require: Vec::new(),
+            require_lines: Vec::new(),
+            policy: Promotion::Auto,
+            approvers: Vec::new(),
             parallel: 4,
             batch: false,
             flaky: Flaky::Fail,
@@ -376,8 +404,11 @@ struct ExecutorForm {
 #[serde(deny_unknown_fields)]
 struct RulesForm {
     /// Each entry with where it is written, so a refusal can name its line.
-    #[serde(default)]
-    required: Vec<toml::Spanned<String>>,
+    require: Option<Vec<toml::Spanned<String>>>,
+    /// The gate's old word for `require`, read as it with a warning.
+    required: Option<Vec<toml::Spanned<String>>>,
+    policy: Option<String>,
+    approvers: Option<Vec<String>>,
     parallel: Option<i64>,
     batch: Option<bool>,
     flaky: Option<String>,
@@ -688,16 +719,50 @@ impl Policy {
             } else {
                 BTreeMap::new()
             };
-            let required_lines = r
-                .required
+            // Every repository's file writes the old word, and a gate is
+            // read from its branch's own revision, so refusing it would stop
+            // every landing before any file could change: it is read as
+            // `require`, with a warning, and a table that writes both is
+            // refused
+            // (`a-branchs-required-is-read-as-require-with-a-warning@70477907e66f`).
+            let require = match (r.require, r.required) {
+                (Some(_), Some(_)) => bail!(
+                    "{at} writes both require and required, two words for its required checks; \
+                     the gate's word is require, so remove required"
+                ),
+                (Some(require), None) => require,
+                (None, Some(required)) => {
+                    warnings.push(format!(
+                        "{at} spells its required checks required; the gate's word is require"
+                    ));
+                    required
+                }
+                (None, None) => Vec::new(),
+            };
+            let policy = match r.policy.as_deref() {
+                None | Some("auto") => Promotion::Auto,
+                Some("manual") => Promotion::Manual,
+                Some(other) => {
+                    bail!("{at} policy is {other:?}; it may be \"auto\" or \"manual\"")
+                }
+            };
+            // A member id is compared exactly with an approval's approver,
+            // so an empty one could never be matched.
+            let approvers = r.approvers.unwrap_or_default();
+            if approvers.iter().any(|a| a.is_empty()) {
+                bail!("{at} approvers names an empty member id; name each approver by their member id");
+            }
+            let require_lines = require
                 .iter()
                 .map(|e| line_at(text, e.span().start))
                 .collect();
             branches.push((
                 pattern,
                 Rules {
-                    required: r.required.into_iter().map(|e| e.into_inner()).collect(),
-                    required_lines,
+                    require: require.into_iter().map(|e| e.into_inner()).collect(),
+                    require_lines,
+                    policy,
+                    approvers,
                     parallel,
                     batch: r.batch.unwrap_or(d.batch),
                     flaky,
@@ -1221,14 +1286,14 @@ command = "tests/run"
 method = "scratch"
 
 [branches."bolt/*"]
-required = ["#gate"]
+require = ["#gate"]
 parallel = 4
 batch = false
 flaky = "fail"
 timeout = "20m"
 
 [branches.main]
-required = ["#gate", "#live"]
+require = ["#gate", "#live"]
 parallel = 2
 batch = true
 hold = "5m"
@@ -1240,7 +1305,7 @@ hold = "5m"
     #[test]
     fn no_policy_key_chooses_how_a_queue_runs() {
         for (key, value) in [("runs", "\"daemon\""), ("lead", "\"box\"")] {
-            let text = format!("[branches.main]\nrequired = [\"#gate\"]\n{key} = {value}\n");
+            let text = format!("[branches.main]\nrequire = [\"#gate\"]\n{key} = {value}\n");
             let refused = match Policy::parse(&text) {
                 Ok(p) => format!("{:#}", p.rules_for("main").unwrap_err()),
                 Err(e) => format!("{e:#}"),
@@ -1257,7 +1322,7 @@ hold = "5m"
         assert_eq!(p.checkout["method"], Setting::Text("scratch".into()));
         assert_eq!(p.limits, Limits::default());
         let bolt = p.rules_for("bolt/concurrent-units").unwrap().unwrap();
-        assert_eq!(bolt.required, vec!["#gate"]);
+        assert_eq!(bolt.require, vec!["#gate"]);
         assert_eq!(bolt.parallel, 4);
         assert!(!bolt.batch);
         assert_eq!(bolt.flaky, Flaky::Fail);
@@ -1280,9 +1345,9 @@ hold = "5m"
     fn keeps_the_line_of_a_required_entry_on_one_line() {
         let p = Policy::parse(POLICY).unwrap();
         let bolt = p.rules_for("bolt/x").unwrap().unwrap();
-        assert_eq!(bolt.required_lines, [10]);
+        assert_eq!(bolt.require_lines, [10]);
         let main = p.rules_for("main").unwrap().unwrap();
-        assert_eq!(main.required_lines, [17, 17]);
+        assert_eq!(main.require_lines, [17, 17]);
     }
 
     /// A `required` array written across lines keeps each entry's own line,
@@ -1292,19 +1357,42 @@ hold = "5m"
         let p = Policy::parse(
             "[tests]\nrunner = \"moon\"\n\n\
              [branches.main]\n\
-             required = [\n\
+             require = [\n\
              \x20 \"#check-fast\",\n\
              \x20 \"root:integration\",\n\
              ]\n",
         )
         .unwrap();
         let main = p.rules_for("main").unwrap().unwrap();
-        assert_eq!(main.required, ["#check-fast", "root:integration"]);
-        assert_eq!(main.required_lines, [6, 7]);
+        assert_eq!(main.require, ["#check-fast", "root:integration"]);
+        assert_eq!(main.require_lines, [6, 7]);
+    }
+
+    /// A branch's table names its required checks with `require`, each
+    /// with the line it is written on, and a table with no `require`
+    /// requires nothing (`every-tools-policy-spells-a-gate-with-require-policy-and-approvers`).
+    #[test]
+    fn a_branchs_gate_names_its_required_checks_with_require() {
+        let p = Policy::parse(
+            "[branches.main]\n\
+             require = [\n\
+             \x20 \"#a\",\n\
+             \x20 \"#b\",\n\
+             ]\n\n\
+             [branches.\"bolt/*\"]\n\
+             parallel = 2\n",
+        )
+        .unwrap();
+        let main = p.rules_for("main").unwrap().unwrap();
+        assert_eq!(main.require, ["#a", "#b"]);
+        assert_eq!(main.require_lines, [3, 4]);
+        let bolt = p.rules_for("bolt/x").unwrap().unwrap();
+        assert!(bolt.require.is_empty() && bolt.require_lines.is_empty());
+        assert!(p.warnings.is_empty(), "{:?}", p.warnings);
     }
 
     /// The branch patterns that name no check under the moon runner: a
-    /// branch with no `required` plans no task, so every submission to it
+    /// branch with no `require` plans no task, so every submission to it
     /// lands untested.
     fn unchecked_under_moon(p: &Policy) -> Vec<&str> {
         if p.tests.get("runner") != Some(&Setting::Text("moon".into())) {
@@ -1312,7 +1400,7 @@ hold = "5m"
         }
         p.branches
             .iter()
-            .filter(|(_, rules)| rules.required.is_empty())
+            .filter(|(_, rules)| rules.require.is_empty())
             .map(|(pattern, _)| pattern.as_str())
             .collect()
     }
@@ -1322,7 +1410,7 @@ hold = "5m"
         let p = Policy::parse(
             "[tests]\nrunner = \"moon\"\n\n\
              [branches.\"dev/*\"]\nparallel = 2\n\n\
-             [branches.main]\nrequired = [\"#test\"]\n",
+             [branches.main]\nrequire = [\"#test\"]\n",
         )
         .unwrap();
         assert_eq!(unchecked_under_moon(&p), ["dev/*"]);
@@ -1363,13 +1451,19 @@ hold = "5m"
         ),
     ];
 
-    /// The Claude Code plugin's example policies read, gate the branches
-    /// their comments say, and hold every branch under moon to a check.
+    /// The Claude Code plugin's example policies read with no warning, so
+    /// none teaches the old word `required`, gate the branches their
+    /// comments say, and hold every branch under moon to a check.
     #[test]
     fn the_plugins_example_policies_read() {
         let examples = EXAMPLES;
         for (name, text, branch) in examples {
             let p = Policy::parse(text).unwrap_or_else(|e| panic!("{DIR}/{name}: {e:#}"));
+            assert!(
+                p.warnings.is_empty(),
+                "{DIR}/{name} reads with a warning: {}",
+                p.warnings.join("; ")
+            );
             assert!(
                 p.rules_for(branch).unwrap().is_some(),
                 "{DIR}/{name}: {branch}"
@@ -1398,7 +1492,9 @@ hold = "5m"
     /// tagged `check-static` alone (the user, 2026-12-03) from runs that
     /// signer signed, both kept on `origin`; `main` deepest first, taking
     /// its work as pull requests that wait on nothing beyond the gate,
-    /// which the host that keeps it takes in.
+    /// which the host that keeps it takes in. It keeps the old word
+    /// `required` until every host that lands here reads `require`, so each
+    /// of its tables reads with the old word's warning and no other.
     #[test]
     fn sluices_own_policy_reads() {
         let p = Policy::parse(include_str!("../../../.config/sluice.toml")).unwrap();
@@ -1415,14 +1511,14 @@ hold = "5m"
         );
         assert!(!sessions.confined && sessions.systems.is_none());
         let bolt = p.rules_for("bolt/x").unwrap().unwrap();
-        assert_eq!(bolt.required, ["#check-static"]);
+        assert_eq!(bolt.require, ["#check-static"]);
         assert!(bolt.signed && !bolt.confined);
         assert_eq!(bolt.trust, ["sessions"]);
         assert!(bolt.trusts_signed("sessions", false, None));
         assert_eq!(bolt.remote.as_deref(), Some("origin"));
         assert_eq!(bolt.pull_requests, None);
         let main = p.rules_for("main").unwrap().unwrap();
-        assert_eq!(main.required, ["#check-static"]);
+        assert_eq!(main.require, ["#check-static"]);
         assert!(main.batch && main.signed && !main.confined && !main.unkept);
         assert_eq!(main.trust, ["sessions"]);
         assert!(main.trusts_signed("sessions", false, None));
@@ -1431,6 +1527,81 @@ hold = "5m"
         assert_eq!(main.pull_requests, Some(PullRequests::default()));
         assert_eq!(p.remote_of("main").unwrap().as_deref(), Some("origin"));
         assert!(p.rules_for("unit/x").unwrap().is_none());
+        assert_eq!(
+            p.warnings,
+            ["bolt/*", "main"].map(|b| format!(
+                "[branches.\"{b}\"] spells its required checks required; the gate's word is require"
+            ))
+        );
+    }
+
+    /// A branch's table reads its promotion policy, `"auto"` where it writes
+    /// none, and its approvers, none where it writes none or an empty list;
+    /// a policy other than `"auto"` or `"manual"` and an empty member id are
+    /// each refused, naming the table; approvers under auto read with no
+    /// warning.
+    #[test]
+    fn a_branchs_gate_reads_its_policy_and_approvers() {
+        let read = |table: &str| Policy::parse(&format!("[branches.main]\n{table}"));
+        let none = read("require = [\"#a\"]\n").unwrap();
+        let main = none.rules_for("main").unwrap().unwrap();
+        assert_eq!((main.policy, main.approvers.len()), (Promotion::Auto, 0));
+        let manual =
+            read("policy = \"manual\"\napprovers = [\"member-7f3a\", \"member-91c2\"]\n").unwrap();
+        let main = manual.rules_for("main").unwrap().unwrap();
+        assert_eq!(main.policy, Promotion::Manual);
+        assert_eq!(main.approvers, ["member-7f3a", "member-91c2"]);
+        let any = read("policy = \"manual\"\napprovers = []\n").unwrap();
+        assert!(any.rules_for("main").unwrap().unwrap().approvers.is_empty());
+        let auto = read("policy = \"auto\"\napprovers = [\"member-7f3a\"]\n").unwrap();
+        let main = auto.rules_for("main").unwrap().unwrap();
+        assert_eq!(main.policy, Promotion::Auto);
+        assert_eq!(main.approvers, ["member-7f3a"]);
+        assert!(auto.warnings.is_empty(), "{:?}", auto.warnings);
+        let held = format!("{:#}", read("policy = \"held\"\n").unwrap_err());
+        assert!(
+            held.contains(
+                "[branches.\"main\"] policy is \"held\"; it may be \"auto\" or \"manual\""
+            ),
+            "{held}"
+        );
+        let empty = format!("{:#}", read("approvers = [\"\"]\n").unwrap_err());
+        assert!(
+            empty.contains("[branches.\"main\"] approvers names an empty member id"),
+            "{empty}"
+        );
+    }
+
+    /// A table that writes the old word `required` and no `require` is read
+    /// as if it wrote `require`, with the same checks and lines, and warns
+    /// that the gate's word is `require`; a table that writes both is
+    /// refused, naming it and both keys
+    /// (`a-branchs-required-is-read-as-require-with-a-warning@70477907e66f`).
+    #[test]
+    fn the_old_word_required_reads_as_require_with_a_warning() {
+        let old = Policy::parse(
+            "[branches.main]\n\
+             required = [\n\
+             \x20 \"#check-static\",\n\
+             \x20 \"headwater:check\",\n\
+             ]\n\n\
+             [branches.\"bolt/*\"]\n\
+             require = [\"#check-static\"]\n",
+        )
+        .unwrap();
+        let main = old.rules_for("main").unwrap().unwrap();
+        assert_eq!(main.require, ["#check-static", "headwater:check"]);
+        assert_eq!(main.require_lines, [3, 4]);
+        assert_eq!(
+            old.warnings,
+            ["[branches.\"main\"] spells its required checks required; the gate's word is require"]
+        );
+        let both = Policy::parse("[branches.main]\nrequire = [\"#a\"]\nrequired = [\"#b\"]\n")
+            .unwrap_err();
+        let both = format!("{both:#}");
+        for word in ["[branches.\"main\"]", "require ", "required"] {
+            assert!(both.contains(word), "{word}: {both}");
+        }
     }
 
     /// A `pull_requests.checks` entry naming sluice's own check, or one of its
@@ -1523,9 +1694,9 @@ hold = "5m"
     #[test]
     fn keeps_the_branches_tables_in_the_order_written() {
         let p = Policy::parse(
-            "[branches.zeta]\nrequired = []\n\
-             [branches.\"bolt/*\"]\nrequired = []\n\
-             [branches.alpha]\nrequired = []\n",
+            "[branches.zeta]\nrequire = []\n\
+             [branches.\"bolt/*\"]\nrequire = []\n\
+             [branches.alpha]\nrequire = []\n",
         )
         .unwrap();
         let order: Vec<&str> = p.branches.iter().map(|(n, _)| n.as_str()).collect();
@@ -1871,12 +2042,12 @@ runners = { linux-x64 = "ubuntu-24.04", linux-arm64 = "ubuntu-24.04-arm", macos-
 
 [branches."bolt/*"]
 remote = "origin"
-required = ["#check-fast"]
+require = ["#check-fast"]
 trust = ["sessions", "box", "forge"]
 
 [branches.main]
 remote = "origin"
-required = ["#check-fast", "#integration", "cli:build"]
+require = ["#check-fast", "#integration", "cli:build"]
 trust = ["box", "forge"]
 confined = true
 systems = ["linux-x64"]

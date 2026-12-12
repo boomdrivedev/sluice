@@ -16,7 +16,7 @@ use sluice_fakes::Fakes;
 use sluice_seams::{EquipStep, Setting, Tests, Through};
 
 const POLICY: &str = "[tests]\ntoolchain = \"devenv print-dev-env\"\n\n\
-[branches.main]\nrequired = [\"#gate\"]\n";
+[branches.main]\nrequire = [\"#gate\"]\n";
 
 /// A pause that fails the test: an equip never waits.
 struct Never;

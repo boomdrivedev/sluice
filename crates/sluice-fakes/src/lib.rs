@@ -22,10 +22,10 @@ use sluice_core::records::{HomeDoc, HomeState, HERE, HOME_FILE};
 use sluice_core::{Clock, Seams, Sluice};
 use sluice_seams::NumberedEvent;
 use sluice_seams::{
-    Adopted, AtBound, Branch, Carried, Changes, CheckedOut, Checkout, Deliveries, Delivery, Driver,
-    Enforced, Equip, EquipStep, Equipped, Formed, GoneRelease, Guard, HostCopy, HostRun,
-    KeptOutTask, LandingCommit, LastResult, Moved, Network, NotRun, Notification, Outcome, Part,
-    Place, PreviewPlace, Progress, Proof, ReadRefused, Reading, Reads, ReleaseFailure,
+    Adopted, Approvals, AtBound, Branch, Carried, Changes, CheckedOut, Checkout, Deliveries,
+    Delivery, Driver, Enforced, Equip, EquipStep, Equipped, Formed, GoneRelease, Guard, HostCopy,
+    HostRun, KeptOutTask, LandingCommit, LastResult, Moved, Network, NotRun, Notification, Outcome,
+    Part, Place, PreviewPlace, Progress, Proof, ReadRefused, Reading, Reads, ReleaseFailure,
     ReleasePolicy, Released, ResultAsk, Rev, RunHandle, RunKind, RunLogs, RunReport, RunRequest,
     Running, Session, SessionPlace, Settings, Snapshot, Source, StartFailed, State, Stopped,
     StoreEvent, Submitter, TaskLog, TaskProgress, TaskResult, TaskState, Tests, Unanswered,
@@ -490,6 +490,12 @@ struct Inner {
     /// The drives whose deliveries are held, and the wait for a hold to be
     /// let go.
     delivery_holds: Arc<(Mutex<BTreeSet<String>>, Condvar)>,
+    // the approvals
+    /// The approvers of each artifact in each drive, by `(drive,
+    /// artifact)`, in the order approved.
+    approvals: BTreeMap<(String, String), Vec<String>>,
+    /// The words each read of the approvals fails with, while set.
+    approvals_unread: Option<String>,
     // the clock
     now: DateTime<Utc>,
 }
@@ -518,8 +524,8 @@ impl Default for World {
     }
 }
 
-/// The five fakes, the deliveries of the host's stores and a clock, ready
-/// to make a [`Sluice`].
+/// The five fakes, the deliveries of the host's stores, the approvals it
+/// reads and a clock, ready to make a [`Sluice`].
 pub struct Fakes {
     pub world: World,
     pub checkout: FakeCheckout,
@@ -528,6 +534,7 @@ pub struct Fakes {
     pub driver: FakeDriver,
     pub state: FakeState,
     pub deliveries: FakeDeliveries,
+    pub approvals: FakeApprovals,
     pub clock: FakeClock,
 }
 
@@ -552,6 +559,7 @@ impl Fakes {
             driver: FakeDriver(world.clone()),
             state: FakeState(world.clone()),
             deliveries: FakeDeliveries(world.clone()),
+            approvals: FakeApprovals(world.clone()),
             clock: FakeClock(world.clone()),
             world,
         }
@@ -571,6 +579,7 @@ impl Fakes {
             driver: &self.driver,
             state: &self.state,
             deliveries: &self.deliveries,
+            approvals: &self.approvals,
         }
     }
 }
@@ -2619,6 +2628,51 @@ pub struct FakeState(World);
 pub struct FakeClock(World);
 /// The deliveries of the stores this host keeps, in memory.
 pub struct FakeDeliveries(World);
+/// The approvals this host reads, in memory: a test scripts the approvers
+/// of each artifact in each drive, and a read that fails. With nothing
+/// scripted, an artifact reads no approver.
+pub struct FakeApprovals(World);
+
+impl FakeApprovals {
+    /// `approver` approves `artifact`, a full head, in `drive`'s store.
+    pub fn approve(&self, drive: &str, artifact: &str, approver: &str) {
+        self.0
+             .0
+            .locked()
+            .approvals
+            .entry((drive.into(), artifact.into()))
+            .or_default()
+            .push(approver.into());
+    }
+
+    /// Every approval of `artifact` in `drive`'s store is gone.
+    pub fn withdraw(&self, drive: &str, artifact: &str) {
+        self.0
+             .0
+            .locked()
+            .approvals
+            .remove(&(drive.into(), artifact.into()));
+    }
+
+    /// Each read fails from now with `why`, or, with `None`, reads again.
+    pub fn unread(&self, why: Option<&str>) {
+        self.0 .0.locked().approvals_unread = why.map(str::to_string);
+    }
+}
+
+impl Approvals for FakeApprovals {
+    fn approvers(&self, drive: &str, artifact: &str) -> Result<Vec<String>> {
+        let inner = self.0 .0.locked();
+        if let Some(why) = &inner.approvals_unread {
+            bail!("{why}");
+        }
+        Ok(inner
+            .approvals
+            .get(&(drive.into(), artifact.into()))
+            .cloned()
+            .unwrap_or_default())
+    }
+}
 
 /// `events` numbered from 1 in their order.
 fn numbered(events: &[StoreEvent]) -> Vec<NumberedEvent> {
@@ -4823,13 +4877,41 @@ impl Clock for FakeClock {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The fake approvals read no approver with nothing scripted, each
+    /// approver of an artifact in its own drive alone, and fail with the
+    /// words scripted until a read is let through again.
+    #[test]
+    fn fake_approvals_answer_as_scripted() {
+        let f = Fakes::new();
+        let (head, other) = ("a".repeat(40), "b".repeat(40));
+        assert!(f.approvals.approvers("local", &head).unwrap().is_empty());
+        f.approvals.approve("local", &head, "member-7f3a");
+        f.approvals.approve("local", &head, "member-91c2");
+        assert_eq!(
+            f.approvals.approvers("local", &head).unwrap(),
+            ["member-7f3a", "member-91c2"]
+        );
+        assert!(f.approvals.approvers("local", &other).unwrap().is_empty());
+        assert!(f.approvals.approvers("acme", &head).unwrap().is_empty());
+        // Another process on the host reads what this one scripted.
+        let peer = Fakes::of(f.world.clone());
+        assert_eq!(peer.approvals.approvers("local", &head).unwrap().len(), 2);
+        f.approvals
+            .unread(Some("rollway_local could not be read: locked"));
+        let said = f.approvals.approvers("local", &head).unwrap_err();
+        assert_eq!(said.to_string(), "rollway_local could not be read: locked");
+        f.approvals.unread(None);
+        f.approvals.withdraw("local", &head);
+        assert!(f.approvals.approvers("local", &head).unwrap().is_empty());
+    }
     use sluice_seams::Decided;
 
     const SIGNED: &str = "[tests]\nrunner = \"fake\"\n\n[checkout]\n\n\
-        [branches.\"bolt/*\"]\nrequired = [\"#gate\"]\nremote = \"origin\"\n\
+        [branches.\"bolt/*\"]\nrequire = [\"#gate\"]\nremote = \"origin\"\n\
         trust = [\"box\"]\n\n[signers.box]\nssh = \"box ssh-ed25519 AAAA\"\n";
     const UNSIGNED: &str = "[tests]\nrunner = \"fake\"\n\n[checkout]\n\n\
-        [branches.\"bolt/*\"]\nrequired = [\"#gate\"]\ntrust = [\"open\"]\n";
+        [branches.\"bolt/*\"]\nrequire = [\"#gate\"]\ntrust = [\"open\"]\n";
 
     /// A submission's document, `id` made on `host` from `worktree`.
     fn submission(id: u64, worktree: &str, host: &str) -> Vec<u8> {

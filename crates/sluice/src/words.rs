@@ -338,6 +338,29 @@ pub fn key_held(branch: &str, hold: &sluice_core::records::KeyHold) -> String {
     )
 }
 
+/// A submission to a manual branch that waits for an approval of its head,
+/// by its number, its short head and who may approve it: the branch's
+/// approvers, or any member of the drive where it names none
+/// (`a-manual-branchs-submission-waits-outside-the-chain-until-an-approval-names-its-head@c7c5a90c0d75`).
+pub fn awaiting_approval(wait: &sluice_core::AwaitingApproval) -> String {
+    let by = match wait.approvers.as_slice() {
+        [] => "a member of the drive".to_string(),
+        [one] => one.clone(),
+        many => format!("one of {}", many.join(", ")),
+    };
+    format!(
+        "#{} waits for an approval of {} by {by}",
+        wait.submission,
+        wait.artifact.short()
+    )
+}
+
+/// A manual branch's approvals that could not be read, with the read's
+/// words: its round starts, drops and lands nothing until they are.
+pub fn approvals_unread(why: &str) -> String {
+    format!("the approvals could not be read: {why}")
+}
+
 /// A host whose runs of `branch` could not start, the queue's own fault
 /// (`a-run-whose-gate-never-started-blames-no-one`): the step that failed
 /// last and its words, since when and over how many runs, and the way on.
@@ -410,6 +433,45 @@ pub fn kept_out_refusal(branch: &str, worktree: &str, kept: &[KeptOut]) -> Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A submission waiting for an approval reads as its number, its short
+    /// head and who may approve it: one of the branch's approvers, the one
+    /// it names, or any member of the drive; approvals that could not be
+    /// read, as the read's words. Its JSON holds the full head and every
+    /// approver.
+    #[test]
+    fn a_wait_for_an_approval_reads_as_its_head_and_approvers() {
+        let head = format!("abc1234{}", "0".repeat(33));
+        let wait = |approvers: &[&str]| sluice_core::AwaitingApproval {
+            submission: 4,
+            artifact: Rev::new(head.clone()),
+            approvers: approvers.iter().map(|a| a.to_string()).collect(),
+        };
+        assert_eq!(
+            awaiting_approval(&wait(&["member-7f3a", "member-91c2"])),
+            "#4 waits for an approval of abc1234 by one of member-7f3a, member-91c2"
+        );
+        assert_eq!(
+            awaiting_approval(&wait(&["member-7f3a"])),
+            "#4 waits for an approval of abc1234 by member-7f3a"
+        );
+        assert_eq!(
+            awaiting_approval(&wait(&[])),
+            "#4 waits for an approval of abc1234 by a member of the drive"
+        );
+        assert_eq!(
+            approvals_unread("this host reads no approvals"),
+            "the approvals could not be read: this host reads no approvals"
+        );
+        assert_eq!(
+            serde_json::json!(wait(&["member-7f3a", "member-91c2"])),
+            serde_json::json!({
+                "submission": 4,
+                "artifact": head,
+                "approvers": ["member-7f3a", "member-91c2"],
+            })
+        );
+    }
 
     /// Where a failed run's output is kept, or that it was gone, on its
     /// system where the policy names systems.

@@ -514,7 +514,7 @@ mod tests {
     use crate::exec::Host;
 
     const POLICY: &str = "[tests]\nrunner = \"fake\"\n\n[checkout]\n\n\
-                          [branches.main]\nrequired = [\"#gate\"]\ntimeout = \"20m\"\n\n\
+                          [branches.main]\nrequire = [\"#gate\"]\ntimeout = \"20m\"\n\n\
                           [preview]\ncommand = \"make preview\"\n";
 
     const ASKED: &str = "7c9e6679-7425-40de-944b-e07fc1f90ae7";

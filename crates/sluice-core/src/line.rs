@@ -261,8 +261,14 @@ impl Line {
     /// The branch's chain on its revision `base`: what is under test or
     /// judged on it as its combinations hold it, then the rest by priority
     /// and order of submission, each after its `after`; what is landing
-    /// kept only where `landing` asks ([`crate::order::chain`]).
-    pub fn order(&self, base: Option<&Rev>, landing: bool) -> crate::order::Order {
+    /// kept only where `landing` asks ([`crate::order::chain`]); what
+    /// `awaiting` names waits for an approval, out of the chain.
+    pub fn order(
+        &self,
+        base: Option<&Rev>,
+        landing: bool,
+        awaiting: &std::collections::BTreeSet<u64>,
+    ) -> crate::order::Order {
         let pinned: Vec<Vec<u64>> = self
             .doc
             .candidates
@@ -270,7 +276,13 @@ impl Line {
             .filter(|c| Some(&c.on) == base && c.state.pins())
             .map(|c| c.submissions.clone())
             .collect();
-        crate::order::chain(self.subs.values(), &self.landed(), &pinned, landing)
+        crate::order::chain(
+            self.subs.values(),
+            &self.landed(),
+            &pinned,
+            landing,
+            awaiting,
+        )
     }
 
     /// Every submission the branch has landed, live or finished: what a

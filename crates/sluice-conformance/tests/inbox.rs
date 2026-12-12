@@ -259,7 +259,7 @@ fn an_outcome_collected_is_not_pushed_by_the_next_round() {
 fn one_collect_finds_the_outcomes_of_every_branch() {
     // `main` requires only `c:test`, which the work leaves passing;
     // `bolt/x` requires the gate, whose `a:test` it fails.
-    let main = policy(false, "fail", 4) + "\n[branches.main]\nrequired = [\"c:test\"]\n";
+    let main = policy(false, "fail", 4) + "\n[branches.main]\nrequire = [\"c:test\"]\n";
     let h = Harness::new(&main);
     h.branch_at("main", &h.tip());
     h.fails_with("a:test", "a/lib", "broken");

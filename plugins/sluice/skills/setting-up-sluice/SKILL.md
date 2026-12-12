@@ -220,7 +220,7 @@ Then ask the user, before writing anything:
    request](#a-branch-the-team-lands-by-pull-request).
 
 Tell the user what their answer means. `[tests]` picks how checks run;
-each branch's `required` picks which. Under the command runner the one
+each branch's `require` picks which. Under the command runner the one
 command runs in full on every gated branch, so a quick suite on `dev/*`
 and the full one on `main` need moon, whose tasks each branch names.
 
@@ -326,7 +326,7 @@ ruleset with the button left on.
 | more than one host, or more than one system (`[signers]`, `[systems]`) | peers on the git remote, standing hosts signing with SSH keys | [peers](references/profiles/peers.md) |
 | runs no standing host takes, a burst or a system none runs (`[pools]`) | a pool on GitHub Actions, set up by `sluice init actions`; or a CodeBuild fleet in the project's own AWS account, set up by `sluice init codebuild`, which can take every run of a branch whose `trust` names its signer beside the signer the hosts that may run its queue sign as, with `systems = []` | [running checks on a pool](https://agentplot.github.io/sluice/guides/pools/) |
 
-The rules per branch (`required`, `parallel`, `batch`, `hold`, `flaky`,
+The rules per branch (`require`, `parallel`, `batch`, `hold`, `flaky`,
 `timeout`, `release_retries`, `trust`) and `[landing] subject` are in the
 [configuration reference](https://agentplot.github.io/sluice/reference/configuration/#branchespattern-rules-per-target-branch).
 Leave `flaky = "fail"`.

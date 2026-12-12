@@ -178,7 +178,7 @@ need, and each run holds only the tests that need that system.
 
 ```toml
 [branches.main]
-required = ["#check-fast", "#integration", "cli:build"]
+require = ["#check-fast", "#integration", "cli:build"]
 systems = ["linux-x64"]
 parallel = 4
 
@@ -241,11 +241,11 @@ fast checks, and `batch = true` on `main`, with the full gate:
 
 ```toml
 [branches."feature/*"]
-required = ["#check-fast"]
+require = ["#check-fast"]
 parallel = 3
 
 [branches.main]
-required = ["#check-fast", "#integration"]
+require = ["#check-fast", "#integration"]
 parallel = 4
 batch = true
 hold = "5m"

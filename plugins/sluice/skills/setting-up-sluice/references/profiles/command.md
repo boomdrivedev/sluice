@@ -17,7 +17,7 @@ parallel = 2
 timeout = "20m"
 ```
 
-- Leave `required` out: the command is the only test, recorded under the
+- Leave `require` out: the command is the only test, recorded under the
   name of the command.
 - The command runs in a clean checkout of the combination, in its own
   process group, under the executor and the branch's `timeout`. sluice kills

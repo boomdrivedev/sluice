@@ -4400,7 +4400,7 @@ mod tests {
         use sluice_core::ops::{SubmitHead, SubmitRequest};
         let mut files = vec![(
             sluice_core::policy::POLICY_PATH.to_string(),
-            "[branches.main]\nrequired = [\"#gate\"]\nparallel = 6\n".to_string(),
+            "[branches.main]\nrequire = [\"#gate\"]\nparallel = 6\n".to_string(),
         )];
         files.extend((0..6).map(|n| (format!("p{n}/lib"), "1".to_string())));
         let files: Vec<(&str, &str)> = files

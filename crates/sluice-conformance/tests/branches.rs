@@ -9,7 +9,7 @@ use sluice_core::Step;
 fn harness() -> Harness {
     let h = Harness::new(
         &(policy(false, "fail", 4)
-            + "\n[branches.main]\nrequired = [\"#gate\"]\ntimeout = \"20m\"\n"),
+            + "\n[branches.main]\nrequire = [\"#gate\"]\ntimeout = \"20m\"\n"),
     );
     h.sluice().make_branch("main", BRANCH).unwrap().unwrap();
     h

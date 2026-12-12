@@ -105,10 +105,10 @@ fn landed_together_each_reads_the_deepest_combination() {
 fn the_report_names_the_task_a_check_was_failed_by() {
     const CHECK: &str = "root:integration";
     const DEP: &str = "api:integration";
-    let h = Harness::new(&policy(false, "fail", 4).replace(
-        "required = [\"#gate\"]",
-        &format!("required = [\"{CHECK}\"]"),
-    ));
+    let h = Harness::new(
+        &policy(false, "fail", 4)
+            .replace("require = [\"#gate\"]", &format!("require = [\"{CHECK}\"]")),
+    );
     h.w().task(DEP, "a/");
     h.w().task(CHECK, "r/");
     h.f.tests.depends_on(CHECK, DEP);

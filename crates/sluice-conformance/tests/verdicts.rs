@@ -917,7 +917,7 @@ fn systems_policy(extra: &str) -> String {
         "[tests]\nrunner = \"fake\"\n\n[checkout]\n\n\
          [systems]\nlinux-x64 = {{ os = \"linux\", arch = \"x86_64\" }}\n\
          macos-arm64 = {{ os = \"macos\", arch = \"aarch64\" }}\n\n\
-         [branches.\"bolt/*\"]\nrequired = [\"a:test\", \"b:test\"]\nparallel = 4\n\
+         [branches.\"bolt/*\"]\nrequire = [\"a:test\", \"b:test\"]\nparallel = 4\n\
          timeout = \"20m\"\n{extra}"
     )
 }
@@ -1076,7 +1076,7 @@ fn a_fail_under_another_grant_is_never_weighed_against_a_pass() {
 fn a_removed_branchs_results_still_count() {
     let h = Harness::bolt();
     let main_policy = format!(
-        "{}\n[branches.main]\nrequired = [\"#gate\"]\nparallel = 4\nbatch = false\n\
+        "{}\n[branches.main]\nrequire = [\"#gate\"]\nparallel = 4\nbatch = false\n\
          flaky = \"fail\"\ntimeout = \"20m\"\ntrust = [\"open\", \"sandbox\", \"container\"]\n",
         policy(false, "fail", 4)
     );

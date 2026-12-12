@@ -35,7 +35,7 @@ use sluice_fakes::Fakes;
 
 const BRANCH: &str = "bolt/telemetry";
 
-const POLICY: &str = "[branches.\"bolt/*\"]\nrequired = [\"#gate\"]\nparallel = 4\ntrust = [\"open\", \"sandbox\", \"container\"]\n\n\
+const POLICY: &str = "[branches.\"bolt/*\"]\nrequire = [\"#gate\"]\nparallel = 4\ntrust = [\"open\", \"sandbox\", \"container\"]\n\n\
 [preview]\ncommand = [\"./preview\"]\n";
 
 struct Rounds(Cell<usize>);

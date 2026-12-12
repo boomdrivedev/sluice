@@ -20,7 +20,7 @@ const BRANCH: &str = "bolt/concurrent-units";
 
 /// The policy of `bolt/*`, testing up to `parallel` at once.
 fn policy(parallel: usize) -> String {
-    format!("[branches.\"bolt/*\"]\nrequired = [\"#gate\"]\nparallel = {parallel}\n")
+    format!("[branches.\"bolt/*\"]\nrequire = [\"#gate\"]\nparallel = {parallel}\n")
 }
 
 fn setup(parallel: usize) -> Fakes {
