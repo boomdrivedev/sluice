@@ -26,7 +26,7 @@
 - [x] 5.2 Each lead round calls the helper for each combination under test with a run still open, so a host that shows a sign of life after the opening gets the combination (design.md D5, its second place). Proved by `cargo test -p sluice-conformance --test peers a_combination_is_pushed_once_another_host_shows_a_sign_of_life`.
 - [x] 5.3 `launch_on_pools` publishes the combination before it writes a run claimed for a pool (design.md D5, its third place). Proved by `cargo test -p sluice-conformance --test peers a_pools_combination_is_on_the_remote_before_its_dispatch`.
 - [x] 5.4 In `execute`'s claims, after the ask for lacking combinations, a host other than the lead claims a run only of a combination it holds (design.md D6; spec remote-heads-and-combinations: "A host claims only a combination it can fetch"). Proved by `cargo test -p sluice-conformance --test peers a_host_claims_no_run_of_a_combination_it_cannot_fetch`.
-- [ ] 5.5 The site's `reference/state.md` says `refs/sluice/combinations/<branch>/<id>` holds a combination only while a run of it is open to another live host or a pool's job. Proved by `vale site/src/content/docs/reference/state.md`, with no warning.
+- [x] 5.5 The site's `reference/state.md` says `refs/sluice/combinations/<branch>/<id>` holds a combination only while a run of it is open to another live host or a pool's job. Proved by `vale site/src/content/docs/reference/state.md`, with no warning.
 
 ## 6. A forecast leaves out a head it lacks
 

@@ -386,7 +386,8 @@ refs/sluice/heads/<commit>       a submitted head, only where another host leads
                                  branch or its host may not lead it, until the
                                  submission leaves the queue
 refs/sluice/combinations/<branch>/<id>
-                                 a combination open to any host with room
+                                 a combination, only while a run of it is open to
+                                 another live host or a pool's job
 refs/sluice/logs/<branch>/<id>   what a failed combination's run printed, run.out,
                                  beside what each of its tests printed, <task>.log,
                                  for the last 20
