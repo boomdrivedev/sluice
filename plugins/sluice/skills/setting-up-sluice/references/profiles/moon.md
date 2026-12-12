@@ -16,15 +16,15 @@ not_run = [77]                            # optional: exits meaning "could not r
 cold = ["#bench"]                         # optional: tests run with none of the host's caches
 
 [branches."feature/*"]                    # a placeholder: the project's own pattern
-required = ["#check-fast"]                # moon targets: a tag (#tag) or project:task
+require = ["#check-fast"]                 # moon targets: a tag (#tag) or project:task
 trust = ["open", "sandbox", "cache"]   # "cache" lets moon replays count
 
 [branches.main]
-required = ["#check-fast", "#check-tools"]
+require = ["#check-fast", "#check-tools"]
 trust = ["confined", "sandbox"]           # no "cache": every required task really runs
 ```
 
-- `required` names moon targets. Tag the tasks a branch needs (`tags:
+- `require` names moon targets. Tag the tasks a branch needs (`tags:
   [check-fast]` in `moon.yml`) and require `#check-fast`; a slower tag can be
   required on `main` only.
 - A branch may require one task that runs nothing (`command: 'noop'`) and
@@ -41,7 +41,7 @@ trust = ["confined", "sandbox"]           # no "cache": every required task real
   a `.prototools`, installing the tool versions listed there, moon among
   them; then `moon --version`, refused below 2.6; then `moon setup`.
   `sluice equip <branch>` does the same in a worktree sluice did not make.
-- `cold` names tests, as `required` does, that a cache must not warm (a
+- `cold` names tests, as `require` does, that a cache must not warm (a
   benchmark, a timing). A run holding one gets none of the host's
   `[[caches]]`: no cache directory, socket or variable. The run's other
   tasks lose only speed.

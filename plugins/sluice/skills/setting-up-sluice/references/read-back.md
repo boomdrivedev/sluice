@@ -9,7 +9,7 @@ they were chosen.
 
 What sluice does with each key is the configuration reference's:
 [`[tests]`](https://agentplot.github.io/sluice/reference/configuration/#tests-how-tests-run)
-and [`required`](https://agentplot.github.io/sluice/reference/configuration/#required).
+and [`require`](https://agentplot.github.io/sluice/reference/configuration/#require).
 This page says only how to put it.
 
 ## The order
@@ -69,7 +69,7 @@ Always say it, since nothing in `[tests]` chooses what runs on a branch:
 ## The checks
 
 Under `runner = "moon"`, the line `must pass:` lists the branch's
-`required`:
+`require`:
 
 - `#tag` is "the moon tasks tagged `tag`", then in parentheses the tasks
   moon lists with that tag: up to eight, then "and N more". Several tags
@@ -87,7 +87,7 @@ could not be listed, beside the moon notice.
 
 Under `runner = "command"`, one sentence covers every branch, in place of
 each block's `must pass:` line: "`<command>` runs in full on every
-submission to each of these branches." A `required` there gets its own
+submission to each of these branches." A `require` there gets its own
 line on its branch: "`#test` is a moon target, which the command runner
 never reads: only `<command>` runs."
 
@@ -118,7 +118,7 @@ from a worktree.
 
 Under `runner = "moon"`, no test runs on a branch when:
 
-- it has no `required`, or `required = []`;
+- it has no `require`, or `require = []`;
 - every tag it requires is one no task carries (`moon query tasks --tags
   <tag>` lists none), and it requires no `project:task`.
 
@@ -141,7 +141,7 @@ on main."
 
 Then stop, and commit nothing until the user answers:
 
-- They name a check: add it to the branch's `required`, and read the
+- They name a check: add it to the branch's `require`, and read the
   policy back again.
 - They say it is meant: write this comment on the branch's table header,
   and commit.
