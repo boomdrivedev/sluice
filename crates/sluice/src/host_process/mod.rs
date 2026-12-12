@@ -59,6 +59,7 @@ pub mod changes;
 pub mod claims;
 pub mod client;
 pub mod clock;
+pub mod clones;
 pub mod commands;
 pub mod conflicts;
 pub mod environment;
@@ -2003,11 +2004,11 @@ async fn serve(
     // The store of each drive a `host.toml` names is open from its start,
     // and its asks followed.
     serve_asks(hosting);
-    // The refresh of the copies, on its own timer, which asks nothing
+    // The refresh of the clones, on its own timer, which asks nothing
     // while the host's settings leave it off.
-    refresh::Refresh {
+    clones::Refresh {
         settings: hosting.settings.clone(),
-        open: refresh::opener(
+        open: clones::opener(
             hosting.tokens.clone(),
             hosting.stores.clone(),
             hosting.programs.clone(),
@@ -2709,6 +2710,13 @@ async fn answer(hosting: &Arc<Hosting>, stream: UnixStream, asking: Asking) -> R
             });
         return send(&mut writer, &Answer::Output(output)).await;
     }
+    // A refresh asks the repository's remotes through their one fetcher,
+    // with no wait for a round, in a repository with a queue on this host
+    // or none; it puts back no hook, notes nothing and wakes no pass
+    // (`sluice-host-alone-fetches-and-only-when-an-act-asks@8b34f363a28c`).
+    if let Request::Refresh { .. } = &request {
+        return refresh::answer_on(hosting, request, &mut writer).await;
+    }
     // A listing of previews and a wait start no queue: of a repository
     // that has none on this host, each is answered so before any hook is
     // put back or anything bound (`a-read-of-sluice-changes-nothing`).
@@ -2758,7 +2766,8 @@ async fn answer(hosting: &Arc<Hosting>, stream: UnixStream, asking: Asking) -> R
         | Request::PoolCheck { .. }
         | Request::ReferenceTransaction { .. }
         | Request::Claim { .. }
-        | Request::ReleaseClaim { .. } => Ok(()),
+        | Request::ReleaseClaim { .. }
+        | Request::Refresh { .. } => Ok(()),
         Request::Wait {
             folder,
             caller,

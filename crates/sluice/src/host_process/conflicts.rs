@@ -43,7 +43,7 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 use weir_resident::tasks::Tasks as Resident;
 
-use super::refresh::{until, Say, Woke};
+use super::clones::{until, Say, Woke};
 use super::tasks::Settings;
 use crate::instance::Instance;
 use crate::profiles::fetches;
