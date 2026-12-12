@@ -381,6 +381,45 @@ that the table spells its required checks `required`. Rename the key to
 clear the warning. A table that writes both is refused, naming the table
 and both keys.
 
+### `policy`
+
+When work lands on this branch.
+
+| value | work lands |
+|---|---|
+| `"auto"` | once its required checks pass. The default. |
+| `"manual"` | once an approval of its head counts and its required checks pass. |
+
+Under `"manual"`, each submission waits, untested, for an approval of its
+head by one of the branch's [`approvers`](#approvers), or by any member of
+the drive where the branch names none. Its wait holds no other
+submission. Once approved, it takes its place in the queue by priority,
+then by submission, and lands once its required checks pass. Work that no
+required check reads lands beside the queue only once approved.
+
+An approval names one head. A submission at a new head waits for an
+approval of that head, whatever an earlier head's approval said. sluice
+counts the approvals at each round, so work whose approval no longer
+counts, such as one by an approver the branch no longer names, waits
+again, untested, and its combination is dropped.
+
+Approvals are Rollway's: a member approves a head in Rollway, signed with
+their own key, and sluice checks that signature. A host that reads no
+approvals holds every submission to a manual branch, and `sluice status`
+says so. When a round can't read the approvals, it starts, drops and
+lands nothing on the branch, and `sluice status` says why.
+
+The policy is read from the branch, so a submission that sets `policy`
+to `"auto"` still waits for an approval under the gate it changes.
+
+### `approvers`
+
+The member IDs whose approval counts on a manual branch, such as
+`["member-7f3a", "member-91c2"]`. Without `approvers`, or with an empty
+list, any member of the drive may approve. sluice refuses an empty member
+ID. Under `policy = "auto"`, `approvers` is read and changes nothing of
+the branch's landings.
+
 ### `parallel`
 
 How many queued submissions are tested at the same time.
