@@ -62,27 +62,64 @@ fn work(f: &Fakes, changes: &[(&str, Option<&str>)]) {
 /// `sluice exec <args>` in `unit/a` over the fakes, pausing as `pause`
 /// says: its exit and what it said.
 fn exec_with(f: &Fakes, pause: &dyn Pause, args: &[&str]) -> (i32, String) {
+    let host = support::FakeHost::new(f.world.clone(), 0);
+    exec_on(f, &host, pause, BRANCH, args)
+}
+
+/// `sluice exec <branch> <args>` in `unit/a` over the fakes, on `host`,
+/// which also says where each branch lives, pausing as `pause` says: its
+/// exit and what it said.
+fn exec_on(
+    f: &Fakes,
+    host: &support::FakeHost,
+    pause: &dyn Pause,
+    branch: &str,
+    args: &[&str],
+) -> (i32, String) {
     let cli = Cli::try_parse_from(
-        ["sluice", "exec", BRANCH, "--worktree", "unit/a"]
+        ["sluice", "exec", branch, "--worktree", "unit/a"]
             .into_iter()
             .chain(args.iter().copied()),
     )
     .unwrap();
     let mut out = Vec::new();
-    let host = support::FakeHost::new(f.world.clone(), 0);
-    let code = run(cli, f.seams(), &host, &(), &(), &f.clock, pause, &mut out).unwrap();
+    let code = run(cli, f.seams(), host, host, &(), &f.clock, pause, &mut out).unwrap();
     (code, String::from_utf8(out).unwrap())
 }
 
+/// A pause that goes on long enough for any run here.
+fn rounds() -> Rounds {
+    Rounds {
+        n: Cell::new(0),
+        rounds: 50,
+    }
+}
+
+/// `main` kept on `origin` under a policy requiring `#gate`, holding
+/// `a/lib`, read by the check `a:test`, and the worktree `unit/a` holding
+/// a change of `a/lib` on it. This host last fetched `main` at its tip,
+/// which it returns.
+fn on_origin() -> (Fakes, sluice_seams::Rev) {
+    let f = Fakes::new();
+    let r1 = f.world.init(
+        "main",
+        &[
+            (
+                ".config/sluice.toml",
+                "[branches.main]\nrequired = [\"#gate\"]\n",
+            ),
+            ("a/lib", "1"),
+        ],
+    );
+    f.world.task("a:test", "a/");
+    f.world.on_remote("main");
+    let head = f.world.work(&r1, &[("a/lib", Some("2"))]);
+    f.world.session("unit/a", "agent-a", &head);
+    (f, r1)
+}
+
 fn exec(f: &Fakes, args: &[&str]) -> (i32, String) {
-    exec_with(
-        f,
-        &Rounds {
-            n: Cell::new(0),
-            rounds: 50,
-        },
-        args,
-    )
+    exec_with(f, &rounds(), args)
 }
 
 fn json(out: &str) -> serde_json::Value {
@@ -124,6 +161,35 @@ fn exec_tells_a_conflict_before_it_runs_and_runs_anyway() {
         out.starts_with(&format!("would conflict: a/lib with {BRANCH}\n")),
         "{out}"
     );
+}
+
+/// `sluice-host-alone-fetches-and-only-when-an-act-asks@34b95f7bcec1`,
+/// item 2: exec reads a branch on a remote, and the gate at it, as this
+/// host last fetched it, and fetches nothing, though the remote has moved
+/// on to a policy that requires another check
+/// (`a-branchs-gate-is-read-from-its-current-revision@69972742d595`).
+#[test]
+fn exec_reads_the_branch_and_its_gate_as_last_fetched() {
+    let (f, r1) = on_origin();
+    f.world.hand_commit(
+        "main",
+        &[(
+            ".config/sluice.toml",
+            Some("[branches.main]\nrequired = [\"#full\"]\n"),
+        )],
+    );
+    let fetches = f.world.fetches();
+    let host = support::FakeHost::new(f.world.clone(), 0);
+    let (code, out) = exec_on(&f, &host, &rounds(), "main", &[]);
+    assert_eq!(code, LANDED, "{out}");
+    assert!(
+        out.contains(&format!("since {} on main\n", r1.short())),
+        "held to the revision last fetched: {out}"
+    );
+    let requests = f.world.requests();
+    assert_eq!(requests.len(), 1, "{requests:?}");
+    assert_eq!(requests[0].required, ["#gate"], "the gate last fetched");
+    assert_eq!(f.world.fetches(), fetches, "nothing is fetched");
 }
 
 /// The tests are refused, and a command runs

@@ -165,9 +165,13 @@ pub enum SessionRefusal {
 impl Sluice<'_> {
     /// The branch's revision, and the policy and gate read from it, never
     /// from the session's place
-    /// (`a-branchs-gate-is-read-from-its-current-revision`).
+    /// (`a-branchs-gate-is-read-from-its-current-revision@69972742d595`):
+    /// a branch on a remote as this host last fetched it, with nothing
+    /// fetched, since a session's run is a read
+    /// (`sluice-host-alone-fetches-and-only-when-an-act-asks@34b95f7bcec1`,
+    /// item 2).
     pub fn session_plan(&self, branch: &str) -> Result<Result<SessionPlan, SessionRefusal>> {
-        let Some(base) = self.seams.branch.read(branch)? else {
+        let Some(base) = self.seams.branch.held(branch)? else {
             return Ok(Err(SessionRefusal::NoBranch));
         };
         self.session_plan_at(branch, base)
