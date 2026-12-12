@@ -112,7 +112,8 @@ branch the moment a host runs the new sluice, before any file can
 change. A repository's policy file is a client of sluice's format, and a
 change keeps its clients working.
 
-This is the decision `a-branchs-required-is-read-as-require-with-a-warning`,
+This is the decision
+`a-branchs-required-is-read-as-require-with-a-warning@70477907e66f`,
 proposed to Boom.
 
 Not taken:
@@ -149,7 +150,7 @@ that sets the branch's policy to `auto` waits under the gate it
 changes.
 
 This and D4 are the decision
-`a-manual-branchs-submission-waits-outside-the-chain-until-an-approval-names-its-head`,
+`a-manual-branchs-submission-waits-outside-the-chain-until-an-approval-names-its-head@c7c5a90c0d75`,
 proposed to Boom.
 
 Not taken:
