@@ -128,6 +128,35 @@ struct Parts<'a> {
     programs: &'a crate::programs::Programs,
 }
 
+/// sluice's identity on GitHub on a host whose settings are `instance`,
+/// which reads and posts pull requests there and reaches each remote on
+/// GitHub, holding its tokens where `tokens` says; none where the host has
+/// none. The app the host names is it. A host whose settings name no app
+/// and that a `host.toml` of its accounts folder attaches to a drive pushes
+/// as the cloud's app, whose tokens the cloud mints for it
+/// (`a-repositorys-forge-tokens-come-from-the-control-plane-of-its-account`);
+/// a host that names one pushes as that one, attached or not.
+pub(crate) fn app_of(
+    instance: &Instance,
+    retry: &Arc<retry::Policy>,
+    tokens: &Tokens,
+    stores: Option<&Arc<Stores>>,
+    programs: &crate::programs::Programs,
+) -> Result<Option<Arc<github::App>>> {
+    let attached = stores
+        .and_then(|s| s.accounts())
+        .filter(|a| github::cloud::Cloud::attaches(a));
+    Ok(match (&instance.forge, attached) {
+        (Some(f), _) => Some(github::App::open(f, retry.clone(), programs.clone())?),
+        (None, Some(accounts)) => Some(github::App::open_cloud(
+            github::cloud::Cloud::new(accounts.clone()),
+            retry.clone(),
+        )?),
+        (None, None) => None,
+    }
+    .map(|app| Arc::new(app.holding(tokens.clone()))))
+}
+
 impl Bound {
     /// Bind the repository holding `dir`, a worktree or a git directory, for
     /// this executable and this instance's settings, every call to a remote
@@ -232,25 +261,7 @@ impl Bound {
             stores,
             programs,
         } = parts;
-        // The app the host names is sluice's identity on GitHub, and what
-        // reads and posts pull requests there, holding its tokens where
-        // `tokens` says. A host whose settings name no app and that a
-        // `host.toml` of its accounts folder attaches to a drive pushes as
-        // the cloud's app, whose tokens the cloud mints for it
-        // (`a-repositorys-forge-tokens-come-from-the-control-plane-of-its-account`);
-        // a host that names one pushes as that one, attached or not.
-        let attached = stores
-            .and_then(|s| s.accounts())
-            .filter(|a| github::cloud::Cloud::attaches(a));
-        let app = match (&instance.forge, attached) {
-            (Some(f), _) => Some(github::App::open(f, retry.clone(), programs.clone())?),
-            (None, Some(accounts)) => Some(github::App::open_cloud(
-                github::cloud::Cloud::new(accounts.clone()),
-                retry.clone(),
-            )?),
-            (None, None) => None,
-        }
-        .map(|app| Arc::new(app.holding(tokens.clone())));
+        let app = app_of(&instance, &retry, tokens, stores, programs)?;
         let app_for_pool = app.clone();
         let identity = app
             .clone()

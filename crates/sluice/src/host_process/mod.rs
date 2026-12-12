@@ -69,6 +69,7 @@ pub mod pass;
 pub mod protection;
 pub mod protocol;
 pub mod reads;
+pub mod refresh;
 pub mod results;
 pub mod room;
 pub mod subscription;
@@ -2001,6 +2002,18 @@ async fn serve(
     // The store of each drive a `host.toml` names is open from its start,
     // and its asks followed.
     serve_asks(hosting);
+    // The refresh of the copies, on its own timer, which asks nothing
+    // while the host's settings leave it off.
+    refresh::Refresh {
+        settings: hosting.settings.clone(),
+        open: refresh::opener(
+            hosting.tokens.clone(),
+            hosting.stores.clone(),
+            hosting.programs.clone(),
+        ),
+        say: Arc::new(log),
+    }
+    .start(&hosting.resident);
     // The folder held tells of its own removal or move.
     let mut moves = hosting.folder.moves().unwrap_or_else(|e| {
         log(&format!(

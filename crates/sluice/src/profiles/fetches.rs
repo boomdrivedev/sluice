@@ -104,6 +104,32 @@ fn read_copy(path: &Path) -> Option<CopyAge> {
     serde_json::from_slice(&std::fs::read(path).ok()?).ok()
 }
 
+/// The wall time now, moved on by as much as tokio's clock is ahead of the
+/// system's: the wall time itself on a clock that runs, and the time a test
+/// moved a paused clock to. The age of the copy is kept in it, and the
+/// refresh and the early check read the interval against it, so a test that
+/// moves a paused clock moves both.
+pub(crate) fn wall_now() -> chrono::DateTime<chrono::Utc> {
+    let ahead = Instant::now()
+        .into_std()
+        .saturating_duration_since(std::time::Instant::now());
+    chrono::Utc::now() + chrono::TimeDelta::from_std(ahead).unwrap_or_default()
+}
+
+/// Whether the last answered fetch of `copy` began within `interval` of
+/// [`wall_now`]; false where none is kept or its time does not read.
+pub(crate) fn began_within(copy: &CopyAge, interval: Duration) -> bool {
+    let Some(began) = copy
+        .began
+        .as_deref()
+        .and_then(|b| chrono::DateTime::parse_from_rfc3339(b).ok())
+    else {
+        return false;
+    };
+    let since = wall_now().signed_duration_since(began.with_timezone(&chrono::Utc));
+    since < chrono::TimeDelta::from_std(interval).unwrap_or(chrono::TimeDelta::MAX)
+}
+
 /// Move tokio's paused clock past the floor, from a test's core call on
 /// the kit's pool for blocking work, so the next ask makes a call.
 #[cfg(test)]
@@ -199,7 +225,7 @@ impl Fetcher {
         };
         if refused.is_none() {
             copy.began = at(began);
-            copy.ended = at(chrono::Utc::now());
+            copy.ended = at(wall_now());
         }
         copy.refused = refused;
         let Some(path) = path else {
@@ -262,7 +288,7 @@ impl Fetcher {
         let mut flight = Flight {
             fetcher: self,
             began: Instant::now(),
-            began_at: chrono::Utc::now(),
+            began_at: wall_now(),
             refused: Some(Refusal::Other("the fetch ended before it answered".into())),
         };
         let ran = call();
