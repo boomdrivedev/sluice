@@ -379,6 +379,7 @@ struct ExecutorForm {
 struct RulesForm {
     /// Each entry with where it is written, so a refusal can name its line.
     require: Option<Vec<toml::Spanned<String>>>,
+    /// The gate's old word for `require`, read as it with a warning.
     required: Option<Vec<toml::Spanned<String>>>,
     parallel: Option<i64>,
     batch: Option<bool>,
@@ -690,7 +691,26 @@ impl Policy {
             } else {
                 BTreeMap::new()
             };
-            let require = r.require.or(r.required).unwrap_or_default();
+            // Every repository's file writes the old word, and a gate is
+            // read from its branch's own revision, so refusing it would stop
+            // every landing before any file could change: it is read as
+            // `require`, with a warning, and a table that writes both is
+            // refused
+            // (`a-branchs-required-is-read-as-require-with-a-warning@70477907e66f`).
+            let require = match (r.require, r.required) {
+                (Some(_), Some(_)) => bail!(
+                    "{at} writes both require and required, two words for its required checks; \
+                     the gate's word is require, so remove required"
+                ),
+                (Some(require), None) => require,
+                (None, Some(required)) => {
+                    warnings.push(format!(
+                        "{at} spells its required checks required; the gate's word is require"
+                    ));
+                    required
+                }
+                (None, None) => Vec::new(),
+            };
             let require_lines = require
                 .iter()
                 .map(|e| line_at(text, e.span().start))
@@ -1423,7 +1443,9 @@ hold = "5m"
     /// tagged `check-static` alone (the user, 2026-12-03) from runs that
     /// signer signed, both kept on `origin`; `main` deepest first, taking
     /// its work as pull requests that wait on nothing beyond the gate,
-    /// which the host that keeps it takes in.
+    /// which the host that keeps it takes in. It keeps the old word
+    /// `required` until every host that lands here reads `require`, so each
+    /// of its tables reads with the old word's warning and no other.
     #[test]
     fn sluices_own_policy_reads() {
         let p = Policy::parse(include_str!("../../../.config/sluice.toml")).unwrap();
@@ -1456,6 +1478,44 @@ hold = "5m"
         assert_eq!(main.pull_requests, Some(PullRequests::default()));
         assert_eq!(p.remote_of("main").unwrap().as_deref(), Some("origin"));
         assert!(p.rules_for("unit/x").unwrap().is_none());
+        assert_eq!(
+            p.warnings,
+            ["bolt/*", "main"].map(|b| format!(
+                "[branches.\"{b}\"] spells its required checks required; the gate's word is require"
+            ))
+        );
+    }
+
+    /// A table that writes the old word `required` and no `require` is read
+    /// as if it wrote `require`, with the same checks and lines, and warns
+    /// that the gate's word is `require`; a table that writes both is
+    /// refused, naming it and both keys
+    /// (`a-branchs-required-is-read-as-require-with-a-warning@70477907e66f`).
+    #[test]
+    fn the_old_word_required_reads_as_require_with_a_warning() {
+        let old = Policy::parse(
+            "[branches.main]\n\
+             required = [\n\
+             \x20 \"#check-static\",\n\
+             \x20 \"headwater:check\",\n\
+             ]\n\n\
+             [branches.\"bolt/*\"]\n\
+             require = [\"#check-static\"]\n",
+        )
+        .unwrap();
+        let main = old.rules_for("main").unwrap().unwrap();
+        assert_eq!(main.require, ["#check-static", "headwater:check"]);
+        assert_eq!(main.require_lines, [3, 4]);
+        assert_eq!(
+            old.warnings,
+            ["[branches.\"main\"] spells its required checks required; the gate's word is require"]
+        );
+        let both = Policy::parse("[branches.main]\nrequire = [\"#a\"]\nrequired = [\"#b\"]\n")
+            .unwrap_err();
+        let both = format!("{both:#}");
+        for word in ["[branches.\"main\"]", "require ", "required"] {
+            assert!(both.contains(word), "{word}: {both}");
+        }
     }
 
     /// A `pull_requests.checks` entry naming sluice's own check, or one of its
