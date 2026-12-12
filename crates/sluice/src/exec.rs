@@ -78,6 +78,12 @@ pub trait Host {
     fn name(&self) -> String;
     /// The repository, as the path of its common git directory.
     fn repository(&self) -> Result<String>;
+    /// The age of this host's copy of each of the repository's remotes,
+    /// as the host keeps it, read with no process: what the overview gives
+    /// in `copies`. None where the host keeps no repository of its own.
+    fn copies(&self) -> Result<Vec<crate::profiles::fetches::CopyAge>> {
+        Ok(Vec::new())
+    }
     /// Whether `repository`, a common git directory as [`Host::repository`]
     /// names it, is gone from the host: what ends a watch of it.
     fn repository_gone(&self, repository: &str) -> bool;
