@@ -280,6 +280,45 @@ mod tests {
         })
     }
 
+    /// Spec remote-refresh, "Refreshes within the floor share one fetch",
+    /// and spec reader-tick, "sluice host asks a remote only for an act"
+    /// (`a-host-fetches-only-for-an-act-even-under-load@19964faff924`):
+    /// twenty refreshes of `main` and a submit's read of it, through a
+    /// binding of its own, ask `origin` within one floor and make one
+    /// fetch, each refresh answering that fetch's `began`; a refresh a
+    /// floor later makes one more.
+    #[test]
+    fn refreshes_within_a_floor_make_one_fetch() {
+        crate::in_kit(|kit, _| {
+            let world = World::new(&kit, "refresh-burst", &[(".config/sluice.toml", ORIGIN)]);
+            let repo = world.clone("host");
+            let b = bound(&world, &repo);
+            let submit = bound(&world, &repo);
+            let clock = tokio::runtime::Handle::current();
+            let mut began = std::collections::BTreeSet::new();
+            for n in 0..20 {
+                if n == 10 {
+                    submit.read("main").unwrap();
+                }
+                let Refreshed::Head(head) = refresh(&b, &asked(Some("main"), None)).unwrap() else {
+                    panic!("a head");
+                };
+                assert!(head.began.is_some(), "{head:?}");
+                began.insert(head.began);
+                clock.block_on(tokio::time::advance(fetches::FLOOR / 40));
+            }
+            assert_eq!(
+                fetches_of(&world, "origin"),
+                1,
+                "twenty-one acts, one fetch"
+            );
+            assert_eq!(began.len(), 1, "each answers the one fetch's began");
+            fetches::floor_passes();
+            refresh(&b, &asked(Some("main"), None)).unwrap();
+            assert_eq!(fetches_of(&world, "origin"), 2, "a floor later");
+        })
+    }
+
     /// Spec remote-refresh, "A refused remote gives the copy, its age and
     /// its words": once `origin` refuses, two refreshes of `main` within
     /// one floor each answer this host's `origin/main` as the answered
