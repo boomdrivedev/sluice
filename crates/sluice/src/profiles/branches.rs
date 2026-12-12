@@ -172,9 +172,24 @@ impl Branches {
             .is_empty())
     }
 
-    /// The pushed refs profile for `remote`, as this binding reaches it.
-    pub fn pushed_refs(&self, remote: &str) -> Result<Arc<PushedRefs>> {
-        self.pushed(remote, remote)
+    /// The pushed refs profile of `remote`, a remote of the repository, as
+    /// this binding reaches it: opened once, and shared by each branch
+    /// routed to it and each ask of it, so every ask of the remote goes
+    /// through its one fetcher. Refused where the repository has no remote
+    /// of that name.
+    pub fn on_remote(&self, remote: &str) -> Result<Arc<PushedRefs>> {
+        if let Some(p) = self.pushed.locked().get(remote) {
+            return Ok(p.clone());
+        }
+        let p = Arc::new(PushedRefs::over(
+            self.local.again(),
+            remote,
+            self.identity.clone(),
+            self.retry.clone(),
+            self.transport.clone(),
+        )?);
+        self.pushed.locked().insert(remote.into(), p.clone());
+        Ok(p)
     }
 
     /// The revisions of `branch` this host holds, each with its ref as the
@@ -239,26 +254,9 @@ impl Branches {
         let Some(remote) = self.remote(branch)? else {
             return Ok(None);
         };
-        Ok(Some(self.pushed(&remote, branch)?))
-    }
-
-    /// The pushed refs profile for `remote`, opened once.
-    fn pushed(&self, remote: &str, branch: &str) -> Result<Arc<PushedRefs>> {
-        if let Some(p) = self.pushed.locked().get(remote) {
-            return Ok(p.clone());
-        }
-        let p = Arc::new(
-            PushedRefs::over(
-                self.local.again(),
-                remote,
-                self.identity.clone(),
-                self.retry.clone(),
-                self.transport.clone(),
-            )
-            .with_context(|| format!("{branch}'s remote"))?,
-        );
-        self.pushed.locked().insert(remote.into(), p.clone());
-        Ok(p)
+        self.on_remote(&remote)
+            .with_context(|| format!("{branch}'s remote"))
+            .map(Some)
     }
 }
 
@@ -452,7 +450,10 @@ impl Branch for Branches {
     /// policy at the revision it is made at names it.
     fn make(&self, branch: &str, at: &Rev) -> Result<Moved> {
         match self.named(branch, at)? {
-            Some(remote) => self.pushed(&remote, branch)?.make(branch, at),
+            Some(remote) => self
+                .on_remote(&remote)
+                .with_context(|| format!("{branch}'s remote"))?
+                .make(branch, at),
             None => self.local.make(branch, at),
         }
     }
@@ -652,7 +653,7 @@ mod tests {
             .through(world.remotes.clone());
             let store = |l: &LocalRefs| l.repository().objects;
             let again = b.again();
-            let pushed = b.pushed_refs("origin").unwrap();
+            let pushed = b.on_remote("origin").unwrap();
             assert!(Arc::ptr_eq(&store(b.local()), &store(again.local())));
             assert!(Arc::ptr_eq(&store(b.local()), &store(pushed.local())));
             assert_eq!(again.remote("main").unwrap().as_deref(), Some("origin"));
