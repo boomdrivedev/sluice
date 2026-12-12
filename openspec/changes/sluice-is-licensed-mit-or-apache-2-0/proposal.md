@@ -51,7 +51,7 @@ rollway's are.
 - `deny.toml` takes boom's list with CC0-1.0, which flume's list holds
   too, and allows MPL-2.0 for the crate `uluru` alone. The choice is
   proposed to Boom as
-  `sluices-license-check-allows-mpl-2-0-only-for-a-crate-it-names`.
+  `sluices-license-check-allows-mpl-2-0-only-for-a-crate-it-names@a35f8d7d8fab`.
 
 ## Capabilities
 

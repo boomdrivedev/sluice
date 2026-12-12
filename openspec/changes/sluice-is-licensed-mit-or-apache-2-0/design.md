@@ -94,7 +94,7 @@ MPL-2.0 crate in unseen; and gix without its static pack cache, which
 changes how sluice reads packs, for a license that does not bind sluice.
 
 The choice is proposed to Boom as
-`sluices-license-check-allows-mpl-2-0-only-for-a-crate-it-names`.
+`sluices-license-check-allows-mpl-2-0-only-for-a-crate-it-names@a35f8d7d8fab`.
 
 ### D5. LiveStore's crates are clarified as boom clarifies them
 
