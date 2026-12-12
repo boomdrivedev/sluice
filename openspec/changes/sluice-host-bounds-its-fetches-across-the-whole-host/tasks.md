@@ -10,7 +10,7 @@
 ## 2. A wait the remote's words name
 
 - [x] 2.1 A refusal's words name a wait where they hold `Retry-After: <n>` in seconds, or `retry after <n>` or `try again in <n>` followed by `second`, `seconds`, `minute` or `minutes`, in any case; the fetcher's wait after the refusal is the longer of its wait after refusals in a row and the named wait, kept whole past the minute and in `named_wait_until`; the new test `a_wait_the_remote_names_is_kept_where_it_is_longer` holds both scenarios of "A wait the remote's words name is kept where it is longer" on a paused clock; check: `cargo test -p sluice --lib a_wait_the_remote_names_is_kept_where_it_is_longer` passes
-- [ ] 2.2 The same paragraph of `site/src/content/docs/reference/commands.md` says that a remote whose words name a longer wait is asked again no sooner than that; check: `vale site/src/content/docs/reference/commands.md` reports nothing
+- [x] 2.2 The same paragraph of `site/src/content/docs/reference/commands.md` says that a remote whose words name a longer wait is asked again no sooner than that; check: `vale site/src/content/docs/reference/commands.md` reports nothing
 
 ## 3. A refusal of the sign-in or the rate holds the remote host
 
