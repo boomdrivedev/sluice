@@ -368,7 +368,7 @@ are in brackets.
 
 ## 9. timber's policy and the publish job
 
-- [ ] 9.1 Write `.config/timber.toml` as decision 20 has it:
+- [x] 9.1 Write `.config/timber.toml` as decision 20 has it:
   - the component `sluice`, its outputs, paths, prefix and projections;
   - each output's task;
   - the signers `forge` and `main`;
