@@ -1074,15 +1074,16 @@ impl Exec<'_> {
 /// Where sluice holds a place for `dir`, the release command is the
 /// policy's, read from its branch's current revision as this host last
 /// fetched it, with nothing fetched; only when the branch cannot be read is
-/// it the one the last run carried, and the output says so. A release that fails leaves the place held with what failed
+/// it the one the last run carried, and the output says so. A release that
+/// fails leaves the place held with what failed
 /// (`a-failed-release-holds-its-place-and-never-its-branch`); with
 /// `accept`, the place is freed with nothing run and the worktree left.
 ///
 /// Where sluice holds nothing for it, the worktree released is the top of
 /// the git worktree that holds `dir`, by the same path: the release
 /// command is the one the repository's default branch's policy names at
-/// its current revision as this host last fetched it, run with no ports, and nothing is kept for the
-/// worktree once it answers
+/// its current revision as this host last fetched it, run with no ports,
+/// and nothing is kept for the worktree once it answers
 /// (`a-worktrees-release-that-frees-nothing-writes-nothing-and-starts-no-host-process`),
 /// so `sluice release` runs it again when asked again. It says `nothing to
 /// release` only where that policy names no release command, or where `dir`
@@ -1327,10 +1328,6 @@ fn show(
     Ok(())
 }
 
-/// What a run says it runs, first: a command, the replays it runs again,
-/// or where the worktree's own changes are read from, the merge base of
-/// its head on the branch, and the branch's revision where it moved on
-/// past it.
 /// The age of this host's copy of the remote `branch` is on, by the route
 /// [`Pushers`] gives it, as an entry of the overview's `copies`; `None` for
 /// a branch in this host's own refs. A remote the host keeps no age of is
@@ -1381,6 +1378,10 @@ pub(crate) fn copy_line(branch: &str, revision: &Rev, copy: &CopyAge) -> String 
     )
 }
 
+/// What a run says it runs, first: a command, the replays it runs again,
+/// or where the worktree's own changes are read from, the merge base of
+/// its head on the branch, and the branch's revision where it moved on
+/// past it.
 fn opening(work: &SessionWork, branch: &str, base: &Rev) -> String {
     match work {
         SessionWork::Command(c) => format!("running {c}"),
