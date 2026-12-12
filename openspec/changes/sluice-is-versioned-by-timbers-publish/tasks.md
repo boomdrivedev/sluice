@@ -449,7 +449,7 @@ are in brackets.
   `sluice 0.114.0` is still refused. Check: `sluice exec
   bolt/sluice-is-released-by-timbers-publish -- moon run
   plugin-board:test`.
-- [ ] 10.2 Change `plugins/sluice/skills/setting-up-sluice/SKILL.md` [11]:
+- [x] 10.2 Change `plugins/sluice/skills/setting-up-sluice/SKILL.md` [11]:
   - A `--version` that names a revision is a sluice newer than 0.12.
   - The archive install finds the latest release's tag, downloads that
     tag's archive, and writes its version to `~/.local/bin/sluice.version`.
@@ -461,6 +461,14 @@ are in brackets.
   run plugin-sluice:validate`, which reads the plugin as Claude Code does. Its
   words are read by hand, since no task reads Markdown
   (`no-task-reads-markdown`).
+- [x] 10.3 `claude plugin validate --strict` warns of a plugin manifest
+  that names no version, which 5.1 leaves out. Add `plugins/validate.sh
+  <dir>`, which runs it through `plugins/claude.sh` and takes that
+  warning alone, and any other warning or error fails as `--strict`
+  fails it. `plugin-sluice:validate`, `plugin-board:validate` and
+  `plugins/check-marketplace.sh` run it. Check: `sluice exec
+  bolt/sluice-is-released-by-timbers-publish -- moon run
+  plugin-board:validate root:marketplace`.
 
 ## 11. The decisions
 
@@ -479,6 +487,8 @@ are in brackets.
   - the component's paths are the dist tasks' inputs, plugins and flake
     among them [14];
   - the `publish` jobs share one group, and a pending one that GitHub
-    replaces is published within the next version [17].
+    replaces is published within the next version [17];
+  - the plugins' strict validation takes a manifest's missing version,
+    and no other warning (10.3).
 
   Check: `boom search --proposed` lists each proposal under sluice.
