@@ -2160,16 +2160,16 @@ impl Worker for RepositoryWorker {
         };
         let report = self.task.pass(&s, &self.bound, clock, &released);
         // The cloud's asks of the repository's previews are acted on after
-        // the pass, where no refusal of the remote's last ask stands, one
-        // release at a time.
-        if let (Some(held), Ok(r)) = (&self.asks, &report) {
+        // the pass, where no refusal of the repository's remote holds an
+        // ask of it back, one release at a time.
+        if let (Some(held), Ok(_)) = (&self.asks, &report) {
             let _one = locked(&self.apart.one_release);
             pass::release_asks(
                 &s,
                 pass::Answered {
                     asks: held,
                     repository: &self.common,
-                    answered: r.refused.is_none(),
+                    answered: self.bound.branch.holds_back().is_none(),
                 },
             );
         }

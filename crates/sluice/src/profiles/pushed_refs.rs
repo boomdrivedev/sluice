@@ -221,10 +221,21 @@ impl PushedRefs {
         }
     }
 
-    /// The remote's refusal of the last ask, while it stands.
+    /// The refusal of the last ask, while it stands: in the remote's words
+    /// where the remote refused it, and in sluice's own where it failed
+    /// for a cause of sluice's.
     pub fn refusal(&self) -> Option<ReadRefused> {
         let common = self.local.common_dir().ok()?;
-        super::fetches::of(&common, &self.remote).refusal()
+        let refused = super::fetches::of(&common, &self.remote).refusal()?;
+        Some(refused.read(&self.remote, ASKED_NAMED))
+    }
+
+    /// The refusal an ask now gets with no call, as [`PushedRefs::refusal`]
+    /// gives it, while the wait after it stands.
+    pub fn holds_back(&self) -> Option<ReadRefused> {
+        let common = self.local.common_dir().ok()?;
+        let refused = super::fetches::of(&common, &self.remote).holds_back()?;
+        Some(refused.read(&self.remote, ASKED_NAMED))
     }
 
     /// The identity sluice reaches the remote as at its address now;

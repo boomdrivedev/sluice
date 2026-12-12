@@ -288,15 +288,17 @@ impl Released {
 }
 
 /// The open asks of one repository, as the cloud asked for its previews
-/// through a drive's store ([`super::asks`]), and whether the pass's remote
-/// ask answered.
+/// through a drive's store ([`super::asks`]), and whether an ask of the
+/// repository's remote now would be answered.
 #[derive(Clone, Copy)]
 pub struct Answered<'a> {
     pub asks: &'a super::asks::Asks,
     /// The repository's common folder, as the host's index lists it.
     pub repository: &'a std::path::Path,
-    /// The pass's remote ask answered: an ask is acted on only then, so no
-    /// ask is declined for a revision the host could not fetch.
+    /// No refusal of the repository's remote holds an ask of it back: the
+    /// wait after a refused fetch has passed, or none was refused. An ask
+    /// is acted on only then, so none is declined for a revision the host
+    /// could not fetch while the remote's refusal stands in its wait.
     pub answered: bool,
 }
 
@@ -311,8 +313,8 @@ pub struct Answered<'a> {
 /// the host's `claims`, after the places whose worktree is gone, it drops
 /// each claim whose worktree no longer exists, said once on the host's log
 /// (`a-worktree-names-its-one-submitter`). Given the repository's open
-/// asks, after a remote ask that answered, it then acts on each, as
-/// [`super::asks::Asks::act`] gives it.
+/// asks, where no refusal of its remote holds an ask back, it then acts on
+/// each, as [`super::asks::Asks::act`] gives it.
 pub fn release(
     s: &Sluice<'_>,
     asks: Option<Answered<'_>>,
@@ -358,9 +360,9 @@ pub fn release(
     released
 }
 
-/// Acts on each open ask of the repository `asks` names, where the pass's
-/// remote ask answered: what the release does for the cloud's asks, which
-/// a worker runs after its pass.
+/// Acts on each open ask of the repository `asks` names, where no refusal
+/// of its remote holds an ask back: what the release does for the cloud's
+/// asks, which a worker runs after its pass.
 pub fn release_asks(s: &Sluice<'_>, asks: Answered<'_>) {
     if asks.answered {
         asks.asks.act(s, asks.repository);
@@ -667,7 +669,8 @@ mod tests {
                 self.asks.of(&repository())[0].clone()
             }
 
-            /// The release after a pass whose remote ask `answered`.
+            /// The release, where an ask of the remote now would be
+            /// `answered`.
             fn release(&self, answered: bool) {
                 pass::release(
                     &self.s(),

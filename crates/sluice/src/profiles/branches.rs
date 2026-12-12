@@ -177,6 +177,18 @@ impl Branches {
         self.pushed(remote, remote)
     }
 
+    /// The refusal an act's ask of one of the repository's remotes now
+    /// gets with no call, while the wait after it stands
+    /// ([`PushedRefs::holds_back`]); none where an ask of each now reaches
+    /// it, or joins a call under way.
+    pub fn holds_back(&self) -> Option<sluice_seams::ReadRefused> {
+        self.local
+            .remotes()
+            .ok()?
+            .iter()
+            .find_map(|r| self.pushed_refs(r).ok()?.holds_back())
+    }
+
     /// The revisions of `branch` this host holds, each with its ref as the
     /// user knows it: its own ref first, then each remote's tracking ref
     /// of it as last fetched, remotes in the order git lists them. Nothing
