@@ -276,7 +276,7 @@ impl Sluice<'_> {
         let mut tests = plan.policy.tests.clone();
         let (required, since, beyond) = match work {
             SessionWork::Checks { since, beyond } => {
-                (plan.rules.required.clone(), since.clone(), beyond.clone())
+                (plan.rules.require.clone(), since.clone(), beyond.clone())
             }
             SessionWork::Command(_) => {
                 // A not-run exit says a check could not run here; a

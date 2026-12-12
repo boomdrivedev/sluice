@@ -1210,7 +1210,7 @@ impl Sluice<'_> {
                     }
                 } else {
                     let checks = match c.runs[i].checks.is_empty() {
-                        true => from.rules.required.clone(),
+                        true => from.rules.require.clone(),
                         false => c.runs[i].checks.clone(),
                     };
                     let kind = from.policy.limits.executor.as_deref().unwrap_or("open");
@@ -1470,7 +1470,7 @@ impl Sluice<'_> {
         let request = RunRequest {
             place,
             revision: head.clone(),
-            required: rules.required.clone(),
+            required: rules.require.clone(),
             since: None,
             beyond: Vec::new(),
             limit: rules.timeout,
@@ -1562,7 +1562,7 @@ impl Sluice<'_> {
         link_kept(&span, &c.submissions, |id| from.traces.get(&id).cloned());
         let name = r.place.clone().expect("a starting run has a place");
         let checks = if r.checks.is_empty() {
-            from.rules.required.clone()
+            from.rules.require.clone()
         } else {
             r.checks.clone()
         };
@@ -2272,7 +2272,7 @@ impl Sluice<'_> {
         } else if h.at != *tip {
             let changes = match self.policy_at(tip)? {
                 Some(policy) => self.seams.tests.reads(&Reading {
-                    required: rules.required.clone(),
+                    required: rules.require.clone(),
                     tests: policy.tests,
                     pairs: vec![(h.at.clone(), tip.clone())],
                 }),
@@ -3057,7 +3057,7 @@ impl Sluice<'_> {
         // not bear out was signed by no one, so it is no pass: the verdict
         // reads it failed under that key.
         let checks = &if r.checks.is_empty() {
-            rules.required.clone()
+            rules.require.clone()
         } else {
             r.checks.clone()
         };
@@ -3943,7 +3943,7 @@ impl Sluice<'_> {
                 .map(|((_, t), m)| (t.clone(), m.clone())),
         );
         let reads = match self.seams.tests.reads(&Reading {
-            required: rules.required.clone(),
+            required: rules.require.clone(),
             tests: tests.clone(),
             pairs,
         }) {
@@ -5651,7 +5651,7 @@ fn unstarted(checks: &[String], kind: &str, reason: String) -> RunReport {
 /// required check of the gate.
 fn given_checks(r: &SystemRun, rules: &Rules) -> Vec<String> {
     match r.checks.is_empty() {
-        true => rules.required.clone(),
+        true => rules.require.clone(),
         false => r.checks.clone(),
     }
 }
@@ -6015,7 +6015,7 @@ fn ours(run: &SystemRun, home: Option<&str>) -> bool {
 fn open_runs(rules: &Rules, home: Option<&str>) -> Vec<SystemRun> {
     let mut by: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut any = Vec::new();
-    for check in &rules.required {
+    for check in &rules.require {
         let systems = rules.systems_of(check);
         if systems.is_empty() {
             any.push(check.clone());

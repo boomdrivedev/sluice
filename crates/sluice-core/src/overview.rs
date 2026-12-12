@@ -473,7 +473,7 @@ pub fn branch_view(read: BranchRead) -> Result<BranchView> {
             limit: rules.as_ref().and_then(|r| r.timeout).map(|t| t.as_secs()),
             targets: rules
                 .as_ref()
-                .map(|r| r.required.clone())
+                .map(|r| r.require.clone())
                 .unwrap_or_default(),
             executor: executor.clone(),
             ran: c.ran,

@@ -128,10 +128,12 @@ pub enum Flaky {
 /// One branch's gate (`a-branchs-gate-is-its-policys`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Rules {
-    pub required: Vec<String>,
-    /// The line of `.config/sluice.toml` each of `required` is written on,
+    /// `require`: the checks that must pass before work lands, as the task
+    /// runner names them.
+    pub require: Vec<String>,
+    /// The line of `.config/sluice.toml` each of `require` is written on,
     /// in the same order, so a refusal can name it.
-    pub required_lines: Vec<usize>,
+    pub require_lines: Vec<usize>,
     /// The window's upper bound; its lower bound is one.
     pub parallel: usize,
     /// Deepest first, or every candidate.
@@ -287,8 +289,8 @@ impl Default for Rules {
     /// (`a-policy-with-no-trust-trusts-its-hosts-runs-or-no-signer`).
     fn default() -> Self {
         Rules {
-            required: Vec::new(),
-            required_lines: Vec::new(),
+            require: Vec::new(),
+            require_lines: Vec::new(),
             parallel: 4,
             batch: false,
             flaky: Flaky::Fail,
@@ -376,8 +378,8 @@ struct ExecutorForm {
 #[serde(deny_unknown_fields)]
 struct RulesForm {
     /// Each entry with where it is written, so a refusal can name its line.
-    #[serde(default)]
-    required: Vec<toml::Spanned<String>>,
+    require: Option<Vec<toml::Spanned<String>>>,
+    required: Option<Vec<toml::Spanned<String>>>,
     parallel: Option<i64>,
     batch: Option<bool>,
     flaky: Option<String>,
@@ -688,16 +690,16 @@ impl Policy {
             } else {
                 BTreeMap::new()
             };
-            let required_lines = r
-                .required
+            let require = r.require.or(r.required).unwrap_or_default();
+            let require_lines = require
                 .iter()
                 .map(|e| line_at(text, e.span().start))
                 .collect();
             branches.push((
                 pattern,
                 Rules {
-                    required: r.required.into_iter().map(|e| e.into_inner()).collect(),
-                    required_lines,
+                    require: require.into_iter().map(|e| e.into_inner()).collect(),
+                    require_lines,
                     parallel,
                     batch: r.batch.unwrap_or(d.batch),
                     flaky,
@@ -1257,7 +1259,7 @@ hold = "5m"
         assert_eq!(p.checkout["method"], Setting::Text("scratch".into()));
         assert_eq!(p.limits, Limits::default());
         let bolt = p.rules_for("bolt/concurrent-units").unwrap().unwrap();
-        assert_eq!(bolt.required, vec!["#gate"]);
+        assert_eq!(bolt.require, vec!["#gate"]);
         assert_eq!(bolt.parallel, 4);
         assert!(!bolt.batch);
         assert_eq!(bolt.flaky, Flaky::Fail);
@@ -1280,9 +1282,9 @@ hold = "5m"
     fn keeps_the_line_of_a_required_entry_on_one_line() {
         let p = Policy::parse(POLICY).unwrap();
         let bolt = p.rules_for("bolt/x").unwrap().unwrap();
-        assert_eq!(bolt.required_lines, [10]);
+        assert_eq!(bolt.require_lines, [10]);
         let main = p.rules_for("main").unwrap().unwrap();
-        assert_eq!(main.required_lines, [17, 17]);
+        assert_eq!(main.require_lines, [17, 17]);
     }
 
     /// A `required` array written across lines keeps each entry's own line,
@@ -1299,8 +1301,31 @@ hold = "5m"
         )
         .unwrap();
         let main = p.rules_for("main").unwrap().unwrap();
-        assert_eq!(main.required, ["#check-fast", "root:integration"]);
-        assert_eq!(main.required_lines, [6, 7]);
+        assert_eq!(main.require, ["#check-fast", "root:integration"]);
+        assert_eq!(main.require_lines, [6, 7]);
+    }
+
+    /// A branch's table names its required checks with `require`, each
+    /// with the line it is written on, and a table with no `require`
+    /// requires nothing (`every-tools-policy-spells-a-gate-with-require-policy-and-approvers`).
+    #[test]
+    fn a_branchs_gate_names_its_required_checks_with_require() {
+        let p = Policy::parse(
+            "[branches.main]\n\
+             require = [\n\
+             \x20 \"#a\",\n\
+             \x20 \"#b\",\n\
+             ]\n\n\
+             [branches.\"bolt/*\"]\n\
+             parallel = 2\n",
+        )
+        .unwrap();
+        let main = p.rules_for("main").unwrap().unwrap();
+        assert_eq!(main.require, ["#a", "#b"]);
+        assert_eq!(main.require_lines, [3, 4]);
+        let bolt = p.rules_for("bolt/x").unwrap().unwrap();
+        assert!(bolt.require.is_empty() && bolt.require_lines.is_empty());
+        assert!(p.warnings.is_empty(), "{:?}", p.warnings);
     }
 
     /// The branch patterns that name no check under the moon runner: a
@@ -1312,7 +1337,7 @@ hold = "5m"
         }
         p.branches
             .iter()
-            .filter(|(_, rules)| rules.required.is_empty())
+            .filter(|(_, rules)| rules.require.is_empty())
             .map(|(pattern, _)| pattern.as_str())
             .collect()
     }
@@ -1415,14 +1440,14 @@ hold = "5m"
         );
         assert!(!sessions.confined && sessions.systems.is_none());
         let bolt = p.rules_for("bolt/x").unwrap().unwrap();
-        assert_eq!(bolt.required, ["#check-static"]);
+        assert_eq!(bolt.require, ["#check-static"]);
         assert!(bolt.signed && !bolt.confined);
         assert_eq!(bolt.trust, ["sessions"]);
         assert!(bolt.trusts_signed("sessions", false, None));
         assert_eq!(bolt.remote.as_deref(), Some("origin"));
         assert_eq!(bolt.pull_requests, None);
         let main = p.rules_for("main").unwrap().unwrap();
-        assert_eq!(main.required, ["#check-static"]);
+        assert_eq!(main.require, ["#check-static"]);
         assert!(main.batch && main.signed && !main.confined && !main.unkept);
         assert_eq!(main.trust, ["sessions"]);
         assert!(main.trusts_signed("sessions", false, None));

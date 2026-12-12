@@ -912,13 +912,13 @@ impl Sluice<'_> {
         let Some(rules) = policy.rules_for(branch)? else {
             return Ok(Ok(Vec::new()));
         };
-        if rules.required.is_empty() {
+        if rules.require.is_empty() {
             return Ok(Ok(Vec::new()));
         }
         let kept = match self
             .seams
             .tests
-            .kept_out(worktree, &policy.tests, &rules.required)
+            .kept_out(worktree, &policy.tests, &rules.require)
         {
             Ok(k) => k,
             Err(e) => {
@@ -932,10 +932,10 @@ impl Sluice<'_> {
             .into_iter()
             .map(|k| {
                 let line = rules
-                    .required
+                    .require
                     .iter()
                     .position(|r| *r == k.entry)
-                    .and_then(|i| rules.required_lines.get(i).copied())
+                    .and_then(|i| rules.require_lines.get(i).copied())
                     .unwrap_or(0);
                 KeptOut {
                     task: k.task,
