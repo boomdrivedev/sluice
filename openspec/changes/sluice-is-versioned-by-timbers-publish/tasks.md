@@ -440,7 +440,7 @@ are in brackets.
 
 ## 10. The plugins
 
-- [ ] 10.1 In `plugins/sluice-board/hooks/board.ts`, make `releaseOf`
+- [x] 10.1 In `plugins/sluice-board/hooks/board.ts`, make `releaseOf`
   read a release only where the first line is `sluice <x.y.z>`. Add the
   test "a sluice that names its revision" to
   `plugins/sluice-board/tests/board.test.ts`: `unsupported` of `sluice
