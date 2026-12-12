@@ -1196,6 +1196,8 @@ pub fn moon_checks(kit: &Kit, common: &Path) -> sluice::profiles::checks::Checks
             telemetry: None,
             aws: Default::default(),
             managed: false,
+            clones: Default::default(),
+            early_check: None,
         },
         programs(kit),
     )
