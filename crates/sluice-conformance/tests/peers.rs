@@ -1802,3 +1802,160 @@ fn a_branch_read_stale_is_shown_as_last_fetched_naming_no_revision() {
     assert_eq!(view.stale, None);
     assert!(view.revision.is_some());
 }
+
+/// satisfies: `a-head-and-a-candidate-are-fetchable-by-every-host-that-can-act-on-them`,
+/// `sluice-host-alone-fetches-and-only-when-an-act-asks`: one host leads the
+/// branch with room, no other host shows a sign of life and the policy names
+/// no pool; it tests and lands its own submission, and pushes the branch
+/// alone: no head and no combination reaches the remote, and none is
+/// removed from it.
+#[test]
+fn one_host_alone_pushes_no_head_and_no_combination() {
+    let h = peers();
+    h.w().hosts_apart(true);
+    h.w().be_host("a");
+    h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+    let one = submit_on(&h, "a", "unit/a");
+    for _ in 0..8 {
+        on(&h, "a").step(BRANCH).unwrap();
+    }
+    assert_eq!(h.sub(one).state, State::Landed);
+    assert_eq!(h.w().moves().len(), 1);
+    assert_eq!(
+        (h.w().head_pushes(), h.w().combination_pushes()),
+        (0, 0),
+        "nothing but the branch pushed"
+    );
+    assert_eq!(
+        (h.w().head_removals(), h.w().combination_removals()),
+        (0, 0),
+        "nothing removed"
+    );
+}
+
+/// Host `a` leads the branch with no room of its own, and `#1`, submitted on
+/// `a`, queued: `#1`'s number.
+fn led_by_a_with_no_room(h: &Harness) -> u64 {
+    h.w().hosts_apart(true);
+    h.w().hold_runs(true);
+    assert!(on(h, "a").keeps(BRANCH).unwrap());
+    h.w().no_room();
+    h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+    submit_on(h, "a", "unit/a")
+}
+
+/// The revision of the branch's first combination.
+fn first_combination(h: &Harness) -> sluice_seams::Rev {
+    h.doc().candidates[0].revision.clone()
+}
+
+/// satisfies: `a-head-and-a-candidate-are-fetchable-by-every-host-that-can-act-on-them`:
+/// the lead has no room, and host `b`, which the branch accepts, shows a
+/// sign of life with room; the lead pushes the combination before its run
+/// is open to claims, and `b` claims the run and makes its checkout at the
+/// combination.
+#[test]
+fn a_combination_is_pushed_before_its_run_opens_to_another_live_host() {
+    use sluice_core::records::RunState;
+    let h = peers();
+    led_by_a_with_no_room(&h);
+    assert_eq!(on(&h, "b").step(BRANCH).unwrap(), Step::Led);
+    on(&h, "a").step(BRANCH).unwrap();
+    let combination = first_combination(&h);
+    assert_eq!(runs(&h), [(None, RunState::Open)]);
+    assert_eq!(h.w().combination_pushes(), 1);
+    assert_eq!(
+        h.w()
+            .remote_combinations()
+            .into_values()
+            .collect::<Vec<_>>(),
+        std::slice::from_ref(&combination)
+    );
+    on(&h, "b").step(BRANCH).unwrap();
+    assert_eq!(claims(&h), ["b"]);
+    let asked = h.w().requests();
+    assert_eq!(asked.len(), 1);
+    assert_eq!(asked[0].revision, combination, "its checkout is at it");
+}
+
+/// satisfies: `a-head-and-a-candidate-are-fetchable-by-every-host-that-can-act-on-them`:
+/// the lead opened a run it had no room for while no other host showed a
+/// sign of life, and kept the combination; `b`, which may claim it, shows
+/// one, and the lead's next round pushes the combination while the run is
+/// still open, so `b` claims it.
+#[test]
+fn a_combination_is_pushed_once_another_host_shows_a_sign_of_life() {
+    use sluice_core::records::RunState;
+    let h = peers();
+    led_by_a_with_no_room(&h);
+    on(&h, "a").step(BRANCH).unwrap();
+    assert_eq!(runs(&h), [(None, RunState::Open)]);
+    assert_eq!(h.w().combination_pushes(), 0, "no other host is live");
+    on(&h, "b").step(BRANCH).unwrap();
+    assert!(claims(&h).is_empty());
+    on(&h, "a").step(BRANCH).unwrap();
+    assert_eq!(runs(&h), [(None, RunState::Open)], "still open");
+    assert_eq!(h.w().combination_pushes(), 1);
+    on(&h, "b").step(BRANCH).unwrap();
+    assert_eq!(claims(&h), ["b"]);
+    assert_eq!(h.w().requests()[0].revision, first_combination(&h));
+}
+
+/// satisfies: `a-head-and-a-candidate-are-fetchable-by-every-host-that-can-act-on-them`:
+/// the lead opened a run whose combination is not on the remote, and `b`,
+/// which may claim it and has room, steps the branch: it claims nothing of
+/// that run, which stays open, and starts nothing.
+#[test]
+fn a_host_claims_no_run_of_a_combination_it_cannot_fetch() {
+    use sluice_core::records::RunState;
+    let h = peers();
+    led_by_a_with_no_room(&h);
+    on(&h, "a").step(BRANCH).unwrap();
+    assert!(h.w().remote_combinations().is_empty());
+    on(&h, "b").step(BRANCH).unwrap();
+    assert!(!h.w().held_on("b", &first_combination(&h)));
+    assert!(claims(&h).is_empty());
+    assert_eq!(runs(&h), [(None, RunState::Open)]);
+    assert!(h.w().requests().is_empty(), "nothing started");
+}
+
+/// The bolt policy with its records on `origin`, its runs taken by the
+/// signer `box` or launched on the forge's pool.
+fn peers_with_a_pool() -> Harness {
+    let p = policy(false, "fail", 4).replace(
+        "trust = [\"open\", \"sandbox\", \"container\"]\n",
+        "trust = [\"box\", \"forge\"]\nremote = \"origin\"\nsystems = [\"linux-x64\"]\n",
+    ) + "\n[signers.box]\nssh = \"box ssh-ed25519 AAAA\"\nsystems = [\"linux-x64\"]\n\
+         \n[signers.forge]\ngithub = { workflow = \".github/workflows/sluice.yml\", ref = \"refs/heads/main\" }\n\
+         \n[pools.forge]\ngithub = { workflow = \".github/workflows/sluice.yml\" }\nsigner = \"forge\"\n\
+         runners = { linux-x64 = \"ubuntu-24.04\" }\n\
+         \n[systems]\nlinux-x64 = { os = \"linux\", arch = \"x86_64\" }\n";
+    let h = Harness::new(&p);
+    h.w().signs_as("box");
+    h
+}
+
+/// satisfies: `a-head-and-a-candidate-are-fetchable-by-every-host-that-can-act-on-them`,
+/// `a-pool-gets-a-run-only-when-no-live-host-has-room`: no live host has
+/// room for the run, and the lead claims it for the forge's pool; the
+/// combination is on the remote before the pool's job is dispatched, so the
+/// job fetches it by its own ref.
+#[test]
+fn a_pools_combination_is_on_the_remote_before_its_dispatch() {
+    let h = peers_with_a_pool();
+    h.w().hosts_apart(true);
+    h.w().hold_runs(true);
+    h.w().be_host("lead");
+    h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+    h.submit("unit/a");
+    keeper(&h).step(BRANCH).unwrap();
+    let claim = claims(&h).pop().expect("the pool's claim");
+    assert!(claim.starts_with("pool/forge/"), "{claim}");
+    assert_eq!(h.w().launches().len(), 1, "dispatched");
+    let c = h.doc().candidates[0].clone();
+    assert_eq!(
+        h.w().remote_combinations(),
+        std::collections::BTreeMap::from([((BRANCH.to_string(), c.id), c.revision)])
+    );
+    assert_eq!(h.w().combination_pushes(), 1);
+}
