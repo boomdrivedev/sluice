@@ -2123,6 +2123,50 @@ impl Deliveries for NoStores {
     }
 }
 
+/// The approvals that the host reads of its drives' stores: who approved an
+/// artifact, a head that a submission names, for a branch whose policy is
+/// manual (`an-approval-lets-through-only-the-artifact-it-names@65f106971a42`).
+/// An approval is Rollway's record, never sluice's: the reader reads it in
+/// the drive's store and verifies each signature against the host's copy of
+/// its account's ledger
+/// (`every-approval-is-signed-with-its-approvers-passkey@8ba47b4df9b2`,
+/// `each-account-has-one-ledger-of-its-keys-and-its-stores-heads@89231d1144ef`).
+/// Not a sixth seam that a profile binds, as [`Deliveries`] is none: what
+/// the host reads of its drives' stores, beside the five, so the core
+/// reaches the approvals through this trait and keeps its direction of
+/// dependency. The core checks each approver against the branch's
+/// `approvers`.
+pub trait Approvals {
+    /// The member ids whose approvals of `artifact`, a full commit id, in
+    /// `drive`'s store the reader verified: each signed with a key that the
+    /// host's copy of the ledger holds for its approver. Fails, saying why,
+    /// where it cannot read them.
+    fn approvers(&self, drive: &str, artifact: &str) -> Result<Vec<String>>;
+}
+
+/// A reference to approvals is approvals, so the core takes the binding's
+/// by reference and a test's by value.
+impl<T: Approvals + ?Sized> Approvals for &T {
+    fn approvers(&self, drive: &str, artifact: &str) -> Result<Vec<String>> {
+        (**self).approvers(drive, artifact)
+    }
+}
+
+/// The approvals of a host that reads none. Each read fails, saying so,
+/// so a manual branch's round on it holds and `sluice status` says why,
+/// where reading no approver would hold every submission with no word of
+/// why.
+pub struct NoApprovals;
+
+/// What [`NoApprovals`] says of each read.
+pub const NO_APPROVALS: &str = "this host reads no approvals";
+
+impl Approvals for NoApprovals {
+    fn approvers(&self, _drive: &str, _artifact: &str) -> Result<Vec<String>> {
+        anyhow::bail!(NO_APPROVALS)
+    }
+}
+
 // ---------------------------------------------------------------------------
 // The records
 // ---------------------------------------------------------------------------
@@ -2460,6 +2504,21 @@ pub trait State {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A host that reads no approvals fails each read, saying so, for an
+    /// artifact in any drive, and through a reference as by value.
+    #[test]
+    fn no_approvals_reads_none_and_says_so() {
+        for drive in ["local", "acme"] {
+            let said = NoApprovals.approvers(drive, &"a".repeat(40)).unwrap_err();
+            assert_eq!(said.to_string(), "this host reads no approvals");
+        }
+        let by_ref: &dyn Approvals = &NoApprovals;
+        assert_eq!(
+            (&by_ref).approvers("local", "abc").unwrap_err().to_string(),
+            NO_APPROVALS
+        );
+    }
 
     fn refused(note: Option<&str>) -> ReadRefused {
         ReadRefused {
