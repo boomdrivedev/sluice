@@ -228,6 +228,9 @@ enum Decided {
     /// The branch's landing the forge refused is held: nothing was formed,
     /// started or landed.
     Refused,
+    /// The approvals of a manual branch's queued heads could not be read:
+    /// nothing was started, dropped, landed or written (design.md D4).
+    Unapproved,
 }
 
 /// The checkout a pull request's head is run in by a pool's job.
@@ -379,6 +382,13 @@ impl Sluice<'_> {
                 })?;
                 round.record("sluice.step", "held");
                 return Ok(Step::Held);
+            }
+            Decided::Unapproved => {
+                // An approval that cannot be read is no approval: the round
+                // writes nothing on the branch, and the next reads the
+                // approvals again.
+                round.record("sluice.step", "unapproved");
+                return Ok(Step::Stepped);
             }
             Decided::Refused => {
                 // The held landing pushes nothing; outcomes are still pushed
@@ -2030,10 +2040,38 @@ impl Sluice<'_> {
     fn decide(&self, branch: &str) -> Result<Decided> {
         let mut line = self.read_line(branch)?;
         let now = self.now();
+        // The branch's revision, read once a round.
+        let read = self.seams.branch.read(branch)?;
+        // A manual branch's gate counts the approvals of its queued heads at
+        // each round, once its records and gate are read and before anything
+        // is dropped or any run read. A read that fails holds the round:
+        // nothing is started, dropped, landed or written, and the next round
+        // reads them again; it holds no other branch
+        // (`a-manual-branchs-submission-waits-outside-the-chain-until-an-approval-names-its-head@c7c5a90c0d75`,
+        // `a-branch-that-cannot-be-read-is-refused-alone@c8d236d40181`). A
+        // gate that cannot be read is refused below, as any round refuses it.
+        let awaiting = match read.as_ref().map(|tip| self.rules_at(branch, tip)) {
+            Some(Ok(Some(rules))) => match crate::approvals::awaiting_approval(
+                &rules,
+                line.subs.values(),
+                self.seams.approvals,
+            ) {
+                Ok(awaiting) => awaiting,
+                Err(why) => {
+                    warn!(
+                        sluice.branch = branch,
+                        "the approvals could not be read; nothing is started, dropped or \
+                         landed on {branch}: {why}"
+                    );
+                    return Ok(Decided::Unapproved);
+                }
+            },
+            _ => BTreeSet::new(),
+        };
         // Before any run is read, and before a round that holds the branch
         // returns; a landing the forge refused goes once one of its
         // submissions has left.
-        self.drop_withdrawn(&mut line)?;
+        self.drop_withdrawn(&mut line, &awaiting)?;
         if let Some(landing) = &line.doc.landing {
             if landing.refused.is_none() {
                 bail!("{branch} has a landing left unfinished");
@@ -2057,7 +2095,7 @@ impl Sluice<'_> {
                 Written::Refused => Decided::Contended,
             });
         }
-        let Some(tip) = self.seams.branch.read(branch)? else {
+        let Some(tip) = read else {
             bail!("{branch} does not exist");
         };
         // Records written before the revision a read must contain take the
@@ -2187,10 +2225,10 @@ impl Sluice<'_> {
         // for no landing but its chain's.
         let beside = !moving
             && info_span!("sluice.beside")
-                .in_scope(|| self.choose_beside(&mut line, &rules, &tip, &now))?;
+                .in_scope(|| self.choose_beside(&mut line, &rules, &tip, &awaiting, &now))?;
         if !beside {
             let arranged = |line: &mut Line| loop {
-                let (chain, removed) = self.arrange(line, &rules, moving, &now)?;
+                let (chain, removed) = self.arrange(line, &rules, moving, &awaiting, &now)?;
                 if !removed {
                     break anyhow::Ok(chain);
                 }
@@ -2400,14 +2438,15 @@ impl Sluice<'_> {
     }
 
     /// Drop every combination under test that holds a withdrawn submission,
-    /// whoever withdrew it, from `line` as read: obsolete, it is open to no
-    /// claim, and the places of this host's runs of it not yet closed are
-    /// listed to release, which ends each run before anything is started or
-    /// claimed.
+    /// whoever withdrew it, or one that `awaiting` names, whose head no
+    /// approval the gate counts names this round, from `line` as read:
+    /// obsolete, it is open to no claim, and the places of this host's runs
+    /// of it not yet closed are listed to release, which ends each run
+    /// before anything is started or claimed.
     /// None of its runs is read, finished or not. A combination whose
     /// entries ahead landed holds no withdrawn submission, and stands.
     /// Another host's run of it is that host's to end.
-    fn drop_withdrawn(&self, line: &mut Line) -> Result<()> {
+    fn drop_withdrawn(&self, line: &mut Line, awaiting: &BTreeSet<u64>) -> Result<()> {
         // A landing the forge refused goes once one of its submissions has
         // left the queue.
         line.drop_left_landing();
@@ -2418,9 +2457,10 @@ impl Sluice<'_> {
             .iter()
             .filter(|c| c.state.under_test())
             .filter(|c| {
-                c.submissions
-                    .iter()
-                    .any(|id| subs.get(id).is_some_and(|s| s.state == State::Withdrawn))
+                c.submissions.iter().any(|id| {
+                    awaiting.contains(id)
+                        || subs.get(id).is_some_and(|s| s.state == State::Withdrawn)
+                })
             })
             .map(|c| c.id.clone())
             .collect();
@@ -3406,8 +3446,9 @@ impl Sluice<'_> {
         }
     }
 
-    /// Order the queue into the branch's chain, form every candidate of
-    /// it, drop candidates it does not hold, and attribute failures.
+    /// Order the queue into the branch's chain, leaving out what `awaiting`
+    /// names, form every candidate of it, drop candidates it does not hold,
+    /// and attribute failures.
     /// Returns the chain's candidates, and whether a submission was
     /// removed, in which case the chain is arranged again.
     ///
@@ -3419,10 +3460,13 @@ impl Sluice<'_> {
         line: &mut Line,
         rules: &Rules,
         moving: bool,
+        awaiting: &BTreeSet<u64>,
         now: &str,
     ) -> Result<(Vec<String>, bool)> {
         let base = line.doc.base.clone().expect("decide reads the base first");
-        let ord = line.order(Some(&base), false, &BTreeSet::new());
+        // What awaits an approval is out of the chain: nothing of it is
+        // formed, tested or landed (design.md D3).
+        let ord = line.order(Some(&base), false, awaiting);
         let mut removed = false;
         // The decision `a-key-the-tree-does-not-bear-out-holds-the-branch`:
         // the entries a hold on a key holds stay queued out of the chain,
@@ -3732,11 +3776,21 @@ impl Sluice<'_> {
     /// conflict with an entry ahead is told which entry it waits behind.
     /// Where it writes a landing beside, it takes each entry in intake in
     /// ([`Line::take_in`]). Returns whether a landing beside was written;
-    /// nothing is run, and no place or room taken.
-    fn choose_beside(&self, line: &mut Line, rules: &Rules, base: &Rev, now: &str) -> Result<bool> {
+    /// nothing is run, and no place or room taken. An entry that `awaiting`
+    /// names waits for an approval of its head, and is neither read nor
+    /// landed beside, nor read as ahead of another.
+    fn choose_beside(
+        &self,
+        line: &mut Line,
+        rules: &Rules,
+        base: &Rev,
+        awaiting: &BTreeSet<u64>,
+        now: &str,
+    ) -> Result<bool> {
         // Only an entry in no candidate, never read so, is read.
         let unread = line.subs.values().any(|s| {
             !s.state.is_out()
+                && !awaiting.contains(&s.id)
                 && s.state != State::Landing
                 && s.beside.is_none()
                 && !line
@@ -3781,10 +3835,13 @@ impl Sluice<'_> {
             }
         }
         let landed = line.landed();
+        // Work that no required check reads lands beside a manual branch
+        // only once an approval names its head.
         let live: Vec<crate::records::Submission> = line
             .subs
             .values()
             .filter(|s| !s.state.is_out() && s.state != State::Landing)
+            .filter(|s| !awaiting.contains(&s.id))
             .cloned()
             .collect();
         let mut tip = base.clone();
