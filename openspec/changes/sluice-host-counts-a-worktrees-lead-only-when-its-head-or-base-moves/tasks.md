@@ -13,4 +13,4 @@
 
 ## 3. The decision in Boom
 
-- [ ] 3.1 A new version of the decision `a-subscription-follows-a-worktrees-head-branch-commits-ahead-and-remotes` is proposed to Boom, with `boom propose` and its provenance (this change's design, decision 3, and the invariant `a-read-of-sluices-overview-walks-no-history@c1635c88b06c`): the line gives the worktree's commits ahead of and behind each branch sluice lands on, and its Outcome names `behind` beside `ahead`. Proved by `boom show a-subscription-follows-a-worktrees-head-branch-commits-ahead-and-remotes`, which lists the proposed version.
+- [x] 3.1 A new version of the decision `a-subscription-follows-a-worktrees-head-branch-commits-ahead-and-remotes` is proposed to Boom, with `boom propose` and its provenance (this change's design, decision 3, and the invariant `a-read-of-sluices-overview-walks-no-history@c1635c88b06c`): the line gives the worktree's commits ahead of and behind each branch sluice lands on, and its Outcome names `behind` beside `ahead`. Proved by `boom show a-subscription-follows-a-worktrees-head-branch-commits-ahead-and-remotes`, which lists the proposed version.
