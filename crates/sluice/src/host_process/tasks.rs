@@ -1088,8 +1088,9 @@ struct Scheduler {
     reading_due: bool,
     in_play: bool,
     /// The last reading found a landing the forge refused held, whose
-    /// rounds come at the minute's backstop and keep the host process
-    /// (`rounds-alone-push-a-held-landing-once-a-minute-at-most`).
+    /// rounds come at the minute's backstop, which binds the worker for
+    /// them, and keep the host process
+    /// (`rounds-alone-push-a-held-landing-once-a-minute-at-most@a3fb6ab1d08d`).
     held: bool,
     last_pass: Option<Instant>,
     stopping: bool,
@@ -1150,6 +1151,13 @@ impl Scheduler {
                 () = tokio::time::sleep_until(backstop.unwrap_or(far)), if backstop.is_some() => {
                     wakes.timers.fetch_add(1, Ordering::SeqCst);
                     self.reading_due = true;
+                    // A held landing's round comes at the backstop: it binds
+                    // the worker, whose pass rounds the branch, since no
+                    // look pushes it
+                    // (`rounds-alone-push-a-held-landing-once-a-minute-at-most@a3fb6ab1d08d`).
+                    if self.held && self.worker.is_none() && !self.refused() && !self.unserved() {
+                        self.wants_worker = true;
+                    }
                 }
             }
         }
@@ -3786,6 +3794,40 @@ mod tests {
             until(&fakes.seen.moved, &[], || fakes.seen.looks(&repo) == 1).await;
             asked_only.look(&repo);
             until(&fakes.seen.moved, &[], || fakes.seen.looks(&repo) == 2).await;
+        });
+    }
+
+    /// `rounds-alone-push-a-held-landing-once-a-minute-at-most@a3fb6ab1d08d`:
+    /// a look that finds a landing the forge refused held, with nothing
+    /// else in play, binds no worker and takes no pass; the minute's
+    /// backstop binds the worker, whose pass rounds the branch.
+    #[test]
+    fn a_held_landing_has_the_backstop_take_a_pass() {
+        kit::run(crate::kit_setup(), |kit| async move {
+            let repo = PathBuf::from("/host/held-landing.git");
+            let fakes = Fakes::default();
+            let seen = fakes.seen.clone();
+            let look: InPlay = Arc::new(move |r: &Path| {
+                locked(&seen.looks).push(r.to_path_buf());
+                seen.moved.mark();
+                Looked {
+                    held: true,
+                    ..Looked::default()
+                }
+            });
+            let tasks = Tasks::new(fakes.bind(), look, kit.tasks());
+            tasks.look(&repo);
+            until(&fakes.seen.moved, &[], || fakes.seen.looks(&repo) == 1).await;
+            settle().await;
+            assert_eq!(fakes.seen.binds(&repo), 0, "the look binds no worker");
+            assert_eq!(fakes.seen.passes(&repo), 0, "nor takes a pass");
+            tokio::time::advance(Duration::from_secs(59)).await;
+            settle().await;
+            assert_eq!(fakes.seen.passes(&repo), 0, "within the minute");
+            tokio::time::advance(Duration::from_secs(1)).await;
+            until(&fakes.seen.moved, &[], || fakes.seen.passes(&repo) == 1).await;
+            assert_eq!(fakes.seen.binds(&repo), 1, "the backstop binds it");
+            assert_eq!(fakes.seen.looks(&repo), 1, "its reading is the pass");
         });
     }
 

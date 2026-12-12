@@ -407,23 +407,6 @@ pub fn held(s: &Sluice<'_>) -> bool {
     })
 }
 
-/// Each round of the branches of the repository `s` binds that hold a
-/// landing the forge refused, as a look of a repository with nothing else
-/// in play takes them, once a minute. A round that fails is the
-/// branch's alone.
-pub fn push_held(s: &Sluice<'_>) {
-    let Ok(branches) = s.seams().state.branches() else {
-        return;
-    };
-    for branch in branches {
-        if s.holds_refused_landing(&branch).unwrap_or(false) {
-            if let Err(e) = s.round(&branch) {
-                telemetry::warn(&format!("sluice: warning: {branch}: {e:#}"));
-            }
-        }
-    }
-}
-
 /// `sluice step`'s round of `branch`, as the host process runs it between
 /// its passes: its intake as today, then the round, which a person or an
 /// agent asked for, so it asks the branch's remote first,

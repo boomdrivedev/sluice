@@ -155,10 +155,12 @@ pub fn has_sluice(repository: &Path, programs: &crate::programs::Programs) -> Re
 /// (`a-remote-is-asked-once-a-tick-and-an-idle-one-once-a-minute@9a7d29380509`);
 /// then its branches' records and its previews, and the cloud's open asks
 /// of its previews that `asked` keeps, with no process started. A
-/// repository that is gone has none, and the look says it is gone. A
-/// branch whose one work is a landing the forge refused has its round,
-/// which asks the remote as it pushes the landing again, at most once a
-/// minute, the pace of the look.
+/// repository that is gone has none, and the look says it is gone. The
+/// look pushes nothing and runs no round: where a branch holds a landing
+/// the forge refused, it says so, and the minute's backstop has the
+/// worker's pass round the branch, which pushes the landing again
+/// (`a-read-of-sluice-changes-nothing@0da3064ddbf7`,
+/// `rounds-alone-push-a-held-landing-once-a-minute-at-most@a3fb6ab1d08d`).
 pub fn in_play(
     repository: &Path,
     instance: crate::instance::Instance,
@@ -197,13 +199,6 @@ pub fn in_play(
                 &branch,
             );
         }
-    }
-    // A held landing is pushed again at the look, once a minute at most
-    // (`rounds-alone-push-a-held-landing-once-a-minute-at-most`).
-    if super::pass::held(&s) {
-        let s = sluice_core::Sluice::new(bound.seams(), &sluice_core::SystemClock)
-            .as_peer(crate::exec::Host::peer(&bound));
-        super::pass::push_held(&s);
     }
     let stale = bound.state.stale_all();
     Ok(super::tasks::Looked {
@@ -352,6 +347,73 @@ mod tests {
             assert_eq!(index.prune(|r| r.ends_with("a.git")).unwrap().len(), 1);
             assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
             assert_eq!(Index::at(&aside).list().unwrap(), [Path::new("/x/b.git")]);
+        })
+    }
+
+    /// `a-read-of-sluice-changes-nothing@0da3064ddbf7`: a look at a
+    /// repository whose one work is a landing the forge refused pushes
+    /// nothing and runs no round: the landing stays held and `main` where
+    /// it was, and the look says it holds the landing, for the minute's
+    /// backstop to have the worker push it.
+    #[test]
+    fn a_look_pushes_no_held_landing() {
+        use sluice_core::line::Line;
+        use sluice_core::records::{LandingIntent, LandingRefused};
+        use sluice_seams::{Branch as _, State as _};
+        crate::in_kit(|kit, programs| {
+            let s = Scratch::new(kit.state(), "held-landing");
+            let policy = (
+                ".config/sluice.toml",
+                "[branches.main]\nrequired = [\"#gate\"]\n",
+            );
+            let repo = crate::scratch_repo::ScratchRepo::at(&s.0.join("repo"));
+            let root = repo.commit(&[], &[("README", "scratch\n"), policy]);
+            let landing = repo.commit(&[&root], &[("README", "landed\n"), policy]);
+            repo.set_ref("refs/heads/main", &root);
+            let common = std::fs::canonicalize(repo.git_dir()).unwrap();
+            let instance = || crate::instance::Instance::from_file(None, 1).unwrap();
+            let bound = Bound::open_with(
+                &common,
+                std::env::current_exe().unwrap(),
+                instance(),
+                Arc::new(crate::retry::Policy::command()),
+                &programs,
+            )
+            .unwrap();
+            {
+                let _lock = bound.state.wait_lock("main").unwrap();
+                let mut line = Line::load("main", bound.state.read("main").unwrap()).unwrap();
+                line.doc.landing = Some(LandingIntent {
+                    ids: Vec::new(),
+                    from: root.clone(),
+                    to: landing,
+                    commits: Vec::new(),
+                    beside: false,
+                    covering: None,
+                    refused: Some(LandingRefused {
+                        words: "push declined".into(),
+                        at: "2026-12-12T09:00:00Z".into(),
+                    }),
+                });
+                bound
+                    .state
+                    .write("main", line.version, line.changes())
+                    .unwrap();
+            }
+            let host = kit.state().join("host");
+            std::fs::create_dir_all(&host).unwrap();
+            let stores = Arc::new(crate::profiles::Stores::new(
+                &host,
+                kit.tasks(),
+                sluice_store::drive::SPOKEN,
+            ));
+            let tokens = crate::profiles::Tokens::default();
+            let looked = in_play(&common, instance(), &tokens, &stores, &programs, None).unwrap();
+            assert!(looked.held, "{looked:?}");
+            assert!(!looked.in_play, "{looked:?}");
+            assert_eq!(bound.branch.held("main").unwrap(), Some(root), "pushed");
+            let line = Line::load("main", bound.state.read("main").unwrap()).unwrap();
+            assert!(line.doc.landing.is_some_and(|l| l.refused.is_some()));
         })
     }
 }
