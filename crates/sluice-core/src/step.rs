@@ -3422,7 +3422,7 @@ impl Sluice<'_> {
         now: &str,
     ) -> Result<(Vec<String>, bool)> {
         let base = line.doc.base.clone().expect("decide reads the base first");
-        let ord = line.order(Some(&base), false);
+        let ord = line.order(Some(&base), false, &BTreeSet::new());
         let mut removed = false;
         // The decision `a-key-the-tree-does-not-bear-out-holds-the-branch`:
         // the entries a hold on a key holds stay queued out of the chain,

@@ -609,7 +609,9 @@ impl Sluice<'_> {
                 return Ok(None);
             }
         }
-        let chain = line.order(line.doc.base.as_ref(), true).chain;
+        let chain = line
+            .order(line.doc.base.as_ref(), true, &BTreeSet::new())
+            .chain;
         Ok(Some(
             live.into_iter()
                 .map(|(s, head)| Accepted {
@@ -1114,7 +1116,7 @@ impl Sluice<'_> {
             .filter(|c| c.on == tip && c.state.pins())
             .map(|c| c.submissions.clone())
             .collect();
-        let ord = order::order(&entries, &queue.landed, &pinned);
+        let ord = order::order(&entries, &queue.landed, &pinned, &BTreeSet::new());
         // Its `after` entries are ahead of it, waiting or not.
         let mut ahead_ids: Vec<u64> = ord.chain.into_iter().filter(|i| *i != PROBE).collect();
         for a in after {
@@ -1746,7 +1748,7 @@ impl Sluice<'_> {
             crate::refused_writes::standing(&line.doc.refused_writes, || self.now());
         let on_remote =
             !refused_writes.is_empty() && self.seams.branch.copy(branch)? != HostCopy::Itself;
-        let chain = line.order(at.as_ref(), true).chain;
+        let chain = line.order(at.as_ref(), true, &BTreeSet::new()).chain;
         let home = crate::overview::HomeView::of(&line);
         Ok(Status {
             home,
@@ -2014,7 +2016,7 @@ fn admit(
         },
     );
     // Ahead of it in the order a round takes the queue, as status reads it.
-    let chain = l.order(l.doc.base.as_ref(), true).chain;
+    let chain = l.order(l.doc.base.as_ref(), true, &BTreeSet::new()).chain;
     let ahead = order::ahead_of(id, &chain, |i| l.subs.get(&i));
     Accepted {
         id,
