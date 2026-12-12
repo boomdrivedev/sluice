@@ -298,6 +298,18 @@ pub struct Forecasted {
     /// The submissions formed ahead of the head, in order.
     pub ahead: Vec<u64>,
     pub forecast: Forecast,
+    /// Each submission left out of what the forecast formed, since this
+    /// host lacks its head after the forecast's ask, by number
+    /// (`a-submission-reaches-its-outcome-with-its-submitters-host-off`).
+    pub left_out: Vec<LeftOut>,
+}
+
+/// A submission a forecast left out: its number, and the host it was
+/// submitted on, which holds its head, where its records name one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LeftOut {
+    pub id: u64,
+    pub host: Option<String>,
 }
 
 /// A branch's queue as a forecast forms on it, read from its records or
@@ -992,8 +1004,9 @@ impl Sluice<'_> {
 
     /// The forecast of `head` on the branch as a round reads it, or, where
     /// this sluice reads held, as the host holds it since the host
-    /// process's last reading, with nothing fetched: what the host lacks of
-    /// it is then [`crate::Unheld`]. `own` is the work the head is, as its
+    /// process's last reading, with nothing fetched: a branch the host
+    /// holds no revision of is then [`crate::Unheld`], and a head it lacks
+    /// is left out ([`Forecasted::left_out`]). `own` is the work the head is, as its
     /// driver names it: submissions of it are left out, as a submission of
     /// it would withdraw them.
     pub fn forecast_head(
@@ -1064,7 +1077,9 @@ impl Sluice<'_> {
     /// The forecast on `tip`, the branch's revision as its caller just read
     /// it: `sluice exec`'s, which read it for its run. Work submitted from
     /// another host, or a combination one formed, that is not on this host
-    /// is fetched first, as a round fetches it.
+    /// is fetched first, as a round fetches it; a forecast read held
+    /// fetches nothing. A head still lacking is left out, and a
+    /// combination still lacking formed again ([`Sluice::forecast_on`]).
     pub(crate) fn forecast_onto(
         &self,
         head: &Rev,
@@ -1075,11 +1090,7 @@ impl Sluice<'_> {
     ) -> Result<Forecasted> {
         let line = self.read_line(branch)?;
         let queue = Queue::from_line(&line, tip);
-        if self.lacks(&queue)? {
-            // A forecast read held fetches nothing.
-            if self.held {
-                return Err(crate::Unheld::Work(branch.into()).into());
-            }
+        if !self.held && self.lacks(&queue)? {
             self.seams.state.fetch_heads(branch)?;
             self.seams.state.fetch_candidates(branch)?;
         }
@@ -1090,6 +1101,10 @@ impl Sluice<'_> {
     /// the records or a reader's read of them: the conflicts it would meet,
     /// each named with whom
     /// (`a-conflict-names-what-is-contested-and-every-entry-it-is-contested-with`).
+    /// A submission whose head this host lacks is left out, naming the
+    /// host it was submitted on, and a round's combination this host lacks
+    /// is formed again, the same commit
+    /// (`a-candidate-is-its-head-merged-onto-its-revision`).
     fn forecast_on(
         &self,
         queue: &Queue,
@@ -1102,8 +1117,16 @@ impl Sluice<'_> {
         // back.
         const PROBE: u64 = u64::MAX;
         let mut entries = Vec::new();
+        let mut left_out = Vec::new();
         for (id, s) in &queue.subs {
             if s.state == State::Landing || s.from.worktree == own {
+                continue;
+            }
+            if !self.seams.branch.holds(&s.head)? {
+                left_out.push(LeftOut {
+                    id: *id,
+                    host: s.from.host.clone(),
+                });
                 continue;
             }
             entries.push(Entry {
@@ -1117,17 +1140,18 @@ impl Sluice<'_> {
             priority: i64::MIN,
             after: Vec::new(),
         });
+        let out = |id: &u64| left_out.iter().any(|l: &LeftOut| l.id == *id);
         let pinned: Vec<Vec<u64>> = queue
             .combinations
             .iter()
             .filter(|c| c.on == tip && c.state.pins())
-            .map(|c| c.submissions.clone())
+            .map(|c| c.submissions.iter().copied().filter(|i| !out(i)).collect())
             .collect();
         let ord = order::order(&entries, &queue.landed, &pinned);
         // Its `after` entries are ahead of it, waiting or not.
         let mut ahead_ids: Vec<u64> = ord.chain.into_iter().filter(|i| *i != PROBE).collect();
         for a in after {
-            if !ahead_ids.contains(a) && queue.subs.contains_key(a) {
+            if !ahead_ids.contains(a) && queue.subs.contains_key(a) && !out(a) {
                 ahead_ids.push(*a);
             }
         }
@@ -1138,15 +1162,18 @@ impl Sluice<'_> {
         for id in ahead_ids {
             prefix.push(id);
             // A candidate a round formed on this revision with exactly these
-            // submissions is the same merge: taken, not formed again.
-            if let Some(c) = queue
+            // submissions is the same merge: taken, not formed again, where
+            // this host holds it.
+            let formed = queue
                 .combinations
                 .iter()
-                .find(|c| c.on == tip && c.submissions == prefix)
-            {
-                prev = c.revision.clone();
-                ahead.push((id, prev.clone()));
-                continue;
+                .find(|c| c.on == tip && c.submissions == prefix);
+            if let Some(c) = formed {
+                if self.seams.branch.holds(&c.revision)? {
+                    prev = c.revision.clone();
+                    ahead.push((id, prev.clone()));
+                    continue;
+                }
             }
             // An entry ahead that conflicts itself would leave the chain.
             match self.seams.branch.form(&prev, &queue.sub(id)?.head)? {
@@ -1174,6 +1201,7 @@ impl Sluice<'_> {
             onto: tip,
             ahead: ahead.iter().map(|(id, _)| *id).collect(),
             forecast,
+            left_out,
         })
     }
 
