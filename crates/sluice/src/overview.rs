@@ -141,8 +141,8 @@ pub(crate) fn room_and_process(
 /// This host's copy of one remote on one line, from the overview's
 /// `copies`: when its last answered fetch began, or that none was, and the
 /// first line of the remote's words while a refusal of a later fetch
-/// stands.
-fn copy_line(copy: &serde_json::Value) -> String {
+/// stands. `sluice refresh` says each copy it brought up so too.
+pub(crate) fn copy_line(copy: &serde_json::Value) -> String {
     let remote = copy["remote"].as_str().unwrap_or("");
     let mut line = match copy["began"].as_str() {
         Some(at) => format!("{remote} as fetched at {at}"),

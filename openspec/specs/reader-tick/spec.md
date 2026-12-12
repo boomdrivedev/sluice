@@ -184,11 +184,11 @@ back to the floor. An act within the wait SHALL get the refusal (80,
 ### Requirement: sluice host asks a remote only for an act
 
 sluice host SHALL ask a repository's remote only for an act: a submit,
-`sluice step`'s round, and a round that forms a combination, lands or
-settles a landing, reads a verdict whose runs ended, waits on a run
-another host or system holds, or lacks a head or a combination it uses.
-No tick, backstop, wait, watch, look, forecast or read SHALL ask it
-(`sluice-host-alone-fetches-and-only-when-an-act-asks@6356e2d574f7`).
+a refresh, `sluice step`'s round, and a round that forms a combination,
+lands or settles a landing, reads a verdict whose runs ended, waits on a
+run another host or system holds, or lacks a head or a combination it
+uses. No tick, backstop, wait, watch, look, forecast or read SHALL ask
+it (`sluice-host-alone-fetches-and-only-when-an-act-asks@8b34f363a28c`).
 
 #### Scenario: Ten minutes under load
 
