@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use sluice_conformance::{policy, Crash, Harness, Rig, BRANCH};
 use sluice_core::records::{Event, State};
-use sluice_core::{Peer, Sluice, Step};
+use sluice_core::{Peer, Sluice, Step, SubmitHead, SubmitRequest};
 use sluice_seams::RunKind;
 
 /// The bolt policy with its records on `origin`, trusting the signer
@@ -1454,20 +1454,45 @@ fn s1_two_heads_pass_and_land_in_order_with_the_records_on_the_remote() {
     sluice_conformance::shared::s1_two_heads_pass_and_land_in_order(&peer_host("box-host"));
 }
 
+/// `worktree`'s head submitted to the branch through `s`, a session's
+/// sluice on its host.
+fn submit_through(h: &Harness, s: Sluice<'_>, worktree: &str) -> u64 {
+    s.submit(&SubmitRequest {
+        head: SubmitHead::Worktree(h.place(worktree)),
+        branch: BRANCH.into(),
+        after: Vec::new(),
+        priority: 0,
+        subject: None,
+        trace: None,
+        drive: None,
+    })
+    .expect("submit runs")
+    .expect("accepted")
+    .id
+}
+
+/// `worktree`'s head submitted by a session on host `host`, which signs as
+/// `box`.
+fn submit_on(h: &Harness, host: &str, worktree: &str) -> u64 {
+    submit_through(h, on(h, host), worktree)
+}
+
 /// satisfies: `a-submission-reaches-its-outcome-with-its-submitters-host-off`,
 /// `a-head-and-a-candidate-are-fetchable-by-every-host-that-can-act-on-them`,
-/// `a-run-counts-only-through-a-signer-the-gate-trusts`: a session's host
-/// submits, publishing its head, and goes away; another host, with no session
-/// of its own, keeps the branch, tests the submission and lands it, naming
-/// it; the first host reads it landed from the records. The head leaves the
-/// remote with the write of its finished record
+/// `a-run-counts-only-through-a-signer-the-gate-trusts`: a session on a host
+/// the branch does not accept as its lead submits, pushing its head, and its
+/// host goes away; another host, with no session of its own, fetches the
+/// head, keeps the branch, tests the submission and lands it, naming it; the
+/// first host reads it landed from the records. The head leaves the remote
+/// with the write of its finished record
 /// (`remote_refs::tests::a_finished_submissions_head_leaves_the_remote_with_its_write`).
 #[test]
 fn a_submission_one_host_made_lands_by_another() {
     let h = peers();
+    h.w().hosts_apart(true);
     h.w().be_host("a");
     let head = h.work("unit/x", "agent-x", &[("a/lib", Some("a2"))]);
-    let id = h.submit("unit/x");
+    let id = submit_through(&h, as_signer(&h, "a", None), "unit/x");
     assert_eq!(h.w().published(), std::slice::from_ref(&head));
     for _ in 0..8 {
         if h.sub(id).state == State::Landed {
@@ -1481,6 +1506,61 @@ fn a_submission_one_host_made_lands_by_another() {
     assert!(h.message(&h.tip()).contains(&format!("#{id}")));
     h.w().be_host("a");
     assert_eq!(h.sub(id).state, State::Landed, "read landed on a");
+}
+
+/// satisfies: `a-head-and-a-candidate-are-fetchable-by-every-host-that-can-act-on-them`:
+/// with the branch's records on its remote, a session on the host that leads
+/// the branch submits, and its head stays in that host's clone: the remote
+/// holds no head of it.
+#[test]
+fn the_lead_submits_and_pushes_no_head() {
+    let h = peers();
+    h.w().hosts_apart(true);
+    h.w().be_host("a");
+    h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+    submit_on(&h, "a", "unit/a");
+    on(&h, "a").step(BRANCH).unwrap();
+    assert_eq!(h.doc().lead.as_deref(), Some("a"));
+    h.work("unit/b", "agent-b", &[("b/lib", Some("b2"))]);
+    let two = submit_on(&h, "a", "unit/b");
+    assert_eq!(h.sub(two).state, State::Queued, "the submission is written");
+    assert!(h.w().remote_heads().is_empty());
+    assert_eq!(h.w().head_pushes(), 0);
+}
+
+/// satisfies: `a-head-and-a-candidate-are-fetchable-by-every-host-that-can-act-on-them`:
+/// a session on a host submits to a branch whose records name another host
+/// as its lead, and its head is on the remote before the submission is
+/// written.
+#[test]
+fn a_submit_to_a_branch_another_host_leads_pushes_its_head() {
+    let h = peers();
+    h.w().hosts_apart(true);
+    assert!(on(&h, "b").keeps(BRANCH).unwrap());
+    assert_eq!(h.doc().lead.as_deref(), Some("b"));
+    h.w().be_host("a");
+    let head = h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+    let one = submit_on(&h, "a", "unit/a");
+    assert_eq!(h.sub(one).head, head);
+    assert_eq!(h.w().remote_heads(), std::slice::from_ref(&head));
+    assert_eq!(h.w().head_pushes(), 1);
+}
+
+/// satisfies: `a-head-and-a-candidate-are-fetchable-by-every-host-that-can-act-on-them`:
+/// a session on a host that signs as no one the branch's policy trusts
+/// submits while no host leads the branch, and its head is on the remote
+/// before the submission is written.
+#[test]
+fn a_host_the_branch_does_not_accept_as_its_lead_pushes_its_head() {
+    let h = peers();
+    h.w().hosts_apart(true);
+    h.w().be_host("s");
+    let head = h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+    let one = submit_through(&h, as_signer(&h, "s", None), "unit/a");
+    assert_eq!(h.doc().lead, None, "no host leads it");
+    assert_eq!(h.sub(one).head, head);
+    assert_eq!(h.w().remote_heads(), std::slice::from_ref(&head));
+    assert_eq!(h.w().head_pushes(), 1);
 }
 
 /// satisfies: `a-candidates-place-is-released-at-its-verdict-and-a-sessions-place-never`,

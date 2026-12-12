@@ -613,6 +613,33 @@ impl Sluice<'_> {
         }
     }
 
+    /// Whether another machine forms the combinations of a head this host
+    /// submits to the branch `line` reads, so the submit pushes the head
+    /// before it writes: the records name another host as the branch's
+    /// lead, or the rules at `tip` do not accept this host as one
+    /// ([`Sluice::accepted`]). It reads the lead as written, and measures
+    /// no lease. A branch whose records are this host's own pushes no head
+    /// (`sluice-host-alone-fetches-and-only-when-an-act-asks`, item 16).
+    pub(crate) fn another_forms(&self, line: &Line, tip: &Rev) -> Result<bool> {
+        if line.home.as_ref().is_some_and(|h| h.at == HERE) {
+            return Ok(false);
+        }
+        let rules = self.rules_at(&line.branch, tip)?;
+        let signed = rules.as_ref().is_some_and(|r| r.signed);
+        if line.home.is_none() && !signed {
+            return Ok(false);
+        }
+        if line
+            .doc
+            .lead
+            .as_deref()
+            .is_some_and(|l| l != self.peer.name)
+        {
+            return Ok(true);
+        }
+        Ok(signed && !self.accepted(&line.branch, tip, rules.as_ref())?)
+    }
+
     /// Whether the rules at `tip`, a branch whose records are on its
     /// remote, accept this instance: it signs as a signer they trust, and
     /// the records say they list the key it signs with

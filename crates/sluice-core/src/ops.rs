@@ -757,10 +757,13 @@ impl Sluice<'_> {
         if let Some(given) = self.given_back(req, &sessions, &submitted)? {
             return Ok(Ok(given));
         }
-        // Every head is fetchable by every host before any is submitted
+        // Each head stays in this host's clone, and is pushed before any is
+        // submitted only where another machine forms their combinations
         // (`a-head-and-a-candidate-are-fetchable-by-every-host-that-can-act-on-them`).
-        for s in &submitted {
-            self.seams.state.publish_head(&req.branch, &s.head)?;
+        if self.another_forms(&self.read_line(&req.branch)?, &tip)? {
+            for s in &submitted {
+                self.seams.state.publish_head(&req.branch, &s.head)?;
+            }
         }
         let mut ids = Vec::new();
         for _ in &sessions {
