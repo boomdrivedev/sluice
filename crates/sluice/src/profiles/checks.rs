@@ -4989,6 +4989,33 @@ mod tests {
         })
     }
 
+    /// Under the command runner, a held run's steps are its toolchain and
+    /// then the fetch, before its command runs.
+    #[test]
+    #[cfg_attr(
+        not(target_os = "macos"),
+        ignore = "the sandbox executor is built on macOS alone"
+    )]
+    fn a_held_run_under_the_command_runner_fetches_after_the_toolchain() {
+        crate::in_kit(|kit, _| {
+            let host = Host::new(kit.state(), "fetch-command-runner");
+            let fake = crate::runs::fake::Host::new();
+            let checks = faked(&host, Vec::new(), fake.clone());
+            let mut tests = command_tests("cargo test");
+            tests.extend(equipped_by("command", true));
+            let request = held_run(placed(&host, "p1", tests), Network::Localhost);
+            let asked = asked_by(&fake, || {
+                started_sandboxed(&checks, &fake, &request);
+            });
+            let want = ["devenv print-dev-env", "cargo fetch --locked --offline"];
+            assert_eq!(asked[..want.len().min(asked.len())], want, "{asked:?}");
+            assert!(
+                !asked[want.len()..].iter().any(|a| a.starts_with("cargo")),
+                "{asked:?}"
+            );
+        })
+    }
+
     /// A submitter's worktree, read for the checks moon keeps out of CI, is
     /// equipped up to the version check and never set up.
     #[test]
