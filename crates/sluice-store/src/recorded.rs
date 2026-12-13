@@ -260,16 +260,8 @@ impl<R: State> State for Recorded<R> {
         self.records.read(branch)
     }
 
-    fn refresh(&self) -> Result<()> {
-        self.records.refresh()
-    }
-
     fn read_held(&self, branch: &str) -> Result<Snapshot> {
         self.records.read_held(branch)
-    }
-
-    fn hold(&self) {
-        self.records.hold()
     }
 
     fn stale(&self, branch: &str) -> Option<ReadRefused> {
@@ -324,16 +316,20 @@ impl<R: State> State for Recorded<R> {
         self.records.observe(branch, version, at)
     }
 
+    fn held_pushed(&self, branch: &str) -> Result<Option<String>> {
+        self.records.held_pushed(branch)
+    }
+
+    fn note_held_pushed(&self, branch: &str, at: &str) -> Result<()> {
+        self.records.note_held_pushed(branch, at)
+    }
+
     fn publish_head(&self, branch: &str, head: &Rev) -> Result<()> {
         self.records.publish_head(branch, head)
     }
 
     fn unpublish_head(&self, branch: &str, head: &Rev) -> Result<()> {
         self.records.unpublish_head(branch, head)
-    }
-
-    fn fetch_heads(&self, branch: &str) -> Result<()> {
-        self.records.fetch_heads(branch)
     }
 
     fn publish_candidate(&self, branch: &str, id: &str, rev: &Rev) -> Result<()> {
@@ -344,8 +340,8 @@ impl<R: State> State for Recorded<R> {
         self.records.unpublish_candidate(branch, id)
     }
 
-    fn fetch_candidates(&self, branch: &str) -> Result<()> {
-        self.records.fetch_candidates(branch)
+    fn fetch_work(&self, branch: &str) -> Result<()> {
+        self.records.fetch_work(branch)
     }
 
     fn fetch_candidate(&self, branch: &str, id: &str) -> Result<()> {

@@ -358,34 +358,52 @@ fn docs_land_beside_a_manual_branch_only_once_approved() {
 
 /// satisfies:
 /// `a-manual-branchs-submission-waits-outside-the-chain-until-an-approval-names-its-head@c7c5a90c0d75`,
-/// `a-remote-is-asked-once-a-tick-and-an-idle-one-once-a-minute@9a7d29380509`:
-/// a round whose only work waits for an approval acts on nothing, so it
-/// asks the branch's remote nothing; once an approval that the gate counts
-/// names the head, the next round forms its combination, an act, and asks.
+/// `sluice-host-alone-fetches-and-only-when-an-act-asks@34b95f7bcec1`:
+/// on a branch kept on a remote, rounds whose only work waits for an
+/// approval ask the remote nothing, nor once an approval the gate does not
+/// count names its head. Once one it counts does, the round that forms the
+/// head's combination asks the remote first, in one call, and forms it on
+/// the revision another host landed since this host last asked.
 #[test]
-fn a_round_acts_once_an_approval_lets_a_waiting_submission_through() {
+fn a_round_asks_once_an_approval_lets_a_waiting_submission_through() {
     let h = manual(&format!("[\"{APPROVER}\"]"));
+    h.w().on_remote(BRANCH);
     h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
     let a = h.submit("unit/a");
     h.settle();
     assert_eq!(h.sub(a).state, State::Waiting);
-    assert!(
-        !h.sluice().acts(BRANCH).expect("acts reads"),
-        "a wait for an approval acts on nothing"
-    );
+    let s = h.sluice();
+    // Rounds as the host process runs them, one each second: the calls the
+    // remote took meanwhile.
+    let rounds_each_second = |seconds: usize| {
+        let calls = h.w().calls();
+        for _ in 0..seconds {
+            h.w().advance(chrono::Duration::seconds(1));
+            s.round(BRANCH).expect("a round runs");
+        }
+        h.w().calls() - calls
+    };
+    assert_eq!(rounds_each_second(120), 0, "asked while #{a} waits");
 
     h.approve(&head(&h, a), OTHER);
-    assert!(
-        !h.sluice().acts(BRANCH).expect("acts reads"),
-        "an approval the gate does not count lets nothing through"
+    assert_eq!(
+        rounds_each_second(120),
+        0,
+        "asked on an approval the gate does not count"
     );
+    assert_eq!(h.sub(a).state, State::Waiting);
 
+    let landed = h.elsewhere(&[("c/lib", Some("landed elsewhere"))]);
     h.approve(&head(&h, a), APPROVER);
-    assert!(
-        h.sluice().acts(BRANCH).expect("acts reads"),
-        "the round forms the approved head's combination"
-    );
     h.w().hold_runs(true);
-    h.step();
+    assert_eq!(rounds_each_second(1), 1, "one call, before the write");
     assert_eq!(h.sub(a).state, State::Testing);
+    assert_eq!(h.doc().base.as_ref(), Some(&landed));
+    let formed = h
+        .doc()
+        .candidates
+        .into_iter()
+        .find(|c| c.submissions.contains(&a))
+        .expect("the approved head's combination");
+    assert_eq!(formed.on, landed, "formed on the revision the ask brought");
 }

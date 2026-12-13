@@ -20,8 +20,8 @@ use sluice_core::records::{
     parse_lines, to_document, to_line, HomeDoc, HomeState, ResultLine, HERE, HOME_FILE,
 };
 use sluice_seams::{
-    read_refused, Branch, Carried, Changes, Guard, ReadRefused, ResultAsk, Rev, RunLogs, Setting,
-    Snapshot, State, TaskProgress, Written,
+    Branch, Carried, Changes, Guard, ReadRefused, ResultAsk, Rev, RunLogs, Setting, Snapshot,
+    State, TaskProgress, Written,
 };
 
 use super::branches::Branches;
@@ -705,13 +705,6 @@ impl State for Records {
         }
     }
 
-    fn fetch_heads(&self, branch: &str) -> Result<()> {
-        match self.route(branch)? {
-            None => Ok(()),
-            Some(r) => r.fetch_heads(branch),
-        }
-    }
-
     fn beat(&self, host: &str, beat: &[u8]) -> Result<()> {
         let remotes: Vec<Arc<RemoteRefs>> = self.remotes.locked().values().cloned().collect();
         for r in remotes {
@@ -757,10 +750,10 @@ impl State for Records {
         }
     }
 
-    fn fetch_candidates(&self, branch: &str) -> Result<()> {
+    fn fetch_work(&self, branch: &str) -> Result<()> {
         match self.route(branch)? {
             None => Ok(()),
-            Some(r) => r.fetch_candidates(branch),
+            Some(r) => r.fetch_work(branch),
         }
     }
 
@@ -782,6 +775,20 @@ impl State for Records {
         match self.route(branch)? {
             None => Ok(()),
             Some(r) => r.observe(branch, version, at),
+        }
+    }
+
+    fn held_pushed(&self, branch: &str) -> Result<Option<String>> {
+        match self.route(branch)? {
+            None => self.local.held_pushed(branch),
+            Some(r) => r.held_pushed(branch),
+        }
+    }
+
+    fn note_held_pushed(&self, branch: &str, at: &str) -> Result<()> {
+        match self.route(branch)? {
+            None => self.local.note_held_pushed(branch, at),
+            Some(r) => r.note_held_pushed(branch, at),
         }
     }
 
@@ -906,29 +913,6 @@ impl State for Records {
             None => self.local.read(branch),
             Some(r) => r.read(branch),
         }
-    }
-
-    /// Each remote that may hold a branch's state asked, for an act, for
-    /// every branch's state and every host's sign of life, through its one
-    /// fetcher, under the retry policy. A refusal leaves every branch on
-    /// that remote read as last fetched, in the remote's words, as a
-    /// refused read of one does, and asks the next remote all the same.
-    fn refresh(&self) -> Result<()> {
-        for remote in self.signed_remotes()? {
-            let p = self.branches.pushed_refs(&remote)?;
-            if let Err(e) = p.ask() {
-                if read_refused(&e).is_none() {
-                    return Err(e);
-                }
-            }
-            for (branch, _) in super::remote_refs::fetched_branches(&p)? {
-                // A branch whose policy cannot be read is that branch's
-                // alone, said wherever it is read
-                // (`a-branch-that-cannot-be-read-is-refused-alone`).
-                let _ = self.route(&branch);
-            }
-        }
-        Ok(())
     }
 
     fn read_held(&self, branch: &str) -> Result<Snapshot> {
@@ -1176,7 +1160,7 @@ mod tests {
     use std::sync::Arc;
 
     use sluice_core::records::{parse_lines, to_line, HomeDoc, ResultKind, ResultLine, HOME_FILE};
-    use sluice_seams::{Changes, Enforced, Outcome, ResultAsk, Rev, State, Written};
+    use sluice_seams::{read_refused, Changes, Enforced, Outcome, ResultAsk, Rev, State, Written};
     use ssh_key::{Algorithm, PrivateKey};
 
     use super::Records;
@@ -1428,12 +1412,12 @@ mod tests {
         crate::in_kit(|kit, _| {
             let (world, a, (other, _b)) = asked(&kit, "records-ask");
             let r = records(&world, &a);
-            r.refresh().unwrap();
+            r.fetch_work("main").unwrap();
             let before = world.remotes.made("fetch");
-            r.refresh().unwrap();
+            r.fetch_work("main").unwrap();
             assert_eq!(world.remotes.made("fetch"), before, "within the floor");
             super::super::fetches::floor_passes();
-            r.refresh().unwrap();
+            r.fetch_work("main").unwrap();
             assert_eq!(
                 world.remotes.made("fetch"),
                 before + 1,
@@ -1457,13 +1441,13 @@ mod tests {
                 .unwrap();
             assert_eq!(r.branches().unwrap(), ["main", "release"]);
             super::super::fetches::floor_passes();
-            r.refresh().unwrap();
+            r.fetch_work("main").unwrap();
             assert_eq!(r.branches().unwrap(), ["bolt/y", "main", "release"]);
         })
     }
 
     /// An ask origin refuses leaves both branches read as last fetched, each
-    /// stale in the remote's words, and fails nothing; an ask within the
+    /// stale in the remote's words, and the ask a refused read; an ask within the
     /// wait after it gets the refusal, and the next ask after the wait,
     /// answered, ends it
     /// (`each-host-reads-a-shared-branchs-records-while-another-is-unreachable`).
@@ -1472,18 +1456,21 @@ mod tests {
         crate::in_kit(|kit, _| {
             let (world, a, (other, _b)) = asked(&kit, "records-ask-refused");
             let r = records(&world, &a);
-            r.refresh().unwrap();
+            r.fetch_work("main").unwrap();
             write_elsewhere(&other, "main");
             let away = world.origin.path().with_extension("away");
             std::fs::rename(world.origin.path(), &away).unwrap();
             super::super::fetches::floor_passes();
-            let refreshed = r.refresh();
+            let asked = r.fetch_work("main");
             let held: Vec<_> = ["main", "release"]
                 .iter()
                 .map(|b| (r.read_held(b).unwrap().version, r.stale(b)))
                 .collect();
             std::fs::rename(&away, world.origin.path()).unwrap();
-            refreshed.unwrap();
+            assert!(
+                read_refused(&asked.unwrap_err()).is_some(),
+                "the ask refused"
+            );
             for (version, stale) in held {
                 assert_eq!(version, 1, "as last fetched");
                 let stale = stale.expect("stale");
@@ -1495,10 +1482,10 @@ mod tests {
                     "{stale:?}"
                 );
             }
-            r.refresh().unwrap();
+            assert!(r.fetch_work("main").is_err(), "the wait's refusal");
             assert!(r.stale("main").is_some(), "the wait's refusal");
             super::super::fetches::floor_passes();
-            r.refresh().unwrap();
+            r.fetch_work("main").unwrap();
             assert_eq!(r.stale("main"), None);
             assert_eq!(r.read_held("main").unwrap().version, 2);
         })
@@ -1514,7 +1501,7 @@ mod tests {
         crate::in_kit(|kit, _| {
             let (world, a, (other, _b)) = asked(&kit, "records-ask-round");
             let r = records(&world, &a);
-            r.refresh().unwrap();
+            r.fetch_work("main").unwrap();
             write_elsewhere(&other, "main");
             let before = world.remotes.made("fetch");
             assert_eq!(r.read_held("main").unwrap().version, 1);
@@ -1525,7 +1512,7 @@ mod tests {
             assert_eq!(world.remotes.made("fetch"), before + 1, "the write's own");
             assert_eq!(r.read("main").unwrap().version, 2);
             super::super::fetches::floor_passes();
-            r.refresh().unwrap();
+            r.fetch_work("main").unwrap();
             assert_eq!(world.remotes.made("fetch"), before + 2);
         })
     }
@@ -1541,7 +1528,7 @@ mod tests {
         crate::in_kit(|kit, _| {
             let (world, a, (other, _b)) = asked(&kit, "records-reads-under-load");
             let r = records(&world, &a);
-            r.refresh().unwrap();
+            r.fetch_work("main").unwrap();
             // Host a's reads; another host's writes push, and fetch nothing.
             let calls = || world.remotes.made("fetch") + world.remotes.made("ls-remote");
             let before = calls();
@@ -1563,14 +1550,14 @@ mod tests {
             assert_eq!(calls(), before, "{:?}", world.remotes.calls());
             super::super::fetches::floor_passes();
             for _ in 0..20 {
-                r.refresh().unwrap();
+                r.fetch_work("main").unwrap();
                 tokio::runtime::Handle::current()
                     .block_on(tokio::time::advance(std::time::Duration::from_millis(400)));
             }
             assert_eq!(calls(), before + 1, "twenty asks within a floor");
             for n in 2..=4 {
                 super::super::fetches::floor_passes();
-                r.refresh().unwrap();
+                r.fetch_work("main").unwrap();
                 assert_eq!(calls(), before + n, "asks a floor apart");
             }
         })
@@ -1965,7 +1952,7 @@ mod tests {
             let rb = records(&world, &b);
             let own = LocalFiles::new(&b.git_dir());
             assert!(own.read("bolt/x").unwrap().files.is_empty());
-            rb.refresh().unwrap();
+            rb.fetch_work("main").unwrap();
             assert!(
                 rb.route("bolt/x").unwrap().is_some(),
                 "origin, as its records say"
@@ -2027,7 +2014,7 @@ mod tests {
                 own.write("bolt/x", 0, put(&[(HOME_FILE, &doc)])).unwrap();
             }
             let r = records(&world, &a).as_host("host-a");
-            r.refresh().unwrap();
+            r.fetch_work("main").unwrap();
             let said = r.read("bolt/x").unwrap_err().to_string();
             assert!(
                 said.contains("this host's own files") && said.contains("origin"),
@@ -2166,7 +2153,7 @@ mod tests {
                     .write(branch, 0, put(&[("branch.json", "{}\n")]))
                     .unwrap();
             }
-            records(&world, &a).refresh().unwrap();
+            records(&world, &a).fetch_work("main").unwrap();
             let refused = policy.replacen("remote = \"origin\"", "remote = 1", 1);
             let own = commit_over(&a, &main, &[(".config/sluice.toml", &refused)]);
             a.set_ref("refs/heads/main", &own);

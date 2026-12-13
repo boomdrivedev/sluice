@@ -141,7 +141,7 @@ impl Sluice<'_> {
         branch: &str,
         revision: &Rev,
     ) -> Result<Result<PreviewPlan, PreviewRefusal>> {
-        let Some(tip) = self.seams.branch.read(branch)? else {
+        let Some(tip) = self.seams.branch.fetch(branch)? else {
             return Ok(Err(PreviewRefusal::NoBranch));
         };
         let Some(rules) = self.rules_at(branch, &tip)? else {
