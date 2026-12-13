@@ -1,0 +1,29 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 53,
+  "branch": "bolt/sluice-gates-a-branch-by-require-policy-and-approvers",
+  "head": "89f2f9f07c48369c42689bc1ded51080a6b379e4",
+  "from": {
+    "agent": "fix/sluice-gates-a-branch-by-require-policy-and-approvers-1",
+    "worktree": "fix/sluice-gates-a-branch-by-require-policy-and-approvers-1",
+    "path": "/Users/chuck/.local/share/flume/places/2db1db6f889b/fix--sluice-gates-a-branch-by-require-policy-and-approvers-1",
+    "host": "deneb"
+  },
+  "submitted": "2026-12-12T22:12:59Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 1,
+  "state": "landed",
+  "tested": {
+    "combination": "ac795d632a19611c7e7baec914e54610d9a260b9",
+    "on": "ef7098a556bd2bca70fc01df6cdc532342d5f4bd",
+    "submissions": [
+      53
+    ]
+  },
+  "result": "passed",
+  "landed_as": "cfb65a5f34459e1051ff810926da711dd5ec58be",
+  "drive": "local",
+  "under_test_ms": 24000,
+  "span": "00-015d4c7fe5ad75d43c4b70a2fcc4db40-f27c3d34701b3702-01"
+}
