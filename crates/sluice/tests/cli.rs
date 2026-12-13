@@ -11581,6 +11581,121 @@ fn init_actions_leaves_a_differing_workflow_unless_forced() {
     });
 }
 
+/// `sluice init actions` writes each run job to equip the toolchain the
+/// working copy's policy names: devenv installed after Nix and before the
+/// run where the toolchain runs devenv, and in no sign job; nothing more
+/// for no toolchain or nix's; and, for another program, nothing more and
+/// the word that each runner must hold it. A workflow written for a
+/// toolchain the policy no longer names differs and is left, and
+/// `--force` writes it with the repository's own steps kept
+/// (`every-working-copy-is-equipped-by-one-sequence@690712ac387f`).
+#[test]
+fn init_actions_equips_the_toolchain_the_policy_names() {
+    support::in_kit(|kit| {
+        use sluice::profiles::github::workflows;
+        let f = setup();
+        let runners = std::collections::BTreeMap::from([(
+            "linux-x64".to_string(),
+            "ubuntu-24.04".to_string(),
+        )]);
+        let naming = |toolchain: &str| {
+            INIT_POLICY.replacen(
+                "runner = \"moon\"\n",
+                &format!("runner = \"moon\"\ntoolchain = {toolchain}\n"),
+                1,
+            )
+        };
+        let read = |dir: &std::path::Path, name: &str| {
+            std::fs::read_to_string(dir.join(".github/workflows").join(name)).unwrap()
+        };
+        let install = "run: nix profile add nixpkgs#devenv";
+        let must_hold = "each runner the pool names must hold it";
+
+        // A toolchain that runs devenv: each run job installs it, after
+        // Nix and before the run, and no sign job does.
+        let devenv = ["devenv".to_string(), "print-dev-env".to_string()];
+        let dir = copy_with(&kit, &naming("[\"devenv\", \"print-dev-env\"]"));
+        let (code, said) = init_actions(&f, dir.as_path(), false);
+        assert_eq!(code, 0, "{said}");
+        assert!(!said.contains(must_hold), "{said}");
+        let (w, pr) = (read(&dir, "sluice.yml"), read(&dir, "sluice-pr.yml"));
+        assert_eq!(
+            w,
+            workflows::sluice(sluice::VERSION, &runners, Some(&devenv))
+        );
+        assert_eq!(
+            pr,
+            workflows::sluice_pr(sluice::VERSION, &runners, Some(&devenv))
+        );
+        for (name, text) in [("sluice.yml", &w), ("sluice-pr.yml", &pr)] {
+            assert_eq!(text.matches(install).count(), 1, "{name}: {text}");
+            let nix = text.find("cachix/install-nix-action@").unwrap();
+            let at = text.find(install).unwrap();
+            let run = text.find("run: sluice job run ").unwrap();
+            assert!(nix < at && at < run, "{name}: in order: {text}");
+            let sign = text.find("\n  sign:\n").unwrap_or(text.len());
+            assert!(at < sign, "{name}: the run job installs it: {text}");
+        }
+
+        // No toolchain, or nix's: Nix alone, and nothing said.
+        for policy in [
+            INIT_POLICY.to_string(),
+            naming("[\"nix\", \"print-dev-env\"]"),
+        ] {
+            let dir = copy_with(&kit, &policy);
+            let (code, said) = init_actions(&f, dir.as_path(), false);
+            assert_eq!(code, 0, "{said}");
+            assert!(!said.contains(must_hold), "{said}");
+            for name in ["sluice.yml", "sluice-pr.yml"] {
+                let text = read(&dir, name);
+                assert!(text.contains("cachix/install-nix-action@"), "{name}");
+                assert!(!text.contains("devenv"), "{name}: {text}");
+            }
+        }
+
+        // Another program: Nix alone, and the runner must hold it.
+        let dir = copy_with(&kit, &naming("[\"mise\", \"env\"]"));
+        let (code, said) = init_actions(&f, dir.as_path(), false);
+        assert_eq!(code, 0, "{said}");
+        assert!(
+            said.contains(&format!(
+                "[tests] toolchain runs mise, which the run jobs do not install: {must_hold}"
+            )),
+            "{said}"
+        );
+        assert!(!read(&dir, "sluice.yml").contains("devenv"));
+
+        // Written for devenv, with the repository's own steps; the policy
+        // then names no toolchain: left as differing, and forced, written
+        // with no devenv and the steps kept.
+        let dir = copy_with(&kit, &naming("[\"devenv\", \"print-dev-env\"]"));
+        let (code, said) = init_actions(&f, dir.as_path(), false);
+        assert_eq!(code, 0, "{said}");
+        let at = dir.as_path().join(".github/workflows/sluice.yml");
+        let open = format!("      {}\n", workflows::ROOM_OPEN);
+        let ours = read(&dir, "sluice.yml").replacen(&open, &format!("{open}{OWN_STEPS}"), 1);
+        std::fs::write(&at, &ours).unwrap();
+        let policy = std::fs::read_to_string(dir.as_path().join(POLICY_PATH)).unwrap();
+        let dropped = policy.replacen("toolchain = [\"devenv\", \"print-dev-env\"]\n", "", 1);
+        assert_ne!(dropped, policy);
+        std::fs::write(dir.as_path().join(POLICY_PATH), &dropped).unwrap();
+        let (code, said) = init_actions(&f, dir.as_path(), false);
+        assert_eq!(code, FAILED, "{said}");
+        assert!(said.contains("sluice.yml: left as it is; line "), "{said}");
+        assert_eq!(std::fs::read_to_string(&at).unwrap(), ours, "left");
+        let (code, said) = init_actions(&f, dir.as_path(), true);
+        assert_eq!(code, 0, "{said}");
+        assert!(
+            said.contains("sluice.yml: written, with the repository's own steps"),
+            "{said}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&at).unwrap(),
+            with_own_steps(OWN_STEPS)
+        );
+    });
+}
+
 /// `sluice.yml` as this sluice writes it for `linux-x64` on
 /// `ubuntu-24.04`, with `lines` between its run job's `# sluice:` lines.
 fn with_own_steps(lines: &str) -> String {
