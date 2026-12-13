@@ -84,7 +84,7 @@ ssh = ".config/sluice.boxes"   # one line per host's key
 
 [branches.main]
 remote = "origin"
-required = ["#check-fast", "#check-tools"]
+require = ["#check-fast", "#check-tools"]
 trust = ["box"]                # the signers whose runs count on main
 
 [branches.main.pull_requests]
@@ -93,7 +93,7 @@ checks = ["qa/approved"]     # checks other systems post, by name
 log_lines = 40               # post the end of a failed test's output
 ```
 
-`required` is what sluice tests. `reviews` and `checks` are what a pull
+`require` is what sluice tests. `reviews` and `checks` are what a pull
 request needs before sluice takes it. A name in `checks` is the name
 GitHub shows for the check on the pull request, whoever posts it: your
 CI, a deployment, a QA tool. sluice refuses one that names its own

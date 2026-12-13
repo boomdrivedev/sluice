@@ -428,7 +428,7 @@ impl OnGitHub {
             "",
             "",
             "1h",
-            "\n[branches.\"bolt/*\"]\nrequired = [\"#gate\"]\ntrust = [\"a\", \"b\"]\n\
+            "\n[branches.\"bolt/*\"]\nrequire = [\"#gate\"]\ntrust = [\"a\", \"b\"]\n\
              remote = \"origin\"\n",
         );
         g.f.world.set_branch("bolt/x", &g.f.world.tip("main"));
@@ -444,7 +444,7 @@ impl OnGitHub {
         OnGitHub::requiring(kit, "\"#gate\"", conditions, lines, timeout, extra)
     }
 
-    /// [`OnGitHub::built`], `main` requiring `required`, its list's items.
+    /// [`OnGitHub::built`], `main` requiring `required`, the items of its `require`.
     fn requiring(
         kit: &Kit,
         required: &str,
@@ -459,7 +459,7 @@ impl OnGitHub {
                 "[tests]\nrunner = \"fake\"\n\n\
              [signers.a]\nssh = \"a ssh-ed25519 AAAA\"\n\n\
              [signers.b]\nssh = \"b ssh-ed25519 BBBB\"\n\n\
-             [branches.main]\nrequired = [{required}]\ntrust = [\"a\", \"b\"]\n\
+             [branches.main]\nrequire = [{required}]\ntrust = [\"a\", \"b\"]\n\
              remote = \"origin\"\ntimeout = \"{timeout}\"\n{lines}\n\
              [branches.main.pull_requests]\n{conditions}\n{extra}"
             ),
@@ -475,7 +475,7 @@ impl OnGitHub {
             kit,
             &format!(
                 "[tests]\nrunner = \"fake\"\n\n\
-             [branches.main]\nrequired = [\"#gate\"]\nremote = \"origin\"\ntimeout = \"1h\"\n\n\
+             [branches.main]\nrequire = [\"#gate\"]\nremote = \"origin\"\ntimeout = \"1h\"\n\n\
              [branches.main.pull_requests]\n{extra}"
             ),
         )
@@ -5438,7 +5438,7 @@ fn a_repositorys_branches_share_one_list_each_interval() {
             "",
             "",
             "1h",
-            "\n[branches.\"bolt/*\"]\nrequired = [\"#gate\"]\ntrust = [\"a\", \"b\"]\n\
+            "\n[branches.\"bolt/*\"]\nrequire = [\"#gate\"]\ntrust = [\"a\", \"b\"]\n\
              remote = \"origin\"\n\n[branches.\"bolt/*\".pull_requests]\n",
         );
         g.discovery(HOUR);
@@ -6127,7 +6127,7 @@ fn submit_refuses_a_gate_requiring_a_task_kept_out_of_ci() {
         let line = 1 + String::from_utf8(policy)
             .unwrap()
             .lines()
-            .position(|l| l.starts_with("required = "))
+            .position(|l| l.starts_with("require = "))
             .expect("main's required checks");
         let (code, said) = g.submit(&w, &["--no-wait"]);
         assert_eq!(code, 2, "{said}");
@@ -6222,7 +6222,7 @@ fn a_submit_by_name_names_its_pull_requests_wait() {
             "reviews = 1",
             "",
             "1h",
-            "\n[branches.\"bolt/*\"]\nrequired = [\"#gate\"]\ntrust = [\"a\", \"b\"]\n\
+            "\n[branches.\"bolt/*\"]\nrequire = [\"#gate\"]\ntrust = [\"a\", \"b\"]\n\
              remote = \"origin\"\n",
         );
         g.f.sluice().as_peer(peer("a")).step("main").unwrap();
@@ -6394,7 +6394,7 @@ fn pull_requests_need_records_on_the_remote() {
 fn a_refused_main_leaves_a_bolt_landing() {
     support::in_kit(|kit| {
         let g = OnGitHub::unkept(&kit,
-            "\n[branches.\"bolt/*\"]\nrequired = [\"#gate\"]\nremote = \"origin\"\ntimeout = \"1h\"\n",
+            "\n[branches.\"bolt/*\"]\nrequire = [\"#gate\"]\nremote = \"origin\"\ntimeout = \"1h\"\n",
         );
         g.f.world.set_branch("bolt/x", &g.f.world.tip("main"));
         g.f.world.on_remote("bolt/x");

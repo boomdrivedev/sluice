@@ -4958,7 +4958,7 @@ mod tests {
             .map(|s| s.id)
             .collect();
         sluice_core::Status {
-            chain: sluice_core::order::chain(subs, &landed, &[], true).chain,
+            chain: sluice_core::order::chain(subs, &landed, &[], true, &Default::default()).chain,
             submissions: subs.to_vec(),
             ..Default::default()
         }

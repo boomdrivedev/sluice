@@ -20,7 +20,7 @@ use sluice_seams::Outcome;
 
 const BRANCH: &str = "bolt/concurrent-units";
 
-const POLICY: &str = "[branches.\"bolt/*\"]\nrequired = [\"#gate\"]\nparallel = 4\n";
+const POLICY: &str = "[branches.\"bolt/*\"]\nrequire = [\"#gate\"]\nparallel = 4\n";
 
 /// A pause that goes on `rounds` times, then stops.
 struct Rounds {

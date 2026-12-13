@@ -6,6 +6,7 @@
 //! (`each-seam-is-bound-by-naming-one-profile`), names no tool, and holds
 //! nothing between steps outside the records.
 
+pub mod approvals;
 pub mod branches;
 pub mod deliveries;
 pub mod equip;
@@ -34,7 +35,9 @@ pub mod verdict_view;
 
 use anyhow::{anyhow, bail, Context, Result};
 use chrono::{DateTime, SecondsFormat, Utc};
-use sluice_seams::{Branch, Checkout, Deliveries, Driver, ReadRefused, Rev, State, Tests, Written};
+use sluice_seams::{
+    Approvals, Branch, Checkout, Deliveries, Driver, ReadRefused, Rev, State, Tests, Written,
+};
 
 use crate::line::Line;
 use crate::policy::{Policy, Rules, POLICY_PATH};
@@ -43,9 +46,9 @@ use crate::refused::Refusal;
 
 pub use notice::notice;
 pub use ops::{
-    Accepted, AmendRefusal, CopyDiffers, CopyHow, Forecast, Forecasted, GroupRequest, KeptOut,
-    Lookup, Refused, Requester, Several, Status, SubmitHead, SubmitRefusal, SubmitRequest,
-    SubmittedHead, Unread, WithdrawRefusal, Withdrew,
+    Accepted, AmendRefusal, AwaitingApproval, CopyDiffers, CopyHow, Forecast, Forecasted,
+    GroupRequest, KeptOut, Lookup, Refused, Requester, Several, Status, SubmitHead, SubmitRefusal,
+    SubmitRequest, SubmittedHead, Unread, WithdrawRefusal, Withdrew,
 };
 pub use owed::{
     Collect, ConfirmAs, Confirmation, Confirmations, DeliveryView, OutcomesRead, Owed, OwedOutcome,
@@ -90,9 +93,11 @@ impl Clock for SystemClock {
 }
 
 /// The five seams, each bound by one profile
-/// (`each-seam-is-bound-by-naming-one-profile`), and the deliveries of the
+/// (`each-seam-is-bound-by-naming-one-profile`), the deliveries of the
 /// stores the host keeps, where each outcome is an event of its drive's
-/// store (`sluices-outcomes-are-events-of-its-store`).
+/// store (`sluices-outcomes-are-events-of-its-store`), and the approvals it
+/// reads of them, which a manual branch's gate counts
+/// (`an-approval-lets-through-only-the-artifact-it-names@65f106971a42`).
 #[derive(Clone, Copy)]
 pub struct Seams<'a> {
     pub checkout: &'a dyn Checkout,
@@ -101,6 +106,7 @@ pub struct Seams<'a> {
     pub driver: &'a dyn Driver,
     pub state: &'a dyn State,
     pub deliveries: &'a dyn Deliveries,
+    pub approvals: &'a dyn Approvals,
 }
 
 /// What a forecast read as the host holds the repository could not form
@@ -1114,6 +1120,7 @@ mod tests {
             driver: &f.driver,
             state: &f.state,
             deliveries: &f.deliveries,
+            approvals: &f.approvals,
         }
     }
 
@@ -1253,6 +1260,7 @@ mod intake_refusals {
             driver: &f.driver,
             state: &f.state,
             deliveries: &f.deliveries,
+            approvals: &f.approvals,
         };
         let s = Sluice::new(seams, &Noon);
         let listed = cause("main's pull requests", "GitHub said 401 Bad credentials");

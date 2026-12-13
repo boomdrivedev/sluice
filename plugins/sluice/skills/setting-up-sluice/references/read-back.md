@@ -2,14 +2,16 @@
 
 Say what `.config/sluice.toml` does in plain words, the same way every time:
 after writing or changing it, before it is committed, and whenever the user
-asks what their policy does. Read back only the checks: what each branch
-pattern matches, what must pass there, and what a pull request into it
-waits for. `parallel`, `batch`, `trust` and the rest were explained when
-they were chosen.
+asks what their policy does. Read back only the gate: what each branch
+pattern matches, what must pass there, whether its work waits for an
+approval, and what a pull request into it waits for. `parallel`, `batch`,
+`trust` and the rest were explained when they were chosen.
 
 What sluice does with each key is the configuration reference's:
 [`[tests]`](https://agentplot.github.io/sluice/reference/configuration/#tests-how-tests-run)
-and [`required`](https://agentplot.github.io/sluice/reference/configuration/#required).
+[`require`](https://agentplot.github.io/sluice/reference/configuration/#require),
+[`policy`](https://agentplot.github.io/sluice/reference/configuration/#policy)
+and [`approvers`](https://agentplot.github.io/sluice/reference/configuration/#approvers).
 This page says only how to put it.
 
 ## The order
@@ -17,8 +19,10 @@ This page says only how to put it.
 1. One sentence on `[tests]`.
 2. One block per `[branches."<pattern>"]` table, in the order the file lists
    them. A block whose branch runs no check leads with the warning (below),
-   and one whose branch has a `pull_requests` table ends with what a pull
-   request into it waits for (below).
+   a manual branch's says it waits for an approval (below), and one whose
+   branch has a `pull_requests` table ends with what a pull request into it
+   waits for (below). A table that spells its checks `required` gets the
+   old word's line (below).
 3. The moon notice, when any branch's checks are moon tasks.
 
 ```text
@@ -31,6 +35,8 @@ dev/*  every branch whose name starts dev/, with no further / (dev/login)
 main
   must pass: the moon tasks tagged check-fast and e2e (web:lint, web:test,
   api:test, web:e2e)
+  waits for an approval: each submission to main waits, untested, for an
+  approval of its head by member-7f3a, then is tested and lands
   a pull request into main waits until it is out of draft, has one
   approving review and the check qa/approved passes; then sluice tests it
   with what is ahead of it and lands it
@@ -69,7 +75,7 @@ Always say it, since nothing in `[tests]` chooses what runs on a branch:
 ## The checks
 
 Under `runner = "moon"`, the line `must pass:` lists the branch's
-`required`:
+`require`:
 
 - `#tag` is "the moon tasks tagged `tag`", then in parentheses the tasks
   moon lists with that tag: up to eight, then "and N more". Several tags
@@ -87,9 +93,42 @@ could not be listed, beside the moon notice.
 
 Under `runner = "command"`, one sentence covers every branch, in place of
 each block's `must pass:` line: "`<command>` runs in full on every
-submission to each of these branches." A `required` there gets its own
+submission to each of these branches." A `require` there gets its own
 line on its branch: "`#test` is a moon target, which the command runner
 never reads: only `<command>` runs."
+
+## Approvals
+
+When the branch's table writes `policy = "manual"`, follow its `must
+pass:` line with one line, the branch's pattern in place of `main`:
+
+```text
+  waits for an approval: each submission to main waits, untested, for an
+  approval of its head by member-7f3a, then is tested and lands
+```
+
+Name each of `approvers` by its member ID, joined as "member-7f3a or
+member-91c2". With no `approvers`, or `approvers = []`, say "by any member
+of the drive". A new head waits for its own approval, so a submission
+whose work changes waits again: say so when the user asks.
+
+Say nothing of approvals for `policy = "auto"` or no `policy`, even where
+the table names `approvers`: the branch's work lands once its checks pass.
+
+## The old word `required`
+
+`required` is the gate's old word for `require`. When a branch's table
+writes `required`, end its block with this line, the branch's pattern in
+place of `main`:
+
+```text
+  spells its checks required, the gate's old word: sluice reads it as
+  require and warns of it in sluice status. Rename it to require?
+```
+
+Offer the rename before the policy is committed, and rename the key only
+on the user's word. A table that writes both `require` and `required` is
+refused: say so, and ask which list the branch keeps.
 
 ## Pull requests
 
@@ -118,7 +157,7 @@ from a worktree.
 
 Under `runner = "moon"`, no test runs on a branch when:
 
-- it has no `required`, or `required = []`;
+- it has no `require`, or `require = []`;
 - every tag it requires is one no task carries (`moon query tasks --tags
   <tag>` lists none), and it requires no `project:task`.
 
@@ -141,7 +180,7 @@ on main."
 
 Then stop, and commit nothing until the user answers:
 
-- They name a check: add it to the branch's `required`, and read the
+- They name a check: add it to the branch's `require`, and read the
   policy back again.
 - They say it is meant: write this comment on the branch's table header,
   and commit.

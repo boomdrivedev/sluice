@@ -764,7 +764,7 @@ fn s42_a_replay_no_trusted_signer_proved_runs_again() {
     let p = policy(false, "fail", 4).replace(
         "trust = [\"open\", \"sandbox\", \"container\"]\n",
         "trust = [\"box\"]\nremote = \"origin\"\n",
-    ) + "\n[branches.\"bolt/y\"]\nrequired = [\"#gate\"]\nremote = \"origin\"\ntrust = [\"sessions\"]\n\
+    ) + "\n[branches.\"bolt/y\"]\nrequire = [\"#gate\"]\nremote = \"origin\"\ntrust = [\"sessions\"]\n\
          \n[signers.box]\nssh = \"box ssh-ed25519 AAAA\"\n\
          \n[signers.sessions]\nssh = \"s ssh-ed25519 BBBB\"\n";
     let h = Harness::new(&p);
@@ -1223,7 +1223,7 @@ fn s18_a_signer_the_gate_does_not_trust_settles_nothing() {
     let p = policy(false, "fail", 4).replace(
         "trust = [\"open\", \"sandbox\", \"container\"]\n",
         "trust = [\"box\"]\nremote = \"origin\"\nconfined = true\n",
-    ) + "\n[branches.\"bolt/y\"]\nrequired = [\"#gate\"]\nremote = \"origin\"\ntrust = [\"sessions\"]\n\
+    ) + "\n[branches.\"bolt/y\"]\nrequire = [\"#gate\"]\nremote = \"origin\"\ntrust = [\"sessions\"]\n\
          \n[signers.box]\nssh = \"box ssh-ed25519 AAAA\"\nconfined = true\n\
          \n[signers.sessions]\nssh = \"s ssh-ed25519 BBBB\"\nconfined = false\n";
     let h = Harness::new(&p);

@@ -7,7 +7,7 @@ runner = "moon" # run only the required tasks a change affects
 # ~/.config/sluice/config.toml, never from this file.
 
 [branches.main]
-required = ["#test"]                 # every task tagged `test` in moon.yml
-parallel = 2                         # combinations under test at once
+require = ["#test"]         # every task tagged `test` in moon.yml
+parallel = 2                # combinations under test at once
 timeout = "15m"
-trust = ["open", "sandbox", "cache"] # moon's replays count
+trust = ["open", "sandbox"] # a replay counts through their passes

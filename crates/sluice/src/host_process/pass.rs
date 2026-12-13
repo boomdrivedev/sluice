@@ -524,7 +524,7 @@ mod tests {
     use sluice_seams::{Checkout, RunKind, Tests};
 
     const POLICY: &str = "[tests]\nrunner = \"fake\"\n\n[checkout]\n\n\
-                          [branches.main]\nrequired = [\"#gate\"]\n\n\
+                          [branches.main]\nrequire = [\"#gate\"]\n\n\
                           [preview]\ncommand = \"make preview\"\n";
 
     /// The release apart from the passes records up a preview whose command

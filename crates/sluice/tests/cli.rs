@@ -64,7 +64,7 @@ const BRANCH: &str = "bolt/concurrent-units";
 /// naming no signer.
 const HOME: &str = "its queue is in this host's own files";
 
-const POLICY: &str = "[branches.\"bolt/*\"]\nrequired = [\"#gate\"]\nparallel = 4\ntrust = [\"open\", \"sandbox\", \"container\"]\n";
+const POLICY: &str = "[branches.\"bolt/*\"]\nrequire = [\"#gate\"]\nparallel = 4\ntrust = [\"open\", \"sandbox\", \"container\"]\n";
 
 struct Rounds(Cell<usize>);
 
@@ -523,8 +523,8 @@ fn a_failure_names_its_system() {
                     "[systems]\nlinux-x64 = {{ os = \"linux\", arch = \"x86_64\" }}\n\n{}\
                      systems = [\"linux-x64\"]\n",
                     POLICY.replace(
-                        "required = [\"#gate\"]",
-                        "required = [\"tests:t-batch-cards\"]"
+                        "require = [\"#gate\"]",
+                        "require = [\"tests:t-batch-cards\"]"
                     )
                 ),
             ),
@@ -2535,10 +2535,10 @@ fn overview_orders_branches_as_the_policy_names_them() {
         "main",
         &[(
             ".config/sluice.toml",
-            "[branches.release]\nrequired = []\n[branches.\"bolt/*\"]\nrequired = []\n",
+            "[branches.release]\nrequire = []\n[branches.\"bolt/*\"]\nrequire = []\n",
         )],
     );
-    let theirs = "[branches.\"bolt/*\"]\nrequired = []\n[branches.release]\nrequired = []\n";
+    let theirs = "[branches.\"bolt/*\"]\nrequire = []\n[branches.release]\nrequire = []\n";
     for b in ["bolt/b", "release", "bolt/a"] {
         f.world.init(b, &[(".config/sluice.toml", theirs)]);
         let head = f.world.work(&f.world.tip(b), &[("work", Some(b))]);
@@ -2579,11 +2579,11 @@ fn overview_orders_branches_by_the_revision_this_host_holds() {
         "main",
         &[(
             POLICY_PATH,
-            "[branches.main]\nrequired = []\n[branches.release]\nrequired = []\n\
-             [branches.\"bolt/*\"]\nrequired = []\n",
+            "[branches.main]\nrequire = []\n[branches.release]\nrequire = []\n\
+             [branches.\"bolt/*\"]\nrequire = []\n",
         )],
     );
-    let theirs = "[branches.\"bolt/*\"]\nrequired = []\n[branches.release]\nrequired = []\n";
+    let theirs = "[branches.\"bolt/*\"]\nrequire = []\n[branches.release]\nrequire = []\n";
     for b in ["release", "bolt/a"] {
         f.world.init(b, &[(POLICY_PATH, theirs)]);
     }
@@ -2613,8 +2613,8 @@ fn overview_orders_branches_by_the_revision_this_host_holds() {
         &[(
             POLICY_PATH,
             Some(
-                "[branches.main]\nrequired = []\n[branches.\"bolt/*\"]\nrequired = []\n\
-                 [branches.release]\nrequired = []\n",
+                "[branches.main]\nrequire = []\n[branches.\"bolt/*\"]\nrequire = []\n\
+                 [branches.release]\nrequire = []\n",
             ),
         )],
     );
@@ -2653,7 +2653,7 @@ fn overview_shows_a_branch_whose_policy_is_refused_and_every_other() {
     // A bolt with records, which last saw a revision whose policy the
     // core has since come to refuse.
     let stale = "bolt/stale";
-    let policy = "[branches.\"bolt/*\"]\nrequired = []\n";
+    let policy = "[branches.\"bolt/*\"]\nrequire = []\n";
     f.world.init(stale, &[(".config/sluice.toml", policy)]);
     let head = f.world.work(&f.world.tip(stale), &[("work", Some("w"))]);
     f.world.session("w/stale", "agent", &head);
@@ -3897,7 +3897,7 @@ fn step_on_a_host_that_does_not_run_the_queue_says_elsewhere() {
         "main",
         &[(
             POLICY_PATH,
-            "[tests]\nrunner = \"fake\"\n\n[branches.main]\nrequired = []\n\
+            "[tests]\nrunner = \"fake\"\n\n[branches.main]\nrequire = []\n\
              trust = [\"box\"]\nremote = \"origin\"\n\
              \n[signers.box]\nssh = \"box ssh-ed25519 AAAA\"\n",
         )],
@@ -4566,7 +4566,7 @@ fn a_finished_check_says_whether_it_is_reused() {
         &[
             (
                 ".config/sluice.toml",
-                "[branches.\"bolt/*\"]\nrequired = [\"#gate\"]\ntrust = [\"confined\"]\n",
+                "[branches.\"bolt/*\"]\nrequire = [\"#gate\"]\ntrust = [\"confined\"]\n",
             ),
             ("plugin/lib/plan.py", "plan"),
         ],
@@ -4913,8 +4913,8 @@ const FAILED_DEP: &str = "api:integration";
 fn failed_by_its_dependency() -> Fakes {
     let f = Fakes::new();
     let policy = POLICY.replace(
-        "required = [\"#gate\"]",
-        &format!("required = [\"{FAILED_CHECK}\"]"),
+        "require = [\"#gate\"]",
+        &format!("require = [\"{FAILED_CHECK}\"]"),
     );
     f.world.init(
         BRANCH,
@@ -5059,7 +5059,7 @@ fn wait_says_why_a_pass_is_not_signed_and_what_to_do() {
         &[
             (
                 POLICY_PATH,
-                "[tests]\nrunner = \"fake\"\n\n[branches.\"bolt/*\"]\nrequired = [\"#gate\"]\n\
+                "[tests]\nrunner = \"fake\"\n\n[branches.\"bolt/*\"]\nrequire = [\"#gate\"]\n\
                  trust = [\"box\"]\nremote = \"origin\"\n\
                  \n[signers.box]\nssh = \"box ssh-ed25519 AAAA\"\n",
             ),
@@ -8699,7 +8699,7 @@ fn submit_from_a_bolt_says_how_its_copy_stands() {
         "main",
         &[(
             ".config/sluice.toml",
-            "[branches.main]\nrequired = [\"#gate\"]\nremote = \"origin\"\n",
+            "[branches.main]\nrequire = [\"#gate\"]\nremote = \"origin\"\n",
         )],
     );
     let made = f.world.tip(BRANCH);
@@ -8784,7 +8784,7 @@ fn a_waiting_submit_from_a_bolt_carries_its_copy_under_json() {
         "main",
         &[(
             ".config/sluice.toml",
-            "[branches.main]\nrequired = [\"#gate\"]\nremote = \"origin\"\n",
+            "[branches.main]\nrequire = [\"#gate\"]\nremote = \"origin\"\n",
         )],
     );
     let made = f.world.tip(BRANCH);
@@ -8891,7 +8891,7 @@ fn status_sends_the_remotes_revision_from_a_bolt() {
         "main",
         &[(
             ".config/sluice.toml",
-            "[branches.main]\nrequired = [\"#gate\"]\nremote = \"origin\"\n",
+            "[branches.main]\nrequire = [\"#gate\"]\nremote = \"origin\"\n",
         )],
     );
     let made = f.world.tip(BRANCH);
@@ -10378,7 +10378,7 @@ fn a_run_handed_over_keeps_following_and_counts_its_passes() {
 /// hosts are not, taken by the `forge` pool on GitHub Actions; `a/` holds
 /// `a:test`, tagged `gate`.
 const POOLED: &str = "[tests]\nrunner = \"fake\"\n\n[checkout]\n\n\
-    [branches.main]\nrequired = [\"#gate\"]\nparallel = 4\ntimeout = \"20m\"\n\
+    [branches.main]\nrequire = [\"#gate\"]\nparallel = 4\ntimeout = \"20m\"\n\
     trust = [\"box\", \"forge\"]\nremote = \"origin\"\nsystems = [\"macos-arm64\"]\n\
     \n[signers.box]\nssh = \"box ssh-ed25519 AAAA\"\n\
     \n[signers.forge]\ngithub = { workflow = \".github/workflows/sluice.yml\", ref = \"refs/heads/main\" }\n\
@@ -10824,7 +10824,7 @@ fn job_release_with_nothing_kept_releases_nothing() {
 fn on_codebuild(public: &str) -> String {
     format!(
         "[tests]\nrunner = \"fake\"\n\n[checkout]\n\n\
-         [branches.main]\nrequired = [\"#gate\"]\nparallel = 4\ntimeout = \"20m\"\n\
+         [branches.main]\nrequire = [\"#gate\"]\nparallel = 4\ntimeout = \"20m\"\n\
          trust = [\"box\", \"codebuild\"]\nremote = \"origin\"\nsystems = [\"linux-x64\"]\n\
          \n[signers.box]\nssh = \"box ssh-ed25519 AAAA\"\n\
          \n[signers.codebuild]\nkms = {{ key = \"{key}\", public = \"{public}\" }}\nsystems = [\"linux-x64\"]\n\
@@ -11452,7 +11452,7 @@ fn init_actions(f: &Fakes, dir: &std::path::Path, force: bool) -> (i32, String) 
 }
 
 const INIT_POLICY: &str = "[tests]\nrunner = \"moon\"\n\n# The queue's gate.\n\
-    [branches.main]\nrequired = [\"#gate\"]\nremote = \"origin\"\n";
+    [branches.main]\nrequire = [\"#gate\"]\nremote = \"origin\"\n";
 
 /// `sluice init actions` sets the pool up: it writes both workflows and
 /// the policy's pool and signer, says what to set on GitHub, and run again
@@ -12106,7 +12106,7 @@ fn init_codebuild_from_a_stack_appends_the_pool() {
 fn fleet_policy(public: &str, rules: &str) -> String {
     format!(
         "[tests]\nrunner = \"fake\"\n\n[checkout]\n\n\
-         [branches.main]\nrequired = [\"#gate\"]\n{rules}timeout = \"45m\"\n\
+         [branches.main]\nrequire = [\"#gate\"]\n{rules}timeout = \"45m\"\n\
          trust = [\"box\", \"codebuild\"]\nremote = \"origin\"\nsystems = [\"linux-x64\"]\n\
          \n[signers.box]\nssh = \"box ssh-ed25519 AAAA\"\nsystems = []\n\
          \n[signers.codebuild]\nkms = {{ key = \"{key}\", public = \"{public}\" }}\nsystems = [\"linux-x64\"]\n\
@@ -12460,8 +12460,8 @@ fn bolts(remote: bool) -> Fakes {
         &[(
             ".config/sluice.toml",
             &format!(
-                "[branches.main]\nrequired = [\"#gate\"]\n{on}\n\
-                 [branches.\"bolt/*\"]\nrequired = [\"#gate\"]\n{on}"
+                "[branches.main]\nrequire = [\"#gate\"]\n{on}\n\
+                 [branches.\"bolt/*\"]\nrequire = [\"#gate\"]\n{on}"
             ),
         )],
     );

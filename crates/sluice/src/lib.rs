@@ -7870,6 +7870,14 @@ fn write_status(
     for failure in &status.start_failures {
         writeln!(out, "{}", words::start_failed(&status.branch, failure))?;
     }
+    // A manual branch's waits for an approval, and approvals it could not
+    // read (design.md D6).
+    if let Some(why) = &status.approvals_unread {
+        writeln!(out, "{}", words::approvals_unread(why))?;
+    }
+    for wait in &status.awaiting_approval {
+        writeln!(out, "{}", words::awaiting_approval(wait))?;
+    }
     // The landing the forge refused, held.
     if let Some((ids, refused)) = &status.landing_refused {
         writeln!(
@@ -8094,6 +8102,15 @@ fn status_json(
     // This host's standing refusal of the intake.
     if let Some(refused) = &status.intake_refused {
         json["intake_refused"] = serde_json::json!(refused);
+    }
+    // A manual branch's waits for an approval, and the words of a read of
+    // its approvals that failed; an auto branch's status says nothing of
+    // approvals (design.md D6).
+    if !status.awaiting_approval.is_empty() {
+        json["awaiting_approval"] = serde_json::json!(status.awaiting_approval);
+    }
+    if let Some(why) = &status.approvals_unread {
+        json["approvals_unread"] = serde_json::json!(why);
     }
     Ok(json)
 }

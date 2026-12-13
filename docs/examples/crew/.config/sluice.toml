@@ -9,7 +9,7 @@ runner = "moon"        # "moon": run moon tasks, only those the change affects, 
 
 [branches."bolt/*"]
 # Rules for submissions into any bolt branch.
-required = ["#suite"]  # moon targets that must pass to land here (`#suite`: every task tagged suite)
+require = ["#suite"]   # moon targets that must pass to land here (`#suite`: every task tagged suite)
 parallel = 4           # test up to 4 queued submissions at the same time
 batch = false          # false: test every submission's combination
                        # true: test only the longest combination; if it fails, test the shorter
@@ -18,6 +18,6 @@ flaky = "fail"         # a test that both passed and failed on identical code co
 timeout = "20m"        # how long one combination's tests may run
 
 [branches.main]
-required = ["#suite"]  # main can demand more than a bolt, e.g. ["#suite", "#live"] once a slow tag exists
+require = ["#suite"]   # main can demand more than a bolt, e.g. ["#suite", "#live"] once a slow tag exists
 parallel = 2
 batch = true

@@ -285,7 +285,7 @@ impl Sluice<'_> {
         let mut tests = plan.policy.tests.clone();
         let (required, since, beyond) = match work {
             SessionWork::Checks { since, beyond } => {
-                (plan.rules.required.clone(), since.clone(), beyond.clone())
+                (plan.rules.require.clone(), since.clone(), beyond.clone())
             }
             SessionWork::Command(_) => {
                 // A not-run exit says a check could not run here; a
@@ -934,6 +934,7 @@ mod tests {
             driver: &f.driver,
             state: &f.state,
             deliveries: &f.deliveries,
+            approvals: &f.approvals,
         };
         let freed = Sluice::new(seams, &Noon).release_abandoned().unwrap();
         let freed: Vec<_> = freed
@@ -956,7 +957,7 @@ mod tests {
     fn a_round_that_releases_apart_leaves_a_gone_place_to_the_release() {
         let f = Fakes::new();
         let policy = "[tests]\nrunner = \"fake\"\n\n[branches.main]\n\
-                      required = [\"#gate\"]\ntimeout = \"20m\"\n";
+                      require = [\"#gate\"]\ntimeout = \"20m\"\n";
         let rev = f.world.init("main", &[(POLICY_PATH, policy), ("lib", "1")]);
         f.world.session("/w/a", "agent-a", &rev);
         f.checkout
@@ -970,6 +971,7 @@ mod tests {
             driver: &f.driver,
             state: &f.state,
             deliveries: &f.deliveries,
+            approvals: &f.approvals,
         };
         let s = Sluice::new(seams, &Noon).releasing_apart();
         let round = s.round("main").unwrap();
@@ -1015,7 +1017,7 @@ mod tests {
             let f = Fakes::new();
             let policy = format!(
                 "[tests]\nrunner = \"fake\"\n\n[branches.\"bolt/*\"]\n\
-                 required = [\"#gate\"]\nflaky = \"{flaky}\"\ntimeout = \"20m\"\n"
+                 require = [\"#gate\"]\nflaky = \"{flaky}\"\ntimeout = \"20m\"\n"
             );
             let base = f
                 .world
@@ -1030,6 +1032,7 @@ mod tests {
                 driver: &f.driver,
                 state: &f.state,
                 deliveries: &f.deliveries,
+                approvals: &f.approvals,
             };
             let s = Sluice::new(seams, &Noon);
             // A fail, then a pass, of one key, both recorded.
