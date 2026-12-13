@@ -5345,6 +5345,47 @@ fn release_falls_back_to_the_last_runs_command_and_says_so() {
     );
 }
 
+/// `sluice-host-alone-fetches-and-only-when-an-act-asks@34b95f7bcec1`,
+/// item 2: a release reads the release command at the branch's revision
+/// as this host last fetched it, and fetches nothing, though the remote
+/// has moved on to another: `sluice exec --release` of the worktree's own
+/// place, then `sluice release` of the worktree once sluice holds nothing
+/// for it, by the default branch's policy.
+#[test]
+fn a_release_reads_the_release_command_as_last_fetched() {
+    let policy = |release: &str| {
+        format!("[tests]\nrelease = \"{release}\"\n\n[branches.main]\nrequired = [\"#gate\"]\n")
+    };
+    let f = Fakes::new();
+    let r1 = f.world.init(
+        "main",
+        &[
+            (".config/sluice.toml", &policy("sh one.sh")),
+            ("plugin/lib/plan.py", "plan"),
+        ],
+    );
+    f.world.task("plugin:test", "plugin/");
+    f.world.on_remote("main");
+    let head = f.world.work(&r1, &[("plugin/lib/plan.py", Some("p2"))]);
+    f.world.session("unit/a", "agent-a", &head);
+    f.world.hand_commit(
+        "main",
+        &[(".config/sluice.toml", Some(&policy("sh two.sh")))],
+    );
+    let fetches = f.world.fetches();
+    let one = ("session/unit/a".to_string(), Some("sh one.sh".to_string()));
+
+    let (code, out) = exec(&f, &["main", "--worktree", "unit/a", "--release"]);
+    assert_eq!(code, LANDED, "{out}");
+    assert_eq!(f.world.session_releases(), std::slice::from_ref(&one));
+    assert!(f.world.adopted_places().is_empty());
+
+    let (code, out) = release(&f, &["--worktree", "unit/a"]);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(f.world.session_releases(), [one.clone(), one]);
+    assert_eq!(f.world.fetches(), fetches, "nothing is fetched");
+}
+
 /// A release of a worktree sluice holds nothing for that fails exits 1
 /// with its words and says that sluice holds nothing for it, so `sluice
 /// release` runs its release command again.
