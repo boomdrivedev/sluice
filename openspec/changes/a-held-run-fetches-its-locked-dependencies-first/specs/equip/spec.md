@@ -18,13 +18,17 @@ SHALL run (`every-working-copy-is-equipped-by-one-sequence`).
 - **THEN** `sluice equip main` runs the toolchain, `proto install
   --config-mode upwards`, `moon --version` and `moon setup` in that
   order, each passes, and the command exits 0
-  (`equip_runs_the_sequence_in_order` in `crates/sluice/tests/checks.rs`)
+  (`sluice_equip_equips_a_worktree_in_sluice_host` in
+  `crates/sluice/tests/end_to_end/commands.rs`;
+  `equipping_runs_the_toolchain_then_the_runners_steps_each_to_its_stop`
+  in `crates/sluice/src/profiles/checks.rs`)
 
 #### Scenario: Nothing pinned
 
 - **WHEN** the worktree holds no `.prototools`
 - **THEN** no `proto install` step is run or named, and `moon --version`
-  follows the toolchain (`equip_installs_only_what_is_pinned`)
+  follows the toolchain (`a_working_copy_that_pins_nothing_installs_nothing`
+  in `crates/sluice/src/profiles/checks.rs`)
 
 #### Scenario: The command runner
 
@@ -32,7 +36,8 @@ SHALL run (`every-working-copy-is-equipped-by-one-sequence`).
   and lets its runs reach the network
 - **THEN** the toolchain is the one step; with no toolchain there is no
   step, `sluice equip` says there is nothing to equip, and exits 0
-  (`equip_under_the_command_runner_runs_the_toolchain_alone`)
+  (`the_command_runner_is_equipped_by_its_toolchain_alone` in
+  `crates/sluice/src/profiles/checks.rs`)
 
 #### Scenario: A run held from the network
 

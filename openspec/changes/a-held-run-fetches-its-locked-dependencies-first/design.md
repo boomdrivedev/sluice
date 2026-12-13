@@ -158,6 +158,19 @@ answers `cargo fetch` and each test scripts the exits it needs. The
 the end-to-end `sluice equip` test a sibling with a stand-in `cargo` that
 logs its calls. No test reaches a registry or the host's cargo home.
 
+### The fence reads cargo's fetch as cargo's
+
+`root:fence` fails where a file it does not list runs git's `fetch`
+(`a-host-fetches-only-for-an-act-even-under-load@19964faff924`), and its
+rules read a string that is exactly `fetch` in an argument list as git's
+call. The step's argument lists, `["cargo", "fetch", ...]`, run no git.
+Each rule that reads an argument list, in
+`.config/ast-grep/rules/git-remote-calls.yml`, leaves out a `fetch`,
+`ls-remote` or `pull` that follows `cargo` as its list's first string;
+`checks.rs` is not added to the fence's list, since it calls no remote.
+A list that names `cargo` after another word, such as git's `-C cargo`,
+is still git's. Each rule has a case for each reading.
+
 ## Risks / Trade-offs
 
 - [A cold host's first held run downloads every platform's crates] → once
