@@ -237,7 +237,8 @@ fn worktree_line(
 /// (`a-subscription-follows-a-worktrees-head-branch-commits-ahead-and-remotes`):
 /// asked, it reads the worktree's line with gix and sends it, its
 /// repository, top, branch, head and remotes, with the commits it is ahead
-/// of each branch the overview lists once that is read; a folder in no
+/// of and behind each branch the overview lists once that is read, counted
+/// once as the follow starts; a folder in no
 /// repository gets one line with no repository, and one in a repository
 /// sluice does not serve one line with `set_up` false, which the host's
 /// index does not list; the subscription serves on.
@@ -269,6 +270,7 @@ fn a_followed_worktree_gets_its_line() {
         assert_eq!(line.branch.as_deref(), Some("unit/a"));
         assert_eq!(line.head, Some(d.repo.rev("unit/a")));
         assert_eq!(line.ahead.get("main"), Some(&1), "{line:?}");
+        assert_eq!(line.behind.get("main"), Some(&0), "{line:?}");
         assert!(line.set_up, "{line:?}");
         assert_eq!(
             line.remotes,
@@ -332,9 +334,10 @@ fn worktree_lines(
 /// `sluice host` reads a followed worktree's line again at each change and
 /// sends each change once
 /// (`a-subscription-follows-a-worktrees-head-branch-commits-ahead-and-remotes`):
-/// a commit in the worktree sends its new head and count ahead; a landing
-/// from another worktree that takes the worktree's commits onto `main`
-/// sends its count ahead of `main`, none; an event that changes nothing of
+/// a commit in the worktree sends its new head and count ahead, with none
+/// behind; a landing from another worktree that takes the worktree's
+/// commits onto `main` sends its count ahead of `main`, none, and behind
+/// it, the commits of `main` its head does not hold; an event that changes nothing of
 /// the line, a branch made, sends nothing.
 #[test]
 fn a_followed_worktree_gets_each_change_once() {
@@ -364,6 +367,7 @@ fn a_followed_worktree_gets_each_change_once() {
         let head = d.repo.rev("unit/a");
         let committed = worktree_line(&mut sub, |w| w.head.as_deref() == Some(head.as_str()));
         assert_eq!(committed.ahead.get("main"), Some(&2), "{committed:?}");
+        assert_eq!(committed.behind.get("main"), Some(&0), "{committed:?}");
         assert_ne!(committed, first);
         let again = worktree_lines(&mut sub, Duration::from_secs(2));
         assert!(again.is_empty(), "the commit's line came once: {again:#?}");
@@ -387,6 +391,12 @@ fn a_followed_worktree_gets_each_change_once() {
         lands(&d, &c, id);
         let landed = worktree_line(&mut sub, |w| w.ahead.get("main") == Some(&0));
         assert_eq!(landed.head.as_deref(), Some(head.as_str()));
+        let behind: u64 = d
+            .repo
+            .git(&["rev-list", "--count", &format!("{head}..main")])
+            .parse()
+            .unwrap();
+        assert_eq!(landed.behind.get("main"), Some(&behind), "{landed:?}");
         let again = worktree_lines(&mut sub, Duration::from_secs(2));
         assert!(again.is_empty(), "the landing's line came once: {again:#?}");
 

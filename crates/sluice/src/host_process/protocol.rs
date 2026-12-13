@@ -154,6 +154,11 @@ pub struct WorktreeLine {
     /// For each branch the repository's overview lists at a revision, how
     /// many commits of the head are not on that revision.
     pub ahead: std::collections::BTreeMap<String, u64>,
+    /// For each branch the repository's overview lists at a revision, how
+    /// many commits of that revision are not on the head. A line of an
+    /// older `sluice host` has none.
+    #[serde(default)]
+    pub behind: std::collections::BTreeMap<String, u64>,
     /// Each remote's address as it is configured, before any rewrite.
     pub remotes: std::collections::BTreeMap<String, String>,
     /// The words of the last read, where it failed: the line keeps what
