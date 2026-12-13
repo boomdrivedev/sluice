@@ -832,6 +832,129 @@ fn s42_a_replay_no_trusted_signer_proved_runs_again() {
     assert!(h.w().observed().len() > ran);
 }
 
+/// `bolt/x` on its remote, trusting the signer `sessions`, which may claim
+/// `macos-arm64` alone, the one system the policy names; this host, `s`,
+/// signs as `sessions`.
+fn sessions_on_macos() -> Harness {
+    let p = policy(false, "fail", 4).replace(
+        "trust = [\"open\", \"sandbox\", \"container\"]\n",
+        "trust = [\"sessions\"]\nremote = \"origin\"\n",
+    ) + "\n[signers.sessions]\nssh = \"s ssh-ed25519 BBBB\"\nsystems = [\"macos-arm64\"]\n\
+         \n[systems]\nmacos-arm64 = { os = \"macos\", arch = \"aarch64\" }\n";
+    let h = Harness::new(&p);
+    h.w().be_host("s");
+    h.w().signs_as("sessions");
+    h
+}
+
+/// satisfies: `a-replay-counts-only-through-a-trusted-pass-for-its-key`,
+/// `a-run-counts-only-through-a-signer-the-gate-trusts`: under a policy
+/// whose signer may claim `macos-arm64` alone, a pass that a worktree's
+/// run on a macOS host records proves the gate's replay of the same key on
+/// that host. Each result the host signs names `macos-arm64`, whether the
+/// worktree's run or the gate's run recorded it, and the combination lands
+/// with no follow-up run.
+#[test]
+fn a_pass_a_worktrees_run_signs_proves_the_gates_replay_on_its_system() {
+    let h = sessions_on_macos();
+    h.w().platform("macos", "aarch64");
+    let sessions = || as_signer(&h, "s", Some("sessions"));
+
+    // The agent's `sluice exec`: every check runs and passes, signed on
+    // the host's system.
+    h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+    h.session_run("unit/a");
+    let ran = h.results();
+    assert!(!ran.is_empty(), "the worktree's run recorded its passes");
+    assert!(
+        ran.iter()
+            .all(|r| r.system.as_deref() == Some("macos-arm64")),
+        "{ran:?}"
+    );
+
+    // The gate's run of the combination replays every key, and the
+    // landing reads each replay proven by the worktree's pass.
+    let one = h.submit("unit/a");
+    for _ in 0..8 {
+        sessions().step(BRANCH).unwrap();
+    }
+    let replays: Vec<_> = h
+        .results()
+        .into_iter()
+        .filter(|r| r.kind == sluice_core::records::ResultKind::Replayed)
+        .collect();
+    assert!(!replays.is_empty(), "the gate's run replayed");
+    assert!(
+        replays
+            .iter()
+            .all(|r| r.system.as_deref() == Some("macos-arm64")),
+        "{replays:?}"
+    );
+    assert_eq!(h.sub(one).state, State::Landed, "{:?}", h.events());
+    assert!(!h
+        .events()
+        .iter()
+        .any(|e| matches!(e, Event::Unproven { .. } | Event::Unsigned { .. })));
+    assert!(!h
+        .events()
+        .iter()
+        .any(|e| matches!(e, Event::Opened { run: 1, .. })));
+}
+
+/// satisfies: `a-pass-on-one-system-never-stands-for-another`,
+/// `a-replay-counts-only-through-a-trusted-pass-for-its-key`: a signed
+/// pass that names no system, as a host the policy names no system for
+/// signs, never proves a replay on `macos-arm64`, whichever host reads it.
+/// The gate's run reads the replay as the landing does, unproven, and its
+/// follow-up runs the key with no replay on `macos-arm64`, which lands.
+#[test]
+fn a_signed_pass_on_no_system_proves_no_replay_on_a_named_one() {
+    let h = sessions_on_macos();
+    let sessions = || as_signer(&h, "s", Some("sessions"));
+
+    // A host the policy names no system for: its worktree's passes are
+    // signed on none.
+    h.w().platform("linux", "x86_64");
+    h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+    h.session_run("unit/a");
+    let ran = h.results();
+    assert!(!ran.is_empty(), "the worktree's run recorded its passes");
+    assert!(ran.iter().all(|r| r.system.is_none()), "{ran:?}");
+
+    // On a macOS host the gate's run replays each key, reads the replay
+    // unproven, and runs it again on its own system.
+    h.w().platform("macos", "aarch64");
+    let one = h.submit("unit/a");
+    for _ in 0..8 {
+        sessions().step(BRANCH).unwrap();
+    }
+    assert_eq!(h.sub(one).state, State::Landed, "{:?}", h.events());
+    assert!(h
+        .events()
+        .iter()
+        .any(|e| matches!(e, Event::Unproven { .. })));
+    assert!(!h
+        .events()
+        .iter()
+        .any(|e| matches!(e, Event::Unsigned { .. })));
+    assert!(h
+        .events()
+        .iter()
+        .any(|e| matches!(e, Event::Opened { run: 1, .. })));
+    let again: Vec<_> = h
+        .results()
+        .into_iter()
+        .filter(|r| r.kind == sluice_core::records::ResultKind::Ran && r.worktree.is_none())
+        .collect();
+    assert!(!again.is_empty(), "the follow-up ran the keys");
+    assert!(
+        again
+            .iter()
+            .all(|r| r.system.as_deref() == Some("macos-arm64")),
+        "{again:?}"
+    );
+}
+
 /// Two systems, a box that signs for `linux-x64` and a forge pool with a
 /// runner for each, both trusted.
 fn with_pool() -> Harness {
