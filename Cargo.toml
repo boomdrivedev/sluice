@@ -16,7 +16,7 @@ members = [
 # release's version here and into every file that carries sluice's
 # (set-version.sh), and root:versions holds them equal
 # (`a-release-tags-a-release-commit-off-main`).
-version = "0.0.0"
+version = "0.128.0"
 edition = "2021"
 # Each user takes sluice under one of the two licenses, LICENSE-MIT or
 # LICENSE-APACHE (`each-tool-is-licensed-mit-or-apache-2-0`).
