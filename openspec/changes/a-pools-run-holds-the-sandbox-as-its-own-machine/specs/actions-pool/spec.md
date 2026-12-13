@@ -136,7 +136,7 @@ other than devenv or nix, it SHALL say the runner must hold it.
 - **THEN** `sluice forge check main` reads the workflow as sluice writes
   it, and reads the same workflow with no devenv step as differing
   (`forge_check_reads_the_workflow_for_the_policys_toolchain` in
-  `crates/sluice/src/profiles/github/tests.rs`)
+  `crates/sluice/src/profiles/mod.rs`)
 
 ### Requirement: A run job keeps no cache
 
