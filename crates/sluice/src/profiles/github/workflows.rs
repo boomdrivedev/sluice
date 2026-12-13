@@ -357,6 +357,40 @@ mod tests {
         assert_eq!(toolchain_program(Some(&devenv_path)), Some("devenv"));
     }
 
+    /// No step sluice writes in a run job restores a cache an earlier run
+    /// saved or saves one a later run restores: none uses `actions/cache`,
+    /// a binary cache's action or a setup action's cache, for any
+    /// toolchain, so no check writes into another run
+    /// (`a-pools-runner-holds-the-sandbox-as-the-runs-own-machine@03356528fbc2`).
+    #[test]
+    fn a_run_job_keeps_no_cache() {
+        let runners = BTreeMap::from([("linux-x64".to_string(), "ubuntu-24.04".to_string())]);
+        let devenv = ["devenv".to_string(), "print-dev-env".to_string()];
+        for toolchain in [None, Some(&devenv[..])] {
+            for (name, w) in [
+                ("sluice.yml", sluice("1.2.3", &runners, toolchain)),
+                ("sluice-pr.yml", sluice_pr("1.2.3", &runners, toolchain)),
+            ] {
+                let run = &jobs(&w)["run"];
+                for line in run.lines() {
+                    let line = line.trim_start().trim_start_matches("- ");
+                    if let Some(action) = line.strip_prefix("uses: ") {
+                        assert!(
+                            !action.starts_with("actions/cache")
+                                && !action.starts_with("cachix/cachix-action"),
+                            "{name}: the run job uses {action}"
+                        );
+                    }
+                    let key = line.split(':').next().unwrap_or_default();
+                    assert!(
+                        !key.contains("cache") || key.starts_with('#'),
+                        "{name}: the run job's {line}"
+                    );
+                }
+            }
+        }
+    }
+
     /// Each run job, `sluice.yml`'s and `sluice-pr.yml`'s, passes
     /// `--own-machine` to `sluice job run` from a variable that holds it
     /// only where the runner is one GitHub hosts, which GitHub makes for the
