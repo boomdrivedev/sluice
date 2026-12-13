@@ -2829,7 +2829,10 @@ impl Tests for Checks {
             since: None,
             beyond: Vec::new(),
             limit: None,
-            limits: Limits::default(),
+            limits: Limits {
+                network: equip.network,
+                ..Limits::default()
+            },
             tests: equip.tests.clone(),
             command: None,
             replay: false,
@@ -4848,6 +4851,7 @@ mod tests {
                     working_copy: request.place.path.clone(),
                     tests: request.tests.clone(),
                     through: Through::Running,
+                    network: None,
                 })
                 .unwrap();
             assert!(equipped.steps.iter().all(|s| s.passed), "{equipped:?}");
@@ -4941,6 +4945,7 @@ mod tests {
                 working_copy: request.place.path.clone(),
                 tests: request.tests.clone(),
                 through: Through::Running,
+                network: None,
             };
             let [first, second] = std::thread::scope(|s| {
                 let both = [

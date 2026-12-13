@@ -1367,6 +1367,9 @@ pub struct Equip {
     pub tests: Settings,
     /// How far it is equipped.
     pub through: Through,
+    /// The network the branch's policy lets its runs reach, its
+    /// `[executor] network`; `None` where it names none.
+    pub network: Option<Network>,
 }
 
 /// One step of equipping a working copy, as it ran.

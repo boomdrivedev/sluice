@@ -76,6 +76,7 @@ impl Sluice<'_> {
             working_copy: working_copy.to_path_buf(),
             tests: policy.tests,
             through: Through::Running,
+            network: policy.limits.network,
         })?;
         Ok(Ok(Equipment {
             branch: branch.into(),
