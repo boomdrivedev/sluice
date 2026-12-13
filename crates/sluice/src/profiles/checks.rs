@@ -5112,6 +5112,54 @@ mod tests {
         })
     }
 
+    /// On the run's own machine a policy naming the sandbox, its network
+    /// allowed, runs its checks and their release with no sandbox around
+    /// them, and writes no sandbox profile; the run is recorded as every
+    /// open run is, not confined, under the grant `open:1`. The lead's
+    /// question reads the run as one this process takes, and a network the
+    /// open executor cannot hold as unmet
+    /// (`a-pools-runner-holds-the-sandbox-as-the-runs-own-machine@03356528fbc2`).
+    #[test]
+    fn a_run_on_its_own_machine_runs_under_the_open_executor() {
+        crate::in_kit(|kit, _| {
+            let host = Host::new(kit.state(), "own-machine");
+            let fake = crate::runs::fake::Host::new();
+            let checks = Checks::new(
+                &host.dir("repo.git"),
+                "sluice".into(),
+                Instance {
+                    machine: Machine::RunsOwn,
+                    ..instance(Vec::new())
+                },
+                fake.programs(),
+            )
+            .with_running(host.dir("running"))
+            .with_processes(fake);
+            let mut tests = command_tests("true");
+            tests.insert("release".into(), Setting::Text("scripts/down".into()));
+            let mut request = placed(&host, "p1", tests);
+            request.limits = sandbox(Some(Network::Allowed), false);
+            assert_eq!(checks.unmet(&request.limits).unwrap(), None);
+            let run = started(&checks, &request);
+            let started = checks.runs().request(&run.0).unwrap();
+            let sandboxed = |argv: &[String]| argv.iter().any(|a| a.contains("sandbox-exec"));
+            assert!(!sandboxed(&started.argv), "{:?}", started.argv);
+            let release = started.release.expect("the policy names a release");
+            assert!(!sandboxed(&release), "{release:?}");
+            assert!(!checks.runs().dir(&run.0).join("sandbox.sb").exists());
+            let meta: Meta = serde_json::from_value(started.meta).unwrap();
+            assert_eq!(meta.executor.kind, "open");
+            assert!(!meta.executor.confined);
+            assert_eq!(meta.executor.grant.as_deref(), Some("open:1"));
+            let held = sandbox(Some(Network::Localhost), false);
+            let unmet = checks
+                .unmet(&held)
+                .unwrap()
+                .expect("a network it cannot hold");
+            assert!(unmet.contains("network"), "{unmet}");
+        })
+    }
+
     /// A profile bound with no room, as in any process but `sluice host`,
     /// holds no part of the host's bound for a queue's run or a session's.
     #[test]
