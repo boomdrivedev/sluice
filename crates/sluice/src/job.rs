@@ -58,6 +58,8 @@ pub fn run(
             system,
             out: dir,
             checkout: kept,
+            // Read before the repository is bound, by `bound_instance`.
+            own_machine: _,
         } => {
             let unwritten = Unwritten::over(seams.state);
             let (tests, checkout) = (seams.tests, seams.checkout);
@@ -826,6 +828,28 @@ pub fn with_app_from_env(
     Ok(instance)
 }
 
+/// The instance a pool's job binds, from its parsed `command`: on the run's
+/// own machine for `sluice job run --own-machine`, which the workflow states
+/// on a machine the job service made for the one run, and `instance` as it
+/// is for every other command
+/// (`a-pools-runner-holds-the-sandbox-as-the-runs-own-machine@03356528fbc2`).
+pub fn bound_instance(
+    command: Option<&crate::Command>,
+    instance: crate::instance::Instance,
+) -> crate::instance::Instance {
+    match command {
+        Some(crate::Command::Job {
+            command: JobCommand::Run {
+                own_machine: true, ..
+            },
+        }) => crate::instance::Instance {
+            machine: crate::instance::Machine::RunsOwn,
+            ..instance
+        },
+        _ => instance,
+    }
+}
+
 /// A branch's records as a pool's run job reads them: read through, and
 /// written nowhere. What a start writes is held here for the rest of the
 /// command and goes no further, so the job holds the records only as they
@@ -992,5 +1016,56 @@ impl State for Unwritten<'_> {
         _tasks: Option<&[TaskProgress]>,
     ) -> Result<()> {
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::instance::{Instance, Machine};
+    use clap::Parser as _;
+
+    /// The command `words` parse to after `sluice`.
+    fn parsed(words: &[&str]) -> crate::Cli {
+        crate::Cli::try_parse_from(std::iter::once("sluice").chain(words.iter().copied())).unwrap()
+    }
+
+    /// `sluice job run --own-machine` binds its instance on the run's own
+    /// machine, so the checks and the release command it binds hold the
+    /// policy's sandbox by the machine; the same run with no flag, and every
+    /// other command, binds the instance as the host's settings read it
+    /// (`a-pools-runner-holds-the-sandbox-as-the-runs-own-machine@03356528fbc2`).
+    #[test]
+    fn a_job_run_on_its_own_machine_binds_its_instance_so() {
+        let host = Instance::from_text("", None, 4, 4, None).unwrap();
+        let machine =
+            |words: &[&str]| bound_instance(parsed(words).command.as_ref(), host.clone()).machine;
+        let run = [
+            "job",
+            "run",
+            "--claim",
+            "pool/forge/3",
+            "--branch",
+            "main",
+            "--out",
+            "run",
+            "--checkout",
+            "checkout",
+        ];
+        let own = [&run[..], &["--own-machine"]].concat();
+        assert_eq!(machine(&own), Machine::RunsOwn);
+        let bound = bound_instance(parsed(&own).command.as_ref(), host.clone());
+        assert_eq!(
+            bound,
+            Instance {
+                machine: Machine::RunsOwn,
+                ..host.clone()
+            }
+        );
+        assert_eq!(machine(&run), Machine::Shared);
+        let release = ["job", "release", "--checkout", "checkout"];
+        assert_eq!(machine(&release), Machine::Shared);
+        assert_eq!(machine(&["status"]), Machine::Shared);
+        assert_eq!(bound_instance(None, host.clone()).machine, Machine::Shared);
     }
 }
