@@ -39,7 +39,10 @@ trust = ["confined", "sandbox"]           # no "cache": every required task real
 - Before moon runs in any checkout, worktree or preview, sluice equips it,
   outside the executor: `proto install --config-mode upwards` where it holds
   a `.prototools`, installing the tool versions listed there, moon among
-  them; then `moon --version`, refused below 2.6; then `moon setup`.
+  them; then `moon --version`, refused below 2.6; then `moon setup`; then,
+  before a run whose policy says `[executor] network = false` or
+  `"localhost"`, `cargo fetch --locked` of what the top's `Cargo.lock`
+  names, offline first and with the network only for what the caches lack.
   `sluice equip <branch>` does the same in a worktree sluice did not make.
 - `cold` names tests, as `required` does, that a cache must not warm (a
   benchmark, a timing). A run holding one gets none of the host's

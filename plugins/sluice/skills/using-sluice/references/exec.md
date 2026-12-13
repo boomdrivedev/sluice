@@ -110,8 +110,13 @@ Every checkout, worktree and preview sluice runs anything in is equipped
 first, by the branch's policy: the toolchain `[tests] toolchain` names,
 then, under moon, `proto install --config-mode upwards` where the working
 copy holds a `.prototools`, `moon --version` (2.6 or later) and
-`moon setup`, stopping at the first that fails. `sluice exec` does it
-before your checks or your command, so it needs no `sluice equip` first.
+`moon setup`; and, before a run whose policy says `[executor] network =
+false` or `"localhost"`, `cargo fetch` where the working copy's top holds
+`Cargo.lock` beside `Cargo.toml` (offline first, the network only for
+what the caches lack, always `--locked`); stopping at the first that
+fails. Under the `command` runner, the toolchain and the fetch are the
+only steps. `sluice exec` does it before your checks or your command, so
+it needs no `sluice equip` first.
 
 `sluice equip <branch>` does that and nothing else, in the worktree it runs
 in:
