@@ -600,8 +600,11 @@ fn findings(
     match whole_policy(&branches, branch) {
         Ok(None) => {}
         Ok(Some(policy)) => {
+            // Rendered for the toolchain the policy at that revision names,
+            // as `sluice init actions` renders it for the working copy's.
+            let toolchain = github::workflows::toolchain_of(&policy.tests);
             for pool in policy.pools.iter().filter(|p| p.kind.0 == "github") {
-                let wants = github::workflows::sluice(crate::VERSION, &pool.runners);
+                let wants = github::workflows::sluice(crate::VERSION, &pool.runners, toolchain);
                 let signer = policy.signers.get(&pool.signer).map(|s| &s.identity);
                 found.extend(github::check::pool(&app, &repo, pool, signer, &wants));
             }
@@ -1151,10 +1154,13 @@ mod tests {
                 "{lines}"
             );
 
-            let pool = &sluice_core::policy::Policy::parse(POOL_POLICY)
-                .unwrap()
-                .pools[0];
-            let wants = github::workflows::sluice(crate::VERSION, &pool.runners);
+            let policy = sluice_core::policy::Policy::parse(POOL_POLICY).unwrap();
+            let pool = &policy.pools[0];
+            let wants = github::workflows::sluice(
+                crate::VERSION,
+                &pool.runners,
+                github::workflows::toolchain_of(&policy.tests),
+            );
             let found = checked(&kit, &repo, "main", &host(true), &github(&kit, Some(wants)));
             let (code, lines) = said("main", &found, false);
             assert_eq!(code, 0, "{lines}");

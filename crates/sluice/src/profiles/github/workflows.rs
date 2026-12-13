@@ -35,6 +35,46 @@ const RUNNERS_LINE: &str =
 /// whose head runs its `sign-head` job signs one each.
 const SYSTEMS_LINE: &str = "        system: [linux-x64] # the pool's systems";
 
+/// The line of each template, in its run job after Nix's install and
+/// before `sluice job run`, that stands for the steps that equip the
+/// policy's toolchain: [`TOOLCHAIN_STEPS`] where the toolchain runs devenv,
+/// and nothing otherwise.
+const TOOLCHAIN_LINE: &str = "      # the policy's toolchain's steps\n";
+
+/// The step that installs devenv, as sluice's own workflows install it,
+/// where the policy's toolchain runs it; Nix is installed before it, and
+/// the toolchain's own step, `devenv print-dev-env`, runs in `sluice job
+/// run` as on any host (`every-working-copy-is-equipped-by-one-sequence`).
+const TOOLCHAIN_STEPS: &str =
+    "      - name: Install devenv, which the policy's toolchain runs\n        \
+                               run: nix profile add nixpkgs#devenv\n";
+
+/// The program the policy's `[tests] toolchain` runs, by its command's
+/// file name, so `devenv` and `/run/current-system/sw/bin/devenv` are one;
+/// `None` where the policy names no toolchain.
+pub fn toolchain_program(toolchain: Option<&[String]>) -> Option<&str> {
+    let command = toolchain?.first()?;
+    Some(command.rsplit('/').next().unwrap_or(command))
+}
+
+/// The toolchain a policy's `[tests]` names, its command first; `None`
+/// where it names none, or names it as no list, which the check profile
+/// refuses as it reads the policy for a run.
+pub fn toolchain_of(tests: &sluice_seams::Settings) -> Option<&[String]> {
+    match tests.get("toolchain") {
+        Some(sluice_seams::Setting::List(argv)) if !argv.is_empty() => Some(argv),
+        _ => None,
+    }
+}
+
+/// What stands at a template's [`TOOLCHAIN_LINE`] for `toolchain`.
+fn toolchain_steps(toolchain: Option<&[String]>) -> &'static str {
+    match toolchain_program(toolchain) {
+        Some("devenv") => TOOLCHAIN_STEPS,
+        _ => "",
+    }
+}
+
 /// The lines that open and close a run job's room for the repository's
 /// own steps.
 pub const ROOM_OPEN: &str = "# sluice: your own steps, after the checks, in $SLUICE_CHECKOUT";
@@ -106,8 +146,13 @@ pub fn carry(had: &str, wants: &str) -> Result<Carry> {
 }
 
 /// `sluice.yml` as sluice `version` writes it, its `sign-head` job signing
-/// a pull request's head run on each system of the pool's `runners`.
-pub fn sluice(version: &str, runners: &BTreeMap<String, String>) -> String {
+/// a pull request's head run on each system of the pool's `runners`, its
+/// run job equipping the policy's `toolchain`, its `[tests] toolchain`.
+pub fn sluice(
+    version: &str,
+    runners: &BTreeMap<String, String>,
+    toolchain: Option<&[String]>,
+) -> String {
     let systems: Vec<&str> = runners.keys().map(String::as_str).collect();
     let line = format!(
         "        system: [{}] # the pool's systems",
@@ -115,12 +160,18 @@ pub fn sluice(version: &str, runners: &BTreeMap<String, String>) -> String {
     );
     SLUICE_TEMPLATE
         .replace(SYSTEMS_LINE, &line)
+        .replace(TOOLCHAIN_LINE, toolchain_steps(toolchain))
         .replace("{{version}}", version)
 }
 
 /// `sluice-pr.yml` as sluice `version` writes it, one run job for each of
-/// the pool's `runners`, by the system it names.
-pub fn sluice_pr(version: &str, runners: &BTreeMap<String, String>) -> String {
+/// the pool's `runners`, by the system it names, each equipping the
+/// policy's `toolchain`, its `[tests] toolchain`.
+pub fn sluice_pr(
+    version: &str,
+    runners: &BTreeMap<String, String>,
+    toolchain: Option<&[String]>,
+) -> String {
     let entries: Vec<String> = runners
         .iter()
         .map(|(system, runner)| format!("{{system: {system}, runner: {runner}}}"))
@@ -131,6 +182,7 @@ pub fn sluice_pr(version: &str, runners: &BTreeMap<String, String>) -> String {
     );
     SLUICE_PR_TEMPLATE
         .replace(RUNNERS_LINE, &line)
+        .replace(TOOLCHAIN_LINE, toolchain_steps(toolchain))
         .replace("{{version}}", version)
 }
 
@@ -181,7 +233,7 @@ mod tests {
             ("linux-x64".to_string(), "ubuntu-24.04".to_string()),
             ("macos-arm64".to_string(), "macos-15".to_string()),
         ]);
-        let w = sluice("1.2.3", &runners);
+        let w = sluice("1.2.3", &runners, None);
         assert!(w.contains("run-name: sluice ${{ inputs.claim"), "{w}");
         for input in ["claim:", "branch:", "combination:", "system:", "runner:"] {
             assert!(w.contains(&format!("      {input}")), "input {input}");
@@ -233,7 +285,7 @@ mod tests {
             );
         }
 
-        let pr = sluice_pr("1.2.3", &runners);
+        let pr = sluice_pr("1.2.3", &runners, None);
         assert!(pr.contains(
             "include: [{system: linux-x64, runner: ubuntu-24.04}, {system: macos-arm64, runner: macos-15}]"
         ));
@@ -243,6 +295,66 @@ mod tests {
             assert!(!run.contains(held), "the head's run job holds {held}");
         }
         assert!(run.contains("sluice job run --head"));
+    }
+
+    /// Each run job, `sluice.yml`'s and `sluice-pr.yml`'s, installs devenv
+    /// after Nix and before `sluice job run` where the policy's toolchain's
+    /// command is devenv, by its file name, and installs nothing more for
+    /// no toolchain, nix's, or another program's; no sign job installs it,
+    /// and no rendering keeps the template's line that stands for it
+    /// (`every-working-copy-is-equipped-by-one-sequence@690712ac387f`).
+    #[test]
+    fn a_run_job_installs_devenv_where_the_toolchain_runs_it() {
+        let runners = BTreeMap::from([("linux-x64".to_string(), "ubuntu-24.04".to_string())]);
+        let argv = |words: &[&str]| words.iter().map(|w| w.to_string()).collect::<Vec<_>>();
+        let devenv = argv(&["devenv", "print-dev-env"]);
+        let devenv_path = argv(&["/run/current-system/sw/bin/devenv", "print-dev-env"]);
+        let nix = argv(&["nix", "print-dev-env"]);
+        let mise = argv(&["mise", "env"]);
+        let install = "      - name: Install devenv, which the policy's toolchain runs\n        \
+                       run: nix profile add nixpkgs#devenv\n";
+        for (toolchain, installs) in [
+            (Some(&devenv), true),
+            (Some(&devenv_path), true),
+            (None, false),
+            (Some(&nix), false),
+            (Some(&mise), false),
+        ] {
+            let toolchain = toolchain.map(Vec::as_slice);
+            for (name, w) in [
+                ("sluice.yml", sluice("1.2.3", &runners, toolchain)),
+                ("sluice-pr.yml", sluice_pr("1.2.3", &runners, toolchain)),
+            ] {
+                assert!(
+                    !w.contains("the policy's toolchain's steps"),
+                    "{name}: the template's line is kept: {w}"
+                );
+                assert_eq!(
+                    w.matches("nixpkgs#devenv").count(),
+                    usize::from(installs),
+                    "{name} for {toolchain:?}: {w}"
+                );
+                let run = &jobs(&w)["run"];
+                if installs {
+                    let nix_at = run.find("cachix/install-nix-action@").unwrap();
+                    let at = run.find(install).unwrap_or_else(|| panic!("{name}: {run}"));
+                    let job_run = run.find("run: sluice job run ").unwrap();
+                    assert!(nix_at < at && at < job_run, "{name}: in order: {run}");
+                }
+                for (job, lines) in jobs(&w) {
+                    if job != "run" {
+                        assert!(!lines.contains("devenv"), "{name}: {job} installs it");
+                    }
+                }
+            }
+        }
+        let tests = sluice_seams::Settings::from([(
+            "toolchain".to_string(),
+            sluice_seams::Setting::List(devenv.clone()),
+        )]);
+        assert_eq!(toolchain_of(&tests), Some(&devenv[..]));
+        assert_eq!(toolchain_of(&sluice_seams::Settings::new()), None);
+        assert_eq!(toolchain_program(Some(&devenv_path)), Some("devenv"));
     }
 
     /// Each run job, `sluice.yml`'s and `sluice-pr.yml`'s, passes
@@ -255,8 +367,8 @@ mod tests {
     fn each_run_job_runs_on_its_own_machine_only_on_githubs_runners() {
         let runners = BTreeMap::from([("linux-x64".to_string(), "ubuntu-24.04".to_string())]);
         for (name, w) in [
-            ("sluice.yml", sluice("1.2.3", &runners)),
-            ("sluice-pr.yml", sluice_pr("1.2.3", &runners)),
+            ("sluice.yml", sluice("1.2.3", &runners, None)),
+            ("sluice-pr.yml", sluice_pr("1.2.3", &runners, None)),
         ] {
             let j = jobs(&w);
             let run = &j["run"];
@@ -304,8 +416,8 @@ mod tests {
     fn each_run_job_leaves_room_for_the_repositorys_own_steps() {
         let runners = BTreeMap::from([("linux-x64".to_string(), "ubuntu-24.04".to_string())]);
         for (name, w) in [
-            ("sluice.yml", sluice("1.2.3", &runners)),
-            ("sluice-pr.yml", sluice_pr("1.2.3", &runners)),
+            ("sluice.yml", sluice("1.2.3", &runners, None)),
+            ("sluice-pr.yml", sluice_pr("1.2.3", &runners, None)),
         ] {
             let run = &jobs(&w)["run"];
             let lines: Vec<&str> = run.lines().collect();

@@ -11474,11 +11474,11 @@ fn init_actions_writes_both_workflows_and_the_pool() {
         )]);
         assert_eq!(
             read("sluice.yml"),
-            workflows::sluice(sluice::VERSION, &runners)
+            workflows::sluice(sluice::VERSION, &runners, None)
         );
         assert_eq!(
             read("sluice-pr.yml"),
-            workflows::sluice_pr(sluice::VERSION, &runners)
+            workflows::sluice_pr(sluice::VERSION, &runners, None)
         );
         let policy = std::fs::read_to_string(dir.as_path().join(POLICY_PATH)).unwrap();
         assert!(
@@ -11556,8 +11556,8 @@ fn init_actions_leaves_a_differing_workflow_unless_forced() {
             "linux-x64".to_string(),
             "ubuntu-24.04".to_string(),
         )]);
-        let edited =
-            workflows::sluice(sluice::VERSION, &runners).replace("name: sluice\n", "name: ours\n");
+        let edited = workflows::sluice(sluice::VERSION, &runners, None)
+            .replace("name: sluice\n", "name: ours\n");
         std::fs::write(at.join("sluice.yml"), &edited).unwrap();
         let line = edited.lines().position(|l| l == "name: ours").unwrap() + 1;
         let (code, said) = init_actions(&f, dir.as_path(), false);
@@ -11576,7 +11576,7 @@ fn init_actions_leaves_a_differing_workflow_unless_forced() {
         assert_eq!(code, 0, "{said}");
         assert_eq!(
             std::fs::read_to_string(at.join("sluice.yml")).unwrap(),
-            workflows::sluice(sluice::VERSION, &runners)
+            workflows::sluice(sluice::VERSION, &runners, None)
         );
     });
 }
@@ -11588,7 +11588,7 @@ fn with_own_steps(lines: &str) -> String {
     let runners =
         std::collections::BTreeMap::from([("linux-x64".to_string(), "ubuntu-24.04".to_string())]);
     let open = format!("      {}\n", workflows::ROOM_OPEN);
-    workflows::sluice(sluice::VERSION, &runners).replacen(&open, &format!("{open}{lines}"), 1)
+    workflows::sluice(sluice::VERSION, &runners, None).replacen(&open, &format!("{open}{lines}"), 1)
 }
 
 /// Two steps of the repository's, after the checks, in their checkout.
