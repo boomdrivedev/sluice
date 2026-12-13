@@ -1,0 +1,29 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 44,
+  "branch": "bolt/sluice-host-answers-heads-and-refreshes-on-request",
+  "head": "9a54e5f10a80268992b3d61fd6f79a83f7cb6f33",
+  "from": {
+    "agent": "change/sluice-host-answers-the-head-of-a-branch-as-the-remote-holds-it-now",
+    "worktree": "change/sluice-host-answers-the-head-of-a-branch-as-the-remote-holds-it-now",
+    "path": "/Users/chuck/.local/share/flume/places/2db1db6f889b/change--sluice-host-answers-the-head-of-a-branch-as-the-remote-holds-it-now",
+    "host": "deneb"
+  },
+  "submitted": "2026-12-12T18:13:05Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 1,
+  "state": "landed",
+  "tested": {
+    "combination": "2341d4b6beb6ce596026df325fd7b8bfff4bd634",
+    "on": "dcf902d419e3d176d3de1a5c5addb283ef65a7e1",
+    "submissions": [
+      44
+    ]
+  },
+  "result": "passed",
+  "landed_as": "087a1e50e66856477caf90183e142be7ad89caf7",
+  "drive": "32eaa027-ca86-8bc8-aaa8-f77481c0a7c1",
+  "under_test_ms": 33000,
+  "span": "00-7204707e034afce64c731d85ef31027c-901920c18a3bcb10-01"
+}
