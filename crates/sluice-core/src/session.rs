@@ -591,6 +591,12 @@ impl Sluice<'_> {
                 ask.key(&t.task, &t.hash)
             });
         let have = self.results_for(&plan.branch, &ask)?;
+        // The system this host is under the plan's policy, read as the
+        // gate's own run reads it, so a pass recorded here proves the
+        // gate's replay of its key on this host
+        // (`a-replay-counts-only-through-a-trusted-pass-for-its-key`); none
+        // where the policy names no system for it.
+        let system = self.home_system(&plan.base)?;
         let mut bytes = Vec::new();
         let mut n = 0;
         for t in report.tasks.iter().chain(&report.dependencies) {
@@ -604,8 +610,7 @@ impl Sluice<'_> {
                 &plan.branch,
                 head,
                 Some(worktree),
-                // The host's own system: a line naming none is read as it.
-                None,
+                system.as_deref(),
             );
             if !have.iter().any(|x| x.same_as(&r)) {
                 bytes.extend(crate::records::to_line(&r));
