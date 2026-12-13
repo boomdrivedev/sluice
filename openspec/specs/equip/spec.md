@@ -78,7 +78,8 @@ given sluice's reason before them (147; record 0081).
 `sluice equip <branch>` SHALL equip, through the setup, the top of the
 git worktree holding the folder it runs in, by the policy at
 `--at <revision>` where one is named and at the branch's current
-revision otherwise. With `--at` it SHALL read nothing of the branch,
+revision otherwise, as this host last fetched it for a branch on a
+remote. With `--at` it SHALL read nothing of the branch,
 and SHALL equip by the revision's `[tests]` whether or not its
 `[branches]` names the branch; the revision need not be one the branch
 has landed (147, 56; record 0081).
@@ -116,11 +117,11 @@ has landed (147, 56; record 0081).
 ### Requirement: sluice equip answers its steps in one document
 
 With `--json`, `sluice equip` SHALL print on stdout one document,
-`{"branch", "revision", "steps": [{"step", "passed", "words"}]}`, each
-step named as sluice runs it. It SHALL exit 0 when every step passed,
-and when there was none, and 1 when one failed. Without `--json` it
-SHALL print each step and its outcome on a line of its own, and a
-failed step's words after it (147, the command).
+`{"branch", "revision", "copy", "steps": [{"step", "passed",
+"words"}]}`, each step named as sluice runs it. It SHALL exit 0 when
+every step passed, and when there was none, and 1 when one failed.
+Without `--json` it SHALL print each step and its outcome on a line of
+its own, and a failed step's words after it (147, the command).
 
 #### Scenario: Every step passed
 
@@ -317,3 +318,20 @@ under any test's key (114, 147).
   `crates/sluice/tests/checks.rs`, for the words the start fails with;
   the record of a run that could not start is `run-outcome`'s, held as
   before)
+
+### Requirement: equip says how old this host's copy of the branch is
+For a branch on a remote read with no `--at`, `sluice equip` SHALL say,
+after its `equipping` line, `read <branch> at <revision> from this
+host's copy: ` and the copy's words as the overview says them, with the
+first line of a refusal that stands. Its document's `copy` SHALL be an
+entry of the overview's `copies`, or `null` for a branch in this host's
+own refs and under `--at`
+(`sluice-host-alone-fetches-and-only-when-an-act-asks@34b95f7bcec1`).
+
+#### Scenario: A branch on a remote
+- **WHEN** `main` is on `origin`, this host's last answered fetch of `origin` began at `2026-12-12T09:58:02Z` with `main` at `c41e8f2`, and `sluice equip main` runs
+- **THEN** it prints `equipping <worktree> for main at c41e8f2`, then `read main at c41e8f2 from this host's copy: origin as fetched at 2026-12-12T09:58:02Z`, then each step; under `--json` the document's `copy` gives `origin` and that `began` (`equip_says_how_old_the_copy_is` in `crates/sluice/tests/equip.rs`)
+
+#### Scenario: At a revision named
+- **WHEN** `main` is on `origin`, and `sluice equip main --at <revision> --json` runs
+- **THEN** the document's `copy` is `null`, and it prints no line of a copy without `--json` (`equip_says_how_old_the_copy_is`)

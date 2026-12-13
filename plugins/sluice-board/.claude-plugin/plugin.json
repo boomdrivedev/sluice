@@ -5,7 +5,7 @@
   "author": { "name": "agentplot" },
   "homepage": "https://agentplot.github.io/sluice/guides/claude-code/",
   "repository": "https://github.com/agentplot/sluice",
-  "license": "MIT",
+  "license": "MIT OR Apache-2.0",
   "types": "./types/index.d.ts",
   "userConfig": {
     "wake": {

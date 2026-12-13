@@ -264,7 +264,7 @@ fn check(
             Merges::Conflict { paths } => (false, paths),
         };
         let found = BaseCheck {
-            at: fetches::wall_now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+            at: fetches::wall().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
             branch: place.branch.clone(),
             onto,
             head,

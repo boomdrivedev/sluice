@@ -951,6 +951,70 @@ fn the_commit_that_landed_a_revision_is_found_with_no_git() {
     });
 }
 
+/// Each test's git reaches only the remotes the test makes
+/// (`a-host-fetches-only-for-an-act-even-under-load@19964faff924`): a
+/// repository in the kit's folder, by its path or by `file://`; and git
+/// refuses every other remote before it reaches it, by the transport the
+/// fence allows none of: GitHub by https and by ssh, an http address off
+/// the loopback, this checkout, a repository outside the kit's folder, by
+/// its path or by `file://`, and any path that climbs with `..`, the
+/// test's own `origin` among them, since git cannot tell one that stays in
+/// the folder.
+/// sluice's own call to a remote, made in the test's process through the
+/// kit's programs, is refused alike.
+#[test]
+fn a_tests_git_reaches_only_the_remotes_the_test_makes() {
+    use sluice::profiles::pushed_refs::{Call, Git, Reach, Transport as _};
+    support::in_kit(|kit| {
+        let repo = Repo::new(&kit, "fenced");
+        let origin = repo.bare_origin();
+        for remote in [
+            origin.display().to_string(),
+            format!("file://{}", origin.display()),
+        ] {
+            let out = repo.git_raw(&["ls-remote", &remote]);
+            assert!(out.status.success(), "{remote}: {}", text(&out));
+            assert!(!out.stdout.is_empty(), "{remote}: {}", text(&out));
+        }
+
+        let checkout = std::fs::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
+            .expect("this checkout");
+        let checkout = checkout.display();
+        for (remote, transport) in [
+            (
+                "https://github.com/boomdrivedev/sluice".to_string(),
+                "https",
+            ),
+            ("git@github.com:boomdrivedev/sluice".to_string(), "ssh"),
+            ("http://example.invalid/r.git".to_string(), "fenced"),
+            (checkout.to_string(), "fenced"),
+            (format!("file://{checkout}"), "fenced"),
+            ("../fenced-origin.git".to_string(), "fenced"),
+        ] {
+            let out = repo.git_raw(&["ls-remote", &remote]);
+            assert!(!out.status.success(), "{remote} was reached");
+            let refused = format!("transport '{transport}' not allowed");
+            assert!(text(&out).contains(&refused), "{remote}: {}", text(&out));
+        }
+
+        let git_dir = repo.dir().join(".git");
+        let reach = Reach {
+            git_dir: &git_dir,
+            common_dir: &git_dir,
+            remote: "https://github.com/boomdrivedev/sluice",
+            speaker: None,
+            held: None,
+            limit: std::time::Duration::from_secs(60),
+        };
+        let tried = Git(repo.programs().clone())
+            .call(&reach, &Call::Head)
+            .unwrap();
+        assert!(!tried.out.status.success(), "sluice's call was reached");
+        let said = String::from_utf8_lossy(&tried.out.stderr);
+        assert!(said.contains("transport 'https' not allowed"), "{said}");
+    });
+}
+
 /// A remote's address, with its `insteadOf` rewrites, and a stored
 /// `http.<url>.extraHeader` for it, read with gix as git reads them, with
 /// no git: the longest prefix rewrites, as `git ls-remote --get-url`

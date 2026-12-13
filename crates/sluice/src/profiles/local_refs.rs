@@ -425,7 +425,7 @@ impl LocalRefs {
             // A copy found elsewhere is reported with what it holds, however
             // the refusal came; one still at `expected` failed for a reason
             // of its own, git's lock among them.
-            other => match self.read(branch)? {
+            other => match self.held(branch)? {
                 found if found.as_ref() != expected => Ok(Moved::Elsewhere(found)),
                 _ => other,
             },
@@ -782,13 +782,15 @@ fn merged(stdout: &[u8], code: Option<i32>) -> Option<Merged> {
 }
 
 impl Branch for LocalRefs {
-    fn read(&self, branch: &str) -> Result<Option<Rev>> {
-        self.read_ref(&full_name(branch))
+    /// The host's ref is the branch here: nothing to fetch, read as
+    /// [`LocalRefs::held`] reads it.
+    fn fetch(&self, branch: &str) -> Result<Option<Rev>> {
+        self.held(branch)
     }
 
-    /// The host's ref is the branch here: as [`LocalRefs::read`] reads it.
+    /// The host's ref of the branch.
     fn held(&self, branch: &str) -> Result<Option<Rev>> {
-        self.read(branch)
+        self.read_ref(&full_name(branch))
     }
 
     /// An object lookup; a revision that names no object id is none the
@@ -930,7 +932,7 @@ impl Branch for LocalRefs {
             Ok(Moved::Moved) => Ok(Moved::Moved),
             // A branch present is reported with what it holds, however the
             // refusal came.
-            other => match self.read(branch)? {
+            other => match self.held(branch)? {
                 Some(found) => Ok(Moved::Elsewhere(Some(found))),
                 None => other,
             },
@@ -945,7 +947,7 @@ impl Branch for LocalRefs {
         };
         match self.transact(&full_name(branch), change) {
             Ok(Moved::Moved) => Ok(Moved::Moved),
-            other => match self.read(branch)? {
+            other => match self.held(branch)? {
                 found if found.as_ref() != Some(expected) => Ok(Moved::Elsewhere(found)),
                 _ => other,
             },
@@ -977,8 +979,8 @@ mod tests {
         crate::in_kit(|kit, _| {
             let (repo, _, x) = two_branches(kit.state(), "read");
             let r = LocalRefs::open(repo.path()).unwrap();
-            assert_eq!(r.read("bolt/x").unwrap(), Some(x.clone()));
-            assert_eq!(r.read("bolt/none").unwrap(), None);
+            assert_eq!(r.held("bolt/x").unwrap(), Some(x.clone()));
+            assert_eq!(r.held("bolt/none").unwrap(), None);
             std::fs::remove_file(repo.git_dir().join("refs/heads/bolt/x")).unwrap();
             std::fs::write(
                 repo.git_dir().join("packed-refs"),
@@ -988,7 +990,7 @@ mod tests {
             assert_eq!(
                 LocalRefs::open(repo.path())
                     .unwrap()
-                    .read("bolt/x")
+                    .held("bolt/x")
                     .unwrap(),
                 Some(x)
             );
@@ -1039,7 +1041,7 @@ mod tests {
             let r = LocalRefs::open(repo.path()).unwrap();
             assert_eq!(r.copy("bolt/x").unwrap(), HostCopy::Itself);
             assert!(r.level("bolt/x", Some(&x), &main).is_err());
-            assert_eq!(r.read("bolt/x").unwrap(), Some(x));
+            assert_eq!(r.held("bolt/x").unwrap(), Some(x));
         })
     }
 
@@ -1055,7 +1057,7 @@ mod tests {
             let new = repo.commit(&[&old], &[("b", "2\n")]);
             let r = LocalRefs::open(repo.path()).unwrap();
             assert_eq!(r.move_to("bolt/x", &old, &new).unwrap(), Moved::Moved);
-            assert_eq!(r.read("bolt/x").unwrap(), Some(new.clone()));
+            assert_eq!(r.held("bolt/x").unwrap(), Some(new.clone()));
             let log =
                 std::fs::read_to_string(repo.git_dir().join("logs/refs/heads/bolt/x")).unwrap();
             assert!(log.contains("sluice: land on bolt/x"), "{log}");
@@ -1063,7 +1065,7 @@ mod tests {
                 r.move_to("bolt/x", &old, &old).unwrap(),
                 Moved::Elsewhere(Some(new.clone()))
             );
-            assert_eq!(r.read("bolt/x").unwrap(), Some(new.clone()));
+            assert_eq!(r.held("bolt/x").unwrap(), Some(new.clone()));
             let lock = repo.git_dir().join("refs/heads/bolt/x.lock");
             std::fs::write(&lock, "").unwrap();
             assert!(r.move_to("bolt/x", &new, &old).is_err());
@@ -1073,7 +1075,7 @@ mod tests {
                 r.move_to("bolt/x", &new, &old).unwrap(),
                 Moved::Elsewhere(None)
             );
-            assert_eq!(r.read("bolt/x").unwrap(), None);
+            assert_eq!(r.held("bolt/x").unwrap(), None);
         })
     }
 

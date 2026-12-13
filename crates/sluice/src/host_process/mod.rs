@@ -3097,7 +3097,6 @@ fn results_of(
     let state = bound
         .state
         .map(|records| records.reading_results(crate::profiles::records::ResultsFrom::Indexed));
-    sluice_seams::State::hold(&state);
     sluice_seams::State::results_for(&state, branch, ask)
 }
 

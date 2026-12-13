@@ -106,7 +106,7 @@ pub fn refresh(branches: &Branches, asked: &Asked) -> Result<Refreshed> {
         return Ok(Refreshed::Head(Head {
             branch: branch.clone(),
             remote: None,
-            revision: branches.local().read(branch)?.map(|r| r.to_string()),
+            revision: branches.local().held(branch)?.map(|r| r.to_string()),
             began: None,
             ended: None,
             refused: None,
@@ -174,10 +174,7 @@ fn said(refreshed: &Refreshed, json: bool) -> Output {
         Refreshed::Copies(copies) => {
             let stdout = match json {
                 true => line(&serde_json::json!({ "copies": copies })),
-                false => copies
-                    .iter()
-                    .map(|c| format!("{}\n", copy_line(c)))
-                    .collect(),
+                false => copies.iter().map(|c| format!("{}\n", c.words())).collect(),
             };
             let refused: Vec<String> = copies.iter().filter_map(refusal).collect();
             let code = if refused.is_empty() { 0 } else { 3 };
@@ -223,7 +220,7 @@ impl Head {
 fn head_line(head: &Head) -> String {
     let short = |rev: &str| rev.chars().take(7).collect::<String>();
     let branch = &head.branch;
-    let copy = head.copy().map(|c| copy_line(&c)).unwrap_or_default();
+    let copy = head.copy().map(|c| c.words()).unwrap_or_default();
     match (&head.remote, &head.revision) {
         (Some(remote), Some(rev)) => format!("{branch} on {remote} at {} · {copy}", short(rev)),
         (Some(remote), None) => format!("{remote} has no branch {branch} · {copy}"),
@@ -235,11 +232,6 @@ fn head_line(head: &Head) -> String {
             "this host has no branch {branch}, and no copy of it names a remote: nothing was fetched"
         ),
     }
-}
-
-/// A copy's line, as the overview says it.
-fn copy_line(copy: &CopyAge) -> String {
-    crate::overview::copy_line(&serde_json::json!(copy))
 }
 
 /// The words of `copy`'s refusal, where one stands, as sluice says them on
@@ -412,7 +404,7 @@ mod tests {
     /// Spec remote-refresh, "Refreshes within the floor share one fetch",
     /// and spec reader-tick, "sluice host asks a remote only for an act"
     /// (`a-host-fetches-only-for-an-act-even-under-load@19964faff924`):
-    /// twenty refreshes of `main` and a submit's read of it, through a
+    /// twenty refreshes of `main` and a submit's fetch of it, through a
     /// binding of its own, ask `origin` within one floor and make one
     /// fetch, each refresh answering that fetch's `began`; a refresh a
     /// floor later makes one more.
@@ -427,7 +419,7 @@ mod tests {
             let mut began = std::collections::BTreeSet::new();
             for n in 0..20 {
                 if n == 10 {
-                    submit.read("main").unwrap();
+                    submit.fetch("main").unwrap();
                 }
                 let Refreshed::Head(head) = refresh(&b, &asked(Some("main"), None)).unwrap() else {
                     panic!("a head");

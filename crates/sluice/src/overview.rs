@@ -138,21 +138,14 @@ pub(crate) fn room_and_process(
     })
 }
 
-/// This host's copy of one remote on one line, from the overview's
-/// `copies`: when its last answered fetch began, or that none was, and the
-/// first line of the remote's words while a refusal of a later fetch
-/// stands. `sluice refresh` says each copy it brought up so too.
-pub(crate) fn copy_line(copy: &serde_json::Value) -> String {
-    let remote = copy["remote"].as_str().unwrap_or("");
-    let mut line = match copy["began"].as_str() {
-        Some(at) => format!("{remote} as fetched at {at}"),
-        None => format!("{remote} never fetched on this host"),
-    };
-    if let Some(words) = copy["refused"].as_str() {
-        let first = words.lines().next().unwrap_or(words);
-        line.push_str(&format!(" · its last fetch was refused: {first}"));
-    }
-    line
+/// This host's copy of one remote on one line, from an entry of the
+/// overview's `copies`, in [`CopyAge::words`].
+///
+/// [`CopyAge::words`]: crate::profiles::fetches::CopyAge::words
+fn copy_line(copy: &serde_json::Value) -> String {
+    serde_json::from_value::<crate::profiles::fetches::CopyAge>(copy.clone())
+        .unwrap_or_default()
+        .words()
 }
 
 /// The host's room on one line, as the overview, the home view and
