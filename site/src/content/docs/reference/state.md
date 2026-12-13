@@ -452,7 +452,13 @@ whether it was confined, and its system. It also holds what the
 executor held the run to, its memory, network and container engine,
 and its grant, each left out where it held none. A statement signed
 before these has neither, and its results are weighed with no new
-run's. A host signs with the SSH key
+run's. A host names its system the same way on each result it signs,
+whether `sluice exec` ran it or a combination's run did. That system is
+the one the branch's policy names for the host, or the one the run was
+opened for. Where the policy names no system for the host, the result
+names none and is kept under `any`. Every host reads a signed result on
+the system it names, so a result that names none never stands for a run
+on a named system. A host signs with the SSH key
 its [`[signing]`](/sluice/reference/configuration/#signing) names. sluice counts a result
 only once the signature checks against a signer the branch's policy
 names.

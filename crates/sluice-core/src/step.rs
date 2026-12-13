@@ -4307,10 +4307,11 @@ impl Sluice<'_> {
                     })
                     .collect();
                 let policy = format!("{}'s policy at {}", line.branch, base.short());
+                let home = self.home_system(&base)?;
                 let mut unsigned = Vec::new();
                 for id in judged {
                     let c = line.candidate(id).expect("a chain's candidate");
-                    let missing = unsigned_checks(c, &results, rules, &policy);
+                    let missing = unsigned_checks(c, &results, rules, &policy, home.as_deref());
                     if !missing.is_empty() {
                         unsigned.push((c.id.clone(), c.revision.clone(), missing));
                     }
@@ -6423,7 +6424,9 @@ impl Sluice<'_> {
 /// check saying why under `unsigned_pass`: a check passes only through a
 /// result a signer the gate trusts signed for this very combination, read
 /// as passing, a replay only through a trusted pass signed for its key on
-/// its system (`a-replay-counts-only-through-a-trusted-pass-for-its-key`).
+/// its system (`a-replay-counts-only-through-a-trusted-pass-for-its-key`),
+/// each result on the system [`ResultLine::system_as_read`] reads for
+/// `home`, the host's own, as a run's end reads it.
 /// A tag passes through each task its own runs named, as such a check, of
 /// which there is one at least: a result of a task they never named, from
 /// another test of the same combination, weighs nothing, as a task a check
@@ -6435,12 +6438,13 @@ fn unsigned_checks(
     results: &[ResultLine],
     rules: &Rules,
     policy: &str,
+    home: Option<&str>,
 ) -> Vec<FailedTask> {
     use crate::records::ResultKind;
     let trusted = |r: &ResultLine| {
         r.signer.as_deref().is_some_and(|s| {
             let confined = r.executor.as_ref().is_some_and(|e| e.confined);
-            rules.trusts_signed(s, confined, r.system.as_deref())
+            rules.trusts_signed(s, confined, r.system_as_read(home))
         })
     };
     let proven = |task: &str, hash: &str, system: Option<&str>| {
@@ -6449,16 +6453,16 @@ fn unsigned_checks(
                 && p.outcome == sluice_seams::Outcome::Pass
                 && p.task == task
                 && p.hash == hash
-                && p.system.as_deref() == system
+                && p.system_as_read(home) == system
                 && trusted(p)
         })
     };
     let counted = |r: &ResultLine| match (r.kind, r.outcome) {
-        (ResultKind::Replayed, _) => proven(&r.task, &r.hash, r.system.as_deref()),
+        (ResultKind::Replayed, _) => proven(&r.task, &r.hash, r.system_as_read(home)),
         (ResultKind::Ran, sluice_seams::Outcome::Pass) => true,
         (ResultKind::Ran, sluice_seams::Outcome::Fail) => {
             rules.flaky == crate::policy::Flaky::Pass
-                && proven(&r.task, &r.hash, r.system.as_deref())
+                && proven(&r.task, &r.hash, r.system_as_read(home))
         }
     };
     let trust = rules.trust.join(", ");
@@ -6480,7 +6484,7 @@ fn unsigned_checks(
         let on: Vec<&ResultLine> = results
             .iter()
             .filter(|r| r.combination == c.revision)
-            .filter(|r| system.is_none() || r.system == system)
+            .filter(|r| system.is_none() || r.system_as_read(home) == system.as_deref())
             .collect();
         // Why no signed result the gate counts bears out a task's pass;
         // `None` where one does.
@@ -6774,7 +6778,7 @@ mod tests {
             line("a:install", Outcome::Fail, "box"),
         ];
         let why: BTreeMap<String, String> =
-            unsigned_checks(&c, &results, &rules, "bolt/x's policy at base")
+            unsigned_checks(&c, &results, &rules, "bolt/x's policy at base", None)
                 .into_iter()
                 .map(|f| (f.task, f.unsigned_pass.unwrap()))
                 .collect();
@@ -6800,10 +6804,10 @@ mod tests {
             line("c:test", Outcome::Pass, "box"),
             line("a:install", Outcome::Fail, "box"),
         ];
-        assert!(unsigned_checks(&c, &results, &rules, "p").is_empty());
+        assert!(unsigned_checks(&c, &results, &rules, "p", None).is_empty());
 
         // No signed result at all.
-        let why = unsigned_checks(&c, &[], &rules, "bolt/x's policy at base");
+        let why = unsigned_checks(&c, &[], &rules, "bolt/x's policy at base", None);
         assert_eq!(why.len(), 4);
         assert!(why.iter().all(|f| f.unsigned_pass.as_deref()
             == Some(
@@ -6811,6 +6815,115 @@ mod tests {
                      policy at base trusts (box)"
             )
             || f.task == "#gate"));
+    }
+
+    /// `a-replay-counts-only-through-a-trusted-pass-for-its-key`: a run's
+    /// end and the landing of the same combination give one verdict on a
+    /// replay that only a worktree's signed pass can prove: proven where
+    /// the pass names the host's system, as `sluice exec` signs it, and
+    /// unproven by both where it names none, as an older `sluice exec`
+    /// signed it.
+    #[test]
+    fn a_runs_end_and_its_landing_agree_on_a_replay_only_a_session_pass_proves() {
+        let policy = crate::policy::Policy::parse(
+            "[tests]\nrunner = \"fake\"\n\n[branches.\"bolt/*\"]\nrequired = [\"a:test\"]\n\
+             trust = [\"sessions\"]\nremote = \"origin\"\n\n[signers.sessions]\n\
+             ssh = \"s ssh-ed25519 BBBB\"\nsystems = [\"macos-arm64\"]\n\n[systems]\n\
+             macos-arm64 = { os = \"macos\", arch = \"aarch64\" }\n",
+        )
+        .unwrap();
+        let rules = policy.rules_for("bolt/x").unwrap().unwrap().clone();
+        let home = Some("macos-arm64");
+        let executor = sluice_seams::Enforced {
+            kind: "sandbox".into(),
+            confined: false,
+            processors: None,
+            memory: None,
+            network: None,
+            docker: false,
+            grant: None,
+        };
+        // The gate's run of the combination, on this macOS host, replays
+        // a:test.
+        let report = RunReport {
+            detail: None,
+            kept_out: Vec::new(),
+            tasks: vec![sluice_seams::TaskResult {
+                took_ms: None,
+                attempts: None,
+                task: "a:test".into(),
+                hash: "a-k".into(),
+                outcome: Outcome::Pass,
+                source: Source::Replayed { from_run_at: None },
+            }],
+            executor: executor.clone(),
+            missing: Vec::new(),
+            not_run: Vec::new(),
+            dependencies: Vec::new(),
+            failed_by: Vec::new(),
+            timed_out: false,
+            refusals_unread: None,
+            refused: None,
+        };
+        let ended = Ended {
+            at: "t".into(),
+            outcomes: BTreeMap::from([("a:test".to_string(), CheckOutcome::Passed)]),
+            timed_out: false,
+            why: None,
+            untaken: false,
+        };
+        let c = Candidate {
+            id: "c1".into(),
+            on: Rev::new("base"),
+            submissions: vec![1],
+            revision: Rev::new("combination"),
+            state: CandidateState::Passed,
+            runs: vec![run_ended(&["a:test"], ended, None)],
+            opened: None,
+            failed: Vec::new(),
+            run_logs: Vec::new(),
+            every_check: false,
+            ran: 0,
+            replayed: 1,
+            not_run_runs: 0,
+            passed_at: None,
+            carries: Vec::new(),
+        };
+        let line = |kind, combination: &str, system: Option<&str>| ResultLine {
+            schema: crate::records::RESULT_SCHEMA.into(),
+            at: "t".into(),
+            kind,
+            task: "a:test".into(),
+            hash: "a-k".into(),
+            outcome: Outcome::Pass,
+            host: (kind == ResultKind::Ran).then(|| "s".to_string()),
+            executor: (kind == ResultKind::Ran).then(|| executor.clone()),
+            branch: "bolt/x".into(),
+            combination: Rev::new(combination),
+            worktree: (kind == ResultKind::Ran).then(|| "/w/a".to_string()),
+            system: system.map(str::to_string),
+            signer: Some("sessions".into()),
+            took_ms: None,
+            attempts: None,
+        };
+        // The run's replay, signed on the host's system.
+        let replay = line(ResultKind::Replayed, "combination", home);
+        for (pass_on, proven) in [(home, true), (None, false)] {
+            // The worktree's pass of the same key, signed on `pass_on`.
+            let results = vec![line(ResultKind::Ran, "head", pass_on), replay.clone()];
+            let end = crate::verdict::read(&report, &results, &rules, home, home, None, &[]);
+            let landing = unsigned_checks(&c, &results, &rules, "p", home);
+            assert_eq!(
+                end.unproven.is_empty(),
+                proven,
+                "a pass on {pass_on:?}: the run's end"
+            );
+            assert_eq!(
+                landing.is_empty(),
+                proven,
+                "a pass on {pass_on:?}: the landing: {landing:?}"
+            );
+        }
     }
 
     /// `sluices-runs-end-with-its-host-process@e814b716f3b1`: a lost run
