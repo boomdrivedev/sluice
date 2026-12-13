@@ -4938,6 +4938,49 @@ mod tests {
         })
     }
 
+    /// A held run whose fetch the registry refuses could not start: its
+    /// start fails at equip with the step's name and cargo's words, and its
+    /// check is never run (`a-run-whose-gate-never-started-blames-no-one`).
+    #[test]
+    #[cfg_attr(
+        not(target_os = "macos"),
+        ignore = "the sandbox executor is built on macOS alone"
+    )]
+    fn a_refused_fetch_could_not_start() {
+        crate::in_kit(|kit, _| {
+            let host = Host::new(kit.state(), "fetch-refused");
+            let fake = crate::runs::fake::Host::new();
+            let checks = faked(&host, Vec::new(), fake.clone());
+            let refused = "error: failed to download winreg v0.56.0";
+            fake.running(cargo_answers(
+                Default::default(),
+                vec![
+                    (101, "error: no matching package named `winreg` found"),
+                    (101, refused),
+                ],
+            ));
+            let request = held_run(moon_run(&host, "p1"), Network::Localhost);
+            let part = checks
+                .hold(RunKind::Queue, "main")
+                .unwrap()
+                .expect("a part of the room");
+            let e = checks.start(&request, part).unwrap_err();
+            let failed = sluice_seams::start_failed(&e).expect("a start failed at a step");
+            assert_eq!(format!("{e:#}"), failed.words, "its words alone");
+            assert_eq!(failed.step, StartFailed::EQUIP);
+            assert!(
+                failed.words.starts_with("cargo fetch: exited 101"),
+                "{}",
+                failed.words
+            );
+            assert!(failed.words.contains(refused), "{}", failed.words);
+            assert!(
+                !checks.runs().dir("p1").join("request.json").exists(),
+                "the run started"
+            );
+        })
+    }
+
     /// A run that affects no required check passes with nothing run, and
     /// its working copy is never set up: one whose changed files moon
     /// reads as affecting none, and one that changes no file, which asks
