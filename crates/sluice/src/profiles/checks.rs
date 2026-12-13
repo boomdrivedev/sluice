@@ -1690,8 +1690,14 @@ fn sandbox_reach(
 /// offline and ask no host whether they are, which the sandbox would
 /// refuse; nothing where the run may reach the network.
 fn offline(kind: Kind, network: Option<Network>) -> Option<(String, String)> {
-    let held = matches!(network, Some(Network::Denied | Network::Localhost));
-    (kind == Kind::Sandbox && held).then(|| ("PROTO_OFFLINE".to_string(), "1".to_string()))
+    (kind == Kind::Sandbox && held(network)).then(|| ("PROTO_OFFLINE".to_string(), "1".to_string()))
+}
+
+/// Whether a run whose policy says `network` is held from the network:
+/// `[executor] network = false` or `"localhost"`. The one test read by the
+/// offline word and by [`Equipping`]'s fetch, so the two never disagree.
+fn held(network: Option<Network>) -> bool {
+    matches!(network, Some(Network::Denied | Network::Localhost))
 }
 
 /// A run's mark, `sluice-run:` and 16 hex characters of the SHA-256 of its
@@ -3922,6 +3928,10 @@ mod tests {
         assert_eq!(offline(Kind::Sandbox, Some(Network::Allowed)), None);
         assert_eq!(offline(Kind::Sandbox, None), None);
         assert_eq!(offline(Kind::Open, None), None);
+        assert!(held(Some(Network::Denied)));
+        assert!(held(Some(Network::Localhost)));
+        assert!(!held(Some(Network::Allowed)));
+        assert!(!held(None));
     }
 
     /// Moon's task archives, in the checkout's `.moon/cache/outputs`, a
