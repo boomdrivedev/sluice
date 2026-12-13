@@ -307,8 +307,10 @@ it**; sluice has already checked the entries ahead passed on their own.
    and tell the user; don't route around it.
 3. Fix, commit, submit again.
 
-A **conflict** names the paths and the submission it conflicts with. Merge
-or rebase the target branch into your worktree, resolve, commit, submit
+A **conflict** names the paths and the submission it conflicts with. Run
+`sluice refresh <branch>` first, so this host's copy of the target branch
+holds what landed; then merge or rebase it into your worktree
+(`origin/<branch>` for a branch on a remote), resolve, commit, submit
 again. Don't wait for the submission to find it: `sluice exec` says
 `would conflict: …` before it runs, and when told your work would conflict
 (by the board, or a forecast), merge the branch in then, while it is small. Details and every state: [references/verdicts.md](references/verdicts.md).
@@ -319,7 +321,14 @@ again. Don't wait for the submission to find it: `sluice exec` says
 sluice overview                 # every branch: depth, what is testing, latest landings and blames
 sluice overview --json          # sluice/overview@1, for scripts
 sluice status main              # one branch's queue; --all for every submission it has had
+sluice refresh main             # main as its remote holds it now, fetched by sluice host
 ```
+
+sluice host is the one fetcher of the repository on this host. Where you
+need a branch as its remote holds it now, run `sluice refresh <branch>`,
+never `git fetch`: refreshes within 10 seconds of a fetch share it, and
+while the remote refuses, it prints the copy, its age and the remote's words
+and exits 3.
 
 A submission's `from.path` is the worktree it came from: filter
 `branches[].submissions[]` on your worktree's path to find yours.

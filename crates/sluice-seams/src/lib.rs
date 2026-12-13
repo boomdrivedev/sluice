@@ -340,6 +340,33 @@ pub struct SessionPlace {
     pub last_result: Option<LastResult>,
     /// Its release at its session's or driver's asking failed, and how.
     pub release_failed: Option<ReleaseFailure>,
+    /// The early check's last finding of whether its head merges with its
+    /// branch, kept until the next check or its release.
+    pub base_check: Option<BaseCheck>,
+}
+
+/// The early check's finding of a session's place: whether the worktree's
+/// head merged onto its branch's revision as the host's copy held it after
+/// the interval's fetch, and the files contested where it did not. It
+/// decides nothing: no round, gate, submission, replay or forecast reads
+/// it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BaseCheck {
+    /// When a check found it: a later check that finds the same keeps
+    /// it as it was.
+    pub at: String,
+    /// The branch it checked against, the one the place's last
+    /// `sluice exec` named.
+    pub branch: String,
+    /// The branch's revision the head merged onto.
+    pub onto: Rev,
+    /// The worktree's head it merged.
+    pub head: Rev,
+    /// Whether the head merges onto `onto`.
+    pub merges: bool,
+    /// The files contested, where it does not merge.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub paths: Vec<String>,
 }
 
 /// A release of a preview or of a session's place that failed, kept on
@@ -602,6 +629,12 @@ pub trait Checkout {
     /// already released, whose record a release never sees written again;
     /// an error for a candidate's or a preview's place.
     fn ran(&self, name: &str, last: &LastResult) -> Result<()>;
+
+    /// Keep `check` as the early check's last finding of the session's
+    /// place `name`, replacing any; `None` keeps none. Nothing for a place
+    /// already released, whose record a release never sees written again;
+    /// an error for a candidate's or a preview's place.
+    fn checked(&self, name: &str, check: Option<&BaseCheck>) -> Result<()>;
 
     /// Every worktree of the repository that has a branch checked out,
     /// with the branch and the revision it holds; a detached worktree is
@@ -1561,6 +1594,17 @@ pub enum Formed {
     },
 }
 
+/// Whether a head merges onto a revision, as [`Branch::form`] would merge
+/// them, with no commit made: [`Branch::merges`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Merges {
+    Clean,
+    /// The content contested.
+    Conflict {
+        paths: Vec<String>,
+    },
+}
+
 /// One landing commit. Its tree is the tree of `tree_of`, the candidate that
 /// was tested; its parents are `parent` and `head`
 /// (`a-landing-commit-holds-the-tested-tree`).
@@ -1654,6 +1698,12 @@ pub trait Branch {
     /// `head` merged onto `onto`, or the conflict
     /// (`a-candidate-is-its-head-merged-onto-its-revision`).
     fn form(&self, onto: &Rev, head: &Rev) -> Result<Formed>;
+
+    /// Whether `head` merges onto `onto`, and the paths in conflict where
+    /// it does not, merged as [`Branch::form`] merges them, with no commit
+    /// made and no ref moved: the early check's question of a worktree
+    /// with work.
+    fn merges(&self, onto: &Rev, head: &Rev) -> Result<Merges>;
 
     /// Write one landing commit for `branch`, the branch it lands on, which
     /// a profile that writes as whoever pushes the branch reads it by.

@@ -55,7 +55,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
 use sluice_seams::{
-    read_refused, Branch, Formed, HostCopy, LandingCommit, Moved, ReadRefused, Rev,
+    read_refused, Branch, Formed, HostCopy, LandingCommit, Merges, Moved, ReadRefused, Rev,
 };
 use weir_bounded::span;
 
@@ -1307,6 +1307,10 @@ impl Branch for PushedRefs {
 
     fn form(&self, onto: &Rev, head: &Rev) -> Result<Formed> {
         self.local.form(onto, head)
+    }
+
+    fn merges(&self, onto: &Rev, head: &Rev) -> Result<Merges> {
+        self.local.merges(onto, head)
     }
 
     /// The landing written as whoever pushes it, [`PushedRefs::author`]:

@@ -361,7 +361,8 @@ pub enum WaitStep {
 /// `previews`) each name the client's folder, an absolute path, and the
 /// command's own arguments; `sluice host` answers each with `output`. So does
 /// each change (`submit`, `amend`, `withdraw`, `confirm`, `release`, `branch`
-/// and `protect`), naming its caller's session and trace context too.
+/// and `protect`), naming its caller's session and trace context too, and
+/// so does `refresh`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "ask", rename_all = "kebab-case")]
 pub enum Request {
@@ -657,6 +658,21 @@ pub enum Request {
         caller: BTreeMap<String, String>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         remove: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        json: bool,
+    },
+    /// `sluice refresh`: each remote's copy, or `remote`'s, brought up
+    /// through the repository's one fetcher; with `branch`, the head of the
+    /// branch as its remote holds it now. Answered with `output`, with no
+    /// wait for a round.
+    Refresh {
+        folder: PathBuf,
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        caller: BTreeMap<String, String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        branch: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        remote: Option<String>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         json: bool,
     },

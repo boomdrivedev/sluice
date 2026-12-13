@@ -1937,6 +1937,10 @@ async fn keep_alive(tasks: Resident, alive: Arc<dyn Beside>, stop: CancellationT
 pub struct Settings {
     taken: AtomicU64,
     instance: Mutex<Instance>,
+    /// The count of changes taken up, told to each timer that reads the
+    /// settings at its interval's start, so it starts its next interval
+    /// from a change ([`super::refresh`], [`super::conflicts`]).
+    told: tokio::sync::watch::Sender<u64>,
 }
 
 impl Settings {
@@ -1944,7 +1948,13 @@ impl Settings {
         Arc::new(Settings {
             taken: AtomicU64::new(0),
             instance: Mutex::new(instance),
+            told: tokio::sync::watch::Sender::new(0),
         })
+    }
+
+    /// Told of each change taken up from now on.
+    pub fn changes(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.told.subscribe()
     }
 
     /// How many changes were taken up, and the settings held now.
@@ -1963,7 +1973,9 @@ impl Settings {
     pub fn take_up(&self, instance: Instance) {
         let mut held = locked(&self.instance);
         *held = instance;
-        self.taken.fetch_add(1, Ordering::SeqCst);
+        let taken = self.taken.fetch_add(1, Ordering::SeqCst) + 1;
+        drop(held);
+        self.told.send_replace(taken);
     }
 }
 
