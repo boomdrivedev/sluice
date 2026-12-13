@@ -70,8 +70,10 @@ pub const HEAD_EVERY: Duration = Duration::from_secs(60 * 60);
 /// of the copy and every time the fetchers keep.
 static CLOCK: LazyLock<TokioClock> = LazyLock::new(TokioClock::new);
 
-/// The wall time now, on the fetchers' clock.
-fn wall() -> chrono::DateTime<chrono::Utc> {
+/// The wall time now, on the fetchers' clock. The age of the copy is kept
+/// in it, and the refresh and the early check read their interval against
+/// it.
+pub(crate) fn wall() -> chrono::DateTime<chrono::Utc> {
     CLOCK.now()
 }
 
@@ -105,9 +107,10 @@ pub struct CopyAge {
 }
 
 impl CopyAge {
-    /// The copy on one line, as the overview, exec and equip say it: when
-    /// its last answered fetch began, or that none was, and the first line
-    /// of the remote's words while a refusal of a later fetch stands.
+    /// The copy on one line, as the overview, exec, equip and refresh say
+    /// it: when its last answered fetch began, or that none was, and the
+    /// first line of the remote's words while a refusal of a later fetch
+    /// stands.
     pub fn words(&self) -> String {
         let remote = &self.remote;
         let mut line = match &self.began {
@@ -145,6 +148,22 @@ pub fn copies(common: &Path, remotes: &[String]) -> Vec<CopyAge> {
 /// The copy kept at `path`; `None` where none is, or it cannot be read.
 fn read_copy(path: &Path) -> Option<CopyAge> {
     serde_json::from_slice(&std::fs::read(path).ok()?).ok()
+}
+
+/// Whether the last answered fetch of `copy` began within `interval` of
+/// the fetchers' clock now ([`wall`]); false where none is kept or its time
+/// does not read. The refresh and the early check read their interval so,
+/// so a test that moves a paused clock moves both.
+pub(crate) fn began_within(copy: &CopyAge, interval: Duration) -> bool {
+    let Some(began) = copy
+        .began
+        .as_deref()
+        .and_then(|b| chrono::DateTime::parse_from_rfc3339(b).ok())
+    else {
+        return false;
+    };
+    let since = wall().signed_duration_since(began.with_timezone(&chrono::Utc));
+    since < chrono::TimeDelta::from_std(interval).unwrap_or(chrono::TimeDelta::MAX)
 }
 
 /// What the host keeps of one remote of a repository, in

@@ -484,6 +484,8 @@ fn instance() -> sluice::instance::Instance {
         telemetry: None,
         aws: Default::default(),
         managed: false,
+        clones: Default::default(),
+        early_check: None,
     }
 }
 

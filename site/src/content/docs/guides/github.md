@@ -66,7 +66,9 @@ With `remote` set, GitHub's copy of `main` is the real one:
   reads the policy on your own `main` and on what you last fetched from
   each remote, such as `origin/main`, and `main` is on GitHub if any of
   them says `remote = "origin"`. So a machine whose own `main` is old,
-  or from before the policy, needs only a `git fetch`. Two copies
+  or from before the policy, needs only a
+  [`sluice refresh main`](/sluice/reference/commands/#sluice-refresh),
+  which has sluice's host process fetch it. Two copies
   naming different remotes are refused, and the error names both. A
   copy whose policy sluice refuses for anything else, such as a table
   it no longer keeps, still says where `main` is. sluice judges the
@@ -76,7 +78,7 @@ With `remote` set, GitHub's copy of `main` is the real one:
   again with no one running a round and no copy to fix by hand. The
   next submit, which fetches `main`, takes the work. `sluice status`
   and `sluice overview` read `main` whole once the machine has fetched
-  the fixed revision, by a submit or a `git fetch`.
+  the fixed revision, by a submit or a `sluice refresh main`.
 - **Only the branch goes to GitHub.** The queue, the test results and
   the logs stay in `.git/sluice/` on your machine, as before. On one
   machine nothing else needs them.

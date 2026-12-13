@@ -71,6 +71,8 @@ fn caching_at(
             telemetry: None,
             aws: Default::default(),
             managed: false,
+            clones: Default::default(),
+            early_check: None,
         },
         programs.clone(),
     )
@@ -277,6 +279,8 @@ fn the_check_seam_counts_the_hosts_running_checks() {
                 telemetry: None,
                 aws: Default::default(),
                 managed: false,
+                clones: Default::default(),
+                early_check: None,
             },
             programs.clone(),
         )

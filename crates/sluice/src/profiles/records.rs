@@ -499,7 +499,7 @@ impl Records {
             None => None,
         };
         let r = Arc::new(
-            RemoteRefs::new(&self.common, self.branches.pushed_refs(remote)?, signing)
+            RemoteRefs::new(&self.common, self.branches.on_remote(remote)?, signing)
                 .sharing_locks(self.locks.clone()),
         );
         self.remotes.locked().insert(remote.into(), r.clone());
@@ -561,7 +561,7 @@ impl Records {
     /// reads it: as the last ask of the remote fetched it, with no fetch;
     /// `None` when the host holds none.
     fn revision_on(&self, remote: &str, branch: &str) -> Result<Option<Rev>> {
-        self.branches.pushed_refs(remote)?.held(branch)
+        self.branches.on_remote(remote)?.held(branch)
     }
 
     /// The public half of the key `signing` names, read once.
@@ -1032,7 +1032,7 @@ impl State for Records {
         let mut all = self.local.branches()?;
         let mut found = Vec::new();
         for remote in self.signed_remotes()? {
-            let p = self.branches.pushed_refs(&remote)?;
+            let p = self.branches.on_remote(&remote)?;
             found.extend(
                 super::remote_refs::fetched_branches(&p)?
                     .into_iter()
