@@ -181,7 +181,7 @@ pub trait Rig {
         let s = self.sluice();
         s.seams()
             .branch
-            .read(BRANCH)
+            .fetch(BRANCH)
             .expect("the branch reads")
             .expect("the branch exists")
     }

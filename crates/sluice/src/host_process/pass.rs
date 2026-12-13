@@ -288,15 +288,18 @@ impl Released {
 }
 
 /// The open asks of one repository, as the cloud asked for its previews
-/// through a drive's store ([`super::asks`]), and whether the pass's remote
-/// ask answered.
+/// through a drive's store ([`super::asks`]), and whether an ask of the
+/// repository's remote now would be answered.
 #[derive(Clone, Copy)]
 pub struct Answered<'a> {
     pub asks: &'a super::asks::Asks,
     /// The repository's common folder, as the host's index lists it.
     pub repository: &'a std::path::Path,
-    /// The pass's remote ask answered: an ask is acted on only then, so no
-    /// ask is declined for a revision the host could not fetch.
+    /// No refusal of the repository's remote holds an ask of it back: the
+    /// wait after a refused fetch has passed, or none was refused, and no
+    /// hold of the remote's host stands. An ask is acted on only then, so
+    /// none is declined for a revision the host could not fetch while the
+    /// remote's refusal stands in its wait, or the hold of its host.
     pub answered: bool,
 }
 
@@ -311,8 +314,8 @@ pub struct Answered<'a> {
 /// the host's `claims`, after the places whose worktree is gone, it drops
 /// each claim whose worktree no longer exists, said once on the host's log
 /// (`a-worktree-names-its-one-submitter`). Given the repository's open
-/// asks, after a remote ask that answered, it then acts on each, as
-/// [`super::asks::Asks::act`] gives it.
+/// asks, where no refusal of its remote holds an ask back, it then acts on
+/// each, as [`super::asks::Asks::act`] gives it.
 pub fn release(
     s: &Sluice<'_>,
     asks: Option<Answered<'_>>,
@@ -358,9 +361,9 @@ pub fn release(
     released
 }
 
-/// Acts on each open ask of the repository `asks` names, where the pass's
-/// remote ask answered: what the release does for the cloud's asks, which
-/// a worker runs after its pass.
+/// Acts on each open ask of the repository `asks` names, where no refusal
+/// of its remote holds an ask back: what the release does for the cloud's
+/// asks, which a worker runs after its pass.
 pub fn release_asks(s: &Sluice<'_>, asks: Answered<'_>) {
     if asks.answered {
         asks.asks.act(s, asks.repository);
@@ -392,6 +395,37 @@ pub fn in_play(s: &Sluice<'_>, asks: Option<(&super::asks::Asks, &std::path::Pat
         || asks.is_some_and(|(asks, repository)| asks.in_play(s, repository))
 }
 
+/// The look of the repository `s` binds, as this host's peer, that no
+/// worker holds: what an idle tick reads, asking no remote. It reads each
+/// pull request this host follows into a branch it does not keep, as each
+/// falls due at the host's one bound, so a status and the overview show it
+/// as fresh as that bound allows; a read that fails is warned of, and the
+/// request shown as last read. Then whether work is in play, read as
+/// [`in_play`] reads it with the repository's open `asks`, and whether a
+/// branch holds a landing the forge refused, which the look pushes no
+/// more than it runs a round: the minute's backstop has the worker's pass
+/// round the branch, which pushes it again
+/// (`a-read-of-sluice-changes-nothing@0da3064ddbf7`,
+/// `rounds-alone-push-a-held-landing-once-a-minute-at-most@a3fb6ab1d08d`).
+/// What its remotes refused is the caller's to add, from its binding.
+pub fn look(
+    s: &Sluice<'_>,
+    pulls: &dyn PullRequests,
+    clock: &dyn Clock,
+    asks: Option<(&super::asks::Asks, &std::path::Path)>,
+) -> super::tasks::Looked {
+    if let Ok(branches) = pulls.branches(s.seams()) {
+        for branch in branches {
+            let _ = pulls.across(s.seams(), clock, &branch);
+        }
+    }
+    super::tasks::Looked {
+        in_play: in_play(s, asks),
+        held: held(s),
+        ..super::tasks::Looked::default()
+    }
+}
+
 /// How often a branch whose one work is a held landing has its round: a
 /// minute, the pace of a repository with nothing in
 /// play (`rounds-alone-push-a-held-landing-once-a-minute-at-most`).
@@ -405,23 +439,6 @@ pub fn held(s: &Sluice<'_>) -> bool {
         b.iter()
             .any(|b| s.holds_refused_landing(b).unwrap_or(false))
     })
-}
-
-/// Each round of the branches of the repository `s` binds that hold a
-/// landing the forge refused, as a look of a repository with nothing else
-/// in play takes them, once a minute. A round that fails is the
-/// branch's alone.
-pub fn push_held(s: &Sluice<'_>) {
-    let Ok(branches) = s.seams().state.branches() else {
-        return;
-    };
-    for branch in branches {
-        if s.holds_refused_landing(&branch).unwrap_or(false) {
-            if let Err(e) = s.round(&branch) {
-                telemetry::warn(&format!("sluice: warning: {branch}: {e:#}"));
-            }
-        }
-    }
 }
 
 /// `sluice step`'s round of `branch`, as the host process runs it between
@@ -667,7 +684,8 @@ mod tests {
                 self.asks.of(&repository())[0].clone()
             }
 
-            /// The release after a pass whose remote ask `answered`.
+            /// The release, where an ask of the remote now would be
+            /// `answered`.
             fn release(&self, answered: bool) {
                 pass::release(
                     &self.s(),

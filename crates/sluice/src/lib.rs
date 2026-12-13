@@ -5113,7 +5113,7 @@ fn carried(
     // A head that is this one's, or holds it.
     let carries =
         |head: &Rev| *head == sub.head || branch.contains(head, &sub.head).unwrap_or(false);
-    let landed = branch.read(&sub.branch).and_then(|tip| match tip {
+    let landed = branch.fetch(&sub.branch).and_then(|tip| match tip {
         Some(tip) => branch.landed_by(&tip, &sub.head),
         None => Ok(None),
     });
@@ -5713,7 +5713,7 @@ fn own_end(s: &Sluice<'_>, own: Submission, by: Option<&CarriedBy>) -> Result<Su
         return Ok(own);
     }
     let branch = s.seams().branch;
-    let to = match branch.read(&own.branch)? {
+    let to = match branch.fetch(&own.branch)? {
         Some(tip) => branch.landed_by(&tip, &own.head)?,
         None => None,
     };

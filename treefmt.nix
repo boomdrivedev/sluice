@@ -22,6 +22,12 @@ _: {
     "*.png"
     # Test keys, kept byte for byte.
     "*.pem"
+    # sluice's two licenses, each license's text as its steward gives it,
+    # with MadSwan LLC's copyright line in LICENSE-MIT
+    # (`each-tool-is-licensed-mit-or-apache-2-0`;
+    # `each-tools-copyright-line-names-madswan-llc`).
+    "LICENSE-MIT"
+    "LICENSE-APACHE"
     # Sigstore bundles recorded as their signers' tools wrote them, kept
     # byte for byte.
     "crates/sluice/tests/profiles/forge/*.sigstore.json"
@@ -31,6 +37,9 @@ _: {
     # Vale's own configuration and word lists, which no formatter reads.
     ".vale.ini"
     "styles/config/vocabularies/**"
+    # git's own configuration syntax, which no formatter here reads: the
+    # fence of each test's git.
+    "tests/git-fence.gitconfig"
     # A list in gitignore syntax, and empty markers.
     ".worktreeinclude"
     "*.gitkeep"

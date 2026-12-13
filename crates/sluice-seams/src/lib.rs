@@ -1640,10 +1640,12 @@ pub enum HostCopy {
 }
 
 pub trait Branch {
-    /// The branch's current revision, or `None` when it does not exist:
-    /// a branch on a remote asked of it first, as [`Branch::ask`] asks.
-    /// An act's read: a submit and a command that acts read with it.
-    fn read(&self, branch: &str) -> Result<Option<Rev>>;
+    /// Fetch the branch for an act: its remote asked first, as
+    /// [`Branch::ask`] asks, and its revision as that ask left it, or
+    /// `None` when it does not exist. A branch in the host's own refs is
+    /// read as it stands, with nothing to ask. A submit and a command
+    /// that acts read the branch with it.
+    fn fetch(&self, branch: &str) -> Result<Option<Rev>>;
 
     /// Ask the remote the branch is on for an act that needs what it
     /// holds now: one call for every branch on it and sluice's records
@@ -1655,9 +1657,18 @@ pub trait Branch {
         Ok(())
     }
 
+    /// The ask of a round that waits on another host or system: the remote
+    /// asked as [`Branch::ask`] asks it, but only where its last answered
+    /// call began `age` or more ago; otherwise nothing is done, save that
+    /// a refusal whose wait stands answers it
+    /// (`sluice-host-alone-fetches-and-only-when-an-act-asks@34b95f7bcec1`).
+    fn ask_older(&self, branch: &str, _age: std::time::Duration) -> Result<()> {
+        self.ask(branch)
+    }
+
     /// The branch's revision as the host's own files hold it, with no
-    /// fetch: a branch in the host's own refs as [`Branch::read`] reads it,
-    /// and a branch on a remote at its revision as the last ask fetched
+    /// fetch: a branch in the host's own refs as it stands, and a branch
+    /// on a remote at its revision as the last ask fetched
     /// it. What every read and every round reads; a round that acts asks
     /// first. A reader names it beside the records it read, so a forecast
     /// forms on what that read found.
@@ -2256,29 +2267,10 @@ pub trait State {
     /// kept for a write; nothing is fetched.
     fn read(&self, branch: &str) -> Result<Snapshot>;
 
-    /// Ask each remote that keeps branches' records, for an act, for the
-    /// records of every branch on it and the hosts' signs of life, each
-    /// remote through its one fetcher, which joins an ask within the
-    /// floor of its last call. The same ask brings each branch's revision,
-    /// the work submitted to the remote and the combinations formed on
-    /// its branches, so what a reader writes is all a forecast forms from.
-    /// Records in the host's own files need no asking. A remote that
-    /// refuses leaves every branch on it read as last fetched,
-    /// [`State::stale`] naming the refusal, and fails nothing.
-    fn refresh(&self) -> Result<()>;
-
     /// The branch's records as the host's own files hold them, as the
     /// last ask fetched them, with no fetch: what a reader's tick that
     /// decides nothing reads. A round reads with [`State::read`].
     fn read_held(&self, branch: &str) -> Result<Snapshot>;
-
-    /// From now on, read every remote that keeps branches' records as the
-    /// host process's last ask fetched it, as though this binding had made
-    /// that ask, and ask none itself: the branches with records and the
-    /// hosts' signs of life listed from what was fetched. A one-shot
-    /// read's, once the host process's reading is current; a round never
-    /// runs under it. Records in the host's own files need nothing.
-    fn hold(&self) {}
 
     /// Why the records the branch keeps elsewhere are read as last
     /// fetched: the refusal of the last ask of their remote, while it
@@ -2363,6 +2355,20 @@ pub trait State {
         Ok(())
     }
 
+    /// When this host last pushed `branch`'s landing that the forge refused,
+    /// by its own clock; kept on this host alone, beside what it observed of
+    /// the branch and never in its records, since a refusal in the same
+    /// words writes nothing
+    /// (`rounds-alone-push-a-held-landing-once-a-minute-at-most@a3fb6ab1d08d`).
+    fn held_pushed(&self, _branch: &str) -> Result<Option<String>> {
+        Ok(None)
+    }
+
+    /// Note that this host pushed `branch`'s held landing at `at`.
+    fn note_held_pushed(&self, _branch: &str, _at: &str) -> Result<()> {
+        Ok(())
+    }
+
     /// Make a submitted head fetchable by every host that may run its checks or
     /// keep its branch, before its submission is written
     /// (`a-head-and-a-candidate-are-fetchable-by-every-host-that-can-act-on-them`).
@@ -2372,13 +2378,6 @@ pub trait State {
 
     /// A head whose submission has left the queue.
     fn unpublish_head(&self, _branch: &str, _head: &Rev) -> Result<()> {
-        Ok(())
-    }
-
-    /// Fetch every head submitted to the branch from another host, so
-    /// combinations of them can be formed here: an act's ask of the
-    /// remote, made only where a head is lacking here.
-    fn fetch_heads(&self, _branch: &str) -> Result<()> {
         Ok(())
     }
 
@@ -2393,10 +2392,11 @@ pub trait State {
         Ok(())
     }
 
-    /// Fetch the branch's candidates open to claims, to run them here: an
-    /// act's ask of the remote, made only where a candidate is lacking
-    /// here.
-    fn fetch_candidates(&self, _branch: &str) -> Result<()> {
+    /// Fetch the branch's work that other hosts made, every head submitted
+    /// to it and every candidate open to claims, so combinations of them
+    /// can be formed and runs claimed here: an act's ask of the remote,
+    /// made only where a head or a candidate is lacking here.
+    fn fetch_work(&self, _branch: &str) -> Result<()> {
         Ok(())
     }
 

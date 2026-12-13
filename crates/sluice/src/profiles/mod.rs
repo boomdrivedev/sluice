@@ -240,8 +240,13 @@ impl Bound {
             .clone()
             .map(|a| (a as Arc<dyn Identity>, program.clone()));
         let forge = app.map(|a| a as Arc<dyn github::Forge>);
+        // The user's own directory, or the tests' folder standing for it,
+        // holds back every read of a remote host that refused a fetch, for
+        // each of the user's sluice host processes.
+        let user = fetches::UserDir::named();
         let branch =
-            branches::Branches::open_as(dir, identity.clone(), retry.clone(), programs.clone())?;
+            branches::Branches::open_as(dir, identity.clone(), retry.clone(), programs.clone())?
+                .sharing(user.clone());
         let common = branch.common_dir()?;
         // The repository each metric names, read once.
         let repository = branch.local().repository_name()?;
@@ -270,6 +275,7 @@ impl Bound {
                     retry.clone(),
                     programs.clone(),
                 )
+                .sharing(user)
                 .over(branch.local().again()),
             ),
             &common,

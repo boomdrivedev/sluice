@@ -100,7 +100,7 @@ impl Sluice<'_> {
         let Some(_lock) = self.seams.state.lock(branch)? else {
             return Ok(Err(AcceptRefusal::Busy));
         };
-        let Some(read) = self.seams.branch.read(branch)? else {
+        let Some(read) = self.seams.branch.fetch(branch)? else {
             return Ok(Err(AcceptRefusal::Absent));
         };
         // A refusal writes nothing, not even records for a branch that has
@@ -147,10 +147,10 @@ impl Sluice<'_> {
         // Git and gix both take making a branch at the revision it already
         // holds as done, so a branch present is refused before the move;
         // the move's own expectation refuses one made since.
-        if let Some(found) = self.seams.branch.read(branch)? {
+        if let Some(found) = self.seams.branch.fetch(branch)? {
             return Ok(Err(MakeRefusal::Present(Some(found))));
         }
-        let Some(at) = self.seams.branch.read(from)? else {
+        let Some(at) = self.seams.branch.fetch(from)? else {
             return Ok(Err(MakeRefusal::NoFrom));
         };
         if self.rules_at(from, &at)?.is_none() {
@@ -190,7 +190,7 @@ impl Sluice<'_> {
         let Some(_lock) = self.seams.state.lock(branch)? else {
             return Ok(Err(RemoveRefusal::Busy));
         };
-        let Some(tip) = self.seams.branch.read(branch)? else {
+        let Some(tip) = self.seams.branch.fetch(branch)? else {
             return Ok(Err(RemoveRefusal::Absent));
         };
         if self.read_line(branch)?.doc.landing.is_some() {
@@ -200,7 +200,7 @@ impl Sluice<'_> {
         if !queued.is_empty() {
             return Ok(Err(RemoveRefusal::Queued(queued)));
         }
-        let Some(target) = self.seams.branch.read(into)? else {
+        let Some(target) = self.seams.branch.fetch(into)? else {
             return Ok(Err(RemoveRefusal::NoInto));
         };
         if !self.seams.branch.contains(&target, &tip)? {

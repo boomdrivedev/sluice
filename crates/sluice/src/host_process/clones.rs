@@ -691,7 +691,7 @@ mod tests {
             runs_for(MINUTE).await;
             let first = began(&read());
             runs_for(4 * MINUTE).await;
-            let refreshed = fetches::wall_now();
+            let refreshed = fetches::wall();
             runs_for(MINUTE).await;
             let second = began(&read());
             assert!(

@@ -46,10 +46,11 @@ its bound instead of all running at once, and so sluice is tested on
 itself. Run them against your place's base, the branch your work lands
 on (flume 15), so they are that branch's gate (S66): `main` for a place
 cut from main, its bolt for a place cut from a bolt. Every branch's gate
-is `#check-static`, each project's format, lint and typecheck
-(`.config/sluice.toml`); the tiers `#check-fast`, `#check-tools` and
-`#check-e2e` are for agents and people to run by hand. With `<base>` that
-branch:
+is `#check-static`, each project's format, lint and typecheck, and
+`root:licenses`, cargo-deny's read of each dependency's license against
+`deny.toml` (`.config/sluice.toml`); the tiers `#check-fast`,
+`#check-tools` and `#check-e2e` are for agents and people to run by
+hand. With `<base>` that branch:
 
 - once your work is committed and before it is submitted to `<base>`,
   the gate's checks: `sluice exec <base>`;
