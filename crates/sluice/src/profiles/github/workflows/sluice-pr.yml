@@ -38,11 +38,14 @@ jobs:
         env:
           SLUICE_VERSION: "{{version}}"
       - name: Run the head's checks
-        run: sluice job run --head "$HEAD" --branch "$BASE" --system "$SYSTEM" --out "$RUNNER_TEMP/sluice-run" --checkout "$RUNNER_TEMP/sluice-checkout"
+        run: sluice job run --head "$HEAD" --branch "$BASE" --system "$SYSTEM" --out "$RUNNER_TEMP/sluice-run" --checkout "$RUNNER_TEMP/sluice-checkout" ${OWN_MACHINE:+"$OWN_MACHINE"}
         env:
           HEAD: ${{ github.event.pull_request.head.sha }}
           BASE: ${{ github.event.pull_request.base.ref }}
           SYSTEM: ${{ matrix.system }}
+          # A runner GitHub hosts is made for this one job, so it holds the
+          # policy's sandbox itself; a self-hosted runner keeps the policy's.
+          OWN_MACHINE: ${{ runner.environment == 'github-hosted' && '--own-machine' || '' }}
       - name: Name the checkout the checks ran in
         if: ${{ !cancelled() }}
         run: |

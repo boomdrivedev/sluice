@@ -245,6 +245,55 @@ mod tests {
         assert!(run.contains("sluice job run --head"));
     }
 
+    /// Each run job, `sluice.yml`'s and `sluice-pr.yml`'s, passes
+    /// `--own-machine` to `sluice job run` from a variable that holds it
+    /// only where the runner is one GitHub hosts, which GitHub makes for the
+    /// one job, and holds nothing on a self-hosted runner, which may outlive
+    /// its run; no other step and no sign job names it
+    /// (`a-pools-runner-holds-the-sandbox-as-the-runs-own-machine@03356528fbc2`).
+    #[test]
+    fn each_run_job_runs_on_its_own_machine_only_on_githubs_runners() {
+        let runners = BTreeMap::from([("linux-x64".to_string(), "ubuntu-24.04".to_string())]);
+        for (name, w) in [
+            ("sluice.yml", sluice("1.2.3", &runners)),
+            ("sluice-pr.yml", sluice_pr("1.2.3", &runners)),
+        ] {
+            let j = jobs(&w);
+            let run = &j["run"];
+            let lines: Vec<&str> = run.lines().collect();
+            let job_run = lines
+                .iter()
+                .position(|l| l.contains("run: sluice job run "))
+                .unwrap_or_else(|| panic!("{name}: no sluice job run: {run}"));
+            assert!(
+                lines[job_run].ends_with(" ${OWN_MACHINE:+\"$OWN_MACHINE\"}"),
+                "{name}: sluice job run passes the variable, and nothing where it is empty: {}",
+                lines[job_run]
+            );
+            let step_end = lines[job_run + 1..]
+                .iter()
+                .position(|l| l.starts_with("      - ") || l.starts_with("      # sluice:"))
+                .map_or(lines.len(), |n| job_run + 1 + n);
+            let set: Vec<&str> = lines[job_run..step_end]
+                .iter()
+                .filter(|l| l.trim_start().starts_with("OWN_MACHINE:"))
+                .copied()
+                .collect();
+            assert_eq!(
+                set,
+                ["          OWN_MACHINE: ${{ runner.environment == 'github-hosted' && '--own-machine' || '' }}"],
+                "{name}: the variable is set in the step's env from the runner's environment"
+            );
+            let named: Vec<&str> = w.lines().filter(|l| l.contains("own-machine")).collect();
+            assert_eq!(named, set, "{name}: --own-machine is named there alone");
+            for (job, lines) in &j {
+                if job != "run" {
+                    assert!(!lines.contains("OWN_MACHINE"), "{name}: {job} names it");
+                }
+            }
+        }
+    }
+
     /// Each run job, `sluice.yml`'s and `sluice-pr.yml`'s, runs `sluice job
     /// run` naming its checkout, then names it as `SLUICE_CHECKOUT` unless
     /// cancelled, then leaves its room, the two `# sluice:` lines with
