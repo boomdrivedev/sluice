@@ -54,7 +54,9 @@ run again in a run of their own.
 ## GitHub Actions
 
 A pool's workflows and builds download the release of the sluice that
-wrote them, so `sluice init actions`, `sluice init codebuild` and
+wrote them, and write its version to `sluice.version` beside the
+binaries they unpack, so the pool's sluice has the version they pin.
+`sluice init actions`, `sluice init codebuild` and
 `sluice pool check` need a sluice installed from a release, whose
 package names its version. A sluice built from source, or installed from
 the flake alone, has no version: each writes and reads nothing, and
@@ -396,7 +398,10 @@ An instance runs one build at a time. A build releases its checkout,
 and everything the run started in it, before it ends. A build CodeBuild
 stopped may end before that, so each run build starts by ending every
 container the instance runs and removing sluice's scratch and state, and
-the file naming a checkout it kept, an earlier build left. Images stay, as the instance's caches do. The runs
+the file naming a checkout it kept, an earlier build left. Images stay, as the instance's caches do.
+So does the sluice an earlier build installed: a run build downloads the
+release again only where the `sluice.version` beside it is missing, or
+names a version other than the one the stack pins. The runs
 an instance takes in turn share it, so a run's result claims no
 confinement.
 

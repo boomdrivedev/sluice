@@ -2030,8 +2030,9 @@ sluice revision 8d41b7c0e5a2f3d9b6c1e4a7f0d3b8c2e5f1a9d4, built by rustc 1.91.0 
 A sluice's version is its package's. It reads the file `sluice.version`
 beside its executable, the path resolved through every link: one line
 that holds three numbers, such as `0.127.0`. The flake's `withVersion`
-writes that file, as the setup skill's install from a release's archive
-does. A sluice built from source, or installed from the flake alone,
+writes that file, as each install from a release's archive does: the
+setup skill's, and a pool's install of the release it pins. A release's
+archive holds no version itself. A sluice built from source, or installed from the flake alone,
 has no version. `sluice init actions`, `sluice init codebuild` and
 `sluice pool check` need a version, and refuse to run without one.
 
