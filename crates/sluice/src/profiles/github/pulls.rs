@@ -2979,6 +2979,10 @@ impl Branch for FetchedOnce<'_> {
         self.branch.form(onto, head)
     }
 
+    fn merges(&self, onto: &Rev, head: &Rev) -> Result<sluice_seams::Merges> {
+        self.branch.merges(onto, head)
+    }
+
     fn commit(&self, branch: &str, commit: &LandingCommit) -> Result<Rev> {
         self.branch.commit(branch, commit)
     }

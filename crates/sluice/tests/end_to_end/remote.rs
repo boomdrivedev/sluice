@@ -1054,3 +1054,86 @@ fn a_bolt_is_made_landed_on_and_deleted_on_its_remote() {
         assert_eq!(held(&od.repo, "refs/remotes/origin/bolt/x"), None);
     });
 }
+
+/// `sluice refresh` against a bare remote with no sluice host running at
+/// first (spec remote-refresh, "A refresh fetches each remote of the
+/// repository" and "A resident asks the refresh on sluice host's socket"):
+/// another clone pushes `main`, and `sluice refresh --json` in a worktree
+/// starts sluice host, which brings `origin/main` to the pushed revision
+/// and gives `origin`'s copy with its age; then a client on sluice host's
+/// socket asks for `main` as `origin` holds it, as flume asks for a base,
+/// and is answered with the branch's document and exit 0.
+#[test]
+fn sluice_refresh_brings_the_copy_up_and_gives_its_age() {
+    use std::io::Write as _;
+    use std::os::unix::net::UnixStream;
+    crate::support::in_kit(|kit| {
+        let od = OnDisk::new(&kit, "remote-refresh", ON_ORIGIN);
+        let origin = od.repo.bare_origin();
+        let other = Repo::clone_of(&kit, &origin, "remote-refresh-other");
+        let pushed = other.push_change("b.txt", "b\n");
+        assert_ne!(
+            held(&od.repo, "refs/remotes/origin/main"),
+            Some(pushed.clone())
+        );
+        let worktree = od.session("w");
+        let client = od.client(od.repo.dir());
+        assert!(
+            client.reach_running().unwrap().is_none(),
+            "no sluice host runs at first"
+        );
+
+        let mut c = od.command(&worktree);
+        c.args(["refresh", "--json"]);
+        let out = od.output(c);
+        assert!(out.status.success(), "{}", text(&out));
+        assert!(
+            client.reach_running().unwrap().is_some(),
+            "the refresh started sluice host"
+        );
+        assert_eq!(
+            held(&od.repo, "refs/remotes/origin/main"),
+            Some(pushed.clone())
+        );
+        let doc: serde_json::Value =
+            serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{}", text(&out)));
+        let copies = doc["copies"].as_array().expect("copies");
+        assert_eq!(copies.len(), 1, "{doc}");
+        assert_eq!(copies[0]["remote"], "origin", "{doc}");
+        assert!(copies[0]["began"].is_string(), "{doc}");
+        assert!(copies[0]["ended"].is_string(), "{doc}");
+        assert_eq!(copies[0]["refused"], serde_json::Value::Null, "{doc}");
+
+        let stream = UnixStream::connect(&client.paths().socket).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(60)))
+            .unwrap();
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        let mut writer = stream;
+        writeln!(writer, "{{\"hello\":\"flume 0.1.0\"}}").unwrap();
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        assert!(line.contains("\"version\""), "{line}");
+        let folder = std::fs::canonicalize(od.repo.dir()).unwrap();
+        let ask = serde_json::json!({
+            "ask": "refresh", "folder": folder, "branch": "main", "json": true,
+        });
+        writeln!(writer, "{ask}").unwrap();
+        let answer = loop {
+            let mut line = String::new();
+            assert!(reader.read_line(&mut line).unwrap() > 0, "an answer");
+            let said: serde_json::Value = serde_json::from_str(&line).unwrap();
+            if said.get("stderr").is_none() {
+                break said;
+            }
+        };
+        assert_eq!(answer["output"]["code"], 0, "{answer}");
+        let head: serde_json::Value =
+            serde_json::from_str(answer["output"]["stdout"].as_str().unwrap()).unwrap();
+        assert_eq!(head["branch"], "main", "{head}");
+        assert_eq!(head["remote"], "origin", "{head}");
+        assert_eq!(head["revision"], pushed.as_str(), "{head}");
+        assert!(head["began"].is_string(), "{head}");
+        assert_eq!(head["refused"], serde_json::Value::Null, "{head}");
+    });
+}

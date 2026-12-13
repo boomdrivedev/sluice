@@ -2149,6 +2149,22 @@ impl ResultLine {
         }
     }
 
+    /// The system this result is read on, the one reading that a run's end
+    /// and a landing both take, so the two never disagree on a replay
+    /// (`a-replay-counts-only-through-a-trusted-pass-for-its-key`). A signed
+    /// result is on the system its signer claimed, and on none where it
+    /// claimed none, whichever host reads it
+    /// (`a-claim-counts-only-when-its-signer-may-make-it`). A line of the
+    /// host's own files that names none, as every line written before
+    /// systems, is on `host`, the reading host's system, the only host that
+    /// reads it.
+    pub fn system_as_read<'a>(&'a self, host: Option<&'a str>) -> Option<&'a str> {
+        match self.signer {
+            Some(_) => self.system.as_deref(),
+            None => self.system.as_deref().or(host),
+        }
+    }
+
     /// Two lines record one observation: a write repeated after a crash.
     pub fn same_as(&self, other: &ResultLine) -> bool {
         self.kind == other.kind

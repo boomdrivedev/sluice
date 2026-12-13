@@ -15,6 +15,7 @@ sidebar:
 | `sluice confirm <key>...` | Confirm an outcome once it has been acted on, by the key its notice and `sluice inbox` give it, such as `12:landed`, so it and the worktree's earlier outcomes in its store are handed over no more. `--as operator` confirms another worktree's, such as one removed before it confirmed. `--json` for scripts ([below](#sluice-confirm)). |
 | `sluice status <branch>` | The queue: each submission still in it, by its number and its subject, its agent, its worktree and its state, with how many are in it. Each combination under test says how far it has got. `--all` for every submission the branch has had. It asks sluice's host process for a reading of the repository, starting it where none answers, and answers from the host process's last reading: every branch, its state and its policy as this host holds them since, with nothing fetched by the status itself ([below](#one-shot-reads)). It reads the queue where the branch's state last saw it, and the policy at the branch's revision as this host holds it: this host's own branch, or for a branch on a remote what the host process last fetched of it. For a branch on a remote, a round sets this host's own branch of that name to each landing. When it couldn't, status says above the queue which revision this host's branch holds, the landing it lacks and why, until a round sets it. `--json` carries the same under `copy`. While this host's rounds can't read the branch or its state from its remote, status says so above the queue. It says what they couldn't read, from which remote, since when and for how many rounds. Below that is what git said, on as many lines as git said it. It says so until a round reads the remote again. `--json` carries the same under `refused`: `remote`, `asked`, `said`, `since` and `rounds`. Above the queue it also lists the writes sluice's protection refused in the last day, by command, with the host, how many times, the first and the last. A command shows until a day passes with none of its writes refused. `--json` carries them under `refused_writes`, as the overview's fields give them. While this host can't take in the branch's pull requests, status says so above the queue: `this host could not take in <branch>'s pull requests since <time>, <n> rounds: <asked>: <what GitHub said>`, until a pass asks GitHub and meets nothing. `--json` carries the same under `intake_refused`: `remote`, `asked`, `said`, `since` and `rounds`. When another host keeps the branch on its remote, and so takes its pull requests in, status lists after the queue each one this host follows. It follows those a submit here opened or updated, and those a wait or status here asked about. Their heading names the host that keeps the branch, as its state names it, or says that no host keeps it yet. Each row names the pull request's number and title. Then it gives the submission that sluice's check on its head names, and where it stands on that host, or what it waits for there: `#41 Add the export · submission 1406 there · queued behind #38`. Whichever process on the host asks, each is read from GitHub at most once in a quarter of `[forge] discovery`. One found merged or closed shows once, as `landed` or `closed without landing`, and then leaves the list. `--json` carries the same under `taken_in_by`, `{"host"}`, the host that keeps the branch, or `null` where none does yet, as a wait gives it, and `pull_requests`, each row with `pull_request`, `title`, `from` (the branch it's opened from), `head`, `draft`, `state` (the check's title, or `waiting` where none stands), `queue` (the check's [`sluice:queue` block](/sluice/guides/pull-requests/#what-sluice-posts), or `null`) and `read_at`. A branch [deleted](#sluice-branch) whose state stays still answers: its first line says `<branch> is gone`, with the revision its state last saw it at, and `--json` gives `gone`, `true` there and `false` otherwise. A branch with no state and no such branch exits 1. It lists the checkouts held because their release failed, each with what failed and how many times it was tried. After the queue, an `OWED` section lists what the branch's outcomes still owe: each worktree or pull request owed one, marked `never confirmed` where nothing has been confirmed under its name, and under it each outcome by its key and submission, owed until or expired at its expiry, with each time it was handed over and how. Nothing is listed where nothing is owed. `--json` carries the same under `owed`, `[]` where nothing is owed: each `reader`, `known`, and `deliveries`, each with `key`, `id`, `state` (`owed` or `expired`), `expires_at` and `handed`. Below the queue's first line, status says where its queue lives: `its queue is on origin`, `its queue is in this host's own files`, or, while a move is written, `its queue is moving to origin since <time>, waiting for <n> combinations under test` ([state](/sluice/reference/state/#where-a-branchs-queue-lives)). `--json` carries the same under `home`: `at`, and `moving` with `to`, `since` and `waiting`. `sluice status <id>` for one; for a number a move carried under another, it names the number the submission has now, and for one left in a closed remote home it says it waits for the host that made it to take it home. Under `--json`, each submission is its record, and a landed, failed or conflicting one carries `notice`, the one line [`sluice inbox`](#sluice-inbox) prints for it; `sluice status <id> --json` adds its `delivery`, and `checks`, a row for each check of the combination it was last tested in, read from that combination's results alone. `sluice status` alone lists every worktree sluice holds ports or runs for. `--json` for tools. |
 | `sluice overview` | Every branch's queue at a glance: the combinations under test, the submissions still queued, the latest landings, blames and conflicts, and the worktrees and previews held. `--json` for tools: it also gives each branch's `revision`, as the read found it, and `after_landed`, the landed submissions a queued one's `--after` names, and each combination's `on`, the branch's revision it was formed on. `--json --watch` prints it again each time it changes. `--json --watch --stdin` watches the folders that the lines of its input name, `add <folder>` and `remove <folder>`, and prints each folder's document with its `folder`; one line, `worktree <folder>`, follows that folder's worktree and prints its `worktree` line at each change ([below](#sluice-overview)). A read of the queue it couldn't make is printed as one line, the error document with what it was refused. It ends only when it's stopped, when its repository is gone, or where the repository has no sluice: no state, and no branch here or a remote's as last fetched holding `.config/sluice.toml`. Its last line is then the overview with `"set_up": false`, and it exits `0`; nothing is fetched to tell. sluice's host process reads the queue for every watch and wait, which follow it on a subscription. `sluice overview` alone is answered by the host process, and the command reads nothing itself ([below](#one-shot-reads)). |
+| `sluice refresh [<branch>]` | Bring this host's copy of the repository's remotes up through sluice's host process, in place of a `git fetch`, and print each remote's copy with its age. With a branch, print the branch as its remote holds it now. Refreshes within 10 seconds of a fetch share it. `--remote <name>` asks that remote alone, and `--json` is for scripts ([below](#sluice-refresh)). |
 | `sluice step <branch>` | One round of a branch's work, then exit: for cron, CI or a hook. sluice's host process runs it between its passes, as it runs every round, and the step prints what it did ([below](#who-runs-the-rounds)). Says `elsewhere` when another host runs the branch's queue, and `held` when the revision it reads lacks the branch's last landing ([below](#sluice-branch)). Each thing its intake couldn't ask GitHub is said on stderr, every step: `sluice: warning: taking in <branch>'s pull requests: <asked>: <what GitHub said>`, where `asked` is the branch's pull requests or `pull/<n>`. `--json` for scripts. |
 | `sluice daemon` | Keep sluice's host process running, on a machine that chooses to; nothing needs it. It runs in the foreground and never ends for being idle, for a machine that runs queues for other hosts and no sluice command itself ([below](#sluice-daemon)). |
 | `sluice hand-over` | Have sluice's host process start afresh as this sluice, keeping the tests it runs, where it runs another sluice; it starts none ([below](#sluice-hand-over)). |
@@ -588,14 +589,14 @@ lists every worktree it holds in the repository, with its branch, its
 last run, how that run ended and its ports, so a person or a tool can
 release one with `sluice release --worktree <path>`. `--json` gives the
 same as one document, a `worktrees` list with `worktree`, `branch`,
-`last_run`, `ports`, `removed` and, once a run there has ended,
-`last_result`.
+`last_run`, `ports`, `removed`, once a run there has ended,
+`last_result`, and, once the early check found one, `base_check`.
 
 ```console
 $ sluice status
 worktrees held until released:
   /home/me/wt/unit-a  feature/concurrent-units  last run 2026-10-14T09:12:40Z  last result passed on 1a2b3c4, recorded  SLUICE_PORT_DB=20001 SLUICE_PORT_WEB=20000
-  /home/me/wt/unit-b  feature/concurrent-units  last run 2026-10-11T16:03:05Z  last result command failed on 5d6e7f8  SLUICE_PORT_DB=20003 SLUICE_PORT_WEB=20002
+  /home/me/wt/unit-b  feature/concurrent-units  last run 2026-10-11T16:03:05Z  last result command failed on 5d6e7f8  SLUICE_PORT_DB=20003 SLUICE_PORT_WEB=20002  no longer merges with feature/concurrent-units at 9a8b7c6: src/lib.rs, README.md
 release one with: sluice release --worktree <worktree>
 ```
 
@@ -616,6 +617,28 @@ A worktree's head is ready to submit when `kind` is `checks`, `outcome`
 is `pass`, `recorded` is true and `head` is the worktree's head now. Its
 files may have changed since; that is for the reader to check, since
 sluice reads nothing from the worktree to list it.
+
+The host's settings can turn on the
+[early check for conflicts](/sluice/reference/configuration/#conflicts).
+sluice host then checks each worktree it holds whose head has work its
+branch lacks, once in each interval, and keeps what it found as the
+worktree's `base_check`. Where the head no longer merges with the branch,
+`sluice status` says so at the end of the worktree's line, with the
+branch's revision it merged onto and the files in conflict:
+
+| field | |
+|---|---|
+| `at` | when a check found it; a later check that finds the same keeps it |
+| `branch` | the branch it checked against, the one the worktree's last `sluice exec` named |
+| `onto` | the branch's revision it merged onto, as this host fetched it, in full |
+| `head` | the worktree's commit it merged, in full |
+| `merges` | whether `head` merges onto `onto`, as a combination of the two would be formed |
+| `paths` | where it doesn't merge, the files in conflict; left out where it merges |
+
+Each check replaces the last, a worktree with no work left or whose
+folder is gone loses it at the next check, and `sluice release` removes
+it with the rest. It decides nothing: a submission still finds a
+conflict at its own forming, whatever the check said.
 
 A worktree sluice holds nothing for, one where no `sluice exec` ran or
 one already released, is released all the same. `sluice release` there
@@ -837,7 +860,7 @@ line or a script. Fields are only ever added to it.
 | `branches[].taken_in_by` | when another host keeps the branch on its remote and this host follows any of its pull requests: `{"host"}`, the host the branch's state names as keeping it, which takes its pull requests in, as this host last fetched it, or `null` where no host keeps it yet, as `sluice status <branch> --json` gives it. Left out otherwise |
 | `branches[].pull_requests[]` | beside `taken_in_by`, each pull request this host follows into the branch whose submission its own queue doesn't hold, as `sluice status <branch> --json` lists them: `pull_request`, `title`, `from` (the branch it's opened from), `head`, `draft`, `state` (the check's title, `waiting` where none stands, or `landed` or `closed without landing` once found so), `queue` (the check's [`sluice:queue` block](/sluice/guides/pull-requests/#what-sluice-posts), or `null`) and `read_at`, when a process on the host last read it from GitHub. A watch's documents carry them as this host last kept them, and `read_at` says how old each is. Left out with `taken_in_by` |
 | `branches[].unread` | when the branch's policy, revision or state couldn't be read: what refused it, in its own words. Nothing else of the branch is read, so its other fields are empty; left out otherwise |
-| `sessions[]` | the worktrees held, each with how its last run ended (`last_result`), and those that have checked out a branch sluice lands on (`holds_queued_branch`), as `sluice status --json` lists them |
+| `sessions[]` | the worktrees held, each with how its last run ended (`last_result`) and what the early check last found (`base_check`), and those that have checked out a branch sluice lands on (`holds_queued_branch`), as `sluice status --json` lists them |
 | `sessions[].run` | while a `sluice exec` runs in the worktree: `started`, `command` for a run of a command, and `tasks`, as a combination's, while the moon runner says them |
 | `previews[]` | the previews on the host, as `sluice previews --json` lists them |
 | `set_up` | `false` on a watch's last line, where the repository has no sluice: no branch has state, and no branch here or a remote's as last fetched holds `.config/sluice.toml`. Left out otherwise |
@@ -2112,6 +2135,106 @@ would end the tests. A newer sluice's command does the same by itself.
 It exits `3` naming the host process's log where the host process does
 not start afresh within seventy seconds.
 
+## `sluice refresh`
+
+`sluice refresh` brings this host's copy of the repository's remotes up
+through sluice's host process, in place of a `git fetch`. The host
+process is the one fetcher of each repository on the host, and nothing
+else on the host fetches. It asks each remote and prints each one's copy
+as the [overview](#sluice-overview) gives it: when its last answered
+fetch began, and the remote's words while a refusal stands.
+
+```console
+$ sluice refresh
+origin as fetched at 2026-12-12T10:00:00Z
+upstream never fetched on this host
+```
+
+`--remote <name>` asks that remote alone, which must be one of the
+repository's. With a branch, `sluice refresh <branch>` gives the branch
+as its remote holds it now. It asks the remote the branch's policy
+names, or the one `--remote` names, and prints the branch's revision
+there before the copy:
+
+```console
+$ sluice refresh main
+main on origin at 4f0c2a1 · origin as fetched at 2026-12-12T10:00:00Z
+$ sluice refresh bolt/gone --remote origin
+origin has no branch bolt/gone · origin as fetched at 2026-12-12T10:00:00Z
+```
+
+Where the branch's policy keeps it in this host's own refs and no
+`--remote` is given, the refresh reads the host's own branch and fetches
+nothing: `main is this host's own branch, at 4f0c2a1: nothing was
+fetched`. With `--remote`, it reads the branch on that remote whatever
+its policy says, in a repository with no queue on this host too.
+
+The host process makes one fetch for many asks. A refresh within 10
+seconds of a fetch of the remote gets that fetch's answer and fetches
+nothing of its own, so twenty refreshes and a submit within those
+seconds make one fetch. After the remote refuses a fetch, the host
+process asks it again only after the wait the
+[one-shot reads](#one-shot-reads) give. A refresh in that wait fetches
+nothing, and answers with the copy as last fetched, its age and the
+remote's words.
+
+A refresh waits for no round. The host process answers it while a round
+runs, and a refresh during a round's fetch shares that fetch. Until it
+answers, the host process says every ten seconds that it's fetching:
+
+```console
+waiting: sluice host is fetching for the refresh (10s since it was asked)
+```
+
+A refresh writes no state and starts no round. Like a
+[change](#changes), it starts the host process where none answers.
+
+With `--json`, its output is one document, whatever its exit. For a
+branch, it gives `branch`, `remote`, `revision`, `began`, `ended` and
+`refused`:
+
+```json
+{"began":"2026-12-12T10:00:00Z","branch":"main","ended":"2026-12-12T10:00:02Z","refused":null,"remote":"origin","revision":"4f0c2a1d9e8b7c6a5f4e3d2c1b0a9f8e7d6c5b4a"}
+```
+
+`revision` is `null` where the remote has no such branch. `remote`,
+`began`, `ended` and `refused` are `null` for a branch the host keeps in
+its own refs. With no branch, the document is `{"copies": [...]}`, each
+remote's copy with `remote`, `began`, `ended` and `refused`, as the
+overview gives them.
+
+| exit | meaning |
+|---|---|
+| `0` | each remote asked answered, and the branch, where one is named, is there |
+| `1` | the remote answered, and it has no such branch |
+| `2` | refused: the repository has no such remote, and nothing was fetched |
+| `3` | a remote's refusal stands, its words on stderr, or sluice itself failed |
+
+While a refusal stands, the refresh still prints the copy as last
+fetched and its age, with the first of the remote's words:
+
+```console
+$ sluice refresh main
+main on origin at 9b1d3e0 · origin as fetched at 2026-12-12T09:58:10Z · its last fetch was refused: fatal: unable to access 'https://github.com/acme/app/'
+sluice: the last fetch of origin was refused: fatal: unable to access 'https://github.com/acme/app/': Could not resolve host: github.com
+```
+
+It exits `3`, so `sluice refresh main && git merge origin/main` merges
+no old copy. Under `--json`, `refused` holds the remote's words.
+
+Another tool's resident asks the same on sluice host's socket, after its
+hello, as a [worktree's submitter](#a-worktrees-submitter) claims a
+worktree:
+
+```json
+{"ask":"refresh","folder":"/w/app","branch":"main","json":true}
+```
+
+It names `remote` too, where it asks one. The host process answers with
+`{"output": {"stdout", "stderr", "code"}}`: what the command prints, its
+lines on stderr and its exit. A host process of an older release
+answers with an error that names its version.
+
 ## Exit codes
 
 | exit | meaning |
@@ -2253,16 +2376,17 @@ protect --list`, `sluice forge check` and `sluice pool check` are reads
 too.
 
 No reading asks the repository's remote. The host process asks it only
-for an act that needs what the remote holds: a submit, `sluice step`'s
-round, and a round about to write a combination or a landing, or to
-push a landing. A round that waits on a result another host or system
-gives asks once a minute, and once more when the bound of another
-host's claim on a run passes. A round that waits on this host's own
-tests, on a hold or on another combination asks nothing. A round pushes
-a landing the forge refused again once a minute at most, even with
-submissions waiting behind it. Each ask fetches every branch and
-sluice's records on the remote in one call, and the asks within 10
-seconds of a call share it. Every other read shows each branch on the remote as the
+for an act that needs what the remote holds: a submit, a
+[refresh](#sluice-refresh), `sluice step`'s round, and a round about to
+write a combination or a landing, or to push a landing. A round that
+waits on a result another host or system gives asks once a minute, and
+once more when the bound of another host's claim on a run passes. A
+round that waits on this host's own tests, on a hold or on another
+combination asks nothing. A round pushes a landing the forge refused
+again once a minute at most, even with submissions waiting behind it.
+Each ask fetches every branch and sluice's records on the remote in one
+call, and the asks within 10 seconds of a call share it. Every other
+read shows each branch on the remote as the
 last ask fetched it, so a branch only another host moves is shown as of
 this host's last act. After the remote refuses an ask, it is asked again
 no sooner than 10 seconds after the refusal ended, then 20, then 40,
