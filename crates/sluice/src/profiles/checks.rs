@@ -5016,6 +5016,54 @@ mod tests {
         })
     }
 
+    /// No cargo is run in equipping a run that may reach the network, its
+    /// policy saying so or naming no network, though its checkout holds a
+    /// lock beside its manifest; nor a held working copy whose top holds a
+    /// manifest and no lock.
+    #[test]
+    fn a_run_that_may_reach_the_network_fetches_nothing() {
+        crate::in_kit(|kit, _| {
+            let host = Host::new(kit.state(), "fetch-nothing");
+            let fake = crate::runs::fake::Host::new();
+            let checks = faked(&host, Vec::new(), fake.clone());
+            for (name, network) in [("p1", Some(Network::Allowed)), ("p2", None)] {
+                let mut request = moon_run(&host, name);
+                locked(&request.place.path);
+                request.limits.network = network;
+                let asked = asked_by(&fake, || {
+                    started(&checks, &request);
+                });
+                let mut want = through_setup();
+                want.push("env -0");
+                assert_eq!(asked, want, "{network:?}");
+            }
+            let request = moon_run(&host, "p3");
+            locked(&request.place.path);
+            std::fs::remove_file(request.place.path.join("Cargo.lock")).unwrap();
+            let mut equipped = None;
+            let asked = asked_by(&fake, || {
+                equipped = Some(
+                    checks
+                        .equip(&Equip {
+                            working_copy: request.place.path.clone(),
+                            tests: request.tests.clone(),
+                            through: Through::Running,
+                            network: Some(Network::Localhost),
+                        })
+                        .unwrap(),
+                );
+            });
+            assert!(!asked.iter().any(|a| a.starts_with("cargo")), "{asked:?}");
+            let steps: Vec<_> = equipped
+                .unwrap()
+                .steps
+                .into_iter()
+                .map(|s| s.step)
+                .collect();
+            assert_eq!(steps.last().map(String::as_str), Some("moon setup"));
+        })
+    }
+
     /// A submitter's worktree, read for the checks moon keeps out of CI, is
     /// equipped up to the version check and never set up.
     #[test]
