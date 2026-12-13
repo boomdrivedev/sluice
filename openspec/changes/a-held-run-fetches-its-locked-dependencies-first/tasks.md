@@ -21,7 +21,7 @@
 ## 3. sluice equip runs the fetch through sluice host
 
 - [x] 3.1 Add `sluice_equip_fetches_where_its_policy_holds_runs` to the `equip` module of `crates/sluice/tests/end_to_end/commands.rs`, built as `sluice_equip_equips_a_worktree_in_sluice_host` is, with `[executor] network = "localhost"` in the policy, `Cargo.toml` and `Cargo.lock` committed at the top, and a stand-in `cargo` on the toolchain's path that logs its arguments and the folder it ran in and exits 0: `sluice equip main` prints `cargo fetch: passed` after `moon setup: passed`, exits 0, and the stand-in logged `cargo fetch --locked --offline` once, at the worktree's top. Check: `sluice exec bolt/sluice-fetches-a-runs-locked-dependencies-first -- cargo test -p sluice --features tools --test end_to_end sluice_equip_fetches_where_its_policy_holds_runs` passes.
-- [ ] 3.2 In `site/src/content/docs/reference/commands.md`, say that `sluice equip <branch>` runs the fetch too where the policy it reads holds runs from the network, so a worktree a tool makes for an agent gets its crates before the agent's first held run, and that its `steps` then end with `cargo fetch`. Check: `sluice exec bolt/sluice-fetches-a-runs-locked-dependencies-first -- vale site/src/content/docs/reference/commands.md` reports no warning.
+- [x] 3.2 In `site/src/content/docs/reference/commands.md`, say that `sluice equip <branch>` runs the fetch too where the policy it reads holds runs from the network, so a worktree a tool makes for an agent gets its crates before the agent's first held run, and that its `steps` then end with `cargo fetch`. Check: `sluice exec bolt/sluice-fetches-a-runs-locked-dependencies-first -- vale site/src/content/docs/reference/commands.md` reports no warning.
 
 ## 4. The decision goes to Boom
 
