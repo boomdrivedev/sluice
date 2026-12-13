@@ -1,0 +1,29 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 66,
+  "branch": "bolt/sluice-fetches-a-runs-locked-dependencies-first",
+  "head": "44a5d4ae0323e91e63f02eea2424ed30013c8a67",
+  "from": {
+    "agent": "change/a-held-run-fetches-its-locked-dependencies-first",
+    "worktree": "change/a-held-run-fetches-its-locked-dependencies-first",
+    "path": "/Users/chuck/.local/share/flume/places/2db1db6f889b/change--a-held-run-fetches-its-locked-dependencies-first",
+    "host": "deneb"
+  },
+  "submitted": "2026-12-13T22:08:24Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 1,
+  "state": "landed",
+  "tested": {
+    "combination": "77c725407a62961fc97978ce7c25ec571ddebab9",
+    "on": "16ab7bbd13c4fa606d6fd74e4d399e8ce11690a0",
+    "submissions": [
+      66
+    ]
+  },
+  "result": "passed",
+  "landed_as": "00065448e7b5da7c8e6d7bfff834daa206fa8e0c",
+  "drive": "32eaa027-ca86-8bc8-aaa8-f77481c0a7c1",
+  "under_test_ms": 27000,
+  "span": "00-a7e6a9da0bbc0d7055e6983ec83ab454-2d2cc0202cf0e5ff-01"
+}

@@ -1,0 +1,23 @@
+{
+  "schema": "sluice/branch@1",
+  "branch": "bolt/sluice-fetches-a-runs-locked-dependencies-first",
+  "log": "sluice/log@1",
+  "base": "00065448e7b5da7c8e6d7bfff834daa206fa8e0c",
+  "verified": true,
+  "covered_by": {
+    "at": "00065448e7b5da7c8e6d7bfff834daa206fa8e0c",
+    "result": "passed",
+    "ran": 2,
+    "replayed": 8
+  },
+  "window": 4,
+  "next_place": 2,
+  "next_candidate": 2,
+  "candidates": [],
+  "landing": null,
+  "release": [],
+  "outbox": [],
+  "lead": "deneb",
+  "landed": "00065448e7b5da7c8e6d7bfff834daa206fa8e0c",
+  "kept": "2026-12-13T22:09:03Z"
+}
