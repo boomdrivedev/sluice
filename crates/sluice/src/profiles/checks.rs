@@ -4460,6 +4460,49 @@ mod tests {
         })
     }
 
+    /// On the run's own machine a release under a policy naming the
+    /// sandbox runs with no sandbox around it and writes no sandbox
+    /// profile, as the run it releases did; on a shared machine where
+    /// sluice builds the sandbox, the same release runs in it
+    /// (`a-pools-runner-holds-the-sandbox-as-the-runs-own-machine@03356528fbc2`).
+    #[test]
+    fn a_release_on_its_own_machine_runs_open() {
+        crate::in_kit(|kit, programs| {
+            let dir = kit.state().join("release-own-machine");
+            let place = Place {
+                name: "session//w".into(),
+                path: dir.join("w"),
+                tmp: dir.join("tmp"),
+                env: BTreeMap::new(),
+            };
+            let tests = Settings::from([("release".into(), Setting::Text("scripts/down".into()))]);
+            let limits = sandbox(Some(Network::Allowed), false);
+            let release = |machine: Machine, into: &str| {
+                let built = release_request(
+                    &place,
+                    &tests,
+                    &limits,
+                    machine,
+                    2,
+                    &[],
+                    &dir.join(into),
+                    &programs,
+                )
+                .unwrap()
+                .expect("the policy names a release");
+                built.release.expect("a release command")
+            };
+            let own = release(Machine::RunsOwn, "own");
+            assert!(!own.iter().any(|a| a.contains("sandbox-exec")), "{own:?}");
+            assert!(!dir.join("own/sandbox.sb").exists());
+            if cfg!(target_os = "macos") {
+                let shared = release(Machine::Shared, "shared");
+                assert_eq!(shared[0], "/usr/bin/sandbox-exec", "{shared:?}");
+                assert!(dir.join("shared/sandbox.sb").exists());
+            }
+        })
+    }
+
     /// A release enters its toolchain alone, through the host's processes:
     /// what the toolchain prints is the script the release runs under, and
     /// a toolchain that fails refuses the release in its words.
