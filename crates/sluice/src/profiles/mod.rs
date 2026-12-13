@@ -303,6 +303,7 @@ impl Bound {
         };
         let jobs = instance.jobs();
         let caches = instance.caches.clone();
+        let machine = instance.machine;
         Ok(Bound {
             // A session's place's release command is the check seam's to
             // build, and the end of a preview's containers the check seam's
@@ -320,7 +321,7 @@ impl Bound {
                     Box::new(checks::names_release),
                     Box::new(move |place, tests, limits, dir| {
                         checks::release_request(
-                            place, tests, limits, jobs, &caches, dir, &releasing,
+                            place, tests, limits, machine, jobs, &caches, dir, &releasing,
                         )
                     }),
                 )
@@ -599,8 +600,11 @@ fn findings(
     match whole_policy(&branches, branch) {
         Ok(None) => {}
         Ok(Some(policy)) => {
+            // Rendered for the toolchain the policy at that revision names,
+            // as `sluice init actions` renders it for the working copy's.
+            let toolchain = github::workflows::toolchain_of(&policy.tests);
             for pool in policy.pools.iter().filter(|p| p.kind.0 == "github") {
-                let wants = github::workflows::sluice(crate::VERSION, &pool.runners);
+                let wants = github::workflows::sluice(crate::VERSION, &pool.runners, toolchain);
                 let signer = policy.signers.get(&pool.signer).map(|s| &s.identity);
                 found.extend(github::check::pool(&app, &repo, pool, signer, &wants));
             }
@@ -1150,10 +1154,13 @@ mod tests {
                 "{lines}"
             );
 
-            let pool = &sluice_core::policy::Policy::parse(POOL_POLICY)
-                .unwrap()
-                .pools[0];
-            let wants = github::workflows::sluice(crate::VERSION, &pool.runners);
+            let policy = sluice_core::policy::Policy::parse(POOL_POLICY).unwrap();
+            let pool = &policy.pools[0];
+            let wants = github::workflows::sluice(
+                crate::VERSION,
+                &pool.runners,
+                github::workflows::toolchain_of(&policy.tests),
+            );
             let found = checked(&kit, &repo, "main", &host(true), &github(&kit, Some(wants)));
             let (code, lines) = said("main", &found, false);
             assert_eq!(code, 0, "{lines}");
@@ -1174,6 +1181,53 @@ mod tests {
             let checks = doc["checks"].as_array().unwrap();
             assert!(checks.iter().all(|c| c["ok"] == true), "{doc}");
             assert_eq!(checks.len(), found.len());
+        })
+    }
+
+    /// `sluice forge check` renders the workflow it compares with the
+    /// toolchain the policy at the branch's revision names: a `main` whose
+    /// policy's toolchain runs devenv, holding `sluice.yml` as `sluice init
+    /// actions` writes it for that policy, reads as sluice writes it, and
+    /// the same workflow with no devenv step reads as differing
+    /// (`every-working-copy-is-equipped-by-one-sequence@690712ac387f`).
+    #[test]
+    fn forge_check_reads_the_workflow_for_the_policys_toolchain() {
+        crate::in_kit(|kit, _| {
+            let policy = POOL_POLICY.replacen(
+                "runner = \"moon\"\n",
+                "runner = \"moon\"\ntoolchain = [\"devenv\", \"print-dev-env\"]\n",
+                1,
+            );
+            assert_ne!(policy, POOL_POLICY);
+            let repo = on_github(&kit, "forge-check-toolchain", &policy);
+            let read = sluice_core::policy::Policy::parse(&policy).unwrap();
+            let runners = &read.pools[0].runners;
+            let devenv = ["devenv".to_string(), "print-dev-env".to_string()];
+            let written = github::workflows::sluice(crate::VERSION, runners, Some(&devenv));
+            let none = github::workflows::sluice(crate::VERSION, runners, None);
+            assert!(written.contains("nixpkgs#devenv") && !none.contains("devenv"));
+            let as_written =
+                "ok      .github/workflows/sluice.yml on main is as sluice init actions writes it";
+
+            let found = checked(
+                &kit,
+                &repo,
+                "main",
+                &host(true),
+                &github(&kit, Some(written)),
+            );
+            let (code, lines) = said("main", &found, false);
+            assert_eq!(code, 0, "{lines}");
+            assert!(lines.contains(as_written), "{lines}");
+
+            let found = checked(&kit, &repo, "main", &host(true), &github(&kit, Some(none)));
+            let (code, lines) = said("main", &found, false);
+            assert_eq!(code, 1, "{lines}");
+            assert!(!lines.contains(as_written), "{lines}");
+            assert!(
+                lines.contains("is not as this sluice's init actions writes it"),
+                "{lines}"
+            );
         })
     }
 

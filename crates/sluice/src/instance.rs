@@ -192,6 +192,28 @@ pub struct Instance {
     /// none where it is off, so no caller reads the switch apart from its
     /// interval.
     pub early_check: Option<Duration>,
+    /// The machine this process runs on: [`Machine::Shared`] wherever the
+    /// host's settings are read, since no setting names it, and
+    /// [`Machine::RunsOwn`] only where a pool's job states it
+    /// (`crate::job::bound_instance`).
+    pub machine: Machine,
+}
+
+/// Whether the machine a process runs on outlives its run. A pool's runner
+/// that the job service makes for the one run and discards after it holds
+/// a policy's sandbox by being the run's own machine, so the run's checks
+/// and its release command run there under the open executor; every other
+/// machine holds the run to the executor the policy names
+/// (`a-pools-runner-holds-the-sandbox-as-the-runs-own-machine@03356528fbc2`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Machine {
+    /// A machine that outlives the run, a host's, a self-hosted runner's or
+    /// a build fleet's warm instance.
+    #[default]
+    Shared,
+    /// A machine made for this one run and gone after it, which
+    /// `sluice job run --own-machine` states.
+    RunsOwn,
 }
 
 /// The host's `[clones]` table: the folder of the host's one clone of
@@ -653,6 +675,7 @@ impl Instance {
             managed: form.daemon.managed.unwrap_or(false),
             clones,
             early_check,
+            machine: Machine::Shared,
         })
     }
 
@@ -694,6 +717,7 @@ impl Instance {
             managed: false,
             clones: Clones::default(),
             early_check: None,
+            machine: Machine::Shared,
         })
     }
 
@@ -2021,6 +2045,46 @@ mod tests {
         })
     }
 
+    /// No host setting names the machine a run is on: settings that name
+    /// every table, settings with none, and branch protection's reading of
+    /// them each read as the shared machine, and a key naming the machine
+    /// is refused as any key sluice does not know is. Only a pool's job
+    /// states the run's own machine
+    /// (`a-pools-runner-holds-the-sandbox-as-the-runs-own-machine@03356528fbc2`).
+    #[test]
+    fn a_hosts_settings_never_name_the_runs_own_machine() {
+        crate::in_kit(|kit, _| {
+            use std::os::unix::fs::PermissionsExt;
+            let home = kit.state().join("machine");
+            let folder = home.join(".config/sluice");
+            std::fs::create_dir_all(&folder).unwrap();
+            for key in ["app.pem", "signing"] {
+                let key = folder.join(key);
+                std::fs::write(&key, "key").unwrap();
+                std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).unwrap();
+            }
+            let every = format!(
+                "{}\n[aws]\nprofile = \"sluice\"\n",
+                include_str!("../../../nix/tests/files/every.toml")
+            );
+            let read = Instance::from_text(&every, None, 16, 16, Some(&home)).unwrap();
+            assert_eq!(read.aws.profile.as_deref(), Some("sluice"));
+            assert_eq!(read.machine, Machine::Shared);
+            let none = Instance::from_text("", None, 4, 4, Some(&home)).unwrap();
+            assert_eq!(none.machine, Machine::Shared);
+            let path = settings(kit.state(), "guarding", &every);
+            assert_eq!(
+                Instance::guarding_from(Some(&path)).unwrap().machine,
+                Machine::Shared
+            );
+            let err = |text: &str| format!("{:#}", with(kit.state(), text, 4).unwrap_err());
+            let field = err("[runs]\nmachine = \"own\"\n");
+            assert!(field.contains("machine"), "{field}");
+            let table = err("[machine]\nown = true\n");
+            assert!(table.contains("machine"), "{table}");
+        })
+    }
+
     /// The file the module renders with `forge.credential` set reads as the
     /// app, the command and its arguments in their order, no key, and
     /// the discovery.
@@ -2132,6 +2196,7 @@ mod tests {
                         refresh: Some(Duration::from_secs(600)),
                     },
                     early_check: Some(Duration::from_secs(900)),
+                    machine: Machine::Shared,
                 }
             );
         })

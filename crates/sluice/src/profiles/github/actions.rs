@@ -231,7 +231,7 @@ mod tests {
     #[test]
     fn a_dispatch_sends_the_inputs_sluice_yml_declares() {
         let runners = BTreeMap::from([("macos-arm64".to_string(), "macos-15".to_string())]);
-        let workflow = super::super::workflows::sluice("0.0.0", &runners);
+        let workflow = super::super::workflows::sluice("0.0.0", &runners, None);
         let declared = declared(&workflow);
         assert!(declared.len() >= 5, "{declared:?}");
         let launch = Launch {

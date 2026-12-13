@@ -42,6 +42,7 @@ jobs:
     steps:
       - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
       - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31
+      # the policy's toolchain's steps
       - name: Install sluice
         run: |
           case "$(uname -sm)" in
@@ -57,10 +58,13 @@ jobs:
         env:
           SLUICE_VERSION: "{{version}}"
       - name: Run the claimed run
-        run: sluice job run --claim "$CLAIM" --branch "$BRANCH" --out "$RUNNER_TEMP/sluice-run" --checkout "$RUNNER_TEMP/sluice-checkout"
+        run: sluice job run --claim "$CLAIM" --branch "$BRANCH" --out "$RUNNER_TEMP/sluice-run" --checkout "$RUNNER_TEMP/sluice-checkout" ${OWN_MACHINE:+"$OWN_MACHINE"}
         env:
           CLAIM: ${{ inputs.claim }}
           BRANCH: ${{ inputs.branch }}
+          # A runner GitHub hosts is made for this one job, so it holds the
+          # policy's sandbox itself; a self-hosted runner keeps the policy's.
+          OWN_MACHINE: ${{ runner.environment == 'github-hosted' && '--own-machine' || '' }}
       - name: Name the checkout the checks ran in
         if: ${{ !cancelled() }}
         run: |

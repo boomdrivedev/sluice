@@ -124,6 +124,24 @@ fn pool_of(policy: &str, git_ref: &str) -> Result<Pool> {
     })
 }
 
+/// The toolchain `policy`'s `[tests]` names, its command first, read with
+/// `toml` as its pool is; `None` where it names none.
+fn toolchain_of(policy: &str) -> Result<Option<Vec<String>>> {
+    let table: toml::Table = policy
+        .parse()
+        .with_context(|| format!("reading {POLICY_PATH}"))?;
+    let argv: Option<Vec<String>> = table
+        .get("tests")
+        .and_then(|t| t.get("toolchain"))
+        .and_then(|t| t.as_array())
+        .map(|a| {
+            a.iter()
+                .filter_map(|v| v.as_str().map(String::from))
+                .collect()
+        });
+    Ok(argv.filter(|a| !a.is_empty()))
+}
+
 /// The ref the signer's workflow runs from: the remote's default branch as
 /// the working copy holds it, else `main`'s, never the branch the working
 /// copy has checked out, which may be a feature branch's.
@@ -162,12 +180,18 @@ pub fn actions(dir: &Path, force: bool, out: &mut dyn Write) -> Result<i32> {
     let runners = match &pool {
         Pool::Named(r) | Pool::Appended { runners: r, .. } => r.clone(),
     };
+    // The run jobs equip the toolchain the working copy's policy names.
+    let toolchain = toolchain_of(&policy)?;
+    let toolchain = toolchain.as_deref();
     let version = crate::VERSION;
     let files = [
-        (workflows::SLUICE, workflows::sluice(version, &runners)),
+        (
+            workflows::SLUICE,
+            workflows::sluice(version, &runners, toolchain),
+        ),
         (
             workflows::SLUICE_PR,
-            workflows::sluice_pr(version, &runners),
+            workflows::sluice_pr(version, &runners, toolchain),
         ),
     ];
     let mut left = false;
@@ -265,6 +289,16 @@ pub fn actions(dir: &Path, force: bool, out: &mut dyn Write) -> Result<i32> {
                 )?;
             }
         }
+    }
+    // The run jobs install Nix, and devenv where the toolchain runs it;
+    // any other program is the runner's to hold.
+    match workflows::toolchain_program(toolchain) {
+        None | Some("devenv" | "nix") => {}
+        Some(program) => writeln!(
+            out,
+            "{POLICY_PATH}: [tests] toolchain runs {program}, which the run jobs do not \
+             install: each runner the pool names must hold it"
+        )?,
     }
     let branch = git_ref.strip_prefix("refs/heads/").unwrap_or(&git_ref);
     writeln!(out, "\nThen, on GitHub:")?;

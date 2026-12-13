@@ -74,7 +74,7 @@ use sluice_seams::{
 use super::moon::{self, Moon};
 use crate::host_count::HostCount;
 use crate::host_process::room::{self, Room, Shared};
-use crate::instance::{HostCache, Instance};
+use crate::instance::{HostCache, Instance, Machine};
 use crate::runs::{Ended, Request, RunState, Runs};
 use crate::sessions::Sessions;
 
@@ -447,10 +447,15 @@ enum Kind {
 }
 
 /// The executor the policy names (`open` when it names none), or a refusal
-/// naming the limit it cannot hold, before anything runs.
-fn choose(limits: &Limits) -> Result<Kind> {
+/// naming the limit it cannot hold, before anything runs. On the run's own
+/// machine, which holds a policy's `sandbox` by being made for the one run,
+/// `sandbox` is the open executor, which then refuses what it cannot hold
+/// as for `open`
+/// (`a-pools-runner-holds-the-sandbox-as-the-runs-own-machine@03356528fbc2`).
+fn choose(limits: &Limits, machine: Machine) -> Result<Kind> {
     let kind = match limits.executor.as_deref() {
         None | Some("open") => Kind::Open,
+        Some("sandbox") if machine == Machine::RunsOwn => Kind::Open,
         Some("sandbox") => Kind::Sandbox,
         Some("container") => {
             bail!("[executor] kind = \"container\": the container executor is not built yet")
@@ -461,13 +466,26 @@ fn choose(limits: &Limits) -> Result<Kind> {
     };
     match kind {
         Kind::Open => {
+            // Where the policy names the sandbox, the refusal says why the
+            // open executor holds the run.
+            let held = match limits.executor.as_deref() {
+                Some("sandbox") => {
+                    ", and on the run's own machine the sandbox is held by the machine, so the \
+                     open executor runs the checks"
+                }
+                _ => "",
+            };
             if let Some(m) = limits.memory {
                 bail!(
-                    "[executor] memory = {m} bytes: the open executor cannot hold a memory limit"
+                    "[executor] memory = {m} bytes: the open executor cannot hold a memory \
+                     limit{held}"
                 );
             }
             if let Some(n @ (Network::Denied | Network::Localhost)) = limits.network {
-                bail!("[executor] network = {n:?}: the open executor cannot hold a run's network");
+                bail!(
+                    "[executor] network = {n:?}: the open executor cannot hold a run's \
+                     network{held}"
+                );
             }
         }
         Kind::Sandbox => {
@@ -1763,13 +1781,16 @@ fn not_run_exits(tests: &Settings) -> Result<Vec<i32>> {
 
 /// The release command of `place` as the policy's `[tests]` and limits
 /// state it now, under the same executor, toolchain and environment its
-/// runs had, ports and the host's `caches` included; `None` when the policy
-/// names no release command. What the toolchain and the executor write goes
-/// in `dir`, and its toolchain is entered through `processes`.
+/// runs had on `machine`, ports and the host's `caches` included; `None`
+/// when the policy names no release command. What the toolchain and the
+/// executor write goes in `dir`, and its toolchain is entered through
+/// `processes`.
+#[allow(clippy::too_many_arguments)]
 pub fn release_request(
     place: &Place,
     tests: &Settings,
     limits: &Limits,
+    machine: Machine,
     jobs: usize,
     caches: &[HostCache],
     dir: &Path,
@@ -1779,7 +1800,7 @@ pub fn release_request(
         return Ok(None);
     };
     let tool_argv = toolchain_argv(tests)?;
-    let kind = choose(limits)?;
+    let kind = choose(limits, machine)?;
     let request = RunRequest {
         place: place.clone(),
         revision: sluice_seams::Rev::new(""),
@@ -1990,8 +2011,8 @@ impl Tests for Checks {
             .to_string();
         toolchain_argv(&request.tests)?;
         // Refuse before anything runs.
-        let kind =
-            choose(&request.limits).map_err(|e| StartFailed::at(StartFailed::EXECUTOR, e))?;
+        let kind = choose(&request.limits, self.instance.machine)
+            .map_err(|e| StartFailed::at(StartFailed::EXECUTOR, e))?;
         outside_checkout(&request.place.path, &self.instance.caches)?;
         let jobs = self.instance.jobs();
         // What the checks export is found beside the round.
@@ -2235,7 +2256,7 @@ impl Tests for Checks {
     /// reach the container engine, one that answers where the run would reach
     /// it (`a-run-that-needs-an-engine-goes-only-to-a-host-with-one`).
     fn unmet(&self, limits: &Limits) -> Result<Option<String>> {
-        if let Err(refused) = choose(limits) {
+        if let Err(refused) = choose(limits, self.instance.machine) {
             return Ok(Some(format!("{refused:#}")));
         }
         if !limits.docker {
@@ -3100,7 +3121,7 @@ mod tests {
     #[test]
     fn the_open_executor_refuses_what_it_cannot_hold() {
         let refused = |limits: Limits, word: &str| {
-            let e = format!("{:#}", choose(&limits).unwrap_err());
+            let e = format!("{:#}", choose(&limits, Machine::Shared).unwrap_err());
             assert!(e.contains(word), "{word}: {e}");
         };
         refused(
@@ -3140,11 +3161,101 @@ mod tests {
                 "not built"
             },
         );
-        assert!(choose(&Limits {
+        assert!(choose(
+            &Limits {
+                network: Some(Network::Allowed),
+                ..Limits::default()
+            },
+            Machine::Shared
+        )
+        .is_ok());
+    }
+
+    /// On the run's own machine a policy's `sandbox` is the open executor,
+    /// so a memory limit and a network held to the host or denied are
+    /// refused before anything runs, each named, as the open executor
+    /// refuses them; the container executor stays refused, and a sandbox
+    /// with the network allowed runs open
+    /// (`a-pools-runner-holds-the-sandbox-as-the-runs-own-machine@03356528fbc2`).
+    #[test]
+    fn a_run_on_its_own_machine_refuses_what_the_open_executor_cannot_hold() {
+        let sandbox = |limits: Limits| Limits {
+            executor: Some("sandbox".into()),
+            ..limits
+        };
+        let refused = |limits: Limits, words: &[&str]| {
+            let e = format!("{:#}", choose(&limits, Machine::RunsOwn).unwrap_err());
+            for word in words {
+                assert!(e.contains(word), "{word}: {e}");
+            }
+        };
+        refused(
+            sandbox(Limits {
+                memory: Some(1 << 30),
+                ..Limits::default()
+            }),
+            &["memory", "open executor", "own machine"],
+        );
+        for network in [Network::Denied, Network::Localhost] {
+            refused(
+                sandbox(Limits {
+                    network: Some(network),
+                    ..Limits::default()
+                }),
+                &["network", "open executor", "own machine"],
+            );
+        }
+        refused(
+            Limits {
+                executor: Some("container".into()),
+                ..Limits::default()
+            },
+            &["container", "not built"],
+        );
+        refused(
+            Limits {
+                memory: Some(1 << 30),
+                ..Limits::default()
+            },
+            &["memory", "open executor"],
+        );
+        for executor in [None, Some("open"), Some("sandbox")] {
+            let limits = Limits {
+                executor: executor.map(str::to_string),
+                network: Some(Network::Allowed),
+                ..Limits::default()
+            };
+            assert_eq!(
+                choose(&limits, Machine::RunsOwn).unwrap(),
+                Kind::Open,
+                "{executor:?}"
+            );
+        }
+    }
+
+    /// On a shared machine, a host's or a runner that outlives its run, the
+    /// policy's executor holds: `sandbox` is the sandbox where sluice builds
+    /// it, and refused as not built yet on any other system, as on any
+    /// host; `open` is the open executor.
+    #[test]
+    fn a_run_on_a_shared_machine_keeps_the_policys_executor() {
+        let limits = Limits {
+            executor: Some("sandbox".into()),
             network: Some(Network::Allowed),
             ..Limits::default()
-        })
-        .is_ok());
+        };
+        let chosen = choose(&limits, Machine::Shared);
+        if cfg!(target_os = "macos") {
+            assert_eq!(chosen.unwrap(), Kind::Sandbox);
+        } else {
+            let e = format!("{:#}", chosen.unwrap_err());
+            assert!(e.contains("not built"), "{e}");
+        }
+        let open = Limits {
+            executor: Some("open".into()),
+            ..limits
+        };
+        assert_eq!(choose(&open, Machine::Shared).unwrap(), Kind::Open);
     }
 
     /// A run whose folder is gone, its place released or the folder
@@ -4311,6 +4422,7 @@ mod tests {
                 &place,
                 &tests,
                 &Limits::default(),
+                Machine::Shared,
                 2,
                 &[],
                 &dir.join("r"),
@@ -4338,12 +4450,56 @@ mod tests {
                 &place,
                 &Settings::new(),
                 &Limits::default(),
+                Machine::Shared,
                 2,
                 &[],
                 &dir.join("r"),
                 &programs,
             );
             assert!(none.unwrap().is_none());
+        })
+    }
+
+    /// On the run's own machine a release under a policy naming the
+    /// sandbox runs with no sandbox around it and writes no sandbox
+    /// profile, as the run it releases did; on a shared machine where
+    /// sluice builds the sandbox, the same release runs in it
+    /// (`a-pools-runner-holds-the-sandbox-as-the-runs-own-machine@03356528fbc2`).
+    #[test]
+    fn a_release_on_its_own_machine_runs_open() {
+        crate::in_kit(|kit, programs| {
+            let dir = kit.state().join("release-own-machine");
+            let place = Place {
+                name: "session//w".into(),
+                path: dir.join("w"),
+                tmp: dir.join("tmp"),
+                env: BTreeMap::new(),
+            };
+            let tests = Settings::from([("release".into(), Setting::Text("scripts/down".into()))]);
+            let limits = sandbox(Some(Network::Allowed), false);
+            let release = |machine: Machine, into: &str| {
+                let built = release_request(
+                    &place,
+                    &tests,
+                    &limits,
+                    machine,
+                    2,
+                    &[],
+                    &dir.join(into),
+                    &programs,
+                )
+                .unwrap()
+                .expect("the policy names a release");
+                built.release.expect("a release command")
+            };
+            let own = release(Machine::RunsOwn, "own");
+            assert!(!own.iter().any(|a| a.contains("sandbox-exec")), "{own:?}");
+            assert!(!dir.join("own/sandbox.sb").exists());
+            if cfg!(target_os = "macos") {
+                let shared = release(Machine::Shared, "shared");
+                assert_eq!(shared[0], "/usr/bin/sandbox-exec", "{shared:?}");
+                assert!(dir.join("shared/sandbox.sb").exists());
+            }
         })
     }
 
@@ -4384,6 +4540,7 @@ mod tests {
                 &place,
                 &tests,
                 &Limits::default(),
+                Machine::Shared,
                 2,
                 &[],
                 &dir.join("r"),
@@ -4413,6 +4570,7 @@ mod tests {
                 &place,
                 &tests,
                 &Limits::default(),
+                Machine::Shared,
                 2,
                 &[],
                 &dir.join("r"),
@@ -4442,6 +4600,7 @@ mod tests {
             managed: false,
             clones: Default::default(),
             early_check: None,
+            machine: crate::instance::Machine::Shared,
         }
     }
 
@@ -4993,6 +5152,54 @@ mod tests {
             );
             let meta: Meta = serde_json::from_value(request.meta).unwrap();
             assert_eq!(meta.executor.processors, None);
+        })
+    }
+
+    /// On the run's own machine a policy naming the sandbox, its network
+    /// allowed, runs its checks and their release with no sandbox around
+    /// them, and writes no sandbox profile; the run is recorded as every
+    /// open run is, not confined, under the grant `open:1`. The lead's
+    /// question reads the run as one this process takes, and a network the
+    /// open executor cannot hold as unmet
+    /// (`a-pools-runner-holds-the-sandbox-as-the-runs-own-machine@03356528fbc2`).
+    #[test]
+    fn a_run_on_its_own_machine_runs_under_the_open_executor() {
+        crate::in_kit(|kit, _| {
+            let host = Host::new(kit.state(), "own-machine");
+            let fake = crate::runs::fake::Host::new();
+            let checks = Checks::new(
+                &host.dir("repo.git"),
+                "sluice".into(),
+                Instance {
+                    machine: Machine::RunsOwn,
+                    ..instance(Vec::new())
+                },
+                fake.programs(),
+            )
+            .with_running(host.dir("running"))
+            .with_processes(fake);
+            let mut tests = command_tests("true");
+            tests.insert("release".into(), Setting::Text("scripts/down".into()));
+            let mut request = placed(&host, "p1", tests);
+            request.limits = sandbox(Some(Network::Allowed), false);
+            assert_eq!(checks.unmet(&request.limits).unwrap(), None);
+            let run = started(&checks, &request);
+            let started = checks.runs().request(&run.0).unwrap();
+            let sandboxed = |argv: &[String]| argv.iter().any(|a| a.contains("sandbox-exec"));
+            assert!(!sandboxed(&started.argv), "{:?}", started.argv);
+            let release = started.release.expect("the policy names a release");
+            assert!(!sandboxed(&release), "{release:?}");
+            assert!(!checks.runs().dir(&run.0).join("sandbox.sb").exists());
+            let meta: Meta = serde_json::from_value(started.meta).unwrap();
+            assert_eq!(meta.executor.kind, "open");
+            assert!(!meta.executor.confined);
+            assert_eq!(meta.executor.grant.as_deref(), Some("open:1"));
+            let held = sandbox(Some(Network::Localhost), false);
+            let unmet = checks
+                .unmet(&held)
+                .unwrap()
+                .expect("a network it cannot hold");
+            assert!(unmet.contains("network"), "{unmet}");
         })
     }
 

@@ -132,6 +132,31 @@ roots sluice carries, with nothing fetched, by the workflow and the
 branch the signer names. A result signed by any other workflow, or by
 this one on another branch, counts for nothing.
 
+The run job installs Nix before the run, and devenv too where the
+policy's `[tests] toolchain` runs devenv. `sluice job run` then enters
+the toolchain as a host does. Where the toolchain runs another program,
+`sluice init actions` says so, and each runner the pool names must hold
+that program. The run job keeps no cache: no run restores what an
+earlier one saved.
+
+On a runner GitHub hosts, the machine is made for this one run and is
+gone after it, so the machine itself holds the policy's
+[`sandbox`](/sluice/reference/configuration/#executor-what-the-tests-may-touch).
+The run job passes `--own-machine` there, and the checks and the
+checkout's release command run under the open executor. Their results
+are recorded under the open executor's grant, so they're never weighed
+with a host's sandboxed results. A policy that names a memory limit, or
+`network = "denied"` or `"localhost"`, is refused before anything runs,
+since the open executor can't hold it. A self-hosted runner can run job
+after job, and a [CodeBuild fleet](#a-codebuild-fleet)'s instance runs
+build after build, so a run on either keeps the executor the policy
+names.
+
+A repository whose workflows an older sluice wrote writes them again
+with `sluice init actions --force`, which keeps your own steps. Until
+then, `sluice init actions` and `sluice forge check` read them as
+differing, as they do when the policy's toolchain changes.
+
 ### Your own steps after the checks
 
 The run job leaves room for steps of your own after the checks, such as
@@ -162,7 +187,7 @@ Your steps hold the credential you give them, never one of sluice's:
 - **A secret of the repository's**, `${{ secrets.NAME }}`, allowed to
   write your store's cache and nothing else.
 - **For a store on GitHub's registry**, the job's own token, given
-  `packages: write` on the line directly after `contents: read` in the
+  `packages: write`, written directly after `contents: read` in the
   run job's `permissions`:
 
   ```yaml
@@ -188,7 +213,7 @@ release's workflow. A step you added after the step that runs
 it between the lines first. A line between them that would reach past
 the run job's steps, such as `environment:` at the job's own
 indentation, is refused, by `sluice init actions` with `--force` or not
-and by `sluice forge check`, which names the line.
+and by `sluice forge check`, which names it by its number.
 
 ### Pull requests
 
@@ -429,7 +454,7 @@ existed would be written over: move it between the lines first. A line
 between them that would reach past the `post_build` commands, such as
 `artifacts:` at the buildspec's top level, is refused, by
 `sluice init codebuild` with `--force` or not and by
-`sluice pool check`, which names the run project and the line.
+`sluice pool check`, which names the run project and that line's number.
 
 ### What it costs
 
