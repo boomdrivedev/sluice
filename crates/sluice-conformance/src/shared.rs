@@ -1762,7 +1762,7 @@ pub fn a_withdrawn_combinations_failed_release_holds_its_checkout(h: &impl Rig) 
 pub fn a_branch_is_held_as_the_host_last_read_it(h: &impl Rig) {
     let s = h.sluice();
     let b = s.seams().branch;
-    let tip = b.read(BRANCH).unwrap();
+    let tip = b.fetch(BRANCH).unwrap();
     assert_eq!(tip, Some(h.tip()));
     assert_eq!(b.held(BRANCH).unwrap(), tip);
     let moved = h.elsewhere(&[("c/lib", Some("landed elsewhere"))]);
@@ -1772,24 +1772,24 @@ pub fn a_branch_is_held_as_the_host_last_read_it(h: &impl Rig) {
     } else {
         assert_eq!(b.held(BRANCH).unwrap(), Some(moved.clone()));
     }
-    assert_eq!(b.read(BRANCH).unwrap(), Some(moved.clone()));
+    assert_eq!(b.fetch(BRANCH).unwrap(), Some(moved.clone()));
     assert_eq!(b.held(BRANCH).unwrap(), Some(moved));
 }
 
-/// A branch's records as the host holds them after an ask are the
+/// A branch's records as the host holds them after an act's ask are the
 /// records a read reads, before and after a round writes them.
-pub fn records_held_after_a_refresh_are_the_records_read(h: &impl Rig) {
+pub fn records_held_after_an_ask_are_the_records_read(h: &impl Rig) {
     h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
     h.submit("unit/a");
     let s = h.sluice();
     let state = s.seams().state;
-    state.refresh().unwrap();
+    state.fetch_work(BRANCH).unwrap();
     assert_eq!(
         state.read_held(BRANCH).unwrap(),
         state.read(BRANCH).unwrap()
     );
     h.settle();
-    state.refresh().unwrap();
+    state.fetch_work(BRANCH).unwrap();
     let held = state.read_held(BRANCH).unwrap();
     assert_eq!(held, state.read(BRANCH).unwrap());
     assert!(held.version > 1, "a round wrote the records");
@@ -2021,13 +2021,13 @@ mod tests {
         b.held(BRANCH).unwrap();
         b.held(BRANCH).unwrap();
         assert_eq!(h.w().fetches(), fetched);
-        b.read(BRANCH).unwrap();
+        b.fetch(BRANCH).unwrap();
         assert_eq!(h.w().fetches(), fetched + 1);
     }
 
     /// satisfies: `reads-go-through-the-resident`
     #[test]
-    fn records_held_after_a_refresh_are_the_records_read_on_the_fakes() {
-        records_held_after_a_refresh_are_the_records_read(&Harness::bolt());
+    fn records_held_after_an_ask_are_the_records_read_on_the_fakes() {
+        records_held_after_an_ask_are_the_records_read(&Harness::bolt());
     }
 }

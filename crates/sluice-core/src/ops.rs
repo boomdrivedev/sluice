@@ -555,7 +555,7 @@ impl Sluice<'_> {
         let branch = &session.from.worktree;
         // A name that is no branch, as a pull request's `pull/<n>`, reads
         // none.
-        let Some(at) = self.seams.branch.read(branch)? else {
+        let Some(at) = self.seams.branch.fetch(branch)? else {
             return Ok(own);
         };
         let Some(rules) = self.rules_at(branch, &at)? else {
@@ -727,7 +727,7 @@ impl Sluice<'_> {
                 refused.push((h.name().to_string(), r.clone()));
             }
         };
-        let tip = self.seams.branch.read(&req.branch)?;
+        let tip = self.seams.branch.fetch(&req.branch)?;
         match &tip {
             None => whole(SubmitRefusal::NoBranch),
             Some(tip) if self.rules_at(&req.branch, tip)?.is_none() => {
@@ -875,7 +875,7 @@ impl Sluice<'_> {
         if branch == target {
             return Ok(Err(SubmitRefusal::ToItself));
         }
-        let Some(at) = self.seams.branch.read(branch)? else {
+        let Some(at) = self.seams.branch.fetch(branch)? else {
             return Ok(Err(SubmitRefusal::NoHead(branch.into())));
         };
         if self.rules_at(branch, &at)?.is_none() {
@@ -1026,7 +1026,9 @@ impl Sluice<'_> {
         if self.rules_at(branch, &tip)?.is_none() {
             return Ok(Err(SubmitRefusal::NotManaged));
         }
-        Ok(Ok(self.forecast_onto(head, own, branch, tip, after)?))
+        Ok(Ok(self.forecast_onto(
+            head, own, branch, tip, after, !self.held,
+        )?))
     }
 
     /// The forecast of `head` as a submission of `own` to the branch `view`
@@ -1082,9 +1084,12 @@ impl Sluice<'_> {
     }
 
     /// The forecast on `tip`, the branch's revision as its caller just read
-    /// it: `sluice exec`'s, which read it for its run. Work submitted from
-    /// another host, or a combination one formed, that is not on this host
-    /// is fetched first, as a round fetches it.
+    /// it. Work submitted from another host, or a combination one formed,
+    /// that is not on this host is fetched first, as a round fetches it,
+    /// where `fetch` lets it: a submit's forecast. Where it does not, as for
+    /// `sluice exec`'s, which reads
+    /// (`sluice-host-alone-fetches-and-only-when-an-act-asks@34b95f7bcec1`,
+    /// item 2), work this host lacks is [`crate::Unheld::Work`].
     pub(crate) fn forecast_onto(
         &self,
         head: &Rev,
@@ -1092,16 +1097,15 @@ impl Sluice<'_> {
         branch: &str,
         tip: Rev,
         after: &[u64],
+        fetch: bool,
     ) -> Result<Forecasted> {
         let line = self.read_line(branch)?;
         let queue = Queue::from_line(&line, tip);
         if self.lacks(&queue)? {
-            // A forecast read held fetches nothing.
-            if self.held {
+            if !fetch {
                 return Err(crate::Unheld::Work(branch.into()).into());
             }
-            self.seams.state.fetch_heads(branch)?;
-            self.seams.state.fetch_candidates(branch)?;
+            self.seams.state.fetch_work(branch)?;
         }
         self.forecast_on(branch, &queue, head, own, after)
     }
@@ -2262,12 +2266,12 @@ mod tests {
     }
 
     impl Branch for Host {
-        fn read(&self, branch: &str) -> Result<Option<Rev>> {
-            Ok((branch == BRANCH).then(|| Rev::new("tip")))
+        fn fetch(&self, branch: &str) -> Result<Option<Rev>> {
+            Branch::held(self, branch)
         }
 
         fn held(&self, branch: &str) -> Result<Option<Rev>> {
-            Branch::read(self, branch)
+            Ok((branch == BRANCH).then(|| Rev::new("tip")))
         }
 
         fn copy(&self, _: &str) -> Result<HostCopy> {
@@ -2318,10 +2322,6 @@ mod tests {
 
         fn wait_lock<'a>(&'a self, _: &str) -> Result<Box<dyn Guard + 'a>> {
             Ok(Box::new(Held))
-        }
-
-        fn refresh(&self) -> Result<()> {
-            Ok(())
         }
 
         fn read_held(&self, branch: &str) -> Result<Snapshot> {
@@ -3751,7 +3751,9 @@ mod forecasts {
         let view = view(&s);
         assert_eq!(view.revision.as_ref(), Some(&tip));
         assert!(view.candidates.iter().any(|c| c.on.as_ref() == Some(&tip)));
-        let records = s.forecast_onto(&head, "unit/c", "main", tip, &[]).unwrap();
+        let records = s
+            .forecast_onto(&head, "unit/c", "main", tip, &[], true)
+            .unwrap();
         let read = s
             .forecast_read(&view, &head, "unit/c", &[])
             .unwrap()
@@ -3809,7 +3811,9 @@ mod forecasts {
         assert_eq!(s.forecast_read(&read, &head, "unit/c", &[]).unwrap(), None);
         f.world.lack(&head, false);
         f.world.lack(&one, true);
-        let formed = s.forecast_onto(&head, "unit/c", "main", tip, &[]).unwrap();
+        let formed = s
+            .forecast_onto(&head, "unit/c", "main", tip, &[], true)
+            .unwrap();
         assert_eq!(formed.ahead, [1, 2]);
     }
 }

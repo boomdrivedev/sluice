@@ -421,7 +421,7 @@ impl<'a> Sluice<'a> {
     pub fn branch_read(&self, branch: &str) -> Result<Option<Rev>> {
         match self.held {
             true => self.seams.branch.held(branch),
-            false => self.seams.branch.read(branch),
+            false => self.seams.branch.fetch(branch),
         }
     }
 
@@ -433,9 +433,8 @@ impl<'a> Sluice<'a> {
     /// The same sluice, reading every branch as the host holds it since the
     /// host process's last ask, asking no remote: a one-shot read's, once
     /// the host process's reading is current. A round refuses to run under
-    /// it, and its binding asks no remote from here on.
+    /// it, and so does every read that would ask.
     pub fn holding(self) -> Self {
-        self.seams.state.hold();
         Sluice { held: true, ..self }
     }
 

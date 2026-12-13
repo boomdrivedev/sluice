@@ -1,0 +1,77 @@
+# The cases of the fence's rules (../rules/git-remote-calls.yml): each call the
+# rule fails, and each mention of the words that runs nothing.
+id: git-remote-calls-rust
+invalid:
+  - 'fn f() { Command::new("git").args(["fetch", "--quiet", "origin"]); }'
+  - 'fn f() { repo.git(&["ls-remote", "--refs", "origin"]); }'
+  - 'fn f() { let c = vec!["pull", "-q"]; }'
+  - 'fn f() { Command::new("git").arg("-C").arg(dir).arg("fetch"); }'
+  - 'fn f() { Command::new("git").args(["remote", "update"]); }'
+  - 'fn f() { Command::new("sh").args(["-c", "git -C repo fetch origin"]); }'
+  - 'const LINE: [&str; 2] = ["fetch", "origin"];'
+valid:
+  - 'fn f() { assert_eq!(world.remotes.made("fetch"), 1); }'
+  - 'fn f() { let calls = world.remotes.made("fetch") + world.remotes.made("ls-remote"); }'
+  - 'fn f() { panic!("git fetch with origin was still going"); }'
+  - 'fn f() { assert_eq!(line, ["ls-remote", "--symref", "origin", "HEAD"]); }'
+  - 'fn f() { repo.git(&["config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"]); }'
+  - 'fn f() { repo.git(&["remote", "add", "origin", at]); }'
+  - 'fn f() { Command::new("git").args(["update-ref", "refs/heads/x", "HEAD"]); }'
+---
+id: git-remote-calls-bash
+invalid:
+  - 'git fetch -q origin'
+  - 'git -C "$dir" ls-remote --symref origin HEAD'
+  - 'GIT_DIR=x /usr/bin/git -c credential.helper= pull'
+  - 'git remote update'
+valid:
+  - "git config remote.origin.fetch '+refs/heads/*:refs/remotes/origin/*'"
+  - "echo 'git fetch'"
+  - 'git log --grep fetch'
+  - 'git remote add origin "$scratch/origin"'
+---
+id: git-remote-calls-yaml
+invalid:
+  - 'steps: [{run: git fetch --depth=1 origin}]'
+  - "run: |\n  echo hi\n  git -c a=b remote update\n"
+  - "command: 'git ls-remote origin'"
+valid:
+  - 'run: git config remote.origin.fetch x'
+  - 'name: fetch the git tags'
+---
+id: git-remote-calls-nix
+invalid:
+  - '{ a = "git fetch origin"; }'
+  - "{ b = ''\n  ${git}/bin/git -C $d ls-remote origin\n''; }"
+valid:
+  - '{ c = "git config remote.origin.fetch x"; }'
+  - '{ d = builtins.fetchGit { url = "./."; }; }'
+---
+id: git-remote-calls-typescript
+invalid:
+  - 'spawn("git", ["fetch", "origin"]);'
+  - 'execSync(`git -C ${dir} pull`);'
+valid:
+  - 'await fetch(url);'
+  - 'const kinds = { fetch: 1 };'
+---
+id: git-remote-calls-tsx
+invalid:
+  - 'spawn("git", ["ls-remote", "origin"]);'
+valid:
+  - 'const el = <p>fetch</p>;'
+---
+id: git-remote-calls-javascript
+invalid:
+  - 'execFileSync("git", ["pull"]);'
+valid:
+  - 'execFileSync("d2", ["in.d2", "out.svg"]);'
+---
+id: git-remote-calls-python
+invalid:
+  - 'subprocess.run(["git", "fetch", "origin"])'
+  - 'subprocess.run(("git", "ls-remote"))'
+  - 'os.system("git remote update")'
+valid:
+  - 'requests.get(url)'
+  - 'print("fetch")'

@@ -40,8 +40,21 @@ fn a_held_landing_is_pushed_once_a_minute() {
             .work(&f.world.tip(BRANCH), &[("lib/a.py", Some("b"))]);
         f.world.session("unit/a", "agent-a", &head);
         let host = support::FakeHost::new(f.world.clone(), 0);
+        // The pass's clock, the kit's on tokio's paused clock: it moves
+        // only as the test moves it. The rounds read it too, so a round
+        // measures its minute since its last push of the held landing as
+        // the pass measures its own.
+        struct Paused(weir_resident::tasks::Clock);
+        impl sluice_core::Clock for Paused {
+            fn now(&self) -> chrono::DateTime<chrono::Utc> {
+                let now = self.0.now();
+                chrono::DateTime::from_timestamp(now.unix_timestamp(), now.nanosecond())
+                    .expect("a time")
+            }
+        }
+        let clock = Paused(kit.clock());
         let s =
-            sluice_core::Sluice::new(f.seams(), &f.clock).as_peer(sluice::exec::Host::peer(&host));
+            sluice_core::Sluice::new(f.seams(), &clock).as_peer(sluice::exec::Host::peer(&host));
         s.submit(&SubmitRequest {
             head: SubmitHead::Worktree("unit/a".into()),
             branch: BRANCH.into(),
@@ -61,17 +74,6 @@ fn a_held_landing_is_pushed_once_a_minute() {
         }
         assert!(s.holds_refused_landing(BRANCH).unwrap(), "a landing held");
         let pushes = || f.world.refused_moves().len();
-        // The pass's clock, the kit's on tokio's paused clock: it moves
-        // only as the test moves it.
-        struct Paused(weir_resident::tasks::Clock);
-        impl sluice_core::Clock for Paused {
-            fn now(&self) -> chrono::DateTime<chrono::Utc> {
-                let now = self.0.now();
-                chrono::DateTime::from_timestamp(now.unix_timestamp(), now.nanosecond())
-                    .expect("a time")
-            }
-        }
-        let clock = Paused(kit.clock());
         let advance = |secs: u64| {
             tokio::runtime::Handle::current()
                 .block_on(tokio::time::advance(std::time::Duration::from_secs(secs)))

@@ -42,13 +42,17 @@ queue is formed on it from then on.
 
 With `remote` set, GitHub's copy of `main` is the real one:
 
-- **A round fetches it before it forms or lands.** A round that forms a
-  combination or lands one, whether sluice's own process runs it or
-  `sluice step` asks it of that process, first fetches `main` from
-  `origin` into `origin/main`, and forms every combination on it. A
-  round that only waits for a test reads `origin/main` as last fetched,
-  and fetches nothing. Rounds within 10 seconds of a fetch share it.
-  Fetching leaves your local `main` where it is.
+- **A round fetches it before it forms or lands.** A round reads
+  `origin/main` as last fetched. Before it writes a combination or a
+  landing, whether sluice's own process runs it or `sluice step` asks it
+  of that process, it fetches `main` from `origin` into `origin/main`.
+  Where the fetch moved `main`, the round forms again on the revision it
+  found. A round that waits on a result another host or system gives
+  fetches once a minute, and once more when the bound of another host's
+  claim on a run passes. A round that waits on this host's own tests, on
+  a hold or on another combination fetches nothing. Fetches within 10
+  seconds of each other share one. Fetching leaves your local `main`
+  where it is.
 - **A landing is a push.** When a combination passes, sluice pushes its
   merge commit to GitHub's `main`, and the push only succeeds if `main`
   is still where the combination started.
@@ -214,8 +218,9 @@ outside the queue sends them back.
 
 ## When GitHub can't be reached
 
-A round that can't fetch lands nothing, since it can't know where
-`main` is. It stops and says why:
+A round that would form or land stops while GitHub refuses its fetch,
+since it can't know where `main` is. It forms and lands nothing, and
+says why:
 
 ```console
 $ wt submit main
@@ -226,8 +231,11 @@ Please make sure you have the correct access rights
 and the repository exists.
 ```
 
-Run it again once GitHub answers. Tests already running keep running,
-and their results count when the next round reads them.
+Every other round goes on with `main` as last fetched. It writes this
+host's sign of life, and where this host keeps `main`, it goes on
+keeping it, so no other host takes `main` or the runs this host holds.
+Run the submit again once GitHub answers. Tests already running keep
+running, and their results count when the next round reads them.
 
 ## What everyone else does
 

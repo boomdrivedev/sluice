@@ -231,6 +231,39 @@ enum Decided {
     /// The approvals of a manual branch's queued heads could not be read:
     /// nothing was started, dropped, landed or written (design.md D4).
     Unapproved,
+    /// Its ask before writing a combination or a landing brought a
+    /// revision or records other than those it decided on: nothing was
+    /// written, and the round decides again on what the ask brought.
+    Again,
+}
+
+/// How long a round that waits on another host or system takes its copy of
+/// the remote to stand: it asks the remote only where the last answered
+/// call began this long ago or more
+/// (`sluice-host-alone-fetches-and-only-when-an-act-asks@34b95f7bcec1`).
+pub const MINUTE: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// What a round waits on that only the branch's remote can tell it, read
+/// from the records as the host holds them ([`Sluice::waits_on`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Wait {
+    /// A verdict of a run another host holds, a pool's job, or a run open
+    /// only to systems this host does not run: asked once a minute.
+    Verdict,
+    /// A claim of another host whose sign of life this host first read a
+    /// bound or more ago: asked once, before the claim lapses.
+    Claim,
+}
+
+/// What a round's asks of the branch's remote came to.
+#[derive(Clone, Copy, Debug, Default)]
+struct Asks {
+    /// The round asked, and the remote answered: what it read is what the
+    /// remote holds, and its decision asks no more.
+    asked: bool,
+    /// An ask of the round was refused: no claim of another host lapses
+    /// in it.
+    refused: bool,
 }
 
 /// The checkout a pull request's head is run in by a pool's job.
@@ -247,8 +280,8 @@ impl Sluice<'_> {
 
     /// One round of `branch`'s work that a person or an agent asked for:
     /// an act, which asks the branch's remote first whatever the round
-    /// finds to do, as every round that acts does
-    /// (`sluice-host-alone-fetches-and-only-when-an-act-asks@6356e2d574f7`).
+    /// finds to do, and decides on what the ask brought
+    /// (`sluice-host-alone-fetches-and-only-when-an-act-asks@34b95f7bcec1`).
     pub fn asked_round(&self, branch: &str) -> Result<Round> {
         self.round_of(branch, true)
     }
@@ -258,7 +291,9 @@ impl Sluice<'_> {
     /// can use, before the branch's lock is taken: each release takes the
     /// lock of its own place's branch. A sluice that releases them apart
     /// ([`Sluice::releasing_apart`]) releases none of them here. It asks the
-    /// branch's remote only where it acts ([`Sluice::acts`]).
+    /// branch's remote only where it writes a combination the records lack
+    /// or a landing, pushes a landing, or waits on another host or system
+    /// ([`Sluice::waits_on`]).
     pub fn round(&self, branch: &str) -> Result<Round> {
         self.round_of(branch, false)
     }
@@ -323,12 +358,20 @@ impl Sluice<'_> {
             round.record("sluice.step", "busy");
             return Ok(Step::Busy);
         };
-        let stepped = self.step_held(branch, asked, round, releases);
+        let mut met = None;
+        let stepped = self.step_held(branch, asked, round, releases, &mut met);
         // What the round met of its pools' reads, once its own writes
         // are done.
         self.write_pool_lines(branch);
         match &stepped {
-            Ok(_) => self.note_read_again(branch),
+            // A round whose wait's ask was refused went on as a round that
+            // does not act, and counts as refused; one that asked nothing
+            // while a refusal stands ends nothing.
+            Ok(_) => match met.as_ref().and_then(read_refused) {
+                Some(refused) => self.note_refused(branch, refused),
+                None if self.seams.state.stale(branch).is_none() => self.note_read_again(branch),
+                None => {}
+            },
             Err(e) => {
                 if let Some(refused) = read_refused(e) {
                     round.record("sluice.step", "refused");
@@ -339,21 +382,30 @@ impl Sluice<'_> {
         stepped
     }
 
-    /// The round's work, under the branch's lock. A round that acts, or
-    /// that a person or an agent `asked` for, asks the branch's remote
-    /// first, and one the remote refuses fails as a read that could not be
-    /// made; every round reads the branch and its records as the host
-    /// holds them from then on
-    /// (`sluice-host-alone-fetches-and-only-when-an-act-asks@6356e2d574f7`).
+    /// The round's work, under the branch's lock. A round that a person or
+    /// an agent `asked` for asks the branch's remote first, and one the
+    /// remote refuses fails as a read that could not be made. Any other
+    /// round asks at its start only for what it waits on of another host
+    /// or system ([`Sluice::waits_on`]); a refusal of that ask, kept in
+    /// `met`, lapses no claim, and the round goes on as one that does not
+    /// act. Every round reads the branch and its records as the host holds
+    /// them, and asks again before it writes a combination or a landing
+    /// ([`Sluice::decide`])
+    /// (`sluice-host-alone-fetches-and-only-when-an-act-asks@34b95f7bcec1`).
     fn step_held(
         &self,
         branch: &str,
         asked: bool,
         round: &tracing::Span,
         releases: &mut Vec<ReleaseOutcome>,
+        met: &mut Option<anyhow::Error>,
     ) -> Result<Step> {
-        if asked || self.acts(branch)? {
+        let mut asks = Asks::default();
+        if asked {
             self.seams.branch.ask(branch)?;
+            asks.asked = true;
+        } else {
+            *met = self.ask_for_wait(branch, &mut asks)?;
         }
         // Before the branch is read, what this host owes a move is carried,
         // wherever its home is not moving: the submissions it made left in
@@ -391,7 +443,15 @@ impl Sluice<'_> {
             round.record("sluice.step", "releasing");
             return Ok(Step::Stepped);
         }
-        let (unmet, parts) = match info_span!("sluice.decide").in_scope(|| self.decide(branch))? {
+        let decided = loop {
+            match info_span!("sluice.decide").in_scope(|| self.decide(branch, &mut asks))? {
+                // Asked now, it decides once more on what the ask brought,
+                // and asks no more.
+                Decided::Again => continue,
+                decided => break decided,
+            }
+        };
+        let (unmet, parts) = match decided {
             Decided::Written(unmet, parts) => (unmet, parts),
             Decided::Contended => {
                 round.record("sluice.step", "contended");
@@ -426,6 +486,7 @@ impl Sluice<'_> {
                 round.record("sluice.step", "refused");
                 return Ok(Step::Stepped);
             }
+            Decided::Again => unreachable!("a round decides again until it decides"),
         };
         info_span!("sluice.perform")
             .in_scope(|| self.perform(branch, Some(&unmet), parts, releases))?;
@@ -433,135 +494,76 @@ impl Sluice<'_> {
         Ok(Step::Stepped)
     }
 
-    /// Whether a round of `branch` acts, read from its records and its
-    /// revision as this host holds them, and the progress of the runs this
-    /// host holds: it lands or settles a landing, a landing the forge
-    /// refused among them; it reads a verdict, one written, one whose runs
-    /// all ended, or one of a run of this host's that ended since; it forms
-    /// a combination of work queued that none holds, or of a waiting entry
-    /// the chain now takes in ([`Sluice::takes_in_a_waiting_entry`]); or, on records the
-    /// remote keeps, it waits on a run that another host holds or that none
-    /// of this host's systems may take, whose report or lapse comes from
-    /// the remote. Only such a round asks the branch's remote
-    /// (`a-remote-is-asked-once-a-tick-and-an-idle-one-once-a-minute@9a7d29380509`);
-    /// one that waits on its own runs, or for room, reads the refs of the
-    /// last ask.
-    pub fn acts(&self, branch: &str) -> Result<bool> {
+    /// What a round of `branch` waits on that only its remote can tell,
+    /// read from its records as the host holds them: on records the remote
+    /// keeps, a run under test that is not done and that another host
+    /// holds, a pool's job, or one open only to systems this host does not
+    /// run, waits on a [`Wait::Verdict`]; where this host leads the branch,
+    /// whose rounds alone lapse a claim, a run another host holds whose
+    /// holder's sign of life this host first read a bound or more ago
+    /// ([`Sluice::lapsed`]) waits on a [`Wait::Claim`], which outweighs a
+    /// verdict. A round that waits on this host's own runs, a hold or
+    /// another combination waits on nothing of the remote's, and `None`
+    /// (`a-host-fetches-only-for-an-act-even-under-load@19964faff924`).
+    pub fn waits_on(&self, branch: &str) -> Result<Option<Wait>> {
         let line = Line::load(branch, self.seams.state.read_held(branch)?)?;
-        if line.doc.landing.is_some() {
-            return Ok(true);
-        }
-        let candidates = &line.doc.candidates;
-        let judged = candidates.iter().any(|c| {
-            c.state.has_verdict()
-                || (c.state.under_test()
-                    && !c.runs.is_empty()
-                    && c.runs.iter().all(|r| r.state.done()))
-        });
-        if judged {
-            return Ok(true);
-        }
-        for r in candidates
-            .iter()
-            .filter(|c| c.state.under_test())
-            .flat_map(|c| c.runs.iter())
-            .filter(|r| !r.state.done())
-        {
-            let mine = match r.holder() {
-                Some(by) => by == self.peer.name,
-                None => r.state.held(),
-            };
-            let ended = match (&r.run, mine) {
-                (Some(run), true) => !matches!(self.seams.tests.progress(run)?, Progress::Running),
-                _ => false,
-            };
-            if ended {
-                return Ok(true);
-            }
-        }
-        let formed: BTreeSet<u64> = candidates
-            .iter()
-            .flat_map(|c| c.submissions.iter().copied())
-            .collect();
-        if line
-            .subs
-            .values()
-            .any(|s| s.state == State::Queued && !formed.contains(&s.id))
-        {
-            return Ok(true);
-        }
-        if self.takes_in_a_waiting_entry(branch, &line, &formed)? {
-            return Ok(true);
-        }
         if !line.home.as_ref().is_some_and(|h| h.at != HERE) {
-            return Ok(false);
+            return Ok(None);
         }
         let home = match self.seams.branch.held(branch)? {
             Some(tip) => self.home_system(&tip)?,
             None => None,
         };
-        Ok(candidates
+        let now = self.now();
+        let leads = line.doc.lead.as_deref() == Some(self.peer.name.as_str());
+        let mut wait = None;
+        for r in line
+            .doc
+            .candidates
             .iter()
             .filter(|c| c.state.under_test())
             .flat_map(|c| c.runs.iter())
             .filter(|r| !r.state.done())
-            .any(|r| match r.holder() {
-                Some(by) => by != self.peer.name,
-                None => !self.runs_system(r, home.as_deref()),
-            }))
-    }
-
-    /// Whether `branch`'s round takes into its chain an entry that waited
-    /// and that no candidate holds, `formed`, so the round forms it or
-    /// lands it beside: on a manual branch, one whose head an approval
-    /// that the gate counts now names
-    /// (`a-manual-branchs-submission-waits-outside-the-chain-until-an-approval-names-its-head@c7c5a90c0d75`),
-    /// or one whose `after` has landed. It reads the gate from the revision
-    /// this host holds and the approvals as the round does. An entry that
-    /// still awaits an approval, or that a hold on a key leaves out, takes
-    /// nothing in; nor does a round whose gate or approvals cannot be read,
-    /// which forms nothing.
-    fn takes_in_a_waiting_entry(
-        &self,
-        branch: &str,
-        line: &Line,
-        formed: &BTreeSet<u64>,
-    ) -> Result<bool> {
-        let waits = |id: &u64| {
-            line.subs
-                .get(id)
-                .is_some_and(|s| s.state == State::Waiting && !formed.contains(id))
-        };
-        if !line.subs.keys().any(waits) {
-            return Ok(false);
-        }
-        let Some(tip) = self.seams.branch.held(branch)? else {
-            return Ok(false);
-        };
-        let Ok(Some(rules)) = self.rules_at(branch, &tip) else {
-            return Ok(false);
-        };
-        let Ok(awaiting) =
-            crate::approvals::awaiting_approval(&rules, line.subs.values(), self.seams.approvals)
-        else {
-            return Ok(false);
-        };
-        // As the round's chain leaves out what a hold on a key holds, with
-        // each entry after one of them.
-        let mut left_out: BTreeSet<u64> = line
-            .doc
-            .key_held
-            .as_ref()
-            .map(|h| h.ids.iter().copied().collect())
-            .unwrap_or_default();
-        for id in line.order(line.doc.base.as_ref(), false, &awaiting).chain {
-            if left_out.contains(&id) || line.sub(id)?.after.iter().any(|a| left_out.contains(a)) {
-                left_out.insert(id);
-            } else if waits(&id) {
-                return Ok(true);
+        {
+            match r.holder() {
+                Some(by) if by == self.peer.name => {}
+                Some(by) if by.starts_with("pool/") => wait = Some(Wait::Verdict),
+                Some(by) => {
+                    let claimed = r.claim.as_ref().map(|k| k.at.as_str());
+                    if leads
+                        && r.state.held()
+                        && self.lapsed(branch, by, &now, &[], None, claimed)?
+                    {
+                        return Ok(Some(Wait::Claim));
+                    }
+                    wait = Some(Wait::Verdict);
+                }
+                None if !self.runs_system(r, home.as_deref()) => wait = Some(Wait::Verdict),
+                None => {}
             }
         }
-        Ok(false)
+        Ok(wait)
+    }
+
+    /// The ask of a round for what it waits on ([`Sluice::waits_on`]): a
+    /// verdict asks where the copy is [`MINUTE`] old or more, a claim asks
+    /// now, and an answer to it is the round's ask. A refusal marks the
+    /// round so no claim of another host lapses in it, and is returned for
+    /// the round to count; any other failure fails the round.
+    fn ask_for_wait(&self, branch: &str, asks: &mut Asks) -> Result<Option<anyhow::Error>> {
+        let asked = match self.waits_on(branch)? {
+            None => return Ok(None),
+            Some(Wait::Verdict) => self.seams.branch.ask_older(branch, MINUTE),
+            Some(Wait::Claim) => self.seams.branch.ask(branch).map(|()| asks.asked = true),
+        };
+        match asked {
+            Ok(()) => Ok(None),
+            Err(e) if read_refused(&e).is_some() => {
+                asks.refused = true;
+                Ok(Some(e))
+            }
+            Err(e) => Err(e),
+        }
     }
 
     /// The instance `branch`'s records name as keeping it, as read, taking
@@ -592,19 +594,22 @@ impl Sluice<'_> {
     /// It holds the branch's lock, waited for, as every other write of the
     /// records does outside a round. Intake asks it before the round takes
     /// the lock, and a lead it takes is a write.
+    ///
+    /// Intake is an act, so while the refusal of the records' remote
+    /// stands it is refused here; a round reads its copy all the same
+    /// (`sluice-host-alone-fetches-and-only-when-an-act-asks@34b95f7bcec1`).
     pub fn keeps(&self, branch: &str) -> Result<bool> {
         let _lock = self.seams.state.wait_lock(branch)?;
-        self.keeps_held(branch)
-    }
-
-    /// [`Sluice::keeps`], under the branch's lock its caller holds.
-    fn keeps_held(&self, branch: &str) -> Result<bool> {
-        let line = self.read_line(branch)?;
-        // The round's first read of the records, answered from what was
-        // last fetched, refuses the round before anything is decided.
         if let Some(refused) = self.seams.state.stale(branch) {
             return Err(refused.into());
         }
+        self.keeps_held(branch)
+    }
+
+    /// [`Sluice::keeps`], under the branch's lock its caller holds, read
+    /// from the records as the host holds them, a refusal standing or not.
+    fn keeps_held(&self, branch: &str) -> Result<bool> {
+        let line = self.read_line(branch)?;
         let Some(tip) = self.seams.branch.held(branch)? else {
             return Ok(true);
         };
@@ -677,6 +682,28 @@ impl Sluice<'_> {
             .is_none_or(|s| s >= half);
         if due {
             line.doc.kept = Some(now.to_string());
+        }
+    }
+
+    /// The one write of a round whose act's ask failed: the records as
+    /// read, with the lead's `kept` where [`Sluice::keep_lead`] has it due,
+    /// and nothing where it does not. A write that fails is logged, and
+    /// the round fails with its ask's error all the same.
+    fn keep_lead_alone(&self, branch: &str, now: &str) {
+        let kept = (|| {
+            let mut line = self.read_line(branch)?;
+            let was = line.doc.kept.clone();
+            self.keep_lead(&mut line, now);
+            if line.doc.kept != was {
+                self.write(&line)?;
+            }
+            anyhow::Ok(())
+        })();
+        if let Err(e) = kept {
+            warn!(
+                sluice.branch = branch,
+                "keeping the lead of a round whose ask failed failed: {e:#}"
+            );
         }
     }
 
@@ -872,14 +899,19 @@ impl Sluice<'_> {
     /// never retried
     /// (`a-landing-moves-the-branch-only-from-the-revision-it-expects`).
     ///
-    /// A landing the forge refused is pushed again at each round, as the
-    /// same landing, before the round forms anything
-    /// (`rounds-alone-push-a-held-landing-once-a-minute-at-most`). Taken,
-    /// its submissions land as the landing it formed, with no run; refused
-    /// again in the words it was held with, nothing is written; refused in
-    /// other words, they are written on the held landing and logged once
-    /// more. One of whose submissions has left the queue is dropped first,
-    /// pushing nothing, the rest back in the queue.
+    /// A landing the forge refused is pushed again by a round, as the same
+    /// landing, before the round forms anything, once a minute at most by
+    /// the round's clock since this host last pushed it, which it keeps on
+    /// its own ([`State::held_pushed`]), so a branch with work waiting
+    /// behind it pushes it no more often
+    /// (`rounds-alone-push-a-held-landing-once-a-minute-at-most@a3fb6ab1d08d`).
+    /// Taken, its submissions land as the landing it formed, with no run;
+    /// refused again in the words it was held with, nothing is written;
+    /// refused in other words, they are written on the held landing and
+    /// logged once more. One of whose submissions has left the queue is
+    /// dropped first, pushing nothing, the rest back in the queue.
+    ///
+    /// [`State::held_pushed`]: sluice_seams::State::held_pushed
     fn perform_landing(&self, branch: &str) -> Result<()> {
         let line = self.read_line(branch)?;
         let Some(intent) = line.doc.landing.clone() else {
@@ -891,6 +923,18 @@ impl Sluice<'_> {
                 .is_some()
         {
             return Ok(());
+        }
+        if intent.refused.is_some() {
+            let now = self.now();
+            let due = self
+                .seams
+                .state
+                .held_pushed(branch)?
+                .and_then(|at| seconds_between(&at, &now))
+                .is_none_or(|s| s >= MINUTE.as_secs_f64());
+            if !due {
+                return Ok(());
+            }
         }
         let span = info_span!(
             "sluice.land",
@@ -920,6 +964,15 @@ impl Sluice<'_> {
             _ => Moved::Elsewhere(found.clone()),
         };
         let now = self.now();
+        // A push the forge refused is held; the next is a minute on.
+        if matches!(moved, Moved::Refused(_)) {
+            if let Err(e) = self.seams.state.note_held_pushed(branch, &now) {
+                warn!(
+                    sluice.branch = branch,
+                    "keeping when the held landing was pushed failed: {e:#}"
+                );
+            }
+        }
         // A landing that changes the gate leaves the branch covered by no
         // verdict under the gate it now carries.
         let same_gate = matches!(moved, Moved::Moved)
@@ -1618,7 +1671,7 @@ impl Sluice<'_> {
         let base = self
             .seams
             .branch
-            .read(branch)?
+            .fetch(branch)?
             .ok_or_else(|| anyhow!("no branch {branch}"))?;
         let policy = self
             .policy_at(&base)?
@@ -2197,7 +2250,17 @@ impl Sluice<'_> {
     // -----------------------------------------------------------------------
 
     /// Everything a round decides, written in one write.
-    fn decide(&self, branch: &str) -> Result<Decided> {
+    ///
+    /// It decides on the branch and its records as the host holds them.
+    /// Before it writes a combination whose revision the records lack, or
+    /// a landing, through the chain or beside it, a round that has not
+    /// asked yet asks the branch's remote. Where the ask brought a revision
+    /// or records other than those it decided on, it writes nothing and
+    /// returns [`Decided::Again`], to decide again as having asked. Where
+    /// the ask fails, it writes only the lead's `kept` where that is due,
+    /// and fails with the ask's error
+    /// (`sluice-host-alone-fetches-and-only-when-an-act-asks@34b95f7bcec1`).
+    fn decide(&self, branch: &str, asks: &mut Asks) -> Result<Decided> {
         let mut line = self.read_line(branch)?;
         let now = self.now();
         // The branch's revision as the host holds it, read once a round.
@@ -2228,6 +2291,14 @@ impl Sluice<'_> {
             },
             _ => BTreeSet::new(),
         };
+        // The combinations the records hold, against which a write that
+        // forms one is told.
+        let held: BTreeSet<Rev> = line
+            .doc
+            .candidates
+            .iter()
+            .map(|c| c.revision.clone())
+            .collect();
         // Before any run is read, and before a round that holds the branch
         // returns; a landing the forge refused goes once one of its
         // submissions has left.
@@ -2365,8 +2436,7 @@ impl Sluice<'_> {
                 .map(|s| &s.head)
                 .chain(line.doc.candidates.iter().map(|c| &c.revision)),
         )? {
-            self.seams.state.fetch_heads(branch)?;
-            self.seams.state.fetch_candidates(branch)?;
+            self.seams.state.fetch_work(branch)?;
         }
         let queued: BTreeSet<&Rev> = line
             .subs
@@ -2383,7 +2453,15 @@ impl Sluice<'_> {
         for head in &gone {
             self.seams.state.unpublish_head(branch, head)?;
         }
-        self.poll(&mut line, &rules, &unmet, home.as_deref(), listed, &now)?;
+        self.poll(
+            &mut line,
+            &rules,
+            &unmet,
+            home.as_deref(),
+            listed,
+            !asks.refused,
+            &now,
+        )?;
         // Work the branch already holds, landed by a landing this queue did
         // not make, is landed there; nothing is formed of it.
         self.land_found(&mut line, &tip, &now)?;
@@ -2436,6 +2514,29 @@ impl Sluice<'_> {
         }
         self.keep_tasks(&line)?;
         self.keep_lead(&mut line, &now);
+        // A write that forms or lands is an act: the remote asked first,
+        // and the round decided again where the ask moved what it read.
+        let acts = line.doc.landing.is_some()
+            || line
+                .doc
+                .candidates
+                .iter()
+                .any(|c| !held.contains(&c.revision));
+        if acts && !asks.asked {
+            if let Err(e) = self.seams.branch.ask(branch) {
+                self.keep_lead_alone(branch, &now);
+                return Err(e);
+            }
+            asks.asked = true;
+            let version = self.state_read(branch)?.version;
+            if self.seams.branch.held(branch)?.as_ref() != Some(&tip) || version != line.version {
+                info!(
+                    sluice.branch = branch,
+                    "the ask moved what the round read; it decides again"
+                );
+                return Ok(Decided::Again);
+            }
+        }
         let queued = line.subs.values().filter(|s| !s.state.is_out()).count() as u64;
         let written = matches!(self.write(&line)?, Written::Written(_));
         if written {
@@ -2702,6 +2803,12 @@ impl Sluice<'_> {
     /// (`every-check-run-is-recorded-before-the-verdict-is-read`). A
     /// candidate has its verdict once every run of it has one, over every
     /// check on every system its gate names.
+    ///
+    /// Where `lapses` is false, as in a round whose ask was refused, no
+    /// claim of another host lapses: the round could not read its holder's
+    /// newer sign of life
+    /// (`a-claim-lapses-only-when-its-holder-shows-no-sign-of-life@d68023230433`).
+    #[allow(clippy::too_many_arguments)]
     fn poll(
         &self,
         line: &mut Line,
@@ -2709,6 +2816,7 @@ impl Sluice<'_> {
         unmet: &Unmet,
         home: Option<&str>,
         listed: bool,
+        lapses: bool,
         now: &str,
     ) -> Result<()> {
         let branch = &line.branch.clone();
@@ -2763,7 +2871,7 @@ impl Sluice<'_> {
                         }
                     }
                     let claimed = r.claim.as_ref().map(|k| k.at.as_str());
-                    let lapse = match r.state.held() {
+                    let lapse = match r.state.held() && (lapses || host.starts_with("pool/")) {
                         true => self.lapse(
                             branch,
                             &host,
@@ -5434,7 +5542,7 @@ impl Sluice<'_> {
                 .filter(|c| c.state.under_test())
                 .map(|c| &c.revision),
         )? {
-            self.seams.state.fetch_candidates(branch)?;
+            self.seams.state.fetch_work(branch)?;
         }
         let mut parts = Parts::new();
         while let Some(part) = self.seams.tests.hold(RunKind::Queue, branch)? {
@@ -6989,7 +7097,7 @@ mod tests {
             delivery.message()
         );
 
-        let tip = f.branch.read("main").unwrap().unwrap();
+        let tip = f.branch.fetch("main").unwrap().unwrap();
         let b = f.world.work(&tip, &[("b/lib", Some("broken"))]);
         f.world.session("unit/b", "agent-b", &b);
         let req = SubmitRequest {
@@ -7170,7 +7278,7 @@ mod tests {
             let id = submit(&s, worktree);
             let state = settle(&s, id);
             s.step("main").unwrap();
-            *tip.borrow_mut() = f.branch.read("main").unwrap().unwrap();
+            *tip.borrow_mut() = f.branch.fetch("main").unwrap().unwrap();
             (id, state)
         };
         let me = |worktree: &str| f.driver.session(worktree).unwrap().from;
@@ -7428,7 +7536,7 @@ mod tests {
         clock.advance(3);
         f.world.complete(&held.revision);
         let lock = s.seams.state.lock("main").unwrap().expect("the lock");
-        let Decided::Written(unmet, parts) = s.decide("main").unwrap() else {
+        let Decided::Written(unmet, parts) = s.decide("main", &mut Asks::default()).unwrap() else {
             panic!("the round's decision is written");
         };
         assert_eq!(s.state(one).unwrap().unwrap().state, State::Landing);
@@ -7715,7 +7823,7 @@ mod tests {
         // The round's decision, written before anything of it is done,
         // under the branch's lock as a round's is.
         let lock = s.seams.state.lock("main").unwrap().expect("the lock");
-        let Decided::Written(unmet, parts) = s.decide("main").unwrap() else {
+        let Decided::Written(unmet, parts) = s.decide("main", &mut Asks::default()).unwrap() else {
             panic!("the round's decision is written");
         };
         let line = s.read_line("main").unwrap();
@@ -7871,7 +7979,7 @@ mod tests {
         // The round's decision, then its releases, under the branch's lock
         // as a round's are.
         let lock = s.seams.state.lock("main").unwrap().expect("the lock");
-        let Decided::Written(..) = s.decide("main").unwrap() else {
+        let Decided::Written(..) = s.decide("main", &mut Asks::default()).unwrap() else {
             panic!("the round's decision is written");
         };
         let listed: BTreeSet<String> = s
@@ -7949,5 +8057,411 @@ mod tests {
             "the chain without #{} started",
             ids[0]
         );
+    }
+
+    // -- sluice-host-fetches-only-for-the-acts-it-names ------------------
+
+    /// The fakes' world's clock, as this crate's sluice reads the time.
+    struct WorldClock(sluice_fakes::World);
+
+    impl Clock for WorldClock {
+        fn now(&self) -> chrono::DateTime<Utc> {
+            self.0.now()
+        }
+    }
+
+    /// A sluice of the fakes on the world's clock.
+    fn world_sluice(f: &Fakes) -> Sluice<'_> {
+        let clock: &WorldClock = Box::leak(Box::new(WorldClock(f.world.clone())));
+        Sluice::new(seams_of(f), clock)
+    }
+
+    /// `main` on `origin`, with `policy` and the files `a/lib` and `b/lib`,
+    /// each read by a check of its own, every run held: the fakes and the
+    /// branch's first revision.
+    fn on_origin(policy: &str) -> (Fakes, Rev) {
+        let f = Fakes::new();
+        let tip = f.world.init(
+            "main",
+            &[(POLICY_PATH, policy), ("a/lib", "1"), ("b/lib", "1")],
+        );
+        f.world.task("a:test", "a/");
+        f.world.task("b:test", "b/");
+        f.world.on_remote("main");
+        f.world.hold_runs(true);
+        (f, tip)
+    }
+
+    /// Work on `tip` changing `path`, made in a worktree of its own and
+    /// submitted to `main`: its number.
+    fn submitted(f: &Fakes, s: &Sluice<'_>, tip: &Rev, path: &str) -> u64 {
+        let head = f.world.work(tip, &[(path, Some("2"))]);
+        let worktree = format!("unit/{path}");
+        f.world.session(&worktree, "agent", &head);
+        submit(s, &worktree)
+    }
+
+    /// A round of `main` each second on the world's clock for `seconds`,
+    /// none failing: how many calls the remote took meanwhile.
+    fn rounds_each_second(f: &Fakes, s: &Sluice<'_>, seconds: usize) -> usize {
+        let calls = f.world.calls();
+        for _ in 0..seconds {
+            f.world.advance(chrono::Duration::seconds(1));
+            s.round("main").unwrap();
+        }
+        f.world.calls() - calls
+    }
+
+    /// `sluice-host-alone-fetches-and-only-when-an-act-asks@34b95f7bcec1`:
+    /// another host lands on `origin`'s `main` after this host last fetched
+    /// it. The round that would write #1's combination on the copy asks
+    /// `origin` first, in one call, decides again on what the ask brought,
+    /// and forms the combination on the revision the other host landed.
+    #[test]
+    fn a_round_decides_again_on_what_its_ask_brought() {
+        let (f, tip) = on_origin(POLICY);
+        let s = world_sluice(&f);
+        let one = submitted(&f, &s, &tip, "a/lib");
+        let landed = f.world.work(&tip, &[("b/lib", Some("3"))]);
+        f.world.set_branch("main", &landed);
+        f.world.advance(sluice_fakes::FLOOR);
+        let calls = f.world.calls();
+        assert_eq!(s.round("main").unwrap().step, Step::Stepped);
+        assert_eq!(f.world.calls(), calls + 1, "one call, before the write");
+        let line = s.read_line("main").unwrap();
+        assert_eq!(line.doc.base.as_ref(), Some(&landed));
+        assert_eq!(line.doc.candidates.len(), 1, "{:?}", line.doc.candidates);
+        let formed = holding(&line, &[one]).expect("#1's combination");
+        assert_eq!(formed.on, landed, "formed on the revision the ask brought");
+    }
+
+    /// `a-host-fetches-only-for-an-act-even-under-load@19964faff924`: with
+    /// #2's combination passed behind #1's, under test in a run this host
+    /// holds, rounds every second for ten minutes ask `origin` nothing.
+    /// Once #1's run passes, the round that lands them both asks it once.
+    #[test]
+    fn a_round_behind_a_combination_under_test_asks_nothing() {
+        let (f, tip) = on_origin(POLICY);
+        let s = world_sluice(&f);
+        let one = submitted(&f, &s, &tip, "a/lib");
+        let two = submitted(&f, &s, &tip, "b/lib");
+        s.round("main").unwrap();
+        let line = s.read_line("main").unwrap();
+        let first = holding(&line, &[one]).expect("#1 under test");
+        let behind = holding(&line, &[one, two]).expect("#2 behind it");
+        f.world.complete(&behind.revision);
+        assert_eq!(
+            rounds_each_second(&f, &s, 600),
+            0,
+            "asked while #1 is tested"
+        );
+        let line = s.read_line("main").unwrap();
+        let passed = holding(&line, &[one, two]).expect("#2's combination");
+        assert_eq!(passed.state, CandidateState::Passed);
+        assert_ne!(s.state(one).unwrap().unwrap().state, State::Landed);
+        f.world.complete(&first.revision);
+        assert_eq!(rounds_each_second(&f, &s, 1), 1, "the landing's one call");
+        assert_eq!(s.state(one).unwrap().unwrap().state, State::Landed);
+        assert_eq!(s.state(two).unwrap().unwrap().state, State::Landed);
+    }
+
+    /// `a-host-fetches-only-for-an-act-even-under-load@19964faff924`: #1's
+    /// combination passed and waits under a hold of five minutes to land
+    /// with #2's, under test in a run this host holds. No round asks
+    /// `origin` while the hold stands, and the round that lands #1 once it
+    /// runs out asks it once.
+    #[test]
+    fn a_round_under_a_hold_asks_nothing_until_it_lands() {
+        let (f, tip) = on_origin(&format!("{POLICY}hold = \"5m\"\n"));
+        let s = world_sluice(&f);
+        let one = submitted(&f, &s, &tip, "a/lib");
+        let two = submitted(&f, &s, &tip, "b/lib");
+        s.round("main").unwrap();
+        let line = s.read_line("main").unwrap();
+        f.world
+            .complete(&holding(&line, &[one]).expect("#1 under test").revision);
+        assert_eq!(rounds_each_second(&f, &s, 300), 0, "asked under the hold");
+        assert!(s.state(one).unwrap().unwrap().held.is_some(), "#1 is held");
+        assert_eq!(rounds_each_second(&f, &s, 1), 1, "the landing's one call");
+        assert_eq!(s.state(one).unwrap().unwrap().state, State::Landed);
+        assert_ne!(s.state(two).unwrap().unwrap().state, State::Landed);
+    }
+
+    /// `a-host-fetches-only-for-an-act-even-under-load@19964faff924`: a run
+    /// this host holds fails #1's combination. No round before its verdict
+    /// asks `origin`, and the round that reads it, blames #1 and forms #2
+    /// again without it asks once, before it writes the new combination.
+    #[test]
+    fn a_round_asks_only_where_its_own_verdict_has_it_form() {
+        let (f, tip) = on_origin(POLICY);
+        f.world.fails_with("a:test", "a/lib", "2");
+        let s = world_sluice(&f);
+        let one = submitted(&f, &s, &tip, "a/lib");
+        let two = submitted(&f, &s, &tip, "b/lib");
+        s.round("main").unwrap();
+        let line = s.read_line("main").unwrap();
+        let first = holding(&line, &[one]).expect("#1 under test");
+        assert_eq!(
+            rounds_each_second(&f, &s, 60),
+            0,
+            "asked while #1 is tested"
+        );
+        f.world.complete(&first.revision);
+        assert_eq!(
+            rounds_each_second(&f, &s, 1),
+            1,
+            "the new combination's call"
+        );
+        assert_eq!(s.state(one).unwrap().unwrap().state, State::Failed);
+        let line = s.read_line("main").unwrap();
+        assert!(
+            holding(&line, &[two]).is_some(),
+            "#2 formed again without #1"
+        );
+    }
+
+    /// `main`'s policy with its records on `origin`, trusting the signer
+    /// `box`, which every host here signs as.
+    const SIGNED: &str = "[branches.main]\nrequired = [\"#gate\"]\nparallel = 4\n\
+                          trust = [\"box\"]\nremote = \"origin\"\n\n\
+                          [signers.box]\nssh = \"box ssh-ed25519 AAAA\"\n";
+
+    /// Instance `name`, on its own host from now, signing as `box`, with a
+    /// lease of five minutes and another host's claim lapsing after 90
+    /// seconds with no sign of life.
+    fn as_host<'a>(f: &'a Fakes, name: &str) -> Sluice<'a> {
+        f.world.be_host(name);
+        world_sluice(f).as_peer(crate::Peer {
+            name: name.into(),
+            lease: std::time::Duration::from_secs(300),
+            alive: std::time::Duration::from_secs(90),
+            signer: Some("box".into()),
+            ..crate::Peer::default()
+        })
+    }
+
+    /// `main` on `origin`, its records there, kept by `lead`, which has no
+    /// room of its own, with #1's combination under test in a run that
+    /// `b` holds.
+    fn run_of_b() -> Fakes {
+        let (f, tip) = on_origin(SIGNED);
+        f.world.signs_as("box");
+        {
+            let lead = as_host(&f, "lead");
+            f.world.no_room();
+            submitted(&f, &lead, &tip, "a/lib");
+            lead.step("main").unwrap();
+            as_host(&f, "b").step("main").unwrap();
+            let line = lead.read_line("main").unwrap();
+            let held: Vec<Option<&str>> = line
+                .doc
+                .candidates
+                .iter()
+                .flat_map(|c| c.runs.iter().map(|r| r.holder()))
+                .collect();
+            assert_eq!(held, [Some("b")]);
+        }
+        f
+    }
+
+    /// Whether `main`'s log holds a lapse.
+    fn lapsed_any(f: &Fakes) -> bool {
+        let log = Line::read_log(&sluice_seams::State::read(&f.state, "main").unwrap()).unwrap();
+        log.iter().any(|l| matches!(l.event, Event::Lapsed { .. }))
+    }
+
+    /// `host`'s sign of life, as the remote holds it.
+    fn beat_of(f: &Fakes, host: &str) -> Option<String> {
+        sluice_seams::State::beats(&f.state)
+            .unwrap()
+            .remove(host)
+            .map(|(marker, _)| marker)
+    }
+
+    /// `a-host-fetches-only-for-an-act-even-under-load@19964faff924`: while
+    /// `main`'s one combination is under test in a run `b` holds, and `b`
+    /// shows its sign of life, rounds of `lead` every second for ten
+    /// minutes call `origin` one time in each minute, and no more.
+    #[test]
+    fn a_round_waiting_on_another_hosts_verdict_asks_once_a_minute() {
+        let f = run_of_b();
+        for minute in 0..10 {
+            let calls = f.world.calls();
+            for second in 1..=60 {
+                f.world.advance(chrono::Duration::seconds(1));
+                if second % 30 == 0 {
+                    as_host(&f, "b").round("main").unwrap();
+                }
+                as_host(&f, "lead").round("main").unwrap();
+            }
+            assert_eq!(f.world.calls(), calls + 1, "minute {minute}");
+        }
+        assert!(!lapsed_any(&f));
+    }
+
+    /// `a-claim-lapses-only-when-its-holder-shows-no-sign-of-life@d68023230433`:
+    /// `lead` reads the hosts' signs of life as its asks bring them, and
+    /// `b`, which holds a run of `main`, shows one once, after `lead`'s
+    /// minute's ask. The round at which the claim's bound passes asks
+    /// `origin` once, which brings it, and lapses nothing. No round asks
+    /// for the claim again until the bound passes once more; that round's
+    /// ask brings nothing newer, and it lapses the claim.
+    #[test]
+    fn a_round_asks_once_when_a_claims_bound_passes() {
+        let f = run_of_b();
+        f.world.beats_by_ask(true);
+        // The sign of life `lead` first reads of `b`'s, at its ask now.
+        as_host(&f, "lead").step("main").unwrap();
+        let rounds = |from: i64, to: i64| {
+            let calls = f.world.calls();
+            for second in from..=to {
+                f.world.advance(chrono::Duration::seconds(1));
+                if second == 80 {
+                    as_host(&f, "b").round("main").unwrap();
+                }
+                as_host(&f, "lead").round("main").unwrap();
+            }
+            f.world.calls() - calls
+        };
+        assert_eq!(rounds(1, 89), 1, "the minute's ask alone");
+        assert_eq!(rounds(90, 90), 1, "the claim's ask as its bound passes");
+        assert!(!lapsed_any(&f), "the ask brought b's sign of life");
+        assert_eq!(rounds(91, 179), 1, "the minute's ask alone");
+        assert!(!lapsed_any(&f));
+        assert_eq!(rounds(180, 180), 1, "the claim's ask as its bound passes");
+        assert!(lapsed_any(&f), "nothing newer of b's: its claim lapses");
+    }
+
+    /// `a-claim-lapses-only-when-its-holder-shows-no-sign-of-life@d68023230433`:
+    /// `b`'s claim on a run of `main` passes its bound, and the ask of
+    /// `lead`'s round is refused. The round lapses nothing, and writes
+    /// `lead`'s sign of life as a round that does not act writes it.
+    #[test]
+    fn a_refused_ask_lapses_no_claim() {
+        let f = run_of_b();
+        for _ in 1..=90 {
+            f.world.advance(chrono::Duration::seconds(1));
+            as_host(&f, "lead").round("main").unwrap();
+        }
+        assert!(!lapsed_any(&f), "within the bound");
+        let lead = as_host(&f, "lead");
+        f.world
+            .refuse_fetches("main", Some("fatal: unable to access"));
+        let beat = beat_of(&f, "lead");
+        f.world.advance(chrono::Duration::seconds(1));
+        assert_eq!(lead.round("main").unwrap().step, Step::Stepped);
+        assert!(!lapsed_any(&f), "a refused ask lapses no claim");
+        assert_ne!(beat_of(&f, "lead"), beat, "its sign of life is written");
+        assert!(f.world.refusal("main").is_some(), "counted as refused");
+    }
+
+    /// `sluice-host-alone-fetches-and-only-when-an-act-asks@34b95f7bcec1`:
+    /// `lead` keeps `main`, its records on `origin`, with #1's combination
+    /// under test in a run it holds, and `origin` refuses every fetch for
+    /// ten minutes. Each round reads its copy and writes `lead`'s sign of
+    /// life, `kept` is written each half lease, and `b`, which rounds too,
+    /// takes nothing and lapses nothing.
+    #[test]
+    fn a_round_that_does_not_act_keeps_its_lead_while_a_refusal_stands() {
+        let (f, tip) = on_origin(SIGNED);
+        f.world.signs_as("box");
+        let lead = as_host(&f, "lead");
+        submitted(&f, &lead, &tip, "a/lib");
+        lead.step("main").unwrap();
+        as_host(&f, "lead");
+        f.world
+            .refuse_fetches("main", Some("fatal: unable to access"));
+        let half = chrono::Duration::seconds(150);
+        for second in 1..=600 {
+            f.world.advance(chrono::Duration::seconds(1));
+            let beat = beat_of(&f, "lead");
+            let round = as_host(&f, "lead").round("main");
+            assert_eq!(round.unwrap().step, Step::Stepped, "second {second}");
+            assert_ne!(beat_of(&f, "lead"), beat, "its sign of life, {second}");
+            let doc = world_sluice(&f).read_line("main").unwrap().doc;
+            let kept = doc.kept.as_deref().expect("kept");
+            let kept = chrono::DateTime::parse_from_rfc3339(kept).unwrap();
+            assert!(f.world.now() - kept.with_timezone(&Utc) <= half, "{second}");
+            if second % 30 == 0 {
+                let b = as_host(&f, "b").round("main").unwrap();
+                assert_eq!(b.step, Step::Led, "second {second}");
+            }
+        }
+        assert!(!lapsed_any(&f));
+        let doc = world_sluice(&f).read_line("main").unwrap().doc;
+        assert_eq!(doc.lead.as_deref(), Some("lead"));
+    }
+
+    /// `sluice-host-alone-fetches-and-only-when-an-act-asks@34b95f7bcec1`:
+    /// `lead` keeps `main` with #1's combination under test in a run it
+    /// holds, half a lease has passed since its last `kept`, and the round
+    /// that would form #2's combination behind it has its ask refused. The
+    /// round writes `kept` and nothing else, and fails saying the read
+    /// failed.
+    #[test]
+    fn a_refused_act_still_keeps_the_lead() {
+        let (f, tip) = on_origin(SIGNED);
+        f.world.signs_as("box");
+        let lead = as_host(&f, "lead");
+        let one = submitted(&f, &lead, &tip, "a/lib");
+        lead.step("main").unwrap();
+        let two = submitted(&f, &lead, &tip, "b/lib");
+        f.world.advance(chrono::Duration::seconds(150));
+        f.world
+            .refuse_fetches("main", Some("fatal: unable to access"));
+        let before = lead.read_line("main").unwrap();
+        let err = lead.round("main").unwrap_err();
+        assert!(read_refused(&err).is_some(), "{err:#}");
+        let after = lead.read_line("main").unwrap();
+        assert_eq!(after.version, before.version + 1, "one write");
+        let now = f
+            .world
+            .now()
+            .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+        assert_eq!(after.doc.kept.as_deref(), Some(now.as_str()));
+        assert_eq!(
+            after.doc.candidates, before.doc.candidates,
+            "nothing formed"
+        );
+        assert!(holding(&after, &[one]).is_some());
+        assert_eq!(
+            after.sub(two).unwrap().state,
+            before.sub(two).unwrap().state
+        );
+    }
+
+    /// `rounds-alone-push-a-held-landing-once-a-minute-at-most@a3fb6ab1d08d`:
+    /// the forge refuses every push of #1's landing on `main`, #2 waits
+    /// behind it, and a round of `main` runs every second for three
+    /// minutes. The landing is pushed again one time in each minute, each
+    /// push asks `origin` first, and no other round asks it.
+    #[test]
+    fn a_held_landing_with_work_behind_it_is_pushed_once_a_minute() {
+        let (f, tip) = on_origin(POLICY);
+        f.world.forge_refuses("main", Some("push declined"));
+        let s = world_sluice(&f);
+        let one = submitted(&f, &s, &tip, "a/lib");
+        for _ in 0..10 {
+            if s.holds_refused_landing("main").unwrap() {
+                break;
+            }
+            f.world.complete_all();
+            s.round("main").unwrap();
+        }
+        assert!(
+            s.holds_refused_landing("main").unwrap(),
+            "#1's landing held"
+        );
+        let two = submitted(&f, &s, &tip, "b/lib");
+        for minute in 0..3 {
+            let pushed = f.world.refused_moves().len();
+            let calls = rounds_each_second(&f, &s, 60);
+            assert_eq!(f.world.refused_moves().len(), pushed + 1, "minute {minute}");
+            assert_eq!(calls, 1, "the push's ask alone, minute {minute}");
+        }
+        assert_eq!(s.state(one).unwrap().unwrap().state, State::Refused);
+        assert_eq!(s.state(two).unwrap().unwrap().state, State::Waiting);
+        let line = s.read_line("main").unwrap();
+        assert!(holding(&line, &[two]).is_none(), "nothing formed for #2");
     }
 }

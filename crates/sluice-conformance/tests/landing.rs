@@ -211,10 +211,11 @@ fn forge_refused(h: &Harness) -> Vec<(Vec<u64>, String)> {
 /// satisfies: `a-landing-the-forge-refused-is-held-with-its-words-for-its-submitters`,
 /// `rounds-alone-push-a-held-landing-once-a-minute-at-most`: a landing the
 /// forge refuses with the branch where it expected it is held, with the
-/// forge's words, its submission refused, and pushed again at each round as
-/// the same landing; the refusal is logged once for the forge's words.
+/// forge's words, its submission refused. Three rounds within the minute
+/// after it push it no more, the refusal is logged once for the forge's
+/// words, and status shows the landing held with them.
 #[test]
-fn a_landing_the_forge_refused_is_pushed_at_each_round_and_logged_once() {
+fn a_landing_the_forge_refused_is_pushed_once_and_held() {
     let h = Harness::bolt();
     let base = h.tip();
     h.w().forge_refuses(BRANCH, Some(DECLINED));
@@ -228,9 +229,10 @@ fn a_landing_the_forge_refused_is_pushed_at_each_round_and_logged_once() {
     }
     let (forms, started) = (h.w().forms(), h.w().started().len());
     for _ in 0..3 {
+        h.w().advance(chrono::Duration::seconds(15));
         h.step();
     }
-    assert_eq!(h.w().refused_moves().len(), 4, "pushed at each round");
+    assert_eq!(h.w().refused_moves().len(), 1, "pushed once in the minute");
     assert_eq!(h.w().forms(), forms, "nothing formed again");
     assert_eq!(h.w().started().len(), started, "nothing run again");
     assert_eq!(h.tip(), base, "the branch stays where it was");
@@ -250,12 +252,15 @@ fn a_landing_the_forge_refused_is_pushed_at_each_round_and_logged_once() {
         "nothing of it is in play"
     );
     assert!(h.sluice().holds_refused_landing(BRANCH).unwrap());
+    let status = h.sluice().status(BRANCH).unwrap();
+    let (ids, held) = status.landing_refused.expect("status shows it held");
+    assert_eq!((ids, held.words), (vec![one], DECLINED.to_string()));
 }
 
 /// satisfies: `a-landing-the-forge-refused-is-held-with-its-words-for-its-submitters`,
 /// `rounds-alone-push-a-held-landing-once-a-minute-at-most`: once the forge
-/// takes it, the next round pushes the held landing and its submission lands
-/// as the same landing, with no run.
+/// takes it, the next round a minute on pushes the held landing and its
+/// submission lands as the same landing, with no run.
 #[test]
 fn a_held_landing_lands_once_the_forge_takes_it() {
     let h = Harness::bolt();
@@ -270,6 +275,7 @@ fn a_held_landing_lands_once_the_forge_takes_it() {
     let held = h.doc().landing.expect("a landing held");
     let (forms, started) = (h.w().forms(), h.w().started().len());
     h.w().forge_refuses(BRANCH, None);
+    h.w().advance(chrono::Duration::minutes(1));
     h.step();
     assert!(h.doc().landing.is_none(), "the landing is done");
     let s = h.sub(one);
@@ -297,6 +303,7 @@ fn a_held_landing_refused_with_other_words_logs_them_once() {
     }
     assert_eq!(h.sub(one).state, State::Refused);
     h.w().forge_refuses(BRANCH, Some(OTHER));
+    h.w().advance(chrono::Duration::minutes(1));
     for _ in 0..3 {
         h.step();
     }
@@ -328,6 +335,7 @@ fn the_submissions_behind_a_held_landing_wait() {
     let (forms, started) = (h.w().forms(), h.w().started().len());
     h.work("unit/b", "agent-b", &[("b/lib", Some("b2"))]);
     let two = h.submit("unit/b");
+    h.w().advance(chrono::Duration::minutes(1));
     for _ in 0..4 {
         assert_eq!(h.step(), Step::Stepped);
     }
