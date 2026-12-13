@@ -9,6 +9,7 @@ invalid:
   - 'fn f() { Command::new("git").args(["remote", "update"]); }'
   - 'fn f() { Command::new("sh").args(["-c", "git -C repo fetch origin"]); }'
   - 'const LINE: [&str; 2] = ["fetch", "origin"];'
+  - 'fn f() { Command::new("git").args(["-C", "cargo", "fetch"]); }'
 valid:
   - 'fn f() { assert_eq!(world.remotes.made("fetch"), 1); }'
   - 'fn f() { let calls = world.remotes.made("fetch") + world.remotes.made("ls-remote"); }'
@@ -17,6 +18,8 @@ valid:
   - 'fn f() { repo.git(&["config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"]); }'
   - 'fn f() { repo.git(&["remote", "add", "origin", at]); }'
   - 'fn f() { Command::new("git").args(["update-ref", "refs/heads/x", "HEAD"]); }'
+  - 'fn f() { fetch_call(cx, &["cargo", "fetch", "--locked", "--offline"]); }'
+  - 'fn f() { let c = vec!["cargo", "fetch", "--locked"]; }'
 ---
 id: git-remote-calls-bash
 invalid:
@@ -54,24 +57,29 @@ invalid:
 valid:
   - 'await fetch(url);'
   - 'const kinds = { fetch: 1 };'
+  - 'run(["cargo", "fetch", "--locked"]);'
 ---
 id: git-remote-calls-tsx
 invalid:
   - 'spawn("git", ["ls-remote", "origin"]);'
 valid:
   - 'const el = <p>fetch</p>;'
+  - 'run(["cargo", "fetch", "--locked"]);'
 ---
 id: git-remote-calls-javascript
 invalid:
   - 'execFileSync("git", ["pull"]);'
 valid:
   - 'execFileSync("d2", ["in.d2", "out.svg"]);'
+  - 'run(["cargo", "fetch", "--locked"]);'
 ---
 id: git-remote-calls-python
 invalid:
   - 'subprocess.run(["git", "fetch", "origin"])'
   - 'subprocess.run(("git", "ls-remote"))'
   - 'os.system("git remote update")'
+  - 'subprocess.run(["git", "-C", "cargo", "fetch"])'
 valid:
   - 'requests.get(url)'
   - 'print("fetch")'
+  - 'subprocess.run(["cargo", "fetch", "--locked"])'

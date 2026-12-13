@@ -500,22 +500,36 @@ by the branch's policy, in this order:
    installed.
 3. `moon --version`, which has to say moon 2.6 or later.
 4. `moon setup`.
+5. `cargo fetch`, before a run whose policy says
+   [`[executor] network = false` or `"localhost"`](/sluice/reference/configuration/#executor-what-the-tests-may-touch),
+   where the working copy's top holds a `Cargo.lock` beside its
+   `Cargo.toml`: every package the lock names, for every platform,
+   fetched into the cargo home the run's environment names. sluice asks
+   cargo offline first, and with the network only where the caches lack
+   a package, so a warm cache costs no network call. Every call is
+   `--locked`, so cargo fetches no package the lock doesn't name and
+   never writes the lock.
 
-Under the `command` runner, the toolchain is the only step. Each step
-runs outside the executor, with the environment a run of the branch's
-tests starts from and nothing else of the caller's. The first step that
-fails ends the sequence. A combination whose checkout could not be
+Under the `command` runner, the toolchain and the fetch are the only
+steps. Each step runs outside the executor, with the environment a run
+of the branch's tests starts from and nothing else of the caller's. The
+fetch isn't told it's offline, as the run's command is. The first step
+that fails ends the sequence. A fetch that fails, the registry refusing
+it or a lock its manifests outgrew, is a step that failed like any
+other. A combination whose checkout could not be
 equipped could not start: its tests are not run, each named with the
 step and what it printed, and nobody is blamed. It counts toward no
 runs in a row, and `sluice status <branch>` names the host and the
 step until that host starts a run of the branch.
 
 `sluice equip <branch>` runs those steps, through `moon setup`, in the
-worktree it runs in, and nothing else. Run it in a worktree sluice did
-not make, before anything runs moon there by hand: a fresh clone, or a
-worktree a tool made for an agent. A tool that makes worktrees for
-agents runs it in each, so each one is ready as sluice's own checkouts
-are. Run from any folder of the worktree, it equips the worktree's top,
+worktree it runs in, and nothing else. Where the policy it reads says
+`network = false` or `"localhost"`, it runs the fetch too, so a worktree
+a tool makes for an agent gets its crates before the agent's first run
+kept off the network. Run it in a worktree sluice did not make, before
+anything runs moon there by hand: a fresh clone, or a worktree a tool
+made for an agent. A tool that makes worktrees for agents runs it in
+each, so each one is ready as sluice's own checkouts are. Run from any folder of the worktree, it equips the worktree's top,
 where its `.prototools` is.
 
 ```console
@@ -552,7 +566,8 @@ $ sluice equip main --at 2eb676c --json
 ```
 
 `steps` lists each step as it ran: its name, whether it passed, and its
-words, what it printed, its output then its error stream. The
+words, what it printed, its output then its error stream. Where the
+policy keeps runs off the network, `steps` ends with `cargo fetch`. The
 toolchain's words are its error stream alone, since its output is the
 environment. `revision` names in full the revision whose policy was
 read. `copy` gives this host's copy of the branch's remote that it read,
