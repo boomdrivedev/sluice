@@ -5085,6 +5085,33 @@ mod tests {
         })
     }
 
+    /// A lock its manifests outgrew fails the fetch with cargo's words,
+    /// both calls refusing to write it, and cargo is asked nothing more.
+    #[test]
+    fn a_lock_its_manifests_outgrew_fails_the_fetch() {
+        crate::in_kit(|kit, _| {
+            let host = Host::new(kit.state(), "fetch-outgrown-lock");
+            let fake = crate::runs::fake::Host::new();
+            let checks = faked(&host, Vec::new(), fake.clone());
+            let request = moon_run(&host, "p1");
+            locked(&request.place.path);
+            let refused = "error: cannot update the lock file Cargo.lock \
+                because --locked was passed to prevent this";
+            let (calls, step) = held_fetch(
+                &checks,
+                &fake,
+                &request,
+                vec![(101, refused), (101, refused)],
+            );
+            assert_eq!(
+                calls,
+                ["cargo fetch --locked --offline", "cargo fetch --locked"]
+            );
+            assert_eq!(step, failed(FETCH, "exited 101", refused));
+            assert_eq!(step.words, format!("exited 101: {refused}"));
+        })
+    }
+
     /// A session's or a preview's command runs in place of the runner's
     /// checks, in a working copy equipped through the setup by the runner
     /// its branch's policy names, and moon is asked nothing of its checks.
