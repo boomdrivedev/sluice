@@ -98,8 +98,9 @@ pub const NO_OUTCOME: &str = "the run's report holds no outcome for it";
 ///
 /// Only results on the run's `system` are read, a pass on one system
 /// never standing for another
-/// (`a-pass-on-one-system-never-stands-for-another`); a line that names no
-/// system is read as on `unnamed`, the host's own.
+/// (`a-pass-on-one-system-never-stands-for-another`), each read on its
+/// system as [`ResultLine::system_as_read`] reads it for `unnamed`, the
+/// host's own, as the landing reads it.
 ///
 /// A check the report leaves missing, and a check the run was given, of
 /// `given`, that the report names nowhere, has no outcome, [`NO_OUTCOME`],
@@ -120,7 +121,7 @@ pub fn read(
 ) -> Verdict {
     let flaky = rules.flaky;
     let trusted = |e: &Enforced| rules.trusts_run(&e.kind, e.confined);
-    let on_system = |r: &ResultLine| r.system.as_deref().or(unnamed) == system;
+    let on_system = |r: &ResultLine| r.system_as_read(unnamed) == system;
     // On a branch whose records are on its remote, a result counts through
     // its signer and the claims that signer may make
     // (`a-claim-counts-only-when-its-signer-may-make-it`), and this run's
@@ -130,7 +131,7 @@ pub fn read(
         (true, Some(e)) => r
             .signer
             .as_deref()
-            .is_some_and(|s| rules.trusts_signed(s, e.confined, r.system.as_deref().or(unnamed))),
+            .is_some_and(|s| rules.trusts_signed(s, e.confined, r.system_as_read(unnamed))),
         (false, Some(e)) => trusted(e),
         (_, None) => false,
     };
