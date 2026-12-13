@@ -5155,6 +5155,70 @@ mod tests {
         })
     }
 
+    /// The fetch runs with the environment a run starts from, the host's
+    /// caches' variables among them, and is not told it is offline, which
+    /// only the run's own command is.
+    #[test]
+    #[cfg_attr(
+        not(target_os = "macos"),
+        ignore = "the sandbox executor is built on macOS alone"
+    )]
+    fn the_fetch_gets_a_runs_environment_and_no_offline_word() {
+        crate::in_kit(|kit, _| {
+            let host = Host::new(kit.state(), "fetch-environment");
+            let home = host.dir("cargo-home");
+            let cargo_home = home.to_string_lossy().into_owned();
+            let caches = vec![HostCache {
+                dir: home.clone(),
+                socket: None,
+                env: [("CARGO_HOME".to_string(), cargo_home.clone())].into(),
+            }];
+            let fake = crate::runs::fake::Host::new();
+            let checks = faked(&host, caches, fake.clone());
+            let envs = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+            let seen = envs.clone();
+            let mut answer = cargo_answers(
+                Default::default(),
+                vec![
+                    (101, "error: no matching package named `winreg` found"),
+                    (0, "Downloaded winreg v0.56.0"),
+                ],
+            );
+            fake.running(move |c, input| {
+                if said(c).starts_with("cargo") {
+                    let env: BTreeMap<String, Option<String>> = c
+                        .get_envs()
+                        .map(|(k, v)| {
+                            (
+                                k.to_string_lossy().into_owned(),
+                                v.map(|v| v.to_string_lossy().into_owned()),
+                            )
+                        })
+                        .collect();
+                    seen.lock().unwrap().push(env);
+                }
+                answer(c, input)
+            });
+            let request = held_run(moon_run(&host, "p1"), Network::Localhost);
+            let run = started_sandboxed(&checks, &fake, &request);
+            let envs = envs.lock().unwrap().clone();
+            assert_eq!(envs.len(), 2, "{envs:?}");
+            for env in &envs {
+                assert_eq!(
+                    env.get("CARGO_HOME"),
+                    Some(&Some(cargo_home.clone())),
+                    "{env:?}"
+                );
+                assert!(
+                    !matches!(env.get("PROTO_OFFLINE"), Some(Some(_))),
+                    "{env:?}"
+                );
+            }
+            let env = checks.runs().request(&run.0).unwrap().env;
+            assert_eq!(env.get("PROTO_OFFLINE").map(String::as_str), Some("1"));
+        })
+    }
+
     /// A session's or a preview's command runs in place of the runner's
     /// checks, in a working copy equipped through the setup by the runner
     /// its branch's policy names, and moon is asked nothing of its checks.
