@@ -4442,6 +4442,7 @@ mod tests {
             managed: false,
             clones: Default::default(),
             early_check: None,
+            machine: crate::instance::Machine::Shared,
         }
     }
 
