@@ -426,7 +426,9 @@ impl Moon {
     /// The runner's steps of equipping `working_copy`, in the order
     /// they run, after the toolchain: `proto install` where it has a
     /// `.prototools`, and `moon --version`, before moon is asked anything;
-    /// then `moon setup`, before moon runs a task.
+    /// then `moon setup`, before moon runs a task, which only the fetch
+    /// of a run held from the network follows
+    /// (`every-working-copy-is-equipped-by-one-sequence@690712ac387f`).
     pub fn steps(&self, working_copy: &Path) -> Vec<Step> {
         Moon::sequence(working_copy.join(".prototools").exists())
     }

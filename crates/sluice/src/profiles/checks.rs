@@ -41,9 +41,14 @@
 //! `[tests]` names.
 //!
 //! Every working copy sluice runs anything in is equipped first by one
-//! sequence, [`Equipping`] (`every-working-copy-is-equipped-by-one-sequence`):
-//! `[tests] toolchain`, then the runner's own steps, each outside the
-//! executor with the run's environment, stopping at the first that fails.
+//! sequence, [`Equipping`]
+//! (`every-working-copy-is-equipped-by-one-sequence@690712ac387f`):
+//! `[tests] toolchain`, then the runner's own steps, then, before a run the
+//! policy holds from the network (`[executor] network = false` or
+//! `"localhost"`) where the working copy's top holds `Cargo.lock` beside
+//! `Cargo.toml`, `cargo fetch` of every package the lock names, each step
+//! outside the executor with the run's environment, stopping at the first
+//! that fails.
 //! `[tests] toolchain`, when set, is the sequence's first step: a command
 //! run in the place that prints shell code setting the repository's tools
 //! up (`devenv print-dev-env`, `proto activate bash --export`). sluice keeps
@@ -858,9 +863,12 @@ pub fn failed(name: &str, reason: &str, printed: &str) -> EquipStep {
 
 /// The one sequence that equips a working copy before sluice runs
 /// anything there, the request's place
-/// (`every-working-copy-is-equipped-by-one-sequence`): the toolchain
-/// `[tests]` names, then the steps of the runner it names, each with the
-/// stop it belongs to, run outside the executor with `env`. Asked
+/// (`every-working-copy-is-equipped-by-one-sequence@690712ac387f`): the
+/// toolchain `[tests]` names, then the steps of the runner it names, each
+/// with the stop it belongs to, then, where the request is held from the
+/// network and the place's top holds `Cargo.lock` beside `Cargo.toml`,
+/// the fetch, `cargo fetch`, which belongs to [`Through::Running`]; each run
+/// outside the executor with `env`. Asked
 /// through [`Through::Reading`] and later through [`Through::Running`],
 /// it runs only the steps it had not run, so a run's equipping is one
 /// sequence whose middle is the runner's queries. No step runs after one
