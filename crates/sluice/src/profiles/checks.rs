@@ -4926,6 +4926,65 @@ mod tests {
         })
     }
 
+    /// A held run that affects no required check passes with nothing run,
+    /// its working copy equipped up to `moon --version` and never fetched
+    /// for, though its top holds a lock beside its manifest: one whose
+    /// changed files moon reads as affecting none, and one that changes no
+    /// file.
+    #[test]
+    #[cfg_attr(
+        not(target_os = "macos"),
+        ignore = "the sandbox executor is built on macOS alone"
+    )]
+    fn a_held_run_that_runs_nothing_is_never_fetched_for() {
+        crate::in_kit(|kit, _| {
+            let host = Host::new(kit.state(), "fetch-run-nothing");
+            let fake = crate::runs::fake::Host::new();
+            let checks = faked(&host, Vec::new(), fake.clone());
+            let request = held_run(
+                RunRequest {
+                    since: Some(Rev::new("base")),
+                    ..moon_run(&host, "p1")
+                },
+                Network::Localhost,
+            );
+            let repo = crate::scratch_repo::ScratchRepo::at(&request.place.path);
+            let base = repo.commit(&[], &[("README", "r\n")]);
+            let head = repo.commit(&[&base], &[("README", "r\n"), ("docs/note", "n\n")]);
+            repo.set_ref("refs/tags/base", &base);
+            repo.set_ref("refs/tags/head", &head);
+            let asked = asked_by(&fake, || {
+                started_sandboxed(&checks, &fake, &request);
+            });
+            let mut want = TOOLCHAIN_AND_VERSION.to_vec();
+            want.extend([
+                "moon query tasks",
+                "moon query tasks --affected --downstream deep",
+            ]);
+            assert_eq!(asked[..want.len().min(asked.len())], want, "{asked:?}");
+            assert!(!asked.iter().any(|a| a.starts_with("cargo")), "{asked:?}");
+            assert!(!asked.iter().any(|a| a == "moon setup"), "{asked:?}");
+            let argv = checks.runs().request("p1").unwrap().argv;
+            assert_eq!(argv.last().map(String::as_str), Some("/usr/bin/true"));
+
+            let request = held_run(
+                RunRequest {
+                    since: Some(Rev::new("head")),
+                    ..moon_run(&host, "p2")
+                },
+                Network::Localhost,
+            );
+            let repo = crate::scratch_repo::ScratchRepo::at(&request.place.path);
+            let head = repo.commit(&[], &[("README", "r\n")]);
+            repo.set_ref("refs/tags/head", &head);
+            let asked = asked_by(&fake, || {
+                started_sandboxed(&checks, &fake, &request);
+            });
+            assert!(!asked.iter().any(|a| a.starts_with("cargo")), "{asked:?}");
+            assert!(!asked.iter().any(|a| a == "moon setup"), "{asked:?}");
+        })
+    }
+
     /// A session's or a preview's command runs in place of the runner's
     /// checks, in a working copy equipped through the setup by the runner
     /// its branch's policy names, and moon is asked nothing of its checks.
