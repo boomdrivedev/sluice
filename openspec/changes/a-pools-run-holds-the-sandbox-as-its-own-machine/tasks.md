@@ -5,7 +5,7 @@ stage runs the branch's gate once, after every task.
 
 ## 1. The decision's reading, proposed to Boom
 
-- [ ] 1.1 Propose to Boom, through the `boom:proposing-claims` skill, a new version of `a-pools-runner-holds-the-sandbox-as-the-runs-own-machine@54ff29c383d8` that keeps its meaning and says what this change reads it as (design, decisions 1 to 3): only a machine the job service makes for the one run holds the sandbox, which a GitHub-hosted runner is and a self-hosted runner or a CodeBuild fleet's warm instance is not, so those keep the executor the policy names; and the pool's grant is the open executor's one grant, `open:1` (`an-open-run-is-never-confined-and-every-open-run-has-one-grant`). Its provenance names this change. Check: `boom show a-pools-runner-holds-the-sandbox-as-the-runs-own-machine` lists the new version as proposed.
+- [x] 1.1 Propose to Boom, through the `boom:proposing-claims` skill, a new version of `a-pools-runner-holds-the-sandbox-as-the-runs-own-machine@54ff29c383d8` that keeps its meaning and says what this change reads it as (design, decisions 1 to 3): only a machine the job service makes for the one run holds the sandbox, which a GitHub-hosted runner is and a self-hosted runner or a CodeBuild fleet's warm instance is not, so those keep the executor the policy names; and the pool's grant is the open executor's one grant, `open:1` (`an-open-run-is-never-confined-and-every-open-run-has-one-grant`). Its provenance names this change. Check: `boom show a-pools-runner-holds-the-sandbox-as-the-runs-own-machine` lists the new version as proposed.
 
 ## 2. A run on its own machine runs under the open executor
 
