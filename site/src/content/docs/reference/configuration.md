@@ -61,7 +61,16 @@ the environment the run starts from. The `toolchain` runs first. Under
 moon, `proto install --config-mode upwards` follows where the checkout
 holds a `.prototools`, installing the tool versions it lists, then
 `moon --version`, which has to say 2.6 or later, then `moon setup`.
-Equipping stops at the first step that fails, and the run never starts.
+Last, `cargo fetch` runs before a run whose policy says
+[`network = false` or `"localhost"`](#executor-what-the-tests-may-touch),
+where the checkout's top holds a `Cargo.lock` beside its `Cargo.toml`.
+It fetches every package the lock names into the cargo home the run's
+environment names, which the host declares as a [cache](#caches). It
+asks cargo offline first, and with the network only where the caches
+lack a package. Every call is `--locked`, so cargo never writes the
+lock. Under the `command` runner, the toolchain and the fetch are the
+only steps. Equipping stops at the first step that fails,
+a fetch among them, and the run never starts.
 A combination that affects none of its branch's required tasks runs
 nothing, so it stops after `moon --version`. sluice equips an agent's
 worktree before `sluice exec` and a preview's checkout before its
@@ -205,7 +214,9 @@ for a refusal that makes a test fail is the policy, the host's
 
 Under `network = "denied"` or `"localhost"`, the run's command gets
 `PROTO_OFFLINE=1`, so moon and the tools proto runs don't look up names
-to find out whether they're offline. Under the moon runner the sandbox
+to find out whether they're offline. The fetch of the checkout's locked
+crates runs before the run, outside the executor, and isn't told it:
+it may reach the network where the caches lack a package. Under the moon runner the sandbox
 also lets the run write moon's task archives, the checkout's
 `.moon/cache/outputs`, wherever a link there points.
 
