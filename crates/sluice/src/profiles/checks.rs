@@ -4773,6 +4773,67 @@ mod tests {
         started(checks, request)
     }
 
+    /// As [`moon_answers`], each command asked noted in `asked`, but each
+    /// `cargo` call answered by the next of `cargo`, its exit and what it
+    /// prints on its error stream, in order, and once none is left by an
+    /// exit 0 printing nothing.
+    fn cargo_answers(
+        asked: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+        cargo: Vec<(i32, &'static str)>,
+    ) -> impl FnMut(&std::process::Command, Option<&[u8]>) -> std::io::Result<std::process::Output>
+           + Send
+           + 'static {
+        use std::os::unix::process::ExitStatusExt as _;
+        let mut cargo = std::collections::VecDeque::from(cargo);
+        let mut answer = moon_answers(asked);
+        move |command, input| {
+            let out = answer(command, input)?;
+            if !said(command).starts_with("cargo") {
+                return Ok(out);
+            }
+            let (code, words) = cargo.pop_front().unwrap_or((0, ""));
+            Ok(std::process::Output {
+                status: std::process::ExitStatus::from_raw(code << 8),
+                stdout: Vec::new(),
+                stderr: words.as_bytes().to_vec(),
+            })
+        }
+    }
+
+    /// The cargo calls among `asked`.
+    fn cargo_calls(asked: &std::sync::Mutex<Vec<String>>) -> Vec<String> {
+        let asked = asked.lock().unwrap();
+        asked
+            .iter()
+            .filter(|a| a.starts_with("cargo"))
+            .cloned()
+            .collect()
+    }
+
+    /// The last step of `request`'s working copy equipped by `checks`'
+    /// equip through the setup, held from the network, `fake` answering
+    /// its cargo calls with `cargo` as [`cargo_answers`] does; and the
+    /// cargo calls it made.
+    fn held_fetch(
+        checks: &Checks,
+        fake: &crate::runs::fake::Host,
+        request: &RunRequest,
+        cargo: Vec<(i32, &'static str)>,
+    ) -> (Vec<String>, EquipStep) {
+        let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        fake.running(cargo_answers(asked.clone(), cargo));
+        let mut equipped = checks
+            .equip(&Equip {
+                working_copy: request.place.path.clone(),
+                tests: request.tests.clone(),
+                through: Through::Running,
+                network: Some(Network::Localhost),
+            })
+            .unwrap();
+        let last = equipped.steps.pop().expect("a step");
+        (cargo_calls(&asked), last)
+    }
+
     /// The steps up to a moon run's setup, its queries among them, as a
     /// run that runs a check asks them.
     fn through_setup() -> Vec<&'static str> {
@@ -4982,6 +5043,45 @@ mod tests {
             });
             assert!(!asked.iter().any(|a| a.starts_with("cargo")), "{asked:?}");
             assert!(!asked.iter().any(|a| a == "moon setup"), "{asked:?}");
+        })
+    }
+
+    /// The fetch asks cargo from the caches alone first, and with the
+    /// network only where that call did not pass: with every package in
+    /// the caches its one call passes; with one they lack, the second call
+    /// fetches it and its words are the step's. Each call holds the lock
+    /// and names no platform.
+    #[test]
+    fn a_fetch_reaches_the_network_only_for_what_the_caches_lack() {
+        crate::in_kit(|kit, _| {
+            let host = Host::new(kit.state(), "fetch-caches");
+            let fake = crate::runs::fake::Host::new();
+            let checks = faked(&host, Vec::new(), fake.clone());
+            let request = moon_run(&host, "p1");
+            locked(&request.place.path);
+            let (calls, step) = held_fetch(&checks, &fake, &request, vec![(0, "")]);
+            assert_eq!(calls, ["cargo fetch --locked --offline"]);
+            assert_eq!(step, passed(FETCH, String::new()));
+
+            let (calls, step) = held_fetch(
+                &checks,
+                &fake,
+                &request,
+                vec![
+                    (101, "error: no matching package named `winreg` found"),
+                    (0, "Downloaded winreg v0.56.0"),
+                ],
+            );
+            assert_eq!(
+                calls,
+                ["cargo fetch --locked --offline", "cargo fetch --locked"]
+            );
+            for call in &calls {
+                let args: Vec<&str> = call.split(' ').collect();
+                assert!(args.contains(&"--locked"), "{call}");
+                assert!(!args.contains(&"--target"), "{call}");
+            }
+            assert_eq!(step, passed(FETCH, "Downloaded winreg v0.56.0".into()));
         })
     }
 
