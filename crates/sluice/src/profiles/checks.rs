@@ -4952,6 +4952,43 @@ mod tests {
         })
     }
 
+    /// A session's command in a worktree its branch's policy holds from
+    /// the network, holding a lock beside its manifest, is fetched for
+    /// after `moon setup` and before the command runs.
+    #[test]
+    #[cfg_attr(
+        not(target_os = "macos"),
+        ignore = "the sandbox executor is built on macOS alone"
+    )]
+    fn a_held_command_is_fetched_for_first() {
+        crate::in_kit(|kit, _| {
+            let host = Host::new(kit.state(), "fetch-held-command");
+            let fake = crate::runs::fake::Host::new();
+            let checks = faked(&host, Vec::new(), fake.clone());
+            let command = "cargo clippy";
+            let request = held_run(
+                RunRequest {
+                    command: Some(command.into()),
+                    ..moon_run(&host, "p1")
+                },
+                Network::Denied,
+            );
+            let mut handle = None;
+            let asked = asked_by(&fake, || {
+                handle = Some(started_sandboxed(&checks, &fake, &request))
+            });
+            let mut want = TOOLCHAIN_AND_VERSION.to_vec();
+            want.extend(["moon setup", "cargo fetch --locked --offline"]);
+            assert_eq!(asked[..want.len().min(asked.len())], want, "{asked:?}");
+            assert!(
+                !asked[want.len()..].iter().any(|a| a.starts_with("cargo")),
+                "{asked:?}"
+            );
+            let run = checks.runs().request(&handle.unwrap().0).unwrap();
+            assert_eq!(run.argv[run.argv.len() - 3..], ["/bin/sh", "-c", command]);
+        })
+    }
+
     /// A submitter's worktree, read for the checks moon keeps out of CI, is
     /// equipped up to the version check and never set up.
     #[test]
