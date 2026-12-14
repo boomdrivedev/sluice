@@ -3201,6 +3201,19 @@ impl Sluice<'_> {
         Ok(())
     }
 
+    /// The repository's list as a branch with `rules` reads it: `Off` where
+    /// its policy has no `[quarantine]` table, else the quarantined tests,
+    /// or why the list could not be read, which lets each failure count.
+    pub(crate) fn quarantine_list(&self, rules: &Rules) -> verdict::List {
+        if !rules.quarantine {
+            return verdict::List::Off;
+        }
+        match self.seams.quarantine.list() {
+            Ok(rows) => verdict::List::of(&rows),
+            Err(e) => verdict::List::Unread(format!("{e:#}")),
+        }
+    }
+
     /// One run's report: its results recorded, then its own verdict read.
     #[allow(clippy::too_many_arguments)]
     fn finish_run(
@@ -3378,6 +3391,10 @@ impl Sluice<'_> {
         } else {
             r.checks.clone()
         };
+        // The repository's list, read once before the verdict, on a branch
+        // whose policy has a `[quarantine]` table
+        // (`a-quarantined-test-runs-and-reports-and-fails-no-required-check@658bf90823a0`).
+        let list = self.quarantine_list(rules);
         let mut v = verdict::read(
             &report,
             &results,
@@ -3386,8 +3403,29 @@ impl Sluice<'_> {
             home,
             proven.as_deref(),
             checks,
-            &crate::verdict::List::Off,
+            &list,
         );
+        // Each check passed over names its quarantined tests, and a list not
+        // read says why, on the branch's log, which a report reads.
+        for q in &v.quarantined {
+            line.log(
+                now,
+                Event::Quarantined {
+                    combination: c.revision.clone(),
+                    task: q.task.clone(),
+                    tests: q.tests.clone(),
+                },
+            );
+        }
+        if let Some(why) = &v.quarantine_unread {
+            line.log(
+                now,
+                Event::QuarantineUnread {
+                    combination: c.revision.clone(),
+                    why: why.clone(),
+                },
+            );
+        }
         // A check failed under a key the check profile refused says why, in
         // the profile's words, on the submission blamed for it.
         for f in &mut v.failed {
@@ -4366,10 +4404,14 @@ impl Sluice<'_> {
                     .collect();
                 let policy = format!("{}'s policy at {}", line.branch, base.short());
                 let home = self.home_system(&base)?;
+                // The list read as the run's end reads it, so a fail passed
+                // over there is passed over here.
+                let list = self.quarantine_list(rules);
                 let mut unsigned = Vec::new();
                 for id in judged {
                     let c = line.candidate(id).expect("a chain's candidate");
-                    let missing = unsigned_checks(c, &results, rules, &policy, home.as_deref());
+                    let missing =
+                        unsigned_checks(c, &results, rules, &policy, home.as_deref(), &list);
                     if !missing.is_empty() {
                         unsigned.push((c.id.clone(), c.revision.clone(), missing));
                     }
@@ -6497,6 +6539,7 @@ fn unsigned_checks(
     rules: &Rules,
     policy: &str,
     home: Option<&str>,
+    list: &verdict::List,
 ) -> Vec<FailedTask> {
     use crate::records::ResultKind;
     let trusted = |r: &ResultLine| {
@@ -6518,9 +6561,12 @@ fn unsigned_checks(
     let counted = |r: &ResultLine| match (r.kind, r.outcome) {
         (ResultKind::Replayed, _) => proven(&r.task, &r.hash, r.system_as_read(home)),
         (ResultKind::Ran, sluice_seams::Outcome::Pass) => true,
+        // A fail whose report names quarantined tests alone counts as a
+        // pass, as the run's end read it.
         (ResultKind::Ran, sluice_seams::Outcome::Fail) => {
-            rules.flaky == crate::policy::Flaky::Pass
-                && proven(&r.task, &r.hash, r.system_as_read(home))
+            list.excuses(&r.task, r.tests.as_ref()).is_some()
+                || (rules.flaky == crate::policy::Flaky::Pass
+                    && proven(&r.task, &r.hash, r.system_as_read(home)))
         }
     };
     let trust = rules.trust.join(", ");
@@ -6836,11 +6882,17 @@ mod tests {
             // one never named.
             line("a:install", Outcome::Fail, "box"),
         ];
-        let why: BTreeMap<String, String> =
-            unsigned_checks(&c, &results, &rules, "bolt/x's policy at base", None)
-                .into_iter()
-                .map(|f| (f.task, f.unsigned_pass.unwrap()))
-                .collect();
+        let why: BTreeMap<String, String> = unsigned_checks(
+            &c,
+            &results,
+            &rules,
+            "bolt/x's policy at base",
+            None,
+            &verdict::List::Off,
+        )
+        .into_iter()
+        .map(|f| (f.task, f.unsigned_pass.unwrap()))
+        .collect();
         let failed = "its signed result on this combination failed";
         let other = "its results on this combination are signed by other, which bolt/x's \
                      policy at base does not trust: it trusts box";
@@ -6863,10 +6915,17 @@ mod tests {
             line("c:test", Outcome::Pass, "box"),
             line("a:install", Outcome::Fail, "box"),
         ];
-        assert!(unsigned_checks(&c, &results, &rules, "p", None).is_empty());
+        assert!(unsigned_checks(&c, &results, &rules, "p", None, &verdict::List::Off).is_empty());
 
         // No signed result at all.
-        let why = unsigned_checks(&c, &[], &rules, "bolt/x's policy at base", None);
+        let why = unsigned_checks(
+            &c,
+            &[],
+            &rules,
+            "bolt/x's policy at base",
+            None,
+            &verdict::List::Off,
+        );
         assert_eq!(why.len(), 4);
         assert!(why.iter().all(|f| f.unsigned_pass.as_deref()
             == Some(
@@ -6982,7 +7041,7 @@ mod tests {
                 &[],
                 &crate::verdict::List::Off,
             );
-            let landing = unsigned_checks(&c, &results, &rules, "p", home);
+            let landing = unsigned_checks(&c, &results, &rules, "p", home, &verdict::List::Off);
             assert_eq!(
                 end.unproven.is_empty(),
                 proven,

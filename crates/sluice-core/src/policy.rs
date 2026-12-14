@@ -259,6 +259,10 @@ pub struct Rules {
     /// Whether the branch's records are on its remote: it names a
     /// `remote`, and the policy names signers.
     pub signed: bool,
+    /// Whether the policy has a `[quarantine]` table, so the branch's gate
+    /// reads the repository's list of quarantined tests and its rounds put
+    /// flaky tests on it.
+    pub quarantine: bool,
     /// Whether only confined runs count, on a branch whose records are
     /// on its remote.
     pub confined: bool,
@@ -407,6 +411,7 @@ impl Default for Rules {
             release_retries: crate::step::RELEASE_RETRIES,
             trust: vec!["open".into(), "sandbox".into(), "container".into()],
             signed: false,
+            quarantine: false,
             confined: false,
             systems: Vec::new(),
             systems_for: BTreeMap::new(),
@@ -856,6 +861,8 @@ impl Policy {
                     release_retries,
                     trust,
                     signed,
+                    // Set once `[quarantine]` is read, below.
+                    quarantine: false,
                     confined,
                     systems: systems_all,
                     systems_for,
@@ -886,6 +893,9 @@ impl Policy {
         }
         let preview = form.preview.map(preview).transpose()?;
         let quarantine = form.quarantine.map(quarantine_gate).transpose()?;
+        for (_, rules) in &mut branches {
+            rules.quarantine = quarantine.is_some();
+        }
         Ok(Policy {
             tests,
             checkout,

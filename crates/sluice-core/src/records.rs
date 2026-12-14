@@ -1743,6 +1743,21 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         keys: Vec<UnprovenKey>,
     },
+    /// A required check the gate read as passed by passing over its failed
+    /// results, each of whose reports named quarantined tests alone, with
+    /// those tests; the results keep their fails
+    /// (`a-quarantined-test-runs-and-reports-and-fails-no-required-check@658bf90823a0`).
+    Quarantined {
+        combination: Rev,
+        task: String,
+        tests: Vec<String>,
+    },
+    /// The gate could not read the repository's list of quarantined tests,
+    /// so each failure counted, with why.
+    QuarantineUnread {
+        combination: Rev,
+        why: String,
+    },
     /// Checks a host ran whose results its gate does not count, signed with
     /// a key the branch's policy does not list: missing, never failed
     /// (`a-run-counts-only-through-a-signer-the-gate-trusts`). The run is
