@@ -545,3 +545,39 @@ fn the_number_lowered_by_a_submission_holds_it_under_the_number_it_changes() {
     h.settle();
     assert_eq!(h.sub(a).state, State::Landed);
 }
+
+/// satisfies: `work-no-required-check-reads-lands-beside-the-chain`,
+/// `a-manual-gate-asks-for-a-number-of-approvals-one-unless-set@882eb460356b`,
+/// `a-manual-branchs-submission-waits-outside-the-chain-until-an-approval-names-its-head@c7c5a90c0d75`:
+/// on a branch that asks for two approvals, work no required check reads
+/// lands nothing and starts no run with one approval of its head; once a
+/// second approver approves it, the round after lands it beside the queue,
+/// with nothing run.
+#[test]
+fn work_beside_a_branch_that_asks_for_two_lands_once_two_approve() {
+    let h = asking(&three(), 2);
+    h.work("unit/w", "agent-w", &[("c/lib", Some("c2"))]);
+    let w = h.submit("unit/w");
+    h.approve(&head(&h, w), APPROVER);
+    h.approve(&head(&h, w), OTHER);
+    h.settle();
+    assert!(h.doc().verified);
+    let (started, places, before) = (h.started().len(), h.made_places().len(), h.tip());
+
+    h.work("unit/d", "agent-d", &[("docs/guide.md", Some("guide"))]);
+    let d = h.submit("unit/d");
+    h.approve(&head(&h, d), APPROVER);
+    h.settle();
+    assert_eq!(h.sub(d).state, State::Waiting);
+    assert_eq!(h.sub(d).beside, None);
+    assert_eq!(h.tip(), before);
+    assert_eq!(h.started().len(), started);
+
+    h.approve(&head(&h, d), THIRD);
+    h.step();
+    let sd = h.sub(d);
+    assert_eq!(sd.state, State::Landed);
+    assert_eq!(sd.beside, Some(Beside::Landed));
+    assert_eq!(h.started().len(), started, "nothing run");
+    assert_eq!(h.made_places().len(), places);
+}
