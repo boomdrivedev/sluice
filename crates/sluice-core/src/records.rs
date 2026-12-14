@@ -1255,6 +1255,12 @@ pub struct BranchDoc {
     /// it at. `None` in records written before it, until a round takes it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub landed: Option<Rev>,
+    /// The branch sluice made it from, which it follows unless its table
+    /// gives `follow_base = false`; `None` for a branch sluice did not
+    /// make, and in records written before it
+    /// (`sluice-takes-each-landing-into-each-branch-that-follows-its-base@19c074ecf19a`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub made_from: Option<String>,
     /// The branch was last read at a revision lacking `landed`, and nothing
     /// is formed or landed on it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1401,6 +1407,7 @@ impl BranchDoc {
             outbox: Vec::new(),
             lead: None,
             landed: None,
+            made_from: None,
             held: None,
             key_held: None,
             copies: BTreeMap::new(),
