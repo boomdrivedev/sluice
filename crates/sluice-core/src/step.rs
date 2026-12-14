@@ -443,6 +443,11 @@ impl Sluice<'_> {
             round.record("sluice.step", "releasing");
             return Ok(Step::Stepped);
         }
+        // What a landing here still owes the branches that follow this one,
+        // as a round that stopped after the landing's write leaves it, is
+        // written before anything is decided
+        // (`sluice-takes-each-landing-into-each-branch-that-follows-its-base@19c074ecf19a`).
+        info_span!("sluice.takes").in_scope(|| self.write_owed_takes(branch))?;
         let decided = loop {
             match info_span!("sluice.decide").in_scope(|| self.decide(branch, &mut asks))? {
                 // Asked now, it decides once more on what the ask brought,
@@ -6637,13 +6642,15 @@ fn unsigned_checks(
 }
 
 /// Whether a branch has anything a lead would do: a submission in the
-/// queue, a run under test, a landing, an outcome or a place to release.
+/// queue, a run under test, a landing, an outcome, a place to release or a
+/// take owed to a branch that follows it.
 fn has_work(line: &Line) -> bool {
     line.subs.values().any(|s| !s.state.is_out())
         || line.doc.candidates.iter().any(|c| c.state.under_test())
         || line.doc.landing.is_some()
         || !line.doc.outbox.is_empty()
         || !line.doc.release.is_empty()
+        || !line.doc.owed_takes.is_empty()
 }
 
 /// Seconds from one record time to another, for a reader.
@@ -8689,6 +8696,43 @@ mod tests {
                 removed,
                 "the removed bolt took"
             );
+        }
+
+        /// `sluice-takes-each-landing-into-each-branch-that-follows-its-base@19c074ecf19a`:
+        /// another step holds `bolt/x` while a submission lands on `main`,
+        /// so `main`'s records owe `bolt/x` the take, as a round that
+        /// stopped after the landing's write leaves them. The next round of
+        /// `main` writes it, and `bolt/x` holds exactly one take of the
+        /// landing, however many rounds follow.
+        #[test]
+        fn a_take_owed_by_a_round_that_stopped_is_written_once() {
+            let (f, main) = world(BOLTS);
+            let s = sluice(&f);
+            assert_eq!(s.make_branch("bolt/x", "main").unwrap(), Ok(main));
+            let id = submit_on(&f, &s, "bolt/x", "x");
+            land(&s, "bolt/x", id);
+            let id = submit_on(&f, &s, "main", "b");
+            {
+                let _held = s.seams.state.lock("bolt/x").unwrap().expect("its lock");
+                land(&s, "main", id);
+            }
+            let to = f.world.tip("main");
+            assert_eq!(
+                s.read_line("main").unwrap().doc.owed_takes,
+                [OwedTake {
+                    branch: "bolt/x".into(),
+                    head: to.clone(),
+                }]
+            );
+            assert!(takes_on(&s, "bolt/x").is_empty());
+            assert!(s.in_play("main").unwrap(), "an owed take is work");
+            for _ in 0..3 {
+                s.step("main").unwrap();
+            }
+            let takes = takes_on(&s, "bolt/x");
+            assert_eq!(takes.len(), 1, "{takes:?}");
+            assert_eq!(takes[0].head, to);
+            assert!(s.read_line("main").unwrap().doc.owed_takes.is_empty());
         }
     }
 }

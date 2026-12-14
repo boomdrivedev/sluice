@@ -1691,7 +1691,8 @@ impl Sluice<'_> {
     }
 
     /// Whether `branch`'s records hold a submission not out, a combination
-    /// under test, or a checkout to release, the question `sluice run` asks
+    /// under test, a checkout to release, or a take owed to a branch that
+    /// follows it, the question `sluice run` asks
     /// of each branch on every pass, read from the records alone: no
     /// revision of the branch and no policy, so a branch with nothing in
     /// play costs its pass the records' read. A run goes on after its queue
@@ -1699,6 +1700,12 @@ impl Sluice<'_> {
     /// next pass.
     pub fn in_play(&self, branch: &str) -> Result<bool> {
         let line = Line::load(branch, self.seams.state.read_held(branch)?)?;
+        // A take a landing here still owes a branch that follows this one
+        // is written by the branch's next round
+        // (`sluice-takes-each-landing-into-each-branch-that-follows-its-base@19c074ecf19a`).
+        if !line.doc.owed_takes.is_empty() {
+            return Ok(true);
+        }
         // A landing the forge refused holds the branch: nothing of it
         // is in play but its places to release, and its rounds, which
         // push it again, come at the pace of a branch with nothing in
