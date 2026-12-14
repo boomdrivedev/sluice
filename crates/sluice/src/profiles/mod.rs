@@ -79,6 +79,11 @@ pub struct Bound {
     /// (`sluices-outcomes-are-events-of-its-store`); a binding with no
     /// stores keeps none.
     pub deliveries: Box<dyn sluice_seams::Deliveries + Send + Sync>,
+    /// The repository's list of quarantined tests, in the store of the
+    /// drive that registers it, which a binding sluice host makes reads and
+    /// commits through; a binding with no stores reads none, and says so
+    /// (`a-flaky-test-is-quarantined-by-the-gate-and-keeps-running@5fbb3f7f0039`).
+    pub quarantine: Box<dyn sluice_seams::Quarantine + Send + Sync>,
 }
 
 /// The driver seam as an instance binds it: a pull request's place,
@@ -301,6 +306,16 @@ impl Bound {
             Some(stores) => Box::new(sluice_store::StoreDeliveries::new(stores.clone())),
             None => Box::new(sluice_seams::NoStores),
         };
+        // The list's gate is the policy of the repository's default branch,
+        // its HEAD, read with no process.
+        let quarantine: Box<dyn sluice_seams::Quarantine + Send + Sync> = match stores {
+            Some(stores) => Box::new(sluice_store::StoreQuarantine::new(
+                stores.clone(),
+                &repository,
+                branch.default_branch()?,
+            )),
+            None => Box::new(sluice_seams::NoQuarantine),
+        };
         let jobs = instance.jobs();
         let caches = instance.caches.clone();
         Ok(Bound {
@@ -394,6 +409,7 @@ impl Bound {
             host_process: Box::new(crate::host_process::Socketed::default()),
             repository,
             deliveries,
+            quarantine,
         })
     }
 
@@ -409,7 +425,7 @@ impl Bound {
             // reads none, so a manual branch's submissions wait and
             // `sluice status` says why (design.md D5).
             approvals: &sluice_seams::NoApprovals,
-            quarantine: &sluice_seams::NoQuarantine,
+            quarantine: &*self.quarantine,
         }
     }
 }
@@ -1042,6 +1058,52 @@ mod tests {
                 "{doc}"
             );
             assert!(api.requests().is_empty(), "{:?}", api.requests());
+        })
+    }
+
+    /// A binding with no stores, as every process but `sluice host` makes,
+    /// reads no list of quarantined tests, and says so; one sluice host
+    /// makes with its stores reads the repository's list, its gate on the
+    /// repository's HEAD.
+    #[test]
+    fn a_process_with_no_stores_reads_no_list() {
+        crate::in_kit(|kit, programs| {
+            let policy = "[tests]\nrunner = \"command\"\ncommand = \"true\"\n";
+            let repo = on_github(&kit, "no-stores-list", policy);
+            let bound = Bound::open_holding(
+                repo.path(),
+                PathBuf::from("/opt/sluice/bin/sluice"),
+                host(false),
+                skipping(),
+                &Tokens::default(),
+                None,
+                &programs,
+            )
+            .unwrap();
+            let said = bound.seams().quarantine.list().unwrap_err();
+            assert_eq!(said.to_string(), sluice_seams::NO_QUARANTINE);
+
+            let process = kit.state().join("no-stores-list-process");
+            std::fs::create_dir_all(&process).unwrap();
+            let stores = Arc::new(Stores::new(
+                &process,
+                kit.tasks(),
+                sluice_store::drive::SPOKEN,
+            ));
+            let bound = Bound::open_holding(
+                repo.path(),
+                PathBuf::from("/opt/sluice/bin/sluice"),
+                host(false),
+                skipping(),
+                &Tokens::default(),
+                Some(&stores),
+                &programs,
+            )
+            .unwrap();
+            let list = bound.seams().quarantine;
+            assert!(list.list().unwrap().is_empty());
+            assert_eq!(list.drive().unwrap(), "local");
+            assert_eq!(list.repository(), bound.repository);
         })
     }
 
