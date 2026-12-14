@@ -46,4 +46,4 @@ Each check runs in the place, against its base
 
 ## 7. The spec
 
-- [ ] 7.1 Each test the change's delta specs name stands under that name, and where the build named one otherwise, the delta names it as built. Check: `openspec validate sluices-early-check-is-on-and-gives-each-places-conflicts --strict` passes, and `sluice exec bolt/sluice-takes-each-landing-into-following-branches -- moon run root:changes` names no failure of this change (it fails on other open changes of the bolt).
+- [x] 7.1 Each test the change's delta specs name stands under that name, and where the build named one otherwise, the delta names it as built. Check: `openspec validate sluices-early-check-is-on-and-gives-each-places-conflicts --strict` passes, and `sluice exec bolt/sluice-takes-each-landing-into-following-branches -- moon run root:changes` names no failure of this change (it fails on other open changes of the bolt).
