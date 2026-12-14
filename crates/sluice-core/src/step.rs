@@ -8734,5 +8734,45 @@ mod tests {
             assert_eq!(takes[0].head, to);
             assert!(s.read_line("main").unwrap().doc.owed_takes.is_empty());
         }
+
+        /// `branch` submitted to `main` by name: its number.
+        fn submit_by_name(s: &Sluice<'_>, branch: &str) -> u64 {
+            let req = SubmitRequest {
+                head: SubmitHead::Branch(branch.into()),
+                branch: "main".into(),
+                after: Vec::new(),
+                priority: 0,
+                subject: None,
+                trace: None,
+                drive: None,
+            };
+            s.submit(&req).unwrap().unwrap().id
+        }
+
+        /// `sluice-takes-each-landing-into-each-branch-that-follows-its-base@19c074ecf19a`:
+        /// `bolt/x` lands work of its own and then lands into `main` by
+        /// name; another submission lands on `main`, and `bolt/x` gains no
+        /// take, so `remove_branch` removes it into `main`. A bolt made from
+        /// `main` with no landing of its own gains no take either.
+        #[test]
+        fn no_take_is_made_into_a_branch_its_base_holds() {
+            let (f, main) = world(BOLTS);
+            let s = sluice(&f);
+            for bolt in ["bolt/x", "bolt/v"] {
+                assert_eq!(s.make_branch(bolt, "main").unwrap(), Ok(main.clone()));
+            }
+            let id = submit_on(&f, &s, "bolt/x", "x");
+            land(&s, "bolt/x", id);
+            let id = submit_by_name(&s, "bolt/x");
+            land(&s, "main", id);
+            let id = submit_on(&f, &s, "main", "b");
+            land(&s, "main", id);
+            for bolt in ["bolt/x", "bolt/v"] {
+                assert!(takes_on(&s, bolt).is_empty(), "{bolt} took");
+            }
+            assert!(s.read_line("main").unwrap().doc.owed_takes.is_empty());
+            let bolt = f.world.tip("bolt/x");
+            assert_eq!(s.remove_branch("bolt/x", "main").unwrap(), Ok(bolt));
+        }
     }
 }
