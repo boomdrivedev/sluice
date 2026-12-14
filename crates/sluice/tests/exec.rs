@@ -523,3 +523,28 @@ fn exec_refuses_the_checks_of_a_host_whose_signer_claims_no_system() {
     assert_eq!(f.world.requests().len(), 1, "the command ran");
     assert_eq!(f.world.results_log(), "", "nothing is recorded");
 }
+
+/// `a-host-where-agents-run-checks-signs-for-its-own-system@17a997c1608a`:
+/// on a macOS host signing as a signer `main` trusts whose `systems` name
+/// only `linux-x64`, the checks are refused, nothing run or recorded,
+/// naming what the signer may claim, this host's system and what to change.
+#[test]
+fn exec_refuses_the_checks_of_a_host_whose_signer_names_another_system() {
+    let policy = "[branches.main]\nrequired = [\"#gate\"]\ntrust = [\"box\"]\n\
+                  remote = \"origin\"\n\n[signers.box]\nssh = \"box ssh-ed25519 AAAA\"\n\
+                  systems = [\"linux-x64\"]\n\n[systems]\n\
+                  linux-x64 = { os = \"linux\", arch = \"x86_64\" }\n\
+                  macos-arm64 = { os = \"macos\", arch = \"aarch64\" }\n";
+    let (f, host) = signed_on_origin(policy, "box", ("macos", "aarch64"));
+    let (code, out) = exec_on(&f, &host, &rounds(), "main", &[]);
+    assert_eq!(code, CONFLICT, "{out}");
+    assert_eq!(
+        out,
+        "refused: this host signs as box, which main's policy lets claim only linux-x64, \
+         not macos-arm64, the system this host is, so main's gate would count none of its \
+         passes; name macos-arm64 in [signers.box] systems, or sign as a signer that names \
+         it ([signing] signer)\n"
+    );
+    assert!(f.world.requests().is_empty(), "nothing runs");
+    assert_eq!(f.world.results_log(), "", "nothing is recorded");
+}
