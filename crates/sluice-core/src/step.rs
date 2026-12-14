@@ -1218,7 +1218,17 @@ impl Sluice<'_> {
                         },
                     );
                     Ok(())
-                })
+                })?;
+                // A landing of takes alone was pushed with no ask: the
+                // remote is asked once now, so the next round forms the
+                // takes again on the branch as the ask brought it, and a
+                // revision lacking the last landing holds the branch as any
+                // read does
+                // (`sluice-takes-each-landing-into-each-branch-that-follows-its-base@19c074ecf19a`).
+                if takes {
+                    self.seams.branch.ask(branch)?;
+                }
+                Ok(())
             }
         }
     }
@@ -8890,6 +8900,50 @@ mod tests {
             assert_eq!(pushed.from, from);
             assert_eq!(f.world.tip("bolt/x"), pushed.to);
             assert!(f.world.is_ancestor(&f.world.tip("main"), &pushed.to));
+        }
+
+        /// `sluice-takes-each-landing-into-each-branch-that-follows-its-base@19c074ecf19a`,
+        /// `a-host-fetches-only-for-an-act-even-under-load@19964faff924`: a
+        /// person pushes `bolt/x` on the remote to `S`, which holds its last
+        /// landing, while its take is under test. The take's push is
+        /// refused, its round asks the remote once, the next round forms the
+        /// take again on `S`, and it lands with one more push, leased on
+        /// `S`, and no more asks.
+        #[test]
+        fn a_take_whose_lease_is_refused_asks_once() {
+            let (f, s, take) = taken(BOLTS);
+            f.world.hold_runs(true);
+            s.round("bolt/x").unwrap();
+            let line = s.read_line("bolt/x").unwrap();
+            let formed = holding(&line, &[take]).expect("the take's combination");
+            let pushed = f.world.hand_commit("bolt/x", &[("person", Some("1"))]);
+            f.world.advance(sluice_fakes::FLOOR);
+            let (calls, moves) = (f.world.calls(), f.world.moves().len());
+            f.world.complete(&formed.revision);
+            s.round("bolt/x").unwrap();
+            assert_eq!(f.world.calls(), calls + 1, "one ask on the refused lease");
+            assert_eq!(f.world.moves().len(), moves, "the refused push moved");
+            assert_eq!(
+                s.state_on("bolt/x", take).unwrap().unwrap().state,
+                State::Queued
+            );
+            assert_eq!(s.seams.branch.held("bolt/x").unwrap(), Some(pushed.clone()));
+            f.world.advance(sluice_fakes::FLOOR);
+            for _ in 0..10 {
+                f.world.complete_all();
+                s.round("bolt/x").unwrap();
+                if s.state_on("bolt/x", take).unwrap().unwrap().state == State::Landed {
+                    break;
+                }
+            }
+            assert_eq!(
+                s.state_on("bolt/x", take).unwrap().unwrap().state,
+                State::Landed
+            );
+            assert_eq!(f.world.calls(), calls + 1, "asked again for the take");
+            let moved = f.world.moves();
+            assert_eq!(moved.len(), moves + 1, "{moved:?}");
+            assert_eq!(moved.last().unwrap().from, pushed, "leased on S");
         }
     }
 }
