@@ -923,6 +923,12 @@ that its input names on one subscription: an input line `add <folder>`
 adds a folder, and `remove <folder>` removes it. Each line it prints is
 one folder's document with `folder` in it.
 
+When the early check finds that a worktree's `base_check` changed, the
+host process sends each subscription to the repository a new document,
+and a check that finds what the last found sends none. So a tool that
+follows the repository, as flume does, reads each worktree's finding in
+the document's `sessions[]`, with no ask of its own.
+
 An input line `worktree <folder>` follows the worktree that holds the
 folder, and `remove <folder>` ends the follow; an `add` of the same
 folder keeps it. For it the watch prints a
