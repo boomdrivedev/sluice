@@ -409,6 +409,7 @@ impl Bound {
             // reads none, so a manual branch's submissions wait and
             // `sluice status` says why (design.md D5).
             approvals: &sluice_seams::NoApprovals,
+            quarantine: &sluice_seams::NoQuarantine,
         }
     }
 }

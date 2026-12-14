@@ -2208,6 +2208,7 @@ mod tests {
                 state: self,
                 deliveries: &self.stores.deliveries,
                 approvals: &sluice_seams::NoApprovals,
+                quarantine: &sluice_seams::NoQuarantine,
             };
             Sluice::new(seams, &Noon)
         }
@@ -3540,6 +3541,7 @@ mod tests {
             state: &f.state,
             deliveries: &f.deliveries,
             approvals: &f.approvals,
+            quarantine: &sluice_seams::NoQuarantine,
         };
         let s = Sluice::new(seams, &Noon);
         let submit = |branch: &str, worktree: &str| -> (u64, Rev) {
@@ -3623,6 +3625,7 @@ mod tests {
             state: &f.state,
             deliveries: &f.deliveries,
             approvals: &f.approvals,
+            quarantine: &sluice_seams::NoQuarantine,
         };
         let s = Sluice::new(seams, &Noon);
         let (revisions, files) = (f.world.revision_reads(), f.world.file_reads());
@@ -3703,6 +3706,7 @@ mod forecasts {
             state: &f.state,
             deliveries: &f.deliveries,
             approvals: &f.approvals,
+            quarantine: &sluice_seams::NoQuarantine,
         };
         Sluice::new(seams, &Noon)
     }

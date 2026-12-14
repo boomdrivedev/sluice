@@ -616,6 +616,7 @@ impl Fakes {
             state: &self.state,
             deliveries: &self.deliveries,
             approvals: &self.approvals,
+            quarantine: &sluice_seams::NoQuarantine,
         }
     }
 }

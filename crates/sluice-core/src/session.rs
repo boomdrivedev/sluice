@@ -935,6 +935,7 @@ mod tests {
             state: &f.state,
             deliveries: &f.deliveries,
             approvals: &f.approvals,
+            quarantine: &sluice_seams::NoQuarantine,
         };
         let freed = Sluice::new(seams, &Noon).release_abandoned().unwrap();
         let freed: Vec<_> = freed
@@ -972,6 +973,7 @@ mod tests {
             state: &f.state,
             deliveries: &f.deliveries,
             approvals: &f.approvals,
+            quarantine: &sluice_seams::NoQuarantine,
         };
         let s = Sluice::new(seams, &Noon).releasing_apart();
         let round = s.round("main").unwrap();
@@ -1033,6 +1035,7 @@ mod tests {
                 state: &f.state,
                 deliveries: &f.deliveries,
                 approvals: &f.approvals,
+                quarantine: &sluice_seams::NoQuarantine,
             };
             let s = Sluice::new(seams, &Noon);
             // A fail, then a pass, of one key, both recorded.
