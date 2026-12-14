@@ -37,7 +37,7 @@ Each check runs in the place, against its base
 
 ## 5. The count
 
-- [ ] 5.1 `cli:count`'s filter in `crates/sluice/moon.yml` takes `the_early_check_left_unset_checks_each_worktree_with_work` and `a_worktree_at_a_following_branchs_head_is_passed_over` beside the names it holds, and its comment says the early check is on unless the host turns it off. Every test the filter runs passes with the new default (spec reader-tick: "The count takes the refresh of the copies and the early check"). Check: `sluice exec bolt/sluice-takes-each-landing-into-following-branches -- moon run cli:count` passes.
+- [x] 5.1 `cli:count`'s filter in `crates/sluice/moon.yml` takes `the_early_check_left_unset_checks_each_worktree_with_work` and `a_worktree_at_a_following_branchs_head_is_passed_over` beside the names it holds, and its comment says the early check is on unless the host turns it off. Every test the filter runs passes with the new default (spec reader-tick: "The count takes the refresh of the copies and the early check"). Check: `sluice exec bolt/sluice-takes-each-landing-into-following-branches -- moon run cli:count` passes.
 
 ## 6. The decisions go to Boom
 
