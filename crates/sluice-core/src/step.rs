@@ -952,8 +952,18 @@ impl Sluice<'_> {
         let _span = span.enter();
         // The landing's push is an act: the branch as its remote holds it
         // now, asked within the floor, so a push leased on a revision the
-        // remote moved from is seldom made.
-        self.seams.branch.ask(branch)?;
+        // remote moved from is seldom made. A landing of takes alone is
+        // pushed with no ask, leased on the revision it was formed on, the
+        // branch as the host holds it
+        // (`sluice-takes-each-landing-into-each-branch-that-follows-its-base@19c074ecf19a`).
+        let takes = takes_alone(
+            &line,
+            self.follows_by(branch, &line.doc)?.as_deref(),
+            &intent.ids,
+        );
+        if !takes {
+            self.seams.branch.ask(branch)?;
+        }
         let found = self.seams.branch.held(branch)?;
         let moved = match &found {
             // Moved by a step that stopped before recording it.
@@ -8848,6 +8858,38 @@ mod tests {
                 s.seams.branch.held("bolt/x").unwrap().as_ref()
             );
             assert_eq!(line.sub(take).unwrap().state, State::Testing);
+        }
+
+        /// Rounds of `branch`, as the host runs them, until submission `id`
+        /// lands on it.
+        fn rounds_until_landed(s: &Sluice<'_>, branch: &str, id: u64) {
+            for _ in 0..10 {
+                s.round(branch).unwrap();
+                if s.state_on(branch, id).unwrap().unwrap().state == State::Landed {
+                    return;
+                }
+            }
+            panic!("#{id} did not land on {branch} in ten rounds");
+        }
+
+        /// `a-host-fetches-only-for-an-act-even-under-load@19964faff924`:
+        /// the take of `a_round_forms_a_take_with_no_ask` passes its checks
+        /// and lands on `bolt/x` with one push, from the revision it was
+        /// formed on, and asks the remote nothing.
+        #[test]
+        fn a_take_lands_with_one_push_and_no_ask() {
+            let (f, s, take) = taken(BOLTS);
+            let (fetches, moves) = (f.world.fetches(), f.world.moves().len());
+            let from = s.seams.branch.held("bolt/x").unwrap().unwrap();
+            rounds_until_landed(&s, "bolt/x", take);
+            assert_eq!(f.world.fetches(), fetches, "the take asked the remote");
+            let moved = f.world.moves();
+            assert_eq!(moved.len(), moves + 1, "{moved:?}");
+            let pushed = moved.last().unwrap();
+            assert_eq!(pushed.branch, "bolt/x");
+            assert_eq!(pushed.from, from);
+            assert_eq!(f.world.tip("bolt/x"), pushed.to);
+            assert!(f.world.is_ancestor(&f.world.tip("main"), &pushed.to));
         }
     }
 }

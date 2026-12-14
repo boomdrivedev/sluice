@@ -63,7 +63,7 @@ impl Sluice<'_> {
     }
 
     /// [`Sluice::follows`], of `branch`'s records `doc` as read.
-    fn follows_by(&self, branch: &str, doc: &BranchDoc) -> Result<Option<String>> {
+    pub(crate) fn follows_by(&self, branch: &str, doc: &BranchDoc) -> Result<Option<String>> {
         if doc.made_from.is_none() {
             return Ok(None);
         }
