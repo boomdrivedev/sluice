@@ -2279,7 +2279,7 @@ impl Sluice<'_> {
                 line.subs.values(),
                 self.seams.approvals,
             ) {
-                Ok(awaiting) => awaiting,
+                Ok(awaiting) => awaiting.into_keys().collect(),
                 Err(why) => {
                     warn!(
                         sluice.branch = branch,

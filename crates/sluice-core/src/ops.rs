@@ -1162,6 +1162,7 @@ impl Sluice<'_> {
                         .map(|(id, s)| (*id, &s.head, s.drive.as_deref(), s.state))
                 };
                 crate::approvals::awaiting_of(&rules, queued(), self.seams.approvals)
+                    .map(|awaiting| awaiting.into_keys().collect())
                     .unwrap_or_else(|_| {
                         queued()
                             .filter(|q| crate::approvals::before_the_gate(q.3))
@@ -1804,7 +1805,8 @@ impl Sluice<'_> {
         let on_remote =
             !refused_writes.is_empty() && self.seams.branch.copy(branch)? != HostCopy::Itself;
         // The approvals read as a round reads them; where they cannot be,
-        // every queued submission waits, as the round holds them.
+        // every queued submission waits with none counted, as the round
+        // holds them.
         let (awaiting, approvals_unread) = match &rules {
             Some(r) => match crate::approvals::awaiting_approval(
                 r,
@@ -1817,15 +1819,15 @@ impl Sluice<'_> {
                         .subs
                         .values()
                         .filter(|s| crate::approvals::before_the_gate(s.state))
-                        .map(|s| s.id)
+                        .map(|s| (s.id, Vec::new()))
                         .collect();
                     (queued, Some(why))
                 }
             },
-            None => (BTreeSet::new(), None),
+            None => (BTreeMap::new(), None),
         };
         let awaiting_approval = awaiting
-            .iter()
+            .keys()
             .filter_map(|id| line.subs.get(id))
             .map(|s| AwaitingApproval {
                 submission: s.id,
@@ -1836,7 +1838,8 @@ impl Sluice<'_> {
                     .unwrap_or_default(),
             })
             .collect();
-        let chain = line.order(at.as_ref(), true, &awaiting).chain;
+        let held: BTreeSet<u64> = awaiting.keys().copied().collect();
+        let chain = line.order(at.as_ref(), true, &held).chain;
         let home = crate::overview::HomeView::of(&line);
         Ok(Status {
             awaiting_approval,
