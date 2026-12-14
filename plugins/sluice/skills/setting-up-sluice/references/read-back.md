@@ -112,6 +112,20 @@ member-91c2". With no `approvers`, or `approvers = []`, say "by any member
 of the drive". A new head waits for its own approval, so a submission
 whose work changes waits again: say so when the user asks.
 
+When the table also sets `approvals` above one, say that many approvals
+of each head, in words, each by a different approver:
+
+```text
+  waits for approvals: each submission to main waits, untested, for
+  approvals of its head by two of member-7f3a, member-91c2 and
+  member-c044, then is tested and lands
+```
+
+Join the approvers as "member-7f3a, member-91c2 and member-c044". With no
+`approvers`, say "by two members of the drive". An approver who approves
+one head twice counts once. With no `approvals`, or `approvals = 1`, keep
+the line for one approval.
+
 Say nothing of approvals for `policy = "auto"` or no `policy`, even where
 the table names `approvers`: the branch's work lands once its checks pass.
 

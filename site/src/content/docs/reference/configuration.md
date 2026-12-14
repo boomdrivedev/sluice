@@ -399,12 +399,12 @@ When work lands on this branch.
 | value | work lands |
 |---|---|
 | `"auto"` | once its required checks pass. The default. |
-| `"manual"` | once an approval of its head counts and its required checks pass. |
+| `"manual"` | once the approvals it asks for name its head and its required checks pass. |
 
-Under `"manual"`, each submission waits, untested, for an approval of its
-head by one of the branch's [`approvers`](#approvers), or by any member of
-the drive where the branch names none. Its wait holds no other
-submission. Once approved, it takes its place in the queue by priority,
+Under `"manual"`, each submission waits, untested, for the approvals of
+its head that [`approvals`](#approvals) asks for, one unless set, by the
+branch's [`approvers`](#approvers), or by any member of the drive where
+the branch names none. Its wait holds no other submission. Once approved, it takes its place in the queue by priority,
 then by submission, and lands once its required checks pass. Work that no
 required check reads lands beside the queue only once approved.
 
@@ -428,8 +428,49 @@ to `"auto"` still waits for an approval under the gate it changes.
 The member IDs whose approval counts on a manual branch, such as
 `["member-7f3a", "member-91c2"]`. Without `approvers`, or with an empty
 list, any member of the drive may approve. sluice refuses an empty member
-ID. Under `policy = "auto"`, `approvers` is read and changes nothing of
-the branch's landings.
+ID. [`approvals`](#approvals) asks for no more approvals than the
+approvers named here. Under `policy = "auto"`, `approvers` is read and
+changes nothing of the branch's landings.
+
+### `approvals`
+
+How many approvals a manual branch asks for before a submission is
+tested and lands: an integer of at least 1. The default is 1.
+
+| value | a submission is tested and lands once |
+|---|---|
+| none, or `1` | one approval of its head counts. |
+| `2` or more | that many approvals of its head count, each by a different approver. |
+
+```toml
+[branches.main]
+require   = ["#check-static"]
+policy    = "manual"
+approvers = ["member-7f3a", "member-91c2", "member-c044"]
+approvals = 2
+```
+
+Here each submission to `main` waits, untested, until two of the
+three approvers approve its head. An approver who approves the same
+head twice counts once. Without `approvers`, any members of the drive
+may give the approvals.
+
+sluice refuses:
+
+- `approvals` larger than the number of approvers the branch names,
+  each member ID counted once;
+- `approvals` less than 1;
+- `approvals` on a branch whose `policy` is `"auto"` or that writes no
+  `policy`: that branch asks for no approval.
+
+The number is read from the branch, as `policy` is, so a submission
+that changes `approvals` waits under the number it changes. When a
+landing raises the number, a submission under test with fewer
+approvals waits again, untested.
+
+`approvals` counts approvals in the drive. GitHub's approving reviews
+of a pull request are counted apart, by
+[`reviews`](#branchespatternpull_requests).
 
 ### `parallel`
 
