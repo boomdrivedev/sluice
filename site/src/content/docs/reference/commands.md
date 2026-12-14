@@ -1366,6 +1366,25 @@ main at b7d2e94 · 2 in the queue · testing 1 at once (up to 2)
 A branch that names one approver says `by member-7f3a`, and one that
 names none says `by a member of the drive`.
 
+A branch whose
+[`approvals`](/sluice/reference/configuration/#approvals) asks for more
+than one says how many approvals a head has and by whom, and how many
+more it waits for and from whom. Here `main` asks for two of three
+approvers, `#4` has one and `#6` has none:
+
+```console
+$ sluice status main
+main at b7d2e94 · 3 in the queue · testing 1 at once (up to 2)
+#4 waits for 2 approvals of abc1234 and has 1, by member-7f3a: 1 more from member-91c2, member-c044
+#6 waits for 2 approvals of 4d8e2a1 and has none: 2 more from member-7f3a, member-91c2, member-c044
+  #4 retry-docs  waiting   agent-1  retry-docs
+  #5 cache-keys  testing   agent-2  cache-keys   main + #5
+  #6 log-format  waiting   agent-3  log-format
+```
+
+A branch that names no approvers says `from any member of the drive`,
+or `from any other member of the drive` once a head has one.
+
 When the approvals can't be read, the branch's rounds start, drop and
 land nothing until they can, and `sluice status` says why under the
 branch, with every queued submission waiting. A host that reads no
@@ -1383,8 +1402,10 @@ the approvals could not be read: this host reads no approvals
 
 With `--json`, `awaiting_approval` lists each waiting submission with
 its `submission` number, `artifact`, its full head, and the branch's
-`approvers`, empty where any member may approve. `approvals_unread`
-holds the words of a read that failed. A branch with neither, such as
+`approvers`, empty where any member may approve. Each also has
+`approvals`, the number of approvals the branch asks for, and
+`approved_by`, the approvers counted for its head so far.
+`approvals_unread` holds the words of a read that failed. A branch with neither, such as
 any whose policy is `"auto"`, has neither field:
 
 ```json
@@ -1393,7 +1414,9 @@ any whose policy is `"auto"`, has neither field:
     {
       "submission": 4,
       "artifact": "abc1234e5f60718293a4b5c6d7e8f90a1b2c3d4e",
-      "approvers": ["member-7f3a", "member-91c2"]
+      "approvers": ["member-7f3a", "member-91c2"],
+      "approvals": 1,
+      "approved_by": []
     }
   ],
   "approvals_unread": "this host reads no approvals"
