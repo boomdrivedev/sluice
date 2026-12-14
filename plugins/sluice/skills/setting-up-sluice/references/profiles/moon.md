@@ -57,6 +57,40 @@ trust = ["confined", "sandbox"]           # no "cache": every required task real
   `cleanup` dependencies, so the task brings it up and tears it down. sluice
   starts no services.
 
+## Declare a task's test report for the quarantine
+
+Where the policy has a `[quarantine]` table, sluice reads each ran task's
+JUnit report to find its failed and flaky tests. A task declares the report
+among its `outputs`, a file path ending in `.xml`; a glob names no report.
+sluice reads a declared file only where the run wrote it, never one an
+earlier run left in the checkout, and never for a replay.
+
+For cargo-nextest, give a profile retries and a JUnit path, run the task
+under it, and declare the file the profile writes:
+
+```toml
+# .config/nextest.toml
+[profile.ci]
+retries = 2
+
+[profile.ci.junit]
+path = "junit.xml"
+```
+
+```yaml
+# crates/app/moon.yml
+tasks:
+  test:
+    command: 'cargo nextest run --profile ci -p app'
+    outputs: ['/target/nextest/ci/junit.xml']
+```
+
+A test is `<classname>::<name>`, or its name where it has no class. One
+holding `<failure>` or `<error>` failed; one holding `<flakyFailure>` or
+`<flakyError>` alone is flaky. A report that does not parse, has another
+root than `<testsuites>` or `<testsuite>`, or names more than 100 failed
+tests names no test, and its task's fail counts.
+
 ## Traps
 
 - A branch that trusts `"cache"` accepts results moon replayed from any
