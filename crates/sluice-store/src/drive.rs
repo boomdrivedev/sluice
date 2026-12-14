@@ -22,6 +22,17 @@
 //! (`a-drives-store-syncs-through-the-first-accounts-host-toml-that-names-it`).
 //! The drive `local` never syncs, and reads no `host.toml`.
 //!
+//! Beside each drive's store, sluice keeps its store of the host,
+//! `sluice_host` in `stores/sluice_host/`, which holds the host's own
+//! facts, each worktree's claim among them
+//! (`a-claim-is-an-event-of-sluices-store-of-the-host@f0ccd8ebd752`). It
+//! belongs to no drive: it opens through weir's same one way, with
+//! [`HOST`] in the place of a drive's id
+//! (`a-tool-opens-its-store-for-a-drive-through-weir-resident@fc50793fcba9`),
+//! but with no attachment, so it reads no `host.toml`, whatever drives the
+//! host's files name, has no backend, and never syncs
+//! (`a-hosts-own-bookkeeping-stays-apart-from-every-drive@b134ed8b4a89`).
+//!
 //! sluice host serves the store of each drive that a `host.toml` names
 //! from its start, not only from its first commit, so the cloud's ask of a
 //! preview reaches it (`flume-host-serves-each-drive-an-attachment-or-a-held-place-names`
@@ -56,6 +67,13 @@ use crate::written::Event;
 
 /// The name of sluice's store, which each drive's store is named by.
 pub const STORE: &str = "sluice";
+
+/// The word that sluice's store of the host takes in the place of a
+/// drive's id, so that its name is `sluice_host`. The store of the host
+/// belongs to no drive, reads no `host.toml` and never syncs
+/// (`a-claim-is-an-event-of-sluices-store-of-the-host@f0ccd8ebd752`,
+/// `a-hosts-own-bookkeeping-stays-apart-from-every-drive@b134ed8b4a89`).
+pub const HOST: &str = "host";
 
 /// sluice's store as the cloud speaks it, against which weir checks each
 /// event before it commits it: the versions of the schema it offers, the
@@ -269,6 +287,77 @@ impl fmt::Display for Drive {
     }
 }
 
+/// What a store of [`Stores`] is of: the host itself, whose store belongs
+/// to no drive, reads no `host.toml` and never syncs
+/// (`a-hosts-own-bookkeeping-stays-apart-from-every-drive@b134ed8b4a89`),
+/// or a drive.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Of {
+    Host,
+    Drive(Drive),
+}
+
+impl Of {
+    /// The word that names the store after sluice's name: [`HOST`] for the
+    /// host, else the drive's id.
+    fn id(&self) -> &str {
+        match self {
+            Of::Host => HOST,
+            Of::Drive(drive) => drive.id(),
+        }
+    }
+
+    /// The store's name: `sluice_host`, or `sluice_<drive>`.
+    fn store(&self) -> String {
+        format!("{STORE}_{}", self.id())
+    }
+}
+
+/// sluice's store of the host, `sluice_host`, in
+/// `stores/sluice_host/`: the host's own facts, each worktree's claim among
+/// them (`a-claim-is-an-event-of-sluices-store-of-the-host@f0ccd8ebd752`).
+/// It belongs to no drive, reads no `host.toml`, whatever drives the
+/// host's files name, has no backend and never syncs
+/// (`a-hosts-own-bookkeeping-stays-apart-from-every-drive@b134ed8b4a89`);
+/// it opens through weir-resident as every store does
+/// (`a-tool-opens-its-store-for-a-drive-through-weir-resident@fc50793fcba9`).
+/// Each call is the call of the same name of a drive's store, and blocks
+/// the calling thread as it does.
+pub struct HostStore<'a> {
+    stores: &'a Stores,
+}
+
+impl HostStore<'_> {
+    /// Commits `events` to the store of the host, as [`Stores::commit`]
+    /// does to a drive's.
+    pub fn commit(&self, events: Vec<Event>) -> Result<()> {
+        self.stores.commit_of(&Of::Host, events)
+    }
+
+    /// The rows `sql` reads from the store of the host, as
+    /// [`Stores::rows`] reads a drive's: what `sluice host` reads the
+    /// claims by, keeping no copy.
+    pub fn rows(&self, sql: &str) -> Result<Vec<serde_json::Map<String, serde_json::Value>>> {
+        self.stores.rows_of(&Of::Host, sql)
+    }
+
+    /// The events of the store of the host, as [`Stores::events`] gives a
+    /// drive's.
+    pub fn events(&self) -> Result<Vec<(String, serde_json::Value)>> {
+        self.stores.events_of(&Of::Host)
+    }
+
+    /// The backend of the store of the host: always [`Backend::None`].
+    pub fn backend(&self) -> Result<Backend> {
+        self.stores.backend_of(&Of::Host)
+    }
+
+    /// The folder of the store of the host, `stores/sluice_host/`.
+    pub fn folder(&self) -> PathBuf {
+        self.stores.folder_of(&Of::Host)
+    }
+}
+
 /// A drive that sluice host serves from its start: one that an account's
 /// `host.toml` names, with the host's id that the file gives.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -330,7 +419,8 @@ impl AsksWatch {
     }
 }
 
-/// Each drive's store on the host, kept under `<host folder>/stores/` and
+/// Each drive's store on the host, and the store of the host
+/// ([`HostStore`]), kept under `<host folder>/stores/` and
 /// opened by the host process alone, through `weir-resident`: each opened
 /// at its first commit, and held open until [`Stores::shut`]. A commit
 /// after a shut opens the store again: the host process goes on where it
@@ -348,7 +438,7 @@ pub struct Stores {
     tasks: Tasks,
     /// The scope the stores open under now.
     scope: Mutex<Tasks>,
-    open: Mutex<BTreeMap<Drive, Arc<OpenStore>>>,
+    open: Mutex<BTreeMap<Of, Arc<OpenStore>>>,
     /// The versions every store opens speaking, one list for every store,
     /// against which weir checks each event before it commits it: the
     /// host process gives [`SPOKEN`].
@@ -512,16 +602,18 @@ impl Stores {
         };
         served
             .into_iter()
-            .filter(|served| match self.store(&served.drive) {
-                Ok(_) => true,
-                Err(error) => {
-                    (self.say)(&format!(
-                        "sluice host does not serve the store {}: {error:#}",
-                        served.drive.store()
-                    ));
-                    false
-                }
-            })
+            .filter(
+                |served| match self.store(&Of::Drive(served.drive.clone())) {
+                    Ok(_) => true,
+                    Err(error) => {
+                        (self.say)(&format!(
+                            "sluice host does not serve the store {}: {error:#}",
+                            served.drive.store()
+                        ));
+                        false
+                    }
+                },
+            )
             .collect()
     }
 
@@ -544,7 +636,7 @@ impl Stores {
             decode,
         ));
         let watch = self
-            .store(drive)?
+            .store(&Of::Drive(drive.clone()))?
             .watch(query)
             .map_err(|ended| anyhow!("the store {}: {ended}", drive.store()))?;
         Ok(AsksWatch { watch })
@@ -613,9 +705,24 @@ impl Stores {
 
     /// The folder of `drive`'s store.
     pub fn folder(&self, drive: &Drive) -> PathBuf {
+        self.folder_of(&Of::Drive(drive.clone()))
+    }
+
+    /// The folder of the store of `of`.
+    fn folder_of(&self, of: &Of) -> PathBuf {
         self.host
             .join(weir_resident::store::STORES)
-            .join(drive.store())
+            .join(of.store())
+    }
+
+    /// sluice's store of the host, `sluice_host`, which belongs to no
+    /// drive, reads no `host.toml` and never syncs
+    /// (`a-claim-is-an-event-of-sluices-store-of-the-host@f0ccd8ebd752`,
+    /// `a-hosts-own-bookkeeping-stays-apart-from-every-drive@b134ed8b4a89`):
+    /// opened at its first use, as every store of these is, and shut with
+    /// them.
+    pub fn host_store(&self) -> HostStore<'_> {
+        HostStore { stores: self }
     }
 
     /// Commits `events` to `drive`'s store, in order, opening it at its
@@ -624,15 +731,25 @@ impl Stores {
     /// the next. It blocks the calling thread, which is not one of the
     /// runtime's: a write's core call on the pool for blocking work.
     pub fn commit(&self, drive: &Drive, events: Vec<Event>) -> Result<()> {
+        self.commit_of(&Of::Drive(drive.clone()), events)
+    }
+
+    /// [`Stores::commit`] to the store of `of`.
+    fn commit_of(&self, of: &Of, events: Vec<Event>) -> Result<()> {
         if events.is_empty() {
             return Ok(());
         }
-        let store = self.store(drive)?;
+        let store = self.store(of)?;
         let inputs: Vec<EventInput> = events.into_iter().map(EventInput::from).collect();
         Ok(self.runtime.block_on(store.commit(inputs))?)
     }
 
-    /// `drive`'s store, opened where it is not.
+    /// The store of `of`, the host or a drive, opened where it is not.
+    ///
+    /// The store of the host opens with no attachment: it reads no accounts
+    /// folder and no `host.toml`, so its backend is always
+    /// [`Backend::None`], and it never opens again for a change of backend
+    /// (`a-hosts-own-bookkeeping-stays-apart-from-every-drive@b134ed8b4a89`).
     ///
     /// For a drive other than `local`, each call reads the backend that the
     /// accounts' `host.toml` give the drive, and where it differs from the
@@ -647,16 +764,16 @@ impl Stores {
     /// store's backend while it is open, so this check is sluice's; flume
     /// meets the same need, and where it does, the check moves into
     /// `weir-resident`, one owner that both call.
-    fn store(&self, drive: &Drive) -> Result<Arc<OpenStore>> {
+    fn store(&self, of: &Of) -> Result<Arc<OpenStore>> {
         let mut open = self.open.lock().expect("no thread panics holding it");
-        let attaching = match *drive == Drive::local() {
-            true => Ok(None),
-            false => self.attaching(drive),
+        let attaching = match of {
+            Of::Host => Ok(None),
+            Of::Drive(drive) => self.attaching(drive),
         };
         let attaching = match attaching {
             Ok(attaching) => attaching,
             Err(error) => {
-                if let Some(store) = open.remove(drive) {
+                if let Some(store) = open.remove(of) {
                     if let Err(held) = self.runtime.block_on(store.shut()) {
                         (self.say)(&held.to_string());
                     }
@@ -667,15 +784,14 @@ impl Stores {
         let backend = attaching
             .as_ref()
             .map_or(Backend::None, |(_, backend)| backend.clone());
-        if let Some(store) = open.get(drive) {
+        if let Some(store) = open.get(of) {
             if *store.backend() == backend {
                 return Ok(store.clone());
             }
-            let store = open.remove(drive).expect("just found");
+            let store = open.remove(of).expect("just found");
             self.runtime.block_on(store.shut())?;
         }
-        let mut opening =
-            Opening::new(&self.host, STORE, drive.id(), tables::schema(), self.spoken);
+        let mut opening = Opening::new(&self.host, STORE, of.id(), tables::schema(), self.spoken);
         opening.attached = attaching.map(|(attached, _)| attached);
         let scope = self
             .scope
@@ -687,7 +803,7 @@ impl Stores {
             scope.tracker(),
             scope.token().child_token(),
         ))?);
-        open.insert(drive.clone(), store.clone());
+        open.insert(of.clone(), store.clone());
         Ok(store)
     }
 
@@ -699,15 +815,29 @@ impl Stores {
         drive: &Drive,
         sql: &str,
     ) -> Result<Vec<serde_json::Map<String, serde_json::Value>>> {
-        let leader = self.leader(drive)?;
+        self.rows_of(&Of::Drive(drive.clone()), sql)
+    }
+
+    /// [`Stores::rows`] of the store of `of`.
+    fn rows_of(
+        &self,
+        of: &Of,
+        sql: &str,
+    ) -> Result<Vec<serde_json::Map<String, serde_json::Value>>> {
+        let leader = self.leader(of)?;
         Ok(leader.query(sql)?)
     }
 
     /// The events of `drive`'s store, in its event log's order, each by its
     /// name and its arguments, the store opened where it is not.
     pub fn events(&self, drive: &Drive) -> Result<Vec<(String, serde_json::Value)>> {
+        self.events_of(&Of::Drive(drive.clone()))
+    }
+
+    /// [`Stores::events`] of the store of `of`.
+    fn events_of(&self, of: &Of) -> Result<Vec<(String, serde_json::Value)>> {
         Ok(self
-            .log(drive, None)?
+            .log_of(of, None)?
             .into_iter()
             .map(|(_, name, args)| (name, args))
             .collect())
@@ -722,7 +852,16 @@ impl Stores {
         drive: &Drive,
         names: Option<&[&str]>,
     ) -> Result<Vec<(u64, String, serde_json::Value)>> {
-        let leader = self.leader(drive)?;
+        self.log_of(&Of::Drive(drive.clone()), names)
+    }
+
+    /// [`Stores::log`] of the store of `of`.
+    fn log_of(
+        &self,
+        of: &Of,
+        names: Option<&[&str]>,
+    ) -> Result<Vec<(u64, String, serde_json::Value)>> {
+        let leader = self.leader(of)?;
         let db = leader.db().lock().expect("no thread panics holding it");
         let query = livestore_sqlite::EventQuery {
             filter: names.map(|names| names.iter().map(|name| name.to_string()).collect()),
@@ -735,7 +874,7 @@ impl Stores {
                 let number = u64::try_from(event.seq_num.global).map_err(|_| {
                     anyhow!(
                         "{}'s event {} has the number {}, below 0",
-                        drive.store(),
+                        of.store(),
                         event.name,
                         event.seq_num.global
                     )
@@ -747,17 +886,23 @@ impl Stores {
 
     /// The backend of `drive`'s store, opened where it is not.
     pub fn backend(&self, drive: &Drive) -> Result<Backend> {
-        Ok(self.store(drive)?.backend().clone())
+        self.backend_of(&Of::Drive(drive.clone()))
     }
 
-    /// The leader of `drive`'s store, opened where it is not.
-    fn leader(&self, drive: &Drive) -> Result<livestore_sync::Leader> {
-        self.store(drive)?
+    /// [`Stores::backend`] of the store of `of`.
+    fn backend_of(&self, of: &Of) -> Result<Backend> {
+        Ok(self.store(of)?.backend().clone())
+    }
+
+    /// The leader of the store of `of`, opened where it is not.
+    fn leader(&self, of: &Of) -> Result<livestore_sync::Leader> {
+        self.store(of)?
             .leader()
-            .ok_or_else(|| anyhow!("the store {} is shut", drive.store()))
+            .ok_or_else(|| anyhow!("the store {} is shut", of.store()))
     }
 
-    /// Shuts each store opened, once its commits have returned, each shut
+    /// Shuts each store opened, the store of the host among them, once its
+    /// commits have returned, each shut
     /// returning once its store's end is done, then stops the stores'
     /// scope: what the host process does before it ends or hands over,
     /// after every task's last round, so the process after it finds every
@@ -795,7 +940,7 @@ mod tests {
     use weir_resident::kit::{self, Kit, Setup};
 
     use super::*;
-    use crate::events::{v1, v2, v3, v4};
+    use crate::events::{v1, v2, v3, v4, v5};
 
     /// A store of hosts' keys in memory, so no test reads the host's
     /// credential store.
@@ -822,11 +967,11 @@ mod tests {
     /// Writes the account `account`'s `host.toml` in `accounts`, attaching
     /// the host to the cloud at `origin` for `drives`; its path.
     pub(crate) fn attach(accounts: &Path, account: &str, origin: &str, drives: &[&str]) -> PathBuf {
-        attach_as(accounts, account, HOST, origin, drives)
+        attach_as(accounts, account, HOST_ID, origin, drives)
     }
 
     /// The host's id that [`attach`] writes.
-    const HOST: &str = "hst-21fe31dfa154a261626bf854046fd227";
+    const HOST_ID: &str = "hst-21fe31dfa154a261626bf854046fd227";
 
     /// [`attach`], the file naming the host's id `host`.
     fn attach_as(
@@ -878,7 +1023,7 @@ mod tests {
     fn cloud(origin: &str) -> Backend {
         Backend::Cloud {
             origin: Origin::of_address(origin).unwrap(),
-            host: HOST.into(),
+            host: HOST_ID.into(),
         }
     }
 
@@ -1077,6 +1222,47 @@ mod tests {
                     assert!(s.attachment(&Drive::local()).unwrap().is_none());
                     s.commit(&Drive::local(), vec![landed("o/r")]).unwrap();
                     assert_eq!(s.backend(&Drive::local()).unwrap(), Backend::None);
+                })
+                .await;
+            stores.shut().await;
+        });
+    }
+
+    /// The store of the host never syncs, and reads no `host.toml`: not
+    /// one that names the drives `d1` and `host`, and not one that does not
+    /// read. Its claim stands in `stores/sluice_host/`, and `d1`'s store,
+    /// beside it, holds no claim.
+    #[test]
+    fn the_store_of_the_host_reads_no_host_toml() {
+        kit::run(Setup::default(), |kit| async move {
+            let (host, accounts) = folders(&kit);
+            attach(&accounts, "acct-1", REFUSING, &["d1", HOST]);
+            std::fs::create_dir_all(accounts.join("acct-2")).unwrap();
+            std::fs::write(accounts.join("acct-2/host.toml"), "not [toml").unwrap();
+            let stores = Arc::new(attached(&host, &accounts, kit.tasks()));
+            let (s, at) = (stores.clone(), host.clone());
+            kit.tasks()
+                .core(move || {
+                    let claimed = Event::WorktreeClaimed(v5::WorktreeClaimed {
+                        worktree: v5::Path("/w/change--x".into()),
+                        branch: v5::Branch("change/x".into()),
+                        socket: v5::Path("/s/s.sock".into()),
+                        claimed_at: "2026-12-14T09:00:00Z".into(),
+                    });
+                    let ours = s.host_store();
+                    ours.commit(vec![claimed]).unwrap();
+                    assert_eq!(ours.backend().unwrap(), Backend::None);
+                    assert_eq!(ours.folder(), at.join("stores/sluice_host"));
+                    assert!(ours.folder().join("eventlog.db").is_file());
+                    let names: Vec<String> =
+                        ours.events().unwrap().into_iter().map(|(n, _)| n).collect();
+                    assert_eq!(names, ["v5.WorktreeClaimed"]);
+
+                    let d1 = Drive::named("d1");
+                    s.commit(&d1, vec![landed("o/r")]).unwrap();
+                    let names: Vec<String> =
+                        s.events(&d1).unwrap().into_iter().map(|(n, _)| n).collect();
+                    assert!(!names.iter().any(|n| n.starts_with("v5.")), "{names:?}");
                 })
                 .await;
             stores.shut().await;
@@ -1475,7 +1661,7 @@ mod tests {
                         served,
                         [Served {
                             drive: d1.clone(),
-                            host: HOST.into()
+                            host: HOST_ID.into()
                         }]
                     );
                     assert!(s.folder(&d1).exists(), "the store of d1 is open");
@@ -1506,7 +1692,7 @@ mod tests {
                     attach(&accounts, "acct-1", REFUSING, &["d1"]);
                     assert_eq!(s.serve().len(), 1);
                     let open = s.open.lock().unwrap();
-                    assert_eq!(*open[&d1].backend(), cloud(REFUSING));
+                    assert_eq!(*open[&Of::Drive(d1.clone())].backend(), cloud(REFUSING));
                     drop(open);
                     assert_eq!(s.events(&d1).unwrap().len(), 1, "no commit after the file");
                 })
@@ -1533,14 +1719,14 @@ mod tests {
     }
 
     /// The stores of the kit's host folder, `d1`'s watch of its open asks
-    /// naming [`HOST`], and `d1`.
+    /// naming [`HOST_ID`], and `d1`.
     async fn watching(kit: &Kit) -> (Arc<Stores>, AsksWatch) {
         let (host, _) = folders(kit);
         let stores = Arc::new(Stores::new(&host, kit.tasks(), SPOKEN));
         let s = stores.clone();
         let watch = kit
             .tasks()
-            .core(move || s.open_asks(&Drive::named("d1"), HOST))
+            .core(move || s.open_asks(&Drive::named("d1"), HOST_ID))
             .await
             .unwrap();
         (stores, watch)
@@ -1571,7 +1757,7 @@ mod tests {
         kit::run(Setup::default(), |kit| async move {
             let (stores, mut watch) = watching(&kit).await;
             assert_eq!(watch.seen(), []);
-            commit_d1(&kit, &stores, vec![asked(ASKED, HOST)]).await;
+            commit_d1(&kit, &stores, vec![asked(ASKED, HOST_ID)]).await;
             assert!(wakes(&mut watch).await, "the ask wakes the watch");
             let seen = watch.seen();
             assert_eq!(
@@ -1615,7 +1801,12 @@ mod tests {
         kit::run(Setup::default(), |kit| async move {
             const OTHER: &str = "f47ac10b-58cc-4372-a567-0e02b2c3d479";
             let (stores, mut watch) = watching(&kit).await;
-            commit_d1(&kit, &stores, vec![asked(ASKED, HOST), asked(OTHER, HOST)]).await;
+            commit_d1(
+                &kit,
+                &stores,
+                vec![asked(ASKED, HOST_ID), asked(OTHER, HOST_ID)],
+            )
+            .await;
             assert!(wakes(&mut watch).await);
             assert_eq!(watch.seen().len(), 2);
             let s = stores.clone();
@@ -1654,7 +1845,7 @@ mod tests {
             kit.tasks()
                 .core(move || {
                     let d1 = Drive::named("d1");
-                    s.commit(&d1, vec![asked(ASKED, HOST)]).unwrap();
+                    s.commit(&d1, vec![asked(ASKED, HOST_ID)]).unwrap();
                     let words = "é".repeat(600);
                     assert!(s.decline(&d1, "o/r", ASKED, &words));
                     let events = s.events(&d1).unwrap();
@@ -1683,7 +1874,7 @@ mod tests {
             kit.tasks()
                 .core(move || {
                     let d1 = Drive::named("d1");
-                    s.commit(&d1, vec![asked(ASKED, HOST)]).unwrap();
+                    s.commit(&d1, vec![asked(ASKED, HOST_ID)]).unwrap();
                     assert!(s.end_unstarted(&d1, "o/r", ASKED));
                     let events = s.events(&d1).unwrap();
                     let (name, args) = events.last().unwrap();
