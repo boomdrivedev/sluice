@@ -372,7 +372,7 @@ pub fn read(
 /// host's own, where it names none. A round's verdict and a landing's
 /// reading of the signed results read a result's system alike, so a pass
 /// the round counted for a replay counts for the landing too
-/// (`a-pass-on-one-system-never-stands-for-another`,
+/// (`a-result-belongs-to-its-key-and-its-system`,
 /// `a-landing-reads-its-verdict-again-from-the-signed-runs`).
 pub(crate) fn system_of<'a>(r: &'a ResultLine, unnamed: Option<&'a str>) -> Option<&'a str> {
     r.system.as_deref().or(unnamed)
