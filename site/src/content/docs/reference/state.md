@@ -167,6 +167,10 @@ every repository on the host and never pushed:
                        and each of their outcomes owed, every repository's,
                        kept by the host process alone; sluice_local for the
                        submissions that name no drive
+  host/stores/sluice_host/
+                       sluice's store of the host: each worktree's claim,
+                       kept by the host process alone; it belongs to no
+                       drive and never syncs
   ports/.lock          held while a port is held or let go
   ports/held/<port>    a port a checkout holds, naming the checkout's record
   running/.lock        held while a run is counted against the bound
@@ -284,7 +288,10 @@ Each submission belongs to the drive that its submit names with
 `sluice_<drive>`, in `host/stores/sluice_<drive>/`. sluice never guesses
 a drive. A submission whose submit names none goes to the host's own
 drive, `local`, and its store `sluice_local`, as does one taken in from
-a pull request.
+a pull request. No drive is named `host`, since `sluice_host` is sluice's
+store of the host, below: `sluice submit`, `sluice preview` and `sluice
+outcomes` refuse `--drive host`, and a submission that names it puts no
+event in any store.
 
 Once a write of a branch's state stands, the host process adds to the
 store what the write added to the branch's log. That is a submission, a
@@ -320,8 +327,12 @@ reached and who confirmed each outcome; the store holds neither.
 
 A submitter's claim of a worktree
 ([a worktree's submitter](/sluice/reference/commands/#a-worktrees-submitter))
-is an event of `sluice_local` alone, whatever drive the worktree's work
-belongs to, since it names paths of this host. The schema's version 5
+is an event of `sluice_host` alone, whatever drive the worktree's work
+belongs to, since it names paths of this host. `sluice_host`, in
+`host/stores/sluice_host/`, is sluice's store of the host, and belongs
+to no drive. It has no backend and reads no `host.toml`, whatever drives
+the host's files name, so nothing of it leaves the host, and no drive's
+store holds a claim. The schema's version 5
 holds two events. `v5.WorktreeClaimed` names the worktree's top, the
 branch the claim gives, the submitter's socket and when.
 `v5.WorktreeReleased` names the worktree, the socket, why the claim
@@ -331,7 +342,7 @@ worktree by its top: its branch, its socket and its claim's time, and
 once the claim ends, when and why. A claim stands while its row holds no
 end, and a later claim of the worktree replaces the row.
 
-The store holds nothing else: no path on the host but a claim's, no
+The stores hold nothing else: no path on the host but a claim's, no
 session, no task's output and no file of the repository.
 
 The host process alone opens each store, and keeps it open for as long

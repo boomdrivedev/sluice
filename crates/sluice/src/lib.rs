@@ -411,7 +411,8 @@ pub enum Command {
         subject: Vec<String>,
         /// The drive the submission's work belongs to, as its caller names
         /// it: letters, digits, `-` and `_`. Its events go to that drive's
-        /// store; with none, to the host's own drive, `local`.
+        /// store; with none, to the host's own drive, `local`. `host` is no
+        /// drive: `sluice_host` is sluice's store of the host.
         #[arg(
             long,
             value_name = "ID",
@@ -511,7 +512,8 @@ pub enum Command {
     #[command(after_help = OUTCOMES_AFTER_HELP)]
     Outcomes {
         /// The drive whose store is read: letters, digits, `-` and `_`;
-        /// with none, the host's own drive, `local`.
+        /// with none, the host's own drive, `local`. `host` is no drive:
+        /// `sluice_host` is sluice's store of the host.
         #[arg(long, value_name = "ID")]
         drive: Option<String>,
         /// The position an earlier read gave, one whole number of the
@@ -730,7 +732,8 @@ pub enum Command {
         revision: String,
         /// The drive the preview belongs to, as its caller names it:
         /// letters, digits, `-` and `_`. Its events go to that drive's
-        /// store; with none, to the host's own drive, `local`.
+        /// store; with none, to the host's own drive, `local`. `host` is no
+        /// drive: `sluice_host` is sluice's store of the host.
         #[arg(long, value_name = "ID", value_parser = drive_id)]
         drive: Option<String>,
         /// Return once its command has ended, exiting 1 if it failed.
@@ -3076,13 +3079,25 @@ fn dispatch(
     }
 }
 
-/// A submit's or a preview's `--drive`, held to a drive's form as weir's
-/// store holds it, so sluice and the store agree on it; refused with weir's
-/// words, which name the drive, before anything is read.
+/// A submit's, a preview's or an outcomes' `--drive`, held to a drive's
+/// form as weir's store holds it, so sluice and the store agree on it;
+/// refused with weir's words, which name the drive, before anything is
+/// read. After weir's form, it refuses `host` in weir's words too, naming
+/// `sluice_host`, since that is sluice's store of the host and each store
+/// id names one object
+/// (`a-store-of-a-drive-is-named-by-its-store-and-its-drive@6595f01b25ab`).
 fn drive_id(drive: &str) -> std::result::Result<String, String> {
-    weir_resident::store::DriveId::new(drive)
-        .map(|id| id.as_str().to_owned())
-        .map_err(|refused| refused.to_string())
+    let id = weir_resident::store::DriveId::new(drive).map_err(|refused| refused.to_string())?;
+    if id.as_str() == sluice_store::drive::HOST {
+        return Err(format!(
+            "the drive `{}` is not a drive's id: `{}_{}` is sluice's store of the host, \
+             which belongs to no drive",
+            sluice_store::drive::HOST,
+            sluice_store::drive::STORE,
+            sluice_store::drive::HOST,
+        ));
+    }
+    Ok(id.as_str().to_owned())
 }
 
 /// `sluice submit`, as `sluice host` makes it: the submission written, its

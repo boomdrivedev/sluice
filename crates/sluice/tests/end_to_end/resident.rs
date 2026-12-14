@@ -1066,6 +1066,30 @@ pub(crate) fn drive_store_events(d: &OnDisk, drive: &str) -> Vec<(String, serde_
     events
 }
 
+/// The events of sluice's store of the host of `d`'s host,
+/// `host/stores/sluice_host/`, which belongs to no drive, opened as
+/// `sluice host` opens it, read once no host process holds it.
+pub(crate) fn host_store_events(d: &OnDisk) -> Vec<(String, serde_json::Value)> {
+    let folder = d.state.join("sluice/host/stores/sluice_host");
+    assert!(
+        folder.join("eventlog.db").is_file(),
+        "no store in {}: {}",
+        folder.display(),
+        host_logs(d)
+    );
+    let stores = sluice_store::drive::Stores::new(
+        &d.state.join("sluice/host"),
+        d.kit().tasks(),
+        sluice_store::drive::SPOKEN,
+    );
+    let events = stores
+        .host_store()
+        .events()
+        .expect("the store of the host opens and its events read");
+    tokio::runtime::Handle::current().block_on(stores.shut());
+    events
+}
+
 /// The drive's store beside the real `sluice host`
 /// (`a-submissions-drive-is-the-one-its-caller-names`,
 /// `a-store-of-a-drive-is-named-by-its-store-and-its-drive`): with no
@@ -1888,9 +1912,11 @@ fn a_records_write_reaches_a_watch_by_its_file_event_at_speed() {
 /// submitter. Once the host stops and a command starts it again, a submit
 /// in `W` exits `7` again. The test's own submit of `W`, as the process
 /// serving `S`, is queued, and `main` holds the session's submission and
-/// that one alone. Its release is taken, and once the host stops,
-/// `sluice_local` holds one `v5.WorktreeClaimed` and one
-/// `v5.WorktreeReleased` naming `released`.
+/// that one alone. Its release is taken, and once the host stops, sluice's
+/// store of the host, `sluice_host`, holds one `v5.WorktreeClaimed` and one
+/// `v5.WorktreeReleased` naming `released`, and `sluice_local`, which holds
+/// the session's submission, holds no event of a claim
+/// (`a-claim-is-an-event-of-sluices-store-of-the-host@f0ccd8ebd752`).
 #[test]
 fn a_claimed_worktree_takes_only_its_submitters_submission() {
     use sluice::host_process::protocol::{Answer, Request, SubmitAsk};
@@ -2015,10 +2041,7 @@ fn a_claimed_worktree_takes_only_its_submitters_submission() {
         assert_eq!(answer, Answer::Ok, "the release is taken");
 
         stopped(&d);
-        let claims: Vec<_> = drive_store_events(&d, "local")
-            .into_iter()
-            .filter(|(name, _)| name.starts_with("v5."))
-            .collect();
+        let claims = host_store_events(&d);
         let names: Vec<&str> = claims.iter().map(|(name, _)| name.as_str()).collect();
         assert_eq!(
             names,
@@ -2032,5 +2055,14 @@ fn a_claimed_worktree_takes_only_its_submitters_submission() {
         assert_eq!(released["worktree"], w.to_str().unwrap(), "{released}");
         assert_eq!(released["socket"], named.as_str(), "{released}");
         assert_eq!(released["why"], "released", "{released}");
+        let local = drive_store_events(&d, "local");
+        assert!(
+            local.iter().any(|(name, _)| name == "v1.Submitted"),
+            "sluice_local holds the session's submission: {local:?}"
+        );
+        assert!(
+            !local.iter().any(|(name, _)| name.starts_with("v5.")),
+            "sluice_local holds no event of a claim: {local:?}"
+        );
     });
 }
