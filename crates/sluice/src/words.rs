@@ -342,16 +342,47 @@ pub fn key_held(branch: &str, hold: &sluice_core::records::KeyHold) -> String {
 /// by its number, its short head and who may approve it: the branch's
 /// approvers, or any member of the drive where it names none
 /// (`a-manual-branchs-submission-waits-outside-the-chain-until-an-approval-names-its-head@c7c5a90c0d75`).
+/// Where the gate asks for more than one, it says how many it waits for,
+/// how many it has and by whom, and how many more it waits for and from
+/// whom: the branch's approvers not yet counted, in the order it names
+/// them, each once
+/// (`a-manual-gate-asks-for-a-number-of-approvals-one-unless-set@882eb460356b`).
 pub fn awaiting_approval(wait: &sluice_core::AwaitingApproval) -> String {
-    let by = match wait.approvers.as_slice() {
-        [] => "a member of the drive".to_string(),
-        [one] => one.clone(),
-        many => format!("one of {}", many.join(", ")),
+    let head = wait.artifact.short();
+    if wait.approvals <= 1 {
+        let by = match wait.approvers.as_slice() {
+            [] => "a member of the drive".to_string(),
+            [one] => one.clone(),
+            many => format!("one of {}", many.join(", ")),
+        };
+        return format!(
+            "#{} waits for an approval of {head} by {by}",
+            wait.submission
+        );
+    }
+    let has = match wait.approved_by.as_slice() {
+        [] => "none".to_string(),
+        by => format!("{}, by {}", by.len(), by.join(", ")),
+    };
+    let more = wait.approvals.saturating_sub(wait.approved_by.len());
+    let from = if wait.approvers.is_empty() {
+        if wait.approved_by.is_empty() {
+            "any member of the drive".to_string()
+        } else {
+            "any other member of the drive".to_string()
+        }
+    } else {
+        let mut left: Vec<&str> = Vec::new();
+        for a in &wait.approvers {
+            if !wait.approved_by.contains(a) && !left.contains(&a.as_str()) {
+                left.push(a);
+            }
+        }
+        left.join(", ")
     };
     format!(
-        "#{} waits for an approval of {} by {by}",
-        wait.submission,
-        wait.artifact.short()
+        "#{} waits for {} approvals of {head} and has {has}: {more} more from {from}",
+        wait.submission, wait.approvals
     )
 }
 
@@ -446,6 +477,8 @@ mod tests {
             submission: 4,
             artifact: Rev::new(head.clone()),
             approvers: approvers.iter().map(|a| a.to_string()).collect(),
+            approvals: 1,
+            approved_by: Vec::new(),
         };
         assert_eq!(
             awaiting_approval(&wait(&["member-7f3a", "member-91c2"])),
@@ -469,7 +502,55 @@ mod tests {
                 "submission": 4,
                 "artifact": head,
                 "approvers": ["member-7f3a", "member-91c2"],
+                "approvals": 1,
+                "approved_by": [],
             })
+        );
+        let one_of_two = sluice_core::AwaitingApproval {
+            approvals: 2,
+            approved_by: vec!["member-91c2".into()],
+            ..wait(&["member-7f3a", "member-91c2"])
+        };
+        let json = serde_json::json!(one_of_two);
+        assert_eq!(json["approvals"], 2);
+        assert_eq!(json["approved_by"], serde_json::json!(["member-91c2"]));
+    }
+
+    /// A submission waiting on a branch that asks for more than one
+    /// approval reads as how many it waits for, how many it has and by
+    /// whom, and how many more it waits for and from whom: the approvers
+    /// not yet counted, or any member of the drive where the branch names
+    /// none
+    /// (`a-manual-gate-asks-for-a-number-of-approvals-one-unless-set@882eb460356b`).
+    #[test]
+    fn a_wait_for_more_than_one_approval_reads_as_what_it_has_and_what_it_waits_for() {
+        let three = ["member-7f3a", "member-91c2", "member-c044"];
+        let wait = |approvers: &[&str], by: &[&str]| sluice_core::AwaitingApproval {
+            submission: 4,
+            artifact: Rev::new(format!("abc1234{}", "0".repeat(33))),
+            approvers: approvers.iter().map(|a| a.to_string()).collect(),
+            approvals: 2,
+            approved_by: by.iter().map(|a| a.to_string()).collect(),
+        };
+        assert_eq!(
+            awaiting_approval(&wait(&three, &["member-7f3a"])),
+            "#4 waits for 2 approvals of abc1234 and has 1, by member-7f3a: \
+             1 more from member-91c2, member-c044"
+        );
+        assert_eq!(
+            awaiting_approval(&wait(&three, &[])),
+            "#4 waits for 2 approvals of abc1234 and has none: \
+             2 more from member-7f3a, member-91c2, member-c044"
+        );
+        assert_eq!(
+            awaiting_approval(&wait(&[], &["member-7f3a"])),
+            "#4 waits for 2 approvals of abc1234 and has 1, by member-7f3a: \
+             1 more from any other member of the drive"
+        );
+        assert_eq!(
+            awaiting_approval(&wait(&[], &[])),
+            "#4 waits for 2 approvals of abc1234 and has none: \
+             2 more from any member of the drive"
         );
     }
 

@@ -14,7 +14,7 @@
 //! (`the-protection-passes-what-it-cannot-read-said-once`,
 //! `the-remote-of-a-branch-is-read-from-every-revision-the-host-holds`).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use anyhow::{anyhow, bail, Context, Result};
@@ -141,7 +141,9 @@ pub enum Promotion {
 
 /// One branch's gate (`a-branchs-gate-is-its-policys`), spelled with
 /// `require`, `policy` and `approvers`
-/// (`every-tools-policy-spells-a-gate-with-require-policy-and-approvers@cbc088199b9d`).
+/// (`every-tools-policy-spells-a-gate-with-require-policy-and-approvers@cbc088199b9d`),
+/// and the number of approvals a manual gate asks for, one unless set
+/// (`a-manual-gate-asks-for-a-number-of-approvals-one-unless-set@882eb460356b`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Rules {
     /// `require`: the checks that must pass before work lands, as the task
@@ -158,6 +160,10 @@ pub struct Rules {
     /// an auto policy too, where they approve a bolt whose own policy is
     /// manual, and change nothing of the branch's own landings.
     pub approvers: Vec<String>,
+    /// `approvals`: how many approvals of a head, each by a different
+    /// approver, a manual gate counts before the submission is tested and
+    /// lands; 1 where the table writes none.
+    pub approvals: usize,
     /// The window's upper bound; its lower bound is one.
     pub parallel: usize,
     /// Deepest first, or every candidate.
@@ -317,6 +323,7 @@ impl Default for Rules {
             require_lines: Vec::new(),
             policy: Promotion::Auto,
             approvers: Vec::new(),
+            approvals: 1,
             parallel: 4,
             batch: false,
             flaky: Flaky::Fail,
@@ -409,6 +416,7 @@ struct RulesForm {
     required: Option<Vec<toml::Spanned<String>>>,
     policy: Option<String>,
     approvers: Option<Vec<String>>,
+    approvals: Option<i64>,
     parallel: Option<i64>,
     batch: Option<bool>,
     flaky: Option<String>,
@@ -752,6 +760,28 @@ impl Policy {
             if approvers.iter().any(|a| a.is_empty()) {
                 bail!("{at} approvers names an empty member id; name each approver by their member id");
             }
+            // An auto gate asks for no approval, so a number there is
+            // refused before its value is read; the bound counts each
+            // member id once, since a file that names an approver twice
+            // reads today and a gate is read from its branch's own revision
+            // (`a-manual-gate-asks-for-a-number-of-approvals-one-unless-set@882eb460356b`,
+            // `a-branchs-gate-is-read-from-its-current-revision@69972742d595`).
+            let approvals = match r.approvals {
+                None => d.approvals,
+                Some(n) if policy == Promotion::Auto => bail!(
+                    "{at} approvals is {n}, but its policy is \"auto\", which asks for no \
+                     approval; set policy = \"manual\" or remove approvals"
+                ),
+                Some(n) if n < 1 => bail!("{at} approvals is {n}; it must be at least 1"),
+                Some(n) => {
+                    let named = approvers.iter().collect::<BTreeSet<_>>().len();
+                    if named > 0 && n as usize > named {
+                        let noun = if named == 1 { "approver" } else { "approvers" };
+                        bail!("{at} approvals is {n}, more than the {named} {noun} it names");
+                    }
+                    n as usize
+                }
+            };
             let require_lines = require
                 .iter()
                 .map(|e| line_at(text, e.span().start))
@@ -763,6 +793,7 @@ impl Policy {
                     require_lines,
                     policy,
                     approvers,
+                    approvals,
                     parallel,
                     batch: r.batch.unwrap_or(d.batch),
                     flaky,
@@ -1569,6 +1600,74 @@ hold = "5m"
         assert!(
             empty.contains("[branches.\"main\"] approvers names an empty member id"),
             "{empty}"
+        );
+    }
+
+    /// A branch's table reads the number of approvals its manual gate asks
+    /// for, 1 with no warning where it writes none, and any number where it
+    /// names no approvers; a number less than one, one larger than the
+    /// member ids it names, each counted once, and one under an auto
+    /// policy, written or by default, are each refused, naming the table
+    /// (`a-manual-gate-asks-for-a-number-of-approvals-one-unless-set@882eb460356b`).
+    #[test]
+    fn a_branchs_gate_reads_its_number_of_approvals() {
+        let read = |table: &str| Policy::parse(&format!("[branches.main]\n{table}"));
+        let refused = |table: &str| format!("{:#}", read(table).unwrap_err());
+        let three = "approvers = [\"member-7f3a\", \"member-91c2\", \"member-c044\"]\n";
+        let two = read(&format!("policy = \"manual\"\n{three}approvals = 2\n")).unwrap();
+        let main = two.rules_for("main").unwrap().unwrap();
+        assert_eq!((main.policy, main.approvals), (Promotion::Manual, 2));
+        assert_eq!(main.approvers.len(), 3);
+        let unset = read("policy = \"manual\"\n").unwrap();
+        assert_eq!(unset.rules_for("main").unwrap().unwrap().approvals, 1);
+        assert!(unset.warnings.is_empty(), "{:?}", unset.warnings);
+        let auto = read("require = [\"#a\"]\n").unwrap();
+        assert_eq!(auto.rules_for("main").unwrap().unwrap().approvals, 1);
+        let zero = refused("policy = \"manual\"\napprovals = 0\n");
+        assert!(
+            zero.contains("[branches.\"main\"] approvals is 0; it must be at least 1"),
+            "{zero}"
+        );
+        let over = refused(
+            "policy = \"manual\"\napprovers = [\"member-7f3a\", \"member-91c2\"]\napprovals = 3\n",
+        );
+        assert!(
+            over.contains("[branches.\"main\"] approvals is 3, more than the 2 approvers it names"),
+            "{over}"
+        );
+        let twice = refused(
+            "policy = \"manual\"\napprovers = [\"member-7f3a\", \"member-7f3a\"]\napprovals = 2\n",
+        );
+        assert!(
+            twice.contains("[branches.\"main\"] approvals is 2, more than the 1 approver it names"),
+            "{twice}"
+        );
+        let any = read("policy = \"manual\"\napprovals = 3\n").unwrap();
+        let main = any.rules_for("main").unwrap().unwrap();
+        assert_eq!((main.approvers.len(), main.approvals), (0, 3));
+        let under_auto = refused("policy = \"auto\"\napprovals = 2\n");
+        assert!(
+            under_auto.contains(
+                "[branches.\"main\"] approvals is 2, but its policy is \"auto\", which asks for \
+                 no approval; set policy = \"manual\" or remove approvals"
+            ),
+            "{under_auto}"
+        );
+        let unwritten = format!(
+            "{:#}",
+            Policy::parse("[branches.\"bolt/*\"]\napprovals = 1\n").unwrap_err()
+        );
+        assert!(
+            unwritten.contains(
+                "[branches.\"bolt/*\"] approvals is 1, but its policy is \"auto\", which asks \
+                 for no approval"
+            ),
+            "{unwritten}"
+        );
+        let auto_zero = refused("approvals = 0\n");
+        assert!(
+            auto_zero.contains("but its policy is \"auto\""),
+            "{auto_zero}"
         );
     }
 
