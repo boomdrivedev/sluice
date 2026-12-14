@@ -5,13 +5,40 @@
 //! `a-host-fetches-only-for-an-act-even-under-load@19964faff924`).
 
 use anyhow::Result;
-use sluice_seams::Rev;
+use sluice_seams::{Rev, Submitter};
 use tracing::warn;
 
 use crate::line::Line;
 use crate::policy::Rules;
-use crate::records::BranchDoc;
+use crate::records::{BranchDoc, Event, InStep, QueueStep, State, Submission, SUBMISSION_SCHEMA};
 use crate::Sluice;
+
+/// What a write of a take came to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Taken {
+    /// Written, as this submission.
+    Written(u64),
+    /// Its branch holds it already: a take of the base at that head, or a
+    /// revision every read of the branch must contain that holds the head.
+    There,
+    /// Another step holds the branch's lock: the take is still owed, and
+    /// the base's next round writes it.
+    Busy,
+}
+
+/// Whether `s` is a take of `base`: a submission by name of `base`, made by
+/// sluice after a landing there or by a caller who named it
+/// (`sluice-takes-each-landing-into-each-branch-that-follows-its-base@19c074ecf19a`).
+pub(crate) fn is_take_of(s: &Submission, base: &str) -> bool {
+    s.from.by_name() && s.from.head.as_deref() == Some(base)
+}
+
+/// Whether `line` holds a take of `base` at `head`, in any state.
+fn holds_take(line: &Line, base: &str, head: &Rev) -> bool {
+    line.subs
+        .values()
+        .any(|s| is_take_of(s, base) && s.head == *head)
+}
 
 /// The base a branch follows: the branch its records say sluice made it
 /// from, where its rules at its revision give `follow_base`; `None` for a
@@ -95,6 +122,104 @@ impl Sluice<'_> {
             return Ok(false);
         };
         Ok(!self.seams.branch.contains(revision, landed)?)
+    }
+
+    /// Whether `submission` on `branch` is a take: a submission by name of
+    /// the base `branch` follows ([`Sluice::follows`]).
+    pub fn is_take(&self, branch: &str, submission: &Submission) -> Result<bool> {
+        Ok(self
+            .follows(branch)?
+            .is_some_and(|base| is_take_of(submission, &base)))
+    }
+
+    /// Write a take of `base` at `head` into `branch`'s records: a queued
+    /// submission by name of `base`, numbered as any submission is, its
+    /// head the revision `base` landed, from `base` as its agent, its work
+    /// and its head, on this host, with no worktree and no session
+    /// (`sluice-takes-each-landing-into-each-branch-that-follows-its-base@19c074ecf19a`).
+    /// One write from the version read, under `branch`'s lock; where another
+    /// step holds it, nothing is written and the take stays owed. Nothing is
+    /// written where `branch` holds the take already. It asks no remote and
+    /// fetches nothing: the head is the base's own landing, which the host
+    /// holds.
+    pub fn write_take(&self, branch: &str, base: &str, head: &Rev) -> Result<Taken> {
+        let Some(_lock) = self.seams.state.lock(branch)? else {
+            return Ok(Taken::Busy);
+        };
+        let line = self.read_line(branch)?;
+        let contained = match &line.doc.landed {
+            Some(landed) => self.seams.branch.contains(landed, head)?,
+            None => false,
+        };
+        if contained || holds_take(&line, base, head) {
+            return Ok(Taken::There);
+        }
+        let mut id = self.seams.state.allocate_id(branch)?;
+        let now = self.now();
+        self.update(branch, |l| {
+            if holds_take(l, base, head) {
+                return Ok(Taken::There);
+            }
+            // A number the records hold already, as after a move of the
+            // queue's home, is given again.
+            if l.has(id) {
+                id = self.seams.state.allocate_id(branch)?;
+            }
+            let attempt = l.from_worktree(base) as u32 + 1;
+            l.subs.insert(
+                id,
+                Submission {
+                    schema: SUBMISSION_SCHEMA.into(),
+                    id,
+                    branch: branch.into(),
+                    head: head.clone(),
+                    from: Submitter {
+                        agent: base.into(),
+                        worktree: base.into(),
+                        path: None,
+                        head: Some(base.into()),
+                        host: Some(self.peer.name.clone()),
+                        session: None,
+                    },
+                    submitted: now.clone(),
+                    after: Vec::new(),
+                    priority: 0,
+                    attempt,
+                    state: State::Queued,
+                    tested: None,
+                    result: None,
+                    failed: Vec::new(),
+                    run_logs: Vec::new(),
+                    conflict: None,
+                    withdrawn: None,
+                    landed_as: None,
+                    landed_elsewhere: false,
+                    was: None,
+                    carried_from: None,
+                    held: None,
+                    subject: None,
+                    beside: None,
+                    covered_by: None,
+                    act: None,
+                    trace: None,
+                    drive: None,
+                    under_test_ms: 0,
+                    under_test_since: None,
+                    runs_with_no_outcome: 0,
+                    span: crate::life::span_of(None),
+                    step: Some(InStep::new(QueueStep::Intake, &now)),
+                    sent_back: None,
+                },
+            );
+            l.log(
+                &now,
+                Event::Submitted {
+                    id,
+                    head: head.clone(),
+                },
+            );
+            Ok(Taken::Written(id))
+        })
     }
 }
 
@@ -187,5 +312,62 @@ mod tests {
         assert_eq!(s.following("release", &main).unwrap(), ["bolt/z"]);
         assert_eq!(s.follows("bolt/y").unwrap(), None);
         assert_eq!(s.follows("bolt/z").unwrap().as_deref(), Some("release"));
+    }
+
+    /// `main` and `bolt/x` on the remote, `bolt/x` made from `main` with a
+    /// landing of its own, and `main` moved on: the fakes, a sluice, and
+    /// `main`'s new revision.
+    fn following_bolt(f: &Fakes) -> Rev {
+        let main = f.world.init("main", &[(POLICY_PATH, POLICY), ("a", "1")]);
+        let s = sluice(f);
+        assert_eq!(s.make_branch("bolt/x", "main").unwrap(), Ok(main));
+        landed_on(f, &s, "bolt/x", &[("x", Some("1"))]);
+        let to = f.world.hand_commit("main", &[("a", Some("2"))]);
+        f.world.on_remote("main");
+        f.world.on_remote("bolt/x");
+        to
+    }
+
+    /// `sluice-takes-each-landing-into-each-branch-that-follows-its-base@19c074ecf19a`:
+    /// a take is a queued submission by name of `main` at the revision
+    /// `main` landed, from this host, with no worktree and no session; a
+    /// second write of it writes nothing, and neither asks the remote.
+    #[test]
+    fn a_take_is_written_as_a_submission_by_name_of_the_base() {
+        let f = Fakes::new();
+        let to = following_bolt(&f);
+        let s = sluice(&f);
+        let (fetches, calls) = (f.world.fetches(), f.world.calls());
+        let super::Taken::Written(id) = s.write_take("bolt/x", "main", &to).unwrap() else {
+            panic!("no take was written");
+        };
+        let line = s.read_line("bolt/x").unwrap();
+        let take = line.sub(id).unwrap();
+        assert_eq!(take.head, to);
+        assert_eq!(take.state, crate::records::State::Queued);
+        assert_eq!(
+            take.from,
+            sluice_seams::Submitter {
+                agent: "main".into(),
+                worktree: "main".into(),
+                path: None,
+                head: Some("main".into()),
+                host: Some("this-host".into()),
+                session: None,
+            }
+        );
+        assert!(take.from.by_name());
+        assert!(s.is_take("bolt/x", take).unwrap());
+        let version = line.version;
+        assert_eq!(
+            s.write_take("bolt/x", "main", &to).unwrap(),
+            super::Taken::There
+        );
+        assert_eq!(s.read_line("bolt/x").unwrap().version, version);
+        assert_eq!(
+            (f.world.fetches(), f.world.calls()),
+            (fetches, calls),
+            "a take asked the remote"
+        );
     }
 }
