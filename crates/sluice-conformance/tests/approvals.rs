@@ -12,6 +12,8 @@ use sluice_seams::NoApprovals;
 /// The approver a manual branch names, and a member it does not.
 const APPROVER: &str = "member-7f3a";
 const OTHER: &str = "member-91c2";
+/// A third member, for a branch that names three approvers.
+const THIRD: &str = "member-c044";
 
 /// The bolt's gate, manual, naming `approvers` as TOML writes the list.
 fn manual_policy(approvers: &str) -> String {
@@ -21,6 +23,22 @@ fn manual_policy(approvers: &str) -> String {
 /// A bolt whose policy is manual, naming `approvers`.
 fn manual(approvers: &str) -> Harness {
     Harness::new(&manual_policy(approvers))
+}
+
+/// The bolt's manual gate, naming `approvers` and asking for `approvals`.
+fn asking_policy(approvers: &str, approvals: usize) -> String {
+    manual_policy(approvers) + &format!("approvals = {approvals}\n")
+}
+
+/// A bolt whose manual gate names `approvers` and asks for `approvals`.
+fn asking(approvers: &str, approvals: usize) -> Harness {
+    Harness::new(&asking_policy(approvers, approvals))
+}
+
+/// The three approvers a branch that asks for more than one names, as
+/// TOML writes the list.
+fn three() -> String {
+    format!("[\"{APPROVER}\", \"{OTHER}\", \"{THIRD}\"]")
 }
 
 /// The full head of submission `id`.
@@ -406,4 +424,53 @@ fn a_round_asks_once_an_approval_lets_a_waiting_submission_through() {
         .find(|c| c.submissions.contains(&a))
         .expect("the approved head's combination");
     assert_eq!(formed.on, landed, "formed on the revision the ask brought");
+}
+
+/// satisfies:
+/// `a-manual-gate-asks-for-a-number-of-approvals-one-unless-set@882eb460356b`,
+/// `a-manual-branchs-submission-waits-outside-the-chain-until-an-approval-names-its-head@c7c5a90c0d75`,
+/// `an-approval-lets-through-only-the-artifact-it-names@65f106971a42`,
+/// `approver@1740f16fe7e9`: on a branch that asks for two of three
+/// approvers, a submission whose head one approver approved twice still
+/// waits, untested, having one approval of the two; once a second approver
+/// approves its head, the next round tests it, and it lands once its
+/// required checks pass. On a branch that names no approvers and asks for
+/// three, it lands only once three members of the drive approve its head.
+#[test]
+fn a_submission_lands_once_the_approvals_its_gate_asks_for_name_its_head() {
+    // Two of three approvers; one approver twice.
+    let h = asking(&three(), 2);
+    h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+    let a = h.submit("unit/a");
+    h.approve(&head(&h, a), APPROVER);
+    h.approve(&head(&h, a), APPROVER);
+    h.settle();
+    assert_eq!(h.sub(a).state, State::Waiting);
+    assert!(h.started().is_empty() && h.tested().is_empty());
+    assert!(!in_a_combination(&h, a));
+
+    // Its second approval comes.
+    h.approve(&head(&h, a), OTHER);
+    h.w().hold_runs(true);
+    h.step();
+    assert_eq!(h.sub(a).state, State::Testing);
+    assert_eq!(h.tested(), [vec![a]]);
+    h.w().complete_all();
+    h.settle();
+    assert_eq!(h.sub(a).state, State::Landed);
+    assert_eq!(h.file(&h.tip(), "a/lib").as_deref(), Some("a2"));
+
+    // Any member of the drive.
+    let anyone = asking("[]", 3);
+    anyone.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+    let a = anyone.submit("unit/a");
+    for member in [APPROVER, OTHER] {
+        anyone.approve(&head(&anyone, a), member);
+        anyone.settle();
+        assert_eq!(anyone.sub(a).state, State::Waiting, "after {member}");
+        assert!(anyone.started().is_empty());
+    }
+    anyone.approve(&head(&anyone, a), THIRD);
+    anyone.settle();
+    assert_eq!(anyone.sub(a).state, State::Landed);
 }
