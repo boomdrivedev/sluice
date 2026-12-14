@@ -1,0 +1,23 @@
+{
+  "schema": "sluice/branch@1",
+  "branch": "bolt/a-host-signs-for-its-own-system",
+  "log": "sluice/log@1",
+  "base": "522f6d0d07f09c99c9601afcc7f0e9532ed9bf40",
+  "verified": true,
+  "covered_by": {
+    "at": "522f6d0d07f09c99c9601afcc7f0e9532ed9bf40",
+    "result": "passed",
+    "ran": 2,
+    "replayed": 8
+  },
+  "window": 4,
+  "next_place": 2,
+  "next_candidate": 2,
+  "candidates": [],
+  "landing": null,
+  "release": [],
+  "outbox": [],
+  "lead": "deneb",
+  "landed": "522f6d0d07f09c99c9601afcc7f0e9532ed9bf40",
+  "kept": "2026-12-14T11:43:23Z"
+}
