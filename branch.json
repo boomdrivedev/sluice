@@ -1,0 +1,23 @@
+{
+  "schema": "sluice/branch@1",
+  "branch": "bolt/sluice-keeps-the-hosts-claims-apart",
+  "log": "sluice/log@1",
+  "base": "2901e3f5cea494ff87504da7099ebca94dba2c0f",
+  "verified": true,
+  "covered_by": {
+    "at": "2901e3f5cea494ff87504da7099ebca94dba2c0f",
+    "result": "passed",
+    "ran": 2,
+    "replayed": 8
+  },
+  "window": 4,
+  "next_place": 2,
+  "next_candidate": 2,
+  "candidates": [],
+  "landing": null,
+  "release": [],
+  "outbox": [],
+  "lead": "deneb",
+  "landed": "2901e3f5cea494ff87504da7099ebca94dba2c0f",
+  "kept": "2026-12-14T14:29:30Z"
+}

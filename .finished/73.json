@@ -1,0 +1,29 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 73,
+  "branch": "bolt/sluice-keeps-the-hosts-claims-apart",
+  "head": "99fc79f0d81940990e2aac2eb9810d14f8f616de",
+  "from": {
+    "agent": "change/sluice-keeps-the-hosts-own-claims-apart-from-every-drive",
+    "worktree": "change/sluice-keeps-the-hosts-own-claims-apart-from-every-drive",
+    "path": "/Users/chuck/.local/share/flume/places/2db1db6f889b/change--sluice-keeps-the-hosts-own-claims-apart-from-every-drive",
+    "host": "deneb"
+  },
+  "submitted": "2026-12-14T14:28:32Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 1,
+  "state": "landed",
+  "tested": {
+    "combination": "b8a319ee221423510c7fda083fef3eee1fbb9609",
+    "on": "eb74446159081d1896a408f1b58d0fa9ecaf8d9d",
+    "submissions": [
+      73
+    ]
+  },
+  "result": "passed",
+  "landed_as": "2901e3f5cea494ff87504da7099ebca94dba2c0f",
+  "drive": "32eaa027-ca86-8bc8-aaa8-f77481c0a7c1",
+  "under_test_ms": 43000,
+  "span": "00-10848bd6254ab8662a5453a1c6da4e98-d86dbc42eba5848e-01"
+}
