@@ -53,9 +53,91 @@ pub struct Policy {
     /// standing executor can take
     /// (`a-pool-gets-a-run-only-when-no-live-host-has-room`).
     pub pools: Vec<Pool>,
+    /// `[quarantine]`: the gate of the repository's list of quarantined
+    /// tests, read from the default branch's policy, and on any branch
+    /// whether its gate reads the list; `None` where the table is absent
+    /// (`a-flaky-test-is-quarantined-by-the-gate-and-keeps-running@5fbb3f7f0039`).
+    pub quarantine: Option<QuarantineGate>,
     /// What the policy says that sluice reads differently than it is
     /// written, for `sluice status` to show.
     pub warnings: Vec<String>,
+}
+
+/// The runs in a row on the default branch that a quarantined test passes
+/// before its entry closes, where `[quarantine]` writes no
+/// `passes_to_release`.
+pub const PASSES_TO_RELEASE: u64 = 20;
+
+/// `[quarantine]`: the gate of the repository's list, spelled with the one
+/// gate shape's `policy` and `approvers`
+/// (`every-tools-policy-spells-a-gate-with-require-policy-and-approvers@cbc088199b9d`),
+/// and the passes that release a test. It takes no `require`: what a
+/// quarantine requires is a counted run that marked the test flaky.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QuarantineGate {
+    /// `policy`: under auto a flaky test is quarantined at once; under
+    /// manual, once an approval the gate counts names its entry.
+    pub policy: Promotion,
+    /// `approvers`: the member ids whose approval the gate counts; empty
+    /// for any member of the drive.
+    pub approvers: Vec<String>,
+    /// `passes_to_release`: the runs of the default branch in a row that a
+    /// quarantined test passes before its entry closes, 1 or more.
+    pub passes_to_release: u64,
+}
+
+/// The keys `[quarantine]` takes.
+const QUARANTINE_KEYS: &str = "policy, approvers and passes_to_release";
+
+/// `[quarantine]` as written, read into its gate: each key it does not
+/// take, and each value it does not, refused naming it in the table.
+fn quarantine_gate(table: BTreeMap<String, toml::Value>) -> Result<QuarantineGate> {
+    let mut gate = QuarantineGate {
+        policy: Promotion::Auto,
+        approvers: Vec::new(),
+        passes_to_release: PASSES_TO_RELEASE,
+    };
+    for (key, value) in table {
+        match key.as_str() {
+            "policy" => {
+                gate.policy = match value.as_str() {
+                    Some("auto") => Promotion::Auto,
+                    Some("manual") => Promotion::Manual,
+                    _ => bail!("[quarantine] policy is {value}; it may be \"auto\" or \"manual\""),
+                }
+            }
+            "approvers" => {
+                let approvers: Option<Vec<String>> = value.as_array().and_then(|a| {
+                    a.iter()
+                        .map(|v| v.as_str().filter(|s| !s.is_empty()).map(str::to_string))
+                        .collect()
+                });
+                gate.approvers = approvers.ok_or_else(|| {
+                    anyhow!(
+                        "[quarantine] approvers is {value}; name each approver by their member id"
+                    )
+                })?;
+            }
+            "passes_to_release" => {
+                gate.passes_to_release = value
+                    .as_integer()
+                    .and_then(|n| u64::try_from(n).ok())
+                    .filter(|n| *n > 0)
+                    .ok_or_else(|| {
+                        anyhow!(
+                            "[quarantine] passes_to_release is {value}; it is the number of runs \
+                             of the default branch in a row, 1 or more"
+                        )
+                    })?;
+            }
+            "require" => bail!(
+                "[quarantine] takes no require: what a quarantine requires is a counted run \
+                 that marked the test flaky; its keys are {QUARANTINE_KEYS}"
+            ),
+            other => bail!("[quarantine] takes no {other}; its keys are {QUARANTINE_KEYS}"),
+        }
+    }
+    Ok(gate)
 }
 
 /// `[systems.<name>]`: a processor architecture and operating system, as
@@ -358,6 +440,9 @@ struct FileForm {
     signers: BTreeMap<String, BTreeMap<String, toml::Value>>,
     #[serde(default)]
     pools: BTreeMap<String, toml::Spanned<BTreeMap<String, toml::Value>>>,
+    /// Read by hand, so a key or value it does not take is refused naming
+    /// it in `[quarantine]`.
+    quarantine: Option<BTreeMap<String, toml::Value>>,
 }
 
 /// What [`Policy::guarding`] reads, every other table passed over.
@@ -800,6 +885,7 @@ impl Policy {
             bail!("[landing] subject must be one line");
         }
         let preview = form.preview.map(preview).transpose()?;
+        let quarantine = form.quarantine.map(quarantine_gate).transpose()?;
         Ok(Policy {
             tests,
             checkout,
@@ -810,6 +896,7 @@ impl Policy {
             systems,
             signers,
             pools,
+            quarantine,
             warnings,
         })
     }
@@ -876,6 +963,7 @@ impl Policy {
             systems: BTreeMap::new(),
             signers,
             pools: Vec::new(),
+            quarantine: None,
             warnings: Vec::new(),
         })
     }
@@ -1570,6 +1658,92 @@ hold = "5m"
             empty.contains("[branches.\"main\"] approvers names an empty member id"),
             "{empty}"
         );
+    }
+
+    /// A `[quarantine]` table with no key is an auto gate that any member
+    /// may approve, releasing a test after 20 passes; a policy with no table
+    /// has no gate.
+    #[test]
+    fn a_quarantine_table_with_no_key_is_auto_with_its_default() {
+        let p = Policy::parse("[quarantine]\n").unwrap();
+        assert_eq!(
+            p.quarantine,
+            Some(QuarantineGate {
+                policy: Promotion::Auto,
+                approvers: Vec::new(),
+                passes_to_release: 20,
+            })
+        );
+        assert_eq!(Policy::parse("").unwrap().quarantine, None);
+    }
+
+    /// A manual table reads its approvers and its passes to release.
+    #[test]
+    fn a_quarantine_table_reads_its_manual_gate() {
+        let p = Policy::parse(
+            "[quarantine]\npolicy = \"manual\"\napprovers = [\"member-7f3a\", \"member-91c2\"]\n\
+             passes_to_release = 3\n",
+        )
+        .unwrap();
+        assert_eq!(
+            p.quarantine,
+            Some(QuarantineGate {
+                policy: Promotion::Manual,
+                approvers: vec!["member-7f3a".into(), "member-91c2".into()],
+                passes_to_release: 3,
+            })
+        );
+    }
+
+    /// The table takes no `require`, refused naming it in `[quarantine]`, nor
+    /// any other key it does not take.
+    #[test]
+    fn a_quarantine_table_refuses_require() {
+        let said = format!(
+            "{:#}",
+            Policy::parse("[quarantine]\nrequire = [\"#check-unit\"]\n").unwrap_err()
+        );
+        assert!(said.contains("[quarantine] takes no require"), "{said}");
+        let said = format!(
+            "{:#}",
+            Policy::parse("[quarantine]\nparallel = 2\n").unwrap_err()
+        );
+        assert!(said.contains("[quarantine] takes no parallel"), "{said}");
+    }
+
+    /// A policy other than `"auto"` or `"manual"`, and approvers that are no
+    /// list of member ids, are refused naming the key.
+    #[test]
+    fn a_quarantine_table_refuses_a_policy_it_does_not_take() {
+        let said = format!(
+            "{:#}",
+            Policy::parse("[quarantine]\npolicy = \"held\"\n").unwrap_err()
+        );
+        assert!(
+            said.contains("[quarantine] policy is \"held\"; it may be \"auto\" or \"manual\""),
+            "{said}"
+        );
+        let said = format!(
+            "{:#}",
+            Policy::parse("[quarantine]\napprovers = [\"\"]\n").unwrap_err()
+        );
+        assert!(said.contains("[quarantine] approvers is"), "{said}");
+    }
+
+    /// `passes_to_release` is 1 or more: 0, a negative number and a word
+    /// are each refused naming it.
+    #[test]
+    fn a_quarantine_table_refuses_no_passes_to_release() {
+        for value in ["0", "-3", "\"twenty\""] {
+            let said = format!(
+                "{:#}",
+                Policy::parse(&format!("[quarantine]\npasses_to_release = {value}\n")).unwrap_err()
+            );
+            assert!(
+                said.contains(&format!("[quarantine] passes_to_release is {value}")),
+                "{said}"
+            );
+        }
     }
 
     /// A table that writes the old word `required` and no `require` is read
