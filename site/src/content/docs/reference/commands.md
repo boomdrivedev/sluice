@@ -1207,6 +1207,19 @@ another follows that one. Its policy can say it follows nothing, with
 its table. A branch sluice didn't make follows nothing, and neither does
 one made by a sluice from before following.
 
+After each landing on a branch that another follows, sluice takes the
+landing into the branch that follows it. The take is one submission by
+name of the base to that branch, at the revision the landing made, its
+agent, its worktree and its head all the base, as `sluice status
+<branch> --json` lists it. sluice asks no remote to make it. It goes through the
+following branch's own queue and checks, and lands there as any
+submission does; no agent is told of it. sluice takes nothing into a
+branch the base already holds, such as a bolt that landed into `main`,
+or a bolt with no landing of its own yet. A branch holds at most one
+take of its base under test and one waiting: a newer landing on the
+base withdraws the waiting take `by` `resubmission`, and its own take
+waits in that one's place.
+
 `sluice branch delete <branch>` deletes it, only when:
 
 - no submission on it is still queued or under test;
