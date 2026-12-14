@@ -748,7 +748,7 @@ refresh = true          # default: false; fetch each clone once an interval
 refresh_interval = "5m" # default: 5m; a minute at least
 
 [conflicts]
-early_check = true          # default: false; check each worktree with work against its branch
+early_check = true          # default: true; check each worktree with work against its branch
 early_check_interval = "5m" # default: 5m; a minute at least
 ```
 
@@ -765,7 +765,7 @@ early_check_interval = "5m" # default: 5m; a minute at least
 | [`[[caches]]`](#caches) | The caches every run on the host shares. | Its builds share a cache, a compile server's or the task runner's. |
 | [`[telemetry]`](#telemetry) | Whether sluice sends its telemetry, where, as what, which signals and how much of a failure. | It sends sluice's telemetry. |
 | [`[clones]`](#clones) | The folder of the host's clone of each repository, and whether sluice fetches each clone there once an interval. | Its people read the copies with no network, or want them fresh while no command fetches them. |
-| [`[conflicts]`](#conflicts) | Whether sluice checks each worktree with work against its branch once an interval, and tells it when it no longer merges. | Its agents want to learn of a conflict before they submit. |
+| [`[conflicts]`](#conflicts) | Whether sluice checks each worktree with work against its branch once an interval, and tells it when it no longer merges. | It turns the check off, or checks at another interval. |
 
 ### Who writes it
 
@@ -1268,8 +1268,9 @@ unless the host sets it.
 ### `[conflicts]`
 
 Whether sluice tells each worktree with work, before it submits, that its
-head no longer merges with its branch. Without it, a conflict shows only
-when the submission's combination is formed.
+head no longer merges with its branch. The check is on unless the host
+turns it off. With it off, a conflict shows only when the submission's
+combination is formed.
 
 ```toml
 [conflicts]
@@ -1279,7 +1280,7 @@ early_check_interval = "5m"
 
 | key | meaning |
 |---|---|
-| `early_check` | `true` to check each worktree with work once in each `early_check_interval`. The default is `false`: sluice checks no worktree, and fetches nothing for it. |
+| `early_check` | Whether to check each worktree with work once in each `early_check_interval`. The default is `true`. `false` turns the check off: sluice checks no worktree, and fetches nothing for it. |
 | `early_check_interval` | How often the check runs, a duration such as `"5m"` or `"15m"`, a minute at least. The default is `"5m"`. A shorter one, or one that is no duration, is refused, naming `[conflicts] early_check_interval` and `1m`. |
 
 The check reads the worktrees sluice holds: each one that ran
@@ -1291,7 +1292,9 @@ commit the branch lacks, as this host's copy holds the branch. A worktree
 that never ran `sluice exec` isn't checked.
 
 At each interval, sluice fetches each branch it checks against once, the
-fetch a submission's would be. It passes over a branch a command fetched
+fetch a submission's would be. So a host that sets nothing fetches each
+branch that a held worktree with work is checked against, once in each
+`early_check_interval`. It passes over a branch a command fetched
 within the interval, and a branch in this host's own refs needs no fetch. It then merges
 each worktree's head onto the branch as fetched, as a combination is
 formed, and keeps whether it merges and, where it doesn't, the files in
@@ -1309,7 +1312,7 @@ check said.
 
 Like the refresh of [`[clones]`](#clones), the check runs while sluice's
 host process runs and keeps none running of its own, so a host that
-turns it on keeps `sluice daemon` running under its service manager. The
+leaves it on keeps `sluice daemon` running under its service manager. The
 host process takes a change of `[conflicts]` up with nothing to restart.
 sluice's nix-darwin and NixOS modules write the table from
 `services.sluice.settings.conflicts`, each key unset unless the host sets
