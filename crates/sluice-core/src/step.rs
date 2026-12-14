@@ -8697,14 +8697,16 @@ mod tests {
         const BOLTS: &str = "[branches.main]\nrequire = [\"#gate\"]\nparallel = 4\n\n\
                                         [branches.\"bolt/*\"]\nrequire = [\"#gate\"]\nparallel = 4\n";
 
-        /// The fakes with `main` under `policy`, holding `a` and `b`, and a
-        /// check reading every path: the fakes and `main`'s revision.
+        /// The fakes with `main` under `policy`, holding `a` and `b`, a
+        /// check `#gate` carries and one `#check-static` carries, each
+        /// reading every path: the fakes and `main`'s revision.
         fn world(policy: &str) -> (Fakes, Rev) {
             let f = Fakes::new();
             let tip = f
                 .world
                 .init("main", &[(POLICY_PATH, policy), ("a", "1"), ("b", "1")]);
             f.world.task("app:test", "");
+            f.world.tagged_task("app:static", "", "check-static");
             (f, tip)
         }
 
@@ -9125,6 +9127,44 @@ mod tests {
             let line = s.read_line("bolt/x").unwrap();
             assert!(holding(&line, &[take]).is_some(), "the take was not formed");
             assert_eq!(line.sub(take).unwrap().state, State::Testing);
+        }
+
+        /// `sluice-takes-each-landing-into-each-branch-that-follows-its-base@19c074ecf19a`:
+        /// the policy requires `#gate` of every bolt and `#check-static` of
+        /// `main`. `bolt/x`'s take of `main` runs `#gate`, its own branch's
+        /// gate, and lands only once `#gate` passes.
+        #[test]
+        fn a_take_is_judged_by_its_branchs_gate() {
+            let (f, s, take) = taken(
+                "[branches.main]\nrequire = [\"#check-static\"]\n\n\
+                 [branches.\"bolt/*\"]\nrequire = [\"#gate\"]\n",
+            );
+            f.world.hold_runs(true);
+            for _ in 0..3 {
+                s.round("bolt/x").unwrap();
+            }
+            let line = s.read_line("bolt/x").unwrap();
+            let formed = holding(&line, &[take]).expect("the take's combination");
+            let runs: Vec<RunRequest> = f
+                .world
+                .requests()
+                .into_iter()
+                .filter(|r| r.revision == formed.revision)
+                .collect();
+            assert!(!runs.is_empty(), "the take's combination ran nothing");
+            for run in &runs {
+                assert_eq!(run.required, ["#gate"]);
+            }
+            assert!(
+                f.world
+                    .requests()
+                    .iter()
+                    .any(|r| r.required == ["#check-static"]),
+                "main's landing ran its own gate"
+            );
+            assert_eq!(line.sub(take).unwrap().state, State::Testing);
+            f.world.complete(&formed.revision);
+            rounds_until_landed(&s, "bolt/x", take);
         }
     }
 }
