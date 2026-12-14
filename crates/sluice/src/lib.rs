@@ -8506,6 +8506,8 @@ mod tests {
             head,
             merges: false,
             paths: vec!["src/lib.rs".into()],
+            commits: Vec::new(),
+            more_commits: 0,
         };
         f.checkout.checked(&place, Some(&check)).unwrap();
         (f, check)

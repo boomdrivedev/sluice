@@ -42,7 +42,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::Result;
-use sluice_seams::{BaseCheck, Merges, Rev};
+use sluice_seams::{BaseCheck, Merges, Rev, BASE_CHECK_COMMITS};
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 use weir_resident::tasks::Tasks as Resident;
@@ -268,6 +268,19 @@ fn check(
             Merges::Clean => (true, Vec::new()),
             Merges::Conflict { paths } => (false, paths),
         };
+        // The commits follow from `onto`, `head` and `paths`: where the last
+        // finding had the same, its commits stand, and no history is walked.
+        let last = place
+            .base_check
+            .as_ref()
+            .filter(|last| (&last.onto, &last.head, &last.paths) == (&onto, &head, &paths));
+        let (commits, more_commits) = match last {
+            _ if merges => (Vec::new(), 0),
+            Some(last) => (last.commits.clone(), last.more_commits),
+            None => seams
+                .branch
+                .contesting(&onto, &head, &paths, BASE_CHECK_COMMITS)?,
+        };
         let found = BaseCheck {
             at: fetches::wall().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
             branch: place.branch.clone(),
@@ -275,6 +288,8 @@ fn check(
             head,
             merges,
             paths,
+            commits,
+            more_commits,
         };
         // A check that finds what the last found keeps it as it was.
         let same = place.base_check.as_ref().is_some_and(|last| {
@@ -616,6 +631,8 @@ mod tests {
                 head: tip.clone(),
                 merges: true,
                 paths: Vec::new(),
+                commits: Vec::new(),
+                more_commits: 0,
             };
             f.checkout.checked("session/unit/b", Some(&stale)).unwrap();
             start(
@@ -636,6 +653,10 @@ mod tests {
                 ("main", &tip, &a, true)
             );
             assert!(found.paths.is_empty());
+            assert!(
+                found.commits.is_empty() && found.more_commits == 0,
+                "{found:?}"
+            );
             assert_eq!(base_check(&f, "unit/b"), None, "no work");
             assert_eq!(base_check(&f, "unit/c"), None, "its folder gone");
         });
@@ -689,6 +710,8 @@ mod tests {
                 head: bolt.clone(),
                 merges: true,
                 paths: Vec::new(),
+                commits: Vec::new(),
+                more_commits: 0,
             };
             f.checkout.checked("session/unit/b", Some(&stale)).unwrap();
             let fetched = f.world.fetches();
@@ -782,6 +805,83 @@ mod tests {
             assert_eq!(status().0, before.0, "main's records");
             assert_eq!(status().1, before.1, "main's records");
             assert_eq!(f.world.head_of("unit/a"), Some(a), "the worktree");
+        });
+    }
+
+    /// conflict-check's "Two commits of main contest a file": of three
+    /// commits `main` gains past the worktree's head, the two that changed
+    /// its line 1 of `src/lib.rs` are the finding's commits, newest first,
+    /// each with its revision and subject, and none is counted beyond them.
+    #[test]
+    fn a_finding_names_the_commits_that_contest_its_files() {
+        weir_resident::kit::run(crate::kit_setup(), |kit| async move {
+            let (f, tip) = repository();
+            let a = f.world.work(&tip, &[("src/lib.rs", Some("2\n"))]);
+            held(&f, "unit/a", &a);
+            let first =
+                f.world
+                    .work_saying(&tip, &[("src/lib.rs", Some("3\n"))], "the first change");
+            let readme = f
+                .world
+                .work_saying(&first, &[("README.md", Some("a\n"))], "the readme");
+            let second =
+                f.world
+                    .work_saying(&readme, &[("src/lib.rs", Some("4\n"))], "the second change");
+            f.world.set_branch("main", &second);
+            start(
+                &kit,
+                &settings(Some(5 * MINUTE)),
+                &[("/host/a.git", &f)],
+                None,
+            );
+            runs_for(MINUTE).await;
+            let found = base_check(&f, "unit/a").expect("a's finding");
+            assert!(!found.merges);
+            let named: Vec<_> = found
+                .commits
+                .iter()
+                .map(|c| (&c.revision, c.subject.as_str()))
+                .collect();
+            assert_eq!(
+                named,
+                [(&second, "the second change"), (&first, "the first change")]
+            );
+            assert_eq!(found.more_commits, 0);
+        });
+    }
+
+    /// conflict-check's "Twelve commits contest a file": of twelve commits
+    /// of `main` past the worktree's head that each changed its line, the
+    /// finding names the newest ten and counts 2 more.
+    #[test]
+    fn a_finding_names_ten_commits_and_counts_the_rest() {
+        weir_resident::kit::run(crate::kit_setup(), |kit| async move {
+            let (f, tip) = repository();
+            let a = f.world.work(&tip, &[("src/lib.rs", Some("a\n"))]);
+            held(&f, "unit/a", &a);
+            let mut on = tip;
+            let mut made = Vec::new();
+            for n in 1..=12 {
+                on = f.world.work_saying(
+                    &on,
+                    &[("src/lib.rs", Some(&format!("change {n}\n")))],
+                    &format!("change {n}"),
+                );
+                made.push(on.clone());
+            }
+            f.world.set_branch("main", &on);
+            start(
+                &kit,
+                &settings(Some(5 * MINUTE)),
+                &[("/host/a.git", &f)],
+                None,
+            );
+            runs_for(MINUTE).await;
+            let found = base_check(&f, "unit/a").expect("a's finding");
+            let named: Vec<_> = found.commits.iter().map(|c| c.revision.clone()).collect();
+            let newest: Vec<_> = made.iter().rev().take(10).cloned().collect();
+            assert_eq!(named, newest);
+            assert_eq!(found.more_commits, 2);
         });
     }
 
