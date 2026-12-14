@@ -1379,8 +1379,6 @@ pub(crate) fn not_held(host: &dyn Host, pushers: &dyn Pushers, branch: &str) -> 
     })
 }
 
-/// The line that says `branch` was read at `revision` from this host's
-/// `copy`, and how old the copy is, in the overview's words.
 /// The refusal of a run of `branch`'s checks on a host whose signer the
 /// branch trusts but may not claim its system: one form for a signer with
 /// `systems = []`, another for one whose `systems` lack this host's. A
@@ -1405,6 +1403,8 @@ fn uncounted_text(u: &Uncounted, branch: &str) -> String {
     }
 }
 
+/// The line that says `branch` was read at `revision` from this host's
+/// `copy`, and how old the copy is, in the overview's words.
 pub(crate) fn copy_line(branch: &str, revision: &Rev, copy: &CopyAge) -> String {
     format!(
         "read {branch} at {} from this host's copy: {}",
