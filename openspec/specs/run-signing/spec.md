@@ -361,3 +361,17 @@ nothing.
 #### Scenario: A dependency that failed an earlier test of the same combination
 - **WHEN** `bolt/x` requires `#gate`, `a:test` depends on `a:install`, which no tag carries, `#1`'s test of a combination fails `a:install` and its fail is signed, and `#2` submits the same head, whose test of the same combination passes `a:install` unnamed and `a:test`
 - **THEN** the landing reads `#gate` passed through `a:test`'s signed pass, `#2` lands, and the log holds no `unsigned` line (`a_dependency_that_failed_an_earlier_test_of_the_combination_leaves_its_pass_signed` in `crates/sluice-conformance/tests/unsigned_pass.rs`)
+
+### Requirement: A landing reads a result's system as its round does
+A landing's reading of the signed run records SHALL read a result's
+system as the round's verdict reads it: a result that names no system
+as on the lead's own system. A pass the round counted for a replay
+SHALL count for the landing too.
+(`a-landing-reads-its-verdict-again-from-the-signed-runs@cdb88f15118b`,
+`a-replay-counts-only-through-a-trusted-pass-for-its-key@36c75975cce1`)
+
+#### Scenario: A replay proven by a pass that names no system
+- **WHEN** a combination's run on `macos-arm64` replays `a:test`, and the only trusted pass for its key names no system
+- **THEN** a lead on `macos-arm64` reads `a:test` as passed and lands the combination, and a lead on `linux-x64` reads it as a replay that no trusted pass proves
+  (`a_landing_reads_a_pass_naming_no_system_as_the_round_does` in
+  `crates/sluice-core/src/step.rs`)
