@@ -154,6 +154,21 @@ pub struct Abandoned {
     pub error: Option<String>,
 }
 
+/// A trusted signer this host signs as that may not claim this host's
+/// system, so the branch's gate would count none of a session run's passes
+/// ([`Sluice::session_uncounted`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Uncounted {
+    /// The signer this host signs as.
+    pub signer: String,
+    /// The systems the branch's policy lets it claim; empty for
+    /// `systems = []`.
+    pub systems: Vec<String>,
+    /// This host's system, by the policy's name; `None` where the policy
+    /// names none for it.
+    pub home: Option<String>,
+}
+
 /// Why a session run cannot be held to a branch.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SessionRefusal {
@@ -244,6 +259,42 @@ impl Sluice<'_> {
             ..Limits::default()
         };
         self.seams.tests.unmet(&engine)
+    }
+
+    /// Why the branch's gate would count none of a session run's passes for
+    /// this host's system, looked at before a session run of the branch's
+    /// checks, which it refuses where it gives one
+    /// (`a-host-where-agents-run-checks-signs-for-its-own-system@17a997c1608a`):
+    /// on a branch whose records are on its remote, this host signs as a
+    /// signer the branch trusts, and that signer may not claim the system
+    /// [`Sluice::record_session`] would write on each result, read as the
+    /// gate reads it ([`Rules::may_claim`]). `None` where those passes
+    /// would count.
+    ///
+    /// A signer the branch does not trust is never looked at: its passes
+    /// count for nothing on every system, and that is often meant, a host
+    /// whose agents' passes land work on other branches alone. A host with
+    /// no signer, or a branch whose records are this host's own, has no
+    /// signer's systems to read.
+    pub fn session_uncounted(&self, plan: &SessionPlan) -> Result<Option<Uncounted>> {
+        if !plan.rules.signed {
+            return Ok(None);
+        }
+        let Some(signer) = self.peer.signer.as_deref() else {
+            return Ok(None);
+        };
+        let Some((_, systems)) = plan.rules.claims.get(signer) else {
+            return Ok(None);
+        };
+        let home = self.home_system(&plan.base)?;
+        if plan.rules.may_claim(signer, home.as_deref()) {
+            return Ok(None);
+        }
+        Ok(Some(Uncounted {
+            signer: signer.to_string(),
+            systems: systems.clone().unwrap_or_default(),
+            home,
+        }))
     }
 
     /// Where the session's head left the branch, the merge base of its
@@ -1052,5 +1103,120 @@ mod tests {
             assert!(replayed.unproven.is_empty(), "{flaky}: proven by its pass");
             assert_eq!(replayed.recorded, super::Recorded::Written(0), "{flaky}");
         }
+    }
+
+    /// The `[systems]` table naming both systems a host of these tests may
+    /// be.
+    const BOTH: &str = "[systems]\nlinux-x64 = { os = \"linux\", arch = \"x86_64\" }\n\
+                        macos-arm64 = { os = \"macos\", arch = \"aarch64\" }\n";
+
+    /// What [`Sluice::session_uncounted`] gives for `main` under `policy`,
+    /// on a host on `os`/`arch` signing as `signer`, `main` on its remote.
+    fn uncounted(
+        policy: &str,
+        (os, arch): (&str, &str),
+        signer: Option<&str>,
+    ) -> Option<super::Uncounted> {
+        let f = Fakes::new();
+        f.world.init("main", &[(POLICY_PATH, policy), ("lib", "1")]);
+        f.world.on_remote("main");
+        f.world.platform(os, arch);
+        let seams = Seams {
+            checkout: &f.checkout,
+            tests: &f.tests,
+            branch: &f.branch,
+            driver: &f.driver,
+            state: &f.state,
+            deliveries: &f.deliveries,
+            approvals: &f.approvals,
+        };
+        let s = Sluice::new(seams, &Noon).as_peer(crate::Peer {
+            signer: signer.map(str::to_string),
+            ..crate::Peer::default()
+        });
+        let plan = s.session_plan("main").unwrap().unwrap();
+        s.session_uncounted(&plan).unwrap()
+    }
+
+    /// `main`'s policy, on `origin` where `remote` says so, trusting
+    /// `trust`, with `[signers.<signer>]` naming `systems` where it is
+    /// `Some`, under the `[systems]` table `table`.
+    fn signed(
+        remote: bool,
+        trust: &str,
+        signer: &str,
+        systems: Option<&str>,
+        table: &str,
+    ) -> String {
+        let remote = if remote { "remote = \"origin\"\n" } else { "" };
+        let trust = if remote.is_empty() {
+            String::new()
+        } else {
+            format!("trust = [\"{trust}\"]\n")
+        };
+        let systems = systems.map_or(String::new(), |s| format!("systems = {s}\n"));
+        format!(
+            "[tests]\nrunner = \"fake\"\n\n[branches.main]\nrequire = [\"#gate\"]\n\
+             timeout = \"20m\"\n{trust}{remote}\n[signers.box]\nssh = \"box ssh-ed25519 AAAA\"\n\
+             \n[signers.{signer}]\nssh = \"{signer} ssh-ed25519 AAAA\"\n{systems}\n{table}"
+        )
+    }
+
+    /// `a-host-where-agents-run-checks-signs-for-its-own-system`: a session
+    /// run of the checks is refused only where the branch's records are on
+    /// its remote, it trusts the signer this host signs as, and that signer
+    /// may not claim this host's system, read as the gate reads it; a
+    /// signer naming systems may claim a run on a host the policy names no
+    /// system for.
+    #[test]
+    fn a_session_is_refused_only_where_a_trusted_signer_may_not_claim_the_hosts_system() {
+        let macos = ("macos", "aarch64");
+        let unnamed = ("linux", "aarch64");
+        let only_macos = "[systems]\nmacos-arm64 = { os = \"macos\", arch = \"aarch64\" }\n";
+        let refused = |systems: &[&str], home: Option<&str>| {
+            Some(super::Uncounted {
+                signer: "lead".into(),
+                systems: systems.iter().map(|s| s.to_string()).collect(),
+                home: home.map(str::to_string),
+            })
+        };
+        // Design decision 2's table, row by row: the signer's `systems`,
+        // the `[systems]` table, the host, and what is given.
+        let rows: [(Option<&str>, &str, (&str, &str), Option<super::Uncounted>); 7] = [
+            (None, BOTH, macos, None),
+            (None, BOTH, unnamed, None),
+            (Some("[]"), BOTH, macos, refused(&[], Some("macos-arm64"))),
+            (Some("[]"), BOTH, unnamed, refused(&[], None)),
+            (Some("[\"linux-x64\", \"macos-arm64\"]"), BOTH, macos, None),
+            (
+                Some("[\"linux-x64\"]"),
+                BOTH,
+                macos,
+                refused(&["linux-x64"], Some("macos-arm64")),
+            ),
+            (
+                Some("[\"macos-arm64\"]"),
+                only_macos,
+                ("linux", "x86_64"),
+                None,
+            ),
+        ];
+        for (systems, table, host, given) in rows {
+            let policy = signed(true, "lead", "lead", systems, table);
+            assert_eq!(
+                uncounted(&policy, host, Some("lead")),
+                given,
+                "{systems:?} on {host:?}"
+            );
+        }
+        // A signer `main`'s trust does not name.
+        let untrusted = signed(true, "box", "lead", Some("[]"), BOTH);
+        assert_eq!(uncounted(&untrusted, macos, Some("lead")), None);
+        // A host with no signer.
+        let trusted = signed(true, "lead", "lead", Some("[]"), BOTH);
+        assert_eq!(uncounted(&trusted, macos, None), None);
+        // A branch whose records are this host's own.
+        let local = signed(false, "lead", "lead", Some("[]"), BOTH);
+        assert_eq!(uncounted(&local, macos, Some("lead")), None);
     }
 }
