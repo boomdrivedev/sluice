@@ -288,7 +288,10 @@ Each submission belongs to the drive that its submit names with
 `sluice_<drive>`, in `host/stores/sluice_<drive>/`. sluice never guesses
 a drive. A submission whose submit names none goes to the host's own
 drive, `local`, and its store `sluice_local`, as does one taken in from
-a pull request.
+a pull request. No drive is named `host`, since `sluice_host` is sluice's
+store of the host, below: `sluice submit`, `sluice preview` and `sluice
+outcomes` refuse `--drive host`, and a submission that names it puts no
+event in any store.
 
 Once a write of a branch's state stands, the host process adds to the
 store what the write added to the branch's log. That is a submission, a
