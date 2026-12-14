@@ -49,8 +49,8 @@ use crate::refused::Refusal;
 pub use notice::notice;
 pub use ops::{
     Accepted, AmendRefusal, AwaitingApproval, CopyDiffers, CopyHow, Forecast, Forecasted,
-    GroupRequest, KeptOut, Lookup, Refused, Requester, Several, Status, SubmitHead, SubmitRefusal,
-    SubmitRequest, SubmittedHead, Unread, WithdrawRefusal, Withdrew,
+    GroupRequest, KeptOut, Lookup, QuarantineWait, Refused, Requester, Several, Status, SubmitHead,
+    SubmitRefusal, SubmitRequest, SubmittedHead, Unread, WithdrawRefusal, Withdrew,
 };
 pub use owed::{
     Collect, ConfirmAs, Confirmation, Confirmations, DeliveryView, OutcomesRead, Owed, OwedOutcome,

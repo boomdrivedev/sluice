@@ -504,6 +504,19 @@ pub struct AwaitingApproval {
     pub approvers: Vec<String>,
 }
 
+/// A test on the repository's list, found flaky, that waits for an approval
+/// of its quarantine under the list's manual gate: its task and test, its
+/// entry, the artifact an approval names, and who may approve it, the
+/// gate's approvers, or any member of the drive where they are empty
+/// (`a-flaky-test-is-quarantined-by-the-gate-and-keeps-running@5fbb3f7f0039`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct QuarantineWait {
+    pub task: String,
+    pub test: String,
+    pub entry: String,
+    pub approvers: Vec<String>,
+}
+
 /// What this host's rounds of a branch could not read of its remote, as the
 /// host keeps it: the ref and git's words its latest refused round met,
 /// since when and for how many rounds.
