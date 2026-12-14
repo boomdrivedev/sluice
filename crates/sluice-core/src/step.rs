@@ -9190,5 +9190,62 @@ mod tests {
                 "not started with room"
             );
         }
+
+        /// The remote's count: its fetches, its calls and the pushes made.
+        fn counts(f: &Fakes) -> (usize, usize, usize) {
+            (f.world.fetches(), f.world.calls(), f.world.moves().len())
+        }
+
+        /// `main`, `bolt/a`, `bolt/b` and `bolt/c` kept on the remote under
+        /// `policy`, each bolt made from `main` with a landing of its own,
+        /// and a submission to `main` landed by its rounds: the fakes, a
+        /// sluice on the world's clock, and what the remote had counted
+        /// before that submission.
+        fn landed_with_bolts(
+            policy: &str,
+        ) -> (&'static Fakes, Sluice<'static>, (usize, usize, usize)) {
+            let (f, main) = world(policy);
+            let f: &'static Fakes = Box::leak(Box::new(f));
+            f.world.on_remote("main");
+            let s = world_sluice(f);
+            for (bolt, path) in [("bolt/a", "x"), ("bolt/b", "y"), ("bolt/c", "z")] {
+                assert_eq!(s.make_branch(bolt, "main").unwrap(), Ok(main.clone()));
+                f.world.on_remote(bolt);
+                let id = submit_on(f, &s, bolt, path);
+                land(&s, bolt, id);
+            }
+            f.world.advance(sluice_fakes::FLOOR);
+            let before = counts(f);
+            let id = submit_on(f, &s, "main", "b");
+            rounds_until_landed(&s, "main", id);
+            (f, s, before)
+        }
+
+        /// `a-host-fetches-only-for-an-act-even-under-load@19964faff924`:
+        /// with three bolts following `main` on the remote, a landing on
+        /// `main` and the rounds that land each bolt's take of it fetch and
+        /// call the remote no more than the same landing does where the
+        /// bolts follow nothing, and push four times: `main`'s landing and
+        /// one take on each bolt.
+        #[test]
+        fn a_landing_with_takes_on_asks_only_for_itself() {
+            let (alone, _, before) = landed_with_bolts(&format!("{BOLTS}follow_base = false\n"));
+            let now = counts(alone);
+            let own = (now.0 - before.0, now.1 - before.1, now.2 - before.2);
+            assert_eq!(own.2, 1, "the landing's own push");
+            let (f, s, before) = landed_with_bolts(BOLTS);
+            for bolt in ["bolt/a", "bolt/b", "bolt/c"] {
+                let takes = takes_on(&s, bolt);
+                assert_eq!(takes.len(), 1, "{bolt}: {takes:?}");
+                rounds_until_landed(&s, bolt, takes[0].id);
+            }
+            let now = counts(f);
+            assert_eq!(
+                (now.0 - before.0, now.1 - before.1),
+                (own.0, own.1),
+                "the takes asked the remote"
+            );
+            assert_eq!(now.2 - before.2, 4, "{:?}", f.world.moves());
+        }
     }
 }
