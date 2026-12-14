@@ -4,14 +4,18 @@
 # or `remote update`, and a scan fails where any other file runs one. A
 # rule for each language the tree holds code in: an argument list that
 # names the call as one argument, or a command line that names it after
-# `git` and git's own options. A file that needs such a call is added to
-# its rule's list, with what it calls the remote for, so that a review
-# sees the fence move. The rules' cases are under tests/.
+# `git` and git's own options. An argument list whose first word is
+# `cargo` is cargo's, so its `fetch` is cargo's fetch of the crates a lock
+# names, which runs no git (`every-working-copy-is-equipped-by-one-sequence@690712ac387f`).
+# A file that needs such a call is added to its rule's list, with what it
+# calls the remote for, so that a review sees the fence move. The rules'
+# cases are under tests/.
 
 # Rust builds git's arguments as an array, `vec!` or `.arg`/`.args`
 # arguments, so a string there that is the call, or a command line that
-# runs it, runs the call. The same word elsewhere, as a counter's key or in
-# a message, runs nothing.
+# runs it, runs the call, unless the array's first string is `"cargo"`.
+# The same word elsewhere, as a counter's key or in a message, runs
+# nothing.
 id: git-remote-calls-rust
 language: Rust
 severity: error
@@ -36,6 +40,15 @@ rule:
   kind: string_literal
   any:
     - regex: '^"(fetch|ls-remote|pull)"$'
+      not:
+        follows:
+          kind: string_literal
+          regex: '^"cargo"$'
+          not:
+            follows:
+              kind: string_literal
+              stopBy: end
+          stopBy: end
     - regex: '(^|[^\w.-])git(\s+--?[\w-]+(=\S*)?(\s+[^\s-]\S*)?)*\s+(fetch|ls-remote|pull|remote\s+update)\b'
     - all:
         - regex: '^"update"$'
@@ -137,6 +150,15 @@ rule:
       regex: '^.(fetch|ls-remote|pull).$'
       inside:
         kind: array
+      not:
+        follows:
+          kind: string
+          regex: '^.cargo.$'
+          not:
+            follows:
+              kind: string
+              stopBy: end
+          stopBy: end
     - any:
         - kind: string
         - kind: template_string
@@ -157,6 +179,15 @@ rule:
       regex: '^.(fetch|ls-remote|pull).$'
       inside:
         kind: array
+      not:
+        follows:
+          kind: string
+          regex: '^.cargo.$'
+          not:
+            follows:
+              kind: string
+              stopBy: end
+          stopBy: end
     - any:
         - kind: string
         - kind: template_string
@@ -177,6 +208,15 @@ rule:
       regex: '^.(fetch|ls-remote|pull).$'
       inside:
         kind: array
+      not:
+        follows:
+          kind: string
+          regex: '^.cargo.$'
+          not:
+            follows:
+              kind: string
+              stopBy: end
+          stopBy: end
     - any:
         - kind: string
         - kind: template_string
@@ -201,4 +241,13 @@ rule:
         any:
           - kind: list
           - kind: tuple
+      not:
+        follows:
+          kind: string
+          regex: '^.cargo.$'
+          not:
+            follows:
+              kind: string
+              stopBy: end
+          stopBy: end
     - regex: '(^|[^\w.-])git(\s+--?[\w-]+(=\S*)?(\s+[^\s-]\S*)?)*\s+(fetch|ls-remote|pull|remote\s+update)\b'

@@ -13,7 +13,7 @@ mod support {
 use clap::Parser;
 use sluice::{run, Cli, Pause, CONFLICT, FAILED, LANDED};
 use sluice_fakes::Fakes;
-use sluice_seams::{EquipStep, Setting, Tests, Through};
+use sluice_seams::{EquipStep, Network, Setting, Tests, Through};
 
 const POLICY: &str = "[tests]\ntoolchain = \"devenv print-dev-env\"\n\n\
 [branches.main]\nrequire = [\"#gate\"]\n";
@@ -204,6 +204,27 @@ fn equip_reads_the_branchs_policy() {
         asked_toolchain(&f),
         Setting::Text("nix print-dev-env".into())
     );
+}
+
+/// The check seam is asked with the network the policy lets the branch's
+/// runs reach, so it fetches before a run the policy holds
+/// (`every-working-copy-is-equipped-by-one-sequence@690712ac387f`).
+#[test]
+fn equip_asks_with_the_policys_network() {
+    let f = setup();
+    f.world.hand_commit(
+        "main",
+        &[(
+            ".config/sluice.toml",
+            Some(&format!("{POLICY}\n[executor]\nnetwork = \"localhost\"\n")),
+        )],
+    );
+    let (code, out) = sluice(&f, &["equip", "main"]);
+    assert_eq!(code, LANDED, "{out}");
+    let equips = f.tests.equips();
+    assert_eq!(equips.len(), 1, "{equips:?}");
+    assert_eq!(equips[0].through, Through::Running);
+    assert_eq!(equips[0].network, Some(Network::Localhost));
 }
 
 /// `sluice-host-alone-fetches-and-only-when-an-act-asks@34b95f7bcec1`,
