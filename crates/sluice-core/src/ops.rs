@@ -490,6 +490,10 @@ pub struct Status {
     pub awaiting_approval: Vec<AwaitingApproval>,
     /// The words of a read of the approvals that failed.
     pub approvals_unread: Option<String>,
+    /// The base the branch follows, each landing there taken into it; `None`
+    /// for a branch that follows none, and one that is gone
+    /// (`sluice-takes-each-landing-into-each-branch-that-follows-its-base@19c074ecf19a`).
+    pub follows: Option<String>,
 }
 
 /// A submission that waits for an approval of its head
@@ -1838,7 +1842,12 @@ impl Sluice<'_> {
             .collect();
         let chain = line.order(at.as_ref(), true, &awaiting).chain;
         let home = crate::overview::HomeView::of(&line);
+        let follows = match gone {
+            true => None,
+            false => crate::takes::followed(&line.doc, rules.as_ref()),
+        };
         Ok(Status {
+            follows,
             awaiting_approval,
             approvals_unread,
             home,

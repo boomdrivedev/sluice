@@ -12537,6 +12537,38 @@ fn a_bolt_is_made_landed_on_and_deleted() {
     }
 }
 
+/// `sluice-takes-each-landing-into-each-branch-that-follows-its-base@19c074ecf19a`:
+/// a bolt made from `main` follows it, as its status gives; `main`, which
+/// sluice did not make, follows nothing; and once the policy at the bolt's
+/// revision gives `follow_base = false` for `bolt/*`, the bolt follows
+/// nothing either.
+#[test]
+fn a_branch_made_from_another_follows_it() {
+    let f = bolts(false);
+    let (code, out) = sluice(&f, &["branch", "create", "bolt/x", "--from", "main"]);
+    assert_eq!(code, 0, "{out}");
+    let (code, out) = sluice(&f, &["status", "bolt/x", "--json"]);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(json(&out)["follows"], "main", "{out}");
+    let (code, out) = sluice(&f, &["status", "main", "--json"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(json(&out).get("follows").is_none(), "{out}");
+
+    f.world.hand_commit(
+        "bolt/x",
+        &[(
+            ".config/sluice.toml",
+            Some(
+                "[branches.main]\nrequire = [\"#gate\"]\n\n\
+                 [branches.\"bolt/*\"]\nrequire = [\"#gate\"]\nfollow_base = false\n",
+            ),
+        )],
+    );
+    let (code, out) = sluice(&f, &["status", "bolt/x", "--json"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(json(&out).get("follows").is_none(), "{out}");
+}
+
 /// A bolt made here and deleted with nothing submitted to it here, as when
 /// every submission to it was made in another copy of the repository, so
 /// its records hold the revision it was made at alone: `sluice status`
