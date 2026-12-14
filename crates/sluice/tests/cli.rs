@@ -7771,7 +7771,7 @@ fn a_submit_keeps_its_drive() {
 fn a_drive_is_of_a_drives_form() {
     let f = setup();
     work(&f, "unit/a", "agent", &[("plugin/one", Some("1"))]);
-    for drive in ["a/b", "", "a b"] {
+    for drive in ["a/b", "", "a b", "host"] {
         let args = [
             "submit",
             BRANCH,
@@ -7787,6 +7787,9 @@ fn a_drive_is_of_a_drives_form() {
         };
         let named = format!("the drive `{drive}` is not a drive's id");
         assert!(words.contains(&named), "{named} in {words}");
+        if drive == "host" {
+            assert!(words.contains("`sluice_host`"), "sluice_host in {words}");
+        }
     }
     assert!(queued(&f).is_empty());
 }
