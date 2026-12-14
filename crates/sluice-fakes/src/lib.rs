@@ -1028,6 +1028,16 @@ impl World {
         });
     }
 
+    /// A check reading the paths under `prefix`, tagged `tag` alone, so
+    /// only a gate requiring `#<tag>` runs it.
+    pub fn tagged_task(&self, name: &str, prefix: &str, tag: &str) {
+        self.0.locked().tasks.push(TaskDef {
+            name: name.into(),
+            prefix: prefix.into(),
+            tags: BTreeSet::from([tag.to_string()]),
+        });
+    }
+
     /// A task reading the paths under `prefix` that no tag carries, so no
     /// gate's tag holds it: a task a check depends on, as an install is.
     pub fn untagged_task(&self, name: &str, prefix: &str) {

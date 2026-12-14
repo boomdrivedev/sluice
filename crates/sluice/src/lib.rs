@@ -8112,6 +8112,11 @@ fn status_json(
     if let Some(why) = &status.approvals_unread {
         json["approvals_unread"] = serde_json::json!(why);
     }
+    // The base the branch follows, where it follows one
+    // (`sluice-takes-each-landing-into-each-branch-that-follows-its-base@19c074ecf19a`).
+    if let Some(base) = &status.follows {
+        json["follows"] = serde_json::json!(base);
+    }
     Ok(json)
 }
 

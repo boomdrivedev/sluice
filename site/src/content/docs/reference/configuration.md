@@ -529,6 +529,23 @@ sluice/try/<branch>/<n>` runs its release again or, with
 ([commands](/sluice/reference/commands/#checkouts-held-because-their-release-failed)).
 A preview's release is tried the same number of times.
 
+### `follow_base`
+
+Whether a branch sluice made from another follows it. A branch made
+with `sluice branch create <branch> --from <other>` follows `<other>`:
+after each landing on `<other>`, sluice takes that landing into the
+branch through the branch's own queue and checks
+([commands](/sluice/reference/commands/#sluice-branch)). `true` when
+unset. With `follow_base = false`, the branch follows nothing: sluice
+takes nothing into it, and `sluice status <branch> --json` gives no
+`follows`. Read from the policy at the branch's own revision, as the
+rest of its rules are. A branch sluice didn't make follows nothing,
+whatever its table says.
+
+A sluice from before this key refuses a policy that holds it, as it
+refuses every key it doesn't know. Set it once every host that lands on
+the repository runs a sluice that reads it.
+
 ### `trust`
 
 Which results satisfy this branch.

@@ -550,6 +550,21 @@ All three are left out when there is nothing to say, so
 `sluice/branch@1` is unchanged, and an older sluice reading them passes
 over them.
 
+`made_from` names the branch `sluice branch create` made this one from,
+such as `"main"`, which the branch follows unless its rules give
+[`follow_base = false`](/sluice/reference/configuration/#follow_base).
+Making the branch again from another sets it to that one. It's left out
+for a branch sluice didn't make, and in a record an older sluice wrote,
+so such a branch follows nothing.
+
+`owed_takes` lists each take a landing on this branch still owes a
+branch that follows it, by that branch and the revision the landing
+made: `[{"branch": "bolt/x", "head": "8079db3c55"}]`. The write that
+records the landing writes it, and a take leaves it once it's in its
+branch's state. A round that stops between the two leaves the take
+here, and the branch's next round writes it before anything else. It's
+left out when it's empty.
+
 `covered_by` names the result that covers the revision the combinations
 are formed on, which each landing beside the queue names in its commit:
 `{"at": "b7d2e94f031c5a8e6d2f40b9a7c3e1d58f6a2b47", "result": "passed",
