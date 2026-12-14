@@ -2311,7 +2311,7 @@ impl Sluice<'_> {
             // A pass read unsigned is read failed: its entry is blamed and
             // the chain formed again without it, in this round.
             let chose = loop {
-                match self.choose_landing(&mut line, &rules, &chain, home.as_deref(), &now)? {
+                match self.choose_landing(&mut line, &rules, &chain, &now)? {
                     Chose::Unsigned => chain = arranged(&mut line)?,
                     chose => break chose,
                 }
@@ -4091,7 +4091,6 @@ impl Sluice<'_> {
         line: &mut Line,
         rules: &Rules,
         chain: &[String],
-        home: Option<&str>,
         now: &str,
     ) -> Result<Chose> {
         let base = line.doc.base.clone().expect("decide reads the base first");
@@ -4146,7 +4145,7 @@ impl Sluice<'_> {
                 let mut unsigned = Vec::new();
                 for id in judged {
                     let c = line.candidate(id).expect("a chain's candidate");
-                    let missing = unsigned_checks(c, &results, rules, home, &policy);
+                    let missing = unsigned_checks(c, &results, rules, &policy);
                     if !missing.is_empty() {
                         unsigned.push((c.id.clone(), c.revision.clone(), missing));
                     }
@@ -6260,9 +6259,6 @@ impl Sluice<'_> {
 /// result a signer the gate trusts signed for this very combination, read
 /// as passing, a replay only through a trusted pass signed for its key on
 /// its system (`a-replay-counts-only-through-a-trusted-pass-for-its-key`).
-/// A result that names no system is read as on `unnamed`, the host's own,
-/// as the round's verdict reads it ([`verdict::system_of`]), so a pass
-/// the round counted is never read unsigned here.
 /// A tag passes through each task its own runs named, as such a check, of
 /// which there is one at least: a result of a task they never named, from
 /// another test of the same combination, weighs nothing, as a task a check
@@ -6273,15 +6269,13 @@ fn unsigned_checks(
     c: &Candidate,
     results: &[ResultLine],
     rules: &Rules,
-    unnamed: Option<&str>,
     policy: &str,
 ) -> Vec<FailedTask> {
     use crate::records::ResultKind;
-    use crate::verdict::system_of;
     let trusted = |r: &ResultLine| {
         r.signer.as_deref().is_some_and(|s| {
             let confined = r.executor.as_ref().is_some_and(|e| e.confined);
-            rules.trusts_signed(s, confined, system_of(r, unnamed))
+            rules.trusts_signed(s, confined, r.system.as_deref())
         })
     };
     let proven = |task: &str, hash: &str, system: Option<&str>| {
@@ -6290,16 +6284,16 @@ fn unsigned_checks(
                 && p.outcome == sluice_seams::Outcome::Pass
                 && p.task == task
                 && p.hash == hash
-                && system_of(p, unnamed) == system
+                && p.system.as_deref() == system
                 && trusted(p)
         })
     };
     let counted = |r: &ResultLine| match (r.kind, r.outcome) {
-        (ResultKind::Replayed, _) => proven(&r.task, &r.hash, system_of(r, unnamed)),
+        (ResultKind::Replayed, _) => proven(&r.task, &r.hash, r.system.as_deref()),
         (ResultKind::Ran, sluice_seams::Outcome::Pass) => true,
         (ResultKind::Ran, sluice_seams::Outcome::Fail) => {
             rules.flaky == crate::policy::Flaky::Pass
-                && proven(&r.task, &r.hash, system_of(r, unnamed))
+                && proven(&r.task, &r.hash, r.system.as_deref())
         }
     };
     let trust = rules.trust.join(", ");
@@ -6321,7 +6315,7 @@ fn unsigned_checks(
         let on: Vec<&ResultLine> = results
             .iter()
             .filter(|r| r.combination == c.revision)
-            .filter(|r| system.is_none() || system_of(r, unnamed) == system.as_deref())
+            .filter(|r| system.is_none() || r.system == system)
             .collect();
         // Why no signed result the gate counts bears out a task's pass;
         // `None` where one does.
@@ -6615,7 +6609,7 @@ mod tests {
             line("a:install", Outcome::Fail, "box"),
         ];
         let why: BTreeMap<String, String> =
-            unsigned_checks(&c, &results, &rules, None, "bolt/x's policy at base")
+            unsigned_checks(&c, &results, &rules, "bolt/x's policy at base")
                 .into_iter()
                 .map(|f| (f.task, f.unsigned_pass.unwrap()))
                 .collect();
@@ -6641,10 +6635,10 @@ mod tests {
             line("c:test", Outcome::Pass, "box"),
             line("a:install", Outcome::Fail, "box"),
         ];
-        assert!(unsigned_checks(&c, &results, &rules, None, "p").is_empty());
+        assert!(unsigned_checks(&c, &results, &rules, "p").is_empty());
 
         // No signed result at all.
-        let why = unsigned_checks(&c, &[], &rules, None, "bolt/x's policy at base");
+        let why = unsigned_checks(&c, &[], &rules, "bolt/x's policy at base");
         assert_eq!(why.len(), 4);
         assert!(why.iter().all(|f| f.unsigned_pass.as_deref()
             == Some(
@@ -6652,96 +6646,6 @@ mod tests {
                      policy at base trusts (box)"
             )
             || f.task == "#gate"));
-    }
-
-    /// `a-landing-reads-its-verdict-again-from-the-signed-runs`: a landing
-    /// reads a result that names no system as on the host's own system, as
-    /// the round's verdict does, so a replay on that system that a pass
-    /// naming no system proves lands, and a host on another system reads it
-    /// unproven (`a-replay-counts-only-through-a-trusted-pass-for-its-key`).
-    #[test]
-    fn a_landing_reads_a_pass_naming_no_system_as_the_round_does() {
-        let policy = crate::policy::Policy::parse(
-            "[tests]\nrunner = \"fake\"\n\n[systems]\n\
-             macos-arm64 = { os = \"macos\", arch = \"aarch64\" }\n\
-             linux-x64 = { os = \"linux\", arch = \"x86_64\" }\n\n\
-             [branches.\"bolt/*\"]\nrequired = [\"#gate\"]\ntrust = [\"box\"]\n\
-             remote = \"origin\"\n\n[signers.box]\nssh = \"box ssh-ed25519 AAAA\"\n\
-             systems = [\"macos-arm64\", \"linux-x64\"]\n",
-        )
-        .unwrap();
-        let rules = policy.rules_for("bolt/x").unwrap().unwrap().clone();
-        let mut run = run_ended(
-            &["#gate"],
-            Ended {
-                at: "t".into(),
-                outcomes: ["#gate", "a:test"]
-                    .iter()
-                    .map(|c| (c.to_string(), CheckOutcome::Passed))
-                    .collect(),
-                timed_out: false,
-                why: None,
-                untaken: false,
-            },
-            None,
-        );
-        run.system = Some("macos-arm64".into());
-        let c = Candidate {
-            id: "c1".into(),
-            on: Rev::new("base"),
-            submissions: vec![1],
-            revision: Rev::new("combination"),
-            state: CandidateState::Passed,
-            runs: vec![run],
-            opened: None,
-            failed: Vec::new(),
-            run_logs: Vec::new(),
-            every_check: false,
-            ran: 0,
-            replayed: 1,
-            not_run_runs: 0,
-            passed_at: None,
-            carries: Vec::new(),
-        };
-        let line = |kind: ResultKind, combination: &str, system: Option<&str>| ResultLine {
-            schema: crate::records::RESULT_SCHEMA.into(),
-            at: "t".into(),
-            kind,
-            task: "a:test".into(),
-            hash: "a:test-k".into(),
-            outcome: Outcome::Pass,
-            host: Some("h".into()),
-            executor: None,
-            branch: "bolt/x".into(),
-            combination: Rev::new(combination),
-            worktree: None,
-            system: system.map(str::to_string),
-            signer: Some("box".into()),
-            took_ms: None,
-            attempts: None,
-        };
-        // The replay names its system; the pass that proves its key, run
-        // before the policy named systems, names none.
-        let results = vec![
-            line(ResultKind::Replayed, "combination", Some("macos-arm64")),
-            line(ResultKind::Ran, "earlier", None),
-        ];
-        assert!(unsigned_checks(&c, &results, &rules, Some("macos-arm64"), "p").is_empty());
-
-        let why: BTreeMap<String, String> =
-            unsigned_checks(&c, &results, &rules, Some("linux-x64"), "p")
-                .into_iter()
-                .map(|f| (f.task, f.unsigned_pass.unwrap()))
-                .collect();
-        let unproven = "its signed result on this combination is a replay that no pass a \
-                        signer it trusts signed for its key proves";
-        assert_eq!(
-            why,
-            BTreeMap::from([
-                ("#gate".to_string(), format!("a:test: {unproven}")),
-                ("a:test".to_string(), unproven.to_string()),
-            ])
-        );
     }
 
     /// `sluices-runs-end-with-its-host-process@e814b716f3b1`: a lost run
