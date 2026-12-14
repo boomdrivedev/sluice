@@ -381,6 +381,20 @@ pub fn start_failed(branch: &str, failure: &sluice_core::records::StartFailure) 
     )
 }
 
+/// A required check the gate read as passed by passing over its failed
+/// results, each of whose reports named quarantined tests alone, with
+/// those tests: `passed: <task> (quarantined: <test>, ...)`, as `sluice
+/// exec`, `sluice wait` and `sluice status <n>` say it.
+pub fn quarantined_check(task: &str, tests: &[String]) -> String {
+    format!("passed: {task} (quarantined: {})", tests.join(", "))
+}
+
+/// The list of quarantined tests could not be read, so each failure
+/// counted: `quarantine list not read: <why>`.
+pub fn quarantine_unread(why: &str) -> String {
+    format!("quarantine list not read: {why}")
+}
+
 /// A required check its runner skipped for the tasks `by` it depends on,
 /// which ran and failed; the tasks joined with `, ` and the last with
 /// ` and `.
