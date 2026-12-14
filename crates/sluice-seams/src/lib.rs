@@ -1921,6 +1921,10 @@ pub struct VerdictView {
     /// progress.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pending: Vec<(String, Option<String>)>,
+    /// Why the gate could not read the list of quarantined tests when it
+    /// read the combination, where a check failed: each failure counted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quarantine_unread: Option<String>,
 }
 
 /// Where the submission stands.
@@ -2025,6 +2029,11 @@ pub struct Row {
     /// Where what it printed is kept.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub log: Option<String>,
+    /// For a check the gate read as passed over a failed result whose
+    /// report named quarantined tests alone, each of those tests; its
+    /// result failed. Empty for any other row.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub quarantined: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]

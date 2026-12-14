@@ -2555,6 +2555,7 @@ fn dispatch(
                     if sub.state == State::Failed {
                         write_logs(&sub, &mut logs)?;
                     }
+                    let quarantine = quarantine_lines(&s, &sub);
                     write_status(
                         &status,
                         pusher.as_ref(),
@@ -2565,6 +2566,9 @@ fn dispatch(
                         out,
                     )?;
                     out.write_all(&logs)?;
+                    for line in quarantine {
+                        writeln!(out, "{line}")?;
+                    }
                     for w in ways {
                         writeln!(out, "{w}")?;
                     }
@@ -4917,13 +4921,54 @@ fn document(
 /// decides nothing, so a read that fails adds nothing, and says so.
 fn with_checks(s: &Sluice<'_>, sub: &Submission, doc: &mut serde_json::Value) {
     match s.verdict_of(&sub.branch, sub.id) {
-        Ok(Some(v)) if !v.rows.is_empty() => doc["checks"] = serde_json::json!(v.rows),
-        Ok(_) => {}
+        Ok(Some(v)) => {
+            if !v.rows.is_empty() {
+                doc["checks"] = serde_json::json!(v.rows);
+            }
+            // Each check's `quarantined` is on its row; why the list could
+            // not be read is the report's.
+            if let Some(why) = &v.quarantine_unread {
+                doc["quarantine_unread"] = serde_json::json!(why);
+            }
+        }
+        Ok(None) => {}
         Err(e) => telemetry::warn(&format!(
             "sluice: warning: could not read #{}'s checks: {e:#}",
             sub.id
         )),
     }
+}
+
+/// What `sub`'s report says of the list of quarantined tests, read from the
+/// records alone: each check the gate passed over failures of its
+/// quarantined tests, with those tests, and why the list could not be read,
+/// where it could not and a check failed. It decides nothing, so a report
+/// that cannot be read says nothing of it.
+fn quarantine_said(
+    s: &Sluice<'_>,
+    sub: &Submission,
+) -> (Vec<(String, Vec<String>)>, Option<String>) {
+    let Ok(Some(v)) = s.verdict_of(&sub.branch, sub.id) else {
+        return (Vec::new(), None);
+    };
+    let mut passed_over: Vec<(String, Vec<String>)> = Vec::new();
+    for row in v.rows.iter().filter(|r| !r.quarantined.is_empty()) {
+        if !passed_over.iter().any(|(task, _)| *task == row.task) {
+            passed_over.push((row.task.clone(), row.quarantined.clone()));
+        }
+    }
+    (passed_over, v.quarantine_unread)
+}
+
+/// The lines [`quarantine_said`] gives, as `sluice wait` and `sluice status
+/// <n>` say them.
+fn quarantine_lines(s: &Sluice<'_>, sub: &Submission) -> Vec<String> {
+    let (passed_over, unread) = quarantine_said(s, sub);
+    passed_over
+        .iter()
+        .map(|(task, tests)| words::quarantined_check(task, tests))
+        .chain(unread.iter().map(|why| words::quarantine_unread(why)))
+        .collect()
 }
 
 /// `doc`, `sub`'s record, with what its combination under test waits for
@@ -5392,6 +5437,18 @@ fn report(
         if let Some(delivery) = delivery {
             doc["delivery"] = delivery;
         }
+        // Each check passed over its quarantined tests, and why the list
+        // could not be read, where there are.
+        let (passed_over, unread) = quarantine_said(s, sub);
+        if !passed_over.is_empty() {
+            doc["quarantined"] = serde_json::json!(passed_over
+                .iter()
+                .map(|(task, tests)| serde_json::json!({"task": task, "tests": tests}))
+                .collect::<Vec<_>>());
+        }
+        if let Some(why) = unread {
+            doc["quarantine_unread"] = serde_json::json!(why);
+        }
         writeln!(out, "{}", crate::json::pretty(&doc)?)?;
         return Ok(exit_for(sub));
     }
@@ -5433,7 +5490,12 @@ fn report(
                 }
                 // Nothing was run, so nothing passed.
                 Some(Beside::Landed) => writeln!(out, "{}", words::landed_beside(&to))?,
-                _ => writeln!(out, "passed · landed as {}", to.short())?,
+                _ => {
+                    for line in quarantine_lines(s, sub) {
+                        writeln!(out, "{line}")?;
+                    }
+                    writeln!(out, "passed · landed as {}", to.short())?
+                }
             }
         }
         State::Failed => {
@@ -5456,6 +5518,11 @@ fn report(
             if !ran.is_empty() {
                 let named: Vec<String> = ran.iter().map(|f| failed_name(f)).collect();
                 writeln!(out, "failed: {}", named.join(", "))?;
+            }
+            // A check passed over its quarantined tests beside the fail, and
+            // a list not read, so each failure counted.
+            for line in quarantine_lines(s, sub) {
+                writeln!(out, "{line}")?;
             }
             // A check whose key the combination's tree does not bear out,
             // and why (`a-key-the-tree-does-not-bear-out-holds-the-branch`).
