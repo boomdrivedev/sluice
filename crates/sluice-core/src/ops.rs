@@ -2310,6 +2310,16 @@ mod tests {
             unreachable!("a submit merges nothing")
         }
 
+        fn contesting(
+            &self,
+            _: &Rev,
+            _: &Rev,
+            _: &[String],
+            _: usize,
+        ) -> Result<(Vec<sluice_seams::ContestingCommit>, usize)> {
+            unreachable!("a submit lists no commit")
+        }
+
         fn commit(&self, _: &str, _: &LandingCommit) -> Result<Rev> {
             unreachable!("a submit commits nothing")
         }

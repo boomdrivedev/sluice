@@ -196,10 +196,10 @@ in
         conflicts =
           unset
             (table {
-              early_check = unset types.bool "Whether sluice host checks, once in each `early_check_interval`, each worktree `sluice exec <branch>` holds whose head has work its branch lacks: it fetches the branch, merges the head onto it with no commit, and tells the worktree in `sluice status` and `sluice overview` where it no longer merges. It changes nothing and decides no submission, and runs while sluice host runs: a host that turns it on keeps `sluice daemon` running. Where unset, `false`: a conflict shows at the submit's fetch.";
+              early_check = unset types.bool "Whether sluice host checks, once in each `early_check_interval`, each worktree `sluice exec <branch>` holds whose head has work its branch lacks: it fetches the branch, merges the head onto it with no commit, and tells the worktree in `sluice status` and `sluice overview` where it no longer merges. It changes nothing and decides no submission, and runs while sluice host runs. Where unset, `true`. `false` turns the check off, so that a conflict shows at the submit's fetch.";
               early_check_interval = unset types.str "How often the early check runs, a duration such as `\"5m\"`, `\"1m\"` at least. Where unset, `\"5m\"`.";
             })
-            "`[conflicts]`: the early check of each worktree with work against its branch. Where unset, no check.";
+            "`[conflicts]`: the early check of each worktree with work against its branch. Where unset, the check runs, once in each `\"5m\"`.";
         telemetry =
           unset
             (table {

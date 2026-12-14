@@ -2016,9 +2016,10 @@ async fn serve(
         say: Arc::new(log),
     }
     .start(&hosting.resident);
-    // The early check for conflicts, on its own timer, which checks
-    // nothing while the host's settings leave it off. A finding that
-    // changed wakes the repository's readers as a file event does.
+    // The early check for conflicts, on its own timer, which is on unless
+    // the host's settings turn it off, and checks nothing while they do.
+    // A finding that changed wakes the repository's readers as a file
+    // event does.
     let folder = hosting.folder.clone();
     let tasks = hosting.tasks.clone();
     conflicts::Check {
