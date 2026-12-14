@@ -9166,5 +9166,29 @@ mod tests {
             f.world.complete(&formed.revision);
             rounds_until_landed(&s, "bolt/x", take);
         }
+
+        /// `sluice-takes-each-landing-into-each-branch-that-follows-its-base@19c074ecf19a`:
+        /// with the host at its bound, `bolt/x`'s round forms its take's
+        /// combination and starts no run of it; once the host has room, the
+        /// next round starts it.
+        #[test]
+        fn a_takes_run_waits_for_room_at_the_hosts_bound() {
+            let (f, s, take) = taken(BOLTS);
+            f.world.hold_runs(true);
+            f.world.no_room();
+            s.round("bolt/x").unwrap();
+            let line = s.read_line("bolt/x").unwrap();
+            let formed = holding(&line, &[take]).expect("the take's combination");
+            assert!(
+                !f.world.started().contains(&formed.revision),
+                "started at the bound"
+            );
+            f.world.has_room();
+            s.round("bolt/x").unwrap();
+            assert!(
+                f.world.started().contains(&formed.revision),
+                "not started with room"
+            );
+        }
     }
 }
