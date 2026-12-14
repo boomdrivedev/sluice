@@ -3811,13 +3811,27 @@ impl Sluice<'_> {
             .as_ref()
             .map(|h| h.ids.iter().copied().collect())
             .unwrap_or_default();
+        // A branch holds one take of its base under test and one waiting:
+        // a take behind another take of the base is formed into no
+        // combination, and waits
+        // (`sluice-takes-each-landing-into-each-branch-that-follows-its-base@19c074ecf19a`).
+        let follows = crate::takes::followed(&line.doc, Some(rules));
+        let mut take_ahead = false;
         let mut chain_ids = Vec::new();
         for &id in &ord.chain {
-            if left_out.contains(&id) || line.sub(id)?.after.iter().any(|a| left_out.contains(a)) {
+            let s = line.sub(id)?;
+            let take = follows
+                .as_deref()
+                .is_some_and(|base| crate::takes::is_take_of(s, base));
+            if left_out.contains(&id)
+                || s.after.iter().any(|a| left_out.contains(a))
+                || (take && take_ahead)
+            {
                 left_out.insert(id);
             } else {
                 chain_ids.push(id);
             }
+            take_ahead |= take;
         }
 
         // Form: reuse a candidate formed on this revision with exactly these
@@ -8944,6 +8958,58 @@ mod tests {
             let moved = f.world.moves();
             assert_eq!(moved.len(), moves + 1, "{moved:?}");
             assert_eq!(moved.last().unwrap().from, pushed, "leased on S");
+        }
+
+        /// `sluice-takes-each-landing-into-each-branch-that-follows-its-base@19c074ecf19a`:
+        /// with take A of `R1` under test on `bolt/x`, `main` lands `R2` and
+        /// then `R3`. The take of `R2` is withdrawn `by` `resubmission`, the
+        /// take of `R3` waits in no combination, and A stays under test;
+        /// once A lands, the next round of `bolt/x` forms the take of `R3`
+        /// on A's landing.
+        #[test]
+        fn a_take_waits_behind_the_take_under_test() {
+            let (f, s, a) = taken(BOLTS);
+            f.world.hold_runs(true);
+            s.round("bolt/x").unwrap();
+            let line = s.read_line("bolt/x").unwrap();
+            let first = holding(&line, &[a]).expect("A's combination");
+            f.world.hold_runs(false);
+            let id = submit_on(f, &s, "main", "a");
+            land(&s, "main", id);
+            let two = takes_on(&s, "bolt/x")
+                .into_iter()
+                .find(|t| t.id != a)
+                .expect("the take of R2")
+                .id;
+            let id = submit_on(f, &s, "main", "b");
+            land(&s, "main", id);
+            let r3 = f.world.tip("main");
+            s.round("bolt/x").unwrap();
+            let withdrawn = s.state_on("bolt/x", two).unwrap().unwrap();
+            assert_eq!(withdrawn.state, State::Withdrawn);
+            assert_eq!(withdrawn.withdrawn.unwrap().by, "resubmission");
+            let takes = takes_on(&s, "bolt/x");
+            assert_eq!(takes.len(), 2, "{takes:?}");
+            let three = takes.iter().find(|t| t.head == r3).expect("the take of R3");
+            assert_eq!(three.state, State::Waiting);
+            let line = s.read_line("bolt/x").unwrap();
+            assert!(
+                !line
+                    .doc
+                    .candidates
+                    .iter()
+                    .any(|c| c.submissions.contains(&three.id)),
+                "the waiting take was formed"
+            );
+            assert_eq!(line.sub(a).unwrap().state, State::Testing);
+            f.world.complete(&first.revision);
+            rounds_until_landed(&s, "bolt/x", a);
+            let landed = f.world.tip("bolt/x");
+            f.world.hold_runs(true);
+            s.round("bolt/x").unwrap();
+            let line = s.read_line("bolt/x").unwrap();
+            let formed = holding(&line, &[three.id]).expect("the take of R3 formed");
+            assert_eq!(formed.on, landed);
         }
     }
 }
