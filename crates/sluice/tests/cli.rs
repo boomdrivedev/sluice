@@ -12009,7 +12009,9 @@ fn init_codebuild_from_a_stack_appends_the_pool() {
         assert!(
             said.contains(
                 "a branch's `trust` names codebuild and the signer the hosts that may run its queue \
-                 sign as, that signer's `systems = []` so it claims no run"
+                 sign as, its `systems` naming theirs where agents run their checks on them, or \
+                 `systems = []` where they only run its queue, and the branch's `systems` the \
+                 systems its runs need"
             ),
             "{said}"
         );
