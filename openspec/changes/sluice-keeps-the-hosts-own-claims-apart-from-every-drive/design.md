@@ -60,6 +60,17 @@ The claims this design rests on:
   and `a-code-comment-says-its-point-or-names-a-claim@78105795d12c`
   (decisions 4, 5).
 
+The claim this design departs from:
+
+- `a-history-that-only-its-host-holds-lives-in-the-data-folder@7c5f580fad49`
+  puts a tool's store of the host in its data folder,
+  `~/.local/share/<tool>/stores/<tool>_host/`, opened by weir. weir's
+  opening at `47487cc3` takes the state folder alone, so `sluice_host`
+  is in `host/stores/` of the state folder, beside every drive's store,
+  `sluice_local`'s among them, which the claim also puts in the data
+  folder. The store of the host moves with them, by weir's opening, and
+  this change writes no folder of its own for it.
+
 ## Goals / Non-Goals
 
 **Goals:**
@@ -166,7 +177,8 @@ A drive's id is a new id its maker gives it for life
 (`a-drive-keeps-the-id-it-was-made-with-for-life@42dc606434ad`), so no
 made drive is named `host`. The rule holds for every tool whose store
 of the host is `<store>_host`, flume's among them, so this change
-proposes it to Boom binding the whole system (task 4.1). weir, the
+proposes it to Boom binding the whole system, as
+`no-drives-id-is-host@d6a1fa9f1f0a` (task 4.1). weir, the
 owner of a drive's id, takes it into its form for every tool once the
 person accepts it.
 
