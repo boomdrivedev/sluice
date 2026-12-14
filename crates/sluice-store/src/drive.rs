@@ -561,17 +561,21 @@ impl Stores {
         self.accounts.as_ref()
     }
 
-    /// Each drive that an account's `host.toml` names, but `local`, in the
-    /// order of its id, with the host's id that the file gives: the first
-    /// `host.toml` that reads and names it, in the order of the accounts'
-    /// ids, as gives the drive its backend. None with no accounts folder.
+    /// Each drive that an account's `host.toml` names, but `local` and
+    /// [`HOST`], in the order of its id, with the host's id that the file
+    /// gives: the first `host.toml` that reads and names it, in the order
+    /// of the accounts' ids, as gives the drive its backend. None with no
+    /// accounts folder. No drive is named `host`, since `sluice_host` is
+    /// the store of the host and each store id names one object
+    /// (`a-store-of-a-drive-is-named-by-its-store-and-its-drive@6595f01b25ab`),
+    /// so it is served for none.
     pub fn served(&self) -> Result<Vec<Served>> {
         let (read, _) = self.attachments()?;
         let mut served: BTreeMap<Drive, String> = BTreeMap::new();
         for (_, attachment) in read {
             for drive in &attachment.drives {
                 let drive = Drive::named(&drive.id);
-                if drive != Drive::local() {
+                if drive != Drive::local() && drive.id() != HOST {
                     served
                         .entry(drive)
                         .or_insert_with(|| attachment.host_id.clone());
@@ -750,6 +754,10 @@ impl Stores {
     /// folder and no `host.toml`, so its backend is always
     /// [`Backend::None`], and it never opens again for a change of backend
     /// (`a-hosts-own-bookkeeping-stays-apart-from-every-drive@b134ed8b4a89`).
+    /// A drive whose id is [`HOST`] opens nothing and fails the call, since
+    /// its store id would be `sluice_host`, the store of the host's, and
+    /// each store id names one object
+    /// (`a-store-of-a-drive-is-named-by-its-store-and-its-drive@6595f01b25ab`).
     ///
     /// For a drive other than `local`, each call reads the backend that the
     /// accounts' `host.toml` give the drive, and where it differs from the
@@ -765,6 +773,13 @@ impl Stores {
     /// meets the same need, and where it does, the check moves into
     /// `weir-resident`, one owner that both call.
     fn store(&self, of: &Of) -> Result<Arc<OpenStore>> {
+        if matches!(of, Of::Drive(drive) if drive.id() == HOST) {
+            bail!(
+                "the drive {HOST} is not a drive's id: {} is sluice's store of the host, \
+                 which belongs to no drive",
+                Of::Host.store()
+            );
+        }
         let mut open = self.open.lock().expect("no thread panics holding it");
         let attaching = match of {
             Of::Host => Ok(None),
@@ -1263,6 +1278,37 @@ mod tests {
                     let names: Vec<String> =
                         s.events(&d1).unwrap().into_iter().map(|(n, _)| n).collect();
                     assert!(!names.iter().any(|n| n.starts_with("v5.")), "{names:?}");
+                })
+                .await;
+            stores.shut().await;
+        });
+    }
+
+    /// No drive is named `host`: a commit to it fails naming `sluice_host`,
+    /// the store of the host, and opens nothing, and no `host.toml` that
+    /// names it serves it.
+    #[test]
+    fn the_drive_host_is_no_drive() {
+        kit::run(Setup::default(), |kit| async move {
+            let (host, accounts) = folders(&kit);
+            attach(&accounts, "acct-1", REFUSING, &["d1", HOST]);
+            let stores = Arc::new(attached(&host, &accounts, kit.tasks()));
+            let (s, at) = (stores.clone(), host.clone());
+            kit.tasks()
+                .core(move || {
+                    let failed = s.commit(&Drive::named(HOST), vec![landed("o/r")]);
+                    let failed = format!("{:#}", failed.unwrap_err());
+                    for named in ["the drive host", "sluice_host", "store of the host"] {
+                        assert!(failed.contains(named), "{named} in {failed}");
+                    }
+                    assert!(!at.join("stores/sluice_host").exists(), "no store opened");
+                    let served: Vec<String> = s
+                        .served()
+                        .unwrap()
+                        .into_iter()
+                        .map(|served| served.drive.id().to_owned())
+                        .collect();
+                    assert_eq!(served, ["d1"]);
                 })
                 .await;
             stores.shut().await;
