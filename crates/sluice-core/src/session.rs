@@ -591,6 +591,10 @@ impl Sluice<'_> {
                 ask.key(&t.task, &t.hash)
             });
         let have = self.results_for(&plan.branch, &ask)?;
+        // The host's own system, as the branch's policy names it, as a
+        // round's run names it; none where the policy names no systems
+        // (`a-result-belongs-to-its-key-and-its-system`).
+        let home = self.home_system(&plan.base)?;
         let mut bytes = Vec::new();
         let mut n = 0;
         for t in report.tasks.iter().chain(&report.dependencies) {
@@ -604,8 +608,7 @@ impl Sluice<'_> {
                 &plan.branch,
                 head,
                 Some(worktree),
-                // The host's own system: a line naming none is read as it.
-                None,
+                home.as_deref(),
             );
             if !have.iter().any(|x| x.same_as(&r)) {
                 bytes.extend(crate::records::to_line(&r));

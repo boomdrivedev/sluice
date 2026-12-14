@@ -555,11 +555,50 @@ fn session_runs_never_take_the_reserve() {
 /// records what it ran, once, and never a replay.
 #[test]
 fn a_session_run_records_what_it_ran_and_never_a_replay() {
-    use sluice_seams::{Enforced, Outcome, RunReport, Source, TaskResult};
     let h = Harness::bolt();
     let s = h.sluice();
     let plan = s.session_plan(BRANCH).unwrap().unwrap();
     let head = h.w().tip(BRANCH);
+    let report = session_report();
+    assert_eq!(s.record_session(&plan, &head, "/w/a", &report).unwrap(), 1);
+    // The same run again is never recorded twice.
+    assert_eq!(s.record_session(&plan, &head, "/w/a", &report).unwrap(), 0);
+    let r = results(&h);
+    assert_eq!(r.len(), 1);
+    assert_eq!(r[0].task, "a:test");
+    assert_eq!(r[0].kind, ResultKind::Ran);
+    let e = r[0].executor.as_ref().unwrap();
+    assert_eq!((e.kind.as_str(), e.confined), ("sandbox", false));
+    assert_eq!(r[0].worktree.as_deref(), Some("/w/a"));
+    // The policy names no systems, and the result names none.
+    assert_eq!(r[0].system, None);
+}
+
+/// satisfies: `a-result-belongs-to-its-key-and-its-system`: where the
+/// branch's policy names systems, a session run's result names the
+/// host's own, as a round's run names it.
+#[test]
+fn a_session_run_names_the_hosts_system_where_the_policy_names_systems() {
+    let h = Harness::new(&format!(
+        "{}\n[systems]\nlinux-x64 = {{ os = \"linux\", arch = \"x86_64\" }}\n",
+        policy(false, "fail", 4)
+    ));
+    let s = h.sluice();
+    let plan = s.session_plan(BRANCH).unwrap().unwrap();
+    let head = h.w().tip(BRANCH);
+    assert_eq!(
+        s.record_session(&plan, &head, "/w/a", &session_report())
+            .unwrap(),
+        1
+    );
+    let r = results(&h);
+    assert_eq!(r.len(), 1);
+    assert_eq!(r[0].system.as_deref(), Some("linux-x64"));
+}
+
+/// A session run's report: `a:test` ran and passed, `b:test` replayed.
+fn session_report() -> sluice_seams::RunReport {
+    use sluice_seams::{Enforced, Outcome, RunReport, Source, TaskResult};
     let task = |name: &str, source: Source| TaskResult {
         took_ms: None,
         attempts: None,
@@ -568,7 +607,7 @@ fn a_session_run_records_what_it_ran_and_never_a_replay() {
         outcome: Outcome::Pass,
         source,
     };
-    let report = RunReport {
+    RunReport {
         detail: None,
         kept_out: Vec::new(),
         tasks: vec![
@@ -596,17 +635,7 @@ fn a_session_run_records_what_it_ran_and_never_a_replay() {
         timed_out: false,
         refusals_unread: None,
         refused: None,
-    };
-    assert_eq!(s.record_session(&plan, &head, "/w/a", &report).unwrap(), 1);
-    // The same run again is never recorded twice.
-    assert_eq!(s.record_session(&plan, &head, "/w/a", &report).unwrap(), 0);
-    let r = results(&h);
-    assert_eq!(r.len(), 1);
-    assert_eq!(r[0].task, "a:test");
-    assert_eq!(r[0].kind, ResultKind::Ran);
-    let e = r[0].executor.as_ref().unwrap();
-    assert_eq!((e.kind.as_str(), e.confined), ("sandbox", false));
-    assert_eq!(r[0].worktree.as_deref(), Some("/w/a"));
+    }
 }
 
 /// satisfies: `a-run-is-recorded-with-what-its-executor-enforced`,
