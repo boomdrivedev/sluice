@@ -1220,6 +1220,20 @@ take of its base under test and one waiting: a newer landing on the
 base withdraws the waiting take `by` `resubmission`, and its own take
 waits in that one's place.
 
+While the branch's own work is in its base's queue, submitted by name
+or from a worktree on it, its takes wait, and sluice tests none of them.
+When the base lands that work, sluice withdraws each take still waiting
+`by` `landing`, since the base then holds everything the branch does.
+When the work leaves the base's queue any other way, such as blamed,
+the takes go on. A take's landing asks no remote either: sluice pushes
+it leased on the revision of the branch it was tested on. Where the
+remote refuses that push because someone moved the branch there, sluice
+asks the remote once, and tests the take again on the revision the ask
+brought. A take that conflicts, or whose combination is blamed, stays
+in the branch's state as the branch's own work: `sluice status <branch>
+--all` and `sluice status <id>` give it to whatever reads them, and no
+inbox hands it over.
+
 `sluice branch delete <branch>` deletes it, only when:
 
 - no submission on it is still queued or under test;
