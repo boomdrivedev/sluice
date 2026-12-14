@@ -3225,7 +3225,7 @@ impl Sluice<'_> {
     /// where the repository has no default branch, the branch or its policy
     /// cannot be read, or the policy has no table, so a test found flaky
     /// waits. With it, the default branch's name.
-    fn list_gate(&self) -> (Option<crate::policy::QuarantineGate>, Option<String>) {
+    pub(crate) fn list_gate(&self) -> (Option<crate::policy::QuarantineGate>, Option<String>) {
         let Some(default) = self.seams.quarantine.default_branch() else {
             return (None, None);
         };

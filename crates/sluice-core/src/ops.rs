@@ -490,6 +490,31 @@ pub struct Status {
     pub awaiting_approval: Vec<AwaitingApproval>,
     /// The words of a read of the approvals that failed.
     pub approvals_unread: Option<String>,
+    /// The repository's list of quarantined tests, where the branch's
+    /// policy has a `[quarantine]` table; `None` where it has none.
+    pub quarantine: Option<QuarantineView>,
+}
+
+/// The repository's list of quarantined tests, as a branch's status shows
+/// it (`a-flaky-test-is-quarantined-by-the-gate-and-keeps-running@5fbb3f7f0039`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct QuarantineView {
+    /// Each test on the list, with its task and its state.
+    pub tests: Vec<sluice_seams::QuarantineRow>,
+    /// Each found flaky that waits for an approval of its quarantine under
+    /// the list's manual gate.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub waits: Vec<QuarantineWait>,
+    /// Whether the list has a gate: the repository's default branch's
+    /// policy has a `[quarantine]` table. Without one, each test found flaky
+    /// waits.
+    pub gate: bool,
+    /// The repository's default branch, whose table is the list's gate.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default_branch: Option<String>,
+    /// Why the list could not be read.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unread: Option<String>,
 }
 
 /// A submission that waits for an approval of its head
@@ -1851,7 +1876,12 @@ impl Sluice<'_> {
             .collect();
         let chain = line.order(at.as_ref(), true, &awaiting).chain;
         let home = crate::overview::HomeView::of(&line);
+        let quarantine = rules
+            .as_ref()
+            .filter(|r| r.quarantine)
+            .map(|_| self.quarantine_view());
         Ok(Status {
+            quarantine,
             awaiting_approval,
             approvals_unread,
             home,
@@ -2136,6 +2166,60 @@ fn under_test(line: &Line, id: u64) -> bool {
     line.doc.candidates.iter().any(|c| {
         Some(&c.on) == line.doc.base.as_ref() && c.state.pins() && c.submissions.contains(&id)
     })
+}
+
+impl Sluice<'_> {
+    /// The repository's list as a status shows it: each test on it, read
+    /// through the list; each found flaky that waits for an approval of its
+    /// quarantine under the list's manual gate, read through the approvals
+    /// as a round reads them, so one whose entry an approval the gate counts
+    /// names waits for the next round alone, and every one waits where they
+    /// cannot be read; and whether the list has a gate.
+    pub fn quarantine_view(&self) -> QuarantineView {
+        let (gate, default_branch) = self.list_gate();
+        let mut view = QuarantineView {
+            gate: gate.is_some(),
+            default_branch,
+            ..QuarantineView::default()
+        };
+        match self.seams.quarantine.list() {
+            Ok(rows) => view.tests = rows,
+            Err(e) => {
+                view.unread = Some(format!("{e:#}"));
+                return view;
+            }
+        }
+        let Some(gate) = gate.filter(|g| g.policy == crate::policy::Promotion::Manual) else {
+            return view;
+        };
+        let repository = self.seams.quarantine.repository();
+        let drive = self.seams.quarantine.drive().ok();
+        for row in view
+            .tests
+            .iter()
+            .filter(|r| r.state == sluice_seams::QuarantineState::Flaky)
+        {
+            let entry = crate::quarantine::entry(&repository, &row.task, &row.test);
+            let approved = drive.as_deref().is_some_and(|drive| {
+                self.seams
+                    .approvals
+                    .approvers(drive, &entry)
+                    .is_ok_and(|by| {
+                        by.iter()
+                            .any(|a| gate.approvers.is_empty() || gate.approvers.contains(a))
+                    })
+            });
+            if !approved {
+                view.waits.push(QuarantineWait {
+                    task: row.task.clone(),
+                    test: row.test.clone(),
+                    entry,
+                    approvers: gate.approvers.clone(),
+                });
+            }
+        }
+        view
+    }
 }
 
 #[cfg(test)]
@@ -3521,6 +3605,105 @@ mod tests {
         assert!(!h.sluice().guarding().protects("unit/x", &tip).unwrap());
         let e = format!("{:#}", h.sluice().protects(BRANCH, &tip).unwrap_err());
         assert!(e.contains("later"), "{e}");
+    }
+
+    /// A branch whose policy has a manual `[quarantine]` table naming
+    /// `member-7f3a` lists each test on the list with its task and state,
+    /// and a test found flaky waits for an approval of its entry by
+    /// `member-7f3a`; once one counts, it waits no more; a branch with no
+    /// table shows no list.
+    #[test]
+    fn a_branchs_status_lists_its_quarantine() {
+        const REFUND: &str = "app::cli::a_refund_is_refused";
+        let f = sluice_fakes::Fakes::new();
+        f.world.init(
+            "main",
+            &[(
+                POLICY_PATH,
+                "[branches.main]\nrequire = [\"#gate\"]\n\n[quarantine]\n\
+                 policy = \"manual\"\napprovers = [\"member-7f3a\"]\n",
+            )],
+        );
+        f.world.init(
+            "bolt/a",
+            &[(
+                POLICY_PATH,
+                "[branches.\"bolt/a\"]\nrequire = [\"#gate\"]\n",
+            )],
+        );
+        let row = |test: &str, state| sluice_seams::QuarantineRow {
+            task: "app:test".into(),
+            test: test.into(),
+            state,
+            branch: "main".into(),
+            combination: "c1".into(),
+            found_at: "2026-12-14T10:00:00Z".into(),
+            quarantined_at: None,
+            approvers: Vec::new(),
+            passes: 0,
+            released_at: None,
+        };
+        f.quarantine.set(vec![
+            row(REFUND, sluice_seams::QuarantineState::Flaky),
+            row(
+                "app::cli::totals_add_up",
+                sluice_seams::QuarantineState::Quarantined,
+            ),
+        ]);
+        let seams = Seams {
+            checkout: &f.checkout,
+            tests: &f.tests,
+            branch: &f.branch,
+            driver: &f.driver,
+            state: &f.state,
+            deliveries: &f.deliveries,
+            approvals: &f.approvals,
+            quarantine: &f.quarantine,
+        };
+        let s = Sluice::new(seams, &Noon);
+        let q = s.status("main").unwrap().quarantine.expect("main's list");
+        let tests: Vec<(&str, &str, sluice_seams::QuarantineState)> = q
+            .tests
+            .iter()
+            .map(|t| (t.task.as_str(), t.test.as_str(), t.state))
+            .collect();
+        assert_eq!(
+            tests,
+            [
+                ("app:test", REFUND, sluice_seams::QuarantineState::Flaky),
+                (
+                    "app:test",
+                    "app::cli::totals_add_up",
+                    sluice_seams::QuarantineState::Quarantined
+                ),
+            ]
+        );
+        let entry = crate::quarantine::entry("acme/shop", "app:test", REFUND);
+        assert_eq!(
+            q.waits,
+            [QuarantineWait {
+                task: "app:test".into(),
+                test: REFUND.into(),
+                entry: entry.clone(),
+                approvers: vec!["member-7f3a".into()],
+            }]
+        );
+        assert!(q.gate && q.unread.is_none());
+        let json = serde_json::to_value(&q).unwrap();
+        assert_eq!(
+            json["waits"][0]["approvers"],
+            serde_json::json!(["member-7f3a"])
+        );
+
+        f.approvals.approve("local", &entry, "member-7f3a");
+        assert!(s
+            .status("main")
+            .unwrap()
+            .quarantine
+            .unwrap()
+            .waits
+            .is_empty());
+        assert_eq!(s.status("bolt/a").unwrap().quarantine, None);
     }
 
     /// A manual branch's status lists each submission whose head no

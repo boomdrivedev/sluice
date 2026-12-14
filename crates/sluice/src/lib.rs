@@ -7945,6 +7945,14 @@ fn write_status(
     for wait in &status.awaiting_approval {
         writeln!(out, "{}", words::awaiting_approval(wait))?;
     }
+    // The repository's list of quarantined tests, where the branch's policy
+    // has a `[quarantine]` table: each test on it, each that waits for an
+    // approval, and a list with no gate or not read.
+    if let Some(q) = &status.quarantine {
+        for line in quarantine_status_lines(q) {
+            writeln!(out, "{line}")?;
+        }
+    }
     // The landing the forge refused, held.
     if let Some((ids, refused)) = &status.landing_refused {
         writeln!(
@@ -8179,7 +8187,38 @@ fn status_json(
     if let Some(why) = &status.approvals_unread {
         json["approvals_unread"] = serde_json::json!(why);
     }
+    // The repository's list, where the branch's policy has a table.
+    if let Some(q) = &status.quarantine {
+        json["quarantine"] = serde_json::json!(q);
+    }
     Ok(json)
+}
+
+/// What `sluice status` says of the repository's list: each test on it,
+/// `quarantine: <task> <test> <state>`, each that waits for an approval of
+/// its quarantine, and a list with no gate, or one not read.
+fn quarantine_status_lines(q: &sluice_core::ops::QuarantineView) -> Vec<String> {
+    use sluice_seams::QuarantineState as S;
+    if let Some(why) = &q.unread {
+        return vec![words::quarantine_unread(why)];
+    }
+    let mut lines: Vec<String> = q
+        .tests
+        .iter()
+        .map(|t| {
+            let state = match t.state {
+                S::Flaky => "found flaky",
+                S::Quarantined => "quarantined",
+                S::Released => "released",
+            };
+            format!("quarantine: {} {} {state}", t.task, t.test)
+        })
+        .collect();
+    lines.extend(q.waits.iter().map(words::quarantine_wait));
+    if !q.gate {
+        lines.push(words::quarantine_has_no_gate(q.default_branch.as_deref()));
+    }
+    lines
 }
 
 /// The names of a combination's checkout begin so: `sluice/try/<branch>/<n>`.
