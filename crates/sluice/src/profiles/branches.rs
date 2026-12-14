@@ -460,6 +460,16 @@ impl Branch for Branches {
         self.local.merges(onto, head)
     }
 
+    fn contesting(
+        &self,
+        onto: &Rev,
+        head: &Rev,
+        paths: &[String],
+        most: usize,
+    ) -> Result<(Vec<sluice_seams::ContestingCommit>, usize)> {
+        self.local.contesting(onto, head, paths, most)
+    }
+
     /// A landing is written by the profile its branch is routed to, so one
     /// pushed to a remote names whoever pushes it.
     fn commit(&self, branch: &str, commit: &LandingCommit) -> Result<Rev> {

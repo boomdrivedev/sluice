@@ -1313,6 +1313,16 @@ impl Branch for PushedRefs {
         self.local.merges(onto, head)
     }
 
+    fn contesting(
+        &self,
+        onto: &Rev,
+        head: &Rev,
+        paths: &[String],
+        most: usize,
+    ) -> Result<(Vec<sluice_seams::ContestingCommit>, usize)> {
+        self.local.contesting(onto, head, paths, most)
+    }
+
     /// The landing written as whoever pushes it, [`PushedRefs::author`]:
     /// nothing is written where that cannot be read.
     fn commit(&self, _: &str, commit: &LandingCommit) -> Result<Rev> {

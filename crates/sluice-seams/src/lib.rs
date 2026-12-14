@@ -1608,6 +1608,16 @@ pub enum Merges {
     },
 }
 
+/// A commit of a branch that changed a file a worktree's head contests
+/// with it: [`Branch::contesting`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContestingCommit {
+    /// The commit's full revision.
+    pub revision: Rev,
+    /// The first line of its message.
+    pub subject: String,
+}
+
 /// One landing commit. Its tree is the tree of `tree_of`, the candidate that
 /// was tested; its parents are `parent` and `head`
 /// (`a-landing-commit-holds-the-tested-tree`).
@@ -1707,6 +1717,19 @@ pub trait Branch {
     /// made and no ref moved: the early check's question of a worktree
     /// with work.
     fn merges(&self, onto: &Rev, head: &Rev) -> Result<Merges>;
+
+    /// The commits of `onto` that `head` lacks and that change one of
+    /// `paths`, newest first, at most `most` of them, and the count of the
+    /// rest: the commits the early check names for a head that does not
+    /// merge onto `onto`, as `git log <onto> ^<head> -- <paths>` lists them.
+    /// None where `paths` is empty.
+    fn contesting(
+        &self,
+        onto: &Rev,
+        head: &Rev,
+        paths: &[String],
+        most: usize,
+    ) -> Result<(Vec<ContestingCommit>, usize)>;
 
     /// Write one landing commit for `branch`, the branch it lands on, which
     /// a profile that writes as whoever pushes the branch reads it by.
