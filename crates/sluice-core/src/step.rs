@@ -9096,5 +9096,35 @@ mod tests {
                 assert_eq!(s.remove_branch("bolt/x", "main").unwrap(), Ok(bolt));
             }
         }
+
+        /// `sluice-takes-each-landing-into-each-branch-that-follows-its-base@19c074ecf19a`:
+        /// submission 9, `bolt/x` by name, is blamed on `main` while
+        /// `bolt/x`'s take of `main` waits, and the next round of `bolt/x`
+        /// forms the take.
+        #[test]
+        fn a_take_is_formed_once_its_branch_is_blamed_on_its_base() {
+            let (f, s, nine, both, take) = submitted_to_its_base();
+            s.round("bolt/x").unwrap();
+            assert_eq!(
+                s.state_on("bolt/x", take).unwrap().unwrap().state,
+                State::Waiting
+            );
+            f.world.fails_with("app:test", "x", "bolt/x");
+            f.world.complete(&both.revision);
+            for _ in 0..10 {
+                s.step("main").unwrap();
+                if s.state_on("main", nine).unwrap().unwrap().state == State::Failed {
+                    break;
+                }
+            }
+            assert_eq!(
+                s.state_on("main", nine).unwrap().unwrap().state,
+                State::Failed
+            );
+            s.round("bolt/x").unwrap();
+            let line = s.read_line("bolt/x").unwrap();
+            assert!(holding(&line, &[take]).is_some(), "the take was not formed");
+            assert_eq!(line.sub(take).unwrap().state, State::Testing);
+        }
     }
 }
