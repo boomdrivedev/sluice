@@ -474,3 +474,74 @@ fn a_submission_lands_once_the_approvals_its_gate_asks_for_name_its_head() {
     anyone.settle();
     assert_eq!(anyone.sub(a).state, State::Landed);
 }
+
+/// satisfies:
+/// `a-manual-gate-asks-for-a-number-of-approvals-one-unless-set@882eb460356b`,
+/// `a-branchs-gate-is-read-from-its-current-revision@69972742d595`,
+/// `a-manual-branchs-submission-waits-outside-the-chain-until-an-approval-names-its-head@c7c5a90c0d75`:
+/// the gate counts against the number the branch's current revision asks
+/// for; once a landing raises it, a combination under test that holds a
+/// submission with fewer approvals is obsolete: the round drops it before
+/// it reads any run, so its passed run is never read, and the submission
+/// waits for one more approval of its head, then lands.
+#[test]
+fn the_number_raised_drops_a_combination_with_fewer_approvals() {
+    let h = manual(&three());
+    h.w().hold_runs(true);
+    h.work("unit/b", "agent-b", &[("b/lib", Some("b2"))]);
+    let b = h.submit("unit/b");
+    h.approve(&head(&h, b), APPROVER);
+    h.step();
+    assert_eq!(h.sub(b).state, State::Testing);
+    h.w().complete_all();
+    let (results, started) = (h.results().len(), h.started().len());
+
+    let raised = asking_policy(&three(), 2);
+    h.elsewhere(&[(".config/sluice.toml", Some(raised.as_str()))]);
+    h.step();
+    assert_eq!(h.results().len(), results, "no run of it was read");
+    assert!(!h
+        .doc()
+        .candidates
+        .iter()
+        .any(|c| c.submissions.contains(&b)));
+    assert_eq!(h.sub(b).state, State::Waiting);
+    assert_eq!(h.sub(b).landed_as, None);
+    assert_eq!(h.started().len(), started, "nothing started for it");
+
+    h.approve(&head(&h, b), OTHER);
+    h.w().hold_runs(false);
+    h.settle();
+    assert_eq!(h.sub(b).state, State::Landed);
+}
+
+/// satisfies:
+/// `a-manual-gate-asks-for-a-number-of-approvals-one-unless-set@882eb460356b`,
+/// `a-branchs-gate-is-read-from-its-current-revision@69972742d595`: a
+/// submission that lowers the number its branch asks for waits under the
+/// number it changes, so one approval of its head leaves it waiting for a
+/// second; once it lands, the number it set holds the next submission.
+#[test]
+fn the_number_lowered_by_a_submission_holds_it_under_the_number_it_changes() {
+    let h = asking(&three(), 2);
+    let lowered = asking_policy(&three(), 1);
+    h.work(
+        "unit/p",
+        "agent-p",
+        &[(".config/sluice.toml", Some(lowered.as_str()))],
+    );
+    let p = h.submit("unit/p");
+    h.approve(&head(&h, p), APPROVER);
+    h.settle();
+    assert_eq!(h.sub(p).state, State::Waiting);
+    assert!(h.started().is_empty());
+
+    h.approve(&head(&h, p), OTHER);
+    h.settle();
+    assert_eq!(h.sub(p).state, State::Landed);
+    h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+    let a = h.submit("unit/a");
+    h.approve(&head(&h, a), THIRD);
+    h.settle();
+    assert_eq!(h.sub(a).state, State::Landed);
+}
