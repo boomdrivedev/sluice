@@ -1,9 +1,9 @@
-//! The early check for conflicts: where the host's settings turn it on,
-//! `[conflicts] early_check = true`, sluice host checks, once in each
+//! The early check for conflicts: unless the host's settings turn it off,
+//! `[conflicts] early_check = false`, sluice host checks, once in each
 //! `[conflicts] early_check_interval`, each worktree it holds whose head
 //! has work its branch lacks, and tells the worktree where its head no
 //! longer merges with the branch
-//! (`sluice-host-alone-fetches-and-only-when-an-act-asks@8b34f363a28c`,
+//! (`sluice-host-alone-fetches-and-only-when-an-act-asks@bc314639bc63`,
 //! item 5; `the-refresh-and-the-early-checks-intervals-are-a-minute-at-least`).
 //!
 //! The worktrees it holds are its sessions' places: each worktree that ran
@@ -413,6 +413,11 @@ mod tests {
         Settings::new(instance)
     }
 
+    /// The host's settings as read from the host file's `text`.
+    fn settings_read(text: &str) -> Arc<Settings> {
+        Settings::new(Instance::from_text(text, None, 4, 4, None).unwrap())
+    }
+
     /// A repository whose `main`, kept on its remote, holds `src/lib.rs`:
     /// its fakes and `main`'s revision.
     fn repository() -> (Arc<Fakes>, Rev) {
@@ -462,9 +467,10 @@ mod tests {
         tokio::time::sleep(d).await;
     }
 
-    /// conflict-check's "The early check left unset": with a worktree
-    /// whose head has work, an hour with no act asks `main`'s remote
-    /// nothing and leaves the worktree no finding.
+    /// conflict-check's "The early check turned off": with
+    /// `[conflicts] early_check = false` and a worktree whose head has
+    /// work, an hour with no act asks `main`'s remote nothing and leaves
+    /// the worktree no finding.
     #[test]
     fn with_the_early_check_off_no_worktree_is_checked() {
         weir_resident::kit::run(crate::kit_setup(), |kit| async move {
@@ -472,11 +478,32 @@ mod tests {
             let a = f.world.work(&tip, &[("src/lib.rs", Some("2\n"))]);
             held(&f, "unit/a", &a);
             let fetched = f.world.fetches();
-            let told = start(&kit, &settings(None), &[("/host/a.git", &f)], None);
+            let off = settings_read("[conflicts]\nearly_check = false\n");
+            let told = start(&kit, &off, &[("/host/a.git", &f)], None);
             runs_for(60 * MINUTE).await;
             assert_eq!(f.world.fetches(), fetched, "main's remote asked");
             assert_eq!(base_check(&f, "unit/a"), None);
             assert!(told.woke.locked().is_empty());
+        });
+    }
+
+    /// conflict-check's "The early check left unset": with no
+    /// `[conflicts]` table and a worktree whose head has work `main`
+    /// lacks, a minute with no act asks `main`'s remote once and leaves
+    /// the worktree a finding.
+    #[test]
+    fn the_early_check_left_unset_checks_each_worktree_with_work() {
+        weir_resident::kit::run(crate::kit_setup(), |kit| async move {
+            let (f, tip) = repository();
+            let a = f.world.work(&tip, &[("src/lib.rs", Some("2\n"))]);
+            held(&f, "unit/a", &a);
+            let fetched = f.world.fetches();
+            let told = start(&kit, &settings_read(""), &[("/host/a.git", &f)], None);
+            runs_for(MINUTE).await;
+            assert_eq!(f.world.fetches() - fetched, 1, "main's remote asked");
+            let found = base_check(&f, "unit/a").expect("a's finding");
+            assert_eq!((found.branch.as_str(), &found.head), ("main", &a));
+            assert_eq!(told.woke.locked().len(), 1);
         });
     }
 
