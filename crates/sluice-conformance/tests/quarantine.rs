@@ -8,7 +8,12 @@
 
 use sluice_conformance::{policy, Harness, Rig};
 use sluice_core::records::{Event, RecordedTests, State};
-use sluice_seams::{Outcome, QuarantineRow, QuarantineState, TaskTests};
+use sluice_core::{SubmitHead, SubmitRequest};
+use sluice_fakes::Fakes;
+use sluice_seams::{
+    Outcome, Quarantine as _, QuarantineEvent, QuarantineRow, QuarantineState, TaskTests,
+    TestResult,
+};
 
 const REFUND: &str = "app::cli::a_refund_is_refused";
 const TOTALS: &str = "app::cli::totals_add_up";
@@ -133,4 +138,194 @@ fn a_list_not_read_blames_as_any_failure_and_logs_why() {
         })
         .collect();
     assert_eq!(why, ["sluice_local could not be read: it is not open"]);
+}
+
+/// A report of `a:test` whose flaky tests are `flaky`, passing.
+fn flaking(flaky: &[&str]) -> TaskTests {
+    TaskTests::Read {
+        failed: Vec::new(),
+        flaky: flaky.iter().map(|t| t.to_string()).collect(),
+        passed: vec!["app::cli::it_starts".into()],
+    }
+}
+
+/// A report of `a:test` in which `REFUND` passed.
+fn refund_passed() -> TaskTests {
+    TaskTests::Read {
+        failed: Vec::new(),
+        flaky: Vec::new(),
+        passed: vec![REFUND.into()],
+    }
+}
+
+/// satisfies:
+/// `a-flaky-test-is-quarantined-by-the-gate-and-keeps-running@5fbb3f7f0039`:
+/// a run of the bolt, the repository's default branch here, whose policy has
+/// an auto `[quarantine]` table, passes `a:test` with a test flaky; the
+/// round puts the test on the list found on the bolt, and quarantines it at
+/// once, by no approver.
+#[test]
+fn a_round_puts_a_flaky_test_on_the_list_and_quarantines_it_under_auto() {
+    let h = Harness::new(&quarantined_policy(""));
+    h.w().tests_next("a:test", &[flaking(&[REFUND])]);
+    h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+    let a = h.submit("unit/a");
+    h.settle();
+    assert_eq!(h.sub(a).state, State::Landed);
+    let rows = h.f.quarantine.list().unwrap();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(
+        (rows[0].task.as_str(), rows[0].test.as_str(), rows[0].state),
+        ("a:test", REFUND, QuarantineState::Quarantined)
+    );
+    assert_eq!(rows[0].branch, "bolt/x");
+    assert!(rows[0].approvers.is_empty());
+    let added = h.f.quarantine.added();
+    assert!(
+        matches!(&added[0], QuarantineEvent::Flaky { branch, .. } if branch == "bolt/x"),
+        "{added:?}"
+    );
+    assert!(
+        matches!(&added[1], QuarantineEvent::Quarantined { approvers, .. } if approvers.is_empty())
+    );
+}
+
+/// satisfies:
+/// `a-flaky-test-is-quarantined-by-the-gate-and-keeps-running@5fbb3f7f0039`:
+/// a commit to the list that fails is said on the host's log, naming the
+/// store, and holds no round: the submission lands as its checks say.
+#[test]
+fn a_failed_commit_to_the_list_holds_no_round() {
+    let h = Harness::new(&quarantined_policy(""));
+    h.f.quarantine.add_fails(Some("the disk is full"));
+    h.w().tests_next("a:test", &[flaking(&[REFUND])]);
+    h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+    let a = h.submit("unit/a");
+    h.settle();
+    assert_eq!(h.sub(a).state, State::Landed);
+    assert!(h.f.quarantine.rows().is_empty());
+    let said = h.said();
+    assert!(
+        said.iter()
+            .any(|l| l.contains("sluice_local could not be written: the disk is full")),
+        "{said:?}"
+    );
+}
+
+/// The fakes of a repository whose default branch is `main`, under
+/// `table` as its `[quarantine]`, with one check `a:test` that `a/` affects.
+fn on_main(table: &str) -> Fakes {
+    let policy = format!(
+        "[tests]\nrunner = \"fake\"\n\n[checkout]\n\n[branches.main]\n\
+         require = [\"#gate\"]\ntimeout = \"20m\"\n\n[quarantine]\n{table}"
+    );
+    let f = Fakes::new();
+    f.world.init(
+        "main",
+        &[(".config/sluice.toml", policy.as_str()), ("a/lib", "0")],
+    );
+    f.world.task("a:test", "a/");
+    f.quarantine
+        .set(vec![row(REFUND, QuarantineState::Quarantined)]);
+    f
+}
+
+/// Work of `n` to `a/` submitted to `main` and settled: its state.
+fn land_on_main(f: &Fakes, n: u32) -> State {
+    let tip = f.world.tip("main");
+    let head = f.world.work(&tip, &[("a/lib", Some(&n.to_string()))]);
+    let worktree = format!("unit/{n}");
+    f.world.session(&worktree, "agent", &head);
+    let id = f
+        .sluice()
+        .submit(&SubmitRequest {
+            head: SubmitHead::Worktree(worktree),
+            branch: "main".into(),
+            after: Vec::new(),
+            priority: 0,
+            subject: None,
+            trace: None,
+            drive: None,
+        })
+        .unwrap()
+        .expect("accepted")
+        .id;
+    for _ in 0..32 {
+        let v = f.world.version("main");
+        f.sluice().step("main").unwrap();
+        if v == f.world.version("main") {
+            break;
+        }
+    }
+    f.sluice().state(id).unwrap().expect("the submission").state
+}
+
+/// satisfies:
+/// `a-quarantined-test-runs-and-reports-and-fails-no-required-check@658bf90823a0`:
+/// with `passes_to_release = 3`, a quarantined test that passes three runs
+/// of main in a row is released at the third; its next failure fails its
+/// check, and the submission is blamed.
+#[test]
+fn a_quarantined_test_released_after_three_passing_runs_of_main_fails_its_check_again() {
+    let f = on_main("passes_to_release = 3\n");
+    for n in 1..=3 {
+        f.world.tests_next("a:test", &[refund_passed()]);
+        assert_eq!(land_on_main(&f, n), State::Landed, "run {n}");
+    }
+    let rows = f.quarantine.rows();
+    assert_eq!(
+        (rows[0].state, rows[0].passes),
+        (QuarantineState::Released, 3)
+    );
+    f.world.flaky("a:test", &[Outcome::Fail]);
+    f.world.tests_next("a:test", &[failing(&[REFUND])]);
+    assert_eq!(land_on_main(&f, 4), State::Failed);
+}
+
+/// satisfies:
+/// `a-quarantined-test-runs-and-reports-and-fails-no-required-check@658bf90823a0`:
+/// a run of main with a quarantined test asks the tests seam for the same
+/// targets, with no filter, as a run with an empty list does, and the list
+/// then holds the test's result in that run as passed, naming main and the
+/// combination.
+#[test]
+fn a_quarantined_test_keeps_running_and_its_result_is_kept() {
+    let asked = |f: &Fakes| -> Vec<(Vec<String>, sluice_seams::Settings)> {
+        f.world
+            .requests()
+            .into_iter()
+            .map(|r| (r.required, r.tests))
+            .collect()
+    };
+    let empty = on_main("");
+    empty.quarantine.set(Vec::new());
+    empty.world.tests_next("a:test", &[refund_passed()]);
+    assert_eq!(land_on_main(&empty, 1), State::Landed);
+
+    let f = on_main("");
+    f.world.tests_next("a:test", &[refund_passed()]);
+    assert_eq!(land_on_main(&f, 1), State::Landed);
+    assert_eq!(asked(&f), asked(&empty));
+    assert!(!asked(&f).is_empty());
+    let ran: Vec<(String, String, TestResult, bool)> = f
+        .quarantine
+        .added()
+        .into_iter()
+        .filter_map(|e| match e {
+            QuarantineEvent::Ran {
+                test,
+                branch,
+                combination,
+                result,
+                toward_release,
+                ..
+            } if test == REFUND => Some((branch, combination, result, toward_release)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ran.len(), 1, "{ran:?}");
+    let tested = f.world.started();
+    assert_eq!(ran[0].0, "main");
+    assert!(tested.iter().any(|r| r.as_str() == ran[0].1), "{tested:?}");
+    assert_eq!((ran[0].2, ran[0].3), (TestResult::Passed, true));
 }

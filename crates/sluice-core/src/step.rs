@@ -3205,12 +3205,87 @@ impl Sluice<'_> {
     /// its policy has no `[quarantine]` table, else the quarantined tests,
     /// or why the list could not be read, which lets each failure count.
     pub(crate) fn quarantine_list(&self, rules: &Rules) -> verdict::List {
+        self.read_list(rules).0
+    }
+
+    /// [`Sluice::quarantine_list`] with the list's rows it read, none where
+    /// it read none.
+    fn read_list(&self, rules: &Rules) -> (verdict::List, Vec<sluice_seams::QuarantineRow>) {
         if !rules.quarantine {
-            return verdict::List::Off;
+            return (verdict::List::Off, Vec::new());
         }
         match self.seams.quarantine.list() {
-            Ok(rows) => verdict::List::of(&rows),
-            Err(e) => verdict::List::Unread(format!("{e:#}")),
+            Ok(rows) => (verdict::List::of(&rows), rows),
+            Err(e) => (verdict::List::Unread(format!("{e:#}")), Vec::new()),
+        }
+    }
+
+    /// The list's gate: the `[quarantine]` table of the repository's
+    /// default branch at its current revision, as this host holds it; `None`
+    /// where the repository has no default branch, the branch or its policy
+    /// cannot be read, or the policy has no table, so a test found flaky
+    /// waits. With it, the default branch's name.
+    fn list_gate(&self) -> (Option<crate::policy::QuarantineGate>, Option<String>) {
+        let Some(default) = self.seams.quarantine.default_branch() else {
+            return (None, None);
+        };
+        let gate = self
+            .seams
+            .branch
+            .held(&default)
+            .ok()
+            .flatten()
+            .and_then(|rev| self.policy_at(&rev).ok().flatten())
+            .and_then(|p| p.quarantine);
+        (gate, Some(default))
+    }
+
+    /// The combination's one commit to the list after its verdict, on a
+    /// branch whose policy has a `[quarantine]` table, built through
+    /// [`crate::quarantine::events`] from the run's counted ran results and
+    /// the list's `rows` read before the verdict. A commit that fails is
+    /// said on the host's log, naming the store, and the round goes on: the
+    /// branch's records decide it, never the list.
+    fn commit_to_list(
+        &self,
+        branch: &str,
+        combination: &Rev,
+        rules: &Rules,
+        rows: &[sluice_seams::QuarantineRow],
+        ran: &[sluice_seams::TaskResult],
+        now: &str,
+    ) {
+        if !rules.quarantine {
+            return;
+        }
+        let (gate, default) = self.list_gate();
+        let repository = self.seams.quarantine.repository();
+        let drive = self.seams.quarantine.drive();
+        let approvers = |entry: &str| -> Result<Vec<String>> {
+            let drive = drive.as_ref().map_err(|e| anyhow::anyhow!("{e:#}"))?;
+            self.seams.approvals.approvers(drive, entry)
+        };
+        let commit = crate::quarantine::Commit {
+            repository: &repository,
+            branch,
+            combination: combination.as_str(),
+            default: default.as_deref() == Some(branch),
+            reads_list: true,
+            gate: gate.as_ref(),
+            rows,
+            ran,
+            now,
+        };
+        let events = crate::quarantine::events(&commit, &approvers);
+        if events.is_empty() {
+            return;
+        }
+        if let Err(e) = self.seams.quarantine.add(&events) {
+            self.seams.deliveries.say(&format!(
+                "the list of quarantined tests of {repository} took nothing of {branch}'s \
+                 combination {}: {e:#}",
+                combination.short()
+            ));
         }
     }
 
@@ -3394,7 +3469,7 @@ impl Sluice<'_> {
         // The repository's list, read once before the verdict, on a branch
         // whose policy has a `[quarantine]` table
         // (`a-quarantined-test-runs-and-reports-and-fails-no-required-check@658bf90823a0`).
-        let list = self.quarantine_list(rules);
+        let (list, rows) = self.read_list(rules);
         let mut v = verdict::read(
             &report,
             &results,
@@ -3426,6 +3501,20 @@ impl Sluice<'_> {
                 },
             );
         }
+        // The run's ran results the gate counts: those recorded under their
+        // keys by an executor, or a signer, the branch trusts.
+        let counted: Vec<sluice_seams::TaskResult> = report
+            .tasks
+            .iter()
+            .chain(&report.dependencies)
+            .filter(|t| matches!(t.source, Source::Ran { .. }))
+            .filter(|t| match &proven {
+                Some(p) => p.contains(&t.task),
+                None => rules.trusts_run(&report.executor.kind, report.executor.confined),
+            })
+            .cloned()
+            .collect();
+        self.commit_to_list(&line.branch, &c.revision, rules, &rows, &counted, now);
         // A check failed under a key the check profile refused says why, in
         // the profile's words, on the submission blamed for it.
         for f in &mut v.failed {
