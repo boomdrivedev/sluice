@@ -12543,6 +12543,90 @@ fn a_bolt_is_made_landed_on_and_deleted() {
     }
 }
 
+/// `sluice-takes-each-landing-into-each-branch-that-follows-its-base@19c074ecf19a`:
+/// a bolt made from `main` follows it, as its status gives; `main`, which
+/// sluice did not make, follows nothing; and once the policy at the bolt's
+/// revision gives `follow_base = false` for `bolt/*`, the bolt follows
+/// nothing either.
+#[test]
+fn a_branch_made_from_another_follows_it() {
+    let f = bolts(false);
+    let (code, out) = sluice(&f, &["branch", "create", "bolt/x", "--from", "main"]);
+    assert_eq!(code, 0, "{out}");
+    let (code, out) = sluice(&f, &["status", "bolt/x", "--json"]);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(json(&out)["follows"], "main", "{out}");
+    let (code, out) = sluice(&f, &["status", "main", "--json"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(json(&out).get("follows").is_none(), "{out}");
+
+    f.world.hand_commit(
+        "bolt/x",
+        &[(
+            ".config/sluice.toml",
+            Some(
+                "[branches.main]\nrequire = [\"#gate\"]\n\n\
+                 [branches.\"bolt/*\"]\nrequire = [\"#gate\"]\nfollow_base = false\n",
+            ),
+        )],
+    );
+    let (code, out) = sluice(&f, &["status", "bolt/x", "--json"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(json(&out).get("follows").is_none(), "{out}");
+}
+
+/// `sluice-takes-each-landing-into-each-branch-that-follows-its-base@19c074ecf19a`:
+/// `bolt/x`, made from `main`, lands a change to `src/lib.rs`, and a change
+/// to `src/lib.rs` that conflicts with it lands on `main`. The round of
+/// `bolt/x` finds its take of `main` in conflict: its status, with `--all`
+/// as for every submission out of the queue, gives the take as `conflict`
+/// naming `src/lib.rs`, as the branch's own work, with no delivery, and the
+/// inbox of `main`'s checkout hands over nothing of it.
+#[test]
+fn a_take_that_conflicts_is_its_branchs_own_work() {
+    let f = bolts(false);
+    let main = f.world.tip("main");
+    let (code, out) = sluice(&f, &["branch", "create", "bolt/x", "--from", "main"]);
+    assert_eq!(code, 0, "{out}");
+    let head = f.world.work(&main, &[("src/lib.rs", Some("bolt"))]);
+    f.world.session("unit/a", "agent-a", &head);
+    let (code, out) = sluice(&f, &["submit", "bolt/x", "--worktree", "unit/a"]);
+    assert_eq!(code, LANDED, "{out}");
+    let head = f.world.work(&main, &[("src/lib.rs", Some("main"))]);
+    f.world.session("unit/b", "agent-b", &head);
+    let (code, out) = sluice(&f, &["submit", "main", "--worktree", "unit/b"]);
+    assert_eq!(code, LANDED, "{out}");
+
+    let (code, out) = sluice(&f, &["step", "bolt/x"]);
+    assert_eq!(code, 0, "{out}");
+    let (code, out) = sluice(&f, &["status", "bolt/x", "--all", "--json"]);
+    assert_eq!(code, 0, "{out}");
+    let doc = json(&out);
+    let take = doc["submissions"]
+        .as_array()
+        .and_then(|subs| subs.iter().find(|s| s["from"]["head"] == "main"))
+        .unwrap_or_else(|| panic!("the take of main among bolt/x's submissions: {doc}"))
+        .clone();
+    assert_eq!(take["state"], "conflict", "{take}");
+    assert_eq!(take["from"]["worktree"], "main", "{take}");
+    assert_eq!(
+        take["conflict"]["paths"],
+        serde_json::json!(["src/lib.rs"]),
+        "{take}"
+    );
+    let id = take["id"].as_u64().unwrap().to_string();
+    let (code, out) = sluice(&f, &["status", &id, "--branch", "bolt/x", "--json"]);
+    assert_eq!(code, 0, "{out}");
+    let one = json(&out);
+    assert_eq!(one["state"], "conflict", "{one}");
+    assert!(one.get("delivery").is_none(), "{one}");
+
+    f.world.session("main", "main", &f.world.tip("main"));
+    let (code, out) = sluice(&f, &["inbox", "--worktree", "main", "--json"]);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(json(&out)["outcomes"], serde_json::json!([]), "{out}");
+}
+
 /// A bolt made here and deleted with nothing submitted to it here, as when
 /// every submission to it was made in another copy of the repository, so
 /// its records hold the revision it was made at alone: `sluice status`

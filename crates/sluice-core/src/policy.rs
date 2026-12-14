@@ -168,6 +168,11 @@ pub struct Rules {
     pub parallel: usize,
     /// Deepest first, or every candidate.
     pub batch: bool,
+    /// `follow_base`: whether a branch sluice made from another follows
+    /// it, each landing there taken into it; `true` where the table gives
+    /// none
+    /// (`sluice-takes-each-landing-into-each-branch-that-follows-its-base@19c074ecf19a`).
+    pub follow_base: bool,
     pub flaky: Flaky,
     /// How long one candidate's checks may run.
     pub timeout: Option<Duration>,
@@ -326,6 +331,7 @@ impl Default for Rules {
             approvals: 1,
             parallel: 4,
             batch: false,
+            follow_base: true,
             flaky: Flaky::Fail,
             timeout: Some(Duration::from_secs(3600)),
             hold: None,
@@ -419,6 +425,7 @@ struct RulesForm {
     approvals: Option<i64>,
     parallel: Option<i64>,
     batch: Option<bool>,
+    follow_base: Option<bool>,
     flaky: Option<String>,
     timeout: Option<String>,
     hold: Option<String>,
@@ -796,6 +803,7 @@ impl Policy {
                     approvals,
                     parallel,
                     batch: r.batch.unwrap_or(d.batch),
+                    follow_base: r.follow_base.unwrap_or(d.follow_base),
                     flaky,
                     timeout,
                     hold,
@@ -1343,6 +1351,34 @@ hold = "5m"
             };
             assert!(refused.contains(key), "{key}: {refused}");
         }
+    }
+
+    /// `sluice-takes-each-landing-into-each-branch-that-follows-its-base@19c074ecf19a`:
+    /// a branch's table reads `follow_base`, and one that gives none
+    /// follows its base.
+    #[test]
+    fn follow_base_is_read_and_is_true_by_default() {
+        let p = Policy::parse(
+            "[branches.main]\n\n[branches.\"bolt/*\"]\nfollow_base = false\n\n\
+             [branches.\"unit/*\"]\n",
+        )
+        .unwrap();
+        assert!(!p.rules_for("bolt/x").unwrap().unwrap().follow_base);
+        assert!(p.rules_for("unit/x").unwrap().unwrap().follow_base);
+        assert!(p.rules_for("main").unwrap().unwrap().follow_base);
+    }
+
+    /// A `follow_base` that is not a boolean is refused as any key of a
+    /// wrong type is, naming the key and its line.
+    #[test]
+    fn a_follow_base_that_is_no_boolean_is_refused() {
+        let text = "[branches.main]\n\n[branches.\"bolt/*\"]\nfollow_base = \"no\"\n";
+        let refused = match Policy::parse(text) {
+            Ok(_) => panic!("a follow_base of \"no\" was read"),
+            Err(e) => format!("{e:#}"),
+        };
+        assert!(refused.contains("follow_base"), "{refused}");
+        assert!(refused.contains("line 4"), "{refused}");
     }
 
     #[test]

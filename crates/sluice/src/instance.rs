@@ -130,11 +130,12 @@
 //! `[clones] root` names the folder of the host's one clone of each
 //! repository, read as flume host reads its `[host] clones`, and
 //! `[clones] refresh` turns on the refresh of each clone under it, once in
-//! each `refresh_interval`; `[conflicts] early_check` turns on the early
-//! check of each held worktree with work against its branch, once in each
-//! `early_check_interval`. Both are off where unset, and each interval is
-//! five minutes where unset and a minute at least
-//! (`sluice-host-alone-fetches-and-only-when-an-act-asks@8b34f363a28c`,
+//! each `refresh_interval`, and is off where unset. The early check of
+//! each held worktree with work against its branch, once in each
+//! `[conflicts] early_check_interval`, is on where `early_check` is unset
+//! or `true`, and off only where it is `false`. Each interval is five
+//! minutes where unset and a minute at least
+//! (`sluice-host-alone-fetches-and-only-when-an-act-asks@bc314639bc63`,
 //! items 1 and 5): [`Clones`], [`Instance::early_check`].
 //!
 //! Branch protection's hook reads only `[forge]`, how sluice reaches a
@@ -188,9 +189,11 @@ pub struct Instance {
     pub managed: bool,
     /// The root of the host's clones and their refresh, `[clones]`.
     pub clones: Clones,
-    /// The early check's interval where `[conflicts] early_check` is on;
-    /// none where it is off, so no caller reads the switch apart from its
-    /// interval.
+    /// The early check's interval where `[conflicts] early_check` is on,
+    /// which it is where unset or `true`; none only where it is `false`,
+    /// so no caller reads the switch apart from its interval
+    /// (`sluice-host-alone-fetches-and-only-when-an-act-asks@bc314639bc63`,
+    /// item 5).
     pub early_check: Option<Duration>,
 }
 
@@ -635,6 +638,7 @@ impl Instance {
         let clones = clones(form.clones, home)?;
         let early_check = switched(
             form.conflicts.early_check,
+            true,
             form.conflicts.early_check_interval,
             "[conflicts] early_check_interval",
         )?;
@@ -756,6 +760,7 @@ fn clones(form: ClonesForm, home: Option<&Path>) -> Result<Clones> {
     let root = form.root.map(|r| clone_root(r, home)).transpose()?;
     let refresh = switched(
         form.refresh,
+        false,
         form.refresh_interval,
         "[clones] refresh_interval",
     )?;
@@ -790,11 +795,16 @@ fn clone_root(value: toml::Value, home: Option<&Path>) -> Result<PathBuf> {
     }
 }
 
-/// The interval of a schedule the host turns on: `Some` only where `on`
-/// is `true`, [`INTERVAL`] where `interval` is unset. An interval that is
-/// no duration, or is under [`LEAST_INTERVAL`], is refused naming `key`
-/// and `1m`, whether or not the switch is on.
-fn switched(on: Option<bool>, interval: Option<String>, key: &str) -> Result<Option<Duration>> {
+/// The interval of a schedule: `Some` where `on` is `true`, or is unset
+/// and the switch's `default` is on, [`INTERVAL`] where `interval` is
+/// unset. An interval that is no duration, or is under [`LEAST_INTERVAL`],
+/// is refused naming `key` and `1m`, whether or not the switch is on.
+fn switched(
+    on: Option<bool>,
+    default: bool,
+    interval: Option<String>,
+    key: &str,
+) -> Result<Option<Duration>> {
     let interval = match interval {
         None => INTERVAL,
         Some(text) => {
@@ -807,7 +817,7 @@ fn switched(on: Option<bool>, interval: Option<String>, key: &str) -> Result<Opt
             d
         }
     };
-    Ok((on == Some(true)).then_some(interval))
+    Ok(on.unwrap_or(default).then_some(interval))
 }
 
 /// `[deliveries] expire_after`, a duration as sluice's settings write
@@ -2371,8 +2381,9 @@ mod tests {
     }
 
     /// `[clones] refresh = true` with no root is refused naming both keys;
-    /// each switch gives its interval only where it is on, five minutes
-    /// where unset; and a change of either table is named as its own.
+    /// the refresh gives its interval only where it is on, five minutes
+    /// where unset; a change of `[clones]` is named as its own; and a
+    /// field either table does not know is refused.
     #[test]
     fn a_refresh_with_no_root_is_refused() {
         let read = |text: &str| at_home(text, "/h");
@@ -2396,61 +2407,76 @@ mod tests {
             read("[clones]\nrefresh = false\n").unwrap().clones,
             Clones::default()
         );
-        assert_eq!(read("").unwrap().early_check, None);
-        assert_eq!(
-            read("[conflicts]\nearly_check = false\nearly_check_interval = \"2m\"\n")
-                .unwrap()
-                .early_check,
-            None
-        );
-        let checked = read("[conflicts]\nearly_check = true\n").unwrap();
-        assert_eq!(checked.early_check, Some(INTERVAL));
-        assert_eq!(
-            read("[conflicts]\nearly_check = true\nearly_check_interval = \"15m\"\n")
-                .unwrap()
-                .early_check,
-            Some(Duration::from_secs(900))
-        );
         let none = read("").unwrap();
         assert_eq!(none.changed_tables(&on), ["[clones]"]);
-        assert_eq!(none.changed_tables(&checked), ["[conflicts]"]);
         for unknown in ["[clones]\nlater = 1\n", "[conflicts]\nlater = 1\n"] {
             let e = format!("{:#}", read(unknown).unwrap_err());
             assert!(e.contains("later"), "{unknown}: {e}");
         }
     }
 
+    /// The early check is on where `[conflicts] early_check` is unset, at
+    /// five minutes or at the interval the host gives, and off only where
+    /// it is `false`, whatever the interval; so a file with no `[conflicts]`
+    /// and one with `early_check = true` read alike, and one with `false`
+    /// differs in `[conflicts]`
+    /// (`sluice-host-alone-fetches-and-only-when-an-act-asks@bc314639bc63`,
+    /// item 5).
+    #[test]
+    fn the_early_check_is_on_where_unset() {
+        let read = |text: &str| at_home(text, "/h").unwrap();
+        let none = read("");
+        assert_eq!(none.early_check, Some(INTERVAL));
+        assert_eq!(read("[conflicts]\n").early_check, Some(INTERVAL));
+        assert_eq!(
+            read("[conflicts]\nearly_check_interval = \"15m\"\n").early_check,
+            Some(Duration::from_secs(900))
+        );
+        let on = read("[conflicts]\nearly_check = true\n");
+        assert_eq!(on.early_check, Some(INTERVAL));
+        let off = read("[conflicts]\nearly_check = false\n");
+        assert_eq!(off.early_check, None);
+        for interval in ["1m", "5m", "2h"] {
+            let text =
+                format!("[conflicts]\nearly_check = false\nearly_check_interval = {interval:?}\n");
+            assert_eq!(read(&text).early_check, None, "{text}");
+        }
+        assert_eq!(none.changed_tables(&off), ["[conflicts]"]);
+        assert!(none.changed_tables(&on).is_empty());
+    }
+
     /// An interval under a minute, or one that is no duration, is refused
     /// naming its key and `1m`, for the refresh and the early check alike,
-    /// whether or not its switch is on; a minute is taken
+    /// with its switch unset, on or off; a minute is taken
     /// (`the-refresh-and-the-early-checks-intervals-are-a-minute-at-least`).
     #[test]
     fn an_interval_under_a_minute_is_refused() {
         let read = |text: &str| at_home(text, "/h");
-        for (table, key, switch) in [
+        for (table, key, on, switches) in [
             (
                 "clones",
                 "refresh_interval",
-                "root = \"/r\"\nrefresh = true",
+                "root = \"/r\"\nrefresh = true\n",
+                ["", "root = \"/r\"\nrefresh = true\n", "refresh = false\n"],
             ),
-            ("conflicts", "early_check_interval", "early_check = true"),
+            (
+                "conflicts",
+                "early_check_interval",
+                "",
+                ["", "early_check = true\n", "early_check = false\n"],
+            ),
         ] {
-            for (written, on) in [("30s", true), ("59s", false), ("soon", true), ("0s", true)] {
-                let text = format!(
-                    "[{table}]\n{}{key} = {written:?}\n",
-                    if on {
-                        format!("{switch}\n")
-                    } else {
-                        String::new()
-                    }
-                );
-                let e = format!("{:#}", read(&text).unwrap_err());
-                assert!(
-                    e.contains(&format!("[{table}] {key}")) && e.contains("1m"),
-                    "{text}: {e}"
-                );
+            for switch in switches {
+                for written in ["30s", "59s", "soon", "0s"] {
+                    let text = format!("[{table}]\n{switch}{key} = {written:?}\n");
+                    let e = format!("{:#}", read(&text).unwrap_err());
+                    assert!(
+                        e.contains(&format!("[{table}] {key}")) && e.contains("1m"),
+                        "{text}: {e}"
+                    );
+                }
             }
-            let text = format!("[{table}]\n{switch}\n{key} = \"1m\"\n");
+            let text = format!("[{table}]\n{on}{key} = \"1m\"\n");
             let read = read(&text).unwrap();
             let interval = match table {
                 "clones" => read.clones.refresh,

@@ -327,9 +327,14 @@ ruleset with the button left on.
 | runs no standing host takes, a burst or a system none runs (`[pools]`) | a pool on GitHub Actions, set up by `sluice init actions`; or a CodeBuild fleet in the project's own AWS account, set up by `sluice init codebuild`, which takes the runs of a branch whose `trust` names its signer beside the signer the hosts that may run its queue sign as: that signer's `systems` name their system where agents run their checks on them, and are `systems = []` only for hosts that run the queue alone, which leaves the fleet every run | [running checks on a pool](https://agentplot.github.io/sluice/guides/pools/) |
 
 The rules per branch (`require`, `parallel`, `batch`, `hold`, `flaky`,
-`timeout`, `release_retries`, `trust`) and `[landing] subject` are in the
+`timeout`, `release_retries`, `follow_base`, `trust`) and `[landing]
+subject` are in the
 [configuration reference](https://agentplot.github.io/sluice/reference/configuration/#branchespattern-rules-per-target-branch).
-Leave `flaky = "fail"`.
+Leave `flaky = "fail"`. Leave `follow_base` unset, so each branch made
+with `sluice branch create` takes in every landing on the branch it was
+made from; set `follow_base = false` only on a branch that must stay at
+the revision it was made at, and only once every host runs a sluice
+that reads the key.
 
 ### Parallel, batch and the host's bound
 

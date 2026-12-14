@@ -201,7 +201,10 @@ in
       "\"5m\""
       "\"1m\""
     ]
-    ++ describesIn "conflicts" "early_check" [ "false" ]
+    ++ describesIn "conflicts" "early_check" [
+      "true"
+      "false"
+    ]
     ++ describesIn "conflicts" "early_check_interval" [
       "\"5m\""
       "\"1m\""

@@ -490,6 +490,10 @@ pub struct Status {
     pub awaiting_approval: Vec<AwaitingApproval>,
     /// The words of a read of the approvals that failed.
     pub approvals_unread: Option<String>,
+    /// The base the branch follows, each landing there taken into it; `None`
+    /// for a branch that follows none, and one that is gone
+    /// (`sluice-takes-each-landing-into-each-branch-that-follows-its-base@19c074ecf19a`).
+    pub follows: Option<String>,
 }
 
 /// A submission that waits for an approval of its head
@@ -1694,7 +1698,8 @@ impl Sluice<'_> {
     }
 
     /// Whether `branch`'s records hold a submission not out, a combination
-    /// under test, or a checkout to release, the question `sluice run` asks
+    /// under test, a checkout to release, or a take owed to a branch that
+    /// follows it, the question `sluice run` asks
     /// of each branch on every pass, read from the records alone: no
     /// revision of the branch and no policy, so a branch with nothing in
     /// play costs its pass the records' read. A run goes on after its queue
@@ -1702,6 +1707,12 @@ impl Sluice<'_> {
     /// next pass.
     pub fn in_play(&self, branch: &str) -> Result<bool> {
         let line = Line::load(branch, self.seams.state.read_held(branch)?)?;
+        // A take a landing here still owes a branch that follows this one
+        // is written by the branch's next round
+        // (`sluice-takes-each-landing-into-each-branch-that-follows-its-base@19c074ecf19a`).
+        if !line.doc.owed_takes.is_empty() {
+            return Ok(true);
+        }
         // A landing the forge refused holds the branch: nothing of it
         // is in play but its places to release, and its rounds, which
         // push it again, come at the pace of a branch with nothing in
@@ -1849,7 +1860,12 @@ impl Sluice<'_> {
         let held: BTreeSet<u64> = awaiting.keys().copied().collect();
         let chain = line.order(at.as_ref(), true, &held).chain;
         let home = crate::overview::HomeView::of(&line);
+        let follows = match gone {
+            true => None,
+            false => crate::takes::followed(&line.doc, rules.as_ref()),
+        };
         Ok(Status {
+            follows,
             awaiting_approval,
             approvals_unread,
             home,
@@ -2303,6 +2319,16 @@ mod tests {
 
         fn merges(&self, _: &Rev, _: &Rev) -> Result<sluice_seams::Merges> {
             unreachable!("a submit merges nothing")
+        }
+
+        fn contesting(
+            &self,
+            _: &Rev,
+            _: &Rev,
+            _: &[String],
+            _: usize,
+        ) -> Result<(Vec<sluice_seams::ContestingCommit>, usize)> {
+            unreachable!("a submit lists no commit")
         }
 
         fn commit(&self, _: &str, _: &LandingCommit) -> Result<Rev> {

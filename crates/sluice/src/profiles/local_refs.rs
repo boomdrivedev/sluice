@@ -23,7 +23,7 @@ use gix::refs::file::transaction::prepare::ReferenceOutOfDate;
 use gix::refs::transaction::{Change, LogChange, PreviousValue, RefEdit, RefLog};
 use gix::refs::Target;
 use gix::ObjectId;
-use sluice_seams::{Branch, Formed, HostCopy, LandingCommit, Merges, Moved, Rev};
+use sluice_seams::{Branch, ContestingCommit, Formed, HostCopy, LandingCommit, Merges, Moved, Rev};
 
 use crate::identity::Author;
 
@@ -845,6 +845,56 @@ impl Branch for LocalRefs {
         })
     }
 
+    /// `git log --format=%H%x00%s <onto> ^<head> -- <paths>`, run as
+    /// [`Branch::merges`] runs git, its paths read literally: git's own
+    /// history simplification passes over a landing that only brought a
+    /// contested change in, and names the commit that made it.
+    fn contesting(
+        &self,
+        onto: &Rev,
+        head: &Rev,
+        paths: &[String],
+        most: usize,
+    ) -> Result<(Vec<ContestingCommit>, usize)> {
+        if paths.is_empty() {
+            return Ok((Vec::new(), 0));
+        }
+        let (onto_id, head_id) = (self.id(onto)?.to_string(), self.id(head)?.to_string());
+        let lacked = format!("^{head_id}");
+        let mut args = vec![
+            "--literal-pathspecs",
+            "log",
+            "--format=%H%x00%s",
+            onto_id.as_str(),
+            lacked.as_str(),
+            "--",
+        ];
+        args.extend(paths.iter().map(String::as_str));
+        let out = self.git(&args)?;
+        if !out.status.success() {
+            bail!(
+                "git log {onto} ^{head} exited {:?}: {}",
+                out.status.code(),
+                String::from_utf8_lossy(&out.stderr).trim()
+            );
+        }
+        let listed = String::from_utf8_lossy(&out.stdout);
+        let mut commits = Vec::new();
+        let mut more = 0;
+        for line in listed.lines().filter(|l| !l.is_empty()) {
+            if commits.len() == most {
+                more += 1;
+                continue;
+            }
+            let (revision, subject) = line.split_once('\0').unwrap_or((line, ""));
+            commits.push(ContestingCommit {
+                revision: Rev::new(revision.to_string()),
+                subject: subject.to_string(),
+            });
+        }
+        Ok((commits, more))
+    }
+
     /// The landing written as [`Author::sluice`]: a branch in the host's
     /// own refs is pushed as no identity.
     fn commit(&self, _: &str, commit: &LandingCommit) -> Result<Rev> {
@@ -1504,6 +1554,67 @@ mod tests {
         }
         all.sort();
         all
+    }
+
+    /// `contesting` runs `git log` over the repository's own commits as
+    /// `merges` runs git, its paths read literally: of three commits on
+    /// `main` past the head, two that change `src/lib.rs` and one that
+    /// changes only `README.md`, git lists the two, newest first, and at
+    /// most one the newer is named and the other counted. The child call
+    /// is scripted as git answers it, as a unit test starts no process; the
+    /// end-to-end set's `a_subscription_is_sent_each_places_new_finding`
+    /// runs it.
+    #[test]
+    fn contesting_names_the_commits_that_change_the_paths() {
+        crate::in_kit(|kit, _| {
+            let repo = ScratchRepo::new(kit.state(), "contesting");
+            fn files<'a>(lib: &'a str, readme: &'a str) -> [(&'a str, &'a str); 2] {
+                [("src/lib.rs", lib), ("README.md", readme)]
+            }
+            let root = repo.commit(&[], &files("1\n", "a\n"));
+            let head = repo.commit(&[&root], &files("2\n", "a\n"));
+            let first = repo.commit(&[&root], &files("3\n", "a\n"));
+            let readme = repo.commit(&[&first], &files("3\n", "b\n"));
+            let second = repo.commit(&[&readme], &files("4\n", "b\n"));
+            repo.set_ref("refs/heads/main", &second);
+            let r = LocalRefs::open(repo.path())
+                .unwrap()
+                .running(crate::kit_programs(&kit));
+            let git_dir = repo.git_dir().display().to_string();
+            let lacked = format!("^{head}");
+            kit.scripted().script(
+                "git",
+                &[
+                    "--git-dir",
+                    &git_dir,
+                    "--literal-pathspecs",
+                    "log",
+                    "--format=%H%x00%s",
+                    second.as_str(),
+                    &lacked,
+                    "--",
+                    "src/lib.rs",
+                ],
+                weir_resident::kit::Answer::code(0)
+                    .stdout(format!("{second}\0scratch\n{first}\0scratch\n")),
+            );
+            let paths = ["src/lib.rs".to_string()];
+            assert_eq!(
+                r.contesting(&second, &head, &paths, 1).unwrap(),
+                (
+                    vec![sluice_seams::ContestingCommit {
+                        revision: second.clone(),
+                        subject: "scratch".into(),
+                    }],
+                    1
+                )
+            );
+            assert_eq!(
+                r.contesting(&second, &head, &[], 1).unwrap(),
+                (Vec::new(), 0),
+                "no path, no call"
+            );
+        })
     }
 
     /// conflict-check's "The check merges the head onto the branch as

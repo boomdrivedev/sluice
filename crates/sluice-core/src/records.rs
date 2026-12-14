@@ -1255,6 +1255,19 @@ pub struct BranchDoc {
     /// it at. `None` in records written before it, until a round takes it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub landed: Option<Rev>,
+    /// The branch sluice made it from, which it follows unless its table
+    /// gives `follow_base = false`; `None` for a branch sluice did not
+    /// make, and in records written before it
+    /// (`sluice-takes-each-landing-into-each-branch-that-follows-its-base@19c074ecf19a`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub made_from: Option<String>,
+    /// Each take a landing on this branch owes a branch that follows it,
+    /// written in the write that records the landing and taken out once
+    /// the take is in that branch's records, so a round that stops between
+    /// the two loses none
+    /// (`sluice-takes-each-landing-into-each-branch-that-follows-its-base@19c074ecf19a`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub owed_takes: Vec<OwedTake>,
     /// The branch was last read at a revision lacking `landed`, and nothing
     /// is formed or landed on it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1294,6 +1307,14 @@ pub struct BranchDoc {
     /// (`a-lead-keeps-a-branch-only-by-writing-its-records`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kept: Option<String>,
+}
+
+/// A take a landing owes a branch that follows the branch it landed on:
+/// the branch, and the revision the landing made, the take's head.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OwedTake {
+    pub branch: String,
+    pub head: Rev,
 }
 
 /// A cause of passes `host`'s runs kept no proof of, in the check profile's
@@ -1401,6 +1422,8 @@ impl BranchDoc {
             outbox: Vec::new(),
             lead: None,
             landed: None,
+            made_from: None,
+            owed_takes: Vec::new(),
             held: None,
             key_held: None,
             copies: BTreeMap::new(),

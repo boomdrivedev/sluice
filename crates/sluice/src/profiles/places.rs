@@ -2327,6 +2327,8 @@ mod tests {
                     true => Vec::new(),
                     false => vec!["src/lib.rs".into()],
                 },
+                commits: Vec::new(),
+                more_commits: 0,
             };
             let kept = || places.session_places().unwrap()[0].base_check.clone();
             assert_eq!(kept(), None);

@@ -139,7 +139,9 @@ impl Sluice<'_> {
     /// Make `branch` at `from`'s current revision, when the policy there
     /// gives it a gate and its records hold nothing still queued
     /// (`sluice-makes-a-branch-only-from-a-branch-it-lands-on`); that
-    /// revision is the one its reads must contain.
+    /// revision is the one its reads must contain, and `from` the branch it
+    /// was made from, which it follows
+    /// (`sluice-takes-each-landing-into-each-branch-that-follows-its-base@19c074ecf19a`).
     pub fn make_branch(&self, branch: &str, from: &str) -> Result<Result<Rev, MakeRefusal>> {
         let Some(_lock) = self.seams.state.lock(branch)? else {
             return Ok(Err(MakeRefusal::Busy));
@@ -170,6 +172,7 @@ impl Sluice<'_> {
                 // had landed.
                 self.update(branch, |l| {
                     l.doc.landed = Some(at.clone());
+                    l.doc.made_from = Some(from.to_string());
                     l.doc.held = None;
                     Ok(())
                 })?;
@@ -233,5 +236,59 @@ impl Sluice<'_> {
             .filter(|s| !s.state.is_out())
             .map(|s| s.id)
             .collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use chrono::{DateTime, TimeZone, Utc};
+    use sluice_fakes::Fakes;
+
+    use crate::policy::POLICY_PATH;
+    use crate::{Clock, Seams, Sluice};
+
+    struct Noon;
+
+    impl Clock for Noon {
+        fn now(&self) -> DateTime<Utc> {
+            Utc.with_ymd_and_hms(2026, 12, 14, 12, 0, 0).unwrap()
+        }
+    }
+
+    /// A sluice of this crate over the fakes.
+    fn sluice(f: &Fakes) -> Sluice<'_> {
+        let seams = Seams {
+            checkout: &f.checkout,
+            tests: &f.tests,
+            branch: &f.branch,
+            driver: &f.driver,
+            state: &f.state,
+            deliveries: &f.deliveries,
+            approvals: &f.approvals,
+        };
+        Sluice::new(seams, &Noon)
+    }
+
+    /// A policy giving `main`, `release` and every bolt a gate.
+    const POLICY: &str = "[branches.main]\n\n[branches.release]\n\n[branches.\"bolt/*\"]\n";
+
+    /// `sluice-takes-each-landing-into-each-branch-that-follows-its-base@19c074ecf19a`:
+    /// a branch's records name the branch it was made from, in the write
+    /// that sets the revision it stands on; removed and made again from
+    /// another, they name that one.
+    #[test]
+    fn a_branch_made_from_another_records_it() {
+        let f = Fakes::new();
+        let main = f.world.init("main", &[(POLICY_PATH, POLICY)]);
+        f.world.set_branch("release", &main);
+        let s = sluice(&f);
+        assert_eq!(s.make_branch("bolt/x", "main").unwrap(), Ok(main.clone()));
+        let doc = s.read_line("bolt/x").unwrap().doc;
+        assert_eq!(doc.made_from.as_deref(), Some("main"));
+        assert_eq!(doc.landed.as_ref(), Some(&main));
+        assert_eq!(s.remove_branch("bolt/x", "main").unwrap(), Ok(main.clone()));
+        assert_eq!(s.make_branch("bolt/x", "release").unwrap(), Ok(main));
+        let doc = s.read_line("bolt/x").unwrap().doc;
+        assert_eq!(doc.made_from.as_deref(), Some("release"));
     }
 }
