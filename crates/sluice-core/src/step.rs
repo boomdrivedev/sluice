@@ -6825,6 +6825,7 @@ mod tests {
             signer: Some(signer.into()),
             took_ms: None,
             attempts: None,
+            tests: None,
         };
         let results = vec![
             line("a:test", Outcome::Pass, "box"),
@@ -6963,6 +6964,7 @@ mod tests {
             signer: Some("sessions".into()),
             took_ms: None,
             attempts: None,
+            tests: None,
         };
         // The run's replay, signed on the host's system.
         let replay = line(ResultKind::Replayed, "combination", home);
