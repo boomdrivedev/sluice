@@ -11,8 +11,12 @@
 //! until its release. At each interval, one repository of the host's index
 //! after another, the check takes each place whose worktree exists and
 //! whose head, read from the worktree's `HEAD` with no process, the branch's
-//! revision as the host's copy holds it does not contain. Every other place
-//! keeps no finding.
+//! revision as the host's copy holds it does not contain. It passes over a
+//! place whose head is the revision of a branch that follows a base, as the
+//! host's copy holds it ([`sluice_core::Sluice::follows`]), since sluice's
+//! take into that branch checks it
+//! (`sluice-takes-each-landing-into-each-branch-that-follows-its-base@19c074ecf19a`).
+//! Every other place keeps no finding.
 //!
 //! Where a repository has such a place, the check asks each branch's
 //! remote once, by the ask a round makes, unless an act's answered fetch
@@ -32,7 +36,7 @@
 //! interval's start; a change of `[conflicts]` taken up starts the next
 //! interval from the change. With the check off, no timer runs.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -238,8 +242,9 @@ fn check(
     };
     let places = seams.checkout.session_places()?;
     let mut work = Vec::new();
+    let mut following = None;
     for place in &places {
-        match with_work(&*held, place)? {
+        match with_work(&*held, place, &mut following)? {
             Some(head) => work.push((place, head)),
             None => keep(place, None)?,
         }
@@ -286,9 +291,16 @@ fn check(
 }
 
 /// The head of `place`'s worktree where it has work: the worktree exists,
-/// and its head is not in its branch's revision as the host's copy holds
-/// it; none otherwise.
-fn with_work(held: &dyn Held, place: &sluice_seams::SessionPlace) -> Result<Option<Rev>> {
+/// its head is not in its branch's revision as the host's copy holds it,
+/// and it is not the revision of a branch that follows a base; none
+/// otherwise. The revisions of the following branches are read into
+/// `following` at the first place that needs them, once for the
+/// repository's check.
+fn with_work(
+    held: &dyn Held,
+    place: &sluice_seams::SessionPlace,
+    following: &mut Option<BTreeSet<Rev>>,
+) -> Result<Option<Rev>> {
     if place.gone {
         return Ok(None);
     }
@@ -296,11 +308,33 @@ fn with_work(held: &dyn Held, place: &sluice_seams::SessionPlace) -> Result<Opti
         return Ok(None);
     };
     let branch = held.seams().branch;
-    Ok(match branch.held(&place.branch)? {
-        Some(tip) if branch.contains(&tip, &head)? => None,
-        Some(_) => Some(head),
-        None => None,
-    })
+    match branch.held(&place.branch)? {
+        Some(tip) if !branch.contains(&tip, &head)? => {}
+        _ => return Ok(None),
+    }
+    let following = match following {
+        Some(f) => f,
+        None => following.insert(following_heads(held)?),
+    };
+    Ok((!following.contains(&head)).then_some(head))
+}
+
+/// The revision of each branch with records that follows a base, as the
+/// host's copy holds it, read with no remote asked. A branch whose records
+/// or policy cannot be read is left out, so a place at its head is checked.
+fn following_heads(held: &dyn Held) -> Result<BTreeSet<Rev>> {
+    let seams = held.seams();
+    let branches = seams.state.branches()?;
+    let s = sluice_core::Sluice::new(held.seams(), &sluice_core::SystemClock);
+    let mut heads = BTreeSet::new();
+    for b in branches {
+        if let Ok(Some(_)) = s.follows(&b) {
+            if let Some(at) = seams.branch.held(&b)? {
+                heads.insert(at);
+            }
+        }
+    }
+    Ok(heads)
 }
 
 /// The check's ask of `branch`'s remote, the ask a round makes; none for a
@@ -434,6 +468,61 @@ mod tests {
         );
         f.world.on_remote("main");
         (f, tip)
+    }
+
+    /// A policy giving `main` and every bolt a gate.
+    const BOLTS: &str = "[branches.main]\nrequire = [\"#gate\"]\n\n\
+                         [branches.\"bolt/*\"]\nrequire = [\"#gate\"]\n";
+
+    /// A repository whose `main`, kept on its remote, holds `src/lib.rs`
+    /// under [`BOLTS`], and `bolt/x`, in this host's own refs, made from
+    /// `main` and landed on once by a change of `x`, and of the policy to
+    /// `policy` where one is given: its fakes and `bolt/x`'s revision.
+    async fn with_bolt(kit: &weir_resident::kit::Kit, policy: Option<&str>) -> (Arc<Fakes>, Rev) {
+        let f = Arc::new(Fakes::new());
+        let tip = f.world.init(
+            "main",
+            &[
+                (sluice_core::policy::POLICY_PATH, BOLTS),
+                ("src/lib.rs", "1\n"),
+            ],
+        );
+        f.world.on_remote("main");
+        f.world.task("app:test", "");
+        let f2 = f.clone();
+        let policy = policy.map(str::to_string);
+        let bolt = kit
+            .tasks()
+            .core(move || {
+                let s = Sluice::new(f2.seams(), &f2.clock);
+                assert_eq!(s.make_branch("bolt/x", "main").unwrap(), Ok(tip.clone()));
+                let mut changes = vec![("x", Some("1\n"))];
+                if let Some(policy) = &policy {
+                    changes.push((sluice_core::policy::POLICY_PATH, Some(policy.as_str())));
+                }
+                let head = f2.world.work(&tip, &changes);
+                f2.world.session("unit/x/landing", "agent", &head);
+                let asked = SubmitRequest {
+                    head: SubmitHead::Worktree("unit/x/landing".into()),
+                    branch: "bolt/x".into(),
+                    after: Vec::new(),
+                    priority: 0,
+                    subject: None,
+                    trace: None,
+                    drive: None,
+                };
+                let id = s.submit(&asked).unwrap().unwrap().id;
+                for _ in 0..10 {
+                    s.step("bolt/x").unwrap();
+                    let state = s.state_on("bolt/x", id).unwrap().unwrap().state;
+                    if state == sluice_core::records::State::Landed {
+                        return f2.world.tip("bolt/x");
+                    }
+                }
+                panic!("#{id} did not land on bolt/x in ten rounds");
+            })
+            .await;
+        (f, bolt)
     }
 
     /// The worktree `name` at `head`, held by `sluice exec main`.
@@ -580,6 +669,83 @@ mod tests {
                 third_fetched,
                 "no worktree with work"
             );
+        });
+    }
+
+    /// conflict-check's "A bolt's base place", and reader-tick's "A
+    /// worktree at a following branch's head alone": a worktree held by
+    /// `sluice exec main` at the revision of `bolt/x`, which follows `main`
+    /// and holds a landing `main` lacks, loses the finding kept before, and
+    /// `main`'s remote is asked nothing.
+    #[test]
+    fn a_worktree_at_a_following_branchs_head_is_passed_over() {
+        weir_resident::kit::run(crate::kit_setup(), |kit| async move {
+            let (f, bolt) = with_bolt(&kit, None).await;
+            held(&f, "unit/b", &bolt);
+            let stale = BaseCheck {
+                at: "2026-12-12T08:00:00Z".into(),
+                branch: "main".into(),
+                onto: f.world.tip("main"),
+                head: bolt.clone(),
+                merges: true,
+                paths: Vec::new(),
+            };
+            f.checkout.checked("session/unit/b", Some(&stale)).unwrap();
+            let fetched = f.world.fetches();
+            start(
+                &kit,
+                &settings(Some(5 * MINUTE)),
+                &[("/host/a.git", &f)],
+                None,
+            );
+            runs_for(MINUTE).await;
+            assert_eq!(base_check(&f, "unit/b"), None, "the finding kept");
+            assert_eq!(f.world.fetches(), fetched, "main's remote asked");
+        });
+    }
+
+    /// conflict-check's "Work past the following branch's head": once the
+    /// worktree at `bolt/x`'s revision commits on top of it, the next
+    /// interval checks it against `main`.
+    #[test]
+    fn a_worktree_past_a_following_branchs_head_is_checked() {
+        weir_resident::kit::run(crate::kit_setup(), |kit| async move {
+            let (f, bolt) = with_bolt(&kit, None).await;
+            held(&f, "unit/b", &bolt);
+            start(
+                &kit,
+                &settings(Some(5 * MINUTE)),
+                &[("/host/a.git", &f)],
+                None,
+            );
+            runs_for(MINUTE).await;
+            assert_eq!(base_check(&f, "unit/b"), None, "at bolt/x's head");
+            let past = f.world.work(&bolt, &[("src/lib.rs", Some("2\n"))]);
+            f.world.session("unit/b", "agent", &past);
+            runs_for(5 * MINUTE).await;
+            let found = base_check(&f, "unit/b").expect("b's finding");
+            assert_eq!((found.branch.as_str(), &found.head), ("main", &past));
+        });
+    }
+
+    /// conflict-check's "A branch that follows no base": where the policy
+    /// at `bolt/x`'s revision gives its bolts `follow_base = false`, a
+    /// worktree at its revision is checked against `main`.
+    #[test]
+    fn a_worktree_at_a_branch_that_follows_no_base_is_checked() {
+        weir_resident::kit::run(crate::kit_setup(), |kit| async move {
+            let unfollowing = format!("{BOLTS}follow_base = false\n");
+            let (f, bolt) = with_bolt(&kit, Some(&unfollowing)).await;
+            held(&f, "unit/b", &bolt);
+            start(
+                &kit,
+                &settings(Some(5 * MINUTE)),
+                &[("/host/a.git", &f)],
+                None,
+            );
+            runs_for(MINUTE).await;
+            let found = base_check(&f, "unit/b").expect("b's finding");
+            assert_eq!((found.branch.as_str(), &found.head), ("main", &bolt));
         });
     }
 
