@@ -802,7 +802,7 @@ impl Drop for Stores {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use weir_attach::{write_attachment, Attachment, HostKey, KeyError, KeyName, Origin};
 
     use weir_resident::kit::{self, Kit, Setup};
