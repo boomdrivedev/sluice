@@ -3012,6 +3012,7 @@ fn command_result(meta: &Meta, ended: &Ended) -> (Vec<TaskResult>, Vec<NotRun>) 
         .map(|t| TaskResult {
             took_ms: took_ms(&ended.started, &ended.ended),
             attempts: None,
+            tests: None,
             task: t.clone(),
             hash: meta.revision.clone(),
             outcome: if ended.passed() {

@@ -6908,6 +6908,7 @@ mod tests {
             tasks: vec![sluice_seams::TaskResult {
                 took_ms: None,
                 attempts: None,
+                tests: None,
                 task: "a:test".into(),
                 hash: "a-k".into(),
                 outcome: Outcome::Pass,

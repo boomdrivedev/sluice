@@ -459,6 +459,7 @@ mod tests {
                 .map(|t| TaskResult {
                     took_ms: Some(10),
                     attempts: None,
+                    tests: None,
                     task: t.to_string(),
                     hash: format!("{t}-key"),
                     outcome: Outcome::Pass,
@@ -524,6 +525,7 @@ mod tests {
             tasks: vec![TaskResult {
                 took_ms: None,
                 attempts: None,
+                tests: None,
                 task: "a:test".into(),
                 hash: "h".into(),
                 outcome: Outcome::Pass,
@@ -632,6 +634,7 @@ mod tests {
                 .map(|t| TaskResult {
                     took_ms: None,
                     attempts: None,
+                    tests: None,
                     task: t.to_string(),
                     hash: format!("{t}-key"),
                     outcome: Outcome::Pass,
@@ -1172,6 +1175,7 @@ mod tests {
             dependencies: vec![TaskResult {
                 took_ms: None,
                 attempts: None,
+                tests: None,
                 task: "api:integration".into(),
                 hash: "d".into(),
                 outcome: Outcome::Fail,

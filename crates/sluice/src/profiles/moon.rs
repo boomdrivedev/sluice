@@ -1026,6 +1026,7 @@ impl<'a> Action<'a> {
         TaskResult {
             took_ms: self.took_ms,
             attempts: u32::try_from(self.tries).ok().filter(|n| *n > 0),
+            tests: None,
             task: self.target.to_string(),
             hash,
             outcome,
@@ -2780,6 +2781,7 @@ mod tests {
                 source: Source::Ran { host: "h".into() },
                 took_ms: Some(34),
                 attempts: Some(1),
+                tests: None,
             }]
         );
     }
@@ -3999,6 +4001,7 @@ mod tests {
                 source: Source::Ran { host: "h".into() },
                 took_ms: None,
                 attempts: None,
+                tests: None,
             }
         }
 

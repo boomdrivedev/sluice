@@ -893,6 +893,32 @@ pub struct TaskResult {
     pub took_ms: Option<u64>,
     /// How many times the runner tried it.
     pub attempts: Option<u32>,
+    /// What the task's test report says of its tests, where the task
+    /// declares one and it was read in this run; `None` where it has none,
+    /// and for every replay.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tests: Option<TaskTests>,
+}
+
+/// What a task's JUnit report says of its tests: the one thing sluice reads
+/// inside a task, for the quarantine of a flaky test
+/// (`a-flaky-test-is-quarantined-by-the-gate-and-keeps-running@5fbb3f7f0039`).
+/// A test is named `<classname>::<name>`, or `<name>` where it has no
+/// class. A skipped test is in no list.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskTests {
+    /// The report was read.
+    Read {
+        /// Each test that failed every try.
+        failed: Vec<String>,
+        /// Each test that failed and then passed on a retry.
+        flaky: Vec<String>,
+        /// Each test that passed on its first try.
+        passed: Vec<String>,
+    },
+    /// The report could not be read, with why; it names no test.
+    Unread { why: String },
 }
 
 /// What a runner says of a whole run beyond its results. Recorded with the
@@ -2633,6 +2659,7 @@ mod tests {
                 source: Source::Ran { host: "box".into() },
                 took_ms: None,
                 attempts: None,
+                tests: None,
             }],
             executor: Enforced {
                 kind: "open".into(),
@@ -2685,6 +2712,30 @@ mod tests {
             ..report()
         };
         assert!(!not_run.failed());
+    }
+
+    /// A result written before results carried their tests reads with
+    /// none, and one with none is written with no `tests` key.
+    #[test]
+    fn a_task_result_written_before_tests_reads_with_none() {
+        let before = r#"{"task":"app:test","hash":"h1","outcome":"fail","source":{"ran":{"host":"box"}},"took_ms":12,"attempts":1}"#;
+        let read: TaskResult = serde_json::from_str(before).unwrap();
+        assert_eq!(read.tests, None);
+        let written = serde_json::to_value(&read).unwrap();
+        assert!(written.get("tests").is_none(), "{written}");
+        assert_eq!(
+            written,
+            serde_json::from_str::<serde_json::Value>(before).unwrap()
+        );
+        let unread = TaskResult {
+            tests: Some(TaskTests::Unread {
+                why: "not JUnit".into(),
+            }),
+            ..read
+        };
+        let back: TaskResult =
+            serde_json::from_str(&serde_json::to_string(&unread).unwrap()).unwrap();
+        assert_eq!(back, unread);
     }
 
     /// The core finds a refused read under whatever context a caller

@@ -1844,6 +1844,7 @@ impl World {
                 tasks: vec![TaskResult {
                     took_ms: None,
                     attempts: None,
+                    tests: None,
                     task: "preview".into(),
                     hash: request.revision.to_string(),
                     outcome: if inner.preview_fails {
@@ -1891,6 +1892,7 @@ impl World {
                 tasks: vec![TaskResult {
                     took_ms: None,
                     attempts: None,
+                    tests: None,
                     task: command,
                     hash: request.revision.to_string(),
                     outcome,
@@ -2129,6 +2131,7 @@ impl World {
             return TaskResult {
                 took_ms: None,
                 attempts: None,
+                tests: None,
                 task: t.name.clone(),
                 hash,
                 outcome: Outcome::Pass,
@@ -2140,6 +2143,7 @@ impl World {
                 return TaskResult {
                     took_ms: None,
                     attempts: None,
+                    tests: None,
                     task: t.name.clone(),
                     hash,
                     outcome: Outcome::Pass,
@@ -2171,6 +2175,7 @@ impl World {
         TaskResult {
             took_ms: took.map(|t| t.0),
             attempts: took.map(|t| t.1),
+            tests: None,
             task: t.name.clone(),
             hash,
             outcome,
