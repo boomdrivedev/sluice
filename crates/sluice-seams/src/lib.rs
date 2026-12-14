@@ -370,7 +370,7 @@ pub struct BaseCheck {
     /// The commits of `onto` that `head` lacks and that change one of
     /// `paths`, newest first, [`BASE_CHECK_COMMITS`] at most; none where it
     /// merges, and none read from a finding kept by a sluice before them
-    /// (`the-early-checks-finding-names-ten-of-the-branchs-commits-that-contest-it`).
+    /// (`the-early-checks-finding-names-ten-of-the-branchs-commits-that-contest-it@a9ddb8b1e662`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub commits: Vec<ContestingCommit>,
     /// How many more such commits there are than `commits` names.
