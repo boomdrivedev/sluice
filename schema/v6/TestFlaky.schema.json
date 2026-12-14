@@ -1,0 +1,53 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "A test found flaky",
+  "description": "A counted run of one of a branch's combinations gave a test as flaky, failed and then passed on a retry, and the repository's list, which held it neither found flaky nor quarantined, now holds it found flaky. A test released earlier is found flaky again, with no passes toward its release.",
+  "x-permission": "sluice.quarantine",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["repository", "task", "test", "branch", "combination", "found_at"],
+  "properties": {
+    "repository": {
+      "description": "The repository whose list now holds the test.",
+      "$ref": "shared.schema.json#/$defs/repository"
+    },
+    "task": {
+      "description": "The task whose report gave the test as flaky.",
+      "$ref": "shared.schema.json#/$defs/task"
+    },
+    "test": {
+      "description": "The test found flaky.",
+      "$ref": "shared.schema.json#/$defs/test"
+    },
+    "branch": {
+      "description": "The branch whose combination's run found it.",
+      "$ref": "shared.schema.json#/$defs/branch"
+    },
+    "combination": {
+      "description": "The combination whose run found it.",
+      "$ref": "shared.schema.json#/$defs/combination"
+    },
+    "found_at": {
+      "description": "When sluice host put the test on the list.",
+      "$ref": "shared.schema.json#/$defs/time"
+    }
+  },
+  "examples": [
+    {
+      "repository": "acme/shop",
+      "task": "app:test",
+      "test": "app::cli::a_refund_is_refused",
+      "branch": "bolt/checkout",
+      "combination": "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+      "found_at": "2026-12-14T10:00:00Z"
+    },
+    {
+      "repository": "shop",
+      "task": "site:test",
+      "test": "renders the cart",
+      "branch": "main",
+      "combination": "1f0e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0",
+      "found_at": "2026-12-14T11:02:41+01:00"
+    }
+  ]
+}

@@ -532,6 +532,20 @@ struct Inner {
     approvals: BTreeMap<(String, String), Vec<String>>,
     /// The words each read of the approvals fails with, while set.
     approvals_unread: Option<String>,
+    // the list of quarantined tests
+    /// The repository's list, a row for each test on it.
+    quarantine: Vec<sluice_seams::QuarantineRow>,
+    /// Each event added to the list, in order.
+    quarantine_added: Vec<sluice_seams::QuarantineEvent>,
+    /// The words each read of the list fails with, while set.
+    quarantine_unread: Option<String>,
+    /// The words each add to the list fails with, while set.
+    quarantine_add_fails: Option<String>,
+    /// The report each next ran result of a task gives, in order, before
+    /// `standing_tests`.
+    scripted_tests: BTreeMap<String, VecDeque<sluice_seams::TaskTests>>,
+    /// The report every ran result of a task gives, once none is scripted.
+    standing_tests: BTreeMap<String, sluice_seams::TaskTests>,
     // the clock
     now: DateTime<Utc>,
 }
@@ -571,6 +585,7 @@ pub struct Fakes {
     pub state: FakeState,
     pub deliveries: FakeDeliveries,
     pub approvals: FakeApprovals,
+    pub quarantine: FakeQuarantine,
     pub clock: FakeClock,
 }
 
@@ -596,6 +611,7 @@ impl Fakes {
             state: FakeState(world.clone()),
             deliveries: FakeDeliveries(world.clone()),
             approvals: FakeApprovals(world.clone()),
+            quarantine: FakeQuarantine(world.clone()),
             clock: FakeClock(world.clone()),
             world,
         }
@@ -616,6 +632,7 @@ impl Fakes {
             state: &self.state,
             deliveries: &self.deliveries,
             approvals: &self.approvals,
+            quarantine: &self.quarantine,
         }
     }
 }
@@ -1059,6 +1076,27 @@ impl World {
             .locked()
             .flaky
             .insert(task.into(), outcomes.iter().copied().collect());
+    }
+
+    /// The next ran results of `task` give these reports, in order, before
+    /// any standing one.
+    pub fn tests_next(&self, task: &str, reports: &[sluice_seams::TaskTests]) {
+        self.0
+            .locked()
+            .scripted_tests
+            .entry(task.into())
+            .or_default()
+            .extend(reports.iter().cloned());
+    }
+
+    /// Every ran result of `task` gives `report` from now, once none is
+    /// scripted, or, with `None`, gives none.
+    pub fn tests_of(&self, task: &str, report: Option<sluice_seams::TaskTests>) {
+        let mut inner = self.0.locked();
+        match report {
+            Some(r) => inner.standing_tests.insert(task.into(), r),
+            None => inner.standing_tests.remove(task),
+        };
     }
 
     /// Keeping a session run's result on its place fails from now.
@@ -1844,6 +1882,7 @@ impl World {
                 tasks: vec![TaskResult {
                     took_ms: None,
                     attempts: None,
+                    tests: None,
                     task: "preview".into(),
                     hash: request.revision.to_string(),
                     outcome: if inner.preview_fails {
@@ -1891,6 +1930,7 @@ impl World {
                 tasks: vec![TaskResult {
                     took_ms: None,
                     attempts: None,
+                    tests: None,
                     task: command,
                     hash: request.revision.to_string(),
                     outcome,
@@ -2129,6 +2169,7 @@ impl World {
             return TaskResult {
                 took_ms: None,
                 attempts: None,
+                tests: None,
                 task: t.name.clone(),
                 hash,
                 outcome: Outcome::Pass,
@@ -2140,6 +2181,7 @@ impl World {
                 return TaskResult {
                     took_ms: None,
                     attempts: None,
+                    tests: None,
                     task: t.name.clone(),
                     hash,
                     outcome: Outcome::Pass,
@@ -2168,9 +2210,15 @@ impl World {
         }
         inner.observed.push((t.name.clone(), hash.clone(), outcome));
         let took = inner.took.get(&t.name).copied();
+        let tests = inner
+            .scripted_tests
+            .get_mut(&t.name)
+            .and_then(|q| q.pop_front())
+            .or_else(|| inner.standing_tests.get(&t.name).cloned());
         TaskResult {
             took_ms: took.map(|t| t.0),
             attempts: took.map(|t| t.1),
+            tests,
             task: t.name.clone(),
             hash,
             outcome,
@@ -2833,6 +2881,165 @@ pub struct FakeDeliveries(World);
 /// of each artifact in each drive, and a read that fails. With nothing
 /// scripted, an artifact reads no approver.
 pub struct FakeApprovals(World);
+/// The repository's list of quarantined tests, in memory, as the store of
+/// the drive `local` keeps it for the repository [`FakeQuarantine::REPOSITORY`]:
+/// a test sets the list and reads it, and makes a read or an add fail; an
+/// add applies its events as the store's table does.
+pub struct FakeQuarantine(World);
+
+impl FakeQuarantine {
+    /// The repository the fake list is of.
+    pub const REPOSITORY: &'static str = "acme/shop";
+
+    /// The list holds `rows` alone from now.
+    pub fn set(&self, rows: Vec<sluice_seams::QuarantineRow>) {
+        self.0 .0.locked().quarantine = rows;
+    }
+
+    /// The list's rows as they stand.
+    pub fn rows(&self) -> Vec<sluice_seams::QuarantineRow> {
+        self.0 .0.locked().quarantine.clone()
+    }
+
+    /// Each event added to the list, in order.
+    pub fn added(&self) -> Vec<sluice_seams::QuarantineEvent> {
+        self.0 .0.locked().quarantine_added.clone()
+    }
+
+    /// Each read of the list fails from now with `why`, or, with `None`,
+    /// reads again.
+    pub fn unread(&self, why: Option<&str>) {
+        self.0 .0.locked().quarantine_unread = why.map(str::to_string);
+    }
+
+    /// Each add to the list fails from now with `why`, or, with `None`,
+    /// adds again.
+    pub fn add_fails(&self, why: Option<&str>) {
+        self.0 .0.locked().quarantine_add_fails = why.map(str::to_string);
+    }
+}
+
+/// `event` applied to `rows` as the store's table `quarantine` applies it:
+/// a found test writes its row where none is and makes a released row
+/// `flaky` with no passes; a quarantine sets a `flaky` row's; a result
+/// toward release counts a quarantined row's passes; a release closes a
+/// quarantined row.
+pub fn apply_quarantine(
+    rows: &mut Vec<sluice_seams::QuarantineRow>,
+    event: &sluice_seams::QuarantineEvent,
+) {
+    use sluice_seams::{QuarantineEvent as E, QuarantineRow, QuarantineState as S, TestResult};
+    let at = |rows: &mut Vec<QuarantineRow>, task: &str, test: &str| {
+        rows.iter().position(|r| r.task == task && r.test == test)
+    };
+    match event {
+        E::Flaky {
+            task,
+            test,
+            branch,
+            combination,
+            found_at,
+        } => {
+            let row = QuarantineRow {
+                task: task.clone(),
+                test: test.clone(),
+                state: S::Flaky,
+                branch: branch.clone(),
+                combination: combination.clone(),
+                found_at: found_at.clone(),
+                quarantined_at: None,
+                approvers: Vec::new(),
+                passes: 0,
+                released_at: None,
+            };
+            match at(rows, task, test) {
+                None => rows.push(row),
+                Some(i) if rows[i].state == S::Released => rows[i] = row,
+                Some(_) => {}
+            }
+        }
+        E::Quarantined {
+            task,
+            test,
+            approvers,
+            quarantined_at,
+        } => {
+            if let Some(i) = at(rows, task, test).filter(|i| rows[*i].state == S::Flaky) {
+                let r = &mut rows[i];
+                r.state = S::Quarantined;
+                r.quarantined_at = Some(quarantined_at.clone());
+                r.approvers = approvers.clone();
+                r.passes = 0;
+            }
+        }
+        E::Ran {
+            task,
+            test,
+            result,
+            toward_release,
+            ..
+        } => {
+            if let Some(i) = at(rows, task, test).filter(|i| rows[*i].state == S::Quarantined) {
+                if *toward_release {
+                    match result {
+                        TestResult::Passed => rows[i].passes += 1,
+                        TestResult::Failed | TestResult::Flaky => rows[i].passes = 0,
+                        TestResult::Absent => {}
+                    }
+                }
+            }
+        }
+        E::Released {
+            task,
+            test,
+            passes,
+            released_at,
+        } => {
+            if let Some(i) = at(rows, task, test).filter(|i| rows[*i].state == S::Quarantined) {
+                let r = &mut rows[i];
+                r.state = S::Released;
+                r.passes = *passes;
+                r.released_at = Some(released_at.clone());
+            }
+        }
+    }
+}
+
+impl sluice_seams::Quarantine for FakeQuarantine {
+    fn repository(&self) -> String {
+        Self::REPOSITORY.into()
+    }
+
+    fn drive(&self) -> Result<String> {
+        Ok("local".into())
+    }
+
+    fn default_branch(&self) -> Option<String> {
+        self.0 .0.locked().head.clone()
+    }
+
+    fn list(&self) -> Result<Vec<sluice_seams::QuarantineRow>> {
+        let inner = self.0 .0.locked();
+        if let Some(why) = &inner.quarantine_unread {
+            bail!("{why}");
+        }
+        Ok(inner.quarantine.clone())
+    }
+
+    fn add(&self, events: &[sluice_seams::QuarantineEvent]) -> Result<()> {
+        let mut inner = self.0 .0.locked();
+        if let Some(why) = &inner.quarantine_add_fails {
+            bail!("sluice_local could not be written: {why}");
+        }
+        let mut rows = inner.quarantine.clone();
+        for event in events {
+            apply_quarantine(&mut rows, event);
+        }
+        inner.quarantine = rows;
+        inner.quarantine_added.extend(events.iter().cloned());
+        Ok(())
+    }
+}
 
 impl FakeApprovals {
     /// `approver` approves `artifact`, a full head, in `drive`'s store.
@@ -5173,6 +5380,123 @@ impl Clock for FakeClock {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn flaky_of(test: &str, branch: &str) -> sluice_seams::QuarantineEvent {
+        sluice_seams::QuarantineEvent::Flaky {
+            task: "app:test".into(),
+            test: test.into(),
+            branch: branch.into(),
+            combination: "c1".into(),
+            found_at: "2026-12-14T10:00:00Z".into(),
+        }
+    }
+
+    fn ran_of(
+        test: &str,
+        result: sluice_seams::TestResult,
+        toward_release: bool,
+    ) -> sluice_seams::QuarantineEvent {
+        sluice_seams::QuarantineEvent::Ran {
+            task: "app:test".into(),
+            test: test.into(),
+            branch: "main".into(),
+            combination: "c2".into(),
+            result,
+            toward_release,
+            ran_at: "2026-12-14T10:05:00Z".into(),
+        }
+    }
+
+    /// The fake list applies its events as the store's table does: found,
+    /// quarantined, its passes counted toward release on the default branch
+    /// alone and started again by a failure, released, and found again
+    /// with no passes; and it keeps each event added.
+    #[test]
+    fn the_fake_list_applies_its_events_as_the_store_does() {
+        use sluice_seams::{
+            Quarantine as _, QuarantineEvent as E, QuarantineState as S, TestResult as R,
+        };
+        let f = Fakes::new();
+        let test = "app::cli::a_refund_is_refused";
+        f.quarantine.add(&[flaky_of(test, "bolt/x")]).unwrap();
+        let rows = f.quarantine.list().unwrap();
+        assert_eq!(
+            (rows.len(), rows[0].state, rows[0].branch.as_str()),
+            (1, S::Flaky, "bolt/x")
+        );
+        // A result of a test not quarantined counts nothing.
+        f.quarantine.add(&[ran_of(test, R::Passed, true)]).unwrap();
+        assert_eq!(f.quarantine.rows()[0].passes, 0);
+        f.quarantine
+            .add(&[
+                E::Quarantined {
+                    task: "app:test".into(),
+                    test: test.into(),
+                    approvers: vec!["member-7f3a".into()],
+                    quarantined_at: "2026-12-14T10:01:00Z".into(),
+                },
+                // Found again while quarantined, it stays as it is.
+                flaky_of(test, "main"),
+                ran_of(test, R::Passed, true),
+                ran_of(test, R::Passed, true),
+                ran_of(test, R::Failed, false),
+                ran_of(test, R::Absent, true),
+            ])
+            .unwrap();
+        let row = &f.quarantine.rows()[0];
+        assert_eq!(
+            (row.state, row.passes, row.branch.as_str()),
+            (S::Quarantined, 2, "bolt/x")
+        );
+        assert_eq!(row.approvers, ["member-7f3a"]);
+        f.quarantine.add(&[ran_of(test, R::Flaky, true)]).unwrap();
+        assert_eq!(f.quarantine.rows()[0].passes, 0);
+        f.quarantine
+            .add(&[E::Released {
+                task: "app:test".into(),
+                test: test.into(),
+                passes: 3,
+                released_at: "2026-12-15T10:00:00Z".into(),
+            }])
+            .unwrap();
+        let row = &f.quarantine.rows()[0];
+        assert_eq!((row.state, row.passes), (S::Released, 3));
+        f.quarantine.add(&[flaky_of(test, "main")]).unwrap();
+        let row = &f.quarantine.rows()[0];
+        assert_eq!(
+            (row.state, row.passes, row.branch.as_str()),
+            (S::Flaky, 0, "main")
+        );
+        assert_eq!(row.released_at, None);
+        assert_eq!(f.quarantine.added().len(), 11);
+        assert_eq!(f.quarantine.repository(), "acme/shop");
+    }
+
+    /// A fake list scripted not to read fails each read with its words, and
+    /// one scripted not to add refuses each add, adding nothing, until each
+    /// is let through again.
+    #[test]
+    fn a_fake_list_that_cannot_be_read_says_why() {
+        use sluice_seams::Quarantine as _;
+        let f = Fakes::new();
+        f.quarantine.unread(Some("sluice_local is not open"));
+        assert_eq!(
+            f.quarantine.list().unwrap_err().to_string(),
+            "sluice_local is not open"
+        );
+        f.quarantine.unread(None);
+        assert!(f.quarantine.list().unwrap().is_empty());
+        f.quarantine.add_fails(Some("the disk is full"));
+        let refused = f.quarantine.add(&[flaky_of("t", "main")]).unwrap_err();
+        assert!(
+            refused.to_string().contains("the disk is full"),
+            "{refused}"
+        );
+        assert!(f.quarantine.rows().is_empty() && f.quarantine.added().is_empty());
+        f.quarantine.add_fails(None);
+        f.quarantine.add(&[flaky_of("t", "main")]).unwrap();
+        assert_eq!(f.quarantine.rows().len(), 1);
+    }
 
     /// The fake approvals read no approver with nothing scripted, each
     /// approver of an artifact in its own drive alone, and fail with the

@@ -293,6 +293,7 @@ fn a_host_that_reads_no_approvals_holds_every_submission_to_a_manual_branch() {
     let s = Sluice::new(
         Seams {
             approvals: &NoApprovals,
+            quarantine: &sluice_seams::NoQuarantine,
             ..h.f.seams()
         },
         &h.f.clock,

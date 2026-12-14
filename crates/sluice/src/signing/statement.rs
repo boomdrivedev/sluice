@@ -92,6 +92,13 @@ pub struct RunResult {
     pub took_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attempts: Option<u32>,
+    /// What the task's test report said of its tests, signed with the
+    /// outcome: the tests that failed and were flaky, or why it was unread
+    /// (`a-flaky-test-is-quarantined-by-the-gate-and-keeps-running@5fbb3f7f0039`).
+    /// `None` for a replay, a task with no report, and every statement
+    /// signed before tests were.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tests: Option<sluice_core::records::RecordedTests>,
 }
 
 /// What the signer claims of the run; each counts only when the policy
@@ -172,6 +179,7 @@ pub(crate) mod tests {
                     replayed: false,
                     took_ms: Some(2_000),
                     attempts: Some(2),
+                    tests: None,
                 },
                 RunResult {
                     check: "cli:test".into(),
@@ -180,6 +188,7 @@ pub(crate) mod tests {
                     replayed: false,
                     took_ms: None,
                     attempts: None,
+                    tests: None,
                 },
             ],
             claims: Claims {

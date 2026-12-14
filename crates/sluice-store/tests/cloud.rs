@@ -208,6 +208,7 @@ fn land(stores: &Arc<Stores>, drive: &str) -> u64 {
                 state: &recorded,
                 deliveries: &fakes.deliveries,
                 approvals: &fakes.approvals,
+                quarantine: &sluice_seams::NoQuarantine,
             },
             &fakes.clock,
         )

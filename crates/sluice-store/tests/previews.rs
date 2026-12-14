@@ -83,6 +83,7 @@ impl Life {
                 state: &self.fakes.state,
                 deliveries: &self.fakes.deliveries,
                 approvals: &self.fakes.approvals,
+                quarantine: &sluice_seams::NoQuarantine,
             },
             &self.fakes.clock,
         )

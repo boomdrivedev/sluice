@@ -1,0 +1,48 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "A test quarantined",
+  "description": "A test the repository's list held found flaky is quarantined: it keeps running in every run of its task, and a failed result whose report names only quarantined tests among its failures fails no required check. Under the list's auto gate it is quarantined by no approver; under its manual gate, by the approvers whose approvals of its entry the gate counts.",
+  "x-permission": "sluice.quarantine",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["repository", "task", "test", "approvers", "quarantined_at"],
+  "properties": {
+    "repository": {
+      "description": "The repository whose list holds the test.",
+      "$ref": "shared.schema.json#/$defs/repository"
+    },
+    "task": {
+      "description": "The task the test is quarantined for; it excuses nothing of another task.",
+      "$ref": "shared.schema.json#/$defs/task"
+    },
+    "test": {
+      "description": "The test quarantined.",
+      "$ref": "shared.schema.json#/$defs/test"
+    },
+    "approvers": {
+      "description": "The members whose approvals of the test's entry the gate counted; empty where the list's gate is auto.",
+      "type": "array",
+      "items": { "$ref": "shared.schema.json#/$defs/member" }
+    },
+    "quarantined_at": {
+      "description": "When sluice host quarantined the test.",
+      "$ref": "shared.schema.json#/$defs/time"
+    }
+  },
+  "examples": [
+    {
+      "repository": "acme/shop",
+      "task": "app:test",
+      "test": "app::cli::a_refund_is_refused",
+      "approvers": [],
+      "quarantined_at": "2026-12-14T10:00:00Z"
+    },
+    {
+      "repository": "acme/shop",
+      "task": "app:test",
+      "test": "app::cli::totals_add_up",
+      "approvers": ["member-7f3a"],
+      "quarantined_at": "2026-12-14T12:30:05+01:00"
+    }
+  ]
+}

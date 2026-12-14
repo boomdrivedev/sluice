@@ -1337,6 +1337,7 @@ mod tests {
             signer: None,
             took_ms: None,
             attempts: None,
+            tests: None,
         }
     }
 

@@ -823,6 +823,7 @@ fn verify(signer: &str, key: &SignerKey, bytes: &[u8]) -> Result<Vec<ResultLine>
             signer: Some(signer.into()),
             took_ms: r.took_ms,
             attempts: r.attempts,
+            tests: r.tests.clone(),
         })
         .collect())
 }
@@ -907,6 +908,7 @@ fn statements(lines: &[ResultLine]) -> Vec<Statement> {
                             replayed: l.kind == ResultKind::Replayed,
                             took_ms: l.took_ms,
                             attempts: l.attempts,
+                            tests: l.tests.clone(),
                         })
                         .collect(),
                     claims: Claims {
@@ -1470,6 +1472,7 @@ mod tests {
                 replayed: false,
                 took_ms: Some(1_000),
                 attempts: Some(1),
+                tests: None,
             }],
             claims: Claims {
                 executor: "codebuild".into(),
@@ -1579,6 +1582,7 @@ mod tests {
             signer: None,
             took_ms: None,
             attempts: None,
+            tests: None,
         }
     }
 
@@ -1760,6 +1764,7 @@ mod tests {
     use crate::profiles::local_refs::LocalRefs;
     use crate::profiles::pushed_refs::fake::World;
     use crate::scratch_repo::ScratchRepo;
+    use sluice_core::records::RecordedTests;
     use sluice_seams::read_refused;
 
     /// A world whose `origin` holds `main`, and two hosts' clones of it.
@@ -2183,6 +2188,60 @@ mod tests {
                 "verified with key A, asked with B"
             );
             assert_eq!(read(&with_a), ["a:test"]);
+        })
+    }
+
+    /// A failed result's tests are signed with its outcome: a host signs a
+    /// run whose `app:test` failed with `app::cli::totals_add_up` failed,
+    /// and another host reads the branch's results back with that test
+    /// among the line's failed tests; a statement whose tests were changed
+    /// after it was signed does not verify.
+    #[test]
+    fn a_signed_result_names_its_failed_test() {
+        crate::in_kit(|kit, _| {
+            let (world, a, b) = two_hosts(&kit, "rr-signed-tests");
+            let key = ssh_key();
+            let mut failed = ran("app:test", Outcome::Fail);
+            failed.tests = Some(RecordedTests::Read {
+                failed: vec!["app::cli::totals_add_up".into()],
+                flaky: vec!["app::cli::a_refund_is_refused".into()],
+            });
+            host(&world, &a, Some(("box", key.clone())))
+                .record_results(&lines(std::slice::from_ref(&failed)))
+                .unwrap();
+            let h = host(&world, &b, None);
+            h.fetch_work("main").unwrap();
+            let signers = BTreeMap::from([("box".into(), listed("box", &key))]);
+            let read = parse_lines::<ResultLine>(&h.results_with(&signers).unwrap()).unwrap();
+            let line = read.iter().find(|l| l.task == "app:test").unwrap();
+            assert_eq!(line.signer.as_deref(), Some("box"));
+            let tests = line.tests.as_ref().expect("the signed line's tests");
+            assert!(
+                tests
+                    .failed()
+                    .contains(&"app::cli::totals_add_up".to_string()),
+                "{tests:?}"
+            );
+            assert_eq!(tests.flaky(), ["app::cli::a_refund_is_refused"]);
+
+            let files = signed_runs(vec![failed], &key).unwrap();
+            let signed: Envelope = serde_json::from_slice(files.values().next().unwrap()).unwrap();
+            let mut statement: serde_json::Value =
+                serde_json::from_slice(&signed.body().unwrap()).unwrap();
+            statement["predicate"]["results"][0]["tests"] =
+                serde_json::json!({"read": {"failed": []}});
+            let mut forged = Envelope::new(
+                &signed.payload_type,
+                &serde_json::to_vec(&statement).unwrap(),
+            );
+            forged.signatures = signed.signatures.clone();
+            let forged = serde_json::to_vec(&forged).unwrap();
+            assert!(verify("box", &listed("box", &key), &forged).is_err());
+            let intact = serde_json::to_vec(&signed).unwrap();
+            assert_eq!(
+                verify("box", &listed("box", &key), &intact).unwrap().len(),
+                1
+            );
         })
     }
 

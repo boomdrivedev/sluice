@@ -22,6 +22,7 @@ pub mod owed;
 pub mod policy;
 pub mod preview;
 pub mod proof;
+pub mod quarantine;
 pub mod records;
 pub mod refused;
 pub mod refused_writes;
@@ -36,7 +37,8 @@ pub mod verdict_view;
 use anyhow::{anyhow, bail, Context, Result};
 use chrono::{DateTime, SecondsFormat, Utc};
 use sluice_seams::{
-    Approvals, Branch, Checkout, Deliveries, Driver, ReadRefused, Rev, State, Tests, Written,
+    Approvals, Branch, Checkout, Deliveries, Driver, Quarantine, ReadRefused, Rev, State, Tests,
+    Written,
 };
 
 use crate::line::Line;
@@ -47,8 +49,8 @@ use crate::refused::Refusal;
 pub use notice::notice;
 pub use ops::{
     Accepted, AmendRefusal, AwaitingApproval, CopyDiffers, CopyHow, Forecast, Forecasted,
-    GroupRequest, KeptOut, Lookup, Refused, Requester, Several, Status, SubmitHead, SubmitRefusal,
-    SubmitRequest, SubmittedHead, Unread, WithdrawRefusal, Withdrew,
+    GroupRequest, KeptOut, Lookup, QuarantineWait, Refused, Requester, Several, Status, SubmitHead,
+    SubmitRefusal, SubmitRequest, SubmittedHead, Unread, WithdrawRefusal, Withdrew,
 };
 pub use owed::{
     Collect, ConfirmAs, Confirmation, Confirmations, DeliveryView, OutcomesRead, Owed, OwedOutcome,
@@ -107,6 +109,9 @@ pub struct Seams<'a> {
     pub state: &'a dyn State,
     pub deliveries: &'a dyn Deliveries,
     pub approvals: &'a dyn Approvals,
+    /// The repository's list of quarantined tests, which a branch whose
+    /// policy has a `[quarantine]` table reads in its verdicts.
+    pub quarantine: &'a dyn Quarantine,
 }
 
 /// What a forecast read as the host holds the repository could not form
@@ -1121,6 +1126,7 @@ mod tests {
             state: &f.state,
             deliveries: &f.deliveries,
             approvals: &f.approvals,
+            quarantine: &sluice_seams::NoQuarantine,
         }
     }
 
@@ -1261,6 +1267,7 @@ mod intake_refusals {
             state: &f.state,
             deliveries: &f.deliveries,
             approvals: &f.approvals,
+            quarantine: &sluice_seams::NoQuarantine,
         };
         let s = Sluice::new(seams, &Noon);
         let listed = cause("main's pull requests", "GitHub said 401 Bad credentials");

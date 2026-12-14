@@ -186,6 +186,11 @@ pub struct Plan {
     /// as the run is planned, since the runner's report names no edge of
     /// it; empty for the command runner, which runs one command.
     pub deps: BTreeMap<String, Vec<String>>,
+    /// The test reports each target, and each task a target depends on,
+    /// declares among its outputs, by task, read once the run ends; a task
+    /// that declares none is not in it, and the command runner declares
+    /// none.
+    pub reports: BTreeMap<String, Vec<String>>,
 }
 
 /// What a run's request carries for reading its result.
@@ -209,6 +214,9 @@ struct Meta {
     /// `Plan::deps`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     deps: BTreeMap<String, Vec<String>>,
+    /// `Plan::reports`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    reports: BTreeMap<String, Vec<String>>,
     /// Where moon keeps the run's manifests, found as the run started; none
     /// for another runner's run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2122,6 +2130,7 @@ impl Tests for Checks {
                     holds_processors: false,
                     kept_out: Vec::new(),
                     deps: BTreeMap::new(),
+                    reports: BTreeMap::new(),
                     // The command is the runner's one test.
                     cold: cold_tests(&request.tests)?.iter().any(|c| c == command),
                     // A command in a checkout that lists proto's tools may
@@ -2277,6 +2286,7 @@ impl Tests for Checks {
             not_run,
             kept_out: plan.kept_out,
             deps: plan.deps,
+            reports: plan.reports,
             store,
             nix_system: system,
             mark,
@@ -2403,8 +2413,12 @@ impl Tests for Checks {
                     // no fail.
                     let none = BTreeMap::new();
                     let deps = if ended.timed_out { &none } else { &meta.deps };
-                    let read =
+                    let mut read =
                         Moon.read(&meta.place, &meta.targets, deps, &meta.not_run, &meta.host)?;
+                    // Each ran task's test report, written in this run.
+                    for results in [&mut read.tasks, &mut read.dependencies] {
+                        Moon.tests(&meta.place, &meta.reports, meta.started_ms, results);
+                    }
                     detail = read.detail;
                     dependencies = read.dependencies;
                     failed_by = read.failed_by;
@@ -3012,6 +3026,7 @@ fn command_result(meta: &Meta, ended: &Ended) -> (Vec<TaskResult>, Vec<NotRun>) 
         .map(|t| TaskResult {
             took_ms: took_ms(&ended.started, &ended.ended),
             attempts: None,
+            tests: None,
             task: t.clone(),
             hash: meta.revision.clone(),
             outcome: if ended.passed() {
