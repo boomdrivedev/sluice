@@ -191,7 +191,7 @@ one, handed over by no inbox, and given by `sluice status`.
 #### Scenario: A take that conflicts
 
 - **WHEN** `bolt/x`'s take of `main` conflicts on `src/lib.rs`
-- **THEN** `sluice status bolt/x --json` gives the take as `conflict` with the path `src/lib.rs`, its records hold no delivery of it, and `sluice inbox --json` hands over nothing of it
+- **THEN** `sluice status bolt/x --all --json` gives the take as `conflict` with the path `src/lib.rs`, its records hold no delivery of it, and `sluice inbox --json` hands over nothing of it
 
 ### Requirement: A take's runs are under the host's bound
 
