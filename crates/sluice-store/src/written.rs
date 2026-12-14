@@ -8,7 +8,9 @@
 //! `sluice host` commits from the round's outbox and its commands
 //! (`sluices-outcomes-are-events-of-its-store`), nor a worktree's claim or
 //! its release, which `sluice host` commits as a submitter's request or a
-//! worktree's removal comes (`a-worktree-names-its-one-submitter`).
+//! worktree's removal comes (`a-worktree-names-its-one-submitter`), nor a
+//! quarantine's events, which `sluice host` commits after a combination's
+//! verdict (`a-flaky-test-is-quarantined-by-the-gate-and-keeps-running@5fbb3f7f0039`).
 
 use anyhow::{anyhow, bail, Context, Result};
 use livestore_schema::EventInput;
@@ -18,7 +20,7 @@ use sluice_core::records::{
 };
 use sluice_seams::{Changes, Rev};
 
-use crate::events::{v1, v2, v3, v4, v5};
+use crate::events::{v1, v2, v3, v4, v5, v6};
 
 /// One event of the store: the five of a branch's records, of version 1
 /// of its schema; the three of a preview, of version 2; the ask of a
@@ -27,7 +29,9 @@ use crate::events::{v1, v2, v3, v4, v5};
 /// reads; a delivery's four events, of version 4, in weir-delivery's
 /// fields, which `sluice host` commits; and a worktree's claim and its
 /// release, of version 5, which `sluice host` commits to the store of the
-/// drive `local` alone, whatever drive the claimant's work belongs to.
+/// drive `local` alone, whatever drive the claimant's work belongs to; and
+/// a quarantine's four events, of version 6, which `sluice host` commits to
+/// the store of the drive that registers the repository.
 #[derive(Clone, Debug)]
 pub enum Event {
     Submitted(v1::Submitted),
@@ -47,6 +51,10 @@ pub enum Event {
     Known(v4::Known),
     WorktreeClaimed(v5::WorktreeClaimed),
     WorktreeReleased(v5::WorktreeReleased),
+    TestFlaky(v6::TestFlaky),
+    TestQuarantined(v6::TestQuarantined),
+    QuarantinedTestRan(v6::QuarantinedTestRan),
+    TestReleased(v6::TestReleased),
 }
 
 impl Event {
@@ -71,6 +79,10 @@ impl Event {
             Event::Known(_) => v4::Known::NAME,
             Event::WorktreeClaimed(_) => v5::WorktreeClaimed::NAME,
             Event::WorktreeReleased(_) => v5::WorktreeReleased::NAME,
+            Event::TestFlaky(_) => v6::TestFlaky::NAME,
+            Event::TestQuarantined(_) => v6::TestQuarantined::NAME,
+            Event::QuarantinedTestRan(_) => v6::QuarantinedTestRan::NAME,
+            Event::TestReleased(_) => v6::TestReleased::NAME,
         }
     }
 }
@@ -95,6 +107,10 @@ impl From<Event> for EventInput {
             Event::Known(e) => e.into(),
             Event::WorktreeClaimed(e) => e.into(),
             Event::WorktreeReleased(e) => e.into(),
+            Event::TestFlaky(e) => e.into(),
+            Event::TestQuarantined(e) => e.into(),
+            Event::QuarantinedTestRan(e) => e.into(),
+            Event::TestReleased(e) => e.into(),
         }
     }
 }
@@ -558,6 +574,62 @@ mod tests {
             (
                 Event::WorktreeReleased(serde_json::from_value(released.clone()).unwrap()),
                 "v5.WorktreeReleased",
+                released,
+            ),
+        ] {
+            assert_eq!(event.name(), name);
+            let (input, args) = EventInput::from(event).into_parts();
+            assert_eq!(input, name);
+            assert_eq!(args, fields, "{name}");
+        }
+    }
+
+    /// Each event of version 6, a quarantine's, has its name, and its
+    /// input's arguments are its fields.
+    #[test]
+    fn each_quarantine_event_has_its_name_and_input() {
+        const COMBINATION: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+        let entry = |more: serde_json::Value| {
+            let mut fields = json!({
+                "repository": "acme/shop",
+                "task": "app:test",
+                "test": "app::cli::a_refund_is_refused",
+            });
+            fields
+                .as_object_mut()
+                .unwrap()
+                .extend(more.as_object().unwrap().clone());
+            fields
+        };
+        let flaky = entry(json!({"branch": "bolt/x", "combination": COMBINATION, "found_at": AT}));
+        let quarantined = entry(json!({"approvers": ["member-7f3a"], "quarantined_at": AT}));
+        let ran = entry(json!({
+            "branch": "main",
+            "combination": COMBINATION,
+            "result": "passed",
+            "toward_release": true,
+            "ran_at": AT,
+        }));
+        let released = entry(json!({"passes": 20, "released_at": AT}));
+        for (event, name, fields) in [
+            (
+                Event::TestFlaky(serde_json::from_value(flaky.clone()).unwrap()),
+                "v6.TestFlaky",
+                flaky,
+            ),
+            (
+                Event::TestQuarantined(serde_json::from_value(quarantined.clone()).unwrap()),
+                "v6.TestQuarantined",
+                quarantined,
+            ),
+            (
+                Event::QuarantinedTestRan(serde_json::from_value(ran.clone()).unwrap()),
+                "v6.QuarantinedTestRan",
+                ran,
+            ),
+            (
+                Event::TestReleased(serde_json::from_value(released.clone()).unwrap()),
+                "v6.TestReleased",
                 released,
             ),
         ] {
