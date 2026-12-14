@@ -32,7 +32,11 @@ tasks:
   # The count of a repository's calls to its remote, on tokio's paused
   # clock: none in ten minutes under load with no act, sluice host's own
   # scheduler, pass, look, wait and intake driving it and each call made
-  # through its own fetcher; one for the acts within a floor, refreshes and
+  # through its own fetcher, the load holding a branch that follows `main`,
+  # whose take of the landing that ends the count calls nothing beyond the
+  # landing's
+  # (`sluice-takes-each-landing-into-each-branch-that-follows-its-base@19c074ecf19a`);
+  # one for the acts within a floor, refreshes and
   # a submit among them; the waits after refusals in a row, of the remote's
   # or of sluice's own, with the wait counted from a refusal's end; the hold
   # of a remote host that refused the sign-in or the rate; the wait the
