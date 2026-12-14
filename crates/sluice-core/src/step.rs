@@ -39,9 +39,9 @@ use crate::policy::{Rules, POLICY_PATH};
 use crate::records::{
     Beside, BesideWhy, BranchHold, Candidate, CandidateState, CheckOutcome, Claim, ConflictRecord,
     CopyBehind, DecidedRecord, Ended, Event, FailedTask, Held, HomeState, KeyHold,
-    LandingCommitRecord, LandingIntent, LandingRefused, LostRun, Moving, OutboxItem, QueueStep,
-    Recorded, ResultKind, ResultLine, RunLog, RunState, SentBack, State, Submission, SystemRun,
-    Tested, WayBack, HERE,
+    LandingCommitRecord, LandingIntent, LandingRefused, LostRun, Moving, OutboxItem, OwedTake,
+    QueueStep, Recorded, ResultKind, ResultLine, RunLog, RunState, SentBack, State, Submission,
+    SystemRun, Tested, WayBack, HERE,
 };
 use crate::refused::Refusal;
 use crate::release::{ReleaseOutcome, Releasing, RELEASING_FOR};
@@ -979,11 +979,24 @@ impl Sluice<'_> {
             && self.rules_at(branch, &intent.from)? == self.rules_at(branch, &intent.to)?;
         match moved {
             Moved::Moved => {
+                // Each branch that follows this one is owed a take of the
+                // landing, listed from what the host holds and written in
+                // the write that confirms the landing, so a round that
+                // stops before writing the takes loses none
+                // (`sluice-takes-each-landing-into-each-branch-that-follows-its-base@19c074ecf19a`).
+                let takers = self.following(branch, &intent.to)?;
                 let confirmed = self.update(branch, |l| {
                     if l.doc.landing.as_ref() != Some(&intent) {
                         return Ok(false);
                     }
                     l.doc.landing = None;
+                    for taker in &takers {
+                        l.doc.owed_takes.retain(|o| o.branch != *taker);
+                        l.doc.owed_takes.push(OwedTake {
+                            branch: taker.clone(),
+                            head: intent.to.clone(),
+                        });
+                    }
                     let mut heads = Vec::new();
                     for c in &intent.commits {
                         let s = l.sub_mut(c.id);
@@ -1062,6 +1075,10 @@ impl Sluice<'_> {
                     Ok(true)
                 })?;
                 span.record("sluice.outcome", "landed");
+                // Then each take owed is written into its branch's records.
+                if confirmed {
+                    self.write_owed_takes(branch)?;
+                }
                 // The copy follows the landing; one left behind is recorded
                 // beside it and never fails it.
                 if confirmed {
@@ -8576,5 +8593,102 @@ mod tests {
         assert_eq!(s.state(two).unwrap().unwrap().state, State::Waiting);
         let line = s.read_line("main").unwrap();
         assert!(holding(&line, &[two]).is_none(), "nothing formed for #2");
+    }
+
+    // -- sluice-takes-each-landing-into-each-branch-that-follows-its-base --
+
+    mod takes {
+        use super::*;
+        use crate::takes::is_take_of;
+
+        /// `main` and every bolt gated by `#gate`, which one check carries.
+        const BOLTS: &str = "[branches.main]\nrequire = [\"#gate\"]\nparallel = 4\n\n\
+                                        [branches.\"bolt/*\"]\nrequire = [\"#gate\"]\nparallel = 4\n";
+
+        /// The fakes with `main` under `policy`, holding `a` and `b`, and a
+        /// check reading every path: the fakes and `main`'s revision.
+        fn world(policy: &str) -> (Fakes, Rev) {
+            let f = Fakes::new();
+            let tip = f
+                .world
+                .init("main", &[(POLICY_PATH, policy), ("a", "1"), ("b", "1")]);
+            f.world.task("app:test", "");
+            (f, tip)
+        }
+
+        /// Work on `branch` as the host holds it, writing `path`, submitted
+        /// from a worktree of its own: its number.
+        fn submit_on(f: &Fakes, s: &Sluice<'_>, branch: &str, path: &str) -> u64 {
+            let tip = s.seams.branch.held(branch).unwrap().expect("the branch");
+            let head = f.world.work(&tip, &[(path, Some(branch))]);
+            let worktree = format!("unit/{branch}/{path}");
+            f.world.session(&worktree, "agent", &head);
+            let req = SubmitRequest {
+                head: SubmitHead::Worktree(worktree),
+                branch: branch.into(),
+                after: Vec::new(),
+                priority: 0,
+                subject: None,
+                trace: None,
+                drive: None,
+            };
+            s.submit(&req).unwrap().unwrap().id
+        }
+
+        /// Rounds of `branch`, asked for, until submission `id` lands on it.
+        fn land(s: &Sluice<'_>, branch: &str, id: u64) {
+            for _ in 0..10 {
+                s.step(branch).unwrap();
+                if s.state_on(branch, id).unwrap().unwrap().state == State::Landed {
+                    return;
+                }
+            }
+            panic!("#{id} did not land on {branch} in ten rounds");
+        }
+
+        /// The takes of `main` still in `branch`'s queue.
+        fn takes_on(s: &Sluice<'_>, branch: &str) -> Vec<Submission> {
+            s.read_line(branch)
+                .unwrap()
+                .subs
+                .into_values()
+                .filter(|t| is_take_of(t, "main") && !t.state.is_out())
+                .collect()
+        }
+
+        /// `sluice-takes-each-landing-into-each-branch-that-follows-its-base@19c074ecf19a`:
+        /// `bolt/x` and `bolt/y` follow `main`, each with a landing of its
+        /// own; a submission lands on `main`, and each bolt holds one queued
+        /// take of the revision it landed, owed no more by `main`. A bolt
+        /// removed into `main` before the landing gains nothing.
+        #[test]
+        fn a_landing_is_taken_into_each_branch_that_follows_its_base() {
+            let (f, main) = world(BOLTS);
+            let s = sluice(&f);
+            for bolt in ["bolt/x", "bolt/y", "bolt/w"] {
+                assert_eq!(s.make_branch(bolt, "main").unwrap(), Ok(main.clone()));
+            }
+            for (bolt, path) in [("bolt/x", "x"), ("bolt/y", "y")] {
+                let id = submit_on(&f, &s, bolt, path);
+                land(&s, bolt, id);
+            }
+            assert_eq!(s.remove_branch("bolt/w", "main").unwrap(), Ok(main));
+            let removed = s.read_line("bolt/w").unwrap().version;
+            let id = submit_on(&f, &s, "main", "b");
+            land(&s, "main", id);
+            let to = f.world.tip("main");
+            for bolt in ["bolt/x", "bolt/y"] {
+                let takes = takes_on(&s, bolt);
+                assert_eq!(takes.len(), 1, "{bolt}: {takes:?}");
+                assert_eq!(takes[0].head, to, "{bolt}");
+                assert_eq!(takes[0].state, State::Queued, "{bolt}");
+            }
+            assert!(s.read_line("main").unwrap().doc.owed_takes.is_empty());
+            assert_eq!(
+                s.read_line("bolt/w").unwrap().version,
+                removed,
+                "the removed bolt took"
+            );
+        }
     }
 }

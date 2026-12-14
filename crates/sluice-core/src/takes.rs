@@ -126,6 +126,42 @@ impl Sluice<'_> {
         Ok(!self.seams.branch.contains(revision, landed)?)
     }
 
+    /// Write each take `base`'s records still owe, and take out of them each
+    /// one written, or no longer owed: its branch holds it, has been
+    /// removed, follows `base` no more, or holds nothing `base`'s new
+    /// revision lacks. One whose branch another step holds, or that cannot
+    /// be written, stays owed, for the next round of `base`
+    /// (`sluice-takes-each-landing-into-each-branch-that-follows-its-base@19c074ecf19a`).
+    pub(crate) fn write_owed_takes(&self, base: &str) -> Result<()> {
+        let owed = self.read_line(base)?.doc.owed_takes;
+        let mut done = Vec::new();
+        for take in owed {
+            let written =
+                self.takes_in(&take.branch, base, &take.head)
+                    .and_then(|owed| match owed {
+                        true => self.write_take(&take.branch, base, &take.head),
+                        false => Ok(Taken::There),
+                    });
+            match written {
+                Ok(Taken::Written(_) | Taken::There) => done.push(take),
+                Ok(Taken::Busy) => {}
+                Err(e) => warn!(
+                    sluice.branch = base,
+                    "the take of {base} at {} into {} could not be written, and stays owed: {e:#}",
+                    take.head,
+                    take.branch
+                ),
+            }
+        }
+        if done.is_empty() {
+            return Ok(());
+        }
+        self.update(base, |l| {
+            l.doc.owed_takes.retain(|o| !done.contains(o));
+            Ok(())
+        })
+    }
+
     /// Whether `submission` on `branch` is a take: a submission by name of
     /// the base `branch` follows ([`Sluice::follows`]).
     pub fn is_take(&self, branch: &str, submission: &Submission) -> Result<bool> {
