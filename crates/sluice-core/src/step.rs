@@ -2417,6 +2417,9 @@ impl Sluice<'_> {
             line.doc.covered_by = None;
         }
         let rules = self.gate(branch, &tip)?;
+        // The base the branch follows, whose takes it forms and lands with
+        // no ask (`sluice-takes-each-landing-into-each-branch-that-follows-its-base@19c074ecf19a`).
+        let follows = crate::takes::followed(&line.doc, Some(&rules));
         self.weigh_key_hold(&mut line, &rules, &tip, &now)?;
         // The home the rules at the head name, weighed against the one the
         // queue is open in.
@@ -2537,13 +2540,23 @@ impl Sluice<'_> {
         self.keep_tasks(&line)?;
         self.keep_lead(&mut line, &now);
         // A write that forms or lands is an act: the remote asked first,
-        // and the round decided again where the ask moved what it read.
-        let acts = line.doc.landing.is_some()
+        // and the round decided again where the ask moved what it read. A
+        // combination or a landing of takes alone is none: the base's
+        // landing is the host's own, and the branch is formed on as the
+        // host holds it, its push leased on that revision
+        // (`sluice-takes-each-landing-into-each-branch-that-follows-its-base@19c074ecf19a`,
+        // `a-host-fetches-only-for-an-act-even-under-load@19964faff924`).
+        let takes_alone = |ids: &[u64]| takes_alone(&line, follows.as_deref(), ids);
+        let acts = line
+            .doc
+            .landing
+            .as_ref()
+            .is_some_and(|l| !takes_alone(&l.ids))
             || line
                 .doc
                 .candidates
                 .iter()
-                .any(|c| !held.contains(&c.revision));
+                .any(|c| !held.contains(&c.revision) && !takes_alone(&c.submissions));
         if acts && !asks.asked {
             if let Err(e) = self.seams.branch.ask(branch) {
                 self.keep_lead_alone(branch, &now);
@@ -6641,6 +6654,22 @@ fn unsigned_checks(
     unsigned
 }
 
+/// Whether `ids` are takes alone of `base`, the base the branch of `line`
+/// follows, and none where it follows none: what a round forms and lands
+/// asking no remote
+/// (`sluice-takes-each-landing-into-each-branch-that-follows-its-base@19c074ecf19a`).
+fn takes_alone(line: &Line, base: Option<&str>, ids: &[u64]) -> bool {
+    let Some(base) = base else {
+        return false;
+    };
+    !ids.is_empty()
+        && ids.iter().all(|id| {
+            line.subs
+                .get(id)
+                .is_some_and(|s| crate::takes::is_take_of(s, base))
+        })
+}
+
 /// Whether a branch has anything a lead would do: a submission in the
 /// queue, a run under test, a landing, an outcome, a place to release or a
 /// take owed to a branch that follows it.
@@ -8773,6 +8802,52 @@ mod tests {
             assert!(s.read_line("main").unwrap().doc.owed_takes.is_empty());
             let bolt = f.world.tip("bolt/x");
             assert_eq!(s.remove_branch("bolt/x", "main").unwrap(), Ok(bolt));
+        }
+
+        /// `main` and `bolt/x` kept on the remote under `policy`, `bolt/x`
+        /// made from `main` with a landing of its own, and a submission
+        /// landed on `main` after it: the fakes, a sluice on the world's
+        /// clock, and the take's number on `bolt/x`.
+        fn taken(policy: &str) -> (&'static Fakes, Sluice<'static>, u64) {
+            let (f, main) = world(policy);
+            let f: &'static Fakes = Box::leak(Box::new(f));
+            f.world.on_remote("main");
+            let s = world_sluice(f);
+            assert_eq!(s.make_branch("bolt/x", "main").unwrap(), Ok(main));
+            f.world.on_remote("bolt/x");
+            let id = submit_on(f, &s, "bolt/x", "x");
+            land(&s, "bolt/x", id);
+            let id = submit_on(f, &s, "main", "b");
+            land(&s, "main", id);
+            let takes = takes_on(&s, "bolt/x");
+            assert_eq!(takes.len(), 1, "{takes:?}");
+            let take = takes[0].id;
+            (f, s, take)
+        }
+
+        /// `a-host-fetches-only-for-an-act-even-under-load@19964faff924`:
+        /// after a landing on `main` is taken into `bolt/x`, both kept on
+        /// the remote, the round of `bolt/x` that forms the take's
+        /// combination asks the remote nothing: it forms it on `bolt/x` as
+        /// the host holds it.
+        #[test]
+        fn a_round_forms_a_take_with_no_ask() {
+            let (f, s, take) = taken(BOLTS);
+            f.world.hold_runs(true);
+            let (fetches, calls) = (f.world.fetches(), f.world.calls());
+            s.round("bolt/x").unwrap();
+            assert_eq!(
+                (f.world.fetches(), f.world.calls()),
+                (fetches, calls),
+                "the take's round asked the remote"
+            );
+            let line = s.read_line("bolt/x").unwrap();
+            let formed = holding(&line, &[take]).expect("the take's combination");
+            assert_eq!(
+                Some(&formed.on),
+                s.seams.branch.held("bolt/x").unwrap().as_ref()
+            );
+            assert_eq!(line.sub(take).unwrap().state, State::Testing);
         }
     }
 }
