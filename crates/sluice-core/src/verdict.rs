@@ -120,7 +120,7 @@ pub fn read(
 ) -> Verdict {
     let flaky = rules.flaky;
     let trusted = |e: &Enforced| rules.trusts_run(&e.kind, e.confined);
-    let on_system = |r: &ResultLine| r.system.as_deref().or(unnamed) == system;
+    let on_system = |r: &ResultLine| system_of(r, unnamed) == system;
     // On a branch whose records are on its remote, a result counts through
     // its signer and the claims that signer may make
     // (`a-claim-counts-only-when-its-signer-may-make-it`), and this run's
@@ -130,7 +130,7 @@ pub fn read(
         (true, Some(e)) => r
             .signer
             .as_deref()
-            .is_some_and(|s| rules.trusts_signed(s, e.confined, r.system.as_deref().or(unnamed))),
+            .is_some_and(|s| rules.trusts_signed(s, e.confined, system_of(r, unnamed))),
         (false, Some(e)) => trusted(e),
         (_, None) => false,
     };
@@ -366,6 +366,16 @@ pub fn read(
         unjudged,
         none,
     }
+}
+
+/// The system `r` is read as on: the one it names, or `unnamed`, the
+/// host's own, where it names none. A round's verdict and a landing's
+/// reading of the signed results read a result's system alike, so a pass
+/// the round counted for a replay counts for the landing too
+/// (`a-pass-on-one-system-never-stands-for-another`,
+/// `a-landing-reads-its-verdict-again-from-the-signed-runs`).
+pub(crate) fn system_of<'a>(r: &'a ResultLine, unnamed: Option<&'a str>) -> Option<&'a str> {
+    r.system.as_deref().or(unnamed)
 }
 
 /// Whether two runs were held to the same limits and run under one
