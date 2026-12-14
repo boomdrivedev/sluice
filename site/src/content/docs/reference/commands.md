@@ -412,6 +412,21 @@ $ sluice exec bolt/x
 refused: this host's copy of origin holds no bolt/x: origin as fetched at 2026-12-12T09:58:02Z
 ```
 
+On a branch whose state is on its remote, exec refuses the tests where
+this host signs as a signer the branch trusts that may not claim this
+host's system. Such a signer's `systems` is empty, or names systems and
+not the one the policy names for this host. The branch's gate would count
+none of their passes, so exec runs nothing, records nothing and exits
+`2`. It names the signer, what it may claim and what to change: a host
+where agents run their tests signs as a signer whose `systems` name its
+own ([`[signers]`](/sluice/reference/configuration/#signersname-who-may-sign-results)).
+A command after `--` records nothing, so it runs.
+
+```console
+$ sluice exec main
+refused: this host signs as box, which main's policy lets claim only linux-x64, not macos-arm64, the system this host is, so main's gate would count none of its passes; name macos-arm64 in [signers.box] systems, or sign as a signer that names it ([signing] signer)
+```
+
 A test that could not run is listed as `could not run: <test>: <why>`
 and has no result, so nothing is recorded under its key. A test could
 not run when its program could not be started or when it exits with a
