@@ -1291,6 +1291,14 @@ says. Of those, it checks each whose folder is there and whose head has a
 commit the branch lacks, as this host's copy holds the branch. A worktree
 that never ran `sluice exec` isn't checked.
 
+The check passes over a worktree whose head is the head of a branch that
+follows a base, as this host's copy holds that branch: a bolt's own
+worktree, for one. sluice's
+[take of each landing on the base](/sluice/reference/commands/#sluice-branch)
+into that branch checks it already. That worktree gets no finding, and
+sluice fetches nothing for it. Once it commits on top of that head, the
+next interval checks it.
+
 At each interval, sluice fetches each branch it checks against once, the
 fetch a submission's would be. So a host that sets nothing fetches each
 branch that a held worktree with work is checked against, once in each
