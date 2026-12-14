@@ -10,7 +10,9 @@ use tracing::warn;
 
 use crate::line::Line;
 use crate::policy::Rules;
-use crate::records::{BranchDoc, Event, InStep, QueueStep, State, Submission, SUBMISSION_SCHEMA};
+use crate::records::{
+    BranchDoc, Event, InStep, QueueStep, State, Submission, Withdrawal, SUBMISSION_SCHEMA,
+};
 use crate::Sluice;
 
 /// What a write of a take came to.
@@ -142,6 +144,10 @@ impl Sluice<'_> {
     /// written where `branch` holds the take already. It asks no remote and
     /// fetches nothing: the head is the base's own landing, which the host
     /// holds.
+    ///
+    /// A branch holds at most one take of its base waiting: the same write
+    /// withdraws, `by` `resubmission`, each take of `base` queued or waiting
+    /// that no combination holds, and leaves the one under test as it is.
     pub fn write_take(&self, branch: &str, base: &str, head: &Rev) -> Result<Taken> {
         let Some(_lock) = self.seams.state.lock(branch)? else {
             return Ok(Taken::Busy);
@@ -164,6 +170,41 @@ impl Sluice<'_> {
             // queue's home, is given again.
             if l.has(id) {
                 id = self.seams.state.allocate_id(branch)?;
+            }
+            let held: std::collections::BTreeSet<u64> = l
+                .doc
+                .candidates
+                .iter()
+                .flat_map(|c| c.submissions.iter().copied())
+                .collect();
+            let waiting: Vec<u64> = l
+                .subs
+                .values()
+                .filter(|s| {
+                    is_take_of(s, base)
+                        && matches!(s.state, State::Queued | State::Waiting)
+                        && !held.contains(&s.id)
+                })
+                .map(|s| s.id)
+                .collect();
+            for old in &waiting {
+                let s = l.sub_mut(*old);
+                s.state = State::Withdrawn;
+                s.withdrawn = Some(Withdrawal {
+                    by: "resubmission".into(),
+                    at: now.clone(),
+                    handed_over_to: None,
+                });
+            }
+            for old in waiting {
+                l.log(
+                    &now,
+                    Event::Withdrawn {
+                        id: old,
+                        by: "resubmission".into(),
+                        handed_over_to: None,
+                    },
+                );
             }
             let attempt = l.from_worktree(base) as u32 + 1;
             l.subs.insert(
@@ -314,11 +355,11 @@ mod tests {
         assert_eq!(s.follows("bolt/z").unwrap().as_deref(), Some("release"));
     }
 
-    /// `main` and `bolt/x` on the remote, `bolt/x` made from `main` with a
-    /// landing of its own, and `main` moved on: the fakes, a sluice, and
-    /// `main`'s new revision.
-    fn following_bolt(f: &Fakes) -> Rev {
-        let main = f.world.init("main", &[(POLICY_PATH, POLICY), ("a", "1")]);
+    /// `main` and `bolt/x` on the remote under `policy`, `bolt/x` made from
+    /// `main` with a landing of its own, and `main` moved on: `main`'s new
+    /// revision.
+    fn following_bolt(f: &Fakes, policy: &str) -> Rev {
+        let main = f.world.init("main", &[(POLICY_PATH, policy), ("a", "1")]);
         let s = sluice(f);
         assert_eq!(s.make_branch("bolt/x", "main").unwrap(), Ok(main));
         landed_on(f, &s, "bolt/x", &[("x", Some("1"))]);
@@ -335,7 +376,7 @@ mod tests {
     #[test]
     fn a_take_is_written_as_a_submission_by_name_of_the_base() {
         let f = Fakes::new();
-        let to = following_bolt(&f);
+        let to = following_bolt(&f, POLICY);
         let s = sluice(&f);
         let (fetches, calls) = (f.world.fetches(), f.world.calls());
         let super::Taken::Written(id) = s.write_take("bolt/x", "main", &to).unwrap() else {
@@ -369,5 +410,47 @@ mod tests {
             (fetches, calls),
             "a take asked the remote"
         );
+    }
+
+    /// The take written into `bolt/x` of `main` at `head`: its number.
+    fn take(s: &Sluice<'_>, head: &Rev) -> u64 {
+        match s.write_take("bolt/x", "main", head).unwrap() {
+            super::Taken::Written(id) => id,
+            other => panic!("the take of {head} was not written: {other:?}"),
+        }
+    }
+
+    /// `sluice-takes-each-landing-into-each-branch-that-follows-its-base@19c074ecf19a`:
+    /// with take A under test on `bolt/x` and take B queued, a take C
+    /// withdraws B `by` `resubmission` in the write that adds it, and
+    /// leaves A under test.
+    #[test]
+    fn a_new_take_replaces_the_waiting_one() {
+        use crate::records::State;
+        let f = Fakes::new();
+        f.world.task("app:test", "");
+        f.world.hold_runs(true);
+        let one = following_bolt(
+            &f,
+            "[branches.main]\n\n[branches.\"bolt/*\"]\nrequire = [\"#gate\"]\n",
+        );
+        let s = sluice(&f);
+        let a = take(&s, &one);
+        s.round("bolt/x").unwrap();
+        assert_eq!(
+            s.state_on("bolt/x", a).unwrap().unwrap().state,
+            State::Testing
+        );
+        let two = f.world.hand_commit("main", &[("a", Some("3"))]);
+        let b = take(&s, &two);
+        let three = f.world.hand_commit("main", &[("a", Some("4"))]);
+        let c = take(&s, &three);
+        let withdrawn = s.state_on("bolt/x", b).unwrap().unwrap();
+        assert_eq!(withdrawn.state, State::Withdrawn);
+        assert_eq!(withdrawn.withdrawn.as_ref().unwrap().by, "resubmission");
+        let line = s.read_line("bolt/x").unwrap();
+        assert_eq!(line.sub(a).unwrap().state, State::Testing);
+        assert!(line.doc.candidates.iter().any(|k| k.submissions == [a]));
+        assert_eq!(line.sub(c).unwrap().state, State::Queued);
     }
 }
