@@ -478,6 +478,7 @@ impl Sluice<'_> {
             home.as_deref(),
             None,
             &[],
+            &crate::verdict::List::Off,
         );
         for t in report
             .tasks

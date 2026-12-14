@@ -3386,6 +3386,7 @@ impl Sluice<'_> {
             home,
             proven.as_deref(),
             checks,
+            &crate::verdict::List::Off,
         );
         // A check failed under a key the check profile refused says why, in
         // the profile's words, on the submission blamed for it.
@@ -6971,7 +6972,16 @@ mod tests {
         for (pass_on, proven) in [(home, true), (None, false)] {
             // The worktree's pass of the same key, signed on `pass_on`.
             let results = vec![line(ResultKind::Ran, "head", pass_on), replay.clone()];
-            let end = crate::verdict::read(&report, &results, &rules, home, home, None, &[]);
+            let end = crate::verdict::read(
+                &report,
+                &results,
+                &rules,
+                home,
+                home,
+                None,
+                &[],
+                &crate::verdict::List::Off,
+            );
             let landing = unsigned_checks(&c, &results, &rules, "p", home);
             assert_eq!(
                 end.unproven.is_empty(),
