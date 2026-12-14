@@ -1090,9 +1090,18 @@ impl Sluice<'_> {
                     Ok(true)
                 })?;
                 span.record("sluice.outcome", "landed");
-                // Then each take owed is written into its branch's records.
+                // Then each take owed is written into its branch's records,
+                // and the takes of each branch whose work landed here, which
+                // this branch now holds, are withdrawn.
                 if confirmed {
                     self.write_owed_takes(branch)?;
+                    let works: Vec<String> = intent
+                        .ids
+                        .iter()
+                        .filter_map(|id| line.subs.get(id))
+                        .map(|s| s.from.worktree.clone())
+                        .collect();
+                    self.withdraw_landed_takes(branch, &works);
                 }
                 // The copy follows the landing; one left behind is recorded
                 // beside it and never fails it.
@@ -2440,6 +2449,15 @@ impl Sluice<'_> {
         // The base the branch follows, whose takes it forms and lands with
         // no ask (`sluice-takes-each-landing-into-each-branch-that-follows-its-base@19c074ecf19a`).
         let follows = crate::takes::followed(&line.doc, Some(&rules));
+        // A take its base holds already is withdrawn, and the takes wait
+        // while the branch's own work is in its base's queue.
+        let takes_wait = match follows.as_deref() {
+            Some(base) => {
+                self.withdraw_held_takes(&mut line, base, &now)?;
+                self.takes_wait(branch, base)
+            }
+            None => false,
+        };
         self.weigh_key_hold(&mut line, &rules, &tip, &now)?;
         // The home the rules at the head name, weighed against the one the
         // queue is open in.
@@ -2520,7 +2538,8 @@ impl Sluice<'_> {
                 .in_scope(|| self.choose_beside(&mut line, &rules, &tip, &awaiting, &now))?;
         if !beside {
             let arranged = |line: &mut Line| loop {
-                let (chain, removed) = self.arrange(line, &rules, moving, &awaiting, &now)?;
+                let (chain, removed) =
+                    self.arrange(line, &rules, moving, &awaiting, takes_wait, &now)?;
                 if !removed {
                     break anyhow::Ok(chain);
                 }
@@ -3786,13 +3805,15 @@ impl Sluice<'_> {
     ///
     /// While the queue's move is written, nothing is formed: the chain
     /// holds only the combinations under test or judged on the base, and
-    /// those formed and not under test are dropped.
+    /// those formed and not under test are dropped. Where `takes_wait`, no
+    /// take of the base the branch follows is formed.
     fn arrange(
         &self,
         line: &mut Line,
         rules: &Rules,
         moving: bool,
         awaiting: &BTreeSet<u64>,
+        takes_wait: bool,
         now: &str,
     ) -> Result<(Vec<String>, bool)> {
         let base = line.doc.base.clone().expect("decide reads the base first");
@@ -3813,7 +3834,8 @@ impl Sluice<'_> {
             .unwrap_or_default();
         // A branch holds one take of its base under test and one waiting:
         // a take behind another take of the base is formed into no
-        // combination, and waits
+        // combination, and waits; so does every take while the branch's
+        // own work is in its base's queue
         // (`sluice-takes-each-landing-into-each-branch-that-follows-its-base@19c074ecf19a`).
         let follows = crate::takes::followed(&line.doc, Some(rules));
         let mut take_ahead = false;
@@ -3825,7 +3847,7 @@ impl Sluice<'_> {
                 .is_some_and(|base| crate::takes::is_take_of(s, base));
             if left_out.contains(&id)
                 || s.after.iter().any(|a| left_out.contains(a))
-                || (take && take_ahead)
+                || (take && (take_ahead || takes_wait))
             {
                 left_out.insert(id);
             } else {
@@ -9010,6 +9032,69 @@ mod tests {
             let line = s.read_line("bolt/x").unwrap();
             let formed = holding(&line, &[three.id]).expect("the take of R3 formed");
             assert_eq!(formed.on, landed);
+        }
+
+        /// `bolt/x` made from `main` with a landing of its own, then
+        /// submission 8, work on `main`, and submission 9, `bolt/x` by
+        /// name, under test on `main`, every run held, and 8 landed there:
+        /// the fakes, a sluice, 9 and its combination, and `bolt/x`'s take
+        /// of 8's landing.
+        fn submitted_to_its_base() -> (&'static Fakes, Sluice<'static>, u64, Candidate, u64) {
+            let (f, main) = world(BOLTS);
+            let f: &'static Fakes = Box::leak(Box::new(f));
+            let s = world_sluice(f);
+            assert_eq!(s.make_branch("bolt/x", "main").unwrap(), Ok(main));
+            let id = submit_on(f, &s, "bolt/x", "x");
+            land(&s, "bolt/x", id);
+            f.world.hold_runs(true);
+            let eight = submit_on(f, &s, "main", "b");
+            let nine = submit_by_name(&s, "bolt/x");
+            s.step("main").unwrap();
+            let line = s.read_line("main").unwrap();
+            let first = holding(&line, &[eight]).expect("8's combination");
+            let both = holding(&line, &[eight, nine]).expect("9's combination");
+            f.world.complete(&first.revision);
+            land(&s, "main", eight);
+            let takes = takes_on(&s, "bolt/x");
+            assert_eq!(takes.len(), 1, "{takes:?}");
+            (f, s, nine, both, takes[0].id)
+        }
+
+        /// `sluice-takes-each-landing-into-each-branch-that-follows-its-base@19c074ecf19a`:
+        /// submission 9, `bolt/x` by name, is under test on `main` behind
+        /// 8. Once 8 lands, `bolt/x`'s take of it waits in no combination;
+        /// once 9 lands, the take is withdrawn `by` `landing`, `bolt/x` has
+        /// not moved, and it is removed into `main`. Where another step
+        /// holds `bolt/x` as 9 lands, `bolt/x`'s next round withdraws it so.
+        #[test]
+        fn a_take_waits_while_its_branch_is_submitted_to_its_base() {
+            for busy in [false, true] {
+                let (f, s, nine, both, take) = submitted_to_its_base();
+                let bolt = f.world.tip("bolt/x");
+                s.round("bolt/x").unwrap();
+                let line = s.read_line("bolt/x").unwrap();
+                assert_eq!(line.sub(take).unwrap().state, State::Waiting, "busy {busy}");
+                assert!(
+                    line.doc.candidates.is_empty(),
+                    "busy {busy}: {:?}",
+                    line.doc.candidates
+                );
+                f.world.complete(&both.revision);
+                {
+                    let _held = busy.then(|| s.seams.state.lock("bolt/x").unwrap().unwrap());
+                    land(&s, "main", nine);
+                }
+                if busy {
+                    assert_eq!(takes_on(&s, "bolt/x").len(), 1, "withdrawn while busy");
+                    s.round("bolt/x").unwrap();
+                }
+                let withdrawn = s.state_on("bolt/x", take).unwrap().unwrap();
+                assert_eq!(withdrawn.state, State::Withdrawn, "busy {busy}");
+                assert_eq!(withdrawn.withdrawn.unwrap().by, "landing", "busy {busy}");
+                assert!(takes_on(&s, "bolt/x").is_empty(), "busy {busy}");
+                assert_eq!(f.world.tip("bolt/x"), bolt, "busy {busy}: bolt/x moved");
+                assert_eq!(s.remove_branch("bolt/x", "main").unwrap(), Ok(bolt));
+            }
         }
     }
 }

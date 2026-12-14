@@ -35,6 +35,48 @@ pub(crate) fn is_take_of(s: &Submission, base: &str) -> bool {
     s.from.by_name() && s.from.head.as_deref() == Some(base)
 }
 
+/// Withdraw, `by` the word given, each take of `base` in `line` that is
+/// queued or waiting and that no combination holds, leaving the one under
+/// test as it is: the numbers withdrawn.
+pub(crate) fn withdraw_waiting(line: &mut Line, base: &str, by: &str, now: &str) -> Vec<u64> {
+    let held: std::collections::BTreeSet<u64> = line
+        .doc
+        .candidates
+        .iter()
+        .flat_map(|c| c.submissions.iter().copied())
+        .collect();
+    let waiting: Vec<u64> = line
+        .subs
+        .values()
+        .filter(|s| {
+            is_take_of(s, base)
+                && matches!(s.state, State::Queued | State::Waiting)
+                && !held.contains(&s.id)
+        })
+        .map(|s| s.id)
+        .collect();
+    for old in &waiting {
+        let s = line.sub_mut(*old);
+        s.state = State::Withdrawn;
+        s.withdrawn = Some(Withdrawal {
+            by: by.into(),
+            at: now.into(),
+            handed_over_to: None,
+        });
+    }
+    for old in &waiting {
+        line.log(
+            now,
+            Event::Withdrawn {
+                id: *old,
+                by: by.into(),
+                handed_over_to: None,
+            },
+        );
+    }
+    waiting
+}
+
 /// Whether `line` holds a take of `base` at `head`, in any state.
 fn holds_take(line: &Line, base: &str, head: &Rev) -> bool {
     line.subs
@@ -162,6 +204,89 @@ impl Sluice<'_> {
         })
     }
 
+    /// Whether the takes of `base` on `branch` wait: while a submission to
+    /// `base` whose work is `branch`, by name or from a worktree on it, is
+    /// in `base`'s queue, read as the host holds `base`'s records, no take is
+    /// formed, so none lands on `branch` while `base` tests an older head of
+    /// it. Where `base`'s records cannot be read, they wait too, and a
+    /// warning says why
+    /// (`sluice-takes-each-landing-into-each-branch-that-follows-its-base@19c074ecf19a`).
+    pub(crate) fn takes_wait(&self, branch: &str, base: &str) -> bool {
+        let read = self
+            .seams
+            .state
+            .read_held(base)
+            .and_then(|snapshot| Line::load(base, snapshot));
+        match read {
+            Ok(line) => line
+                .subs
+                .values()
+                .any(|s| s.from.worktree == branch && !s.state.is_out()),
+            Err(e) => {
+                warn!(
+                    sluice.branch = branch,
+                    "{base}'s records could not be read, so {branch}'s takes of it wait: {e:#}"
+                );
+                true
+            }
+        }
+    }
+
+    /// Once `base` lands work of a branch that follows it, by name or from a
+    /// worktree on it, each take of `base` still queued or waiting on that
+    /// branch is withdrawn `by` `landing`: the branch holds nothing `base`
+    /// lacks, so no take moves it past `base`. `works` are the branches
+    /// the landed submissions' work came from. A branch another step holds,
+    /// or whose records cannot be read, is passed over, and its own round
+    /// withdraws them ([`Sluice::withdraw_held_takes`])
+    /// (`sluice-takes-each-landing-into-each-branch-that-follows-its-base@19c074ecf19a`).
+    pub(crate) fn withdraw_landed_takes(&self, base: &str, works: &[String]) {
+        let Ok(branches) = self.seams.state.branches() else {
+            return;
+        };
+        for work in works.iter().filter(|w| branches.contains(w)) {
+            if let Err(e) = self.withdraw_takes_of(work, base) {
+                warn!(
+                    sluice.branch = %work,
+                    "withdrawing {work}'s takes of {base}, which holds its work now, failed: {e:#}"
+                );
+            }
+        }
+    }
+
+    /// [`Sluice::withdraw_landed_takes`], of one branch.
+    fn withdraw_takes_of(&self, branch: &str, base: &str) -> Result<()> {
+        let line = Line::load(branch, self.seams.state.read_held(branch)?)?;
+        if self.follows_by(branch, &line.doc)?.as_deref() != Some(base) {
+            return Ok(());
+        }
+        let Some(_lock) = self.seams.state.lock(branch)? else {
+            return Ok(());
+        };
+        let now = self.now();
+        self.update(branch, |l| {
+            withdraw_waiting(l, base, "landing", &now);
+            Ok(())
+        })
+    }
+
+    /// A round's own withdrawal of the takes its base holds already: where
+    /// `base`'s revision as the host holds it contains the revision every
+    /// read of `line`'s branch must contain, each take of `base` still
+    /// queued or waiting is withdrawn `by` `landing`, as `base`'s landing of
+    /// the branch's work withdraws them ([`Sluice::withdraw_landed_takes`]),
+    /// for a landing that could not.
+    pub(crate) fn withdraw_held_takes(&self, line: &mut Line, base: &str, now: &str) -> Result<()> {
+        let (Some(landed), Some(at)) = (line.doc.landed.clone(), self.seams.branch.held(base)?)
+        else {
+            return Ok(());
+        };
+        if self.seams.branch.contains(&at, &landed)? {
+            withdraw_waiting(line, base, "landing", now);
+        }
+        Ok(())
+    }
+
     /// Whether `submission` on `branch` is a take: a submission by name of
     /// the base `branch` follows ([`Sluice::follows`]).
     pub fn is_take(&self, branch: &str, submission: &Submission) -> Result<bool> {
@@ -207,41 +332,7 @@ impl Sluice<'_> {
             if l.has(id) {
                 id = self.seams.state.allocate_id(branch)?;
             }
-            let held: std::collections::BTreeSet<u64> = l
-                .doc
-                .candidates
-                .iter()
-                .flat_map(|c| c.submissions.iter().copied())
-                .collect();
-            let waiting: Vec<u64> = l
-                .subs
-                .values()
-                .filter(|s| {
-                    is_take_of(s, base)
-                        && matches!(s.state, State::Queued | State::Waiting)
-                        && !held.contains(&s.id)
-                })
-                .map(|s| s.id)
-                .collect();
-            for old in &waiting {
-                let s = l.sub_mut(*old);
-                s.state = State::Withdrawn;
-                s.withdrawn = Some(Withdrawal {
-                    by: "resubmission".into(),
-                    at: now.clone(),
-                    handed_over_to: None,
-                });
-            }
-            for old in waiting {
-                l.log(
-                    &now,
-                    Event::Withdrawn {
-                        id: old,
-                        by: "resubmission".into(),
-                        handed_over_to: None,
-                    },
-                );
-            }
+            withdraw_waiting(l, base, "resubmission", &now);
             let attempt = l.from_worktree(base) as u32 + 1;
             l.subs.insert(
                 id,
