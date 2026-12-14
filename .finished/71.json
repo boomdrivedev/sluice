@@ -1,0 +1,29 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 71,
+  "branch": "bolt/a-gate-counts-the-approvals-it-asks-for",
+  "head": "716d9d447c35ecd8479557dc8180b8357c3d20a3",
+  "from": {
+    "agent": "change/a-branchs-gate-counts-the-approvals-it-asks-for",
+    "worktree": "change/a-branchs-gate-counts-the-approvals-it-asks-for",
+    "path": "/Users/chuck/.local/share/flume/places/2db1db6f889b/change--a-branchs-gate-counts-the-approvals-it-asks-for",
+    "host": "deneb"
+  },
+  "submitted": "2026-12-14T07:27:24Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 1,
+  "state": "landed",
+  "tested": {
+    "combination": "9f3b4e5d1964a319e70b20cc1ca2340825f76dff",
+    "on": "eb74446159081d1896a408f1b58d0fa9ecaf8d9d",
+    "submissions": [
+      71
+    ]
+  },
+  "result": "passed",
+  "landed_as": "eb34182b2250d00af5892e25efcd6c8cddd3de6e",
+  "drive": "32eaa027-ca86-8bc8-aaa8-f77481c0a7c1",
+  "under_test_ms": 30000,
+  "span": "00-c243616c692326781113a3b7c942c861-c0729159b7145904-01"
+}

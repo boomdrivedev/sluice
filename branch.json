@@ -1,0 +1,23 @@
+{
+  "schema": "sluice/branch@1",
+  "branch": "bolt/a-gate-counts-the-approvals-it-asks-for",
+  "log": "sluice/log@1",
+  "base": "eb34182b2250d00af5892e25efcd6c8cddd3de6e",
+  "verified": true,
+  "covered_by": {
+    "at": "eb34182b2250d00af5892e25efcd6c8cddd3de6e",
+    "result": "passed",
+    "ran": 2,
+    "replayed": 8
+  },
+  "window": 4,
+  "next_place": 2,
+  "next_candidate": 2,
+  "candidates": [],
+  "landing": null,
+  "release": [],
+  "outbox": [],
+  "lead": "deneb",
+  "landed": "eb34182b2250d00af5892e25efcd6c8cddd3de6e",
+  "kept": "2026-12-14T07:28:08Z"
+}
