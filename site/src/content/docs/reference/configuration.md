@@ -1306,10 +1306,11 @@ branch that a held worktree with work is checked against, once in each
 within the interval, and a branch in this host's own refs needs no fetch. It then merges
 each worktree's head onto the branch as fetched, as a combination is
 formed, and keeps whether it merges and, where it doesn't, the files in
-conflict. `sluice status --json`'s `worktrees[]` and
+conflict and the branch's commits that changed each of them, newest
+first and ten at most. `sluice status --json`'s `worktrees[]` and
 `sluice overview --json`'s `sessions[]` give it as the worktree's
 `base_check`, and `sluice status` says on the worktree's line that it no
-longer merges with its branch, naming the files. A watch prints a new
+longer merges with its branch, naming the files and the commits. A watch prints a new
 finding. Each check replaces the last, and a release removes it.
 
 The check changes nothing: it writes no ref, no commit and nothing of

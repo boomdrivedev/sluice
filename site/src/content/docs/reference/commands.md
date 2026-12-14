@@ -611,7 +611,7 @@ same as one document, a `worktrees` list with `worktree`, `branch`,
 $ sluice status
 worktrees held until released:
   /home/me/wt/unit-a  feature/concurrent-units  last run 2026-10-14T09:12:40Z  last result passed on 1a2b3c4, recorded  SLUICE_PORT_DB=20001 SLUICE_PORT_WEB=20000
-  /home/me/wt/unit-b  feature/concurrent-units  last run 2026-10-11T16:03:05Z  last result command failed on 5d6e7f8  SLUICE_PORT_DB=20003 SLUICE_PORT_WEB=20002  no longer merges with feature/concurrent-units at 9a8b7c6: src/lib.rs, README.md
+  /home/me/wt/unit-b  feature/concurrent-units  last run 2026-10-11T16:03:05Z  last result command failed on 5d6e7f8  SLUICE_PORT_DB=20003 SLUICE_PORT_WEB=20002  no longer merges with feature/concurrent-units at 9a8b7c6: src/lib.rs, README.md, by 3c4d5e6, 7f8a9b0
 release one with: sluice release --worktree <worktree>
 ```
 
@@ -633,13 +633,15 @@ is `pass`, `recorded` is true and `head` is the worktree's head now. Its
 files may have changed since; that is for the reader to check, since
 sluice reads nothing from the worktree to list it.
 
-The host's settings can turn on the
+Unless the host's settings turn it off, sluice host runs the
 [early check for conflicts](/sluice/reference/configuration/#conflicts).
-sluice host then checks each worktree it holds whose head has work its
-branch lacks, once in each interval, and keeps what it found as the
-worktree's `base_check`. Where the head no longer merges with the branch,
-`sluice status` says so at the end of the worktree's line, with the
-branch's revision it merged onto and the files in conflict:
+It checks each worktree it holds whose head has work its branch lacks,
+once in each interval, and keeps what it found as the worktree's
+`base_check`. Where the head no longer merges with the branch,
+`sluice status` says so at the end of the worktree's line. It names the
+branch's revision it merged onto, the files in conflict, and, after
+`by`, the short form of each of the branch's commits that changed them,
+with `and <n> more` where the finding names only ten:
 
 | field | |
 |---|---|
@@ -649,6 +651,8 @@ branch's revision it merged onto and the files in conflict:
 | `head` | the worktree's commit it merged, in full |
 | `merges` | whether `head` merges onto `onto`, as a combination of the two would be formed |
 | `paths` | where it doesn't merge, the files in conflict; left out where it merges |
+| `commits` | where it doesn't merge, the commits of `onto` that `head` lacks and that changed one of `paths`, newest first and ten at most, each with its `revision` in full and its `subject`, the first line of its message; left out where it merges |
+| `more_commits` | how many more such commits there are than `commits` names; left out where there are none |
 
 Each check replaces the last, a worktree with no work left or whose
 folder is gone loses it at the next check, and `sluice release` removes
