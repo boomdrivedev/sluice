@@ -74,6 +74,11 @@ struct Task {
     /// The tasks it depends on directly, every one of its `deps` but a
     /// `cleanup` one, which moon runs after it and never skips it for.
     deps: Vec<String>,
+    /// Its test reports: each of its `outputFiles` whose name ends in
+    /// `.xml`, a path from the workspace root. A glob among its outputs
+    /// names no report (design.md of the change
+    /// `the-gate-quarantines-a-flaky-test-that-keeps-running`, decision 1).
+    reports: Vec<String>,
 }
 
 /// What a run's report says of its required checks.
@@ -174,6 +179,16 @@ impl Moon {
         // keeps what each target depends on, for the reading to find the
         // task a skipped target was skipped for.
         let deps = dependencies(&tasks, &targets);
+        // The test reports of each target and each task one depends on, for
+        // the reading once the run ends.
+        let reports = targets
+            .iter()
+            .chain(deps.values().flatten())
+            .filter_map(|t| {
+                let task = tasks.get(t).filter(|task| !task.reports.is_empty())?;
+                Some((t.clone(), task.reports.clone()))
+            })
+            .collect();
         // moon runs in its CI mode, which runs no task the repository keeps
         // out of CI; each such target reads missing.
         let kept_out: Vec<String> = kept_out(&tasks, &request.required)
@@ -195,6 +210,7 @@ impl Moon {
                 kept_out,
                 cold: false,
                 deps,
+                reports,
             });
         }
         let cold = holds_cold(&tasks, &targets, &cold);
@@ -209,6 +225,7 @@ impl Moon {
             kept_out,
             cold,
             deps,
+            reports,
         })
     }
 
@@ -323,6 +340,64 @@ impl Moon {
         };
         let report: Value = serde_json::from_slice(&report).context("reading moon's run report")?;
         Ok(read_report(&report, targets, deps, not_run, host))
+    }
+
+    /// Fill each ran result of `results` with what its task's test reports
+    /// say of its tests, each of `reports` that names it read in `place`
+    /// only where it was last written at or after `started_ms`
+    /// (milliseconds since the epoch), so a report an earlier run left in
+    /// a reused place is no report. A replay, a task that declares no
+    /// report, and one whose every report is older than the run, or absent,
+    /// is left with none (design.md of the change
+    /// `the-gate-quarantines-a-flaky-test-that-keeps-running`, decision 1).
+    pub fn tests(
+        &self,
+        place: &Path,
+        reports: &BTreeMap<String, Vec<String>>,
+        started_ms: i64,
+        results: &mut [TaskResult],
+    ) {
+        for result in results {
+            if !matches!(result.source, Source::Ran { .. }) {
+                continue;
+            }
+            let Some(paths) = reports.get(&result.task) else {
+                continue;
+            };
+            let mut read = Vec::new();
+            let mut unread = None;
+            for path in paths {
+                let file = place.join(path);
+                let written = std::fs::metadata(&file).and_then(|m| m.modified());
+                let written = match written {
+                    Ok(at) => at,
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                    Err(e) => {
+                        unread = Some(format!("{path} could not be read: {e}"));
+                        break;
+                    }
+                };
+                let ms = written
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+                    .unwrap_or(0);
+                if ms < started_ms {
+                    continue;
+                }
+                match std::fs::read_to_string(&file) {
+                    Ok(content) => read.push((path.as_str(), content)),
+                    Err(e) => {
+                        unread = Some(format!("{path} could not be read: {e}"));
+                        break;
+                    }
+                }
+            }
+            result.tests = match unread {
+                Some(why) => Some(sluice_seams::TaskTests::Unread { why }),
+                None if read.is_empty() => None,
+                None => Some(junit::read(read.iter().map(|(p, c)| (*p, c.as_str())))),
+            };
+        }
     }
 
     /// Where each of `targets` has got in a run still going, started at
@@ -652,7 +727,24 @@ fn query_tasks(json: &Value) -> BTreeMap<String, Task> {
                 .flatten()
                 .filter_map(dependency)
                 .collect();
-            tasks.insert(target.to_string(), Task { tags, in_ci, deps });
+            // moon gives `outputFiles` as a map whose keys are paths from
+            // the workspace root; `outputGlobs` is never read.
+            let reports = task["outputFiles"]
+                .as_object()
+                .into_iter()
+                .flat_map(|o| o.keys())
+                .filter(|path| path.ends_with(".xml"))
+                .cloned()
+                .collect();
+            tasks.insert(
+                target.to_string(),
+                Task {
+                    tags,
+                    in_ci,
+                    deps,
+                    reports,
+                },
+            );
         }
     }
     tasks
@@ -1728,6 +1820,8 @@ fn lexical(path: &Path) -> PathBuf {
     out
 }
 
+pub(crate) mod junit;
+
 #[cfg(test)]
 mod telemetry_tests;
 
@@ -1762,6 +1856,7 @@ mod tests {
             tags: tags.iter().map(|t| t.to_string()).collect(),
             in_ci,
             deps: Vec::new(),
+            reports: Vec::new(),
         };
         let tasks = BTreeMap::from([
             ("app:serve".to_string(), task(&["check-fast"], false)),
@@ -1794,6 +1889,7 @@ mod tests {
             tags: tags.iter().map(|t| t.to_string()).collect(),
             in_ci: true,
             deps: Vec::new(),
+            reports: Vec::new(),
         };
         let tasks = BTreeMap::from([
             ("app:bench".to_string(), task(&["check-fast", "bench"])),
@@ -2641,6 +2737,198 @@ mod tests {
         assert!(tasks["ui:test"].deps.is_empty());
         assert!(tasks["alpha:stop"].deps.is_empty());
         assert_eq!(tasks["root:all"].tags, ["check-fast"]);
+    }
+
+    /// A place holding each of `files`, `(path, content, written at)` in
+    /// seconds since the epoch, for [`Moon::tests`].
+    fn report_place(
+        kit: &weir_resident::kit::Kit,
+        name: &str,
+        files: &[(&str, &str, u64)],
+    ) -> PathBuf {
+        let place = kit.state().join(name);
+        for (path, content, at) in files {
+            let file = place.join(path);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(&file, content).unwrap();
+            std::fs::File::options()
+                .write(true)
+                .open(&file)
+                .unwrap()
+                .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(*at))
+                .unwrap();
+        }
+        place
+    }
+
+    /// The run's start in [`Moon::tests`]' tests, and a time before it and
+    /// one after it, in seconds since the epoch.
+    const STARTED_S: u64 = 1_780_000_000;
+    const BEFORE_S: u64 = STARTED_S - 3_600;
+    const AFTER_S: u64 = STARTED_S + 60;
+
+    const APP_REPORT: &str = r#"<testsuites><testsuite name="app">
+        <testcase classname="app::cli" name="a_refund_is_refused"><flakyFailure/></testcase>
+        <testcase classname="app::cli" name="totals_add_up"><failure/></testcase>
+        <testcase classname="app::cli" name="it_starts"/>
+      </testsuite></testsuites>"#;
+
+    fn result_of(task: &str, source: Source) -> TaskResult {
+        TaskResult {
+            task: task.into(),
+            hash: "h1".into(),
+            outcome: Outcome::Fail,
+            source,
+            took_ms: None,
+            attempts: None,
+            tests: None,
+        }
+    }
+
+    fn app_reports() -> BTreeMap<String, Vec<String>> {
+        BTreeMap::from([(
+            "app:test".to_string(),
+            vec!["app/target/junit/app.xml".to_string()],
+        )])
+    }
+
+    /// A ran task's report, written in the run, is read into its result.
+    #[test]
+    fn a_declared_report_is_read() {
+        crate::in_kit(|kit, _| {
+            let place = report_place(
+                &kit,
+                "moon-report",
+                &[("app/target/junit/app.xml", APP_REPORT, AFTER_S)],
+            );
+            let mut results = [result_of("app:test", Source::Ran { host: "h".into() })];
+            Moon.tests(
+                &place,
+                &app_reports(),
+                (STARTED_S * 1000) as i64,
+                &mut results,
+            );
+            assert_eq!(
+                results[0].tests,
+                Some(sluice_seams::TaskTests::Read {
+                    failed: vec!["app::cli::totals_add_up".into()],
+                    flaky: vec!["app::cli::a_refund_is_refused".into()],
+                    passed: vec!["app::cli::it_starts".into()],
+                })
+            );
+            std::fs::remove_dir_all(&place).unwrap();
+        })
+    }
+
+    /// A report last written before the run started is an earlier run's,
+    /// and no report of this one; beside one written in the run, only that
+    /// one is read.
+    #[test]
+    fn a_report_left_by_an_earlier_run_is_not_read() {
+        crate::in_kit(|kit, _| {
+            let place = report_place(
+                &kit,
+                "moon-report-old",
+                &[
+                    ("app/target/junit/app.xml", APP_REPORT, BEFORE_S),
+                    (
+                        "app/target/junit/more.xml",
+                        r#"<testsuite name="more"><testcase name="later"/></testsuite>"#,
+                        AFTER_S,
+                    ),
+                ],
+            );
+            let started = (STARTED_S * 1000) as i64;
+            let mut results = [result_of("app:test", Source::Ran { host: "h".into() })];
+            Moon.tests(&place, &app_reports(), started, &mut results);
+            assert_eq!(results[0].tests, None);
+            let both = BTreeMap::from([(
+                "app:test".to_string(),
+                vec![
+                    "app/target/junit/app.xml".to_string(),
+                    "app/target/junit/more.xml".to_string(),
+                ],
+            )]);
+            Moon.tests(&place, &both, started, &mut results);
+            assert_eq!(
+                results[0].tests,
+                Some(sluice_seams::TaskTests::Read {
+                    failed: vec![],
+                    flaky: vec![],
+                    passed: vec!["later".into()],
+                })
+            );
+            std::fs::remove_dir_all(&place).unwrap();
+        })
+    }
+
+    /// A task that declares no report, and one whose declared report the run
+    /// did not write, has no tests.
+    #[test]
+    fn a_task_with_no_declared_report_has_no_tests() {
+        crate::in_kit(|kit, _| {
+            let place = report_place(
+                &kit,
+                "moon-report-none",
+                &[("app/target/junit/app.xml", APP_REPORT, AFTER_S)],
+            );
+            let started = (STARTED_S * 1000) as i64;
+            let mut results = [
+                result_of("site:lint", Source::Ran { host: "h".into() }),
+                result_of("api:test", Source::Ran { host: "h".into() }),
+            ];
+            let mut reports = app_reports();
+            reports.insert("api:test".into(), vec!["api/target/junit/api.xml".into()]);
+            Moon.tests(&place, &reports, started, &mut results);
+            assert_eq!(results[0].tests, None);
+            assert_eq!(results[1].tests, None);
+            std::fs::remove_dir_all(&place).unwrap();
+        })
+    }
+
+    /// A replay reads no report, whatever the place holds.
+    #[test]
+    fn a_replay_reads_no_report() {
+        crate::in_kit(|kit, _| {
+            let place = report_place(
+                &kit,
+                "moon-report-replay",
+                &[("app/target/junit/app.xml", APP_REPORT, AFTER_S)],
+            );
+            let mut results = [result_of(
+                "app:test",
+                Source::Replayed { from_run_at: None },
+            )];
+            Moon.tests(
+                &place,
+                &app_reports(),
+                (STARTED_S * 1000) as i64,
+                &mut results,
+            );
+            assert_eq!(results[0].tests, None);
+            std::fs::remove_dir_all(&place).unwrap();
+        })
+    }
+
+    /// A task's reports are the keys of its `outputFiles` that end in
+    /// `.xml`, and none of its `outputGlobs`; a task with no outputs has
+    /// none.
+    #[test]
+    fn a_tasks_reports_are_its_declared_xml_outputs() {
+        let tasks = query_tasks(
+            &serde_json::from_str(
+                r#"{"tasks":{"app":{
+                  "test":{"target":"app:test","tags":[],"options":{"runInCI":true},
+                    "outputFiles":{"app/target/junit/app.xml":{"optional":false},
+                                   "app/target/out.txt":{"optional":false}},
+                    "outputGlobs":{"app/out/**/*.xml":{}}},
+                  "lint":{"target":"app:lint","tags":[],"options":{"runInCI":true}}}}}"#,
+            )
+            .unwrap(),
+        );
+        assert_eq!(tasks["app:test"].reports, ["app/target/junit/app.xml"]);
+        assert!(tasks["app:lint"].reports.is_empty());
+        assert!(query()["root:all"].reports.is_empty());
     }
 
     /// Each target's dependencies at any depth, each once and sorted; a

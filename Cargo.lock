@@ -5539,6 +5539,7 @@ dependencies = [
  "rcgen",
  "regex",
  "rlimit",
+ "roxmltree",
  "rustls",
  "serde",
  "serde_json",
