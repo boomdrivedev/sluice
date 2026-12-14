@@ -582,7 +582,7 @@ mod tests {
             let read = stores.clone();
             let events = kit
                 .tasks()
-                .core(move || read.events(&sluice_store::drive::Drive::local()))
+                .core(move || read.host_store().events())
                 .await
                 .unwrap();
             let (name, args) = events.last().unwrap();
