@@ -12009,7 +12009,9 @@ fn init_codebuild_from_a_stack_appends_the_pool() {
         assert!(
             said.contains(
                 "a branch's `trust` names codebuild and the signer the hosts that may run its queue \
-                 sign as, that signer's `systems = []` so it claims no run"
+                 sign as, its `systems` naming theirs where agents run their checks on them, or \
+                 `systems = []` where they only run its queue, and the branch's `systems` the \
+                 systems its runs need"
             ),
             "{said}"
         );
@@ -12196,7 +12198,8 @@ fn pool_check_names_a_branch_whose_queue_no_host_can_run() {
         said.contains(
             "failed  main's trust names no signer a host signs as, so no host can run its queue \
              and it forms nothing: trust the signer the hosts that run its queue sign as beside \
-             the pool's, with systems = [] so it claims no run"
+             the pool's, naming their system where agents run their checks on them, or with \
+             systems = [] where they only run its queue"
         ),
         "{said}"
     );

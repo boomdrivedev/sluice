@@ -324,7 +324,7 @@ ruleset with the button left on.
 | how work reaches the queue | straight from a worktree, or pull requests | [pull-requests](references/profiles/pull-requests.md) |
 | running copies of landed revisions (`[preview]`) | a command per repository | [previews](references/profiles/previews.md) |
 | more than one host, or more than one system (`[signers]`, `[systems]`) | peers on the git remote, standing hosts signing with SSH keys | [peers](references/profiles/peers.md) |
-| runs no standing host takes, a burst or a system none runs (`[pools]`) | a pool on GitHub Actions, set up by `sluice init actions`; or a CodeBuild fleet in the project's own AWS account, set up by `sluice init codebuild`, which can take every run of a branch whose `trust` names its signer beside the signer the hosts that may run its queue sign as, with `systems = []` | [running checks on a pool](https://agentplot.github.io/sluice/guides/pools/) |
+| runs no standing host takes, a burst or a system none runs (`[pools]`) | a pool on GitHub Actions, set up by `sluice init actions`; or a CodeBuild fleet in the project's own AWS account, set up by `sluice init codebuild`, which takes the runs of a branch whose `trust` names its signer beside the signer the hosts that may run its queue sign as: that signer's `systems` name their system where agents run their checks on them, and are `systems = []` only for hosts that run the queue alone, which leaves the fleet every run | [running checks on a pool](https://agentplot.github.io/sluice/guides/pools/) |
 
 The rules per branch (`require`, `parallel`, `batch`, `hold`, `flaky`,
 `timeout`, `release_retries`, `trust`) and `[landing] subject` are in the
@@ -579,8 +579,12 @@ the secret to fill. Ask the user to deploy the stack and fill the
 secret, and to name, on each host that may run the branch's queue, the
 profile that assumes the stack's start role as `[aws] profile`. Then
 `sluice init codebuild --stack <name>` appends `[signers.codebuild]`
-and `[pools.codebuild]`. Give the signer those hosts sign as
-`systems = []`, so they claim no run, and set each branch's `trust` to
+and `[pools.codebuild]`. Give the signer those hosts sign as `systems`
+naming their system where agents run their checks on them, so the gate
+counts their passes and the fleet takes only the runs they have no room
+for; give it `systems = []`, so they claim no run, only where the hosts
+run the queue alone. `sluice exec` refuses an agent's checks on a host
+whose signer may not claim its system. Set each branch's `trust` to
 that signer and `codebuild`, with `batch = false` and `parallel` at the
 fleet's maximum. Land the policy, then `sluice pool check <branch>`
 reads the pool back from AWS. Each run project's buildspec leaves room,

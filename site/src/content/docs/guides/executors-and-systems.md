@@ -158,9 +158,13 @@ and claims go earliest combination first. A pool takes a run no host
 takes, a burst or a system no box runs, in a job of its own, and holds
 no part of any host's bound. sluice has two. GitHub Actions starts one
 workflow run for each run. A CodeBuild fleet of your own starts one
-build on a warm instance for each run. It takes every run of a branch
-whose gate trusts its signer beside the signer the hosts that may run
-its queue sign as, which may claim no system: [Running checks on a pool](/sluice/guides/pools/).
+build on a warm instance for each run. A branch on the fleet trusts its
+signer beside the signer the hosts that run the branch's queue sign as.
+Hosts that only run the queue sign as a signer with `systems = []`, and
+the fleet takes every run. A host where agents run their checks signs as
+a signer that names its system, or `sluice exec` refuses its checks. The
+fleet then takes only the runs no such host has room for:
+[Running checks on a pool](/sluice/guides/pools/#test-side-by-side).
 
 ## Watching it
 

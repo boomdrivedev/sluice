@@ -466,3 +466,85 @@ fn a_stopped_run_is_ended_and_left_on_the_worktree_as_stopped() {
         .unwrap_or_else(|| panic!("no unit/a in {doc}"));
     assert_eq!(last["outcome"], "stopped", "{doc}");
 }
+
+/// `main` kept on `origin` under `policy`, its records there, holding
+/// `a/lib`, read by the check `a:test`, and the worktree `unit/a` holding
+/// a change of `a/lib` on it; this host on `os`/`arch`, signing as
+/// `signer`.
+fn signed_on_origin(
+    policy: &str,
+    signer: &str,
+    (os, arch): (&str, &str),
+) -> (Fakes, support::FakeHost) {
+    let f = Fakes::new();
+    let r1 = f
+        .world
+        .init("main", &[(".config/sluice.toml", policy), ("a/lib", "1")]);
+    f.world.task("a:test", "a/");
+    f.world.on_remote("main");
+    f.world.platform(os, arch);
+    f.world.signs_as(signer);
+    let head = f.world.work(&r1, &[("a/lib", Some("2"))]);
+    f.world.session("unit/a", "agent-a", &head);
+    let mut host = support::FakeHost::new(f.world.clone(), 0);
+    host.peer.signer = Some(signer.into());
+    (f, host)
+}
+
+/// `a-host-where-agents-run-checks-signs-for-its-own-system@17a997c1608a`:
+/// on a host signing as a signer `main` trusts with `systems = []`, the
+/// checks are refused, nothing run or recorded, saying so and what to
+/// change, and with `--json` in one error document; a command after `--`
+/// runs and records nothing.
+#[test]
+fn exec_refuses_the_checks_of_a_host_whose_signer_claims_no_system() {
+    let policy = "[branches.main]\nrequired = [\"#gate\"]\ntrust = [\"lead\"]\n\
+                  remote = \"origin\"\n\n[signers.lead]\nssh = \"lead ssh-ed25519 AAAA\"\n\
+                  systems = []\n";
+    let (f, host) = signed_on_origin(policy, "lead", ("linux", "x86_64"));
+    let words = "this host signs as lead, which main's policy lets claim no system \
+                 (systems = []), so main's gate would count none of its passes; a host where \
+                 agents run their checks signs as a signer that names its system \
+                 ([signing] signer)";
+    let (code, out) = exec_on(&f, &host, &rounds(), "main", &[]);
+    assert_eq!(code, CONFLICT, "{out}");
+    assert_eq!(out, format!("refused: {words}\n"));
+    assert!(f.world.requests().is_empty(), "nothing runs");
+    assert_eq!(f.world.results_log(), "", "nothing is recorded");
+
+    let (code, out) = exec_on(&f, &host, &rounds(), "main", &["--json"]);
+    assert_eq!(code, CONFLICT, "{out}");
+    let doc = json(&out);
+    assert_eq!(doc["error"]["kind"], "refused", "{out}");
+    assert_eq!(doc["error"]["message"], words, "{out}");
+
+    let (code, out) = exec_on(&f, &host, &rounds(), "main", &["--", "true"]);
+    assert_eq!(code, LANDED, "{out}");
+    assert_eq!(f.world.requests().len(), 1, "the command ran");
+    assert_eq!(f.world.results_log(), "", "nothing is recorded");
+}
+
+/// `a-host-where-agents-run-checks-signs-for-its-own-system@17a997c1608a`:
+/// on a macOS host signing as a signer `main` trusts whose `systems` name
+/// only `linux-x64`, the checks are refused, nothing run or recorded,
+/// naming what the signer may claim, this host's system and what to change.
+#[test]
+fn exec_refuses_the_checks_of_a_host_whose_signer_names_another_system() {
+    let policy = "[branches.main]\nrequired = [\"#gate\"]\ntrust = [\"box\"]\n\
+                  remote = \"origin\"\n\n[signers.box]\nssh = \"box ssh-ed25519 AAAA\"\n\
+                  systems = [\"linux-x64\"]\n\n[systems]\n\
+                  linux-x64 = { os = \"linux\", arch = \"x86_64\" }\n\
+                  macos-arm64 = { os = \"macos\", arch = \"aarch64\" }\n";
+    let (f, host) = signed_on_origin(policy, "box", ("macos", "aarch64"));
+    let (code, out) = exec_on(&f, &host, &rounds(), "main", &[]);
+    assert_eq!(code, CONFLICT, "{out}");
+    assert_eq!(
+        out,
+        "refused: this host signs as box, which main's policy lets claim only linux-x64, \
+         not macos-arm64, the system this host is, so main's gate would count none of its \
+         passes; name macos-arm64 in [signers.box] systems, or sign as a signer that names \
+         it ([signing] signer)\n"
+    );
+    assert!(f.world.requests().is_empty(), "nothing runs");
+    assert_eq!(f.world.results_log(), "", "nothing is recorded");
+}
