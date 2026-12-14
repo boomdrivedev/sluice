@@ -446,6 +446,8 @@ mod tests {
             submission: 4,
             artifact: Rev::new(head.clone()),
             approvers: approvers.iter().map(|a| a.to_string()).collect(),
+            approvals: 1,
+            approved_by: Vec::new(),
         };
         assert_eq!(
             awaiting_approval(&wait(&["member-7f3a", "member-91c2"])),

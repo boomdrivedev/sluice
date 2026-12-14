@@ -502,6 +502,12 @@ pub struct AwaitingApproval {
     /// The branch's approvers; empty where any member of the drive may
     /// approve.
     pub approvers: Vec<String>,
+    /// How many approvals of its head the branch's gate asks for
+    /// (`a-manual-gate-asks-for-a-number-of-approvals-one-unless-set@882eb460356b`).
+    pub approvals: usize,
+    /// The approvers the gate counted for its head so far, distinct and
+    /// sorted; empty where the approvals could not be read.
+    pub approved_by: Vec<String>,
 }
 
 /// What this host's rounds of a branch could not read of its remote, as the
@@ -1827,15 +1833,17 @@ impl Sluice<'_> {
             None => (BTreeMap::new(), None),
         };
         let awaiting_approval = awaiting
-            .keys()
-            .filter_map(|id| line.subs.get(id))
-            .map(|s| AwaitingApproval {
+            .iter()
+            .filter_map(|(id, by)| line.subs.get(id).map(|s| (s, by)))
+            .map(|(s, by)| AwaitingApproval {
                 submission: s.id,
                 artifact: s.head.clone(),
                 approvers: rules
                     .as_ref()
                     .map(|r| r.approvers.clone())
                     .unwrap_or_default(),
+                approvals: rules.as_ref().map_or(1, |r| r.approvals),
+                approved_by: by.clone(),
             })
             .collect();
         let held: BTreeSet<u64> = awaiting.keys().copied().collect();
@@ -3576,6 +3584,8 @@ mod tests {
                 submission: four,
                 artifact: head,
                 approvers: approvers.clone(),
+                approvals: 1,
+                approved_by: Vec::new(),
             }]
         );
         assert_eq!(main.approvals_unread, None);
@@ -3592,7 +3602,7 @@ mod tests {
         assert!(main
             .awaiting_approval
             .iter()
-            .all(|a| a.approvers == approvers));
+            .all(|a| a.approvers == approvers && a.approved_by.is_empty()));
         assert_eq!(
             main.approvals_unread.as_deref(),
             Some("this host reads no approvals")
@@ -3604,6 +3614,66 @@ mod tests {
         assert!(auto.awaiting_approval.is_empty());
         assert_eq!(auto.approvals_unread, None);
         assert_eq!(auto.chain, [one]);
+    }
+
+    /// A manual branch that asks for two approvals gives each waiting
+    /// submission the number it asks for and the approvers counted for its
+    /// head, one approver's two approvals counted once
+    /// (`a-manual-gate-asks-for-a-number-of-approvals-one-unless-set@882eb460356b`).
+    #[test]
+    fn status_gives_the_approvals_a_head_has_and_the_number_it_asks_for() {
+        let f = sluice_fakes::Fakes::new();
+        f.world.init(
+            "main",
+            &[(
+                POLICY_PATH,
+                "[branches.main]\nrequire = [\"#gate\"]\npolicy = \"manual\"\n\
+                 approvers = [\"member-7f3a\", \"member-91c2\", \"member-c044\"]\n\
+                 approvals = 2\n",
+            )],
+        );
+        let seams = Seams {
+            checkout: &f.checkout,
+            tests: &f.tests,
+            branch: &f.branch,
+            driver: &f.driver,
+            state: &f.state,
+            deliveries: &f.deliveries,
+            approvals: &f.approvals,
+        };
+        let s = Sluice::new(seams, &Noon);
+        let head = f.world.work(&f.world.tip("main"), &[("unit/a", Some("1"))]);
+        f.world.session("unit/a", "agent", &head);
+        let four = s
+            .submit(&SubmitRequest {
+                head: SubmitHead::Worktree("unit/a".into()),
+                branch: "main".into(),
+                after: vec![],
+                priority: 0,
+                subject: None,
+                trace: None,
+                drive: None,
+            })
+            .unwrap()
+            .unwrap()
+            .id;
+        f.approvals.approve("local", head.as_str(), "member-91c2");
+        f.approvals.approve("local", head.as_str(), "member-91c2");
+
+        let main = s.status("main").unwrap();
+        assert_eq!(
+            main.awaiting_approval,
+            [AwaitingApproval {
+                submission: four,
+                artifact: head,
+                approvers: ["member-7f3a", "member-91c2", "member-c044"]
+                    .map(String::from)
+                    .to_vec(),
+                approvals: 2,
+                approved_by: vec!["member-91c2".to_string()],
+            }]
+        );
+        assert!(main.chain.is_empty(), "{:?}", main.chain);
     }
 
     /// Whether a branch is in play is read from its records alone, no
