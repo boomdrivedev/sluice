@@ -3,14 +3,21 @@
 //!
 //! `sluice host` reads a worktree's line with gix when a client asks to
 //! follow it: its repository, its top, its branch, its head, how many
-//! commits it is ahead of each branch the repository's overview lists, and
-//! its remotes. It reads the line again on each file event of the
+//! commits it is ahead of and behind each branch the repository's overview
+//! lists, and its remotes. It reads the line again on each file event of the
 //! repository that can change it, the refs, `packed-refs`, `config`, the
 //! common folder's `HEAD` and each linked worktree's `HEAD`; on each new
 //! document of the repository, as a round that moves a branch makes one;
 //! and at the host process's one backstop, its edge's tick once a minute
 //! (`residents-learn-of-change-from-events-and-poll-once-a-minute-as-a-backstop@93e1b76a8138`).
 //! A follow has no timer of its own.
+//!
+//! A follow keeps its counts ahead and behind by the worktree's head and
+//! each branch's revision, and walks the history for a branch again only
+//! when one of them moves, so a read where neither moved walks no history
+//! and opens no object
+//! (`a-read-of-sluices-overview-walks-no-history@c1635c88b06c`). A follow
+//! that starts, as after a restart, counts once.
 //!
 //! `sluice host` follows a folder only in a repository that sluice serves:
 //! one its index lists, or whose records or a revision it holds say so,
@@ -262,24 +269,39 @@ where
 /// the repository's overview, else the one its task holds: a line with
 /// only its folder and the failure's words where the read failed, and
 /// `None` where it panicked.
+///
+/// The follow keeps one set of counts, which each read takes out for
+/// [`line`] and puts back once done: its first read counts each pair, and
+/// each later read counts only a pair whose head or revision moved. A read
+/// that fails leaves the set as it was; one that panics loses it, and the
+/// next read counts each pair once again.
 fn reader(hosting: Arc<Hosting>, folder: PathBuf) -> Read {
+    let kept: Arc<Mutex<Counts>> = Arc::default();
     Box::new(move |overview| {
         let hosting = hosting.clone();
         let folder = folder.clone();
+        let kept = kept.clone();
         Box::pin(async move {
             let held = hosting.clone();
             hosting
                 .connected
                 .core_caught(move || {
-                    line(&folder, |repository| {
-                        let overview = overview.or_else(|| {
-                            held.tasks
-                                .documents(repository)
-                                .and_then(|d| d.borrow().clone())
-                        });
-                        revisions(overview.as_ref())
-                    })
-                    .unwrap_or_else(|error| WorktreeLine {
+                    let held_counts = || kept.lock().unwrap_or_else(|e| e.into_inner());
+                    let mut counts = std::mem::take(&mut *held_counts());
+                    let read = line(
+                        &folder,
+                        |repository| {
+                            let overview = overview.or_else(|| {
+                                held.tasks
+                                    .documents(repository)
+                                    .and_then(|d| d.borrow().clone())
+                            });
+                            revisions(overview.as_ref())
+                        },
+                        &mut counts,
+                    );
+                    *held_counts() = counts;
+                    read.unwrap_or_else(|error| WorktreeLine {
                         folder: folder.clone(),
                         error: Some(error),
                         ..Default::default()
@@ -370,14 +392,36 @@ fn revisions(overview: Option<&serde_json::Value>) -> Vec<(String, String)> {
         .collect()
 }
 
+/// A worktree's lead on a branch's revision: how many commits of the head
+/// are not on the revision, and how many of the revision are not on the
+/// head.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Lead {
+    pub ahead: u64,
+    pub behind: u64,
+}
+
+/// A follow's kept counts: the lead of each pair it counted, the head's id
+/// and a branch's revision. A commit's id names its whole history, so a
+/// pair's lead never changes.
+pub type Counts = std::collections::HashMap<(ObjectId, ObjectId), Lead>;
+
 /// `folder`'s line, read with gix: its repository, top, branch and head,
-/// how many commits of the head are not on each of the revisions that
-/// `revisions_of` gives for the repository, and the remotes' addresses as
-/// configured. A folder that no folder up from it holds a repository in
-/// has none of them. Any other failure gives its words.
+/// its lead on each of the revisions that `revisions_of` gives for the
+/// repository, and the remotes' addresses as configured. A folder that no
+/// folder up from it holds a repository in has none of them. Any other
+/// failure gives its words.
+///
+/// A pair's lead is taken from `counts` where it holds the pair, and is
+/// otherwise counted and kept there, so a read where neither the head nor
+/// a revision moved walks no history and opens no object
+/// (`a-read-of-sluices-overview-walks-no-history@c1635c88b06c`). After a
+/// read that used a pair, `counts` holds only the pairs it used; a read
+/// that used none leaves it as it was.
 pub fn line(
     folder: &Path,
     revisions_of: impl FnOnce(&Path) -> Vec<(String, String)>,
+    counts: &mut Counts,
 ) -> Result<WorktreeLine, String> {
     let mut line = WorktreeLine {
         folder: folder.to_path_buf(),
@@ -393,13 +437,22 @@ pub fn line(
         .as_deref()
         .and_then(|h| ObjectId::from_hex(h.as_bytes()).ok());
     if let Some(head) = head {
+        let mut used = Counts::new();
         for (branch, at) in revisions_of(&seen.common) {
-            if let Some(n) = ObjectId::from_hex(at.as_bytes())
-                .ok()
-                .and_then(|at| ahead(&repo, head, at))
-            {
-                line.ahead.insert(branch, n);
-            }
+            let Ok(at) = ObjectId::from_hex(at.as_bytes()) else {
+                continue;
+            };
+            let pair = (head, at);
+            let kept = used.get(&pair).or_else(|| counts.get(&pair)).copied();
+            let Some(lead) = kept.or_else(|| lead(&repo, head, at)) else {
+                continue;
+            };
+            used.insert(pair, lead);
+            line.ahead.insert(branch.clone(), lead.ahead);
+            line.behind.insert(branch, lead.behind);
+        }
+        if !used.is_empty() {
+            *counts = used;
         }
     }
     line.remotes = remotes(&repo);
@@ -410,15 +463,25 @@ pub fn line(
     Ok(line)
 }
 
-/// How many commits of `head` are not on `at`, as `git rev-list --count
-/// at..head` counts them; `None` where this host holds no commit `at`.
-fn ahead(repo: &gix::Repository, head: ObjectId, at: ObjectId) -> Option<u64> {
+/// `head`'s lead on `at`, as `git rev-list --count` counts `at..head` and
+/// `head..at`, with one walk each; `None` where this host holds no commit
+/// `at`.
+fn lead(repo: &gix::Repository, head: ObjectId, at: ObjectId) -> Option<Lead> {
     if head == at {
-        return Some(0);
+        return Some(Lead {
+            ahead: 0,
+            behind: 0,
+        });
     }
     repo.find_commit(at).ok()?;
-    let walk = repo.rev_walk([head]).with_hidden([at]).all().ok()?;
-    Some(walk.filter(Result::is_ok).count() as u64)
+    let count = |from: ObjectId, hidden: ObjectId| -> Option<u64> {
+        let walk = repo.rev_walk([from]).with_hidden([hidden]).all().ok()?;
+        Some(walk.filter(Result::is_ok).count() as u64)
+    };
+    Some(Lead {
+        ahead: count(head, at)?,
+        behind: count(at, head)?,
+    })
 }
 
 /// Each remote's address, as its `url` is configured, before any rewrite.
@@ -507,6 +570,69 @@ mod tests {
         });
     }
 
+    /// `a-read-of-sluices-overview-walks-no-history@c1635c88b06c`: a
+    /// followed worktree's lead on a branch is counted again only when its
+    /// head or the branch's revision moves. With the repository's objects
+    /// away, a read where neither moved gives the same line, and so does
+    /// one given `main` again after one given no branch; a commit, then a
+    /// move of `main` the head does not hold, are each counted.
+    #[test]
+    fn a_line_walks_only_when_its_head_or_a_branchs_revision_moves() {
+        crate::in_kit(|kit, _| {
+            let repo = crate::scratch_repo::ScratchRepo::new(kit.state(), "walks");
+            let base = repo.commit(&[], &[("README", "scratch\n")]);
+            let one = repo.commit(&[&base], &[("a", "1\n")]);
+            let two = repo.commit(&[&one], &[("a", "2\n")]);
+            repo.set_ref("refs/heads/main", &base);
+            repo.set_ref("refs/heads/unit/a", &two);
+            std::fs::write(repo.git_dir().join("HEAD"), "ref: refs/heads/unit/a\n").unwrap();
+            let main_at = |at: &sluice_seams::Rev| {
+                let at = at.to_string();
+                move |_: &Path| vec![("main".to_string(), at)]
+            };
+            let lead = |line: &WorktreeLine| (line.ahead.clone(), line.behind.clone());
+            let counted = |ahead: u64, behind: u64| {
+                (
+                    BTreeMap::from([("main".to_string(), ahead)]),
+                    BTreeMap::from([("main".to_string(), behind)]),
+                )
+            };
+            let mut counts = Counts::new();
+            let first = line(repo.path(), main_at(&base), &mut counts).unwrap();
+            assert_eq!(first.head.as_deref(), Some(two.as_str()));
+            assert_eq!(lead(&first), counted(2, 0));
+
+            // The objects away: a read where nothing moved opens none.
+            let objects = repo.git_dir().join("objects");
+            let away = repo.path().with_file_name("walks-objects");
+            std::fs::rename(&objects, &away).unwrap();
+            std::fs::create_dir(&objects).unwrap();
+            let again = line(repo.path(), main_at(&base), &mut counts).unwrap();
+            assert_eq!(again, first);
+            let none = line(repo.path(), |_| Vec::new(), &mut counts).unwrap();
+            assert!(none.ahead.is_empty() && none.behind.is_empty(), "{none:?}");
+            assert_eq!(none.head, first.head);
+            let kept = line(repo.path(), main_at(&base), &mut counts).unwrap();
+            assert_eq!(lead(&kept), counted(2, 0));
+            std::fs::remove_dir(&objects).unwrap();
+            std::fs::rename(&away, &objects).unwrap();
+
+            // The head moves.
+            let three = repo.commit(&[&two], &[("a", "3\n")]);
+            repo.set_ref("refs/heads/unit/a", &three);
+            let committed = line(repo.path(), main_at(&base), &mut counts).unwrap();
+            assert_eq!(committed.head.as_deref(), Some(three.as_str()));
+            assert_eq!(lead(&committed), counted(3, 0));
+
+            // `main` moves past the old revision, to a commit the head
+            // does not hold.
+            let moved = repo.commit(&[&base], &[("b", "1\n")]);
+            let landed = line(repo.path(), main_at(&moved), &mut counts).unwrap();
+            assert_eq!(landed.head, committed.head);
+            assert_eq!(lead(&landed), counted(3, 1));
+        });
+    }
+
     /// A read error ends no follow. A repository whose branch holds no
     /// commit id fails to read, where a folder in no repository reads as
     /// one with no repository. A first read that fails is said, and read
@@ -516,7 +642,7 @@ mod tests {
     fn a_read_error_ends_no_follow() {
         weir_resident::kit::run(crate::kit_setup(), |_kit| async move {
             let nowhere = tempfile::tempdir().unwrap();
-            let none = line(nowhere.path(), |_| Vec::new()).unwrap();
+            let none = line(nowhere.path(), |_| Vec::new(), &mut Counts::new()).unwrap();
             assert_eq!(none.repository, None);
             assert_eq!(none.error, None);
             let broken = tempfile::tempdir().unwrap();
@@ -525,7 +651,7 @@ mod tests {
             std::fs::create_dir_all(git.join("refs/heads")).unwrap();
             std::fs::write(git.join("HEAD"), "ref: refs/heads/main\n").unwrap();
             std::fs::write(git.join("refs/heads/main"), "no commit id\n").unwrap();
-            let failed = line(broken.path(), |_| Vec::new()).unwrap_err();
+            let failed = line(broken.path(), |_| Vec::new(), &mut Counts::new()).unwrap_err();
             assert!(failed.starts_with("reading "), "{failed}");
 
             // Each read's answer, in turn: failed, failed, then head 1.

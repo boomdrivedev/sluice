@@ -125,7 +125,12 @@
             meta = {
               description = "A merge queue for agents in worktrees";
               homepage = "https://github.com/agentplot/sluice";
-              license = pkgs.lib.licenses.mit;
+              # MIT OR Apache-2.0, of which each user takes one
+              # (`each-tool-is-licensed-mit-or-apache-2-0`).
+              license = [
+                pkgs.lib.licenses.mit
+                pkgs.lib.licenses.asl20
+              ];
               mainProgram = "sluice";
             };
           };
