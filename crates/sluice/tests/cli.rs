@@ -125,6 +125,36 @@ fn sluice_cli(f: &Fakes, cli: Cli) -> (i32, String) {
     (code, String::from_utf8(out).unwrap())
 }
 
+/// The version of sluice the fakes' host is, unless a test names another.
+fn fakes() -> String {
+    support::FAKES_VERSION.to_string()
+}
+
+/// The fakes' host on this thread is a sluice of `version` while `run`
+/// runs, `None` for a sluice whose package names no version; then of the
+/// fakes' version again.
+fn as_sluice_of<T>(version: Option<&str>, run: impl FnOnce() -> T) -> T {
+    let version = version.map(|v| {
+        &*Box::leak(Box::new(
+            sluice::version::Version::parse(v).expect("a version"),
+        ))
+    });
+    support::VERSION.with(|c| c.set(version));
+    let ran = run();
+    support::VERSION.with(|c| c.set(Some(&support::FAKES_VERSION)));
+    ran
+}
+
+/// What a pool's setup or check says from a sluice of no version, as
+/// `sluice <command>`.
+fn needs_a_release(command: &str) -> String {
+    format!(
+        "sluice {command} needs a sluice installed from a release: this sluice's package names \
+         no version (revision {})",
+        sluice::REVISION
+    )
+}
+
 /// The error `sluice <args>` stops with, in its words.
 fn sluice_err(f: &Fakes, args: &[&str]) -> String {
     let cli = Cli::try_parse_from(std::iter::once("sluice").chain(args.iter().copied())).unwrap();
@@ -4298,7 +4328,9 @@ fn the_overview_names_the_runs_waiting_and_the_turn() {
     );
     assert_eq!(doc["room"]["turn"], "queue", "{doc}");
     assert_eq!(doc["host_process"]["pid"], std::process::id(), "{doc}");
-    assert_eq!(doc["host_process"]["version"], sluice::VERSION, "{doc}");
+    assert_eq!(doc["host_process"]["version"], fakes(), "{doc}");
+    assert_eq!(doc["host_process"]["revision"], sluice::REVISION, "{doc}");
+    assert_eq!(doc["host_process"]["build"], sluice::BUILD, "{doc}");
     let said = said.into_inner();
     assert!(
         said.contains("host: 1 of 1 runs · 1 queue · waiting: 1 agent\n"),
@@ -11475,13 +11507,10 @@ fn init_actions_writes_both_workflows_and_the_pool() {
             "linux-x64".to_string(),
             "ubuntu-24.04".to_string(),
         )]);
-        assert_eq!(
-            read("sluice.yml"),
-            workflows::sluice(sluice::VERSION, &runners)
-        );
+        assert_eq!(read("sluice.yml"), workflows::sluice(&fakes(), &runners));
         assert_eq!(
             read("sluice-pr.yml"),
-            workflows::sluice_pr(sluice::VERSION, &runners)
+            workflows::sluice_pr(&fakes(), &runners)
         );
         let policy = std::fs::read_to_string(dir.as_path().join(POLICY_PATH)).unwrap();
         assert!(
@@ -11546,6 +11575,55 @@ fn init_actions_writes_both_workflows_and_the_pool() {
     });
 }
 
+/// Both workflows that `sluice init actions` writes download the release
+/// of the version that the writing sluice's package names, and say that
+/// sluice wrote them
+/// (`a-tool-reads-its-version-from-the-package-that-installed-it`).
+#[test]
+fn init_actions_pins_the_version_its_package_names() {
+    support::in_kit(|kit| {
+        let f = setup();
+        let dir = copy_with(&kit, INIT_POLICY);
+        let (code, said) = as_sluice_of(Some("9.8.7"), || init_actions(&f, dir.as_path(), false));
+        assert_eq!(code, 0, "{said}");
+        for name in ["sluice.yml", "sluice-pr.yml"] {
+            let written =
+                std::fs::read_to_string(dir.as_path().join(".github/workflows").join(name))
+                    .unwrap();
+            for words in [
+                "# Written by `sluice init actions`, sluice 9.8.7:",
+                "SLUICE_VERSION: \"9.8.7\"",
+                "/releases/download/v${SLUICE_VERSION}/",
+            ] {
+                assert!(written.contains(words), "{name}: {words:?} in {written}");
+            }
+        }
+    });
+}
+
+/// `sluice init actions` from a sluice whose package names no version
+/// writes no workflow and no policy line, exits 2, and says it needs a
+/// sluice installed from a release, naming its revision.
+#[test]
+fn init_actions_refuses_a_sluice_of_no_version() {
+    support::in_kit(|kit| {
+        let f = setup();
+        let dir = copy_with(&kit, INIT_POLICY);
+        let (code, said) = as_sluice_of(None, || init_actions(&f, dir.as_path(), false));
+        assert_eq!(code, 2, "{said}");
+        assert!(said.contains(&needs_a_release("init actions")), "{said}");
+        assert!(
+            !dir.as_path().join(".github").exists(),
+            "a workflow written"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.as_path().join(POLICY_PATH)).unwrap(),
+            INIT_POLICY,
+            "the policy changed"
+        );
+    });
+}
+
 /// A workflow that differs is left unless forced.
 #[test]
 fn init_actions_leaves_a_differing_workflow_unless_forced() {
@@ -11560,7 +11638,7 @@ fn init_actions_leaves_a_differing_workflow_unless_forced() {
             "ubuntu-24.04".to_string(),
         )]);
         let edited =
-            workflows::sluice(sluice::VERSION, &runners).replace("name: sluice\n", "name: ours\n");
+            workflows::sluice(&fakes(), &runners).replace("name: sluice\n", "name: ours\n");
         std::fs::write(at.join("sluice.yml"), &edited).unwrap();
         let line = edited.lines().position(|l| l == "name: ours").unwrap() + 1;
         let (code, said) = init_actions(&f, dir.as_path(), false);
@@ -11579,7 +11657,7 @@ fn init_actions_leaves_a_differing_workflow_unless_forced() {
         assert_eq!(code, 0, "{said}");
         assert_eq!(
             std::fs::read_to_string(at.join("sluice.yml")).unwrap(),
-            workflows::sluice(sluice::VERSION, &runners)
+            workflows::sluice(&fakes(), &runners)
         );
     });
 }
@@ -11591,7 +11669,7 @@ fn with_own_steps(lines: &str) -> String {
     let runners =
         std::collections::BTreeMap::from([("linux-x64".to_string(), "ubuntu-24.04".to_string())]);
     let open = format!("      {}\n", workflows::ROOM_OPEN);
-    workflows::sluice(sluice::VERSION, &runners).replacen(&open, &format!("{open}{lines}"), 1)
+    workflows::sluice(&fakes(), &runners).replacen(&open, &format!("{open}{lines}"), 1)
 }
 
 /// Two steps of the repository's, after the checks, in their checkout.
@@ -11626,10 +11704,7 @@ fn init_actions_keeps_the_repositorys_own_steps() {
 
         // An earlier release's workflow, with the same steps: left unless
         // forced, and forced, this release's with the steps carried.
-        let earlier = ours.replace(
-            &format!("sluice {}", sluice::VERSION),
-            "sluice 0.0.1-earlier",
-        );
+        let earlier = ours.replace(&format!("sluice {}", fakes()), "sluice 0.0.1-earlier");
         assert_ne!(earlier, ours);
         std::fs::write(&at, &earlier).unwrap();
         let (code, said) = init_actions(&f, dir.as_path(), false);
@@ -11679,10 +11754,7 @@ fn init_actions_refuses_own_steps_that_leave_the_run_job() {
             assert_eq!(std::fs::read_to_string(&at).unwrap(), leaving, "left");
         }
         // An earlier release's, forced: left all the same.
-        let earlier = leaving.replace(
-            &format!("sluice {}", sluice::VERSION),
-            "sluice 0.0.1-earlier",
-        );
+        let earlier = leaving.replace(&format!("sluice {}", fakes()), "sluice 0.0.1-earlier");
         std::fs::write(&at, &earlier).unwrap();
         let (code, said) = init_actions(&f, dir.as_path(), true);
         assert_eq!(code, FAILED, "{said}");
@@ -11719,10 +11791,7 @@ fn init_actions_takes_the_run_jobs_packages_write_alone() {
             "{said}"
         );
         // Forced over an earlier release's, the line is kept.
-        let earlier = packages.replace(
-            &format!("sluice {}", sluice::VERSION),
-            "sluice 0.0.1-earlier",
-        );
+        let earlier = packages.replace(&format!("sluice {}", fakes()), "sluice 0.0.1-earlier");
         std::fs::write(&at, &earlier).unwrap();
         let (code, said) = init_actions(&f, dir.as_path(), true);
         assert_eq!(code, 0, "{said}");
@@ -11790,7 +11859,7 @@ fn init_codebuild_writes_the_stack() {
         let x64 = System::linux("linux-x64", "linux", "x86_64").unwrap();
         assert_eq!(
             written,
-            template::render(sluice::VERSION, "acme/widgets", std::slice::from_ref(&x64))
+            template::render(&fakes(), "acme/widgets", std::slice::from_ref(&x64))
         );
         assert_eq!(written.matches("Type: AWS::CodeBuild::Fleet").count(), 1);
         assert!(written.contains("RunLinuxX64:") && !written.contains("RunLinuxArm64:"));
@@ -11884,6 +11953,85 @@ fn init_codebuild_writes_the_stack() {
     });
 }
 
+/// The stack that `sluice init codebuild` writes downloads the release of
+/// the version that the writing sluice's package names, and its
+/// description names that sluice
+/// (`a-tool-reads-its-version-from-the-package-that-installed-it`).
+#[test]
+fn init_codebuild_pins_the_version_its_package_names() {
+    support::in_kit(|kit| {
+        let f = setup();
+        let dir = codebuild_copy(&kit, INIT_POLICY);
+        let (code, said) = as_sluice_of(Some("9.8.7"), || {
+            init_codebuild(&f, dir.as_path(), &["--systems", "linux-x64"])
+        });
+        assert_eq!(code, 0, "{said}");
+        let written =
+            std::fs::read_to_string(dir.as_path().join(".config/sluice-codebuild.yml")).unwrap();
+        for words in [
+            "written by sluice 9.8.7",
+            "SLUICE_VERSION: \"9.8.7\"",
+            "/releases/download/v$SLUICE_VERSION/",
+        ] {
+            assert!(written.contains(words), "{words:?} in {written}");
+        }
+    });
+}
+
+/// `sluice init codebuild`, with `--stack` or without, and `sluice pool
+/// check` from a sluice whose package names no version write no stack or
+/// policy and read no pool, exit 2, and say they need a sluice installed
+/// from a release, naming its revision.
+#[test]
+fn pool_setup_refuses_a_sluice_of_no_version() {
+    support::in_kit(|kit| {
+        let f = setup();
+        let dir = codebuild_copy(&kit, INIT_POLICY);
+        let (code, said) = as_sluice_of(None, || {
+            init_codebuild(&f, dir.as_path(), &["--systems", "linux-x64"])
+        });
+        assert_eq!(code, 2, "{said}");
+        assert!(said.contains(&needs_a_release("init codebuild")), "{said}");
+        assert!(
+            !dir.as_path().join(".config/sluice-codebuild.yml").exists(),
+            "a stack written"
+        );
+    });
+    support::in_kit(|kit| {
+        let aws = support::aws::FakeAws::new();
+        aws.with_key("alias/sluice-sign");
+        aws.point_here();
+        let f = setup();
+        let dir = codebuild_copy(&kit, INIT_POLICY);
+        let (code, said) = as_sluice_of(None, || {
+            init_codebuild(
+                &f,
+                dir.as_path(),
+                &["--stack", "sluice", "--region", "us-east-1"],
+            )
+        });
+        assert_eq!(code, 2, "{said}");
+        assert!(
+            said.contains(&needs_a_release("init codebuild --stack")),
+            "{said}"
+        );
+        assert!(aws.operations().is_empty(), "{:?}", aws.operations());
+        assert_eq!(
+            std::fs::read_to_string(dir.as_path().join(POLICY_PATH)).unwrap(),
+            INIT_POLICY,
+            "the policy written"
+        );
+    });
+    let (aws, key) = fleet_deployed();
+    let f = Fakes::new();
+    let policy = fleet_policy(&support::aws::public(&key), "");
+    f.world.init("main", &[(POLICY_PATH, policy.as_str())]);
+    let (code, said) = as_sluice_of(None, || sluice(&f, &["pool", "check", "main"]));
+    assert_eq!(code, 2, "{said}");
+    assert!(said.contains(&needs_a_release("pool check")), "{said}");
+    assert!(aws.operations().is_empty(), "{:?}", aws.operations());
+}
+
 /// A template already there: one that differs is left, said how, exit 1,
 /// and written with `--force`.
 #[test]
@@ -11893,7 +12041,7 @@ fn init_codebuild_leaves_a_differing_template_unless_forced() {
         let f = setup();
         let dir = codebuild_copy(&kit, INIT_POLICY);
         let x64 = System::linux("linux-x64", "linux", "x86_64").unwrap();
-        let wants = template::render(sluice::VERSION, "acme/widgets", std::slice::from_ref(&x64));
+        let wants = template::render(&fakes(), "acme/widgets", std::slice::from_ref(&x64));
         let edited = wants.replace("    Default: 4\n", "    Default: 12\n");
         assert_ne!(edited, wants);
         std::fs::write(dir.as_path().join(".config/sluice-codebuild.yml"), &edited).unwrap();
@@ -11966,7 +12114,7 @@ fn init_codebuild_keeps_the_repositorys_own_commands() {
         let both = std::fs::read_to_string(&at).unwrap();
         let x64 = System::linux("linux-x64", "linux", "x86_64").unwrap();
         let arm = System::linux("linux-arm64", "linux", "aarch64").unwrap();
-        let rendered = template::render(sluice::VERSION, "acme/widgets", &[x64, arm]);
+        let rendered = template::render(&fakes(), "acme/widgets", &[x64, arm]);
         assert_eq!(both, rendered.replacen(&open, &format!("{open}{own}"), 1));
         let arm_at = both.find("  # system linux-arm64\n").unwrap();
         assert!(
@@ -12268,7 +12416,7 @@ fn pool_check_reads_a_buildspec_with_the_repositorys_own_commands() {
     assert!(
         said.contains(&format!(
             "ok      sluice-run-linux-x64's buildspec is as sluice {} writes it, cloning acme/widgets, with the repository's own commands",
-            sluice::VERSION
+            fakes()
         )),
         "{said}"
     );

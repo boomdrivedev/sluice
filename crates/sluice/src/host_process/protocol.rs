@@ -13,17 +13,60 @@ use serde::{Deserialize, Serialize};
 
 use super::pass::Report;
 use super::room::{Share, Turn, Waiting};
+use super::version::naming;
+use crate::version::Version;
 
-/// What a command says first on a connection.
+/// What a command says first on a connection: its version, its revision
+/// and its build
+/// (`a-tool-reads-its-version-from-the-package-that-installed-it`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Hello {
+    /// Its version, as its package names it; empty where it names none.
     pub hello: String,
+    /// The revision it was built from. A command of a release before it
+    /// says none.
+    #[serde(default)]
+    pub revision: String,
+    /// The build that made it: the compiler and the target.
+    #[serde(default)]
+    pub build: String,
+}
+
+impl Hello {
+    /// The hello of a command of `version`, built as this process was.
+    pub fn of(version: Option<&Version>) -> Hello {
+        Hello {
+            hello: version.map(ToString::to_string).unwrap_or_default(),
+            revision: crate::REVISION.to_string(),
+            build: crate::BUILD.to_string(),
+        }
+    }
+
+    /// The command's version; `None` where it says none.
+    pub fn version(&self) -> Option<Version> {
+        Version::parse(&self.hello)
+    }
+
+    /// How words name the command: its version, or its revision where it
+    /// has none.
+    pub fn naming(&self) -> String {
+        naming(self.version().as_ref(), &self.revision)
+    }
 }
 
 /// The process as it answers `hello`, and as `host/version` names it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Named {
+    /// Its version, as its package names it; empty where it names none, so
+    /// a command of an earlier release reads it still.
     pub version: String,
+    /// The revision it was built from. A process of a release before it
+    /// names none.
+    #[serde(default)]
+    pub revision: String,
+    /// The build that made it: the compiler and the target.
+    #[serde(default)]
+    pub build: String,
     pub pid: u32,
     /// When it started, RFC 3339, to the millisecond, so an image started
     /// afresh in place within the second its pid's last image started is
@@ -43,6 +86,18 @@ pub struct Named {
     /// process says nothing of it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub program: Option<PathBuf>,
+}
+
+impl Named {
+    /// Its version; `None` where it names none.
+    pub fn release(&self) -> Option<Version> {
+        Version::parse(&self.version)
+    }
+
+    /// How words name it: its version, or its revision where it has none.
+    pub fn naming(&self) -> String {
+        naming(self.release().as_ref(), &self.revision)
+    }
 }
 
 /// What follows the host process's passes of a repository, and how a
@@ -1267,6 +1322,49 @@ mod tests {
         assert_eq!(
             serde_json::from_str::<SubscriptionLine>(&line).unwrap(),
             pass
+        );
+    }
+
+    /// A command's hello of a release before the hello named a revision
+    /// and a build reads, with neither, as that release; and a process
+    /// named before them reads with neither. A hello of no version names
+    /// the command by its revision.
+    #[test]
+    fn a_hello_of_an_earlier_release_still_reads() {
+        let hello: Hello = serde_json::from_str(r#"{"hello":"0.126.0"}"#).unwrap();
+        assert_eq!(
+            hello,
+            Hello {
+                hello: "0.126.0".into(),
+                revision: String::new(),
+                build: String::new(),
+            }
+        );
+        assert_eq!(hello.version(), Version::parse("0.126.0"));
+        assert_eq!(hello.naming(), "sluice 0.126.0");
+        let named: Named =
+            serde_json::from_str(r#"{"version":"0.126.0","pid":7,"since":"2026-11-07T00:00:00Z"}"#)
+                .unwrap();
+        assert_eq!((named.revision.as_str(), named.build.as_str()), ("", ""));
+        assert_eq!(named.release(), Version::parse("0.126.0"));
+
+        let none = Hello::of(None);
+        assert_eq!(none.hello, "");
+        assert_eq!(none.revision, crate::REVISION);
+        assert_eq!(none.build, crate::BUILD);
+        assert_eq!(none.version(), None);
+        assert_eq!(
+            none.naming(),
+            format!("a sluice of no version (revision {})", crate::REVISION)
+        );
+        let sent = serde_json::to_value(&none).unwrap();
+        assert_eq!(
+            sent,
+            serde_json::json!({
+                "hello": "",
+                "revision": crate::REVISION,
+                "build": crate::BUILD,
+            })
         );
     }
 

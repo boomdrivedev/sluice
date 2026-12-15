@@ -31,6 +31,7 @@ use super::pass::Report;
 use super::protocol::{receive, send, Answer, Hello, Named, Output, Request};
 use super::version::older;
 use super::{environment, Paths};
+use crate::version::Version;
 
 /// How long a command waits for a process it started to answer.
 pub const START_WAIT: Duration = Duration::from_secs(10);
@@ -71,7 +72,8 @@ pub const NONE_RUNS: &str = "no sluice host runs, and a read starts none: `sluic
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Unanswered {
     pub within: Duration,
-    pub version: String,
+    /// The host process's sluice, as words name it.
+    pub sluice: String,
     pub pid: u32,
 }
 
@@ -79,8 +81,8 @@ impl std::fmt::Display for Unanswered {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "sluice's host process, sluice {} (pid {}), did not answer within {} ms",
-            self.version,
+            "sluice's host process, {} (pid {}), did not answer within {} ms",
+            self.sluice,
             self.pid,
             self.within.as_millis()
         )
@@ -96,7 +98,8 @@ impl std::error::Error for Unanswered {}
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Unsettled {
     pub branch: String,
-    pub version: String,
+    /// The host process's sluice, as words name it.
+    pub sluice: String,
     pub pid: u32,
     /// Why the answer could not be read.
     pub cause: String,
@@ -113,10 +116,10 @@ impl std::fmt::Display for Unsettled {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "the submission's state is unknown: sluice's host process, sluice {} (pid {}), \
-             was asked the submit, and its answer could not be read: {}. The submission may \
-             have been made; `{}` reads whether it was",
-            self.version,
+            "the submission's state is unknown: sluice's host process, {} (pid {}), was asked \
+             the submit, and its answer could not be read: {}. The submission may have been \
+             made; `{}` reads whether it was",
+            self.sluice,
             self.pid,
             self.cause,
             self.settles()
@@ -138,7 +141,9 @@ pub struct Client {
     /// The sluice executable a process is started from.
     program: PathBuf,
     paths: Paths,
-    version: String,
+    /// This command's version, as its package names it
+    /// (`a-tool-reads-its-version-from-the-package-that-installed-it`).
+    version: Option<Version>,
     /// The environment of the command, which a process it starts keeps the
     /// host's own of.
     env: Vec<(OsString, OsString)>,
@@ -224,7 +229,7 @@ impl Client {
         Ok(Client {
             program: program.to_path_buf(),
             paths: Paths::from_env(var)?,
-            version: crate::VERSION.to_string(),
+            version: crate::version::own().copied(),
             env,
         })
     }
@@ -240,7 +245,7 @@ impl Client {
         Ok(Some(Client {
             program: own_sluice()?,
             paths,
-            version: crate::VERSION.to_string(),
+            version: crate::version::own().copied(),
             env,
         }))
     }
@@ -252,6 +257,12 @@ impl Client {
 
     pub fn paths(&self) -> &Paths {
         &self.paths
+    }
+
+    /// What this command says first: its version, its revision and its
+    /// build.
+    fn hello(&self) -> Hello {
+        Hello::of(self.version.as_ref())
     }
 
     /// The environment of the command, as a process it starts is given it.
@@ -281,14 +292,7 @@ impl Client {
         let mut writer = stream.try_clone()?;
         let mut reader = BufReader::new(stream);
         // A process ending drops what it no longer answers.
-        if send(
-            &mut writer,
-            &Hello {
-                hello: self.version.clone(),
-            },
-        )
-        .is_err()
-        {
+        if send(&mut writer, &self.hello()).is_err() {
             return Ok(None);
         }
         let Ok(named) = receive::<Named>(&mut reader) else {
@@ -311,8 +315,8 @@ impl Client {
     pub fn reach(&self) -> Result<Connection> {
         let answering = self.answering()?;
         let named = answering.as_ref().map(|c| c.named.clone());
-        match reaching(named.as_ref(), &self.version, || {
-            self.paths.refused_start(&self.version).is_some()
+        match reaching(named.as_ref(), self.version.as_ref(), || {
+            self.paths.refused_start(&self.hello()).is_some()
         }) {
             Reach::Start => self.start(),
             Reach::Use => answering.context("the host process that answers"),
@@ -330,8 +334,8 @@ impl Client {
     pub fn reach_running(&self) -> Result<Option<Connection>> {
         let answering = self.answering()?;
         let named = answering.as_ref().map(|c| c.named.clone());
-        match reaching(named.as_ref(), &self.version, || {
-            self.paths.refused_start(&self.version).is_some()
+        match reaching(named.as_ref(), self.version.as_ref(), || {
+            self.paths.refused_start(&self.hello()).is_some()
         }) {
             Reach::Start => Ok(None),
             Reach::Use => Ok(answering),
@@ -416,7 +420,7 @@ impl Client {
     /// command's executable already. A sluice older than the newest that
     /// has run as the host process asks nothing, and fails.
     pub fn hand_over_here(&self) -> Result<Option<(Named, Named)>> {
-        if let Some(why) = self.paths.refused_start(&self.version) {
+        if let Some(why) = self.paths.refused_start(&self.hello()) {
             bail!(why);
         }
         let Some(mut c) = self.answering()? else {
@@ -509,7 +513,7 @@ impl Client {
         if let Some(c) = self.answering()? {
             return Ok(c);
         }
-        if let Some(why) = self.paths.refused_start(&self.version) {
+        if let Some(why) = self.paths.refused_start(&self.hello()) {
             bail!(why);
         }
         // The process keeps the log before its own as `log.1` once it holds
@@ -703,8 +707,8 @@ impl Connection {
                 Ok(output)
             }
             Ok(Answer::Error(words)) => bail!(
-                "sluice's host process, sluice {} (pid {}), did not answer: {words}",
-                named.version,
+                "sluice's host process, {} (pid {}), did not answer: {words}",
+                named.naming(),
                 named.pid
             ),
             Ok(other) => Err(unexpected(other)),
@@ -716,14 +720,14 @@ impl Connection {
             {
                 Err(Unanswered {
                     within: within.unwrap_or_default(),
-                    version: named.version,
+                    sluice: named.naming(),
                     pid: named.pid,
                 }
                 .into())
             }
             Err(e) => bail!(
-                "sluice's host process, sluice {} (pid {}), ended before it answered: {e:#}",
-                named.version,
+                "sluice's host process, {} (pid {}), ended before it answered: {e:#}",
+                named.naming(),
                 named.pid
             ),
         }
@@ -753,14 +757,14 @@ impl Connection {
                     return Ok(output.code);
                 }
                 Ok(Answer::Error(words)) => bail!(
-                    "sluice's host process, sluice {} (pid {}), did not answer: {words}",
-                    named.version,
+                    "sluice's host process, {} (pid {}), did not answer: {words}",
+                    named.naming(),
                     named.pid
                 ),
                 Ok(other) => return Err(unexpected(other)),
                 Err(e) => bail!(
-                    "sluice's host process, sluice {} (pid {}), ended before the command did: {e:#}",
-                    named.version,
+                    "sluice's host process, {} (pid {}), ended before the command did: {e:#}",
+                    named.naming(),
                     named.pid
                 ),
             }
@@ -797,14 +801,14 @@ impl Client {
         match receive::<Answer>(&mut c.reader) {
             Ok(Answer::Waited(step)) => Ok(step),
             Ok(Answer::Error(words)) => bail!(
-                "sluice's host process, sluice {} (pid {}), did not answer: {words}",
-                named.version,
+                "sluice's host process, {} (pid {}), did not answer: {words}",
+                named.naming(),
                 named.pid
             ),
             Ok(other) => Err(unexpected(other)),
             Err(e) => bail!(
-                "sluice's host process, sluice {} (pid {}), ended before it answered: {e:#}",
-                named.version,
+                "sluice's host process, {} (pid {}), ended before it answered: {e:#}",
+                named.naming(),
                 named.pid
             ),
         }
@@ -916,8 +920,8 @@ impl Connection {
                 }
                 Ok(Answer::Submitted(submitted)) => return Ok(submitted),
                 Ok(Answer::Error(words)) => bail!(
-                    "sluice's host process, sluice {} (pid {}), did not answer: {words}",
-                    named.version,
+                    "sluice's host process, {} (pid {}), did not answer: {words}",
+                    named.naming(),
                     named.pid
                 ),
                 Ok(other) => return Err(unexpected(other)),
@@ -925,14 +929,14 @@ impl Connection {
                     return Err(match settled_by {
                         Some(branch) => Unsettled {
                             branch,
-                            version: named.version,
+                            sluice: named.naming(),
                             pid: named.pid,
                             cause: format!("{e:#}"),
                         }
                         .into(),
                         None => anyhow!(
-                            "sluice's host process, sluice {} (pid {}), ended before it answered: {e:#}",
-                            named.version,
+                            "sluice's host process, {} (pid {}), ended before it answered: {e:#}",
+                            named.naming(),
                             named.pid
                         ),
                     })
@@ -1026,15 +1030,17 @@ enum Reach {
 /// A command of sluice `own` uses the host process `answering` where that
 /// process is as new as it or newer, and has an older one hand over; where none
 /// answers, it starts one. A command older than the newest sluice that has run
-/// as the host process, as `older_than_newest` says, asks for no hand-over.
+/// as the host process, as `older_than_newest` says, asks for no hand-over. A
+/// command of no version is older than every version, so it asks no host
+/// process to hand over.
 fn reaching(
     answering: Option<&Named>,
-    own: &str,
+    own: Option<&Version>,
     older_than_newest: impl FnOnce() -> bool,
 ) -> Reach {
     match answering {
         None => Reach::Start,
-        Some(n) if older(&n.version, own) && !older_than_newest() => Reach::HandOver,
+        Some(n) if older(n.release().as_ref(), own) && !older_than_newest() => Reach::HandOver,
         Some(_) => Reach::Use,
     }
 }
@@ -1073,16 +1079,16 @@ fn handing(
         None if !lives => Handing::Start,
         _ if !past => Handing::Wait,
         Some(_) => Handing::Fail(format!(
-            "sluice's host process {} (pid {}) was asked to start afresh as {} and still answers as it was after {} seconds; see {}",
-            asked.version,
+            "sluice's host process, {} (pid {}), was asked to start afresh as {} and still answers as it was after {} seconds; see {}",
+            asked.naming(),
             asked.pid,
             program.display(),
             HAND_OVER_WAIT.as_secs(),
             log.display()
         )),
         None => Handing::Fail(format!(
-            "sluice's host process {} (pid {}) was asked to hand over and has not ended or started afresh within {} seconds; see {}",
-            asked.version,
+            "sluice's host process, {} (pid {}), was asked to hand over and has not ended or started afresh within {} seconds; see {}",
+            asked.naming(),
             asked.pid,
             HAND_OVER_WAIT.as_secs(),
             log.display()
@@ -1105,14 +1111,14 @@ fn handed_here(
     match answered {
         Some(n) if n.pid != asked.pid || n.since != asked.since => Handing::Use,
         None if !lives => Handing::Fail(format!(
-            "sluice's host process {} (pid {}) ended when asked to hand over; see {}",
-            asked.version,
+            "sluice's host process, {} (pid {}), ended when asked to hand over; see {}",
+            asked.naming(),
             asked.pid,
             log.display()
         )),
         _ if past => Handing::Fail(format!(
-            "sluice's host process {} (pid {}) was asked to start afresh as {} and did not within {} seconds; see {}",
-            asked.version,
+            "sluice's host process, {} (pid {}), was asked to start afresh as {} and did not within {} seconds; see {}",
+            asked.naming(),
             asked.pid,
             program.display(),
             HAND_OVER_WAIT.as_secs(),
@@ -1189,6 +1195,8 @@ mod tests {
     fn named(version: &str, pid: u32, since: &str) -> Named {
         Named {
             version: version.to_string(),
+            revision: "8d41b7c".to_string(),
+            build: "rustc 1.99.1 for aarch64-apple-darwin".to_string(),
             pid,
             since: since.to_string(),
             asked_only: false,
@@ -1209,11 +1217,27 @@ mod tests {
         let older = named("0.71.0", 7, "2026-11-07T00:00:00Z");
         let newer = named("9.0.0", 7, "2026-11-07T00:00:00Z");
         let never = || -> bool { panic!("the newest is read only for a hand-over") };
-        assert_eq!(reaching(Some(&older), "0.72.0", || false), Reach::HandOver);
-        assert_eq!(reaching(Some(&older), "0.72.0", || true), Reach::Use);
-        assert_eq!(reaching(Some(&newer), "0.72.0", never), Reach::Use);
-        assert_eq!(reaching(Some(&older), "0.71.0", never), Reach::Use);
-        assert_eq!(reaching(None, "0.72.0", never), Reach::Start);
+        let v = |text: &str| Version::parse(text);
+        let own = v("0.72.0");
+        assert_eq!(
+            reaching(Some(&older), own.as_ref(), || false),
+            Reach::HandOver
+        );
+        assert_eq!(reaching(Some(&older), own.as_ref(), || true), Reach::Use);
+        assert_eq!(reaching(Some(&newer), own.as_ref(), never), Reach::Use);
+        assert_eq!(
+            reaching(Some(&older), v("0.71.0").as_ref(), never),
+            Reach::Use
+        );
+        assert_eq!(reaching(None, own.as_ref(), never), Reach::Start);
+        // A command of no version asks no host process to hand over, of a
+        // version or of none, and starts one where none answers.
+        assert_eq!(reaching(Some(&older), None, never), Reach::Use);
+        assert_eq!(
+            reaching(Some(&named("", 7, "2026-11-07T00:00:00Z")), None, never),
+            Reach::Use
+        );
+        assert_eq!(reaching(None, None, never), Reach::Start);
     }
 
     /// After its ask, a newer command uses the image started afresh in
@@ -1363,7 +1387,7 @@ mod tests {
             let client = |config: &Path| Client {
                 program: dir.0.join("no-such-sluice"),
                 paths: paths_in(&dir.0),
-                version: crate::VERSION.to_string(),
+                version: Version::parse("0.72.0"),
                 env: vec![("XDG_CONFIG_HOME".into(), config.as_os_str().to_owned())],
             };
             let c = client(&config);
@@ -1535,7 +1559,7 @@ mod tests {
             failed.downcast_ref::<Unanswered>(),
             Some(&Unanswered {
                 within: Duration::from_millis(50),
-                version: "0.72.0".into(),
+                sluice: "sluice 0.72.0".into(),
                 pid: 7,
             }),
             "{failed:#}"

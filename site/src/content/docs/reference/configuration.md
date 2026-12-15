@@ -283,6 +283,33 @@ Every other key that names a system, a branch's `systems` and
 `systems_for` and a signer's `systems`, uses these
 names, and sluice refuses a name the table lacks.
 
+Two names may be of one operating system and one architecture, to keep a
+run off a host. A host is the first such name of its own, by name, and
+takes a run of another name only where its `[runs] systems` names it.
+sluice's own policy builds its macOS archive on its pool and never on the
+Mac its agents run on:
+
+```toml
+[systems]
+macos-arm64      = { os = "macos", arch = "aarch64" }
+pool-macos-arm64 = { os = "macos", arch = "aarch64" }
+
+[signers.sessions]
+ssh = "deneb ssh-ed25519 AAAA..."
+systems = ["macos-arm64"]
+
+[pools.forge]
+github = { workflow = ".github/workflows/sluice.yml" }
+signer = "forge"
+runners = { pool-macos-arm64 = "macos-15" }
+
+[branches.main.systems_for]
+"cli:dist-aarch64-darwin" = ["pool-macos-arm64"]
+```
+
+deneb is `macos-arm64`, and its signer claims that name alone, so the
+pool takes the run of `pool-macos-arm64` even while deneb has room.
+
 ## `[signers."<name>"]`: who may sign results
 
 A policy with signers keeps the state of every branch with a `remote`

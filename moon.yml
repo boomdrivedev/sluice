@@ -124,44 +124,55 @@ tasks:
   # project's (plugins/*/moon.yml).
   marketplace:
     command: 'plugins/check-marketplace.sh'
-    inputs: ['/.claude-plugin/**/*', '/plugins/*/.claude-plugin/plugin.json', '/plugins/check-marketplace.sh', '/plugins/claude.sh', '/devenv.nix', '/devenv.lock']
+    inputs: ['/.claude-plugin/**/*', '/plugins/*/.claude-plugin/plugin.json', '/plugins/check-marketplace.sh', '/plugins/claude.sh', '/plugins/validate.sh', '/devenv.nix', '/devenv.lock']
     tags: [check-fast]
     options: {runFromWorkspaceRoot: true}
-  # Every file that carries sluice's version gives the workspace's,
-  # 0.0.0 on main; the marketplace names none; every plugin manifest is
-  # among the files set-version.sh writes; and the writer, run on a
-  # scratch copy, writes a release's version into each and changes
-  # nothing else (check-versions.sh;
-  # `a-release-tags-a-release-commit-off-main`). jq is devenv's.
+  # No file of the tree carries sluice's version: no Cargo manifest, plugin
+  # manifest or marketplace entry gives one, and the herdr manifest gives
+  # `unversioned`; and only timber's publish names, tags and releases one:
+  # cliff.toml names no file for git-cliff to write, and no workflow makes
+  # or pushes a tag, makes a GitHub release or runs set-version.sh
+  # (check-versions.sh; `no-file-of-a-tree-carries-a-version`). Cargo.lock
+  # is cargo's own record, and is not read. jq is devenv's.
   versions:
     command: 'sh check-versions.sh'
-    inputs: ['/Cargo.toml', '/Cargo.lock', '/.claude-plugin/marketplace.json', '/plugins/*/.claude-plugin/plugin.json', '/plugins/*/herdr-plugin.toml', '/set-version.sh', '/check-versions.sh', '/devenv.nix', '/devenv.lock']
+    inputs: ['/Cargo.toml', '/crates/*/Cargo.toml', '/.claude-plugin/marketplace.json', '/plugins/*/.claude-plugin/plugin.json', '/plugins/*/herdr-plugin.toml', '/cliff.toml', '/.github/workflows/*', '/check-versions.sh', '/devenv.nix', '/devenv.lock']
     tags: [check-fast]
     options: {runFromWorkspaceRoot: true}
-  # The workflow releases as a release must
-  # (`a-release-tags-a-release-commit-off-main`): the binaries built from
-  # the release's tree with nothing given
-  # (`a-build-takes-its-version-from-its-tree`), by cargo, and run on a
-  # runner with no Nix, Linux's against musl; the release commit and its tag
-  # pushed alone, and the next version reckoned from the newest tag; and a
-  # push that a landing made, through the queue or beside it, told by its
-  # head's Sluice-Result and tested no more, while a push made by hand is
-  # tested, the landing job's step run on each, its git fenced
-  # (check-release.sh). actionlint, under format, reads the workflow's keys
-  # and shell; this reads what a release's steps must be.
+  # check-versions.sh fails each way a tree carries sluice's version or
+  # tags and releases one of its own: its cases, each a scratch copy of the
+  # files it reads with one break planted, check its exit and its words, and
+  # the tree's own files, Cargo.lock among them, pass
+  # (check-versions-cases.sh). jq is devenv's.
+  versions-cases:
+    command: 'sh check-versions-cases.sh'
+    inputs: ['/check-versions.sh', '/check-versions-cases.sh', '/devenv.nix', '/devenv.lock']
+    tags: [check-fast]
+    options: {runFromWorkspaceRoot: true}
+  # How a landing of main becomes a release of sluice, as the releases
+  # spec has it: timber's component and its archives against cli's tasks,
+  # main's gate building them on the pool and no bolt's, the pool's push
+  # of each cache entry, timber's acceptance and signers against sluice's,
+  # main's publish job on each push a landing made, through the queue or
+  # beside it, told by its head's Sluice-Result, the landing job's step run
+  # on each kind of push, its git fenced, and the GitHub release
+  # (check-release.sh;
+  # `a-bolts-gate-runs-the-unit-and-seam-tiers-and-mains-gate-adds-the-binary-tier@fe209f764601`).
+  # It reads cli's tasks by `moon query tasks`, so moon's own
+  # configuration and cli's are inputs too. nix and jq are devenv's.
   release:
     command: 'sh check-release.sh'
-    inputs: ['/.github/workflows/ci.yml', '/check-release.sh', '/tests/git-fence.sh', '/tests/git-fence.gitconfig']
+    inputs: ['/.config/timber.toml', '/.config/sluice.toml', '/.github/workflows/ci.yml', '/.github/workflows/sluice.yml', '/crates/sluice/moon.yml', '/.moon/*.yml', '/check-release.sh', '/tests/git-fence.sh', '/tests/git-fence.gitconfig', '/devenv.nix', '/devenv.lock']
     tags: [check-fast]
     options: {runFromWorkspaceRoot: true}
-  # The next version, reckoned by next-version.sh on scratch repositories
-  # laid out as the releases lay out sluice's: a second push reckoned once
-  # the first's tag is pushed is the next version, a run its release already
-  # holds releases nothing (check-next-version.sh). git-cliff is devenv's
-  # (`tools-at-their-pinned-versions`).
-  next-version:
-    command: 'sh check-next-version.sh'
-    inputs: ['/next-version.sh', '/check-next-version.sh', '/tests/git-fence.sh', '/tests/git-fence.gitconfig', '/cliff.toml', '/devenv.nix', '/devenv.lock']
+  # check-release.sh fails each break of the releases spec's scenarios:
+  # its cases, each a scratch copy of the files it reads with one break
+  # planted, check its exit and its words, and the tree's own files pass
+  # (check-release-cases.sh). cli's tasks are this repository's, as moon
+  # gives them.
+  release-cases:
+    command: 'sh check-release-cases.sh'
+    inputs: ['/check-release.sh', '/check-release-cases.sh', '/tests/git-fence.sh', '/tests/git-fence.gitconfig', '/.config/timber.toml', '/.config/sluice.toml', '/.github/workflows/ci.yml', '/.github/workflows/sluice.yml', '/crates/sluice/moon.yml', '/.moon/*.yml', '/devenv.nix', '/devenv.lock']
     tags: [check-fast]
     options: {runFromWorkspaceRoot: true}
   # Every spec under openspec/specs passes openspec validate --strict

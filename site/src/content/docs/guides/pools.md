@@ -53,6 +53,20 @@ run again in a run of their own.
 
 ## GitHub Actions
 
+A pool's workflows and builds download the release of the sluice that
+wrote them, and write its version to `sluice.version` beside the
+binaries they unpack, so the pool's sluice has the version they pin.
+`sluice init actions`, `sluice init codebuild` and
+`sluice pool check` need a sluice installed from a release, whose
+package names its version. A sluice built from source, or installed from
+the flake alone, has no version: each writes and reads nothing, and
+exits `2`:
+
+```console
+$ sluice init actions
+sluice init actions needs a sluice installed from a release: this sluice's package names no version (revision 8d41b7c0e5a2f3d9b6c1e4a7f0d3b8c2e5f1a9d4)
+```
+
 In a working copy of the branch the workflow runs from, such as `main`:
 
 ```console
@@ -162,8 +176,8 @@ Your steps hold the credential you give them, never one of sluice's:
 - **A secret of the repository's**, `${{ secrets.NAME }}`, allowed to
   write your store's cache and nothing else.
 - **For a store on GitHub's registry**, the job's own token, given
-  `packages: write` below `contents: read` in the run job's
-  `permissions`:
+  `packages: write` directly below `contents: read` in the
+  run job's `permissions`:
 
   ```yaml
       permissions:
@@ -188,7 +202,7 @@ release's workflow. A step you added after the step that runs
 it between the lines first. A line between them that would reach past
 the run job's steps, such as `environment:` at the job's own
 indentation, is refused, by `sluice init actions` with `--force` or not
-and by `sluice forge check`, which names that line.
+and by `sluice forge check`, which names that line of the workflow.
 
 ### Pull requests
 
@@ -214,7 +228,9 @@ again.
 
 ### Write the stack
 
-In a working copy of the branch, write the stack's template:
+In a working copy of the branch, write the stack's template, with a
+sluice installed from a release, as for
+[GitHub Actions](#github-actions):
 
 ```console
 $ sluice init codebuild
@@ -393,7 +409,10 @@ An instance runs one build at a time. A build releases its checkout,
 and everything the run started in it, before it ends. A build CodeBuild
 stopped may end before that, so each run build starts by ending every
 container the instance runs and removing sluice's scratch and state, and
-the file naming a checkout it kept, an earlier build left. Images stay, as the instance's caches do. The runs
+the file naming a checkout it kept, an earlier build left. Images stay, as the instance's caches do.
+So does the sluice an earlier build installed: a run build downloads the
+release again only where the `sluice.version` beside it is missing, or
+names a version other than the one the stack pins. The runs
 an instance takes in turn share it, so a run's result claims no
 confinement.
 
@@ -440,7 +459,8 @@ existed would be written over: move it between the lines first. A line
 between them that would reach past the `post_build` commands, such as
 `artifacts:` at the buildspec's top level, is refused, by
 `sluice init codebuild` with `--force` or not and by
-`sluice pool check`, which names the run project and that line.
+`sluice pool check`, which names the run project and that line of the
+buildspec.
 
 ### What it costs
 

@@ -109,3 +109,36 @@ tasks:
     tags: [check-e2e]
     env: {CARGO_TARGET_DIR: 'target/e2e'}
     options: {runFromWorkspaceRoot: true, cache: false}
+  # The release's archives, one for each system, `sluice` and `wt-submit`
+  # packed as dist/sluice-<system>.tar.gz by dist.sh: the binary tier,
+  # which main's gate requires, each on its own system on sluice's pool,
+  # and no bolt's gate does
+  # (`a-bolts-gate-runs-the-unit-and-seam-tiers-and-mains-gate-adds-the-binary-tier@fe209f764601`).
+  # Each refuses a host of another system. Their inputs are everything a
+  # version of sluice is made from: the crates, the toolchain, the plugins
+  # and the flake, which the Boomdrive set takes at a version's tag
+  # (`plugins-come-from-the-tools-flake`). timber's policy names them as the
+  # component's paths (.config/timber.toml), so each landing that changes
+  # a version builds the archives again. They build in one target folder,
+  # since no two of them ever run on one host.
+  dist-aarch64-darwin:
+    command: 'sh crates/sluice/dist.sh aarch64-darwin'
+    inputs: ['/crates/**/*', '!/crates/sluice/dist/**/*', '/schema/**/*', '/Cargo.toml', '/Cargo.lock', '/rust-toolchain.toml', '/.prototools', '/devenv.nix', '/devenv.lock', '/plugins/**/*', '/.claude-plugin/**/*', '/flake.nix', '/flake.lock', '/nix/**/*']
+    outputs: ['dist/sluice-aarch64-darwin.tar.gz']
+    tags: [check-binary]
+    env: {CARGO_TARGET_DIR: 'target/dist'}
+    options: {runFromWorkspaceRoot: true}
+  dist-x86_64-linux:
+    command: 'sh crates/sluice/dist.sh x86_64-linux'
+    inputs: ['/crates/**/*', '!/crates/sluice/dist/**/*', '/schema/**/*', '/Cargo.toml', '/Cargo.lock', '/rust-toolchain.toml', '/.prototools', '/devenv.nix', '/devenv.lock', '/plugins/**/*', '/.claude-plugin/**/*', '/flake.nix', '/flake.lock', '/nix/**/*']
+    outputs: ['dist/sluice-x86_64-linux.tar.gz']
+    tags: [check-binary]
+    env: {CARGO_TARGET_DIR: 'target/dist'}
+    options: {runFromWorkspaceRoot: true}
+  dist-aarch64-linux:
+    command: 'sh crates/sluice/dist.sh aarch64-linux'
+    inputs: ['/crates/**/*', '!/crates/sluice/dist/**/*', '/schema/**/*', '/Cargo.toml', '/Cargo.lock', '/rust-toolchain.toml', '/.prototools', '/devenv.nix', '/devenv.lock', '/plugins/**/*', '/.claude-plugin/**/*', '/flake.nix', '/flake.lock', '/nix/**/*']
+    outputs: ['dist/sluice-aarch64-linux.tar.gz']
+    tags: [check-binary]
+    env: {CARGO_TARGET_DIR: 'target/dist'}
+    options: {runFromWorkspaceRoot: true}

@@ -1666,7 +1666,23 @@ hold = "5m"
         assert_eq!(p.limits.executor.as_deref(), Some("sandbox"));
         assert_eq!(p.limits.network, Some(Network::Localhost));
         assert!(p.checkout.is_empty(), "{:?}", p.checkout);
-        assert_eq!(p.signers.keys().collect::<Vec<_>>(), ["sessions"]);
+        // Two names of one operating system and one architecture: deneb
+        // claims macos-arm64 alone, so the macOS archive's run, of
+        // pool-macos-arm64, goes to the pool.
+        let system = |os: &str, arch: &str| System {
+            os: os.into(),
+            arch: arch.into(),
+        };
+        assert_eq!(
+            p.systems,
+            BTreeMap::from([
+                ("macos-arm64".to_string(), system("macos", "aarch64")),
+                ("pool-macos-arm64".to_string(), system("macos", "aarch64")),
+                ("linux-x64".to_string(), system("linux", "x86_64")),
+                ("linux-arm64".to_string(), system("linux", "aarch64")),
+            ])
+        );
+        assert_eq!(p.signers.keys().collect::<Vec<_>>(), ["forge", "sessions"]);
         let sessions = &p.signers["sessions"];
         assert_eq!(sessions.identity.0, "ssh");
         assert!(
@@ -1674,19 +1690,70 @@ hold = "5m"
             "{:?}",
             sessions.identity
         );
-        assert!(!sessions.confined && sessions.systems.is_none());
+        assert!(!sessions.confined);
+        assert_eq!(
+            sessions.systems.as_deref(),
+            Some(&["macos-arm64".to_string()][..])
+        );
+        let forge = &p.signers["forge"];
+        assert_eq!(forge.identity.0, "github");
+        let Setting::Tables(identity) = &forge.identity.1 else {
+            panic!("{:?}", forge.identity);
+        };
+        assert_eq!(
+            identity[0].get("workflow"),
+            Some(&Setting::Text(".github/workflows/sluice.yml".into()))
+        );
+        assert_eq!(
+            identity[0].get("ref"),
+            Some(&Setting::Text("refs/heads/main".into()))
+        );
+        assert_eq!(p.pools.len(), 1);
+        let pool = &p.pools[0];
+        assert_eq!(
+            (pool.name.as_str(), pool.kind.0.as_str()),
+            ("forge", "github")
+        );
+        assert_eq!(pool.signer, "forge");
+        assert_eq!(
+            pool.runners,
+            BTreeMap::from([
+                ("pool-macos-arm64".to_string(), "macos-15".to_string()),
+                ("linux-x64".to_string(), "ubuntu-24.04".to_string()),
+                ("linux-arm64".to_string(), "ubuntu-24.04-arm".to_string()),
+            ])
+        );
+        assert!(!pool.runners.contains_key("macos-arm64"), "deneb's system");
         let bolt = p.rules_for("bolt/x").unwrap().unwrap();
         assert_eq!(bolt.require, ["#check-static"]);
         assert!(bolt.signed && !bolt.confined);
         assert_eq!(bolt.trust, ["sessions"]);
         assert!(bolt.trusts_signed("sessions", false, None));
+        assert!(bolt.systems.is_empty() && bolt.systems_for.is_empty());
         assert_eq!(bolt.remote.as_deref(), Some("origin"));
         assert_eq!(bolt.pull_requests, None);
+        // main adds the binary tier: each archive on its own system, which
+        // only the pool has a runner for and deneb's signer does not claim.
         let main = p.rules_for("main").unwrap().unwrap();
-        assert_eq!(main.require, ["#check-static"]);
+        let archives = [
+            ("cli:dist-aarch64-darwin", "pool-macos-arm64"),
+            ("cli:dist-x86_64-linux", "linux-x64"),
+            ("cli:dist-aarch64-linux", "linux-arm64"),
+        ];
+        let mut required = vec!["#check-static"];
+        required.extend(archives.iter().map(|(task, _)| *task));
+        assert_eq!(main.require, required);
+        assert_eq!(main.systems, ["macos-arm64"]);
+        assert_eq!(main.systems_of("#check-static"), ["macos-arm64"]);
+        for (task, on) in archives {
+            assert_eq!(main.systems_of(task), [on], "{task}");
+            assert!(pool.runners.contains_key(on), "{task}: no runner of {on}");
+            assert!(!sessions.may_claim(on), "{task}: deneb may claim {on}");
+        }
         assert!(main.batch && main.signed && !main.confined && !main.unkept);
-        assert_eq!(main.trust, ["sessions"]);
+        assert_eq!(main.trust, ["sessions", "forge"]);
         assert!(main.trusts_signed("sessions", false, None));
+        assert!(main.trusts_signed("forge", false, None));
         assert!(!main.trusts_signed("box", true, None));
         assert_eq!(main.remote.as_deref(), Some("origin"));
         assert_eq!(main.pull_requests, Some(PullRequests::default()));

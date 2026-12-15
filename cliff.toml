@@ -1,8 +1,11 @@
 # git-cliff: the next version and the release notes, from the
-# conventional commits since the last v* tag. CI releases with it on each
-# push to main; `devenv shell -- release-preview` shows what would be
-# released. The version lives in the release commit its tag names, written
-# by set-version.sh; main's tree names 0.0.0 (`main-names-version-0-0-0`).
+# conventional commits since the last v* tag. timber's publish reads it to
+# name each version of sluice and write its notes, and tags the commit
+# main landed (`a-versions-tag-names-the-commit-that-main-landed`);
+# `devenv shell -- release-preview` shows what it would name. [changelog]
+# names no output, a file for git-cliff to write, so sluice takes no
+# release commit
+# (`a-release-commit-is-an-option-that-writes-only-git-cliffs-outputs`).
 
 [changelog]
 header = ""

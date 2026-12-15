@@ -1,6 +1,5 @@
 [package]
 name = "sluice-conformance"
-version.workspace = true
 edition.workspace = true
 license.workspace = true
 description = "The conformance suite: each scenario cites the clauses it exercises."
