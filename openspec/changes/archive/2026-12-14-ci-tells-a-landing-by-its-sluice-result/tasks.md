@@ -13,4 +13,4 @@ tree.
 
 ## 2. The decision goes to Boom
 
-- [x] 2.1 Propose to Boom, with the `boom:proposing-claims` skill and this change as provenance, design decision 1 as one decision binding sluice: sluice's CI tells a push to main that a landing made by its head's `Sluice-Result` trailer and tests it no more, tests whole a push with none, and reads no `Sluice-Tested` for it. Check: `boom show <name>` lists it proposed, binding sluice.
+- [x] 2.1 Propose to Boom (`sluices-ci-tells-a-landing-by-its-sluice-result@0a2b699855b8`), with the `boom:proposing-claims` skill and this change as provenance, design decision 1 as one decision binding sluice: sluice's CI tells a push to main that a landing made by its head's `Sluice-Result` trailer and tests it no more, tests whole a push with none, and reads no `Sluice-Tested` for it. Check: `boom show <name>` lists it proposed, binding sluice.
