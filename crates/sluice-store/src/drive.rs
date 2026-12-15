@@ -65,24 +65,15 @@ pub const STORE: &str = "sluice";
 /// other (`each-tool-offers-only-schema-versions-the-cloud-speaks`,
 /// `a-tools-store-schema-is-spoken-once-the-clouds-pin-on-main-marks-it`):
 /// versions 1 to 5, version 4 a delivery's four events and version 5 a
-/// worktree's claim and its release. Version 6, a quarantine's four events,
-/// waits for the cloud's mark: until then weir refuses each commit of one,
-/// the host says so on its log, and no list holds a test (design.md of the
-/// change `the-gate-quarantines-a-flaky-test-that-keeps-running`, decision
-/// 4).
+/// worktree's claim and its release, and version 7, a quarantine's four
+/// events and the record of each branch's gates, as `stores/sluice/v7/` of
+/// boomdrivedev/schemas holds it and its `marks.json` marks it stable.
+/// The cloud's version 6, records written, a host alive and runs signed,
+/// is no version of sluice's folder, so sluice offers none of it.
 pub const SPOKEN: Spoken = Spoken {
-    versions: &[1, 2, 3, 4, 5],
+    versions: &[1, 2, 3, 4, 5, 7],
     check: crate::events::check,
     makers: &[],
-};
-
-/// [`SPOKEN`] with version 6, the quarantine's, which the cloud's pin does
-/// not mark spoken yet: what each test that commits a version 6 event opens
-/// its store speaking.
-#[cfg(test)]
-pub(crate) const SPOKEN_WITH_6: Spoken = Spoken {
-    versions: &[1, 2, 3, 4, 5, 6],
-    ..SPOKEN
 };
 
 /// The first word of host calls version 1, as flume's attach names it.
@@ -1435,10 +1426,10 @@ pub(crate) mod tests {
 
     /// A store that a sluice of versions 1 to 5 made opens with the table of
     /// the quarantine: it keeps the rows and the events it held, and its
-    /// `quarantine` is empty; the versions spoken are still 1 to 5.
+    /// `quarantine` is empty; the versions spoken are 1 to 5 and 7.
     #[test]
     fn a_store_of_versions_1_to_5_opens_with_the_quarantine_table() {
-        assert_eq!(SPOKEN.versions, [1, 2, 3, 4, 5]);
+        assert_eq!(SPOKEN.versions, [1, 2, 3, 4, 5, 7]);
         kit::run(Setup::default(), |kit| async move {
             let (host, _) = folders(&kit);
             let scope = kit.tasks().scope();

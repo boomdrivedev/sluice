@@ -22,14 +22,14 @@ use sluice_core::records::{HomeDoc, HomeState, HERE, HOME_FILE};
 use sluice_core::{Clock, Seams, Sluice};
 use sluice_seams::NumberedEvent;
 use sluice_seams::{
-    Adopted, Approvals, AtBound, BaseCheck, Branch, Carried, Changes, CheckedOut, Checkout,
-    Deliveries, Delivery, Driver, Enforced, Equip, EquipStep, Equipped, Formed, GoneRelease, Guard,
-    HostCopy, HostRun, KeptOutTask, LandingCommit, LastResult, Merges, Moved, Network, NotRun,
-    Notification, Outcome, Part, Place, PreviewPlace, Progress, Proof, ReadRefused, Reading, Reads,
-    ReleaseFailure, ReleasePolicy, Released, ResultAsk, Rev, RunHandle, RunKind, RunLogs,
-    RunReport, RunRequest, Running, Session, SessionPlace, Settings, Snapshot, Source, StartFailed,
-    State, Stopped, StoreEvent, Submitter, TaskLog, TaskProgress, TaskResult, TaskState, Tests,
-    Unanswered, Written, RUN_LOG,
+    Adopted, Approval, Approvals, AtBound, BaseCheck, Branch, Carried, Changes, CheckedOut,
+    Checkout, Deliveries, Delivery, Driver, Enforced, Equip, EquipStep, Equipped, Formed,
+    GoneRelease, Guard, HostCopy, HostRun, KeptOutTask, LandingCommit, LastResult, Merges, Moved,
+    Network, NotRun, Notification, Outcome, Part, Place, PreviewPlace, Progress, Proof,
+    ReadRefused, Reading, Reads, ReleaseFailure, ReleasePolicy, Released, ResultAsk, Rev,
+    RunHandle, RunKind, RunLogs, RunReport, RunRequest, Running, Session, SessionPlace, Settings,
+    Snapshot, Source, StartFailed, State, Stopped, StoreEvent, Submitter, TaskLog, TaskProgress,
+    TaskResult, TaskState, Tests, Unanswered, Written, RUN_LOG,
 };
 
 /// A lock of the fakes' shared state, which a thread's panic does not
@@ -527,9 +527,9 @@ struct Inner {
     /// let go.
     delivery_holds: Arc<(Mutex<BTreeSet<String>>, Condvar)>,
     // the approvals
-    /// The approvers of each artifact in each drive, by `(drive,
+    /// The approvals of each artifact in each drive, by `(drive,
     /// artifact)`, in the order approved.
-    approvals: BTreeMap<(String, String), Vec<String>>,
+    approvals: BTreeMap<(String, String), Vec<Approval>>,
     /// The words each read of the approvals fails with, while set.
     approvals_unread: Option<String>,
     // the list of quarantined tests
@@ -2879,7 +2879,8 @@ pub struct FakeClock(World);
 pub struct FakeDeliveries(World);
 /// The approvals this host reads, in memory: a test scripts the approvers
 /// of each artifact in each drive, and a read that fails. With nothing
-/// scripted, an artifact reads no approver.
+/// scripted, an artifact reads no approval. Each scripted approval is
+/// approved at [`FakeApprovals::AT`] and signed [`FakeApprovals::SIGNATURE`].
 pub struct FakeApprovals(World);
 /// The repository's list of quarantined tests, in memory, as the store of
 /// the drive `local` keeps it for the repository [`FakeQuarantine::REPOSITORY`]:
@@ -2961,14 +2962,14 @@ pub fn apply_quarantine(
         E::Quarantined {
             task,
             test,
-            approvers,
+            approvals,
             quarantined_at,
         } => {
             if let Some(i) = at(rows, task, test).filter(|i| rows[*i].state == S::Flaky) {
                 let r = &mut rows[i];
                 r.state = S::Quarantined;
                 r.quarantined_at = Some(quarantined_at.clone());
-                r.approvers = approvers.clone();
+                r.approvers = approvals.iter().map(|a| a.approver.clone()).collect();
                 r.passes = 0;
             }
         }
@@ -3042,7 +3043,16 @@ impl sluice_seams::Quarantine for FakeQuarantine {
 }
 
 impl FakeApprovals {
-    /// `approver` approves `artifact`, a full head, in `drive`'s store.
+    /// When each scripted approval was approved.
+    pub const AT: &'static str = "2026-12-14T09:30:00Z";
+
+    /// The signature of each scripted approval, an armored SSH signature in
+    /// form, which no key made.
+    pub const SIGNATURE: &'static str =
+        "-----BEGIN SSH SIGNATURE-----\nU1NIU0lHAAAAAQ==\n-----END SSH SIGNATURE-----\n";
+
+    /// `approver` approves `artifact`, a full head or a list's entry, in
+    /// `drive`'s store.
     pub fn approve(&self, drive: &str, artifact: &str, approver: &str) {
         self.0
              .0
@@ -3050,7 +3060,12 @@ impl FakeApprovals {
             .approvals
             .entry((drive.into(), artifact.into()))
             .or_default()
-            .push(approver.into());
+            .push(Approval {
+                artifact: artifact.into(),
+                approver: approver.into(),
+                at: Self::AT.into(),
+                signature: Self::SIGNATURE.into(),
+            });
     }
 
     /// Every approval of `artifact` in `drive`'s store is gone.
@@ -3069,7 +3084,7 @@ impl FakeApprovals {
 }
 
 impl Approvals for FakeApprovals {
-    fn approvers(&self, drive: &str, artifact: &str) -> Result<Vec<String>> {
+    fn approvals(&self, drive: &str, artifact: &str) -> Result<Vec<Approval>> {
         let inner = self.0 .0.locked();
         if let Some(why) = &inner.approvals_unread {
             bail!("{why}");
@@ -5432,7 +5447,12 @@ mod tests {
                 E::Quarantined {
                     task: "app:test".into(),
                     test: test.into(),
-                    approvers: vec!["member-7f3a".into()],
+                    approvals: vec![Approval {
+                        artifact: "e".repeat(64),
+                        approver: "member-7f3a".into(),
+                        at: FakeApprovals::AT.into(),
+                        signature: FakeApprovals::SIGNATURE.into(),
+                    }],
                     quarantined_at: "2026-12-14T10:01:00Z".into(),
                 },
                 // Found again while quarantined, it stays as it is.
@@ -5498,32 +5518,42 @@ mod tests {
         assert_eq!(f.quarantine.rows().len(), 1);
     }
 
-    /// The fake approvals read no approver with nothing scripted, each
-    /// approver of an artifact in its own drive alone, and fail with the
-    /// words scripted until a read is let through again.
+    /// The fake approvals read no approval with nothing scripted, each
+    /// approval of an artifact in its own drive alone, whole, and fail with
+    /// the words scripted until a read is let through again.
     #[test]
     fn fake_approvals_answer_as_scripted() {
         let f = Fakes::new();
         let (head, other) = ("a".repeat(40), "b".repeat(40));
-        assert!(f.approvals.approvers("local", &head).unwrap().is_empty());
+        assert!(f.approvals.approvals("local", &head).unwrap().is_empty());
         f.approvals.approve("local", &head, "member-7f3a");
         f.approvals.approve("local", &head, "member-91c2");
+        let read = f.approvals.approvals("local", &head).unwrap();
         assert_eq!(
-            f.approvals.approvers("local", &head).unwrap(),
+            read.iter().map(|a| a.approver.as_str()).collect::<Vec<_>>(),
             ["member-7f3a", "member-91c2"]
         );
-        assert!(f.approvals.approvers("local", &other).unwrap().is_empty());
-        assert!(f.approvals.approvers("acme", &head).unwrap().is_empty());
+        assert_eq!(
+            read[0],
+            Approval {
+                artifact: head.clone(),
+                approver: "member-7f3a".into(),
+                at: FakeApprovals::AT.into(),
+                signature: FakeApprovals::SIGNATURE.into(),
+            }
+        );
+        assert!(f.approvals.approvals("local", &other).unwrap().is_empty());
+        assert!(f.approvals.approvals("acme", &head).unwrap().is_empty());
         // Another process on the host reads what this one scripted.
         let peer = Fakes::of(f.world.clone());
-        assert_eq!(peer.approvals.approvers("local", &head).unwrap().len(), 2);
+        assert_eq!(peer.approvals.approvals("local", &head).unwrap().len(), 2);
         f.approvals
             .unread(Some("rollway_local could not be read: locked"));
-        let said = f.approvals.approvers("local", &head).unwrap_err();
+        let said = f.approvals.approvals("local", &head).unwrap_err();
         assert_eq!(said.to_string(), "rollway_local could not be read: locked");
         f.approvals.unread(None);
         f.approvals.withdraw("local", &head);
-        assert!(f.approvals.approvers("local", &head).unwrap().is_empty());
+        assert!(f.approvals.approvals("local", &head).unwrap().is_empty());
     }
     use sluice_seams::Decided;
 

@@ -8,9 +8,9 @@
 //! 2. a quarantined test's result for each quarantined test of each ran
 //!    task, `absent` where its report does not hold it, toward its release
 //!    on the default branch alone;
-//! 3. a quarantine of each test the list holds found flaky, by no approver
-//!    under the list's auto gate, and under its manual gate only by the
-//!    approvers of its entry that the gate counts;
+//! 3. a quarantine of each test the list holds found flaky, on no approval
+//!    under the list's auto gate, and under its manual gate only on the
+//!    approvals of its entry that the gate counts, each kept whole;
 //! 4. a release of each quarantined test whose passes, with this commit's
 //!    results counted, reach the gate's `passes_to_release`.
 //!
@@ -24,7 +24,7 @@ use std::collections::BTreeMap;
 use anyhow::Result;
 use sha2::{Digest, Sha256};
 use sluice_seams::{
-    QuarantineEvent, QuarantineRow, QuarantineState, TaskResult, TaskTests, TestResult,
+    Approval, QuarantineEvent, QuarantineRow, QuarantineState, TaskResult, TaskTests, TestResult,
 };
 
 use crate::policy::{Promotion, QuarantineGate};
@@ -86,11 +86,11 @@ fn result_of(tests: Option<&TaskTests>, test: &str) -> TestResult {
 }
 
 /// The events of the combination's one commit to the list, in order, with
-/// `approvers` reading the approvers of an entry in the list's drive; none
+/// `approvals` reading the approvals of an entry in the list's drive; none
 /// on a branch whose policy has no `[quarantine]` table.
 pub fn events(
     commit: &Commit<'_>,
-    approvers: &dyn Fn(&str) -> Result<Vec<String>>,
+    approvals: &dyn Fn(&str) -> Result<Vec<Approval>>,
 ) -> Vec<QuarantineEvent> {
     if !commit.reads_list {
         return Vec::new();
@@ -173,19 +173,19 @@ pub fn events(
             Promotion::Auto => Some(Vec::new()),
             Promotion::Manual => {
                 // A read that fails leaves the entry waiting.
-                let read = approvers(&entry(commit.repository, task, test)).unwrap_or_default();
-                let counted: Vec<String> = read
+                let read = approvals(&entry(commit.repository, task, test)).unwrap_or_default();
+                let counted: Vec<Approval> = read
                     .into_iter()
-                    .filter(|a| gate.approvers.is_empty() || gate.approvers.contains(a))
+                    .filter(|a| gate.approvers.is_empty() || gate.approvers.contains(&a.approver))
                     .collect();
                 (!counted.is_empty()).then_some(counted)
             }
         };
-        if let Some(approvers) = by {
+        if let Some(approvals) = by {
             events.push(QuarantineEvent::Quarantined {
                 task: task.clone(),
                 test: test.clone(),
-                approvers,
+                approvals,
                 quarantined_at: commit.now.into(),
             });
         }
@@ -286,8 +286,18 @@ mod tests {
         }
     }
 
-    fn none(_: &str) -> Result<Vec<String>> {
+    fn none(_: &str) -> Result<Vec<Approval>> {
         Ok(Vec::new())
+    }
+
+    /// An approval by `approver` of the entry of `app:test` `REFUND`.
+    fn approval(approver: &str) -> Approval {
+        Approval {
+            artifact: entry("acme/shop", "app:test", REFUND),
+            approver: approver.into(),
+            at: NOW.into(),
+            signature: format!("signed by {approver}"),
+        }
     }
 
     fn flaky_found(branch: &str) -> QuarantineEvent {
@@ -304,7 +314,7 @@ mod tests {
         QuarantineEvent::Quarantined {
             task: "app:test".into(),
             test: REFUND.into(),
-            approvers: approvers.iter().map(|a| a.to_string()).collect(),
+            approvals: approvers.iter().map(|a| approval(a)).collect(),
             quarantined_at: NOW.into(),
         }
     }
@@ -358,8 +368,8 @@ mod tests {
     }
 
     /// Under manual, an approval of the test's entry by one of the table's
-    /// approvers quarantines it, naming the approver; with no approvers
-    /// named, any member's approval counts.
+    /// approvers quarantines it, keeping that approval whole; with no
+    /// approvers named, any member's approval counts.
     #[test]
     fn under_manual_an_approval_by_an_approver_quarantines_it() {
         let rows = [row(QuarantineState::Flaky, 0)];
@@ -367,7 +377,7 @@ mod tests {
         let asked = std::cell::RefCell::new(Vec::new());
         let approvals = |e: &str| {
             asked.borrow_mut().push(e.to_string());
-            Ok(vec!["member-91c2".to_string(), "member-7f3a".to_string()])
+            Ok(vec![approval("member-91c2"), approval("member-7f3a")])
         };
         let events = events(&commit("bolt/x", Some(&gate), &rows, &[]), &approvals);
         assert_eq!(events, [quarantined_by(&["member-7f3a"])]);
@@ -383,7 +393,7 @@ mod tests {
     fn under_manual_an_approval_by_another_member_leaves_it_waiting() {
         let rows = [row(QuarantineState::Flaky, 0)];
         let gate = manual(&["member-7f3a"]);
-        let approvals = |_: &str| Ok(vec!["member-91c2".to_string()]);
+        let approvals = |_: &str| Ok(vec![approval("member-91c2")]);
         assert!(events(&commit("bolt/x", Some(&gate), &rows, &[]), &approvals).is_empty());
         assert!(events(&commit("bolt/x", Some(&gate), &rows, &[]), &none).is_empty());
     }
@@ -396,7 +406,7 @@ mod tests {
         let rows = [row(QuarantineState::Flaky, 0)];
         let gate = manual(&[]);
         let unread =
-            |_: &str| -> Result<Vec<String>> { anyhow::bail!("this host reads no approvals") };
+            |_: &str| -> Result<Vec<Approval>> { anyhow::bail!("this host reads no approvals") };
         let events = events(&commit("bolt/x", Some(&gate), &rows, &run), &unread);
         assert_eq!(events.len(), 1, "{events:?}");
         assert!(

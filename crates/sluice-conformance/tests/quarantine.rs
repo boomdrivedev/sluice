@@ -9,9 +9,9 @@
 use sluice_conformance::{policy, Harness, Rig};
 use sluice_core::records::{Event, RecordedTests, State};
 use sluice_core::{SubmitHead, SubmitRequest};
-use sluice_fakes::Fakes;
+use sluice_fakes::{FakeApprovals, FakeQuarantine, Fakes};
 use sluice_seams::{
-    Outcome, Quarantine as _, QuarantineEvent, QuarantineRow, QuarantineState, TaskTests,
+    Approval, Outcome, Quarantine as _, QuarantineEvent, QuarantineRow, QuarantineState, TaskTests,
     TestResult,
 };
 
@@ -186,7 +186,61 @@ fn a_round_puts_a_flaky_test_on_the_list_and_quarantines_it_under_auto() {
         "{added:?}"
     );
     assert!(
-        matches!(&added[1], QuarantineEvent::Quarantined { approvers, .. } if approvers.is_empty())
+        matches!(&added[1], QuarantineEvent::Quarantined { approvals, .. } if approvals.is_empty())
+    );
+}
+
+/// satisfies:
+/// `every-approval-is-signed-with-its-approvers-passkey@8ba47b4df9b2`:
+/// under a manual `[quarantine]` table, an approval of a flaky test's entry
+/// by one of the table's approvers quarantines the test in the next round,
+/// and the quarantine keeps that approval whole, what it approves, its
+/// approver, when and its signature, and no approval the gate does not
+/// count.
+#[test]
+fn a_manual_quarantine_keeps_each_approval_it_counted_whole() {
+    let h = Harness::new(&quarantined_policy(
+        "policy = \"manual\"\napprovers = [\"member-7f3a\"]\n",
+    ));
+    h.f.quarantine
+        .set(vec![row(REFUND, QuarantineState::Flaky)]);
+    let entry = sluice_core::quarantine::entry(FakeQuarantine::REPOSITORY, "a:test", REFUND);
+    h.f.approvals.approve("local", &entry, "member-91c2");
+    h.f.approvals.approve("local", &entry, "member-7f3a");
+    h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+    let a = h.submit("unit/a");
+    h.settle();
+    assert_eq!(h.sub(a).state, State::Landed);
+    let quarantined: Vec<(String, Vec<Approval>)> =
+        h.f.quarantine
+            .added()
+            .into_iter()
+            .filter_map(|e| match e {
+                QuarantineEvent::Quarantined {
+                    test, approvals, ..
+                } => Some((test, approvals)),
+                _ => None,
+            })
+            .collect();
+    assert_eq!(
+        quarantined,
+        [(
+            REFUND.to_string(),
+            vec![Approval {
+                artifact: entry,
+                approver: "member-7f3a".into(),
+                at: FakeApprovals::AT.into(),
+                signature: FakeApprovals::SIGNATURE.into(),
+            }]
+        )]
+    );
+    let rows = h.f.quarantine.rows();
+    assert_eq!(
+        (rows[0].state, rows[0].approvers.as_slice()),
+        (
+            QuarantineState::Quarantined,
+            &["member-7f3a".to_string()][..]
+        )
     );
 }
 

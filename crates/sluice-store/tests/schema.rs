@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use livestore_schema::Event;
 use serde_json::Value;
-use sluice_store::events::{v1, v2, v3, v4, v5, v6};
+use sluice_store::events::{v1, v2, v3, v4, v5, v7};
 use weir_schema::{check, Difference, Form, How, Outputs};
 
 fn root() -> PathBuf {
@@ -387,22 +387,23 @@ fn a_claims_fields() {
     );
 }
 
-/// Each quarantine event's examples, in version 6, read as its schema
+/// Each quarantine event's examples, in version 7, read as its schema
 /// gives them, and write back the same.
 #[test]
 fn each_quarantine_events_examples_read_back() {
-    reads_and_writes_back_of::<v6::TestFlaky>(6, "TestFlaky");
-    reads_and_writes_back_of::<v6::TestQuarantined>(6, "TestQuarantined");
-    reads_and_writes_back_of::<v6::QuarantinedTestRan>(6, "QuarantinedTestRan");
-    reads_and_writes_back_of::<v6::TestReleased>(6, "TestReleased");
+    reads_and_writes_back_of::<v7::TestFlaky>(7, "TestFlaky");
+    reads_and_writes_back_of::<v7::TestQuarantined>(7, "TestQuarantined");
+    reads_and_writes_back_of::<v7::QuarantinedTestRan>(7, "QuarantinedTestRan");
+    reads_and_writes_back_of::<v7::TestReleased>(7, "TestReleased");
 }
 
-/// The fields each event of version 6 requires, the values of a
-/// quarantined test's `result`, and the permission each names.
+/// The fields each quarantine event of version 7 requires, the values of
+/// a quarantined test's `result`, the fields of each approval a
+/// quarantine keeps, and the permission each names.
 #[test]
 fn the_quarantines_fields() {
     let fields = |event: &str| -> (Vec<String>, String) {
-        let file = file_of(6, event);
+        let file = file_of(7, event);
         let required = file["required"]
             .as_array()
             .unwrap()
@@ -414,7 +415,7 @@ fn the_quarantines_fields() {
     let of = |names: &[&str]| -> (Vec<String>, String) {
         (
             names.iter().map(|n| n.to_string()).collect(),
-            "sluice.quarantine".to_owned(),
+            "sluice.judge".to_owned(),
         )
     };
     assert_eq!(
@@ -430,7 +431,15 @@ fn the_quarantines_fields() {
     );
     assert_eq!(
         fields("TestQuarantined"),
-        of(&["repository", "task", "test", "approvers", "quarantined_at"])
+        of(&["repository", "task", "test", "approvals", "quarantined_at"])
+    );
+    assert_eq!(
+        file_of(7, "TestQuarantined")["properties"]["approvals"]["items"]["$ref"],
+        "shared.schema.json#/$defs/approval"
+    );
+    assert_eq!(
+        file_of(7, "shared")["$defs"]["approval"]["required"],
+        serde_json::json!(["artifact", "approver", "at", "signature"])
     );
     assert_eq!(
         fields("QuarantinedTestRan"),
@@ -449,7 +458,7 @@ fn the_quarantines_fields() {
         fields("TestReleased"),
         of(&["repository", "task", "test", "passes", "released_at"])
     );
-    let ran = file_of(6, "QuarantinedTestRan");
+    let ran = file_of(7, "QuarantinedTestRan");
     assert_eq!(
         ran["properties"]["result"]["enum"],
         serde_json::json!(["passed", "failed", "flaky", "absent"])
@@ -461,7 +470,7 @@ fn the_quarantines_fields() {
         "QuarantinedTestRan",
         "TestReleased",
     ] {
-        let file = file_of(6, event);
+        let file = file_of(7, event);
         assert_eq!(file["additionalProperties"], false, "{event} is closed");
         assert!(file["title"].is_string(), "{event} has a title");
         assert!(

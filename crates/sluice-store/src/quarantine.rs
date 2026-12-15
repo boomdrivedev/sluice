@@ -1,11 +1,9 @@
 //! A repository's list of quarantined tests, kept in sluice's store of the
 //! drive whose `host.toml` registers the repository, else of the drive
 //! `local`: the rows of the store's table `quarantine` for that repository
-//! alone, and the version 6 events that `sluice host` commits to it after a
+//! alone, and the version 7 events that `sluice host` commits to it after a
 //! combination's verdict, all in one commit
 //! (`a-flaky-test-is-quarantined-by-the-gate-and-keeps-running@5fbb3f7f0039`).
-//! Until the cloud's pin marks version 6 spoken, weir refuses each such
-//! commit, which fails the add naming the store.
 
 use std::sync::Arc;
 
@@ -14,7 +12,7 @@ use serde_json::Value;
 use sluice_seams::{Quarantine, QuarantineEvent, QuarantineRow, QuarantineState, TestResult};
 
 use crate::drive::{Drive, Stores};
-use crate::events::v6;
+use crate::events::v7;
 use crate::written::Event;
 
 /// The list of one repository in the stores `stores` keeps.
@@ -53,9 +51,9 @@ impl StoreQuarantine {
         })
     }
 
-    /// `event` as the store's event of version 6, of this repository.
+    /// `event` as the store's event of version 7, of this repository.
     fn written(&self, event: &QuarantineEvent) -> Event {
-        let repository = v6::Repository(self.repository.clone());
+        let repository = v7::Repository(self.repository.clone());
         match event {
             QuarantineEvent::Flaky {
                 task,
@@ -63,25 +61,33 @@ impl StoreQuarantine {
                 branch,
                 combination,
                 found_at,
-            } => Event::TestFlaky(v6::TestFlaky {
+            } => Event::TestFlaky(v7::TestFlaky {
                 repository,
-                task: v6::Task(task.clone()),
-                test: v6::Test(test.clone()),
-                branch: v6::Branch(branch.clone()),
-                combination: v6::Combination(combination.clone()),
-                found_at: v6::Time(found_at.clone()),
+                task: v7::Task(task.clone()),
+                test: v7::Test(test.clone()),
+                branch: v7::Branch(branch.clone()),
+                combination: v7::Revision(combination.clone()),
+                found_at: v7::Time(found_at.clone()),
             }),
             QuarantineEvent::Quarantined {
                 task,
                 test,
-                approvers,
+                approvals,
                 quarantined_at,
-            } => Event::TestQuarantined(v6::TestQuarantined {
+            } => Event::TestQuarantined(v7::TestQuarantined {
                 repository,
-                task: v6::Task(task.clone()),
-                test: v6::Test(test.clone()),
-                approvers: approvers.iter().cloned().map(v6::Member).collect(),
-                quarantined_at: v6::Time(quarantined_at.clone()),
+                task: v7::Task(task.clone()),
+                test: v7::Test(test.clone()),
+                approvals: approvals
+                    .iter()
+                    .map(|a| v7::Approval {
+                        artifact: v7::Entry(a.artifact.clone()),
+                        approver: v7::Member(a.approver.clone()),
+                        at: v7::Time(a.at.clone()),
+                        signature: v7::Signature(a.signature.clone()),
+                    })
+                    .collect(),
+                quarantined_at: v7::Time(quarantined_at.clone()),
             }),
             QuarantineEvent::Ran {
                 task,
@@ -91,32 +97,32 @@ impl StoreQuarantine {
                 result,
                 toward_release,
                 ran_at,
-            } => Event::QuarantinedTestRan(v6::QuarantinedTestRan {
+            } => Event::QuarantinedTestRan(v7::QuarantinedTestRan {
                 repository,
-                task: v6::Task(task.clone()),
-                test: v6::Test(test.clone()),
-                branch: v6::Branch(branch.clone()),
-                combination: v6::Combination(combination.clone()),
+                task: v7::Task(task.clone()),
+                test: v7::Test(test.clone()),
+                branch: v7::Branch(branch.clone()),
+                combination: v7::Revision(combination.clone()),
                 result: match result {
-                    TestResult::Passed => v6::QuarantinedTestRanResult::Passed,
-                    TestResult::Failed => v6::QuarantinedTestRanResult::Failed,
-                    TestResult::Flaky => v6::QuarantinedTestRanResult::Flaky,
-                    TestResult::Absent => v6::QuarantinedTestRanResult::Absent,
+                    TestResult::Passed => v7::QuarantinedTestRanResult::Passed,
+                    TestResult::Failed => v7::QuarantinedTestRanResult::Failed,
+                    TestResult::Flaky => v7::QuarantinedTestRanResult::Flaky,
+                    TestResult::Absent => v7::QuarantinedTestRanResult::Absent,
                 },
                 toward_release: *toward_release,
-                ran_at: v6::Time(ran_at.clone()),
+                ran_at: v7::Time(ran_at.clone()),
             }),
             QuarantineEvent::Released {
                 task,
                 test,
                 passes,
                 released_at,
-            } => Event::TestReleased(v6::TestReleased {
+            } => Event::TestReleased(v7::TestReleased {
                 repository,
-                task: v6::Task(task.clone()),
-                test: v6::Test(test.clone()),
+                task: v7::Task(task.clone()),
+                test: v7::Test(test.clone()),
                 passes: i64::try_from(*passes).unwrap_or(i64::MAX),
-                released_at: v6::Time(released_at.clone()),
+                released_at: v7::Time(released_at.clone()),
             }),
         }
     }
@@ -208,9 +214,11 @@ mod tests {
 
     use weir_resident::kit::{self, Kit, Setup};
 
+    use sluice_seams::Approval;
+
     use super::*;
     use crate::drive::tests::{attach, MemoryKeys};
-    use crate::drive::{host_calls, Accounts, SPOKEN_WITH_6};
+    use crate::drive::{host_calls, Accounts, SPOKEN};
 
     const TEST: &str = "app::cli::a_refund_is_refused";
     const COMBINATION: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
@@ -225,6 +233,19 @@ mod tests {
         }
     }
 
+    /// An approval by `approver` of the entry of `TEST`, as the cloud's
+    /// example of version 7 gives one.
+    fn approval(approver: &str) -> Approval {
+        Approval {
+            artifact: "d55f56422e921adf4736b543f5ddc6e764df36889332f378f5aaac5ad5e0ba71".into(),
+            approver: approver.into(),
+            at: "2026-12-14T12:28:40+01:00".into(),
+            signature:
+                "-----BEGIN SSH SIGNATURE-----\nU1NIU0lHAAAAAQ==\n-----END SSH SIGNATURE-----\n"
+                    .into(),
+        }
+    }
+
     /// The kit's state folders for a host and its accounts, made.
     fn folders(kit: &Kit) -> (PathBuf, PathBuf) {
         let (host, accounts) = (kit.state().join("host"), kit.state().join("accounts"));
@@ -233,15 +254,14 @@ mod tests {
         (host, accounts)
     }
 
-    /// The stores of `host`, attached through `accounts`, speaking 1 to 6.
+    /// The stores of `host`, attached through `accounts`, speaking what the
+    /// host speaks.
     fn attached(kit: &Kit, host: &std::path::Path, accounts: &std::path::Path) -> Arc<Stores> {
-        Arc::new(
-            Stores::new(host, kit.tasks(), SPOKEN_WITH_6).attached(Accounts {
-                folder: accounts.to_path_buf(),
-                keys: Arc::new(MemoryKeys::default()),
-                words: host_calls(),
-            }),
-        )
+        Arc::new(Stores::new(host, kit.tasks(), SPOKEN).attached(Accounts {
+            folder: accounts.to_path_buf(),
+            keys: Arc::new(MemoryKeys::default()),
+            words: host_calls(),
+        }))
     }
 
     /// A repository that no `host.toml` registers keeps its list in the
@@ -274,7 +294,7 @@ mod tests {
                 (TEST, QuarantineState::Flaky)
             );
             assert_eq!(events.len(), 1);
-            assert_eq!(events[0].0, "v6.TestFlaky");
+            assert_eq!(events[0].0, "v7.TestFlaky");
             assert_eq!(events[0].1["repository"], "acme/shop");
             stores.shut().await;
         });
@@ -311,14 +331,16 @@ mod tests {
     }
 
     /// The list is the repository's rows alone, though the store holds
-    /// another repository's; its events of one add are one commit.
+    /// another repository's; its events of one add are one commit, and a
+    /// quarantine's event keeps each approval it was made on whole.
     #[test]
     fn the_list_is_the_repositorys_rows_alone() {
         kit::run(Setup::default(), |kit| async move {
             let (host, _) = folders(&kit);
-            let stores = Arc::new(Stores::new(&host, kit.tasks(), SPOKEN_WITH_6));
+            let stores = Arc::new(Stores::new(&host, kit.tasks(), SPOKEN));
             let shop = StoreQuarantine::new(stores.clone(), "acme/shop", None);
             let other = StoreQuarantine::new(stores.clone(), "acme/other", None);
+            let s = stores.clone();
             let rows = kit
                 .tasks()
                 .core(move || {
@@ -329,16 +351,23 @@ mod tests {
                         QuarantineEvent::Quarantined {
                             task: "app:test".into(),
                             test: TEST.into(),
-                            approvers: vec!["member-7f3a".into()],
+                            approvals: vec![approval("member-7f3a")],
                             quarantined_at: "2026-12-14T10:01:00Z".into(),
                         },
                     ])?;
                     other.add(&[flaky("api::it_runs")])?;
-                    Ok::<_, anyhow::Error>((none, shop.list()?, other.list()?))
+                    let events = s.events(&Drive::local())?;
+                    Ok::<_, anyhow::Error>((none, shop.list()?, other.list()?, events))
                 })
                 .await
                 .unwrap();
             assert!(rows.0.is_empty());
+            let (name, quarantined) = &rows.3[2];
+            assert_eq!(name, "v7.TestQuarantined");
+            assert_eq!(
+                quarantined["approvals"],
+                serde_json::to_value([approval("member-7f3a")]).unwrap()
+            );
             let shop: Vec<(&str, QuarantineState, &[String])> = rows
                 .1
                 .iter()
@@ -367,7 +396,7 @@ mod tests {
     fn a_list_in_a_store_that_is_not_open_says_why() {
         kit::run(Setup::default(), |kit| async move {
             let (host, _) = folders(&kit);
-            let stores = Arc::new(Stores::new(&host, kit.tasks(), SPOKEN_WITH_6));
+            let stores = Arc::new(Stores::new(&host, kit.tasks(), SPOKEN));
             // The store's folder is a file, so no store opens there.
             let folder = stores.folder(&Drive::local());
             std::fs::create_dir_all(folder.parent().unwrap()).unwrap();

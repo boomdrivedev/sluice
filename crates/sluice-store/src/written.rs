@@ -20,7 +20,7 @@ use sluice_core::records::{
 };
 use sluice_seams::{Changes, Rev};
 
-use crate::events::{v1, v2, v3, v4, v5, v6};
+use crate::events::{v1, v2, v3, v4, v5, v7};
 
 /// One event of the store: the five of a branch's records, of version 1
 /// of its schema; the three of a preview, of version 2; the ask of a
@@ -30,7 +30,7 @@ use crate::events::{v1, v2, v3, v4, v5, v6};
 /// fields, which `sluice host` commits; and a worktree's claim and its
 /// release, of version 5, which `sluice host` commits to the store of the
 /// drive `local` alone, whatever drive the claimant's work belongs to; and
-/// a quarantine's four events, of version 6, which `sluice host` commits to
+/// a quarantine's four events, of version 7, which `sluice host` commits to
 /// the store of the drive that registers the repository.
 #[derive(Clone, Debug)]
 pub enum Event {
@@ -51,10 +51,10 @@ pub enum Event {
     Known(v4::Known),
     WorktreeClaimed(v5::WorktreeClaimed),
     WorktreeReleased(v5::WorktreeReleased),
-    TestFlaky(v6::TestFlaky),
-    TestQuarantined(v6::TestQuarantined),
-    QuarantinedTestRan(v6::QuarantinedTestRan),
-    TestReleased(v6::TestReleased),
+    TestFlaky(v7::TestFlaky),
+    TestQuarantined(v7::TestQuarantined),
+    QuarantinedTestRan(v7::QuarantinedTestRan),
+    TestReleased(v7::TestReleased),
 }
 
 impl Event {
@@ -79,10 +79,10 @@ impl Event {
             Event::Known(_) => v4::Known::NAME,
             Event::WorktreeClaimed(_) => v5::WorktreeClaimed::NAME,
             Event::WorktreeReleased(_) => v5::WorktreeReleased::NAME,
-            Event::TestFlaky(_) => v6::TestFlaky::NAME,
-            Event::TestQuarantined(_) => v6::TestQuarantined::NAME,
-            Event::QuarantinedTestRan(_) => v6::QuarantinedTestRan::NAME,
-            Event::TestReleased(_) => v6::TestReleased::NAME,
+            Event::TestFlaky(_) => v7::TestFlaky::NAME,
+            Event::TestQuarantined(_) => v7::TestQuarantined::NAME,
+            Event::QuarantinedTestRan(_) => v7::QuarantinedTestRan::NAME,
+            Event::TestReleased(_) => v7::TestReleased::NAME,
         }
     }
 }
@@ -584,8 +584,8 @@ mod tests {
         }
     }
 
-    /// Each event of version 6, a quarantine's, has its name, and its
-    /// input's arguments are its fields.
+    /// Each quarantine event of version 7 has its name, and its input's
+    /// arguments are its fields.
     #[test]
     fn each_quarantine_event_has_its_name_and_input() {
         const COMBINATION: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
@@ -602,7 +602,15 @@ mod tests {
             fields
         };
         let flaky = entry(json!({"branch": "bolt/x", "combination": COMBINATION, "found_at": AT}));
-        let quarantined = entry(json!({"approvers": ["member-7f3a"], "quarantined_at": AT}));
+        let quarantined = entry(json!({
+            "approvals": [{
+                "artifact": "d55f56422e921adf4736b543f5ddc6e764df36889332f378f5aaac5ad5e0ba71",
+                "approver": "member-7f3a",
+                "at": AT,
+                "signature": "-----BEGIN SSH SIGNATURE-----\nU1NIU0lHAAAAAQ==\n-----END SSH SIGNATURE-----\n",
+            }],
+            "quarantined_at": AT,
+        }));
         let ran = entry(json!({
             "branch": "main",
             "combination": COMBINATION,
@@ -614,22 +622,22 @@ mod tests {
         for (event, name, fields) in [
             (
                 Event::TestFlaky(serde_json::from_value(flaky.clone()).unwrap()),
-                "v6.TestFlaky",
+                "v7.TestFlaky",
                 flaky,
             ),
             (
                 Event::TestQuarantined(serde_json::from_value(quarantined.clone()).unwrap()),
-                "v6.TestQuarantined",
+                "v7.TestQuarantined",
                 quarantined,
             ),
             (
                 Event::QuarantinedTestRan(serde_json::from_value(ran.clone()).unwrap()),
-                "v6.QuarantinedTestRan",
+                "v7.QuarantinedTestRan",
                 ran,
             ),
             (
                 Event::TestReleased(serde_json::from_value(released.clone()).unwrap()),
-                "v6.TestReleased",
+                "v7.TestReleased",
                 released,
             ),
         ] {

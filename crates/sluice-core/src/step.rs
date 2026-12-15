@@ -3261,9 +3261,9 @@ impl Sluice<'_> {
         let (gate, default) = self.list_gate();
         let repository = self.seams.quarantine.repository();
         let drive = self.seams.quarantine.drive();
-        let approvers = |entry: &str| -> Result<Vec<String>> {
+        let approvals = |entry: &str| -> Result<Vec<sluice_seams::Approval>> {
             let drive = drive.as_ref().map_err(|e| anyhow::anyhow!("{e:#}"))?;
-            self.seams.approvals.approvers(drive, entry)
+            self.seams.approvals.approvals(drive, entry)
         };
         let commit = crate::quarantine::Commit {
             repository: &repository,
@@ -3276,7 +3276,7 @@ impl Sluice<'_> {
             ran,
             now,
         };
-        let events = crate::quarantine::events(&commit, &approvers);
+        let events = crate::quarantine::events(&commit, &approvals);
         if events.is_empty() {
             return;
         }

@@ -1,13 +1,13 @@
-// Written by `weir schema gen` from versions 1, 2, 3, 4, 5 and 6 of the store's schema. Do not edit it by hand.
+// Written by `weir schema gen` from versions 1, 2, 3, 4, 5 and 7 of the store's schema. Do not edit it by hand.
 #![allow(dead_code, missing_docs, clippy::all, clippy::pedantic, clippy::nursery)]
 pub mod v1;
 pub mod v2;
 pub mod v3;
 pub mod v4;
 pub mod v5;
-pub mod v6;
+pub mod v7;
 /// The number of each version of the schema, in order.
-pub const VERSIONS: &[u32] = &[1, 2, 3, 4, 5, 6];
+pub const VERSIONS: &[u32] = &[1, 2, 3, 4, 5, 7];
 /// The name `v<N>.<Name>` of each event or body, by version and
 /// then by name.
 pub const NAMES: &[&str] = &[
@@ -28,10 +28,11 @@ pub const NAMES: &[&str] = &[
     "v4.Known",
     "v5.WorktreeClaimed",
     "v5.WorktreeReleased",
-    "v6.QuarantinedTestRan",
-    "v6.TestFlaky",
-    "v6.TestQuarantined",
-    "v6.TestReleased",
+    "v7.GatesRecorded",
+    "v7.QuarantinedTestRan",
+    "v7.TestFlaky",
+    "v7.TestQuarantined",
+    "v7.TestReleased",
 ];
 /// The text of each version's files.
 const SCHEMA: &[::weir_instance::Version<'static>] = &[
@@ -40,7 +41,7 @@ const SCHEMA: &[::weir_instance::Version<'static>] = &[
     v3::SCHEMA,
     v4::SCHEMA,
     v5::SCHEMA,
-    v6::SCHEMA,
+    v7::SCHEMA,
 ];
 /// Holds `args` to the file of `name`, `v<N>.<Name>`, as weir's one
 /// check does: every limit and format of the file, with the
@@ -72,10 +73,11 @@ pub enum Event {
     Known(v4::Known),
     WorktreeClaimed(v5::WorktreeClaimed),
     WorktreeReleased(v5::WorktreeReleased),
-    QuarantinedTestRan(v6::QuarantinedTestRan),
-    TestFlaky(v6::TestFlaky),
-    TestQuarantined(v6::TestQuarantined),
-    TestReleased(v6::TestReleased),
+    GatesRecorded(v7::GatesRecorded),
+    QuarantinedTestRan(v7::QuarantinedTestRan),
+    TestFlaky(v7::TestFlaky),
+    TestQuarantined(v7::TestQuarantined),
+    TestReleased(v7::TestReleased),
 }
 impl ::std::convert::From<v1::Blamed> for Event {
     fn from(event: v1::Blamed) -> Self {
@@ -162,23 +164,28 @@ impl ::std::convert::From<v5::WorktreeReleased> for Event {
         Event::WorktreeReleased(event)
     }
 }
-impl ::std::convert::From<v6::QuarantinedTestRan> for Event {
-    fn from(event: v6::QuarantinedTestRan) -> Self {
+impl ::std::convert::From<v7::GatesRecorded> for Event {
+    fn from(event: v7::GatesRecorded) -> Self {
+        Event::GatesRecorded(event)
+    }
+}
+impl ::std::convert::From<v7::QuarantinedTestRan> for Event {
+    fn from(event: v7::QuarantinedTestRan) -> Self {
         Event::QuarantinedTestRan(event)
     }
 }
-impl ::std::convert::From<v6::TestFlaky> for Event {
-    fn from(event: v6::TestFlaky) -> Self {
+impl ::std::convert::From<v7::TestFlaky> for Event {
+    fn from(event: v7::TestFlaky) -> Self {
         Event::TestFlaky(event)
     }
 }
-impl ::std::convert::From<v6::TestQuarantined> for Event {
-    fn from(event: v6::TestQuarantined) -> Self {
+impl ::std::convert::From<v7::TestQuarantined> for Event {
+    fn from(event: v7::TestQuarantined) -> Self {
         Event::TestQuarantined(event)
     }
 }
-impl ::std::convert::From<v6::TestReleased> for Event {
-    fn from(event: v6::TestReleased) -> Self {
+impl ::std::convert::From<v7::TestReleased> for Event {
+    fn from(event: v7::TestReleased) -> Self {
         Event::TestReleased(event)
     }
 }
@@ -206,10 +213,11 @@ impl Event {
             Event::Known(_) => "v4.Known",
             Event::WorktreeClaimed(_) => "v5.WorktreeClaimed",
             Event::WorktreeReleased(_) => "v5.WorktreeReleased",
-            Event::QuarantinedTestRan(_) => "v6.QuarantinedTestRan",
-            Event::TestFlaky(_) => "v6.TestFlaky",
-            Event::TestQuarantined(_) => "v6.TestQuarantined",
-            Event::TestReleased(_) => "v6.TestReleased",
+            Event::GatesRecorded(_) => "v7.GatesRecorded",
+            Event::QuarantinedTestRan(_) => "v7.QuarantinedTestRan",
+            Event::TestFlaky(_) => "v7.TestFlaky",
+            Event::TestQuarantined(_) => "v7.TestQuarantined",
+            Event::TestReleased(_) => "v7.TestReleased",
         }
     }
     /// The number of the event's version.
@@ -232,10 +240,11 @@ impl Event {
             Event::Known(_) => 4,
             Event::WorktreeClaimed(_) => 5,
             Event::WorktreeReleased(_) => 5,
-            Event::QuarantinedTestRan(_) => 6,
-            Event::TestFlaky(_) => 6,
-            Event::TestQuarantined(_) => 6,
-            Event::TestReleased(_) => 6,
+            Event::GatesRecorded(_) => 7,
+            Event::QuarantinedTestRan(_) => 7,
+            Event::TestFlaky(_) => 7,
+            Event::TestQuarantined(_) => 7,
+            Event::TestReleased(_) => 7,
         }
     }
     /// The event's arguments, the JSON its type writes: null where
@@ -259,6 +268,7 @@ impl Event {
             Event::Known(event) => ::serde_json::to_value(event),
             Event::WorktreeClaimed(event) => ::serde_json::to_value(event),
             Event::WorktreeReleased(event) => ::serde_json::to_value(event),
+            Event::GatesRecorded(event) => ::serde_json::to_value(event),
             Event::QuarantinedTestRan(event) => ::serde_json::to_value(event),
             Event::TestFlaky(event) => ::serde_json::to_value(event),
             Event::TestQuarantined(event) => ::serde_json::to_value(event),
@@ -353,22 +363,27 @@ impl Event {
                     .map(Event::WorktreeReleased)
                     .map_err(|_| unread())
             }
-            "v6.QuarantinedTestRan" => {
+            "v7.GatesRecorded" => {
+                ::serde_json::from_value(args)
+                    .map(Event::GatesRecorded)
+                    .map_err(|_| unread())
+            }
+            "v7.QuarantinedTestRan" => {
                 ::serde_json::from_value(args)
                     .map(Event::QuarantinedTestRan)
                     .map_err(|_| unread())
             }
-            "v6.TestFlaky" => {
+            "v7.TestFlaky" => {
                 ::serde_json::from_value(args)
                     .map(Event::TestFlaky)
                     .map_err(|_| unread())
             }
-            "v6.TestQuarantined" => {
+            "v7.TestQuarantined" => {
                 ::serde_json::from_value(args)
                     .map(Event::TestQuarantined)
                     .map_err(|_| unread())
             }
-            "v6.TestReleased" => {
+            "v7.TestReleased" => {
                 ::serde_json::from_value(args)
                     .map(Event::TestReleased)
                     .map_err(|_| unread())
@@ -439,6 +454,9 @@ impl Event {
                     ::livestore_schema::EventInput::from(event.clone())
                 }
                 Event::WorktreeReleased(event) => {
+                    ::livestore_schema::EventInput::from(event.clone())
+                }
+                Event::GatesRecorded(event) => {
                     ::livestore_schema::EventInput::from(event.clone())
                 }
                 Event::QuarantinedTestRan(event) => {
