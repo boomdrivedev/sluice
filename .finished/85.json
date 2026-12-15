@@ -1,0 +1,29 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 85,
+  "branch": "bolt/sluice-takes-worktrunk-0-85-1",
+  "head": "9272471d9ad358e461307833c386aad3468edec0",
+  "from": {
+    "agent": "chore/sluice-takes-worktrunk-0-85-1",
+    "worktree": "chore/sluice-takes-worktrunk-0-85-1",
+    "path": "/Users/chuck/.local/share/flume/places/2db1db6f889b/chore--sluice-takes-worktrunk-0-85-1",
+    "host": "deneb"
+  },
+  "submitted": "2026-12-15T14:25:35Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 1,
+  "state": "landed",
+  "tested": {
+    "combination": "1a0fdb845fac7dbe89ff08d62d98e58de6c094a1",
+    "on": "e758494eb7b4238dd55cd8a2b9860256e0843444",
+    "submissions": [
+      85
+    ]
+  },
+  "result": "passed",
+  "landed_as": "f823747329a2cac1a63b708aa0b5bcbffd5409ab",
+  "drive": "32eaa027-ca86-8bc8-aaa8-f77481c0a7c1",
+  "under_test_ms": 26000,
+  "span": "00-f74ed42975d3011baaa9e57577535c4d-f2327d86e1bca021-01"
+}

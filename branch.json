@@ -1,0 +1,23 @@
+{
+  "schema": "sluice/branch@1",
+  "branch": "bolt/sluice-takes-worktrunk-0-85-1",
+  "log": "sluice/log@1",
+  "base": "f823747329a2cac1a63b708aa0b5bcbffd5409ab",
+  "verified": true,
+  "covered_by": {
+    "at": "f823747329a2cac1a63b708aa0b5bcbffd5409ab",
+    "result": "passed",
+    "ran": 0,
+    "replayed": 10
+  },
+  "window": 4,
+  "next_place": 2,
+  "next_candidate": 2,
+  "candidates": [],
+  "landing": null,
+  "release": [],
+  "outbox": [],
+  "lead": "deneb",
+  "landed": "f823747329a2cac1a63b708aa0b5bcbffd5409ab",
+  "kept": "2026-12-15T14:26:16Z"
+}

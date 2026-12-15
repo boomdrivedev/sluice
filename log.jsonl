@@ -1,0 +1,25 @@
+{"schema":"sluice/log@1","at":"2026-12-15T14:24:59Z","event":"gone","place":"session//private/tmp/claude-501/-Users-chuck--local-share-flume-places-2db1db6f889b-chore--sluice-takes-worktrunk-0-85-1/fcff661c-5e23-4b48-be71-28629b1eb073/scratchpad/base-e2e","worktree":"/private/tmp/claude-501/-Users-chuck--local-share-flume-places-2db1db6f889b-chore--sluice-takes-worktrunk-0-85-1/fcff661c-5e23-4b48-be71-28629b1eb073/scratchpad/base-e2e","ran":false}
+{"schema":"sluice/log@1","at":"2026-12-15T14:25:35Z","event":"submitted","id":85,"head":"9272471d9ad358e461307833c386aad3468edec0"}
+{"schema":"sluice/log@1","at":"2026-12-15T14:25:36Z","event":"took","by":"deneb"}
+{"schema":"sluice/log@1","at":"2026-12-15T14:25:40Z","event":"opened","combination":"1a0fdb845fac7dbe89ff08d62d98e58de6c094a1","run":0}
+{"schema":"sluice/log@1","at":"2026-12-15T14:25:40Z","event":"claimed","combination":"1a0fdb845fac7dbe89ff08d62d98e58de6c094a1","host":"deneb"}
+{"schema":"sluice/log@1","at":"2026-12-15T14:25:40Z","event":"testing","combination":"1a0fdb845fac7dbe89ff08d62d98e58de6c094a1","submissions":[85],"place":"sluice/try/bolt/sluice-takes-worktrunk-0-85-1/1"}
+{"schema":"sluice/log@1","at":"2026-12-15T14:25:59Z","event":"running","combination":"1a0fdb845fac7dbe89ff08d62d98e58de6c094a1","run":0}
+{"schema":"sluice/log@1","at":"2026-12-15T14:26:04Z","event":"replayed","combination":"1a0fdb845fac7dbe89ff08d62d98e58de6c094a1","task":"cli:count","hash":"bc560bb4e80f7cd997993aa54fb09c546f5f5bafd9524ef49e01c4649c16156b","outcome":"pass"}
+{"schema":"sluice/log@1","at":"2026-12-15T14:26:04Z","event":"replayed","combination":"1a0fdb845fac7dbe89ff08d62d98e58de6c094a1","task":"core:count","hash":"eb0b0ba5eeebb1f8432941ae7cd1eef2d53511fb37091288b6a661243d441602","outcome":"pass"}
+{"schema":"sluice/log@1","at":"2026-12-15T14:26:04Z","event":"replayed","combination":"1a0fdb845fac7dbe89ff08d62d98e58de6c094a1","task":"models:typecheck","hash":"79796793cd29485ce1d3d7c048c1a61e77c8048d6c0af6437d823aab7ac38fc4","outcome":"pass"}
+{"schema":"sluice/log@1","at":"2026-12-15T14:26:04Z","event":"replayed","combination":"1a0fdb845fac7dbe89ff08d62d98e58de6c094a1","task":"nix:lint","hash":"d5e8eb7a8b22c656867186d4a03ecdf67836d78101e6df6f882e46e497274daa","outcome":"pass"}
+{"schema":"sluice/log@1","at":"2026-12-15T14:26:04Z","event":"replayed","combination":"1a0fdb845fac7dbe89ff08d62d98e58de6c094a1","task":"nix:typecheck","hash":"2aa00c0413f81467ad5b1623789ddb56b91f1d4d561515dedb40baee220c3e05","outcome":"pass"}
+{"schema":"sluice/log@1","at":"2026-12-15T14:26:04Z","event":"replayed","combination":"1a0fdb845fac7dbe89ff08d62d98e58de6c094a1","task":"plugin-board:typecheck","hash":"2fb7db89bff9bd082af374c08a68856740996b50be30f4870b9d90c6aa2436e7","outcome":"pass"}
+{"schema":"sluice/log@1","at":"2026-12-15T14:26:04Z","event":"replayed","combination":"1a0fdb845fac7dbe89ff08d62d98e58de6c094a1","task":"root:fence","hash":"75e5f6ce1931a1c2ed91c4bb2218c41713d815d94911745bb6687e6bdf9ab307","outcome":"pass"}
+{"schema":"sluice/log@1","at":"2026-12-15T14:26:04Z","event":"replayed","combination":"1a0fdb845fac7dbe89ff08d62d98e58de6c094a1","task":"root:format","hash":"e2e527acb198c0471817dc74f14984e21f324544ee83deb3dbf05aff7f2438ad","outcome":"pass"}
+{"schema":"sluice/log@1","at":"2026-12-15T14:26:04Z","event":"replayed","combination":"1a0fdb845fac7dbe89ff08d62d98e58de6c094a1","task":"root:licenses","hash":"e49d07f10deebc609e13cb50f2c2ee05db83058d17f5d04b1b9f3ae3980a7b33","outcome":"pass"}
+{"schema":"sluice/log@1","at":"2026-12-15T14:26:04Z","event":"replayed","combination":"1a0fdb845fac7dbe89ff08d62d98e58de6c094a1","task":"root:lint","hash":"df228f41593f632242968021e5282fbcd2241642340b8411e840e7e4d73436ff","outcome":"pass"}
+{"schema":"sluice/log@1","at":"2026-12-15T14:26:04Z","event":"detail","combination":"1a0fdb845fac7dbe89ff08d62d98e58de6c094a1","detail":{"took_ms":182,"estimate_ms":4819,"changed":["devenv.nix"]}}
+{"schema":"sluice/log@1","at":"2026-12-15T14:26:04Z","event":"ended","combination":"1a0fdb845fac7dbe89ff08d62d98e58de6c094a1","run":0}
+{"schema":"sluice/log@1","at":"2026-12-15T14:26:04Z","event":"result","combination":"1a0fdb845fac7dbe89ff08d62d98e58de6c094a1","result":"passed"}
+{"schema":"sluice/log@1","at":"2026-12-15T14:26:04Z","event":"landing","ids":[85],"from":"e758494eb7b4238dd55cd8a2b9860256e0843444","to":"f823747329a2cac1a63b708aa0b5bcbffd5409ab"}
+{"schema":"sluice/log@1","at":"2026-12-15T14:26:09Z","event":"released","place":"sluice/try/bolt/sluice-takes-worktrunk-0-85-1/1"}
+{"schema":"sluice/log@1","at":"2026-12-15T14:26:09Z","event":"closed","combination":"1a0fdb845fac7dbe89ff08d62d98e58de6c094a1","run":0}
+{"schema":"sluice/log@1","at":"2026-12-15T14:26:14Z","event":"landed","ids":[85],"to":"f823747329a2cac1a63b708aa0b5bcbffd5409ab"}
+{"schema":"sluice/log@1","at":"2026-12-15T14:26:16Z","event":"pending","id":85,"notification":"85:landed","why":"no session recorded"}
