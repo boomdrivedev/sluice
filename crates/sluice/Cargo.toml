@@ -43,6 +43,8 @@ opentelemetry_sdk.workspace = true
 opentelemetry-otlp.workspace = true
 opentelemetry-appender-tracing.workspace = true
 regex.workspace = true
+# A task's JUnit report (profiles/moon/junit.rs).
+roxmltree.workspace = true
 jsonwebtoken.workspace = true
 ureq.workspace = true
 octocrab.workspace = true

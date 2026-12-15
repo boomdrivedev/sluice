@@ -1482,6 +1482,65 @@ any whose policy is `"auto"`, has neither field:
 }
 ```
 
+## Quarantined tests
+
+On a branch whose policy has a
+[`[quarantine]`](/sluice/reference/configuration/#quarantine-flaky-tests-that-keep-running)
+table, `sluice status <branch>` lists each test on the repository's list
+of flaky tests, with its task and state: `found flaky`, `quarantined` or
+`released`. Under a `"manual"` gate, a test found flaky waits for an
+approval of its quarantine. `sluice status` names the quarantine by the
+first 12 characters of its ID, and who may approve it as a submission's
+wait names them:
+
+```console
+$ sluice status main
+main at b7d2e94 · 1 in the queue · testing 1 at once (up to 2)
+quarantine: app:test app::cli::a_refund_is_refused found flaky
+quarantine: app:test app::cli::totals_add_up quarantined
+app:test app::cli::a_refund_is_refused waits for an approval of quarantine 0d42e3a1c66b by member-7f3a
+  #5 cache-keys  testing   agent-2  cache-keys   main + #5
+```
+
+A gate that names several approvers says `by one of member-7f3a,
+member-91c2`, and one that names none says `by a member of the drive`.
+Where the default branch's policy has no table, the list has no gate,
+and status says so: `the list of quarantined tests has no gate: main's
+policy has no [quarantine] table, so each test found flaky waits`. When
+sluice can't read the list, status says `quarantine list not read:
+<why>`.
+
+With `--json`, `quarantine` holds `tests`, each test's row with its
+`task`, `test`, `state`, where it was found, its `approvers` and its
+`passes` toward release, and `waits`, each with its `task`, `test`,
+`entry`, the full ID an approval names, and `approvers`. `gate` says
+whether the list has one, `default_branch` names the branch whose table
+it is, and `unread` holds why sluice couldn't read the list. A branch
+whose policy has no table has no `quarantine` field.
+
+`sluice wait`, `sluice status <id>` and `sluice exec` say a check whose
+failure named quarantined tests alone as passed, with those tests. The
+result keeps its fail, and the tests keep running:
+
+```console
+$ sluice status 14
+passed: app:test (quarantined: app::cli::a_refund_is_refused)
+passed · landed as 4e1f0a9
+```
+
+`sluice status <id> --json` gives the check in `checks` as `passed`, with
+`quarantined` holding its tests, and a wait's document and `sluice exec
+--json` give `quarantined`, each check's `task` and `tests`. Where sluice
+couldn't read the list, every failure counts, and each says why:
+
+```console
+$ sluice status 15
+failed: app:test
+quarantine list not read: sluice_local could not be read: it is not open
+```
+
+Under `--json`, `quarantine_unread` holds why.
+
 ## `sluice init actions`
 
 Sets up a pool on GitHub Actions in the working copy it runs in, or

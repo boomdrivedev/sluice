@@ -708,6 +708,81 @@ it up.
 No key covers operator approval: that is the caller's business, and
 a tool submits only once the work is approved.
 
+## `[quarantine]`: flaky tests that keep running
+
+A test that failed and then passed on a retry, in a run sluice counts, is
+flaky. With this table, sluice puts it on the repository's list of
+flaky tests and quarantines it there. A quarantined test keeps running in
+every run of its task, and sluice keeps its result in each. A failed
+check whose report names only quarantined tests among its failed tests
+fails no required check: it reads passed, with those tests named, and
+its result keeps its fail.
+
+```toml
+[quarantine]
+policy = "manual"            # "auto" where unwritten
+approvers = ["member-7f3a"]  # any member of the drive where empty
+passes_to_release = 20       # 20 where unwritten
+```
+
+| key | meaning |
+|---|---|
+| `policy` | `"auto"` quarantines a flaky test in the round that finds it. `"manual"` quarantines it once an approval of its quarantine counts. The default is `"auto"`. |
+| `approvers` | The member IDs whose approval of a quarantine counts under `"manual"`. Without it, or with an empty list, any member of the drive may approve. |
+| `passes_to_release` | How many runs of the default branch in a row a quarantined test passes before it leaves the list, 1 or more. A run in which it fails or is flaky starts the count again. The default is 20. |
+
+The table takes no `require`, and sluice refuses any key or value it
+doesn't take, naming it in `[quarantine]`.
+
+The repository has one list, and its gate is the table on the default
+branch, the branch the repository's HEAD names. A branch's own table
+turns the list on for that branch's checks: on a branch with no table,
+every failure counts and nothing goes on the list. Each reading takes
+the table from the branch's current revision, so a submission can't
+change the gate that judges it. Where the default branch has no table,
+a flaky test waits, and `sluice status` says the list has no gate.
+
+The list lives in sluice's store of the drive that registers the
+repository, else the drive `local`. When sluice can't read it, each
+failure counts, and the result says why.
+
+### A task's test report
+
+sluice reads a task's test report from a JUnit XML file that the task
+declares among its moon `outputs`. A test that failed every try failed,
+and one that failed and then passed on a retry is flaky. A report that
+doesn't parse, or names more than 100 failed tests, names no test, and
+its task's failure counts. sluice reads a declared file only when the
+run wrote it, never one an earlier run left in the checkout. Under
+`runner = "command"`, sluice reads no report.
+
+For cargo-nextest, give a profile a JUnit path and retries, run the
+tests under it, and declare the file:
+
+```toml
+# .config/nextest.toml
+[profile.ci]
+retries = 2
+
+[profile.ci.junit]
+path = "junit.xml"
+```
+
+```yaml
+# crates/app/moon.yml
+tasks:
+  test:
+    command: 'cargo nextest run --profile ci -p app'
+    outputs: ['/target/nextest/ci/junit.xml']
+```
+
+### The list's records
+
+The list's records are version 7 of sluice's store's schema, as
+boomdrive-cloud defines it. A quarantine's record keeps each approval
+that its gate counted as the approval's own record holds it: the test
+it approves, its approver, when it was approved, and its signature.
+
 ## The host's config: `~/.config/sluice/config.toml`
 
 How many runs a host tests at once, who sluice pushes as, what it signs

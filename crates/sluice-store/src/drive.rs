@@ -83,9 +83,13 @@ pub const HOST: &str = "host";
 /// other (`each-tool-offers-only-schema-versions-the-cloud-speaks`,
 /// `a-tools-store-schema-is-spoken-once-the-clouds-pin-on-main-marks-it`):
 /// versions 1 to 5, version 4 a delivery's four events and version 5 a
-/// worktree's claim and its release.
+/// worktree's claim and its release, and version 7, a quarantine's four
+/// events and the record of each branch's gates, as `stores/sluice/v7/` of
+/// boomdrivedev/schemas holds it and its `marks.json` marks it stable.
+/// The cloud's version 6, records written, a host alive and runs signed,
+/// is no version of sluice's folder, so sluice offers none of it.
 pub const SPOKEN: Spoken = Spoken {
-    versions: &[1, 2, 3, 4, 5],
+    versions: &[1, 2, 3, 4, 5, 7],
     check: crate::events::check,
     makers: &[],
 };
@@ -949,7 +953,7 @@ impl Drop for Stores {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use weir_attach::{write_attachment, Attachment, HostKey, KeyError, KeyName, Origin};
 
     use weir_resident::kit::{self, Kit, Setup};
@@ -1646,6 +1650,96 @@ mod tests {
                     "v2.PreviewStarted",
                     "v3.PreviewAsked",
                     "v4.Delivery"
+                ]
+            );
+            stores.shut().await;
+        });
+    }
+
+    /// A store that a sluice of versions 1 to 5 made opens with the table of
+    /// the quarantine: it keeps the rows and the events it held, and its
+    /// `quarantine` is empty; the versions spoken are 1 to 5 and 7.
+    #[test]
+    fn a_store_of_versions_1_to_5_opens_with_the_quarantine_table() {
+        assert_eq!(SPOKEN.versions, [1, 2, 3, 4, 5, 7]);
+        kit::run(Setup::default(), |kit| async move {
+            let (host, _) = folders(&kit);
+            let scope = kit.tasks().scope();
+            let earlier = weir_resident::store::open(
+                Opening::new(&host, STORE, "d1", tables::schema_of_version_5(), SPOKEN),
+                scope.tracker(),
+                scope.token().child_token(),
+            )
+            .await
+            .unwrap();
+            let example = |version: u32, event: &str| -> serde_json::Value {
+                let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join(format!("../../schema/v{version}/{event}.schema.json"));
+                let file: serde_json::Value =
+                    serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+                file["examples"][0].clone()
+            };
+            let started: v2::PreviewStarted =
+                serde_json::from_value(example(2, "PreviewStarted")).unwrap();
+            let asked: v3::PreviewAsked =
+                serde_json::from_value(example(3, "PreviewAsked")).unwrap();
+            let delivery: v4::Delivery = serde_json::from_value(example(4, "Delivery")).unwrap();
+            let claimed: v5::WorktreeClaimed =
+                serde_json::from_value(example(5, "WorktreeClaimed")).unwrap();
+            earlier
+                .commit(vec![
+                    landed("o/r").into(),
+                    Event::PreviewStarted(started).into(),
+                    Event::PreviewAsked(asked).into(),
+                    Event::Delivery(delivery).into(),
+                    Event::WorktreeClaimed(claimed).into(),
+                ])
+                .await
+                .unwrap();
+            earlier.shut().await.unwrap();
+            drop(earlier);
+            scope.stop().await;
+
+            let stores = Arc::new(Stores::new(&host, kit.tasks(), SPOKEN));
+            let s = stores.clone();
+            let (counts, names) = kit
+                .tasks()
+                .core(move || {
+                    let d1 = Drive::named("d1");
+                    let mut counts = Vec::new();
+                    for table in [
+                        "landings",
+                        "previews",
+                        "preview_asks",
+                        "claims",
+                        "quarantine",
+                    ] {
+                        counts.push((table, s.rows(&d1, &format!("select * from {table}"))?.len()));
+                    }
+                    let names: Vec<String> =
+                        s.events(&d1)?.into_iter().map(|(name, _)| name).collect();
+                    Ok::<_, anyhow::Error>((counts, names))
+                })
+                .await
+                .unwrap();
+            assert_eq!(
+                counts,
+                [
+                    ("landings", 1),
+                    ("previews", 1),
+                    ("preview_asks", 1),
+                    ("claims", 1),
+                    ("quarantine", 0)
+                ]
+            );
+            assert_eq!(
+                names,
+                [
+                    "v1.Landed",
+                    "v2.PreviewStarted",
+                    "v3.PreviewAsked",
+                    "v4.Delivery",
+                    "v5.WorktreeClaimed"
                 ]
             );
             stores.shut().await;

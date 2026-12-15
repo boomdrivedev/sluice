@@ -637,6 +637,7 @@ impl Exec<'_> {
                         &following.place.env,
                         &c,
                         FAILED,
+                        (&[], None),
                     )?;
                     return Ok(FAILED);
                 }
@@ -727,7 +728,12 @@ impl Exec<'_> {
         // Told before the place can be released, while the runner's records
         // in it stand.
         spans(s.seams().tests, run, &self.branch, &report);
-        self.summary(out, &report, command)?;
+        self.summary(out, &report, command, &finished.quarantined)?;
+        // The list could not be read, so each failure counted, and that is
+        // said with the run.
+        if let Some(why) = &finished.quarantine_unread {
+            say(out, json, &words::quarantine_unread(why))?;
+        }
         unkept(finished.unkept.map_or(Ok(()), |e| Err(anyhow::anyhow!(e))));
         let recorded = match finished.recorded {
             Recorded::Written(n) => {
@@ -774,6 +780,7 @@ impl Exec<'_> {
             &place.env,
             c,
             code,
+            (&finished.quarantined, finished.quarantine_unread.as_deref()),
         )?;
         Ok(code)
     }
@@ -936,7 +943,13 @@ impl Exec<'_> {
         }
     }
 
-    fn summary(&self, out: &mut dyn Write, report: &RunReport, command: bool) -> Result<()> {
+    fn summary(
+        &self,
+        out: &mut dyn Write,
+        report: &RunReport,
+        command: bool,
+        quarantined: &[sluice_core::verdict::QuarantinedCheck],
+    ) -> Result<()> {
         let json = self.json;
         if report.timed_out {
             return say(out, json, "timed out");
@@ -979,6 +992,11 @@ impl Exec<'_> {
                 json,
                 &format!("not run: {}", report.missing.join(", ")),
             )?;
+        }
+        // Each check passed over its quarantined tests' failures, named
+        // with them, as the gate reads it.
+        for q in quarantined {
+            say(out, json, &words::quarantined_check(&q.task, &q.tests))?;
         }
         if passed(report) {
             let n = report.tasks.len();
@@ -1026,6 +1044,7 @@ impl Exec<'_> {
         env: &std::collections::BTreeMap<String, String>,
         c: &Carried,
         code: i32,
+        (quarantined, quarantine_unread): (&[sluice_core::verdict::QuarantinedCheck], Option<&str>),
     ) -> Result<()> {
         if !self.json {
             return Ok(());
@@ -1056,10 +1075,7 @@ impl Exec<'_> {
             .filter(|(k, _)| k.starts_with("SLUICE_PORT_"))
             .map(|(k, v)| (k.clone(), serde_json::Value::String(v.clone())))
             .collect();
-        writeln!(
-            out,
-            "{}",
-            crate::json::line(&serde_json::json!({
+        let mut doc = serde_json::json!({
                 "branch": self.branch,
                 "since": c.since.as_ref().map(Rev::as_str),
                 "tasks": tasks,
@@ -1072,8 +1088,16 @@ impl Exec<'_> {
                 "forecast": c.forecast,
                 "copy": c.copy,
                 "exit": code,
-            }))
-        )?;
+        });
+        // Each check passed over its quarantined tests, and why the list
+        // could not be read, where there are.
+        if !quarantined.is_empty() {
+            doc["quarantined"] = serde_json::json!(quarantined);
+        }
+        if let Some(why) = quarantine_unread {
+            doc["quarantine_unread"] = serde_json::json!(why);
+        }
+        writeln!(out, "{}", crate::json::line(&doc))?;
         Ok(())
     }
 }

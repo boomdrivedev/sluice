@@ -265,6 +265,7 @@ mod tests {
             state: &f.state,
             deliveries: &f.deliveries,
             approvals: &f.approvals,
+            quarantine: &sluice_seams::NoQuarantine,
         };
         Sluice::new(seams, &Noon)
     }

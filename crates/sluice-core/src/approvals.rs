@@ -64,13 +64,14 @@ pub(crate) fn awaiting_of<'a>(
     }
     let mut awaiting = BTreeMap::new();
     for (id, head, drive, _) in queued.into_iter().filter(|q| before_the_gate(q.3)) {
-        let approvers = approvals
-            .approvers(drive.unwrap_or(LOCAL), head.as_str())
+        let read = approvals
+            .approvals(drive.unwrap_or(LOCAL), head.as_str())
             .map_err(|e| format!("{e:#}"))?;
         // A set, so an approver's second approval of the head counts for
         // nothing more, whatever the reader returns.
-        let counted: BTreeSet<String> = approvers
+        let counted: BTreeSet<String> = read
             .into_iter()
+            .map(|a| a.approver)
             .filter(|a| rules.approvers.is_empty() || rules.approvers.contains(a))
             .collect();
         if counted.len() < rules.approvals {

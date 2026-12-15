@@ -3275,6 +3275,94 @@ impl Sluice<'_> {
         Ok(())
     }
 
+    /// The repository's list as a branch with `rules` reads it: `Off` where
+    /// its policy has no `[quarantine]` table, else the quarantined tests,
+    /// or why the list could not be read, which lets each failure count.
+    pub(crate) fn quarantine_list(&self, rules: &Rules) -> verdict::List {
+        self.read_list(rules).0
+    }
+
+    /// [`Sluice::quarantine_list`] with the list's rows it read, none where
+    /// it read none.
+    fn read_list(&self, rules: &Rules) -> (verdict::List, Vec<sluice_seams::QuarantineRow>) {
+        if !rules.quarantine {
+            return (verdict::List::Off, Vec::new());
+        }
+        match self.seams.quarantine.list() {
+            Ok(rows) => (verdict::List::of(&rows), rows),
+            Err(e) => (verdict::List::Unread(format!("{e:#}")), Vec::new()),
+        }
+    }
+
+    /// The list's gate: the `[quarantine]` table of the repository's
+    /// default branch at its current revision, as this host holds it; `None`
+    /// where the repository has no default branch, the branch or its policy
+    /// cannot be read, or the policy has no table, so a test found flaky
+    /// waits. With it, the default branch's name.
+    pub(crate) fn list_gate(&self) -> (Option<crate::policy::QuarantineGate>, Option<String>) {
+        let Some(default) = self.seams.quarantine.default_branch() else {
+            return (None, None);
+        };
+        let gate = self
+            .seams
+            .branch
+            .held(&default)
+            .ok()
+            .flatten()
+            .and_then(|rev| self.policy_at(&rev).ok().flatten())
+            .and_then(|p| p.quarantine);
+        (gate, Some(default))
+    }
+
+    /// The combination's one commit to the list after its verdict, on a
+    /// branch whose policy has a `[quarantine]` table, built through
+    /// [`crate::quarantine::events`] from the run's counted ran results and
+    /// the list's `rows` read before the verdict. A commit that fails is
+    /// said on the host's log, naming the store, and the round goes on: the
+    /// branch's records decide it, never the list.
+    fn commit_to_list(
+        &self,
+        branch: &str,
+        combination: &Rev,
+        rules: &Rules,
+        rows: &[sluice_seams::QuarantineRow],
+        ran: &[sluice_seams::TaskResult],
+        now: &str,
+    ) {
+        if !rules.quarantine {
+            return;
+        }
+        let (gate, default) = self.list_gate();
+        let repository = self.seams.quarantine.repository();
+        let drive = self.seams.quarantine.drive();
+        let approvals = |entry: &str| -> Result<Vec<sluice_seams::Approval>> {
+            let drive = drive.as_ref().map_err(|e| anyhow::anyhow!("{e:#}"))?;
+            self.seams.approvals.approvals(drive, entry)
+        };
+        let commit = crate::quarantine::Commit {
+            repository: &repository,
+            branch,
+            combination: combination.as_str(),
+            default: default.as_deref() == Some(branch),
+            reads_list: true,
+            gate: gate.as_ref(),
+            rows,
+            ran,
+            now,
+        };
+        let events = crate::quarantine::events(&commit, &approvals);
+        if events.is_empty() {
+            return;
+        }
+        if let Err(e) = self.seams.quarantine.add(&events) {
+            self.seams.deliveries.say(&format!(
+                "the list of quarantined tests of {repository} took nothing of {branch}'s \
+                 combination {}: {e:#}",
+                combination.short()
+            ));
+        }
+    }
+
     /// One run's report: its results recorded, then its own verdict read.
     #[allow(clippy::too_many_arguments)]
     fn finish_run(
@@ -3452,6 +3540,10 @@ impl Sluice<'_> {
         } else {
             r.checks.clone()
         };
+        // The repository's list, read once before the verdict, on a branch
+        // whose policy has a `[quarantine]` table
+        // (`a-quarantined-test-runs-and-reports-and-fails-no-required-check@658bf90823a0`).
+        let (list, rows) = self.read_list(rules);
         let mut v = verdict::read(
             &report,
             &results,
@@ -3460,7 +3552,43 @@ impl Sluice<'_> {
             home,
             proven.as_deref(),
             checks,
+            &list,
         );
+        // Each check passed over names its quarantined tests, and a list not
+        // read says why, on the branch's log, which a report reads.
+        for q in &v.quarantined {
+            line.log(
+                now,
+                Event::Quarantined {
+                    combination: c.revision.clone(),
+                    task: q.task.clone(),
+                    tests: q.tests.clone(),
+                },
+            );
+        }
+        if let Some(why) = &v.quarantine_unread {
+            line.log(
+                now,
+                Event::QuarantineUnread {
+                    combination: c.revision.clone(),
+                    why: why.clone(),
+                },
+            );
+        }
+        // The run's ran results the gate counts: those recorded under their
+        // keys by an executor, or a signer, the branch trusts.
+        let counted: Vec<sluice_seams::TaskResult> = report
+            .tasks
+            .iter()
+            .chain(&report.dependencies)
+            .filter(|t| matches!(t.source, Source::Ran { .. }))
+            .filter(|t| match &proven {
+                Some(p) => p.contains(&t.task),
+                None => rules.trusts_run(&report.executor.kind, report.executor.confined),
+            })
+            .cloned()
+            .collect();
+        self.commit_to_list(&line.branch, &c.revision, rules, &rows, &counted, now);
         // A check failed under a key the check profile refused says why, in
         // the profile's words, on the submission blamed for it.
         for f in &mut v.failed {
@@ -4456,10 +4584,14 @@ impl Sluice<'_> {
                     .collect();
                 let policy = format!("{}'s policy at {}", line.branch, base.short());
                 let home = self.home_system(&base)?;
+                // The list read as the run's end reads it, so a fail passed
+                // over there is passed over here.
+                let list = self.quarantine_list(rules);
                 let mut unsigned = Vec::new();
                 for id in judged {
                     let c = line.candidate(id).expect("a chain's candidate");
-                    let missing = unsigned_checks(c, &results, rules, &policy, home.as_deref());
+                    let missing =
+                        unsigned_checks(c, &results, rules, &policy, home.as_deref(), &list);
                     if !missing.is_empty() {
                         unsigned.push((c.id.clone(), c.revision.clone(), missing));
                     }
@@ -6587,6 +6719,7 @@ fn unsigned_checks(
     rules: &Rules,
     policy: &str,
     home: Option<&str>,
+    list: &verdict::List,
 ) -> Vec<FailedTask> {
     use crate::records::ResultKind;
     let trusted = |r: &ResultLine| {
@@ -6608,9 +6741,12 @@ fn unsigned_checks(
     let counted = |r: &ResultLine| match (r.kind, r.outcome) {
         (ResultKind::Replayed, _) => proven(&r.task, &r.hash, r.system_as_read(home)),
         (ResultKind::Ran, sluice_seams::Outcome::Pass) => true,
+        // A fail whose report names quarantined tests alone counts as a
+        // pass, as the run's end read it.
         (ResultKind::Ran, sluice_seams::Outcome::Fail) => {
-            rules.flaky == crate::policy::Flaky::Pass
-                && proven(&r.task, &r.hash, r.system_as_read(home))
+            list.excuses(&r.task, r.tests.as_ref()).is_some()
+                || (rules.flaky == crate::policy::Flaky::Pass
+                    && proven(&r.task, &r.hash, r.system_as_read(home)))
         }
     };
     let trust = rules.trust.join(", ");
@@ -6934,6 +7070,7 @@ mod tests {
             signer: Some(signer.into()),
             took_ms: None,
             attempts: None,
+            tests: None,
         };
         let results = vec![
             line("a:test", Outcome::Pass, "box"),
@@ -6943,11 +7080,17 @@ mod tests {
             // one never named.
             line("a:install", Outcome::Fail, "box"),
         ];
-        let why: BTreeMap<String, String> =
-            unsigned_checks(&c, &results, &rules, "bolt/x's policy at base", None)
-                .into_iter()
-                .map(|f| (f.task, f.unsigned_pass.unwrap()))
-                .collect();
+        let why: BTreeMap<String, String> = unsigned_checks(
+            &c,
+            &results,
+            &rules,
+            "bolt/x's policy at base",
+            None,
+            &verdict::List::Off,
+        )
+        .into_iter()
+        .map(|f| (f.task, f.unsigned_pass.unwrap()))
+        .collect();
         let failed = "its signed result on this combination failed";
         let other = "its results on this combination are signed by other, which bolt/x's \
                      policy at base does not trust: it trusts box";
@@ -6970,10 +7113,17 @@ mod tests {
             line("c:test", Outcome::Pass, "box"),
             line("a:install", Outcome::Fail, "box"),
         ];
-        assert!(unsigned_checks(&c, &results, &rules, "p", None).is_empty());
+        assert!(unsigned_checks(&c, &results, &rules, "p", None, &verdict::List::Off).is_empty());
 
         // No signed result at all.
-        let why = unsigned_checks(&c, &[], &rules, "bolt/x's policy at base", None);
+        let why = unsigned_checks(
+            &c,
+            &[],
+            &rules,
+            "bolt/x's policy at base",
+            None,
+            &verdict::List::Off,
+        );
         assert_eq!(why.len(), 4);
         assert!(why.iter().all(|f| f.unsigned_pass.as_deref()
             == Some(
@@ -7017,6 +7167,7 @@ mod tests {
             tasks: vec![sluice_seams::TaskResult {
                 took_ms: None,
                 attempts: None,
+                tests: None,
                 task: "a:test".into(),
                 hash: "a-k".into(),
                 outcome: Outcome::Pass,
@@ -7071,14 +7222,24 @@ mod tests {
             signer: Some("sessions".into()),
             took_ms: None,
             attempts: None,
+            tests: None,
         };
         // The run's replay, signed on the host's system.
         let replay = line(ResultKind::Replayed, "combination", home);
         for (pass_on, proven) in [(home, true), (None, false)] {
             // The worktree's pass of the same key, signed on `pass_on`.
             let results = vec![line(ResultKind::Ran, "head", pass_on), replay.clone()];
-            let end = crate::verdict::read(&report, &results, &rules, home, home, None, &[]);
-            let landing = unsigned_checks(&c, &results, &rules, "p", home);
+            let end = crate::verdict::read(
+                &report,
+                &results,
+                &rules,
+                home,
+                home,
+                None,
+                &[],
+                &crate::verdict::List::Off,
+            );
+            let landing = unsigned_checks(&c, &results, &rules, "p", home, &verdict::List::Off);
             assert_eq!(
                 end.unproven.is_empty(),
                 proven,
@@ -7132,6 +7293,7 @@ mod tests {
             state: &f.state,
             deliveries: &f.deliveries,
             approvals: &f.approvals,
+            quarantine: &sluice_seams::NoQuarantine,
         };
         Sluice::new(seams, &Noon)
     }
@@ -7674,6 +7836,7 @@ mod tests {
             state: &f.state,
             deliveries: &f.deliveries,
             approvals: &f.approvals,
+            quarantine: &sluice_seams::NoQuarantine,
         };
         let s = Sluice::new(seams, &clock);
         let one = submit(&s, "unit/a");
@@ -7706,6 +7869,7 @@ mod tests {
             state: &f.state,
             deliveries: &f.deliveries,
             approvals: &f.approvals,
+            quarantine: &sluice_seams::NoQuarantine,
         }
     }
 
@@ -7980,6 +8144,7 @@ mod tests {
             state: &f.state,
             deliveries: &f.deliveries,
             approvals: &f.approvals,
+            quarantine: &sluice_seams::NoQuarantine,
         };
         let s = Sluice::new(seams, &clock).as_peer(crate::Peer {
             systems: Some(vec!["linux-x64".into()]),

@@ -563,6 +563,7 @@ fn a_session_run_records_what_it_ran_and_never_a_replay() {
     let task = |name: &str, source: Source| TaskResult {
         took_ms: None,
         attempts: None,
+        tests: None,
         task: name.into(),
         hash: format!("{name}-hash"),
         outcome: Outcome::Pass,

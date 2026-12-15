@@ -911,6 +911,32 @@ pub struct TaskResult {
     pub took_ms: Option<u64>,
     /// How many times the runner tried it.
     pub attempts: Option<u32>,
+    /// What the task's test report says of its tests, where the task
+    /// declares one and it was read in this run; `None` where it has none,
+    /// and for every replay.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tests: Option<TaskTests>,
+}
+
+/// What a task's JUnit report says of its tests: the one thing sluice reads
+/// inside a task, for the quarantine of a flaky test
+/// (`a-flaky-test-is-quarantined-by-the-gate-and-keeps-running@5fbb3f7f0039`).
+/// A test is named `<classname>::<name>`, or `<name>` where it has no
+/// class. A skipped test is in no list.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskTests {
+    /// The report was read.
+    Read {
+        /// Each test that failed every try.
+        failed: Vec<String>,
+        /// Each test that failed and then passed on a retry.
+        flaky: Vec<String>,
+        /// Each test that passed on its first try.
+        passed: Vec<String>,
+    },
+    /// The report could not be read, with why; it names no test.
+    Unread { why: String },
 }
 
 /// What a runner says of a whole run beyond its results. Recorded with the
@@ -1936,6 +1962,10 @@ pub struct VerdictView {
     /// progress.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pending: Vec<(String, Option<String>)>,
+    /// Why the gate could not read the list of quarantined tests when it
+    /// read the combination, where a check failed: each failure counted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quarantine_unread: Option<String>,
 }
 
 /// Where the submission stands.
@@ -2040,6 +2070,11 @@ pub struct Row {
     /// Where what it printed is kept.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub log: Option<String>,
+    /// For a check the gate read as passed over a failed result whose
+    /// report named quarantined tests alone, each of those tests; its
+    /// result failed. Empty for any other row.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub quarantined: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -2254,18 +2289,31 @@ impl Deliveries for NoStores {
 /// dependency. The core checks each approver against the branch's
 /// `approvers`.
 pub trait Approvals {
-    /// The member ids whose approvals of `artifact`, a full commit id, in
-    /// `drive`'s store the reader verified: each signed with a key that the
-    /// host's copy of the ledger holds for its approver. Fails, saying why,
-    /// where it cannot read them.
-    fn approvers(&self, drive: &str, artifact: &str) -> Result<Vec<String>>;
+    /// The approvals of `artifact`, a full commit id or a list's entry, in
+    /// `drive`'s store that the reader verified: each signed with a key that
+    /// the host's copy of the ledger holds for its approver. Fails, saying
+    /// why, where it cannot read them.
+    fn approvals(&self, drive: &str, artifact: &str) -> Result<Vec<Approval>>;
+}
+
+/// One approval that a reader verified, as its own record holds it: the
+/// artifact it names, its approver by their member id, when it was
+/// approved, and its armored SSH signature. A gate that counts it keeps it
+/// whole, so no record of the gate carries an approver's name alone
+/// (`every-approval-is-signed-with-its-approvers-passkey@8ba47b4df9b2`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Approval {
+    pub artifact: String,
+    pub approver: String,
+    pub at: String,
+    pub signature: String,
 }
 
 /// A reference to approvals is approvals, so the core takes the binding's
 /// by reference and a test's by value.
 impl<T: Approvals + ?Sized> Approvals for &T {
-    fn approvers(&self, drive: &str, artifact: &str) -> Result<Vec<String>> {
-        (**self).approvers(drive, artifact)
+    fn approvals(&self, drive: &str, artifact: &str) -> Result<Vec<Approval>> {
+        (**self).approvals(drive, artifact)
     }
 }
 
@@ -2279,8 +2327,196 @@ pub struct NoApprovals;
 pub const NO_APPROVALS: &str = "this host reads no approvals";
 
 impl Approvals for NoApprovals {
-    fn approvers(&self, _drive: &str, _artifact: &str) -> Result<Vec<String>> {
+    fn approvals(&self, _drive: &str, _artifact: &str) -> Result<Vec<Approval>> {
         anyhow::bail!(NO_APPROVALS)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// A repository's list of quarantined tests
+// ---------------------------------------------------------------------------
+
+/// The state of a test on a repository's list: found flaky and waiting for
+/// its quarantine, quarantined, or released.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QuarantineState {
+    Flaky,
+    Quarantined,
+    Released,
+}
+
+/// One row of a repository's list, as its store keeps it, by its task and
+/// its test.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuarantineRow {
+    pub task: String,
+    pub test: String,
+    pub state: QuarantineState,
+    /// The branch and the combination whose run found it, and when.
+    pub branch: String,
+    pub combination: String,
+    pub found_at: String,
+    /// When it was quarantined, and by which approvers, none under an auto
+    /// gate; `None` until then, and again once it is found again.
+    pub quarantined_at: Option<String>,
+    pub approvers: Vec<String>,
+    /// Its passes in a row toward its release, in runs of the default
+    /// branch.
+    pub passes: u64,
+    pub released_at: Option<String>,
+}
+
+/// A quarantined test's result in a run, as its task's report gave it, or
+/// `Absent` where the report did not hold it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TestResult {
+    Passed,
+    Failed,
+    Flaky,
+    Absent,
+}
+
+impl TestResult {
+    /// Its name in the store's event, `passed`, `failed`, `flaky` or
+    /// `absent`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            TestResult::Passed => "passed",
+            TestResult::Failed => "failed",
+            TestResult::Flaky => "flaky",
+            TestResult::Absent => "absent",
+        }
+    }
+}
+
+/// One event of a repository's list, of version 7 of the store's schema,
+/// the repository the binding's; each names the task and the test.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum QuarantineEvent {
+    /// A counted run of `branch`'s `combination` gave the test as flaky.
+    Flaky {
+        task: String,
+        test: String,
+        branch: String,
+        combination: String,
+        found_at: String,
+    },
+    /// The test is quarantined on `approvals`, those of its entry that the
+    /// list's gate counted, none under an auto gate.
+    Quarantined {
+        task: String,
+        test: String,
+        approvals: Vec<Approval>,
+        quarantined_at: String,
+    },
+    /// The quarantined test's result in a counted run of `branch`'s
+    /// `combination`, `toward_release` where the branch is the default.
+    Ran {
+        task: String,
+        test: String,
+        branch: String,
+        combination: String,
+        result: TestResult,
+        toward_release: bool,
+        ran_at: String,
+    },
+    /// The test passed `passes` runs of the default branch in a row, and
+    /// its entry closes.
+    Released {
+        task: String,
+        test: String,
+        passes: u64,
+        released_at: String,
+    },
+}
+
+/// A repository's list of flaky and quarantined tests, kept in sluice's
+/// store of the drive that registers the repository
+/// (`a-flaky-test-is-quarantined-by-the-gate-and-keeps-running@5fbb3f7f0039`).
+/// Not a sixth seam that a profile binds, as [`Deliveries`] and
+/// [`Approvals`] are none: what the host keeps in its drives' stores,
+/// beside the five, bound for one repository, so the core reaches the list
+/// through this trait and keeps its direction of dependency.
+pub trait Quarantine {
+    /// The repository whose list this is, as sluice names it: an entry, the
+    /// artifact a quarantine's approval names, is made from it.
+    fn repository(&self) -> String;
+
+    /// The drive whose store keeps the list, which an approval of an entry
+    /// is read in. Fails, saying why, where the host's attachments cannot
+    /// be read.
+    fn drive(&self) -> Result<String>;
+
+    /// The repository's default branch, its HEAD, whose policy gives the
+    /// list's gate; `None` where it has none.
+    fn default_branch(&self) -> Option<String>;
+
+    /// Each row of the repository's list. Fails, saying why, where its store
+    /// cannot be read: a gate that cannot read the list lets each failure
+    /// count.
+    fn list(&self) -> Result<Vec<QuarantineRow>>;
+
+    /// Commit `events` to the list's store, in order, all or none, failing
+    /// naming the store.
+    fn add(&self, events: &[QuarantineEvent]) -> Result<()>;
+}
+
+/// A reference to a list is a list, so the core takes the binding's by
+/// reference and a test's by value.
+impl<T: Quarantine + ?Sized> Quarantine for &T {
+    fn repository(&self) -> String {
+        (**self).repository()
+    }
+
+    fn drive(&self) -> Result<String> {
+        (**self).drive()
+    }
+
+    fn default_branch(&self) -> Option<String> {
+        (**self).default_branch()
+    }
+
+    fn list(&self) -> Result<Vec<QuarantineRow>> {
+        (**self).list()
+    }
+
+    fn add(&self, events: &[QuarantineEvent]) -> Result<()> {
+        (**self).add(events)
+    }
+}
+
+/// The list of a process that keeps no store: any but `sluice host`, which
+/// alone opens a drive's store
+/// (`a-tool-opens-its-store-for-a-drive-through-weir-resident`). Each read
+/// of it fails, saying so, so a branch whose policy has a `[quarantine]`
+/// table lets each failure count and says why, where reading an empty list
+/// would say nothing; and it refuses every add.
+pub struct NoQuarantine;
+
+/// What [`NoQuarantine`] says of each read and each add.
+pub const NO_QUARANTINE: &str = "this process keeps no store";
+
+impl Quarantine for NoQuarantine {
+    fn repository(&self) -> String {
+        String::new()
+    }
+
+    fn drive(&self) -> Result<String> {
+        anyhow::bail!(NO_QUARANTINE)
+    }
+
+    fn default_branch(&self) -> Option<String> {
+        None
+    }
+
+    fn list(&self) -> Result<Vec<QuarantineRow>> {
+        anyhow::bail!(NO_QUARANTINE)
+    }
+
+    fn add(&self, _events: &[QuarantineEvent]) -> Result<()> {
+        anyhow::bail!(NO_QUARANTINE)
     }
 }
 
@@ -2622,14 +2858,38 @@ mod tests {
     #[test]
     fn no_approvals_reads_none_and_says_so() {
         for drive in ["local", "acme"] {
-            let said = NoApprovals.approvers(drive, &"a".repeat(40)).unwrap_err();
+            let said = NoApprovals.approvals(drive, &"a".repeat(40)).unwrap_err();
             assert_eq!(said.to_string(), "this host reads no approvals");
         }
         let by_ref: &dyn Approvals = &NoApprovals;
         assert_eq!(
-            (&by_ref).approvers("local", "abc").unwrap_err().to_string(),
+            (&by_ref).approvals("local", "abc").unwrap_err().to_string(),
             NO_APPROVALS
         );
+    }
+
+    /// A process that keeps no store reads no list and adds to none, saying
+    /// so, through a reference as by value.
+    #[test]
+    fn no_quarantine_reads_no_list() {
+        assert_eq!(NoQuarantine.list().unwrap_err().to_string(), NO_QUARANTINE);
+        let by_ref: &dyn Quarantine = &NoQuarantine;
+        assert_eq!(
+            (&by_ref).list().unwrap_err().to_string(),
+            "this process keeps no store"
+        );
+        let flaky = QuarantineEvent::Flaky {
+            task: "app:test".into(),
+            test: "app::cli::a_refund_is_refused".into(),
+            branch: "main".into(),
+            combination: "c1".into(),
+            found_at: "2026-12-14T10:00:00Z".into(),
+        };
+        assert_eq!(
+            NoQuarantine.add(&[flaky]).unwrap_err().to_string(),
+            NO_QUARANTINE
+        );
+        assert_eq!(NoQuarantine.default_branch(), None);
     }
 
     fn refused(note: Option<&str>) -> ReadRefused {
@@ -2674,6 +2934,7 @@ mod tests {
                 source: Source::Ran { host: "box".into() },
                 took_ms: None,
                 attempts: None,
+                tests: None,
             }],
             executor: Enforced {
                 kind: "open".into(),
@@ -2726,6 +2987,30 @@ mod tests {
             ..report()
         };
         assert!(!not_run.failed());
+    }
+
+    /// A result written before results carried their tests reads with
+    /// none, and one with none is written with no `tests` key.
+    #[test]
+    fn a_task_result_written_before_tests_reads_with_none() {
+        let before = r#"{"task":"app:test","hash":"h1","outcome":"fail","source":{"ran":{"host":"box"}},"took_ms":12,"attempts":1}"#;
+        let read: TaskResult = serde_json::from_str(before).unwrap();
+        assert_eq!(read.tests, None);
+        let written = serde_json::to_value(&read).unwrap();
+        assert!(written.get("tests").is_none(), "{written}");
+        assert_eq!(
+            written,
+            serde_json::from_str::<serde_json::Value>(before).unwrap()
+        );
+        let unread = TaskResult {
+            tests: Some(TaskTests::Unread {
+                why: "not JUnit".into(),
+            }),
+            ..read
+        };
+        let back: TaskResult =
+            serde_json::from_str(&serde_json::to_string(&unread).unwrap()).unwrap();
+        assert_eq!(back, unread);
     }
 
     /// The core finds a refused read under whatever context a caller

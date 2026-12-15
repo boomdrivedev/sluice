@@ -137,6 +137,16 @@ pub struct Finished {
     /// (`a-replay-counts-only-through-a-trusted-pass-for-its-key`). Empty
     /// for a command.
     pub unproven: Vec<UnprovenKey>,
+    /// The checks the run's fails passed over, each failed with quarantined
+    /// tests alone, read as the gate reads them, with those tests: told as
+    /// passed, their results recorded as they failed
+    /// (`a-quarantined-test-runs-and-reports-and-fails-no-required-check@658bf90823a0`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub quarantined: Vec<crate::verdict::QuarantinedCheck>,
+    /// Why the list of quarantined tests could not be read, where it could
+    /// not and the run failed: each failure counted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quarantine_unread: Option<String>,
 }
 
 /// A session's place freed because its worktree no longer exists, as the
@@ -445,6 +455,19 @@ impl Sluice<'_> {
             true => (report.clone(), Vec::new()),
             false => self.read_replays(plan, report.clone())?,
         };
+        // The list, read as the round reads it, so `sluice exec` and the
+        // gate agree; a command's exit is its own.
+        let (report, mut quarantined, mut quarantine_unread) = match command {
+            true => (report.clone(), Vec::new(), None),
+            false => self.read_quarantine(plan, report.clone()),
+        };
+        let report = &report;
+        if let Some(f) = first {
+            let mut all = f.quarantined.clone();
+            all.extend(quarantined);
+            quarantined = all;
+            quarantine_unread = quarantine_unread.or_else(|| f.quarantine_unread.clone());
+        }
         let (report, recorded) = &match first {
             None => (report.clone(), recorded),
             Some(f) => (
@@ -490,7 +513,52 @@ impl Sluice<'_> {
             report: report.clone(),
             unkept,
             unproven: unproven.clone(),
+            quarantined,
+            quarantine_unread,
         })
+    }
+
+    /// A session run's own fails read against the repository's list as the
+    /// round reads a combination's, on a branch whose policy has a
+    /// `[quarantine]` table: a ran fail whose report names a failed test at
+    /// least, each quarantined for its task, is told as a pass, and named
+    /// with those tests; every other fail stands. Where the list cannot be
+    /// read and the run failed, each failure counts, and why is given.
+    /// Nothing of it is recorded: the run's results were recorded as they
+    /// ended.
+    fn read_quarantine(
+        &self,
+        plan: &SessionPlan,
+        mut report: RunReport,
+    ) -> (
+        RunReport,
+        Vec<crate::verdict::QuarantinedCheck>,
+        Option<String>,
+    ) {
+        let list = self.quarantine_list(&plan.rules);
+        let mut quarantined = Vec::new();
+        for t in report
+            .tasks
+            .iter_mut()
+            .chain(report.dependencies.iter_mut())
+        {
+            if t.outcome != Outcome::Fail || !matches!(t.source, Source::Ran { .. }) {
+                continue;
+            }
+            let tests = t.tests.as_ref().map(crate::records::RecordedTests::of);
+            if let Some(by) = list.excuses(&t.task, tests.as_ref()) {
+                t.outcome = Outcome::Pass;
+                quarantined.push(crate::verdict::QuarantinedCheck {
+                    task: t.task.clone(),
+                    tests: by,
+                });
+            }
+        }
+        let unread = match list {
+            crate::verdict::List::Unread(why) if report.failed() => Some(why),
+            _ => None,
+        };
+        (report, quarantined, unread)
     }
 
     /// A worktree's replays read as a combination's, through
@@ -529,6 +597,7 @@ impl Sluice<'_> {
             home.as_deref(),
             None,
             &[],
+            &crate::verdict::List::Off,
         );
         for t in report
             .tasks
@@ -986,6 +1055,7 @@ mod tests {
             state: &f.state,
             deliveries: &f.deliveries,
             approvals: &f.approvals,
+            quarantine: &sluice_seams::NoQuarantine,
         };
         let freed = Sluice::new(seams, &Noon).release_abandoned().unwrap();
         let freed: Vec<_> = freed
@@ -1023,6 +1093,7 @@ mod tests {
             state: &f.state,
             deliveries: &f.deliveries,
             approvals: &f.approvals,
+            quarantine: &sluice_seams::NoQuarantine,
         };
         let s = Sluice::new(seams, &Noon).releasing_apart();
         let round = s.round("main").unwrap();
@@ -1057,6 +1128,83 @@ mod tests {
             .unwrap()
     }
 
+    /// `a-quarantined-test-runs-and-reports-and-fails-no-required-check@658bf90823a0`:
+    /// a session's run whose `a:test` fails with a quarantined test its only
+    /// failed test reads as the gate does: the check is told passed, naming
+    /// that test, and the run passed; its result is recorded as it failed.
+    /// With the list unread, the run fails, saying why.
+    #[test]
+    fn a_sessions_run_reads_the_list_as_the_gate_does() {
+        const REFUND: &str = "app::cli::a_refund_is_refused";
+        let f = Fakes::new();
+        let policy = "[tests]\nrunner = \"fake\"\n\n[branches.\"bolt/*\"]\n\
+                      require = [\"#gate\"]\ntimeout = \"20m\"\n\n[quarantine]\n";
+        let base = f
+            .world
+            .init("bolt/x", &[(POLICY_PATH, policy), ("a/lib", "1")]);
+        f.world.task("a:test", "a/");
+        let head = f.world.work(&base, &[("a/lib", Some("2"))]);
+        f.world.session("/w/a", "agent-a", &head);
+        f.quarantine.set(vec![sluice_seams::QuarantineRow {
+            task: "a:test".into(),
+            test: REFUND.into(),
+            state: sluice_seams::QuarantineState::Quarantined,
+            branch: "bolt/x".into(),
+            combination: "c0".into(),
+            found_at: "2026-10-27T09:00:00Z".into(),
+            quarantined_at: Some("2026-10-27T09:00:00Z".into()),
+            approvers: Vec::new(),
+            passes: 0,
+            released_at: None,
+        }]);
+        let report = sluice_seams::TaskTests::Read {
+            failed: vec![REFUND.into()],
+            flaky: Vec::new(),
+            passed: vec!["app::cli::it_starts".into()],
+        };
+        f.world.tests_of("a:test", Some(report));
+        let seams = Seams {
+            checkout: &f.checkout,
+            tests: &f.tests,
+            branch: &f.branch,
+            driver: &f.driver,
+            state: &f.state,
+            deliveries: &f.deliveries,
+            approvals: &f.approvals,
+            quarantine: &f.quarantine,
+        };
+        let s = Sluice::new(seams, &Noon);
+        f.world.flaky("a:test", &[Outcome::Fail]);
+        let ran = run_checks(&s, "/w/a");
+        assert_eq!(ran.recorded, super::Recorded::Written(1));
+        assert_eq!(
+            ran.quarantined,
+            [crate::verdict::QuarantinedCheck {
+                task: "a:test".into(),
+                tests: vec![REFUND.into()],
+            }]
+        );
+        assert_eq!(ran.report.tasks[0].outcome, Outcome::Pass);
+        assert!(super::passed(&ran.report), "{:?}", ran.report);
+        assert_eq!(ran.quarantine_unread, None);
+        let recorded = s
+            .results_for("bolt/x", &sluice_seams::ResultAsk::every())
+            .unwrap();
+        assert_eq!(recorded[0].outcome, Outcome::Fail, "recorded as it failed");
+
+        f.quarantine.unread(Some("this process keeps no store"));
+        f.world.flaky("a:test", &[Outcome::Fail]);
+        let moved = f.world.work(&head, &[("a/lib", Some("3"))]);
+        f.world.session("/w/a", "agent-a", &moved);
+        let unread = run_checks(&s, "/w/a");
+        assert!(unread.quarantined.is_empty());
+        assert!(!super::passed(&unread.report));
+        assert_eq!(
+            unread.quarantine_unread.as_deref(),
+            Some("this process keeps no store")
+        );
+    }
+
     /// `a-replay-counts-only-through-a-trusted-pass-for-its-key`,
     /// `a-flaky-key-reads-as-the-policy-says-whatever-came-first`: a
     /// worktree's replay proven by a counted pass, of a key that holds a
@@ -1084,6 +1232,7 @@ mod tests {
                 state: &f.state,
                 deliveries: &f.deliveries,
                 approvals: &f.approvals,
+                quarantine: &sluice_seams::NoQuarantine,
             };
             let s = Sluice::new(seams, &Noon);
             // A fail, then a pass, of one key, both recorded.
@@ -1129,6 +1278,7 @@ mod tests {
             state: &f.state,
             deliveries: &f.deliveries,
             approvals: &f.approvals,
+            quarantine: &sluice_seams::NoQuarantine,
         };
         let s = Sluice::new(seams, &Noon).as_peer(crate::Peer {
             signer: signer.map(str::to_string),
