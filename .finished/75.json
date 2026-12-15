@@ -1,0 +1,29 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 75,
+  "branch": "bolt/the-gate-quarantines-flaky-tests",
+  "head": "bf625c60d4113796ae7e1b3be99d655abc16901b",
+  "from": {
+    "agent": "change/the-gate-quarantines-a-flaky-test-that-keeps-running",
+    "worktree": "change/the-gate-quarantines-a-flaky-test-that-keeps-running",
+    "path": "/Users/chuck/.local/share/flume/places/2db1db6f889b/change--the-gate-quarantines-a-flaky-test-that-keeps-running",
+    "host": "deneb"
+  },
+  "submitted": "2026-12-14T16:11:40Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 1,
+  "state": "landed",
+  "tested": {
+    "combination": "0a7b234188b4f54786cf4829571e6e7853c588e6",
+    "on": "eb74446159081d1896a408f1b58d0fa9ecaf8d9d",
+    "submissions": [
+      75
+    ]
+  },
+  "result": "passed",
+  "landed_as": "909129fee1d5c9ce6b69bd98f0ddf39099af69bd",
+  "drive": "32eaa027-ca86-8bc8-aaa8-f77481c0a7c1",
+  "under_test_ms": 31000,
+  "span": "00-8e586706f52eb3d220032fd88c6981e8-62913d90c1c254a3-01"
+}

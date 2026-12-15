@@ -1,0 +1,29 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 82,
+  "branch": "bolt/the-gate-quarantines-flaky-tests",
+  "head": "8b93f5d9d86dcf58e0802d231ae1f2589b568466",
+  "from": {
+    "agent": "fix/the-gate-quarantines-flaky-tests--quarantine-events-take-the-clouds-next-sluice-version",
+    "worktree": "fix/the-gate-quarantines-flaky-tests--quarantine-events-take-the-clouds-next-sluice-version",
+    "path": "/Users/chuck/.local/share/flume/places/2db1db6f889b/fix--the-gate-quarantines-flaky-tests--quarantine-events-take-the-clouds-next-sluice-version",
+    "host": "deneb"
+  },
+  "submitted": "2026-12-15T04:32:19Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 1,
+  "state": "landed",
+  "tested": {
+    "combination": "40b26a4a8337932bfe8322465d933af805172856",
+    "on": "909129fee1d5c9ce6b69bd98f0ddf39099af69bd",
+    "submissions": [
+      82
+    ]
+  },
+  "result": "passed",
+  "landed_as": "adbfa6bde4cfa878bf491207175705fa5b26ebe4",
+  "drive": "32eaa027-ca86-8bc8-aaa8-f77481c0a7c1",
+  "under_test_ms": 27000,
+  "span": "00-9faf2cebc0adeb2ff491099e25827302-4ff66dc0c70c2ca0-01"
+}

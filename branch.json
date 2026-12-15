@@ -1,0 +1,23 @@
+{
+  "schema": "sluice/branch@1",
+  "branch": "bolt/the-gate-quarantines-flaky-tests",
+  "log": "sluice/log@1",
+  "base": "186b81a4ee1662e687daaf4462027c601ff97409",
+  "verified": true,
+  "covered_by": {
+    "at": "186b81a4ee1662e687daaf4462027c601ff97409",
+    "result": "passed",
+    "ran": 0,
+    "replayed": 8
+  },
+  "window": 4,
+  "next_place": 4,
+  "next_candidate": 4,
+  "candidates": [],
+  "landing": null,
+  "release": [],
+  "outbox": [],
+  "lead": "deneb",
+  "landed": "186b81a4ee1662e687daaf4462027c601ff97409",
+  "kept": "2026-12-15T04:57:54Z"
+}
