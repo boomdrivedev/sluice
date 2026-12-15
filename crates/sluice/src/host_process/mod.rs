@@ -3219,7 +3219,8 @@ mod tests {
             r#"{"ask":"hold","kind":"session","repository":"/r.git","place":"unit/a","branch":"main"}"#,
             r#"{"ask":"step","repository":"/r.git","branch":"main"}"#,
         ] {
-            let words = request_of(&format!("{line}\n"), "0.97.0", "0.99.0").unwrap_err();
+            let words =
+                request_of(&format!("{line}\n"), "sluice 0.97.0", "sluice 0.99.0").unwrap_err();
             assert_eq!(
                 words,
                 format!(
@@ -3230,7 +3231,7 @@ mod tests {
         }
         let own = r#"{"ask":"step","folder":"/w/a","branch":"main"}"#;
         assert!(matches!(
-            request_of(own, "0.99.0", "0.99.0"),
+            request_of(own, "sluice 0.99.0", "sluice 0.99.0"),
             Ok(Request::Step { .. })
         ));
     }

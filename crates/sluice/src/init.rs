@@ -534,9 +534,15 @@ pub fn codebuild(
 /// and `[signers.codebuild]`, naming the ARN KMS answers and the public
 /// half, and `[pools.codebuild]`, naming the region, the stack's sign
 /// project and its run project for each system, appended as text where the
-/// policy names neither, its own lines untouched.
+/// policy names neither, its own lines untouched. The pool it names runs
+/// the stack that `sluice init codebuild` wrote, which downloads the
+/// release of the writing sluice's version, so with no `version`, this
+/// sluice's, it reads and writes nothing and says it needs a sluice
+/// installed from a release
+/// (`a-tool-reads-its-version-from-the-package-that-installed-it`).
 pub fn codebuild_stack(
     dir: &Path,
+    version: Option<&Version>,
     systems: &[String],
     stack: &str,
     region: Option<&str>,
@@ -545,6 +551,10 @@ pub fn codebuild_stack(
 ) -> Result<i32> {
     use crate::profiles::codebuild::aws::Aws as _;
     use crate::profiles::codebuild::sdk::Sdk;
+    if version.is_none() {
+        writeln!(out, "{}", needs_a_release("init codebuild --stack"))?;
+        return Ok(NEEDS_A_RELEASE);
+    }
     let (path, text, policy) = read_policy(dir, "codebuild --stack")?;
     let named = |table: &str| {
         policy

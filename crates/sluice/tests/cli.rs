@@ -11934,9 +11934,10 @@ fn init_codebuild_pins_the_version_its_package_names() {
     });
 }
 
-/// `sluice init codebuild` and `sluice pool check` from a sluice whose
-/// package names no version write no stack and read no pool, exit 2, and
-/// say they need a sluice installed from a release, naming its revision.
+/// `sluice init codebuild`, with `--stack` or without, and `sluice pool
+/// check` from a sluice whose package names no version write no stack or
+/// policy and read no pool, exit 2, and say they need a sluice installed
+/// from a release, naming its revision.
 #[test]
 fn pool_setup_refuses_a_sluice_of_no_version() {
     support::in_kit(|kit| {
@@ -11950,6 +11951,31 @@ fn pool_setup_refuses_a_sluice_of_no_version() {
         assert!(
             !dir.as_path().join(".config/sluice-codebuild.yml").exists(),
             "a stack written"
+        );
+    });
+    support::in_kit(|kit| {
+        let aws = support::aws::FakeAws::new();
+        aws.with_key("alias/sluice-sign");
+        aws.point_here();
+        let f = setup();
+        let dir = codebuild_copy(&kit, INIT_POLICY);
+        let (code, said) = as_sluice_of(None, || {
+            init_codebuild(
+                &f,
+                dir.as_path(),
+                &["--stack", "sluice", "--region", "us-east-1"],
+            )
+        });
+        assert_eq!(code, 2, "{said}");
+        assert!(
+            said.contains(&needs_a_release("init codebuild --stack")),
+            "{said}"
+        );
+        assert!(aws.operations().is_empty(), "{:?}", aws.operations());
+        assert_eq!(
+            std::fs::read_to_string(dir.as_path().join(POLICY_PATH)).unwrap(),
+            INIT_POLICY,
+            "the policy written"
         );
     });
     let (aws, key) = fleet_deployed();

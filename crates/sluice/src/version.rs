@@ -3,9 +3,11 @@
 //! (`a-tool-reads-its-version-from-the-package-that-installed-it`,
 //! `no-file-of-a-tree-carries-a-version`): the file `sluice.version` in the
 //! folder of the running executable, the path resolved through every link.
-//! The flake's `withVersion` writes it, as the setup skill's install from a
-//! release's archive does. A sluice whose package writes none has no
-//! version. `sluice` and `wt-submit` read the same file, since one package
+//! The flake's `withVersion` writes it, as the installer of a release's
+//! archive does: the setup skill's install, and each pool's install of the
+//! release its workflow or stack pins. A release's archive itself holds no
+//! version, as timber packs a file as its own bytes. A sluice whose package
+//! writes none has no version. `sluice` and `wt-submit` read the same file, since one package
 //! installs both.
 
 use std::fmt;

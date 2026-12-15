@@ -53,6 +53,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/bin"
           curl -fsSL "https://github.com/agentplot/sluice/releases/download/v${SLUICE_VERSION}/sluice-${system}.tar.gz" \
             | tar -xz -C "$RUNNER_TEMP/bin"
+          printf '%s\n' "$SLUICE_VERSION" > "$RUNNER_TEMP/bin/sluice.version"
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
         env:
           SLUICE_VERSION: "{{version}}"
@@ -95,6 +96,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/bin"
           curl -fsSL "https://github.com/agentplot/sluice/releases/download/v${SLUICE_VERSION}/sluice-x86_64-linux.tar.gz" \
             | tar -xz -C "$RUNNER_TEMP/bin"
+          printf '%s\n' "$SLUICE_VERSION" > "$RUNNER_TEMP/bin/sluice.version"
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
         env:
           SLUICE_VERSION: "{{version}}"
@@ -155,6 +157,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/bin"
           curl -fsSL "https://github.com/agentplot/sluice/releases/download/v${SLUICE_VERSION}/sluice-x86_64-linux.tar.gz" \
             | tar -xz -C "$RUNNER_TEMP/bin"
+          printf '%s\n' "$SLUICE_VERSION" > "$RUNNER_TEMP/bin/sluice.version"
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
         env:
           SLUICE_VERSION: "{{version}}"

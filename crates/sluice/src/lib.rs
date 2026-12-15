@@ -2400,6 +2400,7 @@ fn dispatch(
                 },
         } => init::codebuild_stack(
             &caller::path(&worktree),
+            host.version(),
             &systems,
             &stack,
             region.as_deref(),
