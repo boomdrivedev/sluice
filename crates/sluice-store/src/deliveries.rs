@@ -20,7 +20,7 @@ use anyhow::{anyhow, Context, Result};
 use livestore_schema::Event as _;
 use sluice_seams::{Deliveries, Guard, NumberedEvent, StoreEvent};
 
-use crate::drive::{Drive, Stores, STORE};
+use crate::drive::{Drive, Stores, HOST, STORE};
 use crate::events::v4;
 use crate::written::Event;
 
@@ -83,7 +83,10 @@ fn written(event: &StoreEvent) -> Result<Event> {
 
 impl Deliveries for StoreDeliveries {
     /// Each drive whose folder `host/stores/sluice_<drive>/` is there, by
-    /// its id, whether or not its store is open.
+    /// its id, whether or not its store is open. The folder `sluice_host`
+    /// is the store of the host, which is no drive's
+    /// (`a-hosts-own-bookkeeping-stays-apart-from-every-drive@b134ed8b4a89`),
+    /// so it is left out.
     fn kept(&self) -> Result<Vec<String>> {
         let folder = self.stores.folder(&Drive::local());
         let stores = folder.parent().expect("a store's folder is in the stores'");
@@ -102,7 +105,7 @@ impl Deliveries for StoreDeliveries {
                 entry.with_context(|| format!("listing the stores in {}", stores.display()))?;
             let name = entry.file_name().to_string_lossy().into_owned();
             match name.strip_prefix(&prefix) {
-                Some(drive) if entry.path().is_dir() && !drive.is_empty() => {
+                Some(drive) if entry.path().is_dir() && !drive.is_empty() && drive != HOST => {
                     kept.push(drive.to_owned());
                 }
                 _ => {}
@@ -328,6 +331,23 @@ mod tests {
             assert_eq!(kept, ["d1", "local"]);
             assert_eq!(d1.len(), 1);
             assert_eq!(d1[0].event.args["key"], "o/r:main:15:landed");
+            stores.shut().await;
+        });
+    }
+
+    /// The store of the host is kept for no drive: beside `sluice_local`
+    /// and `sluice_d1`, the folder `sluice_host` is no drive's.
+    #[test]
+    fn the_store_of_the_host_is_kept_for_no_drive() {
+        kit::run(Setup::default(), |kit| async move {
+            let host = host(&kit);
+            for store in ["sluice_host", "sluice_local", "sluice_d1"] {
+                std::fs::create_dir_all(host.join("stores").join(store)).unwrap();
+            }
+            let stores = Arc::new(Stores::new(&host, kit.tasks(), crate::drive::SPOKEN));
+            let d = StoreDeliveries::new(stores.clone());
+            let kept = kit.tasks().core(move || d.kept()).await.unwrap();
+            assert_eq!(kept, ["d1", "local"]);
             stores.shut().await;
         });
     }

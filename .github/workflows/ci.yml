@@ -2,11 +2,14 @@
 # (.config/sluice.toml), on macOS under its sandbox; a pull request runs
 # here only what that gate cannot: the fast tier and the deeper tiers on
 # Linux, in the devenv shell a session uses, and the commit messages. A
-# push to main that is a sluice landing carries the tree that gate and the
-# pull request's Linux run passed (`a-landing-commit-holds-the-tested-tree`),
-# so it builds and tests nothing and goes straight to its release; a push
-# to main no landing made is built on macOS and Linux and tested whole
-# first. Each push to main that git-cliff finds a new version in is
+# push to main that a sluice landing made carries the gate's verdict:
+# through the queue, on the tree the gate tested
+# (`a-landing-commit-holds-the-tested-tree`), and beside it, on work no
+# required check reads, at a revision a verdict covers
+# (`work-no-required-check-reads-lands-beside-the-chain`). So it builds and
+# tests nothing and goes straight to its release; a push to main no
+# landing made is built on macOS and Linux and tested whole first. Each
+# push to main that git-cliff finds a new version in is
 # released (cliff.toml), under a tag that names a release commit cut from
 # the pushed commit, in which set-version.sh writes the release's version
 # into every file that carries sluice's; main's tree names 0.0.0
@@ -33,25 +36,30 @@ permissions:
   contents: read
 
 jobs:
-  # The candidate a push to main landed, from the head's Sluice-Tested
-  # trailer as git reads trailers; empty on a pull request, which has no
-  # head commit, and on a push no landing made.
+  # The result of the landing that made a push to main: the head's
+  # Sluice-Result trailer as git reads trailers, which every landing of
+  # sluice's writes, through the queue or beside it
+  # (`a-landing-writes-one-commit-per-entry-naming-its-work-and-its-verdict`);
+  # empty on a pull request, which has no head commit, and on a push no
+  # landing made. Sluice-Tested names a tested tree, not a landing: a
+  # landing beside has none
+  # (`a-landing-beside-names-its-own-verdict-passed-with-nothing-run`).
   landing:
     runs-on: ubuntu-latest
     outputs:
-      tested: ${{ steps.trailer.outputs.tested }}
+      result: ${{ steps.trailer.outputs.result }}
     steps:
       - id: trailer
         run: |
-          tested="$(printf '%s\n' "$MESSAGE" | git interpret-trailers --parse | sed -n 's/^Sluice-Tested: //p')"
-          echo "tested=$tested" >> "$GITHUB_OUTPUT"
+          result="$(printf '%s\n' "$MESSAGE" | git interpret-trailers --parse | sed -n '/^Sluice-Result: /{s///p;q;}')"
+          echo "result=$result" >> "$GITHUB_OUTPUT"
         env:
           MESSAGE: ${{ github.event.head_commit.message }}
 
   # The flake, only on a push no landing made.
   build:
     needs: landing
-    if: github.event_name == 'push' && needs.landing.outputs.tested == ''
+    if: github.event_name == 'push' && needs.landing.outputs.result == ''
     strategy:
       fail-fast: false
       matrix:
@@ -67,7 +75,7 @@ jobs:
   # sluice's gate's, and on both for a push no landing made.
   fast:
     needs: landing
-    if: needs.landing.outputs.tested == ''
+    if: needs.landing.outputs.result == ''
     strategy:
       fail-fast: false
       matrix:
@@ -101,7 +109,7 @@ jobs:
   # The sandbox tests are the host's (Seatbelt) and are not run.
   linux:
     needs: landing
-    if: needs.landing.outputs.tested == ''
+    if: needs.landing.outputs.result == ''
     runs-on: ubuntu-latest
     steps:
       # As in `fast`: moon compares a pull request against `main`.
@@ -134,7 +142,7 @@ jobs:
   # commits main took since.
   conventional:
     needs: landing
-    if: needs.landing.outputs.tested == ''
+    if: needs.landing.outputs.result == ''
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -172,13 +180,13 @@ jobs:
   # and macOS's linking only the system's libraries. The job installs no
   # Nix, so its run of the binary, which fails unless it says the release's
   # version, is on a runner with nothing in /nix/store. A landing's tests
-  # were skipped, its tree passed already; any other push's must each have
-  # passed. A skipped job skips what needs
-  # it unless the condition says otherwise, hence !cancelled().
+  # were skipped, since sluice's gate passed it already; any other push's
+  # must each have passed. A skipped job skips what needs it unless the
+  # condition says otherwise, hence !cancelled().
   binaries:
     if: |-
       !cancelled() && needs.version.outputs.tag != '' &&
-      (needs.landing.outputs.tested != '' ||
+      (needs.landing.outputs.result != '' ||
        (needs.build.result == 'success' && needs.fast.result == 'success' &&
         needs.linux.result == 'success' && needs.conventional.result == 'success'))
     needs: [landing, version, build, fast, linux, conventional]

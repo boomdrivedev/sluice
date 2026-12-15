@@ -677,6 +677,30 @@ mod tests {
         });
     }
 
+    /// A submission whose record names the drive `host`, as one carried
+    /// from another home keeps its drive, leaves its write standing: no
+    /// store opens, since `sluice_host` is the store of the host and no
+    /// drive's, and the one warning names it and the branch.
+    #[test]
+    fn a_submission_to_the_drive_host_leaves_its_write_standing() {
+        in_harness(|h| {
+            let warnings = Warnings::default();
+            let subscriber = tracing_subscriber::registry().with(warnings.clone());
+            let written = tracing::subscriber::with_default(subscriber, || {
+                write(h, submit_to(4, Some("host")))
+            });
+            assert!(matches!(written, Written::Written(_)));
+            let log = String::from_utf8(h.fakes.world.files("main")[LOG_FILE].clone()).unwrap();
+            assert!(log.contains("\"submitted\""), "{log}");
+            assert!(!folder(h, "host"), "no store of the drive host opened");
+            let warnings = warnings.0.lock().unwrap().clone();
+            assert_eq!(warnings.len(), 1, "{warnings:?}");
+            for named in ["sluice_host", "main"] {
+                assert!(warnings[0].contains(named), "{named} in {}", warnings[0]);
+            }
+        });
+    }
+
     /// The events of `drive`'s store, by name, each with the submissions
     /// it names: its own, or its combination's.
     fn held(h: &Harness, drive: &str) -> Vec<(String, serde_json::Value)> {

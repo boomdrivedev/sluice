@@ -410,6 +410,114 @@ fn a_followed_worktree_gets_each_change_once() {
     });
 }
 
+/// The base check of the worktree `dir` in an overview's `sessions[]`.
+fn base_check_in(doc: &serde_json::Value, dir: &Path) -> Option<serde_json::Value> {
+    let real = std::fs::canonicalize(dir).unwrap();
+    doc["sessions"]
+        .as_array()?
+        .iter()
+        .find(|w| {
+            w["worktree"]
+                .as_str()
+                .and_then(|p| std::fs::canonicalize(p).ok())
+                .is_some_and(|p| p == real)
+        })
+        .and_then(|w| w.get("base_check").cloned())
+}
+
+/// Each document a subscription gets within `wait`.
+fn documents_within(
+    sub: &mut sluice::host_process::client::Connection,
+    wait: Duration,
+) -> Vec<serde_json::Value> {
+    let until = Instant::now() + wait;
+    let mut got = Vec::new();
+    while Instant::now() < until {
+        match sub.line(Some(Duration::from_millis(200))) {
+            Ok(Some(SubscriptionLine::Document(d))) => got.push(d.overview),
+            Ok(_) => {}
+            Err(e) => panic!("the subscription ended: {e:#}"),
+        }
+    }
+    got
+}
+
+/// conflict-check's "A subscription is sent a new finding"
+/// (`sluice-host-alone-fetches-and-only-when-an-act-asks@bc314639bc63`,
+/// item 5): with the early check left on, a client that follows the
+/// repository's folder on sluice host's socket is sent an overview whose
+/// `sessions[]` entry for worktree `A` carries the finding that `A` no
+/// longer merges with `main` as fetched from origin, its file and the
+/// commit of `main` that changed it; the next check, which finds the
+/// same, sends the client no overview. A change of the host's
+/// `[conflicts] early_check_interval`, which the host process takes up in
+/// place, starts each check at once.
+#[test]
+fn a_subscription_is_sent_each_places_new_finding() {
+    support::in_kit(|kit| {
+        let d = OnDisk::new(
+            &kit,
+            "subscribed-finding",
+            "[tests]\nrunner = \"command\"\ncommand = \"true\"\n\n\
+             [branches.main]\ntimeout = \"1m\"\nremote = \"origin\"\n",
+        );
+        d.repo.write("src/lib.rs", "1\n");
+        d.repo.git(&["add", "-A"]);
+        d.repo.git(&["commit", "-q", "-m", "src/lib.rs"]);
+        let origin = d.repo.bare_origin();
+        let host_file = d.config.join("sluice/config.toml");
+        std::fs::create_dir_all(host_file.parent().unwrap()).unwrap();
+        std::fs::write(&host_file, "").unwrap();
+        let _daemon = d.daemon(d.repo.dir());
+        let a = d.session_with("a", &[("src/lib.rs", "2\n")]);
+        let out = sluice_in(&d, &a, &["exec", "main", "--", "true"]);
+        assert!(out.status.success(), "{}", text(&out));
+        let other = support::Repo::clone_of(&kit, &origin, "subscribed-finding-other");
+        let theirs = other.push_change("src/lib.rs", "3\n");
+        let mut sub = subscribed(&d, FollowKind::Watch);
+        let first = document(&mut sub);
+        assert_eq!(base_check_in(&first, &a), None, "{first}");
+
+        std::fs::write(&host_file, "[conflicts]\nearly_check_interval = \"10m\"\n").unwrap();
+        let until = Instant::now() + Duration::from_secs(60);
+        let found = loop {
+            assert!(Instant::now() < until, "no finding came");
+            let doc = match sub.line(Some(Duration::from_secs(1))) {
+                Ok(Some(SubscriptionLine::Document(d))) => d.overview,
+                Ok(_) => continue,
+                Err(e) => panic!("the subscription ended: {e:#}"),
+            };
+            if let Some(found) = base_check_in(&doc, &a).filter(|c| c["merges"] == false) {
+                break found;
+            }
+        };
+        assert_eq!(found["branch"], "main", "{found}");
+        assert_eq!(found["onto"], theirs.as_str(), "{found}");
+        assert_eq!(found["paths"], serde_json::json!(["src/lib.rs"]), "{found}");
+        assert_eq!(
+            found["commits"],
+            serde_json::json!([{"revision": theirs, "subject": "src/lib.rs"}]),
+            "{found}"
+        );
+        assert!(found.get("more_commits").is_none(), "{found}");
+
+        // The next check, started at once by the next change the host
+        // process takes up, finds the same.
+        let log = d.client(d.repo.dir()).paths().log();
+        let took_up = |text: &str| text.matches("took up the host's settings").count();
+        let before = std::fs::read_to_string(&log).unwrap_or_default();
+        let watched = support::Watched::new(&kit);
+        std::fs::write(&host_file, "[conflicts]\nearly_check_interval = \"11m\"\n").unwrap();
+        let mut now = before.clone();
+        while took_up(&now) <= took_up(&before) {
+            watched.until_other(&log, &now);
+            now = std::fs::read_to_string(&log).unwrap_or_default();
+        }
+        let after = documents_within(&mut sub, Duration::from_secs(3));
+        assert!(after.is_empty(), "the same finding sent again: {after:#?}");
+    });
+}
+
 /// A worktree of `repo` on `unit/<name>` off `main` under `d`'s sessions,
 /// with one commit of its own file: its directory.
 fn session_of(d: &OnDisk, repo: &support::Repo, name: &str) -> PathBuf {
@@ -1062,6 +1170,30 @@ pub(crate) fn drive_store_events(d: &OnDisk, drive: &str) -> Vec<(String, serde_
     let events = stores
         .events(&sluice_store::drive::Drive::named(drive))
         .expect("the drive's store opens and its events read");
+    tokio::runtime::Handle::current().block_on(stores.shut());
+    events
+}
+
+/// The events of sluice's store of the host of `d`'s host,
+/// `host/stores/sluice_host/`, which belongs to no drive, opened as
+/// `sluice host` opens it, read once no host process holds it.
+pub(crate) fn host_store_events(d: &OnDisk) -> Vec<(String, serde_json::Value)> {
+    let folder = d.state.join("sluice/host/stores/sluice_host");
+    assert!(
+        folder.join("eventlog.db").is_file(),
+        "no store in {}: {}",
+        folder.display(),
+        host_logs(d)
+    );
+    let stores = sluice_store::drive::Stores::new(
+        &d.state.join("sluice/host"),
+        d.kit().tasks(),
+        sluice_store::drive::SPOKEN,
+    );
+    let events = stores
+        .host_store()
+        .events()
+        .expect("the store of the host opens and its events read");
     tokio::runtime::Handle::current().block_on(stores.shut());
     events
 }
@@ -1888,9 +2020,11 @@ fn a_records_write_reaches_a_watch_by_its_file_event_at_speed() {
 /// submitter. Once the host stops and a command starts it again, a submit
 /// in `W` exits `7` again. The test's own submit of `W`, as the process
 /// serving `S`, is queued, and `main` holds the session's submission and
-/// that one alone. Its release is taken, and once the host stops,
-/// `sluice_local` holds one `v5.WorktreeClaimed` and one
-/// `v5.WorktreeReleased` naming `released`.
+/// that one alone. Its release is taken, and once the host stops, sluice's
+/// store of the host, `sluice_host`, holds one `v5.WorktreeClaimed` and one
+/// `v5.WorktreeReleased` naming `released`, and `sluice_local`, which holds
+/// the session's submission, holds no event of a claim
+/// (`a-claim-is-an-event-of-sluices-store-of-the-host@f0ccd8ebd752`).
 #[test]
 fn a_claimed_worktree_takes_only_its_submitters_submission() {
     use sluice::host_process::protocol::{Answer, Request, SubmitAsk};
@@ -2015,10 +2149,7 @@ fn a_claimed_worktree_takes_only_its_submitters_submission() {
         assert_eq!(answer, Answer::Ok, "the release is taken");
 
         stopped(&d);
-        let claims: Vec<_> = drive_store_events(&d, "local")
-            .into_iter()
-            .filter(|(name, _)| name.starts_with("v5."))
-            .collect();
+        let claims = host_store_events(&d);
         let names: Vec<&str> = claims.iter().map(|(name, _)| name.as_str()).collect();
         assert_eq!(
             names,
@@ -2032,5 +2163,14 @@ fn a_claimed_worktree_takes_only_its_submitters_submission() {
         assert_eq!(released["worktree"], w.to_str().unwrap(), "{released}");
         assert_eq!(released["socket"], named.as_str(), "{released}");
         assert_eq!(released["why"], "released", "{released}");
+        let local = drive_store_events(&d, "local");
+        assert!(
+            local.iter().any(|(name, _)| name == "v1.Submitted"),
+            "sluice_local holds the session's submission: {local:?}"
+        );
+        assert!(
+            !local.iter().any(|(name, _)| name.starts_with("v5.")),
+            "sluice_local holds no event of a claim: {local:?}"
+        );
     });
 }

@@ -2983,6 +2983,16 @@ impl Branch for FetchedOnce<'_> {
         self.branch.merges(onto, head)
     }
 
+    fn contesting(
+        &self,
+        onto: &Rev,
+        head: &Rev,
+        paths: &[String],
+        most: usize,
+    ) -> Result<(Vec<sluice_seams::ContestingCommit>, usize)> {
+        self.branch.contesting(onto, head, paths, most)
+    }
+
     fn commit(&self, branch: &str, commit: &LandingCommit) -> Result<Rev> {
         self.branch.commit(branch, commit)
     }

@@ -102,7 +102,8 @@ pub fn check(s: &Sluice<'_>, branch: &str, chain: &Chain, out: &mut dyn Write) -
         (true, []) => lines.push(Line::Failed(format!(
             "{branch}'s trust names no signer a host signs as, so no host can run its queue and \
              it forms nothing: trust the signer the hosts that run its queue sign as beside the \
-             pool's, with systems = [] so it claims no run"
+             pool's, naming their system where agents run their checks on them, or with \
+             systems = [] where they only run its queue"
         ))),
         (true, signers) => {
             let names: Vec<&str> = signers.iter().map(|s| s.as_str()).collect();

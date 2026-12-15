@@ -23,9 +23,9 @@ use sluice_core::{Clock, Seams, Sluice};
 use sluice_seams::NumberedEvent;
 use sluice_seams::{
     Adopted, Approval, Approvals, AtBound, BaseCheck, Branch, Carried, Changes, CheckedOut,
-    Checkout, Deliveries, Delivery, Driver, Enforced, Equip, EquipStep, Equipped, Formed,
-    GoneRelease, Guard, HostCopy, HostRun, KeptOutTask, LandingCommit, LastResult, Merges, Moved,
-    Network, NotRun, Notification, Outcome, Part, Place, PreviewPlace, Progress, Proof,
+    Checkout, ContestingCommit, Deliveries, Delivery, Driver, Enforced, Equip, EquipStep, Equipped,
+    Formed, GoneRelease, Guard, HostCopy, HostRun, KeptOutTask, LandingCommit, LastResult, Merges,
+    Moved, Network, NotRun, Notification, Outcome, Part, Place, PreviewPlace, Progress, Proof,
     ReadRefused, Reading, Reads, ReleaseFailure, ReleasePolicy, Released, ResultAsk, Rev,
     RunHandle, RunKind, RunLogs, RunReport, RunRequest, Running, Session, SessionPlace, Settings,
     Snapshot, Source, StartFailed, State, Stopped, StoreEvent, Submitter, TaskLog, TaskProgress,
@@ -1042,6 +1042,16 @@ impl World {
             name: name.into(),
             prefix: prefix.into(),
             tags: BTreeSet::from(["gate".to_string()]),
+        });
+    }
+
+    /// A check reading the paths under `prefix`, tagged `tag` alone, so
+    /// only a gate requiring `#<tag>` runs it.
+    pub fn tagged_task(&self, name: &str, prefix: &str, tag: &str) {
+        self.0.locked().tasks.push(TaskDef {
+            name: name.into(),
+            prefix: prefix.into(),
+            tags: BTreeSet::from([tag.to_string()]),
         });
     }
 
@@ -3360,6 +3370,56 @@ impl Branch for FakeBranch {
         })
     }
 
+    /// The fake's own commits from `onto` back through its parents, each
+    /// that `head` holds left out, that change one of `paths`, newest
+    /// first: a commit changes a path where its file there differs from
+    /// each parent's, so a merge that only brought a change in is passed
+    /// over, as git's history simplification passes over it.
+    fn contesting(
+        &self,
+        onto: &Rev,
+        head: &Rev,
+        paths: &[String],
+        most: usize,
+    ) -> Result<(Vec<ContestingCommit>, usize)> {
+        let inner = self.0 .0.locked();
+        if !inner.commits.contains_key(onto) || !inner.commits.contains_key(head) {
+            bail!("no revision {onto} or {head}");
+        }
+        let held = World::ancestors(&inner, head);
+        let mut lacked: Vec<Rev> = World::ancestors(&inner, onto)
+            .into_iter()
+            .filter(|r| !held.contains(r))
+            .collect();
+        lacked.sort_by_key(|r| std::cmp::Reverse(inner.commits[r].generation));
+        let changes = |r: &Rev| {
+            let c = &inner.commits[r];
+            paths.iter().any(|p| {
+                let here = c.tree.get(p);
+                match c.parents.as_slice() {
+                    [] => here.is_some(),
+                    parents => parents.iter().all(|q| inner.commits[q].tree.get(p) != here),
+                }
+            })
+        };
+        let touched: Vec<Rev> = lacked.into_iter().filter(changes).collect();
+        let more = touched.len().saturating_sub(most);
+        let commits = touched
+            .into_iter()
+            .take(most)
+            .map(|r| ContestingCommit {
+                subject: inner.commits[&r]
+                    .message
+                    .lines()
+                    .next()
+                    .unwrap_or_default()
+                    .to_string(),
+                revision: r,
+            })
+            .collect();
+        Ok((commits, more))
+    }
+
     fn commit(&self, _: &str, c: &LandingCommit) -> Result<Rev> {
         let mut inner = self.0 .0.locked();
         let tree = inner.commits[&c.tree_of].tree.clone();
@@ -5395,6 +5455,60 @@ impl Clock for FakeClock {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Of three commits on `main` past a head, two that change
+    /// `src/lib.rs` and one that changes only `README.md`, the fakes name
+    /// the two that change the path, newest first, each with its subject,
+    /// and, at most one, the newer and a count of one more; none where the
+    /// head holds them, or no path is given.
+    #[test]
+    fn the_fakes_name_the_commits_that_change_the_paths() {
+        let f = Fakes::new();
+        let tip = f
+            .world
+            .init("main", &[("src/lib.rs", "1\n"), ("README.md", "a\n")]);
+        let head = f.world.work(&tip, &[("src/lib.rs", Some("2\n"))]);
+        let first = f
+            .world
+            .work_saying(&tip, &[("src/lib.rs", Some("3\n"))], "first change");
+        let readme = f
+            .world
+            .work_saying(&first, &[("README.md", Some("b\n"))], "the readme");
+        let second = f
+            .world
+            .work_saying(&readme, &[("src/lib.rs", Some("4\n"))], "second change");
+        let paths = ["src/lib.rs".to_string()];
+        let named = |onto: &Rev, most| f.branch.contesting(onto, &head, &paths, most).unwrap();
+        let commit = |revision: &Rev, subject: &str| ContestingCommit {
+            revision: revision.clone(),
+            subject: subject.into(),
+        };
+        assert_eq!(
+            named(&second, 10),
+            (
+                vec![
+                    commit(&second, "second change"),
+                    commit(&first, "first change")
+                ],
+                0
+            )
+        );
+        assert_eq!(
+            named(&second, 1),
+            (vec![commit(&second, "second change")], 1)
+        );
+        assert_eq!(
+            f.branch.contesting(&second, &second, &paths, 10).unwrap(),
+            (Vec::new(), 0),
+            "the head holds them"
+        );
+        assert!(f
+            .branch
+            .contesting(&second, &head, &[], 10)
+            .unwrap()
+            .0
+            .is_empty());
+    }
 
     fn flaky_of(test: &str, branch: &str) -> sluice_seams::QuarantineEvent {
         sluice_seams::QuarantineEvent::Flaky {

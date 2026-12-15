@@ -21,6 +21,9 @@
 //!                  named, and `sluice_local` for those that named none,
 //!                  which it alone opens, and shuts before it ends or hands
 //!                  over
+//!   stores/sluice_host/
+//!                  sluice's store of the host, which holds each worktree's
+//!                  claim, belongs to no drive and never syncs
 //! <the user's directory>/host-<digest>.sock
 //! ```
 //!
@@ -437,8 +440,9 @@ pub(crate) struct Hosting {
     /// which it shuts after every task's last round, before it ends or
     /// hands over.
     pub stores: Arc<crate::profiles::Stores>,
-    /// Each worktree's claim by its submitter, kept in the store of the
-    /// drive `local` ([`claims`]).
+    /// Each worktree's claim by its submitter, kept in sluice's store of
+    /// the host, which belongs to no drive and never syncs ([`claims`];
+    /// `a-claim-is-an-event-of-sluices-store-of-the-host@f0ccd8ebd752`).
     pub claims: claims::Claims,
     /// The cloud's asks of its previews, read from the store of each drive
     /// a `host.toml` names, which it serves from its start ([`asks`]).
@@ -1388,9 +1392,10 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
         let looked_storing = stores.clone();
         let looked_running = programs.clone();
         let looked_asking = asks.clone();
-        // Each worktree's claim by its submitter, in the store of the drive
-        // `local`, which every binding's release drops once its worktree is
-        // gone.
+        // Each worktree's claim by its submitter, in sluice's store of the
+        // host, which belongs to no drive, and which every binding's release
+        // drops once its worktree is gone
+        // (`a-hosts-own-bookkeeping-stays-apart-from-every-drive@b134ed8b4a89`).
         let claims = claims::Claims::new(stores.clone());
         let tasks = tasks::Tasks::new(
             tasks::repository_bind(
@@ -2016,9 +2021,10 @@ async fn serve(
         say: Arc::new(log),
     }
     .start(&hosting.resident);
-    // The early check for conflicts, on its own timer, which checks
-    // nothing while the host's settings leave it off. A finding that
-    // changed wakes the repository's readers as a file event does.
+    // The early check for conflicts, on its own timer, which is on unless
+    // the host's settings turn it off, and checks nothing while they do.
+    // A finding that changed wakes the repository's readers as a file
+    // event does.
     let folder = hosting.folder.clone();
     let tasks = hosting.tasks.clone();
     conflicts::Check {
