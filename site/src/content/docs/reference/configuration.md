@@ -718,11 +718,12 @@ tasks:
     outputs: ['/target/nextest/ci/junit.xml']
 ```
 
-### Until the cloud speaks the list
+### The list's records
 
-The list's records are version 6 of the store's schema. Until
-boomdrive-cloud marks version 6 spoken, sluice host writes nothing to
-the list, so it quarantines no test, and each failure counts.
+The list's records are version 7 of sluice's store's schema, as
+boomdrive-cloud defines it. A quarantine's record keeps each approval
+that its gate counted as the approval's own record holds it: the test
+it approves, its approver, when it was approved, and its signature.
 
 ## The host's config: `~/.config/sluice/config.toml`
 

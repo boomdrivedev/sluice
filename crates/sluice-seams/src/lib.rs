@@ -2248,18 +2248,31 @@ impl Deliveries for NoStores {
 /// dependency. The core checks each approver against the branch's
 /// `approvers`.
 pub trait Approvals {
-    /// The member ids whose approvals of `artifact`, a full commit id, in
-    /// `drive`'s store the reader verified: each signed with a key that the
-    /// host's copy of the ledger holds for its approver. Fails, saying why,
-    /// where it cannot read them.
-    fn approvers(&self, drive: &str, artifact: &str) -> Result<Vec<String>>;
+    /// The approvals of `artifact`, a full commit id or a list's entry, in
+    /// `drive`'s store that the reader verified: each signed with a key that
+    /// the host's copy of the ledger holds for its approver. Fails, saying
+    /// why, where it cannot read them.
+    fn approvals(&self, drive: &str, artifact: &str) -> Result<Vec<Approval>>;
+}
+
+/// One approval that a reader verified, as its own record holds it: the
+/// artifact it names, its approver by their member id, when it was
+/// approved, and its armored SSH signature. A gate that counts it keeps it
+/// whole, so no record of the gate carries an approver's name alone
+/// (`every-approval-is-signed-with-its-approvers-passkey@8ba47b4df9b2`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Approval {
+    pub artifact: String,
+    pub approver: String,
+    pub at: String,
+    pub signature: String,
 }
 
 /// A reference to approvals is approvals, so the core takes the binding's
 /// by reference and a test's by value.
 impl<T: Approvals + ?Sized> Approvals for &T {
-    fn approvers(&self, drive: &str, artifact: &str) -> Result<Vec<String>> {
-        (**self).approvers(drive, artifact)
+    fn approvals(&self, drive: &str, artifact: &str) -> Result<Vec<Approval>> {
+        (**self).approvals(drive, artifact)
     }
 }
 
@@ -2273,7 +2286,7 @@ pub struct NoApprovals;
 pub const NO_APPROVALS: &str = "this host reads no approvals";
 
 impl Approvals for NoApprovals {
-    fn approvers(&self, _drive: &str, _artifact: &str) -> Result<Vec<String>> {
+    fn approvals(&self, _drive: &str, _artifact: &str) -> Result<Vec<Approval>> {
         anyhow::bail!(NO_APPROVALS)
     }
 }
@@ -2337,7 +2350,7 @@ impl TestResult {
     }
 }
 
-/// One event of a repository's list, of version 6 of the store's schema,
+/// One event of a repository's list, of version 7 of the store's schema,
 /// the repository the binding's; each names the task and the test.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum QuarantineEvent {
@@ -2349,11 +2362,12 @@ pub enum QuarantineEvent {
         combination: String,
         found_at: String,
     },
-    /// The test is quarantined, by `approvers`, none under an auto gate.
+    /// The test is quarantined on `approvals`, those of its entry that the
+    /// list's gate counted, none under an auto gate.
     Quarantined {
         task: String,
         test: String,
-        approvers: Vec<String>,
+        approvals: Vec<Approval>,
         quarantined_at: String,
     },
     /// The quarantined test's result in a counted run of `branch`'s
@@ -2803,12 +2817,12 @@ mod tests {
     #[test]
     fn no_approvals_reads_none_and_says_so() {
         for drive in ["local", "acme"] {
-            let said = NoApprovals.approvers(drive, &"a".repeat(40)).unwrap_err();
+            let said = NoApprovals.approvals(drive, &"a".repeat(40)).unwrap_err();
             assert_eq!(said.to_string(), "this host reads no approvals");
         }
         let by_ref: &dyn Approvals = &NoApprovals;
         assert_eq!(
-            (&by_ref).approvers("local", "abc").unwrap_err().to_string(),
+            (&by_ref).approvals("local", "abc").unwrap_err().to_string(),
             NO_APPROVALS
         );
     }

@@ -2203,10 +2203,11 @@ impl Sluice<'_> {
             let approved = drive.as_deref().is_some_and(|drive| {
                 self.seams
                     .approvals
-                    .approvers(drive, &entry)
+                    .approvals(drive, &entry)
                     .is_ok_and(|by| {
-                        by.iter()
-                            .any(|a| gate.approvers.is_empty() || gate.approvers.contains(a))
+                        by.iter().any(|a| {
+                            gate.approvers.is_empty() || gate.approvers.contains(&a.approver)
+                        })
                     })
             });
             if !approved {

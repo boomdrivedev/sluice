@@ -19,11 +19,12 @@
 //! row of its worktree only where the row names the release's socket, so a
 //! late release for another socket ends no claim. A claim stands while its
 //! row holds no end (`a-worktree-names-its-one-submitter`). A quarantine's
-//! four events, of version 6, write `quarantine`, the repository's list of
+//! four events, of version 7, write `quarantine`, the repository's list of
 //! flaky and quarantined tests: one row for each repository, task and test
-//! a `v6.TestFlaky` named, holding its state, `flaky`, `quarantined` or
+//! a `v7.TestFlaky` named, holding its state, `flaky`, `quarantined` or
 //! `released`, when and on which branch it was found, when it was
-//! quarantined and by which approvers, its passes in a row toward its
+//! quarantined and by the approvers of which approvals, which the event
+//! keeps whole, its passes in a row toward its
 //! release, and when it was released. A found test writes its row where
 //! none is, or where its row is released, which it makes `flaky` with no
 //! passes; a quarantine sets a `flaky` row's; a quarantined test's result
@@ -43,7 +44,7 @@ use livestore_schema::{
 };
 use serde_json::{json, Value};
 
-use crate::events::{v1, v2, v3, v4, v5, v6};
+use crate::events::{v1, v2, v3, v4, v5, v7};
 
 /// Each submission, by its repository, branch and number.
 pub static SUBMISSIONS: LazyLock<Table> = LazyLock::new(|| {
@@ -188,7 +189,7 @@ pub fn schema() -> Arc<Schema> {
     .build()
 }
 
-/// The schema of a store that sluice made before version 6: that of
+/// The schema of a store that sluice made before version 7: that of
 /// [`schema`] but the quarantine's table and its materializers.
 #[cfg(test)]
 pub(crate) fn schema_of_version_5() -> Arc<Schema> {
@@ -472,8 +473,9 @@ fn claims(builder: SchemaBuilder) -> SchemaBuilder {
         })
 }
 
-/// The table of the repository's list, and the materializer of each event
-/// of version 6, each keyed by the repository, the task and the test. A
+/// The table of the repository's list, and the materializer of each
+/// quarantine event of version 7, each keyed by the repository, the task
+/// and the test. A
 /// found test writes its row where none is, and makes a released row
 /// `flaky` with no passes; one found again while it is `flaky` or
 /// `quarantined` changes nothing. A quarantine sets a `flaky` row's; a
@@ -483,7 +485,7 @@ fn quarantine(builder: SchemaBuilder) -> SchemaBuilder {
     let list = &*QUARANTINE;
     builder
         .table(list.clone())
-        .materialize::<v6::TestFlaky, _>(move |e, _| {
+        .materialize::<v7::TestFlaky, _>(move |e, _| {
             let found = sql(list
                 .query()
                 .insert([
@@ -514,20 +516,27 @@ fn quarantine(builder: SchemaBuilder) -> SchemaBuilder {
             ))?;
             Ok(vec![found, again])
         })
-        .materialize::<v6::TestQuarantined, _>(move |e, _| {
+        .materialize::<v7::TestQuarantined, _>(move |e, _| {
             sql(keyed(
                 list.query().update([
                     ("state", json!("quarantined")),
                     ("quarantined_at", json!(e.quarantined_at.0)),
-                    ("approvers", json!(e.approvers)),
+                    (
+                        "approvers",
+                        json!(e
+                            .approvals
+                            .iter()
+                            .map(|a| a.approver.0.as_str())
+                            .collect::<Vec<_>>()),
+                    ),
                     ("passes", json!(0)),
                 ]),
                 (&e.repository.0, &e.task.0, &e.test.0),
                 "flaky",
             ))
         })
-        .materialize::<v6::QuarantinedTestRan, _>(move |e, _| {
-            use v6::QuarantinedTestRanResult as Ran;
+        .materialize::<v7::QuarantinedTestRan, _>(move |e, _| {
+            use v7::QuarantinedTestRanResult as Ran;
             if !e.toward_release {
                 return Ok(vec![]);
             }
@@ -550,7 +559,7 @@ fn quarantine(builder: SchemaBuilder) -> SchemaBuilder {
                 ],
             )])
         })
-        .materialize::<v6::TestReleased, _>(move |e, _| {
+        .materialize::<v7::TestReleased, _>(move |e, _| {
             sql(keyed(
                 list.query().update([
                     ("state", json!("released")),
@@ -1045,8 +1054,19 @@ mod tests {
     }
 
     fn quarantined(approvers: &[&str], at: &str) -> Event {
+        let approvals: Vec<Value> = approvers
+            .iter()
+            .map(|approver| {
+                json!({
+                    "artifact": "d55f56422e921adf4736b543f5ddc6e764df36889332f378f5aaac5ad5e0ba71",
+                    "approver": approver,
+                    "at": at,
+                    "signature": "-----BEGIN SSH SIGNATURE-----\nU1NIU0lHAAAAAQ==\n-----END SSH SIGNATURE-----\n",
+                })
+            })
+            .collect();
         Event::TestQuarantined(quarantine_event(json!({
-            "approvers": approvers, "quarantined_at": at,
+            "approvals": approvals, "quarantined_at": at,
         })))
     }
 
@@ -1079,9 +1099,7 @@ mod tests {
     #[test]
     fn found_quarantined_and_released_make_one_row() {
         kit::run(Setup::default(), |kit| async move {
-            let store = kit
-                .store(super::schema(), crate::drive::SPOKEN_WITH_6)
-                .await;
+            let store = kit.store(super::schema(), crate::drive::SPOKEN).await;
             commit(&store, vec![found("bolt/x", "2026-12-14T10:00:00Z")]).await;
             let mut row = json!({
                 "repository": "acme/shop",
@@ -1122,9 +1140,7 @@ mod tests {
     #[test]
     fn a_released_test_found_again_is_flaky_with_no_passes() {
         kit::run(Setup::default(), |kit| async move {
-            let store = kit
-                .store(super::schema(), crate::drive::SPOKEN_WITH_6)
-                .await;
+            let store = kit.store(super::schema(), crate::drive::SPOKEN).await;
             commit(
                 &store,
                 vec![
@@ -1152,9 +1168,7 @@ mod tests {
     #[test]
     fn a_failure_toward_release_starts_the_passes_again() {
         kit::run(Setup::default(), |kit| async move {
-            let store = kit
-                .store(super::schema(), crate::drive::SPOKEN_WITH_6)
-                .await;
+            let store = kit.store(super::schema(), crate::drive::SPOKEN).await;
             commit(
                 &store,
                 vec![
@@ -1183,9 +1197,7 @@ mod tests {
     #[test]
     fn a_run_of_another_branch_counts_nothing() {
         kit::run(Setup::default(), |kit| async move {
-            let store = kit
-                .store(super::schema(), crate::drive::SPOKEN_WITH_6)
-                .await;
+            let store = kit.store(super::schema(), crate::drive::SPOKEN).await;
             commit(
                 &store,
                 vec![
@@ -1210,9 +1222,7 @@ mod tests {
     #[test]
     fn an_absent_result_leaves_the_passes() {
         kit::run(Setup::default(), |kit| async move {
-            let store = kit
-                .store(super::schema(), crate::drive::SPOKEN_WITH_6)
-                .await;
+            let store = kit.store(super::schema(), crate::drive::SPOKEN).await;
             commit(
                 &store,
                 vec![

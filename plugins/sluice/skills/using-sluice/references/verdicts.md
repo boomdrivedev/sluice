@@ -141,10 +141,9 @@ failed: app:test
 quarantine list not read: this process keeps no store
 ```
 
-`--json` gives the why as `quarantine_unread`. Until boomdrive-cloud marks
-the store's version 6 spoken, no host quarantines a test, and every failure
-counts. `sluice status` of the branch lists each test on the list with its
-task and state, and each that waits for an approval of its quarantine.
+`--json` gives the why as `quarantine_unread`. `sluice status` of the
+branch lists each test on the list with its task and state, and each that
+waits for an approval of its quarantine.
 
 ## Tests a host cannot run as the policy asks
 

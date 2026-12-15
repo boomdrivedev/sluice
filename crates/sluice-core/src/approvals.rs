@@ -58,12 +58,12 @@ pub(crate) fn awaiting_of<'a>(
     }
     let mut awaiting = BTreeSet::new();
     for (id, head, drive, _) in queued.into_iter().filter(|q| before_the_gate(q.3)) {
-        let approvers = approvals
-            .approvers(drive.unwrap_or(LOCAL), head.as_str())
+        let read = approvals
+            .approvals(drive.unwrap_or(LOCAL), head.as_str())
             .map_err(|e| format!("{e:#}"))?;
-        let counted = approvers
+        let counted = read
             .iter()
-            .any(|a| rules.approvers.is_empty() || rules.approvers.contains(a));
+            .any(|a| rules.approvers.is_empty() || rules.approvers.contains(&a.approver));
         if !counted {
             awaiting.insert(id);
         }

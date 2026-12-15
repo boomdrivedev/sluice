@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "A quarantined test's result in a run",
   "description": "A counted run of one of a branch's combinations ran the task of a quarantined test, and the test's result in it is kept: passed, failed or flaky as the task's report gave it, or absent where the report did not hold it. A run of the repository's default branch counts toward the test's release: a pass adds one to its passes in a row, a failure or a flake sets them to 0, and an absence leaves them.",
-  "x-permission": "sluice.quarantine",
+  "x-permission": "sluice.judge",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -34,7 +34,7 @@
     },
     "combination": {
       "description": "The combination that was run.",
-      "$ref": "shared.schema.json#/$defs/combination"
+      "$ref": "shared.schema.json#/$defs/revision"
     },
     "result": {
       "description": "The test's result in the run, as its task's report gave it: passed, failed or flaky, or absent where the report did not hold the test.",

@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "A test released",
   "description": "A quarantined test passed in as many runs of the repository's default branch in a row as the list's gate asks for, and its entry closes: its failure counts again. Found flaky again, it is put on the list again.",
-  "x-permission": "sluice.quarantine",
+  "x-permission": "sluice.judge",
   "type": "object",
   "additionalProperties": false,
   "required": ["repository", "task", "test", "passes", "released_at"],

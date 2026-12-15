@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "A test found flaky",
   "description": "A counted run of one of a branch's combinations gave a test as flaky, failed and then passed on a retry, and the repository's list, which held it neither found flaky nor quarantined, now holds it found flaky. A test released earlier is found flaky again, with no passes toward its release.",
-  "x-permission": "sluice.quarantine",
+  "x-permission": "sluice.judge",
   "type": "object",
   "additionalProperties": false,
   "required": ["repository", "task", "test", "branch", "combination", "found_at"],
@@ -25,7 +25,7 @@
     },
     "combination": {
       "description": "The combination whose run found it.",
-      "$ref": "shared.schema.json#/$defs/combination"
+      "$ref": "shared.schema.json#/$defs/revision"
     },
     "found_at": {
       "description": "When sluice host put the test on the list.",
