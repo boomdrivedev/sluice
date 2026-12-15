@@ -20,7 +20,7 @@ use sluice_seams::Outcome;
 
 const BRANCH: &str = "bolt/concurrent-units";
 
-const POLICY: &str = "[branches.\"bolt/*\"]\nrequired = [\"#gate\"]\nparallel = 4\n";
+const POLICY: &str = "[branches.\"bolt/*\"]\nrequire = [\"#gate\"]\nparallel = 4\n";
 
 /// A pause that goes on `rounds` times, then stops.
 struct Rounds {
@@ -62,27 +62,64 @@ fn work(f: &Fakes, changes: &[(&str, Option<&str>)]) {
 /// `sluice exec <args>` in `unit/a` over the fakes, pausing as `pause`
 /// says: its exit and what it said.
 fn exec_with(f: &Fakes, pause: &dyn Pause, args: &[&str]) -> (i32, String) {
+    let host = support::FakeHost::new(f.world.clone(), 0);
+    exec_on(f, &host, pause, BRANCH, args)
+}
+
+/// `sluice exec <branch> <args>` in `unit/a` over the fakes, on `host`,
+/// which also says where each branch lives, pausing as `pause` says: its
+/// exit and what it said.
+fn exec_on(
+    f: &Fakes,
+    host: &support::FakeHost,
+    pause: &dyn Pause,
+    branch: &str,
+    args: &[&str],
+) -> (i32, String) {
     let cli = Cli::try_parse_from(
-        ["sluice", "exec", BRANCH, "--worktree", "unit/a"]
+        ["sluice", "exec", branch, "--worktree", "unit/a"]
             .into_iter()
             .chain(args.iter().copied()),
     )
     .unwrap();
     let mut out = Vec::new();
-    let host = support::FakeHost::new(f.world.clone(), 0);
-    let code = run(cli, f.seams(), &host, &(), &(), &f.clock, pause, &mut out).unwrap();
+    let code = run(cli, f.seams(), host, host, &(), &f.clock, pause, &mut out).unwrap();
     (code, String::from_utf8(out).unwrap())
 }
 
+/// A pause that goes on long enough for any run here.
+fn rounds() -> Rounds {
+    Rounds {
+        n: Cell::new(0),
+        rounds: 50,
+    }
+}
+
+/// `main` kept on `origin` under a policy requiring `#gate`, holding
+/// `a/lib`, read by the check `a:test`, and the worktree `unit/a` holding
+/// a change of `a/lib` on it. This host last fetched `main` at its tip,
+/// which it returns.
+fn on_origin() -> (Fakes, sluice_seams::Rev) {
+    let f = Fakes::new();
+    let r1 = f.world.init(
+        "main",
+        &[
+            (
+                ".config/sluice.toml",
+                "[branches.main]\nrequired = [\"#gate\"]\n",
+            ),
+            ("a/lib", "1"),
+        ],
+    );
+    f.world.task("a:test", "a/");
+    f.world.on_remote("main");
+    let head = f.world.work(&r1, &[("a/lib", Some("2"))]);
+    f.world.session("unit/a", "agent-a", &head);
+    (f, r1)
+}
+
 fn exec(f: &Fakes, args: &[&str]) -> (i32, String) {
-    exec_with(
-        f,
-        &Rounds {
-            n: Cell::new(0),
-            rounds: 50,
-        },
-        args,
-    )
+    exec_with(f, &rounds(), args)
 }
 
 fn json(out: &str) -> serde_json::Value {
@@ -124,6 +161,191 @@ fn exec_tells_a_conflict_before_it_runs_and_runs_anyway() {
         out.starts_with(&format!("would conflict: a/lib with {BRANCH}\n")),
         "{out}"
     );
+}
+
+/// `sluice-host-alone-fetches-and-only-when-an-act-asks@34b95f7bcec1`,
+/// item 2: exec reads a branch on a remote, and the gate at it, as this
+/// host last fetched it, and fetches nothing, though the remote has moved
+/// on to a policy that requires another check
+/// (`a-branchs-gate-is-read-from-its-current-revision@69972742d595`).
+#[test]
+fn exec_reads_the_branch_and_its_gate_as_last_fetched() {
+    let (f, r1) = on_origin();
+    f.world.hand_commit(
+        "main",
+        &[(
+            ".config/sluice.toml",
+            Some("[branches.main]\nrequired = [\"#full\"]\n"),
+        )],
+    );
+    let fetches = f.world.fetches();
+    let host = support::FakeHost::new(f.world.clone(), 0);
+    let (code, out) = exec_on(&f, &host, &rounds(), "main", &[]);
+    assert_eq!(code, LANDED, "{out}");
+    assert!(
+        out.contains(&format!("since {} on main\n", r1.short())),
+        "held to the revision last fetched: {out}"
+    );
+    let requests = f.world.requests();
+    assert_eq!(requests.len(), 1, "{requests:?}");
+    assert_eq!(requests[0].required, ["#gate"], "the gate last fetched");
+    assert_eq!(f.world.fetches(), fetches, "nothing is fetched");
+}
+
+/// `sluice-host-alone-fetches-and-only-when-an-act-asks@34b95f7bcec1`,
+/// item 2: exec's forecast forms on the submissions as this host last
+/// fetched them, and fetches nothing. Where this host lacks a queued
+/// submission's head, as another host's would be lacked, it forms none:
+/// `forecast` is `null`, and the checks run. Where it holds it, a conflict
+/// with it is said first.
+#[test]
+fn exec_forms_no_forecast_on_work_this_host_lacks() {
+    let (f, _) = on_origin();
+    let host = support::FakeHost::new(f.world.clone(), 0);
+    let theirs = f
+        .world
+        .work(&f.world.tip("main"), &[("a/lib", Some("theirs"))]);
+    f.world.session("unit/b", "agent-b", &theirs);
+    let cli = Cli::try_parse_from([
+        "sluice",
+        "submit",
+        "main",
+        "--worktree",
+        "unit/b",
+        "--no-wait",
+    ])
+    .unwrap();
+    let mut out = Vec::new();
+    let code = run(
+        cli,
+        f.seams(),
+        &host,
+        &host,
+        &(),
+        &f.clock,
+        &rounds(),
+        &mut out,
+    )
+    .unwrap();
+    assert_eq!(code, LANDED, "{}", String::from_utf8_lossy(&out));
+
+    f.world.lack(&theirs, true);
+    let fetched = f.world.fetches();
+    let (code, out) = exec_on(&f, &host, &rounds(), "main", &["--json"]);
+    assert_eq!(code, LANDED, "{out}");
+    assert_eq!(json(&out)["forecast"], serde_json::Value::Null, "{out}");
+    assert_eq!(f.world.requests().len(), 1, "the checks ran");
+    assert_eq!(f.world.fetches(), fetched, "nothing is fetched");
+
+    f.world.lack(&theirs, false);
+    let (code, out) = exec_on(&f, &host, &rounds(), "main", &[]);
+    assert_eq!(code, LANDED, "{out}");
+    assert!(
+        out.contains("would conflict: a/lib with #1 (agent-b, unit/b)\n"),
+        "{out}"
+    );
+    assert_eq!(f.world.fetches(), fetched, "nothing is fetched");
+}
+
+/// `sluice-host-alone-fetches-and-only-when-an-act-asks@34b95f7bcec1`,
+/// item 2: for a branch on a remote, exec says first which revision it
+/// read from this host's copy and how old the copy is, in the overview's
+/// words, with the first line of a refusal that stands, and goes on;
+/// `--json` gives the copy as `copy`. A branch in this host's own refs has
+/// no copy: no line, and `copy` is `null`.
+#[test]
+fn exec_says_how_old_the_copy_is() {
+    let (f, r1) = on_origin();
+    let fetched = sluice::profiles::fetches::CopyAge {
+        remote: "origin".into(),
+        began: Some("2026-12-12T09:58:02Z".into()),
+        ended: Some("2026-12-12T09:58:04Z".into()),
+        refused: None,
+    };
+    let mut host = support::FakeHost::new(f.world.clone(), 0);
+    host.copies = vec![fetched.clone()];
+    let line = format!(
+        "read main at {} from this host's copy: origin as fetched at 2026-12-12T09:58:02Z",
+        r1.short()
+    );
+    let (code, out) = exec_on(&f, &host, &rounds(), "main", &["--", "true"]);
+    assert_eq!(code, LANDED, "{out}");
+    assert_eq!(out.lines().next(), Some(line.as_str()), "{out}");
+    let (code, out) = exec_on(&f, &host, &rounds(), "main", &["--json", "--", "true"]);
+    assert_eq!(code, LANDED, "{out}");
+    assert_eq!(
+        json(&out)["copy"],
+        serde_json::json!({
+            "remote": "origin",
+            "began": "2026-12-12T09:58:02Z",
+            "ended": "2026-12-12T09:58:04Z",
+            "refused": null,
+        })
+    );
+
+    host.copies = vec![sluice::profiles::fetches::CopyAge {
+        refused: Some("remote: Repository not found.\nfatal: could not read".into()),
+        ..fetched
+    }];
+    let (code, out) = exec_on(&f, &host, &rounds(), "main", &["--", "true"]);
+    assert_eq!(code, LANDED, "the run goes on: {out}");
+    assert_eq!(
+        out.lines().next(),
+        Some(
+            format!("{line} · its last fetch was refused: remote: Repository not found.").as_str()
+        ),
+        "{out}"
+    );
+
+    let f = setup(POLICY);
+    work(&f, &[("a/lib", Some("2"))]);
+    let host = support::FakeHost::new(f.world.clone(), 0);
+    let (code, out) = exec_on(&f, &host, &rounds(), BRANCH, &["--", "true"]);
+    assert_eq!(code, LANDED, "{out}");
+    assert!(!out.contains("from this host's copy"), "{out}");
+    let (code, out) = exec_on(&f, &host, &rounds(), BRANCH, &["--json", "--", "true"]);
+    assert_eq!(code, LANDED, "{out}");
+    assert_eq!(json(&out)["copy"], serde_json::Value::Null, "{out}");
+}
+
+/// `sluice-host-alone-fetches-and-only-when-an-act-asks@34b95f7bcec1`,
+/// item 2: a branch on a remote that this host never fetched, a bolt
+/// another host pushed after this host's last fetch, is refused naming
+/// this host's copy and how old it is, with nothing fetched to tell and
+/// nothing run; a branch in this host's own refs that is not there is
+/// refused as no branch.
+#[test]
+fn exec_refuses_a_branch_this_host_never_fetched() {
+    let (f, r1) = on_origin();
+    f.world.on_remote("bolt/x");
+    f.world.set_branch("bolt/x", &r1);
+    let mut host = support::FakeHost::new(f.world.clone(), 0);
+    host.copies = vec![sluice::profiles::fetches::CopyAge {
+        remote: "origin".into(),
+        began: Some("2026-12-12T09:58:02Z".into()),
+        ended: Some("2026-12-12T09:58:04Z".into()),
+        refused: None,
+    }];
+    let fetches = f.world.fetches();
+    let (code, out) = exec_on(&f, &host, &rounds(), "bolt/x", &[]);
+    assert_eq!(code, CONFLICT, "{out}");
+    assert_eq!(
+        out,
+        "refused: this host's copy of origin holds no bolt/x: \
+         origin as fetched at 2026-12-12T09:58:02Z\n"
+    );
+    let (code, out) = exec_on(&f, &host, &rounds(), "bolt/x", &["--json"]);
+    assert_eq!(code, CONFLICT, "{out}");
+    assert_eq!(
+        json(&out)["error"]["next"],
+        serde_json::json!(["sluice overview"])
+    );
+    assert!(f.world.requests().is_empty(), "nothing runs");
+    assert_eq!(f.world.fetches(), fetches, "nothing is fetched");
+
+    let (code, out) = exec_on(&f, &host, &rounds(), "bolt/none", &[]);
+    assert_eq!(code, CONFLICT, "{out}");
+    assert_eq!(out, "refused: no branch bolt/none\n");
 }
 
 /// The tests are refused, and a command runs
@@ -243,4 +465,86 @@ fn a_stopped_run_is_ended_and_left_on_the_worktree_as_stopped() {
         .map(|w| w["last_result"].clone())
         .unwrap_or_else(|| panic!("no unit/a in {doc}"));
     assert_eq!(last["outcome"], "stopped", "{doc}");
+}
+
+/// `main` kept on `origin` under `policy`, its records there, holding
+/// `a/lib`, read by the check `a:test`, and the worktree `unit/a` holding
+/// a change of `a/lib` on it; this host on `os`/`arch`, signing as
+/// `signer`.
+fn signed_on_origin(
+    policy: &str,
+    signer: &str,
+    (os, arch): (&str, &str),
+) -> (Fakes, support::FakeHost) {
+    let f = Fakes::new();
+    let r1 = f
+        .world
+        .init("main", &[(".config/sluice.toml", policy), ("a/lib", "1")]);
+    f.world.task("a:test", "a/");
+    f.world.on_remote("main");
+    f.world.platform(os, arch);
+    f.world.signs_as(signer);
+    let head = f.world.work(&r1, &[("a/lib", Some("2"))]);
+    f.world.session("unit/a", "agent-a", &head);
+    let mut host = support::FakeHost::new(f.world.clone(), 0);
+    host.peer.signer = Some(signer.into());
+    (f, host)
+}
+
+/// `a-host-where-agents-run-checks-signs-for-its-own-system@17a997c1608a`:
+/// on a host signing as a signer `main` trusts with `systems = []`, the
+/// checks are refused, nothing run or recorded, saying so and what to
+/// change, and with `--json` in one error document; a command after `--`
+/// runs and records nothing.
+#[test]
+fn exec_refuses_the_checks_of_a_host_whose_signer_claims_no_system() {
+    let policy = "[branches.main]\nrequired = [\"#gate\"]\ntrust = [\"lead\"]\n\
+                  remote = \"origin\"\n\n[signers.lead]\nssh = \"lead ssh-ed25519 AAAA\"\n\
+                  systems = []\n";
+    let (f, host) = signed_on_origin(policy, "lead", ("linux", "x86_64"));
+    let words = "this host signs as lead, which main's policy lets claim no system \
+                 (systems = []), so main's gate would count none of its passes; a host where \
+                 agents run their checks signs as a signer that names its system \
+                 ([signing] signer)";
+    let (code, out) = exec_on(&f, &host, &rounds(), "main", &[]);
+    assert_eq!(code, CONFLICT, "{out}");
+    assert_eq!(out, format!("refused: {words}\n"));
+    assert!(f.world.requests().is_empty(), "nothing runs");
+    assert_eq!(f.world.results_log(), "", "nothing is recorded");
+
+    let (code, out) = exec_on(&f, &host, &rounds(), "main", &["--json"]);
+    assert_eq!(code, CONFLICT, "{out}");
+    let doc = json(&out);
+    assert_eq!(doc["error"]["kind"], "refused", "{out}");
+    assert_eq!(doc["error"]["message"], words, "{out}");
+
+    let (code, out) = exec_on(&f, &host, &rounds(), "main", &["--", "true"]);
+    assert_eq!(code, LANDED, "{out}");
+    assert_eq!(f.world.requests().len(), 1, "the command ran");
+    assert_eq!(f.world.results_log(), "", "nothing is recorded");
+}
+
+/// `a-host-where-agents-run-checks-signs-for-its-own-system@17a997c1608a`:
+/// on a macOS host signing as a signer `main` trusts whose `systems` name
+/// only `linux-x64`, the checks are refused, nothing run or recorded,
+/// naming what the signer may claim, this host's system and what to change.
+#[test]
+fn exec_refuses_the_checks_of_a_host_whose_signer_names_another_system() {
+    let policy = "[branches.main]\nrequired = [\"#gate\"]\ntrust = [\"box\"]\n\
+                  remote = \"origin\"\n\n[signers.box]\nssh = \"box ssh-ed25519 AAAA\"\n\
+                  systems = [\"linux-x64\"]\n\n[systems]\n\
+                  linux-x64 = { os = \"linux\", arch = \"x86_64\" }\n\
+                  macos-arm64 = { os = \"macos\", arch = \"aarch64\" }\n";
+    let (f, host) = signed_on_origin(policy, "box", ("macos", "aarch64"));
+    let (code, out) = exec_on(&f, &host, &rounds(), "main", &[]);
+    assert_eq!(code, CONFLICT, "{out}");
+    assert_eq!(
+        out,
+        "refused: this host signs as box, which main's policy lets claim only linux-x64, \
+         not macos-arm64, the system this host is, so main's gate would count none of its \
+         passes; name macos-arm64 in [signers.box] systems, or sign as a signer that names \
+         it ([signing] signer)\n"
+    );
+    assert!(f.world.requests().is_empty(), "nothing runs");
+    assert_eq!(f.world.results_log(), "", "nothing is recorded");
 }

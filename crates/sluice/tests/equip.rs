@@ -13,10 +13,10 @@ mod support {
 use clap::Parser;
 use sluice::{run, Cli, Pause, CONFLICT, FAILED, LANDED};
 use sluice_fakes::Fakes;
-use sluice_seams::{EquipStep, Setting, Tests, Through};
+use sluice_seams::{EquipStep, Network, Setting, Tests, Through};
 
 const POLICY: &str = "[tests]\ntoolchain = \"devenv print-dev-env\"\n\n\
-[branches.main]\nrequired = [\"#gate\"]\n";
+[branches.main]\nrequire = [\"#gate\"]\n";
 
 /// A pause that fails the test: an equip never waits.
 struct Never;
@@ -37,10 +37,15 @@ fn setup() -> Fakes {
 }
 
 fn sluice(f: &Fakes, args: &[&str]) -> (i32, String) {
+    sluice_on(f, &support::FakeHost::new(f.world.clone(), 0), args)
+}
+
+/// `sluice <args>` over the fakes on `host`, which also says where each
+/// branch lives: its exit and what it said.
+fn sluice_on(f: &Fakes, host: &support::FakeHost, args: &[&str]) -> (i32, String) {
     let cli = Cli::try_parse_from(std::iter::once("sluice").chain(args.iter().copied())).unwrap();
     let mut out = Vec::new();
-    let host = support::FakeHost::new(f.world.clone(), 0);
-    let code = run(cli, f.seams(), &host, &(), &(), &f.clock, &Never, &mut out).unwrap();
+    let code = run(cli, f.seams(), host, host, &(), &f.clock, &Never, &mut out).unwrap();
     (code, String::from_utf8(out).unwrap())
 }
 
@@ -199,6 +204,148 @@ fn equip_reads_the_branchs_policy() {
         asked_toolchain(&f),
         Setting::Text("nix print-dev-env".into())
     );
+}
+
+/// The check seam is asked with the network the policy lets the branch's
+/// runs reach, so it fetches before a run the policy holds
+/// (`every-working-copy-is-equipped-by-one-sequence@690712ac387f`).
+#[test]
+fn equip_asks_with_the_policys_network() {
+    let f = setup();
+    f.world.hand_commit(
+        "main",
+        &[(
+            ".config/sluice.toml",
+            Some(&format!("{POLICY}\n[executor]\nnetwork = \"localhost\"\n")),
+        )],
+    );
+    let (code, out) = sluice(&f, &["equip", "main"]);
+    assert_eq!(code, LANDED, "{out}");
+    let equips = f.tests.equips();
+    assert_eq!(equips.len(), 1, "{equips:?}");
+    assert_eq!(equips[0].through, Through::Running);
+    assert_eq!(equips[0].network, Some(Network::Localhost));
+}
+
+/// `sluice-host-alone-fetches-and-only-when-an-act-asks@34b95f7bcec1`,
+/// item 2: with no `--at`, the policy at a branch on a remote as this host
+/// last fetched it, with nothing fetched, though the remote has moved on
+/// to another toolchain.
+#[test]
+fn equip_reads_the_branchs_policy_as_last_fetched() {
+    let f = setup();
+    f.world.on_remote("main");
+    let r1 = f.world.tip("main");
+    f.world.hand_commit(
+        "main",
+        &[(
+            ".config/sluice.toml",
+            Some("[tests]\ntoolchain = \"nix print-dev-env\"\n\n[branches.main]\n"),
+        )],
+    );
+    let fetches = f.world.fetches();
+    let (code, out) = sluice(&f, &["equip", "main", "--json"]);
+    assert_eq!(code, LANDED, "{out}");
+    assert_eq!(json(&out)["revision"], r1.as_str());
+    assert_eq!(
+        asked_toolchain(&f),
+        Setting::Text("devenv print-dev-env".into())
+    );
+    assert_eq!(f.world.fetches(), fetches, "nothing is fetched");
+}
+
+/// `sluice-host-alone-fetches-and-only-when-an-act-asks@34b95f7bcec1`,
+/// item 2: for a branch on a remote read with no `--at`, equip says after
+/// its `equipping` line which revision it read from this host's copy and
+/// how old the copy is, and its document gives the copy as `copy`, beside
+/// `revision` and `steps`. Under `--at`, and for a branch in this host's
+/// own refs, there is no line, and `copy` is `null`.
+#[test]
+fn equip_says_how_old_the_copy_is() {
+    let f = setup();
+    f.world.on_remote("main");
+    let r1 = f.world.tip("main");
+    let mut host = support::FakeHost::new(f.world.clone(), 0);
+    host.copies = vec![sluice::profiles::fetches::CopyAge {
+        remote: "origin".into(),
+        began: Some("2026-12-12T09:58:02Z".into()),
+        ended: Some("2026-12-12T09:58:04Z".into()),
+        refused: None,
+    }];
+    let (code, out) = sluice_on(&f, &host, &["equip", "main"]);
+    assert_eq!(code, LANDED, "{out}");
+    let lines: Vec<&str> = out.lines().collect();
+    assert!(
+        lines[0].starts_with("equipping ")
+            && lines[0].ends_with(&format!(" for main at {}", r1.short())),
+        "{out}"
+    );
+    assert_eq!(
+        lines[1],
+        format!(
+            "read main at {} from this host's copy: origin as fetched at 2026-12-12T09:58:02Z",
+            r1.short()
+        ),
+        "{out}"
+    );
+    let (code, out) = sluice_on(&f, &host, &["equip", "main", "--json"]);
+    assert_eq!(code, LANDED, "{out}");
+    let doc = json(&out);
+    assert_eq!(doc["copy"]["remote"], "origin", "{doc}");
+    assert_eq!(doc["copy"]["began"], "2026-12-12T09:58:02Z", "{doc}");
+    let keys: Vec<&String> = doc.as_object().unwrap().keys().collect();
+    assert_eq!(keys, ["branch", "copy", "revision", "steps"], "{doc}");
+
+    let (code, out) = sluice_on(&f, &host, &["equip", "main", "--at", r1.as_str(), "--json"]);
+    assert_eq!(code, LANDED, "{out}");
+    assert_eq!(json(&out)["copy"], serde_json::Value::Null, "{out}");
+    let (code, out) = sluice_on(&f, &host, &["equip", "main", "--at", r1.as_str()]);
+    assert_eq!(code, LANDED, "{out}");
+    assert!(!out.contains("from this host's copy"), "{out}");
+
+    let f = setup();
+    let host = support::FakeHost::new(f.world.clone(), 0);
+    let (code, out) = sluice_on(&f, &host, &["equip", "main", "--json"]);
+    assert_eq!(code, LANDED, "{out}");
+    assert_eq!(json(&out)["copy"], serde_json::Value::Null, "{out}");
+    let (code, out) = sluice_on(&f, &host, &["equip", "main"]);
+    assert_eq!(code, LANDED, "{out}");
+    assert!(!out.contains("from this host's copy"), "{out}");
+}
+
+/// `sluice-host-alone-fetches-and-only-when-an-act-asks@34b95f7bcec1`,
+/// item 2: a branch on a remote that this host never fetched, a bolt
+/// another host pushed after this host's last fetch, is refused as exec
+/// refuses it, naming this host's copy and how old it is, with nothing
+/// fetched and nothing equipped, exiting 2.
+#[test]
+fn equip_refuses_a_branch_this_host_never_fetched() {
+    let f = setup();
+    f.world.on_remote("main");
+    f.world.on_remote("bolt/x");
+    f.world.set_branch("bolt/x", &f.world.tip("main"));
+    let mut host = support::FakeHost::new(f.world.clone(), 0);
+    host.copies = vec![sluice::profiles::fetches::CopyAge {
+        remote: "origin".into(),
+        began: Some("2026-12-12T09:58:02Z".into()),
+        ended: Some("2026-12-12T09:58:04Z".into()),
+        refused: None,
+    }];
+    let fetches = f.world.fetches();
+    let (code, out) = sluice_on(&f, &host, &["equip", "bolt/x"]);
+    assert_eq!(code, CONFLICT, "{out}");
+    assert_eq!(
+        out,
+        "refused: this host's copy of origin holds no bolt/x: \
+         origin as fetched at 2026-12-12T09:58:02Z\n"
+    );
+    let (code, out) = sluice_on(&f, &host, &["equip", "bolt/x", "--json"]);
+    assert_eq!(code, CONFLICT, "{out}");
+    let doc = json(&out);
+    assert_eq!(doc["error"]["next"], serde_json::json!(["sluice overview"]));
+    assert!(doc.get("steps").is_none(), "{doc}");
+    assert!(f.tests.equips().is_empty(), "nothing is equipped");
+    assert_eq!(f.world.fetches(), fetches, "nothing is fetched");
 }
 
 /// A branch it cannot read is refused with no steps, nothing

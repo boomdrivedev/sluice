@@ -33,7 +33,7 @@ pub const BRANCH: &str = "bolt/x";
 pub fn policy(batch: bool, flaky: &str, parallel: usize) -> String {
     format!(
         "[tests]\nrunner = \"fake\"\n\n[checkout]\n\n\
-         [branches.\"bolt/*\"]\nrequired = [\"#gate\"]\nparallel = {parallel}\n\
+         [branches.\"bolt/*\"]\nrequire = [\"#gate\"]\nparallel = {parallel}\n\
          batch = {batch}\nflaky = \"{flaky}\"\ntimeout = \"20m\"\n\
          trust = [\"open\", \"sandbox\", \"container\"]\n"
     )
@@ -181,7 +181,7 @@ pub trait Rig {
         let s = self.sluice();
         s.seams()
             .branch
-            .read(BRANCH)
+            .fetch(BRANCH)
             .expect("the branch reads")
             .expect("the branch exists")
     }
@@ -491,6 +491,23 @@ impl Harness {
             ..self.peer.clone().unwrap_or_default()
         };
         self.as_peer(peer)
+    }
+
+    /// `approver` approves `head`, a full commit id, in the `local`
+    /// drive's store, an approval the host reads verified.
+    pub fn approve(&self, head: &str, approver: &str) {
+        self.approve_in("local", head, approver);
+    }
+
+    /// `approver` approves `head` in `drive`'s store.
+    pub fn approve_in(&self, drive: &str, head: &str, approver: &str) {
+        self.f.approvals.approve(drive, head, approver);
+    }
+
+    /// Each read of the approvals fails from now with `why`, or, with
+    /// `None`, reads again.
+    pub fn unread(&self, why: Option<&str>) {
+        self.f.approvals.unread(why);
     }
 
     /// Each line the host said on its log, in order.

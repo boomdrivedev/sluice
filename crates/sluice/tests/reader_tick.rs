@@ -28,7 +28,7 @@ fn a_held_landing_is_pushed_once_a_minute() {
             &[
                 (
                     ".config/sluice.toml",
-                    "[branches.\"bolt/*\"]\nrequired = [\"#gate\"]\ntrust = [\"open\", \"sandbox\", \"container\"]\n",
+                    "[branches.\"bolt/*\"]\nrequire = [\"#gate\"]\ntrust = [\"open\", \"sandbox\", \"container\"]\n",
                 ),
                 ("lib/a.py", "a"),
             ],
@@ -40,8 +40,21 @@ fn a_held_landing_is_pushed_once_a_minute() {
             .work(&f.world.tip(BRANCH), &[("lib/a.py", Some("b"))]);
         f.world.session("unit/a", "agent-a", &head);
         let host = support::FakeHost::new(f.world.clone(), 0);
+        // The pass's clock, the kit's on tokio's paused clock: it moves
+        // only as the test moves it. The rounds read it too, so a round
+        // measures its minute since its last push of the held landing as
+        // the pass measures its own.
+        struct Paused(weir_resident::tasks::Clock);
+        impl sluice_core::Clock for Paused {
+            fn now(&self) -> chrono::DateTime<chrono::Utc> {
+                let now = self.0.now();
+                chrono::DateTime::from_timestamp(now.unix_timestamp(), now.nanosecond())
+                    .expect("a time")
+            }
+        }
+        let clock = Paused(kit.clock());
         let s =
-            sluice_core::Sluice::new(f.seams(), &f.clock).as_peer(sluice::exec::Host::peer(&host));
+            sluice_core::Sluice::new(f.seams(), &clock).as_peer(sluice::exec::Host::peer(&host));
         s.submit(&SubmitRequest {
             head: SubmitHead::Worktree("unit/a".into()),
             branch: BRANCH.into(),
@@ -61,17 +74,6 @@ fn a_held_landing_is_pushed_once_a_minute() {
         }
         assert!(s.holds_refused_landing(BRANCH).unwrap(), "a landing held");
         let pushes = || f.world.refused_moves().len();
-        // The pass's clock, the kit's on tokio's paused clock: it moves
-        // only as the test moves it.
-        struct Paused(weir_resident::tasks::Clock);
-        impl sluice_core::Clock for Paused {
-            fn now(&self) -> chrono::DateTime<chrono::Utc> {
-                let now = self.0.now();
-                chrono::DateTime::from_timestamp(now.unix_timestamp(), now.nanosecond())
-                    .expect("a time")
-            }
-        }
-        let clock = Paused(kit.clock());
         let advance = |secs: u64| {
             tokio::runtime::Handle::current()
                 .block_on(tokio::time::advance(std::time::Duration::from_secs(secs)))
@@ -120,7 +122,7 @@ fn an_idle_pass_reads_no_branchs_view() {
         &[
             (
                 ".config/sluice.toml",
-                "[branches.\"bolt/*\"]\nrequired = [\"#gate\"]\ntrust = [\"open\", \"sandbox\", \"container\"]\n",
+                "[branches.\"bolt/*\"]\nrequire = [\"#gate\"]\ntrust = [\"open\", \"sandbox\", \"container\"]\n",
             ),
             ("lib/a.py", "a"),
         ],
@@ -182,7 +184,7 @@ fn a_branch_whose_records_cannot_be_read_is_refused_alone() {
     const REFUSED: &str = "main";
     const OTHER: &str = "bolt/x";
     const REPOSITORY: &str = "/repositories/kit.git";
-    const POLICY: &str = "[branches.main]\nrequired = [\"#gate\"]\ntrust = [\"open\", \"sandbox\", \"container\"]\n\n[branches.\"bolt/*\"]\nrequired = [\"#gate\"]\ntrust = [\"open\", \"sandbox\", \"container\"]\n";
+    const POLICY: &str = "[branches.main]\nrequire = [\"#gate\"]\ntrust = [\"open\", \"sandbox\", \"container\"]\n\n[branches.\"bolt/*\"]\nrequire = [\"#gate\"]\ntrust = [\"open\", \"sandbox\", \"container\"]\n";
     let f = sluice_fakes::Fakes::new();
     for branch in [REFUSED, OTHER] {
         f.world.init(

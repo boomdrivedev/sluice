@@ -33,6 +33,7 @@ pub mod profiles;
 pub mod programs;
 pub mod progress;
 pub mod protect;
+pub mod refresh;
 pub mod retry;
 pub mod runs;
 #[cfg(test)]
@@ -428,7 +429,8 @@ pub enum Command {
         subject: Vec<String>,
         /// The drive the submission's work belongs to, as its caller names
         /// it: letters, digits, `-` and `_`. Its events go to that drive's
-        /// store; with none, to the host's own drive, `local`.
+        /// store; with none, to the host's own drive, `local`. `host` is no
+        /// drive: `sluice_host` is sluice's store of the host.
         #[arg(
             long,
             value_name = "ID",
@@ -528,7 +530,8 @@ pub enum Command {
     #[command(after_help = OUTCOMES_AFTER_HELP)]
     Outcomes {
         /// The drive whose store is read: letters, digits, `-` and `_`;
-        /// with none, the host's own drive, `local`.
+        /// with none, the host's own drive, `local`. `host` is no drive:
+        /// `sluice_host` is sluice's store of the host.
         #[arg(long, value_name = "ID")]
         drive: Option<String>,
         /// The position an earlier read gave, one whole number of the
@@ -613,6 +616,40 @@ pub enum Command {
         /// its `folder`.
         #[arg(long, requires = "watch")]
         stdin: bool,
+    },
+    /// Bring this host's copy of the repository's remotes up, or read a
+    /// branch as its remote holds it now, through sluice host.
+    #[command(
+        long_about = "Bring this host's copy of the repository's remotes up, or read a branch \
+                      as its remote holds it now, through sluice host: in place of a git \
+                      fetch, which nothing else on the host runs.\n\n\
+                      sluice host is the one fetcher of each repository on the host. It \
+                      fetches within its floor: a refresh within 10 seconds of a fetch gets \
+                      that fetch's answer, and after a refusal it fetches nothing until the \
+                      wait ends, answering with the copy, its age and the remote's words.\n\n\
+                      With a branch, it asks the remote the branch's policy names, or the one \
+                      --remote names, and prints the branch's revision there; a branch the \
+                      policy keeps in this host's own refs is read there, with nothing \
+                      fetched. With none, it asks each remote, or the one --remote names, and \
+                      prints each one's copy as the overview gives it.",
+        after_help = "Examples:\n  $ sluice refresh\n  $ sluice refresh main --json\n  \
+                      $ sluice refresh bolt/x --remote origin\n\n\
+                      Exit codes:\n  0    each remote asked answered, and the branch is there\n  \
+                      1    the remote has no such branch\n  2    the repository has no such remote\n  \
+                      3    a remote's refusal stands, its words on stderr, or sluice itself failed\n  \
+                      64   a command line sluice cannot read"
+    )]
+    Refresh {
+        /// The branch to read as its remote holds it now; with none, each
+        /// remote's copy.
+        branch: Option<String>,
+        /// The remote to ask, one of the repository's; with a branch, the
+        /// branch is read there whatever its policy names.
+        #[arg(long, value_name = "NAME")]
+        remote: Option<String>,
+        /// One JSON document on stdout, whatever the exit.
+        #[arg(long)]
+        json: bool,
     },
     /// Change a queued submission's order, until it is under test.
     #[command(
@@ -713,7 +750,8 @@ pub enum Command {
         revision: String,
         /// The drive the preview belongs to, as its caller names it:
         /// letters, digits, `-` and `_`. Its events go to that drive's
-        /// store; with none, to the host's own drive, `local`.
+        /// store; with none, to the host's own drive, `local`. `host` is no
+        /// drive: `sluice_host` is sluice's store of the host.
         #[arg(long, value_name = "ID", value_parser = drive_id)]
         drive: Option<String>,
         /// Return once its command has ended, exiting 1 if it failed.
@@ -1875,6 +1913,7 @@ impl Cli {
                 Command::Run { .. } => "run",
                 Command::Status { .. } => "status",
                 Command::Overview { .. } => "overview",
+                Command::Refresh { .. } => "refresh",
                 Command::Amend { .. } => "amend",
                 Command::Withdraw { .. } => "withdraw",
                 Command::Exec { .. } => "exec",
@@ -1929,6 +1968,7 @@ impl Cli {
                 | Command::Confirm { json, .. }
                 | Command::Status { json, .. }
                 | Command::Overview { json, .. }
+                | Command::Refresh { json, .. }
                 | Command::Exec { json, .. }
                 | Command::Equip { json, .. }
                 | Command::Preview { json, .. }
@@ -2543,6 +2583,7 @@ fn dispatch(
                     if sub.state == State::Failed {
                         write_logs(&sub, &mut logs)?;
                     }
+                    let quarantine = quarantine_lines(&s, &sub);
                     write_status(
                         &status,
                         pusher.as_ref(),
@@ -2553,6 +2594,9 @@ fn dispatch(
                         out,
                     )?;
                     out.write_all(&logs)?;
+                    for line in quarantine {
+                        writeln!(out, "{line}")?;
+                    }
                     for w in ways {
                         writeln!(out, "{w}")?;
                     }
@@ -3058,16 +3102,32 @@ fn dispatch(
         // The guard binds no repository: it asks `sluice host`
         // (`the-guards-judgment-runs-in-sluice-host`).
         Command::Guard => anyhow::bail!("sluice guard binds no repository"),
+        // A refresh binds no repository: sluice host, the one fetcher of
+        // each repository on the host, makes it
+        // (`sluice-host-alone-fetches-and-only-when-an-act-asks@8b34f363a28c`).
+        Command::Refresh { .. } => anyhow::bail!("sluice refresh binds no repository"),
     }
 }
 
-/// A submit's or a preview's `--drive`, held to a drive's form as weir's
-/// store holds it, so sluice and the store agree on it; refused with weir's
-/// words, which name the drive, before anything is read.
+/// A submit's, a preview's or an outcomes' `--drive`, held to a drive's
+/// form as weir's store holds it, so sluice and the store agree on it;
+/// refused with weir's words, which name the drive, before anything is
+/// read. After weir's form, it refuses `host` in weir's words too, naming
+/// `sluice_host`, since that is sluice's store of the host and each store
+/// id names one object
+/// (`a-store-of-a-drive-is-named-by-its-store-and-its-drive@6595f01b25ab`).
 fn drive_id(drive: &str) -> std::result::Result<String, String> {
-    weir_resident::store::DriveId::new(drive)
-        .map(|id| id.as_str().to_owned())
-        .map_err(|refused| refused.to_string())
+    let id = weir_resident::store::DriveId::new(drive).map_err(|refused| refused.to_string())?;
+    if id.as_str() == sluice_store::drive::HOST {
+        return Err(format!(
+            "the drive `{}` is not a drive's id: `{}_{}` is sluice's store of the host, \
+             which belongs to no drive",
+            sluice_store::drive::HOST,
+            sluice_store::drive::STORE,
+            sluice_store::drive::HOST,
+        ));
+    }
+    Ok(id.as_str().to_owned())
 }
 
 /// `sluice submit`, as `sluice host` makes it: the submission written, its
@@ -4902,13 +4962,54 @@ fn document(
 /// decides nothing, so a read that fails adds nothing, and says so.
 fn with_checks(s: &Sluice<'_>, sub: &Submission, doc: &mut serde_json::Value) {
     match s.verdict_of(&sub.branch, sub.id) {
-        Ok(Some(v)) if !v.rows.is_empty() => doc["checks"] = serde_json::json!(v.rows),
-        Ok(_) => {}
+        Ok(Some(v)) => {
+            if !v.rows.is_empty() {
+                doc["checks"] = serde_json::json!(v.rows);
+            }
+            // Each check's `quarantined` is on its row; why the list could
+            // not be read is the report's.
+            if let Some(why) = &v.quarantine_unread {
+                doc["quarantine_unread"] = serde_json::json!(why);
+            }
+        }
+        Ok(None) => {}
         Err(e) => telemetry::warn(&format!(
             "sluice: warning: could not read #{}'s checks: {e:#}",
             sub.id
         )),
     }
+}
+
+/// What `sub`'s report says of the list of quarantined tests, read from the
+/// records alone: each check the gate passed over failures of its
+/// quarantined tests, with those tests, and why the list could not be read,
+/// where it could not and a check failed. It decides nothing, so a report
+/// that cannot be read says nothing of it.
+fn quarantine_said(
+    s: &Sluice<'_>,
+    sub: &Submission,
+) -> (Vec<(String, Vec<String>)>, Option<String>) {
+    let Ok(Some(v)) = s.verdict_of(&sub.branch, sub.id) else {
+        return (Vec::new(), None);
+    };
+    let mut passed_over: Vec<(String, Vec<String>)> = Vec::new();
+    for row in v.rows.iter().filter(|r| !r.quarantined.is_empty()) {
+        if !passed_over.iter().any(|(task, _)| *task == row.task) {
+            passed_over.push((row.task.clone(), row.quarantined.clone()));
+        }
+    }
+    (passed_over, v.quarantine_unread)
+}
+
+/// The lines [`quarantine_said`] gives, as `sluice wait` and `sluice status
+/// <n>` say them.
+fn quarantine_lines(s: &Sluice<'_>, sub: &Submission) -> Vec<String> {
+    let (passed_over, unread) = quarantine_said(s, sub);
+    passed_over
+        .iter()
+        .map(|(task, tests)| words::quarantined_check(task, tests))
+        .chain(unread.iter().map(|why| words::quarantine_unread(why)))
+        .collect()
 }
 
 /// `doc`, `sub`'s record, with what its combination under test waits for
@@ -5098,7 +5199,7 @@ fn carried(
     // A head that is this one's, or holds it.
     let carries =
         |head: &Rev| *head == sub.head || branch.contains(head, &sub.head).unwrap_or(false);
-    let landed = branch.read(&sub.branch).and_then(|tip| match tip {
+    let landed = branch.fetch(&sub.branch).and_then(|tip| match tip {
         Some(tip) => branch.landed_by(&tip, &sub.head),
         None => Ok(None),
     });
@@ -5377,6 +5478,18 @@ fn report(
         if let Some(delivery) = delivery {
             doc["delivery"] = delivery;
         }
+        // Each check passed over its quarantined tests, and why the list
+        // could not be read, where there are.
+        let (passed_over, unread) = quarantine_said(s, sub);
+        if !passed_over.is_empty() {
+            doc["quarantined"] = serde_json::json!(passed_over
+                .iter()
+                .map(|(task, tests)| serde_json::json!({"task": task, "tests": tests}))
+                .collect::<Vec<_>>());
+        }
+        if let Some(why) = unread {
+            doc["quarantine_unread"] = serde_json::json!(why);
+        }
         writeln!(out, "{}", crate::json::pretty(&doc)?)?;
         return Ok(exit_for(sub));
     }
@@ -5418,7 +5531,12 @@ fn report(
                 }
                 // Nothing was run, so nothing passed.
                 Some(Beside::Landed) => writeln!(out, "{}", words::landed_beside(&to))?,
-                _ => writeln!(out, "passed · landed as {}", to.short())?,
+                _ => {
+                    for line in quarantine_lines(s, sub) {
+                        writeln!(out, "{line}")?;
+                    }
+                    writeln!(out, "passed · landed as {}", to.short())?
+                }
             }
         }
         State::Failed => {
@@ -5441,6 +5559,11 @@ fn report(
             if !ran.is_empty() {
                 let named: Vec<String> = ran.iter().map(|f| failed_name(f)).collect();
                 writeln!(out, "failed: {}", named.join(", "))?;
+            }
+            // A check passed over its quarantined tests beside the fail, and
+            // a list not read, so each failure counted.
+            for line in quarantine_lines(s, sub) {
+                writeln!(out, "{line}")?;
             }
             // A check whose key the combination's tree does not bear out,
             // and why (`a-key-the-tree-does-not-bear-out-holds-the-branch`).
@@ -5698,7 +5821,7 @@ fn own_end(s: &Sluice<'_>, own: Submission, by: Option<&CarriedBy>) -> Result<Su
         return Ok(own);
     }
     let branch = s.seams().branch;
-    let to = match branch.read(&own.branch)? {
+    let to = match branch.fetch(&own.branch)? {
         Some(tip) => branch.landed_by(&tip, &own.head)?,
         None => None,
     };
@@ -7855,6 +7978,22 @@ fn write_status(
     for failure in &status.start_failures {
         writeln!(out, "{}", words::start_failed(&status.branch, failure))?;
     }
+    // A manual branch's waits for an approval, and approvals it could not
+    // read (design.md D6).
+    if let Some(why) = &status.approvals_unread {
+        writeln!(out, "{}", words::approvals_unread(why))?;
+    }
+    for wait in &status.awaiting_approval {
+        writeln!(out, "{}", words::awaiting_approval(wait))?;
+    }
+    // The repository's list of quarantined tests, where the branch's policy
+    // has a `[quarantine]` table: each test on it, each that waits for an
+    // approval, and a list with no gate or not read.
+    if let Some(q) = &status.quarantine {
+        for line in quarantine_status_lines(q) {
+            writeln!(out, "{line}")?;
+        }
+    }
     // The landing the forge refused, held.
     if let Some((ids, refused)) = &status.landing_refused {
         writeln!(
@@ -8080,7 +8219,52 @@ fn status_json(
     if let Some(refused) = &status.intake_refused {
         json["intake_refused"] = serde_json::json!(refused);
     }
+    // A manual branch's waits for an approval, and the words of a read of
+    // its approvals that failed; an auto branch's status says nothing of
+    // approvals (design.md D6).
+    if !status.awaiting_approval.is_empty() {
+        json["awaiting_approval"] = serde_json::json!(status.awaiting_approval);
+    }
+    if let Some(why) = &status.approvals_unread {
+        json["approvals_unread"] = serde_json::json!(why);
+    }
+    // The repository's list, where the branch's policy has a table.
+    if let Some(q) = &status.quarantine {
+        json["quarantine"] = serde_json::json!(q);
+    }
+    // The base the branch follows, where it follows one
+    // (`sluice-takes-each-landing-into-each-branch-that-follows-its-base@19c074ecf19a`).
+    if let Some(base) = &status.follows {
+        json["follows"] = serde_json::json!(base);
+    }
     Ok(json)
+}
+
+/// What `sluice status` says of the repository's list: each test on it,
+/// `quarantine: <task> <test> <state>`, each that waits for an approval of
+/// its quarantine, and a list with no gate, or one not read.
+fn quarantine_status_lines(q: &sluice_core::ops::QuarantineView) -> Vec<String> {
+    use sluice_seams::QuarantineState as S;
+    if let Some(why) = &q.unread {
+        return vec![words::quarantine_unread(why)];
+    }
+    let mut lines: Vec<String> = q
+        .tests
+        .iter()
+        .map(|t| {
+            let state = match t.state {
+                S::Flaky => "found flaky",
+                S::Quarantined => "quarantined",
+                S::Released => "released",
+            };
+            format!("quarantine: {} {} {state}", t.task, t.test)
+        })
+        .collect();
+    lines.extend(q.waits.iter().map(words::quarantine_wait));
+    if !q.gate {
+        lines.push(words::quarantine_has_no_gate(q.default_branch.as_deref()));
+    }
+    lines
 }
 
 /// The names of a combination's checkout begin so: `sluice/try/<branch>/<n>`.
@@ -8295,6 +8479,9 @@ fn write_worktrees(places: &[SessionPlace], out: &mut dyn Write) -> Result<()> {
             p.branch,
             ports.join(" "),
         );
+        if let Some(conflict) = p.base_check.as_ref().and_then(base_check_text) {
+            line = format!("{}  {conflict}", line.trim_end());
+        }
         if p.gone {
             line = format!(
                 "{}  (removed: the next run or round runs its stored release once and frees it)",
@@ -8389,7 +8576,8 @@ fn last_result_text(r: &sluice_seams::LastResult) -> String {
 }
 
 /// One worktree sluice holds, as `sluice status --json` lists it; its
-/// `last_result` only once a run has ended there.
+/// `last_result` only once a run has ended there, and its `base_check`
+/// only once the early check found one.
 fn worktree_json(p: &SessionPlace) -> serde_json::Value {
     let mut v = serde_json::json!({
         "worktree": p.worktree,
@@ -8404,12 +8592,213 @@ fn worktree_json(p: &SessionPlace) -> serde_json::Value {
     if let Some(f) = &p.release_failed {
         v["release_failed"] = serde_json::json!(f);
     }
+    if let Some(c) = &p.base_check {
+        v["base_check"] = serde_json::json!(c);
+    }
     v
+}
+
+/// What `sluice status` says on a worktree's line where the early check
+/// found its head no longer merges with its branch: `no longer merges
+/// with main at 1a2b3c4: src/lib.rs, by 5d6e7f8, 9a0b1c2 and 2 more`, the
+/// commits that contest the files in short form and the count of those it
+/// does not name; nothing where it merges, or was not checked.
+fn base_check_text(c: &sluice_seams::BaseCheck) -> Option<String> {
+    (!c.merges).then(|| {
+        let mut text = format!(
+            "no longer merges with {} at {}: {}",
+            c.branch,
+            c.onto.short(),
+            c.paths.join(", ")
+        );
+        if !c.commits.is_empty() {
+            let short: Vec<&str> = c.commits.iter().map(|k| k.revision.short()).collect();
+            text.push_str(&format!(", by {}", short.join(", ")));
+        }
+        if c.more_commits > 0 {
+            text.push_str(&format!(" and {} more", c.more_commits));
+        }
+        text
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A worktree `name` at a head with work, held by `sluice exec main`,
+    /// whose last run passed and whose early check found that it no
+    /// longer merges with `main` at `onto`, contesting `src/lib.rs` by
+    /// `onto`'s own commit: the fakes, and the finding.
+    fn checked_worktree(name: &str) -> (sluice_fakes::Fakes, sluice_seams::BaseCheck) {
+        use sluice_seams::Checkout as _;
+        let f = sluice_fakes::Fakes::new();
+        let tip = f.world.init("main", &[("src/lib.rs", "1\n")]);
+        let head = f.world.work(&tip, &[("src/lib.rs", Some("2\n"))]);
+        let onto = f.world.work(&tip, &[("src/lib.rs", Some("3\n"))]);
+        f.world.session(name, "agent", &head);
+        let place = format!("session/{name}");
+        f.checkout
+            .adopt(name, "main", &Default::default(), "2026-12-12T09:00:00Z")
+            .unwrap();
+        f.checkout
+            .ran(
+                &place,
+                &sluice_seams::LastResult {
+                    at: "2026-12-12T09:01:00Z".into(),
+                    head: head.clone(),
+                    kind: sluice_seams::SessionRunKind::Checks,
+                    outcome: sluice_seams::RunOutcome::Pass,
+                    recorded: true,
+                    tasks: Vec::new(),
+                    reused: None,
+                },
+            )
+            .unwrap();
+        let contesting = sluice_seams::ContestingCommit {
+            subject: f.world.message(&onto),
+            revision: onto.clone(),
+        };
+        let check = sluice_seams::BaseCheck {
+            at: "2026-12-12T09:05:00Z".into(),
+            branch: "main".into(),
+            onto,
+            head,
+            merges: false,
+            paths: vec!["src/lib.rs".into()],
+            commits: vec![contesting],
+            more_commits: 0,
+        };
+        f.checkout.checked(&place, Some(&check)).unwrap();
+        (f, check)
+    }
+
+    /// conflict-check's "The overview and status agree": the worktrees
+    /// `sluice status --json` and `sluice overview --json` list, read from
+    /// the repository's places, carry the same `base_check` beside
+    /// `last_result`, `last_run`, `ports` and `removed`; a worktree never
+    /// checked carries none.
+    #[test]
+    fn the_listings_carry_the_base_check() {
+        let (f, check) = checked_worktree("unit/a");
+        f.world.session("unit/b", "agent", &check.onto);
+        sluice_seams::Checkout::adopt(&f.checkout, "unit/b", "main", &Default::default(), "t")
+            .unwrap();
+        let s = sluice_core::Sluice::new(f.seams(), &f.clock);
+        let listed = sessions_json(&s.session_places().unwrap(), &s.held().unwrap());
+        let a = listed
+            .iter()
+            .find(|w| w["worktree"] == "unit/a")
+            .expect("unit/a");
+        assert_eq!(a["base_check"], serde_json::json!(check), "{a}");
+        assert_eq!(a["base_check"]["merges"], false);
+        assert_eq!(a["base_check"]["paths"], serde_json::json!(["src/lib.rs"]));
+        assert_eq!(a["base_check"]["onto"], check.onto.0);
+        let commits = serde_json::json!([{
+            "revision": check.onto.0,
+            "subject": check.commits[0].subject,
+        }]);
+        assert_eq!(a["base_check"]["commits"], commits, "{a}");
+        assert!(a["base_check"].get("more_commits").is_none(), "{a}");
+        assert_eq!(a["last_result"]["outcome"], "pass", "{a}");
+        assert!(a["last_run"].is_string() && a["ports"].is_object(), "{a}");
+        assert_eq!(a["removed"], false, "{a}");
+        let b = listed
+            .iter()
+            .find(|w| w["worktree"] == "unit/b")
+            .expect("unit/b");
+        assert!(b.get("base_check").is_none(), "{b}");
+        let merged = sluice_seams::BaseCheck {
+            merges: true,
+            paths: Vec::new(),
+            commits: Vec::new(),
+            ..check
+        };
+        let shown = serde_json::json!(merged);
+        assert!(shown.get("paths").is_none(), "{shown}");
+        assert!(shown.get("commits").is_none(), "{shown}");
+    }
+
+    /// conflict-check's "The text line": `sluice status` says on the
+    /// worktree's line that it no longer merges with `main` at `onto`'s
+    /// short form, naming `src/lib.rs` and the commit that contests it in
+    /// short form; a worktree whose head merges says nothing of it.
+    #[test]
+    fn a_worktree_line_says_it_no_longer_merges() {
+        let (f, check) = checked_worktree("unit/a");
+        let s = sluice_core::Sluice::new(f.seams(), &f.clock);
+        let mut out = Vec::new();
+        write_worktrees(&s.session_places().unwrap(), &mut out).unwrap();
+        let out = String::from_utf8(out).unwrap();
+        let line = out
+            .lines()
+            .find(|l| l.contains("unit/a"))
+            .expect("unit/a's line");
+        assert!(
+            line.contains(&format!(
+                "no longer merges with main at {}: src/lib.rs, by {}",
+                check.onto.short(),
+                check.commits[0].revision.short()
+            )),
+            "{out}"
+        );
+        assert!(!line.contains("more"), "{out}");
+        sluice_seams::Checkout::checked(
+            &f.checkout,
+            "session/unit/a",
+            Some(&sluice_seams::BaseCheck {
+                merges: true,
+                paths: Vec::new(),
+                commits: Vec::new(),
+                ..check
+            }),
+        )
+        .unwrap();
+        let mut out = Vec::new();
+        write_worktrees(&s.session_places().unwrap(), &mut out).unwrap();
+        let out = String::from_utf8(out).unwrap();
+        assert!(!out.contains("no longer merges"), "{out}");
+    }
+
+    /// conflict-check's "More commits than the finding lists": a finding
+    /// of ten commits and `more_commits` 2 shows the ten short forms on the
+    /// worktree's line, newest first, and that 2 more contest the files.
+    #[test]
+    fn a_worktree_line_counts_the_commits_it_does_not_name() {
+        let (f, check) = checked_worktree("unit/a");
+        let commits: Vec<sluice_seams::ContestingCommit> = (0..10)
+            .map(|n| sluice_seams::ContestingCommit {
+                revision: sluice_seams::Rev::new(format!("{n:x}{}", "0".repeat(39))),
+                subject: format!("change {n}"),
+            })
+            .collect();
+        let shorts: Vec<String> = commits
+            .iter()
+            .map(|c| c.revision.short().to_string())
+            .collect();
+        sluice_seams::Checkout::checked(
+            &f.checkout,
+            "session/unit/a",
+            Some(&sluice_seams::BaseCheck {
+                commits,
+                more_commits: 2,
+                ..check
+            }),
+        )
+        .unwrap();
+        let s = sluice_core::Sluice::new(f.seams(), &f.clock);
+        let mut out = Vec::new();
+        write_worktrees(&s.session_places().unwrap(), &mut out).unwrap();
+        let out = String::from_utf8(out).unwrap();
+        let line = out
+            .lines()
+            .find(|l| l.contains("unit/a"))
+            .expect("unit/a's line");
+        assert!(
+            line.contains(&format!("src/lib.rs, by {} and 2 more", shorts.join(", "))),
+            "{out}"
+        );
+    }
 
     /// `--version` names the revision the binary was built from and the
     /// build that made it, and no version

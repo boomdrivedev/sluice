@@ -137,6 +137,16 @@ pub struct Finished {
     /// (`a-replay-counts-only-through-a-trusted-pass-for-its-key`). Empty
     /// for a command.
     pub unproven: Vec<UnprovenKey>,
+    /// The checks the run's fails passed over, each failed with quarantined
+    /// tests alone, read as the gate reads them, with those tests: told as
+    /// passed, their results recorded as they failed
+    /// (`a-quarantined-test-runs-and-reports-and-fails-no-required-check@658bf90823a0`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub quarantined: Vec<crate::verdict::QuarantinedCheck>,
+    /// Why the list of quarantined tests could not be read, where it could
+    /// not and the run failed: each failure counted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quarantine_unread: Option<String>,
 }
 
 /// A session's place freed because its worktree no longer exists, as the
@@ -154,6 +164,21 @@ pub struct Abandoned {
     pub error: Option<String>,
 }
 
+/// A trusted signer this host signs as that may not claim this host's
+/// system, so the branch's gate would count none of a session run's passes
+/// ([`Sluice::session_uncounted`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Uncounted {
+    /// The signer this host signs as.
+    pub signer: String,
+    /// The systems the branch's policy lets it claim; empty for
+    /// `systems = []`.
+    pub systems: Vec<String>,
+    /// This host's system, by the policy's name; `None` where the policy
+    /// names none for it.
+    pub home: Option<String>,
+}
+
 /// Why a session run cannot be held to a branch.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SessionRefusal {
@@ -165,9 +190,13 @@ pub enum SessionRefusal {
 impl Sluice<'_> {
     /// The branch's revision, and the policy and gate read from it, never
     /// from the session's place
-    /// (`a-branchs-gate-is-read-from-its-current-revision`).
+    /// (`a-branchs-gate-is-read-from-its-current-revision@69972742d595`):
+    /// a branch on a remote as this host last fetched it, with nothing
+    /// fetched, since a session's run is a read
+    /// (`sluice-host-alone-fetches-and-only-when-an-act-asks@34b95f7bcec1`,
+    /// item 2).
     pub fn session_plan(&self, branch: &str) -> Result<Result<SessionPlan, SessionRefusal>> {
-        let Some(base) = self.seams.branch.read(branch)? else {
+        let Some(base) = self.seams.branch.held(branch)? else {
             return Ok(Err(SessionRefusal::NoBranch));
         };
         self.session_plan_at(branch, base)
@@ -197,10 +226,14 @@ impl Sluice<'_> {
     }
 
     /// What the session's head would meet were it submitted now, on the
-    /// branch's revision the plan read. A session's run is told it before
-    /// it runs; it refuses nothing and is never recorded or read as a
-    /// verdict (`a-forecast-forms-what-a-submit-would-and-changes-nothing`).
-    /// `None` for a place on no branch, which cannot submit.
+    /// branch's revision the plan read, from the submissions and
+    /// combinations as this host last fetched them, with nothing fetched
+    /// (`sluice-host-alone-fetches-and-only-when-an-act-asks@34b95f7bcec1`,
+    /// item 2): where this host lacks one, it is [`crate::Unheld::Work`].
+    /// A session's run is told it before it runs; it refuses nothing and is
+    /// never recorded or read as a verdict
+    /// (`a-forecast-forms-what-a-submit-would-and-changes-nothing`). `None`
+    /// for a place on no branch, which cannot submit.
     pub fn session_forecast(
         &self,
         plan: &SessionPlan,
@@ -215,6 +248,7 @@ impl Sluice<'_> {
             &plan.branch,
             plan.base.clone(),
             &[],
+            false,
         )?))
     }
 
@@ -235,6 +269,42 @@ impl Sluice<'_> {
             ..Limits::default()
         };
         self.seams.tests.unmet(&engine)
+    }
+
+    /// Why the branch's gate would count none of a session run's passes for
+    /// this host's system, looked at before a session run of the branch's
+    /// checks, which it refuses where it gives one
+    /// (`a-host-where-agents-run-checks-signs-for-its-own-system@17a997c1608a`):
+    /// on a branch whose records are on its remote, this host signs as a
+    /// signer the branch trusts, and that signer may not claim the system
+    /// [`Sluice::record_session`] would write on each result, read as the
+    /// gate reads it ([`Rules::may_claim`]). `None` where those passes
+    /// would count.
+    ///
+    /// A signer the branch does not trust is never looked at: its passes
+    /// count for nothing on every system, and that is often meant, a host
+    /// whose agents' passes land work on other branches alone. A host with
+    /// no signer, or a branch whose records are this host's own, has no
+    /// signer's systems to read.
+    pub fn session_uncounted(&self, plan: &SessionPlan) -> Result<Option<Uncounted>> {
+        if !plan.rules.signed {
+            return Ok(None);
+        }
+        let Some(signer) = self.peer.signer.as_deref() else {
+            return Ok(None);
+        };
+        let Some((_, systems)) = plan.rules.claims.get(signer) else {
+            return Ok(None);
+        };
+        let home = self.home_system(&plan.base)?;
+        if plan.rules.may_claim(signer, home.as_deref()) {
+            return Ok(None);
+        }
+        Ok(Some(Uncounted {
+            signer: signer.to_string(),
+            systems: systems.clone().unwrap_or_default(),
+            home,
+        }))
     }
 
     /// Where the session's head left the branch, the merge base of its
@@ -276,7 +346,7 @@ impl Sluice<'_> {
         let mut tests = plan.policy.tests.clone();
         let (required, since, beyond) = match work {
             SessionWork::Checks { since, beyond } => {
-                (plan.rules.required.clone(), since.clone(), beyond.clone())
+                (plan.rules.require.clone(), since.clone(), beyond.clone())
             }
             SessionWork::Command(_) => {
                 // A not-run exit says a check could not run here; a
@@ -385,6 +455,19 @@ impl Sluice<'_> {
             true => (report.clone(), Vec::new()),
             false => self.read_replays(plan, report.clone())?,
         };
+        // The list, read as the round reads it, so `sluice exec` and the
+        // gate agree; a command's exit is its own.
+        let (report, mut quarantined, mut quarantine_unread) = match command {
+            true => (report.clone(), Vec::new(), None),
+            false => self.read_quarantine(plan, report.clone()),
+        };
+        let report = &report;
+        if let Some(f) = first {
+            let mut all = f.quarantined.clone();
+            all.extend(quarantined);
+            quarantined = all;
+            quarantine_unread = quarantine_unread.or_else(|| f.quarantine_unread.clone());
+        }
         let (report, recorded) = &match first {
             None => (report.clone(), recorded),
             Some(f) => (
@@ -430,7 +513,52 @@ impl Sluice<'_> {
             report: report.clone(),
             unkept,
             unproven: unproven.clone(),
+            quarantined,
+            quarantine_unread,
         })
+    }
+
+    /// A session run's own fails read against the repository's list as the
+    /// round reads a combination's, on a branch whose policy has a
+    /// `[quarantine]` table: a ran fail whose report names a failed test at
+    /// least, each quarantined for its task, is told as a pass, and named
+    /// with those tests; every other fail stands. Where the list cannot be
+    /// read and the run failed, each failure counts, and why is given.
+    /// Nothing of it is recorded: the run's results were recorded as they
+    /// ended.
+    fn read_quarantine(
+        &self,
+        plan: &SessionPlan,
+        mut report: RunReport,
+    ) -> (
+        RunReport,
+        Vec<crate::verdict::QuarantinedCheck>,
+        Option<String>,
+    ) {
+        let list = self.quarantine_list(&plan.rules);
+        let mut quarantined = Vec::new();
+        for t in report
+            .tasks
+            .iter_mut()
+            .chain(report.dependencies.iter_mut())
+        {
+            if t.outcome != Outcome::Fail || !matches!(t.source, Source::Ran { .. }) {
+                continue;
+            }
+            let tests = t.tests.as_ref().map(crate::records::RecordedTests::of);
+            if let Some(by) = list.excuses(&t.task, tests.as_ref()) {
+                t.outcome = Outcome::Pass;
+                quarantined.push(crate::verdict::QuarantinedCheck {
+                    task: t.task.clone(),
+                    tests: by,
+                });
+            }
+        }
+        let unread = match list {
+            crate::verdict::List::Unread(why) if report.failed() => Some(why),
+            _ => None,
+        };
+        (report, quarantined, unread)
     }
 
     /// A worktree's replays read as a combination's, through
@@ -469,6 +597,7 @@ impl Sluice<'_> {
             home.as_deref(),
             None,
             &[],
+            &crate::verdict::List::Off,
         );
         for t in report
             .tasks
@@ -591,6 +720,12 @@ impl Sluice<'_> {
                 ask.key(&t.task, &t.hash)
             });
         let have = self.results_for(&plan.branch, &ask)?;
+        // The system this host is under the plan's policy, read as the
+        // gate's own run reads it, so a pass recorded here proves the
+        // gate's replay of its key on this host
+        // (`a-replay-counts-only-through-a-trusted-pass-for-its-key`); none
+        // where the policy names no system for it.
+        let system = self.home_system(&plan.base)?;
         let mut bytes = Vec::new();
         let mut n = 0;
         for t in report.tasks.iter().chain(&report.dependencies) {
@@ -604,8 +739,7 @@ impl Sluice<'_> {
                 &plan.branch,
                 head,
                 Some(worktree),
-                // The host's own system: a line naming none is read as it.
-                None,
+                system.as_deref(),
             );
             if !have.iter().any(|x| x.same_as(&r)) {
                 bytes.extend(crate::records::to_line(&r));
@@ -701,13 +835,16 @@ impl Sluice<'_> {
     }
 
     /// What a session's place on `branch` is released under, read from the
-    /// branch's current revision; an error when the branch cannot be read.
-    /// A branch whose revision names no policy names no release command.
+    /// branch's current revision, a branch on a remote as this host last
+    /// fetched it, with nothing fetched: a release is no act that fetches
+    /// (`sluice-host-alone-fetches-and-only-when-an-act-asks@34b95f7bcec1`).
+    /// An error when the branch cannot be read. A branch whose revision
+    /// names no policy names no release command.
     pub fn release_policy(&self, branch: &str) -> Result<ReleasePolicy> {
         let rev = self
             .seams
             .branch
-            .read(branch)?
+            .held(branch)?
             .ok_or_else(|| anyhow!("no branch {branch}"))?;
         Ok(match self.policy_at(&rev)? {
             Some(p) => ReleasePolicy {
@@ -917,6 +1054,8 @@ mod tests {
             driver: &f.driver,
             state: &f.state,
             deliveries: &f.deliveries,
+            approvals: &f.approvals,
+            quarantine: &sluice_seams::NoQuarantine,
         };
         let freed = Sluice::new(seams, &Noon).release_abandoned().unwrap();
         let freed: Vec<_> = freed
@@ -939,7 +1078,7 @@ mod tests {
     fn a_round_that_releases_apart_leaves_a_gone_place_to_the_release() {
         let f = Fakes::new();
         let policy = "[tests]\nrunner = \"fake\"\n\n[branches.main]\n\
-                      required = [\"#gate\"]\ntimeout = \"20m\"\n";
+                      require = [\"#gate\"]\ntimeout = \"20m\"\n";
         let rev = f.world.init("main", &[(POLICY_PATH, policy), ("lib", "1")]);
         f.world.session("/w/a", "agent-a", &rev);
         f.checkout
@@ -953,6 +1092,8 @@ mod tests {
             driver: &f.driver,
             state: &f.state,
             deliveries: &f.deliveries,
+            approvals: &f.approvals,
+            quarantine: &sluice_seams::NoQuarantine,
         };
         let s = Sluice::new(seams, &Noon).releasing_apart();
         let round = s.round("main").unwrap();
@@ -987,6 +1128,83 @@ mod tests {
             .unwrap()
     }
 
+    /// `a-quarantined-test-runs-and-reports-and-fails-no-required-check@658bf90823a0`:
+    /// a session's run whose `a:test` fails with a quarantined test its only
+    /// failed test reads as the gate does: the check is told passed, naming
+    /// that test, and the run passed; its result is recorded as it failed.
+    /// With the list unread, the run fails, saying why.
+    #[test]
+    fn a_sessions_run_reads_the_list_as_the_gate_does() {
+        const REFUND: &str = "app::cli::a_refund_is_refused";
+        let f = Fakes::new();
+        let policy = "[tests]\nrunner = \"fake\"\n\n[branches.\"bolt/*\"]\n\
+                      require = [\"#gate\"]\ntimeout = \"20m\"\n\n[quarantine]\n";
+        let base = f
+            .world
+            .init("bolt/x", &[(POLICY_PATH, policy), ("a/lib", "1")]);
+        f.world.task("a:test", "a/");
+        let head = f.world.work(&base, &[("a/lib", Some("2"))]);
+        f.world.session("/w/a", "agent-a", &head);
+        f.quarantine.set(vec![sluice_seams::QuarantineRow {
+            task: "a:test".into(),
+            test: REFUND.into(),
+            state: sluice_seams::QuarantineState::Quarantined,
+            branch: "bolt/x".into(),
+            combination: "c0".into(),
+            found_at: "2026-10-27T09:00:00Z".into(),
+            quarantined_at: Some("2026-10-27T09:00:00Z".into()),
+            approvers: Vec::new(),
+            passes: 0,
+            released_at: None,
+        }]);
+        let report = sluice_seams::TaskTests::Read {
+            failed: vec![REFUND.into()],
+            flaky: Vec::new(),
+            passed: vec!["app::cli::it_starts".into()],
+        };
+        f.world.tests_of("a:test", Some(report));
+        let seams = Seams {
+            checkout: &f.checkout,
+            tests: &f.tests,
+            branch: &f.branch,
+            driver: &f.driver,
+            state: &f.state,
+            deliveries: &f.deliveries,
+            approvals: &f.approvals,
+            quarantine: &f.quarantine,
+        };
+        let s = Sluice::new(seams, &Noon);
+        f.world.flaky("a:test", &[Outcome::Fail]);
+        let ran = run_checks(&s, "/w/a");
+        assert_eq!(ran.recorded, super::Recorded::Written(1));
+        assert_eq!(
+            ran.quarantined,
+            [crate::verdict::QuarantinedCheck {
+                task: "a:test".into(),
+                tests: vec![REFUND.into()],
+            }]
+        );
+        assert_eq!(ran.report.tasks[0].outcome, Outcome::Pass);
+        assert!(super::passed(&ran.report), "{:?}", ran.report);
+        assert_eq!(ran.quarantine_unread, None);
+        let recorded = s
+            .results_for("bolt/x", &sluice_seams::ResultAsk::every())
+            .unwrap();
+        assert_eq!(recorded[0].outcome, Outcome::Fail, "recorded as it failed");
+
+        f.quarantine.unread(Some("this process keeps no store"));
+        f.world.flaky("a:test", &[Outcome::Fail]);
+        let moved = f.world.work(&head, &[("a/lib", Some("3"))]);
+        f.world.session("/w/a", "agent-a", &moved);
+        let unread = run_checks(&s, "/w/a");
+        assert!(unread.quarantined.is_empty());
+        assert!(!super::passed(&unread.report));
+        assert_eq!(
+            unread.quarantine_unread.as_deref(),
+            Some("this process keeps no store")
+        );
+    }
+
     /// `a-replay-counts-only-through-a-trusted-pass-for-its-key`,
     /// `a-flaky-key-reads-as-the-policy-says-whatever-came-first`: a
     /// worktree's replay proven by a counted pass, of a key that holds a
@@ -998,7 +1216,7 @@ mod tests {
             let f = Fakes::new();
             let policy = format!(
                 "[tests]\nrunner = \"fake\"\n\n[branches.\"bolt/*\"]\n\
-                 required = [\"#gate\"]\nflaky = \"{flaky}\"\ntimeout = \"20m\"\n"
+                 require = [\"#gate\"]\nflaky = \"{flaky}\"\ntimeout = \"20m\"\n"
             );
             let base = f
                 .world
@@ -1013,6 +1231,8 @@ mod tests {
                 driver: &f.driver,
                 state: &f.state,
                 deliveries: &f.deliveries,
+                approvals: &f.approvals,
+                quarantine: &sluice_seams::NoQuarantine,
             };
             let s = Sluice::new(seams, &Noon);
             // A fail, then a pass, of one key, both recorded.
@@ -1032,5 +1252,121 @@ mod tests {
             assert!(replayed.unproven.is_empty(), "{flaky}: proven by its pass");
             assert_eq!(replayed.recorded, super::Recorded::Written(0), "{flaky}");
         }
+    }
+
+    /// The `[systems]` table naming both systems a host of these tests may
+    /// be.
+    const BOTH: &str = "[systems]\nlinux-x64 = { os = \"linux\", arch = \"x86_64\" }\n\
+                        macos-arm64 = { os = \"macos\", arch = \"aarch64\" }\n";
+
+    /// What [`Sluice::session_uncounted`] gives for `main` under `policy`,
+    /// on a host on `os`/`arch` signing as `signer`, `main` on its remote.
+    fn uncounted(
+        policy: &str,
+        (os, arch): (&str, &str),
+        signer: Option<&str>,
+    ) -> Option<super::Uncounted> {
+        let f = Fakes::new();
+        f.world.init("main", &[(POLICY_PATH, policy), ("lib", "1")]);
+        f.world.on_remote("main");
+        f.world.platform(os, arch);
+        let seams = Seams {
+            checkout: &f.checkout,
+            tests: &f.tests,
+            branch: &f.branch,
+            driver: &f.driver,
+            state: &f.state,
+            deliveries: &f.deliveries,
+            approvals: &f.approvals,
+            quarantine: &sluice_seams::NoQuarantine,
+        };
+        let s = Sluice::new(seams, &Noon).as_peer(crate::Peer {
+            signer: signer.map(str::to_string),
+            ..crate::Peer::default()
+        });
+        let plan = s.session_plan("main").unwrap().unwrap();
+        s.session_uncounted(&plan).unwrap()
+    }
+
+    /// `main`'s policy, on `origin` where `remote` says so, trusting
+    /// `trust`, with `[signers.<signer>]` naming `systems` where it is
+    /// `Some`, under the `[systems]` table `table`.
+    fn signed(
+        remote: bool,
+        trust: &str,
+        signer: &str,
+        systems: Option<&str>,
+        table: &str,
+    ) -> String {
+        let remote = if remote { "remote = \"origin\"\n" } else { "" };
+        let trust = if remote.is_empty() {
+            String::new()
+        } else {
+            format!("trust = [\"{trust}\"]\n")
+        };
+        let systems = systems.map_or(String::new(), |s| format!("systems = {s}\n"));
+        format!(
+            "[tests]\nrunner = \"fake\"\n\n[branches.main]\nrequire = [\"#gate\"]\n\
+             timeout = \"20m\"\n{trust}{remote}\n[signers.box]\nssh = \"box ssh-ed25519 AAAA\"\n\
+             \n[signers.{signer}]\nssh = \"{signer} ssh-ed25519 AAAA\"\n{systems}\n{table}"
+        )
+    }
+
+    /// `a-host-where-agents-run-checks-signs-for-its-own-system`: a session
+    /// run of the checks is refused only where the branch's records are on
+    /// its remote, it trusts the signer this host signs as, and that signer
+    /// may not claim this host's system, read as the gate reads it; a
+    /// signer naming systems may claim a run on a host the policy names no
+    /// system for.
+    #[test]
+    fn a_session_is_refused_only_where_a_trusted_signer_may_not_claim_the_hosts_system() {
+        let macos = ("macos", "aarch64");
+        let unnamed = ("linux", "aarch64");
+        let only_macos = "[systems]\nmacos-arm64 = { os = \"macos\", arch = \"aarch64\" }\n";
+        let refused = |systems: &[&str], home: Option<&str>| {
+            Some(super::Uncounted {
+                signer: "lead".into(),
+                systems: systems.iter().map(|s| s.to_string()).collect(),
+                home: home.map(str::to_string),
+            })
+        };
+        // Design decision 2's table, row by row: the signer's `systems`,
+        // the `[systems]` table, the host, and what is given.
+        let rows: [(Option<&str>, &str, (&str, &str), Option<super::Uncounted>); 7] = [
+            (None, BOTH, macos, None),
+            (None, BOTH, unnamed, None),
+            (Some("[]"), BOTH, macos, refused(&[], Some("macos-arm64"))),
+            (Some("[]"), BOTH, unnamed, refused(&[], None)),
+            (Some("[\"linux-x64\", \"macos-arm64\"]"), BOTH, macos, None),
+            (
+                Some("[\"linux-x64\"]"),
+                BOTH,
+                macos,
+                refused(&["linux-x64"], Some("macos-arm64")),
+            ),
+            (
+                Some("[\"macos-arm64\"]"),
+                only_macos,
+                ("linux", "x86_64"),
+                None,
+            ),
+        ];
+        for (systems, table, host, given) in rows {
+            let policy = signed(true, "lead", "lead", systems, table);
+            assert_eq!(
+                uncounted(&policy, host, Some("lead")),
+                given,
+                "{systems:?} on {host:?}"
+            );
+        }
+        // A signer `main`'s trust does not name.
+        let untrusted = signed(true, "box", "lead", Some("[]"), BOTH);
+        assert_eq!(uncounted(&untrusted, macos, Some("lead")), None);
+        // A host with no signer.
+        let trusted = signed(true, "lead", "lead", Some("[]"), BOTH);
+        assert_eq!(uncounted(&trusted, macos, None), None);
+        // A branch whose records are this host's own.
+        let local = signed(false, "lead", "lead", Some("[]"), BOTH);
+        assert_eq!(uncounted(&local, macos, Some("lead")), None);
     }
 }

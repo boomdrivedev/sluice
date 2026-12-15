@@ -22,14 +22,14 @@ use sluice_core::records::{HomeDoc, HomeState, HERE, HOME_FILE};
 use sluice_core::{Clock, Seams, Sluice};
 use sluice_seams::NumberedEvent;
 use sluice_seams::{
-    Adopted, AtBound, Branch, Carried, Changes, CheckedOut, Checkout, Deliveries, Delivery, Driver,
-    Enforced, Equip, EquipStep, Equipped, Formed, GoneRelease, Guard, HostCopy, HostRun,
-    KeptOutTask, LandingCommit, LastResult, Moved, Network, NotRun, Notification, Outcome, Part,
-    Place, PreviewPlace, Progress, Proof, ReadRefused, Reading, Reads, ReleaseFailure,
-    ReleasePolicy, Released, ResultAsk, Rev, RunHandle, RunKind, RunLogs, RunReport, RunRequest,
-    Running, Session, SessionPlace, Settings, Snapshot, Source, StartFailed, State, Stopped,
-    StoreEvent, Submitter, TaskLog, TaskProgress, TaskResult, TaskState, Tests, Unanswered,
-    Written, RUN_LOG,
+    Adopted, Approval, Approvals, AtBound, BaseCheck, Branch, Carried, Changes, CheckedOut,
+    Checkout, ContestingCommit, Deliveries, Delivery, Driver, Enforced, Equip, EquipStep, Equipped,
+    Formed, GoneRelease, Guard, HostCopy, HostRun, KeptOutTask, LandingCommit, LastResult, Merges,
+    Moved, Network, NotRun, Notification, Outcome, Part, Place, PreviewPlace, Progress, Proof,
+    ReadRefused, Reading, Reads, ReleaseFailure, ReleasePolicy, Released, ResultAsk, Rev,
+    RunHandle, RunKind, RunLogs, RunReport, RunRequest, Running, Session, SessionPlace, Settings,
+    Snapshot, Source, StartFailed, State, Stopped, StoreEvent, Submitter, TaskLog, TaskProgress,
+    TaskResult, TaskState, Tests, Unanswered, Written, RUN_LOG,
 };
 
 /// A lock of the fakes' shared state, which a thread's panic does not
@@ -155,8 +155,24 @@ fn own_home(host: &str) -> String {
     format!("here@{host}")
 }
 
+/// The floor of a repository's fetcher: a fetch within it of the host's
+/// last call joins that call, and makes none
+/// (`a-host-fetches-only-for-an-act-even-under-load@c0d95988d7a2`).
+pub const FLOOR: Span = Span::seconds(10);
+
+/// The way a test puts each call the fakes make to the remote: given the
+/// call, it makes it, or answers it as the host's fetcher would without
+/// making it, and gives its answer. A test sets one to put the real
+/// fetcher, its floor and its waits, between the fakes and the rounds
+/// that ask them, so the fakes count the calls a host makes and not its
+/// asks.
+pub type Through = Arc<dyn Fn(&mut dyn FnMut() -> Result<()>) -> Result<()> + Send + Sync>;
+
 #[derive(Default)]
 struct Inner {
+    /// The way each call to the remote is made, where a test sets one
+    /// ([`World::fetch_through`]).
+    through: Option<Through>,
     // the repository
     commits: BTreeMap<Rev, Commit>,
     refs: BTreeMap<String, Rev>,
@@ -184,8 +200,15 @@ struct Inner {
     /// by host and branch, once a read fetched it: until then, the value
     /// its copy starts at.
     fetched: BTreeMap<(String, String), Option<Rev>>,
-    /// How many reads fetched a branch kept on a remote.
+    /// How many reads and asks fetched a branch kept on a remote, or the
+    /// work submitted to it.
     fetches: usize,
+    /// How many of those fetches made a call, each ask within [`FLOOR`] of
+    /// the host's last call joining it, as a fetcher joins them.
+    calls: usize,
+    /// When each host's last call to the remote began, on the world's
+    /// clock.
+    asked_at: BTreeMap<String, DateTime<Utc>>,
     /// How many times a branch's revision was read, fetched or as held.
     revision_reads: usize,
     /// How many times each file of a revision was read, by path.
@@ -193,6 +216,9 @@ struct Inner {
     /// The words the remote refuses each host's reads of a branch with, by
     /// host and branch.
     refused_branch: BTreeMap<(String, String), String>,
+    /// The words the remote refuses each host's fetches of a branch and its
+    /// records with, by host and branch, its pushes taken.
+    refused_fetch: BTreeMap<(String, String), String>,
     /// The words the remote refuses each host's reads of a branch's records
     /// with, by host and branch: a read answers what is held, stale, and a
     /// write fails.
@@ -355,6 +381,14 @@ struct Inner {
     beats: BTreeMap<String, (u64, Vec<u8>)>,
     /// Each host's view of every other host's beats.
     seen_beats: BTreeMap<(String, String), (String, String)>,
+    /// When each host last pushed each branch's held landing, by host and
+    /// branch.
+    held_pushed: BTreeMap<(String, String), String>,
+    /// Whether each host reads the hosts' beats as its last ask brought
+    /// them, rather than as they stand.
+    beats_by_ask: bool,
+    /// Each host's copy of every host's beats, as its last ask brought it.
+    fetched_beats: BTreeMap<String, BTreeMap<String, (u64, Vec<u8>)>>,
     /// Every run started on a pool, in order.
     launches: Vec<sluice_seams::Launch>,
     /// How the next start on a pool fails: `true` as a dispatch whose
@@ -391,6 +425,8 @@ struct Inner {
     adopted_at: BTreeMap<String, String>,
     /// How each session place's last run ended.
     last_results: BTreeMap<String, LastResult>,
+    /// The early check's last finding of each session place.
+    base_checks: BTreeMap<String, BaseCheck>,
     /// How long the results log was when each session place's last result
     /// was kept.
     results_when_ran: BTreeMap<String, usize>,
@@ -490,6 +526,26 @@ struct Inner {
     /// The drives whose deliveries are held, and the wait for a hold to be
     /// let go.
     delivery_holds: Arc<(Mutex<BTreeSet<String>>, Condvar)>,
+    // the approvals
+    /// The approvals of each artifact in each drive, by `(drive,
+    /// artifact)`, in the order approved.
+    approvals: BTreeMap<(String, String), Vec<Approval>>,
+    /// The words each read of the approvals fails with, while set.
+    approvals_unread: Option<String>,
+    // the list of quarantined tests
+    /// The repository's list, a row for each test on it.
+    quarantine: Vec<sluice_seams::QuarantineRow>,
+    /// Each event added to the list, in order.
+    quarantine_added: Vec<sluice_seams::QuarantineEvent>,
+    /// The words each read of the list fails with, while set.
+    quarantine_unread: Option<String>,
+    /// The words each add to the list fails with, while set.
+    quarantine_add_fails: Option<String>,
+    /// The report each next ran result of a task gives, in order, before
+    /// `standing_tests`.
+    scripted_tests: BTreeMap<String, VecDeque<sluice_seams::TaskTests>>,
+    /// The report every ran result of a task gives, once none is scripted.
+    standing_tests: BTreeMap<String, sluice_seams::TaskTests>,
     // the clock
     now: DateTime<Utc>,
 }
@@ -518,8 +574,8 @@ impl Default for World {
     }
 }
 
-/// The five fakes, the deliveries of the host's stores and a clock, ready
-/// to make a [`Sluice`].
+/// The five fakes, the deliveries of the host's stores, the approvals it
+/// reads and a clock, ready to make a [`Sluice`].
 pub struct Fakes {
     pub world: World,
     pub checkout: FakeCheckout,
@@ -528,6 +584,8 @@ pub struct Fakes {
     pub driver: FakeDriver,
     pub state: FakeState,
     pub deliveries: FakeDeliveries,
+    pub approvals: FakeApprovals,
+    pub quarantine: FakeQuarantine,
     pub clock: FakeClock,
 }
 
@@ -552,6 +610,8 @@ impl Fakes {
             driver: FakeDriver(world.clone()),
             state: FakeState(world.clone()),
             deliveries: FakeDeliveries(world.clone()),
+            approvals: FakeApprovals(world.clone()),
+            quarantine: FakeQuarantine(world.clone()),
             clock: FakeClock(world.clone()),
             world,
         }
@@ -571,6 +631,8 @@ impl Fakes {
             driver: &self.driver,
             state: &self.state,
             deliveries: &self.deliveries,
+            approvals: &self.approvals,
+            quarantine: &self.quarantine,
         }
     }
 }
@@ -774,6 +836,43 @@ impl World {
             .max_by_key(|r| (inner.commits[r].generation, r.clone()))
     }
 
+    /// `head`'s tree merged onto `onto`'s, a three-way merge per path on
+    /// the merge base of the two; the paths in conflict where they do not
+    /// merge.
+    fn merge_trees(
+        inner: &Inner,
+        onto: &Rev,
+        head: &Rev,
+    ) -> std::result::Result<Tree, Vec<String>> {
+        let base = World::merge_base(inner, onto, head);
+        let b = base
+            .as_ref()
+            .map(|r| inner.commits[r].tree.clone())
+            .unwrap_or_default();
+        let ours = inner.commits[onto].tree.clone();
+        let theirs = inner.commits[head].tree.clone();
+        let mut tree = ours.clone();
+        let mut conflicts = Vec::new();
+        let paths: BTreeSet<&String> = b.keys().chain(theirs.keys()).collect();
+        for p in paths {
+            if b.get(p) == theirs.get(p) {
+                continue;
+            }
+            if ours.get(p) == b.get(p) || ours.get(p) == theirs.get(p) {
+                match theirs.get(p) {
+                    Some(c) => tree.insert(p.clone(), c.clone()),
+                    None => tree.remove(p),
+                };
+            } else {
+                conflicts.push(p.clone());
+            }
+        }
+        match conflicts.is_empty() {
+            true => Ok(tree),
+            false => Err(conflicts),
+        }
+    }
+
     pub fn moves(&self) -> Vec<MoveRecord> {
         self.0.locked().moves.clone()
     }
@@ -783,9 +882,17 @@ impl World {
         self.0.locked().forms
     }
 
-    /// How many reads fetched a branch kept on a remote.
+    /// How many reads and asks fetched a branch kept on a remote, or the
+    /// work submitted to it.
     pub fn fetches(&self) -> usize {
         self.0.locked().fetches
+    }
+
+    /// How many calls to the remote the fetches made, where each one
+    /// within [`FLOOR`] of its host's last call joins it, as a repository's
+    /// one fetcher makes them, refused or answered.
+    pub fn calls(&self) -> usize {
+        self.0.locked().calls
     }
 
     /// How many times a branch's records were read afresh, as a round
@@ -816,6 +923,54 @@ impl World {
 
     /// `branch` is kept on a remote, `refs` holding the remote's revision;
     /// every host's copy of it starts at that revision.
+    /// Each call to the remote from now on made through `through`: an ask
+    /// of a branch kept on a remote, its fetch, and the fetch of the work
+    /// submitted to it. Each call so made is one fetch that brings every
+    /// branch kept on the remote and every candidate it holds, as one call
+    /// of a remote brings them, refused as the asking branch's reads are.
+    pub fn fetch_through(&self, through: Through) {
+        self.0.locked().through = Some(through);
+    }
+
+    /// The way a call to the remote is made for `branch`, where a test set
+    /// one and `branch` is kept on a remote.
+    fn through_for(&self, branch: &str) -> Option<Through> {
+        let inner = self.0.locked();
+        inner
+            .through
+            .clone()
+            .filter(|_| inner.remote.contains_key(branch))
+    }
+
+    /// One call of the remote, as [`World::fetch_through`] makes it: a
+    /// fetch and a call, which the fetcher put there, refused as
+    /// [`FakeBranch::ask`] is.
+    fn call_remote(&self, branch: &str) -> Result<()> {
+        let mut inner = self.0.locked();
+        inner.fetches += 1;
+        inner.calls += 1;
+        let (host, now) = (inner.host.clone(), inner.now);
+        inner.asked_at.insert(host, now);
+        if let Some(refused) = World::ask_refused(&inner, branch) {
+            return Err(refused);
+        }
+        let host = inner.host.clone();
+        let on: Vec<(String, Option<Rev>)> = inner
+            .remote
+            .keys()
+            .map(|b| (b.clone(), inner.refs.get(b).cloned()))
+            .collect();
+        for (b, at) in on {
+            inner.fetched.insert((host.clone(), b), at);
+        }
+        let candidates: Vec<Rev> = inner.candidates.values().cloned().collect();
+        for rev in candidates {
+            inner.lacking.remove(&rev);
+        }
+        World::bring_beats(&mut inner);
+        Ok(())
+    }
+
     pub fn on_remote(&self, branch: &str) {
         let mut inner = self.0.locked();
         let at = inner.refs.get(branch).cloned();
@@ -890,6 +1045,16 @@ impl World {
         });
     }
 
+    /// A check reading the paths under `prefix`, tagged `tag` alone, so
+    /// only a gate requiring `#<tag>` runs it.
+    pub fn tagged_task(&self, name: &str, prefix: &str, tag: &str) {
+        self.0.locked().tasks.push(TaskDef {
+            name: name.into(),
+            prefix: prefix.into(),
+            tags: BTreeSet::from([tag.to_string()]),
+        });
+    }
+
     /// A task reading the paths under `prefix` that no tag carries, so no
     /// gate's tag holds it: a task a check depends on, as an install is.
     pub fn untagged_task(&self, name: &str, prefix: &str) {
@@ -921,6 +1086,27 @@ impl World {
             .locked()
             .flaky
             .insert(task.into(), outcomes.iter().copied().collect());
+    }
+
+    /// The next ran results of `task` give these reports, in order, before
+    /// any standing one.
+    pub fn tests_next(&self, task: &str, reports: &[sluice_seams::TaskTests]) {
+        self.0
+            .locked()
+            .scripted_tests
+            .entry(task.into())
+            .or_default()
+            .extend(reports.iter().cloned());
+    }
+
+    /// Every ran result of `task` gives `report` from now, once none is
+    /// scripted, or, with `None`, gives none.
+    pub fn tests_of(&self, task: &str, report: Option<sluice_seams::TaskTests>) {
+        let mut inner = self.0.locked();
+        match report {
+            Some(r) => inner.standing_tests.insert(task.into(), r),
+            None => inner.standing_tests.remove(task),
+        };
     }
 
     /// Keeping a session run's result on its place fails from now.
@@ -1291,6 +1477,16 @@ impl World {
         self.0.locked().host_limit = Some(limit);
     }
 
+    /// From now, with `true`, each host reads the hosts' signs of life as
+    /// its last ask of the remote brought them, as a host whose branch's
+    /// records are on a remote reads them, its own beats as it wrote them;
+    /// a host that has asked nothing since reads them as they stand.
+    pub fn beats_by_ask(&self, by_ask: bool) {
+        let mut inner = self.0.locked();
+        inner.beats_by_ask = by_ask;
+        inner.fetched_beats.clear();
+    }
+
     /// From now, this world's host has no room for a run: its bound is 0,
     /// whatever another host's is, as a lead that leaves its branch's runs
     /// to other hosts has.
@@ -1359,6 +1555,19 @@ impl World {
         match said {
             Some(said) => inner.refused_branch.insert(key, said.into()),
             None => inner.refused_branch.remove(&key),
+        };
+    }
+
+    /// From now, `origin` refuses this host's fetches of `branch` and its
+    /// records with `said`, and takes its pushes: an ask is refused, the
+    /// branch and its records read as last fetched, stale, naming the
+    /// refusal, and a write is made; with `None`, it answers them again.
+    pub fn refuse_fetches(&self, branch: &str, said: Option<&str>) {
+        let mut inner = self.0.locked();
+        let key = (inner.host.clone(), branch.to_string());
+        match said {
+            Some(said) => inner.refused_fetch.insert(key, said.into()),
+            None => inner.refused_fetch.remove(&key),
         };
     }
 
@@ -1474,6 +1683,45 @@ impl World {
         let key = (inner.host.clone(), branch.to_string());
         let doc = inner.refusals.get(&key)?;
         Some(String::from_utf8(doc.clone()).expect("a refusal is JSON"))
+    }
+
+    /// A fetch of the remote by this world's host: counted, and a call
+    /// where its host's last call began [`FLOOR`] or more ago.
+    fn fetch(inner: &mut Inner) {
+        inner.fetches += 1;
+        let (host, now) = (inner.host.clone(), inner.now);
+        if inner
+            .asked_at
+            .get(&host)
+            .is_none_or(|at| now - *at >= FLOOR)
+        {
+            inner.calls += 1;
+            inner.asked_at.insert(host, now);
+        }
+    }
+
+    /// What an answered ask of the remote brings this world's host of the
+    /// hosts' beats, where it reads them by ask.
+    fn bring_beats(inner: &mut Inner) {
+        if inner.beats_by_ask {
+            let (host, beats) = (inner.host.clone(), inner.beats.clone());
+            inner.fetched_beats.insert(host, beats);
+        }
+    }
+
+    /// The refusal of this host's ask for `branch`: of its reads, or of its
+    /// records, which the same call fetches.
+    fn ask_refused(inner: &Inner, branch: &str) -> Option<anyhow::Error> {
+        let key = (inner.host.clone(), branch.to_string());
+        if let Some(said) = inner
+            .refused_branch
+            .get(&key)
+            .or_else(|| inner.refused_fetch.get(&key))
+        {
+            return Some(World::refused(format!("refs/heads/{branch}"), said));
+        }
+        let said = World::state_refused(inner, branch)?;
+        Some(World::refused(format!("refs/sluice/state/{branch}"), &said))
     }
 
     /// The refused read of `asked` from `origin` with `said`.
@@ -1644,6 +1892,7 @@ impl World {
                 tasks: vec![TaskResult {
                     took_ms: None,
                     attempts: None,
+                    tests: None,
                     task: "preview".into(),
                     hash: request.revision.to_string(),
                     outcome: if inner.preview_fails {
@@ -1691,6 +1940,7 @@ impl World {
                 tasks: vec![TaskResult {
                     took_ms: None,
                     attempts: None,
+                    tests: None,
                     task: command,
                     hash: request.revision.to_string(),
                     outcome,
@@ -1929,6 +2179,7 @@ impl World {
             return TaskResult {
                 took_ms: None,
                 attempts: None,
+                tests: None,
                 task: t.name.clone(),
                 hash,
                 outcome: Outcome::Pass,
@@ -1940,6 +2191,7 @@ impl World {
                 return TaskResult {
                     took_ms: None,
                     attempts: None,
+                    tests: None,
                     task: t.name.clone(),
                     hash,
                     outcome: Outcome::Pass,
@@ -1968,9 +2220,15 @@ impl World {
         }
         inner.observed.push((t.name.clone(), hash.clone(), outcome));
         let took = inner.took.get(&t.name).copied();
+        let tests = inner
+            .scripted_tests
+            .get_mut(&t.name)
+            .and_then(|q| q.pop_front())
+            .or_else(|| inner.standing_tests.get(&t.name).cloned());
         TaskResult {
             took_ms: took.map(|t| t.0),
             attempts: took.map(|t| t.1),
+            tests,
             task: t.name.clone(),
             hash,
             outcome,
@@ -2175,6 +2433,16 @@ impl World {
     /// The clock moves on by `by`.
     pub fn advance(&self, by: Span) {
         self.0.locked().now += by;
+    }
+
+    /// The head `worktree` holds, as its `HEAD` names it; none for no
+    /// worktree.
+    pub fn head_of(&self, worktree: &str) -> Option<Rev> {
+        self.0
+            .locked()
+            .worktrees
+            .get(worktree)
+            .map(|s| s.head.clone())
     }
 
     /// The session's worktree is removed, as its driver or a person
@@ -2619,6 +2887,225 @@ pub struct FakeState(World);
 pub struct FakeClock(World);
 /// The deliveries of the stores this host keeps, in memory.
 pub struct FakeDeliveries(World);
+/// The approvals this host reads, in memory: a test scripts the approvers
+/// of each artifact in each drive, and a read that fails. With nothing
+/// scripted, an artifact reads no approval. Each scripted approval is
+/// approved at [`FakeApprovals::AT`] and signed [`FakeApprovals::SIGNATURE`].
+pub struct FakeApprovals(World);
+/// The repository's list of quarantined tests, in memory, as the store of
+/// the drive `local` keeps it for the repository [`FakeQuarantine::REPOSITORY`]:
+/// a test sets the list and reads it, and makes a read or an add fail; an
+/// add applies its events as the store's table does.
+pub struct FakeQuarantine(World);
+
+impl FakeQuarantine {
+    /// The repository the fake list is of.
+    pub const REPOSITORY: &'static str = "acme/shop";
+
+    /// The list holds `rows` alone from now.
+    pub fn set(&self, rows: Vec<sluice_seams::QuarantineRow>) {
+        self.0 .0.locked().quarantine = rows;
+    }
+
+    /// The list's rows as they stand.
+    pub fn rows(&self) -> Vec<sluice_seams::QuarantineRow> {
+        self.0 .0.locked().quarantine.clone()
+    }
+
+    /// Each event added to the list, in order.
+    pub fn added(&self) -> Vec<sluice_seams::QuarantineEvent> {
+        self.0 .0.locked().quarantine_added.clone()
+    }
+
+    /// Each read of the list fails from now with `why`, or, with `None`,
+    /// reads again.
+    pub fn unread(&self, why: Option<&str>) {
+        self.0 .0.locked().quarantine_unread = why.map(str::to_string);
+    }
+
+    /// Each add to the list fails from now with `why`, or, with `None`,
+    /// adds again.
+    pub fn add_fails(&self, why: Option<&str>) {
+        self.0 .0.locked().quarantine_add_fails = why.map(str::to_string);
+    }
+}
+
+/// `event` applied to `rows` as the store's table `quarantine` applies it:
+/// a found test writes its row where none is and makes a released row
+/// `flaky` with no passes; a quarantine sets a `flaky` row's; a result
+/// toward release counts a quarantined row's passes; a release closes a
+/// quarantined row.
+pub fn apply_quarantine(
+    rows: &mut Vec<sluice_seams::QuarantineRow>,
+    event: &sluice_seams::QuarantineEvent,
+) {
+    use sluice_seams::{QuarantineEvent as E, QuarantineRow, QuarantineState as S, TestResult};
+    let at = |rows: &mut Vec<QuarantineRow>, task: &str, test: &str| {
+        rows.iter().position(|r| r.task == task && r.test == test)
+    };
+    match event {
+        E::Flaky {
+            task,
+            test,
+            branch,
+            combination,
+            found_at,
+        } => {
+            let row = QuarantineRow {
+                task: task.clone(),
+                test: test.clone(),
+                state: S::Flaky,
+                branch: branch.clone(),
+                combination: combination.clone(),
+                found_at: found_at.clone(),
+                quarantined_at: None,
+                approvers: Vec::new(),
+                passes: 0,
+                released_at: None,
+            };
+            match at(rows, task, test) {
+                None => rows.push(row),
+                Some(i) if rows[i].state == S::Released => rows[i] = row,
+                Some(_) => {}
+            }
+        }
+        E::Quarantined {
+            task,
+            test,
+            approvals,
+            quarantined_at,
+        } => {
+            if let Some(i) = at(rows, task, test).filter(|i| rows[*i].state == S::Flaky) {
+                let r = &mut rows[i];
+                r.state = S::Quarantined;
+                r.quarantined_at = Some(quarantined_at.clone());
+                r.approvers = approvals.iter().map(|a| a.approver.clone()).collect();
+                r.passes = 0;
+            }
+        }
+        E::Ran {
+            task,
+            test,
+            result,
+            toward_release,
+            ..
+        } => {
+            if let Some(i) = at(rows, task, test).filter(|i| rows[*i].state == S::Quarantined) {
+                if *toward_release {
+                    match result {
+                        TestResult::Passed => rows[i].passes += 1,
+                        TestResult::Failed | TestResult::Flaky => rows[i].passes = 0,
+                        TestResult::Absent => {}
+                    }
+                }
+            }
+        }
+        E::Released {
+            task,
+            test,
+            passes,
+            released_at,
+        } => {
+            if let Some(i) = at(rows, task, test).filter(|i| rows[*i].state == S::Quarantined) {
+                let r = &mut rows[i];
+                r.state = S::Released;
+                r.passes = *passes;
+                r.released_at = Some(released_at.clone());
+            }
+        }
+    }
+}
+
+impl sluice_seams::Quarantine for FakeQuarantine {
+    fn repository(&self) -> String {
+        Self::REPOSITORY.into()
+    }
+
+    fn drive(&self) -> Result<String> {
+        Ok("local".into())
+    }
+
+    fn default_branch(&self) -> Option<String> {
+        self.0 .0.locked().head.clone()
+    }
+
+    fn list(&self) -> Result<Vec<sluice_seams::QuarantineRow>> {
+        let inner = self.0 .0.locked();
+        if let Some(why) = &inner.quarantine_unread {
+            bail!("{why}");
+        }
+        Ok(inner.quarantine.clone())
+    }
+
+    fn add(&self, events: &[sluice_seams::QuarantineEvent]) -> Result<()> {
+        let mut inner = self.0 .0.locked();
+        if let Some(why) = &inner.quarantine_add_fails {
+            bail!("sluice_local could not be written: {why}");
+        }
+        let mut rows = inner.quarantine.clone();
+        for event in events {
+            apply_quarantine(&mut rows, event);
+        }
+        inner.quarantine = rows;
+        inner.quarantine_added.extend(events.iter().cloned());
+        Ok(())
+    }
+}
+
+impl FakeApprovals {
+    /// When each scripted approval was approved.
+    pub const AT: &'static str = "2026-12-14T09:30:00Z";
+
+    /// The signature of each scripted approval, an armored SSH signature in
+    /// form, which no key made.
+    pub const SIGNATURE: &'static str =
+        "-----BEGIN SSH SIGNATURE-----\nU1NIU0lHAAAAAQ==\n-----END SSH SIGNATURE-----\n";
+
+    /// `approver` approves `artifact`, a full head or a list's entry, in
+    /// `drive`'s store.
+    pub fn approve(&self, drive: &str, artifact: &str, approver: &str) {
+        self.0
+             .0
+            .locked()
+            .approvals
+            .entry((drive.into(), artifact.into()))
+            .or_default()
+            .push(Approval {
+                artifact: artifact.into(),
+                approver: approver.into(),
+                at: Self::AT.into(),
+                signature: Self::SIGNATURE.into(),
+            });
+    }
+
+    /// Every approval of `artifact` in `drive`'s store is gone.
+    pub fn withdraw(&self, drive: &str, artifact: &str) {
+        self.0
+             .0
+            .locked()
+            .approvals
+            .remove(&(drive.into(), artifact.into()));
+    }
+
+    /// Each read fails from now with `why`, or, with `None`, reads again.
+    pub fn unread(&self, why: Option<&str>) {
+        self.0 .0.locked().approvals_unread = why.map(str::to_string);
+    }
+}
+
+impl Approvals for FakeApprovals {
+    fn approvals(&self, drive: &str, artifact: &str) -> Result<Vec<Approval>> {
+        let inner = self.0 .0.locked();
+        if let Some(why) = &inner.approvals_unread {
+            bail!("{why}");
+        }
+        Ok(inner
+            .approvals
+            .get(&(drive.into(), artifact.into()))
+            .cloned()
+            .unwrap_or_default())
+    }
+}
 
 /// `events` numbered from 1 in their order.
 fn numbered(events: &[StoreEvent]) -> Vec<NumberedEvent> {
@@ -2708,20 +3195,29 @@ impl Deliveries for FakeDeliveries {
 impl Branch for FakeBranch {
     /// A branch kept on a remote is fetched: this host holds it as read
     /// from then.
-    fn read(&self, branch: &str) -> Result<Option<Rev>> {
+    fn fetch(&self, branch: &str) -> Result<Option<Rev>> {
+        if let Some(through) = self.0.through_for(branch) {
+            through(&mut || self.0.call_remote(branch))?;
+            return self.held(branch);
+        }
         let mut inner = self.0 .0.locked();
         inner.revision_reads += 1;
         let key = (inner.host.clone(), branch.to_string());
         let on_remote = inner.remote.contains_key(branch);
         if on_remote {
-            inner.fetches += 1;
+            World::fetch(&mut inner);
         }
-        if let Some(said) = inner.refused_branch.get(&key) {
+        if let Some(said) = inner
+            .refused_branch
+            .get(&key)
+            .or_else(|| inner.refused_fetch.get(&key))
+        {
             return Err(World::refused(format!("refs/heads/{branch}"), said));
         }
         let at = inner.refs.get(branch).cloned();
         if on_remote {
             inner.fetched.insert(key, at.clone());
+            World::bring_beats(&mut inner);
         }
         Ok(at)
     }
@@ -2729,16 +3225,19 @@ impl Branch for FakeBranch {
     /// An act's ask of the remote `branch` is on: one call, counted as a
     /// fetch, that brings every branch kept on a remote to this host as
     /// the remote holds it; a refusal of `branch`'s reads refuses it, as
-    /// [`FakeBranch::read`] is refused.
+    /// [`FakeBranch::fetch`] is refused, and so does a refusal of its
+    /// records, which the same call fetches.
     fn ask(&self, branch: &str) -> Result<()> {
+        if let Some(through) = self.0.through_for(branch) {
+            return through(&mut || self.0.call_remote(branch));
+        }
         let mut inner = self.0 .0.locked();
         let on_remote = inner.remote.contains_key(branch);
         if on_remote {
-            inner.fetches += 1;
+            World::fetch(&mut inner);
         }
-        let key = (inner.host.clone(), branch.to_string());
-        if let Some(said) = inner.refused_branch.get(&key) {
-            return Err(World::refused(format!("refs/heads/{branch}"), said));
+        if let Some(refused) = World::ask_refused(&inner, branch) {
+            return Err(refused);
         }
         if !on_remote {
             return Ok(());
@@ -2752,11 +3251,34 @@ impl Branch for FakeBranch {
         for (b, at) in on {
             inner.fetched.insert((host.clone(), b), at);
         }
+        World::bring_beats(&mut inner);
         Ok(())
     }
 
+    /// The ask of a round that waits on another host or system: an ask
+    /// as [`FakeBranch::ask`] makes it, where this host's last call began
+    /// `age` or more ago on the world's clock; otherwise nothing is
+    /// counted, and a refusal of the ask answers it.
+    fn ask_older(&self, branch: &str, age: std::time::Duration) -> Result<()> {
+        {
+            let inner = self.0 .0.locked();
+            let age = Span::from_std(age).unwrap_or(Span::MAX);
+            let young = inner
+                .asked_at
+                .get(&inner.host)
+                .is_some_and(|at| inner.now - *at < age);
+            if young && inner.remote.contains_key(branch) {
+                return match World::ask_refused(&inner, branch) {
+                    Some(refused) => Err(refused),
+                    None => Ok(()),
+                };
+            }
+        }
+        self.ask(branch)
+    }
+
     /// A branch kept on a remote as this host last fetched it, with no
-    /// fetch; any other as [`FakeBranch::read`] reads it.
+    /// fetch; any other as [`FakeBranch::fetch`] reads it.
     fn held(&self, branch: &str) -> Result<Option<Rev>> {
         let mut inner = self.0 .0.locked();
         inner.revision_reads += 1;
@@ -2822,32 +3344,10 @@ impl Branch for FakeBranch {
     fn form(&self, onto: &Rev, head: &Rev) -> Result<Formed> {
         let mut inner = self.0 .0.locked();
         inner.forms += 1;
-        let base = World::merge_base(&inner, onto, head);
-        let b = base
-            .as_ref()
-            .map(|r| inner.commits[r].tree.clone())
-            .unwrap_or_default();
-        let ours = inner.commits[onto].tree.clone();
-        let theirs = inner.commits[head].tree.clone();
-        let mut tree = ours.clone();
-        let mut conflicts = Vec::new();
-        let paths: BTreeSet<&String> = b.keys().chain(theirs.keys()).collect();
-        for p in paths {
-            if b.get(p) == theirs.get(p) {
-                continue;
-            }
-            if ours.get(p) == b.get(p) || ours.get(p) == theirs.get(p) {
-                match theirs.get(p) {
-                    Some(c) => tree.insert(p.clone(), c.clone()),
-                    None => tree.remove(p),
-                };
-            } else {
-                conflicts.push(p.clone());
-            }
-        }
-        if !conflicts.is_empty() {
-            return Ok(Formed::Conflict { paths: conflicts });
-        }
+        let tree = match World::merge_trees(&inner, onto, head) {
+            Ok(tree) => tree,
+            Err(paths) => return Ok(Formed::Conflict { paths }),
+        };
         let rev = World::put_commit(
             &mut inner,
             tree,
@@ -2855,6 +3355,69 @@ impl Branch for FakeBranch {
             "candidate",
         );
         Ok(Formed::Revision(rev))
+    }
+
+    /// The merge [`Branch::form`] makes, from the fake's trees, with no
+    /// commit put and no form counted.
+    fn merges(&self, onto: &Rev, head: &Rev) -> Result<Merges> {
+        let inner = self.0 .0.locked();
+        if !inner.commits.contains_key(onto) || !inner.commits.contains_key(head) {
+            bail!("no revision {onto} or {head}");
+        }
+        Ok(match World::merge_trees(&inner, onto, head) {
+            Ok(_) => Merges::Clean,
+            Err(paths) => Merges::Conflict { paths },
+        })
+    }
+
+    /// The fake's own commits from `onto` back through its parents, each
+    /// that `head` holds left out, that change one of `paths`, newest
+    /// first: a commit changes a path where its file there differs from
+    /// each parent's, so a merge that only brought a change in is passed
+    /// over, as git's history simplification passes over it.
+    fn contesting(
+        &self,
+        onto: &Rev,
+        head: &Rev,
+        paths: &[String],
+        most: usize,
+    ) -> Result<(Vec<ContestingCommit>, usize)> {
+        let inner = self.0 .0.locked();
+        if !inner.commits.contains_key(onto) || !inner.commits.contains_key(head) {
+            bail!("no revision {onto} or {head}");
+        }
+        let held = World::ancestors(&inner, head);
+        let mut lacked: Vec<Rev> = World::ancestors(&inner, onto)
+            .into_iter()
+            .filter(|r| !held.contains(r))
+            .collect();
+        lacked.sort_by_key(|r| std::cmp::Reverse(inner.commits[r].generation));
+        let changes = |r: &Rev| {
+            let c = &inner.commits[r];
+            paths.iter().any(|p| {
+                let here = c.tree.get(p);
+                match c.parents.as_slice() {
+                    [] => here.is_some(),
+                    parents => parents.iter().all(|q| inner.commits[q].tree.get(p) != here),
+                }
+            })
+        };
+        let touched: Vec<Rev> = lacked.into_iter().filter(changes).collect();
+        let more = touched.len().saturating_sub(most);
+        let commits = touched
+            .into_iter()
+            .take(most)
+            .map(|r| ContestingCommit {
+                subject: inner.commits[&r]
+                    .message
+                    .lines()
+                    .next()
+                    .unwrap_or_default()
+                    .to_string(),
+                revision: r,
+            })
+            .collect();
+        Ok((commits, more))
     }
 
     fn commit(&self, _: &str, c: &LandingCommit) -> Result<Rev> {
@@ -3625,6 +4188,7 @@ impl FakeCheckout {
         inner.adopted_for.remove(name);
         inner.adopted_at.remove(name);
         inner.last_results.remove(name);
+        inner.base_checks.remove(name);
         inner.session_release_failed.remove(name);
         inner.deleted.remove(name);
         if inner.places.remove(name).is_some() {
@@ -3850,6 +4414,7 @@ impl Checkout for FakeCheckout {
                     gone: !inner.worktrees.contains_key(worktree),
                     last_result: inner.last_results.get(name).cloned(),
                     release_failed: inner.session_release_failed.get(name).cloned(),
+                    base_check: inner.base_checks.get(name).cloned(),
                 }
             })
             .collect())
@@ -3870,6 +4435,24 @@ impl Checkout for FakeCheckout {
         inner.last_results.insert(name.into(), last.clone());
         let len = inner.results.len();
         inner.results_when_ran.insert(name.into(), len);
+        Ok(())
+    }
+
+    fn checked(&self, name: &str, check: Option<&BaseCheck>) -> Result<()> {
+        let mut inner = self.0 .0.locked();
+        if inner.keeping_fails {
+            bail!("the place's record could not be written");
+        }
+        if !inner.adopted.iter().any(|a| a == name) {
+            if inner.places.contains_key(name) {
+                bail!("place {name} is no session's");
+            }
+            return Ok(());
+        }
+        match check {
+            Some(c) => inner.base_checks.insert(name.into(), c.clone()),
+            None => inner.base_checks.remove(name),
+        };
         Ok(())
     }
 
@@ -4309,13 +4892,17 @@ impl State for FakeState {
     }
 
     fn beats(&self) -> Result<BTreeMap<String, (String, Vec<u8>)>> {
-        Ok(self
-            .0
-             .0
-            .locked()
-            .beats
-            .iter()
-            .map(|(h, (n, b))| (h.clone(), (n.to_string(), b.clone())))
+        let inner = self.0 .0.locked();
+        let mut beats = match inner.fetched_beats.get(&inner.host) {
+            Some(fetched) if inner.beats_by_ask => fetched.clone(),
+            _ => inner.beats.clone(),
+        };
+        if let Some(own) = inner.beats.get(&inner.host) {
+            beats.insert(inner.host.clone(), own.clone());
+        }
+        Ok(beats
+            .into_iter()
+            .map(|(h, (n, b))| (h, (n.to_string(), b)))
             .collect())
     }
 
@@ -4325,6 +4912,19 @@ impl State for FakeState {
             .seen_beats
             .get(&(inner.host.clone(), host.to_string()))
             .cloned())
+    }
+
+    fn held_pushed(&self, branch: &str) -> Result<Option<String>> {
+        let inner = self.0 .0.locked();
+        let key = (inner.host.clone(), branch.to_string());
+        Ok(inner.held_pushed.get(&key).cloned())
+    }
+
+    fn note_held_pushed(&self, branch: &str, at: &str) -> Result<()> {
+        let mut inner = self.0 .0.locked();
+        let key = (inner.host.clone(), branch.to_string());
+        inner.held_pushed.insert(key, at.into());
+        Ok(())
     }
 
     fn observe_beat(&self, host: &str, marker: &str, at: &str) -> Result<()> {
@@ -4365,11 +4965,6 @@ impl State for FakeState {
         // One thread: a held lock would never be let go.
         self.lock(branch)?
             .ok_or_else(|| anyhow!("{branch}'s lock is held, and nothing here lets it go"))
-    }
-
-    /// The fakes' records are the host's own: nothing to ask.
-    fn refresh(&self) -> Result<()> {
-        Ok(())
     }
 
     /// As the host holds them: no read afresh is counted.
@@ -4500,16 +5095,17 @@ impl State for FakeState {
         Ok(())
     }
 
-    fn fetch_heads(&self, branch: &str) -> Result<()> {
-        match World::state_refused(&self.0 .0.locked(), branch) {
-            Some(said) => Err(World::refused("refs/sluice/heads/*".into(), &said)),
-            None => Ok(()),
+    /// An act's ask of the remote the branch is on, counted as a fetch:
+    /// every head submitted to it and every candidate the remote holds of
+    /// it come to the host.
+    fn fetch_work(&self, branch: &str) -> Result<()> {
+        if let Some(through) = self.0.through_for(branch) {
+            return through(&mut || self.0.call_remote(branch));
         }
-    }
-
-    /// Every candidate the remote holds of the branch comes to the host.
-    fn fetch_candidates(&self, branch: &str) -> Result<()> {
         let mut inner = self.0 .0.locked();
+        if inner.remote.contains_key(branch) {
+            inner.fetches += 1;
+        }
         if let Some(said) = World::state_refused(&inner, branch) {
             return Err(World::refused(
                 format!("refs/sluice/combinations/{branch}/*"),
@@ -4568,7 +5164,9 @@ impl State for FakeState {
 
     fn stale(&self, branch: &str) -> Option<ReadRefused> {
         let inner = self.0 .0.locked();
-        let said = World::state_refused(&inner, branch)?;
+        let key = (inner.host.clone(), branch.to_string());
+        let said = World::state_refused(&inner, branch)
+            .or_else(|| inner.refused_fetch.get(&key).cloned())?;
         Some(ReadRefused {
             remote: "origin".into(),
             asked: format!("refs/sluice/state/{branch}"),
@@ -4857,13 +5455,227 @@ impl Clock for FakeClock {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Of three commits on `main` past a head, two that change
+    /// `src/lib.rs` and one that changes only `README.md`, the fakes name
+    /// the two that change the path, newest first, each with its subject,
+    /// and, at most one, the newer and a count of one more; none where the
+    /// head holds them, or no path is given.
+    #[test]
+    fn the_fakes_name_the_commits_that_change_the_paths() {
+        let f = Fakes::new();
+        let tip = f
+            .world
+            .init("main", &[("src/lib.rs", "1\n"), ("README.md", "a\n")]);
+        let head = f.world.work(&tip, &[("src/lib.rs", Some("2\n"))]);
+        let first = f
+            .world
+            .work_saying(&tip, &[("src/lib.rs", Some("3\n"))], "first change");
+        let readme = f
+            .world
+            .work_saying(&first, &[("README.md", Some("b\n"))], "the readme");
+        let second = f
+            .world
+            .work_saying(&readme, &[("src/lib.rs", Some("4\n"))], "second change");
+        let paths = ["src/lib.rs".to_string()];
+        let named = |onto: &Rev, most| f.branch.contesting(onto, &head, &paths, most).unwrap();
+        let commit = |revision: &Rev, subject: &str| ContestingCommit {
+            revision: revision.clone(),
+            subject: subject.into(),
+        };
+        assert_eq!(
+            named(&second, 10),
+            (
+                vec![
+                    commit(&second, "second change"),
+                    commit(&first, "first change")
+                ],
+                0
+            )
+        );
+        assert_eq!(
+            named(&second, 1),
+            (vec![commit(&second, "second change")], 1)
+        );
+        assert_eq!(
+            f.branch.contesting(&second, &second, &paths, 10).unwrap(),
+            (Vec::new(), 0),
+            "the head holds them"
+        );
+        assert!(f
+            .branch
+            .contesting(&second, &head, &[], 10)
+            .unwrap()
+            .0
+            .is_empty());
+    }
+
+    fn flaky_of(test: &str, branch: &str) -> sluice_seams::QuarantineEvent {
+        sluice_seams::QuarantineEvent::Flaky {
+            task: "app:test".into(),
+            test: test.into(),
+            branch: branch.into(),
+            combination: "c1".into(),
+            found_at: "2026-12-14T10:00:00Z".into(),
+        }
+    }
+
+    fn ran_of(
+        test: &str,
+        result: sluice_seams::TestResult,
+        toward_release: bool,
+    ) -> sluice_seams::QuarantineEvent {
+        sluice_seams::QuarantineEvent::Ran {
+            task: "app:test".into(),
+            test: test.into(),
+            branch: "main".into(),
+            combination: "c2".into(),
+            result,
+            toward_release,
+            ran_at: "2026-12-14T10:05:00Z".into(),
+        }
+    }
+
+    /// The fake list applies its events as the store's table does: found,
+    /// quarantined, its passes counted toward release on the default branch
+    /// alone and started again by a failure, released, and found again
+    /// with no passes; and it keeps each event added.
+    #[test]
+    fn the_fake_list_applies_its_events_as_the_store_does() {
+        use sluice_seams::{
+            Quarantine as _, QuarantineEvent as E, QuarantineState as S, TestResult as R,
+        };
+        let f = Fakes::new();
+        let test = "app::cli::a_refund_is_refused";
+        f.quarantine.add(&[flaky_of(test, "bolt/x")]).unwrap();
+        let rows = f.quarantine.list().unwrap();
+        assert_eq!(
+            (rows.len(), rows[0].state, rows[0].branch.as_str()),
+            (1, S::Flaky, "bolt/x")
+        );
+        // A result of a test not quarantined counts nothing.
+        f.quarantine.add(&[ran_of(test, R::Passed, true)]).unwrap();
+        assert_eq!(f.quarantine.rows()[0].passes, 0);
+        f.quarantine
+            .add(&[
+                E::Quarantined {
+                    task: "app:test".into(),
+                    test: test.into(),
+                    approvals: vec![Approval {
+                        artifact: "e".repeat(64),
+                        approver: "member-7f3a".into(),
+                        at: FakeApprovals::AT.into(),
+                        signature: FakeApprovals::SIGNATURE.into(),
+                    }],
+                    quarantined_at: "2026-12-14T10:01:00Z".into(),
+                },
+                // Found again while quarantined, it stays as it is.
+                flaky_of(test, "main"),
+                ran_of(test, R::Passed, true),
+                ran_of(test, R::Passed, true),
+                ran_of(test, R::Failed, false),
+                ran_of(test, R::Absent, true),
+            ])
+            .unwrap();
+        let row = &f.quarantine.rows()[0];
+        assert_eq!(
+            (row.state, row.passes, row.branch.as_str()),
+            (S::Quarantined, 2, "bolt/x")
+        );
+        assert_eq!(row.approvers, ["member-7f3a"]);
+        f.quarantine.add(&[ran_of(test, R::Flaky, true)]).unwrap();
+        assert_eq!(f.quarantine.rows()[0].passes, 0);
+        f.quarantine
+            .add(&[E::Released {
+                task: "app:test".into(),
+                test: test.into(),
+                passes: 3,
+                released_at: "2026-12-15T10:00:00Z".into(),
+            }])
+            .unwrap();
+        let row = &f.quarantine.rows()[0];
+        assert_eq!((row.state, row.passes), (S::Released, 3));
+        f.quarantine.add(&[flaky_of(test, "main")]).unwrap();
+        let row = &f.quarantine.rows()[0];
+        assert_eq!(
+            (row.state, row.passes, row.branch.as_str()),
+            (S::Flaky, 0, "main")
+        );
+        assert_eq!(row.released_at, None);
+        assert_eq!(f.quarantine.added().len(), 11);
+        assert_eq!(f.quarantine.repository(), "acme/shop");
+    }
+
+    /// A fake list scripted not to read fails each read with its words, and
+    /// one scripted not to add refuses each add, adding nothing, until each
+    /// is let through again.
+    #[test]
+    fn a_fake_list_that_cannot_be_read_says_why() {
+        use sluice_seams::Quarantine as _;
+        let f = Fakes::new();
+        f.quarantine.unread(Some("sluice_local is not open"));
+        assert_eq!(
+            f.quarantine.list().unwrap_err().to_string(),
+            "sluice_local is not open"
+        );
+        f.quarantine.unread(None);
+        assert!(f.quarantine.list().unwrap().is_empty());
+        f.quarantine.add_fails(Some("the disk is full"));
+        let refused = f.quarantine.add(&[flaky_of("t", "main")]).unwrap_err();
+        assert!(
+            refused.to_string().contains("the disk is full"),
+            "{refused}"
+        );
+        assert!(f.quarantine.rows().is_empty() && f.quarantine.added().is_empty());
+        f.quarantine.add_fails(None);
+        f.quarantine.add(&[flaky_of("t", "main")]).unwrap();
+        assert_eq!(f.quarantine.rows().len(), 1);
+    }
+
+    /// The fake approvals read no approval with nothing scripted, each
+    /// approval of an artifact in its own drive alone, whole, and fail with
+    /// the words scripted until a read is let through again.
+    #[test]
+    fn fake_approvals_answer_as_scripted() {
+        let f = Fakes::new();
+        let (head, other) = ("a".repeat(40), "b".repeat(40));
+        assert!(f.approvals.approvals("local", &head).unwrap().is_empty());
+        f.approvals.approve("local", &head, "member-7f3a");
+        f.approvals.approve("local", &head, "member-91c2");
+        let read = f.approvals.approvals("local", &head).unwrap();
+        assert_eq!(
+            read.iter().map(|a| a.approver.as_str()).collect::<Vec<_>>(),
+            ["member-7f3a", "member-91c2"]
+        );
+        assert_eq!(
+            read[0],
+            Approval {
+                artifact: head.clone(),
+                approver: "member-7f3a".into(),
+                at: FakeApprovals::AT.into(),
+                signature: FakeApprovals::SIGNATURE.into(),
+            }
+        );
+        assert!(f.approvals.approvals("local", &other).unwrap().is_empty());
+        assert!(f.approvals.approvals("acme", &head).unwrap().is_empty());
+        // Another process on the host reads what this one scripted.
+        let peer = Fakes::of(f.world.clone());
+        assert_eq!(peer.approvals.approvals("local", &head).unwrap().len(), 2);
+        f.approvals
+            .unread(Some("rollway_local could not be read: locked"));
+        let said = f.approvals.approvals("local", &head).unwrap_err();
+        assert_eq!(said.to_string(), "rollway_local could not be read: locked");
+        f.approvals.unread(None);
+        f.approvals.withdraw("local", &head);
+        assert!(f.approvals.approvals("local", &head).unwrap().is_empty());
+    }
     use sluice_seams::Decided;
 
     const SIGNED: &str = "[tests]\nrunner = \"fake\"\n\n[checkout]\n\n\
-        [branches.\"bolt/*\"]\nrequired = [\"#gate\"]\nremote = \"origin\"\n\
+        [branches.\"bolt/*\"]\nrequire = [\"#gate\"]\nremote = \"origin\"\n\
         trust = [\"box\"]\n\n[signers.box]\nssh = \"box ssh-ed25519 AAAA\"\n";
     const UNSIGNED: &str = "[tests]\nrunner = \"fake\"\n\n[checkout]\n\n\
-        [branches.\"bolt/*\"]\nrequired = [\"#gate\"]\ntrust = [\"open\"]\n";
+        [branches.\"bolt/*\"]\nrequire = [\"#gate\"]\ntrust = [\"open\"]\n";
 
     /// A submission's document, `id` made on `host` from `worktree`.
     fn submission(id: u64, worktree: &str, host: &str) -> Vec<u8> {
@@ -5757,7 +6569,7 @@ mod tests {
         let tip = f.world.init("main", &[("a", "1")]);
         f.world
             .refuse_reads("main", Some("remote: Repository not found."));
-        let err = f.branch.read("main").unwrap_err();
+        let err = f.branch.fetch("main").unwrap_err();
         assert_eq!(
             sluice_seams::read_refused(&err),
             Some(&ReadRefused {
@@ -5768,10 +6580,10 @@ mod tests {
             })
         );
         f.world.be_host("other");
-        assert_eq!(f.branch.read("main").unwrap(), Some(tip.clone()));
+        assert_eq!(f.branch.fetch("main").unwrap(), Some(tip.clone()));
         f.world.be_host("fake-host");
         f.world.refuse_reads("main", None);
-        assert_eq!(f.branch.read("main").unwrap(), Some(tip));
+        assert_eq!(f.branch.fetch("main").unwrap(), Some(tip));
 
         f.world.refuse_state_reads("main", Some("HTTP 503"));
         let err = f.state.read("main").unwrap_err();
@@ -5785,9 +6597,8 @@ mod tests {
             assert_eq!(f.state.read("main").unwrap().version, 1);
             assert_eq!(f.state.stale("main").unwrap().said, "HTTP 503");
             assert!(f.state.write("main", 1, Changes::default()).is_err());
-            let err = f.state.fetch_heads("main").unwrap_err();
+            let err = f.state.fetch_work("main").unwrap_err();
             assert_eq!(sluice_seams::read_refused(&err).unwrap().said, "HTTP 503");
-            assert!(f.state.fetch_candidates("main").is_err());
         }
         f.world.refuse_state_reads("main", None);
         assert_eq!(f.state.stale("main"), None);

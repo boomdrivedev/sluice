@@ -338,6 +338,92 @@ pub fn key_held(branch: &str, hold: &sluice_core::records::KeyHold) -> String {
     )
 }
 
+/// A submission to a manual branch that waits for an approval of its head,
+/// by its number, its short head and who may approve it: the branch's
+/// approvers, or any member of the drive where it names none
+/// (`a-manual-branchs-submission-waits-outside-the-chain-until-an-approval-names-its-head@c7c5a90c0d75`).
+/// Where the gate asks for more than one, it says how many it waits for,
+/// how many it has and by whom, and how many more it waits for and from
+/// whom: the branch's approvers not yet counted, in the order it names
+/// them, each once
+/// (`a-manual-gate-asks-for-a-number-of-approvals-one-unless-set@882eb460356b`).
+pub fn awaiting_approval(wait: &sluice_core::AwaitingApproval) -> String {
+    let head = wait.artifact.short();
+    if wait.approvals <= 1 {
+        return format!(
+            "#{} waits for an approval of {head} by {}",
+            wait.submission,
+            approved_by(&wait.approvers)
+        );
+    }
+    let has = match wait.approved_by.as_slice() {
+        [] => "none".to_string(),
+        by => format!("{}, by {}", by.len(), by.join(", ")),
+    };
+    let more = wait.approvals.saturating_sub(wait.approved_by.len());
+    let from = if wait.approvers.is_empty() {
+        if wait.approved_by.is_empty() {
+            "any member of the drive".to_string()
+        } else {
+            "any other member of the drive".to_string()
+        }
+    } else {
+        let mut left: Vec<&str> = Vec::new();
+        for a in &wait.approvers {
+            if !wait.approved_by.contains(a) && !left.contains(&a.as_str()) {
+                left.push(a);
+            }
+        }
+        left.join(", ")
+    };
+    format!(
+        "#{} waits for {} approvals of {head} and has {has}: {more} more from {from}",
+        wait.submission, wait.approvals
+    )
+}
+
+/// Who may approve under a manual gate naming `approvers`: the one it names,
+/// `one of` them where it names several, or any member of the drive where
+/// it names none. One reading for a submission's wait and a quarantine's.
+fn approved_by(approvers: &[String]) -> String {
+    match approvers {
+        [] => "a member of the drive".to_string(),
+        [one] => one.clone(),
+        many => format!("one of {}", many.join(", ")),
+    }
+}
+
+/// A test on the list, found flaky, that waits for an approval of its
+/// quarantine: `<task> <test> waits for an approval of quarantine <entry>
+/// by <who>`, the entry by its first 12 characters, who as a submission's
+/// wait says it.
+pub fn quarantine_wait(wait: &sluice_core::QuarantineWait) -> String {
+    let entry: String = wait.entry.chars().take(12).collect();
+    format!(
+        "{} {} waits for an approval of quarantine {entry} by {}",
+        wait.task,
+        wait.test,
+        approved_by(&wait.approvers)
+    )
+}
+
+/// The list of quarantined tests has no gate, since the repository's
+/// default branch, `default`, or none, has no `[quarantine]` table: each
+/// test found flaky waits.
+pub fn quarantine_has_no_gate(default: Option<&str>) -> String {
+    let why = match default {
+        Some(branch) => format!("{branch}'s policy has no [quarantine] table"),
+        None => "the repository has no default branch".to_string(),
+    };
+    format!("the list of quarantined tests has no gate: {why}, so each test found flaky waits")
+}
+
+/// A manual branch's approvals that could not be read, with the read's
+/// words: its round starts, drops and lands nothing until they are.
+pub fn approvals_unread(why: &str) -> String {
+    format!("the approvals could not be read: {why}")
+}
+
 /// A host whose runs of `branch` could not start, the queue's own fault
 /// (`a-run-whose-gate-never-started-blames-no-one`): the step that failed
 /// last and its words, since when and over how many runs, and the way on.
@@ -356,6 +442,20 @@ pub fn start_failed(branch: &str, failure: &sluice_core::records::StartFailure) 
         step = failure.step,
         words = failure.words,
     )
+}
+
+/// A required check the gate read as passed by passing over its failed
+/// results, each of whose reports named quarantined tests alone, with
+/// those tests: `passed: <task> (quarantined: <test>, ...)`, as `sluice
+/// exec`, `sluice wait` and `sluice status <n>` say it.
+pub fn quarantined_check(task: &str, tests: &[String]) -> String {
+    format!("passed: {task} (quarantined: {})", tests.join(", "))
+}
+
+/// The list of quarantined tests could not be read, so each failure
+/// counted: `quarantine list not read: <why>`.
+pub fn quarantine_unread(why: &str) -> String {
+    format!("quarantine list not read: {why}")
 }
 
 /// A required check its runner skipped for the tasks `by` it depends on,
@@ -410,6 +510,158 @@ pub fn kept_out_refusal(branch: &str, worktree: &str, kept: &[KeptOut]) -> Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A check passed over reads as passed, naming each quarantined test
+    /// that failed.
+    #[test]
+    fn a_check_passed_over_names_its_quarantined_tests() {
+        assert_eq!(
+            quarantined_check("app:test", &["app::cli::a_refund_is_refused".into()]),
+            "passed: app:test (quarantined: app::cli::a_refund_is_refused)"
+        );
+        assert_eq!(
+            quarantined_check("app:test", &["a::x".into(), "a::y".into()]),
+            "passed: app:test (quarantined: a::x, a::y)"
+        );
+    }
+
+    /// A list not read says so, with the read's words.
+    #[test]
+    fn a_list_not_read_says_why() {
+        assert_eq!(
+            quarantine_unread("sluice_local could not be read: it is not open"),
+            "quarantine list not read: sluice_local could not be read: it is not open"
+        );
+    }
+
+    /// A test that waits for an approval of its quarantine reads as its task,
+    /// its test, its entry's first 12 characters and who may approve it: the
+    /// one approver, one of several, or any member of the drive.
+    #[test]
+    fn a_quarantine_wait_reads_as_its_entry_and_approvers() {
+        let entry = "0d42e3a1c66bf4c3fddd4dda2e5efbc470cc700b0346da0f7235fa80489bab1a";
+        let wait = |approvers: &[&str]| sluice_core::QuarantineWait {
+            task: "app:test".into(),
+            test: "app::cli::a_refund_is_refused".into(),
+            entry: entry.into(),
+            approvers: approvers.iter().map(|a| a.to_string()).collect(),
+        };
+        let start = "app:test app::cli::a_refund_is_refused waits for an approval of quarantine \
+                     0d42e3a1c66b by ";
+        assert_eq!(
+            quarantine_wait(&wait(&["member-7f3a"])),
+            format!("{start}member-7f3a")
+        );
+        assert_eq!(
+            quarantine_wait(&wait(&["member-7f3a", "member-91c2"])),
+            format!("{start}one of member-7f3a, member-91c2")
+        );
+        assert_eq!(
+            quarantine_wait(&wait(&[])),
+            format!("{start}a member of the drive")
+        );
+    }
+
+    /// A list whose default branch has no table, or a repository with no
+    /// default branch, says the list has no gate.
+    #[test]
+    fn a_list_with_no_gate_says_so() {
+        assert_eq!(
+            quarantine_has_no_gate(Some("main")),
+            "the list of quarantined tests has no gate: main's policy has no [quarantine] table, \
+             so each test found flaky waits"
+        );
+        assert!(quarantine_has_no_gate(None).contains("the repository has no default branch"));
+    }
+
+    /// A submission waiting for an approval reads as its number, its short
+    /// head and who may approve it: one of the branch's approvers, the one
+    /// it names, or any member of the drive; approvals that could not be
+    /// read, as the read's words. Its JSON holds the full head and every
+    /// approver.
+    #[test]
+    fn a_wait_for_an_approval_reads_as_its_head_and_approvers() {
+        let head = format!("abc1234{}", "0".repeat(33));
+        let wait = |approvers: &[&str]| sluice_core::AwaitingApproval {
+            submission: 4,
+            artifact: Rev::new(head.clone()),
+            approvers: approvers.iter().map(|a| a.to_string()).collect(),
+            approvals: 1,
+            approved_by: Vec::new(),
+        };
+        assert_eq!(
+            awaiting_approval(&wait(&["member-7f3a", "member-91c2"])),
+            "#4 waits for an approval of abc1234 by one of member-7f3a, member-91c2"
+        );
+        assert_eq!(
+            awaiting_approval(&wait(&["member-7f3a"])),
+            "#4 waits for an approval of abc1234 by member-7f3a"
+        );
+        assert_eq!(
+            awaiting_approval(&wait(&[])),
+            "#4 waits for an approval of abc1234 by a member of the drive"
+        );
+        assert_eq!(
+            approvals_unread("this host reads no approvals"),
+            "the approvals could not be read: this host reads no approvals"
+        );
+        assert_eq!(
+            serde_json::json!(wait(&["member-7f3a", "member-91c2"])),
+            serde_json::json!({
+                "submission": 4,
+                "artifact": head,
+                "approvers": ["member-7f3a", "member-91c2"],
+                "approvals": 1,
+                "approved_by": [],
+            })
+        );
+        let one_of_two = sluice_core::AwaitingApproval {
+            approvals: 2,
+            approved_by: vec!["member-91c2".into()],
+            ..wait(&["member-7f3a", "member-91c2"])
+        };
+        let json = serde_json::json!(one_of_two);
+        assert_eq!(json["approvals"], 2);
+        assert_eq!(json["approved_by"], serde_json::json!(["member-91c2"]));
+    }
+
+    /// A submission waiting on a branch that asks for more than one
+    /// approval reads as how many it waits for, how many it has and by
+    /// whom, and how many more it waits for and from whom: the approvers
+    /// not yet counted, or any member of the drive where the branch names
+    /// none
+    /// (`a-manual-gate-asks-for-a-number-of-approvals-one-unless-set@882eb460356b`).
+    #[test]
+    fn a_wait_for_more_than_one_approval_reads_as_what_it_has_and_what_it_waits_for() {
+        let three = ["member-7f3a", "member-91c2", "member-c044"];
+        let wait = |approvers: &[&str], by: &[&str]| sluice_core::AwaitingApproval {
+            submission: 4,
+            artifact: Rev::new(format!("abc1234{}", "0".repeat(33))),
+            approvers: approvers.iter().map(|a| a.to_string()).collect(),
+            approvals: 2,
+            approved_by: by.iter().map(|a| a.to_string()).collect(),
+        };
+        assert_eq!(
+            awaiting_approval(&wait(&three, &["member-7f3a"])),
+            "#4 waits for 2 approvals of abc1234 and has 1, by member-7f3a: \
+             1 more from member-91c2, member-c044"
+        );
+        assert_eq!(
+            awaiting_approval(&wait(&three, &[])),
+            "#4 waits for 2 approvals of abc1234 and has none: \
+             2 more from member-7f3a, member-91c2, member-c044"
+        );
+        assert_eq!(
+            awaiting_approval(&wait(&[], &["member-7f3a"])),
+            "#4 waits for 2 approvals of abc1234 and has 1, by member-7f3a: \
+             1 more from any other member of the drive"
+        );
+        assert_eq!(
+            awaiting_approval(&wait(&[], &[])),
+            "#4 waits for 2 approvals of abc1234 and has none: \
+             2 more from any member of the drive"
+        );
+    }
 
     /// Where a failed run's output is kept, or that it was gone, on its
     /// system where the policy names systems.

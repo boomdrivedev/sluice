@@ -1,9 +1,68 @@
 //! Reading a gate over a run's recorded results.
 
-use sluice_seams::{Enforced, NotRun, Outcome, RunReport, Source};
+use std::collections::{BTreeMap, BTreeSet};
+
+use sluice_seams::{Enforced, NotRun, Outcome, QuarantineRow, QuarantineState, RunReport, Source};
 
 use crate::policy::{Flaky, Rules};
-use crate::records::{FailedTask, FlakyKey, Recorded, ResultKind, ResultLine, UnprovenKey};
+use crate::records::{
+    FailedTask, FlakyKey, Recorded, RecordedTests, ResultKind, ResultLine, UnprovenKey,
+};
+
+/// The repository's list of quarantined tests, as a branch's gate reads it
+/// (`a-quarantined-test-runs-and-reports-and-fails-no-required-check@658bf90823a0`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum List {
+    /// The branch's policy has no `[quarantine]` table: its gate reads no
+    /// list, and every failure counts.
+    Off,
+    /// The quarantined tests, by task: a test found flaky and waiting for
+    /// an approval, or released, is in none.
+    Read(BTreeMap<String, BTreeSet<String>>),
+    /// The list could not be read, with why: every failure counts, and a
+    /// verdict that failed a check says why.
+    Unread(String),
+}
+
+impl List {
+    /// The list `rows` give: each quarantined test, by its task.
+    pub fn of(rows: &[QuarantineRow]) -> List {
+        let mut by_task: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        for row in rows
+            .iter()
+            .filter(|r| r.state == QuarantineState::Quarantined)
+        {
+            by_task
+                .entry(row.task.clone())
+                .or_default()
+                .insert(row.test.clone());
+        }
+        List::Read(by_task)
+    }
+
+    /// The failed tests that excuse a fail of `task` whose report recorded
+    /// `tests`: each of them, where it names one failed test at least and
+    /// every one is quarantined for `task`; `None` for any other fail, one
+    /// with no report or an unread one among them, and under `Off` and
+    /// `Unread`.
+    pub fn excuses(&self, task: &str, tests: Option<&RecordedTests>) -> Option<Vec<String>> {
+        let List::Read(by_task) = self else {
+            return None;
+        };
+        let failed = tests?.failed();
+        let quarantined = by_task.get(task)?;
+        (!failed.is_empty() && failed.iter().all(|t| quarantined.contains(t)))
+            .then(|| failed.to_vec())
+    }
+}
+
+/// A required check whose failed results the gate passed over: its task,
+/// and each quarantined test that failed in them.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct QuarantinedCheck {
+    pub task: String,
+    pub tests: Vec<String>,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Verdict {
@@ -33,6 +92,12 @@ pub struct Verdict {
     /// The checks the run's report holds no outcome for, each with why:
     /// never failed, nobody blamed.
     pub none: Vec<NotRun>,
+    /// The checks that read passed only by passing over failed results
+    /// whose report named quarantined tests alone, each with those tests.
+    pub quarantined: Vec<QuarantinedCheck>,
+    /// Why the gate could not read the list of quarantined tests, where it
+    /// could not and a check failed: each failure counted.
+    pub quarantine_unread: Option<String>,
 }
 
 /// Why a check the run's report holds nothing for has no outcome.
@@ -98,8 +163,9 @@ pub const NO_OUTCOME: &str = "the run's report holds no outcome for it";
 ///
 /// Only results on the run's `system` are read, a pass on one system
 /// never standing for another
-/// (`a-pass-on-one-system-never-stands-for-another`); a line that names no
-/// system is read as on `unnamed`, the host's own.
+/// (`a-pass-on-one-system-never-stands-for-another`), each read on its
+/// system as [`ResultLine::system_as_read`] reads it for `unnamed`, the
+/// host's own, as the landing reads it.
 ///
 /// A check the report leaves missing, and a check the run was given, of
 /// `given`, that the report names nowhere, has no outcome, [`NO_OUTCOME`],
@@ -109,6 +175,16 @@ pub const NO_OUTCOME: &str = "the run's report holds no outcome for it";
 /// so is a check the time limit cut off, in a run read as timed out. A tag
 /// of `given` names no check until the runner expands it, so the report is
 /// asked of no tag.
+///
+/// Under a `list` it read, a counted ran fail whose recorded report names a
+/// failed test at least, each quarantined for its task, reads as a pass of
+/// its key, and the check that reads passed names those tests in
+/// `quarantined`: a key with a pass and such a fail reads passed, not
+/// flaky, and such a fail proves no replay. Every other fail reads as
+/// before, and so does every fail under `Off` and `Unread`; under `Unread`
+/// a verdict that failed a check says why in `quarantine_unread`
+/// (`a-quarantined-test-runs-and-reports-and-fails-no-required-check@658bf90823a0`).
+#[allow(clippy::too_many_arguments)]
 pub fn read(
     report: &RunReport,
     results: &[ResultLine],
@@ -117,10 +193,11 @@ pub fn read(
     unnamed: Option<&str>,
     proven: Option<&[String]>,
     given: &[String],
+    list: &List,
 ) -> Verdict {
     let flaky = rules.flaky;
     let trusted = |e: &Enforced| rules.trusts_run(&e.kind, e.confined);
-    let on_system = |r: &ResultLine| r.system.as_deref().or(unnamed) == system;
+    let on_system = |r: &ResultLine| r.system_as_read(unnamed) == system;
     // On a branch whose records are on its remote, a result counts through
     // its signer and the claims that signer may make
     // (`a-claim-counts-only-when-its-signer-may-make-it`), and this run's
@@ -130,7 +207,7 @@ pub fn read(
         (true, Some(e)) => r
             .signer
             .as_deref()
-            .is_some_and(|s| rules.trusts_signed(s, e.confined, r.system.as_deref().or(unnamed))),
+            .is_some_and(|s| rules.trusts_signed(s, e.confined, r.system_as_read(unnamed))),
         (false, Some(e)) => trusted(e),
         (_, None) => false,
     };
@@ -190,6 +267,7 @@ pub fn read(
     let mut unproven = Vec::new();
     let mut missing = Vec::new();
     let mut passed = Vec::new();
+    let mut quarantined = Vec::new();
     let (mut ran, mut replayed, mut saved_ms) = (0, 0, 0);
     // A task a check was failed by is read as the check would be.
     for t in report.tasks.iter().chain(&report.dependencies) {
@@ -234,10 +312,27 @@ pub fn read(
                 false
             }
         };
-        let key = recorded
+        // A fail whose report names quarantined tests alone reads as a
+        // pass of its key, naming them.
+        let own = t.tests.as_ref().map(RecordedTests::of);
+        let mut excused: BTreeSet<String> = BTreeSet::new();
+        let mut read_as = |outcome: Outcome, tests: Option<&RecordedTests>| match outcome {
+            Outcome::Fail => match list.excuses(&t.task, tests) {
+                Some(by) => {
+                    excused.extend(by);
+                    Outcome::Pass
+                }
+                None => Outcome::Fail,
+            },
+            Outcome::Pass => Outcome::Pass,
+        };
+        let mut key: Vec<Outcome> = recorded
             .iter()
-            .map(|r| r.outcome)
-            .chain(this.then_some(t.outcome));
+            .map(|r| read_as(r.outcome, r.tests.as_ref()))
+            .collect();
+        if this {
+            key.push(read_as(t.outcome, own.as_ref()));
+        }
         let (mut pass, mut fail) = (false, false);
         for o in key {
             match o {
@@ -252,6 +347,12 @@ pub fn read(
         };
         if passes {
             passed.push(t.task.as_str());
+            if !excused.is_empty() && !fail {
+                quarantined.push(QuarantinedCheck {
+                    task: t.task.clone(),
+                    tests: excused.into_iter().collect(),
+                });
+            }
         } else {
             // Read as failed for holding both outcomes, so the
             // submitter is shown the result that contradicts this run's,
@@ -301,12 +402,20 @@ pub fn read(
             .first()
             .filter(|_| skipped.by.iter().all(|b| passed.contains(&b.as_str())))
         {
+            let quarantined_dependency = quarantined.iter().any(|q| q.task == *first);
             unjudged.push(NotRun {
                 task: skipped.task.clone(),
-                reason: format!(
-                    "its dependency {first} failed, and its key reads passed, \
-                     as flaky = \"pass\" reads a key with a pass and a fail"
-                ),
+                reason: if quarantined_dependency {
+                    format!(
+                        "its dependency {first} failed with quarantined tests alone, so it \
+                         never ran"
+                    )
+                } else {
+                    format!(
+                        "its dependency {first} failed, and its key reads passed, \
+                         as flaky = \"pass\" reads a key with a pass and a fail"
+                    )
+                },
                 key: None,
             });
         } else {
@@ -349,6 +458,10 @@ pub fn read(
             });
         }
     }
+    let quarantine_unread = match list {
+        List::Unread(why) if !failed.is_empty() => Some(why.clone()),
+        _ => None,
+    };
     Verdict {
         passed: failed.is_empty()
             && unproven.is_empty()
@@ -365,6 +478,8 @@ pub fn read(
         missing,
         unjudged,
         none,
+        quarantined,
+        quarantine_unread,
     }
 }
 
@@ -394,7 +509,7 @@ mod tests {
 
     /// A run read on no named system.
     fn read(report: &RunReport, results: &[ResultLine], rules: &Rules) -> Verdict {
-        super::read(report, results, rules, None, None, None, &[])
+        super::read(report, results, rules, None, None, None, &[], &List::Off)
     }
 
     /// A check in the report's missing, and a check the run was given that
@@ -414,7 +529,16 @@ mod tests {
             .iter()
             .map(|c| c.to_string())
             .collect();
-        let v = super::read(&run, &[], &rules(&["open"]), None, None, None, &given);
+        let v = super::read(
+            &run,
+            &[],
+            &rules(&["open"]),
+            None,
+            None,
+            None,
+            &given,
+            &List::Off,
+        );
         assert!(!v.passed);
         let none: Vec<(&str, &str)> = v
             .none
@@ -441,6 +565,7 @@ mod tests {
             None,
             None,
             &given[..1],
+            &List::Off,
         );
         assert!(v.passed && v.none.is_empty(), "{v:?}");
     }
@@ -458,6 +583,7 @@ mod tests {
                 .map(|t| TaskResult {
                     took_ms: Some(10),
                     attempts: None,
+                    tests: None,
                     task: t.to_string(),
                     hash: format!("{t}-key"),
                     outcome: Outcome::Pass,
@@ -523,6 +649,7 @@ mod tests {
             tasks: vec![TaskResult {
                 took_ms: None,
                 attempts: None,
+                tests: None,
                 task: "a:test".into(),
                 hash: "h".into(),
                 outcome: Outcome::Pass,
@@ -556,7 +683,214 @@ mod tests {
             signer: None,
             took_ms: None,
             attempts: None,
+            tests: None,
         }
+    }
+
+    const REFUND: &str = "app::cli::a_refund_is_refused";
+    const TOTALS: &str = "app::cli::totals_add_up";
+
+    /// A list holding `tests` quarantined for `task`.
+    fn quarantined(task: &str, tests: &[&str]) -> List {
+        List::Read(BTreeMap::from([(
+            task.to_string(),
+            tests.iter().map(|t| t.to_string()).collect(),
+        )]))
+    }
+
+    /// A report's tests that failed.
+    fn failing(failed: &[&str]) -> Option<RecordedTests> {
+        Some(RecordedTests::Read {
+            failed: failed.iter().map(|t| t.to_string()).collect(),
+            flaky: Vec::new(),
+        })
+    }
+
+    /// This run's fail of `a:test`, recorded with `tests`, read on an open
+    /// branch under `list`.
+    fn fail_read(tests: Option<RecordedTests>, list: &List) -> Verdict {
+        let mut run = report(Source::Ran { host: "h".into() }, enforced("open", false));
+        run.tasks[0].outcome = Outcome::Fail;
+        // The run's own result gives the report its line records.
+        run.tasks[0].tests = tests.as_ref().map(|t| match t {
+            RecordedTests::Read { failed, flaky } => sluice_seams::TaskTests::Read {
+                failed: failed.clone(),
+                flaky: flaky.clone(),
+                passed: Vec::new(),
+            },
+            RecordedTests::Unread { why } => sluice_seams::TaskTests::Unread { why: why.clone() },
+        });
+        let mut line = recorded(
+            ResultKind::Ran,
+            Some(enforced("open", false)),
+            Outcome::Fail,
+        );
+        line.tests = tests;
+        super::read(
+            &run,
+            &[line],
+            &rules(&["open"]),
+            None,
+            None,
+            None,
+            &[],
+            list,
+        )
+    }
+
+    /// A fail whose report names only quarantined tests reads as a pass of
+    /// its key, the check naming them; its result keeps its fail.
+    #[test]
+    fn a_fail_of_only_quarantined_tests_passes_its_check() {
+        let list = quarantined("a:test", &[REFUND, TOTALS]);
+        let v = fail_read(failing(&[REFUND]), &list);
+        assert!(v.passed, "{v:?}");
+        assert!(v.failed.is_empty());
+        assert_eq!(
+            v.quarantined,
+            [QuarantinedCheck {
+                task: "a:test".into(),
+                tests: vec![REFUND.into()],
+            }]
+        );
+        assert_eq!(v.quarantine_unread, None);
+    }
+
+    /// A fail naming a quarantined test and one that is not fails its
+    /// check, as it would with no quarantine, and names no quarantine.
+    #[test]
+    fn a_quarantined_and_another_failed_test_fail_their_check() {
+        let v = fail_read(
+            failing(&[REFUND, TOTALS]),
+            &quarantined("a:test", &[REFUND]),
+        );
+        assert!(!v.passed);
+        assert_eq!(v.failed[0].task, "a:test");
+        assert!(v.quarantined.is_empty());
+    }
+
+    /// A fail whose report names no failed test fails: an empty report
+    /// passes nothing.
+    #[test]
+    fn a_fail_whose_report_names_no_failed_test_fails() {
+        let v = fail_read(failing(&[]), &quarantined("a:test", &[REFUND]));
+        assert!(!v.passed && v.quarantined.is_empty());
+    }
+
+    /// A fail with no report, and one whose report could not be read, fail.
+    #[test]
+    fn a_fail_with_no_report_or_an_unread_one_fails() {
+        let list = quarantined("a:test", &[REFUND]);
+        assert!(!fail_read(None, &list).passed);
+        let unread = Some(RecordedTests::Unread {
+            why: "app.xml is not a JUnit report".into(),
+        });
+        let v = fail_read(unread, &list);
+        assert!(!v.passed && v.quarantined.is_empty());
+    }
+
+    /// A test quarantined for another task excuses nothing of this one.
+    #[test]
+    fn a_test_quarantined_for_another_task_excuses_nothing() {
+        let v = fail_read(failing(&[REFUND]), &quarantined("b:test", &[REFUND]));
+        assert!(!v.passed && v.quarantined.is_empty());
+    }
+
+    /// A test found flaky that waits for an approval, and one released, is
+    /// on the list but not quarantined, so it excuses nothing.
+    #[test]
+    fn a_test_that_waits_for_an_approval_excuses_nothing() {
+        let row = |test: &str, state| QuarantineRow {
+            task: "a:test".into(),
+            test: test.into(),
+            state,
+            branch: "main".into(),
+            combination: "c".into(),
+            found_at: "t".into(),
+            quarantined_at: None,
+            approvers: Vec::new(),
+            passes: 0,
+            released_at: None,
+        };
+        let list = List::of(&[
+            row(REFUND, QuarantineState::Flaky),
+            row(TOTALS, QuarantineState::Released),
+        ]);
+        assert!(!fail_read(failing(&[REFUND]), &list).passed);
+        assert!(!fail_read(failing(&[TOTALS]), &list).passed);
+        let list = List::of(&[row(REFUND, QuarantineState::Quarantined)]);
+        assert!(fail_read(failing(&[REFUND]), &list).passed);
+    }
+
+    /// A key holding a pass and a fail of quarantined tests alone reads
+    /// passed, not flaky, under `flaky = "fail"`; with no list it reads as
+    /// a flaky key does.
+    #[test]
+    fn a_pass_and_an_excused_fail_read_passed_not_flaky() {
+        let run = report(Source::Ran { host: "h".into() }, enforced("open", false));
+        let pass = recorded(
+            ResultKind::Ran,
+            Some(enforced("open", false)),
+            Outcome::Pass,
+        );
+        let mut fail = recorded(
+            ResultKind::Ran,
+            Some(enforced("open", false)),
+            Outcome::Fail,
+        );
+        fail.tests = failing(&[REFUND]);
+        let r = Rules {
+            flaky: Flaky::Fail,
+            ..rules(&["open"])
+        };
+        let results = [fail, pass];
+        let list = quarantined("a:test", &[REFUND]);
+        let v = super::read(&run, &results, &r, None, None, None, &[], &list);
+        assert!(v.passed, "{v:?}");
+        assert!(v.failed.iter().all(|f| f.flaky.is_none()));
+        assert_eq!(v.quarantined[0].tests, [REFUND]);
+        let before = super::read(&run, &results, &r, None, None, None, &[], &List::Off);
+        assert!(!before.passed && before.failed[0].flaky.is_some());
+    }
+
+    /// A list that could not be read lets each failure count, and a verdict
+    /// that failed a check says why; one that failed none says nothing.
+    #[test]
+    fn a_list_not_read_lets_each_failure_count_and_says_why() {
+        let unread = List::Unread("sluice_local could not be read: it is not open".into());
+        let v = fail_read(failing(&[REFUND]), &unread);
+        assert!(!v.passed && v.quarantined.is_empty());
+        assert_eq!(
+            v.quarantine_unread.as_deref(),
+            Some("sluice_local could not be read: it is not open")
+        );
+        let run = report(Source::Ran { host: "h".into() }, enforced("open", false));
+        let pass = recorded(
+            ResultKind::Ran,
+            Some(enforced("open", false)),
+            Outcome::Pass,
+        );
+        let v = super::read(
+            &run,
+            &[pass],
+            &rules(&["open"]),
+            None,
+            None,
+            None,
+            &[],
+            &unread,
+        );
+        assert!(v.passed && v.quarantine_unread.is_none());
+    }
+
+    /// With no `[quarantine]` table, a fail of a test that a list would hold
+    /// quarantined fails as before, the verdict the same as one read with
+    /// no report.
+    #[test]
+    fn a_branch_with_no_quarantine_table_reads_as_before() {
+        let off = fail_read(failing(&[REFUND]), &List::Off);
+        assert!(!off.passed && off.quarantined.is_empty() && off.quarantine_unread.is_none());
+        assert_eq!(off, fail_read(None, &List::Off));
     }
 
     /// A runner's time and attempts decide nothing; a pass tried twice is
@@ -631,6 +965,7 @@ mod tests {
                 .map(|t| TaskResult {
                     took_ms: None,
                     attempts: None,
+                    tests: None,
                     task: t.to_string(),
                     hash: format!("{t}-key"),
                     outcome: Outcome::Pass,
@@ -688,6 +1023,7 @@ mod tests {
             None,
             None,
             &[],
+            &List::Off,
         );
         assert!(!v.passed);
         assert_eq!(
@@ -721,7 +1057,16 @@ mod tests {
         };
         let mut results = results;
         results[2] = line("d:test", enforced("open", false), "linux", Outcome::Pass);
-        let v = super::read(&run, &results, &signed, Some("linux"), None, None, &[]);
+        let v = super::read(
+            &run,
+            &results,
+            &signed,
+            Some("linux"),
+            None,
+            None,
+            &[],
+            &List::Off,
+        );
         assert_eq!(
             whys(&v),
             expect(&[
@@ -1090,6 +1435,7 @@ mod tests {
             None,
             None,
             &[],
+            &List::Off,
         );
         assert_eq!(unproven(&v), ["a:test"]);
         let v = super::read(
@@ -1100,6 +1446,7 @@ mod tests {
             None,
             None,
             &[],
+            &List::Off,
         );
         assert!(v.passed);
         // An old line is the host's own system.
@@ -1111,6 +1458,7 @@ mod tests {
             Some("linux-x64"),
             None,
             &[],
+            &List::Off,
         );
         assert!(v.passed);
         let v = super::read(
@@ -1121,6 +1469,7 @@ mod tests {
             Some("linux-x64"),
             None,
             &[],
+            &List::Off,
         );
         assert!(!v.passed);
         // A failure names its system.
@@ -1132,7 +1481,16 @@ mod tests {
             }],
             ..fail
         };
-        let v = super::read(&fail, &[], &r, Some("linux-arm64"), None, None, &[]);
+        let v = super::read(
+            &fail,
+            &[],
+            &r,
+            Some("linux-arm64"),
+            None,
+            None,
+            &[],
+            &List::Off,
+        );
         assert_eq!(v.failed[0].system.as_deref(), Some("linux-arm64"));
     }
 
@@ -1171,6 +1529,7 @@ mod tests {
             dependencies: vec![TaskResult {
                 took_ms: None,
                 attempts: None,
+                tests: None,
                 task: "api:integration".into(),
                 hash: "d".into(),
                 outcome: Outcome::Fail,
@@ -1296,7 +1655,7 @@ mod tests {
         assert_eq!(v.missing, ["api:integration"]);
         assert!(v.failed.is_empty() && v.unjudged.is_empty());
 
-        let v = super::read(&run, &[], &r, None, None, Some(&[]), &[]);
+        let v = super::read(&run, &[], &r, None, None, Some(&[]), &[], &List::Off);
         assert!(v.missing.is_empty());
         assert_eq!(
             (v.failed[0].task.as_str(), v.failed[0].hash.as_str()),

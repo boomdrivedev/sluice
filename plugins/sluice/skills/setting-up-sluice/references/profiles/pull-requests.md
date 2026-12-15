@@ -14,7 +14,7 @@ ssh = ".config/sluice.boxes"   # one line per host's key; see peers.md
 
 [branches.main]
 remote = "origin"
-required = ["#check-fast", "#check-tools"]   # what sluice tests
+require = ["#check-fast", "#check-tools"]    # what sluice tests
 trust = ["box"]                              # the signers whose runs count
 
 [branches.main.pull_requests]
@@ -24,7 +24,7 @@ log_lines = 40               # optional: post the end of a failed test's output
 ```
 
 - `reviews` and `checks` decide when sluice takes a pull request, never what
-  it tests: that is `required`.
+  it tests: that is `require`.
 - They are read from the branch itself, so a pull request cannot loosen its
   own.
 - The table needs `remote`; sluice refuses it without one.

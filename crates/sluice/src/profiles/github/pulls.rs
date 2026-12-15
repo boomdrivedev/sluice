@@ -2917,9 +2917,6 @@ fn comment(
     }
 }
 
-/// The branch seam, each branch read once: an intake pass reads the branch
-/// for each pull request it forecasts and submits, and one fetch serves
-/// them all. Built for one pass, so no revision outlives it.
 /// Whether `branch` holds `head`: at `tip`, its revision as last fetched,
 /// and, where that lacks it, as an act's ask of its remote brings it, so a
 /// landing another queue made is never read as a pull request closed
@@ -2936,23 +2933,30 @@ fn holds_now(s: &Sluice<'_>, branch: &str, tip: &Rev, head: &Rev) -> Result<bool
     }
 }
 
-struct ReadOnce<'a> {
+/// The branch seam, each branch fetched once: an intake pass fetches the
+/// branch for each pull request it forecasts and submits, and one fetch
+/// serves them all. Built for one pass, so no revision outlives it.
+struct FetchedOnce<'a> {
     branch: &'a dyn Branch,
-    read: Mutex<BTreeMap<String, Option<Rev>>>,
+    fetched: Mutex<BTreeMap<String, Option<Rev>>>,
 }
 
-impl Branch for ReadOnce<'_> {
-    fn read(&self, branch: &str) -> Result<Option<Rev>> {
-        if let Some(r) = self.read.locked().get(branch) {
+impl Branch for FetchedOnce<'_> {
+    fn fetch(&self, branch: &str) -> Result<Option<Rev>> {
+        if let Some(r) = self.fetched.locked().get(branch) {
             return Ok(r.clone());
         }
-        let r = self.branch.read(branch)?;
-        self.read.locked().insert(branch.into(), r.clone());
+        let r = self.branch.fetch(branch)?;
+        self.fetched.locked().insert(branch.into(), r.clone());
         Ok(r)
     }
 
     fn ask(&self, branch: &str) -> Result<()> {
         self.branch.ask(branch)
+    }
+
+    fn ask_older(&self, branch: &str, age: std::time::Duration) -> Result<()> {
+        self.branch.ask_older(branch, age)
     }
 
     fn held(&self, branch: &str) -> Result<Option<Rev>> {
@@ -2973,6 +2977,20 @@ impl Branch for ReadOnce<'_> {
 
     fn form(&self, onto: &Rev, head: &Rev) -> Result<Formed> {
         self.branch.form(onto, head)
+    }
+
+    fn merges(&self, onto: &Rev, head: &Rev) -> Result<sluice_seams::Merges> {
+        self.branch.merges(onto, head)
+    }
+
+    fn contesting(
+        &self,
+        onto: &Rev,
+        head: &Rev,
+        paths: &[String],
+        most: usize,
+    ) -> Result<(Vec<sluice_seams::ContestingCommit>, usize)> {
+        self.branch.contesting(onto, head, paths, most)
     }
 
     fn commit(&self, branch: &str, commit: &LandingCommit) -> Result<Rev> {
@@ -3005,7 +3023,7 @@ impl Branch for ReadOnce<'_> {
 }
 
 /// `seams` with the branch read once, for one pass.
-fn once<'a>(seams: Seams<'a>, memo: &'a ReadOnce<'a>) -> Seams<'a> {
+fn once<'a>(seams: Seams<'a>, memo: &'a FetchedOnce<'a>) -> Seams<'a> {
     Seams {
         branch: memo,
         ..seams
@@ -3176,9 +3194,9 @@ impl crate::PullRequests for Pulls {
     }
 
     fn intake(&self, seams: Seams<'_>, clock: &dyn Clock, branch: &str) -> Result<crate::Intake> {
-        let memo = ReadOnce {
+        let memo = FetchedOnce {
             branch: seams.branch,
-            read: Mutex::default(),
+            fetched: Mutex::default(),
         };
         let s = Sluice::new(once(seams, &memo), clock)
             .keeping(&self.policies)
@@ -3195,9 +3213,9 @@ impl crate::PullRequests for Pulls {
     }
 
     fn settle(&self, seams: Seams<'_>, clock: &dyn Clock, branch: &str) -> Result<crate::Intake> {
-        let memo = ReadOnce {
+        let memo = FetchedOnce {
             branch: seams.branch,
-            read: Mutex::default(),
+            fetched: Mutex::default(),
         };
         let s = Sluice::new(once(seams, &memo), clock)
             .keeping(&self.policies)
@@ -4307,6 +4325,7 @@ mod tests {
             unsigned: None,
             unsigned_pass: None,
             log: None,
+            quarantined: Vec::new(),
         }
     }
 
@@ -4344,6 +4363,7 @@ mod tests {
                 rows: vec![row("linux-x64", false), row("linux-arm64", true)],
                 tasks: Vec::new(),
                 pending: vec![("cli:build".into(), Some("macos-arm64".into()))],
+                quarantine_unread: None,
             };
             let names = BTreeMap::from([(12, "#12".to_string())]);
             let shown = queued("main", &[], queue_at("b", None, &status_of(&[])));
@@ -4453,6 +4473,7 @@ mod tests {
                 rows: vec![failed],
                 tasks: Vec::new(),
                 pending: Vec::new(),
+                quarantine_unread: None,
             };
             let sent_back = outcome_shown(
                 "main",
@@ -4950,7 +4971,7 @@ mod tests {
             .map(|s| s.id)
             .collect();
         sluice_core::Status {
-            chain: sluice_core::order::chain(subs, &landed, &[], true).chain,
+            chain: sluice_core::order::chain(subs, &landed, &[], true, &Default::default()).chain,
             submissions: subs.to_vec(),
             ..Default::default()
         }

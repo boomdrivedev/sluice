@@ -120,6 +120,7 @@ pub fn verdict_view(
         rows: Vec::new(),
         tasks: Vec::new(),
         pending: Vec::new(),
+        quarantine_unread: None,
     };
     let shows_rows = matches!(
         view.standing,
@@ -138,6 +139,37 @@ pub fn verdict_view(
     view.submissions = t.submissions.clone();
     view.runs = runs(log, &t.combination);
     view.rows = rows(sub, &t.combination, results);
+    // A check passed over its quarantined tests' failures, and a list not
+    // read, as the round logged them for the combination's last test.
+    let last = log
+        .iter()
+        .rposition(|l| matches!(&l.event, Event::Testing { combination, .. } if *combination == t.combination))
+        .unwrap_or(0);
+    for l in &log[last..] {
+        match &l.event {
+            Event::Quarantined {
+                combination,
+                task,
+                tests,
+            } if *combination == t.combination => {
+                for row in view.rows.iter_mut().filter(|r| &r.task == task) {
+                    if row.result == RowResult::Failed && sub.failed.iter().all(|f| &f.task != task)
+                    {
+                        row.result = RowResult::Passed;
+                    }
+                    if row.result == RowResult::Passed {
+                        row.quarantined = tests.clone();
+                    }
+                }
+            }
+            Event::QuarantineUnread { combination, why } if *combination == t.combination => {
+                view.quarantine_unread = Some(why.clone());
+            }
+            _ => {}
+        }
+    }
+    view.rows
+        .sort_by(|a, b| (a.result, &a.task, &a.system).cmp(&(b.result, &b.task, &b.system)));
     view
 }
 
@@ -273,6 +305,7 @@ fn rows(sub: &Submission, combination: &Rev, results: &[ResultLine]) -> Vec<Row>
                 unsigned: failed.and_then(|f| f.unsigned.clone()),
                 unsigned_pass: failed.and_then(|f| f.unsigned_pass.clone()),
                 log: failed.and_then(|f| f.log.clone()),
+                quarantined: Vec::new(),
             }
         })
         .collect();
@@ -314,6 +347,7 @@ fn rows(sub: &Submission, combination: &Rev, results: &[ResultLine]) -> Vec<Row>
             unsigned: f.unsigned.clone(),
             unsigned_pass: f.unsigned_pass.clone(),
             log: f.log.clone(),
+            quarantined: Vec::new(),
         });
     }
     rows.sort_by(|a, b| (a.result, &a.task, &a.system).cmp(&(b.result, &b.task, &b.system)));
@@ -532,5 +566,60 @@ mod tests {
         let v = verdict_view(&s, &[], &[], &events);
         assert_eq!(v.runs.len(), 1);
         assert_eq!(v.runs[0].detail.saved_ms(), Some(5000));
+    }
+
+    /// A check the gate passed over its quarantined test's failure shows as
+    /// passed, naming the test, its result recorded as it failed; another
+    /// combination's line names nothing here.
+    #[test]
+    fn a_check_passed_over_shows_its_quarantined_tests() {
+        let s = sub(serde_json::json!({"state": "landed", "landed_as": "l1", "failed": []}));
+        let events = log(serde_json::json!([
+            {"at": "t1", "event": "quarantined", "combination": "c1", "task": "app:test",
+             "tests": ["app::cli::a_refund_is_refused"]},
+            {"at": "t1", "event": "quarantined", "combination": "c9", "task": "app:lint",
+             "tests": ["x"]}
+        ]));
+        let results = [
+            line("app:test", None, "ran", "fail"),
+            line("app:lint", None, "ran", "pass"),
+        ];
+        let v = verdict_view(&s, &[], &results, &events);
+        let test = v.rows.iter().find(|r| r.task == "app:test").unwrap();
+        assert_eq!(test.result, RowResult::Passed);
+        assert_eq!(test.quarantined, ["app::cli::a_refund_is_refused"]);
+        assert_eq!(test.key.as_deref(), Some("app:test-k"));
+        let lint = v.rows.iter().find(|r| r.task == "app:lint").unwrap();
+        assert!(lint.quarantined.is_empty());
+        let json = serde_json::to_value(test).unwrap();
+        assert_eq!(json["result"], "passed");
+        assert_eq!(
+            json["quarantined"],
+            serde_json::json!(["app::cli::a_refund_is_refused"])
+        );
+        assert_eq!(v.quarantine_unread, None);
+    }
+
+    /// A combination whose round could not read the list shows why, beside
+    /// its failed check.
+    #[test]
+    fn a_list_not_read_shows_why() {
+        let s = sub(serde_json::json!({"failed": [{"task": "app:test", "hash": "app:test-k"}]}));
+        let events = log(serde_json::json!([
+            {"at": "t1", "event": "quarantine_unread", "combination": "c1",
+             "why": "sluice_local could not be read: it is not open"}
+        ]));
+        let v = verdict_view(&s, &[], &[line("app:test", None, "ran", "fail")], &events);
+        assert_eq!(
+            v.quarantine_unread.as_deref(),
+            Some("sluice_local could not be read: it is not open")
+        );
+        assert_eq!(v.rows[0].result, RowResult::Failed);
+        assert!(v.rows[0].quarantined.is_empty());
+        let json = serde_json::to_value(&v).unwrap();
+        assert_eq!(
+            json["quarantine_unread"],
+            "sluice_local could not be read: it is not open"
+        );
     }
 }

@@ -23,7 +23,7 @@ use gix::refs::file::transaction::prepare::ReferenceOutOfDate;
 use gix::refs::transaction::{Change, LogChange, PreviousValue, RefEdit, RefLog};
 use gix::refs::Target;
 use gix::ObjectId;
-use sluice_seams::{Branch, Formed, HostCopy, LandingCommit, Moved, Rev};
+use sluice_seams::{Branch, ContestingCommit, Formed, HostCopy, LandingCommit, Merges, Moved, Rev};
 
 use crate::identity::Author;
 
@@ -425,7 +425,7 @@ impl LocalRefs {
             // A copy found elsewhere is reported with what it holds, however
             // the refusal came; one still at `expected` failed for a reason
             // of its own, git's lock among them.
-            other => match self.read(branch)? {
+            other => match self.held(branch)? {
                 found if found.as_ref() != expected => Ok(Moved::Elsewhere(found)),
                 _ => other,
             },
@@ -626,6 +626,28 @@ impl LocalRefs {
     /// time are fixed, whatever the remote is pushed as, so one combination
     /// forms one commit wherever and whenever it is formed
     /// (`a-candidate-is-its-head-merged-onto-its-revision`).
+    /// `head` merged onto `onto` by `git merge-tree --write-tree`: its
+    /// tree, which no ref names, or the paths in conflict.
+    fn merge_tree(&self, onto: &Rev, head: &Rev) -> Result<Merged> {
+        let (base, top) = (self.id(onto)?, self.id(head)?);
+        let out = self.git(&[
+            "merge-tree",
+            "--write-tree",
+            "-z",
+            "--name-only",
+            "--no-messages",
+            &base.to_string(),
+            &top.to_string(),
+        ])?;
+        merged(&out.stdout, out.status.code()).ok_or_else(|| {
+            anyhow!(
+                "git merge-tree {onto} {head} exited {:?}: {}",
+                out.status.code(),
+                String::from_utf8_lossy(&out.stderr).trim()
+            )
+        })
+    }
+
     fn candidate(&self, tree: ObjectId, base: ObjectId, top: ObjectId) -> Result<Rev> {
         self.write_commit(
             tree,
@@ -760,13 +782,15 @@ fn merged(stdout: &[u8], code: Option<i32>) -> Option<Merged> {
 }
 
 impl Branch for LocalRefs {
-    fn read(&self, branch: &str) -> Result<Option<Rev>> {
-        self.read_ref(&full_name(branch))
+    /// The host's ref is the branch here: nothing to fetch, read as
+    /// [`LocalRefs::held`] reads it.
+    fn fetch(&self, branch: &str) -> Result<Option<Rev>> {
+        self.held(branch)
     }
 
-    /// The host's ref is the branch here: as [`LocalRefs::read`] reads it.
+    /// The host's ref of the branch.
     fn held(&self, branch: &str) -> Result<Option<Rev>> {
-        self.read(branch)
+        self.read_ref(&full_name(branch))
     }
 
     /// An object lookup; a revision that names no object id is none the
@@ -806,24 +830,69 @@ impl Branch for LocalRefs {
 
     fn form(&self, onto: &Rev, head: &Rev) -> Result<Formed> {
         let (base, top) = (self.id(onto)?, self.id(head)?);
-        let out = self.git(&[
-            "merge-tree",
-            "--write-tree",
-            "-z",
-            "--name-only",
-            "--no-messages",
-            &base.to_string(),
-            &top.to_string(),
-        ])?;
-        match merged(&out.stdout, out.status.code()) {
-            Some(Merged::Clean(tree)) => Ok(Formed::Revision(self.candidate(tree, base, top)?)),
-            Some(Merged::Conflict(paths)) => Ok(Formed::Conflict { paths }),
-            None => Err(anyhow!(
-                "git merge-tree {onto} {head} exited {:?}: {}",
+        match self.merge_tree(onto, head)? {
+            Merged::Clean(tree) => Ok(Formed::Revision(self.candidate(tree, base, top)?)),
+            Merged::Conflict(paths) => Ok(Formed::Conflict { paths }),
+        }
+    }
+
+    /// `git merge-tree --write-tree` as [`Branch::form`] runs it, and no
+    /// commit written: the tree it writes no ref names.
+    fn merges(&self, onto: &Rev, head: &Rev) -> Result<Merges> {
+        Ok(match self.merge_tree(onto, head)? {
+            Merged::Clean(_) => Merges::Clean,
+            Merged::Conflict(paths) => Merges::Conflict { paths },
+        })
+    }
+
+    /// `git log --format=%H%x00%s <onto> ^<head> -- <paths>`, run as
+    /// [`Branch::merges`] runs git, its paths read literally: git's own
+    /// history simplification passes over a landing that only brought a
+    /// contested change in, and names the commit that made it.
+    fn contesting(
+        &self,
+        onto: &Rev,
+        head: &Rev,
+        paths: &[String],
+        most: usize,
+    ) -> Result<(Vec<ContestingCommit>, usize)> {
+        if paths.is_empty() {
+            return Ok((Vec::new(), 0));
+        }
+        let (onto_id, head_id) = (self.id(onto)?.to_string(), self.id(head)?.to_string());
+        let lacked = format!("^{head_id}");
+        let mut args = vec![
+            "--literal-pathspecs",
+            "log",
+            "--format=%H%x00%s",
+            onto_id.as_str(),
+            lacked.as_str(),
+            "--",
+        ];
+        args.extend(paths.iter().map(String::as_str));
+        let out = self.git(&args)?;
+        if !out.status.success() {
+            bail!(
+                "git log {onto} ^{head} exited {:?}: {}",
                 out.status.code(),
                 String::from_utf8_lossy(&out.stderr).trim()
-            )),
+            );
         }
+        let listed = String::from_utf8_lossy(&out.stdout);
+        let mut commits = Vec::new();
+        let mut more = 0;
+        for line in listed.lines().filter(|l| !l.is_empty()) {
+            if commits.len() == most {
+                more += 1;
+                continue;
+            }
+            let (revision, subject) = line.split_once('\0').unwrap_or((line, ""));
+            commits.push(ContestingCommit {
+                revision: Rev::new(revision.to_string()),
+                subject: subject.to_string(),
+            });
+        }
+        Ok((commits, more))
     }
 
     /// The landing written as [`Author::sluice`]: a branch in the host's
@@ -913,7 +982,7 @@ impl Branch for LocalRefs {
             Ok(Moved::Moved) => Ok(Moved::Moved),
             // A branch present is reported with what it holds, however the
             // refusal came.
-            other => match self.read(branch)? {
+            other => match self.held(branch)? {
                 Some(found) => Ok(Moved::Elsewhere(Some(found))),
                 None => other,
             },
@@ -928,7 +997,7 @@ impl Branch for LocalRefs {
         };
         match self.transact(&full_name(branch), change) {
             Ok(Moved::Moved) => Ok(Moved::Moved),
-            other => match self.read(branch)? {
+            other => match self.held(branch)? {
                 found if found.as_ref() != Some(expected) => Ok(Moved::Elsewhere(found)),
                 _ => other,
             },
@@ -941,7 +1010,7 @@ mod tests {
     use super::*;
 
     use crate::scratch_repo::ScratchRepo;
-    use sluice_seams::{HostCopy, Moved};
+    use sluice_seams::{HostCopy, Merges, Moved};
 
     /// A repository whose `main` is a root commit, with `bolt/x` one
     /// commit on from it: the repository, `main` and `bolt/x`.
@@ -960,8 +1029,8 @@ mod tests {
         crate::in_kit(|kit, _| {
             let (repo, _, x) = two_branches(kit.state(), "read");
             let r = LocalRefs::open(repo.path()).unwrap();
-            assert_eq!(r.read("bolt/x").unwrap(), Some(x.clone()));
-            assert_eq!(r.read("bolt/none").unwrap(), None);
+            assert_eq!(r.held("bolt/x").unwrap(), Some(x.clone()));
+            assert_eq!(r.held("bolt/none").unwrap(), None);
             std::fs::remove_file(repo.git_dir().join("refs/heads/bolt/x")).unwrap();
             std::fs::write(
                 repo.git_dir().join("packed-refs"),
@@ -971,7 +1040,7 @@ mod tests {
             assert_eq!(
                 LocalRefs::open(repo.path())
                     .unwrap()
-                    .read("bolt/x")
+                    .held("bolt/x")
                     .unwrap(),
                 Some(x)
             );
@@ -1022,7 +1091,7 @@ mod tests {
             let r = LocalRefs::open(repo.path()).unwrap();
             assert_eq!(r.copy("bolt/x").unwrap(), HostCopy::Itself);
             assert!(r.level("bolt/x", Some(&x), &main).is_err());
-            assert_eq!(r.read("bolt/x").unwrap(), Some(x));
+            assert_eq!(r.held("bolt/x").unwrap(), Some(x));
         })
     }
 
@@ -1038,7 +1107,7 @@ mod tests {
             let new = repo.commit(&[&old], &[("b", "2\n")]);
             let r = LocalRefs::open(repo.path()).unwrap();
             assert_eq!(r.move_to("bolt/x", &old, &new).unwrap(), Moved::Moved);
-            assert_eq!(r.read("bolt/x").unwrap(), Some(new.clone()));
+            assert_eq!(r.held("bolt/x").unwrap(), Some(new.clone()));
             let log =
                 std::fs::read_to_string(repo.git_dir().join("logs/refs/heads/bolt/x")).unwrap();
             assert!(log.contains("sluice: land on bolt/x"), "{log}");
@@ -1046,7 +1115,7 @@ mod tests {
                 r.move_to("bolt/x", &old, &old).unwrap(),
                 Moved::Elsewhere(Some(new.clone()))
             );
-            assert_eq!(r.read("bolt/x").unwrap(), Some(new.clone()));
+            assert_eq!(r.held("bolt/x").unwrap(), Some(new.clone()));
             let lock = repo.git_dir().join("refs/heads/bolt/x.lock");
             std::fs::write(&lock, "").unwrap();
             assert!(r.move_to("bolt/x", &new, &old).is_err());
@@ -1056,7 +1125,7 @@ mod tests {
                 r.move_to("bolt/x", &new, &old).unwrap(),
                 Moved::Elsewhere(None)
             );
-            assert_eq!(r.read("bolt/x").unwrap(), None);
+            assert_eq!(r.held("bolt/x").unwrap(), None);
         })
     }
 
@@ -1464,6 +1533,161 @@ mod tests {
             let mut read = r.branch_names().unwrap();
             read.sort();
             assert_eq!(read, ["bolt/x", "main"]);
+        })
+    }
+
+    /// Every loose object of `repo`.
+    fn objects(repo: &ScratchRepo) -> Vec<std::path::PathBuf> {
+        let mut all = Vec::new();
+        for dir in std::fs::read_dir(repo.git_dir().join("objects"))
+            .unwrap()
+            .flatten()
+        {
+            if dir.file_name().len() == 2 {
+                all.extend(
+                    std::fs::read_dir(dir.path())
+                        .unwrap()
+                        .flatten()
+                        .map(|e| e.path()),
+                );
+            }
+        }
+        all.sort();
+        all
+    }
+
+    /// `contesting` runs `git log` over the repository's own commits as
+    /// `merges` runs git, its paths read literally: of three commits on
+    /// `main` past the head, two that change `src/lib.rs` and one that
+    /// changes only `README.md`, git lists the two, newest first, and at
+    /// most one the newer is named and the other counted. The child call
+    /// is scripted as git answers it, as a unit test starts no process; the
+    /// end-to-end set's `a_subscription_is_sent_each_places_new_finding`
+    /// runs it.
+    #[test]
+    fn contesting_names_the_commits_that_change_the_paths() {
+        crate::in_kit(|kit, _| {
+            let repo = ScratchRepo::new(kit.state(), "contesting");
+            fn files<'a>(lib: &'a str, readme: &'a str) -> [(&'a str, &'a str); 2] {
+                [("src/lib.rs", lib), ("README.md", readme)]
+            }
+            let root = repo.commit(&[], &files("1\n", "a\n"));
+            let head = repo.commit(&[&root], &files("2\n", "a\n"));
+            let first = repo.commit(&[&root], &files("3\n", "a\n"));
+            let readme = repo.commit(&[&first], &files("3\n", "b\n"));
+            let second = repo.commit(&[&readme], &files("4\n", "b\n"));
+            repo.set_ref("refs/heads/main", &second);
+            let r = LocalRefs::open(repo.path())
+                .unwrap()
+                .running(crate::kit_programs(&kit));
+            let git_dir = repo.git_dir().display().to_string();
+            let lacked = format!("^{head}");
+            kit.scripted().script(
+                "git",
+                &[
+                    "--git-dir",
+                    &git_dir,
+                    "--literal-pathspecs",
+                    "log",
+                    "--format=%H%x00%s",
+                    second.as_str(),
+                    &lacked,
+                    "--",
+                    "src/lib.rs",
+                ],
+                weir_resident::kit::Answer::code(0)
+                    .stdout(format!("{second}\0scratch\n{first}\0scratch\n")),
+            );
+            let paths = ["src/lib.rs".to_string()];
+            assert_eq!(
+                r.contesting(&second, &head, &paths, 1).unwrap(),
+                (
+                    vec![sluice_seams::ContestingCommit {
+                        revision: second.clone(),
+                        subject: "scratch".into(),
+                    }],
+                    1
+                )
+            );
+            assert_eq!(
+                r.contesting(&second, &head, &[], 1).unwrap(),
+                (Vec::new(), 0),
+                "no path, no call"
+            );
+        })
+    }
+
+    /// conflict-check's "The check merges the head onto the branch as
+    /// fetched and changes nothing else": `merges` gives the paths `git
+    /// merge-tree --write-tree` contests, as `form` runs it, or that the
+    /// head merges; it writes no commit and moves no ref, where `form` of
+    /// the same merge writes its combination. The fake gives the same from
+    /// its own trees, and counts no form.
+    #[test]
+    fn a_merge_check_gives_the_paths_and_writes_no_commit() {
+        crate::in_kit(|kit, _| {
+            let (repo, main, x) = two_branches(kit.state(), "merges");
+            let scripted = kit.scripted();
+            let r = LocalRefs::open(repo.path())
+                .unwrap()
+                .running(crate::kit_programs(&kit));
+            let git_dir = repo.git_dir().display().to_string();
+            let empty = "4b825dc642cb6eb9a060e54bf8d69288fbad2493";
+            let merge_tree = |onto: &Rev, head: &Rev, answer| {
+                scripted.script(
+                    "git",
+                    &[
+                        "--git-dir",
+                        &git_dir,
+                        "merge-tree",
+                        "--write-tree",
+                        "-z",
+                        "--name-only",
+                        "--no-messages",
+                        onto.as_str(),
+                        head.as_str(),
+                    ],
+                    answer,
+                )
+            };
+            use weir_resident::kit::Answer;
+            merge_tree(
+                &main,
+                &x,
+                Answer::code(1).stdout(format!("{empty}\0src/lib.rs\0src/lib.rs\0\0")),
+            );
+            merge_tree(&x, &main, Answer::code(0).stdout(format!("{empty}\0")));
+            let refs = || r.refs_under("refs/").unwrap();
+            let (before, written) = (refs(), objects(&repo));
+            assert_eq!(
+                r.merges(&main, &x).unwrap(),
+                Merges::Conflict {
+                    paths: vec!["src/lib.rs".into()]
+                }
+            );
+            assert_eq!(r.merges(&x, &main).unwrap(), Merges::Clean);
+            assert_eq!((refs(), objects(&repo)), (before.clone(), written.clone()));
+            assert!(matches!(r.form(&x, &main).unwrap(), Formed::Revision(_)));
+            assert_eq!(
+                objects(&repo).len(),
+                written.len() + 1,
+                "form's combination"
+            );
+
+            let f = sluice_fakes::Fakes::new();
+            let tip = f.world.init("main", &[("src/lib.rs", "1")]);
+            let ours = f.world.work(&tip, &[("src/lib.rs", Some("2"))]);
+            let theirs = f.world.work(&tip, &[("src/lib.rs", Some("3"))]);
+            let apart = f.world.work(&tip, &[("other", Some("1"))]);
+            let forms = f.world.forms();
+            assert_eq!(
+                f.branch.merges(&ours, &theirs).unwrap(),
+                Merges::Conflict {
+                    paths: vec!["src/lib.rs".into()]
+                }
+            );
+            assert_eq!(f.branch.merges(&ours, &apart).unwrap(), Merges::Clean);
+            assert_eq!(f.world.forms(), forms, "no form counted");
         })
     }
 }

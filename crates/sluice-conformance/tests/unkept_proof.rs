@@ -27,8 +27,8 @@ const WHY: &str = "it passed, but nothing the run kept proves it ran: \
 fn signed() -> String {
     policy(false, "fail", 4)
         .replace(
-            "required = [\"#gate\"]",
-            "required = [\"a:test\", \"b:test\"]",
+            "require = [\"#gate\"]",
+            "require = [\"a:test\", \"b:test\"]",
         )
         .replace(
             "trust = [\"open\", \"sandbox\", \"container\"]\n",

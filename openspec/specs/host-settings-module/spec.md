@@ -50,14 +50,13 @@ each evaluating to a derivation (record 0098).
 
 ### Requirement: The settings are the host's own file under its own names
 
-`services.sluice.settings` SHALL render the text of the host's own
-settings file, each key named as the file names it. The module SHALL
-declare every key sluice reads, under `runs`, `forge`, `signing`,
-`peers`, `deliveries`, `caches` and `telemetry`, with its TOML type and
+`services.sluice.settings` SHALL render the host's own settings file,
+each key named as the file names it. The module SHALL declare every key
+sluice reads, under `runs`, `forge`, `signing`, `peers`, `deliveries`,
+`caches`, `telemetry`, `clones` and `conflicts`, with its TOML type and
 no default, so a key left unset is left out of the file and sluice's
-own default holds. A key the module does not declare SHALL pass to the
-file as written (35, 51, 71, 74, 78, 87, 136, 151; records 0098, 0102,
-0106).
+default holds. A key the module does not declare SHALL pass to the file
+as written (35, 51, 71, 74, 78, 87, 136, 151; records 0098, 0102, 0106).
 
 #### Scenario: Every key the module declares
 
@@ -76,7 +75,11 @@ file as written (35, 51, 71, 74, 78, 87, 136, 151; records 0098, 0102,
     `collector = "http://localhost:4318"`, `service = "sluice"`,
     `traces = false`, `metrics = true`, `logs = "tail"`,
     `logs_tail_bytes = 4096` and `attributes` holding
-    `"deployment.environment" = "prod"`
+    `"deployment.environment" = "prod"`;
+  - `clones` with `root = "~/.local/share/boomdrive/repositories"`,
+    `refresh = true` and `refresh_interval = "10m"`;
+  - `conflicts` with `early_check = true` and
+    `early_check_interval = "15m"`
 - **THEN** the file is byte for byte `nix/tests/files/every.toml`
   ("Every key" in `nix/tests/file.nix`)
 
@@ -114,8 +117,8 @@ option (record 0098).
 The file the module renders with every key it declares set SHALL be
 read by sluice's own reader of the host's settings, which refuses a
 field it does not know, as the settings name it: every key of `runs`,
-`forge`, `signing`, `peers`, `deliveries`, `caches` and `telemetry`
-(35, 51, 71, 74, 78, 87, 136, 151).
+`forge`, `signing`, `peers`, `deliveries`, `caches`, `telemetry`,
+`clones` and `conflicts` (35, 51, 71, 74, 78, 87, 136, 151).
 
 #### Scenario: Reading the module's file
 
@@ -136,7 +139,9 @@ field it does not know, as the settings name it: every key of `runs`,
     each variable as written;
   - telemetry sent to `http://localhost:4318` as `sluice`, traces off,
     metrics on, logs at `tail` and at most 4096 bytes, and the one
-    attribute.
+    attribute;
+  - the clone root at the home, the refresh on every ten minutes, and
+    the early check on every fifteen minutes.
 
 ### Requirement: A key is named by its path, outside the store
 
@@ -433,4 +438,24 @@ needs a `collector`, which sluice refuses a sending table without
   holds `http://` and `send = true`; and that of
   `settings.telemetry.send` holds `false` and `collector`
   ("The telemetry options say their units and values" in
+  `nix/tests/file.nix`)
+
+### Requirement: Each clones and conflicts option says its default
+
+Each option under `services.sluice.settings.clones` and
+`services.sluice.settings.conflicts` SHALL say in its description what
+the key does, its form or its unit and least, and sluice's default where
+it is unset: the refresh off, the early check on, and each interval
+`"5m"`, one minute at least
+(`sluice-host-alone-fetches-and-only-when-an-act-asks@bc314639bc63`).
+
+#### Scenario: The options' descriptions
+
+- **WHEN** the module's options are evaluated
+- **THEN** the description of `settings.clones.root` holds `~/` and
+  `[host] clones`; that of `settings.clones.refresh` holds `false`;
+  those of `settings.clones.refresh_interval` and
+  `settings.conflicts.early_check_interval` each hold `"5m"` and `"1m"`;
+  and that of `settings.conflicts.early_check` holds `true` and `false`
+  ("The clones and conflicts options say their defaults" in
   `nix/tests/file.nix`)

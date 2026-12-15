@@ -8,7 +8,7 @@ remote) and people pull it from there. Everything still runs on this host.
 ```toml
 [branches.main]
 remote = "origin"
-required = ["#check-fast", "#check-tools"]
+require = ["#check-fast", "#check-tools"]
 ```
 
 - Every round fetches the branch from the remote first and forms every
@@ -35,7 +35,8 @@ that once; sluice pushes every landing after it.
 sluice tells which remote a branch is on from every copy of it on the host,
 its own and what it last fetched from each remote: a host that has fetched the
 branch but whose own copy is old, or from before the policy, needs only a
-`git fetch`. Two copies naming different remotes are refused, naming both.
+`sluice refresh <branch>`, which has sluice host fetch it: nothing else on the
+host fetches. Two copies naming different remotes are refused, naming both.
 A copy whose policy sluice refuses for anything else, such as a table it no
 longer keeps, still says which remote the branch is on; the rest of the policy
 is judged at the branch's revision on the remote, so pushing a fixed policy
@@ -64,7 +65,8 @@ only by the git hook `sluice protect` installs.
 ## Traps
 
 - A round that cannot fetch lands nothing and says why. Run again once the
-  remote answers; running tests keep running.
+  remote answers; running tests keep running. `sluice refresh <branch>` says
+  whether the remote answers now, and how old the host's copy is.
 - Never press GitHub's merge button on the branch: sluice treats it as the
   branch moving under its queue and retests everything queued.
 - A script or a timer that sets this host's copy of the branch itself is

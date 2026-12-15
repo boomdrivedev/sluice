@@ -8,8 +8,9 @@ use std::sync::{Arc, Mutex};
 
 use anyhow::{anyhow, bail, Context, Result};
 use sluice_core::policy::{Policy, POLICY_PATH};
-use sluice_seams::{Branch, Formed, HostCopy, LandingCommit, Moved, Rev};
+use sluice_seams::{Branch, Formed, HostCopy, LandingCommit, Merges, Moved, Rev};
 
+use super::fetches::UserDir;
 use super::local_refs::LocalRefs;
 use super::pushed_refs::{Git, PushedRefs, Transport};
 use crate::identity::Identity;
@@ -27,6 +28,9 @@ pub struct Branches {
     transport: Arc<dyn Transport>,
     /// The child call each git of its remotes' profiles runs through.
     programs: crate::programs::Programs,
+    /// The user's own directory, which holds back the reads of a remote
+    /// host that refused a fetch, where the binding names it.
+    user: Option<UserDir>,
     pushed: Mutex<BTreeMap<String, Arc<PushedRefs>>>,
     /// Each policy the routing read, by the revision it was read at: as
     /// far as guarding needs, or the words it was refused with; and the
@@ -61,6 +65,7 @@ impl Branches {
             retry,
             transport: Arc::new(Git(programs.clone())),
             programs,
+            user: None,
             pushed: Mutex::default(),
             guarded: Mutex::default(),
             used: Mutex::default(),
@@ -79,10 +84,18 @@ impl Branches {
             retry: self.retry.clone(),
             transport: self.transport.clone(),
             programs: self.programs.clone(),
+            user: self.user.clone(),
             pushed: Mutex::default(),
             guarded: Mutex::default(),
             used: Mutex::default(),
         }
+    }
+
+    /// The same binding, each remote's reads held while its remote host is
+    /// held in `user`, the user's own directory
+    /// ([`PushedRefs::sharing`]).
+    pub fn sharing(self, user: Option<UserDir>) -> Self {
+        Branches { user, ..self }
     }
 
     /// The same binding, reaching every remote through `transport`.
@@ -172,9 +185,40 @@ impl Branches {
             .is_empty())
     }
 
-    /// The pushed refs profile for `remote`, as this binding reaches it.
-    pub fn pushed_refs(&self, remote: &str) -> Result<Arc<PushedRefs>> {
-        self.pushed(remote, remote)
+    /// The pushed refs profile of `remote`, a remote of the repository, as
+    /// this binding reaches it: opened once, and shared by each branch
+    /// routed to it and each ask of it, so every ask of the remote goes
+    /// through its one fetcher. Refused where the repository has no remote
+    /// of that name.
+    pub fn on_remote(&self, remote: &str) -> Result<Arc<PushedRefs>> {
+        if let Some(p) = self.pushed.locked().get(remote) {
+            return Ok(p.clone());
+        }
+        let p = Arc::new(
+            PushedRefs::over(
+                self.local.again(),
+                remote,
+                self.identity.clone(),
+                self.retry.clone(),
+                self.transport.clone(),
+            )?
+            .sharing(self.user.clone()),
+        );
+        self.pushed.locked().insert(remote.into(), p.clone());
+        Ok(p)
+    }
+
+    /// The refusal an act's ask of one of the repository's remotes now
+    /// gets with no call, while the wait after it stands or a hold of the
+    /// remote's host does ([`PushedRefs::holds_back`]); none where an ask
+    /// of each now reaches
+    /// it, or joins a call under way.
+    pub fn holds_back(&self) -> Option<sluice_seams::ReadRefused> {
+        self.local
+            .remotes()
+            .ok()?
+            .iter()
+            .find_map(|r| self.on_remote(r).ok()?.holds_back())
     }
 
     /// The revisions of `branch` this host holds, each with its ref as the
@@ -183,7 +227,7 @@ impl Branches {
     /// is fetched.
     fn revisions(&self, branch: &str) -> Result<Vec<(String, Rev)>> {
         let mut out = Vec::new();
-        if let Some(rev) = self.local.read(branch)? {
+        if let Some(rev) = self.local.held(branch)? {
             out.push((branch.to_string(), rev));
         }
         for r in self.local.remotes()? {
@@ -239,26 +283,9 @@ impl Branches {
         let Some(remote) = self.remote(branch)? else {
             return Ok(None);
         };
-        Ok(Some(self.pushed(&remote, branch)?))
-    }
-
-    /// The pushed refs profile for `remote`, opened once.
-    fn pushed(&self, remote: &str, branch: &str) -> Result<Arc<PushedRefs>> {
-        if let Some(p) = self.pushed.locked().get(remote) {
-            return Ok(p.clone());
-        }
-        let p = Arc::new(
-            PushedRefs::over(
-                self.local.again(),
-                remote,
-                self.identity.clone(),
-                self.retry.clone(),
-                self.transport.clone(),
-            )
-            .with_context(|| format!("{branch}'s remote"))?,
-        );
-        self.pushed.locked().insert(remote.into(), p.clone());
-        Ok(p)
+        self.on_remote(&remote)
+            .with_context(|| format!("{branch}'s remote"))
+            .map(Some)
     }
 }
 
@@ -371,10 +398,10 @@ impl Pushers for Branches {
 }
 
 impl Branch for Branches {
-    fn read(&self, branch: &str) -> Result<Option<Rev>> {
+    fn fetch(&self, branch: &str) -> Result<Option<Rev>> {
         match self.route(branch)? {
-            Some(p) => p.read(branch),
-            None => self.local.read(branch),
+            Some(p) => p.fetch(branch),
+            None => self.local.fetch(branch),
         }
     }
 
@@ -383,6 +410,15 @@ impl Branch for Branches {
     fn ask(&self, branch: &str) -> Result<()> {
         match self.route(branch)? {
             Some(p) => p.ask(),
+            None => Ok(()),
+        }
+    }
+
+    /// The remote the branch is on asked, where its copy is `age` or
+    /// older; a branch in the host's own refs needs no asking.
+    fn ask_older(&self, branch: &str, age: std::time::Duration) -> Result<()> {
+        match self.route(branch)? {
+            Some(p) => p.ask_older(age),
             None => Ok(()),
         }
     }
@@ -420,6 +456,20 @@ impl Branch for Branches {
         self.local.form(onto, head)
     }
 
+    fn merges(&self, onto: &Rev, head: &Rev) -> Result<Merges> {
+        self.local.merges(onto, head)
+    }
+
+    fn contesting(
+        &self,
+        onto: &Rev,
+        head: &Rev,
+        paths: &[String],
+        most: usize,
+    ) -> Result<(Vec<sluice_seams::ContestingCommit>, usize)> {
+        self.local.contesting(onto, head, paths, most)
+    }
+
     /// A landing is written by the profile its branch is routed to, so one
     /// pushed to a remote names whoever pushes it.
     fn commit(&self, branch: &str, commit: &LandingCommit) -> Result<Rev> {
@@ -452,7 +502,10 @@ impl Branch for Branches {
     /// policy at the revision it is made at names it.
     fn make(&self, branch: &str, at: &Rev) -> Result<Moved> {
         match self.named(branch, at)? {
-            Some(remote) => self.pushed(&remote, branch)?.make(branch, at),
+            Some(remote) => self
+                .on_remote(&remote)
+                .with_context(|| format!("{branch}'s remote"))?
+                .make(branch, at),
             None => self.local.make(branch, at),
         }
     }
@@ -652,10 +705,48 @@ mod tests {
             .through(world.remotes.clone());
             let store = |l: &LocalRefs| l.repository().objects;
             let again = b.again();
-            let pushed = b.pushed_refs("origin").unwrap();
+            let pushed = b.on_remote("origin").unwrap();
             assert!(Arc::ptr_eq(&store(b.local()), &store(again.local())));
             assert!(Arc::ptr_eq(&store(b.local()), &store(pushed.local())));
             assert_eq!(again.remote("main").unwrap().as_deref(), Some("origin"));
+        })
+    }
+
+    /// A refused ask of a repository's remote holds asks of it back for
+    /// the wait after it, as the cloud's asks of its previews read it, and
+    /// nothing once the wait passes, though the refusal stands until an
+    /// ask is answered.
+    #[test]
+    fn a_refused_ask_holds_asks_back_for_its_wait() {
+        crate::in_kit(|kit, programs| {
+            use crate::profiles::pushed_refs::fake::World;
+            let world = World::new(
+                &kit,
+                "branches-held-back",
+                &[(".config/sluice.toml", ORIGIN)],
+            );
+            let repo = world.clone("host");
+            let b = Branches::open_as(
+                repo.path(),
+                None,
+                Arc::new(retry::Policy::command().recording()),
+                programs.clone(),
+            )
+            .unwrap()
+            .through(world.remotes.clone());
+            assert_eq!(b.holds_back(), None, "never asked");
+            let away = world.origin.path().with_extension("away");
+            std::fs::rename(world.origin.path(), &away).unwrap();
+            assert!(b.ask("main").is_err(), "the remote out of reach");
+            std::fs::rename(&away, world.origin.path()).unwrap();
+            let held = b.holds_back().expect("held back within the wait");
+            assert_eq!(held.remote, "origin");
+            assert!(held.said.contains("does not appear to be a git repository"));
+            super::super::fetches::floor_passes();
+            assert_eq!(b.holds_back(), None, "the wait passed");
+            assert!(b.on_remote("origin").unwrap().refusal().is_some());
+            b.ask("main").unwrap();
+            assert_eq!(b.on_remote("origin").unwrap().refusal(), None);
         })
     }
 
@@ -675,7 +766,7 @@ mod tests {
             world.origin.set_ref("refs/heads/bolt/y", &main);
             let repo = world.clone("host");
             let local = LocalRefs::open(repo.path()).unwrap();
-            assert_eq!(local.read("bolt/y").unwrap(), None, "no copy of its own");
+            assert_eq!(local.held("bolt/y").unwrap(), None, "no copy of its own");
             let b = Branches::open_as(
                 repo.path(),
                 None,
@@ -685,7 +776,7 @@ mod tests {
             .unwrap()
             .through(world.remotes.clone());
             assert_eq!(b.remote("bolt/y").unwrap().as_deref(), Some("origin"));
-            assert_eq!(b.read("bolt/y").unwrap(), Some(main.clone()));
+            assert_eq!(b.fetch("bolt/y").unwrap(), Some(main.clone()));
             let head = commit_over(&repo, &main, &[("b.txt", "b\n")]);
             let landing = LandingCommit {
                 parent: main.clone(),
@@ -700,7 +791,7 @@ mod tests {
             assert_eq!(b.move_to("bolt/y", &main, &to).unwrap(), Moved::Moved);
             assert_eq!(world.on_origin("refs/heads/bolt/y"), Some(to));
             assert_eq!(
-                local.read("bolt/y").unwrap(),
+                local.held("bolt/y").unwrap(),
                 None,
                 "still no copy of its own"
             );

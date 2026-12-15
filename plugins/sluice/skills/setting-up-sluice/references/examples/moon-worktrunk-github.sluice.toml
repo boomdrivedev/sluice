@@ -29,18 +29,18 @@ confined = true
 # Small, fast landings many times a day. feature/* is a placeholder:
 # name the pattern as the project names its branches.
 [branches."feature/*"]
-required = ["#check-fast"]
+require = ["#check-fast"]
 parallel = 4
-trust = ["open", "sandbox", "cache"]
+trust = ["open", "sandbox"]
 
 # Whole features; every required task really runs.
 [branches.main]
-required = ["#check-fast", "#check-tools"]
+require = ["#check-fast", "#check-tools"]
 parallel = 2
-batch = true                               # test the longest combination, bisect on failure
+batch = true                              # test the longest combination, bisect on failure
 timeout = "30m"
-trust = ["ci"]                             # results count once ci signs them
-remote = "origin"                          # its queue kept there, landed by a leased push
+trust = ["ci"]                            # results count once ci signs them
+remote = "origin"                         # its queue kept there, landed by a leased push
 
 [branches.main.pull_requests]
 reviews = 1

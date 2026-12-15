@@ -574,6 +574,7 @@ mod tests {
             unsigned: None,
             unsigned_pass: None,
             log: None,
+            quarantined: Vec::new(),
         }
     }
 
@@ -596,6 +597,7 @@ mod tests {
             rows,
             tasks: Vec::new(),
             pending: Vec::new(),
+            quarantine_unread: None,
         }
     }
 

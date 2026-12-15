@@ -11,6 +11,8 @@ base64.workspace = true
 chrono.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+# An entry of the list of quarantined tests, the artifact its approval names.
+sha2.workspace = true
 toml.workspace = true
 tracing.workspace = true
 weir-delivery.workspace = true

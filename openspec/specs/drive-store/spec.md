@@ -481,7 +481,7 @@ is.
 
 ### Requirement: The store keeps each worktree's claim
 
-The store of the drive `local` SHALL keep one row for each worktree a
+sluice's store of the host SHALL keep one row for each worktree a
 claim named: its branch, its socket and its claim's time, and, once the
 claim ends, its end's time and why. A new claim of the worktree SHALL
 replace the row. A release SHALL end only a claim for the socket it
@@ -501,3 +501,152 @@ names.
 
 - **WHEN** the store holds a claim of `W` for `S`, its release, and a later claim of `W` for `S` on another branch
 - **THEN** the row of `W` names the later branch and holds no end
+
+### Requirement: Version 7 holds the quarantine's events
+
+The folder `schema/v7/` SHALL hold `stores/sluice/v7/` of
+boomdrivedev/schemas byte for byte, as boomdrive-cloud publishes it. Its
+`v7.TestFlaky`, `v7.TestQuarantined`, `v7.QuarantinedTestRan` and
+`v7.TestReleased` SHALL each name the permission `sluice.judge`, be
+closed, and name the repository, the task and the test. sluice host
+SHALL write the quarantine's events in version 7 alone. Every earlier
+version SHALL keep every file of its folder as it is.
+
+#### Scenario: weir reads the six versions
+
+- **WHEN** `weir schema gen schema --rust <folder>` runs at the root of sluice's repository, with weir at the revision that sluice's crates take
+- **THEN** it exits 0, the Rust it writes holds the events of versions 1 to 5 as before, and it holds the four quarantine events of version 7
+
+#### Scenario: Each quarantine event's examples read as its schema gives them
+
+- **WHEN** a test reads each example that a quarantine event's file of `schema/v7/` gives through the event's generated Rust type, and writes it back
+- **THEN** each example comes back as the same JSON value
+
+#### Scenario: The quarantine's fields
+
+- **WHEN** the files of `schema/v7/` are read
+- **THEN** `v7.TestFlaky` requires `repository`, `task`, `test`, `branch`, `combination` and `found_at`; `v7.TestQuarantined` requires `repository`, `task`, `test`, `approvals` and `quarantined_at`, and each approval its `artifact`, `approver`, `at` and `signature`; `v7.QuarantinedTestRan` requires `repository`, `task`, `test`, `branch`, `combination`, `result`, `toward_release` and `ran_at`, where `result` is `passed`, `failed`, `flaky` or `absent`; and `v7.TestReleased` requires `repository`, `task`, `test`, `passes` and `released_at`
+
+#### Scenario: A quarantine's event keeps its approvals whole
+
+- **WHEN** sluice host commits the quarantine of `app:test` `app::cli::a_refund_is_refused` on an approval by `member-7f3a`
+- **THEN** the store holds a `v7.TestQuarantined` whose `approvals` hold that approval's entry, approver, time and signature, and the test's row names `member-7f3a`
+
+### Requirement: The quarantine's events go to the drive that registers the repository
+
+`sluice host` SHALL commit each quarantine event of a repository to the
+store of the drive whose `host.toml` registers the repository, else to
+the store of the drive `local`, and SHALL read the repository's list
+from that store alone. A commit that fails SHALL be said on the host's
+log, naming the store, and the round SHALL go on.
+
+#### Scenario: A repository no drive registers
+
+- **WHEN** no `host.toml` registers `acme/shop`, and a round of `acme/shop` finds a flaky test
+- **THEN** the store `sluice_local` holds its `v7.TestFlaky`
+
+### Requirement: The store keeps a row of each test on a list
+
+The store SHALL keep one row for each repository, task and test that a
+`v7.TestFlaky` named: its state, `flaky`, `quarantined` or `released`,
+when it was found and on which branch, when it was quarantined and by
+which approvers, how many runs toward its release in a row it has
+passed, and when it was released. A `v7.TestFlaky` of a released test
+SHALL make its row `flaky` again, with no passes.
+
+#### Scenario: Found, quarantined and released
+
+- **WHEN** the store holds a `v7.TestFlaky`, a `v7.TestQuarantined` and a `v7.TestReleased` of `app:test` `app::cli::a_refund_is_refused`
+- **THEN** its row is `released`, and holds the time of each
+
+#### Scenario: Found again after its release
+
+- **WHEN** the row of a released test has 20 passes, and the store takes a `v7.TestFlaky` of it
+- **THEN** its row is `flaky` with 0 passes
+
+### Requirement: The store counts a quarantined test's passes toward its release
+
+A `v7.QuarantinedTestRan` whose `toward_release` is true SHALL add one
+to its row's passes where its `result` is `passed`, set them to 0 where
+it is `failed` or `flaky`, and leave them where it is `absent`. One
+whose `toward_release` is false SHALL leave them as they are.
+
+#### Scenario: A failure toward its release starts the passes again
+
+- **WHEN** a quarantined test's row has 2 passes, and the store takes a `v7.QuarantinedTestRan` of it with `toward_release` true and `result` `failed`
+- **THEN** its row has 0 passes and is still `quarantined`
+
+#### Scenario: A run of another branch counts nothing
+
+- **WHEN** a quarantined test's row has 2 passes, and the store takes a `v7.QuarantinedTestRan` of it with `toward_release` false and `result` `failed`
+- **THEN** its row still has 2 passes
+
+### Requirement: sluice's store of the host belongs to no drive and never syncs
+
+`sluice host` SHALL keep sluice's store of the host, `sluice_host`, in
+`host/stores/sluice_host/`, opened by it alone and speaking the versions
+every store speaks. The store of the host SHALL have no backend and
+SHALL read no `host.toml`, whatever drives the host's `host.toml` files
+name, so nothing of it leaves the host. It SHALL hold the host's own
+facts alone, and no event of a drive.
+
+#### Scenario: An attached host
+
+- **WHEN** an account's `host.toml` names the drive `d1`, `sluice_d1` syncs, and a worktree is claimed
+- **THEN** `host/stores/sluice_host/` holds the claim's `v5.WorktreeClaimed`, and the store of the host has no backend
+
+#### Scenario: A host.toml that does not read
+
+- **WHEN** an account's `host.toml` names the format `weir-attachment/2`, and a worktree is claimed
+- **THEN** the claim is taken, and `host/stores/sluice_host/` holds its `v5.WorktreeClaimed`
+
+#### Scenario: The store of the host after a restart
+
+- **WHEN** a worktree is claimed, and `sluice host` stops and starts again
+- **THEN** `host/stores/sluice_host/` holds the claim's `v5.WorktreeClaimed` once, and the claim stands
+
+### Requirement: No read of the host's drives takes the store of the host for a drive
+
+`sluice host` SHALL list no drive `host` among the drives whose stores it
+keeps or serves: each read of what is owed, and each drive a `host.toml`
+names, SHALL leave out the store of the host. A write of any drive's
+event to the drive `host` SHALL fail with words that name the store of
+the host, and the write SHALL stand.
+
+#### Scenario: The stores kept for what is owed
+
+- **WHEN** `host/stores/` holds `sluice_host`, `sluice_local` and `sluice_d1`, and `sluice host` reads what is owed
+- **THEN** it reads the drives `d1` and `local`, and no drive `host`
+
+#### Scenario: A host.toml that names a drive host
+
+- **WHEN** an account's `host.toml` names the drives `d1` and `host`, and `sluice host` starts
+- **THEN** it serves the store of `d1`, serves no drive `host`, and the store of the host has no backend
+
+#### Scenario: A record that names the drive host
+
+- **WHEN** a write of a branch's records adds a submission whose record names the drive `host`, as a submission carried from another home keeps its drive
+- **THEN** the write stands, the store of the host holds none of its events, and the host's log names the store of the host
+
+### Requirement: The drive host is refused
+
+`sluice submit`, `sluice preview` and `sluice outcomes` SHALL refuse
+`--drive host`, since `host` names sluice's store of the host and no
+drive, as each refuses a drive that is not of a drive's form: with the
+same exit, words that name `host` and the store of the host, and nothing
+read or made.
+
+#### Scenario: A submit to the drive host
+
+- **WHEN** an agent runs `sluice submit main --drive host --no-wait`
+- **THEN** it exits 64, its words name `host` and the store of the host, and the branch's records hold no new submission
+
+#### Scenario: A preview of the drive host
+
+- **WHEN** a caller runs `sluice preview main <R2> --drive host`
+- **THEN** it exits 64, its words name `host`, no checkout is made and no port is taken
+
+#### Scenario: The outcomes of the drive host
+
+- **WHEN** `sluice outcomes --drive host --json` runs
+- **THEN** it prints the error document naming `--drive` and `host`, exits 2, and reads no store

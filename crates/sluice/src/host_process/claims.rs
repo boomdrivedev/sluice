@@ -14,14 +14,17 @@
 //! kernel's two reports are a seam ([`Kernel`]), so each decision here is
 //! a unit over a fake.
 //!
-//! A claim and its end are events of sluice's store for the drive `local`,
-//! which never syncs, committed through weir-resident's commit as every
-//! event is (`every-tools-records-for-a-drive-are-its-livestore-store`,
-//! `weir-residents-commit-checks-each-event-as-the-cloud-speaks-its-store`):
+//! A claim and its end are events of sluice's store of the host,
+//! `sluice_host`, which belongs to no drive and never syncs
+//! (`a-claim-is-an-event-of-sluices-store-of-the-host@f0ccd8ebd752`,
+//! `a-hosts-own-bookkeeping-stays-apart-from-every-drive@b134ed8b4a89`),
+//! committed through weir-resident's commit as every event is
+//! (`weir-residents-commit-checks-each-event-as-the-cloud-speaks-its-store`):
 //! a claim is recorded only where the store speaks version 5, and a commit
 //! the store refuses refuses the claim with the store's words. Each
 //! decision reads the standing claims from the store's table of claims
-//! through [`Stores::rows`], and keeps no copy
+//! through [`HostStore::rows`](sluice_store::drive::HostStore::rows), and
+//! keeps no copy
 //! (`tables-are-livestores-wherever-they-are-read`,
 //! `the-host-process-keeps-nothing-the-records-do-not-hold`). Its store
 //! work runs on the pool for blocking work
@@ -34,7 +37,7 @@ use std::time::Duration;
 
 use anyhow::{anyhow, Result};
 use serde_json::json;
-use sluice_store::drive::{Drive, Stores};
+use sluice_store::drive::Stores;
 use sluice_store::events::v5;
 use sluice_store::written::Event;
 use tokio::net::UnixStream;
@@ -180,11 +183,13 @@ pub struct Claim {
     pub socket: PathBuf,
 }
 
-/// The claims of the store of the drive `local` that stand, those whose row
-/// holds no end, read from its table of claims.
+/// The claims of sluice's store of the host that stand, those whose row
+/// holds no end, read from its table of claims: the store that belongs to
+/// no drive and never syncs
+/// (`a-claim-is-an-event-of-sluices-store-of-the-host@f0ccd8ebd752`,
+/// `a-hosts-own-bookkeeping-stays-apart-from-every-drive@b134ed8b4a89`).
 pub fn standing(stores: &Stores) -> Result<Vec<Claim>> {
-    let rows = stores.rows(
-        &Drive::local(),
+    let rows = stores.host_store().rows(
         "select worktree, branch, socket from claims where released_at is null order by worktree",
     )?;
     rows.into_iter()
@@ -375,8 +380,9 @@ pub fn protected_document(mut doc: serde_json::Value, claim: Option<&Claim>) -> 
 }
 
 /// The claims of the host process: each decided over the kernel's reports
-/// and the store of the drive `local`, one at a time, so two claims of one
-/// worktree are never both taken.
+/// and sluice's store of the host, which belongs to no drive
+/// (`a-claim-is-an-event-of-sluices-store-of-the-host@f0ccd8ebd752`), one at
+/// a time, so two claims of one worktree are never both taken.
 #[derive(Clone)]
 pub struct Claims {
     stores: Arc<Stores>,
@@ -384,7 +390,8 @@ pub struct Claims {
 }
 
 impl Claims {
-    /// The claims kept in `stores`' store of the drive `local`.
+    /// The claims kept in `stores`' store of the host, which never syncs
+    /// (`a-hosts-own-bookkeeping-stays-apart-from-every-drive@b134ed8b4a89`).
     pub fn new(stores: Arc<Stores>) -> Claims {
         Claims {
             stores,
@@ -469,7 +476,8 @@ impl Claims {
                     claimed_at: stores.now(),
                 };
                 stores
-                    .commit(&Drive::local(), vec![Event::WorktreeClaimed(claimed)])
+                    .host_store()
+                    .commit(vec![Event::WorktreeClaimed(claimed)])
                     .map_err(|e| format!("{e:#}"))
             })
             .await;
@@ -501,7 +509,7 @@ impl Claims {
                 })
             })
             .collect();
-        self.stores.commit(&Drive::local(), events)?;
+        self.stores.host_store().commit(events)?;
         Ok(gone)
     }
 
@@ -549,7 +557,8 @@ impl Claims {
                     released_at: stores.now(),
                 };
                 stores
-                    .commit(&Drive::local(), vec![Event::WorktreeReleased(released)])
+                    .host_store()
+                    .commit(vec![Event::WorktreeReleased(released)])
                     .map_err(|e| format!("{e:#}"))
             })
             .await;
@@ -562,7 +571,10 @@ impl Claims {
 pub(crate) mod tests {
     use std::collections::BTreeMap;
 
+    use sluice_store::drive::Drive;
+    use sluice_store::events::v1;
     use weir_resident::kit::{self, Kit, Setup};
+    use weir_resident::sync::Backend;
 
     use super::*;
 
@@ -1070,7 +1082,7 @@ pub(crate) mod tests {
             let read = stores.clone();
             let events = kit
                 .tasks()
-                .core(move || read.events(&Drive::local()))
+                .core(move || read.host_store().events())
                 .await
                 .unwrap();
             assert_eq!(
@@ -1079,6 +1091,67 @@ pub(crate) mod tests {
                     .map(|(name, args)| (name.as_str(), args["why"].clone())),
                 Some(("v5.WorktreeReleased", serde_json::json!("released")))
             );
+            stores.shut().await;
+        });
+    }
+
+    /// Names of the events of `drive`'s store.
+    fn names_of(stores: &Stores, drive: &Drive) -> Vec<String> {
+        let events = stores.events(drive).unwrap();
+        events.into_iter().map(|(name, _)| name).collect()
+    }
+
+    /// On a host whose drives' stores hold its submissions' events, a
+    /// claim and its release are events of the store of the host alone,
+    /// which has no backend: neither `sluice_d1` nor `sluice_local` holds
+    /// an event of a claim.
+    #[test]
+    fn a_claim_is_an_event_of_the_store_of_the_host_alone() {
+        kit::run(Setup::default(), |kit| async move {
+            let (claims, stores) = claims(&kit);
+            let (w, s) = (worktree(&kit, "change--x"), socket(&kit, "s.sock"));
+            let landed = Event::Landed(v1::Landed {
+                repository: v1::Repository("o/r".into()),
+                branch: v1::Branch("main".into()),
+                submissions: vec![v1::Submission(4)],
+                revision: v1::Revision("9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a2f1e0d".into()),
+                how: v1::LandedHow::Tested,
+                landed_at: "2026-12-14T09:25:07Z".into(),
+            });
+            let first = stores.clone();
+            kit.tasks()
+                .core(move || {
+                    first.commit(&Drive::named("d1"), vec![landed.clone()])?;
+                    first.commit(&Drive::local(), vec![landed])
+                })
+                .await
+                .unwrap();
+            let kernel = Fake::sent_by(7, &[(&s, 7)]);
+            claims
+                .claim(&kernel, kit.tasks(), &w, "change/x", &s)
+                .await
+                .unwrap();
+            claims.release(&kernel, kit.tasks(), &w, &s).await.unwrap();
+            let read = stores.clone();
+            let (ours, backend, d1, local) = kit
+                .tasks()
+                .core(move || {
+                    let ours = read.host_store();
+                    let names: Vec<String> =
+                        ours.events().unwrap().into_iter().map(|(n, _)| n).collect();
+                    (
+                        names,
+                        ours.backend().unwrap(),
+                        names_of(&read, &Drive::named("d1")),
+                        names_of(&read, &Drive::local()),
+                    )
+                })
+                .await;
+            assert_eq!(ours, ["v5.WorktreeClaimed", "v5.WorktreeReleased"]);
+            assert_eq!(backend, Backend::None);
+            for names in [d1, local] {
+                assert!(!names.iter().any(|n| n.starts_with("v5.")), "{names:?}");
+            }
             stores.shut().await;
         });
     }
