@@ -347,9 +347,9 @@ pub struct SessionPlace {
 
 /// The early check's finding of a session's place: whether the worktree's
 /// head merged onto its branch's revision as the host's copy held it after
-/// the interval's fetch, and the files contested where it did not. It
-/// decides nothing: no round, gate, submission, replay or forecast reads
-/// it.
+/// the interval's fetch, and, where it did not, the files contested and
+/// the branch's commits that changed them. It decides nothing: no round,
+/// gate, submission, replay or forecast reads it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BaseCheck {
     /// When a check found it: a later check that finds the same keeps
@@ -367,6 +367,24 @@ pub struct BaseCheck {
     /// The files contested, where it does not merge.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub paths: Vec<String>,
+    /// The commits of `onto` that `head` lacks and that change one of
+    /// `paths`, newest first, [`BASE_CHECK_COMMITS`] at most; none where it
+    /// merges, and none read from a finding kept by a sluice before them
+    /// (`the-early-checks-finding-names-ten-of-the-branchs-commits-that-contest-it@a9ddb8b1e662`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub commits: Vec<ContestingCommit>,
+    /// How many more such commits there are than `commits` names.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub more_commits: usize,
+}
+
+/// The most commits a finding of the early check names:
+/// [`BaseCheck::commits`].
+pub const BASE_CHECK_COMMITS: usize = 10;
+
+/// Whether `n` is 0, for a count left out of JSON where it is.
+fn is_zero(n: &usize) -> bool {
+    *n == 0
 }
 
 /// A release of a preview or of a session's place that failed, kept on
@@ -1634,6 +1652,16 @@ pub enum Merges {
     },
 }
 
+/// A commit of a branch that changed a file a worktree's head contests
+/// with it: [`Branch::contesting`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContestingCommit {
+    /// The commit's full revision.
+    pub revision: Rev,
+    /// The first line of its message.
+    pub subject: String,
+}
+
 /// One landing commit. Its tree is the tree of `tree_of`, the candidate that
 /// was tested; its parents are `parent` and `head`
 /// (`a-landing-commit-holds-the-tested-tree`).
@@ -1733,6 +1761,19 @@ pub trait Branch {
     /// made and no ref moved: the early check's question of a worktree
     /// with work.
     fn merges(&self, onto: &Rev, head: &Rev) -> Result<Merges>;
+
+    /// The commits of `onto` that `head` lacks and that change one of
+    /// `paths`, newest first, at most `most` of them, and the count of the
+    /// rest: the commits the early check names for a head that does not
+    /// merge onto `onto`, as `git log <onto> ^<head> -- <paths>` lists them.
+    /// None where `paths` is empty.
+    fn contesting(
+        &self,
+        onto: &Rev,
+        head: &Rev,
+        paths: &[String],
+        most: usize,
+    ) -> Result<(Vec<ContestingCommit>, usize)>;
 
     /// Write one landing commit for `branch`, the branch it lands on, which
     /// a profile that writes as whoever pushes the branch reads it by.

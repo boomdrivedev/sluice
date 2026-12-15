@@ -143,12 +143,15 @@ tasks:
   # the release's tree with nothing given
   # (`a-build-takes-its-version-from-its-tree`), by cargo, and run on a
   # runner with no Nix, Linux's against musl; the release commit and its tag
-  # pushed alone, and the next version reckoned from the newest tag
+  # pushed alone, and the next version reckoned from the newest tag; and a
+  # push that a landing made, through the queue or beside it, told by its
+  # head's Sluice-Result and tested no more, while a push made by hand is
+  # tested, the landing job's step run on each, its git fenced
   # (check-release.sh). actionlint, under format, reads the workflow's keys
   # and shell; this reads what a release's steps must be.
   release:
     command: 'sh check-release.sh'
-    inputs: ['/.github/workflows/ci.yml', '/check-release.sh']
+    inputs: ['/.github/workflows/ci.yml', '/check-release.sh', '/tests/git-fence.sh', '/tests/git-fence.gitconfig']
     tags: [check-fast]
     options: {runFromWorkspaceRoot: true}
   # The next version, reckoned by next-version.sh on scratch repositories

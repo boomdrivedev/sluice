@@ -410,14 +410,15 @@ fn asking_again_keeps_the_first_drive() {
     assert_eq!(previews[0].id, first.id);
 }
 
-/// A drive that is not of a drive's form is a command line sluice cannot
+/// A drive that is not of a drive's form, or the drive `host`, whose word
+/// `sluice_host` is the store of the host, is a command line sluice cannot
 /// read: the binary exits 64 with weir's words, which name the drive, and
 /// no checkout is made and no port taken.
 #[test]
 fn a_preview_drive_not_of_a_drives_form_is_refused() {
     let f = setup();
     let rev = f.world.tip(BRANCH);
-    for drive in ["a/b", ""] {
+    for drive in ["a/b", "", "host"] {
         let args = ["sluice", "preview", BRANCH, rev.as_str(), "--drive", drive];
         let refused = match Cli::try_parse_from(args) {
             Ok(_) => panic!("{args:?} read"),
@@ -428,6 +429,10 @@ fn a_preview_drive_not_of_a_drives_form_is_refused() {
         assert_ne!(refused.exit_code(), 0, "{refused}");
         let named = format!("the drive `{drive}` is not a drive's id");
         assert!(refused.to_string().contains(&named), "{named} in {refused}");
+        if drive == "host" {
+            let words = refused.to_string();
+            assert!(words.contains("`sluice_host`"), "sluice_host in {words}");
+        }
     }
     assert!(f.world.live_previews().is_empty());
     assert!(f.world.requests().is_empty());

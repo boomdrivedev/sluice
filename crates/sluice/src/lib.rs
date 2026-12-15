@@ -411,7 +411,8 @@ pub enum Command {
         subject: Vec<String>,
         /// The drive the submission's work belongs to, as its caller names
         /// it: letters, digits, `-` and `_`. Its events go to that drive's
-        /// store; with none, to the host's own drive, `local`.
+        /// store; with none, to the host's own drive, `local`. `host` is no
+        /// drive: `sluice_host` is sluice's store of the host.
         #[arg(
             long,
             value_name = "ID",
@@ -511,7 +512,8 @@ pub enum Command {
     #[command(after_help = OUTCOMES_AFTER_HELP)]
     Outcomes {
         /// The drive whose store is read: letters, digits, `-` and `_`;
-        /// with none, the host's own drive, `local`.
+        /// with none, the host's own drive, `local`. `host` is no drive:
+        /// `sluice_host` is sluice's store of the host.
         #[arg(long, value_name = "ID")]
         drive: Option<String>,
         /// The position an earlier read gave, one whole number of the
@@ -730,7 +732,8 @@ pub enum Command {
         revision: String,
         /// The drive the preview belongs to, as its caller names it:
         /// letters, digits, `-` and `_`. Its events go to that drive's
-        /// store; with none, to the host's own drive, `local`.
+        /// store; with none, to the host's own drive, `local`. `host` is no
+        /// drive: `sluice_host` is sluice's store of the host.
         #[arg(long, value_name = "ID", value_parser = drive_id)]
         drive: Option<String>,
         /// Return once its command has ended, exiting 1 if it failed.
@@ -3080,13 +3083,25 @@ fn dispatch(
     }
 }
 
-/// A submit's or a preview's `--drive`, held to a drive's form as weir's
-/// store holds it, so sluice and the store agree on it; refused with weir's
-/// words, which name the drive, before anything is read.
+/// A submit's, a preview's or an outcomes' `--drive`, held to a drive's
+/// form as weir's store holds it, so sluice and the store agree on it;
+/// refused with weir's words, which name the drive, before anything is
+/// read. After weir's form, it refuses `host` in weir's words too, naming
+/// `sluice_host`, since that is sluice's store of the host and each store
+/// id names one object
+/// (`a-store-of-a-drive-is-named-by-its-store-and-its-drive@6595f01b25ab`).
 fn drive_id(drive: &str) -> std::result::Result<String, String> {
-    weir_resident::store::DriveId::new(drive)
-        .map(|id| id.as_str().to_owned())
-        .map_err(|refused| refused.to_string())
+    let id = weir_resident::store::DriveId::new(drive).map_err(|refused| refused.to_string())?;
+    if id.as_str() == sluice_store::drive::HOST {
+        return Err(format!(
+            "the drive `{}` is not a drive's id: `{}_{}` is sluice's store of the host, \
+             which belongs to no drive",
+            sluice_store::drive::HOST,
+            sluice_store::drive::STORE,
+            sluice_store::drive::HOST,
+        ));
+    }
+    Ok(id.as_str().to_owned())
 }
 
 /// `sluice submit`, as `sluice host` makes it: the submission written, its
@@ -8191,6 +8206,11 @@ fn status_json(
     if let Some(q) = &status.quarantine {
         json["quarantine"] = serde_json::json!(q);
     }
+    // The base the branch follows, where it follows one
+    // (`sluice-takes-each-landing-into-each-branch-that-follows-its-base@19c074ecf19a`).
+    if let Some(base) = &status.follows {
+        json["follows"] = serde_json::json!(base);
+    }
     Ok(json)
 }
 
@@ -8554,16 +8574,25 @@ fn worktree_json(p: &SessionPlace) -> serde_json::Value {
 
 /// What `sluice status` says on a worktree's line where the early check
 /// found its head no longer merges with its branch: `no longer merges
-/// with main at 1a2b3c4: src/lib.rs`; nothing where it merges, or was not
-/// checked.
+/// with main at 1a2b3c4: src/lib.rs, by 5d6e7f8, 9a0b1c2 and 2 more`, the
+/// commits that contest the files in short form and the count of those it
+/// does not name; nothing where it merges, or was not checked.
 fn base_check_text(c: &sluice_seams::BaseCheck) -> Option<String> {
     (!c.merges).then(|| {
-        format!(
+        let mut text = format!(
             "no longer merges with {} at {}: {}",
             c.branch,
             c.onto.short(),
             c.paths.join(", ")
-        )
+        );
+        if !c.commits.is_empty() {
+            let short: Vec<&str> = c.commits.iter().map(|k| k.revision.short()).collect();
+            text.push_str(&format!(", by {}", short.join(", ")));
+        }
+        if c.more_commits > 0 {
+            text.push_str(&format!(" and {} more", c.more_commits));
+        }
+        text
     })
 }
 
@@ -8573,8 +8602,8 @@ mod tests {
 
     /// A worktree `name` at a head with work, held by `sluice exec main`,
     /// whose last run passed and whose early check found that it no
-    /// longer merges with `main` at `onto`, contesting `src/lib.rs`: the
-    /// fakes, and the finding.
+    /// longer merges with `main` at `onto`, contesting `src/lib.rs` by
+    /// `onto`'s own commit: the fakes, and the finding.
     fn checked_worktree(name: &str) -> (sluice_fakes::Fakes, sluice_seams::BaseCheck) {
         use sluice_seams::Checkout as _;
         let f = sluice_fakes::Fakes::new();
@@ -8600,6 +8629,10 @@ mod tests {
                 },
             )
             .unwrap();
+        let contesting = sluice_seams::ContestingCommit {
+            subject: f.world.message(&onto),
+            revision: onto.clone(),
+        };
         let check = sluice_seams::BaseCheck {
             at: "2026-12-12T09:05:00Z".into(),
             branch: "main".into(),
@@ -8607,6 +8640,8 @@ mod tests {
             head,
             merges: false,
             paths: vec!["src/lib.rs".into()],
+            commits: vec![contesting],
+            more_commits: 0,
         };
         f.checkout.checked(&place, Some(&check)).unwrap();
         (f, check)
@@ -8633,6 +8668,12 @@ mod tests {
         assert_eq!(a["base_check"]["merges"], false);
         assert_eq!(a["base_check"]["paths"], serde_json::json!(["src/lib.rs"]));
         assert_eq!(a["base_check"]["onto"], check.onto.0);
+        let commits = serde_json::json!([{
+            "revision": check.onto.0,
+            "subject": check.commits[0].subject,
+        }]);
+        assert_eq!(a["base_check"]["commits"], commits, "{a}");
+        assert!(a["base_check"].get("more_commits").is_none(), "{a}");
         assert_eq!(a["last_result"]["outcome"], "pass", "{a}");
         assert!(a["last_run"].is_string() && a["ports"].is_object(), "{a}");
         assert_eq!(a["removed"], false, "{a}");
@@ -8644,16 +8685,18 @@ mod tests {
         let merged = sluice_seams::BaseCheck {
             merges: true,
             paths: Vec::new(),
+            commits: Vec::new(),
             ..check
         };
         let shown = serde_json::json!(merged);
         assert!(shown.get("paths").is_none(), "{shown}");
+        assert!(shown.get("commits").is_none(), "{shown}");
     }
 
     /// conflict-check's "The text line": `sluice status` says on the
     /// worktree's line that it no longer merges with `main` at `onto`'s
-    /// short form, naming `src/lib.rs`; a worktree whose head merges says
-    /// nothing of it.
+    /// short form, naming `src/lib.rs` and the commit that contests it in
+    /// short form; a worktree whose head merges says nothing of it.
     #[test]
     fn a_worktree_line_says_it_no_longer_merges() {
         let (f, check) = checked_worktree("unit/a");
@@ -8667,17 +8710,20 @@ mod tests {
             .expect("unit/a's line");
         assert!(
             line.contains(&format!(
-                "no longer merges with main at {}: src/lib.rs",
-                check.onto.short()
+                "no longer merges with main at {}: src/lib.rs, by {}",
+                check.onto.short(),
+                check.commits[0].revision.short()
             )),
             "{out}"
         );
+        assert!(!line.contains("more"), "{out}");
         sluice_seams::Checkout::checked(
             &f.checkout,
             "session/unit/a",
             Some(&sluice_seams::BaseCheck {
                 merges: true,
                 paths: Vec::new(),
+                commits: Vec::new(),
                 ..check
             }),
         )
@@ -8686,6 +8732,46 @@ mod tests {
         write_worktrees(&s.session_places().unwrap(), &mut out).unwrap();
         let out = String::from_utf8(out).unwrap();
         assert!(!out.contains("no longer merges"), "{out}");
+    }
+
+    /// conflict-check's "More commits than the finding lists": a finding
+    /// of ten commits and `more_commits` 2 shows the ten short forms on the
+    /// worktree's line, newest first, and that 2 more contest the files.
+    #[test]
+    fn a_worktree_line_counts_the_commits_it_does_not_name() {
+        let (f, check) = checked_worktree("unit/a");
+        let commits: Vec<sluice_seams::ContestingCommit> = (0..10)
+            .map(|n| sluice_seams::ContestingCommit {
+                revision: sluice_seams::Rev::new(format!("{n:x}{}", "0".repeat(39))),
+                subject: format!("change {n}"),
+            })
+            .collect();
+        let shorts: Vec<String> = commits
+            .iter()
+            .map(|c| c.revision.short().to_string())
+            .collect();
+        sluice_seams::Checkout::checked(
+            &f.checkout,
+            "session/unit/a",
+            Some(&sluice_seams::BaseCheck {
+                commits,
+                more_commits: 2,
+                ..check
+            }),
+        )
+        .unwrap();
+        let s = sluice_core::Sluice::new(f.seams(), &f.clock);
+        let mut out = Vec::new();
+        write_worktrees(&s.session_places().unwrap(), &mut out).unwrap();
+        let out = String::from_utf8(out).unwrap();
+        let line = out
+            .lines()
+            .find(|l| l.contains("unit/a"))
+            .expect("unit/a's line");
+        assert!(
+            line.contains(&format!("src/lib.rs, by {} and 2 more", shorts.join(", "))),
+            "{out}"
+        );
     }
 
     /// The version is the workspace's in `Cargo.toml`, the tree's alone,

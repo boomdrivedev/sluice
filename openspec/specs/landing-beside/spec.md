@@ -272,9 +272,10 @@ is, with no row; no check per required check SHALL be posted for it
 ### Requirement: Work lands beside a manual branch only once approved
 
 On a branch whose policy is `"manual"`, a submission whose work no
-required check reads SHALL land beside the queue only once an approval
-that the gate counts names its head. Until then it SHALL wait, as every
-submission to that branch waits, and land nothing.
+required check reads SHALL land beside the queue only once as many
+approvals that the gate counts as it asks for name its head. Until then
+it SHALL wait, as every submission to that branch waits, and land
+nothing.
 
 #### Scenario: Docs on a manual branch with no approval
 
@@ -288,3 +289,11 @@ submission to that branch waits, and land nothing.
 - **WHEN** that submission's head is approved by one of `main`'s
   approvers
 - **THEN** the next round lands it beside the queue, with nothing run
+
+#### Scenario: Docs on a branch that asks for two approvals
+
+- **WHEN** `main` writes `approvals = 2` and the head of a submission
+  that no required check reads is approved by one of `main`'s approvers
+- **THEN** the next round lands nothing of it, and once a second of
+  `main`'s approvers approves its head, the round after lands it beside
+  the queue, with nothing run

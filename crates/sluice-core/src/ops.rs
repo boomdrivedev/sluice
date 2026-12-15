@@ -493,6 +493,10 @@ pub struct Status {
     /// The repository's list of quarantined tests, where the branch's
     /// policy has a `[quarantine]` table; `None` where it has none.
     pub quarantine: Option<QuarantineView>,
+    /// The base the branch follows, each landing there taken into it; `None`
+    /// for a branch that follows none, and one that is gone
+    /// (`sluice-takes-each-landing-into-each-branch-that-follows-its-base@19c074ecf19a`).
+    pub follows: Option<String>,
 }
 
 /// The repository's list of quarantined tests, as a branch's status shows
@@ -527,6 +531,12 @@ pub struct AwaitingApproval {
     /// The branch's approvers; empty where any member of the drive may
     /// approve.
     pub approvers: Vec<String>,
+    /// How many approvals of its head the branch's gate asks for
+    /// (`a-manual-gate-asks-for-a-number-of-approvals-one-unless-set@882eb460356b`).
+    pub approvals: usize,
+    /// The approvers the gate counted for its head so far, distinct and
+    /// sorted; empty where the approvals could not be read.
+    pub approved_by: Vec<String>,
 }
 
 /// A test on the repository's list, found flaky, that waits for an approval
@@ -1200,6 +1210,7 @@ impl Sluice<'_> {
                         .map(|(id, s)| (*id, &s.head, s.drive.as_deref(), s.state))
                 };
                 crate::approvals::awaiting_of(&rules, queued(), self.seams.approvals)
+                    .map(|awaiting| awaiting.into_keys().collect())
                     .unwrap_or_else(|_| {
                         queued()
                             .filter(|q| crate::approvals::before_the_gate(q.3))
@@ -1725,7 +1736,8 @@ impl Sluice<'_> {
     }
 
     /// Whether `branch`'s records hold a submission not out, a combination
-    /// under test, or a checkout to release, the question `sluice run` asks
+    /// under test, a checkout to release, or a take owed to a branch that
+    /// follows it, the question `sluice run` asks
     /// of each branch on every pass, read from the records alone: no
     /// revision of the branch and no policy, so a branch with nothing in
     /// play costs its pass the records' read. A run goes on after its queue
@@ -1733,6 +1745,12 @@ impl Sluice<'_> {
     /// next pass.
     pub fn in_play(&self, branch: &str) -> Result<bool> {
         let line = Line::load(branch, self.seams.state.read_held(branch)?)?;
+        // A take a landing here still owes a branch that follows this one
+        // is written by the branch's next round
+        // (`sluice-takes-each-landing-into-each-branch-that-follows-its-base@19c074ecf19a`).
+        if !line.doc.owed_takes.is_empty() {
+            return Ok(true);
+        }
         // A landing the forge refused holds the branch: nothing of it
         // is in play but its places to release, and its rounds, which
         // push it again, come at the pace of a branch with nothing in
@@ -1842,7 +1860,8 @@ impl Sluice<'_> {
         let on_remote =
             !refused_writes.is_empty() && self.seams.branch.copy(branch)? != HostCopy::Itself;
         // The approvals read as a round reads them; where they cannot be,
-        // every queued submission waits, as the round holds them.
+        // every queued submission waits with none counted, as the round
+        // holds them.
         let (awaiting, approvals_unread) = match &rules {
             Some(r) => match crate::approvals::awaiting_approval(
                 r,
@@ -1855,33 +1874,41 @@ impl Sluice<'_> {
                         .subs
                         .values()
                         .filter(|s| crate::approvals::before_the_gate(s.state))
-                        .map(|s| s.id)
+                        .map(|s| (s.id, Vec::new()))
                         .collect();
                     (queued, Some(why))
                 }
             },
-            None => (BTreeSet::new(), None),
+            None => (BTreeMap::new(), None),
         };
         let awaiting_approval = awaiting
             .iter()
-            .filter_map(|id| line.subs.get(id))
-            .map(|s| AwaitingApproval {
+            .filter_map(|(id, by)| line.subs.get(id).map(|s| (s, by)))
+            .map(|(s, by)| AwaitingApproval {
                 submission: s.id,
                 artifact: s.head.clone(),
                 approvers: rules
                     .as_ref()
                     .map(|r| r.approvers.clone())
                     .unwrap_or_default(),
+                approvals: rules.as_ref().map_or(1, |r| r.approvals),
+                approved_by: by.clone(),
             })
             .collect();
-        let chain = line.order(at.as_ref(), true, &awaiting).chain;
+        let held: BTreeSet<u64> = awaiting.keys().copied().collect();
+        let chain = line.order(at.as_ref(), true, &held).chain;
         let home = crate::overview::HomeView::of(&line);
         let quarantine = rules
             .as_ref()
             .filter(|r| r.quarantine)
             .map(|_| self.quarantine_view());
+        let follows = match gone {
+            true => None,
+            false => crate::takes::followed(&line.doc, rules.as_ref()),
+        };
         Ok(Status {
             quarantine,
+            follows,
             awaiting_approval,
             approvals_unread,
             home,
@@ -2391,6 +2418,16 @@ mod tests {
 
         fn merges(&self, _: &Rev, _: &Rev) -> Result<sluice_seams::Merges> {
             unreachable!("a submit merges nothing")
+        }
+
+        fn contesting(
+            &self,
+            _: &Rev,
+            _: &Rev,
+            _: &[String],
+            _: usize,
+        ) -> Result<(Vec<sluice_seams::ContestingCommit>, usize)> {
+            unreachable!("a submit lists no commit")
         }
 
         fn commit(&self, _: &str, _: &LandingCommit) -> Result<Rev> {
@@ -3772,6 +3809,8 @@ mod tests {
                 submission: four,
                 artifact: head,
                 approvers: approvers.clone(),
+                approvals: 1,
+                approved_by: Vec::new(),
             }]
         );
         assert_eq!(main.approvals_unread, None);
@@ -3788,7 +3827,7 @@ mod tests {
         assert!(main
             .awaiting_approval
             .iter()
-            .all(|a| a.approvers == approvers));
+            .all(|a| a.approvers == approvers && a.approved_by.is_empty()));
         assert_eq!(
             main.approvals_unread.as_deref(),
             Some("this host reads no approvals")
@@ -3800,6 +3839,67 @@ mod tests {
         assert!(auto.awaiting_approval.is_empty());
         assert_eq!(auto.approvals_unread, None);
         assert_eq!(auto.chain, [one]);
+    }
+
+    /// A manual branch that asks for two approvals gives each waiting
+    /// submission the number it asks for and the approvers counted for its
+    /// head, one approver's two approvals counted once
+    /// (`a-manual-gate-asks-for-a-number-of-approvals-one-unless-set@882eb460356b`).
+    #[test]
+    fn status_gives_the_approvals_a_head_has_and_the_number_it_asks_for() {
+        let f = sluice_fakes::Fakes::new();
+        f.world.init(
+            "main",
+            &[(
+                POLICY_PATH,
+                "[branches.main]\nrequire = [\"#gate\"]\npolicy = \"manual\"\n\
+                 approvers = [\"member-7f3a\", \"member-91c2\", \"member-c044\"]\n\
+                 approvals = 2\n",
+            )],
+        );
+        let seams = Seams {
+            checkout: &f.checkout,
+            tests: &f.tests,
+            branch: &f.branch,
+            driver: &f.driver,
+            state: &f.state,
+            deliveries: &f.deliveries,
+            approvals: &f.approvals,
+            quarantine: &sluice_seams::NoQuarantine,
+        };
+        let s = Sluice::new(seams, &Noon);
+        let head = f.world.work(&f.world.tip("main"), &[("unit/a", Some("1"))]);
+        f.world.session("unit/a", "agent", &head);
+        let four = s
+            .submit(&SubmitRequest {
+                head: SubmitHead::Worktree("unit/a".into()),
+                branch: "main".into(),
+                after: vec![],
+                priority: 0,
+                subject: None,
+                trace: None,
+                drive: None,
+            })
+            .unwrap()
+            .unwrap()
+            .id;
+        f.approvals.approve("local", head.as_str(), "member-91c2");
+        f.approvals.approve("local", head.as_str(), "member-91c2");
+
+        let main = s.status("main").unwrap();
+        assert_eq!(
+            main.awaiting_approval,
+            [AwaitingApproval {
+                submission: four,
+                artifact: head,
+                approvers: ["member-7f3a", "member-91c2", "member-c044"]
+                    .map(String::from)
+                    .to_vec(),
+                approvals: 2,
+                approved_by: vec!["member-91c2".to_string()],
+            }]
+        );
+        assert!(main.chain.is_empty(), "{:?}", main.chain);
     }
 
     /// Whether a branch is in play is read from its records alone, no

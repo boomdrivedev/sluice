@@ -12,6 +12,8 @@ use sluice_seams::NoApprovals;
 /// The approver a manual branch names, and a member it does not.
 const APPROVER: &str = "member-7f3a";
 const OTHER: &str = "member-91c2";
+/// A third member, for a branch that names three approvers.
+const THIRD: &str = "member-c044";
 
 /// The bolt's gate, manual, naming `approvers` as TOML writes the list.
 fn manual_policy(approvers: &str) -> String {
@@ -21,6 +23,22 @@ fn manual_policy(approvers: &str) -> String {
 /// A bolt whose policy is manual, naming `approvers`.
 fn manual(approvers: &str) -> Harness {
     Harness::new(&manual_policy(approvers))
+}
+
+/// The bolt's manual gate, naming `approvers` and asking for `approvals`.
+fn asking_policy(approvers: &str, approvals: usize) -> String {
+    manual_policy(approvers) + &format!("approvals = {approvals}\n")
+}
+
+/// A bolt whose manual gate names `approvers` and asks for `approvals`.
+fn asking(approvers: &str, approvals: usize) -> Harness {
+    Harness::new(&asking_policy(approvers, approvals))
+}
+
+/// The three approvers a branch that asks for more than one names, as
+/// TOML writes the list.
+fn three() -> String {
+    format!("[\"{APPROVER}\", \"{OTHER}\", \"{THIRD}\"]")
 }
 
 /// The full head of submission `id`.
@@ -407,4 +425,160 @@ fn a_round_asks_once_an_approval_lets_a_waiting_submission_through() {
         .find(|c| c.submissions.contains(&a))
         .expect("the approved head's combination");
     assert_eq!(formed.on, landed, "formed on the revision the ask brought");
+}
+
+/// satisfies:
+/// `a-manual-gate-asks-for-a-number-of-approvals-one-unless-set@882eb460356b`,
+/// `a-manual-branchs-submission-waits-outside-the-chain-until-an-approval-names-its-head@c7c5a90c0d75`,
+/// `an-approval-lets-through-only-the-artifact-it-names@65f106971a42`,
+/// `approver@1740f16fe7e9`: on a branch that asks for two of three
+/// approvers, a submission whose head one approver approved twice still
+/// waits, untested, having one approval of the two; once a second approver
+/// approves its head, the next round tests it, and it lands once its
+/// required checks pass. On a branch that names no approvers and asks for
+/// three, it lands only once three members of the drive approve its head.
+#[test]
+fn a_submission_lands_once_the_approvals_its_gate_asks_for_name_its_head() {
+    // Two of three approvers; one approver twice.
+    let h = asking(&three(), 2);
+    h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+    let a = h.submit("unit/a");
+    h.approve(&head(&h, a), APPROVER);
+    h.approve(&head(&h, a), APPROVER);
+    h.settle();
+    assert_eq!(h.sub(a).state, State::Waiting);
+    assert!(h.started().is_empty() && h.tested().is_empty());
+    assert!(!in_a_combination(&h, a));
+
+    // Its second approval comes.
+    h.approve(&head(&h, a), OTHER);
+    h.w().hold_runs(true);
+    h.step();
+    assert_eq!(h.sub(a).state, State::Testing);
+    assert_eq!(h.tested(), [vec![a]]);
+    h.w().complete_all();
+    h.settle();
+    assert_eq!(h.sub(a).state, State::Landed);
+    assert_eq!(h.file(&h.tip(), "a/lib").as_deref(), Some("a2"));
+
+    // Any member of the drive.
+    let anyone = asking("[]", 3);
+    anyone.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+    let a = anyone.submit("unit/a");
+    for member in [APPROVER, OTHER] {
+        anyone.approve(&head(&anyone, a), member);
+        anyone.settle();
+        assert_eq!(anyone.sub(a).state, State::Waiting, "after {member}");
+        assert!(anyone.started().is_empty());
+    }
+    anyone.approve(&head(&anyone, a), THIRD);
+    anyone.settle();
+    assert_eq!(anyone.sub(a).state, State::Landed);
+}
+
+/// satisfies:
+/// `a-manual-gate-asks-for-a-number-of-approvals-one-unless-set@882eb460356b`,
+/// `a-branchs-gate-is-read-from-its-current-revision@69972742d595`,
+/// `a-manual-branchs-submission-waits-outside-the-chain-until-an-approval-names-its-head@c7c5a90c0d75`:
+/// the gate counts against the number the branch's current revision asks
+/// for; once a landing raises it, a combination under test that holds a
+/// submission with fewer approvals is obsolete: the round drops it before
+/// it reads any run, so its passed run is never read, and the submission
+/// waits for one more approval of its head, then lands.
+#[test]
+fn the_number_raised_drops_a_combination_with_fewer_approvals() {
+    let h = manual(&three());
+    h.w().hold_runs(true);
+    h.work("unit/b", "agent-b", &[("b/lib", Some("b2"))]);
+    let b = h.submit("unit/b");
+    h.approve(&head(&h, b), APPROVER);
+    h.step();
+    assert_eq!(h.sub(b).state, State::Testing);
+    h.w().complete_all();
+    let (results, started) = (h.results().len(), h.started().len());
+
+    let raised = asking_policy(&three(), 2);
+    h.elsewhere(&[(".config/sluice.toml", Some(raised.as_str()))]);
+    h.step();
+    assert_eq!(h.results().len(), results, "no run of it was read");
+    assert!(!h
+        .doc()
+        .candidates
+        .iter()
+        .any(|c| c.submissions.contains(&b)));
+    assert_eq!(h.sub(b).state, State::Waiting);
+    assert_eq!(h.sub(b).landed_as, None);
+    assert_eq!(h.started().len(), started, "nothing started for it");
+
+    h.approve(&head(&h, b), OTHER);
+    h.w().hold_runs(false);
+    h.settle();
+    assert_eq!(h.sub(b).state, State::Landed);
+}
+
+/// satisfies:
+/// `a-manual-gate-asks-for-a-number-of-approvals-one-unless-set@882eb460356b`,
+/// `a-branchs-gate-is-read-from-its-current-revision@69972742d595`: a
+/// submission that lowers the number its branch asks for waits under the
+/// number it changes, so one approval of its head leaves it waiting for a
+/// second; once it lands, the number it set holds the next submission.
+#[test]
+fn the_number_lowered_by_a_submission_holds_it_under_the_number_it_changes() {
+    let h = asking(&three(), 2);
+    let lowered = asking_policy(&three(), 1);
+    h.work(
+        "unit/p",
+        "agent-p",
+        &[(".config/sluice.toml", Some(lowered.as_str()))],
+    );
+    let p = h.submit("unit/p");
+    h.approve(&head(&h, p), APPROVER);
+    h.settle();
+    assert_eq!(h.sub(p).state, State::Waiting);
+    assert!(h.started().is_empty());
+
+    h.approve(&head(&h, p), OTHER);
+    h.settle();
+    assert_eq!(h.sub(p).state, State::Landed);
+    h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+    let a = h.submit("unit/a");
+    h.approve(&head(&h, a), THIRD);
+    h.settle();
+    assert_eq!(h.sub(a).state, State::Landed);
+}
+
+/// satisfies: `work-no-required-check-reads-lands-beside-the-chain`,
+/// `a-manual-gate-asks-for-a-number-of-approvals-one-unless-set@882eb460356b`,
+/// `a-manual-branchs-submission-waits-outside-the-chain-until-an-approval-names-its-head@c7c5a90c0d75`:
+/// on a branch that asks for two approvals, work no required check reads
+/// lands nothing and starts no run with one approval of its head; once a
+/// second approver approves it, the round after lands it beside the queue,
+/// with nothing run.
+#[test]
+fn work_beside_a_branch_that_asks_for_two_lands_once_two_approve() {
+    let h = asking(&three(), 2);
+    h.work("unit/w", "agent-w", &[("c/lib", Some("c2"))]);
+    let w = h.submit("unit/w");
+    h.approve(&head(&h, w), APPROVER);
+    h.approve(&head(&h, w), OTHER);
+    h.settle();
+    assert!(h.doc().verified);
+    let (started, places, before) = (h.started().len(), h.made_places().len(), h.tip());
+
+    h.work("unit/d", "agent-d", &[("docs/guide.md", Some("guide"))]);
+    let d = h.submit("unit/d");
+    h.approve(&head(&h, d), APPROVER);
+    h.settle();
+    assert_eq!(h.sub(d).state, State::Waiting);
+    assert_eq!(h.sub(d).beside, None);
+    assert_eq!(h.tip(), before);
+    assert_eq!(h.started().len(), started);
+
+    h.approve(&head(&h, d), THIRD);
+    h.step();
+    let sd = h.sub(d);
+    assert_eq!(sd.state, State::Landed);
+    assert_eq!(sd.beside, Some(Beside::Landed));
+    assert_eq!(h.started().len(), started, "nothing run");
+    assert_eq!(h.made_places().len(), places);
 }

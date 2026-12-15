@@ -308,7 +308,7 @@ ssh = ".config/sluice.sessions"
 | `github` | A workflow's own identity on GitHub Actions: `{ workflow = ".github/workflows/sluice.yml", ref = "refs/heads/main" }`, the workflow and the branch it runs from, in the repository the branch's remote is. A result counts only when that workflow on that branch signed it, checked against the roots sluice carries ([Running checks on a pool](/sluice/guides/pools/#github-actions)). |
 | `kms` | A key in AWS KMS: `{ key = "arn:aws:kms:us-east-1:111122223333:key/1234abcd-...", public = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE..." }`, the key by its ARN, never an alias, and its public half, the base64 of its DER public key as KMS gives it, an `ECC_NIST_P256` key. A result counts only when that key signed it, which every host verifies with the public half, asking AWS nothing. A CodeBuild pool's sign build signs with it ([Running checks on a pool](/sluice/guides/pools/#a-codebuild-fleet)). |
 | `confined` | Whether results it signs may count as confined: no agent could reach the checkout or what the test wrote. Say it only of a host that runs no agents; sluice never works it out. The default is `false`. |
-| `systems` | The systems its results may say they ran on. The default is every system. An empty list, `systems = []`, claims no run and counts for no result, whatever the run's system. A branch trusts such a signer so that its hosts may run the branch's queue and run none of its checks, as a branch on a CodeBuild fleet trusts the hosts that may run its queue ([Running checks on a pool](/sluice/guides/pools/#test-side-by-side)). |
+| `systems` | The systems its results may say they ran on. The default is every system. An empty list, `systems = []`, claims no run and counts for no result, whatever the run's system. It is for hosts that only run a branch's queue. A branch trusts such a signer so that its hosts may run the queue and none of its checks, as a branch on a CodeBuild fleet trusts the hosts that run its queue. A host where agents run their checks signs as a signer that names its system, or `sluice exec` refuses its checks ([Running checks on a pool](/sluice/guides/pools/#test-side-by-side)). |
 
 A signer has exactly one `ssh`, one `github` or one `kms`.
 
@@ -399,12 +399,12 @@ When work lands on this branch.
 | value | work lands |
 |---|---|
 | `"auto"` | once its required checks pass. The default. |
-| `"manual"` | once an approval of its head counts and its required checks pass. |
+| `"manual"` | once the approvals it asks for name its head and its required checks pass. |
 
-Under `"manual"`, each submission waits, untested, for an approval of its
-head by one of the branch's [`approvers`](#approvers), or by any member of
-the drive where the branch names none. Its wait holds no other
-submission. Once approved, it takes its place in the queue by priority,
+Under `"manual"`, each submission waits, untested, for the approvals of
+its head that [`approvals`](#approvals) asks for, one unless set, by the
+branch's [`approvers`](#approvers), or by any member of the drive where
+the branch names none. Its wait holds no other submission. Once approved, it takes its place in the queue by priority,
 then by submission, and lands once its required checks pass. Work that no
 required check reads lands beside the queue only once approved.
 
@@ -428,8 +428,49 @@ to `"auto"` still waits for an approval under the gate it changes.
 The member IDs whose approval counts on a manual branch, such as
 `["member-7f3a", "member-91c2"]`. Without `approvers`, or with an empty
 list, any member of the drive may approve. sluice refuses an empty member
-ID. Under `policy = "auto"`, `approvers` is read and changes nothing of
-the branch's landings.
+ID. [`approvals`](#approvals) asks for no more approvals than the
+approvers named here. Under `policy = "auto"`, `approvers` is read and
+changes nothing of the branch's landings.
+
+### `approvals`
+
+How many approvals a manual branch asks for before a submission is
+tested and lands: an integer of at least 1. The default is 1.
+
+| value | a submission is tested and lands once |
+|---|---|
+| none, or `1` | one approval of its head counts. |
+| `2` or more | that many approvals of its head count, each by a different approver. |
+
+```toml
+[branches.main]
+require   = ["#check-static"]
+policy    = "manual"
+approvers = ["member-7f3a", "member-91c2", "member-c044"]
+approvals = 2
+```
+
+Here each submission to `main` waits, untested, until two of the
+three approvers approve its head. An approver who approves the same
+head twice counts once. Without `approvers`, any members of the drive
+may give the approvals.
+
+sluice refuses:
+
+- `approvals` larger than the number of approvers the branch names,
+  each member ID counted once;
+- `approvals` less than 1;
+- `approvals` on a branch whose `policy` is `"auto"` or that writes no
+  `policy`: that branch asks for no approval.
+
+The number is read from the branch, as `policy` is, so a submission
+that changes `approvals` waits under the number it changes. When a
+landing raises the number, a submission under test with fewer
+approvals waits again, untested.
+
+`approvals` counts approvals in the drive. GitHub's approving reviews
+of a pull request are counted apart, by
+[`reviews`](#branchespatternpull_requests).
 
 ### `parallel`
 
@@ -528,6 +569,23 @@ sluice/try/<branch>/<n>` runs its release again or, with
 `--accept-failure`, frees it without
 ([commands](/sluice/reference/commands/#checkouts-held-because-their-release-failed)).
 A preview's release is tried the same number of times.
+
+### `follow_base`
+
+Whether a branch sluice made from another follows it. A branch made
+with `sluice branch create <branch> --from <other>` follows `<other>`:
+after each landing on `<other>`, sluice takes that landing into the
+branch through the branch's own queue and checks
+([commands](/sluice/reference/commands/#sluice-branch)). `true` when
+unset. With `follow_base = false`, the branch follows nothing: sluice
+takes nothing into it, and `sluice status <branch> --json` gives no
+`follows`. Read from the policy at the branch's own revision, as the
+rest of its rules are. A branch sluice didn't make follows nothing,
+whatever its table says.
+
+A sluice from before this key refuses a policy that holds it, as it
+refuses every key it doesn't know. Set it once every host that lands on
+the repository runs a sluice that reads it.
 
 ### `trust`
 
@@ -806,7 +864,7 @@ refresh = true          # default: false; fetch each clone once an interval
 refresh_interval = "5m" # default: 5m; a minute at least
 
 [conflicts]
-early_check = true          # default: false; check each worktree with work against its branch
+early_check = true          # default: true; check each worktree with work against its branch
 early_check_interval = "5m" # default: 5m; a minute at least
 ```
 
@@ -823,7 +881,7 @@ early_check_interval = "5m" # default: 5m; a minute at least
 | [`[[caches]]`](#caches) | The caches every run on the host shares. | Its builds share a cache, a compile server's or the task runner's. |
 | [`[telemetry]`](#telemetry) | Whether sluice sends its telemetry, where, as what, which signals and how much of a failure. | It sends sluice's telemetry. |
 | [`[clones]`](#clones) | The folder of the host's clone of each repository, and whether sluice fetches each clone there once an interval. | Its people read the copies with no network, or want them fresh while no command fetches them. |
-| [`[conflicts]`](#conflicts) | Whether sluice checks each worktree with work against its branch once an interval, and tells it when it no longer merges. | Its agents want to learn of a conflict before they submit. |
+| [`[conflicts]`](#conflicts) | Whether sluice checks each worktree with work against its branch once an interval, and tells it when it no longer merges. | It turns the check off, or checks at another interval. |
 
 ### Who writes it
 
@@ -1326,8 +1384,9 @@ unless the host sets it.
 ### `[conflicts]`
 
 Whether sluice tells each worktree with work, before it submits, that its
-head no longer merges with its branch. Without it, a conflict shows only
-when the submission's combination is formed.
+head no longer merges with its branch. The check is on unless the host
+turns it off. With it off, a conflict shows only when the submission's
+combination is formed.
 
 ```toml
 [conflicts]
@@ -1337,7 +1396,7 @@ early_check_interval = "5m"
 
 | key | meaning |
 |---|---|
-| `early_check` | `true` to check each worktree with work once in each `early_check_interval`. The default is `false`: sluice checks no worktree, and fetches nothing for it. |
+| `early_check` | Whether to check each worktree with work once in each `early_check_interval`. The default is `true`. `false` turns the check off: sluice checks no worktree, and fetches nothing for it. |
 | `early_check_interval` | How often the check runs, a duration such as `"5m"` or `"15m"`, a minute at least. The default is `"5m"`. A shorter one, or one that is no duration, is refused, naming `[conflicts] early_check_interval` and `1m`. |
 
 The check reads the worktrees sluice holds: each one that ran
@@ -1348,15 +1407,26 @@ says. Of those, it checks each whose folder is there and whose head has a
 commit the branch lacks, as this host's copy holds the branch. A worktree
 that never ran `sluice exec` isn't checked.
 
+The check passes over a worktree whose head is the head of a branch that
+follows a base, as this host's copy holds that branch: a bolt's own
+worktree, for one. sluice's
+[take of each landing on the base](/sluice/reference/commands/#sluice-branch)
+into that branch checks it already. That worktree gets no finding, and
+sluice fetches nothing for it. Once it commits on top of that head, the
+next interval checks it.
+
 At each interval, sluice fetches each branch it checks against once, the
-fetch a submission's would be. It passes over a branch a command fetched
+fetch a submission's would be. So a host that sets nothing fetches each
+branch that a held worktree with work is checked against, once in each
+`early_check_interval`. It passes over a branch a command fetched
 within the interval, and a branch in this host's own refs needs no fetch. It then merges
 each worktree's head onto the branch as fetched, as a combination is
 formed, and keeps whether it merges and, where it doesn't, the files in
-conflict. `sluice status --json`'s `worktrees[]` and
+conflict and the branch's commits that changed each of them, newest
+first and ten at most. `sluice status --json`'s `worktrees[]` and
 `sluice overview --json`'s `sessions[]` give it as the worktree's
 `base_check`, and `sluice status` says on the worktree's line that it no
-longer merges with its branch, naming the files. A watch prints a new
+longer merges with its branch, naming the files and the commits. A watch prints a new
 finding. Each check replaces the last, and a release removes it.
 
 The check changes nothing: it writes no ref, no commit and nothing of
@@ -1367,7 +1437,7 @@ check said.
 
 Like the refresh of [`[clones]`](#clones), the check runs while sluice's
 host process runs and keeps none running of its own, so a host that
-turns it on keeps `sluice daemon` running under its service manager. The
+leaves it on keeps `sluice daemon` running under its service manager. The
 host process takes a change of `[conflicts]` up with nothing to restart.
 sluice's nix-darwin and NixOS modules write the table from
 `services.sluice.settings.conflicts`, each key unset unless the host sets

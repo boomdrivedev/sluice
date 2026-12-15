@@ -13,6 +13,7 @@ use sluice_core::overview::OrderFrom;
 use sluice_core::release::{ReleaseOutcome, Releasing};
 use sluice_core::session::{
     path_of, Abandoned, Finished, Recorded, SessionPlan, SessionRefusal, SessionStart, SessionWork,
+    Uncounted,
 };
 use sluice_core::{Clock, Forecast, Sluice};
 use sluice_seams::{
@@ -495,6 +496,16 @@ impl Exec<'_> {
                      ask for one ([executor] docker = true)",
                     self.branch
                 );
+                told::tell(out, json, Kind::Refused, &text, &[])?;
+                return Ok(CONFLICT);
+            }
+            // The branch's checks on a host whose signer the branch trusts
+            // but may not claim this host's system are refused, nothing run
+            // or recorded, since its gate would count none of their passes
+            // (`a-host-where-agents-run-checks-signs-for-its-own-system@17a997c1608a`);
+            // a command records nothing, and is never refused for it.
+            if let Some(u) = s.session_uncounted(&plan)? {
+                let text = uncounted_text(&u, &self.branch);
                 told::tell(out, json, Kind::Refused, &text, &[])?;
                 return Ok(CONFLICT);
             }
@@ -1390,6 +1401,30 @@ pub(crate) fn not_held(host: &dyn Host, pushers: &dyn Pushers, branch: &str) -> 
         ),
         None => format!("refused: no branch {branch}"),
     })
+}
+
+/// The refusal of a run of `branch`'s checks on a host whose signer the
+/// branch trusts but may not claim its system: one form for a signer with
+/// `systems = []`, another for one whose `systems` lack this host's. A
+/// signer naming systems may claim a run on a host the policy names no
+/// system for, so the second form always has this host's system.
+fn uncounted_text(u: &Uncounted, branch: &str) -> String {
+    let signer = &u.signer;
+    match u.home.as_deref().filter(|_| !u.systems.is_empty()) {
+        None => format!(
+            "refused: this host signs as {signer}, which {branch}'s policy lets claim no \
+             system (systems = []), so {branch}'s gate would count none of its passes; a \
+             host where agents run their checks signs as a signer that names its system \
+             ([signing] signer)"
+        ),
+        Some(home) => format!(
+            "refused: this host signs as {signer}, which {branch}'s policy lets claim only \
+             {}, not {home}, the system this host is, so {branch}'s gate would count none of \
+             its passes; name {home} in [signers.{signer}] systems, or sign as a signer that \
+             names it ([signing] signer)",
+            u.systems.join(", ")
+        ),
+    }
 }
 
 /// The line that says `branch` was read at `revision` from this host's
