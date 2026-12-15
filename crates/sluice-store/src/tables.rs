@@ -18,17 +18,33 @@
 //! finds, so a new claim clears an end, and a release sets the end of the
 //! row of its worktree only where the row names the release's socket, so a
 //! late release for another socket ends no claim. A claim stands while its
-//! row holds no end (`a-worktree-names-its-one-submitter`). Only the events
-//! are shared, and each side keeps its own tables
+//! row holds no end (`a-worktree-names-its-one-submitter`). A quarantine's
+//! four events, of version 7, write `quarantine`, the repository's list of
+//! flaky and quarantined tests: one row for each repository, task and test
+//! a `v7.TestFlaky` named, holding its state, `flaky`, `quarantined` or
+//! `released`, when and on which branch it was found, when it was
+//! quarantined and by the approvers of which approvals, which the event
+//! keeps whole, its passes in a row toward its
+//! release, and when it was released. A found test writes its row where
+//! none is, or where its row is released, which it makes `flaky` with no
+//! passes; a quarantine sets a `flaky` row's; a quarantined test's result
+//! counts toward its release only where the host marked it so, a run of the
+//! default branch, adding one to its passes on a pass, setting them to 0 on
+//! a failure or a flake and leaving them where its report did not hold it;
+//! and a release closes a `quarantined` row
+//! (`a-flaky-test-is-quarantined-by-the-gate-and-keeps-running@5fbb3f7f0039`).
+//! Only the events are shared, and each side keeps its own tables
 //! (`each-stores-events-have-one-schema-and-one-generator`).
 
 use std::sync::{Arc, LazyLock};
 
 use livestore_schema::query_builder::{Filter, OnConflict, QueryBuilderError, SqlQuery};
-use livestore_schema::{Column, MaterializeError, Schema, SchemaBuilder, SqlStatement, Table};
+use livestore_schema::{
+    Column, MaterializeError, Schema, SchemaBuilder, SqlStatement, SqlValue, Table,
+};
 use serde_json::{json, Value};
 
-use crate::events::{v1, v2, v3, v4, v5};
+use crate::events::{v1, v2, v3, v4, v5, v7};
 
 /// Each submission, by its repository, branch and number.
 pub static SUBMISSIONS: LazyLock<Table> = LazyLock::new(|| {
@@ -141,10 +157,42 @@ pub static CLAIMS: LazyLock<Table> = LazyLock::new(|| {
         .column(Column::text("released_why").nullable())
 });
 
-/// The store's LiveStore schema: its eight tables, the materializer of
-/// each event of versions 1 to 3 and 5, and the four events of version 4,
+/// Each test on a repository's list, by its repository, task and test: its
+/// state, `flaky`, `quarantined` or `released`; the branch and the
+/// combination whose run found it, and when; when it was quarantined and by
+/// which approvers, empty under an auto gate; its passes in a row toward its
+/// release; and when it was released. The quarantine's and the release's
+/// columns are empty until then.
+pub static QUARANTINE: LazyLock<Table> = LazyLock::new(|| {
+    Table::new("quarantine")
+        .column(Column::text("repository").primary_key())
+        .column(Column::text("task").primary_key())
+        .column(Column::text("test").primary_key())
+        .column(Column::text("state"))
+        .column(Column::text("branch"))
+        .column(Column::text("combination"))
+        .column(Column::text("found_at"))
+        .column(Column::text("quarantined_at").nullable())
+        .column(Column::json("approvers").nullable())
+        .column(Column::integer("passes"))
+        .column(Column::text("released_at").nullable())
+});
+
+/// The store's LiveStore schema: its nine tables, the materializer of
+/// each event of versions 1 to 3, 5 and 6, and the four events of version 4,
 /// which write no row.
 pub fn schema() -> Arc<Schema> {
+    quarantine(claims(deliveries(asks(previews(
+        records(Schema::builder()),
+        Some(&PREVIEW_ASKS),
+    )))))
+    .build()
+}
+
+/// The schema of a store that sluice made before version 7: that of
+/// [`schema`] but the quarantine's table and its materializers.
+#[cfg(test)]
+pub(crate) fn schema_of_version_5() -> Arc<Schema> {
     claims(deliveries(asks(previews(
         records(Schema::builder()),
         Some(&PREVIEW_ASKS),
@@ -423,6 +471,120 @@ fn claims(builder: SchemaBuilder) -> SchemaBuilder {
                 .where_eq("socket", json!(e.socket.0))
                 .as_sql())
         })
+}
+
+/// The table of the repository's list, and the materializer of each
+/// quarantine event of version 7, each keyed by the repository, the task
+/// and the test. A
+/// found test writes its row where none is, and makes a released row
+/// `flaky` with no passes; one found again while it is `flaky` or
+/// `quarantined` changes nothing. A quarantine sets a `flaky` row's; a
+/// quarantined test's result toward its release counts its passes; and a
+/// release closes a `quarantined` row.
+fn quarantine(builder: SchemaBuilder) -> SchemaBuilder {
+    let list = &*QUARANTINE;
+    builder
+        .table(list.clone())
+        .materialize::<v7::TestFlaky, _>(move |e, _| {
+            let found = sql(list
+                .query()
+                .insert([
+                    ("repository", json!(e.repository.0)),
+                    ("task", json!(e.task.0)),
+                    ("test", json!(e.test.0)),
+                    ("state", json!("flaky")),
+                    ("branch", json!(e.branch.0)),
+                    ("combination", json!(e.combination.0)),
+                    ("found_at", json!(e.found_at.0)),
+                    ("passes", json!(0)),
+                ])
+                .on_conflict(&["repository", "task", "test"], OnConflict::Ignore)
+                .as_sql())?;
+            let again = sql(keyed(
+                list.query().update([
+                    ("state", json!("flaky")),
+                    ("branch", json!(e.branch.0)),
+                    ("combination", json!(e.combination.0)),
+                    ("found_at", json!(e.found_at.0)),
+                    ("quarantined_at", Value::Null),
+                    ("approvers", Value::Null),
+                    ("passes", json!(0)),
+                    ("released_at", Value::Null),
+                ]),
+                (&e.repository.0, &e.task.0, &e.test.0),
+                "released",
+            ))?;
+            Ok(vec![found, again])
+        })
+        .materialize::<v7::TestQuarantined, _>(move |e, _| {
+            sql(keyed(
+                list.query().update([
+                    ("state", json!("quarantined")),
+                    ("quarantined_at", json!(e.quarantined_at.0)),
+                    (
+                        "approvers",
+                        json!(e
+                            .approvals
+                            .iter()
+                            .map(|a| a.approver.0.as_str())
+                            .collect::<Vec<_>>()),
+                    ),
+                    ("passes", json!(0)),
+                ]),
+                (&e.repository.0, &e.task.0, &e.test.0),
+                "flaky",
+            ))
+        })
+        .materialize::<v7::QuarantinedTestRan, _>(move |e, _| {
+            use v7::QuarantinedTestRanResult as Ran;
+            if !e.toward_release {
+                return Ok(vec![]);
+            }
+            let passes = match e.result {
+                Ran::Passed => "\"passes\" + 1",
+                Ran::Failed | Ran::Flaky => "0",
+                Ran::Absent => return Ok(vec![]),
+            };
+            Ok(vec![SqlStatement::new(
+                format!(
+                    "UPDATE \"{}\" SET \"passes\" = {passes} \
+                     WHERE \"repository\" = ? AND \"task\" = ? AND \"test\" = ? \
+                     AND \"state\" = 'quarantined'",
+                    list.name
+                ),
+                [
+                    SqlValue::Text(e.repository.0.clone()),
+                    SqlValue::Text(e.task.0.clone()),
+                    SqlValue::Text(e.test.0.clone()),
+                ],
+            )])
+        })
+        .materialize::<v7::TestReleased, _>(move |e, _| {
+            sql(keyed(
+                list.query().update([
+                    ("state", json!("released")),
+                    ("passes", json!(e.passes)),
+                    ("released_at", json!(e.released_at.0)),
+                ]),
+                (&e.repository.0, &e.task.0, &e.test.0),
+                "quarantined",
+            ))
+        })
+}
+
+/// `update` of the row of `(repository, task, test)` on the list, where its
+/// state is `state`.
+fn keyed<'a>(
+    update: livestore_schema::query_builder::Update<'a>,
+    (repository, task, test): (&str, &str, &str),
+    state: &str,
+) -> Result<SqlQuery, QueryBuilderError> {
+    update
+        .where_eq("repository", json!(repository))
+        .where_eq("task", json!(task))
+        .where_eq("test", json!(test))
+        .where_eq("state", json!(state))
+        .as_sql()
 }
 
 /// The statement that sets `values` of the row of the ask of `preview`,
@@ -865,6 +1027,214 @@ mod tests {
                     "released_why": null,
                 })]
             );
+        });
+    }
+
+    const COMBINATION: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+
+    /// A field of an event of `app:test`'s `app::cli::a_refund_is_refused`
+    /// on `acme/shop`'s list.
+    fn quarantine_event<T: serde::de::DeserializeOwned>(more: Value) -> T {
+        let mut fields = json!({
+            "repository": "acme/shop",
+            "task": "app:test",
+            "test": "app::cli::a_refund_is_refused",
+        });
+        fields
+            .as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        serde_json::from_value(fields).unwrap()
+    }
+
+    fn found(branch: &str, at: &str) -> Event {
+        Event::TestFlaky(quarantine_event(json!({
+            "branch": branch, "combination": COMBINATION, "found_at": at,
+        })))
+    }
+
+    fn quarantined(approvers: &[&str], at: &str) -> Event {
+        let approvals: Vec<Value> = approvers
+            .iter()
+            .map(|approver| {
+                json!({
+                    "artifact": "d55f56422e921adf4736b543f5ddc6e764df36889332f378f5aaac5ad5e0ba71",
+                    "approver": approver,
+                    "at": at,
+                    "signature": "-----BEGIN SSH SIGNATURE-----\nU1NIU0lHAAAAAQ==\n-----END SSH SIGNATURE-----\n",
+                })
+            })
+            .collect();
+        Event::TestQuarantined(quarantine_event(json!({
+            "approvals": approvals, "quarantined_at": at,
+        })))
+    }
+
+    fn ran(result: &str, toward_release: bool) -> Event {
+        Event::QuarantinedTestRan(quarantine_event(json!({
+            "branch": if toward_release { "main" } else { "bolt/x" },
+            "combination": COMBINATION,
+            "result": result,
+            "toward_release": toward_release,
+            "ran_at": "2026-12-14T10:10:00Z",
+        })))
+    }
+
+    fn released_test(passes: u32, at: &str) -> Event {
+        Event::TestReleased(quarantine_event(json!({
+            "passes": passes, "released_at": at,
+        })))
+    }
+
+    /// The one row of the list, which each test of the list's events here
+    /// keeps.
+    fn listed(store: &OpenStore) -> Value {
+        let rows = rows(store, "quarantine");
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        rows.into_iter().next().unwrap()
+    }
+
+    /// A test found flaky, quarantined and released makes one row of the
+    /// list, which holds the time of each; an event read twice leaves it.
+    #[test]
+    fn found_quarantined_and_released_make_one_row() {
+        kit::run(Setup::default(), |kit| async move {
+            let store = kit.store(super::schema(), crate::drive::SPOKEN).await;
+            commit(&store, vec![found("bolt/x", "2026-12-14T10:00:00Z")]).await;
+            let mut row = json!({
+                "repository": "acme/shop",
+                "task": "app:test",
+                "test": "app::cli::a_refund_is_refused",
+                "state": "flaky",
+                "branch": "bolt/x",
+                "combination": COMBINATION,
+                "found_at": "2026-12-14T10:00:00Z",
+                "quarantined_at": null,
+                "approvers": null,
+                "passes": 0,
+                "released_at": null,
+            });
+            assert_eq!(listed(&store), row);
+            commit(
+                &store,
+                vec![quarantined(&["member-7f3a"], "2026-12-14T10:05:00Z")],
+            )
+            .await;
+            row["state"] = json!("quarantined");
+            row["quarantined_at"] = json!("2026-12-14T10:05:00Z");
+            row["approvers"] = json!("[\"member-7f3a\"]");
+            assert_eq!(listed(&store), row);
+            // Found again while it is quarantined, it stays as it is.
+            commit(&store, vec![found("main", "2026-12-14T10:06:00Z")]).await;
+            assert_eq!(listed(&store), row);
+            commit(&store, vec![released_test(20, "2026-12-20T09:00:00Z")]).await;
+            row["state"] = json!("released");
+            row["passes"] = json!(20);
+            row["released_at"] = json!("2026-12-20T09:00:00Z");
+            assert_eq!(listed(&store), row);
+        });
+    }
+
+    /// A released test found flaky again is `flaky`, with no passes and no
+    /// quarantine or release.
+    #[test]
+    fn a_released_test_found_again_is_flaky_with_no_passes() {
+        kit::run(Setup::default(), |kit| async move {
+            let store = kit.store(super::schema(), crate::drive::SPOKEN).await;
+            commit(
+                &store,
+                vec![
+                    found("bolt/x", "2026-12-14T10:00:00Z"),
+                    quarantined(&[], "2026-12-14T10:00:00Z"),
+                    released_test(20, "2026-12-20T09:00:00Z"),
+                ],
+            )
+            .await;
+            assert_eq!(listed(&store)["passes"], 20);
+            commit(&store, vec![found("main", "2026-12-21T08:00:00Z")]).await;
+            let row = listed(&store);
+            assert_eq!(row["state"], "flaky");
+            assert_eq!(row["passes"], 0);
+            assert_eq!(row["branch"], "main");
+            assert_eq!(row["found_at"], "2026-12-21T08:00:00Z");
+            assert_eq!(row["quarantined_at"], Value::Null);
+            assert_eq!(row["released_at"], Value::Null);
+        });
+    }
+
+    /// A quarantined test's passes toward its release count each pass of a
+    /// run of the default branch, and a failure or a flake there sets them to
+    /// 0 with the test still quarantined.
+    #[test]
+    fn a_failure_toward_release_starts_the_passes_again() {
+        kit::run(Setup::default(), |kit| async move {
+            let store = kit.store(super::schema(), crate::drive::SPOKEN).await;
+            commit(
+                &store,
+                vec![
+                    found("bolt/x", "2026-12-14T10:00:00Z"),
+                    quarantined(&[], "2026-12-14T10:00:00Z"),
+                    ran("passed", true),
+                    ran("passed", true),
+                ],
+            )
+            .await;
+            assert_eq!(listed(&store)["passes"], 2);
+            commit(&store, vec![ran("failed", true)]).await;
+            let row = listed(&store);
+            assert_eq!(
+                (row["passes"].clone(), row["state"].clone()),
+                (json!(0), json!("quarantined"))
+            );
+            commit(&store, vec![ran("passed", true), ran("flaky", true)]).await;
+            assert_eq!(listed(&store)["passes"], 0);
+        });
+    }
+
+    /// A run of another branch than the default counts nothing toward a
+    /// release, whatever its result; nor does a run of a test not
+    /// quarantined.
+    #[test]
+    fn a_run_of_another_branch_counts_nothing() {
+        kit::run(Setup::default(), |kit| async move {
+            let store = kit.store(super::schema(), crate::drive::SPOKEN).await;
+            commit(
+                &store,
+                vec![
+                    found("bolt/x", "2026-12-14T10:00:00Z"),
+                    ran("passed", true),
+                    quarantined(&[], "2026-12-14T10:00:00Z"),
+                    ran("passed", true),
+                    ran("passed", true),
+                ],
+            )
+            .await;
+            assert_eq!(listed(&store)["passes"], 2);
+            for result in ["failed", "flaky", "passed"] {
+                commit(&store, vec![ran(result, false)]).await;
+                assert_eq!(listed(&store)["passes"], 2, "{result}");
+            }
+        });
+    }
+
+    /// A run whose report did not hold the quarantined test leaves its
+    /// passes as they were.
+    #[test]
+    fn an_absent_result_leaves_the_passes() {
+        kit::run(Setup::default(), |kit| async move {
+            let store = kit.store(super::schema(), crate::drive::SPOKEN).await;
+            commit(
+                &store,
+                vec![
+                    found("bolt/x", "2026-12-14T10:00:00Z"),
+                    quarantined(&[], "2026-12-14T10:00:00Z"),
+                    ran("passed", true),
+                    ran("absent", true),
+                    ran("passed", true),
+                ],
+            )
+            .await;
+            assert_eq!(listed(&store)["passes"], 2);
         });
     }
 }

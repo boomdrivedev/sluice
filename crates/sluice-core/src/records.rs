@@ -1114,9 +1114,10 @@ pub struct LandingIntent {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub covering: Option<CoveringVerdict>,
     /// The forge refused it, the branch where it expected it: the forge's
-    /// words and when. A landing so refused is held, never pushed again
-    /// by itself
-    /// (`a-landing-the-forge-refused-is-held-with-its-words-for-its-submitters`).
+    /// words and when. A landing so refused is held, and pushed again by
+    /// its rounds alone, once a minute at most
+    /// (`a-landing-the-forge-refused-is-held-with-its-words-for-its-submitters`,
+    /// `rounds-alone-push-a-held-landing-once-a-minute-at-most@a3fb6ab1d08d`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refused: Option<LandingRefused>,
 }
@@ -1254,6 +1255,19 @@ pub struct BranchDoc {
     /// it at. `None` in records written before it, until a round takes it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub landed: Option<Rev>,
+    /// The branch sluice made it from, which it follows unless its table
+    /// gives `follow_base = false`; `None` for a branch sluice did not
+    /// make, and in records written before it
+    /// (`sluice-takes-each-landing-into-each-branch-that-follows-its-base@19c074ecf19a`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub made_from: Option<String>,
+    /// Each take a landing on this branch owes a branch that follows it,
+    /// written in the write that records the landing and taken out once
+    /// the take is in that branch's records, so a round that stops between
+    /// the two loses none
+    /// (`sluice-takes-each-landing-into-each-branch-that-follows-its-base@19c074ecf19a`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub owed_takes: Vec<OwedTake>,
     /// The branch was last read at a revision lacking `landed`, and nothing
     /// is formed or landed on it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1293,6 +1307,14 @@ pub struct BranchDoc {
     /// (`a-lead-keeps-a-branch-only-by-writing-its-records`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kept: Option<String>,
+}
+
+/// A take a landing owes a branch that follows the branch it landed on:
+/// the branch, and the revision the landing made, the take's head.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OwedTake {
+    pub branch: String,
+    pub head: Rev,
 }
 
 /// A cause of passes `host`'s runs kept no proof of, in the check profile's
@@ -1400,6 +1422,8 @@ impl BranchDoc {
             outbox: Vec::new(),
             lead: None,
             landed: None,
+            made_from: None,
+            owed_takes: Vec::new(),
             held: None,
             key_held: None,
             copies: BTreeMap::new(),
@@ -1741,6 +1765,21 @@ pub enum Event {
         tasks: Vec<String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         keys: Vec<UnprovenKey>,
+    },
+    /// A required check the gate read as passed by passing over its failed
+    /// results, each of whose reports named quarantined tests alone, with
+    /// those tests; the results keep their fails
+    /// (`a-quarantined-test-runs-and-reports-and-fails-no-required-check@658bf90823a0`).
+    Quarantined {
+        combination: Rev,
+        task: String,
+        tests: Vec<String>,
+    },
+    /// The gate could not read the repository's list of quarantined tests,
+    /// so each failure counted, with why.
+    QuarantineUnread {
+        combination: Rev,
+        why: String,
     },
     /// Checks a host ran whose results its gate does not count, signed with
     /// a key the branch's policy does not list: missing, never failed
@@ -2108,6 +2147,59 @@ pub struct ResultLine {
     /// How many times the runner tried it; shown, never read for a verdict.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attempts: Option<u32>,
+    /// What the task's test report said of its tests in a run, recorded
+    /// with its outcome before the verdict is read; `None` for a replay, a
+    /// task with no report, and every line written before tests were
+    /// recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tests: Option<RecordedTests>,
+}
+
+/// What a result records of its task's test report: the tests that failed
+/// and those that were flaky, never those that passed, so a line stays
+/// small; or why the report could not be read
+/// (`a-flaky-test-is-quarantined-by-the-gate-and-keeps-running@5fbb3f7f0039`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RecordedTests {
+    Read {
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        failed: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        flaky: Vec<String>,
+    },
+    Unread {
+        why: String,
+    },
+}
+
+impl RecordedTests {
+    /// What a result records of its task's `tests`.
+    pub fn of(tests: &sluice_seams::TaskTests) -> RecordedTests {
+        match tests {
+            sluice_seams::TaskTests::Read { failed, flaky, .. } => RecordedTests::Read {
+                failed: failed.clone(),
+                flaky: flaky.clone(),
+            },
+            sluice_seams::TaskTests::Unread { why } => RecordedTests::Unread { why: why.clone() },
+        }
+    }
+
+    /// The tests it gives as failed; none where the report was unread.
+    pub fn failed(&self) -> &[String] {
+        match self {
+            RecordedTests::Read { failed, .. } => failed,
+            RecordedTests::Unread { .. } => &[],
+        }
+    }
+
+    /// The tests it gives as flaky; none where the report was unread.
+    pub fn flaky(&self) -> &[String] {
+        match self {
+            RecordedTests::Read { flaky, .. } => flaky,
+            RecordedTests::Unread { .. } => &[],
+        }
+    }
 }
 
 impl ResultLine {
@@ -2123,11 +2215,15 @@ impl ResultLine {
         worktree: Option<&str>,
         system: Option<&str>,
     ) -> ResultLine {
-        let (kind, host, executor) = match &task.source {
-            sluice_seams::Source::Ran { host } => {
-                (ResultKind::Ran, Some(host.clone()), Some(executor.clone()))
-            }
-            sluice_seams::Source::Replayed { .. } => (ResultKind::Replayed, None, None),
+        let (kind, host, executor, tests) = match &task.source {
+            sluice_seams::Source::Ran { host } => (
+                ResultKind::Ran,
+                Some(host.clone()),
+                Some(executor.clone()),
+                task.tests.as_ref().map(RecordedTests::of),
+            ),
+            // A replay observed nothing, so it records no test.
+            sluice_seams::Source::Replayed { .. } => (ResultKind::Replayed, None, None, None),
         };
         ResultLine {
             schema: RESULT_SCHEMA.into(),
@@ -2145,6 +2241,23 @@ impl ResultLine {
             signer: None,
             took_ms: task.took_ms,
             attempts: task.attempts,
+            tests,
+        }
+    }
+
+    /// The system this result is read on, the one reading that a run's end
+    /// and a landing both take, so the two never disagree on a replay
+    /// (`a-replay-counts-only-through-a-trusted-pass-for-its-key`). A signed
+    /// result is on the system its signer claimed, and on none where it
+    /// claimed none, whichever host reads it
+    /// (`a-claim-counts-only-when-its-signer-may-make-it`). A line of the
+    /// host's own files that names none, as every line written before
+    /// systems, is on `host`, the reading host's system, the only host that
+    /// reads it.
+    pub fn system_as_read<'a>(&'a self, host: Option<&'a str>) -> Option<&'a str> {
+        match self.signer {
+            Some(_) => self.system.as_deref(),
+            None => self.system.as_deref().or(host),
         }
     }
 
@@ -3641,6 +3754,116 @@ mod tests {
         let written = serde_json::to_string(&read).unwrap();
         assert!(!written.contains("grant"), "{written}");
         assert_eq!(written, old);
+    }
+
+    fn task_result(source: sluice_seams::Source) -> sluice_seams::TaskResult {
+        sluice_seams::TaskResult {
+            task: "app:test".into(),
+            hash: "h1".into(),
+            outcome: Outcome::Fail,
+            source,
+            took_ms: None,
+            attempts: None,
+            tests: Some(sluice_seams::TaskTests::Read {
+                failed: vec!["app::cli::totals_add_up".into()],
+                flaky: vec!["app::cli::a_refund_is_refused".into()],
+                passed: vec!["app::cli::it_starts".into()],
+            }),
+        }
+    }
+
+    fn open_executor() -> Enforced {
+        Enforced {
+            kind: "open".into(),
+            confined: false,
+            processors: None,
+            memory: None,
+            network: None,
+            docker: false,
+            grant: None,
+        }
+    }
+
+    /// A ran result records its failed and flaky tests, never its passed
+    /// ones, and reads back with them; an unread report is recorded with
+    /// why.
+    #[test]
+    fn a_result_line_records_its_failed_and_flaky_tests() {
+        let ran = sluice_seams::Source::Ran { host: "box".into() };
+        let line = ResultLine::of(
+            "t",
+            &task_result(ran.clone()),
+            &open_executor(),
+            "main",
+            &Rev::new("c1"),
+            None,
+            None,
+        );
+        assert_eq!(
+            line.tests,
+            Some(RecordedTests::Read {
+                failed: vec!["app::cli::totals_add_up".into()],
+                flaky: vec!["app::cli::a_refund_is_refused".into()],
+            })
+        );
+        let json = serde_json::to_string(&line).unwrap();
+        assert!(
+            json.ends_with(r#""tests":{"read":{"failed":["app::cli::totals_add_up"],"flaky":["app::cli::a_refund_is_refused"]}}}"#),
+            "{json}"
+        );
+        assert!(!json.contains("it_starts"), "{json}");
+        assert_eq!(serde_json::from_str::<ResultLine>(&json).unwrap(), line);
+        let unread = sluice_seams::TaskResult {
+            tests: Some(sluice_seams::TaskTests::Unread {
+                why: "app.xml is not a JUnit report".into(),
+            }),
+            ..task_result(ran)
+        };
+        let line = ResultLine::of(
+            "t",
+            &unread,
+            &open_executor(),
+            "main",
+            &Rev::new("c1"),
+            None,
+            None,
+        );
+        assert_eq!(
+            line.tests,
+            Some(RecordedTests::Unread {
+                why: "app.xml is not a JUnit report".into()
+            })
+        );
+        assert!(line.tests.as_ref().unwrap().failed().is_empty());
+    }
+
+    /// A replay observed nothing, so it records no test, whatever its
+    /// result holds.
+    #[test]
+    fn a_replay_records_no_test() {
+        let replay = task_result(sluice_seams::Source::Replayed { from_run_at: None });
+        let line = ResultLine::of(
+            "t",
+            &replay,
+            &open_executor(),
+            "main",
+            &Rev::new("c1"),
+            None,
+            None,
+        );
+        assert_eq!(line.kind, ResultKind::Replayed);
+        assert_eq!(line.tests, None);
+        assert!(!serde_json::to_string(&line).unwrap().contains("tests"));
+    }
+
+    /// A line written before results recorded their tests reads with none,
+    /// and is written back as it was.
+    #[test]
+    fn a_line_written_before_tests_reads_with_none() {
+        let old = r#"{"schema":"sluice/result@1","at":"t","kind":"ran","task":"a:test","hash":"h","outcome":"fail","host":"h1","executor":{"kind":"open","confined":false},"branch":"main","combination":"c","took_ms":12,"attempts":1}"#;
+        let read: ResultLine = serde_json::from_str(old).unwrap();
+        assert_eq!(read.tests, None);
+        assert_eq!(serde_json::to_string(&read).unwrap(), old);
     }
 
     /// A failed check recorded before `failed_by` reads with none, and is

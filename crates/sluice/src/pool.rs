@@ -83,7 +83,7 @@ pub fn check(
     let tip = s
         .seams()
         .branch
-        .read(branch)?
+        .fetch(branch)?
         .ok_or_else(|| anyhow!("no branch {branch}"))?;
     let policy = s
         .policy_at(&tip)?
@@ -115,7 +115,8 @@ pub fn check(
         (true, []) => lines.push(Line::Failed(format!(
             "{branch}'s trust names no signer a host signs as, so no host can run its queue and \
              it forms nothing: trust the signer the hosts that run its queue sign as beside the \
-             pool's, with systems = [] so it claims no run"
+             pool's, naming their system where agents run their checks on them, or with \
+             systems = [] where they only run its queue"
         ))),
         (true, signers) => {
             let names: Vec<&str> = signers.iter().map(|s| s.as_str()).collect();

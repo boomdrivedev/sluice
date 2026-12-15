@@ -94,6 +94,9 @@ opentelemetry-otlp = { version = "0.33", default-features = false, features = [
 ] }
 # What a failure's output is scrubbed of before it is sent.
 regex = "1"
+# A task's JUnit report, read for the quarantine of a flaky test, at the
+# version Cargo.lock already held.
+roxmltree = "0.14.1"
 
 # sluice's identity on a forge: a JWT signed with the app's key (RS256).
 jsonwebtoken = "9"

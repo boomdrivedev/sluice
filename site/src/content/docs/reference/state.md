@@ -85,6 +85,14 @@ and wherever they are:
     <code>/            a checkout's scratch, SLUICE_TMP, which its record names:
                        a short code made from the checkout's name; a worktree
                        keeps its own across runs
+  fetching/
+    1.lock … 4.lock    the host's 4 slots for reads of a remote, each held
+                       by a fetch or a listing while its git runs
+  fetch-holds/
+    <remote host>.json a remote host, such as github.com, that refused a
+                       fetch's sign-in or rate: when its hold ends, the
+                       remote's words, and the repository and remote whose
+                       fetch it refused
 ```
 
 sluice makes `sluice-<uid>` and the repository's directory under it
@@ -93,6 +101,13 @@ already there as a link, a file, another user's directory or one others
 may enter, sluice makes no checkout under it and changes nothing of it.
 It says the directory's path and what is wrong with it, and makes it
 again once you remove it.
+
+sluice makes `fetching/` and `fetch-holds/` the same way. Every sluice
+host process of the user takes a slot in `fetching/` for each fetch from
+or listing of a remote, so no more than 4 run at one time. It reads a
+hold in `fetch-holds/` before each, and asks the held host nothing until
+the hold ends. Where the directory is wrong, sluice host keeps no hold
+and takes no slot, and says why one time.
 
 The host may empty `/tmp` when it restarts, or clean out what nobody
 has touched for days. A checkout's next run then makes its scratch
@@ -159,6 +174,10 @@ every repository on the host and never pushed:
                        and each of their outcomes owed, every repository's,
                        kept by the host process alone; sluice_local for the
                        submissions that name no drive
+  host/stores/sluice_host/
+                       sluice's store of the host: each worktree's claim,
+                       kept by the host process alone; it belongs to no
+                       drive and never syncs
   ports/.lock          held while a port is held or let go
   ports/held/<port>    a port a checkout holds, naming the checkout's record
   running/.lock        held while a run is counted against the bound
@@ -276,7 +295,10 @@ Each submission belongs to the drive that its submit names with
 `sluice_<drive>`, in `host/stores/sluice_<drive>/`. sluice never guesses
 a drive. A submission whose submit names none goes to the host's own
 drive, `local`, and its store `sluice_local`, as does one taken in from
-a pull request.
+a pull request. No drive is named `host`, since `sluice_host` is sluice's
+store of the host, below: `sluice submit`, `sluice preview` and `sluice
+outcomes` refuse `--drive host`, and a submission that names it puts no
+event in any store.
 
 Once a write of a branch's state stands, the host process adds to the
 store what the write added to the branch's log. That is a submission, a
@@ -312,8 +334,12 @@ reached and who confirmed each outcome; the store holds neither.
 
 A submitter's claim of a worktree
 ([a worktree's submitter](/sluice/reference/commands/#a-worktrees-submitter))
-is an event of `sluice_local` alone, whatever drive the worktree's work
-belongs to, since it names paths of this host. The schema's version 5
+is an event of `sluice_host` alone, whatever drive the worktree's work
+belongs to, since it names paths of this host. `sluice_host`, in
+`host/stores/sluice_host/`, is sluice's store of the host, and belongs
+to no drive. It has no backend and reads no `host.toml`, whatever drives
+the host's files name, so nothing of it leaves the host, and no drive's
+store holds a claim. The schema's version 5
 holds two events. `v5.WorktreeClaimed` names the worktree's top, the
 branch the claim gives, the submitter's socket and when.
 `v5.WorktreeReleased` names the worktree, the socket, why the claim
@@ -323,7 +349,7 @@ worktree by its top: its branch, its socket and its claim's time, and
 once the claim ends, when and why. A claim stands while its row holds no
 end, and a later claim of the worktree replaces the row.
 
-The store holds nothing else: no path on the host but a claim's, no
+The stores hold nothing else: no path on the host but a claim's, no
 session, no task's output and no file of the repository.
 
 The host process alone opens each store, and keeps it open for as long
@@ -444,7 +470,13 @@ whether it was confined, and its system. It also holds what the
 executor held the run to, its memory, network and container engine,
 and its grant, each left out where it held none. A statement signed
 before these has neither, and its results are weighed with no new
-run's. A host signs with the SSH key
+run's. A host names its system the same way on each result it signs,
+whether `sluice exec` ran it or a combination's run did. That system is
+the one the branch's policy names for the host, or the one the run was
+opened for. Where the policy names no system for the host, the result
+names none and is kept under `any`. Every host reads a signed result on
+the system it names, so a result that names none never stands for a run
+on a named system. A host signs with the SSH key
 its [`[signing]`](/sluice/reference/configuration/#signing) names. sluice counts a result
 only once the signature checks against a signer the branch's policy
 names.
@@ -536,6 +568,21 @@ All three are left out when there is nothing to say, so
 `sluice/branch@1` is unchanged, and an older sluice reading them passes
 over them.
 
+`made_from` names the branch `sluice branch create` made this one from,
+such as `"main"`, which the branch follows unless its rules give
+[`follow_base = false`](/sluice/reference/configuration/#follow_base).
+Making the branch again from another sets it to that one. It's left out
+for a branch sluice didn't make, and in a record an older sluice wrote,
+so such a branch follows nothing.
+
+`owed_takes` lists each take a landing on this branch still owes a
+branch that follows it, by that branch and the revision the landing
+made: `[{"branch": "bolt/x", "head": "8079db3c55"}]`. The write that
+records the landing writes it, and a take leaves it once it's in its
+branch's state. A round that stops between the two leaves the take
+here, and the branch's next round writes it before anything else. It's
+left out when it's empty.
+
 `covered_by` names the result that covers the revision the combinations
 are formed on, which each landing beside the queue names in its commit:
 `{"at": "b7d2e94f031c5a8e6d2f40b9a7c3e1d58f6a2b47", "result": "passed",
@@ -623,10 +670,11 @@ combination's runs.
 A landing the forge refused stays in `landing`, with `refused`:
 `{"words": "remote: error: GH013: Repository rule violations found for
 refs/heads/main.", "at": "2026-11-16T09:16:40Z"}`, the forge's words
-whole. Nothing is formed on the branch while it stands. Each round of
-the branch pushes it again, as the same landing, once a minute at most
-where it is the branch's one work, until the forge takes it. Refused in
-other words, `refused` takes the newest. It is dropped once any of its
+whole. Nothing is formed on the branch while it stands. A round of the
+branch pushes it again, as the same landing, once a minute at most
+since this host last pushed it, even with submissions waiting behind
+it, until the forge takes it. Refused in other words, `refused` takes
+the newest. It is dropped once any of its
 submissions is withdrawn ([a landing the forge
 refused](/sluice/reference/commands/#a-landing-the-forge-refused)).
 
@@ -657,8 +705,8 @@ refused](/sluice/reference/commands/#a-landing-the-forge-refused)).
 `state` is one of `queued`, `waiting` (behind the submissions in
 `after`), `testing`, `passed`, `landing`, `landed`, `failed`,
 `conflict`, `withdrawn` and `refused`, a submission whose landing the
-forge refused, held and pushed again at each round until the forge
-takes it or one of its submissions is withdrawn. These ten
+forge refused, held and pushed again by a round once a minute at most
+until the forge takes it or one of its submissions is withdrawn. These ten
 are stable: under `sluice/submission@1` none of them is renamed or
 removed, so a script that reads `state`, such as an agent looping on
 `sluice wait --json`, can match all of them.

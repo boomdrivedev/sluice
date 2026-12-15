@@ -642,7 +642,7 @@ fn judge(
         // stands is still the old one while the transaction is prepared.
         let (cur, copy) = match seams.branch.copy(branch)? {
             HostCopy::At(at) => (at, true),
-            HostCopy::Itself => (seams.branch.read(branch)?, false),
+            HostCopy::Itself => (seams.branch.held(branch)?, false),
         };
         let Some(cur) = cur else {
             continue; // a creation
@@ -824,7 +824,7 @@ mod tests {
             "bolt/x",
             &[(
                 ".config/sluice.toml",
-                "[branches.\"bolt/*\"]\nrequired = [\"#gate\"]\n",
+                "[branches.\"bolt/*\"]\nrequire = [\"#gate\"]\n",
             )],
         );
         f.world.task("app:test", "");
@@ -1050,7 +1050,7 @@ mod tests {
                 "bolt/x",
                 &[(
                     ".config/sluice.toml",
-                    "[branches.\"bolt/*\"]\nlater = true\nrequired = [\"#gate\"]\n\n[later]\nx = 1\n",
+                    "[branches.\"bolt/*\"]\nlater = true\nrequire = [\"#gate\"]\n\n[later]\nx = 1\n",
                 )],
             );
             let head = f.world.work(&tip, &[("a.txt", Some("a"))]);

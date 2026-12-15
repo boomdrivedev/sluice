@@ -14,7 +14,7 @@
 //! (`the-protection-passes-what-it-cannot-read-said-once`,
 //! `the-remote-of-a-branch-is-read-from-every-revision-the-host-holds`).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use anyhow::{anyhow, bail, Context, Result};
@@ -53,9 +53,91 @@ pub struct Policy {
     /// standing executor can take
     /// (`a-pool-gets-a-run-only-when-no-live-host-has-room`).
     pub pools: Vec<Pool>,
+    /// `[quarantine]`: the gate of the repository's list of quarantined
+    /// tests, read from the default branch's policy, and on any branch
+    /// whether its gate reads the list; `None` where the table is absent
+    /// (`a-flaky-test-is-quarantined-by-the-gate-and-keeps-running@5fbb3f7f0039`).
+    pub quarantine: Option<QuarantineGate>,
     /// What the policy says that sluice reads differently than it is
     /// written, for `sluice status` to show.
     pub warnings: Vec<String>,
+}
+
+/// The runs in a row on the default branch that a quarantined test passes
+/// before its entry closes, where `[quarantine]` writes no
+/// `passes_to_release`.
+pub const PASSES_TO_RELEASE: u64 = 20;
+
+/// `[quarantine]`: the gate of the repository's list, spelled with the one
+/// gate shape's `policy` and `approvers`
+/// (`every-tools-policy-spells-a-gate-with-require-policy-and-approvers@cbc088199b9d`),
+/// and the passes that release a test. It takes no `require`: what a
+/// quarantine requires is a counted run that marked the test flaky.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QuarantineGate {
+    /// `policy`: under auto a flaky test is quarantined at once; under
+    /// manual, once an approval the gate counts names its entry.
+    pub policy: Promotion,
+    /// `approvers`: the member ids whose approval the gate counts; empty
+    /// for any member of the drive.
+    pub approvers: Vec<String>,
+    /// `passes_to_release`: the runs of the default branch in a row that a
+    /// quarantined test passes before its entry closes, 1 or more.
+    pub passes_to_release: u64,
+}
+
+/// The keys `[quarantine]` takes.
+const QUARANTINE_KEYS: &str = "policy, approvers and passes_to_release";
+
+/// `[quarantine]` as written, read into its gate: each key it does not
+/// take, and each value it does not, refused naming it in the table.
+fn quarantine_gate(table: BTreeMap<String, toml::Value>) -> Result<QuarantineGate> {
+    let mut gate = QuarantineGate {
+        policy: Promotion::Auto,
+        approvers: Vec::new(),
+        passes_to_release: PASSES_TO_RELEASE,
+    };
+    for (key, value) in table {
+        match key.as_str() {
+            "policy" => {
+                gate.policy = match value.as_str() {
+                    Some("auto") => Promotion::Auto,
+                    Some("manual") => Promotion::Manual,
+                    _ => bail!("[quarantine] policy is {value}; it may be \"auto\" or \"manual\""),
+                }
+            }
+            "approvers" => {
+                let approvers: Option<Vec<String>> = value.as_array().and_then(|a| {
+                    a.iter()
+                        .map(|v| v.as_str().filter(|s| !s.is_empty()).map(str::to_string))
+                        .collect()
+                });
+                gate.approvers = approvers.ok_or_else(|| {
+                    anyhow!(
+                        "[quarantine] approvers is {value}; name each approver by their member id"
+                    )
+                })?;
+            }
+            "passes_to_release" => {
+                gate.passes_to_release = value
+                    .as_integer()
+                    .and_then(|n| u64::try_from(n).ok())
+                    .filter(|n| *n > 0)
+                    .ok_or_else(|| {
+                        anyhow!(
+                            "[quarantine] passes_to_release is {value}; it is the number of runs \
+                             of the default branch in a row, 1 or more"
+                        )
+                    })?;
+            }
+            "require" => bail!(
+                "[quarantine] takes no require: what a quarantine requires is a counted run \
+                 that marked the test flaky; its keys are {QUARANTINE_KEYS}"
+            ),
+            other => bail!("[quarantine] takes no {other}; its keys are {QUARANTINE_KEYS}"),
+        }
+    }
+    Ok(gate)
 }
 
 /// `[systems.<name>]`: a processor architecture and operating system, as
@@ -125,17 +207,54 @@ pub enum Flaky {
     Fail,
 }
 
-/// One branch's gate (`a-branchs-gate-is-its-policys`).
+/// A branch's promotion policy, `policy`: whether work lands once its
+/// required checks pass, or only once an approval names its head as well
+/// (`promotion-policy@f4be8621a512`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Promotion {
+    /// `"auto"`, what a table that writes no `policy` reads: work lands
+    /// once its required checks pass.
+    #[default]
+    Auto,
+    /// `"manual"`: a submission waits, untested, until an approval that the
+    /// gate counts names its head.
+    Manual,
+}
+
+/// One branch's gate (`a-branchs-gate-is-its-policys`), spelled with
+/// `require`, `policy` and `approvers`
+/// (`every-tools-policy-spells-a-gate-with-require-policy-and-approvers@cbc088199b9d`),
+/// and the number of approvals a manual gate asks for, one unless set
+/// (`a-manual-gate-asks-for-a-number-of-approvals-one-unless-set@882eb460356b`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Rules {
-    pub required: Vec<String>,
-    /// The line of `.config/sluice.toml` each of `required` is written on,
+    /// `require`: the checks that must pass before work lands, as the task
+    /// runner names them.
+    pub require: Vec<String>,
+    /// The line of `.config/sluice.toml` each of `require` is written on,
     /// in the same order, so a refusal can name it.
-    pub required_lines: Vec<usize>,
+    pub require_lines: Vec<usize>,
+    /// `policy`: auto, or manual, where a submission waits for an approval
+    /// of its head.
+    pub policy: Promotion,
+    /// `approvers`: the member ids whose approval the gate counts; empty
+    /// for any member of the drive (`approver@1740f16fe7e9`). Read under
+    /// an auto policy too, where they approve a bolt whose own policy is
+    /// manual, and change nothing of the branch's own landings.
+    pub approvers: Vec<String>,
+    /// `approvals`: how many approvals of a head, each by a different
+    /// approver, a manual gate counts before the submission is tested and
+    /// lands; 1 where the table writes none.
+    pub approvals: usize,
     /// The window's upper bound; its lower bound is one.
     pub parallel: usize,
     /// Deepest first, or every candidate.
     pub batch: bool,
+    /// `follow_base`: whether a branch sluice made from another follows
+    /// it, each landing there taken into it; `true` where the table gives
+    /// none
+    /// (`sluice-takes-each-landing-into-each-branch-that-follows-its-base@19c074ecf19a`).
+    pub follow_base: bool,
     pub flaky: Flaky,
     /// How long one candidate's checks may run.
     pub timeout: Option<Duration>,
@@ -151,6 +270,10 @@ pub struct Rules {
     /// Whether the branch's records are on its remote: it names a
     /// `remote`, and the policy names signers.
     pub signed: bool,
+    /// Whether the policy has a `[quarantine]` table, so the branch's gate
+    /// reads the repository's list of quarantined tests and its rounds put
+    /// flaky tests on it.
+    pub quarantine: bool,
     /// Whether only confined runs count, on a branch whose records are
     /// on its remote.
     pub confined: bool,
@@ -287,16 +410,21 @@ impl Default for Rules {
     /// (`a-policy-with-no-trust-trusts-its-hosts-runs-or-no-signer`).
     fn default() -> Self {
         Rules {
-            required: Vec::new(),
-            required_lines: Vec::new(),
+            require: Vec::new(),
+            require_lines: Vec::new(),
+            policy: Promotion::Auto,
+            approvers: Vec::new(),
+            approvals: 1,
             parallel: 4,
             batch: false,
+            follow_base: true,
             flaky: Flaky::Fail,
             timeout: Some(Duration::from_secs(3600)),
             hold: None,
             release_retries: crate::step::RELEASE_RETRIES,
             trust: vec!["open".into(), "sandbox".into(), "container".into()],
             signed: false,
+            quarantine: false,
             confined: false,
             systems: Vec::new(),
             systems_for: BTreeMap::new(),
@@ -330,6 +458,9 @@ struct FileForm {
     signers: BTreeMap<String, BTreeMap<String, toml::Value>>,
     #[serde(default)]
     pools: BTreeMap<String, toml::Spanned<BTreeMap<String, toml::Value>>>,
+    /// Read by hand, so a key or value it does not take is refused naming
+    /// it in `[quarantine]`.
+    quarantine: Option<BTreeMap<String, toml::Value>>,
 }
 
 /// What [`Policy::guarding`] reads, every other table passed over.
@@ -376,10 +507,15 @@ struct ExecutorForm {
 #[serde(deny_unknown_fields)]
 struct RulesForm {
     /// Each entry with where it is written, so a refusal can name its line.
-    #[serde(default)]
-    required: Vec<toml::Spanned<String>>,
+    require: Option<Vec<toml::Spanned<String>>>,
+    /// The gate's old word for `require`, read as it with a warning.
+    required: Option<Vec<toml::Spanned<String>>>,
+    policy: Option<String>,
+    approvers: Option<Vec<String>>,
+    approvals: Option<i64>,
     parallel: Option<i64>,
     batch: Option<bool>,
+    follow_base: Option<bool>,
     flaky: Option<String>,
     timeout: Option<String>,
     hold: Option<String>,
@@ -688,24 +824,84 @@ impl Policy {
             } else {
                 BTreeMap::new()
             };
-            let required_lines = r
-                .required
+            // Every repository's file writes the old word, and a gate is
+            // read from its branch's own revision, so refusing it would stop
+            // every landing before any file could change: it is read as
+            // `require`, with a warning, and a table that writes both is
+            // refused
+            // (`a-branchs-required-is-read-as-require-with-a-warning@70477907e66f`).
+            let require = match (r.require, r.required) {
+                (Some(_), Some(_)) => bail!(
+                    "{at} writes both require and required, two words for its required checks; \
+                     the gate's word is require, so remove required"
+                ),
+                (Some(require), None) => require,
+                (None, Some(required)) => {
+                    warnings.push(format!(
+                        "{at} spells its required checks required; the gate's word is require"
+                    ));
+                    required
+                }
+                (None, None) => Vec::new(),
+            };
+            let policy = match r.policy.as_deref() {
+                None | Some("auto") => Promotion::Auto,
+                Some("manual") => Promotion::Manual,
+                Some(other) => {
+                    bail!("{at} policy is {other:?}; it may be \"auto\" or \"manual\"")
+                }
+            };
+            // A member id is compared exactly with an approval's approver,
+            // so an empty one could never be matched.
+            let approvers = r.approvers.unwrap_or_default();
+            if approvers.iter().any(|a| a.is_empty()) {
+                bail!("{at} approvers names an empty member id; name each approver by their member id");
+            }
+            // An auto gate asks for no approval, so a number there is
+            // refused before its value is read; the bound counts each
+            // member id once, since a file that names an approver twice
+            // reads today and a gate is read from its branch's own revision
+            // (`a-manual-gate-asks-for-a-number-of-approvals-one-unless-set@882eb460356b`,
+            // `a-branchs-gate-is-read-from-its-current-revision@69972742d595`).
+            let approvals = match r.approvals {
+                None => d.approvals,
+                Some(n) if policy == Promotion::Auto => bail!(
+                    "{at} approvals is {n}, but its policy is \"auto\", which asks for no \
+                     approval; set policy = \"manual\" or remove approvals"
+                ),
+                Some(n) if n < 1 => bail!("{at} approvals is {n}; it must be at least 1"),
+                Some(n) => {
+                    let named = approvers.iter().collect::<BTreeSet<_>>().len();
+                    if named > 0 && n as usize > named {
+                        let noun = if named == 1 { "approver" } else { "approvers" };
+                        bail!("{at} approvals is {n}, more than the {named} {noun} it names");
+                    }
+                    n as usize
+                }
+            };
+            let require_lines = require
                 .iter()
                 .map(|e| line_at(text, e.span().start))
                 .collect();
             branches.push((
                 pattern,
                 Rules {
-                    required: r.required.into_iter().map(|e| e.into_inner()).collect(),
-                    required_lines,
+                    require: require.into_iter().map(|e| e.into_inner()).collect(),
+                    require_lines,
+                    policy,
+                    approvers,
+                    approvals,
                     parallel,
                     batch: r.batch.unwrap_or(d.batch),
+                    follow_base: r.follow_base.unwrap_or(d.follow_base),
                     flaky,
                     timeout,
                     hold,
                     release_retries,
                     trust,
                     signed,
+                    // Set once `[quarantine]` is read, below.
+                    quarantine: false,
                     confined,
                     systems: systems_all,
                     systems_for,
@@ -735,6 +931,10 @@ impl Policy {
             bail!("[landing] subject must be one line");
         }
         let preview = form.preview.map(preview).transpose()?;
+        let quarantine = form.quarantine.map(quarantine_gate).transpose()?;
+        for (_, rules) in &mut branches {
+            rules.quarantine = quarantine.is_some();
+        }
         Ok(Policy {
             tests,
             checkout,
@@ -745,6 +945,7 @@ impl Policy {
             systems,
             signers,
             pools,
+            quarantine,
             warnings,
         })
     }
@@ -811,6 +1012,7 @@ impl Policy {
             systems: BTreeMap::new(),
             signers,
             pools: Vec::new(),
+            quarantine: None,
             warnings: Vec::new(),
         })
     }
@@ -1221,14 +1423,14 @@ command = "tests/run"
 method = "scratch"
 
 [branches."bolt/*"]
-required = ["#gate"]
+require = ["#gate"]
 parallel = 4
 batch = false
 flaky = "fail"
 timeout = "20m"
 
 [branches.main]
-required = ["#gate", "#live"]
+require = ["#gate", "#live"]
 parallel = 2
 batch = true
 hold = "5m"
@@ -1240,13 +1442,41 @@ hold = "5m"
     #[test]
     fn no_policy_key_chooses_how_a_queue_runs() {
         for (key, value) in [("runs", "\"daemon\""), ("lead", "\"box\"")] {
-            let text = format!("[branches.main]\nrequired = [\"#gate\"]\n{key} = {value}\n");
+            let text = format!("[branches.main]\nrequire = [\"#gate\"]\n{key} = {value}\n");
             let refused = match Policy::parse(&text) {
                 Ok(p) => format!("{:#}", p.rules_for("main").unwrap_err()),
                 Err(e) => format!("{e:#}"),
             };
             assert!(refused.contains(key), "{key}: {refused}");
         }
+    }
+
+    /// `sluice-takes-each-landing-into-each-branch-that-follows-its-base@19c074ecf19a`:
+    /// a branch's table reads `follow_base`, and one that gives none
+    /// follows its base.
+    #[test]
+    fn follow_base_is_read_and_is_true_by_default() {
+        let p = Policy::parse(
+            "[branches.main]\n\n[branches.\"bolt/*\"]\nfollow_base = false\n\n\
+             [branches.\"unit/*\"]\n",
+        )
+        .unwrap();
+        assert!(!p.rules_for("bolt/x").unwrap().unwrap().follow_base);
+        assert!(p.rules_for("unit/x").unwrap().unwrap().follow_base);
+        assert!(p.rules_for("main").unwrap().unwrap().follow_base);
+    }
+
+    /// A `follow_base` that is not a boolean is refused as any key of a
+    /// wrong type is, naming the key and its line.
+    #[test]
+    fn a_follow_base_that_is_no_boolean_is_refused() {
+        let text = "[branches.main]\n\n[branches.\"bolt/*\"]\nfollow_base = \"no\"\n";
+        let refused = match Policy::parse(text) {
+            Ok(_) => panic!("a follow_base of \"no\" was read"),
+            Err(e) => format!("{e:#}"),
+        };
+        assert!(refused.contains("follow_base"), "{refused}");
+        assert!(refused.contains("line 4"), "{refused}");
     }
 
     #[test]
@@ -1257,7 +1487,7 @@ hold = "5m"
         assert_eq!(p.checkout["method"], Setting::Text("scratch".into()));
         assert_eq!(p.limits, Limits::default());
         let bolt = p.rules_for("bolt/concurrent-units").unwrap().unwrap();
-        assert_eq!(bolt.required, vec!["#gate"]);
+        assert_eq!(bolt.require, vec!["#gate"]);
         assert_eq!(bolt.parallel, 4);
         assert!(!bolt.batch);
         assert_eq!(bolt.flaky, Flaky::Fail);
@@ -1280,9 +1510,9 @@ hold = "5m"
     fn keeps_the_line_of_a_required_entry_on_one_line() {
         let p = Policy::parse(POLICY).unwrap();
         let bolt = p.rules_for("bolt/x").unwrap().unwrap();
-        assert_eq!(bolt.required_lines, [10]);
+        assert_eq!(bolt.require_lines, [10]);
         let main = p.rules_for("main").unwrap().unwrap();
-        assert_eq!(main.required_lines, [17, 17]);
+        assert_eq!(main.require_lines, [17, 17]);
     }
 
     /// A `required` array written across lines keeps each entry's own line,
@@ -1292,19 +1522,42 @@ hold = "5m"
         let p = Policy::parse(
             "[tests]\nrunner = \"moon\"\n\n\
              [branches.main]\n\
-             required = [\n\
+             require = [\n\
              \x20 \"#check-fast\",\n\
              \x20 \"root:integration\",\n\
              ]\n",
         )
         .unwrap();
         let main = p.rules_for("main").unwrap().unwrap();
-        assert_eq!(main.required, ["#check-fast", "root:integration"]);
-        assert_eq!(main.required_lines, [6, 7]);
+        assert_eq!(main.require, ["#check-fast", "root:integration"]);
+        assert_eq!(main.require_lines, [6, 7]);
+    }
+
+    /// A branch's table names its required checks with `require`, each
+    /// with the line it is written on, and a table with no `require`
+    /// requires nothing (`every-tools-policy-spells-a-gate-with-require-policy-and-approvers`).
+    #[test]
+    fn a_branchs_gate_names_its_required_checks_with_require() {
+        let p = Policy::parse(
+            "[branches.main]\n\
+             require = [\n\
+             \x20 \"#a\",\n\
+             \x20 \"#b\",\n\
+             ]\n\n\
+             [branches.\"bolt/*\"]\n\
+             parallel = 2\n",
+        )
+        .unwrap();
+        let main = p.rules_for("main").unwrap().unwrap();
+        assert_eq!(main.require, ["#a", "#b"]);
+        assert_eq!(main.require_lines, [3, 4]);
+        let bolt = p.rules_for("bolt/x").unwrap().unwrap();
+        assert!(bolt.require.is_empty() && bolt.require_lines.is_empty());
+        assert!(p.warnings.is_empty(), "{:?}", p.warnings);
     }
 
     /// The branch patterns that name no check under the moon runner: a
-    /// branch with no `required` plans no task, so every submission to it
+    /// branch with no `require` plans no task, so every submission to it
     /// lands untested.
     fn unchecked_under_moon(p: &Policy) -> Vec<&str> {
         if p.tests.get("runner") != Some(&Setting::Text("moon".into())) {
@@ -1312,7 +1565,7 @@ hold = "5m"
         }
         p.branches
             .iter()
-            .filter(|(_, rules)| rules.required.is_empty())
+            .filter(|(_, rules)| rules.require.is_empty())
             .map(|(pattern, _)| pattern.as_str())
             .collect()
     }
@@ -1322,7 +1575,7 @@ hold = "5m"
         let p = Policy::parse(
             "[tests]\nrunner = \"moon\"\n\n\
              [branches.\"dev/*\"]\nparallel = 2\n\n\
-             [branches.main]\nrequired = [\"#test\"]\n",
+             [branches.main]\nrequire = [\"#test\"]\n",
         )
         .unwrap();
         assert_eq!(unchecked_under_moon(&p), ["dev/*"]);
@@ -1363,13 +1616,19 @@ hold = "5m"
         ),
     ];
 
-    /// The Claude Code plugin's example policies read, gate the branches
-    /// their comments say, and hold every branch under moon to a check.
+    /// The Claude Code plugin's example policies read with no warning, so
+    /// none teaches the old word `required`, gate the branches their
+    /// comments say, and hold every branch under moon to a check.
     #[test]
     fn the_plugins_example_policies_read() {
         let examples = EXAMPLES;
         for (name, text, branch) in examples {
             let p = Policy::parse(text).unwrap_or_else(|e| panic!("{DIR}/{name}: {e:#}"));
+            assert!(
+                p.warnings.is_empty(),
+                "{DIR}/{name} reads with a warning: {}",
+                p.warnings.join("; ")
+            );
             assert!(
                 p.rules_for(branch).unwrap().is_some(),
                 "{DIR}/{name}: {branch}"
@@ -1398,7 +1657,9 @@ hold = "5m"
     /// tagged `check-static` alone (the user, 2026-12-03) from runs that
     /// signer signed, both kept on `origin`; `main` deepest first, taking
     /// its work as pull requests that wait on nothing beyond the gate,
-    /// which the host that keeps it takes in.
+    /// which the host that keeps it takes in. It keeps the old word
+    /// `required` until every host that lands here reads `require`, so each
+    /// of its tables reads with the old word's warning and no other.
     #[test]
     fn sluices_own_policy_reads() {
         let p = Policy::parse(include_str!("../../../.config/sluice.toml")).unwrap();
@@ -1464,7 +1725,7 @@ hold = "5m"
         );
         assert!(!pool.runners.contains_key("macos-arm64"), "deneb's system");
         let bolt = p.rules_for("bolt/x").unwrap().unwrap();
-        assert_eq!(bolt.required, ["#check-static"]);
+        assert_eq!(bolt.require, ["#check-static"]);
         assert!(bolt.signed && !bolt.confined);
         assert_eq!(bolt.trust, ["sessions"]);
         assert!(bolt.trusts_signed("sessions", false, None));
@@ -1481,7 +1742,7 @@ hold = "5m"
         ];
         let mut required = vec!["#check-static"];
         required.extend(archives.iter().map(|(task, _)| *task));
-        assert_eq!(main.required, required);
+        assert_eq!(main.require, required);
         assert_eq!(main.systems, ["macos-arm64"]);
         assert_eq!(main.systems_of("#check-static"), ["macos-arm64"]);
         for (task, on) in archives {
@@ -1498,6 +1759,235 @@ hold = "5m"
         assert_eq!(main.pull_requests, Some(PullRequests::default()));
         assert_eq!(p.remote_of("main").unwrap().as_deref(), Some("origin"));
         assert!(p.rules_for("unit/x").unwrap().is_none());
+        assert_eq!(
+            p.warnings,
+            ["bolt/*", "main"].map(|b| format!(
+                "[branches.\"{b}\"] spells its required checks required; the gate's word is require"
+            ))
+        );
+    }
+
+    /// A branch's table reads its promotion policy, `"auto"` where it writes
+    /// none, and its approvers, none where it writes none or an empty list;
+    /// a policy other than `"auto"` or `"manual"` and an empty member id are
+    /// each refused, naming the table; approvers under auto read with no
+    /// warning.
+    #[test]
+    fn a_branchs_gate_reads_its_policy_and_approvers() {
+        let read = |table: &str| Policy::parse(&format!("[branches.main]\n{table}"));
+        let none = read("require = [\"#a\"]\n").unwrap();
+        let main = none.rules_for("main").unwrap().unwrap();
+        assert_eq!((main.policy, main.approvers.len()), (Promotion::Auto, 0));
+        let manual =
+            read("policy = \"manual\"\napprovers = [\"member-7f3a\", \"member-91c2\"]\n").unwrap();
+        let main = manual.rules_for("main").unwrap().unwrap();
+        assert_eq!(main.policy, Promotion::Manual);
+        assert_eq!(main.approvers, ["member-7f3a", "member-91c2"]);
+        let any = read("policy = \"manual\"\napprovers = []\n").unwrap();
+        assert!(any.rules_for("main").unwrap().unwrap().approvers.is_empty());
+        let auto = read("policy = \"auto\"\napprovers = [\"member-7f3a\"]\n").unwrap();
+        let main = auto.rules_for("main").unwrap().unwrap();
+        assert_eq!(main.policy, Promotion::Auto);
+        assert_eq!(main.approvers, ["member-7f3a"]);
+        assert!(auto.warnings.is_empty(), "{:?}", auto.warnings);
+        let held = format!("{:#}", read("policy = \"held\"\n").unwrap_err());
+        assert!(
+            held.contains(
+                "[branches.\"main\"] policy is \"held\"; it may be \"auto\" or \"manual\""
+            ),
+            "{held}"
+        );
+        let empty = format!("{:#}", read("approvers = [\"\"]\n").unwrap_err());
+        assert!(
+            empty.contains("[branches.\"main\"] approvers names an empty member id"),
+            "{empty}"
+        );
+    }
+
+    /// A `[quarantine]` table with no key is an auto gate that any member
+    /// may approve, releasing a test after 20 passes; a policy with no table
+    /// has no gate.
+    #[test]
+    fn a_quarantine_table_with_no_key_is_auto_with_its_default() {
+        let p = Policy::parse("[quarantine]\n").unwrap();
+        assert_eq!(
+            p.quarantine,
+            Some(QuarantineGate {
+                policy: Promotion::Auto,
+                approvers: Vec::new(),
+                passes_to_release: 20,
+            })
+        );
+        assert_eq!(Policy::parse("").unwrap().quarantine, None);
+    }
+
+    /// A manual table reads its approvers and its passes to release.
+    #[test]
+    fn a_quarantine_table_reads_its_manual_gate() {
+        let p = Policy::parse(
+            "[quarantine]\npolicy = \"manual\"\napprovers = [\"member-7f3a\", \"member-91c2\"]\n\
+             passes_to_release = 3\n",
+        )
+        .unwrap();
+        assert_eq!(
+            p.quarantine,
+            Some(QuarantineGate {
+                policy: Promotion::Manual,
+                approvers: vec!["member-7f3a".into(), "member-91c2".into()],
+                passes_to_release: 3,
+            })
+        );
+    }
+
+    /// The table takes no `require`, refused naming it in `[quarantine]`, nor
+    /// any other key it does not take.
+    #[test]
+    fn a_quarantine_table_refuses_require() {
+        let said = format!(
+            "{:#}",
+            Policy::parse("[quarantine]\nrequire = [\"#check-unit\"]\n").unwrap_err()
+        );
+        assert!(said.contains("[quarantine] takes no require"), "{said}");
+        let said = format!(
+            "{:#}",
+            Policy::parse("[quarantine]\nparallel = 2\n").unwrap_err()
+        );
+        assert!(said.contains("[quarantine] takes no parallel"), "{said}");
+    }
+
+    /// A policy other than `"auto"` or `"manual"`, and approvers that are no
+    /// list of member ids, are refused naming the key.
+    #[test]
+    fn a_quarantine_table_refuses_a_policy_it_does_not_take() {
+        let said = format!(
+            "{:#}",
+            Policy::parse("[quarantine]\npolicy = \"held\"\n").unwrap_err()
+        );
+        assert!(
+            said.contains("[quarantine] policy is \"held\"; it may be \"auto\" or \"manual\""),
+            "{said}"
+        );
+        let said = format!(
+            "{:#}",
+            Policy::parse("[quarantine]\napprovers = [\"\"]\n").unwrap_err()
+        );
+        assert!(said.contains("[quarantine] approvers is"), "{said}");
+    }
+
+    /// `passes_to_release` is 1 or more: 0, a negative number and a word
+    /// are each refused naming it.
+    #[test]
+    fn a_quarantine_table_refuses_no_passes_to_release() {
+        for value in ["0", "-3", "\"twenty\""] {
+            let said = format!(
+                "{:#}",
+                Policy::parse(&format!("[quarantine]\npasses_to_release = {value}\n")).unwrap_err()
+            );
+            assert!(
+                said.contains(&format!("[quarantine] passes_to_release is {value}")),
+                "{said}"
+            );
+        }
+    }
+
+    /// A branch's table reads the number of approvals its manual gate asks
+    /// for, 1 with no warning where it writes none, and any number where it
+    /// names no approvers; a number less than one, one larger than the
+    /// member ids it names, each counted once, and one under an auto
+    /// policy, written or by default, are each refused, naming the table
+    /// (`a-manual-gate-asks-for-a-number-of-approvals-one-unless-set@882eb460356b`).
+    #[test]
+    fn a_branchs_gate_reads_its_number_of_approvals() {
+        let read = |table: &str| Policy::parse(&format!("[branches.main]\n{table}"));
+        let refused = |table: &str| format!("{:#}", read(table).unwrap_err());
+        let three = "approvers = [\"member-7f3a\", \"member-91c2\", \"member-c044\"]\n";
+        let two = read(&format!("policy = \"manual\"\n{three}approvals = 2\n")).unwrap();
+        let main = two.rules_for("main").unwrap().unwrap();
+        assert_eq!((main.policy, main.approvals), (Promotion::Manual, 2));
+        assert_eq!(main.approvers.len(), 3);
+        let unset = read("policy = \"manual\"\n").unwrap();
+        assert_eq!(unset.rules_for("main").unwrap().unwrap().approvals, 1);
+        assert!(unset.warnings.is_empty(), "{:?}", unset.warnings);
+        let auto = read("require = [\"#a\"]\n").unwrap();
+        assert_eq!(auto.rules_for("main").unwrap().unwrap().approvals, 1);
+        let zero = refused("policy = \"manual\"\napprovals = 0\n");
+        assert!(
+            zero.contains("[branches.\"main\"] approvals is 0; it must be at least 1"),
+            "{zero}"
+        );
+        let over = refused(
+            "policy = \"manual\"\napprovers = [\"member-7f3a\", \"member-91c2\"]\napprovals = 3\n",
+        );
+        assert!(
+            over.contains("[branches.\"main\"] approvals is 3, more than the 2 approvers it names"),
+            "{over}"
+        );
+        let twice = refused(
+            "policy = \"manual\"\napprovers = [\"member-7f3a\", \"member-7f3a\"]\napprovals = 2\n",
+        );
+        assert!(
+            twice.contains("[branches.\"main\"] approvals is 2, more than the 1 approver it names"),
+            "{twice}"
+        );
+        let any = read("policy = \"manual\"\napprovals = 3\n").unwrap();
+        let main = any.rules_for("main").unwrap().unwrap();
+        assert_eq!((main.approvers.len(), main.approvals), (0, 3));
+        let under_auto = refused("policy = \"auto\"\napprovals = 2\n");
+        assert!(
+            under_auto.contains(
+                "[branches.\"main\"] approvals is 2, but its policy is \"auto\", which asks for \
+                 no approval; set policy = \"manual\" or remove approvals"
+            ),
+            "{under_auto}"
+        );
+        let unwritten = format!(
+            "{:#}",
+            Policy::parse("[branches.\"bolt/*\"]\napprovals = 1\n").unwrap_err()
+        );
+        assert!(
+            unwritten.contains(
+                "[branches.\"bolt/*\"] approvals is 1, but its policy is \"auto\", which asks \
+                 for no approval"
+            ),
+            "{unwritten}"
+        );
+        let auto_zero = refused("approvals = 0\n");
+        assert!(
+            auto_zero.contains("but its policy is \"auto\""),
+            "{auto_zero}"
+        );
+    }
+
+    /// A table that writes the old word `required` and no `require` is read
+    /// as if it wrote `require`, with the same checks and lines, and warns
+    /// that the gate's word is `require`; a table that writes both is
+    /// refused, naming it and both keys
+    /// (`a-branchs-required-is-read-as-require-with-a-warning@70477907e66f`).
+    #[test]
+    fn the_old_word_required_reads_as_require_with_a_warning() {
+        let old = Policy::parse(
+            "[branches.main]\n\
+             required = [\n\
+             \x20 \"#check-static\",\n\
+             \x20 \"headwater:check\",\n\
+             ]\n\n\
+             [branches.\"bolt/*\"]\n\
+             require = [\"#check-static\"]\n",
+        )
+        .unwrap();
+        let main = old.rules_for("main").unwrap().unwrap();
+        assert_eq!(main.require, ["#check-static", "headwater:check"]);
+        assert_eq!(main.require_lines, [3, 4]);
+        assert_eq!(
+            old.warnings,
+            ["[branches.\"main\"] spells its required checks required; the gate's word is require"]
+        );
+        let both = Policy::parse("[branches.main]\nrequire = [\"#a\"]\nrequired = [\"#b\"]\n")
+            .unwrap_err();
+        let both = format!("{both:#}");
+        for word in ["[branches.\"main\"]", "require ", "required"] {
+            assert!(both.contains(word), "{word}: {both}");
+        }
     }
 
     /// A `pull_requests.checks` entry naming sluice's own check, or one of its
@@ -1590,9 +2080,9 @@ hold = "5m"
     #[test]
     fn keeps_the_branches_tables_in_the_order_written() {
         let p = Policy::parse(
-            "[branches.zeta]\nrequired = []\n\
-             [branches.\"bolt/*\"]\nrequired = []\n\
-             [branches.alpha]\nrequired = []\n",
+            "[branches.zeta]\nrequire = []\n\
+             [branches.\"bolt/*\"]\nrequire = []\n\
+             [branches.alpha]\nrequire = []\n",
         )
         .unwrap();
         let order: Vec<&str> = p.branches.iter().map(|(n, _)| n.as_str()).collect();
@@ -1938,12 +2428,12 @@ runners = { linux-x64 = "ubuntu-24.04", linux-arm64 = "ubuntu-24.04-arm", macos-
 
 [branches."bolt/*"]
 remote = "origin"
-required = ["#check-fast"]
+require = ["#check-fast"]
 trust = ["sessions", "box", "forge"]
 
 [branches.main]
 remote = "origin"
-required = ["#check-fast", "#integration", "cli:build"]
+require = ["#check-fast", "#integration", "cli:build"]
 trust = ["box", "forge"]
 confined = true
 systems = ["linux-x64"]

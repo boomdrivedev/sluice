@@ -64,16 +64,16 @@ let
   worktrunk = fromRelease {
     name = "worktrunk";
     repo = "max-sixty/worktrunk";
-    version = "0.82.0";
+    version = "0.85.1";
     bins = [
       "wt"
       "git-wt"
     ];
     hashes = {
-      aarch64-apple-darwin = "6945bc82e0513d0b974c99fb1d30de24e448697fd533ed6b3f442c66a1b3620c";
-      x86_64-apple-darwin = "d9c87668baa1aad2b44d5bfb08074609c5e4a186a0948dfed6e65d6e6c5a7744";
-      aarch64-unknown-linux-musl = "b907f891bc051dcfc13fa479194e156b356f434a37103522ea1fe1b7ded899b5";
-      x86_64-unknown-linux-musl = "d1e38cf36d8c14ef0682a6d6617f8a512b1a971feb3dfa437419d00136e19a3e";
+      aarch64-apple-darwin = "58e5182d116be12fd9b2d7a7b2393a8de06154ef03e3fa2aa9b3e9619995eb53";
+      x86_64-apple-darwin = "b861f3e28ad3eda738bcef6b8e352718ee722d38ee13103c4701688a079a25ab";
+      aarch64-unknown-linux-musl = "359e36e01b95b9ae4d52fef8ecc53d91b628a4e133a231dc636c990dd20c25fb";
+      x86_64-unknown-linux-musl = "abda9cc2e5f1193d3634def3c4da0bddcfe00c5c223bd79824f3b4122c9b8122";
     };
   };
 
@@ -276,6 +276,13 @@ let
   # (`tools-at-their-pinned-versions`).
   nextestVersion = "0.9.143";
 
+  # The code rules that clippy cannot limit to a path, root:fence's
+  # (`the-gates-use-cargo-deny-ast-grep-and-gitleaks`): nixpkgs' build,
+  # pinned by devenv.lock and asserted to be this version, so every host
+  # that runs the gate reads the rules alike
+  # (`tools-at-their-pinned-versions`).
+  astGrepVersion = "0.45.1";
+
   # cargo-deny, which root:licenses runs over the license of each crate
   # that the workspace's build resolves, by deny.toml
   # (`a-tools-dependencies-leave-its-license-free`;
@@ -386,6 +393,10 @@ in
     (
       assert pkgs.cargo-nextest.version == nextestVersion;
       pkgs.cargo-nextest
+    )
+    (
+      assert pkgs.ast-grep.version == astGrepVersion;
+      pkgs.ast-grep
     )
     (
       assert pkgs.cargo-deny.version == cargoDenyVersion;

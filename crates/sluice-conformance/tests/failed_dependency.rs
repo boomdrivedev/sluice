@@ -22,10 +22,7 @@ const COULD_NOT: &str = "its dependency api:integration could not run: exited 77
 /// The bolt policy requiring `root:integration` alone, a key with a pass
 /// and a fail read as `flaky` says.
 fn integration(flaky: &str) -> String {
-    policy(false, flaky, 4).replace(
-        "required = [\"#gate\"]",
-        &format!("required = [\"{CHECK}\"]"),
-    )
+    policy(false, flaky, 4).replace("require = [\"#gate\"]", &format!("require = [\"{CHECK}\"]"))
 }
 
 /// The three projects under `policy`, with `root:integration`, a check of
@@ -68,8 +65,8 @@ fn submit_a(h: &Harness, content: &str) -> u64 {
 fn passed_on_another_branch(h: &Harness, policy: &str, content: &str) {
     let other = "bolt/y";
     let y = policy.replace(
-        &format!("required = [\"{CHECK}\"]"),
-        &format!("required = [\"{DEP}\"]"),
+        &format!("require = [\"{CHECK}\"]"),
+        &format!("require = [\"{DEP}\"]"),
     );
     let base = h.w().init(
         other,

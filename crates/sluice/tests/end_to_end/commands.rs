@@ -1269,7 +1269,9 @@ mod previews {
 mod equip {
     use std::fs::File;
     use std::os::unix::fs::PermissionsExt as _;
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
+
+    use weir_resident::kit::Kit;
 
     use crate::support::{self, OnDisk};
 
@@ -1289,6 +1291,117 @@ mod equip {
             .collect()
     }
 
+    /// `body` written to `path` as a shell script that may be run.
+    fn script(path: &Path, body: String) {
+        std::fs::write(path, format!("#!/bin/sh\n{body}")).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    /// A stand-in in `tools` that logs its name and any arguments to
+    /// `tools/log` and the folder it ran in to `tools/where`, then runs
+    /// `then`.
+    fn logs(tools: &Path, name: &str, then: &str) -> String {
+        format!(
+            "echo \"{name}${{*:+ $*}}\" >> '{log}'\npwd -P >> '{at}'\n{then}",
+            log = tools.join("log").display(),
+            at = tools.join("where").display(),
+        )
+    }
+
+    /// Stand-ins for the toolchain, proto and moon in `tools`, each one
+    /// logging as [`logs`] says: the toolchain, outside the repository,
+    /// puts `tools/bin` on the path, and the stand-in `moon` is there only
+    /// once the stand-in `proto install` has written it. Its `bin`.
+    fn stand_ins(tools: &Path) -> PathBuf {
+        let bin = tools.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        script(
+            &tools.join("moon.in"),
+            logs(
+                tools,
+                "moon",
+                "if [ \"$1\" = --version ]; then echo 'moon 2.6.1'; fi\n",
+            ),
+        );
+        script(
+            &bin.join("proto"),
+            logs(
+                tools,
+                "proto",
+                &format!(
+                    "if [ \"$1\" = install ]; then cp '{tools}/moon.in' '{bin}/moon'; fi\n",
+                    tools = tools.display(),
+                    bin = bin.display(),
+                ),
+            ),
+        );
+        script(
+            &tools.join("toolchain"),
+            logs(
+                tools,
+                "toolchain",
+                &format!("echo 'export PATH=\"{}:$PATH\"'\n", bin.display()),
+            ),
+        );
+        bin
+    }
+
+    /// The repository `name`, its policy the moon runner with the
+    /// toolchain in `tools` and `executor`, its `main` pinning moon and
+    /// holding `files`; and a session's worktree of it, resolved.
+    fn pinned(
+        kit: &Kit,
+        name: &str,
+        tools: &Path,
+        executor: &str,
+        files: &[(&str, &str)],
+    ) -> (OnDisk, PathBuf) {
+        let d = OnDisk::new(
+            kit,
+            name,
+            &format!(
+                "[tests]\nrunner = \"moon\"\ntoolchain = [\"/bin/sh\", \"{}\"]\n\n\
+                 [branches.main]\ntimeout = \"1m\"\n{executor}",
+                tools.join("toolchain").display()
+            ),
+        );
+        d.repo.write(".prototools", "moon = \"2.6.1\"\n");
+        for (path, text) in files {
+            d.repo.write(path, text);
+        }
+        d.repo.git(&["add", "-A"]);
+        d.repo.git(&["commit", "-q", "-m", "pins"]);
+        let w = std::fs::canonicalize(d.session("a")).unwrap();
+        (d, w)
+    }
+
+    /// `sluice equip main` run in `from`, a folder of the worktree `w`,
+    /// with no tools on its own PATH, against `sluice host` held with the
+    /// test's own PATH: its exit, what it printed and what it said on its
+    /// errors, kept in `tools`.
+    fn equip_main(
+        kit: &Kit,
+        d: &OnDisk,
+        w: &Path,
+        from: &Path,
+        tools: &Path,
+    ) -> (Option<i32>, String, String) {
+        let _held = d.client(w).reach().expect("the host process starts");
+        let mut c = d.command(from);
+        c.args(["equip", "main"]).env("PATH", "/usr/bin:/bin");
+        d.git.on(&mut c);
+        let (said, errors) = (tools.join("stdout"), tools.join("stderr"));
+        c.stdout(File::create(&said).unwrap())
+            .stderr(File::create(&errors).unwrap());
+        let mut client = support::started(kit, "sluice", c);
+        let status = support::ended(&mut client);
+        (
+            status.code(),
+            std::fs::read_to_string(&said).unwrap(),
+            std::fs::read_to_string(&errors).unwrap(),
+        )
+    }
+
     /// `sluice equip`'s main path against the real `sluice host`, with no
     /// tools of its own
     /// (`every-working-copy-is-equipped-by-one-sequence`): run in a
@@ -1305,71 +1418,12 @@ mod equip {
     fn sluice_equip_equips_a_worktree_in_sluice_host() {
         crate::support::in_kit(|kit| {
             let tools = support::folder(&kit, "e2e-equip-tools");
-            let bin = tools.as_path().join("bin");
-            std::fs::create_dir_all(&bin).unwrap();
-            let log = tools.as_path().join("log");
-            let at = tools.as_path().join("where");
-            let script = |path: &Path, body: String| {
-                std::fs::write(path, format!("#!/bin/sh\n{body}")).unwrap();
-                std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
-            };
-            let (log_s, at_s) = (log.display().to_string(), at.display().to_string());
-            script(
-                &tools.as_path().join("moon.in"),
-                format!(
-                    "echo \"moon $*\" >> '{log_s}'\npwd -P >> '{at_s}'\n\
-                     if [ \"$1\" = --version ]; then echo 'moon 2.6.1'; fi\n"
-                ),
-            );
-            script(
-                &bin.join("proto"),
-                format!(
-                    "echo \"proto $*\" >> '{log_s}'\npwd -P >> '{at_s}'\n\
-                     if [ \"$1\" = install ]; then cp '{tools}/moon.in' '{bin}/moon'; fi\n",
-                    tools = tools.as_path().display(),
-                    bin = bin.display(),
-                ),
-            );
-            script(
-                &tools.as_path().join("toolchain"),
-                format!(
-                    "echo toolchain >> '{log_s}'\npwd -P >> '{at_s}'\n\
-                     echo 'export PATH=\"{bin}:$PATH\"'\n",
-                    bin = bin.display(),
-                ),
-            );
-            let d = OnDisk::new(
-                &kit,
-                "e2e-equip",
-                &format!(
-                    "[tests]\nrunner = \"moon\"\ntoolchain = [\"/bin/sh\", \"{}\"]\n\n\
-                     [branches.main]\ntimeout = \"1m\"\n",
-                    tools.as_path().join("toolchain").display()
-                ),
-            );
-            d.repo.write(".prototools", "moon = \"2.6.1\"\n");
-            d.repo.git(&["add", "-A"]);
-            d.repo.git(&["commit", "-q", "-m", "pins"]);
-            let w = std::fs::canonicalize(d.session("a")).unwrap();
+            stand_ins(&tools);
+            let (d, w) = pinned(&kit, "e2e-equip", &tools, "", &[]);
             let below = w.join("app/src");
             std::fs::create_dir_all(&below).unwrap();
-
-            // `sluice host`, held with the test's own PATH, its tools on it.
-            let _held = d.client(&w).reach().expect("the host process starts");
-            let mut c = d.command(&below);
-            c.args(["equip", "main"]).env("PATH", "/usr/bin:/bin");
-            d.git.on(&mut c);
-            let (said, errors) = (
-                tools.as_path().join("stdout"),
-                tools.as_path().join("stderr"),
-            );
-            c.stdout(File::create(&said).unwrap())
-                .stderr(File::create(&errors).unwrap());
-            let mut client = support::started(&kit, "sluice", c);
-            let status = support::ended(&mut client);
-            let said = std::fs::read_to_string(&said).unwrap();
-            let errors = std::fs::read_to_string(&errors).unwrap();
-            assert_eq!(status.code(), Some(0), "{said}{errors}");
+            let (code, said, errors) = equip_main(&kit, &d, &w, &below, &tools);
+            assert_eq!(code, Some(0), "{said}{errors}");
             let rev = d.repo.rev("main");
             assert_eq!(
                 said.lines().next().unwrap(),
@@ -1379,9 +1433,47 @@ mod equip {
             for step in ["toolchain", "proto install", "moon --version", "moon setup"] {
                 assert!(said.contains(&format!("\n{step}: passed\n")), "{said}");
             }
-            assert_eq!(lines(&log), EQUIPPED);
+            assert_eq!(lines(&tools.join("log")), EQUIPPED);
             let top = w.display().to_string();
-            assert!(lines(&at).iter().all(|d| *d == top), "{:?}", lines(&at));
+            let at = lines(&tools.join("where"));
+            assert!(at.iter().all(|d| *d == top), "{at:?}");
+        });
+    }
+
+    /// Where the policy it reads holds the branch's runs from the network
+    /// and the worktree's top holds `Cargo.lock` beside `Cargo.toml`,
+    /// `sluice equip` ends the sequence with `cargo fetch`, which sluice
+    /// host runs at the worktree's top, from the caches alone first
+    /// (`every-working-copy-is-equipped-by-one-sequence@690712ac387f`). A
+    /// stand-in `cargo` on the toolchain's path logs its call and exits 0.
+    #[test]
+    fn sluice_equip_fetches_where_its_policy_holds_runs() {
+        crate::support::in_kit(|kit| {
+            let tools = support::folder(&kit, "e2e-equip-fetch-tools");
+            let bin = stand_ins(&tools);
+            script(&bin.join("cargo"), logs(&tools, "cargo", ""));
+            let (d, w) = pinned(
+                &kit,
+                "e2e-equip-fetch",
+                &tools,
+                "\n[executor]\nnetwork = \"localhost\"\n",
+                &[
+                    ("Cargo.toml", "[package]\nname = \"app\"\n"),
+                    ("Cargo.lock", "version = 4\n"),
+                ],
+            );
+            let (code, said, errors) = equip_main(&kit, &d, &w, &w, &tools);
+            assert_eq!(code, Some(0), "{said}{errors}");
+            assert!(
+                said.contains("\nmoon setup: passed\ncargo fetch: passed\n"),
+                "{said}"
+            );
+            let mut want = EQUIPPED.to_vec();
+            want.push("cargo fetch --locked --offline");
+            assert_eq!(lines(&tools.join("log")), want);
+            let top = w.display().to_string();
+            let at = lines(&tools.join("where"));
+            assert!(at.iter().all(|d| *d == top), "{at:?}");
         });
     }
 }

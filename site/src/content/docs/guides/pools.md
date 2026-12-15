@@ -294,7 +294,7 @@ Then name the pool in the policy, from the stack you deployed:
 
 ```console
 $ sluice init codebuild --stack sluice --region us-east-1
-.config/sluice.toml: [signers.codebuild], naming the key arn:aws:kms:us-east-1:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab, and [pools.codebuild] appended; a branch's `trust` names codebuild and the signer the hosts that may run its queue sign as, that signer's `systems = []` so it claims no run, and the branch's `systems` the systems its runs need
+.config/sluice.toml: [signers.codebuild], naming the key arn:aws:kms:us-east-1:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab, and [pools.codebuild] appended; a branch's `trust` names codebuild and the signer the hosts that may run its queue sign as, its `systems` naming theirs where agents run their checks on them, or `systems = []` where they only run its queue, and the branch's `systems` the systems its runs need
 ```
 
 It reads the stack's key with your own AWS credentials, `--profile`
@@ -322,27 +322,38 @@ A host of yours runs the branch's queue: its rounds, and the start of
 each run on the fleet. A host runs the queue of a branch held on its
 remote only when it signs as a signer the branch's gate trusts. A
 branch whose `trust` names only the pool's signer has no host to run
-its queue, and nothing happens. Name the signer the hosts that may run
-its queue sign as, with `systems = []`, and trust it beside `codebuild`:
+its queue, and nothing happens. Name the signers your hosts sign as,
+and trust them beside `codebuild`:
 
 ```toml
 [signers.box]
-ssh = ".config/sluice.boxes"   # one line per host's key
-systems = []                   # it may claim no run
+ssh = ".config/sluice.boxes"       # hosts that only run the queue
+systems = []                       # it may claim no run
+
+[signers.sessions]
+ssh = ".config/sluice.sessions"    # hosts where agents run their checks
+systems = ["linux-x64"]            # the system those hosts are
 
 [branches.main]
 remote = "origin"
-trust = ["box", "codebuild"]
+trust = ["box", "sessions", "codebuild"]
 systems = ["linux-x64"]
 batch = false
 parallel = 8
 ```
 
 A signer whose `systems` is empty claims no run and counts for no
-result, whatever the run's system. So the hosts that run the queue take
-none of the branch's runs, whatever executors they have, and the fleet's results
-are the only ones that land anything. A host can't sign as `codebuild`:
-its one key is the key in AWS KMS.
+result, whatever the run's system. So a host signing as `box` takes
+none of the branch's runs, whatever executors it has.
+
+A host where agents run their checks signs as a signer that names its
+system, here `sessions`, so the gate counts each pass it signs. The
+host that runs the queue gives such a host runs first, and the fleet
+takes only the runs no such host has room for. `sluice exec` refuses an
+agent's checks on a host signing as a signer with `systems = []`, since
+the gate would count none of their passes.
+
+A host can't sign as `codebuild`: its one key is the key in AWS KMS.
 
 A fleet runs as many runs at once as it has instances, so test each
 combination side by side at the fleet's size. `batch = false` tests each
@@ -354,7 +365,7 @@ combination as it forms, rather than waiting to test the deepest, and
 
 ```console
 $ sluice pool check main
-ok      main's queue is run by a host signing as box
+ok      main's queue is run by a host signing as box or sessions
 ok      [pools.codebuild] is reached in us-east-1 as arn:aws:sts::111122223333:assumed-role/sluice-start/host-a
 ok      sluice-run-linux-x64 runs linux-x64 on the reserved-capacity fleet sluice-linux-x64, LINUX_EC2
 ok      sluice-run-linux-x64's buildspec is as sluice 1.2.3 writes it, cloning acme/widgets

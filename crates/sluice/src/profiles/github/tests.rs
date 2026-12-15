@@ -1425,8 +1425,8 @@ fn a_bundle_no_carried_root_verifies_counts_for_nothing() {
 /// `main`'s pool on GitHub Actions and its signer, as `sluice init actions`
 /// appends them. A policy naming a pool on GitHub Actions, `forge`, and its
 /// signer, for `main` and for feature branches made from it.
-const POOL_POLICY: &str = "[tests]\nrunner = \"moon\"\n\n[branches.main]\nrequired = [\"#gate\"]\nremote = \"origin\"\n\
-     \n[branches.\"feature/*\"]\nrequired = [\"#gate\"]\nremote = \"origin\"\n\
+const POOL_POLICY: &str = "[tests]\nrunner = \"moon\"\n\n[branches.main]\nrequire = [\"#gate\"]\nremote = \"origin\"\n\
+     \n[branches.\"feature/*\"]\nrequire = [\"#gate\"]\nremote = \"origin\"\n\
      \n[systems]\nlinux-x64 = { os = \"linux\", arch = \"x86_64\" }\n\
      \n[signers.forge]\ngithub = { workflow = \".github/workflows/sluice.yml\", ref = \"refs/heads/main\" }\n\
      \n[pools.forge]\ngithub = { workflow = \".github/workflows/sluice.yml\" }\nsigner = \"forge\"\n\

@@ -23,17 +23,18 @@ SHALL be refused with a message naming it.
 - **THEN** the round lands nothing and its output names `nowhere`
 
 ### Requirement: Every round reads the branch from its remote
-For a branch with a `remote`, a round that acts SHALL ask the remote
-before it reads the branch, joining an ask within the floor, and SHALL
-form every combination on the revision the ask brought, when that
-revision holds the branch's last landing; one that does not holds the
-branch, as branch-reading says (121). A round that only waits SHALL
-read the branch as last fetched. The policy SHALL be read from the
-revision read (56).
+For a branch with a `remote`, a round SHALL ask the remote before it
+writes a combination the records lack or a landing, joining an ask
+within the floor. Where the ask brings a revision or records other than
+those the round decided on, the round SHALL decide again on them, and
+SHALL form on the revision brought where it holds the branch's last
+landing; one that does not holds the branch (121). Every other read
+SHALL be as last fetched, and the policy read from the revision read
+(56).
 
 #### Scenario: The remote cannot be reached
-- **WHEN** a round that acts asks the remote, and the ask fails
-- **THEN** the round lands nothing, its output says the fetch failed, and checks already running keep running
+- **WHEN** a round that would form a combination asks the remote, and the ask fails
+- **THEN** the round forms and lands nothing, its output says the fetch failed, and checks already running keep running
 
 #### Scenario: The remote holds a copy older than the last landing
 - **WHEN** the branch's last landing was made in the host's own refs and the remote's branch is a revision that landing descends from
@@ -41,7 +42,11 @@ revision read (56).
 
 #### Scenario: A round that waits on its own run
 - **WHEN** `main` is on `origin` with a combination under test in a run this host holds, and another host lands on `origin`'s `main`
-- **THEN** each round while the run goes reads `main` as last fetched and asks `origin` nothing, and the round after the run ends asks `origin` before it lands
+- **THEN** each round while the run goes reads `main` as last fetched and asks `origin` nothing, and the round after the run ends asks `origin` before it writes its landing, finds `main` moved, and forms the combination again on the revision found
+
+#### Scenario: The remote moved before a round forms
+- **WHEN** `main` is on `origin`, a submission is queued, and another host lands on `origin`'s `main` after this host last fetched it
+- **THEN** the round asks `origin` before it writes the combination, decides again, and forms it on the revision the other host landed (`a_round_decides_again_on_what_its_ask_brought` in `crates/sluice-core/src/step.rs`)
 
 ### Requirement: The host's own branch is a copy nothing is read from
 For a branch with a `remote`, the remote's revision is the branch; the
@@ -105,10 +110,11 @@ push no other ref.
 - **THEN** every ref sluice changed on the remote is the branch or under `refs/sluice/`
 
 ### Requirement: A branch missing on its remote is refused, naming how to make it
-A submission, a forecast or a session run on a branch whose policy names
-a `remote` the remote has no such branch for SHALL be refused with a
-message saying the branch is not on that remote and naming the `sluice
-branch create` that makes it.
+A submission or a forecast on a branch whose policy names a `remote` the
+remote has no such branch for SHALL be refused with a message saying the
+branch is not on that remote and naming the `sluice branch create` that
+makes it. A session run asks no remote, so it SHALL refuse such a branch
+as one this host never fetched.
 
 #### Scenario: A bolt not yet made
 - **WHEN** `bolt/x`'s policy says `remote = "origin"` and origin has no `bolt/x`
@@ -301,3 +307,32 @@ host, a submit's among them, has brought the pushed revision (56, 124,
 #### Scenario: A quiet branch this host never fetched takes a submit
 - **WHEN** `bolt/x` is on origin with its state on this host, nothing is queued, `bolt/x`'s state last saw `R1`, whose policy has a `[[checkout.cache]]` table, origin's `bolt/x` is at `R2`, which removes it, and this host's `origin/bolt/x` is still `R1`
 - **THEN** `sluice status bolt/x` refuses it naming `R1`; `sluice submit bolt/x --no-wait` from a worktree on a branch of its own takes the submission; and `sluice status bolt/x` after it shows the submission queued, with no round run
+
+### Requirement: exec, equip and a release read a branch on a remote as this host last fetched it
+`sluice exec`, `sluice equip` without `--at`, `sluice exec --release`
+and `sluice release` SHALL read a branch on a remote at its revision as
+this host last fetched it, and read the policy, the gate and the release
+command at that revision. None of them SHALL ask the remote, so none
+fetches
+(`sluice-host-alone-fetches-and-only-when-an-act-asks@34b95f7bcec1`,
+`a-branchs-gate-is-read-from-its-current-revision@69972742d595`).
+
+#### Scenario: The remote moved on since this host last fetched it
+- **WHEN** `main` is on `origin`, this host last fetched it at `R1`, whose policy names toolchain `a` and requires `#gate`, and `origin`'s `main` is now at `R2`, whose policy names toolchain `b` and requires `#full`
+- **THEN** `sluice exec main` runs the checks `R1`'s policy requires, `#gate`, `sluice equip main` asks for toolchain `a` and names `R1`, and neither fetches anything (`exec_reads_the_branch_and_its_gate_as_last_fetched` in `crates/sluice/tests/exec.rs`; `equip_reads_the_branchs_policy_as_last_fetched` in `crates/sluice/tests/equip.rs`)
+
+#### Scenario: A release reads the release command as last fetched
+- **WHEN** `main` is on `origin`, this host last fetched it at `R1`, whose release command is `sh one.sh`, `origin`'s `main` is now at `R2`, whose release command is `sh two.sh`, and `sluice exec main --release` runs, then `sluice release` in a worktree sluice holds nothing for
+- **THEN** each release runs `sh one.sh`, and nothing is fetched (`a_release_reads_the_release_command_as_last_fetched` in `crates/sluice/tests/cli.rs`)
+
+### Requirement: A branch this host never fetched is refused by exec and equip
+Where a branch's policy puts it on a remote and this host has fetched
+no such branch from that remote, `sluice exec` and `sluice equip`
+without `--at` SHALL refuse it, run nothing and exit 2, saying that
+this host's copy of the remote holds no such branch, with the copy's
+age as the overview says it. They SHALL fetch nothing to tell
+(`sluice-host-alone-fetches-and-only-when-an-act-asks@34b95f7bcec1`).
+
+#### Scenario: A bolt another host made
+- **WHEN** `main`'s policy puts `bolt/*` on `origin`, another host pushed `bolt/x` to `origin`, this host last fetched `origin` before that, and `sluice exec bolt/x` runs
+- **THEN** it says `refused: this host's copy of origin holds no bolt/x: origin as fetched at <began>`, runs nothing, fetches nothing and exits 2, and `sluice equip bolt/x` says the same and exits 2 (`exec_refuses_a_branch_this_host_never_fetched` in `crates/sluice/tests/exec.rs`; `equip_refuses_a_branch_this_host_never_fetched` in `crates/sluice/tests/equip.rs`)

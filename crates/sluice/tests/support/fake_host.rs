@@ -26,7 +26,9 @@ pub fn version() -> Option<&'static sluice::version::Version> {
 
 /// The host over the fakes: session runs counted by the fake check seam,
 /// a reserve, no run directories, the thread's [`version`], and the host
-/// process in the test's own process.
+/// process in the test's own process. It is also where each branch lives:
+/// on `origin` for each branch the world keeps on a remote, so a test
+/// passes it to `run` as its `Pushers`.
 pub struct FakeHost {
     pub world: sluice_fakes::World,
     pub reserved: usize,
@@ -34,6 +36,9 @@ pub struct FakeHost {
     /// This host as its peers name it, the span an outcome stays owed
     /// among it (the host's `[deliveries] expire_after`).
     pub peer: sluice_core::Peer,
+    /// The age of this host's copy of each remote, as a test sets it: what
+    /// `Host::copies` gives. None until a test sets one.
+    pub copies: Vec<sluice::profiles::fetches::CopyAge>,
 }
 
 impl FakeHost {
@@ -46,7 +51,19 @@ impl FakeHost {
                 ..FakeProcess::default()
             },
             peer: sluice_core::Peer::default(),
+            copies: Vec::new(),
         }
+    }
+}
+
+/// Each branch the world keeps on a remote is on `origin`, which this
+/// host pushes to as itself; every other branch is in its own refs.
+impl sluice::Pushers for FakeHost {
+    fn pusher(&self, branch: &str) -> anyhow::Result<Option<sluice::Pusher>> {
+        Ok(self.world.is_on_remote(branch).then(|| sluice::Pusher {
+            remote: "origin".into(),
+            identity: None,
+        }))
     }
 }
 
@@ -560,6 +577,11 @@ impl sluice::exec::Host for FakeHost {
 
     fn repository(&self) -> anyhow::Result<String> {
         Ok("/fake/repo.git".into())
+    }
+
+    /// The copies a test set.
+    fn copies(&self) -> anyhow::Result<Vec<sluice::profiles::fetches::CopyAge>> {
+        Ok(self.copies.clone())
     }
 
     /// The fakes' repository is no directory: it is gone when the world

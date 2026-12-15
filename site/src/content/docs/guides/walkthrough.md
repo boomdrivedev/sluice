@@ -51,7 +51,7 @@ network = "localhost"
 subject = "chore(land): #{id} {from}"
 
 [branches."feature/*"]
-required = ["#suite"]
+require = ["#suite"]
 parallel = 4
 batch = false
 flaky = "fail"
@@ -59,7 +59,7 @@ timeout = "20m"
 trust = ["open", "sandbox", "container", "cache"]
 
 [branches.main]
-required = ["#suite", "#live"]
+require = ["#suite", "#live"]
 parallel = 2
 batch = true
 trust = ["confined", "sandbox"]

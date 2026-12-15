@@ -185,6 +185,21 @@ in
               env = unset (types.attrsOf types.str) "The variables the cache's clients read, each a string, which every run gets exactly as written.";
             }))
             "`[[caches]]`: the caches every run on the host is given, a compile server's or the task runner's shared cache. Where unset, none (35).";
+        clones =
+          unset
+            (table {
+              root = unset types.str "The folder of the host's one clone of each repository, `<root>/<owner>/<name>/<name>.git`: an absolute path, or `~` or a path under `~/`, read at the home, as flume host reads its `[host] clones`, so one value names both. Where unset, the host names no root.";
+              refresh = unset types.bool "Whether sluice host fetches each clone under `root` once in each `refresh_interval`, its fetches spread across the interval, passing over a clone an act fetched within it. Needs `root`, which sluice refuses `true` without, and runs while sluice host runs: a host that turns it on keeps `sluice daemon` running. Where unset, `false`: no clone is fetched on a schedule.";
+              refresh_interval = unset types.str "How often the refresh fetches each clone, a duration such as `\"5m\"`, `\"1m\"` at least. Where unset, `\"5m\"`.";
+            })
+            "`[clones]`: the root of the host's one clone of each repository, and the refresh of each clone under it. Where unset, no root and no refresh.";
+        conflicts =
+          unset
+            (table {
+              early_check = unset types.bool "Whether sluice host checks, once in each `early_check_interval`, each worktree `sluice exec <branch>` holds whose head has work its branch lacks: it fetches the branch, merges the head onto it with no commit, and tells the worktree in `sluice status` and `sluice overview` where it no longer merges. It changes nothing and decides no submission, and runs while sluice host runs. Where unset, `true`. `false` turns the check off, so that a conflict shows at the submit's fetch.";
+              early_check_interval = unset types.str "How often the early check runs, a duration such as `\"5m\"`, `\"1m\"` at least. Where unset, `\"5m\"`.";
+            })
+            "`[conflicts]`: the early check of each worktree with work against its branch. Where unset, the check runs, once in each `\"5m\"`.";
         telemetry =
           unset
             (table {

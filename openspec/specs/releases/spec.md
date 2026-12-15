@@ -133,8 +133,8 @@ follow` with the version it named. It SHALL be the only job granted
 #### Scenario: The workflow
 
 - **WHEN** `root:release` reads `.github/workflows/ci.yml`
-- **THEN** `publish` runs only where the `landing` job found a
-  `Sluice-Tested` trailer, runs `timber publish` and then `timber
+- **THEN** `publish` runs only on a push where the `landing` job's
+  `result` is not empty, runs `timber publish` and then `timber
   follow`, and is the one job with `id-token: write`
 - **AND** its group allows one at a time, with `cancel-in-progress:
   false`
@@ -143,6 +143,57 @@ follow` with the version it named. It SHALL be the only job granted
 
 - **WHEN** the `fast` job is granted `id-token: write`
 - **THEN** `root:release` fails, naming `fast`
+
+#### Scenario: A publish of a landing through the queue alone
+
+- **WHEN** `publish` runs where the `landing` job found a
+  `Sluice-Tested` trailer
+- **THEN** `root:release` fails, naming `publish`
+
+### Requirement: CI tests no landing again and tests whole a push no landing made
+
+CI SHALL tell a push to main that a landing made by the `Sluice-Result`
+trailer of its head commit, which every landing writes, through the
+queue or beside it, and SHALL NOT read `Sluice-Tested` to tell one. A
+push whose head has a `Sluice-Result` SHALL run no build and no test
+job, and goes on to its publish. A push whose head has none SHALL be
+built and tested whole, and is not published
+(`sluices-ci-tells-a-landing-by-its-sluice-result@0a2b699855b8`).
+
+#### Scenario: A landing through the queue
+
+- **WHEN** `root:release` runs the `landing` job's step of
+  `.github/workflows/ci.yml` on a head with `Sluice-Tested` and
+  `Sluice-Result: passed (6 run, 1 replayed)`
+- **THEN** the step's `result` is `passed (6 run, 1 replayed)`
+- **AND** `build`, `fast`, `linux` and `conventional` each run only
+  where `result` is empty, on a condition with no `||`
+
+#### Scenario: A landing beside the queue
+
+- **WHEN** `root:release` runs the step on a head with no
+  `Sluice-Tested` and a `Sluice-Result` that opens `passed (0 run, 0
+  replayed) beside the queue`
+- **THEN** the step's `result` is that `Sluice-Result`'s words
+- **AND** `publish` runs where `result` is not empty
+
+#### Scenario: A push made by hand
+
+- **WHEN** `root:release` runs the step on a head with no `Sluice-Result`
+  and a `Co-Authored-By` trailer
+- **THEN** the step's `result` is empty, so each of `build`, `fast`,
+  `linux` and `conventional` runs, and `publish` does not
+
+#### Scenario: A landing job that reads Sluice-Tested
+
+- **WHEN** the `landing` job's step reads `Sluice-Tested` in place of
+  `Sluice-Result`
+- **THEN** `root:release` fails, naming the landing beside the queue
+
+#### Scenario: A test job run for a landing too
+
+- **WHEN** the `fast` job's condition adds `|| always()`
+- **THEN** `root:release` fails, naming `fast` and its `||`
 
 ### Requirement: The GitHub release follows beta
 

@@ -41,9 +41,14 @@
 //! `[tests]` names.
 //!
 //! Every working copy sluice runs anything in is equipped first by one
-//! sequence, [`Equipping`] (`every-working-copy-is-equipped-by-one-sequence`):
-//! `[tests] toolchain`, then the runner's own steps, each outside the
-//! executor with the run's environment, stopping at the first that fails.
+//! sequence, [`Equipping`]
+//! (`every-working-copy-is-equipped-by-one-sequence@690712ac387f`):
+//! `[tests] toolchain`, then the runner's own steps, then, before a run the
+//! policy holds from the network (`[executor] network = false` or
+//! `"localhost"`) where the working copy's top holds `Cargo.lock` beside
+//! `Cargo.toml`, `cargo fetch` of every package the lock names, each step
+//! outside the executor with the run's environment, stopping at the first
+//! that fails.
 //! `[tests] toolchain`, when set, is the sequence's first step: a command
 //! run in the place that prints shell code setting the repository's tools
 //! up (`devenv print-dev-env`, `proto activate bash --export`). sluice keeps
@@ -181,6 +186,11 @@ pub struct Plan {
     /// as the run is planned, since the runner's report names no edge of
     /// it; empty for the command runner, which runs one command.
     pub deps: BTreeMap<String, Vec<String>>,
+    /// The test reports each target, and each task a target depends on,
+    /// declares among its outputs, by task, read once the run ends; a task
+    /// that declares none is not in it, and the command runner declares
+    /// none.
+    pub reports: BTreeMap<String, Vec<String>>,
 }
 
 /// What a run's request carries for reading its result.
@@ -204,6 +214,9 @@ struct Meta {
     /// `Plan::deps`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     deps: BTreeMap<String, Vec<String>>,
+    /// `Plan::reports`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    reports: BTreeMap<String, Vec<String>>,
     /// Where moon keeps the run's manifests, found as the run started; none
     /// for another runner's run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -725,12 +738,12 @@ fn regex_escape(s: &str) -> String {
 }
 
 /// `[tests] cold`: the tests a run holding any of is given no cache, named
-/// as the gate's `required` names them, a target or a `#tag`.
+/// as the gate's `require` names them, a target or a `#tag`.
 pub fn cold_tests(tests: &Settings) -> Result<Vec<String>> {
     match tests.get("cold") {
         None => Ok(Vec::new()),
         Some(Setting::List(xs)) => Ok(xs.clone()),
-        Some(_) => bail!("[tests] cold must be a list of tests, named as required names them"),
+        Some(_) => bail!("[tests] cold must be a list of tests, named as require names them"),
     }
 }
 
@@ -823,6 +836,17 @@ pub fn why(status: std::process::ExitStatus) -> Option<String> {
     })
 }
 
+/// The step `name` as `out` judges it: its words are what it printed, its
+/// output then its error stream, each trimmed, and one that did not pass is
+/// given its exit, or the signal that ended it, before them.
+pub fn judged(name: &str, out: &std::process::Output) -> EquipStep {
+    let said = printed(&[&out.stdout, &out.stderr]);
+    match why(out.status) {
+        None => passed(name, said),
+        Some(reason) => failed(name, &reason, &said),
+    }
+}
+
 /// The step `name`, passed, with what it printed.
 pub fn passed(name: &str, printed: String) -> EquipStep {
     EquipStep {
@@ -847,9 +871,12 @@ pub fn failed(name: &str, reason: &str, printed: &str) -> EquipStep {
 
 /// The one sequence that equips a working copy before sluice runs
 /// anything there, the request's place
-/// (`every-working-copy-is-equipped-by-one-sequence`): the toolchain
-/// `[tests]` names, then the steps of the runner it names, each with the
-/// stop it belongs to, run outside the executor with `env`. Asked
+/// (`every-working-copy-is-equipped-by-one-sequence@690712ac387f`): the
+/// toolchain `[tests]` names, then the steps of the runner it names, each
+/// with the stop it belongs to, then, where the request is held from the
+/// network and the place's top holds `Cargo.lock` beside `Cargo.toml`,
+/// the fetch, `cargo fetch`, which belongs to [`Through::Running`]; each run
+/// outside the executor with `env`. Asked
 /// through [`Through::Reading`] and later through [`Through::Running`],
 /// it runs only the steps it had not run, so a run's equipping is one
 /// sequence whose middle is the runner's queries. No step runs after one
@@ -864,6 +891,9 @@ pub struct Equipping<'a> {
     script: &'a Path,
     /// The runner's steps, in order.
     runner: Vec<moon::Step>,
+    /// Whether the fetch ends the sequence: the run is held from the
+    /// network and its place's top holds `Cargo.lock` beside `Cargo.toml`.
+    fetch: bool,
     /// The steps run so far, in order.
     steps: Vec<EquipStep>,
     /// What runs each step's command.
@@ -890,6 +920,10 @@ impl<'a> Equipping<'a> {
             }
             None => bail!("[tests] names no runner: \"moon\" or \"command\""),
         };
+        let top = &request.place.path;
+        let fetch = held(request.limits.network)
+            && top.join("Cargo.lock").is_file()
+            && top.join("Cargo.toml").is_file();
         Ok(Equipping {
             request,
             env,
@@ -897,6 +931,7 @@ impl<'a> Equipping<'a> {
             toolchain,
             script,
             runner,
+            fetch,
             steps: Vec::new(),
             programs,
         })
@@ -915,6 +950,7 @@ impl<'a> Equipping<'a> {
                     self.programs,
                 )?,
                 Next::Runner(step) => (step.run)(&Moon, &self.context(), step.name),
+                Next::Fetch => fetch(&self.context()),
             };
             self.steps.push(step);
         }
@@ -923,7 +959,8 @@ impl<'a> Equipping<'a> {
 
     /// The step to run next on the way to `stop`: the toolchain where it
     /// is named and has not run, else the runner's next step that belongs
-    /// to `stop`; none once a step failed.
+    /// to `stop`, else the fetch where it ends the sequence and `stop` is
+    /// [`Through::Running`]; none once a step failed.
     fn next(&self, stop: Through) -> Option<Next<'_>> {
         if self.failed().is_some() {
             return None;
@@ -931,11 +968,11 @@ impl<'a> Equipping<'a> {
         let first = usize::from(self.toolchain.is_some());
         match (&self.toolchain, self.steps.len().checked_sub(first)) {
             (Some(argv), None) => Some(Next::Toolchain(argv)),
-            (_, Some(i)) => self
-                .runner
-                .get(i)
-                .filter(|step| step.through <= stop)
-                .map(Next::Runner),
+            (_, Some(i)) => match self.runner.get(i) {
+                Some(step) => (step.through <= stop).then_some(Next::Runner(step)),
+                None => (i == self.runner.len() && self.fetch && stop == Through::Running)
+                    .then_some(Next::Fetch),
+            },
             (None, None) => unreachable!("with no toolchain the runner's steps are first"),
         }
     }
@@ -986,6 +1023,45 @@ enum Next<'a> {
     Toolchain(&'a [String]),
     /// One of the runner's steps.
     Runner(&'a moon::Step),
+    /// The fetch of the place's locked dependencies.
+    Fetch,
+}
+
+/// The fetch step's name, as sluice runs it.
+const FETCH: &str = "cargo fetch";
+
+/// The fetch step, last of the sequence before a run held from the network
+/// (`every-working-copy-is-equipped-by-one-sequence@690712ac387f`): every
+/// package the `Cargo.lock` at the place's top names, for every platform,
+/// fetched into the cargo home the run's environment names. cargo is asked
+/// from its caches alone first, and with the network only where that call
+/// did not pass, so a warm cache costs no network call; each call holds
+/// `--locked`, so cargo fetches no package the lock does not name and
+/// never writes it. The step is its last call's, judged as every step is:
+/// any refusal, a lock its manifests outgrew among them, fails it.
+fn fetch(cx: &Context) -> EquipStep {
+    let offline = fetch_call(cx, &["cargo", "fetch", "--locked", "--offline"]);
+    if offline.passed {
+        return offline;
+    }
+    fetch_call(cx, &["cargo", "fetch", "--locked"])
+}
+
+/// `argv` run as the step [`FETCH`] at the place's top, outside the
+/// executor, with the toolchain sourced and the sequence's environment.
+fn fetch_call(cx: &Context, argv: &[&str]) -> EquipStep {
+    let argv = cx.argv(argv);
+    let mut command = cx.programs.command(&argv[0]);
+    command
+        .args(&argv[1..])
+        .current_dir(&cx.request.place.path)
+        .env_clear()
+        .envs(cx.env)
+        .stdin(std::process::Stdio::null());
+    match cx.programs.output("equip", command) {
+        Ok(out) => judged(FETCH, &out),
+        Err(e) => failed(FETCH, &format!("could not be run: {e}"), ""),
+    }
 }
 
 /// What a check may need of sluice's own environment: paths, the user,
@@ -1690,8 +1766,14 @@ fn sandbox_reach(
 /// offline and ask no host whether they are, which the sandbox would
 /// refuse; nothing where the run may reach the network.
 fn offline(kind: Kind, network: Option<Network>) -> Option<(String, String)> {
-    let held = matches!(network, Some(Network::Denied | Network::Localhost));
-    (kind == Kind::Sandbox && held).then(|| ("PROTO_OFFLINE".to_string(), "1".to_string()))
+    (kind == Kind::Sandbox && held(network)).then(|| ("PROTO_OFFLINE".to_string(), "1".to_string()))
+}
+
+/// Whether a run whose policy says `network` is held from the network:
+/// `[executor] network = false` or `"localhost"`. The one test read by the
+/// offline word and by [`Equipping`]'s fetch, so the two never disagree.
+fn held(network: Option<Network>) -> bool {
+    matches!(network, Some(Network::Denied | Network::Localhost))
 }
 
 /// A run's mark, `sluice-run:` and 16 hex characters of the SHA-256 of its
@@ -2048,6 +2130,7 @@ impl Tests for Checks {
                     holds_processors: false,
                     kept_out: Vec::new(),
                     deps: BTreeMap::new(),
+                    reports: BTreeMap::new(),
                     // The command is the runner's one test.
                     cold: cold_tests(&request.tests)?.iter().any(|c| c == command),
                     // A command in a checkout that lists proto's tools may
@@ -2203,6 +2286,7 @@ impl Tests for Checks {
             not_run,
             kept_out: plan.kept_out,
             deps: plan.deps,
+            reports: plan.reports,
             store,
             nix_system: system,
             mark,
@@ -2329,8 +2413,12 @@ impl Tests for Checks {
                     // no fail.
                     let none = BTreeMap::new();
                     let deps = if ended.timed_out { &none } else { &meta.deps };
-                    let read =
+                    let mut read =
                         Moon.read(&meta.place, &meta.targets, deps, &meta.not_run, &meta.host)?;
+                    // Each ran task's test report, written in this run.
+                    for results in [&mut read.tasks, &mut read.dependencies] {
+                        Moon.tests(&meta.place, &meta.reports, meta.started_ms, results);
+                    }
                     detail = read.detail;
                     dependencies = read.dependencies;
                     failed_by = read.failed_by;
@@ -2823,7 +2911,10 @@ impl Tests for Checks {
             since: None,
             beyond: Vec::new(),
             limit: None,
-            limits: Limits::default(),
+            limits: Limits {
+                network: equip.network,
+                ..Limits::default()
+            },
             tests: equip.tests.clone(),
             command: None,
             replay: false,
@@ -2935,6 +3026,7 @@ fn command_result(meta: &Meta, ended: &Ended) -> (Vec<TaskResult>, Vec<NotRun>) 
         .map(|t| TaskResult {
             took_ms: took_ms(&ended.started, &ended.ended),
             attempts: None,
+            tests: None,
             task: t.clone(),
             hash: meta.revision.clone(),
             outcome: if ended.passed() {
@@ -3922,6 +4014,10 @@ mod tests {
         assert_eq!(offline(Kind::Sandbox, Some(Network::Allowed)), None);
         assert_eq!(offline(Kind::Sandbox, None), None);
         assert_eq!(offline(Kind::Open, None), None);
+        assert!(held(Some(Network::Denied)));
+        assert!(held(Some(Network::Localhost)));
+        assert!(!held(Some(Network::Allowed)));
+        assert!(!held(None));
     }
 
     /// Moon's task archives, in the checkout's `.moon/cache/outputs`, a
@@ -4118,6 +4214,7 @@ mod tests {
             let name = match next {
                 Next::Toolchain(_) => TOOLCHAIN,
                 Next::Runner(step) => step.name,
+                Next::Fetch => FETCH,
             };
             e.steps.push(match name == fails {
                 true => failed(name, "exited 1", ""),
@@ -4440,6 +4537,8 @@ mod tests {
             telemetry: None,
             aws: Default::default(),
             managed: false,
+            clones: Default::default(),
+            early_check: None,
         }
     }
 
@@ -4569,11 +4668,12 @@ mod tests {
         argv.join(" ")
     }
 
-    /// The toolchain, proto, moon and git as a unit answers them, each
-    /// command it was asked noted in `asked`, the toolchain's by its
+    /// The toolchain, proto, moon, cargo and git as a unit answers them,
+    /// each command it was asked noted in `asked`, the toolchain's by its
     /// program: `devenv` prints its script, `moon --version` a version moon
     /// is run at, `moon query tasks` [`TASKS`], none of them affected by a
-    /// change, and `git diff` the paths `changed`, each ended by a NUL.
+    /// change, `cargo fetch` exits 0 printing nothing, and `git diff` the
+    /// paths `changed`, each ended by a NUL.
     fn moon_answers(
         asked: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
     ) -> impl FnMut(&std::process::Command, Option<&[u8]>) -> std::io::Result<std::process::Output>
@@ -4588,6 +4688,7 @@ mod tests {
                 "moon --version" => "moon 2.6.1\n",
                 l if l.starts_with("moon query tasks --affected") => r#"{"tasks":{}}"#,
                 "moon query tasks" => TASKS,
+                l if l.starts_with("cargo fetch") => "",
                 _ => "",
             };
             Ok(std::process::Output {
@@ -4661,6 +4762,156 @@ mod tests {
         })
     }
 
+    /// `request` held from the network to `network` under the sandbox, the
+    /// one executor that holds a run's network, its checkout's top holding
+    /// `Cargo.toml` and `Cargo.lock`.
+    fn held_run(request: RunRequest, network: Network) -> RunRequest {
+        locked(&request.place.path);
+        RunRequest {
+            limits: sandbox(Some(network), false),
+            ..request
+        }
+    }
+
+    /// `top` holding a cargo workspace's manifest and its lock.
+    fn locked(top: &Path) {
+        std::fs::write(top.join("Cargo.toml"), "[package]\nname = \"app\"\n").unwrap();
+        std::fs::write(top.join("Cargo.lock"), "version = 4\n").unwrap();
+    }
+
+    /// `request`, a sandboxed run, started by `checks` on a part of its
+    /// room, `fake`'s supervisor running its watch, which writes its first
+    /// line at once, then its command, which exits 0.
+    fn started_sandboxed(
+        checks: &Checks,
+        fake: &crate::runs::fake::Host,
+        request: &RunRequest,
+    ) -> RunHandle {
+        use crate::runs::fake::{append, Script, Supervises};
+        let watch = checks.runs().dir(&request.place.name).join("watch.out");
+        fake.supervising(Supervises::Runs(vec![
+            Script::runs().doing(std::time::Duration::ZERO, append(&watch, "ready\n")),
+            Script::exits(std::time::Duration::ZERO, 0),
+        ]));
+        started(checks, request)
+    }
+
+    /// As [`moon_answers`], each command asked noted in `asked`, but each
+    /// `cargo` call answered by the next of `cargo`, its exit and what it
+    /// prints on its error stream, in order, and once none is left by an
+    /// exit 0 printing nothing.
+    fn cargo_answers(
+        asked: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+        cargo: Vec<(i32, &'static str)>,
+    ) -> impl FnMut(&std::process::Command, Option<&[u8]>) -> std::io::Result<std::process::Output>
+           + Send
+           + 'static {
+        use std::os::unix::process::ExitStatusExt as _;
+        let mut cargo = std::collections::VecDeque::from(cargo);
+        let mut answer = moon_answers(asked);
+        move |command, input| {
+            let out = answer(command, input)?;
+            if !said(command).starts_with("cargo") {
+                return Ok(out);
+            }
+            let (code, words) = cargo.pop_front().unwrap_or((0, ""));
+            Ok(std::process::Output {
+                status: std::process::ExitStatus::from_raw(code << 8),
+                stdout: Vec::new(),
+                stderr: words.as_bytes().to_vec(),
+            })
+        }
+    }
+
+    /// The cargo calls among `asked`.
+    fn cargo_calls(asked: &std::sync::Mutex<Vec<String>>) -> Vec<String> {
+        let asked = asked.lock().unwrap();
+        asked
+            .iter()
+            .filter(|a| a.starts_with("cargo"))
+            .cloned()
+            .collect()
+    }
+
+    /// The last step of `request`'s working copy equipped by `checks`'
+    /// equip through the setup, held from the network, `fake` answering
+    /// its cargo calls with `cargo` as [`cargo_answers`] does; and the
+    /// cargo calls it made.
+    fn held_fetch(
+        checks: &Checks,
+        fake: &crate::runs::fake::Host,
+        request: &RunRequest,
+        cargo: Vec<(i32, &'static str)>,
+    ) -> (Vec<String>, EquipStep) {
+        let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        fake.running(cargo_answers(asked.clone(), cargo));
+        let mut equipped = checks
+            .equip(&Equip {
+                working_copy: request.place.path.clone(),
+                tests: request.tests.clone(),
+                through: Through::Running,
+                network: Some(Network::Localhost),
+            })
+            .unwrap();
+        let last = equipped.steps.pop().expect("a step");
+        (cargo_calls(&asked), last)
+    }
+
+    /// The steps up to a moon run's setup, its queries among them, as a
+    /// run that runs a check asks them.
+    fn through_setup() -> Vec<&'static str> {
+        let mut want = TOOLCHAIN_AND_VERSION.to_vec();
+        want.extend(["moon query tasks", "moon setup"]);
+        want
+    }
+
+    /// A held run whose checkout's top holds a lock beside its manifest is
+    /// fetched for last, after `moon setup` and before the run starts,
+    /// offline first and naming no platform; the run still runs its check
+    /// (`every-working-copy-is-equipped-by-one-sequence@690712ac387f`).
+    #[test]
+    #[cfg_attr(
+        not(target_os = "macos"),
+        ignore = "the sandbox executor is built on macOS alone"
+    )]
+    fn a_held_run_fetches_its_locked_dependencies_last() {
+        crate::in_kit(|kit, _| {
+            use std::sync::atomic::{AtomicBool, Ordering};
+            let host = Host::new(kit.state(), "fetch-held-run");
+            let fake = crate::runs::fake::Host::new();
+            let checks = faked(&host, Vec::new(), fake.clone());
+            let request = held_run(moon_run(&host, "p1"), Network::Localhost);
+            let run = checks.runs().dir("p1").join("request.json");
+            let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+            let mut answer = moon_answers(asked.clone());
+            let fetched_first = std::sync::Arc::new(AtomicBool::new(false));
+            let first = fetched_first.clone();
+            let top = request.place.path.clone();
+            fake.running(move |c, input| {
+                if said(c).starts_with("cargo fetch") {
+                    assert_eq!(c.get_current_dir(), Some(top.as_path()));
+                    first.store(!run.exists(), Ordering::SeqCst);
+                }
+                answer(c, input)
+            });
+            let handle = started_sandboxed(&checks, &fake, &request);
+            let asked = asked.lock().unwrap().clone();
+            let mut want = through_setup();
+            want.push("cargo fetch --locked --offline");
+            assert_eq!(asked[..want.len().min(asked.len())], want, "{asked:?}");
+            assert!(
+                !asked[want.len()..].iter().any(|a| a.starts_with("cargo")),
+                "{asked:?}"
+            );
+            assert!(
+                fetched_first.load(Ordering::SeqCst),
+                "the run started before its fetch"
+            );
+            let argv = checks.runs().request(&handle.0).unwrap().argv;
+            assert!(argv.iter().any(|a| a == "app:test"), "{argv:?}");
+        })
+    }
+
     /// A run whose working copy could not be equipped fails its start at
     /// equip, and one whose limit its executor cannot hold at the executor,
     /// each in the words a start that failed has always said
@@ -4706,6 +4957,49 @@ mod tests {
                 executor.words.contains("cannot hold a memory limit"),
                 "{}",
                 executor.words
+            );
+        })
+    }
+
+    /// A held run whose fetch the registry refuses could not start: its
+    /// start fails at equip with the step's name and cargo's words, and its
+    /// check is never run (`a-run-whose-gate-never-started-blames-no-one`).
+    #[test]
+    #[cfg_attr(
+        not(target_os = "macos"),
+        ignore = "the sandbox executor is built on macOS alone"
+    )]
+    fn a_refused_fetch_could_not_start() {
+        crate::in_kit(|kit, _| {
+            let host = Host::new(kit.state(), "fetch-refused");
+            let fake = crate::runs::fake::Host::new();
+            let checks = faked(&host, Vec::new(), fake.clone());
+            let refused = "error: failed to download winreg v0.56.0";
+            fake.running(cargo_answers(
+                Default::default(),
+                vec![
+                    (101, "error: no matching package named `winreg` found"),
+                    (101, refused),
+                ],
+            ));
+            let request = held_run(moon_run(&host, "p1"), Network::Localhost);
+            let part = checks
+                .hold(RunKind::Queue, "main")
+                .unwrap()
+                .expect("a part of the room");
+            let e = checks.start(&request, part).unwrap_err();
+            let failed = sluice_seams::start_failed(&e).expect("a start failed at a step");
+            assert_eq!(format!("{e:#}"), failed.words, "its words alone");
+            assert_eq!(failed.step, StartFailed::EQUIP);
+            assert!(
+                failed.words.starts_with("cargo fetch: exited 101"),
+                "{}",
+                failed.words
+            );
+            assert!(failed.words.contains(refused), "{}", failed.words);
+            assert!(
+                !checks.runs().dir("p1").join("request.json").exists(),
+                "the run started"
             );
         })
     }
@@ -4759,6 +5053,195 @@ mod tests {
         })
     }
 
+    /// A held run that affects no required check passes with nothing run,
+    /// its working copy equipped up to `moon --version` and never fetched
+    /// for, though its top holds a lock beside its manifest: one whose
+    /// changed files moon reads as affecting none, and one that changes no
+    /// file.
+    #[test]
+    #[cfg_attr(
+        not(target_os = "macos"),
+        ignore = "the sandbox executor is built on macOS alone"
+    )]
+    fn a_held_run_that_runs_nothing_is_never_fetched_for() {
+        crate::in_kit(|kit, _| {
+            let host = Host::new(kit.state(), "fetch-run-nothing");
+            let fake = crate::runs::fake::Host::new();
+            let checks = faked(&host, Vec::new(), fake.clone());
+            let request = held_run(
+                RunRequest {
+                    since: Some(Rev::new("base")),
+                    ..moon_run(&host, "p1")
+                },
+                Network::Localhost,
+            );
+            let repo = crate::scratch_repo::ScratchRepo::at(&request.place.path);
+            let base = repo.commit(&[], &[("README", "r\n")]);
+            let head = repo.commit(&[&base], &[("README", "r\n"), ("docs/note", "n\n")]);
+            repo.set_ref("refs/tags/base", &base);
+            repo.set_ref("refs/tags/head", &head);
+            let asked = asked_by(&fake, || {
+                started_sandboxed(&checks, &fake, &request);
+            });
+            let mut want = TOOLCHAIN_AND_VERSION.to_vec();
+            want.extend([
+                "moon query tasks",
+                "moon query tasks --affected --downstream deep",
+            ]);
+            assert_eq!(asked[..want.len().min(asked.len())], want, "{asked:?}");
+            assert!(!asked.iter().any(|a| a.starts_with("cargo")), "{asked:?}");
+            assert!(!asked.iter().any(|a| a == "moon setup"), "{asked:?}");
+            let argv = checks.runs().request("p1").unwrap().argv;
+            assert_eq!(argv.last().map(String::as_str), Some("/usr/bin/true"));
+
+            let request = held_run(
+                RunRequest {
+                    since: Some(Rev::new("head")),
+                    ..moon_run(&host, "p2")
+                },
+                Network::Localhost,
+            );
+            let repo = crate::scratch_repo::ScratchRepo::at(&request.place.path);
+            let head = repo.commit(&[], &[("README", "r\n")]);
+            repo.set_ref("refs/tags/head", &head);
+            let asked = asked_by(&fake, || {
+                started_sandboxed(&checks, &fake, &request);
+            });
+            assert!(!asked.iter().any(|a| a.starts_with("cargo")), "{asked:?}");
+            assert!(!asked.iter().any(|a| a == "moon setup"), "{asked:?}");
+        })
+    }
+
+    /// The fetch asks cargo from the caches alone first, and with the
+    /// network only where that call did not pass: with every package in
+    /// the caches its one call passes; with one they lack, the second call
+    /// fetches it and its words are the step's. Each call holds the lock
+    /// and names no platform.
+    #[test]
+    fn a_fetch_reaches_the_network_only_for_what_the_caches_lack() {
+        crate::in_kit(|kit, _| {
+            let host = Host::new(kit.state(), "fetch-caches");
+            let fake = crate::runs::fake::Host::new();
+            let checks = faked(&host, Vec::new(), fake.clone());
+            let request = moon_run(&host, "p1");
+            locked(&request.place.path);
+            let (calls, step) = held_fetch(&checks, &fake, &request, vec![(0, "")]);
+            assert_eq!(calls, ["cargo fetch --locked --offline"]);
+            assert_eq!(step, passed(FETCH, String::new()));
+
+            let (calls, step) = held_fetch(
+                &checks,
+                &fake,
+                &request,
+                vec![
+                    (101, "error: no matching package named `winreg` found"),
+                    (0, "Downloaded winreg v0.56.0"),
+                ],
+            );
+            assert_eq!(
+                calls,
+                ["cargo fetch --locked --offline", "cargo fetch --locked"]
+            );
+            for call in &calls {
+                let args: Vec<&str> = call.split(' ').collect();
+                assert!(args.contains(&"--locked"), "{call}");
+                assert!(!args.contains(&"--target"), "{call}");
+            }
+            assert_eq!(step, passed(FETCH, "Downloaded winreg v0.56.0".into()));
+        })
+    }
+
+    /// A lock its manifests outgrew fails the fetch with cargo's words,
+    /// both calls refusing to write it, and cargo is asked nothing more.
+    #[test]
+    fn a_lock_its_manifests_outgrew_fails_the_fetch() {
+        crate::in_kit(|kit, _| {
+            let host = Host::new(kit.state(), "fetch-outgrown-lock");
+            let fake = crate::runs::fake::Host::new();
+            let checks = faked(&host, Vec::new(), fake.clone());
+            let request = moon_run(&host, "p1");
+            locked(&request.place.path);
+            let refused = "error: cannot update the lock file Cargo.lock \
+                because --locked was passed to prevent this";
+            let (calls, step) = held_fetch(
+                &checks,
+                &fake,
+                &request,
+                vec![(101, refused), (101, refused)],
+            );
+            assert_eq!(
+                calls,
+                ["cargo fetch --locked --offline", "cargo fetch --locked"]
+            );
+            assert_eq!(step, failed(FETCH, "exited 101", refused));
+            assert_eq!(step.words, format!("exited 101: {refused}"));
+        })
+    }
+
+    /// The fetch runs with the environment a run starts from, the host's
+    /// caches' variables among them, and is not told it is offline, which
+    /// only the run's own command is.
+    #[test]
+    #[cfg_attr(
+        not(target_os = "macos"),
+        ignore = "the sandbox executor is built on macOS alone"
+    )]
+    fn the_fetch_gets_a_runs_environment_and_no_offline_word() {
+        crate::in_kit(|kit, _| {
+            let host = Host::new(kit.state(), "fetch-environment");
+            let home = host.dir("cargo-home");
+            let cargo_home = home.to_string_lossy().into_owned();
+            let caches = vec![HostCache {
+                dir: home.clone(),
+                socket: None,
+                env: [("CARGO_HOME".to_string(), cargo_home.clone())].into(),
+            }];
+            let fake = crate::runs::fake::Host::new();
+            let checks = faked(&host, caches, fake.clone());
+            let envs = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+            let seen = envs.clone();
+            let mut answer = cargo_answers(
+                Default::default(),
+                vec![
+                    (101, "error: no matching package named `winreg` found"),
+                    (0, "Downloaded winreg v0.56.0"),
+                ],
+            );
+            fake.running(move |c, input| {
+                if said(c).starts_with("cargo") {
+                    let env: BTreeMap<String, Option<String>> = c
+                        .get_envs()
+                        .map(|(k, v)| {
+                            (
+                                k.to_string_lossy().into_owned(),
+                                v.map(|v| v.to_string_lossy().into_owned()),
+                            )
+                        })
+                        .collect();
+                    seen.lock().unwrap().push(env);
+                }
+                answer(c, input)
+            });
+            let request = held_run(moon_run(&host, "p1"), Network::Localhost);
+            let run = started_sandboxed(&checks, &fake, &request);
+            let envs = envs.lock().unwrap().clone();
+            assert_eq!(envs.len(), 2, "{envs:?}");
+            for env in &envs {
+                assert_eq!(
+                    env.get("CARGO_HOME"),
+                    Some(&Some(cargo_home.clone())),
+                    "{env:?}"
+                );
+                assert!(
+                    !matches!(env.get("PROTO_OFFLINE"), Some(Some(_))),
+                    "{env:?}"
+                );
+            }
+            let env = checks.runs().request(&run.0).unwrap().env;
+            assert_eq!(env.get("PROTO_OFFLINE").map(String::as_str), Some("1"));
+        })
+    }
+
     /// A session's or a preview's command runs in place of the runner's
     /// checks, in a working copy equipped through the setup by the runner
     /// its branch's policy names, and moon is asked nothing of its checks.
@@ -4782,6 +5265,118 @@ mod tests {
             assert_eq!(run.argv[run.argv.len() - 3..], ["/bin/sh", "-c", command]);
             assert_eq!(run.meta["targets"], serde_json::json!([command]));
             assert_eq!(run.meta["runner"], "command");
+        })
+    }
+
+    /// A session's command in a worktree its branch's policy holds from
+    /// the network, holding a lock beside its manifest, is fetched for
+    /// after `moon setup` and before the command runs.
+    #[test]
+    #[cfg_attr(
+        not(target_os = "macos"),
+        ignore = "the sandbox executor is built on macOS alone"
+    )]
+    fn a_held_command_is_fetched_for_first() {
+        crate::in_kit(|kit, _| {
+            let host = Host::new(kit.state(), "fetch-held-command");
+            let fake = crate::runs::fake::Host::new();
+            let checks = faked(&host, Vec::new(), fake.clone());
+            let command = "cargo clippy";
+            let request = held_run(
+                RunRequest {
+                    command: Some(command.into()),
+                    ..moon_run(&host, "p1")
+                },
+                Network::Denied,
+            );
+            let mut handle = None;
+            let asked = asked_by(&fake, || {
+                handle = Some(started_sandboxed(&checks, &fake, &request))
+            });
+            let mut want = TOOLCHAIN_AND_VERSION.to_vec();
+            want.extend(["moon setup", "cargo fetch --locked --offline"]);
+            assert_eq!(asked[..want.len().min(asked.len())], want, "{asked:?}");
+            assert!(
+                !asked[want.len()..].iter().any(|a| a.starts_with("cargo")),
+                "{asked:?}"
+            );
+            let run = checks.runs().request(&handle.unwrap().0).unwrap();
+            assert_eq!(run.argv[run.argv.len() - 3..], ["/bin/sh", "-c", command]);
+        })
+    }
+
+    /// Under the command runner, a held run's steps are its toolchain and
+    /// then the fetch, before its command runs.
+    #[test]
+    #[cfg_attr(
+        not(target_os = "macos"),
+        ignore = "the sandbox executor is built on macOS alone"
+    )]
+    fn a_held_run_under_the_command_runner_fetches_after_the_toolchain() {
+        crate::in_kit(|kit, _| {
+            let host = Host::new(kit.state(), "fetch-command-runner");
+            let fake = crate::runs::fake::Host::new();
+            let checks = faked(&host, Vec::new(), fake.clone());
+            let mut tests = command_tests("cargo test");
+            tests.extend(equipped_by("command", true));
+            let request = held_run(placed(&host, "p1", tests), Network::Localhost);
+            let asked = asked_by(&fake, || {
+                started_sandboxed(&checks, &fake, &request);
+            });
+            let want = ["devenv print-dev-env", "cargo fetch --locked --offline"];
+            assert_eq!(asked[..want.len().min(asked.len())], want, "{asked:?}");
+            assert!(
+                !asked[want.len()..].iter().any(|a| a.starts_with("cargo")),
+                "{asked:?}"
+            );
+        })
+    }
+
+    /// No cargo is run in equipping a run that may reach the network, its
+    /// policy saying so or naming no network, though its checkout holds a
+    /// lock beside its manifest; nor a held working copy whose top holds a
+    /// manifest and no lock.
+    #[test]
+    fn a_run_that_may_reach_the_network_fetches_nothing() {
+        crate::in_kit(|kit, _| {
+            let host = Host::new(kit.state(), "fetch-nothing");
+            let fake = crate::runs::fake::Host::new();
+            let checks = faked(&host, Vec::new(), fake.clone());
+            for (name, network) in [("p1", Some(Network::Allowed)), ("p2", None)] {
+                let mut request = moon_run(&host, name);
+                locked(&request.place.path);
+                request.limits.network = network;
+                let asked = asked_by(&fake, || {
+                    started(&checks, &request);
+                });
+                let mut want = through_setup();
+                want.push("env -0");
+                assert_eq!(asked, want, "{network:?}");
+            }
+            let request = moon_run(&host, "p3");
+            locked(&request.place.path);
+            std::fs::remove_file(request.place.path.join("Cargo.lock")).unwrap();
+            let mut equipped = None;
+            let asked = asked_by(&fake, || {
+                equipped = Some(
+                    checks
+                        .equip(&Equip {
+                            working_copy: request.place.path.clone(),
+                            tests: request.tests.clone(),
+                            through: Through::Running,
+                            network: Some(Network::Localhost),
+                        })
+                        .unwrap(),
+                );
+            });
+            assert!(!asked.iter().any(|a| a.starts_with("cargo")), "{asked:?}");
+            let steps: Vec<_> = equipped
+                .unwrap()
+                .steps
+                .into_iter()
+                .map(|s| s.step)
+                .collect();
+            assert_eq!(steps.last().map(String::as_str), Some("moon setup"));
         })
     }
 
@@ -4836,6 +5431,7 @@ mod tests {
                     working_copy: request.place.path.clone(),
                     tests: request.tests.clone(),
                     through: Through::Running,
+                    network: None,
                 })
                 .unwrap();
             assert!(equipped.steps.iter().all(|s| s.passed), "{equipped:?}");
@@ -4929,6 +5525,7 @@ mod tests {
                 working_copy: request.place.path.clone(),
                 tests: request.tests.clone(),
                 through: Through::Running,
+                network: None,
             };
             let [first, second] = std::thread::scope(|s| {
                 let both = [

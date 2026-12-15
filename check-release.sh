@@ -19,17 +19,26 @@
 # - timber's acceptance requires the verdict of each archive's task by
 #   `forge`, the workflow identity sluice's [signers.forge] names, and
 #   `main` is ci.yml's on main, claiming provenance and promotion alone;
-# - ci.yml's `publish` runs on a landing alone, publishes and then
-#   follows, one at a time with none cancelled, builds and tests nothing,
-#   and is ci.yml's one job granted the workflow's identity, at the timber
-#   release the run job names;
+# - ci.yml's `landing` tells a push that a landing made by its head's
+#   Sluice-Result trailer, which every landing writes: its step, run on a
+#   landing through the queue and a landing beside it, which has no
+#   Sluice-Tested, gives each its result, and on a push made by hand gives
+#   none; `build`, `fast`, `linux` and `conventional` run only where it
+#   gives none
+#   (`sluices-ci-tells-a-landing-by-its-sluice-result@0a2b699855b8`);
+# - ci.yml's `publish` runs on each landing alone, where the landing job
+#   gives a result, publishes and then follows, one at a time with none
+#   cancelled, builds and tests nothing, and is ci.yml's one job granted
+#   the workflow's identity, at the timber release the run job names;
 # - the installation `github` follows beta, applied by GitHub Actions, to
 #   a GitHub release whose assets are the archives.
 #
 # The TOML files are read by the nix devenv.nix pins, offline and
 # read-only against a dummy store, as nix/check.sh reads the flake; the
-# workflows by their text, job by job; actionlint, under root:format,
-# reads their keys and shell. jq is devenv's.
+# workflows by their text, job by job, and the landing job's step run by
+# bash in a folder that is no repository, its git fenced
+# (tests/git-fence.sh); actionlint, under root:format, reads their keys
+# and shell. jq is devenv's.
 #
 # Usage: check-release.sh [<root>]
 set -u
@@ -235,6 +244,84 @@ printf '%s\n' "$own" | grep -Fq 'working-directory: ${{ env.SLUICE_CHECKOUT }}' 
 pushes=$(release_of "$own")
 [ -n "$pushes" ] || fail "sluice.yml: the run job's push names no TIMBER"
 
+# ci.yml's landing job: its step run on the head of each kind of push,
+# then each job that builds or tests gated on its result. The step is the
+# lines of the job's `run: |`, run by bash as the runner runs a step, in a
+# folder that is no repository, its git fenced (tests/git-fence.sh).
+landing=$(job "$ci" landing)
+if [ -z "$landing" ]; then
+  fail "ci.yml: has no job landing"
+else
+  awk '
+    $0 == "  landing:" { on = 1; next }
+    on && /^  [a-z][a-z0-9_-]*:$/ { exit }
+    on && $0 == "        run: |" { step = 1; next }
+    step && /^          / { sub(/^          /, ""); print; next }
+    step { exit }
+  ' "$ci" >"$scratch/step.sh"
+  [ -s "$scratch/step.sh" ] || fail "landing: has no step that runs a script"
+  printf '%s\n' "$landing" | grep -q '^      - id: trailer$' ||
+    fail "landing: has no step trailer"
+  printf '%s\n' "$landing" | grep -Fqx '      result: ${{ steps.trailer.outputs.result }}' ||
+    fail "landing: gives no output result from its step trailer"
+  printf '%s\n' "$landing" | grep -Fqx '          MESSAGE: ${{ github.event.head_commit.message }}' ||
+    fail "landing: gives its step no MESSAGE, the head commit's message"
+  mkdir -p "$scratch/landing/home"
+  sh "$here/tests/git-fence.sh" "$scratch/landing" >"$scratch/landing/gitconfig"
+
+  # The result the landing job's step writes for a head whose message is
+  # $1.
+  result_of() {
+    : >"$scratch/landing/output"
+    (
+      cd "$scratch/landing" || exit 1
+      unset GIT_ALLOW_PROTOCOL BASH_ENV
+      HOME="$scratch/landing/home" GIT_CONFIG_NOSYSTEM=1 \
+        GIT_CONFIG_GLOBAL="$scratch/landing/gitconfig" MESSAGE="$1" \
+        GITHUB_OUTPUT="$scratch/landing/output" bash -e "$scratch/step.sh"
+    ) || echo "release: landing: its step fails on the head: ${1%%
+*}" >&2
+    sed -n 's/^result=//p' "$scratch/landing/output"
+  }
+
+  queue='chore(land): #80 bolt/a-change
+
+Sluice-Submission: 80
+Sluice-From: bolt/a-change (pull/435)
+Sluice-Tested: 265c389d0bb2aa7a33cb14f42883f6d1c497a549
+Sluice-Result: passed (6 run, 1 replayed)'
+  beside='chore(land): #81 docs/a-page
+
+Sluice-Submission: 81
+Sluice-From: an-agent (docs/a-page)
+Sluice-Result: passed (0 run, 0 replayed) beside the queue: no required check reads its changes; covered by the result at 84b0e848, passed (3 run, 0 replayed)'
+  hand='fix(cli): a fix pushed by hand
+
+Co-Authored-By: A Person <a.person@example.invalid>'
+  got=$(result_of "$queue")
+  [ "$got" = 'passed (6 run, 1 replayed)' ] ||
+    fail "landing: gives '$got' for a landing through the queue, not its Sluice-Result: CI would test it again"
+  got=$(result_of "$beside")
+  [ "$got" = 'passed (0 run, 0 replayed) beside the queue: no required check reads its changes; covered by the result at 84b0e848, passed (3 run, 0 replayed)' ] ||
+    fail "landing: gives '$got' for a landing beside the queue, which has no Sluice-Tested, not its Sluice-Result: CI would test it again and publish it not"
+  got=$(result_of "$hand")
+  [ -z "$got" ] ||
+    fail "landing: gives '$got' for a push made by hand: CI would publish it untested"
+fi
+
+# Each job that builds or tests runs only where the landing gave no
+# result, on a condition with no `||` that would run it for a landing too.
+for name in build fast linux conventional; do
+  condition=$(job "$ci" "$name" | sed -n 's/^    if: //p')
+  case $condition in
+  *"needs.landing.outputs.result == ''"*) ;;
+  *) fail "$name: runs whatever the landing gave: its if holds no needs.landing.outputs.result == ''" ;;
+  esac
+  case $condition in
+  *'||'*) fail "$name: runs on a condition with ||, which can test a landing again: $condition" ;;
+  esac
+done
+
 # ci.yml's publish job.
 publish=$(job "$ci" publish)
 if [ -z "$publish" ]; then
@@ -242,8 +329,8 @@ if [ -z "$publish" ]; then
 else
   printf '%s\n' "$publish" | grep -q '^    needs: landing$' ||
     fail "publish: needs no landing"
-  printf '%s\n' "$publish" | grep -q "^    if: github.event_name == 'push' && needs.landing.outputs.tested != ''$" ||
-    fail "publish: runs on more than a push to main whose Sluice-Tested trailer the landing job found"
+  printf '%s\n' "$publish" | grep -q "^    if: github.event_name == 'push' && needs.landing.outputs.result != ''$" ||
+    fail "publish: runs on other than each push to main whose Sluice-Result the landing job gives"
   published=$(printf '%s\n' "$publish" | grep -n -- '-- publish "$GITHUB_SHA"' | head -n 1 | cut -d : -f 1)
   followed=$(printf '%s\n' "$publish" | grep -n -- '-- follow "$version"' | head -n 1 | cut -d : -f 1)
   if [ -z "$published" ]; then
@@ -272,5 +359,5 @@ for name in $(jobs "$ci"); do
   fi
 done
 
-[ "$status" -ne 0 ] || echo "release: sluice, its archives, the gates, the signers, the publish and the GitHub release are wired as the releases spec has them"
+[ "$status" -ne 0 ] || echo "release: sluice, its archives, the gates, the signers, the landing, the publish and the GitHub release are wired as the releases spec has them"
 exit $status

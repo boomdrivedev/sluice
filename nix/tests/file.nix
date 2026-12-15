@@ -3,8 +3,9 @@
 # byte for byte; a key the module does not declare is written as given; a
 # value the file cannot hold fails, naming its option; a key in the store, a
 # key's text or a key given as a Nix path fails evaluation; so does a forge
-# credential given as a string or holding a token's text; and each telemetry
-# option says its unit and values.
+# credential given as a string or holding a token's text; each telemetry
+# option says its unit and values; and each clones and conflicts option says
+# its default.
 t:
 let
   inherit (t) lib;
@@ -47,6 +48,22 @@ let
       t.expect (lib.hasInfix w
         telemetry.${name}.description
       ) "settings.telemetry.${name}'s description says no ${w}: ${telemetry.${name}.description}"
+    ) words;
+
+  # The description of `settings.<table>.<name>`, `table` one of `clones`
+  # and `conflicts`, from the evaluated module's options.
+  optionsOf =
+    table:
+    ((evaluation { }).options.services.sluice.settings.type.getSubOptions [ ])
+    .${table}.type.getSubOptions
+      [ ];
+  describesIn =
+    table: name: words:
+    lib.concatMap (
+      w:
+      t.expect (lib.hasInfix w
+        (optionsOf table).${name}.description
+      ) "settings.${table}.${name}'s description says no ${w}: ${(optionsOf table).${name}.description}"
     ) words;
 
   # The messages of the assertions `given` fails.
@@ -172,6 +189,25 @@ in
     ++ describes "send" [
       "false"
       "collector"
+    ];
+
+  "The clones and conflicts options say their defaults" =
+    describesIn "clones" "root" [
+      "~/"
+      "[host] clones"
+    ]
+    ++ describesIn "clones" "refresh" [ "false" ]
+    ++ describesIn "clones" "refresh_interval" [
+      "\"5m\""
+      "\"1m\""
+    ]
+    ++ describesIn "conflicts" "early_check" [
+      "true"
+      "false"
+    ]
+    ++ describesIn "conflicts" "early_check_interval" [
+      "\"5m\""
+      "\"1m\""
     ];
 
   "A key given as a Nix path" = t.expect (

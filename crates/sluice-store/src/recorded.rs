@@ -260,16 +260,8 @@ impl<R: State> State for Recorded<R> {
         self.records.read(branch)
     }
 
-    fn refresh(&self) -> Result<()> {
-        self.records.refresh()
-    }
-
     fn read_held(&self, branch: &str) -> Result<Snapshot> {
         self.records.read_held(branch)
-    }
-
-    fn hold(&self) {
-        self.records.hold()
     }
 
     fn stale(&self, branch: &str) -> Option<ReadRefused> {
@@ -324,16 +316,20 @@ impl<R: State> State for Recorded<R> {
         self.records.observe(branch, version, at)
     }
 
+    fn held_pushed(&self, branch: &str) -> Result<Option<String>> {
+        self.records.held_pushed(branch)
+    }
+
+    fn note_held_pushed(&self, branch: &str, at: &str) -> Result<()> {
+        self.records.note_held_pushed(branch, at)
+    }
+
     fn publish_head(&self, branch: &str, head: &Rev) -> Result<()> {
         self.records.publish_head(branch, head)
     }
 
     fn unpublish_head(&self, branch: &str, head: &Rev) -> Result<()> {
         self.records.unpublish_head(branch, head)
-    }
-
-    fn fetch_heads(&self, branch: &str) -> Result<()> {
-        self.records.fetch_heads(branch)
     }
 
     fn publish_candidate(&self, branch: &str, id: &str, rev: &Rev) -> Result<()> {
@@ -344,8 +340,8 @@ impl<R: State> State for Recorded<R> {
         self.records.unpublish_candidate(branch, id)
     }
 
-    fn fetch_candidates(&self, branch: &str) -> Result<()> {
-        self.records.fetch_candidates(branch)
+    fn fetch_work(&self, branch: &str) -> Result<()> {
+        self.records.fetch_work(branch)
     }
 
     fn fetch_candidate(&self, branch: &str, id: &str) -> Result<()> {
@@ -676,6 +672,30 @@ mod tests {
             let warnings = warnings.0.lock().unwrap().clone();
             assert_eq!(warnings.len(), 1, "{warnings:?}");
             for named in ["sluice_local", "o/r", "main"] {
+                assert!(warnings[0].contains(named), "{named} in {}", warnings[0]);
+            }
+        });
+    }
+
+    /// A submission whose record names the drive `host`, as one carried
+    /// from another home keeps its drive, leaves its write standing: no
+    /// store opens, since `sluice_host` is the store of the host and no
+    /// drive's, and the one warning names it and the branch.
+    #[test]
+    fn a_submission_to_the_drive_host_leaves_its_write_standing() {
+        in_harness(|h| {
+            let warnings = Warnings::default();
+            let subscriber = tracing_subscriber::registry().with(warnings.clone());
+            let written = tracing::subscriber::with_default(subscriber, || {
+                write(h, submit_to(4, Some("host")))
+            });
+            assert!(matches!(written, Written::Written(_)));
+            let log = String::from_utf8(h.fakes.world.files("main")[LOG_FILE].clone()).unwrap();
+            assert!(log.contains("\"submitted\""), "{log}");
+            assert!(!folder(h, "host"), "no store of the drive host opened");
+            let warnings = warnings.0.lock().unwrap().clone();
+            assert_eq!(warnings.len(), 1, "{warnings:?}");
+            for named in ["sluice_host", "main"] {
                 assert!(warnings[0].contains(named), "{named} in {}", warnings[0]);
             }
         });

@@ -13,6 +13,7 @@ use sluice_core::overview::OrderFrom;
 use sluice_core::release::{ReleaseOutcome, Releasing};
 use sluice_core::session::{
     path_of, Abandoned, Finished, Recorded, SessionPlan, SessionRefusal, SessionStart, SessionWork,
+    Uncounted,
 };
 use sluice_core::{Clock, Forecast, Sluice};
 use sluice_seams::{
@@ -20,6 +21,7 @@ use sluice_seams::{
     Source, TaskProgress,
 };
 
+use crate::profiles::fetches::CopyAge;
 use crate::sessions::SessionRun;
 use crate::telemetry;
 use crate::told::{self, Kind};
@@ -122,7 +124,8 @@ pub struct Exec<'a> {
     /// Release the worktree once the run ends.
     pub release: bool,
     pub host: &'a dyn Host,
-    /// Where each branch lives, to say so when it cannot be read.
+    /// Where each branch lives: the remote whose copy it is read from, and
+    /// what to say when it cannot be read.
     pub pushers: &'a dyn Pushers,
     pub clock: &'a dyn Clock,
     pub pause: &'a dyn Pause,
@@ -343,6 +346,11 @@ pub struct Carried {
     /// What the forecast said, as the JSON document gives it.
     #[serde(default)]
     pub forecast: Option<serde_json::Value>,
+    /// The age of this host's copy of the remote the branch is on, as the
+    /// run read the branch from it; `None` for a branch in this host's own
+    /// refs, and for a run an older image passed on, which kept none.
+    #[serde(default)]
+    pub copy: Option<CopyAge>,
     /// The first run, finished, where `work` runs its replays again.
     #[serde(default)]
     pub first: Option<FirstRun>,
@@ -467,7 +475,7 @@ impl Exec<'_> {
         let plan: SessionPlan = match s.session_plan(&self.branch)? {
             Ok(p) => p,
             Err(SessionRefusal::NoBranch) => {
-                let text = crate::no_branch(&self.branch, self.pushers)?;
+                let text = not_held(self.host, self.pushers, &self.branch)?;
                 told::tell(out, json, Kind::Refused, &text, &overview())?;
                 return Ok(CONFLICT);
             }
@@ -494,6 +502,24 @@ impl Exec<'_> {
                 told::tell(out, json, Kind::Refused, &text, &[])?;
                 return Ok(CONFLICT);
             }
+            // The branch's checks on a host whose signer the branch trusts
+            // but may not claim this host's system are refused, nothing run
+            // or recorded, since its gate would count none of their passes
+            // (`a-host-where-agents-run-checks-signs-for-its-own-system@17a997c1608a`);
+            // a command records nothing, and is never refused for it.
+            if let Some(u) = s.session_uncounted(&plan)? {
+                let text = uncounted_text(&u, &self.branch);
+                told::tell(out, json, Kind::Refused, &text, &[])?;
+                return Ok(CONFLICT);
+            }
+        }
+        // The branch was read from this host's copy of its remote, with
+        // nothing fetched: said first, with how old the copy is
+        // (`sluice-host-alone-fetches-and-only-when-an-act-asks@34b95f7bcec1`,
+        // item 2).
+        let copy = copy_of(self.host, self.pushers, &self.branch)?;
+        if let Some(copy) = &copy {
+            say(out, json, &copy_line(&self.branch, &plan.base, copy))?;
         }
         // A session's place whose worktree is gone is released by the next
         // run on the host, before this one
@@ -503,8 +529,8 @@ impl Exec<'_> {
         // Told before it runs whether its head would form if submitted now.
         // It decides nothing
         // (`a-forecast-forms-what-a-submit-would-and-changes-nothing`), so
-        // one that cannot be formed is passed over, and the run goes on
-        // either way.
+        // one that cannot be formed, as on work this host lacks, which it
+        // does not fetch, is passed over, and the run goes on either way.
         let forecast = s.session_forecast(&plan, &session).ok().flatten();
         if let Some(f) = &forecast {
             if matches!(f.forecast, Forecast::Conflict { .. }) {
@@ -531,6 +557,7 @@ impl Exec<'_> {
                 work,
                 since,
                 forecast,
+                copy,
                 first: None,
                 at: At::Waiting {
                     told: Default::default(),
@@ -611,9 +638,9 @@ impl Exec<'_> {
                         false,
                         None,
                         &following.place.env,
-                        c.since.as_ref(),
-                        c.forecast.as_ref(),
+                        &c,
                         FAILED,
+                        (&[], None),
                     )?;
                     return Ok(FAILED);
                 }
@@ -704,7 +731,12 @@ impl Exec<'_> {
         // Told before the place can be released, while the runner's records
         // in it stand.
         spans(s.seams().tests, run, &self.branch, &report);
-        self.summary(out, &report, command)?;
+        self.summary(out, &report, command, &finished.quarantined)?;
+        // The list could not be read, so each failure counted, and that is
+        // said with the run.
+        if let Some(why) = &finished.quarantine_unread {
+            say(out, json, &words::quarantine_unread(why))?;
+        }
         unkept(finished.unkept.map_or(Ok(()), |e| Err(anyhow::anyhow!(e))));
         let recorded = match finished.recorded {
             Recorded::Written(n) => {
@@ -749,9 +781,9 @@ impl Exec<'_> {
             recorded,
             Some(report.timed_out),
             &place.env,
-            c.since.as_ref(),
-            c.forecast.as_ref(),
+            c,
             code,
+            (&finished.quarantined, finished.quarantine_unread.as_deref()),
         )?;
         Ok(code)
     }
@@ -914,7 +946,13 @@ impl Exec<'_> {
         }
     }
 
-    fn summary(&self, out: &mut dyn Write, report: &RunReport, command: bool) -> Result<()> {
+    fn summary(
+        &self,
+        out: &mut dyn Write,
+        report: &RunReport,
+        command: bool,
+        quarantined: &[sluice_core::verdict::QuarantinedCheck],
+    ) -> Result<()> {
         let json = self.json;
         if report.timed_out {
             return say(out, json, "timed out");
@@ -957,6 +995,11 @@ impl Exec<'_> {
                 json,
                 &format!("not run: {}", report.missing.join(", ")),
             )?;
+        }
+        // Each check passed over its quarantined tests' failures, named
+        // with them, as the gate reads it.
+        for q in quarantined {
+            say(out, json, &words::quarantined_check(&q.task, &q.tests))?;
         }
         if passed(report) {
             let n = report.tasks.len();
@@ -1002,9 +1045,9 @@ impl Exec<'_> {
         recorded: bool,
         timed_out: Option<bool>,
         env: &std::collections::BTreeMap<String, String>,
-        since: Option<&Rev>,
-        forecast: Option<&serde_json::Value>,
+        c: &Carried,
         code: i32,
+        (quarantined, quarantine_unread): (&[sluice_core::verdict::QuarantinedCheck], Option<&str>),
     ) -> Result<()> {
         if !self.json {
             return Ok(());
@@ -1035,12 +1078,9 @@ impl Exec<'_> {
             .filter(|(k, _)| k.starts_with("SLUICE_PORT_"))
             .map(|(k, v)| (k.clone(), serde_json::Value::String(v.clone())))
             .collect();
-        writeln!(
-            out,
-            "{}",
-            crate::json::line(&serde_json::json!({
+        let mut doc = serde_json::json!({
                 "branch": self.branch,
-                "since": since.map(Rev::as_str),
+                "since": c.since.as_ref().map(Rev::as_str),
                 "tasks": tasks,
                 "dependencies": dependencies,
                 "failed_by": report.map(|r| r.failed_by.as_slice()).unwrap_or_default(),
@@ -1048,10 +1088,19 @@ impl Exec<'_> {
                 "not_run": report.map(|r| r.not_run.as_slice()).unwrap_or_default(),
                 "timed_out": timed_out.unwrap_or(false),
                 "ports": ports,
-                "forecast": forecast,
+                "forecast": c.forecast,
+                "copy": c.copy,
                 "exit": code,
-            }))
-        )?;
+        });
+        // Each check passed over its quarantined tests, and why the list
+        // could not be read, where there are.
+        if !quarantined.is_empty() {
+            doc["quarantined"] = serde_json::json!(quarantined);
+        }
+        if let Some(why) = quarantine_unread {
+            doc["quarantine_unread"] = serde_json::json!(why);
+        }
+        writeln!(out, "{}", crate::json::line(&doc))?;
         Ok(())
     }
 }
@@ -1061,17 +1110,18 @@ impl Exec<'_> {
 /// session's place itself
 /// (`a-candidates-place-is-released-at-its-verdict-and-a-sessions-place-never`).
 /// Where sluice holds a place for `dir`, the release command is the
-/// policy's, read from its branch's current revision; only when the branch
-/// cannot be read is it the one the last run carried, and the output says
-/// so. A release that fails leaves the place held with what failed
+/// policy's, read from its branch's current revision as this host last
+/// fetched it, with nothing fetched; only when the branch cannot be read is
+/// it the one the last run carried, and the output says so. A release that
+/// fails leaves the place held with what failed
 /// (`a-failed-release-holds-its-place-and-never-its-branch`); with
 /// `accept`, the place is freed with nothing run and the worktree left.
 ///
 /// Where sluice holds nothing for it, the worktree released is the top of
 /// the git worktree that holds `dir`, by the same path: the release
 /// command is the one the repository's default branch's policy names at
-/// its current revision, run with no ports, and nothing is kept for the
-/// worktree once it answers
+/// its current revision as this host last fetched it, run with no ports,
+/// and nothing is kept for the worktree once it answers
 /// (`a-worktrees-release-that-frees-nothing-writes-nothing-and-starts-no-host-process`),
 /// so `sluice release` runs it again when asked again. It says `nothing to
 /// release` only where that policy names no release command, or where `dir`
@@ -1314,6 +1364,80 @@ fn show(
         }
     }
     Ok(())
+}
+
+/// The age of this host's copy of the remote `branch` is on, by the route
+/// [`Pushers`] gives it, as an entry of the overview's `copies`; `None` for
+/// a branch in this host's own refs. A remote the host keeps no age of is
+/// one never fetched on this host.
+pub(crate) fn copy_of(
+    host: &dyn Host,
+    pushers: &dyn Pushers,
+    branch: &str,
+) -> Result<Option<CopyAge>> {
+    let Some(pusher) = pushers.pusher(branch)? else {
+        return Ok(None);
+    };
+    let copy = host
+        .copies()?
+        .into_iter()
+        .find(|c| c.remote == pusher.remote);
+    Ok(Some(copy.unwrap_or(CopyAge {
+        remote: pusher.remote,
+        ..CopyAge::default()
+    })))
+}
+
+/// The refusal of `branch` where a read of it, which fetched nothing, found
+/// no revision: for a branch on a remote, that this host's copy of the
+/// remote holds no such branch, with how old the copy is, since a read that
+/// did not fetch cannot tell that the remote lacks it; for one in this
+/// host's own refs, that there is none
+/// (`sluice-host-alone-fetches-and-only-when-an-act-asks@34b95f7bcec1`,
+/// item 2).
+pub(crate) fn not_held(host: &dyn Host, pushers: &dyn Pushers, branch: &str) -> Result<String> {
+    Ok(match copy_of(host, pushers, branch)? {
+        Some(copy) => format!(
+            "refused: this host's copy of {} holds no {branch}: {}",
+            copy.remote,
+            copy.words()
+        ),
+        None => format!("refused: no branch {branch}"),
+    })
+}
+
+/// The refusal of a run of `branch`'s checks on a host whose signer the
+/// branch trusts but may not claim its system: one form for a signer with
+/// `systems = []`, another for one whose `systems` lack this host's. A
+/// signer naming systems may claim a run on a host the policy names no
+/// system for, so the second form always has this host's system.
+fn uncounted_text(u: &Uncounted, branch: &str) -> String {
+    let signer = &u.signer;
+    match u.home.as_deref().filter(|_| !u.systems.is_empty()) {
+        None => format!(
+            "refused: this host signs as {signer}, which {branch}'s policy lets claim no \
+             system (systems = []), so {branch}'s gate would count none of its passes; a \
+             host where agents run their checks signs as a signer that names its system \
+             ([signing] signer)"
+        ),
+        Some(home) => format!(
+            "refused: this host signs as {signer}, which {branch}'s policy lets claim only \
+             {}, not {home}, the system this host is, so {branch}'s gate would count none of \
+             its passes; name {home} in [signers.{signer}] systems, or sign as a signer that \
+             names it ([signing] signer)",
+            u.systems.join(", ")
+        ),
+    }
+}
+
+/// The line that says `branch` was read at `revision` from this host's
+/// `copy`, and how old the copy is, in the overview's words.
+pub(crate) fn copy_line(branch: &str, revision: &Rev, copy: &CopyAge) -> String {
+    format!(
+        "read {branch} at {} from this host's copy: {}",
+        revision.short(),
+        copy.words()
+    )
 }
 
 /// What a run says it runs, first: a command, the replays it runs again,

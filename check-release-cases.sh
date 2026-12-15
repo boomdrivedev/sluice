@@ -108,6 +108,44 @@ expect "$named" "check-release.sh exits $status" [ "$status" -ne 0 ]
 expect "$named" "it names not fast: $out" \
   says "$out" "release: fast: is granted id-token: write, which only publish is"
 
+named="A landing job that reads Sluice-Tested"
+fresh
+edit .github/workflows/ci.yml '{
+  t = "/^Sluice-Result: /{s///p;q;}"
+  i = index($0, t)
+  if (i) $0 = substr($0, 1, i - 1) "s/^Sluice-Tested: //p" substr($0, i + length(t))
+  print
+}'
+check
+expect "$named" "check-release.sh exits $status" [ "$status" -ne 0 ]
+expect "$named" "it names not the landing beside the queue: $out" \
+  says "$out" "release: landing: gives '' for a landing beside the queue, which has no Sluice-Tested, not its Sluice-Result"
+
+named="A test job run for a landing too"
+fresh
+edit .github/workflows/ci.yml '
+  /^  [a-z][a-z0-9_-]*:$/ { job = $0 }
+  job == "  fast:" && /^    if: / { $0 = $0 " || always()" }
+  { print }
+'
+check
+expect "$named" "check-release.sh exits $status" [ "$status" -ne 0 ]
+expect "$named" "it names not fast and its ||: $out" \
+  says "$out" "release: fast: runs on a condition with ||, which can test a landing again"
+
+named="A publish of a landing through the queue alone"
+fresh
+edit .github/workflows/ci.yml '{
+  t = "needs.landing.outputs.result != "
+  i = index($0, t)
+  if (i) $0 = substr($0, 1, i - 1) "needs.landing.outputs.tested != " substr($0, i + length(t))
+  print
+}'
+check
+expect "$named" "check-release.sh exits $status" [ "$status" -ne 0 ]
+expect "$named" "it names not publish: $out" \
+  says "$out" "release: publish: runs on other than each push to main whose Sluice-Result the landing job gives"
+
 named="Two TIMBER tags that differ"
 fresh
 edit .github/workflows/ci.yml '{ sub(/TIMBER: github:boomdrivedev\/timber\/v[0-9.]*$/, "TIMBER: github:boomdrivedev/timber/v0.1.0"); print }'

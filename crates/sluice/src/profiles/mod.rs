@@ -79,6 +79,11 @@ pub struct Bound {
     /// (`sluices-outcomes-are-events-of-its-store`); a binding with no
     /// stores keeps none.
     pub deliveries: Box<dyn sluice_seams::Deliveries + Send + Sync>,
+    /// The repository's list of quarantined tests, in the store of the
+    /// drive that registers it, which a binding sluice host makes reads and
+    /// commits through; a binding with no stores reads none, and says so
+    /// (`a-flaky-test-is-quarantined-by-the-gate-and-keeps-running@5fbb3f7f0039`).
+    pub quarantine: Box<dyn sluice_seams::Quarantine + Send + Sync>,
 }
 
 /// The driver seam as an instance binds it: a pull request's place,
@@ -233,31 +238,20 @@ impl Bound {
             programs,
         } = parts;
         // The app the host names is sluice's identity on GitHub, and what
-        // reads and posts pull requests there, holding its tokens where
-        // `tokens` says. A host whose settings name no app and that a
-        // `host.toml` of its accounts folder attaches to a drive pushes as
-        // the cloud's app, whose tokens the cloud mints for it
-        // (`a-repositorys-forge-tokens-come-from-the-control-plane-of-its-account`);
-        // a host that names one pushes as that one, attached or not.
-        let attached = stores
-            .and_then(|s| s.accounts())
-            .filter(|a| github::cloud::Cloud::attaches(a));
-        let app = match (&instance.forge, attached) {
-            (Some(f), _) => Some(github::App::open(f, retry.clone(), programs.clone())?),
-            (None, Some(accounts)) => Some(github::App::open_cloud(
-                github::cloud::Cloud::new(accounts.clone()),
-                retry.clone(),
-            )?),
-            (None, None) => None,
-        }
-        .map(|app| Arc::new(app.holding(tokens.clone())));
+        // reads and posts pull requests there.
+        let app = forge_app(&instance, stores, &retry, tokens, programs)?;
         let app_for_pool = app.clone();
         let identity = app
             .clone()
             .map(|a| (a as Arc<dyn Identity>, program.clone()));
         let forge = app.map(|a| a as Arc<dyn github::Forge>);
+        // The user's own directory, or the tests' folder standing for it,
+        // holds back every read of a remote host that refused a fetch, for
+        // each of the user's sluice host processes.
+        let user = fetches::UserDir::named();
         let branch =
-            branches::Branches::open_as(dir, identity.clone(), retry.clone(), programs.clone())?;
+            branches::Branches::open_as(dir, identity.clone(), retry.clone(), programs.clone())?
+                .sharing(user.clone());
         let common = branch.common_dir()?;
         // The repository each metric names, read once.
         let repository = branch.local().repository_name()?;
@@ -286,6 +280,7 @@ impl Bound {
                     retry.clone(),
                     programs.clone(),
                 )
+                .sharing(user)
                 .over(branch.local().again()),
             ),
             &common,
@@ -310,6 +305,16 @@ impl Bound {
         let deliveries: Box<dyn sluice_seams::Deliveries + Send + Sync> = match stores {
             Some(stores) => Box::new(sluice_store::StoreDeliveries::new(stores.clone())),
             None => Box::new(sluice_seams::NoStores),
+        };
+        // The list's gate is the policy of the repository's default branch,
+        // its HEAD, read with no process.
+        let quarantine: Box<dyn sluice_seams::Quarantine + Send + Sync> = match stores {
+            Some(stores) => Box::new(sluice_store::StoreQuarantine::new(
+                stores.clone(),
+                &repository,
+                branch.default_branch()?,
+            )),
+            None => Box::new(sluice_seams::NoQuarantine),
         };
         let jobs = instance.jobs();
         let caches = instance.caches.clone();
@@ -404,6 +409,7 @@ impl Bound {
             host_process: Box::new(crate::host_process::Socketed::default()),
             repository,
             deliveries,
+            quarantine,
         })
     }
 
@@ -415,8 +421,46 @@ impl Bound {
             driver: &self.driver,
             state: &self.state,
             deliveries: &*self.deliveries,
+            // No reader of Rollway's approvals is bound yet: every process
+            // reads none, so a manual branch's submissions wait and
+            // `sluice status` says why (design.md D5).
+            approvals: &sluice_seams::NoApprovals,
+            quarantine: &*self.quarantine,
         }
     }
+}
+
+/// sluice's app on GitHub as the host's settings `instance` give it: its
+/// identity there, which a binding reaches each remote on GitHub as, and
+/// what reads and posts pull requests, holding its tokens where `tokens`
+/// says, each call under `retry`. A host whose settings name no app and
+/// that a `host.toml` of its accounts folder, which `stores` know, attaches
+/// to a drive pushes as the cloud's app, whose tokens the cloud mints for
+/// it
+/// (`a-repositorys-forge-tokens-come-from-the-control-plane-of-its-account`);
+/// a host that names one pushes as that one, attached or not. `None` where
+/// there is neither: each remote is reached with the host's own
+/// credentials. A binding of the queue and a refresh both reach the
+/// remotes as this one.
+pub fn forge_app(
+    instance: &Instance,
+    stores: Option<&Arc<Stores>>,
+    retry: &Arc<retry::Policy>,
+    tokens: &Tokens,
+    programs: &crate::programs::Programs,
+) -> Result<Option<Arc<github::App>>> {
+    let attached = stores
+        .and_then(|s| s.accounts())
+        .filter(|a| github::cloud::Cloud::attaches(a));
+    let app = match (&instance.forge, attached) {
+        (Some(f), _) => Some(github::App::open(f, retry.clone(), programs.clone())?),
+        (None, Some(accounts)) => Some(github::App::open_cloud(
+            github::cloud::Cloud::new(accounts.clone()),
+            retry.clone(),
+        )?),
+        (None, None) => None,
+    };
+    Ok(app.map(|app| Arc::new(app.holding(tokens.clone()))))
 }
 
 /// `sluice forge check [<branch>]`: whether sluice's identity on the forge
@@ -872,8 +916,8 @@ mod tests {
     /// The version of the sluice whose `forge check` reads a pool.
     const VERSION: &str = "9.8.7";
 
-    const POOL_POLICY: &str = "[tests]\nrunner = \"moon\"\n\n[branches.main]\nrequired = [\"#gate\"]\nremote = \"origin\"\n\
-         \n[branches.\"feature/*\"]\nrequired = [\"#gate\"]\nremote = \"origin\"\n\
+    const POOL_POLICY: &str = "[tests]\nrunner = \"moon\"\n\n[branches.main]\nrequire = [\"#gate\"]\nremote = \"origin\"\n\
+         \n[branches.\"feature/*\"]\nrequire = [\"#gate\"]\nremote = \"origin\"\n\
          \n[systems]\nlinux-x64 = { os = \"linux\", arch = \"x86_64\" }\n\
          \n[signers.forge]\ngithub = { workflow = \".github/workflows/sluice.yml\", ref = \"refs/heads/main\" }\n\
          \n[pools.forge]\ngithub = { workflow = \".github/workflows/sluice.yml\" }\nsigner = \"forge\"\n\
@@ -1050,6 +1094,52 @@ mod tests {
                 "{doc}"
             );
             assert!(api.requests().is_empty(), "{:?}", api.requests());
+        })
+    }
+
+    /// A binding with no stores, as every process but `sluice host` makes,
+    /// reads no list of quarantined tests, and says so; one sluice host
+    /// makes with its stores reads the repository's list, its gate on the
+    /// repository's HEAD.
+    #[test]
+    fn a_process_with_no_stores_reads_no_list() {
+        crate::in_kit(|kit, programs| {
+            let policy = "[tests]\nrunner = \"command\"\ncommand = \"true\"\n";
+            let repo = on_github(&kit, "no-stores-list", policy);
+            let bound = Bound::open_holding(
+                repo.path(),
+                PathBuf::from("/opt/sluice/bin/sluice"),
+                host(false),
+                skipping(),
+                &Tokens::default(),
+                None,
+                &programs,
+            )
+            .unwrap();
+            let said = bound.seams().quarantine.list().unwrap_err();
+            assert_eq!(said.to_string(), sluice_seams::NO_QUARANTINE);
+
+            let process = kit.state().join("no-stores-list-process");
+            std::fs::create_dir_all(&process).unwrap();
+            let stores = Arc::new(Stores::new(
+                &process,
+                kit.tasks(),
+                sluice_store::drive::SPOKEN,
+            ));
+            let bound = Bound::open_holding(
+                repo.path(),
+                PathBuf::from("/opt/sluice/bin/sluice"),
+                host(false),
+                skipping(),
+                &Tokens::default(),
+                Some(&stores),
+                &programs,
+            )
+            .unwrap();
+            let list = bound.seams().quarantine;
+            assert!(list.list().unwrap().is_empty());
+            assert_eq!(list.drive().unwrap(), "local");
+            assert_eq!(list.repository(), bound.repository);
         })
     }
 
