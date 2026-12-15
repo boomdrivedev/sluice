@@ -1,0 +1,29 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 54,
+  "branch": "bolt/sluice-is-released-by-timbers-publish",
+  "head": "e1bf719fd82786b216497fd6da8630c70e319018",
+  "from": {
+    "agent": "change/sluice-is-versioned-by-timbers-publish",
+    "worktree": "change/sluice-is-versioned-by-timbers-publish",
+    "path": "/Users/chuck/.local/share/flume/places/2db1db6f889b/change--sluice-is-versioned-by-timbers-publish",
+    "host": "deneb"
+  },
+  "submitted": "2026-12-12T23:38:04Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 1,
+  "state": "landed",
+  "tested": {
+    "combination": "ddaba1e414b3087c149578495042f5f80673ceb0",
+    "on": "dcf902d419e3d176d3de1a5c5addb283ef65a7e1",
+    "submissions": [
+      54
+    ]
+  },
+  "result": "passed",
+  "landed_as": "dba55f40ef539321b548f3b8853b0e74f6ae250a",
+  "drive": "32eaa027-ca86-8bc8-aaa8-f77481c0a7c1",
+  "under_test_ms": 28000,
+  "span": "00-37400c594d91e29e7df8a6839dbca8a9-0e72ac2801374935-01"
+}

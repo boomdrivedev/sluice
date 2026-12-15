@@ -1,0 +1,74 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 69,
+  "branch": "bolt/sluice-is-released-by-timbers-publish",
+  "head": "1dcfd811ac2bf782868a3b680bd2f59b28313650",
+  "from": {
+    "agent": "chore/sluice-main-reaches-its-newest-release-tag",
+    "worktree": "chore/sluice-main-reaches-its-newest-release-tag",
+    "path": "/Users/chuck/.local/share/flume/places/2db1db6f889b/chore--sluice-main-reaches-its-newest-release-tag",
+    "host": "deneb"
+  },
+  "submitted": "2026-12-14T01:22:03Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 2,
+  "state": "withdrawn",
+  "tested": {
+    "combination": "d68e3c1965788f753212983105853c0773d7cf21",
+    "on": "dba55f40ef539321b548f3b8853b0e74f6ae250a",
+    "submissions": [
+      69
+    ]
+  },
+  "result": "failed",
+  "failed": [
+    {
+      "task": "#check-static",
+      "unsigned_pass": "cli:count: its signed result on this combination is a replay that no pass a signer it trusts signed for its key proves; models:typecheck: its signed result on this combination is a replay that no pass a signer it trusts signed for its key proves; nix:lint: its signed result on this combination is a replay that no pass a signer it trusts signed for its key proves; nix:typecheck: its signed result on this combination is a replay that no pass a signer it trusts signed for its key proves; plugin-board:typecheck: its signed result on this combination is a replay that no pass a signer it trusts signed for its key proves; root:format: its signed result on this combination is a replay that no pass a signer it trusts signed for its key proves; root:licenses: its signed result on this combination is a replay that no pass a signer it trusts signed for its key proves; root:lint: its signed result on this combination is a replay that no pass a signer it trusts signed for its key proves"
+    },
+    {
+      "task": "cli:count",
+      "unsigned_pass": "its signed result on this combination is a replay that no pass a signer it trusts signed for its key proves"
+    },
+    {
+      "task": "models:typecheck",
+      "unsigned_pass": "its signed result on this combination is a replay that no pass a signer it trusts signed for its key proves"
+    },
+    {
+      "task": "nix:lint",
+      "unsigned_pass": "its signed result on this combination is a replay that no pass a signer it trusts signed for its key proves"
+    },
+    {
+      "task": "nix:typecheck",
+      "unsigned_pass": "its signed result on this combination is a replay that no pass a signer it trusts signed for its key proves"
+    },
+    {
+      "task": "plugin-board:typecheck",
+      "unsigned_pass": "its signed result on this combination is a replay that no pass a signer it trusts signed for its key proves"
+    },
+    {
+      "task": "root:format",
+      "unsigned_pass": "its signed result on this combination is a replay that no pass a signer it trusts signed for its key proves"
+    },
+    {
+      "task": "root:licenses",
+      "unsigned_pass": "its signed result on this combination is a replay that no pass a signer it trusts signed for its key proves"
+    },
+    {
+      "task": "root:lint",
+      "unsigned_pass": "its signed result on this combination is a replay that no pass a signer it trusts signed for its key proves"
+    }
+  ],
+  "withdrawn": {
+    "by": "resubmission",
+    "at": "2026-12-15T20:02:47Z"
+  },
+  "drive": "32eaa027-ca86-8bc8-aaa8-f77481c0a7c1",
+  "under_test_ms": 24000,
+  "span": "00-d9568ff496ab1eefd69b2dc1395f3a2b-3f9073d95c2af6c4-01",
+  "sent_back": {
+    "name": "blamed",
+    "at": "2026-12-14T01:22:31Z"
+  }
+}

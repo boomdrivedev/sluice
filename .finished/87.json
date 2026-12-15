@@ -1,0 +1,29 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 87,
+  "branch": "bolt/sluice-is-released-by-timbers-publish",
+  "head": "1dcfd811ac2bf782868a3b680bd2f59b28313650",
+  "from": {
+    "agent": "chore/sluice-main-reaches-its-newest-release-tag",
+    "worktree": "chore/sluice-main-reaches-its-newest-release-tag",
+    "path": "/Users/chuck/.local/share/flume/places/2db1db6f889b/chore--sluice-main-reaches-its-newest-release-tag",
+    "host": "deneb"
+  },
+  "submitted": "2026-12-15T20:02:47Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 3,
+  "state": "landed",
+  "tested": {
+    "combination": "d68e3c1965788f753212983105853c0773d7cf21",
+    "on": "dba55f40ef539321b548f3b8853b0e74f6ae250a",
+    "submissions": [
+      87
+    ]
+  },
+  "result": "passed",
+  "landed_as": "964dcb94b04aba7d87e61f9e816fa0bbebd61fb9",
+  "drive": "32eaa027-ca86-8bc8-aaa8-f77481c0a7c1",
+  "under_test_ms": 250000,
+  "span": "00-c3b2ae86ed234125a1399b4b8f57c6c4-1ce4d502ec755c59-01"
+}

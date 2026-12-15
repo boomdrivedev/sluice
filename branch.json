@@ -1,0 +1,23 @@
+{
+  "schema": "sluice/branch@1",
+  "branch": "bolt/sluice-is-released-by-timbers-publish",
+  "log": "sluice/log@1",
+  "base": "a2d97a44552c4084b88a79a87bb29a80739fc728",
+  "verified": true,
+  "covered_by": {
+    "at": "a2d97a44552c4084b88a79a87bb29a80739fc728",
+    "result": "passed",
+    "ran": 0,
+    "replayed": 10
+  },
+  "window": 4,
+  "next_place": 11,
+  "next_candidate": 10,
+  "candidates": [],
+  "landing": null,
+  "release": [],
+  "outbox": [],
+  "lead": "deneb",
+  "landed": "a2d97a44552c4084b88a79a87bb29a80739fc728",
+  "kept": "2026-12-15T20:35:25Z"
+}
