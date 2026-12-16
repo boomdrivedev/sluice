@@ -1488,6 +1488,73 @@ impl Running {
     }
 }
 
+/// Cores and memory: what a run counts against a host's allocation, and
+/// the allocation itself, the cores and memory the gate may use on the
+/// host (`a-hosts-room-is-the-gates-allocation-less-the-costs-it-holds@ac139e14d944`).
+/// Memory is in bytes, and none where a check declares none.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Cost {
+    pub cores: usize,
+    #[serde(default)]
+    pub memory: u64,
+}
+
+impl Cost {
+    /// Whether this cost fits in `room`, in cores and in memory.
+    pub fn fits(&self, room: &Cost) -> bool {
+        self.cores <= room.cores && self.memory <= room.memory
+    }
+
+    /// This cost and `other` together.
+    pub fn plus(&self, other: &Cost) -> Cost {
+        Cost {
+            cores: self.cores.saturating_add(other.cores),
+            memory: self.memory.saturating_add(other.memory),
+        }
+    }
+
+    /// What is left of this once `other` is taken, none below nothing.
+    pub fn less(&self, other: &Cost) -> Cost {
+        Cost {
+            cores: self.cores.saturating_sub(other.cores),
+            memory: self.memory.saturating_sub(other.memory),
+        }
+    }
+}
+
+/// The part of a run's cost its policy declares, worked out from its
+/// checks as the run holds them: the largest cores and the largest memory
+/// the policy's `[costs]` give them, and whether a check of the run takes
+/// no declared cost, and so the even share of whichever host holds it. A
+/// host resolves it to a [`Cost`] on its own allocation
+/// (`each-run-gets-the-cores-of-its-cost@8dc90c05b3bb`). Its default, a
+/// run that declares nothing, takes the even share.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct DeclaredCost {
+    /// The largest cores a check of the run declares; 0 where none does.
+    pub cores: usize,
+    /// The largest memory a check of the run declares, in bytes.
+    #[serde(default)]
+    pub memory: u64,
+    /// Whether a check of the run declares no cost.
+    pub undeclared: bool,
+}
+
+impl DeclaredCost {
+    /// A run none of whose checks declares a cost: the even share.
+    pub const EVEN_SHARE: DeclaredCost = DeclaredCost {
+        cores: 0,
+        memory: 0,
+        undeclared: true,
+    };
+}
+
+impl Default for DeclaredCost {
+    fn default() -> DeclaredCost {
+        DeclaredCost::EVEN_SHARE
+    }
+}
+
 /// What a part of the host's bound is held for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]

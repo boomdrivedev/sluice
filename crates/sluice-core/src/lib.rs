@@ -8,6 +8,7 @@
 
 pub mod approvals;
 pub mod branches;
+pub mod costs;
 pub mod deliveries;
 pub mod equip;
 pub mod home;

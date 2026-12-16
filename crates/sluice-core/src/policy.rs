@@ -6,7 +6,8 @@
 //! profiles that bind the check and place seams and their settings, which
 //! the core passes on (`each-seam-is-bound-by-naming-one-profile`). It
 //! reads the `[branches]` tables, the gate of each branch, and
-//! `[executor]`, the limits a run is held to. Two readers read only which
+//! `[executor]`, the limits a run is held to, and `[costs]`, what each
+//! check costs a host (`crate::costs`). Two readers read only which
 //! branches are guarded and where their records are,
 //! [`Policy::guarding`]: branch protection, and the routing that decides
 //! which remote a branch is on, so a revision refused elsewhere in its
@@ -20,7 +21,7 @@ use std::time::Duration;
 use anyhow::{anyhow, bail, Context, Result};
 use base64::Engine as _;
 use serde::Deserialize;
-use sluice_seams::{Limits, Network, Setting, Settings};
+use sluice_seams::{Cost, Limits, Network, Setting, Settings};
 
 /// Where the policy lives in a branch's tree.
 pub const POLICY_PATH: &str = ".config/sluice.toml";
@@ -58,6 +59,10 @@ pub struct Policy {
     /// whether its gate reads the list; `None` where the table is absent
     /// (`a-flaky-test-is-quarantined-by-the-gate-and-keeps-running@5fbb3f7f0039`).
     pub quarantine: Option<QuarantineGate>,
+    /// `[costs]`: what each check costs a host, in cores and memory, by a
+    /// key that names a task, a pattern of tasks or a `#tag`, each read by
+    /// [`names`] (`a-hosts-room-is-the-gates-allocation-less-the-costs-it-holds@ac139e14d944`).
+    pub costs: BTreeMap<String, Cost>,
     /// What the policy says that sluice reads differently than it is
     /// written, for `sluice status` to show.
     pub warnings: Vec<String>,
@@ -461,6 +466,10 @@ struct FileForm {
     /// Read by hand, so a key or value it does not take is refused naming
     /// it in `[quarantine]`.
     quarantine: Option<BTreeMap<String, toml::Value>>,
+    /// Read by hand, so a cost it does not take is refused naming
+    /// `[costs]` and the check.
+    #[serde(default)]
+    costs: BTreeMap<String, toml::Value>,
 }
 
 /// What [`Policy::guarding`] reads, every other table passed over.
@@ -935,6 +944,7 @@ impl Policy {
         for (_, rules) in &mut branches {
             rules.quarantine = quarantine.is_some();
         }
+        let costs = costs(form.costs)?;
         Ok(Policy {
             tests,
             checkout,
@@ -946,6 +956,7 @@ impl Policy {
             signers,
             pools,
             quarantine,
+            costs,
             warnings,
         })
     }
@@ -1013,6 +1024,7 @@ impl Policy {
             signers,
             pools: Vec::new(),
             quarantine: None,
+            costs: BTreeMap::new(),
             warnings: Vec::new(),
         })
     }
@@ -1341,6 +1353,55 @@ fn line_at(text: &str, at: usize) -> usize {
     text[..at.min(text.len())].matches('\n').count() + 1
 }
 
+/// `[costs]` as written: each key a check, a task, a pattern of tasks or a
+/// `#tag`, and each value its `cores`, a whole number of at least 1, and
+/// optionally its `memory`, a size. A cost with no `cores`, cores below 1,
+/// a size that does not read or a key it does not know is refused, naming
+/// `[costs]` and the check.
+fn costs(table: BTreeMap<String, toml::Value>) -> Result<BTreeMap<String, Cost>> {
+    let mut costs = BTreeMap::new();
+    for (check, value) in table {
+        let at = format!("[costs] {check:?}");
+        if check.trim().is_empty() {
+            bail!("[costs] has a key that names no check; name a task, a pattern or a #tag");
+        }
+        let toml::Value::Table(mut cost) = value else {
+            bail!(
+                "{at} must be a table such as {{ cores = 2, memory = \"4G\" }}, not {}",
+                value.type_str()
+            );
+        };
+        let cores = match cost.remove("cores") {
+            None => bail!(
+                "{at} gives no cores: a cost gives cores, a whole number of at least 1, and may \
+                 give memory"
+            ),
+            Some(toml::Value::Integer(n)) if n >= 1 => n as usize,
+            Some(v) => bail!("[costs] cores for {check} must be at least 1, not {v}"),
+        };
+        let memory = match cost.remove("memory") {
+            None => 0,
+            Some(toml::Value::String(m)) => {
+                parse_size(&m).with_context(|| format!("[costs] memory for {check}"))?
+            }
+            Some(v) => bail!("[costs] memory for {check} is {v}, not a size such as \"12G\""),
+        };
+        if let Some(key) = cost.keys().next() {
+            bail!("{at} takes no {key}; a cost gives cores and memory");
+        }
+        costs.insert(check, Cost { cores, memory });
+    }
+    Ok(costs)
+}
+
+/// Whether the key `key`, of `[costs]` or of any table that names checks
+/// by task, pattern or tag, names the check `check` as a run holds it: the
+/// same task or tag, or a pattern that matches it. The one matcher of a
+/// key to a check.
+pub fn names(key: &str, check: &str) -> bool {
+    key == check || (key.contains('*') && glob(key, check))
+}
+
 /// `"512M"`, `"8G"`: bytes, in powers of 1024.
 pub fn parse_size(text: &str) -> Result<u64> {
     let t = text.trim();
@@ -1466,6 +1527,65 @@ hold = "5m"
             };
             assert!(refused.contains(key), "{key}: {refused}");
         }
+    }
+
+    /// `[costs]` reads each check's cores and memory, and refuses a cost
+    /// with no cores, cores below 1, a size that does not read and a key
+    /// it does not know, naming `[costs]` and the check; a key names a
+    /// check by the same name or by a pattern that matches it.
+    #[test]
+    fn reads_and_refuses_the_costs_table() {
+        let p = Policy::parse(
+            "[branches.main]\n\n[costs]\n\"#check-static\" = { cores = 1 }\n\
+             \"cli:dist-*\" = { cores = 8, memory = \"12G\" }\n",
+        )
+        .unwrap();
+        assert_eq!(
+            p.costs.get("#check-static"),
+            Some(&Cost {
+                cores: 1,
+                memory: 0
+            })
+        );
+        assert_eq!(
+            p.costs.get("cli:dist-*"),
+            Some(&Cost {
+                cores: 8,
+                memory: 12 << 30
+            })
+        );
+        assert!(Policy::parse("[branches.main]\n").unwrap().costs.is_empty());
+        let refused = |costs: &str| {
+            let text = format!("[branches.main]\n\n[costs]\n{costs}\n");
+            match Policy::parse(&text) {
+                Ok(_) => panic!("{costs} was read"),
+                Err(e) => format!("{e:#}"),
+            }
+        };
+        let none = refused("\"cli:build\" = { memory = \"4G\" }");
+        for w in ["[costs]", "cli:build", "cores"] {
+            assert!(none.contains(w), "{none}");
+        }
+        assert_eq!(
+            refused("\"cli:build\" = { cores = 0 }"),
+            "[costs] cores for cli:build must be at least 1, not 0"
+        );
+        let size = refused("\"cli:build\" = { cores = 2, memory = \"lots\" }");
+        assert!(
+            size.contains("[costs] memory for cli:build") && size.contains("not a size"),
+            "{size}"
+        );
+        assert_eq!(
+            refused("\"cli:build\" = { cores = 2, disk = \"4G\" }"),
+            "[costs] \"cli:build\" takes no disk; a cost gives cores and memory"
+        );
+        let shape = refused("\"cli:build\" = 2");
+        assert!(shape.contains("[costs] \"cli:build\""), "{shape}");
+        assert!(names("cli:dist-*", "cli:dist-aarch64-linux"));
+        assert!(names("#check-static", "#check-static"));
+        assert!(names("cli:build", "cli:build"));
+        assert!(!names("cli:dist-*", "#check-static"));
+        assert!(!names("cli:build", "cli:build-docs"));
     }
 
     /// `sluice-takes-each-landing-into-each-branch-that-follows-its-base@19c074ecf19a`:
