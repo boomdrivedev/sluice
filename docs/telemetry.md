@@ -122,8 +122,11 @@ statement's clauses 151, 153 and 154).
   | `sluice.submission.waited` | histogram, seconds, declared in `s` | a submission's time waiting with no combination of it under test, by `sluice.outcome` |
   | `sluice.submission.tested` | histogram, seconds, declared in `s` | a submission's time under test, combinations that overlap counted once, by `sluice.outcome` |
   | `sluice.host.running` | gauge | the host's checks running for the branch, sent by sluice's host process every three seconds, and 0 once after its last run |
-  | `sluice.host.bound` | gauge | the host's bound, the same on each branch's row: read `sluice.host.running` summed over branches against its greatest |
-  | `sluice.run.waited_for_room` | histogram, seconds, declared in `s` | how long a run waited for room under the host's bound, from its ask first refused to its hold |
+  | `sluice.host.cores.held` | gauge | the cores the branch's checks running on the host hold, each at its cost, sent with `sluice.host.running`, and 0 once after its last run |
+  | `sluice.host.memory.held` | gauge, bytes, declared in `By` | the memory the branch's checks running on the host hold, sent as `sluice.host.cores.held` is |
+  | `sluice.host.cores.allocation` | gauge | the cores of the gate's allocation, the same on each branch's row: read `sluice.host.cores.held` summed over branches against it |
+  | `sluice.host.memory.allocation` | gauge, bytes, declared in `By` | the memory of the gate's allocation, the same on each branch's row: read `sluice.host.memory.held` summed over branches against it |
+  | `sluice.run.waited_for_room` | histogram, seconds, declared in `s` | how long a run waited for room in the host's allocation, from its ask first refused to its hold |
 
 - **Logs**: one record for each failed task, sent by the round that
   reads its verdict, under that round's `sluice.verdict` span, with

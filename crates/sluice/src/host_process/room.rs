@@ -56,8 +56,8 @@ use serde::{Deserialize, Serialize};
 use sluice_core::costs::{self, Cost, DeclaredCost};
 use sluice_seams::{Part, RunKind, Running};
 
-pub use crate::host_count::Holds;
 use crate::host_count::{self, Admission, HostCount};
+pub use crate::host_count::{BranchRuns, Holds};
 
 /// How long a combination's wait counts after its round last asked for
 /// room: ten of a pass's ticks.
@@ -406,20 +406,22 @@ impl Room {
         }
     }
 
-    /// The runs the room counts against the bound, by repository and
-    /// branch: the registry's live entries, or the room's own count, and
-    /// the parts it holds. An ask or an entry naming no branch counts
-    /// toward the bound and in no branch's row.
-    pub fn running_by_branch(&self) -> Result<BTreeMap<(PathBuf, String), usize>> {
+    /// The runs the room counts against its allocation, by repository and
+    /// branch, and the cores and memory they hold: the registry's live
+    /// entries, an entry that records no cost at the even share, or the
+    /// room's own count, and the parts it holds. An ask or an entry naming
+    /// no branch counts against the allocation and in no branch's row.
+    pub fn running_by_branch(&self) -> Result<BTreeMap<(PathBuf, String), BranchRuns>> {
         let mut out = match &self.count {
             // The registry holds the room's own parts among its entries.
-            Count::Registry(r) => return r.by_branch(),
+            Count::Registry(r) => return r.by_branch(self.share()),
             Count::Own(going) => {
-                let mut out = BTreeMap::new();
+                let mut out = BTreeMap::<_, BranchRuns>::new();
                 for g in going.values() {
                     if let Some(branch) = &g.branch {
-                        *out.entry((g.repository.clone(), branch.clone()))
-                            .or_default() += 1;
+                        out.entry((g.repository.clone(), branch.clone()))
+                            .or_default()
+                            .add(g.cost);
                     }
                 }
                 out
@@ -427,8 +429,9 @@ impl Room {
         };
         for h in self.held.values() {
             if let Some(branch) = &h.branch {
-                *out.entry((h.repository.clone(), branch.clone()))
-                    .or_default() += 1;
+                out.entry((h.repository.clone(), branch.clone()))
+                    .or_default()
+                    .add(h.cost);
             }
         }
         Ok(out)
@@ -1506,31 +1509,48 @@ mod tests {
             .is_some());
     }
 
-    /// A room over the host's registry holds two parts for `main` and one
-    /// for `bolt/x` of one repository, beside one held for no branch; each
-    /// branch counts its own, and all four count against the bound.
+    /// telemetry's "Runs are counted by branch": a room over the host's
+    /// registry holds two parts for `main` and one for `bolt/x` of one
+    /// repository, each at four cores and 2 GiB, beside an entry held for
+    /// no branch; each branch counts its own runs and the cores and memory
+    /// they hold, and all four count against the allocation. A room that
+    /// keeps its own count gives the same.
     #[test]
     fn the_host_s_running_checks_are_counted_by_branch() {
-        crate::in_kit(|kit, _| {
-            let dir = kit.state().join("room-by-branch");
-            let registry = HostCount::new(dir.join("running"));
+        fn by_branch(room: &mut Room) -> BTreeMap<(PathBuf, String), BranchRuns> {
             let now = Instant::now();
-            let mut room = Room::over(registry, runs(4), 4, 0);
             for branch in [None, Some("main"), Some("main"), Some("bolt/x")] {
-                match room.ask(&queue(), &repo(), branch, &EVEN, now).unwrap() {
+                match room
+                    .ask(&queue(), &repo(), branch, &costing(4, 2), now)
+                    .unwrap()
+                {
                     Asked::Held(_) => {}
                     Asked::Refused(why) => panic!("{branch:?} refused: {why:?}"),
                 }
             }
-            assert_eq!(
-                room.running_by_branch().unwrap(),
-                BTreeMap::from([
-                    ((repo(), "bolt/x".to_string()), 1),
-                    ((repo(), "main".to_string()), 2),
-                ])
-            );
             assert_eq!(room.running().unwrap().total(), 4);
-        })
+            room.running_by_branch().unwrap()
+        }
+        fn counted() -> BTreeMap<(PathBuf, String), BranchRuns> {
+            let runs_of = |runs: usize| BranchRuns {
+                runs,
+                holds: Cost {
+                    cores: 4 * runs,
+                    memory: (2 * runs as u64) << 30,
+                },
+            };
+            BTreeMap::from([
+                ((repo(), "bolt/x".to_string()), runs_of(1)),
+                ((repo(), "main".to_string()), runs_of(2)),
+            ])
+        }
+        crate::in_kit(|kit, _| {
+            let dir = kit.state().join("room-by-branch");
+            let registry = HostCount::new(dir.join("running"));
+            let mut room = Room::over(registry, runs(4), 4, 0);
+            assert_eq!(by_branch(&mut room), counted());
+        });
+        assert_eq!(by_branch(&mut Room::new(runs(4), 4, 0)), counted());
     }
 
     /// A combination of `main` refused at 0 s and held at 20 s waited 20 s,
