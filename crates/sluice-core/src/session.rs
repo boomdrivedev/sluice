@@ -48,6 +48,21 @@ pub enum SessionWork {
     Again(Vec<String>),
 }
 
+impl SessionPlan {
+    /// What a session run of `work` declares of its cost, as its checks are
+    /// costed in the policy at the branch's revision: the gate's checks, or
+    /// the checks run again, as the run holds them; a command one check
+    /// with no declared cost, which takes the host's even share
+    /// (`each-run-gets-the-cores-of-its-cost@8dc90c05b3bb`).
+    pub fn cost_of(&self, work: &SessionWork) -> sluice_seams::DeclaredCost {
+        match work {
+            SessionWork::Checks { .. } => self.rules.cost_of(&self.rules.require),
+            SessionWork::Again(checks) => self.rules.cost_of(checks),
+            SessionWork::Command(_) => sluice_seams::DeclaredCost::EVEN_SHARE,
+        }
+    }
+}
+
 impl SessionWork {
     /// The checks the worktree `session` holds affect since `since`, its
     /// head's merge base with the branch ([`Sluice::session_since`]).
@@ -1103,6 +1118,70 @@ mod tests {
         assert_eq!(freed.len(), 1);
         assert!(freed[0].freed, "{freed:?}");
         assert!(f.checkout.session_places().unwrap().is_empty());
+    }
+
+    /// `each-run-gets-the-cores-of-its-cost@8dc90c05b3bb`: an agent's
+    /// `sluice exec main` of its worktree's checks costs what the policy at
+    /// the branch's revision gives the checks its run holds, one core of
+    /// `#check-static`; held on twelve cores, its part holds one core and
+    /// no memory. A command after `--` is one check with no cost, and
+    /// checks run again cost theirs.
+    #[test]
+    fn a_sessions_run_costs_its_checks() {
+        let f = Fakes::new();
+        let policy = "[tests]\nrunner = \"fake\"\n\n[branches.main]\n\
+                      require = [\"#check-static\"]\n\n[costs]\n\
+                      \"#check-static\" = { cores = 1 }\n\
+                      \"cli:build\" = { cores = 8, memory = \"12G\" }\n";
+        let base = f
+            .world
+            .init("main", &[(POLICY_PATH, policy), ("a/lib", "1")]);
+        f.world.task("a:test", "a/");
+        let head = f.world.work(&base, &[("a/lib", Some("2"))]);
+        f.world.session("/w/a", "agent-a", &head);
+        f.world.host_allocation(12, 48 << 30, 3);
+        let s = Sluice::new(
+            Seams {
+                checkout: &f.checkout,
+                tests: &f.tests,
+                branch: &f.branch,
+                driver: &f.driver,
+                state: &f.state,
+                deliveries: &f.deliveries,
+                approvals: &f.approvals,
+                quarantine: &sluice_seams::NoQuarantine,
+            },
+            &Noon,
+        );
+        let plan = s.session_plan("main").unwrap().unwrap();
+        let session = s.seams.driver.session("/w/a").unwrap();
+        let work = s.session_work(&plan, &session, None).unwrap();
+        let one = sluice_seams::DeclaredCost {
+            cores: 1,
+            memory: 0,
+            undeclared: false,
+        };
+        assert_eq!(plan.cost_of(&work), one);
+        let part = s
+            .seams
+            .tests
+            .hold(sluice_seams::RunKind::Session, "main", &plan.cost_of(&work))
+            .unwrap()
+            .expect("room");
+        assert_eq!(
+            part.cost(),
+            sluice_seams::Cost {
+                cores: 1,
+                memory: 0
+            }
+        );
+        let command = s.session_work(&plan, &session, Some("make test")).unwrap();
+        assert_eq!(
+            plan.cost_of(&command),
+            sluice_seams::DeclaredCost::EVEN_SHARE
+        );
+        let again = super::SessionWork::Again(vec!["cli:build".into()]);
+        assert_eq!(plan.cost_of(&again).cores, 8);
     }
 
     /// A session run of the checks in the worktree `worktree`, started and

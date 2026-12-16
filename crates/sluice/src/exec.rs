@@ -819,7 +819,7 @@ impl Exec<'_> {
                     kind: sluice_seams::RunKind::Session,
                     place: worktree.to_string(),
                     branch: self.branch.clone(),
-                    cost: sluice_seams::DeclaredCost::EVEN_SHARE,
+                    cost: plan.cost_of(work),
                 },
             )?;
             let part = loop {
