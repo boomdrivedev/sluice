@@ -244,6 +244,13 @@ A check SHALL never be listed as a submission or worded as testing.
 - **WHEN** the same room has one combination waiting for room
 - **THEN** the host line ends `· waiting: 1 combination`
 
+#### Scenario: Memory not declared
+
+- **WHEN** `room` counts two agents' checks holding two of twelve cores
+  and no memory, of an allocation of 48 GiB
+- **THEN** the host line reads `host: 2 of 12 cores held, memory not
+  declared · 2 agents`
+
 ### Requirement: The branches keep the overview's order
 
 The popup and the tab bar SHALL list a repository's branches in the order
