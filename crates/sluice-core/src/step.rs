@@ -8856,7 +8856,8 @@ mod tests {
 
     mod takes {
         use super::*;
-        use crate::takes::is_take_of;
+        use crate::takes::{is_take_of, OpenTake};
+        use crate::{GroupRequest, SubmitRefusal};
 
         /// `main` and every bolt gated by `#gate`, which one check carries.
         const BOLTS: &str = "[branches.main]\nrequire = [\"#gate\"]\nparallel = 4\n\n\
@@ -8987,18 +8988,27 @@ mod tests {
             assert!(s.read_line("main").unwrap().doc.owed_takes.is_empty());
         }
 
-        /// `branch` submitted to `main` by name: its number.
-        fn submit_by_name(s: &Sluice<'_>, branch: &str) -> u64 {
+        /// `head` submitted to `to` by name: its number, or the refusal.
+        fn by_name(
+            s: &Sluice<'_>,
+            head: &str,
+            to: &str,
+        ) -> std::result::Result<u64, SubmitRefusal> {
             let req = SubmitRequest {
-                head: SubmitHead::Branch(branch.into()),
-                branch: "main".into(),
+                head: SubmitHead::Branch(head.into()),
+                branch: to.into(),
                 after: Vec::new(),
                 priority: 0,
                 subject: None,
                 trace: None,
                 drive: None,
             };
-            s.submit(&req).unwrap().unwrap().id
+            s.submit(&req).unwrap().map(|a| a.id)
+        }
+
+        /// `branch` submitted to `main` by name: its number.
+        fn submit_by_name(s: &Sluice<'_>, branch: &str) -> u64 {
+            by_name(s, branch, "main").unwrap()
         }
 
         /// `sluice-takes-each-landing-into-each-branch-that-follows-its-base@19c074ecf19a`:
@@ -9032,13 +9042,19 @@ mod tests {
         /// landed on `main` after it: the fakes, a sluice on the world's
         /// clock, and the take's number on `bolt/x`.
         fn taken(policy: &str) -> (&'static Fakes, Sluice<'static>, u64) {
+            taken_writing(policy, "x")
+        }
+
+        /// [`taken`], `bolt/x`'s own landing writing `path`: where it is
+        /// `b`, which `main`'s landing writes too, the take conflicts.
+        fn taken_writing(policy: &str, path: &str) -> (&'static Fakes, Sluice<'static>, u64) {
             let (f, main) = world(policy);
             let f: &'static Fakes = Box::leak(Box::new(f));
             f.world.on_remote("main");
             let s = world_sluice(f);
             assert_eq!(s.make_branch("bolt/x", "main").unwrap(), Ok(main));
             f.world.on_remote("bolt/x");
-            let id = submit_on(f, &s, "bolt/x", "x");
+            let id = submit_on(f, &s, "bolt/x", path);
             land(&s, "bolt/x", id);
             let id = submit_on(f, &s, "main", "b");
             land(&s, "main", id);
@@ -9354,6 +9370,253 @@ mod tests {
                 f.world.started().contains(&formed.revision),
                 "not started with room"
             );
+        }
+
+        // -- a-branchs-submission-to-its-base-and-a-take-into-it-never-run-at-once --
+
+        /// Whether `main`'s records hold a submission whose work is `bolt/x`.
+        fn bolt_submitted(s: &Sluice<'_>) -> bool {
+            s.read_line("main")
+                .unwrap()
+                .subs
+                .values()
+                .any(|t| t.from.worktree == "bolt/x")
+        }
+
+        /// The refusal of `bolt/x`'s own submission to `main` while its take
+        /// `id` of `main` is in `state`.
+        fn take_open(id: u64, state: State) -> SubmitRefusal {
+            SubmitRefusal::TakeOpen {
+                branch: "bolt/x".into(),
+                base: "main".into(),
+                takes: vec![OpenTake { id, state }],
+            }
+        }
+
+        /// A worktree on `branch`, holding work on it that writes `path`.
+        fn worktree_on(f: &Fakes, branch: &str, path: &str) {
+            let head = f.world.work(&f.world.tip(branch), &[(path, Some(branch))]);
+            f.world.session(branch, "agent", &head);
+        }
+
+        /// `a-branchs-submission-to-its-base-and-a-take-into-it-never-run-at-once@1b6be39ada65`:
+        /// while `bolt/x`'s take of `main` is queued, a submit of `bolt/x`
+        /// by name to `main` is refused, naming the take, and `main`'s
+        /// records are not written.
+        #[test]
+        fn a_branch_is_refused_at_its_base_while_its_take_is_queued() {
+            let (_, s, take) = taken(BOLTS);
+            let version = s.read_line("main").unwrap().version;
+            assert_eq!(
+                by_name(&s, "bolt/x", "main"),
+                Err(take_open(take, State::Queued))
+            );
+            assert_eq!(s.read_line("main").unwrap().version, version);
+            assert!(!bolt_submitted(&s));
+        }
+
+        /// `a-branchs-submission-to-its-base-and-a-take-into-it-never-run-at-once@1b6be39ada65`:
+        /// while `bolt/x`'s take of `main` is under test, a submit to
+        /// `main` from a worktree on `bolt/x` is refused, naming the take as
+        /// `testing`.
+        #[test]
+        fn a_worktree_on_a_branch_is_refused_at_its_base_while_its_take_is_under_test() {
+            let (f, s, take) = taken(BOLTS);
+            f.world.hold_runs(true);
+            s.round("bolt/x").unwrap();
+            assert_eq!(
+                s.state_on("bolt/x", take).unwrap().unwrap().state,
+                State::Testing
+            );
+            worktree_on(f, "bolt/x", "w");
+            let req = SubmitRequest {
+                head: SubmitHead::Worktree("bolt/x".into()),
+                branch: "main".into(),
+                after: Vec::new(),
+                priority: 0,
+                subject: None,
+                trace: None,
+                drive: None,
+            };
+            assert_eq!(
+                s.submit(&req).unwrap().map(|a| a.id),
+                Err(take_open(take, State::Testing))
+            );
+            assert!(!bolt_submitted(&s));
+        }
+
+        /// `a-branchs-submission-to-its-base-and-a-take-into-it-never-run-at-once@1b6be39ada65`:
+        /// once `bolt/x`'s take of `main` lands, and in another world once
+        /// it conflicts, a submit of `bolt/x` by name to `main` is taken.
+        #[test]
+        fn a_branch_is_taken_at_its_base_once_its_take_is_decided() {
+            let (_, s, take) = taken(BOLTS);
+            rounds_until_landed(&s, "bolt/x", take);
+            let id = by_name(&s, "bolt/x", "main").expect("taken once the take landed");
+            assert_eq!(
+                s.state_on("main", id).unwrap().unwrap().state,
+                State::Queued
+            );
+
+            let (_, s, take) = taken_writing(BOLTS, "b");
+            for _ in 0..10 {
+                s.round("bolt/x").unwrap();
+                if s.state_on("bolt/x", take).unwrap().unwrap().state == State::Conflict {
+                    break;
+                }
+            }
+            assert_eq!(
+                s.state_on("bolt/x", take).unwrap().unwrap().state,
+                State::Conflict
+            );
+            let id = by_name(&s, "bolt/x", "main").expect("taken once the take conflicted");
+            assert_eq!(
+                s.state_on("main", id).unwrap().unwrap().state,
+                State::Queued
+            );
+        }
+
+        /// `a-branchs-submission-to-its-base-and-a-take-into-it-never-run-at-once@1b6be39ada65`:
+        /// submission 9, `bolt/x` by name, is under test on `main` and
+        /// `bolt/x`'s take of `main` waits behind it. Once `bolt/x` moves on
+        /// by a landing of its own, a submit of `bolt/x` by name to `main`
+        /// is taken, withdrawing 9 `by` `resubmission`, and the take goes on
+        /// waiting, formed into no combination.
+        #[test]
+        fn a_resubmission_the_take_waits_behind_is_taken() {
+            let (f, s, nine, _, take) = submitted_to_its_base();
+            s.round("bolt/x").unwrap();
+            assert_eq!(
+                s.state_on("bolt/x", take).unwrap().unwrap().state,
+                State::Waiting
+            );
+            let before = f.world.tip("bolt/x");
+            f.world.hold_runs(false);
+            let id = submit_on(f, &s, "bolt/x", "y");
+            land(&s, "bolt/x", id);
+            assert_ne!(f.world.tip("bolt/x"), before, "bolt/x did not move");
+            f.world.hold_runs(true);
+            let ten = by_name(&s, "bolt/x", "main").expect("the resubmission was refused");
+            assert_ne!(ten, nine);
+            let withdrawn = s.state_on("main", nine).unwrap().unwrap();
+            assert_eq!(withdrawn.state, State::Withdrawn);
+            assert_eq!(withdrawn.withdrawn.unwrap().by, "resubmission");
+            s.round("bolt/x").unwrap();
+            let line = s.read_line("bolt/x").unwrap();
+            assert_eq!(line.sub(take).unwrap().state, State::Waiting);
+            assert!(
+                holding(&line, &[take]).is_none()
+                    && !line
+                        .doc
+                        .candidates
+                        .iter()
+                        .any(|c| c.submissions.contains(&take)),
+                "the waiting take was formed"
+            );
+        }
+
+        /// `a-branchs-submission-to-its-base-and-a-take-into-it-never-run-at-once@1b6be39ada65`:
+        /// `bolt/x`, made from `main` under a policy whose bolts follow no
+        /// base, holds a landing of its own and a queued submission by name
+        /// of `main`, which is no take; a submit of `bolt/x` by name to
+        /// `main` is taken.
+        #[test]
+        fn a_branch_that_follows_no_base_is_refused_nothing() {
+            let (f, main) = world(&format!("{BOLTS}follow_base = false\n"));
+            let s = sluice(&f);
+            assert_eq!(s.make_branch("bolt/x", "main").unwrap(), Ok(main));
+            let id = submit_on(&f, &s, "bolt/x", "x");
+            land(&s, "bolt/x", id);
+            let id = submit_on(&f, &s, "main", "b");
+            land(&s, "main", id);
+            let main_in = by_name(&s, "main", "bolt/x").expect("main by name into bolt/x");
+            assert_eq!(
+                s.state_on("bolt/x", main_in).unwrap().unwrap().state,
+                State::Queued
+            );
+            let id = by_name(&s, "bolt/x", "main").expect("refused with no base followed");
+            assert_eq!(
+                s.state_on("main", id).unwrap().unwrap().state,
+                State::Queued
+            );
+        }
+
+        /// `a-branchs-submission-to-its-base-and-a-take-into-it-never-run-at-once@1b6be39ada65`,
+        /// `several-heads-submitted-as-one-act-are-taken-all-or-none`: with
+        /// `bolt/x`'s take of `main` open, one submit to `main` naming a
+        /// worktree on `bolt/x` and one on `unit/a` is refused whole, naming
+        /// the worktree on `bolt/x`.
+        #[test]
+        fn a_group_naming_a_branch_whose_take_is_open_is_refused_whole() {
+            let (f, s, take) = taken(BOLTS);
+            worktree_on(f, "bolt/x", "w");
+            let head = f.world.work(&f.world.tip("main"), &[("a", Some("unit/a"))]);
+            f.world.session("unit/a", "agent-a", &head);
+            let version = s.read_line("main").unwrap().version;
+            let req = GroupRequest {
+                branch: "main".into(),
+                heads: vec![
+                    SubmitHead::Worktree("bolt/x".into()),
+                    SubmitHead::Worktree("unit/a".into()),
+                ],
+                after: Vec::new(),
+                priority: 0,
+                subjects: Vec::new(),
+                trace: None,
+                drive: None,
+            };
+            assert_eq!(
+                s.submit_group(&req).unwrap().map(|a| a.len()),
+                Err(vec![("bolt/x".into(), take_open(take, State::Queued))])
+            );
+            assert_eq!(s.read_line("main").unwrap().version, version);
+        }
+
+        /// `a-branchs-submission-to-its-base-and-a-take-into-it-never-run-at-once@1b6be39ada65`:
+        /// a submission to `main` has passed and lands next, and `bolt/x`
+        /// follows `main` with a landing of its own and no take. Beside a
+        /// submit of `bolt/x` by name to `main`, between its numbering and
+        /// its write, another process's round of `main` lands that
+        /// submission and writes its take into `bolt/x`: the submit is
+        /// refused at its write, naming the take, and `main`'s records hold
+        /// no submission of `bolt/x`.
+        #[test]
+        fn a_take_written_beside_a_submit_refuses_it_at_its_write() {
+            let (f, main) = world(BOLTS);
+            let f: &'static Fakes = Box::leak(Box::new(f));
+            let s = world_sluice(f);
+            assert_eq!(s.make_branch("bolt/x", "main").unwrap(), Ok(main));
+            let id = submit_on(f, &s, "bolt/x", "x");
+            land(&s, "bolt/x", id);
+            f.world.hold_runs(true);
+            let passed = submit_on(f, &s, "main", "b");
+            s.step("main").unwrap();
+            let line = s.read_line("main").unwrap();
+            let formed = holding(&line, &[passed]).expect("the combination");
+            f.world.complete(&formed.revision);
+            assert!(takes_on(&s, "bolt/x").is_empty());
+            let ran = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let once = ran.clone();
+            f.world.after_allocating(move |world, _| {
+                if once.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                    return;
+                }
+                let beside = Fakes::of(world.clone());
+                world_sluice(&beside).step("main").unwrap();
+            });
+            let refused = by_name(&s, "bolt/x", "main");
+            assert!(
+                ran.load(std::sync::atomic::Ordering::SeqCst),
+                "no round ran"
+            );
+            assert_eq!(
+                s.state_on("main", passed).unwrap().unwrap().state,
+                State::Landed
+            );
+            let takes = takes_on(&s, "bolt/x");
+            assert_eq!(takes.len(), 1, "{takes:?}");
+            assert_eq!(refused, Err(take_open(takes[0].id, State::Queued)));
+            assert!(!bolt_submitted(&s));
         }
 
         /// The remote's count: its fetches, its calls and the pushes made.
