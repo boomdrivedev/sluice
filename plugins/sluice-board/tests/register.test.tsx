@@ -742,7 +742,7 @@ test("agents' checks: the clause in the band, CHECKING and the host line in the 
   await $.session.start({ cwd: ROOT, surface: "terminal", isInteractive: true });
   await clock.settle();
   expect(seen.status).toContain(
-    "sluice: 3 submissions · yours #13 testing · 1 slot to an agent's checks",
+    "sluice: 3 submissions · yours #13 testing · held back by 1 agent's checks",
   );
 
   const band = await $.ui.mount({
@@ -752,7 +752,7 @@ test("agents' checks: the clause in the band, CHECKING and the host line in the 
     props: BAND,
   });
   expect(
-    await band.find({ type: "Text", text: /#14 waiting · .* · 1 slot to an agent's checks$/ }),
+    await band.find({ type: "Text", text: /#14 waiting · .* · held back by 1 agent's checks$/ }),
   ).toBeDefined();
   expect(await band.find({ type: "Text", text: /fix-cards/ })).toBeUndefined();
   await band.unmount();
@@ -782,7 +782,10 @@ test("agents' checks: the clause in the band, CHECKING and the host line in the 
   expect(await pane.find({ type: "Text", text: /broke → main 2 of 14 failed/ })).toBeDefined();
   expect(await pane.find({ type: "Text", text: /long-ago/ })).toBeUndefined();
   expect(
-    await pane.find({ type: "Text", text: "host: 2 of 2 runs · 1 queue · 1 agent" }),
+    await pane.find({
+      type: "Text",
+      text: "host: 8 of 8 cores and 4G of 32G held · 1 queue · 1 agent",
+    }),
   ).toBeDefined();
   // A check is never a submission: QUEUED lists #14 alone.
   expect(await pane.findAll({ type: "Text", text: /^\s+#\d+ queued/ })).toHaveLength(1);

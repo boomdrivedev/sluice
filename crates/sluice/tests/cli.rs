@@ -4396,10 +4396,11 @@ fn the_overview_names_the_runs_waiting_and_the_turn() {
     assert_eq!(doc["host_process"]["revision"], sluice::REVISION, "{doc}");
     assert_eq!(doc["host_process"]["build"], sluice::BUILD, "{doc}");
     let said = said.into_inner();
-    assert!(
-        said.contains("host: 1 of 1 runs · 1 queue · waiting: 1 agent · "),
-        "{said}"
-    );
+    let line = said
+        .lines()
+        .find(|l| l.starts_with("host: "))
+        .unwrap_or_else(|| panic!("a host line: {said}"));
+    assert!(line.ends_with(" · 1 queue · waiting: 1 agent"), "{line}");
 }
 
 /// A start the check seam refuses at the host's bound, another
@@ -4479,13 +4480,18 @@ fn the_counts_say_when_agents_checks_hold_the_queue_back() {
         sluice(&f, &["submit", BRANCH, "--worktree", w, "--no-wait"]);
     }
     sluice(&f, &["run", "--rounds", "2"]);
-    let clause = "testing 1 at once (up to 4) · 1 slot to an agent's checks";
+    let clause = "testing 1 at once (up to 4) · held back by 1 agent's checks";
 
     let (_, text) = sluice(&f, &["overview"]);
     assert!(text.lines().next().unwrap().ends_with(clause), "{text}");
+    let line = text
+        .lines()
+        .find(|l| l.starts_with("host: "))
+        .unwrap_or_else(|| panic!("a host line: {text}"));
     assert!(
-        text.contains("\nhost: 2 of 2 runs · 1 queue · 1 agent · waiting: 1 combination · "),
-        "{text}"
+        line.starts_with("host: 8 of 8 cores and ")
+            && line.ends_with(" held · 1 queue · 1 agent · waiting: 1 combination"),
+        "{line}"
     );
     let (_, text) = sluice(&f, &["status", BRANCH]);
     assert!(text.lines().next().unwrap().ends_with(clause), "{text}");
@@ -4500,6 +4506,80 @@ fn the_counts_say_when_agents_checks_hold_the_queue_back() {
         let (_, text) = sluice(&f, args);
         assert!(!text.contains("checks"), "{text}");
     }
+}
+
+/// exec-checks' "The overview names each branch that checks hold back":
+/// with the host full, an agent's check holding a run and a submission of
+/// `main` queued with room in its window, `main`'s entry of `branches[]`
+/// gives `held_by_checks: 1` ("A branch held back"); with room for a run
+/// of the even share beside the agent's check, no entry gives it ("A
+/// branch with room").
+#[test]
+fn the_overview_names_each_branch_checks_hold_back() {
+    let held_by_checks = |doc: &serde_json::Value| -> Vec<(String, serde_json::Value)> {
+        doc["branches"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|b| b.get("held_by_checks").is_some())
+            .map(|b| {
+                (
+                    b["branch"].as_str().unwrap().to_string(),
+                    b["held_by_checks"].clone(),
+                )
+            })
+            .collect()
+    };
+
+    // A branch held back.
+    let f = setup();
+    f.world.host_limit(2);
+    f.world.session_run("/w/agent", true);
+    work(
+        &f,
+        "unit/touches",
+        "crw-1-unit-1",
+        &[("plugin/lib/plan.py", Some("touched"))],
+    );
+    work(
+        &f,
+        "unit/cards",
+        "crw-1-unit-2",
+        &[("tests/t_cards.py", Some("cards 2"))],
+    );
+    f.world.hold_runs(true);
+    for w in ["unit/touches", "unit/cards"] {
+        sluice(&f, &["submit", BRANCH, "--worktree", w, "--no-wait"]);
+    }
+    sluice(&f, &["run", "--rounds", "2"]);
+    let (code, out) = sluice(&f, &["overview", "--json"]);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(
+        held_by_checks(&json(&out)),
+        vec![(BRANCH.to_string(), serde_json::json!(1))],
+        "{out}"
+    );
+
+    // A branch with room: the agent's check holds one run of three, and
+    // the submission queued has room in its window.
+    let f = setup();
+    f.world.host_limit(3);
+    f.world.session_run("/w/agent", true);
+    work(
+        &f,
+        "unit/touches",
+        "crw-1-unit-1",
+        &[("plugin/lib/plan.py", Some("touched"))],
+    );
+    sluice(
+        &f,
+        &["submit", BRANCH, "--worktree", "unit/touches", "--no-wait"],
+    );
+    let (code, out) = sluice(&f, &["overview", "--json"]);
+    assert_eq!(code, 0, "{out}");
+    let doc = json(&out);
+    assert_eq!(doc["room"]["sessions"], 1, "{out}");
+    assert!(held_by_checks(&doc).is_empty(), "{out}");
 }
 
 /// The overview's document, as a fake host with `reserved` reads it.
@@ -5321,7 +5401,8 @@ fn costs_gives_the_reason_a_host_measured_no_check() {
 /// reserved, a combination's run costing eight cores and 12 GiB under test
 /// and an agent's checks costing one core running, the overview's `room`
 /// gives the cores and memory each holds beside its counts of runs, and the
-/// host line of `sluice status` says 9 of 12 cores and 12G of 48G are held.
+/// host line of `sluice status` begins with the 9 of 12 cores and 12G of
+/// 48G held.
 #[test]
 fn overview_room_gives_the_hosts_cores_and_memory() {
     let f = Fakes::new();
@@ -5380,8 +5461,78 @@ fn overview_room_gives_the_hosts_cores_and_memory() {
         .find(|l| l.starts_with("host: "))
         .unwrap_or_else(|| panic!("a host line: {out}"));
     assert!(
-        line.ends_with(" · 9 of 12 cores and 12G of 48G held"),
+        line.starts_with("host: 9 of 12 cores and 12G of 48G held"),
         "{line}"
+    );
+}
+
+/// exec-checks' "The host line leads with the room": twelve agents' checks
+/// of one core each under a `max` of 3 give `host: 12 of 12 cores and 0B
+/// of 48G held · 12 agents`, and no count of runs against `max` ("More runs
+/// than max"); a combination's run holding eight cores and 12 GiB of twelve
+/// and 48 GiB, an agent's checks one core and a second combination waiting
+/// give `host: 9 of 12 cores and 12G of 48G held · 1 queue · 1 agent ·
+/// waiting: 1 combination` ("A combination, an agent and a wait").
+#[test]
+fn the_host_line_leads_with_the_room() {
+    let host_line = |f: &Fakes| -> String {
+        let (code, out) = sluice(f, &["status"]);
+        assert_eq!(code, 0, "{out}");
+        out.lines()
+            .find(|l| l.starts_with("host: "))
+            .unwrap_or_else(|| panic!("a host line: {out}"))
+            .to_string()
+    };
+    let one_core = sluice_seams::Cost {
+        cores: 1,
+        memory: 0,
+    };
+
+    // More runs than max, first: the host process's room is the test
+    // thread's, and the wait below stays in it.
+    let f = setup();
+    f.world.host_allocation(12, 48 << 30, 3);
+    for n in 0..12 {
+        f.world
+            .session_run_costing(&format!("unit/agent-{n}"), one_core);
+    }
+    let line = host_line(&f);
+    assert_eq!(line, "host: 12 of 12 cores and 0B of 48G held · 12 agents");
+    assert!(!line.contains("of 3 runs"), "{line}");
+
+    // A combination, an agent and a wait.
+    let f = Fakes::new();
+    f.world.init(
+        BRANCH,
+        &[
+            (
+                ".config/sluice.toml",
+                &format!("{POLICY}\n[costs]\n\"#gate\" = {{ cores = 8, memory = \"12G\" }}\n"),
+            ),
+            ("plugin/lib/plan.py", "plan"),
+            ("tests/t_cards.py", "cards"),
+        ],
+    );
+    f.world.task("tests:t-batch-cards", "tests/");
+    f.world.task("plugin:test", "plugin/");
+    f.world.host_allocation(12, 48 << 30, 3);
+    f.world.hold_runs(true);
+    f.world.session_run_costing("unit/agent", one_core);
+    work(
+        &f,
+        "unit/a",
+        "agent-a",
+        &[("plugin/lib/plan.py", Some("a"))],
+    );
+    work(&f, "unit/b", "agent-b", &[("tests/t_cards.py", Some("b"))]);
+    for w in ["unit/a", "unit/b"] {
+        sluice(&f, &["submit", BRANCH, "--worktree", w, "--no-wait"]);
+    }
+    sluice(&f, &["step", BRANCH]);
+    assert_eq!(f.world.live_runs(), 1, "the second combination waits");
+    assert_eq!(
+        host_line(&f),
+        "host: 9 of 12 cores and 12G of 48G held · 1 queue · 1 agent · waiting: 1 combination"
     );
 }
 

@@ -83,6 +83,10 @@ pub const SECONDS: [&str; 6] = [
     "sluice.run.waited_for_room",
 ];
 
+/// The metrics sluice gives in bytes, each declared with the unit `By`
+/// where it is sent, so a backend shows a size and not a bare number.
+pub const BYTES: [&str; 2] = ["sluice.host.memory.held", "sluice.host.memory.allocation"];
+
 /// The time, for the records' timestamps. Not a seam: the environment.
 pub trait Clock {
     fn now(&self) -> DateTime<Utc>;

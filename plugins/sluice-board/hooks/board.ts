@@ -2,6 +2,7 @@
 // pure functions over the document, so the tests need no sluice running.
 
 import type {
+  Cost,
   Flaky,
   Followed,
   Forecast,
@@ -58,11 +59,29 @@ export function errorLine(v: unknown): string | null {
   return message === null ? null : `sluice: ${message}`;
 }
 
-/** The hosts serving a remote: how many, their room, and any lapsed. */
+/**
+ * The hosts serving a remote: `2 hosts, 8 of 12 cores and 12G of 48G held,
+ * 1 lapsed`, the sums of what each live host's runs hold of its allocation
+ * by its last sign of life, as `sluice overview` gives each host. A lapsed
+ * host, or one whose sign of life gives no allocation, adds nothing; with
+ * none left the line gives the counts alone. It reads no host's `room`.
+ */
 export function hostsLine(hosts: readonly OverviewHost[]): string {
-  const room = hosts.reduce((n, h) => n + h.room, 0);
+  const live = hosts.filter((h) => !h.lapsed && h.allocation && h.holds);
+  const sum = (of: (h: OverviewHost) => Cost | undefined): Cost =>
+    live.reduce(
+      (t, h) => ({ cores: t.cores + (of(h)?.cores ?? 0), memory: t.memory + (of(h)?.memory ?? 0) }),
+      { cores: 0, memory: 0 },
+    );
+  const held =
+    live.length > 0
+      ? `, ${heldOf(
+          sum((h) => h.holds),
+          sum((h) => h.allocation),
+        )}`
+      : "";
   const lapsed = hosts.filter((h) => h.lapsed).length;
-  return `${plural(hosts.length, "host")}, room for ${room}${lapsed > 0 ? `, ${lapsed} lapsed` : ""}`;
+  return `${plural(hosts.length, "host")}${held}${lapsed > 0 ? `, ${lapsed} lapsed` : ""}`;
 }
 
 /** A failed test by name, and the system it failed on where there is one. */
@@ -327,30 +346,19 @@ export function shown(b: OverviewBranch, now: number, held = 0): boolean {
 }
 
 /**
- * Whether agents' checks hold a branch's queue back: the host has no run
- * free, checks hold at least one, and the branch has a submission queued
- * while it tests fewer combinations than its window. False with no room,
- * from a sluice older than it.
+ * `held back by 1 agent's checks`: what holds the queue back, when it is
+ * `n` agents' checks. sluice decides it, and the overview gives each branch
+ * it holds back `held_by_checks`; the board tests no room of its own.
  */
-export function heldBack(b: OverviewBranch, room: Room | undefined): boolean {
-  if (!room || room.sessions === 0) return false;
-  if (room.queue + room.sessions < room.bound) return false;
-  const queued = b.submissions.some((s) => s.state === "queued");
-  return queued && testing(b).length < b.window;
-}
-
-/** `1 slot to an agent's checks`: what holds the queue back, when it is checks. */
-export function checksWords(room: Room): string {
-  return room.sessions === 1
-    ? "1 slot to an agent's checks"
-    : `${room.sessions} slots to agents' checks`;
+export function checksWords(n: number): string {
+  return n === 1 ? "held back by 1 agent's checks" : `held back by ${n} agents' checks`;
 }
 
 /**
  * The band's line for one branch, or null when it has nothing to show; last,
  * how many of its places are `held` because their release failed.
  */
-export function branchLine(b: OverviewBranch, now: number, room?: Room, held = 0): string | null {
+export function branchLine(b: OverviewBranch, now: number, held = 0): string | null {
   if (!busy(b) && held === 0) return null;
   const under = testing(b);
   const parts = [`sluice ${b.branch}`, plural(b.depth, "submission")];
@@ -365,7 +373,7 @@ export function branchLine(b: OverviewBranch, now: number, room?: Room, held = 0
   if (idle.length > 0) parts.push(`${idle.map((i) => `#${i}`).join(" ")} waiting`);
   const last = b.recent[b.recent.length - 1];
   if (last) parts.push(`last ${recentWords(last)}`);
-  if (room && heldBack(b, room)) parts.push(checksWords(room));
+  if (b.held_by_checks) parts.push(checksWords(b.held_by_checks));
   if (held > 0) parts.push(heldWords(held));
   return parts.join(" · ");
 }
@@ -411,7 +419,7 @@ export function bandLines(
   // A document an earlier load took without branches shows nothing.
   if (!isOverview(doc)) return [];
   return [...namedFirst(doc.branches, named), ...unlistedHeld(doc).map(noRecords)]
-    .map((b) => branchLine(b, now, doc.room, heldPlaces(doc, b.branch).length))
+    .map((b) => branchLine(b, now, heldPlaces(doc, b.branch).length))
     .filter((l): l is string => l !== null);
 }
 
@@ -558,12 +566,49 @@ export function previewRows(doc: Overview): PreviewRow[] {
   }));
 }
 
-/** `host: 4 of 6 runs · 3 queue · 1 agent`, or null while nothing counts against the bound. */
+/**
+ * A size in bytes as `sluice status` words memory: `12G`, `1.5G`, `512M`,
+ * to a tenth of its unit, and bytes below a kibibyte as `0B`.
+ */
+export function size(bytes: number): string {
+  for (const [unit, name] of [
+    [2 ** 30, "G"],
+    [2 ** 20, "M"],
+    [2 ** 10, "K"],
+  ] as const) {
+    if (bytes >= unit) return `${Math.round((bytes / unit) * 10) / 10}${name}`;
+  }
+  return `${bytes}B`;
+}
+
+/** `8 of 12 cores and 12G of 48G held`: what `holds` holds of `allocation`. */
+export function heldOf(holds: Cost, allocation: Cost): string {
+  return `${holds.cores} of ${allocation.cores} cores and ${size(holds.memory)} of ${size(allocation.memory)} held`;
+}
+
+/**
+ * The host line as `sluice status` gives it: `host: 9 of 12 cores and 12G
+ * of 48G held · 3 queue · 1 agent · waiting: 1 agent · an agent's next`,
+ * each count left out while none; null while no run holds room or waits,
+ * and from a sluice whose room gives no cores and memory.
+ */
 export function hostLine(room: Room | undefined): string | null {
-  if (!room || room.queue + room.sessions === 0) return null;
-  const parts = [`host: ${room.queue + room.sessions} of ${room.bound} runs`];
+  if (!room?.cores || !room.memory) return null;
+  const waiting = room.waiting ?? { queue: 0, sessions: 0 };
+  if (room.queue + room.sessions + waiting.queue + waiting.sessions === 0) return null;
+  const { cores, memory } = room;
+  const holds = { cores: cores.queue + cores.sessions, memory: memory.queue + memory.sessions };
+  const allocation = { cores: cores.allocation, memory: memory.allocation };
+  const parts = [`host: ${heldOf(holds, allocation)}`];
   if (room.queue > 0) parts.push(`${room.queue} queue`);
   if (room.sessions > 0) parts.push(plural(room.sessions, "agent"));
+  if (waiting.queue + waiting.sessions > 0) {
+    const waits: string[] = [];
+    if (waiting.queue > 0) waits.push(plural(waiting.queue, "combination"));
+    if (waiting.sessions > 0) waits.push(plural(waiting.sessions, "agent"));
+    parts.push(`waiting: ${waits.join(", ")}`);
+    if (room.turn === "sessions") parts.push("an agent's next");
+  }
   return parts.join(" · ");
 }
 
@@ -662,10 +707,8 @@ export function statusLine(
   if (!doc) return undefined;
   const queued = doc.branches.reduce((n, b) => n + b.depth, 0);
   const own = doc.branches.flatMap((b) => b.submissions).filter((s) => isMine(s, mine));
-  const checks =
-    doc.room && doc.branches.some((b) => heldBack(b, doc.room))
-      ? ` · ${checksWords(doc.room)}`
-      : "";
+  const by = doc.branches.find((b) => b.held_by_checks)?.held_by_checks;
+  const checks = by ? ` · ${checksWords(by)}` : "";
   const count = heldAll(doc).length;
   const held = count > 0 ? ` · ${heldWords(count)}` : "";
   if (named && own.length === 0) return `sluice: ${namedLine(doc, named, now)}${checks}${held}`;

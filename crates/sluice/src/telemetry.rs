@@ -53,7 +53,7 @@ use opentelemetry_sdk::propagation::TraceContextPropagator;
 use opentelemetry_sdk::trace::{IdGenerator, RandomIdGenerator, SdkTracer, SdkTracerProvider};
 use opentelemetry_sdk::Resource;
 use sluice_core::records::WayBack;
-use sluice_core::{OUTPUT, SECONDS};
+use sluice_core::{BYTES, OUTPUT, SECONDS};
 use sluice_seams::LOG_LIMIT;
 use tracing_opentelemetry::{MetricsLayer, OpenTelemetrySpanExt};
 use tracing_subscriber::filter::filter_fn;
@@ -765,17 +765,22 @@ impl Extractor for Variables {
 
 /// The meter provider sluice's metrics are sent through, to `exporter`
 /// with `resource`: each instrument [`SECONDS`] names declared with the
-/// unit `s`, OpenTelemetry's own name for seconds, by a view, since the
-/// core's metric events are `tracing`'s and name no unit.
+/// unit `s`, OpenTelemetry's own name for seconds, and each [`BYTES`] names
+/// with `By`, its name for bytes, by a view, since the core's and the host
+/// process's metric events are `tracing`'s and name no unit.
 pub fn meter_provider<E: PushMetricExporter>(exporter: E, resource: Resource) -> SdkMeterProvider {
     SdkMeterProvider::builder()
         .with_periodic_exporter(exporter)
         .with_resource(resource)
         .with_view(|i: &Instrument| {
-            SECONDS
-                .contains(&i.name())
-                .then(|| Stream::builder().with_unit("s").build().ok())
-                .flatten()
+            let unit = if SECONDS.contains(&i.name()) {
+                "s"
+            } else if BYTES.contains(&i.name()) {
+                "By"
+            } else {
+                return None;
+            };
+            Stream::builder().with_unit(unit).build().ok()
         })
         .build()
 }
@@ -1427,11 +1432,13 @@ mod tests {
         );
     }
 
-    /// A submission's times and a run's wait for room are declared in
-    /// seconds, and its end, the host's running checks and its bound with
-    /// no unit, each sent as the core and the host process emit it.
+    /// telemetry's "Each is declared as it measures": a submission's times
+    /// and a run's wait for room are declared in seconds, the memory the
+    /// host's runs hold and its allocation's in bytes, and its end, the
+    /// host's running checks and their cores and the allocation's with no
+    /// unit, each of the nine sent as the core and the host process emit it.
     #[test]
-    fn a_submission_s_times_are_sent_in_seconds() {
+    fn times_are_sent_in_seconds_and_memory_in_bytes() {
         use opentelemetry_sdk::metrics::InMemoryMetricExporter;
         let exporter = InMemoryMetricExporter::default();
         let provider = meter_provider(exporter.clone(), Resource::builder_empty().build());
@@ -1462,7 +1469,22 @@ mod tests {
                 sluice.branch = branch,
             );
             tracing::info!(
-                gauge.sluice.host.bound = 4u64,
+                gauge.sluice.host.cores.held = 8u64,
+                sluice.repository = repository,
+                sluice.branch = branch,
+            );
+            tracing::info!(
+                gauge.sluice.host.memory.held = 4u64 << 30,
+                sluice.repository = repository,
+                sluice.branch = branch,
+            );
+            tracing::info!(
+                gauge.sluice.host.cores.allocation = 12u64,
+                sluice.repository = repository,
+                sluice.branch = branch,
+            );
+            tracing::info!(
+                gauge.sluice.host.memory.allocation = 48u64 << 30,
                 sluice.repository = repository,
                 sluice.branch = branch,
             );
@@ -1487,7 +1509,10 @@ mod tests {
         assert_eq!(
             units,
             [
-                unit("sluice.host.bound", ""),
+                unit("sluice.host.cores.allocation", ""),
+                unit("sluice.host.cores.held", ""),
+                unit("sluice.host.memory.allocation", "By"),
+                unit("sluice.host.memory.held", "By"),
                 unit("sluice.host.running", ""),
                 unit("sluice.run.waited_for_room", "s"),
                 unit("sluice.submission.tested", "s"),

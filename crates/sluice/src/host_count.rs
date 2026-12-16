@@ -102,6 +102,22 @@ impl Entry {
     }
 }
 
+/// A branch's checks running on the host: how many, and the cores and
+/// memory they hold.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BranchRuns {
+    pub runs: usize,
+    pub holds: Cost,
+}
+
+impl BranchRuns {
+    /// One more run, holding `cost`.
+    pub fn add(&mut self, cost: Cost) {
+        self.runs += 1;
+        self.holds = self.holds.plus(&cost);
+    }
+}
+
 /// The cores and memory the host's running checks hold, by kind.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Holds {
@@ -254,15 +270,21 @@ impl HostCount {
     }
 
     /// Each repository's checks running on the host for a branch, by the
-    /// branch its entry names; an entry naming none counts in no row.
-    pub fn by_branch(&self) -> Result<std::collections::BTreeMap<(PathBuf, String), usize>> {
-        let mut out = std::collections::BTreeMap::new();
+    /// branch its entry names, and the cores and memory they hold, an entry
+    /// that names no cost holding the even share, `share` cores; an entry
+    /// naming no branch counts in no row.
+    pub fn by_branch(
+        &self,
+        share: usize,
+    ) -> Result<std::collections::BTreeMap<(PathBuf, String), BranchRuns>> {
+        let mut out = std::collections::BTreeMap::<_, BranchRuns>::new();
         for (name, e) in self.recorded()? {
             let Some(branch) = e.branch.clone() else {
                 continue;
             };
             if self.live(&name, &e)? {
-                *out.entry((e.repository, branch)).or_default() += 1;
+                let holds = e.holds(share);
+                out.entry((e.repository, branch)).or_default().add(holds);
             }
         }
         Ok(out)

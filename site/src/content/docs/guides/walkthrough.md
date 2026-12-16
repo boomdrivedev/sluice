@@ -128,8 +128,9 @@ dependencies, devenv, or testcontainers' reaper.
 
 An agent running the same tests while it works should run them with
 `sluice exec <branch>` in its worktree rather than on its own. Several
-agents on one host then share the host's bound with the submissions'
-runs, and each worktree gets ports no other holds. A stack the tests
+agents' checks on one host then share the host's allocation of cores and
+memory with the submissions' runs, each holding its cost of it, and each
+worktree gets ports no other holds. A stack the tests
 bring up stays between runs and goes with `sluice release`, or with the
 next run or round on the host once the worktree is removed. A run in
 a clean worktree is recorded for the submission that follows, which

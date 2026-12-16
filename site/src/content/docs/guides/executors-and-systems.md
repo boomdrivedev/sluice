@@ -164,7 +164,7 @@ host's checks and the pool's never share a run.
 A run waits until a host of its system that the branch trusts has room,
 and claims go earliest combination first. A pool takes a run no host
 takes, a burst or a system no box runs, in a job of its own, and holds
-no part of any host's bound. sluice has two. GitHub Actions starts one
+none of any host's allocation of cores and memory. sluice has two. GitHub Actions starts one
 workflow run for each run. A CodeBuild fleet of your own starts one
 build on a warm instance for each run. A branch on the fleet trusts its
 signer beside the signer the hosts that run the branch's queue sign as.
