@@ -1664,13 +1664,8 @@ pub enum JobCommand {
         /// which `sluice job release --checkout` reads.
         #[arg(long)]
         checkout: PathBuf,
-        /// The machine was made for this one run and is gone after it, as
-        /// a runner GitHub hosts is: it holds the policy's sandbox, so the
-        /// checks and the release command run under the open executor, and
-        /// a memory or network limit is refused. sluice's action passes it
-        /// on a runner GitHub hosts alone.
-        #[arg(long)]
-        own_machine: bool,
+        #[command(flatten)]
+        machine: JobMachine,
     },
     /// Print the setup that the claim's pool, or with no claim the
     /// branch's one pool on GitHub, names for its machines, in the order
@@ -1703,7 +1698,7 @@ pub enum JobCommand {
     /// exiting 1, deciding nothing of the run's outcome. Where the file
     /// does not exist it releases nothing, says so and exits 0.
     #[command(
-        after_help = "Example:\n  $ sluice job release --checkout \"$RUNNER_TEMP/sluice-checkout\" --out \"$RUNNER_TEMP/sluice-run\""
+        after_help = "Examples:\n  $ sluice job release --checkout \"$RUNNER_TEMP/sluice-checkout\" --out \"$RUNNER_TEMP/sluice-run\"\n  $ sluice job release --checkout \"$RUNNER_TEMP/sluice-checkout\" --out \"$RUNNER_TEMP/sluice-run\" --own-machine"
     )]
     Release {
         /// The file `sluice job run --checkout` named its checkout in.
@@ -1713,6 +1708,8 @@ pub enum JobCommand {
         /// appended to.
         #[arg(long)]
         out: Option<PathBuf>,
+        #[command(flatten)]
+        machine: JobMachine,
     },
     /// Keep of a run job's report only the keys the combination's tree
     /// bears out, running nothing of it, and write the subjects and the
@@ -1790,6 +1787,36 @@ pub enum JobCommand {
         #[arg(long)]
         from: Option<PathBuf>,
     },
+}
+
+/// The machine a pool's job runs on, as its workflow's runner states it:
+/// one flag, taken by each `sluice job` command that runs a check or a
+/// release command, `run` and `release`, with one meaning
+/// (`a-pools-runner-holds-the-sandbox-as-the-runs-own-machine@0ca915b0a864`).
+#[derive(clap::Args, Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct JobMachine {
+    /// The machine was made for this one run and is gone after it, as
+    /// a runner GitHub hosts is: it holds the policy's sandbox, so the
+    /// checks and the release command run under the open executor, and
+    /// a memory or network limit is refused. sluice's action passes it
+    /// to `sluice job run` and `sluice job release` on a runner GitHub
+    /// hosts alone.
+    #[arg(long)]
+    pub own_machine: bool,
+}
+
+impl JobCommand {
+    /// Whether the command states the run's own machine, `--own-machine`.
+    /// `setup`, `sign` and `record` run no check and no release command,
+    /// so they take no machine.
+    pub fn own_machine(&self) -> bool {
+        match self {
+            JobCommand::Run { machine, .. } | JobCommand::Release { machine, .. } => {
+                machine.own_machine
+            }
+            JobCommand::Setup { .. } | JobCommand::Sign { .. } | JobCommand::Record { .. } => false,
+        }
+    }
 }
 
 /// What a waiting command does between rounds.

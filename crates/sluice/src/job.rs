@@ -74,7 +74,7 @@ pub fn run(
             out: dir,
             checkout: kept,
             // Read before the repository is bound, by `bound_instance`.
-            own_machine: _,
+            machine: _,
         } => {
             let unwritten = Unwritten::over(seams.state);
             // On a pool on GitHub, the run enters the pool's setup in place
@@ -208,6 +208,8 @@ pub fn run(
         JobCommand::Release {
             checkout: kept,
             out: dir,
+            // Read before the repository is bound, by `bound_instance`.
+            machine: _,
         } => release(seams.checkout, &kept, dir.as_deref(), out),
         JobCommand::Sign {
             claim,
@@ -1171,23 +1173,23 @@ pub fn with_app_from_env(
 }
 
 /// The instance a pool's job binds, from its parsed `command`: on the run's
-/// own machine for `sluice job run --own-machine`, which sluice's action
-/// states on a machine the job service made for the one run, and
-/// `instance` as it is for every other command
-/// (`a-pools-runner-holds-the-sandbox-as-the-runs-own-machine@03356528fbc2`).
+/// own machine for each `sluice job` command given `--own-machine`, `run`
+/// and `release`, which sluice's action states on a machine the job service
+/// made for the one run, so a checkout's release runs under the executor
+/// its checks ran under; and `instance` as it is for every other command
+/// (`a-pools-runner-holds-the-sandbox-as-the-runs-own-machine@0ca915b0a864`,
+/// `a-release-command-runs-under-its-checks-executor-and-may-run-again@609ca25759ff`).
 pub fn bound_instance(
     command: Option<&crate::Command>,
     instance: crate::instance::Instance,
 ) -> crate::instance::Instance {
     match command {
-        Some(crate::Command::Job {
-            command: JobCommand::Run {
-                own_machine: true, ..
-            },
-        }) => crate::instance::Instance {
-            machine: crate::instance::Machine::RunsOwn,
-            ..instance
-        },
+        Some(crate::Command::Job { command }) if command.own_machine() => {
+            crate::instance::Instance {
+                machine: crate::instance::Machine::RunsOwn,
+                ..instance
+            }
+        }
         _ => instance,
     }
 }
@@ -1417,5 +1419,131 @@ mod tests {
         assert_eq!(machine(&release), Machine::Shared);
         assert_eq!(machine(&["status"]), Machine::Shared);
         assert_eq!(bound_instance(None, host.clone()).machine, Machine::Shared);
+    }
+
+    /// `sluice job release --own-machine` binds the instance that `sluice job
+    /// run --own-machine` bound, on the run's own machine, and the checkout's
+    /// release command it builds runs with no sandbox around it, as the run's
+    /// checks did; with no flag the release binds the instance as the host's
+    /// settings read it, and where sluice builds the sandbox its release
+    /// command runs in it
+    /// (`a-pools-runner-holds-the-sandbox-as-the-runs-own-machine@0ca915b0a864`,
+    /// `a-release-command-runs-under-its-checks-executor-and-may-run-again@609ca25759ff`).
+    #[test]
+    fn a_job_release_on_its_own_machine_binds_its_instance_so() {
+        use sluice_seams::{Limits, Network, Place, Setting, Settings};
+        crate::in_kit(|kit, programs| {
+            let host =
+                Instance::from_text("", None, 4, 4, HostMemory::all(16 << 30), None).unwrap();
+            let bound =
+                |words: &[&str]| bound_instance(parsed(words).command.as_ref(), host.clone());
+            let run = [
+                "job",
+                "run",
+                "--claim",
+                "pool/forge/3",
+                "--branch",
+                "main",
+                "--out",
+                "run",
+                "--checkout",
+                "checkout",
+                "--own-machine",
+            ];
+            let release = ["job", "release", "--checkout", "checkout", "--out", "run"];
+            let own = [&release[..], &["--own-machine"]].concat();
+            assert_eq!(bound(&own), bound(&run), "the instance the run bound");
+            assert_eq!(bound(&own).machine, Machine::RunsOwn);
+            assert_eq!(bound(&release), host, "as the host's settings read it");
+
+            // The release command each binding builds, under a policy naming
+            // the sandbox and a release command.
+            let dir = kit.state().join("job-release-own-machine");
+            let place = Place {
+                name: "pool//checkout".into(),
+                path: dir.join("w"),
+                tmp: dir.join("tmp"),
+                env: std::collections::BTreeMap::new(),
+            };
+            let tests = Settings::from([("release".into(), Setting::Text("scripts/down".into()))]);
+            let limits = Limits {
+                executor: Some("sandbox".into()),
+                network: Some(Network::Allowed),
+                ..Limits::default()
+            };
+            let released = |words: &[&str], into: &str| {
+                let instance = bound(words);
+                crate::profiles::checks::release_request(
+                    &place,
+                    &tests,
+                    &limits,
+                    instance.machine,
+                    instance.jobs(),
+                    &instance.caches,
+                    &dir.join(into),
+                    &programs,
+                )
+                .unwrap()
+                .expect("the policy names a release")
+                .release
+                .expect("a release command")
+            };
+            let open = released(&own, "own");
+            assert!(!open.iter().any(|a| a.contains("sandbox-exec")), "{open:?}");
+            assert!(!dir.join("own/sandbox.sb").exists());
+            if cfg!(target_os = "macos") {
+                let shared = released(&release, "shared");
+                assert_eq!(shared[0], "/usr/bin/sandbox-exec", "{shared:?}");
+                assert!(dir.join("shared/sandbox.sb").exists());
+            }
+        })
+    }
+
+    /// Only `sluice job run` and `sluice job release` take `--own-machine`:
+    /// `setup`, `sign` and `record` run no check and no release command, so
+    /// each refuses the flag, and binds the instance as the host's settings
+    /// read it
+    /// (`a-pools-runner-holds-the-sandbox-as-the-runs-own-machine@0ca915b0a864`,
+    /// `a-launched-run-runs-in-one-job-and-is-signed-in-another@f2ca38c4e15a`).
+    #[test]
+    fn only_run_and_release_take_the_runs_own_machine() {
+        let host = Instance::from_text("", None, 4, 4, HostMemory::all(16 << 30), None).unwrap();
+        let commands: [&[&str]; 3] = [
+            &["job", "setup", "--branch", "main"],
+            &[
+                "job",
+                "sign",
+                "--claim",
+                "pool/forge/3",
+                "--branch",
+                "main",
+                "--from",
+                "run",
+                "--out",
+                "sign",
+            ],
+            &[
+                "job",
+                "record",
+                "--claim",
+                "pool/forge/3",
+                "--branch",
+                "main",
+                "--bundle",
+                "bundle.json",
+            ],
+        ];
+        for words in commands {
+            let own = [words, &["--own-machine"]].concat();
+            let refused = crate::Cli::try_parse_from(std::iter::once("sluice").chain(own))
+                .expect_err("no machine taken");
+            assert_eq!(
+                refused.kind(),
+                clap::error::ErrorKind::UnknownArgument,
+                "{words:?}"
+            );
+            let bound = bound_instance(parsed(words).command.as_ref(), host.clone());
+            assert_eq!(bound, host, "{words:?}");
+        }
     }
 }

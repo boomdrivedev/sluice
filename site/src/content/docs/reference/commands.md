@@ -1847,7 +1847,8 @@ the fetch fails the command, with exit `3`.
   and each result is recorded as an open run's. A policy that names a
   memory limit, or `network = "denied"` or `"localhost"`, is refused
   before anything runs, since the open executor can't hold it. sluice's
-  action passes `--own-machine` on a GitHub-hosted runner, where
+  action passes `--own-machine` to `sluice job run` and
+  `sluice job release` on a GitHub-hosted runner, where
   `RUNNER_ENVIRONMENT` is `github-hosted`, and on no other. A self-hosted
   runner can run job after job, so its run keeps the executor the policy
   names.
@@ -1857,7 +1858,10 @@ the fetch fails the command, with exit `3`.
   and removes `<file>`. A release that fails is said in its output and
   appended to `<dir>`'s `why`, and exits `1`; it decides nothing of the
   run's outcome. Where `<file>` does not exist it releases nothing, says
-  so and exits `0`.
+  so and exits `0`. `--own-machine` means what it means to
+  `sluice job run`: the release command runs under the open executor,
+  as the run's checks did. Without it, the release command runs under
+  the executor the policy names.
 - `sluice job sign --claim <claim> --branch <branch> --from <dir> --out
   <dir>`, in the sign job, keeps of that report only the keys the
   combination's tree bears out, running nothing of it, and writes what
@@ -1880,6 +1884,9 @@ the fetch fails the command, with exit `3`.
   the branch from the run build again, adds `<dir>/record.json`, where
   the sign build wrote one, to the signer's runs, and writes the run
   ended and closed under its claim, as `--claim` does.
+
+`sluice job setup`, `sluice job sign` and `sluice job record` take no
+`--own-machine`, since none runs a check or a release command.
 
 ## `sluice wait`
 
