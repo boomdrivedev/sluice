@@ -62,8 +62,8 @@ None.
 
 ### Modified Capabilities
 
-- `run-signing`: a landing reads a tag whose runs named no task through
-  the gate's affected reading of the combination.
+- `run-signing`: a landing passes a tag whose runs named no task where
+  the gate's affected reading names no check of the change.
 
 ## Out of scope
 
