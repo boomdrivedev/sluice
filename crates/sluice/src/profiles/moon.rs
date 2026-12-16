@@ -251,6 +251,40 @@ impl Moon {
         self.reads_by(cx, &InPlace(cx), pairs)
     }
 
+    /// The tasks each of `required` holds in the place `cx` is equipped
+    /// in: a task its own one, a tag each task moon tags with it, in
+    /// moon's order.
+    pub fn tasks_of(
+        &self,
+        cx: &Context,
+        required: &[String],
+    ) -> Result<BTreeMap<String, Vec<String>>> {
+        self.tasks_of_by(&InPlace(cx), required)
+    }
+
+    /// [`Moon::tasks_of`], moon asked through `asks`.
+    pub fn tasks_of_by(
+        &self,
+        asks: &dyn Asks,
+        required: &[String],
+    ) -> Result<BTreeMap<String, Vec<String>>> {
+        let tasks = self.tasks(asks, Affected::All)?;
+        Ok(required
+            .iter()
+            .map(|check| {
+                let held = match check.strip_prefix('#') {
+                    Some(tag) => tasks
+                        .iter()
+                        .filter(|(_, task)| task.tags.iter().any(|t| t == tag))
+                        .map(|(t, _)| t.clone())
+                        .collect(),
+                    None => vec![check.clone()],
+                };
+                (check.clone(), held)
+            })
+            .collect())
+    }
+
     /// [`Moon::reads`], moon and git asked through `asks`.
     pub fn reads_by(
         &self,

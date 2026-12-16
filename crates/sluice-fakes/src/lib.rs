@@ -4233,6 +4233,28 @@ impl Tests for FakeTests {
 
     /// Each pair's required checks whose prefix holds a path the
     /// change alters, as a run's narrowing reads them.
+    /// The world's tasks: a task its own one, a tag each task the world
+    /// tags with it, as it defines them now.
+    fn tasks_of(&self, of: &sluice_seams::TasksOf) -> Result<BTreeMap<String, Vec<String>>> {
+        let inner = self.0 .0.locked();
+        Ok(of
+            .required
+            .iter()
+            .map(|check| {
+                let held = match check.strip_prefix('#') {
+                    Some(tag) => inner
+                        .tasks
+                        .iter()
+                        .filter(|t| t.tags.contains(tag))
+                        .map(|t| t.name.clone())
+                        .collect(),
+                    None => vec![check.clone()],
+                };
+                (check.clone(), held)
+            })
+            .collect())
+    }
+
     fn reads(&self, reading: &Reading) -> Result<Vec<Reads>> {
         let mut inner = self.0 .0.locked();
         inner.read_pairs.extend(reading.pairs.iter().cloned());

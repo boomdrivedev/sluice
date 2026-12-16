@@ -210,16 +210,26 @@ less than a second, which the costs it informs can bear.
 
 ### 7. `sluice costs <branch>` reads through the host process
 
-The command reads the branch's policy at its revision, the gate's checks
-and, through the runner, the tasks each tag holds at the worktree, as
-`sluice exec` plans its run. It asks the host process for each task's
-last twenty results on this host
-(`the-host-process-verifies-each-result-once@66b7a3efe0ff`), a new ask
-answered from the results it already holds. Cores are CPU time over wall
-time, their median; memory the largest peak; wall time the median.
-Replays, and results that carry no figures, are left out. Where every
-result it holds of a task carries an `unmeasured` reason, the command
-gives that reason for the task in place of what it measured.
+The command reads the branch's policy at its revision, as this host last
+fetched it, the gate's checks and, through a new query of the check seam,
+`Tests::tasks_of`, the tasks each tag holds at that revision: the moon
+runner reads them in a tree of the revision equipped through `Reading`,
+as its affected reading does, and a runner that cannot say gives each
+check as its own one task. It asks the host process for each task's last
+twenty results on this host
+(`the-host-process-verifies-each-result-once@66b7a3efe0ff`), a new ask,
+`measured`, answered from the host process's index of this host's own
+results logs: signers' results are no measure of this host. Cores are
+CPU time over wall time, their median; memory the largest peak; wall time
+the median. Replays, and results that carry no figures, are left out.
+Where every result it holds of a task carries an `unmeasured` reason, the
+command gives that reason for the task in place of what it measured.
+
+Alternative: read the tasks each tag holds in the command's worktree, as
+`sluice exec` plans its run. Not taken: the gate is the branch's at its
+revision (`a-branchs-gate-is-read-from-its-current-revision@69972742d595`),
+a worktree's own changes to its tags are not the gate's, and the command
+then runs from any folder of the repository.
 
 ### 8. The sign of life carries the allocation, the holds and the even share
 

@@ -73,7 +73,7 @@ use sluice_seams::{
     log_tail, AtBound, Enforced, Equip, EquipStep, Equipped, Found, HostRun, KeptOutTask, Limits,
     Network, NotRun, Outcome, Part, Place, Progress, Proof, Reading, Reads, Refusals, Rev,
     RunHandle, RunKind, RunLogs, RunReport, RunRequest, Running, Setting, Settings, Source,
-    StartFailed, TaskLog, TaskProgress, TaskResult, TaskState, Tests, Through,
+    StartFailed, TaskLog, TaskProgress, TaskResult, TaskState, TasksOf, Tests, Through,
 };
 
 use super::moon::{self, Moon};
@@ -2927,6 +2927,51 @@ impl Tests for Checks {
         let mut equipping = Equipping::new(&request, &env, jobs, &script, self.runs.programs())?;
         equipping.ready(Through::Reading)?;
         Moon.reads(&equipping.context(), &reading.pairs)
+    }
+
+    /// moon's tasks of each required check, read in a tree of `of.at`
+    /// equipped through `Reading`, as the affected reading reads them; each
+    /// check its own one task under another runner.
+    fn tasks_of(&self, of: &TasksOf) -> Result<BTreeMap<String, Vec<String>>> {
+        if text(&of.tests, "runner")? != Some("moon") {
+            return Ok(of
+                .required
+                .iter()
+                .map(|c| (c.clone(), vec![c.clone()]))
+                .collect());
+        }
+        let scratch = Scratch::make(&self.runs, "reading")?;
+        let tmp = scratch.tmp();
+        let tree = ReadingTree::make(
+            &self.common,
+            &scratch.0.join("tree"),
+            &of.at,
+            self.runs.programs(),
+        )?;
+        let request = RunRequest {
+            place: Place {
+                name: "reading".into(),
+                path: tree.path.clone(),
+                tmp,
+                env: BTreeMap::new(),
+            },
+            revision: of.at.clone(),
+            required: of.required.clone(),
+            since: None,
+            beyond: Vec::new(),
+            limit: None,
+            limits: Limits::default(),
+            tests: of.tests.clone(),
+            command: None,
+            replay: false,
+            system: None,
+        };
+        let jobs = self.instance.jobs();
+        let env = environment(&request, jobs, &self.instance.caches);
+        let script = scratch.0.join("toolchain.sh");
+        let mut equipping = Equipping::new(&request, &env, jobs, &script, self.runs.programs())?;
+        equipping.ready(Through::Reading)?;
+        Moon.tasks_of(&equipping.context(), &of.required)
     }
 
     /// `equip.working_copy` equipped through `equip.through` in a scratch

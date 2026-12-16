@@ -124,6 +124,24 @@ pub trait HostProcess: Send + Sync {
         repository: &Path,
         clock: &dyn sluice_core::Clock,
     ) -> Result<Report>;
+
+    /// What each of `tasks` measured in its last results on `branch` that
+    /// this host ran: read in place from the results the binding reads,
+    /// where the host process is the test's own or this one; the socket's
+    /// asks the host process's index.
+    fn measured(
+        &self,
+        here: &Here<'_, '_>,
+        branch: &str,
+        tasks: &std::collections::BTreeSet<String>,
+    ) -> Result<std::collections::BTreeMap<String, super::results::Measured>> {
+        let mut ask = sluice_seams::ResultAsk::default();
+        ask.tasks = tasks.clone();
+        let lines = sluice_core::records::parse_lines::<sluice_core::records::ResultLine>(
+            &here.s.seams().state.results_for(branch, &ask)?,
+        )?;
+        Ok(super::results::measured_from(lines, branch, tasks))
+    }
 }
 
 /// The host process reached through its socket: the binding's.
@@ -198,6 +216,15 @@ impl HostProcess for Socketed {
     /// its own.
     fn read(&self, _: &Here<'_, '_>, _: bool) -> Result<Reading> {
         Err(anyhow!("a read is asked of sluice's host process"))
+    }
+
+    fn measured(
+        &self,
+        here: &Here<'_, '_>,
+        branch: &str,
+        tasks: &std::collections::BTreeSet<String>,
+    ) -> Result<std::collections::BTreeMap<String, super::results::Measured>> {
+        self.client()?.measured(&here.repository()?, branch, tasks)
     }
 
     /// A session's or a preview's slot is held in `sluice host`, which

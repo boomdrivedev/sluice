@@ -12,6 +12,7 @@ pub mod branch;
 #[path = "../build/revision.rs"]
 mod build_revision;
 pub mod caller;
+pub mod costs;
 pub mod equip;
 pub mod exec;
 pub mod guard;
@@ -714,6 +715,26 @@ pub enum Command {
         /// command follows on from where it was; never on a command line.
         #[arg(skip)]
         carried: Option<Box<exec::Carried>>,
+    },
+    /// Show what each check of a branch's gate costs this host, beside what
+    /// its last results here measured.
+    #[command(
+        long_about = "Show what each check of a branch's gate costs this host, beside what \
+                      its last results here measured: the cost [costs] declares for it and \
+                      the keys that give it, or this host's even share where none does; and \
+                      for each of its tasks, over its last twenty results on this host, the \
+                      median cores, CPU time over wall time, the largest peak memory and the \
+                      median wall time. A host that hides its processes' environments, as \
+                      macOS does, measures no check under moon, and says so. What it shows \
+                      decides nothing: each run is counted at its declared cost.",
+        after_help = "Examples:\n  $ sluice costs main\n  $ sluice costs main --json"
+    )]
+    Costs {
+        /// The branch whose gate it shows.
+        branch: String,
+        /// One JSON document on stdout.
+        #[arg(long)]
+        json: bool,
     },
     /// Equip this worktree for a branch's runner, as sluice equips every
     /// checkout before it runs anything there; it holds nothing.
@@ -1918,6 +1939,7 @@ impl Cli {
                 Command::Withdraw { .. } => "withdraw",
                 Command::Exec { .. } => "exec",
                 Command::Equip { .. } => "equip",
+                Command::Costs { .. } => "costs",
                 Command::Preview { .. } => "preview",
                 Command::Previews { .. } => "previews",
                 Command::Release { .. } => "release",
@@ -1971,6 +1993,7 @@ impl Cli {
                 | Command::Refresh { json, .. }
                 | Command::Exec { json, .. }
                 | Command::Equip { json, .. }
+                | Command::Costs { json, .. }
                 | Command::Preview { json, .. }
                 | Command::Previews { json }
                 | Command::Step { json, .. }
@@ -2918,6 +2941,13 @@ fn dispatch(
             pushers,
         }
         .run(&s, out),
+        Command::Costs { branch, json } => costs::Costs {
+            branch,
+            json,
+            host,
+            pushers,
+        }
+        .run(&s, &here, out),
         Command::Preview {
             branch,
             revision,

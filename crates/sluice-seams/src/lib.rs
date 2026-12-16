@@ -1409,6 +1409,20 @@ pub trait Tests {
         Ok(vec![Reads::Every; reading.pairs.len()])
     }
 
+    /// The tasks each of `of.required` holds at `of.at`, by the runner's
+    /// names, asked outside any run: a task is its own one task, and a tag
+    /// holds each task the runner tags with it. A query, as
+    /// [`Tests::reads`] is: it takes no place, runs no check and counts
+    /// nothing against the host's bound. A runner that cannot say gives
+    /// each check as its own one task.
+    fn tasks_of(&self, of: &TasksOf) -> Result<BTreeMap<String, Vec<String>>> {
+        Ok(of
+            .required
+            .iter()
+            .map(|c| (c.clone(), vec![c.clone()]))
+            .collect())
+    }
+
     /// Equip `equip.working_copy` by the runner `equip.tests` names,
     /// through `equip.through`, as the check profile equips every working
     /// copy before it runs anything there: each step run outside any
@@ -1487,6 +1501,16 @@ pub struct Reading {
     /// Each change asked of: from a revision to that revision extended
     /// by the work.
     pub pairs: Vec<(Rev, Rev)>,
+}
+
+/// What [`Tests::tasks_of`] is asked: the checks a branch's gate requires,
+/// as the policy names them, and the policy's `[tests]` table, both read at
+/// the branch's revision `at`, where the runner reads its tasks.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TasksOf {
+    pub required: Vec<String>,
+    pub tests: Settings,
+    pub at: Rev,
 }
 
 /// Which required checks one change reads.

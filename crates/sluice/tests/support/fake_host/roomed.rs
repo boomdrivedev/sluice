@@ -225,6 +225,13 @@ impl Tests for Roomed<'_> {
         self.inner.reads(reading)
     }
 
+    fn tasks_of(
+        &self,
+        of: &sluice_seams::TasksOf,
+    ) -> Result<std::collections::BTreeMap<String, Vec<String>>> {
+        self.inner.tasks_of(of)
+    }
+
     fn equip(&self, equip: &Equip) -> Result<Equipped> {
         self.inner.equip(equip)
     }

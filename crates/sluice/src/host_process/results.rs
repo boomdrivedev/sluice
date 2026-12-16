@@ -274,25 +274,43 @@ pub struct Measured {
 }
 
 /// What each of `tasks` measured on `branch` in this host's own results,
-/// those of each log of `logs`: each task's last [`LAST`] results that
-/// ran and carry figures, and where none does and each carries the reason
-/// it has none, the latest's reason. A task none of whose results gives
-/// figures or a reason is left out: it was never measured here.
+/// those of each log of `logs`, as [`measured_from`] reads them.
 pub fn measured(
     logs: &[Arc<Index>],
     branch: &str,
     tasks: &BTreeSet<String>,
 ) -> Result<BTreeMap<String, Measured>> {
-    let mut ran: BTreeMap<String, Vec<ResultLine>> = BTreeMap::new();
+    let mut lines = Vec::new();
     for log in logs {
-        for (task, lines) in log.ran(branch, tasks)? {
-            ran.entry(task).or_default().extend(lines);
+        lines.extend(log.ran(branch, tasks)?.into_values().flatten());
+    }
+    Ok(measured_from(lines, branch, tasks))
+}
+
+/// What each of `tasks` measured on `branch` in `lines`, results as this
+/// host keeps them: of those this host ran itself, signed by no other, each
+/// task's last [`LAST`] that carry figures, in the order they were
+/// recorded; and where none does and each carries the reason it has none,
+/// the latest's reason. A task none of whose results gives figures or a
+/// reason is left out: it was never measured here.
+pub fn measured_from(
+    lines: impl IntoIterator<Item = ResultLine>,
+    branch: &str,
+    tasks: &BTreeSet<String>,
+) -> BTreeMap<String, Measured> {
+    let mut ran: BTreeMap<String, Vec<ResultLine>> = BTreeMap::new();
+    for line in lines {
+        if line.branch == branch
+            && line.kind == ResultKind::Ran
+            && line.signer.is_none()
+            && tasks.contains(&line.task)
+        {
+            ran.entry(line.task.clone()).or_default().push(line);
         }
     }
-    Ok(ran
-        .into_iter()
+    ran.into_iter()
         .map(|(task, mut lines)| {
-            // The logs' lines in the order they were recorded.
+            // The lines in the order they were recorded.
             lines.sort_by(|a, b| a.at.cmp(&b.at));
             let mut results: Vec<Measure> = lines
                 .iter()
@@ -323,7 +341,7 @@ pub fn measured(
             )
         })
         .filter(|(_, m)| !m.results.is_empty() || m.unmeasured.is_some())
-        .collect())
+        .collect()
 }
 
 impl Inner {

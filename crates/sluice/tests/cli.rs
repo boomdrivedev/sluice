@@ -4946,6 +4946,111 @@ fn status_gives_the_reason_a_check_has_no_figures() {
     }
 }
 
+/// A world whose branch requires `plugin:test` and `tests:t-batch-cards`
+/// by name, `[costs]` giving `plugin:*` eight cores and 12 GiB, on a host
+/// whose allocation is twelve cores with `max = 3`: an even share of four.
+fn costed() -> Fakes {
+    let f = Fakes::new();
+    f.world.init(
+        BRANCH,
+        &[
+            (
+                ".config/sluice.toml",
+                &POLICY
+                    .replace(
+                        "require = [\"#gate\"]",
+                        "require = [\"plugin:test\", \"tests:t-batch-cards\"]",
+                    )
+                    .replace(
+                        "trust = [\"open\", \"sandbox\", \"container\"]\n",
+                        "trust = [\"open\", \"sandbox\", \"container\"]\n\n\
+                     [costs]\n\"plugin:*\" = { cores = 8, memory = \"12G\" }\n",
+                    ),
+            ),
+            ("plugin/lib/plan.py", "plan"),
+            ("tests/t_cards.py", "cards"),
+        ],
+    );
+    f.world.task("tests:t-batch-cards", "tests/");
+    f.world.task("plugin:test", "plugin/");
+    f.world.host_allocation(12, 48 << 30, 3);
+    f
+}
+
+/// `n` submissions, each landing a change to `plugin:test`'s files.
+fn land_plugin_changes(f: &Fakes, n: usize) {
+    for i in 0..n {
+        let worktree = format!("unit/{i}");
+        work(
+            f,
+            &worktree,
+            &format!("agent-{i}"),
+            &[("plugin/lib/plan.py", Some(&format!("p{i}")))],
+        );
+        let (code, out) = sluice(f, &["submit", BRANCH, "--worktree", &worktree]);
+        assert_eq!(code, LANDED, "{out}");
+    }
+}
+
+/// The row of `check` in `sluice costs`' document `doc`.
+fn cost_row<'a>(doc: &'a serde_json::Value, check: &str) -> &'a serde_json::Value {
+    doc["checks"]
+        .as_array()
+        .and_then(|checks| checks.iter().find(|c| c["check"] == check))
+        .unwrap_or_else(|| panic!("{check} in {doc}"))
+}
+
+/// check-costs' "A release build measured": `sluice costs` shows a check
+/// declared at eight cores and 12 GiB by `plugin:*`, beside the 7.5 cores
+/// and 10 GiB its last four results on this host measured.
+#[test]
+fn costs_shows_each_declared_cost_beside_what_it_measured() {
+    let f = costed();
+    f.world.takes("plugin:test", 60_000, 1);
+    f.world.measures(
+        "plugin:test",
+        sluice_seams::CheckFigures {
+            cpu_ms: Some(450_000),
+            peak_memory: Some(10 << 30),
+            unmeasured: None,
+        },
+    );
+    land_plugin_changes(&f, 4);
+    let (code, out) = sluice(&f, &["costs", BRANCH]);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.contains("plugin:test: costs 8 cores and 12 GiB by plugin:*\n"),
+        "{out}"
+    );
+    assert!(
+        out.contains("  plugin:test: measured 7.5 cores, 10 GiB at most, 1m, over 4 results\n"),
+        "{out}"
+    );
+    let (code, out) = sluice(&f, &["costs", BRANCH, "--json"]);
+    assert_eq!(code, 0, "{out}");
+    let doc = json(&out);
+    let row = cost_row(&doc, "plugin:test");
+    assert_eq!(
+        row["cost"],
+        serde_json::json!({"cores": 8, "memory": 12_u64 << 30}),
+        "{row}"
+    );
+    assert_eq!(row["keys"], serde_json::json!(["plugin:*"]), "{row}");
+    assert_eq!(
+        row["tasks"],
+        serde_json::json!([{
+            "task": "plugin:test",
+            "measured": {
+                "cores": 7.5,
+                "peak_memory": 10_u64 << 30,
+                "took_ms": 60_000,
+                "results": 4,
+            },
+        }]),
+        "{row}"
+    );
+}
+
 /// `a-replay-counts-only-through-a-trusted-pass-for-its-key`: a clean
 /// worktree's second run on the files its first passed replays its checks
 /// and records nothing more; a change runs the check it affects and
