@@ -5321,6 +5321,96 @@ fn overview_room_gives_the_hosts_cores_and_memory() {
     );
 }
 
+/// exec-checks' "Room": on an allocation of twelve cores and 48 GiB with
+/// `max = 3` and none reserved, no cost declared, two combinations of the
+/// branch under test and one agent's checks running, the overview's `room`
+/// is `{bound: 3, queue: 2, sessions: 1, reserve: 0}`, beside the four
+/// cores of the even share each run holds and no memory.
+#[test]
+fn overview_room_counts_two_combinations_and_an_agents_checks() {
+    let f = setup();
+    f.world.host_allocation(12, 48 << 30, 3);
+    f.world.hold_runs(true);
+    for w in ["a", "b"] {
+        let worktree = format!("unit/{w}");
+        work(&f, &worktree, w, &[(&format!("plugin/{w}"), Some(w))]);
+        let (code, out) = sluice(
+            &f,
+            &["submit", BRANCH, "--worktree", &worktree, "--no-wait"],
+        );
+        assert_eq!(code, 0, "{out}");
+    }
+    sluice(&f, &["step", BRANCH]);
+    assert_eq!(f.world.live_runs(), 2, "two combinations under test");
+    f.world.session_run("unit/agent", true);
+    let (code, out) = sluice(&f, &["overview", "--json"]);
+    assert_eq!(code, 0, "{out}");
+    let room = &json(&out)["room"];
+    let counts: serde_json::Map<String, serde_json::Value> =
+        ["bound", "queue", "sessions", "reserve"]
+            .into_iter()
+            .map(|k| (k.to_string(), room[k].clone()))
+            .collect();
+    assert_eq!(
+        serde_json::Value::Object(counts),
+        serde_json::json!({"bound": 3, "queue": 2, "sessions": 1, "reserve": 0}),
+        "{room}"
+    );
+    assert_eq!(
+        room["cores"],
+        serde_json::json!({"allocation": 12, "queue": 8, "sessions": 4, "reserve": 0, "share": 4}),
+        "{room}"
+    );
+    assert_eq!(
+        room["memory"],
+        serde_json::json!({"allocation": 48_u64 << 30, "queue": 0, "sessions": 0}),
+        "{room}"
+    );
+}
+
+/// standing-executor's "A host's cores and memory": where the box's last
+/// sign of life, in the shape its round writes, gives an allocation of twelve
+/// cores and 48 GiB and one run holding eight cores and 12 GiB, `sluice
+/// overview` shows the box with one run held and 8 of 12 cores and 12G of
+/// 48G held, and `--json` gives its `allocation` and `holds`.
+#[test]
+fn overview_shows_a_hosts_cores_and_memory_held() {
+    let f = setup();
+    let beat = serde_json::json!({
+        "host": "box",
+        "signer": "box",
+        "system": "x86_64-linux",
+        "systems": ["x86_64-linux"],
+        "held": 1,
+        "bound": 3,
+        "allocation": {"cores": 12, "memory": 48_u64 << 30},
+        "holds": {"cores": 8, "memory": 12_u64 << 30},
+        "share": 4,
+        "at": "2026-12-16T12:00:00Z",
+    });
+    sluice_seams::State::beat(&f.state, "box", beat.to_string().as_bytes()).unwrap();
+    let (code, out) = sluice(&f, &["overview"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.lines().any(|l| l
+            == "host box  box  x86_64-linux  1 held · 8 of 12 cores and 12G of 48G held"),
+        "{out}"
+    );
+    let (code, out) = sluice(&f, &["overview", "--json"]);
+    assert_eq!(code, 0, "{out}");
+    let host = &json(&out)["hosts"][0];
+    assert_eq!(host["host"], "box", "{host}");
+    assert_eq!(host["held"], 1, "{host}");
+    assert_eq!(
+        (&host["allocation"], &host["holds"]),
+        (
+            &serde_json::json!({"cores": 12, "memory": 48_u64 << 30}),
+            &serde_json::json!({"cores": 8, "memory": 12_u64 << 30})
+        ),
+        "{host}"
+    );
+}
+
 /// `a-replay-counts-only-through-a-trusted-pass-for-its-key`: a clean
 /// worktree's second run on the files its first passed replays its checks
 /// and records nothing more; a change runs the check it affects and
