@@ -5096,11 +5096,7 @@ impl Sluice<'_> {
     /// one for the system it is, or one of those its `[runs] systems`
     /// names.
     fn runs_system(&self, run: &SystemRun, home: Option<&str>) -> bool {
-        match (&self.peer.systems, run.system.as_deref()) {
-            (_, None) => true,
-            (Some(list), Some(s)) => list.iter().any(|x| x == s),
-            (None, Some(_)) => ours(run, home),
-        }
+        runs_of(self.peer.systems.as_deref(), home, run.system.as_deref())
     }
 
     /// Refuse a host whose `[runs] systems` names a system it is not, by
@@ -5155,7 +5151,6 @@ impl Sluice<'_> {
         chain: &[String],
         now: &str,
     ) -> Result<()> {
-        let branch = &line.branch.clone();
         if !rules.signed {
             return Ok(());
         }
@@ -5168,35 +5163,7 @@ impl Sluice<'_> {
         if policy.pools.is_empty() {
             return Ok(());
         }
-        let mut rooms: Vec<(Option<String>, Option<String>, u64)> = Vec::new();
-        for (host, (_, beat)) in self.seams.state.beats()? {
-            if host == self.peer.name
-                || host.starts_with("pool/")
-                || self.lapsed(branch, &host, now, &[], None, None)?
-            {
-                continue;
-            }
-            let v: serde_json::Value = serde_json::from_slice(&beat).unwrap_or_default();
-            let room = v["bound"]
-                .as_u64()
-                .unwrap_or(0)
-                .saturating_sub(v["held"].as_u64().unwrap_or(0));
-            rooms.push((
-                v["signer"].as_str().map(str::to_string),
-                v["system"].as_str().map(str::to_string),
-                room,
-            ));
-        }
-        // A host whose signer may claim no run of the system takes none
-        // (`a-claim-counts-only-when-its-signer-may-make-it`;
-        // boomdrive-design's ruling of 2026-11-16).
-        let trusted = |signer: &str, system: Option<&str>| {
-            rules
-                .claims
-                .get(signer)
-                .is_some_and(|(confined, _)| !rules.confined || *confined)
-                && rules.may_claim(signer, system)
-        };
+        let mut hosts = self.live_hosts(now)?;
         let mut lead_room = self.free_runs()?;
         let open: Vec<(String, usize)> = chain
             .iter()
@@ -5218,27 +5185,14 @@ impl Sluice<'_> {
                 lead_room -= 1;
                 continue;
             }
-            let taker = rooms.iter_mut().find(|(signer, system, room)| {
-                *room > 0
-                    && signer
-                        .as_deref()
-                        .is_some_and(|s| trusted(s, run.system.as_deref()))
-                    && (run.system.is_none() || *system == run.system)
-            });
-            if let Some(t) = taker {
-                t.2 -= 1;
+            if let Some(h) = hosts
+                .iter_mut()
+                .find(|h| h.room > 0 && h.takes(&run, rules))
+            {
+                h.room -= 1;
                 continue;
             }
-            // A pool with a runner of the run's system, whose signer the
-            // gate trusts.
-            let pool = policy.pools.iter().find(|p| {
-                trusted(&p.signer, run.system.as_deref())
-                    && match &run.system {
-                        Some(s) => p.runners.contains_key(s),
-                        None => !p.runners.is_empty(),
-                    }
-            });
-            let Some(pool) = pool else {
+            let Some(pool) = pool_for(&policy.pools, &run, rules) else {
                 continue;
             };
             let place = self.next_place(line);
@@ -5444,11 +5398,9 @@ impl Sluice<'_> {
     }
 
     /// Whether a live executor may take `run`: this host, where it may
-    /// claim it and meets what the branch's runs ask of it; a host whose
-    /// sign of life has not lapsed by this host's own observation, that
-    /// takes the run's system, signs as a signer the gate trusts and has
-    /// not turned the run down; or a pool the policy lists for the run's
-    /// system, `pools`, whose signer the gate trusts.
+    /// claim it and meets what the branch's runs ask of it; a live host
+    /// that can take it ([`LiveHost::takes`]); or a pool of `pools` that
+    /// can ([`pool_for`]).
     #[allow(clippy::too_many_arguments)]
     fn takeable(
         &self,
@@ -5463,53 +5415,51 @@ impl Sluice<'_> {
         if self.may_claim(run, home, rules, listed) && self.meets(unmet) {
             return Ok(true);
         }
-        // A signer that may claim no run of the system takes none
-        // (`a-claim-counts-only-when-its-signer-may-make-it`;
-        // boomdrive-design's ruling of 2026-11-16).
-        let trusted = |signer: &str| {
-            rules
-                .claims
-                .get(signer)
-                .is_some_and(|(confined, _)| !rules.confined || *confined)
-                && rules.may_claim(signer, run.system.as_deref())
-        };
         if !rules.signed {
             return Ok(false);
         }
-        if pools.iter().any(|p| {
-            trusted(&p.signer)
-                && match &run.system {
-                    Some(s) => p.runners.contains_key(s),
-                    None => !p.runners.is_empty(),
-                }
-        }) {
+        if pool_for(pools, run, rules).is_some() {
             return Ok(true);
         }
-        for (host, (_, beat)) in self.seams.state.beats()? {
+        Ok(self.live_hosts(now)?.iter().any(|h| h.takes(run, rules)))
+    }
+
+    /// Every other host whose sign of life has not lapsed by this host's
+    /// own observation, read from that sign of life: this host, which
+    /// reads itself, and a pool's job, which its pool stands for, aside
+    /// (`a-pool-gets-a-run-only-when-no-live-host-has-room`). The lead's
+    /// launch on a pool and its read of whether a run waits for a live
+    /// executor both read the hosts here, so they never read a host
+    /// differently.
+    fn live_hosts(&self, now: &str) -> Result<Vec<LiveHost>> {
+        let mut out = Vec::new();
+        for (host, (marker, beat)) in self.seams.state.beats()? {
             if host == self.peer.name
                 || host.starts_with("pool/")
-                || run.declined.contains_key(&host)
+                || self.beat_lapsed(&host, &marker, now)?
             {
                 continue;
             }
             let v: serde_json::Value = serde_json::from_slice(&beat).unwrap_or_default();
-            if !v["signer"].as_str().is_some_and(trusted) {
-                continue;
-            }
-            let takes = match &run.system {
-                None => true,
-                Some(s) => {
-                    v["system"].as_str() == Some(s.as_str())
-                        || v["systems"]
-                            .as_array()
-                            .is_some_and(|l| l.iter().any(|x| x.as_str() == Some(s.as_str())))
-                }
+            let names = |key: &str| {
+                v[key].as_array().map(|l| {
+                    l.iter()
+                        .filter_map(|x| x.as_str().map(str::to_string))
+                        .collect()
+                })
             };
-            if takes && !self.lapsed("", &host, now, &[], None, None)? {
-                return Ok(true);
-            }
+            out.push(LiveHost {
+                signer: v["signer"].as_str().map(str::to_string),
+                system: v["system"].as_str().map(str::to_string),
+                systems: names("systems"),
+                room: v["bound"]
+                    .as_u64()
+                    .unwrap_or(0)
+                    .saturating_sub(v["held"].as_u64().unwrap_or(0)),
+                name: host,
+            });
         }
-        Ok(false)
+        Ok(out)
     }
 
     /// Whether `host` has shown no sign of life for the bound, by this
@@ -5588,13 +5538,20 @@ impl Sluice<'_> {
             .remove(host)
             .map(|(m, _)| m)
             .unwrap_or_default();
+        Ok(self.beat_lapsed(host, &marker, now)?.then(lapsed))
+    }
+
+    /// Whether `host`, whose last sign of life is `marker`, has shown no
+    /// other for the bound since this host first saw that one, noting when
+    /// it first saw it.
+    fn beat_lapsed(&self, host: &str, marker: &str, now: &str) -> Result<bool> {
         match self.seams.state.observed_beat(host)? {
-            Some((m, since)) if m == marker => Ok(seconds_between(&since, now)
-                .is_some_and(|s| s >= self.peer.alive.as_secs_f64())
-                .then(lapsed)),
+            Some((m, since)) if m == marker => Ok(
+                seconds_between(&since, now).is_some_and(|s| s >= self.peer.alive.as_secs_f64())
+            ),
             _ => {
-                self.seams.state.observe_beat(host, &marker, now)?;
-                Ok(None)
+                self.seams.state.observe_beat(host, marker, now)?;
+                Ok(false)
             }
         }
     }
@@ -6575,13 +6532,71 @@ fn waited_for(declined: &BTreeMap<String, String>) -> String {
     )
 }
 
-/// Whether this host's executor takes `run`: one for any system, or for
-/// the system it is.
-fn ours(run: &SystemRun, home: Option<&str>) -> bool {
-    match run.system.as_deref() {
-        None => true,
-        Some(s) => Some(s) == home,
+/// Whether a host runs a run of `system`, `None` for a run naming none: any
+/// such run; where its `[runs] systems` names a list, `systems`, those it
+/// names; and otherwise the one system it is, `home`. A host reads itself
+/// by it, and the lead reads every other host by it from its sign of life
+/// (`a-run-is-taken-only-by-its-system-and-a-listed-key`).
+fn runs_of(systems: Option<&[String]>, home: Option<&str>, system: Option<&str>) -> bool {
+    match (systems, system) {
+        (_, None) => true,
+        (Some(list), Some(s)) => list.iter().any(|x| x == s),
+        (None, Some(s)) => Some(s) == home,
     }
+}
+
+/// A live host other than this one, as its last sign of life shows it
+/// ([`Sluice::live_hosts`]).
+struct LiveHost {
+    name: String,
+    /// The signer it signs as.
+    signer: Option<String>,
+    /// The system it is, by the policy of the branch it last read.
+    system: Option<String>,
+    /// Its `[runs] systems`, where it names them.
+    systems: Option<Vec<String>>,
+    /// Its bound, less the runs it holds.
+    room: u64,
+}
+
+impl LiveHost {
+    /// Whether this host can take `run`: it has not turned the run down,
+    /// it signs as a signer the gate trusts for the run's system
+    /// (`a-claim-counts-only-when-its-signer-may-make-it`;
+    /// boomdrive-design's ruling of 2026-11-16), and it runs that system,
+    /// as it reads itself ([`runs_of`])
+    /// (`a-pool-gets-a-run-only-when-no-live-host-has-room`,
+    /// `a-run-is-taken-only-by-its-system-and-a-listed-key`).
+    fn takes(&self, run: &SystemRun, rules: &Rules) -> bool {
+        !run.declined.contains_key(&self.name)
+            && self
+                .signer
+                .as_deref()
+                .is_some_and(|s| rules.trusts_signed(s, true, run.system.as_deref()))
+            && runs_of(
+                self.systems.as_deref(),
+                self.system.as_deref(),
+                run.system.as_deref(),
+            )
+    }
+}
+
+/// The first pool of `pools`, in the policy's order, that can take `run`:
+/// one with a runner of the run's system, any runner for a run naming
+/// none, whose signer the gate trusts for that system
+/// (`a-pool-gets-a-run-only-when-no-live-host-has-room`).
+fn pool_for<'p>(
+    pools: &'p [crate::policy::Pool],
+    run: &SystemRun,
+    rules: &Rules,
+) -> Option<&'p crate::policy::Pool> {
+    pools.iter().find(|p| {
+        rules.trusts_signed(&p.signer, true, run.system.as_deref())
+            && match &run.system {
+                Some(s) => p.runners.contains_key(s),
+                None => !p.runners.is_empty(),
+            }
+    })
 }
 
 /// A candidate's runs, one per system its gate names for some required

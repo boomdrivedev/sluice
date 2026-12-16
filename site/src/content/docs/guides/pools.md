@@ -29,8 +29,11 @@ remote where a pool's job can read it.
 A pool takes a run only when no host could take it now. None of its
 system has room, or none of its system is there at all, or no host
 signs as a signer the branch's `trust` names. A host that may take the
-run and has room takes it first. A pool's runs hold no part of any
-host's bound.
+run and has room takes it first. A host runs the systems its
+[`[runs] systems`](/sluice/reference/configuration/#runs-systems)
+names, or the one system it is. A host that turned the run down, for want
+of a container engine or a limit its executor can't hold, leaves it to
+the pool. A pool's runs hold no part of any host's bound.
 
 A gate that trusts the pool's signer, and a signer of your hosts that
 may claim no system, sends the pool every run. Your hosts may run the

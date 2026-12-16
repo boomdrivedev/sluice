@@ -514,10 +514,14 @@ in
     # cargo builds and runs tests with that many, so the runs the host's
     # bound lets go at once share its cores rather than each taking them
     # all. A session's own shell, with no SLUICE_JOBS, keeps every core.
+    # cargo's own test harness reads RUST_TEST_THREADS; cargo-nextest,
+    # which runs the crates' test tasks, reads NEXTEST_TEST_THREADS and
+    # never RUST_TEST_THREADS (https://nexte.st/docs/configuration/env-vars/).
     if [ -n "''${SLUICE_JOBS:-}" ]; then
       CARGO_BUILD_JOBS="$SLUICE_JOBS"
       RUST_TEST_THREADS="$SLUICE_JOBS"
-      export CARGO_BUILD_JOBS RUST_TEST_THREADS
+      NEXTEST_TEST_THREADS="$SLUICE_JOBS"
+      export CARGO_BUILD_JOBS RUST_TEST_THREADS NEXTEST_TEST_THREADS
     fi
     # In a session's own shell rustc runs under sccache, whose server and
     # cache are the user's, under their home, so the agents' worktrees on
