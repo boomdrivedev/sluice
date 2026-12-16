@@ -1948,6 +1948,7 @@ pub fn release_request(
         meta: serde_json::Value::Null,
         release: Some(argv),
         watch: None,
+        check_variable: None,
     }))
 }
 
@@ -2288,6 +2289,10 @@ impl Tests for Checks {
                 }
             }
         };
+        // moon names in each task's processes the task they run for, by
+        // which the supervisor tells a check's processes; the command
+        // runner's run is its one check.
+        let check_variable = (runner == "moon").then(|| super::moon::CHECK_VARIABLE.to_string());
         let meta = Meta {
             runner,
             revision: request.revision.to_string(),
@@ -2319,6 +2324,7 @@ impl Tests for Checks {
                     meta,
                     release,
                     watch,
+                    check_variable,
                 },
             )
             .map_err(|e| StartFailed::at(StartFailed::EXECUTOR, e))?;
@@ -3129,8 +3135,7 @@ mod tests {
             error: error.map(str::to_string),
             started: "2026-12-02T10:00:00.000Z".into(),
             ended: "2026-12-02T10:00:00.300Z".into(),
-            figures: None,
-            checks: BTreeMap::new(),
+            measured: crate::runs::Measured::default(),
         }
     }
 
@@ -3331,6 +3336,7 @@ mod tests {
             meta,
             release: None,
             watch: None,
+            check_variable: None,
         };
         std::fs::write(
             dir.join("request.json"),
@@ -3466,6 +3472,7 @@ mod tests {
                     meta,
                     release: None,
                     watch: None,
+                    check_variable: None,
                 };
                 std::fs::write(
                     dir.join("request.json"),

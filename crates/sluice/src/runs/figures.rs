@@ -3,16 +3,28 @@
 //! (design 6 of `a-hosts-room-is-counted-in-cores-and-memory-against-declared-costs`).
 //!
 //! A reading lists every process descended from the run's leader, the
-//! leader among them: its parent, the `MOON_TARGET` its environment names,
-//! its resident memory, and its CPU time with that of the children it has
-//! waited for. A process counts toward the check of its nearest ancestor,
-//! itself included, whose environment names `MOON_TARGET`, so moon's own
-//! processes count toward none; every process counts toward the run as a
-//! whole, the one check of the command runner. A check's CPU time is the
-//! largest sum of its processes' times at a reading, and its peak memory
-//! the largest sum of their resident memory. Sampling misses at most the
-//! last second of a check's CPU time and a spike of memory shorter than a
-//! second; the figures are shown and never read to decide anything
+//! leader among them: its parent, its resident memory, its CPU time with
+//! that of the children it has waited for, and, where the run's runner
+//! names each process's check in its environment (moon's `MOON_TARGET`),
+//! what a read of that environment gives. Every process counts toward the
+//! run as a whole, which is the command runner's one check, with no read of
+//! an environment. Under a runner that names checks, a process counts
+//! toward the check of its nearest ancestor, itself included, whose
+//! environment names one, so the runner's own processes count toward none.
+//! A check's CPU time is the largest sum of its processes' times at a
+//! reading, and its peak memory the largest sum of their resident memory.
+//!
+//! A process that has ended, or ends while it is read, decides nothing. A
+//! host may hide its processes' environments, as macOS does: a read of a
+//! live process's environment that comes back empty or refused says so,
+//! whatever the host's system, and from that reading on no check of the
+//! run is measured. The run keeps its own figures, and each check the
+//! reason it has none ([`HIDDEN`]): never a zero, never a share of the
+//! run's.
+//!
+//! Sampling misses at most the last second of a check's CPU time and a
+//! spike of memory shorter than a second; the figures are shown and never
+//! read to decide anything
 //! (`a-runners-own-figures-are-shown-and-never-read@15463dbdf7a0`).
 
 use std::collections::{BTreeMap, HashMap};
@@ -22,9 +34,9 @@ use serde::{Deserialize, Serialize};
 /// How often the supervisor reads its run's processes.
 pub(crate) const READING: std::time::Duration = std::time::Duration::from_secs(1);
 
-/// The variable moon names a task's target in, in the environment of the
-/// processes it runs for that task.
-const TARGET: &str = "MOON_TARGET";
+/// Why a run's checks have no figures of their own, on a host that showed
+/// sluice no environment of a process of the run.
+pub const HIDDEN: &str = "this host hides other processes' environments";
 
 /// A check's figures: its CPU time, in milliseconds, and its peak memory,
 /// the most resident memory its processes held at once, in bytes.
@@ -52,13 +64,44 @@ impl Figures {
     }
 }
 
+/// What a run's processes measured, as `result.json` keeps it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Measured {
+    /// The run's, every process of it counted; none where no reading was
+    /// taken.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub figures: Option<Figures>,
+    /// Each check's, by the name its runner gave it in its processes'
+    /// environment.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub checks: BTreeMap<String, Figures>,
+    /// Why no check of the run has figures of its own, where none has.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unmeasured: Option<String>,
+}
+
+/// What a reading found of one process's environment.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Read {
+    /// It names this check.
+    Check(String),
+    /// It was read, and names no check.
+    NoCheck,
+    /// It came back empty, or its read was refused: the host hides it.
+    Hidden,
+    /// It was not read: the run is one check.
+    Unread,
+    /// The process ended before it was read, or while it was.
+    Ended,
+}
+
 /// One process of a run, as a reading saw it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Seen {
     pub pid: u32,
     pub parent: Option<u32>,
-    /// The `MOON_TARGET` its environment names, where it names one.
-    pub target: Option<String>,
+    /// What its environment gave.
+    pub read: Read,
     /// Its resident memory, in bytes.
     pub resident: u64,
     /// Its CPU time with that of the children it waited for, in
@@ -69,46 +112,88 @@ pub(crate) struct Seen {
 /// What the readings of a run found so far.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Measures {
+    /// Whether the run's runner names each process's check, so that its
+    /// checks are told apart.
+    by_check: bool,
     /// Every process of the run counted.
-    pub run: Option<Figures>,
-    /// Each check, by its target, its processes counted.
-    pub checks: BTreeMap<String, Figures>,
+    run: Option<Figures>,
+    /// Each check, by its name, its processes counted.
+    checks: BTreeMap<String, Figures>,
+    /// A reading found a live process's environment hidden.
+    hidden: bool,
 }
 
 impl Measures {
+    /// The measures of a run whose processes are told apart by check where
+    /// `by_check`, else of a run of one check.
+    pub(crate) fn new(by_check: bool) -> Measures {
+        Measures {
+            by_check,
+            ..Measures::default()
+        }
+    }
+
     /// One reading: `seen`, the run's processes at once.
     pub(crate) fn read(&mut self, seen: &[Seen]) {
-        let by_pid: HashMap<u32, &Seen> = seen.iter().map(|s| (s.pid, s)).collect();
+        // A process that ended is no longer the run's: it decides nothing.
+        let live: Vec<&Seen> = seen.iter().filter(|s| s.read != Read::Ended).collect();
+        let by_pid: HashMap<u32, &Seen> = live.iter().map(|s| (s.pid, *s)).collect();
         let mut run = Figures::default();
         let mut checks: BTreeMap<String, Figures> = BTreeMap::new();
-        for process in seen {
+        for process in &live {
             let own = Figures {
                 cpu_ms: process.cpu_ms,
                 peak_memory: process.resident,
             };
             run = run.plus(own);
-            if let Some(target) = nearest_target(process, &by_pid) {
-                let sum = checks.entry(target.to_string()).or_default();
+            if !self.by_check {
+                continue;
+            }
+            if process.read == Read::Hidden {
+                self.hidden = true;
+            }
+            if let Some(check) = nearest_check(process, &by_pid) {
+                let sum = checks.entry(check.to_string()).or_default();
                 *sum = sum.plus(own);
             }
         }
+        if live.is_empty() {
+            return;
+        }
         self.run = Some(self.run.unwrap_or_default().most(run));
-        for (target, figures) in checks {
-            let most = self.checks.entry(target).or_default();
+        for (check, figures) in checks {
+            let most = self.checks.entry(check).or_default();
             *most = most.most(figures);
+        }
+    }
+
+    /// What the readings measured: the run's figures, and each check's or,
+    /// where the host hid an environment, the reason no check has any.
+    pub(crate) fn measured(self) -> Measured {
+        match self.hidden {
+            true => Measured {
+                figures: self.run,
+                checks: BTreeMap::new(),
+                unmeasured: Some(HIDDEN.to_string()),
+            },
+            false => Measured {
+                figures: self.run,
+                checks: self.checks,
+                unmeasured: None,
+            },
         }
     }
 }
 
-/// The target of `process`'s nearest ancestor, itself included, among
-/// the processes of `by_pid`, whose environment names one.
-fn nearest_target<'a>(process: &'a Seen, by_pid: &HashMap<u32, &'a Seen>) -> Option<&'a str> {
+/// The check of `process`'s nearest ancestor, itself included, among the
+/// processes of `by_pid`, whose environment names one.
+fn nearest_check<'a>(process: &'a Seen, by_pid: &HashMap<u32, &'a Seen>) -> Option<&'a str> {
     let mut at = Some(process);
     // Each step goes up one parent; a loop in what was read ends the walk.
     for _ in 0..=by_pid.len() {
         let here = at?;
-        if let Some(target) = here.target.as_deref() {
-            return Some(target);
+        if let Read::Check(check) = &here.read {
+            return Some(check);
         }
         at = here.parent.and_then(|p| by_pid.get(&p).copied());
     }
@@ -116,18 +201,20 @@ fn nearest_target<'a>(process: &'a Seen, by_pid: &HashMap<u32, &'a Seen>) -> Opt
 }
 
 /// The processes descended from `leader`, the leader among them, as the
-/// system reports them now. A process that ends while it is read is left
-/// out.
-pub(crate) fn sample(leader: u32) -> Vec<Seen> {
-    use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+/// system reports them now, each with what a read of its environment gives
+/// of the check `variable` names there; where `variable` is none, no
+/// environment is read. A process is judged by its read alone: an
+/// environment that comes back empty, of a process still there once it is
+/// read, is hidden, and one whose process is gone, or is a zombie, ended.
+pub(crate) fn sample(leader: u32, variable: Option<&str>) -> Vec<Seen> {
+    use sysinfo::{ProcessRefreshKind, ProcessStatus, ProcessesToUpdate, System, UpdateKind};
     let mut system = System::new();
-    system.refresh_processes_specifics(
-        ProcessesToUpdate::All,
-        true,
-        ProcessRefreshKind::nothing()
-            .with_memory()
-            .with_environ(UpdateKind::Always),
-    );
+    let kind = ProcessRefreshKind::nothing().with_memory();
+    let kind = match variable {
+        Some(_) => kind.with_environ(UpdateKind::Always),
+        None => kind,
+    };
+    system.refresh_processes_specifics(ProcessesToUpdate::All, true, kind);
     let parents: HashMap<u32, u32> = system
         .processes()
         .iter()
@@ -151,22 +238,56 @@ pub(crate) fn sample(leader: u32) -> Vec<Seen> {
         .iter()
         .filter(|(pid, _)| descends(pid.as_u32()))
         .map(|(pid, p)| {
-            let target = p.environ().iter().find_map(|e| {
-                e.to_str()?
-                    .strip_prefix(TARGET)?
-                    .strip_prefix('=')
-                    .filter(|t| !t.is_empty())
-                    .map(str::to_string)
-            });
+            let pid = pid.as_u32();
+            let read = match variable {
+                None => Read::Unread,
+                Some(_) if p.status() == ProcessStatus::Zombie => Read::Ended,
+                Some(variable) => judge(p.environ(), variable, || alive(pid)),
+            };
             Seen {
-                pid: pid.as_u32(),
+                pid,
                 parent: p.parent().map(|q| q.as_u32()),
-                target,
+                read,
                 resident: p.memory(),
-                cpu_ms: cpu_ms(pid.as_u32()).unwrap_or(0),
+                cpu_ms: cpu_ms(pid).unwrap_or(0),
             }
         })
         .collect()
+}
+
+/// What `environ`, a process's environment as read, gives of the check
+/// `variable` names there; an empty read is the host hiding it while
+/// `alive` says the process is still there, and its end otherwise.
+fn judge(environ: &[std::ffi::OsString], variable: &str, alive: impl FnOnce() -> bool) -> Read {
+    if environ.is_empty() {
+        return match alive() {
+            true => Read::Hidden,
+            false => Read::Ended,
+        };
+    }
+    environ
+        .iter()
+        .find_map(|e| {
+            e.to_str()?
+                .strip_prefix(variable)?
+                .strip_prefix('=')
+                .filter(|c| !c.is_empty())
+                .map(|c| Read::Check(c.to_string()))
+        })
+        .unwrap_or(Read::NoCheck)
+}
+
+/// Whether the process `pid` is still there: a signal of none sent to it
+/// finds it, or finds it is not this user's.
+fn alive(pid: u32) -> bool {
+    let Ok(pid) = i32::try_from(pid) else {
+        return false;
+    };
+    // SAFETY: a signal of 0 is sent to nothing; it only checks the process.
+    if unsafe { libc::kill(pid, 0) } == 0 {
+        return true;
+    }
+    std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
 }
 
 /// The CPU time of `pid`, user and system, with that of the children it

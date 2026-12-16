@@ -52,6 +52,7 @@ fn request(place: &Path, script: &str, limit: Option<u64>) -> Request {
         meta: serde_json::Value::Null,
         release: None,
         watch: None,
+        check_variable: None,
     }
 }
 

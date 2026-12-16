@@ -51,6 +51,10 @@ const REPORT: &str = ".moon/cache/runReport.json";
 /// What starts each of moon's checkpoint lines in a run's output.
 const CHECKPOINT: &str = "\u{25AE}\u{25AE}\u{25AE}\u{25AE} ";
 
+/// The variable moon names a task's target in, in the environment of each
+/// process it runs for that task.
+pub(crate) const CHECK_VARIABLE: &str = "MOON_TARGET";
+
 /// The oldest moon the runner reads: 2.6 added `wait` and `cleanup`
 /// dependencies, which a repository's checks use to bring up what they
 /// need (`checks-bring-up-what-they-need-in-their-place`).
@@ -4216,6 +4220,7 @@ mod tests {
                     meta,
                     release: None,
                     watch: None,
+                    check_variable: None,
                 };
                 std::fs::write(
                     dir.join("request.json"),
