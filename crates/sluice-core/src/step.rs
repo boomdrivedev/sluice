@@ -1717,14 +1717,24 @@ impl Sluice<'_> {
     }
 
     /// Start a run of `head`, a pull request's head onto `branch`, as
-    /// `sluice-pr`'s run job runs it, under no claim: its checkout at the
-    /// head, the branch's gate, tests and limits read at the branch's
-    /// current revision, on `system` where one is named. Nothing is
-    /// written: a head's run is no combination's, and its keys count by key
-    /// alone once signed (`a-pull-requests-head-run-counts-by-its-key`). A
-    /// checkout that cannot be made is [`Started::Unmade`], and a start
-    /// that fails [`Started::NotRun`].
-    pub fn start_head(&self, branch: &str, head: &Rev, system: Option<&str>) -> Result<Started> {
+    /// `sluice-pr`'s run job runs it in the pool `pool`, under no claim:
+    /// its checkout at the head, the branch's gate, tests and limits read
+    /// at the branch's current revision, on `system` where one is named.
+    /// It holds only the gate's required checks that may run in `pool`,
+    /// and costs theirs; the rest run on a combination of the branch, as
+    /// any check does (`a-policy-lists-where-a-check-may-run@45e88444965b`).
+    /// Nothing is written: a head's run is no combination's, and its keys
+    /// count by key alone once signed
+    /// (`a-pull-requests-head-run-counts-by-its-key`). A checkout that
+    /// cannot be made is [`Started::Unmade`], and a start that fails, or
+    /// a gate none of whose checks may run in `pool`, [`Started::NotRun`].
+    pub fn start_head(
+        &self,
+        branch: &str,
+        head: &Rev,
+        system: Option<&str>,
+        pool: &str,
+    ) -> Result<Started> {
         let base = self
             .seams
             .branch
@@ -1734,7 +1744,18 @@ impl Sluice<'_> {
             .policy_at(&base)?
             .ok_or_else(|| anyhow!("{branch}'s revision {base} has no {POLICY_PATH}"))?;
         let rules = self.gate(branch, &base)?;
-        let cost = rules.cost_of(&rules.require);
+        let required: Vec<String> = rules
+            .require
+            .iter()
+            .filter(|c| rules.may_run_in_pool(std::slice::from_ref(*c), pool))
+            .cloned()
+            .collect();
+        if required.is_empty() {
+            return Ok(Started::NotRun(format!(
+                "no required check of {branch} may run in the pool {pool}"
+            )));
+        }
+        let cost = rules.cost_of(&required);
         let Some(part) = self.seams.tests.hold(RunKind::Queue, branch, &cost)? else {
             return Ok(Started::AtBound);
         };
@@ -1751,7 +1772,7 @@ impl Sluice<'_> {
         let request = RunRequest {
             place,
             revision: head.clone(),
-            required: rules.require.clone(),
+            required,
             since: None,
             beyond: Vec::new(),
             limit: rules.timeout,

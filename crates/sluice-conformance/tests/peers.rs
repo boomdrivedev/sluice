@@ -1953,7 +1953,8 @@ fn head_run(h: &Harness, head: &sluice_seams::Rev, signer: &str) {
     use sluice_core::records::{to_line, ResultLine};
     h.w().be_host("job");
     let s = h.sluice();
-    let sluice_core::Started::Running(run) = s.start_head(BRANCH, head, None).unwrap() else {
+    let sluice_core::Started::Running(run) = s.start_head(BRANCH, head, None, "forge").unwrap()
+    else {
         panic!("the head's run started");
     };
     let sluice_seams::Progress::Finished(report) = s.seams().tests.progress(&run).unwrap() else {
@@ -1978,6 +1979,52 @@ fn head_run(h: &Harness, head: &sluice_seams::Rev, signer: &str) {
     h.w().signs_as(signer);
     s.seams().state.record_results(&lines).unwrap();
     h.w().signs_as("box");
+}
+
+/// satisfies: `a-policy-lists-where-a-check-may-run@45e88444965b`,
+/// check-places' "A host's check on a pull request": the policy names
+/// `[pools.forge]`, the branch requires `#gate` and `a:test`, and `[place]`
+/// keeps `#gate` to the hosts. A pull request's head run on `forge` holds
+/// `a:test` and not `#gate`, and costs `a:test`'s cost, not `#gate`'s; a
+/// head run in a pool none of the gate's checks may run in starts nothing.
+#[test]
+fn a_heads_run_holds_only_the_checks_its_pool_may_run() {
+    let p = pool_policy(
+        "\n[costs]\n\"#gate\" = { cores = 8 }\n\"a:test\" = { cores = 2 }\n\
+         \n[place]\n\"#gate\" = [\"hosts\"]\n",
+    )
+    .replace("require = [\"#gate\"]", "require = [\"#gate\", \"a:test\"]");
+    let h = Harness::new(&p);
+    h.w().signs_as("box");
+    let head = h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+    h.w().be_host("job");
+    h.w().host_allocation(12, 48 << 30, 3);
+    let s = h.sluice();
+    let started = s.start_head(BRANCH, &head, None, "forge").unwrap();
+    assert!(
+        matches!(started, sluice_core::Started::Running(_)),
+        "{started:?}"
+    );
+    let request = h.w().requests().pop().expect("the head's run");
+    assert_eq!(request.required, ["a:test"]);
+    assert_eq!(
+        h.w().held_costs().last().map(|c| c.cores),
+        Some(2),
+        "a:test's cost, not #gate's"
+    );
+
+    // Every check kept to the hosts: the run starts nothing.
+    let p = pool_policy("\n[place]\n\"#gate\" = [\"hosts\"]\n");
+    let h = Harness::new(&p);
+    h.w().signs_as("box");
+    let head = h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+    h.w().be_host("job");
+    let started = h.sluice().start_head(BRANCH, &head, None, "forge").unwrap();
+    assert!(
+        matches!(&started, sluice_core::Started::NotRun(why) if why.contains("forge")),
+        "{started:?}"
+    );
+    assert!(h.w().requests().is_empty());
 }
 
 /// satisfies: `a-pull-requests-head-run-counts-by-its-key`,
