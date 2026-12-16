@@ -353,6 +353,20 @@ host's own refs has no copy, and exec says no such line. The round that
 lands the work reads the gate again after its own fetch, so nothing
 lands on a gate exec read before the branch moved on.
 
+exec runs only the required tests that may run on the branch's hosts. It
+leaves out a test the policy's
+[`[place]`](/sluice/reference/configuration/#place-where-a-check-may-run)
+lets run only in pools, and says `left out: <test> runs only in <pools>`
+on its own line before the tests run. It runs no task of that test and
+counts no cost of it against the host. The queue runs it there.
+Where every required test is left out, exec runs none and exits `0`.
+
+```console
+$ sluice exec main
+left out: cli:dist-x86_64-linux runs only in github
+running the checks the worktree's own changes affect since c41e8f2 on main
+```
+
 The line that starts the run names the commit its changes are read
 from, and the branch's revision where the branch has moved on past it.
 A head with no commit in common with the branch says `running every
@@ -468,6 +482,8 @@ answered from its cache. `dependencies` gives each task that failed a
 test as `tasks` gives a test, and `failed_by` gives each test a task
 failed, `{task, by}`, `by` naming the tasks. Neither is in `missing`,
 which lists only the required tests the run left without a result.
+`left_out` gives each test the run left out as `{check, places}`,
+`places` the pools it may run in, or `[]` where it left out none.
 
 `sluice exec <branch> -- <command>` runs any command the same way, with
 `SLUICE_CHECKOUT`, `SLUICE_TMP` and the ports in its environment, and
@@ -1781,7 +1797,11 @@ run them yourself.
   --checkout <file>`, in the run job, starts the run its claim holds and
   keeps its report and what proves its keys in `<dir>`, recording
   nothing, writing no state and holding no key. `--head <revision>
-  --system <system>` runs a pull request's head with no claim. Whatever
+  --system <system>` runs a pull request's head with no claim, in the
+  branch's one pool on GitHub, as `sluice job setup` finds it. A head's
+  run holds only the required tests that may run in that pool. A test
+  the policy's `[place]` keeps elsewhere runs on a combination of the
+  branch, as any test does. Whatever
   its run came to, it keeps the checkout it made, with its ports and
   scratch, for the job's own steps after it, and names it in `<file>`:
   the checkout's path on the first line and its place's name on the
