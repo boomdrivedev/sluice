@@ -2869,6 +2869,61 @@ mod tests {
         assert_eq!(measured.unmeasured, None);
     }
 
+    /// Under moon, a host whose reads of its processes' environments come
+    /// back empty, and one that refuses a single process's read in one
+    /// reading of three, each keep the run's figures, every process
+    /// counted, and no check's: each check's are absent, with the reason
+    /// that the host hides them, never a zero or a share of the run's.
+    #[test]
+    fn a_host_that_hides_environments_keeps_the_runs_figures_alone() {
+        use super::figures::Read::{Check, Hidden, NoCheck};
+        use super::{Figures, HIDDEN};
+        let hiding = measured_by_check("hiding", |at| {
+            let s = at.as_secs();
+            vec![
+                process(100, None, Hidden, 50, 10),
+                process(101, Some(100), Hidden, 1_000, 2_000 * s),
+                process(102, Some(100), Hidden, 2_000, 100 * s),
+            ]
+        });
+        assert_eq!(
+            hiding,
+            super::Measured {
+                figures: Some(Figures {
+                    cpu_ms: 6_310,
+                    peak_memory: 3_050
+                }),
+                checks: BTreeMap::new(),
+                unmeasured: Some(HIDDEN.into()),
+            }
+        );
+        // `b:test`'s read is refused at the second reading alone: what the
+        // first reading told of each check is not kept.
+        let refused = measured_by_check("refused", |at| {
+            let s = at.as_secs();
+            let b = match s {
+                2 => Hidden,
+                _ => Check("b:test".into()),
+            };
+            vec![
+                process(100, None, NoCheck, 50, 10),
+                process(101, Some(100), Check("a:build".into()), 1_000, 2_000 * s),
+                process(102, Some(100), b, 2_000, 100 * s),
+            ]
+        });
+        assert_eq!(
+            refused,
+            super::Measured {
+                figures: Some(Figures {
+                    cpu_ms: 6_310,
+                    peak_memory: 3_050
+                }),
+                checks: BTreeMap::new(),
+                unmeasured: Some(HIDDEN.into()),
+            }
+        );
+    }
+
     /// A run over its time limit has its group ended at the limit and is
     /// recorded as timed out, which is no pass
     /// (`a-run-past-its-time-limit-ends-and-reads-as-failed`).
