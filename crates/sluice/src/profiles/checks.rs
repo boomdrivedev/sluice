@@ -4528,6 +4528,7 @@ mod tests {
             bound: 2,
             reserved: 0,
             processors: 8,
+            memory: 16 << 30,
             forge: None,
             signing: None,
             peers: Default::default(),

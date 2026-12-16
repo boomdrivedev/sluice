@@ -1003,7 +1003,15 @@ mod tests {
 
     /// A host whose `[forge]` names app 4242 and its key, or no `[forge]`.
     fn host(forge: bool) -> Instance {
-        let mut instance = Instance::from_text("", None, 4, 4, None).unwrap();
+        let mut instance = Instance::from_text(
+            "",
+            None,
+            4,
+            4,
+            crate::instance::HostMemory::all(16 << 30),
+            None,
+        )
+        .unwrap();
         instance.forge = forge.then(|| crate::instance::Forge {
             app_id: 4242,
             source: crate::instance::Source::Key("/etc/sluice/app.pem".into()),

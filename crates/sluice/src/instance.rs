@@ -15,7 +15,10 @@
 //! cgroup quota on Linux; where the host gives no such limit, as a Mac
 //! never does, `[runs] cores` states it, and stated nowhere it is all the
 //! host's cores. With no `max`, the bound is a quarter of what sluice may
-//! use, never fewer than one.
+//! use, never fewer than one. Memory follows the same rule: the host's
+//! cgroup memory limit where it gives one, else `[runs] memory`, a size
+//! such as `"48G"`, else all the host's memory. The cores and the memory
+//! sluice may use are the gate's allocation on the host.
 //!
 //! `$XDG_CONFIG_HOME/sluice/config.toml` (default `~/.config`):
 //!
@@ -23,6 +26,7 @@
 //! [runs]
 //! max = 2
 //! cores = 12
+//! memory = "48G"
 //! reserved = 1
 //!
 //! [forge]
@@ -165,6 +169,10 @@ pub struct Instance {
     /// cgroup quota, where it gives one; else `[runs] cores` where the
     /// host's settings state it; else all the host's cores.
     pub processors: usize,
+    /// The memory sluice may use, in bytes: the host's cgroup limit where
+    /// it gives one; else `[runs] memory` where the host's settings state
+    /// it; else all the host's memory.
+    pub memory: u64,
     /// The app sluice pushes as, where the host names one.
     pub forge: Option<Forge>,
     /// The signer this host signs its runs as, where it names one.
@@ -512,6 +520,8 @@ struct GuardingForgeForm {
 struct RunsForm {
     max: Option<i64>,
     cores: Option<i64>,
+    /// Read whole, so a value that is no size is refused in sluice's words.
+    memory: Option<toml::Value>,
     reserved: Option<i64>,
     systems: Option<Vec<String>>,
 }
@@ -532,20 +542,29 @@ impl Instance {
     }
 
     /// The settings on a host of `all` cores that gives sluice `given` of
-    /// them: fewer where its affinity or quota limits sluice.
+    /// them: fewer where its affinity or quota limits sluice. Its memory is
+    /// the host's own, [`host_memory`].
     pub fn from_host(path: Option<&Path>, given: usize, all: usize) -> Result<Instance> {
-        Instance::from_text(&settings_text(path)?, path, given, all, home().as_deref())
+        Instance::from_text(
+            &settings_text(path)?,
+            path,
+            given,
+            all,
+            host_memory(),
+            home().as_deref(),
+        )
     }
 
     /// As [`Instance::from_host`], from the settings' `text`, read from
-    /// `path`, with `~/` expanded in `home`: so a test gives both, and sets
-    /// no `HOME` beside the tests on other threads, and a take-up binds the
-    /// text it read.
+    /// `path`, on a host of `memory`, with `~/` expanded in `home`: so a
+    /// test gives each, and sets no `HOME` beside the tests on other
+    /// threads, and a take-up binds the text it read.
     pub(crate) fn from_text(
         text: &str,
         path: Option<&Path>,
         given: usize,
         all: usize,
+        memory: HostMemory,
         home: Option<&Path>,
     ) -> Result<Instance> {
         let form: ConfigForm = toml::from_str(text)
@@ -565,6 +584,7 @@ impl Instance {
             ),
             Some(n) => n as usize,
         };
+        let memory = allocated_memory(form.runs.memory, memory)?;
         let bound = match form.runs.max {
             None => (processors / 4).max(1),
             Some(n) if n >= 1 => n as usize,
@@ -646,6 +666,7 @@ impl Instance {
             bound,
             reserved,
             processors,
+            memory,
             forge,
             signing,
             peers,
@@ -687,6 +708,7 @@ impl Instance {
             bound: 1,
             reserved: 0,
             processors: 1,
+            memory: 0,
             forge,
             signing: None,
             peers: Peers::default(),
@@ -710,7 +732,7 @@ impl Instance {
 
     /// The tables whose settings differ between these and `other`, in the
     /// configuration reference's order: `[runs]` for the bound, the
-    /// reserve, the cores sluice may use and the systems; `[forge]`;
+    /// reserve, the cores and memory sluice may use and the systems; `[forge]`;
     /// `[signing]`; `[peers]`; `[deliveries]` for the span an outcome is
     /// owed; `[telemetry]`, compared whole; `[aws]`; `[daemon]`;
     /// `[[caches]]`; `[clones]`; `[conflicts]`. What a process
@@ -721,13 +743,19 @@ impl Instance {
         [
             (
                 "[runs]",
-                (self.bound, self.reserved, self.processors, &self.systems)
-                    != (
-                        other.bound,
-                        other.reserved,
-                        other.processors,
-                        &other.systems,
-                    ),
+                (
+                    self.bound,
+                    self.reserved,
+                    self.processors,
+                    self.memory,
+                    &self.systems,
+                ) != (
+                    other.bound,
+                    other.reserved,
+                    other.processors,
+                    other.memory,
+                    &other.systems,
+                ),
             ),
             ("[forge]", self.forge != other.forge),
             ("[signing]", self.signing != other.signing),
@@ -1116,6 +1144,81 @@ pub fn host_cores() -> (usize, usize) {
     (given, all)
 }
 
+/// The host's memory and the memory its cgroup's limit gives sluice, in
+/// bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HostMemory {
+    /// All the host's memory.
+    pub all: u64,
+    /// The memory the host gives sluice by its cgroup's limit, where that
+    /// limit is below all of it; none on a Mac, which sets no such limit.
+    pub given: Option<u64>,
+}
+
+impl HostMemory {
+    /// A host of `all` bytes that sets sluice no limit.
+    pub fn all(all: u64) -> HostMemory {
+        HostMemory { all, given: None }
+    }
+}
+
+/// The host's memory and the limit its cgroup gives sluice, if any, read
+/// through `sysinfo`: on Linux a cgroup's `memory.max` below the host's
+/// memory, and on macOS never a limit.
+pub fn host_memory() -> HostMemory {
+    let mut system = sysinfo::System::new();
+    system.refresh_memory_specifics(sysinfo::MemoryRefreshKind::nothing().with_ram());
+    let all = system.total_memory();
+    let given = if all == 0 {
+        None
+    } else {
+        system
+            .cgroup_limits()
+            .map(|l| l.total_memory)
+            .filter(|&m| m < all)
+    };
+    HostMemory { all, given }
+}
+
+/// The memory sluice may use on a host of `memory`, from `[runs] memory`
+/// as the settings state it: the host's limit where it gives one, the
+/// stated size where it gives none, and all its memory otherwise. Stated
+/// memory sluice cannot honour is refused naming the setting and the
+/// host's memory, as stated cores are.
+fn allocated_memory(stated: Option<toml::Value>, memory: HostMemory) -> Result<u64> {
+    use sluice_core::policy::show_size;
+    let all = show_size(memory.all);
+    let Some(stated) = stated else {
+        return Ok(memory.given.unwrap_or(memory.all));
+    };
+    let text = match &stated {
+        toml::Value::String(t) => t.clone(),
+        other => other.to_string(),
+    };
+    let size = match &stated {
+        toml::Value::String(t) => sluice_core::policy::parse_size(t).ok(),
+        _ => None,
+    };
+    let Some(size) = size else {
+        bail!("[runs] memory = {text:?} is not a size such as \"48G\"; this host has {all}")
+    };
+    if size == 0 {
+        bail!("[runs] memory = {text:?} gives sluice no memory; this host has {all}")
+    }
+    if size > memory.all {
+        bail!("[runs] memory = {text:?} is more than this host's {all}")
+    }
+    if let Some(given) = memory.given {
+        bail!(
+            "[runs] memory = {text:?}, but this host already gives sluice {} of its {all} by \
+             its cgroup's limit, and that is what sluice may use: memory is for a host that \
+             gives none, so leave it out",
+            show_size(given)
+        )
+    }
+    Ok(size)
+}
+
 /// The home `~/` is expanded in, where the host has one.
 pub(crate) fn home() -> Option<PathBuf> {
     std::env::var_os("HOME")
@@ -1498,6 +1601,82 @@ mod tests {
         }
     }
 
+    /// The host's memory is some, and a cgroup limit it reads is no more
+    /// than it.
+    #[test]
+    fn the_hosts_memory() {
+        let memory = host_memory();
+        assert!(memory.all > 0, "{memory:?}");
+        if let Some(given) = memory.given {
+            assert!(0 < given && given <= memory.all, "{memory:?}");
+        }
+        if cfg!(target_os = "macos") {
+            assert_eq!(memory.given, None);
+        }
+    }
+
+    /// The settings `text` gives on a host of `memory`, with all of its
+    /// eighteen cores.
+    fn of_memory(text: &str, memory: HostMemory) -> Result<Instance> {
+        Instance::from_text(text, None, 18, 18, memory, None)
+    }
+
+    const GIB: u64 = 1 << 30;
+
+    /// The memory sluice may use is the host's limit where it gives one,
+    /// the keeper's `memory` where it gives none, and all its memory
+    /// otherwise; and a change of it is a change of `[runs]`.
+    #[test]
+    fn the_memory_sluice_may_use() {
+        // A Mac keeps memory for its agents.
+        let mac = of_memory("[runs]\nmemory = \"48G\"\n", HostMemory::all(64 * GIB)).unwrap();
+        assert_eq!(mac.memory, 48 * GIB);
+        // Nothing stated.
+        let all = of_memory("", HostMemory::all(64 * GIB)).unwrap();
+        assert_eq!(all.memory, 64 * GIB);
+        // A Linux host whose cgroup limits sluice.
+        let limited = HostMemory {
+            all: 128 * GIB,
+            given: Some(32 * GIB),
+        };
+        assert_eq!(of_memory("", limited).unwrap().memory, 32 * GIB);
+        assert_eq!(mac.changed_tables(&all), ["[runs]"]);
+    }
+
+    /// A `memory` sluice cannot honour is refused, naming the setting and
+    /// the host's memory, and on a host that limits sluice, the limit.
+    #[test]
+    fn stated_memory_sluice_cannot_honour() {
+        let err = |text: &str, memory| of_memory(text, memory).unwrap_err().to_string();
+        let mac = HostMemory::all(64 * GIB);
+        assert_eq!(
+            err("[runs]\nmemory = \"96G\"\n", mac),
+            "[runs] memory = \"96G\" is more than this host's 64G"
+        );
+        assert_eq!(
+            err("[runs]\nmemory = \"lots\"\n", mac),
+            "[runs] memory = \"lots\" is not a size such as \"48G\"; this host has 64G"
+        );
+        assert_eq!(
+            err("[runs]\nmemory = 48\n", mac),
+            "[runs] memory = \"48\" is not a size such as \"48G\"; this host has 64G"
+        );
+        assert_eq!(
+            err("[runs]\nmemory = \"0G\"\n", mac),
+            "[runs] memory = \"0G\" gives sluice no memory; this host has 64G"
+        );
+        let limited = HostMemory {
+            all: 128 * GIB,
+            given: Some(32 * GIB),
+        };
+        assert_eq!(
+            err("[runs]\nmemory = \"16G\"\n", limited),
+            "[runs] memory = \"16G\", but this host already gives sluice 32G of its 128G by its \
+             cgroup's limit, and that is what sluice may use: memory is for a host that gives \
+             none, so leave it out"
+        );
+    }
+
     /// The `[forge]` table: absent, present, and a key others may read
     /// refused with the file and the mode it needs.
     #[test]
@@ -1569,6 +1748,7 @@ mod tests {
                     None,
                     4,
                     4,
+                    HostMemory::all(16 << 30),
                     Some(&home),
                 )
             };
@@ -1600,6 +1780,7 @@ mod tests {
                     None,
                     4,
                     4,
+                    HostMemory::all(16 << 30),
                     Some(&home),
                 )
             };
@@ -2041,6 +2222,7 @@ mod tests {
             None,
             16,
             16,
+            HostMemory::all(16 << 30),
             None,
         )
         .unwrap();
@@ -2080,6 +2262,7 @@ mod tests {
                 None,
                 16,
                 16,
+                HostMemory::all(16 << 30),
                 Some(&home),
             );
             let variables = |pairs: &[(&str, &str)]| {
@@ -2094,6 +2277,7 @@ mod tests {
                     bound: 3,
                     reserved: 1,
                     processors: 12,
+                    memory: 16 << 30,
                     forge: Some(Forge {
                         app_id: 123456,
                         source: Source::Key(folder.join("app.pem")),
@@ -2326,7 +2510,14 @@ mod tests {
 
     /// The settings `text` gives with `home` as the home `~/` is read at.
     fn at_home(text: &str, home: &str) -> Result<Instance> {
-        Instance::from_text(text, None, 4, 4, Some(Path::new(home)))
+        Instance::from_text(
+            text,
+            None,
+            4,
+            4,
+            crate::instance::HostMemory::all(16 << 30),
+            Some(Path::new(home)),
+        )
     }
 
     /// `[clones] root` read at the home, as flume host reads its `[host]
@@ -2375,7 +2566,15 @@ mod tests {
         }
         let e = format!(
             "{:#}",
-            Instance::from_text("[clones]\nroot = \"~/r\"\n", None, 4, 4, None).unwrap_err()
+            Instance::from_text(
+                "[clones]\nroot = \"~/r\"\n",
+                None,
+                4,
+                4,
+                HostMemory::all(16 << 30),
+                None
+            )
+            .unwrap_err()
         );
         assert!(e.contains("[clones] root") && e.contains("home"), "{e}");
     }

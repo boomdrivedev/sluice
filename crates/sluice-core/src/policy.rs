@@ -1359,6 +1359,23 @@ pub fn parse_size(text: &str) -> Result<u64> {
         .ok_or_else(|| anyhow!("{text:?} is too large"))
 }
 
+/// A size in bytes as [`parse_size`] reads it: `"64G"` or `"512M"` where it
+/// is a whole number of its largest unit, else that unit with one decimal,
+/// `"62.8G"`; `"0"` for none.
+pub fn show_size(bytes: u64) -> String {
+    let units = [
+        ("T", 1u64 << 40),
+        ("G", 1 << 30),
+        ("M", 1 << 20),
+        ("K", 1 << 10),
+    ];
+    match units.iter().find(|(_, scale)| bytes >= *scale) {
+        None => bytes.to_string(),
+        Some((unit, scale)) if bytes.is_multiple_of(*scale) => format!("{}{unit}", bytes / scale),
+        Some((unit, scale)) => format!("{:.1}{unit}", bytes as f64 / *scale as f64),
+    }
+}
+
 /// `*` matches any run of characters but `/`.
 fn glob(pattern: &str, name: &str) -> bool {
     fn go(p: &[u8], n: &[u8]) -> bool {
