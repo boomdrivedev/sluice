@@ -1084,6 +1084,32 @@ fn a_host_with_room_for_cores_but_not_the_build_has_no_room() {
     }
 }
 
+/// satisfies: `a-pool-gets-a-run-only-when-no-live-host-has-room@1ae7e9f4251b`,
+/// run-claims' "An older host's sign of life": a live box whose sign of
+/// life gives no allocation, as an older sluice's gives none, has no room
+/// for the lead, which gives the run to the pool.
+#[test]
+fn an_older_hosts_sign_of_life_has_no_room() {
+    let h = with_pool();
+    h.w().hold_runs(true);
+    keeper(&h).step(BRANCH).unwrap();
+    signer(&h, "box", "box").step(BRANCH).unwrap();
+    box_shows(&h, |beat| {
+        let beat = beat.as_object_mut().unwrap();
+        for key in ["allocation", "holds", "share"] {
+            beat.remove(key);
+        }
+    });
+    h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+    h.submit("unit/a");
+    keeper(&h).step(BRANCH).unwrap();
+    assert!(
+        pooled(&h).contains(&Some("linux-x64".to_string())),
+        "{:?}",
+        pooled(&h)
+    );
+}
+
 fn signer<'a>(h: &'a Harness, name: &str, signer: &str) -> Sluice<'a> {
     h.w().be_host(name);
     h.w().signs_as(signer);
