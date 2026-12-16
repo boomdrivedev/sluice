@@ -413,11 +413,12 @@ run, and a CodeBuild pool's, SHALL keep `[tests] toolchain`
 ### Requirement: A run on its own machine runs its checks under the open executor
 
 `sluice job run --own-machine` SHALL hold a policy's `sandbox` by the
-machine, made for the one run, and run the run's checks and its
-checkout's release command under the open executor, each result under
-its grant, `open:1`. Without `--own-machine`, it SHALL hold the run to
-the executor the policy names, as any host does.
-(`a-pools-runner-holds-the-sandbox-as-the-runs-own-machine@0ca915b0a864`)
+machine, made for the one run, and run its checks under the open
+executor, each result under `open:1`; `sluice job release --own-machine`
+SHALL run the checkout's release command so. Without the flag, each
+SHALL keep the executor the policy names, as any host does.
+(`a-pools-runner-holds-the-sandbox-as-the-runs-own-machine@0ca915b0a864`,
+`a-release-command-runs-under-its-checks-executor-and-may-run-again@609ca25759ff`)
 
 #### Scenario: A sandboxed policy on the run's own machine
 
@@ -431,11 +432,14 @@ the executor the policy names, as any host does.
 
 #### Scenario: The release command on the run's own machine
 
-- **WHEN** the checkout of that run is released, and the policy names a
-  release command
-- **THEN** the release command runs with no sandbox around it
-  (`a_release_on_its_own_machine_runs_open` in
-  `crates/sluice/src/profiles/checks.rs`)
+- **WHEN** `sluice job release --own-machine` releases the checkout of
+  that run, and the policy names a release command
+- **THEN** it binds the instance `sluice job run --own-machine` bound, on
+  the run's own machine, and the release command runs with no sandbox
+  around it
+  (`a_job_release_on_its_own_machine_binds_its_instance_so` in
+  `crates/sluice/src/job.rs`; `a_release_on_its_own_machine_runs_open`
+  in `crates/sluice/src/profiles/checks.rs`)
 
 #### Scenario: A run job's machine that is not its own
 
@@ -445,6 +449,16 @@ the executor the policy names, as any host does.
   is not built on this host yet, as on any Linux host
   (`a_run_on_a_shared_machine_keeps_the_policys_executor` in
   `crates/sluice/src/profiles/checks.rs`)
+
+#### Scenario: A release on a machine that is not its own
+
+- **WHEN** `sluice job release` releases a checkout with no
+  `--own-machine`
+- **THEN** it binds the machine as the host's settings read it, and the
+  release command runs under the executor the policy names, on macOS in
+  the sandbox
+  (`a_job_release_on_its_own_machine_binds_its_instance_so` in
+  `crates/sluice/src/job.rs`)
 
 #### Scenario: A pool's results beside a sandboxed host's
 
@@ -483,10 +497,11 @@ container executor SHALL be refused as before.
 
 ### Requirement: sluice's action runs on the run's own machine only on GitHub's runners
 
-sluice's action SHALL pass `--own-machine` to `sluice job run` only where
-`RUNNER_ENVIRONMENT` is `github-hosted`, a runner GitHub makes for the
-one job, and nothing on a self-hosted runner, whose run keeps the
-policy's executor. No workflow `sluice init actions` writes SHALL name it
+sluice's action SHALL pass `--own-machine` to `sluice job run` and to
+`sluice job release` only where `RUNNER_ENVIRONMENT` is `github-hosted`,
+a runner GitHub makes for the one job, and to neither on a self-hosted
+runner, whose run keeps the policy's executor. No workflow
+`sluice init actions` writes SHALL name it
 (`a-pools-runner-holds-the-sandbox-as-the-runs-own-machine@0ca915b0a864`,
 `a-tool-runs-in-a-workflow-only-as-one-step-of-its-own-action@12e7e66d6bbd`).
 
@@ -502,9 +517,9 @@ policy's executor. No workflow `sluice init actions` writes SHALL name it
 
 - **WHEN** sluice's action runs a `checks` job on a runner whose
   `RUNNER_ENVIRONMENT` is `github-hosted`, and on a self-hosted runner
-- **THEN** its `sluice job run` passes `--own-machine` on the first and
-  not on the second (the action's own test, in
-  `boomdrivedev/sluice-action`, out of this change)
+- **THEN** its `sluice job run` and its `sluice job release` pass
+  `--own-machine` on the first and not on the second (the action's own
+  test, in `boomdrivedev/sluice-action`, out of this change)
 
 ### Requirement: sluice's action keeps no cache
 
@@ -528,3 +543,21 @@ installs and the checks, so no check writes into another run
   setup, and runs the checks
 - **THEN** none of its steps restores or saves a cache (the action's own
   test, in `boomdrivedev/sluice-action`, out of this change)
+
+### Requirement: Only the commands that run a check or a release take --own-machine
+
+Of the `sluice job` commands, `run` and `release` SHALL take
+`--own-machine`, by one flag with one meaning. `setup`, `sign` and
+`record`, which run no check and no release command, SHALL take none,
+and SHALL bind the machine as the host's settings read it
+(`a-pools-runner-holds-the-sandbox-as-the-runs-own-machine@0ca915b0a864`,
+`a-launched-run-runs-in-one-job-and-is-signed-in-another@f2ca38c4e15a`).
+
+#### Scenario: A command that runs nothing of the run
+
+- **WHEN** `sluice job setup`, `sluice job sign` or `sluice job record`
+  is given `--own-machine`
+- **THEN** it is refused as a flag it does not take, and run without it,
+  it binds the machine as the host's settings read it
+  (`only_run_and_release_take_the_runs_own_machine` in
+  `crates/sluice/src/job.rs`)
