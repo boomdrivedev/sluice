@@ -11033,7 +11033,9 @@ fn job_sign_keeps_a_hand_over_only_as_codebuild_recorded_it() {
 /// build's record of both passes, signed by the pool's key, is added among
 /// `codebuild`'s runs, and the run reads ended and closed under its claim
 /// in one write; recorded again under a claim that no longer holds the
-/// run, nothing is written.
+/// run, nothing is written. The sign build's repository is an empty one
+/// naming `origin` alone, as the stack makes it, which holds nothing of
+/// the remote until the sign asks every remote.
 #[test]
 fn job_record_build_ends_the_run_with_what_the_key_signed() {
     support::in_kit(|kit| {
@@ -11046,6 +11048,7 @@ fn job_record_build_ends_the_run_with_what_the_key_signed() {
         let out = support::folder(&kit, "job-record-build");
         let ran = job_run(&f, &claim, out.as_path());
         let arn = run_build(&aws, &claim, &ran);
+        f.world.holds_nothing_yet("runner");
         let sign = out.as_path().join("sign");
         let (code, said) = sluice(
             &f,
@@ -11399,6 +11402,44 @@ fn job_record_under_a_lapsed_claim_is_refused() {
             }
         );
         assert!(f.world.signed_adds().is_empty());
+    });
+}
+
+/// satisfies: `a-pools-job-start-is-its-claim-and-a-lost-job-lapses`,
+/// `a-launched-run-runs-in-one-job-and-is-signed-in-another`,
+/// `a-head-and-a-candidate-are-fetchable-by-every-host-that-can-act-on-them`:
+/// the run job, the sign job and its record each run on a pool's machine
+/// whose checkout holds nothing of the remote yet, as a GitHub runner's
+/// does; each asks every remote first, finds the run of `main` that its
+/// claim holds, and the run is ended and closed under it.
+#[test]
+fn a_pools_jobs_find_the_run_of_main_their_claim_holds_on_a_machine_that_holds_nothing() {
+    support::in_kit(|kit| {
+        use sluice_core::records::{CheckOutcome, RunState};
+        let f = Fakes::new();
+        let claim = pooled(&f, &["a"]);
+        let out = support::folder(&kit, "job-holds-nothing");
+        f.world.holds_nothing_yet("runner");
+        let ran = job_run(&f, &claim, out.as_path());
+        let report: sluice_seams::RunReport =
+            serde_json::from_slice(&std::fs::read(ran.join("report.json")).unwrap()).unwrap();
+        assert_eq!(report.tasks.len(), 1);
+        assert_eq!(report.tasks[0].task, "a:test");
+
+        // The sign job's machine is another, holding nothing either.
+        f.world.holds_nothing_yet("runner");
+        let bundle = out.as_path().join("bundle.json");
+        std::fs::write(&bundle, job_sign(&f, &claim, &ran, out.as_path())).unwrap();
+        f.world.holds_nothing_yet("runner");
+        let (code, said) = job_record(&f, &claim, Some(&bundle));
+        assert_eq!(code, 0, "{said}");
+        assert!(said.contains(&format!("ended {claim}'s run")), "{said}");
+        let run = pooled_runs(&f)[0].clone();
+        assert_eq!(run.state, RunState::Closed);
+        assert_eq!(
+            run.ended.expect("ended").outcomes.get("a:test"),
+            Some(&CheckOutcome::Passed)
+        );
     });
 }
 
