@@ -13,6 +13,7 @@ use sluice_core::overview::OrderFrom;
 use sluice_core::release::{ReleaseOutcome, Releasing};
 use sluice_core::session::{
     path_of, Abandoned, Finished, Recorded, SessionPlan, SessionRefusal, SessionStart, SessionWork,
+    Uncounted,
 };
 use sluice_core::{Clock, Forecast, Sluice};
 use sluice_seams::{
@@ -100,9 +101,12 @@ pub trait Host {
     /// what the host's profiles keep by revision and the last did not use
     /// is forgotten.
     fn next_pass(&self) {}
-    /// The version of sluice this process is, which a reader names.
-    fn version(&self) -> &str {
-        crate::VERSION
+    /// The version of sluice this process is, as its package names it,
+    /// which a reader names and the pools pin; `None` where its package
+    /// names none
+    /// (`a-tool-reads-its-version-from-the-package-that-installed-it`).
+    fn version(&self) -> Option<&crate::version::Version> {
+        crate::version::own()
     }
     /// The repository's default branch, its HEAD, with its revision here:
     /// whose policy orders the
@@ -498,6 +502,16 @@ impl Exec<'_> {
                 told::tell(out, json, Kind::Refused, &text, &[])?;
                 return Ok(CONFLICT);
             }
+            // The branch's checks on a host whose signer the branch trusts
+            // but may not claim this host's system are refused, nothing run
+            // or recorded, since its gate would count none of their passes
+            // (`a-host-where-agents-run-checks-signs-for-its-own-system@17a997c1608a`);
+            // a command records nothing, and is never refused for it.
+            if let Some(u) = s.session_uncounted(&plan)? {
+                let text = uncounted_text(&u, &self.branch);
+                told::tell(out, json, Kind::Refused, &text, &[])?;
+                return Ok(CONFLICT);
+            }
         }
         // The branch was read from this host's copy of its remote, with
         // nothing fetched: said first, with how old the copy is
@@ -626,6 +640,7 @@ impl Exec<'_> {
                         &following.place.env,
                         &c,
                         FAILED,
+                        (&[], None),
                     )?;
                     return Ok(FAILED);
                 }
@@ -716,7 +731,12 @@ impl Exec<'_> {
         // Told before the place can be released, while the runner's records
         // in it stand.
         spans(s.seams().tests, run, &self.branch, &report);
-        self.summary(out, &report, command)?;
+        self.summary(out, &report, command, &finished.quarantined)?;
+        // The list could not be read, so each failure counted, and that is
+        // said with the run.
+        if let Some(why) = &finished.quarantine_unread {
+            say(out, json, &words::quarantine_unread(why))?;
+        }
         unkept(finished.unkept.map_or(Ok(()), |e| Err(anyhow::anyhow!(e))));
         let recorded = match finished.recorded {
             Recorded::Written(n) => {
@@ -763,6 +783,7 @@ impl Exec<'_> {
             &place.env,
             c,
             code,
+            (&finished.quarantined, finished.quarantine_unread.as_deref()),
         )?;
         Ok(code)
     }
@@ -925,7 +946,13 @@ impl Exec<'_> {
         }
     }
 
-    fn summary(&self, out: &mut dyn Write, report: &RunReport, command: bool) -> Result<()> {
+    fn summary(
+        &self,
+        out: &mut dyn Write,
+        report: &RunReport,
+        command: bool,
+        quarantined: &[sluice_core::verdict::QuarantinedCheck],
+    ) -> Result<()> {
         let json = self.json;
         if report.timed_out {
             return say(out, json, "timed out");
@@ -968,6 +995,11 @@ impl Exec<'_> {
                 json,
                 &format!("not run: {}", report.missing.join(", ")),
             )?;
+        }
+        // Each check passed over its quarantined tests' failures, named
+        // with them, as the gate reads it.
+        for q in quarantined {
+            say(out, json, &words::quarantined_check(&q.task, &q.tests))?;
         }
         if passed(report) {
             let n = report.tasks.len();
@@ -1015,6 +1047,7 @@ impl Exec<'_> {
         env: &std::collections::BTreeMap<String, String>,
         c: &Carried,
         code: i32,
+        (quarantined, quarantine_unread): (&[sluice_core::verdict::QuarantinedCheck], Option<&str>),
     ) -> Result<()> {
         if !self.json {
             return Ok(());
@@ -1045,10 +1078,7 @@ impl Exec<'_> {
             .filter(|(k, _)| k.starts_with("SLUICE_PORT_"))
             .map(|(k, v)| (k.clone(), serde_json::Value::String(v.clone())))
             .collect();
-        writeln!(
-            out,
-            "{}",
-            crate::json::line(&serde_json::json!({
+        let mut doc = serde_json::json!({
                 "branch": self.branch,
                 "since": c.since.as_ref().map(Rev::as_str),
                 "tasks": tasks,
@@ -1061,8 +1091,16 @@ impl Exec<'_> {
                 "forecast": c.forecast,
                 "copy": c.copy,
                 "exit": code,
-            }))
-        )?;
+        });
+        // Each check passed over its quarantined tests, and why the list
+        // could not be read, where there are.
+        if !quarantined.is_empty() {
+            doc["quarantined"] = serde_json::json!(quarantined);
+        }
+        if let Some(why) = quarantine_unread {
+            doc["quarantine_unread"] = serde_json::json!(why);
+        }
+        writeln!(out, "{}", crate::json::line(&doc))?;
         Ok(())
     }
 }
@@ -1366,6 +1404,30 @@ pub(crate) fn not_held(host: &dyn Host, pushers: &dyn Pushers, branch: &str) -> 
         ),
         None => format!("refused: no branch {branch}"),
     })
+}
+
+/// The refusal of a run of `branch`'s checks on a host whose signer the
+/// branch trusts but may not claim its system: one form for a signer with
+/// `systems = []`, another for one whose `systems` lack this host's. A
+/// signer naming systems may claim a run on a host the policy names no
+/// system for, so the second form always has this host's system.
+fn uncounted_text(u: &Uncounted, branch: &str) -> String {
+    let signer = &u.signer;
+    match u.home.as_deref().filter(|_| !u.systems.is_empty()) {
+        None => format!(
+            "refused: this host signs as {signer}, which {branch}'s policy lets claim no \
+             system (systems = []), so {branch}'s gate would count none of its passes; a \
+             host where agents run their checks signs as a signer that names its system \
+             ([signing] signer)"
+        ),
+        Some(home) => format!(
+            "refused: this host signs as {signer}, which {branch}'s policy lets claim only \
+             {}, not {home}, the system this host is, so {branch}'s gate would count none of \
+             its passes; name {home} in [signers.{signer}] systems, or sign as a signer that \
+             names it ([signing] signer)",
+            u.systems.join(", ")
+        ),
+    }
 }
 
 /// The line that says `branch` was read at `revision` from this host's

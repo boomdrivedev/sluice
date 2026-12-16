@@ -64,7 +64,7 @@ const BRANCH: &str = "bolt/concurrent-units";
 /// naming no signer.
 const HOME: &str = "its queue is in this host's own files";
 
-const POLICY: &str = "[branches.\"bolt/*\"]\nrequired = [\"#gate\"]\nparallel = 4\ntrust = [\"open\", \"sandbox\", \"container\"]\n";
+const POLICY: &str = "[branches.\"bolt/*\"]\nrequire = [\"#gate\"]\nparallel = 4\ntrust = [\"open\", \"sandbox\", \"container\"]\n";
 
 struct Rounds(Cell<usize>);
 
@@ -123,6 +123,36 @@ fn sluice_cli(f: &Fakes, cli: Cli) -> (i32, String) {
     })
     .unwrap();
     (code, String::from_utf8(out).unwrap())
+}
+
+/// The version of sluice the fakes' host is, unless a test names another.
+fn fakes() -> String {
+    support::FAKES_VERSION.to_string()
+}
+
+/// The fakes' host on this thread is a sluice of `version` while `run`
+/// runs, `None` for a sluice whose package names no version; then of the
+/// fakes' version again.
+fn as_sluice_of<T>(version: Option<&str>, run: impl FnOnce() -> T) -> T {
+    let version = version.map(|v| {
+        &*Box::leak(Box::new(
+            sluice::version::Version::parse(v).expect("a version"),
+        ))
+    });
+    support::VERSION.with(|c| c.set(version));
+    let ran = run();
+    support::VERSION.with(|c| c.set(Some(&support::FAKES_VERSION)));
+    ran
+}
+
+/// What a pool's setup or check says from a sluice of no version, as
+/// `sluice <command>`.
+fn needs_a_release(command: &str) -> String {
+    format!(
+        "sluice {command} needs a sluice installed from a release: this sluice's package names \
+         no version (revision {})",
+        sluice::REVISION
+    )
 }
 
 /// The error `sluice <args>` stops with, in its words.
@@ -523,8 +553,8 @@ fn a_failure_names_its_system() {
                     "[systems]\nlinux-x64 = {{ os = \"linux\", arch = \"x86_64\" }}\n\n{}\
                      systems = [\"linux-x64\"]\n",
                     POLICY.replace(
-                        "required = [\"#gate\"]",
-                        "required = [\"tests:t-batch-cards\"]"
+                        "require = [\"#gate\"]",
+                        "require = [\"tests:t-batch-cards\"]"
                     )
                 ),
             ),
@@ -2535,10 +2565,10 @@ fn overview_orders_branches_as_the_policy_names_them() {
         "main",
         &[(
             ".config/sluice.toml",
-            "[branches.release]\nrequired = []\n[branches.\"bolt/*\"]\nrequired = []\n",
+            "[branches.release]\nrequire = []\n[branches.\"bolt/*\"]\nrequire = []\n",
         )],
     );
-    let theirs = "[branches.\"bolt/*\"]\nrequired = []\n[branches.release]\nrequired = []\n";
+    let theirs = "[branches.\"bolt/*\"]\nrequire = []\n[branches.release]\nrequire = []\n";
     for b in ["bolt/b", "release", "bolt/a"] {
         f.world.init(b, &[(".config/sluice.toml", theirs)]);
         let head = f.world.work(&f.world.tip(b), &[("work", Some(b))]);
@@ -2579,11 +2609,11 @@ fn overview_orders_branches_by_the_revision_this_host_holds() {
         "main",
         &[(
             POLICY_PATH,
-            "[branches.main]\nrequired = []\n[branches.release]\nrequired = []\n\
-             [branches.\"bolt/*\"]\nrequired = []\n",
+            "[branches.main]\nrequire = []\n[branches.release]\nrequire = []\n\
+             [branches.\"bolt/*\"]\nrequire = []\n",
         )],
     );
-    let theirs = "[branches.\"bolt/*\"]\nrequired = []\n[branches.release]\nrequired = []\n";
+    let theirs = "[branches.\"bolt/*\"]\nrequire = []\n[branches.release]\nrequire = []\n";
     for b in ["release", "bolt/a"] {
         f.world.init(b, &[(POLICY_PATH, theirs)]);
     }
@@ -2613,8 +2643,8 @@ fn overview_orders_branches_by_the_revision_this_host_holds() {
         &[(
             POLICY_PATH,
             Some(
-                "[branches.main]\nrequired = []\n[branches.\"bolt/*\"]\nrequired = []\n\
-                 [branches.release]\nrequired = []\n",
+                "[branches.main]\nrequire = []\n[branches.\"bolt/*\"]\nrequire = []\n\
+                 [branches.release]\nrequire = []\n",
             ),
         )],
     );
@@ -2653,7 +2683,7 @@ fn overview_shows_a_branch_whose_policy_is_refused_and_every_other() {
     // A bolt with records, which last saw a revision whose policy the
     // core has since come to refuse.
     let stale = "bolt/stale";
-    let policy = "[branches.\"bolt/*\"]\nrequired = []\n";
+    let policy = "[branches.\"bolt/*\"]\nrequire = []\n";
     f.world.init(stale, &[(".config/sluice.toml", policy)]);
     let head = f.world.work(&f.world.tip(stale), &[("work", Some("w"))]);
     f.world.session("w/stale", "agent", &head);
@@ -3897,7 +3927,7 @@ fn step_on_a_host_that_does_not_run_the_queue_says_elsewhere() {
         "main",
         &[(
             POLICY_PATH,
-            "[tests]\nrunner = \"fake\"\n\n[branches.main]\nrequired = []\n\
+            "[tests]\nrunner = \"fake\"\n\n[branches.main]\nrequire = []\n\
              trust = [\"box\"]\nremote = \"origin\"\n\
              \n[signers.box]\nssh = \"box ssh-ed25519 AAAA\"\n",
         )],
@@ -4298,7 +4328,9 @@ fn the_overview_names_the_runs_waiting_and_the_turn() {
     );
     assert_eq!(doc["room"]["turn"], "queue", "{doc}");
     assert_eq!(doc["host_process"]["pid"], std::process::id(), "{doc}");
-    assert_eq!(doc["host_process"]["version"], sluice::VERSION, "{doc}");
+    assert_eq!(doc["host_process"]["version"], fakes(), "{doc}");
+    assert_eq!(doc["host_process"]["revision"], sluice::REVISION, "{doc}");
+    assert_eq!(doc["host_process"]["build"], sluice::BUILD, "{doc}");
     let said = said.into_inner();
     assert!(
         said.contains("host: 1 of 1 runs · 1 queue · waiting: 1 agent\n"),
@@ -4566,7 +4598,7 @@ fn a_finished_check_says_whether_it_is_reused() {
         &[
             (
                 ".config/sluice.toml",
-                "[branches.\"bolt/*\"]\nrequired = [\"#gate\"]\ntrust = [\"confined\"]\n",
+                "[branches.\"bolt/*\"]\nrequire = [\"#gate\"]\ntrust = [\"confined\"]\n",
             ),
             ("plugin/lib/plan.py", "plan"),
         ],
@@ -4913,8 +4945,8 @@ const FAILED_DEP: &str = "api:integration";
 fn failed_by_its_dependency() -> Fakes {
     let f = Fakes::new();
     let policy = POLICY.replace(
-        "required = [\"#gate\"]",
-        &format!("required = [\"{FAILED_CHECK}\"]"),
+        "require = [\"#gate\"]",
+        &format!("require = [\"{FAILED_CHECK}\"]"),
     );
     f.world.init(
         BRANCH,
@@ -5059,7 +5091,7 @@ fn wait_says_why_a_pass_is_not_signed_and_what_to_do() {
         &[
             (
                 POLICY_PATH,
-                "[tests]\nrunner = \"fake\"\n\n[branches.\"bolt/*\"]\nrequired = [\"#gate\"]\n\
+                "[tests]\nrunner = \"fake\"\n\n[branches.\"bolt/*\"]\nrequire = [\"#gate\"]\n\
                  trust = [\"box\"]\nremote = \"origin\"\n\
                  \n[signers.box]\nssh = \"box ssh-ed25519 AAAA\"\n",
             ),
@@ -7771,7 +7803,7 @@ fn a_submit_keeps_its_drive() {
 fn a_drive_is_of_a_drives_form() {
     let f = setup();
     work(&f, "unit/a", "agent", &[("plugin/one", Some("1"))]);
-    for drive in ["a/b", "", "a b"] {
+    for drive in ["a/b", "", "a b", "host"] {
         let args = [
             "submit",
             BRANCH,
@@ -7787,6 +7819,9 @@ fn a_drive_is_of_a_drives_form() {
         };
         let named = format!("the drive `{drive}` is not a drive's id");
         assert!(words.contains(&named), "{named} in {words}");
+        if drive == "host" {
+            assert!(words.contains("`sluice_host`"), "sluice_host in {words}");
+        }
     }
     assert!(queued(&f).is_empty());
 }
@@ -8699,7 +8734,7 @@ fn submit_from_a_bolt_says_how_its_copy_stands() {
         "main",
         &[(
             ".config/sluice.toml",
-            "[branches.main]\nrequired = [\"#gate\"]\nremote = \"origin\"\n",
+            "[branches.main]\nrequire = [\"#gate\"]\nremote = \"origin\"\n",
         )],
     );
     let made = f.world.tip(BRANCH);
@@ -8784,7 +8819,7 @@ fn a_waiting_submit_from_a_bolt_carries_its_copy_under_json() {
         "main",
         &[(
             ".config/sluice.toml",
-            "[branches.main]\nrequired = [\"#gate\"]\nremote = \"origin\"\n",
+            "[branches.main]\nrequire = [\"#gate\"]\nremote = \"origin\"\n",
         )],
     );
     let made = f.world.tip(BRANCH);
@@ -8891,7 +8926,7 @@ fn status_sends_the_remotes_revision_from_a_bolt() {
         "main",
         &[(
             ".config/sluice.toml",
-            "[branches.main]\nrequired = [\"#gate\"]\nremote = \"origin\"\n",
+            "[branches.main]\nrequire = [\"#gate\"]\nremote = \"origin\"\n",
         )],
     );
     let made = f.world.tip(BRANCH);
@@ -10378,7 +10413,7 @@ fn a_run_handed_over_keeps_following_and_counts_its_passes() {
 /// hosts are not, taken by the `forge` pool on GitHub Actions; `a/` holds
 /// `a:test`, tagged `gate`.
 const POOLED: &str = "[tests]\nrunner = \"fake\"\n\n[checkout]\n\n\
-    [branches.main]\nrequired = [\"#gate\"]\nparallel = 4\ntimeout = \"20m\"\n\
+    [branches.main]\nrequire = [\"#gate\"]\nparallel = 4\ntimeout = \"20m\"\n\
     trust = [\"box\", \"forge\"]\nremote = \"origin\"\nsystems = [\"macos-arm64\"]\n\
     \n[signers.box]\nssh = \"box ssh-ed25519 AAAA\"\n\
     \n[signers.forge]\ngithub = { workflow = \".github/workflows/sluice.yml\", ref = \"refs/heads/main\" }\n\
@@ -10824,7 +10859,7 @@ fn job_release_with_nothing_kept_releases_nothing() {
 fn on_codebuild(public: &str) -> String {
     format!(
         "[tests]\nrunner = \"fake\"\n\n[checkout]\n\n\
-         [branches.main]\nrequired = [\"#gate\"]\nparallel = 4\ntimeout = \"20m\"\n\
+         [branches.main]\nrequire = [\"#gate\"]\nparallel = 4\ntimeout = \"20m\"\n\
          trust = [\"box\", \"codebuild\"]\nremote = \"origin\"\nsystems = [\"linux-x64\"]\n\
          \n[signers.box]\nssh = \"box ssh-ed25519 AAAA\"\n\
          \n[signers.codebuild]\nkms = {{ key = \"{key}\", public = \"{public}\" }}\nsystems = [\"linux-x64\"]\n\
@@ -11452,7 +11487,7 @@ fn init_actions(f: &Fakes, dir: &std::path::Path, force: bool) -> (i32, String) 
 }
 
 const INIT_POLICY: &str = "[tests]\nrunner = \"moon\"\n\n# The queue's gate.\n\
-    [branches.main]\nrequired = [\"#gate\"]\nremote = \"origin\"\n";
+    [branches.main]\nrequire = [\"#gate\"]\nremote = \"origin\"\n";
 
 /// `sluice init actions` sets the pool up: it writes both workflows and
 /// the policy's pool and signer, says what to set on GitHub, and run again
@@ -11474,11 +11509,11 @@ fn init_actions_writes_both_workflows_and_the_pool() {
         )]);
         assert_eq!(
             read("sluice.yml"),
-            workflows::sluice(sluice::VERSION, &runners, None)
+            workflows::sluice(&fakes(), &runners, None)
         );
         assert_eq!(
             read("sluice-pr.yml"),
-            workflows::sluice_pr(sluice::VERSION, &runners, None)
+            workflows::sluice_pr(&fakes(), &runners, None)
         );
         let policy = std::fs::read_to_string(dir.as_path().join(POLICY_PATH)).unwrap();
         assert!(
@@ -11543,6 +11578,55 @@ fn init_actions_writes_both_workflows_and_the_pool() {
     });
 }
 
+/// Both workflows that `sluice init actions` writes download the release
+/// of the version that the writing sluice's package names, and say that
+/// sluice wrote them
+/// (`a-tool-reads-its-version-from-the-package-that-installed-it`).
+#[test]
+fn init_actions_pins_the_version_its_package_names() {
+    support::in_kit(|kit| {
+        let f = setup();
+        let dir = copy_with(&kit, INIT_POLICY);
+        let (code, said) = as_sluice_of(Some("9.8.7"), || init_actions(&f, dir.as_path(), false));
+        assert_eq!(code, 0, "{said}");
+        for name in ["sluice.yml", "sluice-pr.yml"] {
+            let written =
+                std::fs::read_to_string(dir.as_path().join(".github/workflows").join(name))
+                    .unwrap();
+            for words in [
+                "# Written by `sluice init actions`, sluice 9.8.7:",
+                "SLUICE_VERSION: \"9.8.7\"",
+                "/releases/download/v${SLUICE_VERSION}/",
+            ] {
+                assert!(written.contains(words), "{name}: {words:?} in {written}");
+            }
+        }
+    });
+}
+
+/// `sluice init actions` from a sluice whose package names no version
+/// writes no workflow and no policy line, exits 2, and says it needs a
+/// sluice installed from a release, naming its revision.
+#[test]
+fn init_actions_refuses_a_sluice_of_no_version() {
+    support::in_kit(|kit| {
+        let f = setup();
+        let dir = copy_with(&kit, INIT_POLICY);
+        let (code, said) = as_sluice_of(None, || init_actions(&f, dir.as_path(), false));
+        assert_eq!(code, 2, "{said}");
+        assert!(said.contains(&needs_a_release("init actions")), "{said}");
+        assert!(
+            !dir.as_path().join(".github").exists(),
+            "a workflow written"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.as_path().join(POLICY_PATH)).unwrap(),
+            INIT_POLICY,
+            "the policy changed"
+        );
+    });
+}
+
 /// A workflow that differs is left unless forced.
 #[test]
 fn init_actions_leaves_a_differing_workflow_unless_forced() {
@@ -11556,8 +11640,8 @@ fn init_actions_leaves_a_differing_workflow_unless_forced() {
             "linux-x64".to_string(),
             "ubuntu-24.04".to_string(),
         )]);
-        let edited = workflows::sluice(sluice::VERSION, &runners, None)
-            .replace("name: sluice\n", "name: ours\n");
+        let edited =
+            workflows::sluice(&fakes(), &runners, None).replace("name: sluice\n", "name: ours\n");
         std::fs::write(at.join("sluice.yml"), &edited).unwrap();
         let line = edited.lines().position(|l| l == "name: ours").unwrap() + 1;
         let (code, said) = init_actions(&f, dir.as_path(), false);
@@ -11576,7 +11660,7 @@ fn init_actions_leaves_a_differing_workflow_unless_forced() {
         assert_eq!(code, 0, "{said}");
         assert_eq!(
             std::fs::read_to_string(at.join("sluice.yml")).unwrap(),
-            workflows::sluice(sluice::VERSION, &runners, None)
+            workflows::sluice(&fakes(), &runners, None)
         );
     });
 }
@@ -11619,14 +11703,8 @@ fn init_actions_equips_the_toolchain_the_policy_names() {
         assert_eq!(code, 0, "{said}");
         assert!(!said.contains(must_hold), "{said}");
         let (w, pr) = (read(&dir, "sluice.yml"), read(&dir, "sluice-pr.yml"));
-        assert_eq!(
-            w,
-            workflows::sluice(sluice::VERSION, &runners, Some(&devenv))
-        );
-        assert_eq!(
-            pr,
-            workflows::sluice_pr(sluice::VERSION, &runners, Some(&devenv))
-        );
+        assert_eq!(w, workflows::sluice(&fakes(), &runners, Some(&devenv)));
+        assert_eq!(pr, workflows::sluice_pr(&fakes(), &runners, Some(&devenv)));
         for (name, text) in [("sluice.yml", &w), ("sluice-pr.yml", &pr)] {
             assert_eq!(text.matches(install).count(), 1, "{name}: {text}");
             let nix = text.find("cachix/install-nix-action@").unwrap();
@@ -11703,7 +11781,7 @@ fn with_own_steps(lines: &str) -> String {
     let runners =
         std::collections::BTreeMap::from([("linux-x64".to_string(), "ubuntu-24.04".to_string())]);
     let open = format!("      {}\n", workflows::ROOM_OPEN);
-    workflows::sluice(sluice::VERSION, &runners, None).replacen(&open, &format!("{open}{lines}"), 1)
+    workflows::sluice(&fakes(), &runners, None).replacen(&open, &format!("{open}{lines}"), 1)
 }
 
 /// Two steps of the repository's, after the checks, in their checkout.
@@ -11738,10 +11816,7 @@ fn init_actions_keeps_the_repositorys_own_steps() {
 
         // An earlier release's workflow, with the same steps: left unless
         // forced, and forced, this release's with the steps carried.
-        let earlier = ours.replace(
-            &format!("sluice {}", sluice::VERSION),
-            "sluice 0.0.1-earlier",
-        );
+        let earlier = ours.replace(&format!("sluice {}", fakes()), "sluice 0.0.1-earlier");
         assert_ne!(earlier, ours);
         std::fs::write(&at, &earlier).unwrap();
         let (code, said) = init_actions(&f, dir.as_path(), false);
@@ -11791,10 +11866,7 @@ fn init_actions_refuses_own_steps_that_leave_the_run_job() {
             assert_eq!(std::fs::read_to_string(&at).unwrap(), leaving, "left");
         }
         // An earlier release's, forced: left all the same.
-        let earlier = leaving.replace(
-            &format!("sluice {}", sluice::VERSION),
-            "sluice 0.0.1-earlier",
-        );
+        let earlier = leaving.replace(&format!("sluice {}", fakes()), "sluice 0.0.1-earlier");
         std::fs::write(&at, &earlier).unwrap();
         let (code, said) = init_actions(&f, dir.as_path(), true);
         assert_eq!(code, FAILED, "{said}");
@@ -11831,10 +11903,7 @@ fn init_actions_takes_the_run_jobs_packages_write_alone() {
             "{said}"
         );
         // Forced over an earlier release's, the line is kept.
-        let earlier = packages.replace(
-            &format!("sluice {}", sluice::VERSION),
-            "sluice 0.0.1-earlier",
-        );
+        let earlier = packages.replace(&format!("sluice {}", fakes()), "sluice 0.0.1-earlier");
         std::fs::write(&at, &earlier).unwrap();
         let (code, said) = init_actions(&f, dir.as_path(), true);
         assert_eq!(code, 0, "{said}");
@@ -11902,7 +11971,7 @@ fn init_codebuild_writes_the_stack() {
         let x64 = System::linux("linux-x64", "linux", "x86_64").unwrap();
         assert_eq!(
             written,
-            template::render(sluice::VERSION, "acme/widgets", std::slice::from_ref(&x64))
+            template::render(&fakes(), "acme/widgets", std::slice::from_ref(&x64))
         );
         assert_eq!(written.matches("Type: AWS::CodeBuild::Fleet").count(), 1);
         assert!(written.contains("RunLinuxX64:") && !written.contains("RunLinuxArm64:"));
@@ -11996,6 +12065,85 @@ fn init_codebuild_writes_the_stack() {
     });
 }
 
+/// The stack that `sluice init codebuild` writes downloads the release of
+/// the version that the writing sluice's package names, and its
+/// description names that sluice
+/// (`a-tool-reads-its-version-from-the-package-that-installed-it`).
+#[test]
+fn init_codebuild_pins_the_version_its_package_names() {
+    support::in_kit(|kit| {
+        let f = setup();
+        let dir = codebuild_copy(&kit, INIT_POLICY);
+        let (code, said) = as_sluice_of(Some("9.8.7"), || {
+            init_codebuild(&f, dir.as_path(), &["--systems", "linux-x64"])
+        });
+        assert_eq!(code, 0, "{said}");
+        let written =
+            std::fs::read_to_string(dir.as_path().join(".config/sluice-codebuild.yml")).unwrap();
+        for words in [
+            "written by sluice 9.8.7",
+            "SLUICE_VERSION: \"9.8.7\"",
+            "/releases/download/v$SLUICE_VERSION/",
+        ] {
+            assert!(written.contains(words), "{words:?} in {written}");
+        }
+    });
+}
+
+/// `sluice init codebuild`, with `--stack` or without, and `sluice pool
+/// check` from a sluice whose package names no version write no stack or
+/// policy and read no pool, exit 2, and say they need a sluice installed
+/// from a release, naming its revision.
+#[test]
+fn pool_setup_refuses_a_sluice_of_no_version() {
+    support::in_kit(|kit| {
+        let f = setup();
+        let dir = codebuild_copy(&kit, INIT_POLICY);
+        let (code, said) = as_sluice_of(None, || {
+            init_codebuild(&f, dir.as_path(), &["--systems", "linux-x64"])
+        });
+        assert_eq!(code, 2, "{said}");
+        assert!(said.contains(&needs_a_release("init codebuild")), "{said}");
+        assert!(
+            !dir.as_path().join(".config/sluice-codebuild.yml").exists(),
+            "a stack written"
+        );
+    });
+    support::in_kit(|kit| {
+        let aws = support::aws::FakeAws::new();
+        aws.with_key("alias/sluice-sign");
+        aws.point_here();
+        let f = setup();
+        let dir = codebuild_copy(&kit, INIT_POLICY);
+        let (code, said) = as_sluice_of(None, || {
+            init_codebuild(
+                &f,
+                dir.as_path(),
+                &["--stack", "sluice", "--region", "us-east-1"],
+            )
+        });
+        assert_eq!(code, 2, "{said}");
+        assert!(
+            said.contains(&needs_a_release("init codebuild --stack")),
+            "{said}"
+        );
+        assert!(aws.operations().is_empty(), "{:?}", aws.operations());
+        assert_eq!(
+            std::fs::read_to_string(dir.as_path().join(POLICY_PATH)).unwrap(),
+            INIT_POLICY,
+            "the policy written"
+        );
+    });
+    let (aws, key) = fleet_deployed();
+    let f = Fakes::new();
+    let policy = fleet_policy(&support::aws::public(&key), "");
+    f.world.init("main", &[(POLICY_PATH, policy.as_str())]);
+    let (code, said) = as_sluice_of(None, || sluice(&f, &["pool", "check", "main"]));
+    assert_eq!(code, 2, "{said}");
+    assert!(said.contains(&needs_a_release("pool check")), "{said}");
+    assert!(aws.operations().is_empty(), "{:?}", aws.operations());
+}
+
 /// A template already there: one that differs is left, said how, exit 1,
 /// and written with `--force`.
 #[test]
@@ -12005,7 +12153,7 @@ fn init_codebuild_leaves_a_differing_template_unless_forced() {
         let f = setup();
         let dir = codebuild_copy(&kit, INIT_POLICY);
         let x64 = System::linux("linux-x64", "linux", "x86_64").unwrap();
-        let wants = template::render(sluice::VERSION, "acme/widgets", std::slice::from_ref(&x64));
+        let wants = template::render(&fakes(), "acme/widgets", std::slice::from_ref(&x64));
         let edited = wants.replace("    Default: 4\n", "    Default: 12\n");
         assert_ne!(edited, wants);
         std::fs::write(dir.as_path().join(".config/sluice-codebuild.yml"), &edited).unwrap();
@@ -12078,7 +12226,7 @@ fn init_codebuild_keeps_the_repositorys_own_commands() {
         let both = std::fs::read_to_string(&at).unwrap();
         let x64 = System::linux("linux-x64", "linux", "x86_64").unwrap();
         let arm = System::linux("linux-arm64", "linux", "aarch64").unwrap();
-        let rendered = template::render(sluice::VERSION, "acme/widgets", &[x64, arm]);
+        let rendered = template::render(&fakes(), "acme/widgets", &[x64, arm]);
         assert_eq!(both, rendered.replacen(&open, &format!("{open}{own}"), 1));
         let arm_at = both.find("  # system linux-arm64\n").unwrap();
         assert!(
@@ -12124,7 +12272,9 @@ fn init_codebuild_from_a_stack_appends_the_pool() {
         assert!(
             said.contains(
                 "a branch's `trust` names codebuild and the signer the hosts that may run its queue \
-                 sign as, that signer's `systems = []` so it claims no run"
+                 sign as, its `systems` naming theirs where agents run their checks on them, or \
+                 `systems = []` where they only run its queue, and the branch's `systems` the \
+                 systems its runs need"
             ),
             "{said}"
         );
@@ -12221,7 +12371,7 @@ fn init_codebuild_from_a_stack_appends_the_pool() {
 fn fleet_policy(public: &str, rules: &str) -> String {
     format!(
         "[tests]\nrunner = \"fake\"\n\n[checkout]\n\n\
-         [branches.main]\nrequired = [\"#gate\"]\n{rules}timeout = \"45m\"\n\
+         [branches.main]\nrequire = [\"#gate\"]\n{rules}timeout = \"45m\"\n\
          trust = [\"box\", \"codebuild\"]\nremote = \"origin\"\nsystems = [\"linux-x64\"]\n\
          \n[signers.box]\nssh = \"box ssh-ed25519 AAAA\"\nsystems = []\n\
          \n[signers.codebuild]\nkms = {{ key = \"{key}\", public = \"{public}\" }}\nsystems = [\"linux-x64\"]\n\
@@ -12311,7 +12461,8 @@ fn pool_check_names_a_branch_whose_queue_no_host_can_run() {
         said.contains(
             "failed  main's trust names no signer a host signs as, so no host can run its queue \
              and it forms nothing: trust the signer the hosts that run its queue sign as beside \
-             the pool's, with systems = [] so it claims no run"
+             the pool's, naming their system where agents run their checks on them, or with \
+             systems = [] where they only run its queue"
         ),
         "{said}"
     );
@@ -12377,7 +12528,7 @@ fn pool_check_reads_a_buildspec_with_the_repositorys_own_commands() {
     assert!(
         said.contains(&format!(
             "ok      sluice-run-linux-x64's buildspec is as sluice {} writes it, cloning acme/widgets, with the repository's own commands",
-            sluice::VERSION
+            fakes()
         )),
         "{said}"
     );
@@ -12575,8 +12726,8 @@ fn bolts(remote: bool) -> Fakes {
         &[(
             ".config/sluice.toml",
             &format!(
-                "[branches.main]\nrequired = [\"#gate\"]\n{on}\n\
-                 [branches.\"bolt/*\"]\nrequired = [\"#gate\"]\n{on}"
+                "[branches.main]\nrequire = [\"#gate\"]\n{on}\n\
+                 [branches.\"bolt/*\"]\nrequire = [\"#gate\"]\n{on}"
             ),
         )],
     );
@@ -12650,6 +12801,90 @@ fn a_bolt_is_made_landed_on_and_deleted() {
         let (_, out) = sluice(&f, &["status", "main", "--json"]);
         assert_eq!(json(&out)["gone"], false, "{out}");
     }
+}
+
+/// `sluice-takes-each-landing-into-each-branch-that-follows-its-base@19c074ecf19a`:
+/// a bolt made from `main` follows it, as its status gives; `main`, which
+/// sluice did not make, follows nothing; and once the policy at the bolt's
+/// revision gives `follow_base = false` for `bolt/*`, the bolt follows
+/// nothing either.
+#[test]
+fn a_branch_made_from_another_follows_it() {
+    let f = bolts(false);
+    let (code, out) = sluice(&f, &["branch", "create", "bolt/x", "--from", "main"]);
+    assert_eq!(code, 0, "{out}");
+    let (code, out) = sluice(&f, &["status", "bolt/x", "--json"]);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(json(&out)["follows"], "main", "{out}");
+    let (code, out) = sluice(&f, &["status", "main", "--json"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(json(&out).get("follows").is_none(), "{out}");
+
+    f.world.hand_commit(
+        "bolt/x",
+        &[(
+            ".config/sluice.toml",
+            Some(
+                "[branches.main]\nrequire = [\"#gate\"]\n\n\
+                 [branches.\"bolt/*\"]\nrequire = [\"#gate\"]\nfollow_base = false\n",
+            ),
+        )],
+    );
+    let (code, out) = sluice(&f, &["status", "bolt/x", "--json"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(json(&out).get("follows").is_none(), "{out}");
+}
+
+/// `sluice-takes-each-landing-into-each-branch-that-follows-its-base@19c074ecf19a`:
+/// `bolt/x`, made from `main`, lands a change to `src/lib.rs`, and a change
+/// to `src/lib.rs` that conflicts with it lands on `main`. The round of
+/// `bolt/x` finds its take of `main` in conflict: its status, with `--all`
+/// as for every submission out of the queue, gives the take as `conflict`
+/// naming `src/lib.rs`, as the branch's own work, with no delivery, and the
+/// inbox of `main`'s checkout hands over nothing of it.
+#[test]
+fn a_take_that_conflicts_is_its_branchs_own_work() {
+    let f = bolts(false);
+    let main = f.world.tip("main");
+    let (code, out) = sluice(&f, &["branch", "create", "bolt/x", "--from", "main"]);
+    assert_eq!(code, 0, "{out}");
+    let head = f.world.work(&main, &[("src/lib.rs", Some("bolt"))]);
+    f.world.session("unit/a", "agent-a", &head);
+    let (code, out) = sluice(&f, &["submit", "bolt/x", "--worktree", "unit/a"]);
+    assert_eq!(code, LANDED, "{out}");
+    let head = f.world.work(&main, &[("src/lib.rs", Some("main"))]);
+    f.world.session("unit/b", "agent-b", &head);
+    let (code, out) = sluice(&f, &["submit", "main", "--worktree", "unit/b"]);
+    assert_eq!(code, LANDED, "{out}");
+
+    let (code, out) = sluice(&f, &["step", "bolt/x"]);
+    assert_eq!(code, 0, "{out}");
+    let (code, out) = sluice(&f, &["status", "bolt/x", "--all", "--json"]);
+    assert_eq!(code, 0, "{out}");
+    let doc = json(&out);
+    let take = doc["submissions"]
+        .as_array()
+        .and_then(|subs| subs.iter().find(|s| s["from"]["head"] == "main"))
+        .unwrap_or_else(|| panic!("the take of main among bolt/x's submissions: {doc}"))
+        .clone();
+    assert_eq!(take["state"], "conflict", "{take}");
+    assert_eq!(take["from"]["worktree"], "main", "{take}");
+    assert_eq!(
+        take["conflict"]["paths"],
+        serde_json::json!(["src/lib.rs"]),
+        "{take}"
+    );
+    let id = take["id"].as_u64().unwrap().to_string();
+    let (code, out) = sluice(&f, &["status", &id, "--branch", "bolt/x", "--json"]);
+    assert_eq!(code, 0, "{out}");
+    let one = json(&out);
+    assert_eq!(one["state"], "conflict", "{one}");
+    assert!(one.get("delivery").is_none(), "{one}");
+
+    f.world.session("main", "main", &f.world.tip("main"));
+    let (code, out) = sluice(&f, &["inbox", "--worktree", "main", "--json"]);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(json(&out)["outcomes"], serde_json::json!([]), "{out}");
 }
 
 /// A bolt made here and deleted with nothing submitted to it here, as when

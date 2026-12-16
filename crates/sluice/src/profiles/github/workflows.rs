@@ -515,4 +515,60 @@ mod tests {
             );
         }
     }
+
+    /// Each step of a workflow that installs sluice: its lines, from its
+    /// `- name: Install sluice` to the next step.
+    fn install_steps(workflow: &str) -> Vec<String> {
+        let mut steps = Vec::new();
+        let mut step: Option<String> = None;
+        for line in workflow.lines() {
+            if line.trim_start().starts_with("- ") {
+                steps.extend(step.take());
+                if line.trim() == "- name: Install sluice" {
+                    step = Some(String::new());
+                }
+            }
+            if let Some(s) = step.as_mut() {
+                s.push_str(line);
+                s.push('\n');
+            }
+        }
+        steps.extend(step);
+        steps
+    }
+
+    /// Each step that installs sluice, in `sluice.yml`'s three jobs and
+    /// `sluice-pr.yml`'s one, writes the version it downloaded,
+    /// `$SLUICE_VERSION`, to `sluice.version` beside the binaries once it
+    /// has unpacked them, so the pool's sluice reads the version that its
+    /// workflow pins
+    /// (`a-tool-reads-its-version-from-the-package-that-installed-it`).
+    #[test]
+    fn each_install_writes_the_version_it_downloaded_beside_sluice() {
+        let runners = BTreeMap::from([("linux-x64".to_string(), "ubuntu-24.04".to_string())]);
+        for (name, w, count) in [
+            ("sluice.yml", sluice("1.2.3", &runners, None), 3),
+            ("sluice-pr.yml", sluice_pr("1.2.3", &runners, None), 1),
+        ] {
+            let steps = install_steps(&w);
+            assert_eq!(steps.len(), count, "{name}'s steps that install sluice");
+            for step in steps {
+                let lines: Vec<&str> = step.lines().map(str::trim).collect();
+                let at = |what: &str| {
+                    lines
+                        .iter()
+                        .position(|l| *l == what)
+                        .unwrap_or_else(|| panic!("{name}: no {what}: {step}"))
+                };
+                let unpacked = at("| tar -xz -C \"$RUNNER_TEMP/bin\"");
+                let written =
+                    at("printf '%s\\n' \"$SLUICE_VERSION\" > \"$RUNNER_TEMP/bin/sluice.version\"");
+                assert!(
+                    unpacked < written,
+                    "{name}: written before unpacked: {step}"
+                );
+                assert!(step.contains("SLUICE_VERSION: \"1.2.3\""), "{step}");
+            }
+        }
+    }
 }

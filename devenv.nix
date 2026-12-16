@@ -64,16 +64,16 @@ let
   worktrunk = fromRelease {
     name = "worktrunk";
     repo = "max-sixty/worktrunk";
-    version = "0.82.0";
+    version = "0.85.1";
     bins = [
       "wt"
       "git-wt"
     ];
     hashes = {
-      aarch64-apple-darwin = "6945bc82e0513d0b974c99fb1d30de24e448697fd533ed6b3f442c66a1b3620c";
-      x86_64-apple-darwin = "d9c87668baa1aad2b44d5bfb08074609c5e4a186a0948dfed6e65d6e6c5a7744";
-      aarch64-unknown-linux-musl = "b907f891bc051dcfc13fa479194e156b356f434a37103522ea1fe1b7ded899b5";
-      x86_64-unknown-linux-musl = "d1e38cf36d8c14ef0682a6d6617f8a512b1a971feb3dfa437419d00136e19a3e";
+      aarch64-apple-darwin = "58e5182d116be12fd9b2d7a7b2393a8de06154ef03e3fa2aa9b3e9619995eb53";
+      x86_64-apple-darwin = "b861f3e28ad3eda738bcef6b8e352718ee722d38ee13103c4701688a079a25ab";
+      aarch64-unknown-linux-musl = "359e36e01b95b9ae4d52fef8ecc53d91b628a4e133a231dc636c990dd20c25fb";
+      x86_64-unknown-linux-musl = "abda9cc2e5f1193d3634def3c4da0bddcfe00c5c223bd79824f3b4122c9b8122";
     };
   };
 
@@ -334,6 +334,11 @@ let
     ${config.tasks."devenv:files".exec}
   '';
 
+  # The Linux archive's musl target of the host's architecture, as Rust and
+  # the cc crate name it, and its C compiler: evaluated on Linux alone.
+  muslTarget = "${pkgs.stdenv.hostPlatform.parsed.cpu.name}-unknown-linux-musl";
+  muslUnderscored = builtins.replaceStrings [ "-" ] [ "_" ] muslTarget;
+  muslCc = pkgs.pkgsMusl.stdenv.cc;
 in
 {
   # The system tools are this file's, pinned by devenv.lock; the application
@@ -411,6 +416,21 @@ in
   env.SLUICE_GIT_TREES = builtins.toJSON (import ./nix/git-trees.nix { });
 
   env.PLAYWRIGHT_BROWSERS_PATH = "${pkgs.playwright-driver.browsers-chromium}";
+
+  # On Linux, the musl C compiler of the host's architecture, which cargo
+  # links a Linux archive's static binaries with and the cc crate compiles
+  # LiveStore's C code with, for the target crates/sluice/dist.sh builds
+  # (rust-toolchain.toml lists it). Nothing of it on macOS.
+  # A module of its own, since the variables are none at all on macOS.
+  imports = [
+    {
+      env = lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+        "CC_${muslUnderscored}" = "${muslCc}/bin/${muslCc.targetPrefix}cc";
+        "AR_${muslUnderscored}" = "${muslCc.bintools}/bin/${muslCc.targetPrefix}ar";
+        "CARGO_TARGET_${lib.toUpper muslUnderscored}_LINKER" = "${muslCc}/bin/${muslCc.targetPrefix}cc";
+      };
+    }
+  ];
 
   # Claude Code's project files (`sluices-devenv-declares-its-mcp-servers`):
   # .mcp.json from the servers below and .claude/settings.json from the
@@ -568,7 +588,9 @@ in
     description = "The lint gate: cargo clippy -D warnings";
     exec = ''exec ${lint}/bin/lint "$@"'';
   };
-  # What CI would release from here: the next version and its notes.
+  # What timber's publish would name next from here, under cliff.toml, and
+  # its notes: git-cliff's reading of the commits since the newest v* tag.
+  # Only timber's publish names, tags and releases a version.
   scripts.release-preview = {
     description = "The next release's version and notes: git cliff --unreleased --bump";
     exec = ''
@@ -592,7 +614,8 @@ in
 
   # The floor under every commit, installed into the common hooks directory
   # on `devenv shell`. convco refuses a message that is not a conventional
-  # commit (.versionrc), since git-cliff releases from them.
+  # commit (.versionrc), since timber's publish names each version from
+  # them under cliff.toml.
   git-hooks.hooks = {
     convco = {
       enable = true;

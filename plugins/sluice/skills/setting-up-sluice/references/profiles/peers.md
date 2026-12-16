@@ -36,12 +36,12 @@ confined = false
 
 [branches."feature/*"]           # a placeholder: the project's own pattern
 remote = "origin"
-required = ["#check-fast"]
+require = ["#check-fast"]
 trust = ["sessions", "box", "mac"]   # no systems: a pass from any one
 
 [branches.main]
 remote = "origin"
-required = ["#check-fast", "cli:build"]
+require = ["#check-fast", "cli:build"]
 trust = ["box", "mac"]
 confined = true
 systems = ["linux-x64"]

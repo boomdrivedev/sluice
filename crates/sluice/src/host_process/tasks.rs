@@ -4704,7 +4704,12 @@ mod tests {
     /// runs end, and the round that lands asks: the remote refuses each
     /// call, and each takes twenty seconds, for three minutes, through
     /// which no two calls overlap and each begins a floor or more after
-    /// the last began; once the remote answers, the landing is made.
+    /// the last began; once the remote answers, the landing is made. The
+    /// load holds `bolt/x` too, on the remote, made from `main` with
+    /// `make_branch` and landed on once before it, so it follows `main`:
+    /// once the landing on `main` is made, `bolt/x`'s take of it is formed,
+    /// tested and landed with no call of the remote beyond the landing's
+    /// (`sluice-takes-each-landing-into-each-branch-that-follows-its-base@19c074ecf19a`).
     #[test]
     fn under_load_a_repository_asks_its_remote_only_for_an_act() {
         use crate::profiles::fetches::{Fetcher, FLOOR};
@@ -4717,6 +4722,8 @@ mod tests {
                           [branches.main]\nrequired = [\"#gate\"]\ntrust = [\"a\", \"b\"]\n\
                           remote = \"origin\"\nparallel = 2\n\n\
                           [branches.main.pull_requests]\nreviews = 0\n\n\
+                          [branches.\"bolt/*\"]\nrequired = [\"#gate\"]\ntrust = [\"a\", \"b\"]\n\
+                          remote = \"origin\"\n\n\
                           [branches.broken]\nrequired = [\"#gate\"]\n";
             let projects = ["p0", "p1", "p2", "p3", "p4"];
             let mut files = vec![(
@@ -4809,6 +4816,29 @@ mod tests {
                 };
                 load.with(false, |s| s.submit(&asked)).unwrap().unwrap().id
             };
+            // A bolt on the remote, made from `main` and landed on once, so
+            // it follows `main`.
+            assert_eq!(
+                load.with(false, |s| s.make_branch("bolt/x", "main"))
+                    .unwrap(),
+                Ok(tip.clone())
+            );
+            world.on_remote("bolt/x");
+            let own = submit("bolt/x", 4);
+            let landed = |l: &UnderLoad, id: u64| {
+                l.with(false, |s| s.state_on("bolt/x", id))
+                    .unwrap()
+                    .is_some_and(|s| s.state == sluice_core::records::State::Landed)
+            };
+            for _ in 0..10 {
+                if landed(&load, own) {
+                    break;
+                }
+                world.complete_all();
+                load.with(false, |s| s.step("bolt/x")).unwrap();
+            }
+            assert!(landed(&load, own), "bolt/x's own landing");
+            let bolt = world.tip("bolt/x");
             submit("main", 0);
             submit("main", 1);
             submit("broken", 0);
@@ -4932,6 +4962,23 @@ mod tests {
                 load.remote.made() > refused_from + refused.len(),
                 "the landing's call"
             );
+
+            // The landing is taken into `bolt/x`, which follows `main`: its
+            // take is formed, tested and landed, and calls no remote beyond
+            // the landing's.
+            let calls = load.calls();
+            let landing = world.tip("main");
+            until(&load.moved, &[], || {
+                world.complete_all();
+                tasks.handle(&repo).wake();
+                world.tip("bolt/x") != bolt
+            })
+            .await;
+            assert!(
+                world.is_ancestor(&landing, &world.tip("bolt/x")),
+                "bolt/x took main's landing"
+            );
+            assert_eq!(load.calls(), calls, "the take called the remote");
             drop((watch, wait));
         });
     }
@@ -4943,7 +4990,7 @@ mod tests {
         use sluice_core::ops::{SubmitHead, SubmitRequest};
         let mut files = vec![(
             sluice_core::policy::POLICY_PATH.to_string(),
-            "[branches.main]\nrequired = [\"#gate\"]\nparallel = 6\n".to_string(),
+            "[branches.main]\nrequire = [\"#gate\"]\nparallel = 6\n".to_string(),
         )];
         files.extend((0..6).map(|n| (format!("p{n}/lib"), "1".to_string())));
         let files: Vec<(&str, &str)> = files

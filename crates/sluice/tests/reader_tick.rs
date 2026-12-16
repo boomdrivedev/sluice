@@ -28,7 +28,7 @@ fn a_held_landing_is_pushed_once_a_minute() {
             &[
                 (
                     ".config/sluice.toml",
-                    "[branches.\"bolt/*\"]\nrequired = [\"#gate\"]\ntrust = [\"open\", \"sandbox\", \"container\"]\n",
+                    "[branches.\"bolt/*\"]\nrequire = [\"#gate\"]\ntrust = [\"open\", \"sandbox\", \"container\"]\n",
                 ),
                 ("lib/a.py", "a"),
             ],
@@ -122,7 +122,7 @@ fn an_idle_pass_reads_no_branchs_view() {
         &[
             (
                 ".config/sluice.toml",
-                "[branches.\"bolt/*\"]\nrequired = [\"#gate\"]\ntrust = [\"open\", \"sandbox\", \"container\"]\n",
+                "[branches.\"bolt/*\"]\nrequire = [\"#gate\"]\ntrust = [\"open\", \"sandbox\", \"container\"]\n",
             ),
             ("lib/a.py", "a"),
         ],
@@ -184,7 +184,7 @@ fn a_branch_whose_records_cannot_be_read_is_refused_alone() {
     const REFUSED: &str = "main";
     const OTHER: &str = "bolt/x";
     const REPOSITORY: &str = "/repositories/kit.git";
-    const POLICY: &str = "[branches.main]\nrequired = [\"#gate\"]\ntrust = [\"open\", \"sandbox\", \"container\"]\n\n[branches.\"bolt/*\"]\nrequired = [\"#gate\"]\ntrust = [\"open\", \"sandbox\", \"container\"]\n";
+    const POLICY: &str = "[branches.main]\nrequire = [\"#gate\"]\ntrust = [\"open\", \"sandbox\", \"container\"]\n\n[branches.\"bolt/*\"]\nrequire = [\"#gate\"]\ntrust = [\"open\", \"sandbox\", \"container\"]\n";
     let f = sluice_fakes::Fakes::new();
     for branch in [REFUSED, OTHER] {
         f.world.init(

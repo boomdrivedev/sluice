@@ -1083,4 +1083,14 @@ describe("the releases of sluice the board runs with", () => {
     expect(unsupported("sluice 0.0.0", range)).toBeNull();
     expect(unsupported(null, range)).toBeNull();
   });
+  test("a sluice that names its revision", () => {
+    const revision =
+      "sluice revision 8d41b7c, built by rustc 1.99.1 (2026-11-01) for aarch64-apple-darwin";
+    const inbox = { from: "0.115.0", before: "1.0.0" };
+    expect(releaseOf(revision)).toBeNull();
+    expect(unsupported(revision, inbox)).toBeNull();
+    expect(unsupported("sluice 0.114.0", inbox)).toBe(
+      "the sluice board needs sluice 0.115.0 or later, which has `sluice inbox`, and this host's is sluice 0.114.0: it shows nothing and delivers nothing until sluice is upgraded",
+    );
+  });
 });

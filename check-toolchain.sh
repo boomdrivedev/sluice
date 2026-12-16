@@ -34,6 +34,18 @@ same clippy "$(cargo clippy --version)"
 same rustfmt "$(rustfmt --version)"
 echo "rustc, cargo, clippy and rustfmt are $pin"
 
+# The Linux archives are static, against musl (crates/sluice/dist.sh):
+# rust-toolchain.toml lists both targets, so rustup installs them beside
+# the toolchain on the host that builds an archive.
+targets=$(sed -n 's/^targets *= *\[\(.*\)\]$/\1/p' rust-toolchain.toml)
+for target in x86_64-unknown-linux-musl aarch64-unknown-linux-musl; do
+  case $targets in
+  *"\"$target\""*) ;;
+  *) fail "rust-toolchain.toml lists no target $target, which a Linux archive is built for" ;;
+  esac
+done
+echo "rust-toolchain.toml lists the Linux archives' musl targets"
+
 # cargo-nextest, which runs the crates' test tasks, is the version
 # devenv.nix pins.
 nextest=$(sed -n 's/^ *nextestVersion *= *"\(.*\)";$/\1/p' devenv.nix)

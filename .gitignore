@@ -1,4 +1,6 @@
 /target
+# The release's archives, which crates/sluice/dist.sh packs.
+/crates/sluice/dist/
 .devenv/
 .devenv.flake.nix
 devenv.local.nix

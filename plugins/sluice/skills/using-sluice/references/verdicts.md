@@ -117,6 +117,34 @@ and `log`; the test it failed has `failed_by`, naming the task, and no
   { "task": "root:integration", "failed_by": ["api:integration"] } ]
 ```
 
+### A check passed over a quarantined test
+
+On a branch whose policy has a `[quarantine]` table, a failed check whose
+report names only quarantined tests among its failed tests passes, and
+names them. Its result keeps its fail, and each quarantined test keeps
+running and reporting in every run:
+
+```
+passed: app:test (quarantined: app::cli::a_refund_is_refused)
+```
+
+`--json` gives the check passed with `quarantined` holding its tests. A
+check whose report names a failed test that is not quarantined, or no
+failed test at all, fails as any check does. A test found flaky that waits
+for an approval is not quarantined yet.
+
+Where sluice could not read the list, each failure counts, and the report
+says why:
+
+```
+failed: app:test
+quarantine list not read: this process keeps no store
+```
+
+`--json` gives the why as `quarantine_unread`. `sluice status` of the
+branch lists each test on the list with its task and state, and each that
+waits for an approval of its quarantine.
+
 ## Tests a host cannot run as the policy asks
 
 A host takes none of a branch's combinations when its executor cannot

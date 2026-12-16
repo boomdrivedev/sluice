@@ -138,7 +138,7 @@ agent's shell (35).
 ### Requirement: A test the policy marks cold is given no cache
 
 A branch's policy SHALL be able to mark tests cold with `[tests] cold`,
-a list of tests named as the gate's `required` names them. A run that
+a list of tests named as the gate's `require` names them. A run that
 holds a test so marked SHALL be given none of the host's caches: no
 declared directory or socket opened, no declared variable set (35).
 

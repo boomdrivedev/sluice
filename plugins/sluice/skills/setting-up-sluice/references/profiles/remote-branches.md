@@ -8,7 +8,7 @@ remote) and people pull it from there. Everything still runs on this host.
 ```toml
 [branches.main]
 remote = "origin"
-required = ["#check-fast", "#check-tools"]
+require = ["#check-fast", "#check-tools"]
 ```
 
 - Every round fetches the branch from the remote first and forms every

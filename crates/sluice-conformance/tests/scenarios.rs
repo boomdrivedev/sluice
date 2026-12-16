@@ -604,7 +604,7 @@ fn s58_a_bolts_landing_worktree_submits_the_bolt_as_its_remote_holds_it() {
         "main",
         &[(
             ".config/sluice.toml",
-            "[branches.main]\nrequired = [\"#gate\"]\n",
+            "[branches.main]\nrequire = [\"#gate\"]\n",
         )],
     );
     let moves = h.moves();
@@ -748,10 +748,10 @@ fn s73_a_timers_refused_writes_are_one_command_counted_and_shown_until_a_day_aft
 /// `every-check-run-is-recorded-before-the-verdict-is-read`
 #[test]
 fn s74_a_check_that_runs_nothing_is_failed_by_the_task_it_depends_on() {
-    let h = Harness::new(&policy(false, "fail", 4).replace(
-        "required = [\"#gate\"]",
-        "required = [\"root:integration\"]",
-    ));
+    let h = Harness::new(
+        &policy(false, "fail", 4)
+            .replace("require = [\"#gate\"]", "require = [\"root:integration\"]"),
+    );
     h.w().task("api:integration", "a/");
     h.w().task("root:integration", "r/");
     h.f.tests.depends_on("root:integration", "api:integration");

@@ -491,10 +491,11 @@ Resources:
                     sh <(curl --proto '=https' --tlsv1.2 -fsSL https://nixos.org/nix/install) --daemon --yes
                   fi
                   . /nix/var/nix/profiles/default/etc/profile.d/nix-daemon.sh
-                  if [ "$(sluice --version 2>/dev/null)" != "sluice $SLUICE_VERSION" ]; then
+                  if [ "$(cat "$HOME/.local/bin/sluice.version" 2>/dev/null)" != "$SLUICE_VERSION" ]; then
                     mkdir -p "$HOME/.local/bin"
                     curl -fsSL "https://github.com/agentplot/sluice/releases/download/v$SLUICE_VERSION/sluice-x86_64-linux.tar.gz" \
                       | tar -xz -C "$HOME/.local/bin"
+                    printf '%s\n' "$SLUICE_VERSION" > "$HOME/.local/bin/sluice.version"
                   fi
                   export PATH="$HOME/.local/bin:$PATH"
                   git clone --quiet --filter=blob:none \
@@ -563,6 +564,7 @@ Resources:
                   mkdir -p "$HOME/.local/bin"
                   curl -fsSL "https://github.com/agentplot/sluice/releases/download/v$SLUICE_VERSION/sluice-x86_64-linux.tar.gz" \
                     | tar -xz -C "$HOME/.local/bin"
+                  printf '%s\n' "$SLUICE_VERSION" > "$HOME/.local/bin/sluice.version"
                   export PATH="$HOME/.local/bin:$PATH"
                   git init --quiet repository
                   git -C repository remote add origin "https://github.com/$SLUICE_REPOSITORY.git"

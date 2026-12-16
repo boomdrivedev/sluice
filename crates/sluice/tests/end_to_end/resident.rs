@@ -410,6 +410,114 @@ fn a_followed_worktree_gets_each_change_once() {
     });
 }
 
+/// The base check of the worktree `dir` in an overview's `sessions[]`.
+fn base_check_in(doc: &serde_json::Value, dir: &Path) -> Option<serde_json::Value> {
+    let real = std::fs::canonicalize(dir).unwrap();
+    doc["sessions"]
+        .as_array()?
+        .iter()
+        .find(|w| {
+            w["worktree"]
+                .as_str()
+                .and_then(|p| std::fs::canonicalize(p).ok())
+                .is_some_and(|p| p == real)
+        })
+        .and_then(|w| w.get("base_check").cloned())
+}
+
+/// Each document a subscription gets within `wait`.
+fn documents_within(
+    sub: &mut sluice::host_process::client::Connection,
+    wait: Duration,
+) -> Vec<serde_json::Value> {
+    let until = Instant::now() + wait;
+    let mut got = Vec::new();
+    while Instant::now() < until {
+        match sub.line(Some(Duration::from_millis(200))) {
+            Ok(Some(SubscriptionLine::Document(d))) => got.push(d.overview),
+            Ok(_) => {}
+            Err(e) => panic!("the subscription ended: {e:#}"),
+        }
+    }
+    got
+}
+
+/// conflict-check's "A subscription is sent a new finding"
+/// (`sluice-host-alone-fetches-and-only-when-an-act-asks@bc314639bc63`,
+/// item 5): with the early check left on, a client that follows the
+/// repository's folder on sluice host's socket is sent an overview whose
+/// `sessions[]` entry for worktree `A` carries the finding that `A` no
+/// longer merges with `main` as fetched from origin, its file and the
+/// commit of `main` that changed it; the next check, which finds the
+/// same, sends the client no overview. A change of the host's
+/// `[conflicts] early_check_interval`, which the host process takes up in
+/// place, starts each check at once.
+#[test]
+fn a_subscription_is_sent_each_places_new_finding() {
+    support::in_kit(|kit| {
+        let d = OnDisk::new(
+            &kit,
+            "subscribed-finding",
+            "[tests]\nrunner = \"command\"\ncommand = \"true\"\n\n\
+             [branches.main]\ntimeout = \"1m\"\nremote = \"origin\"\n",
+        );
+        d.repo.write("src/lib.rs", "1\n");
+        d.repo.git(&["add", "-A"]);
+        d.repo.git(&["commit", "-q", "-m", "src/lib.rs"]);
+        let origin = d.repo.bare_origin();
+        let host_file = d.config.join("sluice/config.toml");
+        std::fs::create_dir_all(host_file.parent().unwrap()).unwrap();
+        std::fs::write(&host_file, "").unwrap();
+        let _daemon = d.daemon(d.repo.dir());
+        let a = d.session_with("a", &[("src/lib.rs", "2\n")]);
+        let out = sluice_in(&d, &a, &["exec", "main", "--", "true"]);
+        assert!(out.status.success(), "{}", text(&out));
+        let other = support::Repo::clone_of(&kit, &origin, "subscribed-finding-other");
+        let theirs = other.push_change("src/lib.rs", "3\n");
+        let mut sub = subscribed(&d, FollowKind::Watch);
+        let first = document(&mut sub);
+        assert_eq!(base_check_in(&first, &a), None, "{first}");
+
+        std::fs::write(&host_file, "[conflicts]\nearly_check_interval = \"10m\"\n").unwrap();
+        let until = Instant::now() + Duration::from_secs(60);
+        let found = loop {
+            assert!(Instant::now() < until, "no finding came");
+            let doc = match sub.line(Some(Duration::from_secs(1))) {
+                Ok(Some(SubscriptionLine::Document(d))) => d.overview,
+                Ok(_) => continue,
+                Err(e) => panic!("the subscription ended: {e:#}"),
+            };
+            if let Some(found) = base_check_in(&doc, &a).filter(|c| c["merges"] == false) {
+                break found;
+            }
+        };
+        assert_eq!(found["branch"], "main", "{found}");
+        assert_eq!(found["onto"], theirs.as_str(), "{found}");
+        assert_eq!(found["paths"], serde_json::json!(["src/lib.rs"]), "{found}");
+        assert_eq!(
+            found["commits"],
+            serde_json::json!([{"revision": theirs, "subject": "src/lib.rs"}]),
+            "{found}"
+        );
+        assert!(found.get("more_commits").is_none(), "{found}");
+
+        // The next check, started at once by the next change the host
+        // process takes up, finds the same.
+        let log = d.client(d.repo.dir()).paths().log();
+        let took_up = |text: &str| text.matches("took up the host's settings").count();
+        let before = std::fs::read_to_string(&log).unwrap_or_default();
+        let watched = support::Watched::new(&kit);
+        std::fs::write(&host_file, "[conflicts]\nearly_check_interval = \"11m\"\n").unwrap();
+        let mut now = before.clone();
+        while took_up(&now) <= took_up(&before) {
+            watched.until_other(&log, &now);
+            now = std::fs::read_to_string(&log).unwrap_or_default();
+        }
+        let after = documents_within(&mut sub, Duration::from_secs(3));
+        assert!(after.is_empty(), "the same finding sent again: {after:#?}");
+    });
+}
+
 /// A worktree of `repo` on `unit/<name>` off `main` under `d`'s sessions,
 /// with one commit of its own file: its directory.
 fn session_of(d: &OnDisk, repo: &support::Repo, name: &str) -> PathBuf {
@@ -879,6 +987,192 @@ fn a_hand_over_passes_a_running_exec_on() {
     });
 }
 
+/// A copy of sluice in the kit's folder `name`, with `version` written
+/// beside it in `sluice.version`, as the package that installs it would,
+/// where one is given.
+fn packaged(kit: &Kit, name: &str, version: Option<&str>) -> PathBuf {
+    let bin = support::folder(kit, name);
+    let copy = copied(&bin);
+    if let Some(version) = version {
+        std::fs::write(bin.join(sluice::version::FILE), version).unwrap();
+    }
+    copy
+}
+
+/// The sluice at `copy` run with `args` in `d`'s repository, with `d`'s
+/// environment.
+fn copy_in(d: &OnDisk, copy: &Path, args: &[&str]) -> std::process::Output {
+    let mut c = Command::new(copy);
+    c.current_dir(d.repo.dir())
+        .env_clear()
+        .envs(support::env_of(&d.command(d.repo.dir())))
+        .args(args);
+    d.output(c)
+}
+
+/// `sluice daemon` of the sluice at `copy`, started in `d`'s repository
+/// as a service manager starts one and kept running until the kit ends,
+/// once it answers. The kit stops it with the copy's own `sluice host
+/// --stop`: a host process of a version ends only for a sluice as new as
+/// it.
+fn daemon_of(kit: &Kit, d: &OnDisk, copy: &Path) -> weir_resident::children::Child {
+    let env = support::env_of(&d.command(d.repo.dir()));
+    let mut c = Command::new(copy);
+    c.current_dir(d.repo.dir())
+        .env_clear()
+        .envs(sluice::host_process::environment::kept(env.clone()))
+        .arg("daemon")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let mut stop = Command::new(copy);
+    stop.args(["host", "--stop"]).env_clear().envs(env);
+    let child = tokio::runtime::Handle::current()
+        .block_on(kit.serve(Call::new("sluice", c), Call::new("sluice", stop)))
+        .expect("the daemon starts");
+    let paths = d.client(d.repo.dir()).paths().clone();
+    support::Watched::new(kit).until_holds(&paths.version(), &format!("\"pid\":{}", child.pid()));
+    support::until_path(kit, &paths.socket, true);
+    child
+}
+
+/// `sluice overview --json` of `d`'s repository by the sluice at `copy`:
+/// its `host_process`.
+fn host_process_by(d: &OnDisk, copy: &Path) -> serde_json::Value {
+    let out = copy_in(d, copy, &["overview", "--json"]);
+    assert!(out.status.success(), "{}", text(&out));
+    serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap()["host_process"].clone()
+}
+
+/// The host process that the sluice at `copy` starts as `sluice daemon` in
+/// `d`'s repository, as its overview gives it; then stopped by that sluice,
+/// and `host/newest` removed, so the next starts afresh.
+fn host_process_of(kit: &Kit, d: &OnDisk, copy: &Path) -> serde_json::Value {
+    let _daemon = daemon_of(kit, d, copy);
+    let process = host_process_by(d, copy);
+    let stop = copy_in(d, copy, &["host", "--stop"]);
+    assert!(stop.status.success(), "{}", text(&stop));
+    std::fs::remove_file(d.client(d.repo.dir()).paths().newest()).unwrap();
+    process
+}
+
+/// A sluice reads its version from `sluice.version` beside its executable,
+/// resolved through every link
+/// (`a-tool-reads-its-version-from-the-package-that-installed-it`): a copy
+/// with `9.8.7` beside it, run directly and through a link in another
+/// folder, starts a host process of 9.8.7; with no file beside it, or one
+/// that holds `9.8`, it has no version, and the host process it starts
+/// names none.
+#[test]
+fn a_sluice_reads_its_version_beside_its_executable() {
+    support::in_kit(|kit| {
+        let d = OnDisk::new(&kit, "reads-its-version", POLICY);
+        let versioned = packaged(&kit, "reads-its-version-bin", Some("9.8.7\n"));
+        let link = support::folder(&kit, "reads-its-version-link").join("sluice");
+        std::os::unix::fs::symlink(&versioned, &link).unwrap();
+        let none = packaged(&kit, "reads-its-version-none", None);
+        let short = packaged(&kit, "reads-its-version-short", Some("9.8\n"));
+        for (copy, version) in [
+            (&versioned, serde_json::json!("9.8.7")),
+            (&link, serde_json::json!("9.8.7")),
+            (&none, serde_json::Value::Null),
+            (&short, serde_json::Value::Null),
+        ] {
+            let process = host_process_of(&kit, &d, copy);
+            assert_eq!(process["version"], version, "{}: {process}", copy.display());
+        }
+    });
+}
+
+/// A command's hello names its version, its revision and its build, and
+/// the host process it starts names them in the overview: the revision
+/// and the build that the copy's `--version` prints.
+#[test]
+fn the_hello_names_the_version_the_revision_and_the_build() {
+    support::in_kit(|kit| {
+        let d = OnDisk::new(&kit, "hello-names", POLICY);
+        let copy = packaged(&kit, "hello-names-bin", Some("9.8.7\n"));
+        let line = copy_in(&d, &copy, &["--version"]);
+        assert!(line.status.success(), "{}", text(&line));
+        let line = String::from_utf8(line.stdout).unwrap();
+        let (revision, build) = line
+            .trim_end()
+            .strip_prefix("sluice revision ")
+            .and_then(|rest| rest.split_once(", built by "))
+            .unwrap_or_else(|| panic!("the revision line: {line:?}"));
+        let process = host_process_of(&kit, &d, &copy);
+        assert_eq!(process["version"], "9.8.7", "{process}");
+        assert_eq!(process["revision"], revision, "{process}");
+        assert_eq!(process["build"], build, "{process}");
+        assert_eq!(revision, sluice::REVISION);
+        assert_eq!(build, sluice::BUILD);
+    });
+}
+
+/// A sluice of no version counts older than every version
+/// (`a-tool-reads-its-version-from-the-package-that-installed-it`): a host
+/// process of 9.0.0 answers it, and it asks for nothing and uses that
+/// process as it is; its ask to end that process is refused, naming 9.0.0
+/// and it; with `host/newest` at 9.0.0 and no host process, it starts none,
+/// exits 3, and names its revision and the file to remove; with
+/// `host/newest` absent, or naming no version, it starts one.
+#[test]
+fn a_sluice_of_no_version_uses_a_versioned_host_process_as_it_is() {
+    support::in_kit(|kit| {
+        let d = OnDisk::new(&kit, "no-version", POLICY);
+        let nine = packaged(&kit, "no-version-nine", Some("9.0.0\n"));
+        let none = packaged(&kit, "no-version-none", None);
+        let newest = d.client(d.repo.dir()).paths().newest();
+
+        let daemon = daemon_of(&kit, &d, &nine);
+        let started = host_process_by(&d, &nine);
+        assert_eq!(started["version"], "9.0.0", "{started}");
+        assert_eq!(started["pid"], daemon.pid(), "{started}");
+        let used = host_process_by(&d, &none);
+        assert_eq!(used, started, "the host process as it was");
+
+        let ask = copy_in(&d, &none, &["host", "--stop"]);
+        assert!(!ask.status.success(), "{}", text(&ask));
+        for words in [
+            format!("a sluice of no version (revision {})", sluice::REVISION),
+            "this host process, sluice 9.0.0".to_string(),
+        ] {
+            assert!(text(&ask).contains(&words), "{words:?} in {}", text(&ask));
+        }
+        assert_eq!(host_process_by(&d, &nine), started, "it goes on as it was");
+
+        let stop = copy_in(&d, &nine, &["host", "--stop"]);
+        assert!(stop.status.success(), "{}", text(&stop));
+        let refused = copy_in(&d, &none, &["host"]);
+        assert_eq!(refused.status.code(), Some(3), "{}", text(&refused));
+        for words in [
+            format!(
+                "a sluice of no version (revision {}) starts no host process",
+                sluice::REVISION
+            ),
+            "sluice 9.0.0 has run as this host's process".to_string(),
+            format!("remove {}", newest.display()),
+        ] {
+            assert!(
+                text(&refused).contains(&words),
+                "{words:?} in {}",
+                text(&refused)
+            );
+        }
+        assert_eq!(answering(&d), None, "it started a host process");
+
+        std::fs::remove_file(&newest).unwrap();
+        for record in ["absent", "naming no version"] {
+            let ours = daemon_of(&kit, &d, &none);
+            let process = host_process_by(&d, &none);
+            assert_eq!(process["pid"], ours.pid(), "{record}: {process}");
+            assert_eq!(process["version"], serde_json::Value::Null, "{process}");
+            let stop = copy_in(&d, &none, &["host", "--stop"]);
+            assert!(stop.status.success(), "{}", text(&stop));
+        }
+    });
+}
+
 /// An attached host process outlives its queue (the new version of
 /// `an-idle-host-process-ends` that
 /// `sluice-host-takes-a-previews-ask-from-its-drives-store` proposes): with
@@ -1062,6 +1356,30 @@ pub(crate) fn drive_store_events(d: &OnDisk, drive: &str) -> Vec<(String, serde_
     let events = stores
         .events(&sluice_store::drive::Drive::named(drive))
         .expect("the drive's store opens and its events read");
+    tokio::runtime::Handle::current().block_on(stores.shut());
+    events
+}
+
+/// The events of sluice's store of the host of `d`'s host,
+/// `host/stores/sluice_host/`, which belongs to no drive, opened as
+/// `sluice host` opens it, read once no host process holds it.
+pub(crate) fn host_store_events(d: &OnDisk) -> Vec<(String, serde_json::Value)> {
+    let folder = d.state.join("sluice/host/stores/sluice_host");
+    assert!(
+        folder.join("eventlog.db").is_file(),
+        "no store in {}: {}",
+        folder.display(),
+        host_logs(d)
+    );
+    let stores = sluice_store::drive::Stores::new(
+        &d.state.join("sluice/host"),
+        d.kit().tasks(),
+        sluice_store::drive::SPOKEN,
+    );
+    let events = stores
+        .host_store()
+        .events()
+        .expect("the store of the host opens and its events read");
     tokio::runtime::Handle::current().block_on(stores.shut());
     events
 }
@@ -1617,7 +1935,10 @@ fn a_daemon_keeps_running_and_lands_what_it_is_given() {
             .collect();
         assert_eq!(starts.len(), 1, "one host process started: {starts:#?}");
         assert!(
-            starts[0].contains(&format!("sluice daemon {} started", sluice::VERSION)),
+            starts[0].contains(&format!(
+                "sluice daemon of no version (revision {}) started",
+                sluice::REVISION
+            )),
             "{starts:#?}"
         );
         assert!(alive(daemon.pid()), "{}", daemon.said());
@@ -1888,9 +2209,11 @@ fn a_records_write_reaches_a_watch_by_its_file_event_at_speed() {
 /// submitter. Once the host stops and a command starts it again, a submit
 /// in `W` exits `7` again. The test's own submit of `W`, as the process
 /// serving `S`, is queued, and `main` holds the session's submission and
-/// that one alone. Its release is taken, and once the host stops,
-/// `sluice_local` holds one `v5.WorktreeClaimed` and one
-/// `v5.WorktreeReleased` naming `released`.
+/// that one alone. Its release is taken, and once the host stops, sluice's
+/// store of the host, `sluice_host`, holds one `v5.WorktreeClaimed` and one
+/// `v5.WorktreeReleased` naming `released`, and `sluice_local`, which holds
+/// the session's submission, holds no event of a claim
+/// (`a-claim-is-an-event-of-sluices-store-of-the-host@f0ccd8ebd752`).
 #[test]
 fn a_claimed_worktree_takes_only_its_submitters_submission() {
     use sluice::host_process::protocol::{Answer, Request, SubmitAsk};
@@ -2015,10 +2338,7 @@ fn a_claimed_worktree_takes_only_its_submitters_submission() {
         assert_eq!(answer, Answer::Ok, "the release is taken");
 
         stopped(&d);
-        let claims: Vec<_> = drive_store_events(&d, "local")
-            .into_iter()
-            .filter(|(name, _)| name.starts_with("v5."))
-            .collect();
+        let claims = host_store_events(&d);
         let names: Vec<&str> = claims.iter().map(|(name, _)| name.as_str()).collect();
         assert_eq!(
             names,
@@ -2032,5 +2352,14 @@ fn a_claimed_worktree_takes_only_its_submitters_submission() {
         assert_eq!(released["worktree"], w.to_str().unwrap(), "{released}");
         assert_eq!(released["socket"], named.as_str(), "{released}");
         assert_eq!(released["why"], "released", "{released}");
+        let local = drive_store_events(&d, "local");
+        assert!(
+            local.iter().any(|(name, _)| name == "v1.Submitted"),
+            "sluice_local holds the session's submission: {local:?}"
+        );
+        assert!(
+            !local.iter().any(|(name, _)| name.starts_with("v5.")),
+            "sluice_local holds no event of a claim: {local:?}"
+        );
     });
 }

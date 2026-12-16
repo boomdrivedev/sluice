@@ -17,7 +17,7 @@ One line in the branch's policy, `.config/sluice.toml`:
 ```toml
 [branches.main]
 remote = "origin"
-required = ["#check-fast", "#check-tools"]
+require = ["#check-fast", "#check-tools"]
 ```
 
 sluice reads the policy from `main` as it stands before a landing, so
@@ -154,7 +154,7 @@ uses; `feature/*` here is a placeholder:
 
 ```toml
 [branches."feature/*"]
-required = ["#check-fast"]
+require = ["#check-fast"]
 remote = "origin"
 ```
 

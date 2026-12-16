@@ -79,6 +79,11 @@ pub struct Bound {
     /// (`sluices-outcomes-are-events-of-its-store`); a binding with no
     /// stores keeps none.
     pub deliveries: Box<dyn sluice_seams::Deliveries + Send + Sync>,
+    /// The repository's list of quarantined tests, in the store of the
+    /// drive that registers it, which a binding sluice host makes reads and
+    /// commits through; a binding with no stores reads none, and says so
+    /// (`a-flaky-test-is-quarantined-by-the-gate-and-keeps-running@5fbb3f7f0039`).
+    pub quarantine: Box<dyn sluice_seams::Quarantine + Send + Sync>,
 }
 
 /// The driver seam as an instance binds it: a pull request's place,
@@ -301,6 +306,16 @@ impl Bound {
             Some(stores) => Box::new(sluice_store::StoreDeliveries::new(stores.clone())),
             None => Box::new(sluice_seams::NoStores),
         };
+        // The list's gate is the policy of the repository's default branch,
+        // its HEAD, read with no process.
+        let quarantine: Box<dyn sluice_seams::Quarantine + Send + Sync> = match stores {
+            Some(stores) => Box::new(sluice_store::StoreQuarantine::new(
+                stores.clone(),
+                &repository,
+                branch.default_branch()?,
+            )),
+            None => Box::new(sluice_seams::NoQuarantine),
+        };
         let jobs = instance.jobs();
         let caches = instance.caches.clone();
         let machine = instance.machine;
@@ -395,6 +410,7 @@ impl Bound {
             host_process: Box::new(crate::host_process::Socketed::default()),
             repository,
             deliveries,
+            quarantine,
         })
     }
 
@@ -406,6 +422,11 @@ impl Bound {
             driver: &self.driver,
             state: &self.state,
             deliveries: &*self.deliveries,
+            // No reader of Rollway's approvals is bound yet: every process
+            // reads none, so a manual branch's submissions wait and
+            // `sluice status` says why (design.md D5).
+            approvals: &sluice_seams::NoApprovals,
+            quarantine: &*self.quarantine,
         }
     }
 }
@@ -447,8 +468,11 @@ pub fn forge_app(
 /// `branch`'s remote is on is set up so only sluice may move the branch
 /// there. `branch` defaults to the one checked out in `dir`. Says each thing
 /// checked, or with `json` one document of them; exits 1 when any fails.
+/// Each pool on GitHub is read against what `version`, this sluice's,
+/// writes; with no version, the check says it reads no pool's workflow.
 pub fn forge_check(
     dir: &Path,
+    version: Option<&crate::version::Version>,
     branch: Option<&str>,
     json: bool,
     out: &mut dyn Write,
@@ -459,7 +483,7 @@ pub fn forge_check(
         Some(b) => b.to_string(),
         None => checked_out(dir)?,
     };
-    let found = forge_findings(dir, &branch, retry, programs)?;
+    let found = forge_findings(dir, version, &branch, retry, programs)?;
     told(&branch, &found, json, out)
 }
 
@@ -501,6 +525,7 @@ fn told(
 /// and the operator's own token.
 fn forge_findings(
     dir: &Path,
+    version: Option<&crate::version::Version>,
     branch: &str,
     retry: Arc<retry::Policy>,
     programs: &crate::programs::Programs,
@@ -518,6 +543,7 @@ fn forge_findings(
         |forge: &crate::instance::Forge| github::App::open(forge, retry.clone(), programs.clone());
     findings(
         dir,
+        version,
         branch,
         &instance,
         &open,
@@ -531,6 +557,7 @@ fn forge_findings(
 /// `open` and the operator's token given by `operator`.
 fn findings(
     dir: &Path,
+    version: Option<&crate::version::Version>,
     branch: &str,
     instance: &Instance,
     open: &dyn Fn(&crate::instance::Forge) -> Result<github::App>,
@@ -604,7 +631,21 @@ fn findings(
             // as `sluice init actions` renders it for the working copy's.
             let toolchain = github::workflows::toolchain_of(&policy.tests);
             for pool in policy.pools.iter().filter(|p| p.kind.0 == "github") {
-                let wants = github::workflows::sluice(crate::VERSION, &pool.runners, toolchain);
+                // A pool's workflow downloads the release of the sluice that
+                // wrote it, so only a sluice of a version reads it.
+                let Some(version) = version else {
+                    found.push(github::check::Finding {
+                        ok: false,
+                        what: format!(
+                            "[pools.{}]'s workflow is read only by {}",
+                            pool.name,
+                            crate::init::a_release()
+                        ),
+                    });
+                    continue;
+                };
+                let wants =
+                    github::workflows::sluice(&version.to_string(), &pool.runners, toolchain);
                 let signer = policy.signers.get(&pool.signer).map(|s| &s.identity);
                 found.extend(github::check::pool(&app, &repo, pool, signer, &wants));
             }
@@ -877,8 +918,11 @@ mod tests {
 
     /// A policy naming a pool on GitHub Actions, `forge`, and its signer,
     /// for `main` and for feature branches made from it.
-    const POOL_POLICY: &str = "[tests]\nrunner = \"moon\"\n\n[branches.main]\nrequired = [\"#gate\"]\nremote = \"origin\"\n\
-         \n[branches.\"feature/*\"]\nrequired = [\"#gate\"]\nremote = \"origin\"\n\
+    /// The version of the sluice whose `forge check` reads a pool.
+    const VERSION: &str = "9.8.7";
+
+    const POOL_POLICY: &str = "[tests]\nrunner = \"moon\"\n\n[branches.main]\nrequire = [\"#gate\"]\nremote = \"origin\"\n\
+         \n[branches.\"feature/*\"]\nrequire = [\"#gate\"]\nremote = \"origin\"\n\
          \n[systems]\nlinux-x64 = { os = \"linux\", arch = \"x86_64\" }\n\
          \n[signers.forge]\ngithub = { workflow = \".github/workflows/sluice.yml\", ref = \"refs/heads/main\" }\n\
          \n[pools.forge]\ngithub = { workflow = \".github/workflows/sluice.yml\" }\nsigner = \"forge\"\n\
@@ -982,6 +1026,19 @@ mod tests {
         host: &Instance,
         api: &Api,
     ) -> Vec<github::check::Finding> {
+        checked_by(kit, repo, branch, host, api, Some(VERSION))
+    }
+
+    /// What `sluice forge check <branch>` of a sluice of `version`, `None`
+    /// where its package names none, finds as [`checked`] has it.
+    fn checked_by(
+        kit: &weir_resident::kit::Kit,
+        repo: &ScratchRepo,
+        branch: &str,
+        host: &Instance,
+        api: &Api,
+        version: Option<&str>,
+    ) -> Vec<github::check::Finding> {
         let open = |_: &crate::instance::Forge| {
             Ok(github::App::new(
                 4242,
@@ -994,6 +1051,7 @@ mod tests {
         };
         findings(
             repo.path(),
+            version.and_then(crate::version::Version::parse).as_ref(),
             branch,
             host,
             &open,
@@ -1041,6 +1099,52 @@ mod tests {
                 "{doc}"
             );
             assert!(api.requests().is_empty(), "{:?}", api.requests());
+        })
+    }
+
+    /// A binding with no stores, as every process but `sluice host` makes,
+    /// reads no list of quarantined tests, and says so; one sluice host
+    /// makes with its stores reads the repository's list, its gate on the
+    /// repository's HEAD.
+    #[test]
+    fn a_process_with_no_stores_reads_no_list() {
+        crate::in_kit(|kit, programs| {
+            let policy = "[tests]\nrunner = \"command\"\ncommand = \"true\"\n";
+            let repo = on_github(&kit, "no-stores-list", policy);
+            let bound = Bound::open_holding(
+                repo.path(),
+                PathBuf::from("/opt/sluice/bin/sluice"),
+                host(false),
+                skipping(),
+                &Tokens::default(),
+                None,
+                &programs,
+            )
+            .unwrap();
+            let said = bound.seams().quarantine.list().unwrap_err();
+            assert_eq!(said.to_string(), sluice_seams::NO_QUARANTINE);
+
+            let process = kit.state().join("no-stores-list-process");
+            std::fs::create_dir_all(&process).unwrap();
+            let stores = Arc::new(Stores::new(
+                &process,
+                kit.tasks(),
+                sluice_store::drive::SPOKEN,
+            ));
+            let bound = Bound::open_holding(
+                repo.path(),
+                PathBuf::from("/opt/sluice/bin/sluice"),
+                host(false),
+                skipping(),
+                &Tokens::default(),
+                Some(&stores),
+                &programs,
+            )
+            .unwrap();
+            let list = bound.seams().quarantine;
+            assert!(list.list().unwrap().is_empty());
+            assert_eq!(list.drive().unwrap(), "local");
+            assert_eq!(list.repository(), bound.repository);
         })
     }
 
@@ -1139,6 +1243,23 @@ mod tests {
             for line in pools {
                 assert!(lines.contains(line), "{line}\n{lines}");
             }
+            // A sluice of no version reads no pool's workflow, which pins
+            // the version of the sluice that wrote it.
+            let found = checked_by(&kit, &repo, "main", &host(true), &github(&kit, None), None);
+            let (code, lines) = said("main", &found, false);
+            assert_eq!(code, 1, "{lines}");
+            assert!(
+                lines.contains(&format!(
+                    "failed  [pools.forge]'s workflow is read only by a sluice installed from a \
+                     release: this sluice's package names no version (revision {})",
+                    crate::REVISION
+                )),
+                "{lines}"
+            );
+            assert!(
+                !lines.contains("holds no .github/workflows/sluice.yml"),
+                "{lines}"
+            );
             // A branch not yet made: its pools are main's, which it is made from.
             let found = checked(&kit, &repo, "feature/x", &host(true), &github(&kit, None));
             let (code, lines) = said("feature/x", &found, false);
@@ -1157,7 +1278,7 @@ mod tests {
             let policy = sluice_core::policy::Policy::parse(POOL_POLICY).unwrap();
             let pool = &policy.pools[0];
             let wants = github::workflows::sluice(
-                crate::VERSION,
+                VERSION,
                 &pool.runners,
                 github::workflows::toolchain_of(&policy.tests),
             );
@@ -1203,8 +1324,8 @@ mod tests {
             let read = sluice_core::policy::Policy::parse(&policy).unwrap();
             let runners = &read.pools[0].runners;
             let devenv = ["devenv".to_string(), "print-dev-env".to_string()];
-            let written = github::workflows::sluice(crate::VERSION, runners, Some(&devenv));
-            let none = github::workflows::sluice(crate::VERSION, runners, None);
+            let written = github::workflows::sluice(VERSION, runners, Some(&devenv));
+            let none = github::workflows::sluice(VERSION, runners, None);
             assert!(written.contains("nixpkgs#devenv") && !none.contains("devenv"));
             let as_written =
                 "ok      .github/workflows/sluice.yml on main is as sluice init actions writes it";

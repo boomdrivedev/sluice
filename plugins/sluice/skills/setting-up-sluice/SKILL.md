@@ -15,25 +15,43 @@ touches GitHub settings.
 command -v sluice && sluice --version
 ```
 
-This plugin needs **sluice 0.12 or later** (`sluice overview`). If it is
-missing or older, install or upgrade it. Pick the first that fits:
+This plugin needs **sluice 0.12 or later** (`sluice overview`). A release
+before this one prints its version, `sluice 0.126.0`. A newer sluice
+prints the revision it was built from and its build in place of one,
+`sluice revision 8d41b7c…, built by rustc 1.99.1 (…) for
+aarch64-apple-darwin`: that sluice is newer than every release that
+prints a version, so propose no upgrade for its age. If sluice is missing
+or older than 0.12, install or upgrade it. Pick the first that fits:
 
 | the host has | install | upgrade |
 |---|---|---|
 | sluice from a flake input or home-manager (path under `/nix/store` or `/etc/profiles`) | bump the input in the user's own flake and rebuild; it is their config, so tell them, don't edit it unasked | same |
-| nix | `nix profile install github:agentplot/sluice` | `nix profile upgrade --all` (or the entry's name from `nix profile list`) |
+| nix | `nix profile install github:agentplot/sluice`, a sluice of no version | `nix profile upgrade --all` (or the entry's name from `nix profile list`) |
 | neither, macOS on Apple silicon or Linux x86-64/ARM | the release tarball, below | the same command again |
-| Rust 1.99+ | `cargo install --locked --git https://github.com/agentplot/sluice sluice` | the same with `--force` |
+| Rust 1.99+ | `cargo install --locked --git https://github.com/agentplot/sluice sluice`, a sluice of no version | the same with `--force` |
+
+The release tarball comes from the latest release's tag, and the install
+writes that tag's version, with no `v`, to `sluice.version` beside the
+binaries: a sluice reads its version there.
 
 ```sh
 # targets: aarch64-darwin, x86_64-linux, aarch64-linux
 mkdir -p ~/.local/bin
-curl -fsSL https://github.com/agentplot/sluice/releases/latest/download/sluice-aarch64-darwin.tar.gz \
+tag=$(curl -fsSLI -o /dev/null -w '%{url_effective}' https://github.com/agentplot/sluice/releases/latest | sed 's|.*/tag/||')
+curl -fsSL "https://github.com/agentplot/sluice/releases/download/$tag/sluice-aarch64-darwin.tar.gz" \
   | tar -xz -C ~/.local/bin sluice wt-submit
+echo "${tag#v}" > ~/.local/bin/sluice.version
 ```
 
 Each way installs `sluice` and `wt-submit` (worktrunk runs it as `wt submit`).
 Check `~/.local/bin` is on `PATH`, then `sluice --version` again.
+
+A sluice built from source with cargo, or installed from the flake alone,
+has no version: its package writes no `sluice.version`. It runs every
+command but three: `sluice init actions`, `sluice init codebuild` and
+`sluice pool check` write or read what downloads the release of the
+writing sluice's version, and refuse a sluice of no version. For those,
+install from the release tarball, or a flake input's `withVersion`.
 
 After an upgrade, run `sluice hand-over`. Where sluice's host process
 runs an older sluice, it starts afresh as the new one and keeps the tests
@@ -220,7 +238,7 @@ Then ask the user, before writing anything:
    request](#a-branch-the-team-lands-by-pull-request).
 
 Tell the user what their answer means. `[tests]` picks how checks run;
-each branch's `required` picks which. Under the command runner the one
+each branch's `require` picks which. Under the command runner the one
 command runs in full on every gated branch, so a quick suite on `dev/*`
 and the full one on `main` need moon, whose tasks each branch names.
 
@@ -324,12 +342,17 @@ ruleset with the button left on.
 | how work reaches the queue | straight from a worktree, or pull requests | [pull-requests](references/profiles/pull-requests.md) |
 | running copies of landed revisions (`[preview]`) | a command per repository | [previews](references/profiles/previews.md) |
 | more than one host, or more than one system (`[signers]`, `[systems]`) | peers on the git remote, standing hosts signing with SSH keys | [peers](references/profiles/peers.md) |
-| runs no standing host takes, a burst or a system none runs (`[pools]`) | a pool on GitHub Actions, set up by `sluice init actions`; or a CodeBuild fleet in the project's own AWS account, set up by `sluice init codebuild`, which can take every run of a branch whose `trust` names its signer beside the signer the hosts that may run its queue sign as, with `systems = []` | [running checks on a pool](https://agentplot.github.io/sluice/guides/pools/) |
+| runs no standing host takes, a burst or a system none runs (`[pools]`) | a pool on GitHub Actions, set up by `sluice init actions`; or a CodeBuild fleet in the project's own AWS account, set up by `sluice init codebuild`, which takes the runs of a branch whose `trust` names its signer beside the signer the hosts that may run its queue sign as: that signer's `systems` name their system where agents run their checks on them, and are `systems = []` only for hosts that run the queue alone, which leaves the fleet every run | [running checks on a pool](https://agentplot.github.io/sluice/guides/pools/) |
 
-The rules per branch (`required`, `parallel`, `batch`, `hold`, `flaky`,
-`timeout`, `release_retries`, `trust`) and `[landing] subject` are in the
+The rules per branch (`require`, `parallel`, `batch`, `hold`, `flaky`,
+`timeout`, `release_retries`, `follow_base`, `trust`) and `[landing]
+subject` are in the
 [configuration reference](https://agentplot.github.io/sluice/reference/configuration/#branchespattern-rules-per-target-branch).
-Leave `flaky = "fail"`.
+Leave `flaky = "fail"`. Leave `follow_base` unset, so each branch made
+with `sluice branch create` takes in every landing on the branch it was
+made from; set `follow_base = false` only on a branch that must stay at
+the revision it was made at, and only once every host runs a sluice
+that reads the key.
 
 ### Parallel, batch and the host's bound
 
@@ -579,8 +602,12 @@ the secret to fill. Ask the user to deploy the stack and fill the
 secret, and to name, on each host that may run the branch's queue, the
 profile that assumes the stack's start role as `[aws] profile`. Then
 `sluice init codebuild --stack <name>` appends `[signers.codebuild]`
-and `[pools.codebuild]`. Give the signer those hosts sign as
-`systems = []`, so they claim no run, and set each branch's `trust` to
+and `[pools.codebuild]`. Give the signer those hosts sign as `systems`
+naming their system where agents run their checks on them, so the gate
+counts their passes and the fleet takes only the runs they have no room
+for; give it `systems = []`, so they claim no run, only where the hosts
+run the queue alone. `sluice exec` refuses an agent's checks on a host
+whose signer may not claim its system. Set each branch's `trust` to
 that signer and `codebuild`, with `batch = false` and `parallel` at the
 fleet's maximum. Land the policy, then `sluice pool check <branch>`
 reads the pool back from AWS. Each run project's buildspec leaves room,

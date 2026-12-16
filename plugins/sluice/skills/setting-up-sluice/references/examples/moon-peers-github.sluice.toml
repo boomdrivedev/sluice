@@ -26,12 +26,12 @@ confined = false
 # feature/* is a placeholder: name the pattern as the project names its branches
 [branches."feature/*"]
 remote = "origin"
-required = ["#check-fast"]
+require = ["#check-fast"]
 trust = ["sessions", "box"] # no systems named: any one system
 
 [branches.main]
 remote = "origin"
-required = ["#check-fast", "#integration", "cli:build"]
+require = ["#check-fast", "#integration", "cli:build"]
 trust = ["box"]
 confined = true
 systems = ["linux-x64"]

@@ -2983,6 +2983,16 @@ impl Branch for FetchedOnce<'_> {
         self.branch.merges(onto, head)
     }
 
+    fn contesting(
+        &self,
+        onto: &Rev,
+        head: &Rev,
+        paths: &[String],
+        most: usize,
+    ) -> Result<(Vec<sluice_seams::ContestingCommit>, usize)> {
+        self.branch.contesting(onto, head, paths, most)
+    }
+
     fn commit(&self, branch: &str, commit: &LandingCommit) -> Result<Rev> {
         self.branch.commit(branch, commit)
     }
@@ -4315,6 +4325,7 @@ mod tests {
             unsigned: None,
             unsigned_pass: None,
             log: None,
+            quarantined: Vec::new(),
         }
     }
 
@@ -4352,6 +4363,7 @@ mod tests {
                 rows: vec![row("linux-x64", false), row("linux-arm64", true)],
                 tasks: Vec::new(),
                 pending: vec![("cli:build".into(), Some("macos-arm64".into()))],
+                quarantine_unread: None,
             };
             let names = BTreeMap::from([(12, "#12".to_string())]);
             let shown = queued("main", &[], queue_at("b", None, &status_of(&[])));
@@ -4461,6 +4473,7 @@ mod tests {
                 rows: vec![failed],
                 tasks: Vec::new(),
                 pending: Vec::new(),
+                quarantine_unread: None,
             };
             let sent_back = outcome_shown(
                 "main",
@@ -4958,7 +4971,7 @@ mod tests {
             .map(|s| s.id)
             .collect();
         sluice_core::Status {
-            chain: sluice_core::order::chain(subs, &landed, &[], true).chain,
+            chain: sluice_core::order::chain(subs, &landed, &[], true, &Default::default()).chain,
             submissions: subs.to_vec(),
             ..Default::default()
         }
