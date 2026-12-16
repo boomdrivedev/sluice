@@ -569,21 +569,58 @@ fn a_host_full_with_another_repositorys_runs_claims_nothing() {
     assert!(claims(&h).is_empty());
 }
 
-/// satisfies: `a-pool-gets-a-run-only-when-no-live-host-has-room`: another
-/// repository's runs leave less room in a host's sign of life.
+/// `host`'s last sign of life, as the remote holds it.
+fn beat_of(h: &Harness, host: &str) -> serde_json::Value {
+    let beats = h.sluice().seams().state.beats().unwrap();
+    let (_, beat) = beats.get(host).expect("a sign of life");
+    serde_json::from_slice(beat).unwrap()
+}
+
+/// satisfies: `a-pool-gets-a-run-only-when-no-live-host-has-room`,
+/// `a-hosts-room-is-the-gates-allocation-less-the-costs-it-holds@ac139e14d944`,
+/// run-claims' "A host's sign of life" and "Another repository's runs leave
+/// less room": a host's sign of life gives its allocation of cores and
+/// memory, the cores and memory its runs hold, every repository's, and its
+/// even share, beside the runs it holds.
 #[test]
 fn another_repositorys_runs_leave_less_room_in_a_hosts_sign_of_life() {
-    let h = peers();
+    // A run costing eight cores and 12 GiB, on twelve cores and 48 GiB
+    // with `max = 4`.
+    let h = peers_with("\n[costs]\n\"#gate\" = { cores = 8, memory = \"12G\" }\n");
+    h.w().host_allocation(12, 48 << 30, 4);
     opened(&h);
-    h.w().host_limit(4);
+    as_signer(&h, "b", Some("box")).step(BRANCH).unwrap();
+    assert_eq!(h.w().live_runs(), 1, "b runs main's combination");
+    // Its next round's sign of life counts the run it holds.
+    as_signer(&h, "b", Some("box")).step(BRANCH).unwrap();
+    let beat = beat_of(&h, "b");
+    assert_eq!(beat["held"], 1, "{beat}");
+    assert_eq!(
+        (&beat["allocation"], &beat["holds"], &beat["share"]),
+        (
+            &serde_json::json!({"cores": 12, "memory": 48_u64 << 30}),
+            &serde_json::json!({"cores": 8, "memory": 12_u64 << 30}),
+            &serde_json::json!(3)
+        ),
+        "{beat}"
+    );
+
+    // No cost declared, and another repository's run beside main's.
+    let h = peers();
+    h.w().host_allocation(12, 48 << 30, 4);
+    opened(&h);
     as_signer(&h, "b", Some("box")).step(BRANCH).unwrap();
     assert_eq!(h.w().live_runs(), 1, "b runs main's combination");
     h.w().be_host("b");
     h.w().other_runs(1);
     as_signer(&h, "b", Some("box")).step(BRANCH).unwrap();
+    let beat = beat_of(&h, "b");
+    assert_eq!(beat["held"], 2, "{beat}");
+    assert_eq!(beat["holds"]["cores"], 6, "{beat}");
+    assert_eq!(beat["allocation"]["cores"], 12, "{beat}");
     let hosts = keeper(&h).hosts().unwrap();
     assert_eq!(hosts[0].host, "b");
-    assert_eq!((hosts[0].held, hosts[0].room), (2, 2));
+    assert_eq!(hosts[0].held, 2);
 }
 
 /// satisfies: `a-landing-reads-its-verdict-again-from-the-signed-runs`,

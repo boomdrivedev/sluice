@@ -5880,6 +5880,11 @@ impl Sluice<'_> {
 
     /// This host's sign of life, naming `home`, written.
     fn beat(&self, home: Option<&str>) -> Result<()> {
+        // Its room as its own count holds it: the gate's allocation, the
+        // cores and memory its runs hold, and its even share; `held` and
+        // `bound` stay for the leads of older sluices (design 8 of
+        // `a-hosts-room-is-counted-in-cores-and-memory-against-declared-costs`).
+        let room = self.seams.tests.host_room()?;
         let beat = serde_json::json!({
             "host": self.peer.name,
             "signer": self.peer.signer,
@@ -5887,6 +5892,9 @@ impl Sluice<'_> {
             "systems": self.peer.systems,
             "held": self.seams.tests.running()?.total(),
             "bound": self.seams.tests.bound()?,
+            "allocation": room.allocation,
+            "holds": room.holds,
+            "share": room.share,
             "at": self.now(),
         });
         self.seams
