@@ -4450,6 +4450,46 @@ impl Sluice<'_> {
         Ok(true)
     }
 
+    /// Whether the gate's checks read nothing of what `c`'s combination
+    /// changes from the branch's revision `base`, which a verdict covers,
+    /// by the check's affected reading asked here, as the work of an entry
+    /// that lands beside the chain is read
+    /// (`work-no-required-check-reads-lands-beside-the-chain`). A run of
+    /// such a combination runs nothing, since its candidate affects no
+    /// check (`a-run-runs-the-checks-its-candidate-affects`), so no signed
+    /// result can bear its pass out, and none is needed: it stands with
+    /// nothing run. A candidate tested on another revision, a revision no
+    /// verdict covers, one that holds no policy (`tests`, its `[tests]`
+    /// table) and a reading that fails each read something.
+    fn reads_nothing(
+        &self,
+        line: &Line,
+        c: &Candidate,
+        base: &Rev,
+        rules: &Rules,
+        tests: Option<&sluice_seams::Settings>,
+    ) -> bool {
+        let Some(tests) = tests.filter(|_| line.doc.verified && c.on == *base) else {
+            return false;
+        };
+        match self.seams.tests.reads(&Reading {
+            required: rules.require.clone(),
+            tests: tests.clone(),
+            pairs: vec![(base.clone(), c.revision.clone())],
+        }) {
+            Ok(reads) => matches!(reads.as_slice(), [r] if r.none()),
+            Err(e) => {
+                warn!(
+                    sluice.branch = %line.branch,
+                    sluice.candidate = %c.revision,
+                    "the affected reading failed; a pass its runs named no task of \
+                     stays unsigned: {e:#}"
+                );
+                false
+            }
+        }
+    }
+
     /// How `sub`'s work is read on the branch's revision as it would be
     /// now, `tip`, and on each formed candidate as it would land now,
     /// `formed` (each by its newest entry, in chain order), with the work
@@ -4587,11 +4627,27 @@ impl Sluice<'_> {
                 // The list read as the run's end reads it, so a fail passed
                 // over there is passed over here.
                 let list = self.quarantine_list(rules);
+                let tests = self.policy_at(&base)?.map(|p| p.tests);
                 let mut unsigned = Vec::new();
                 for id in judged {
                     let c = line.candidate(id).expect("a chain's candidate");
-                    let missing =
-                        unsigned_checks(c, &results, rules, &policy, home.as_deref(), &list);
+                    // Asked once, and only of a candidate whose runs named
+                    // no task.
+                    let read = std::cell::OnceCell::new();
+                    let reads_nothing = || {
+                        *read.get_or_init(|| {
+                            self.reads_nothing(line, c, &base, rules, tests.as_ref())
+                        })
+                    };
+                    let missing = unsigned_checks(
+                        c,
+                        &results,
+                        rules,
+                        &policy,
+                        home.as_deref(),
+                        &list,
+                        &reads_nothing,
+                    );
                     if !missing.is_empty() {
                         unsigned.push((c.id.clone(), c.revision.clone(), missing));
                     }
@@ -6710,8 +6766,12 @@ impl Sluice<'_> {
 /// A tag passes through each task its own runs named, as such a check, of
 /// which there is one at least: a result of a task they never named, from
 /// another test of the same combination, weighs nothing, as a task a check
-/// depends on that failed there and passed unnamed here. `policy` names
-/// the branch and the revision its gate was read at, `<branch>'s policy at
+/// depends on that failed there and passed unnamed here. A tag whose runs
+/// named no task at all passes only where `reads_nothing`, asked then and
+/// at most once, says the gate reads nothing of what the combination
+/// changes from the revision it was tested on: its runs ran nothing, so
+/// nothing is signed, and nothing needs to be. `policy` names the branch
+/// and the revision its gate was read at, `<branch>'s policy at
 /// <revision>`, for why. Empty where they bear out every pass.
 fn unsigned_checks(
     c: &Candidate,
@@ -6720,6 +6780,7 @@ fn unsigned_checks(
     policy: &str,
     home: Option<&str>,
     list: &verdict::List,
+    reads_nothing: &dyn Fn() -> bool,
 ) -> Vec<FailedTask> {
     use crate::records::ResultKind;
     let trusted = |r: &ResultLine| {
@@ -6810,6 +6871,9 @@ fn unsigned_checks(
                 return task_why(check);
             }
             if named.is_empty() {
+                if reads_nothing() {
+                    return None;
+                }
                 return Some(match on.iter().any(|r| trusted(r)) {
                     true => "its runs named no task of it".to_string(),
                     false => format!(
@@ -7080,6 +7144,9 @@ mod tests {
             // one never named.
             line("a:install", Outcome::Fail, "box"),
         ];
+        // Its runs named tasks, so what the combination changes is never
+        // asked.
+        let named = || -> bool { panic!("asked of a candidate whose runs named tasks") };
         let why: BTreeMap<String, String> = unsigned_checks(
             &c,
             &results,
@@ -7087,6 +7154,7 @@ mod tests {
             "bolt/x's policy at base",
             None,
             &verdict::List::Off,
+            &named,
         )
         .into_iter()
         .map(|f| (f.task, f.unsigned_pass.unwrap()))
@@ -7113,7 +7181,10 @@ mod tests {
             line("c:test", Outcome::Pass, "box"),
             line("a:install", Outcome::Fail, "box"),
         ];
-        assert!(unsigned_checks(&c, &results, &rules, "p", None, &verdict::List::Off).is_empty());
+        assert!(
+            unsigned_checks(&c, &results, &rules, "p", None, &verdict::List::Off, &named)
+                .is_empty()
+        );
 
         // No signed result at all.
         let why = unsigned_checks(
@@ -7123,6 +7194,7 @@ mod tests {
             "bolt/x's policy at base",
             None,
             &verdict::List::Off,
+            &named,
         );
         assert_eq!(why.len(), 4);
         assert!(why.iter().all(|f| f.unsigned_pass.as_deref()
@@ -7131,6 +7203,53 @@ mod tests {
                      policy at base trusts (box)"
             )
             || f.task == "#gate"));
+
+        // Runs that named no task, and signed nothing: the tag passes only
+        // where the gate reads nothing of what the combination changes,
+        // asked once.
+        let c = Candidate {
+            runs: vec![run_ended(&["#gate"], passed(&["#gate"]), None)],
+            ..c
+        };
+        let asked = &std::cell::Cell::new(0);
+        let reads = |nothing: bool| {
+            move || {
+                asked.set(asked.get() + 1);
+                nothing
+            }
+        };
+        let why = unsigned_checks(
+            &c,
+            &[],
+            &rules,
+            "bolt/x's policy at base",
+            None,
+            &verdict::List::Off,
+            &reads(false),
+        );
+        assert_eq!(
+            why.iter()
+                .map(|f| (f.task.as_str(), f.unsigned_pass.as_deref()))
+                .collect::<Vec<_>>(),
+            [(
+                "#gate",
+                Some(
+                    "no result of it on this combination is signed by a signer bolt/x's \
+                     policy at base trusts (box)"
+                )
+            )]
+        );
+        let none = unsigned_checks(
+            &c,
+            &[],
+            &rules,
+            "p",
+            None,
+            &verdict::List::Off,
+            &reads(true),
+        );
+        assert!(none.is_empty(), "{none:?}");
+        assert_eq!(asked.get(), 2, "asked once a reading");
     }
 
     /// `a-replay-counts-only-through-a-trusted-pass-for-its-key`: a run's
@@ -7239,7 +7358,15 @@ mod tests {
                 &[],
                 &crate::verdict::List::Off,
             );
-            let landing = unsigned_checks(&c, &results, &rules, "p", home, &verdict::List::Off);
+            let landing = unsigned_checks(
+                &c,
+                &results,
+                &rules,
+                "p",
+                home,
+                &verdict::List::Off,
+                &|| panic!("asked of a candidate whose runs named a task"),
+            );
             assert_eq!(
                 end.unproven.is_empty(),
                 proven,
