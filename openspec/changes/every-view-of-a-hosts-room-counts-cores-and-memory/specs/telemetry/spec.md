@@ -5,34 +5,6 @@
 
 ## MODIFIED Requirements
 
-### Requirement: A run's room is held for its branch
-
-A run's part of the host's room SHALL be held for the branch it is for,
-at the cores and memory it holds: a combination's for its branch, a
-session's or a preview's for the branch its run is held to. The host's
-registry of running checks SHALL name it beside the repository; an ask
-or an entry that names none SHALL count toward the room under no branch.
-
-#### Scenario: Runs are counted by branch
-
-- **WHEN** a room holds two parts for `main` and one for `bolt/x` of one
-  repository, each at four cores and 2 GiB, and its registry holds an
-  entry naming no branch
-- **THEN** it counts two runs, eight cores and 4 GiB for `main`, one run,
-  four cores and 2 GiB for `bolt/x`, and all four runs against its
-  allocation
-  (`the_host_s_running_checks_are_counted_by_branch` in
-  `crates/sluice/src/host_process/room.rs`)
-
-#### Scenario: A hold names its branch
-
-- **WHEN** the registry admits an entry holding a run's room for
-  `main`, and holds one an older sluice wrote with no branch
-- **THEN** the first is read back naming `main` and the second naming
-  none
-  (`an_entry_names_its_branch_and_an_older_one_none` in
-  `crates/sluice/src/host_count.rs`)
-
 ### Requirement: The host's room is measured
 
 While its telemetry sends metrics, sluice's host process SHALL send
@@ -87,6 +59,25 @@ bytes, the unit `By`; and `sluice.submissions.ended`,
 
 ## ADDED Requirements
 
+### Requirement: A run's cores and memory are held for its branch
+
+A run's part of the host's room SHALL be held for the branch it is for,
+at the cores and memory it holds: a combination's for its branch, a
+session's or a preview's for the branch its run is held to. The host's
+registry of running checks SHALL name it beside the repository; an ask
+or an entry that names none SHALL count toward the room under no branch.
+
+#### Scenario: Runs are counted by branch
+
+- **WHEN** a room holds two parts for `main` and one for `bolt/x` of one
+  repository, each at four cores and 2 GiB, and its registry holds an
+  entry naming no branch
+- **THEN** it counts two runs, eight cores and 4 GiB for `main`, one run,
+  four cores and 2 GiB for `bolt/x`, and all four runs against its
+  allocation
+  (`the_host_s_running_checks_are_counted_by_branch` in
+  `crates/sluice/src/host_process/room.rs`)
+
 ### Requirement: The host's allocation is sent beside its room
 
 With each branch's room it sends, sluice's host process SHALL send
@@ -104,3 +95,16 @@ it. It SHALL send no `sluice.host.bound`.
   `bolt/x`, and no `sluice.host.bound`
   (`the_host_s_allocation_is_sent_on_each_branch_s_row` in
   `crates/sluice/src/host_process/mod.rs`)
+
+## REMOVED Requirements
+
+### Requirement: A run's room is held for its branch
+
+**Reason**: It held a run's part of the bound in runs, and its scenario
+"A hold names its branch" read an older sluice's hold with no branch. The
+host process takes no hold, and refuses one an older sluice sends
+(`a_hold_is_no_request` in `crates/sluice/src/host_process/protocol.rs`),
+so sluice reads none.
+
+**Migration**: None. See "A run's cores and memory are held for its
+branch".
