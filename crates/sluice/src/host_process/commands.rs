@@ -1211,6 +1211,7 @@ pub(crate) mod tests {
                 refused: None,
             }),
             first: None,
+            left_out: Vec::new(),
             at: crate::exec::At::Running(crate::exec::Following {
                 place: Place {
                     name: "s-a".into(),
