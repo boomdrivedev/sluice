@@ -27,7 +27,6 @@ import {
   forecastWords,
   githubBase,
   heldAll,
-  heldBack,
   heldLines,
   heldPlaces,
   hostLine,
@@ -55,6 +54,7 @@ import {
   rewatchWait,
   shown,
   signature,
+  size,
   statusLine,
   submitted,
   supported,
@@ -65,8 +65,17 @@ import {
   watchedWorktree,
   watchInput,
 } from "../hooks/board";
-import type { Flaky, Mine, Overview } from "../types";
-import { NOW, overview, withChecks, withHeld, withRelease, withTasks, worktree } from "./fixture";
+import type { Flaky, Mine, Overview, Room } from "../types";
+import {
+  gib,
+  NOW,
+  overview,
+  withChecks,
+  withHeld,
+  withRelease,
+  withTasks,
+  worktree,
+} from "./fixture";
 
 const ME: Mine = { root: "/work/sluice/plugin-board", ids: [], pulls: [] };
 
@@ -175,50 +184,46 @@ describe("agents' checks", () => {
   const BAND =
     "sluice main · 3 submissions · testing main+#12+#13 2m10s/15m · #14 waiting · last #9 blamed on 4f1c2aa";
 
-  test("the band says when they hold the queue back, at the end of the branch's line", () => {
-    expect(bandLines(withChecks(), NOW)).toEqual([`${BAND} · 1 slot to an agent's checks`]);
+  test("Held back: the band says it at the end of the branch's line, the status line once", () => {
+    const d = withChecks();
+    expect(bandLines(d, NOW)).toEqual([`${BAND} · held back by 1 agent's checks`]);
+    expect(statusLine(d, learn(d, ME))).toBe(
+      "sluice: 3 submissions · yours #13 testing · held back by 1 agent's checks",
+    );
   });
 
-  test("two agents' checks are two slots", () => {
+  test("two agents' checks", () => {
     const d = withChecks();
-    d.room = { bound: 3, queue: 1, sessions: 2, reserve: 0 };
-    expect(bandLines(d, NOW)).toEqual([`${BAND} · 2 slots to agents' checks`]);
+    d.branches[0]!.held_by_checks = 2;
+    expect(bandLines(d, NOW)).toEqual([`${BAND} · held back by 2 agents' checks`]);
   });
 
-  test("nothing of checks while the host has a run free", () => {
+  test("Held back with runs to spare: what sluice decides, whatever the runs", () => {
     const d = withChecks();
-    d.room = { bound: 3, queue: 1, sessions: 1, reserve: 0 };
+    d.room = {
+      ...d.room!,
+      bound: 3,
+      queue: 1,
+      sessions: 1,
+      cores: { allocation: 12, queue: 8, sessions: 1, reserve: 0, share: 4 },
+    };
+    expect(bandLines(d, NOW)).toEqual([`${BAND} · held back by 1 agent's checks`]);
+  });
+
+  test("Room to spare: every run of max held and no branch held back", () => {
+    const d = withChecks();
+    d.room = { ...d.room!, bound: 3, queue: 2, sessions: 1 };
+    delete d.branches[0]!.held_by_checks;
     expect(bandLines(d, NOW)).toEqual([BAND]);
     expect(statusLine(d, ME)).toBe("sluice: 3 submissions · yours #13 testing");
   });
 
-  test("nothing of checks while the branch tests all its window does", () => {
-    const d = withChecks();
-    d.branches[0]!.window = 1;
-    expect(heldBack(d.branches[0]!, d.room)).toBe(false);
-    expect(bandLines(d, NOW)).toEqual([BAND]);
-  });
-
-  test("nothing of checks with nothing waiting, nor from a sluice with no room", () => {
-    const d = withChecks();
-    d.branches[0]!.submissions = d.branches[0]!.submissions.filter((s) => s.id !== 14);
-    expect(heldBack(d.branches[0]!, d.room)).toBe(false);
+  test("nothing of checks from a sluice older than held_by_checks", () => {
     const old = withChecks();
+    delete old.branches[0]!.held_by_checks;
     delete old.room;
     expect(bandLines(old, NOW)).toEqual([BAND]);
     expect(hostLine(old.room)).toBeNull();
-  });
-
-  test("a submission whose combination passed waits on no run", () => {
-    const d = withChecks();
-    d.branches[0]!.submissions.find((s) => s.id === 14)!.state = "passed";
-    expect(heldBack(d.branches[0]!, d.room)).toBe(false);
-  });
-
-  test("the status line says it once", () => {
-    expect(statusLine(withChecks(), learn(withChecks(), ME))).toBe(
-      "sluice: 3 submissions · yours #13 testing · 1 slot to an agent's checks",
-    );
   });
 
   test("CHECKING: each check going or ended this quarter hour, never as testing", () => {
@@ -289,14 +294,54 @@ describe("agents' checks", () => {
     expect(finishedWords({ ...r, outcome: "lost", recorded: false })).toBe("lost");
   });
 
-  test("the host line", () => {
-    expect(hostLine({ bound: 6, queue: 3, sessions: 1, reserve: 0 })).toBe(
-      "host: 4 of 6 runs · 3 queue · 1 agent",
+  /** Three runs of the queue holding eight cores and 12 GiB and an agent's checks one core, of twelve cores and 48 GiB. */
+  const room = (): Room => ({
+    bound: 6,
+    queue: 3,
+    sessions: 1,
+    reserve: 0,
+    cores: { allocation: 12, queue: 8, sessions: 1, reserve: 0, share: 2 },
+    memory: { allocation: gib(48), queue: gib(12), sessions: 0 },
+    waiting: { queue: 0, sessions: 0 },
+    turn: "queue",
+  });
+
+  test("The host line: the cores and memory held, then the runs", () => {
+    expect(hostLine(room())).toBe("host: 9 of 12 cores and 12G of 48G held · 3 queue · 1 agent");
+    expect(hostLine({ ...room(), queue: 0, sessions: 2 })).toBe(
+      "host: 9 of 12 cores and 12G of 48G held · 2 agents",
     );
-    expect(hostLine({ bound: 6, queue: 0, sessions: 2, reserve: 1 })).toBe(
-      "host: 2 of 6 runs · 2 agents",
+  });
+
+  test("A wait and an agent's turn", () => {
+    expect(hostLine({ ...room(), waiting: { queue: 0, sessions: 1 }, turn: "sessions" })).toBe(
+      "host: 9 of 12 cores and 12G of 48G held · 3 queue · 1 agent · waiting: 1 agent · an agent's next",
     );
-    expect(hostLine({ bound: 6, queue: 0, sessions: 0, reserve: 0 })).toBeNull();
+    expect(hostLine({ ...room(), waiting: { queue: 2, sessions: 1 } })).toBe(
+      "host: 9 of 12 cores and 12G of 48G held · 3 queue · 1 agent · waiting: 2 combinations, 1 agent",
+    );
+  });
+
+  test("a wait alone shows the line; no run and no wait, or no cores, shows none", () => {
+    const empty = { ...room(), queue: 0, sessions: 0 };
+    expect(hostLine({ ...empty, waiting: { queue: 1, sessions: 0 } })).toBe(
+      "host: 9 of 12 cores and 12G of 48G held · waiting: 1 combination",
+    );
+    expect(hostLine(empty)).toBeNull();
+    const { cores: _, ...older } = room();
+    expect(hostLine(older)).toBeNull();
+  });
+
+  test("memory as sluice status words it", () => {
+    expect([0, 512, 2 ** 10, 2 ** 29, gib(1.5), gib(12), gib(48) + 2 ** 20].map(size)).toEqual([
+      "0B",
+      "512B",
+      "1K",
+      "512M",
+      "1.5G",
+      "12G",
+      "48G",
+    ]);
   });
 
   test("times move while a check goes, and stop once none is left to show", () => {
@@ -770,16 +815,38 @@ describe("a flaky failure", () => {
 });
 
 describe("hosts", () => {
-  test("the hosts line counts hosts, their room and the lapsed", () => {
-    expect(
-      hostsLine([
-        { host: "box", signer: "box", held: 1, room: 3, lapsed: false },
-        { host: "gone", held: 1, room: 0, lapsed: true },
-      ]),
-    ).toBe("2 hosts, room for 3, 1 lapsed");
-    expect(hostsLine([{ host: "box", held: 0, room: 4, lapsed: false }])).toBe(
-      "1 host, room for 4",
-    );
+  const a = {
+    host: "box",
+    signer: "box",
+    held: 1,
+    room: 2,
+    allocation: { cores: 12, memory: gib(48) },
+    holds: { cores: 8, memory: gib(12) },
+    lapsed: false,
+  };
+  const b = {
+    host: "gone",
+    held: 1,
+    room: 0,
+    allocation: { cores: 16, memory: gib(64) },
+    holds: { cores: 4, memory: gib(8) },
+    lapsed: true,
+  };
+
+  test("Two hosts and one lapsed: the live host's cores and memory held of its allocation", () => {
+    expect(hostsLine([a, b])).toBe("2 hosts, 8 of 12 cores and 12G of 48G held, 1 lapsed");
+  });
+
+  test("Every host lapsed: the counts alone", () => {
+    expect(hostsLine([{ ...a, lapsed: true }, b])).toBe("2 hosts, 2 lapsed");
+  });
+
+  test("the live hosts' holds and allocations summed, and no host's room read", () => {
+    const c = { ...b, host: "other", lapsed: false, room: 9 };
+    expect(hostsLine([a, c])).toBe("2 hosts, 12 of 28 cores and 20G of 112G held");
+    // An older host's sign of life gives no allocation: counted, and nothing summed.
+    const { allocation: _, holds: __, ...older } = c;
+    expect(hostsLine([older])).toBe("1 host");
   });
 });
 

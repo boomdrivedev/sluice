@@ -62,9 +62,11 @@ sluice's queue inside a Claude Code session.
   even with nothing queued. The rows show the command and run nothing.
   The band's line for the branch, and the status line, end
   `· 1 held: release failed`.
-- **Agents' checks**: each `sluice exec` takes one of the host's runs, the
-  ones combinations are tested in. When checks hold a queue back, the
-  band's line for that branch ends `· 1 slot to an agent's checks`. The
+- **Agents' checks**: each `sluice exec` holds its cost of the host's
+  allocation of cores and memory, the allocation combinations are tested
+  in. When sluice says checks hold a queue back, the overview gives that
+  branch `held_by_checks`, and the band's line for it ends `· held back by
+  1 agent's checks`. The
   pane lists every check under CHECKING, apart from the queue:
   `fix-cards → main 3/8 ▓▓▓░░░░░░░ 1m10s` while it runs, and for a quarter
   hour after, what it is worth: `14 passed · reused when submitted` when
@@ -72,10 +74,13 @@ sluice's queue inside a Claude Code session.
   changes` when the checkout held more. Press a check's row to list its
   tasks as a combination's, from the run going or the one that ended, and
   again to fold them. A check that runs a command has none, and says so:
-  `runs make e2e · no tasks`. Under them,
-  `host: 4 of 6 runs · 3 queue · 1 agent`.
+  `runs make e2e · no tasks`. Under them, the host line as `sluice status`
+  gives it: `host: 9 of 12 cores and 12G of 48G held · 3 queue · 1 agent`,
+  then what waits for room. The pane's last line sums the live hosts'
+  holds of their allocations on a remote several hosts serve:
+  `2 hosts, 8 of 12 cores and 12G of 48G held, 1 lapsed`.
 - **Status line**: `sluice: 3 submissions · yours #13 testing`, with the
-  same `· 1 slot to an agent's checks` when checks hold the queue back; or
+  same `· held back by 1 agent's checks` when checks hold the queue back; or
   the state of the branch named for the session
   ([below](#naming-a-sessions-branch)). It ends `· 1 held: release failed`
   while a checkout, worktree or preview is held because its release failed,
