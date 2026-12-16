@@ -81,7 +81,7 @@ every task is done.
 - [x] 8.5 A run no live host can take, or bound for a pool with no usual start, goes to the pool at once; verify with `cargo test -p sluice-conformance --test peers a_run_goes_to_the_pool_at_once_with_no_host_or_no_start`, a new test of those two scenarios
 - [x] 8.6 A new lead measures the wait from its own first sight of the run; verify with `cargo test -p sluice-conformance --test peers a_new_lead_measures_the_pools_wait_afresh`, a new test
 - [x] 8.7 The lead's earlier pool tests hold with the wait, a pool with no recorded start taking a run at once; verify with `cargo test -p sluice-conformance --test peers s41_a_box_with_room_comes_before_the_pool`
-- [ ] 8.8 `site/src/content/docs/guides/pools.md` says a run waits the pool's usual start while a host that can take it is full, and how that start is kept; verify with `vale site/src/content/docs/guides/pools.md`, clear of every warning
+- [x] 8.8 `site/src/content/docs/guides/pools.md` says a run waits the pool's usual start while a host that can take it is full, and how that start is kept; verify with `vale site/src/content/docs/guides/pools.md`, clear of every warning
 
 ## 9. The change's own decisions
 
