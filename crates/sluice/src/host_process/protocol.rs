@@ -771,6 +771,14 @@ pub enum Request {
         branch: String,
         wants: sluice_seams::ResultAsk,
     },
+    /// What each of `tasks` measured in its last results on `branch` that
+    /// this host ran, as `sluice costs` shows them, answered from the host
+    /// process's index of the repository on the connection's own thread.
+    Measured {
+        repository: PathBuf,
+        branch: String,
+        tasks: std::collections::BTreeSet<String>,
+    },
     /// Whether to let the git transaction `lines`, in git's `prepared`
     /// state, go: what branch protection's hook sends, answered with
     /// `output`, its refusal on standard error and its exit. `folder` is
@@ -891,6 +899,8 @@ pub enum Answer {
     Pass(Report),
     /// The results asked for, one JSON document per line.
     Results(String),
+    /// What each task asked for measured, by task.
+    Measured(BTreeMap<String, super::results::Measured>),
     /// The request could not be answered, in these words.
     Error(String),
 }

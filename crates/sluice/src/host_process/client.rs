@@ -855,6 +855,25 @@ impl Client {
         }
     }
 
+    /// What each of `tasks` measured in its last results on `branch` that
+    /// this host ran in `repository`, from the host process's index,
+    /// started where none answers.
+    pub fn measured(
+        &self,
+        repository: &Path,
+        branch: &str,
+        tasks: &std::collections::BTreeSet<String>,
+    ) -> Result<std::collections::BTreeMap<String, super::results::Measured>> {
+        match self.ask(&Request::Measured {
+            repository: repository.to_path_buf(),
+            branch: branch.to_string(),
+            tasks: tasks.clone(),
+        })? {
+            Answer::Measured(m) => Ok(m),
+            other => Err(unexpected(other)),
+        }
+    }
+
     /// A pass of the repository that holds `folder` now, once it ends, at
     /// the asker's time `at`.
     pub fn pass(&self, folder: &Path, at: Option<chrono::DateTime<chrono::Utc>>) -> Result<Report> {

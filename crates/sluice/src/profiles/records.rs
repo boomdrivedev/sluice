@@ -244,6 +244,15 @@ impl Records {
         Ok(bytes)
     }
 
+    /// The logs of this host's own results that may hold `branch`'s: the
+    /// repository's, and the one it keeps for each remote.
+    pub fn own_results(&self, branch: &str) -> Result<Vec<std::path::PathBuf>> {
+        self.route(branch)?;
+        let mut logs = vec![self.local.results_path()];
+        logs.extend(self.remotes.locked().values().map(|r| r.own_results_path()));
+        Ok(logs)
+    }
+
     /// The same, from the host process's index of each log: the host's own
     /// results, then each remote's replays and the runs each signer
     /// `branch`'s policy names signed there, as the host last fetched them,

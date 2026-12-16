@@ -2866,6 +2866,23 @@ async fn answer(hosting: &Arc<Hosting>, stream: UnixStream, asking: Asking) -> R
             };
             send(&mut writer, &answer).await
         }
+        Request::Measured {
+            repository,
+            branch,
+            tasks,
+        } => {
+            let held = hosting.clone();
+            let measured = hosting
+                .connected
+                .core_caught(move || measured_of(&held, &repository, &branch, &tasks))
+                .await
+                .unwrap_or_else(|panicked| Err(anyhow::anyhow!("reading the results: {panicked}")));
+            let answer = match measured {
+                Ok(m) => Answer::Measured(m),
+                Err(e) => Answer::Error(format!("{e:#}")),
+            };
+            send(&mut writer, &answer).await
+        }
         // The host process starts afresh in place, or ends where the asker
         // takes its place.
         Request::HandOver { program, ends } => {
@@ -3123,6 +3140,34 @@ fn results_of(
         .state
         .map(|records| records.reading_results(crate::profiles::records::ResultsFrom::Indexed));
     sluice_seams::State::results_for(&state, branch, ask)
+}
+
+/// What each of `tasks` measured in the last results on `branch` that this
+/// host ran in `repository`, from the host process's index of each of its
+/// own logs.
+fn measured_of(
+    hosting: &Hosting,
+    repository: &Path,
+    branch: &str,
+    tasks: &std::collections::BTreeSet<String>,
+) -> Result<std::collections::BTreeMap<String, results::Measured>> {
+    let bound = crate::profiles::Bound::open_holding(
+        &tasks::open_dir(repository),
+        std::env::current_exe()?,
+        hosting.settings.instance(),
+        std::sync::Arc::new(crate::retry::Policy::round().recording_where_set()),
+        &hosting.tokens,
+        Some(&hosting.stores),
+        &hosting.programs,
+    )?;
+    let logs: Vec<_> = bound
+        .state
+        .records()
+        .own_results(branch)?
+        .iter()
+        .map(|log| results::of(log))
+        .collect();
+    results::measured(&logs, branch, tasks)
 }
 
 /// Note `repository` in the index, for a change: the host serves it
