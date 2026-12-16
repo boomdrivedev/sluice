@@ -3980,6 +3980,16 @@ impl Tests for FakeTests {
         Ok(FakeTests::count(&self.0 .0.locked()))
     }
 
+    fn host_room(&self) -> Result<sluice_seams::HostRoom> {
+        let inner = self.0 .0.locked();
+        let (allocation, share) = FakeTests::allocation(&inner);
+        Ok(sluice_seams::HostRoom {
+            allocation,
+            holds: FakeTests::holds(&inner),
+            share,
+        })
+    }
+
     fn session_runs(&self) -> Result<Vec<HostRun>> {
         Ok(self
             .0

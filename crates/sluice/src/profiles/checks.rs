@@ -2554,6 +2554,19 @@ impl Tests for Checks {
         self.host_count()?.running()
     }
 
+    /// The host's allocation from its settings, and what the entries of
+    /// its registry hold, each part held for a run about to start among
+    /// them.
+    fn host_room(&self) -> Result<sluice_seams::HostRoom> {
+        let allocation = self.instance.allocation();
+        let share = sluice_core::costs::even_share(allocation.cores, self.instance.bound);
+        Ok(sluice_seams::HostRoom {
+            allocation,
+            holds: self.host_count()?.holds(share)?.total(),
+            share,
+        })
+    }
+
     /// A command runner's one key is sluice's own, so every task is proven.
     /// A moon task's key is checked against the candidate's tree by its
     /// manifest, read where the run's moon kept it, in the checkout or in

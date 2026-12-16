@@ -168,6 +168,16 @@ impl Tests for Roomed<'_> {
         })
     }
 
+    /// The seam's room, the parts the room holds among what it holds.
+    fn host_room(&self) -> Result<sluice_seams::HostRoom> {
+        let seen = self.inner.host_room()?;
+        let held = self.room.lock().holds()?.total();
+        Ok(sluice_seams::HostRoom {
+            holds: seen.holds.plus(&held),
+            ..seen
+        })
+    }
+
     fn proven(&self, run: &RunHandle, report: &RunReport) -> Result<Proof> {
         self.inner.proven(run, report)
     }

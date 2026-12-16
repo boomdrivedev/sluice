@@ -2669,6 +2669,10 @@ mod tests {
             unreachable!("a submit runs nothing")
         }
 
+        fn host_room(&self) -> Result<sluice_seams::HostRoom> {
+            unreachable!("a submit runs nothing")
+        }
+
         fn progress(&self, _: &RunHandle) -> Result<Progress> {
             unreachable!("a submit runs nothing")
         }

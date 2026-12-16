@@ -4704,16 +4704,6 @@ impl Sluice<'_> {
         }
     }
 
-    /// How many runs of the host's bound are free now: the bound less the
-    /// checks running on the host and the parts held for runs about to
-    /// start, every repository's of both kinds. It decides no start, each
-    /// of which holds its own part; a lead reads it only to tell whether it
-    /// would take a run itself before it asks a pool.
-    fn free_runs(&self) -> Result<usize> {
-        let running = self.seams.tests.running()?.total();
-        Ok(self.seams.tests.bound()?.saturating_sub(running))
-    }
-
     /// How many session runs may start now: the bound less `reserved`, the
     /// part kept for submissions' runs, less the checks running on the
     /// host. A session run belongs to the host, not to a branch an instance
@@ -5216,7 +5206,10 @@ impl Sluice<'_> {
                 .is_some_and(|(confined, _)| !rules.confined || *confined)
                 && rules.may_claim(signer, system)
         };
-        let mut lead_room = self.free_runs()?;
+        // This host's own room, from its own count: it decides no start,
+        // each of which holds its own part; the lead reads it only to tell
+        // whether it would take a run itself before it asks a pool.
+        let mut lead_room = self.seams.tests.host_room()?;
         let open: Vec<(String, usize)> = chain
             .iter()
             .filter_map(|id| line.candidate(id))
@@ -5232,10 +5225,14 @@ impl Sluice<'_> {
             .collect();
         for (id, i) in open {
             let run = line.candidate(&id).expect("a chain's candidate").runs[i].clone();
-            // A live instance that may take it, with room, comes first.
-            if self.claimable(&run, home, rules, listed, unmet) && lead_room > 0 {
-                lead_room -= 1;
-                continue;
+            // A live instance that may take it, with room for its cost,
+            // comes first.
+            let cost = rules.cost_of(&given_checks(&run, rules));
+            if self.claimable(&run, home, rules, listed, unmet) {
+                if let Some(held) = crate::costs::fits(&lead_room, &cost) {
+                    lead_room.holds = lead_room.holds.plus(&held);
+                    continue;
+                }
             }
             let taker = rooms.iter_mut().find(|(signer, system, room)| {
                 *room > 0
@@ -7462,6 +7459,46 @@ mod tests {
     /// `sluices-outcomes-are-events-of-its-store`: each decided outcome is
     /// one `v4.Delivery` in the store of its submission's drive, `local`
     /// where it names none, keyed `<repository>:<branch>:<id>:<outcome>`,
+    /// `a-hosts-room-is-the-gates-allocation-less-the-costs-it-holds@ac139e14d944`:
+    /// a round decides its starts in order, each held at its cost, and
+    /// stops at the first that does not fit. On twelve cores with
+    /// `max = 3`, another repository's two runs of the even share hold
+    /// eight; three combinations whose gate costs two cores each wait, and
+    /// two start, where a count of runs would have started one.
+    #[test]
+    fn a_round_starts_runs_while_their_costs_fit() {
+        let f = Fakes::new();
+        let policy = format!("{POLICY}\n[costs]\n\"#gate\" = {{ cores = 2 }}\n");
+        let tip = f.world.init(
+            "main",
+            &[
+                (POLICY_PATH, policy.as_str()),
+                ("a/lib", "1"),
+                ("b/lib", "1"),
+                ("c/lib", "1"),
+            ],
+        );
+        for p in ["a", "b", "c"] {
+            f.world.task(&format!("{p}:test"), &format!("{p}/"));
+        }
+        f.world.host_allocation(12, 48 << 30, 3);
+        f.world.other_runs(2);
+        f.world.hold_runs(true);
+        let s = sluice(&f);
+        for p in ["a", "b", "c"] {
+            let head = f.world.work(&tip, &[(&format!("{p}/lib"), Some("2"))]);
+            f.world.session(&format!("unit/{p}"), "agent", &head);
+            submit(&s, &format!("unit/{p}"));
+        }
+        s.round("main").unwrap();
+        let two = sluice_seams::Cost {
+            cores: 2,
+            memory: 0,
+        };
+        assert_eq!(f.world.started_costs(), [two, two]);
+        assert_eq!(f.world.held_costs(), [two, two], "no third was held");
+    }
+
     /// owed to `<repository>:<work>`, its message the notice; its number is
     /// its place in that store's order, and a round that runs again
     /// records nothing more.

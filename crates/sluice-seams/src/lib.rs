@@ -1294,6 +1294,12 @@ pub trait Tests {
     /// and the records never hold the count.
     fn running(&self) -> Result<Running>;
 
+    /// This host's room as its count holds it: the gate's allocation, the
+    /// cores and memory the checks running on it and the parts held hold,
+    /// every repository's of both kinds, and its even share. What a lead
+    /// reads of its own room, and what its sign of life carries.
+    fn host_room(&self) -> Result<HostRoom>;
+
     /// What a finished run's place proves of it, read while its place still
     /// exists, running nothing, in one walk of what the run kept. `proven`
     /// names the tasks whose keys the candidate's tree bears out, its
@@ -1523,6 +1529,23 @@ impl Cost {
             cores: self.cores.saturating_sub(other.cores),
             memory: self.memory.saturating_sub(other.memory),
         }
+    }
+}
+
+/// A host's room: the gate's allocation, the cores and memory its runs
+/// hold, and its even share, the cores a check with no declared cost
+/// takes there.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostRoom {
+    pub allocation: Cost,
+    pub holds: Cost,
+    pub share: usize,
+}
+
+impl HostRoom {
+    /// What the allocation leaves free.
+    pub fn free(&self) -> Cost {
+        self.allocation.less(&self.holds)
     }
 }
 

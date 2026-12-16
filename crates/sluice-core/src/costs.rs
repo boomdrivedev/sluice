@@ -14,7 +14,7 @@
 
 use std::collections::BTreeMap;
 
-pub use sluice_seams::{Cost, DeclaredCost};
+pub use sluice_seams::{Cost, DeclaredCost, HostRoom};
 
 use crate::policy::names;
 
@@ -86,6 +86,13 @@ pub fn resolve(declared: &DeclaredCost, allocation: &Cost, share: usize) -> Cost
         cores: declared.cores.max(even).max(1).min(allocation.cores.max(1)),
         memory: declared.memory.min(allocation.memory),
     }
+}
+
+/// The cost `declared` takes on the host whose room is `room`, where it
+/// fits what that room leaves free; `None` where it does not.
+pub fn fits(room: &HostRoom, declared: &DeclaredCost) -> Option<Cost> {
+    let cost = resolve(declared, &room.allocation, room.share);
+    cost.fits(&room.free()).then_some(cost)
 }
 
 #[cfg(test)]
