@@ -33,8 +33,8 @@ every task is done.
 - [x] 3.9 A waiting `sluice exec` or `sluice preview` says `waiting: the host is full` where it said `waiting: the host is at its bound`, in the room, the protocol and their tests; verify with `cargo test -p sluice --lib host_process::room::tests::a_waiting_check_says_each_reason_once`
 - [x] 3.10 The command-line tests that wait for room read the new words; verify with `cargo test -p sluice --test cli exec_waits_for_room`
 - [x] 3.11 The previews' tests that wait for room read the new words; verify with `cargo test -p sluice --test previews a_preview_waits_`, its two tests that assert them
-- [ ] 3.12 `site/src/content/docs/guides/previews.md` says a preview waits while the host is full; verify with `vale site/src/content/docs/guides/previews.md`, clear of every warning
-- [ ] 3.13 The `using-sluice` skill (`SKILL.md` and `references/exec.md`) says a check counts its cost against the host's allocation and waits while the host is full; verify with `cargo test -p sluice --test plugin_docs every_command_is_named_in_the_skills`
+- [x] 3.12 `site/src/content/docs/guides/previews.md` says a preview waits while the host is full; verify with `vale site/src/content/docs/guides/previews.md`, clear of every warning
+- [x] 3.13 The `using-sluice` skill (`SKILL.md` and `references/exec.md`) says a check counts its cost against the host's allocation and waits while the host is full; verify with `cargo test -p sluice --test plugin_docs every_command_is_named_in_the_skills`
 
 ## 4. Each run is given the cores of its cost
 
