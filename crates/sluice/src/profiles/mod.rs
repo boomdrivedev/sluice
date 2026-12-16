@@ -467,11 +467,10 @@ pub fn forge_app(
 /// `branch`'s remote is on is set up so only sluice may move the branch
 /// there. `branch` defaults to the one checked out in `dir`. Says each thing
 /// checked, or with `json` one document of them; exits 1 when any fails.
-/// Each pool on GitHub is read against what `version`, this sluice's,
-/// writes; with no version, the check says it reads no pool's workflow.
+/// Each pool on GitHub is read against the workflows this sluice writes,
+/// which name no version, so a sluice of any version reads them.
 pub fn forge_check(
     dir: &Path,
-    version: Option<&crate::version::Version>,
     branch: Option<&str>,
     json: bool,
     out: &mut dyn Write,
@@ -482,7 +481,7 @@ pub fn forge_check(
         Some(b) => b.to_string(),
         None => checked_out(dir)?,
     };
-    let found = forge_findings(dir, version, &branch, retry, programs)?;
+    let found = forge_findings(dir, &branch, retry, programs)?;
     told(&branch, &found, json, out)
 }
 
@@ -524,7 +523,6 @@ fn told(
 /// and the operator's own token.
 fn forge_findings(
     dir: &Path,
-    version: Option<&crate::version::Version>,
     branch: &str,
     retry: Arc<retry::Policy>,
     programs: &crate::programs::Programs,
@@ -542,7 +540,6 @@ fn forge_findings(
         |forge: &crate::instance::Forge| github::App::open(forge, retry.clone(), programs.clone());
     findings(
         dir,
-        version,
         branch,
         &instance,
         &open,
@@ -556,7 +553,6 @@ fn forge_findings(
 /// `open` and the operator's token given by `operator`.
 fn findings(
     dir: &Path,
-    version: Option<&crate::version::Version>,
     branch: &str,
     instance: &Instance,
     open: &dyn Fn(&crate::instance::Forge) -> Result<github::App>,
@@ -627,20 +623,7 @@ fn findings(
         Ok(None) => {}
         Ok(Some(policy)) => {
             for pool in policy.pools.iter().filter(|p| p.kind.0 == "github") {
-                // A pool's workflow downloads the release of the sluice that
-                // wrote it, so only a sluice of a version reads it.
-                let Some(version) = version else {
-                    found.push(github::check::Finding {
-                        ok: false,
-                        what: format!(
-                            "[pools.{}]'s workflow is read only by {}",
-                            pool.name,
-                            crate::init::a_release()
-                        ),
-                    });
-                    continue;
-                };
-                let wants = github::workflows::sluice(&version.to_string(), &pool.runners);
+                let wants = github::workflows::sluice();
                 let signer = policy.signers.get(&pool.signer).map(|s| &s.identity);
                 found.extend(github::check::pool(&app, &repo, pool, signer, &wants));
             }
@@ -913,9 +896,6 @@ mod tests {
 
     /// A policy naming a pool on GitHub Actions, `forge`, and its signer,
     /// for `main` and for feature branches made from it.
-    /// The version of the sluice whose `forge check` reads a pool.
-    const VERSION: &str = "9.8.7";
-
     const POOL_POLICY: &str = "[tests]\nrunner = \"moon\"\n\n[branches.main]\nrequire = [\"#gate\"]\nremote = \"origin\"\n\
          \n[branches.\"feature/*\"]\nrequire = [\"#gate\"]\nremote = \"origin\"\n\
          \n[systems]\nlinux-x64 = { os = \"linux\", arch = \"x86_64\" }\n\
@@ -983,19 +963,6 @@ mod tests {
                     200,
                     json!({ "type": "file", "encoding": "base64", "content": w }),
                 ),
-                ("/repos/o/r/environments/sluice", _) => answer(
-                    200,
-                    json!({
-                        "name": "sluice",
-                        "deployment_branch_policy": {
-                            "protected_branches": false, "custom_branch_policies": true
-                        },
-                    }),
-                ),
-                ("/repos/o/r/environments/sluice/deployment-branch-policies", _) => answer(
-                    200,
-                    json!({ "total_count": 1, "branch_policies": [{ "name": "main", "type": "branch" }] }),
-                ),
                 _ => answer(404, json!({ "message": "Not Found" })),
             }
         })
@@ -1021,19 +988,6 @@ mod tests {
         host: &Instance,
         api: &Api,
     ) -> Vec<github::check::Finding> {
-        checked_by(kit, repo, branch, host, api, Some(VERSION))
-    }
-
-    /// What `sluice forge check <branch>` of a sluice of `version`, `None`
-    /// where its package names none, finds as [`checked`] has it.
-    fn checked_by(
-        kit: &weir_resident::kit::Kit,
-        repo: &ScratchRepo,
-        branch: &str,
-        host: &Instance,
-        api: &Api,
-        version: Option<&str>,
-    ) -> Vec<github::check::Finding> {
         let open = |_: &crate::instance::Forge| {
             Ok(github::App::new(
                 4242,
@@ -1046,7 +1000,6 @@ mod tests {
         };
         findings(
             repo.path(),
-            version.and_then(crate::version::Version::parse).as_ref(),
             branch,
             host,
             &open,
@@ -1215,7 +1168,6 @@ mod tests {
             let pools = [
                 "ok      the signer forge verifies .github/workflows/sluice.yml at refs/heads/main",
                 "ok      the app may run o/r's workflows",
-                "ok      only main may use o/r's sluice environment",
             ];
             let found = checked(&kit, &repo, "main", &host(true), &github(&kit, None));
             let (code, lines) = said("main", &found, false);
@@ -1238,23 +1190,6 @@ mod tests {
             for line in pools {
                 assert!(lines.contains(line), "{line}\n{lines}");
             }
-            // A sluice of no version reads no pool's workflow, which pins
-            // the version of the sluice that wrote it.
-            let found = checked_by(&kit, &repo, "main", &host(true), &github(&kit, None), None);
-            let (code, lines) = said("main", &found, false);
-            assert_eq!(code, 1, "{lines}");
-            assert!(
-                lines.contains(&format!(
-                    "failed  [pools.forge]'s workflow is read only by a sluice installed from a \
-                     release: this sluice's package names no version (revision {})",
-                    crate::REVISION
-                )),
-                "{lines}"
-            );
-            assert!(
-                !lines.contains("holds no .github/workflows/sluice.yml"),
-                "{lines}"
-            );
             // A branch not yet made: its pools are main's, which it is made from.
             let found = checked(&kit, &repo, "feature/x", &host(true), &github(&kit, None));
             let (code, lines) = said("feature/x", &found, false);
@@ -1270,10 +1205,7 @@ mod tests {
                 "{lines}"
             );
 
-            let pool = &sluice_core::policy::Policy::parse(POOL_POLICY)
-                .unwrap()
-                .pools[0];
-            let wants = github::workflows::sluice(VERSION, &pool.runners);
+            let wants = github::workflows::sluice();
             let found = checked(&kit, &repo, "main", &host(true), &github(&kit, Some(wants)));
             let (code, lines) = said("main", &found, false);
             assert_eq!(code, 0, "{lines}");

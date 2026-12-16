@@ -1,6 +1,6 @@
 ---
 name: setting-up-sluice
-description: Install sluice and set it up in a repository. Use when the user asks to install, set up, configure or adopt sluice, write or change `.config/sluice.toml`, explain or read back `.config/sluice.toml`, gate a branch, move from `wt merge` or direct merges to a merge queue, land on GitHub through sluice, give sluice a GitHub App, or take pull requests through it, or set up sluice's herdr plugin: its keys, sidebar rows, tab bar and toasts in herdr's `config.toml`; also when `sluice` is not installed or is too old. Chooses the runner, executor, worktree driver and forge for the tools the repository already uses (moon, worktrunk, devenv, GitHub) and shows a reference example for each.
+description: "Install sluice and set it up in a repository. Use when the user asks to install, set up, configure or adopt sluice, write or change `.config/sluice.toml`, explain or read back `.config/sluice.toml`, gate a branch, move from `wt merge` or direct merges to a merge queue, land on GitHub through sluice, give sluice a GitHub App, or take pull requests through it, or set up sluice's herdr plugin: its keys, sidebar rows, tab bar and toasts in herdr's `config.toml`; also when `sluice` is not installed or is too old. Chooses the runner, executor, worktree driver and forge for the tools the repository already uses (moon, worktrunk, devenv, GitHub) and shows a reference example for each."
 ---
 
 # Setting up sluice
@@ -26,7 +26,7 @@ or older than 0.12, install or upgrade it. Pick the first that fits:
 | the host has | install | upgrade |
 |---|---|---|
 | sluice from a flake input or home-manager (path under `/nix/store` or `/etc/profiles`) | bump the input in the user's own flake and rebuild; it is their config, so tell them, don't edit it unasked | same |
-| nix | `nix profile install github:agentplot/sluice`, a sluice of no version | `nix profile upgrade --all` (or the entry's name from `nix profile list`) |
+| nix | `nix profile install github:agentplot/sluice`, a sluice of no version | `nix profile upgrade --all` (or its name in `nix profile list`) |
 | neither, macOS on Apple silicon or Linux x86-64/ARM | the release tarball, below | the same command again |
 | Rust 1.99+ | `cargo install --locked --git https://github.com/agentplot/sluice sluice`, a sluice of no version | the same with `--force` |
 
@@ -48,10 +48,10 @@ Check `~/.local/bin` is on `PATH`, then `sluice --version` again.
 
 A sluice built from source with cargo, or installed from the flake alone,
 has no version: its package writes no `sluice.version`. It runs every
-command but three: `sluice init actions`, `sluice init codebuild` and
-`sluice pool check` write or read what downloads the release of the
-writing sluice's version, and refuse a sluice of no version. For those,
-install from the release tarball, or a flake input's `withVersion`.
+command but two: `sluice init codebuild` and `sluice pool check` write
+or read what downloads the release of the writing sluice's version, and
+refuse a sluice of no version. For those, install from the release
+tarball, or a flake input's `withVersion`.
 
 After an upgrade, run `sluice hand-over`. Where sluice's host process
 runs an older sluice, it starts afresh as the new one and keeps the tests
@@ -578,17 +578,21 @@ offer a pool on GitHub Actions, once the app is set up and the policy
 names `[signers]`; each workflow run spends the repository's Actions
 minutes, so the hosts take runs first. In a working copy of the branch
 the workflow runs from, run `sluice init actions`: it writes
-`.github/workflows/sluice.yml` and `sluice-pr.yml` and appends
-`[signers.forge]` and `[pools.forge]` where the policy names no pool on
-GitHub. Add `forge` to each branch's `trust` and name its `systems`. Then
-ask the user to give the app Actions read and write, and to make the
-`sluice` environment it prints, deployable from that branch alone,
-holding `SLUICE_APP_KEY` and `SLUICE_APP_ID`. Land the files, then
-`sluice forge check <branch>` reads all of it back. The run job leaves
-room, between its two `# sluice:` lines, for the project's own steps
-after the checks, such as pushing what they built to a shared cache, run
-in the checkout the checks ran in, `SLUICE_CHECKOUT`, with a secret of
-the repository's; `sluice init actions --force` keeps them. [Your own
+`.github/workflows/sluice.yml` and `sluice-pr.yml`, each job one step of
+sluice's action, `boomdrivedev/sluice-action@v1` or its `sign`, and
+appends `[signers.github]` and `[pools.github]` where the policy names
+no pool on GitHub. The pool names `setup = "proto"` where the
+repository's root holds `.prototools`, and no setup where it doesn't, so
+its checks run in the job's own environment. Add `github` to each
+branch's `trust` and name its `systems`. Then ask the user to give the
+app Actions read and write; there is no `sluice` environment to make,
+since the workflows hold no key of the app's. Land the files, then
+`sluice forge check <branch>` reads all of it back. The `checks` job
+leaves room, between its two `# sluice:` lines after the action's step,
+for the project's own steps after the checks, such as pushing what they
+built to a shared cache, run in the checkout the checks ran in,
+`SLUICE_CHECKOUT`, with a secret of the repository's;
+`sluice init actions --force` keeps them. [Your own
 steps after the checks](https://agentplot.github.io/sluice/guides/pools/#your-own-steps-after-the-checks)
 says how.
 
@@ -641,7 +645,7 @@ branch landed something untested, give the same read-back
 ([read-back](references/read-back.md)), warnings first for their
 branches.
 
-## herdr's plugin
+## The herdr plugin
 
 When the user asks to set up sluice's herdr plugin, its keys, sidebar
 rows, tab bar or toasts, follow [herdr](references/herdr.md). It needs no
@@ -652,4 +656,4 @@ The asking is the user's word to edit herdr's own `config.toml`: the
 opening rule's ask before changing host config is met for that file, so
 ask nothing more before writing it, and say what you added afterwards. The
 rule still holds for the rest: ask before installing the plugin, and
-before changing a line of sluice's the file already holds.
+before changing a setting of sluice's the file already holds.
