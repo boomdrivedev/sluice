@@ -221,8 +221,9 @@ this one on another branch, counts for nothing.
 On a runner GitHub hosts, the machine is made for this one run and is
 gone after it, so the machine itself holds the policy's
 [`sandbox`](/sluice/reference/configuration/#executor-what-the-tests-may-touch).
-sluice's action passes `--own-machine` to `sluice job run` there, where
-`RUNNER_ENVIRONMENT` is `github-hosted`, and the checks and the
+sluice's action passes `--own-machine` to `sluice job run` and
+`sluice job release` there, where `RUNNER_ENVIRONMENT` is
+`github-hosted`, and the checks and the
 checkout's release command run under the open executor. Their results
 are recorded under the open executor's grant, so they're never weighed
 with a host's sandboxed results. A policy that names a memory limit, or
