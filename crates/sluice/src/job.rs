@@ -61,6 +61,24 @@ pub fn run(
             checkout: kept,
         } => {
             let unwritten = Unwritten::over(seams.state);
+            // On a pool on GitHub, the run enters the pool's setup in place
+            // of `[tests] toolchain` (`a-pool-names-the-setup-of-its-machines`).
+            let reading = Sluice::new(
+                Seams {
+                    state: &unwritten,
+                    ..seams
+                },
+                clock,
+            )
+            .as_peer(host.peer());
+            let entering = pool_toolchain(&reading, &branch, claim.as_deref())?
+                .map(|toolchain| entering::Entering::new(seams.tests, toolchain));
+            let seams = Seams {
+                tests: entering
+                    .as_ref()
+                    .map_or(seams.tests, |e| e as &dyn sluice_seams::Tests),
+                ..seams
+            };
             let (tests, checkout) = (seams.tests, seams.checkout);
             let stopped = std::cell::Cell::new(false);
             let s = Sluice::new(
@@ -232,6 +250,189 @@ pub fn run(
                 }
                 _ => bail!("sluice job record: give --claim, or --head with --bundle"),
             }
+        }
+    }
+}
+
+/// What a run of `branch` on a pool on GitHub, the claim's pool or with no
+/// claim the branch's one pool on GitHub, is equipped by in place of
+/// `[tests] toolchain`: the command that enters the pool's setup, or none
+/// where it has none or the pool names no setup. `None` where the run is
+/// no pool on GitHub's: a CodeBuild pool's run keeps `[tests]` as the
+/// policy writes it. Read as `sluice job setup` reads it, so the run
+/// enters the setup the action installed.
+fn pool_toolchain(
+    s: &Sluice<'_>,
+    branch: &str,
+    claim: Option<&str>,
+) -> Result<Option<Option<Vec<String>>>> {
+    let name = match claim.map(pool_of_claim) {
+        Some(Err(_)) => return Ok(None),
+        Some(Ok(name)) => Some(name),
+        None => None,
+    };
+    let at = base_of(s, branch)?;
+    let Some(policy) = s.policy_at(&at)? else {
+        return Ok(None);
+    };
+    Ok(pool_on_github(&policy, branch, name)
+        .ok()
+        .map(|pool| pool.entering()))
+}
+
+mod entering {
+    //! A check seam whose runs start with `[tests] toolchain` in place of
+    //! the policy's, every other ask its inner seam's.
+
+    use std::collections::BTreeMap;
+    use std::path::Path;
+
+    use anyhow::Result;
+    use sluice_seams::{
+        Equip, Equipped, Found, HostRun, Job, KeptOutTask, Launch, Limits, Part, Platform,
+        Progress, Proof, Reading, Reads, Refusals, Rev, RunHandle, RunKind, RunLogs, RunReport,
+        RunRequest, Running, Setting, Settings, TaskProgress, Tests,
+    };
+
+    pub(super) struct Entering<'a> {
+        inner: &'a dyn Tests,
+        /// The command each run's toolchain step runs, or none for no
+        /// toolchain step.
+        toolchain: Option<Vec<String>>,
+    }
+
+    impl<'a> Entering<'a> {
+        pub(super) fn new(inner: &'a dyn Tests, toolchain: Option<Vec<String>>) -> Self {
+            Self { inner, toolchain }
+        }
+
+        /// `tests` with its toolchain this seam's.
+        fn entered(&self, tests: &Settings) -> Settings {
+            let mut tests = tests.clone();
+            match &self.toolchain {
+                Some(argv) => {
+                    tests.insert("toolchain".into(), Setting::List(argv.clone()));
+                }
+                None => {
+                    tests.remove("toolchain");
+                }
+            }
+            tests
+        }
+    }
+
+    impl Tests for Entering<'_> {
+        fn start(&self, request: &RunRequest, part: Part) -> Result<RunHandle> {
+            let request = RunRequest {
+                tests: self.entered(&request.tests),
+                ..request.clone()
+            };
+            self.inner.start(&request, part)
+        }
+
+        fn equip(&self, equip: &Equip) -> Result<Equipped> {
+            self.inner.equip(equip)
+        }
+
+        fn hold(&self, kind: RunKind, branch: &str) -> Result<Option<Part>> {
+            self.inner.hold(kind, branch)
+        }
+
+        fn progress(&self, run: &RunHandle) -> Result<Progress> {
+            self.inner.progress(run)
+        }
+
+        fn found(&self, place: &str) -> Result<Option<Found>> {
+            self.inner.found(place)
+        }
+
+        fn unmet(&self, limits: &Limits) -> Result<Option<String>> {
+            self.inner.unmet(limits)
+        }
+
+        fn switched(&self, run: &RunHandle) -> Result<Option<String>> {
+            self.inner.switched(run)
+        }
+
+        fn refused(&self, run: &RunHandle) -> Result<Refusals> {
+            self.inner.refused(run)
+        }
+
+        fn bound(&self) -> Result<usize> {
+            self.inner.bound()
+        }
+
+        fn platform(&self) -> Result<Platform> {
+            self.inner.platform()
+        }
+
+        fn launch(&self, launch: &Launch) -> Result<()> {
+            self.inner.launch(launch)
+        }
+
+        fn job(
+            &self,
+            kind: &(String, Setting),
+            runners: &BTreeMap<String, String>,
+            claim: &str,
+            remote: Option<&str>,
+        ) -> Result<Job> {
+            self.inner.job(kind, runners, claim, remote)
+        }
+
+        fn wake(&self, kind: &(String, Setting), branch: &str, remote: Option<&str>) -> Result<()> {
+            self.inner.wake(kind, branch, remote)
+        }
+
+        fn running(&self) -> Result<Running> {
+            self.inner.running()
+        }
+
+        fn proven(&self, run: &RunHandle, report: &RunReport) -> Result<Proof> {
+            self.inner.proven(run, report)
+        }
+
+        fn keep_proof(&self, run: &RunHandle, report: &RunReport, dir: &Path) -> Result<()> {
+            self.inner.keep_proof(run, report, dir)
+        }
+
+        fn proven_from(
+            &self,
+            dir: &Path,
+            revision: &Rev,
+            tests: &Settings,
+            report: &RunReport,
+        ) -> Result<Proof> {
+            self.inner.proven_from(dir, revision, tests, report)
+        }
+
+        fn session_runs(&self) -> Result<Vec<HostRun>> {
+            self.inner.session_runs()
+        }
+
+        fn logs(&self, run: &RunHandle, tasks: &[String]) -> Result<RunLogs> {
+            self.inner.logs(run, tasks)
+        }
+
+        fn tasks(&self, run: &RunHandle) -> Result<Vec<TaskProgress>> {
+            self.inner.tasks(run)
+        }
+
+        fn timed(&self, run: &RunHandle) -> Result<Vec<TaskProgress>> {
+            self.inner.timed(run)
+        }
+
+        fn kept_out(
+            &self,
+            worktree: &Path,
+            tests: &Settings,
+            required: &[String],
+        ) -> Result<Vec<KeptOutTask>> {
+            self.inner.kept_out(worktree, tests, required)
+        }
+
+        fn reads(&self, reading: &Reading) -> Result<Vec<Reads>> {
+            self.inner.reads(reading)
         }
     }
 }

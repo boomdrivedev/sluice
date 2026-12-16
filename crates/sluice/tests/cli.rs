@@ -10658,6 +10658,99 @@ fn job_setup_names_the_pools_setup() {
     );
 }
 
+/// satisfies: `a-pool-names-the-setup-of-its-machines`: on a pool on
+/// GitHub, `sluice job run` starts its run with the pool's setup in place
+/// of `[tests] toolchain`, the claim's or a head's; a pool that names
+/// `proto`, or no setup, has no toolchain step, one that names `devenv`
+/// enters it by `devenv print-dev-env`; a CodeBuild pool's run keeps
+/// `[tests]` as the policy writes it.
+#[test]
+fn job_run_on_a_pool_on_github_enters_its_setup_in_place_of_the_toolchain() {
+    support::in_kit(|kit| {
+        let policy = |toolchain: &str, setup: &str| {
+            POOLED
+                .replace(
+                    "runner = \"fake\"\n",
+                    &format!("runner = \"fake\"\ntoolchain = {toolchain}\n"),
+                )
+                .replace("[pools.forge]", "[pools.github]")
+                .replace(
+                    "signer = \"forge\"\n",
+                    &format!("signer = \"forge\"\n{setup}"),
+                )
+        };
+        let toolchain = |f: &Fakes| -> Option<sluice_seams::Setting> {
+            let requests = f.world.requests();
+            requests
+                .last()
+                .expect("a run started")
+                .tests
+                .get("toolchain")
+                .cloned()
+        };
+        let list = |argv: &[&str]| {
+            Some(sluice_seams::Setting::List(
+                argv.iter().map(|w| w.to_string()).collect(),
+            ))
+        };
+        let devenv = "[\"devenv\", \"print-dev-env\"]";
+        for (n, (toolchain_is, setup, entered)) in [
+            (devenv, "setup = \"proto\"\n", None),
+            (devenv, "", None),
+            (
+                "[\"direnv\", \"export\", \"bash\"]",
+                "setup = \"devenv\"\n",
+                list(&["devenv", "print-dev-env"]),
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let f = Fakes::new();
+            let claim = pooled_as(&f, &policy(toolchain_is, setup), &["a"]);
+            assert!(claim.starts_with("pool/github/"), "{claim}");
+            let out = support::folder(&kit, &format!("job-run-setup-{n}"));
+            job_run(&f, &claim, out.as_path());
+            assert_eq!(toolchain(&f), entered, "{setup:?}");
+
+            // A pull request's head on the branch's one pool on GitHub.
+            let head = f.world.tip("main");
+            let (code, said) = sluice(
+                &f,
+                &[
+                    "job",
+                    "run",
+                    "--head",
+                    head.as_str(),
+                    "--branch",
+                    "main",
+                    "--system",
+                    "macos-arm64",
+                    "--out",
+                    out.as_path().join("head-run").to_str().unwrap(),
+                    "--checkout",
+                    out.as_path().join("head-checkout").to_str().unwrap(),
+                ],
+            );
+            assert_eq!(code, 0, "{said}");
+            assert_eq!(toolchain(&f), entered, "a head, {setup:?}");
+        }
+
+        // A CodeBuild pool's run keeps `[tests]` as the policy writes it.
+        let aws = support::aws::FakeAws::new();
+        let key = aws.with_key("alias/sluice-sign");
+        let f = Fakes::new();
+        let on_codebuild = on_codebuild(&support::aws::public(&key)).replace(
+            "runner = \"fake\"\n",
+            &format!("runner = \"fake\"\ntoolchain = {devenv}\n"),
+        );
+        let claim = pooled_as(&f, &on_codebuild, &["a"]);
+        let out = support::folder(&kit, "job-run-setup-codebuild");
+        job_run(&f, &claim, out.as_path());
+        assert_eq!(toolchain(&f), list(&["devenv", "print-dev-env"]));
+    });
+}
+
 /// satisfies: `a-pools-job-releases-its-checkout-before-it-ends`: `sluice
 /// job run` keeps the checkout it made for the job's own steps, with its
 /// ports and scratch, its release not run, and names it in `--checkout`'s
