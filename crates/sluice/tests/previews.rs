@@ -176,10 +176,7 @@ fn a_preview_waits_for_room_and_never_takes_the_reserve() {
     });
     let (code, out) = sluice_with(&f, 1, &pause, &["preview", BRANCH, rev.as_str()]);
     assert_eq!(code, LANDED, "{out}");
-    assert!(
-        out.starts_with("waiting: the host is at its bound\n"),
-        "{out}"
-    );
+    assert!(out.starts_with("waiting: the host is full\n"), "{out}");
     assert_eq!(f.world.started().len(), 1);
 }
 
@@ -197,10 +194,7 @@ fn a_preview_waits_on_a_start_refused_at_the_bound() {
         &["preview", BRANCH, rev.as_str()],
     );
     assert_eq!(code, LANDED, "{out}");
-    assert!(
-        out.starts_with("waiting: the host is at its bound\n"),
-        "{out}"
-    );
+    assert!(out.starts_with("waiting: the host is full\n"), "{out}");
     assert_eq!(f.world.started().len(), 1);
 }
 

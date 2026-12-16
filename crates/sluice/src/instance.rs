@@ -723,6 +723,14 @@ impl Instance {
         })
     }
 
+    /// The gate's allocation: the cores and the memory sluice may use.
+    pub fn allocation(&self) -> sluice_seams::Cost {
+        sluice_seams::Cost {
+            cores: self.processors,
+            memory: self.memory,
+        }
+    }
+
     /// The cores each run is given, so the host's `bound` runs at once,
     /// whatever repositories they are of, use what sluice may use and no
     /// more (`each-run-gets-the-cores-sluice-may-use-divided-by-the-bound`).

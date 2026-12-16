@@ -298,11 +298,19 @@ fn the_check_seam_counts_the_hosts_running_checks() {
             pid: std::process::id(),
             admitted: "2026-10-23T09:00:00Z".into(),
             branch: None,
+            cost: None,
         };
         checks
             .host_count()
             .unwrap()
-            .admit(&entry, 2)
+            .admit(
+                &entry,
+                sluice_seams::Cost {
+                    cores: 2,
+                    memory: 0,
+                },
+                1,
+            )
             .unwrap()
             .expect("room under the bound")
             .started();

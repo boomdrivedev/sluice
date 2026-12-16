@@ -820,6 +820,21 @@ pub struct Reading {
     pub stale: std::collections::BTreeMap<String, sluice_seams::ReadRefused>,
 }
 
+/// A session's or a preview's ask for its part of the host's room, for the
+/// place `place`, held for `branch`, the branch its run is held to: what
+/// its run's checks declare, `cost`, which the room resolves on the host's
+/// allocation, and answers with the cost it held. An ask that carries no
+/// cost, as an older command's, holds the even share
+/// (`each-run-gets-the-cores-of-its-cost@8dc90c05b3bb`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PartAsk {
+    pub kind: sluice_seams::RunKind,
+    pub place: String,
+    pub branch: String,
+    #[serde(default)]
+    pub cost: sluice_seams::DeclaredCost,
+}
+
 /// The room as the process holds it, for a person to read.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoomView {
@@ -1378,6 +1393,63 @@ mod tests {
         assert!(!named.daemon);
     }
 
+    /// A hold's ask carries its run's declared part, and the part the room
+    /// answers holds its cost; an ask that carries none, as an older
+    /// command's, holds the even share: four cores on twelve with
+    /// `max = 3`.
+    #[test]
+    fn an_ask_with_no_cost_holds_the_even_share() {
+        use super::super::room::{Room, Shared};
+        use sluice_seams::{Cost, DeclaredCost, RunKind};
+        let older: PartAsk =
+            serde_json::from_str(r#"{"kind":"session","place":"/w/feat","branch":"main"}"#)
+                .unwrap();
+        assert_eq!(older.cost, DeclaredCost::EVEN_SHARE);
+        let release = PartAsk {
+            cost: DeclaredCost {
+                cores: 8,
+                memory: 12 << 30,
+                undeclared: false,
+            },
+            ..older.clone()
+        };
+        let line = serde_json::to_string(&release).unwrap();
+        assert_eq!(serde_json::from_str::<PartAsk>(&line).unwrap(), release);
+        let room = Shared::new(Room::new(
+            Cost {
+                cores: 12,
+                memory: 48 << 30,
+            },
+            3,
+            0,
+        ));
+        let held = |ask: &PartAsk| {
+            room.hold(ask.kind, "/host/repo.git".as_ref(), &ask.branch, &ask.cost)
+                .unwrap()
+                .expect("room")
+                .take::<super::super::room::Holding>()
+                .expect("the room's holding")
+        };
+        assert_eq!(older.kind, RunKind::Session);
+        let even = held(&older);
+        assert_eq!(
+            even.cost(),
+            Cost {
+                cores: 4,
+                memory: 0
+            }
+        );
+        let build = held(&release);
+        assert_eq!(
+            build.cost(),
+            Cost {
+                cores: 8,
+                memory: 12 << 30
+            }
+        );
+        drop((even, build));
+    }
+
     /// `exec`, `preview`, `equip` and a worktree's `release` each name the
     /// folder, the command's arguments, the caller and the caller's run
     /// variables, and read back as they were sent; the streamed `stdout`
@@ -1457,8 +1529,8 @@ mod tests {
                 r#"{"stdout":"running cli:test ...\n"}"#,
             ),
             (
-                Answer::Stderr("waiting: the host is at its bound".into()),
-                r#"{"stderr":"waiting: the host is at its bound"}"#,
+                Answer::Stderr("waiting: the host is full".into()),
+                r#"{"stderr":"waiting: the host is full"}"#,
             ),
         ] {
             assert_eq!(serde_json::to_string(&answer).unwrap(), line);

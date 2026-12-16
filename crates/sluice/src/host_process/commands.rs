@@ -929,17 +929,16 @@ impl HostProcess for Running {
     fn hold<'a>(
         &'a self,
         _: &Here<'a, '_>,
-        _: RunKind,
-        _: &str,
-        branch: &str,
+        ask: &super::protocol::PartAsk,
     ) -> Result<Box<dyn Holding + 'a>> {
         let room = self.hosting.room.clone();
-        let waiter = room.lock().wait(&self.repository, Some(branch));
+        let waiter = room.lock().wait(&self.repository, Some(&ask.branch));
         let changed = room.subscribe();
         Ok(Box::new(Waiting {
             room,
             repository: self.repository.clone(),
-            branch: branch.to_string(),
+            branch: ask.branch.clone(),
+            cost: ask.cost,
             waiter: Some(waiter),
             said: None,
             changed,
@@ -990,6 +989,8 @@ struct Waiting {
     room: Shared,
     repository: PathBuf,
     branch: String,
+    /// What the run's checks declare.
+    cost: sluice_seams::DeclaredCost,
     /// Its wait in the room, until it is held.
     waiter: Option<u64>,
     said: Option<Why>,
@@ -1021,6 +1022,7 @@ impl Holding for Waiting {
             &Asker::Session(waiter),
             &self.repository,
             Some(&self.branch),
+            &self.cost,
             Instant::now(),
         );
         match asked {
@@ -1346,7 +1348,14 @@ pub(crate) mod tests {
     #[test]
     fn a_stopped_wait_for_a_slot_lets_its_wait_go() {
         weir_resident::kit::run(crate::kit_setup(), |_kit| async move {
-            let room = Shared::new(super::super::room::Room::new(1, 0));
+            let room = Shared::new(super::super::room::Room::new(
+                sluice_seams::Cost {
+                    cores: 4,
+                    memory: 0,
+                },
+                1,
+                0,
+            ));
             let repository = PathBuf::from("/host/r.git");
             let waiter = room.lock().wait(&repository, Some("main"));
             assert_eq!(room.lock().waiting(Instant::now()).sessions, 1);
@@ -1354,6 +1363,7 @@ pub(crate) mod tests {
                 room: room.clone(),
                 repository: repository.clone(),
                 branch: "main".into(),
+                cost: sluice_seams::DeclaredCost::EVEN_SHARE,
                 waiter: Some(waiter),
                 said: None,
                 changed: room.subscribe(),

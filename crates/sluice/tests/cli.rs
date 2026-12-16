@@ -4228,7 +4228,7 @@ fn exec_waits_for_room() {
     });
     let (code, out) = exec_with(&f, 0, &pause, &[BRANCH, "--worktree", "unit/a"]);
     assert_eq!(code, LANDED, "{out}");
-    assert!(out.contains("waiting: the host is at its bound\n"), "{out}");
+    assert!(out.contains("waiting: the host is full\n"), "{out}");
     assert_eq!(f.world.started().len(), 1);
 }
 
@@ -4273,7 +4273,7 @@ fn exec_waits_for_a_combinations_run() {
     });
     let (code, out) = exec_with(&f, 0, &pause, &[BRANCH, "--worktree", "unit/a"]);
     assert_eq!(code, LANDED, "{out}");
-    assert!(out.contains("waiting: the host is at its bound\n"), "{out}");
+    assert!(out.contains("waiting: the host is full\n"), "{out}");
     assert!(
         out.contains("waiting: a combination's run starts first\n"),
         "{out}"
@@ -4355,7 +4355,7 @@ fn exec_waits_on_a_start_refused_at_the_bound() {
     let (code, out) = exec(&f, &[BRANCH, "--worktree", "unit/a"]);
     assert_eq!(code, LANDED, "{out}");
     assert_eq!(
-        out.matches("waiting: the host is at its bound\n").count(),
+        out.matches("waiting: the host is full\n").count(),
         1,
         "{out}"
     );
@@ -4379,7 +4379,7 @@ fn exec_never_takes_the_reserve() {
     let (code, out) = exec_with(&f, 1, &pause, &[BRANCH, "--worktree", "unit/a"]);
     assert_eq!(code, sluice::STOPPED);
     assert!(
-        out.ends_with("waiting: the host is at its bound\nstopped: nothing ran\n"),
+        out.ends_with("waiting: the host is full\nstopped: nothing ran\n"),
         "{out}"
     );
     assert!(f.world.started().is_empty());

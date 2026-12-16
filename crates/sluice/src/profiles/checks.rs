@@ -313,7 +313,12 @@ impl Checks {
     pub fn with_running(mut self, dir: PathBuf) -> Self {
         let count = HostCount::new(dir);
         if self.room.get().is_none() {
-            let room = Room::over(count.clone(), self.instance.bound, self.instance.reserved);
+            let room = Room::over(
+                count.clone(),
+                self.instance.allocation(),
+                self.instance.bound,
+                self.instance.reserved,
+            );
             let _ = self.room.set(RoomHandle::Here(Shared::new(room)));
         }
         self.running = Some(count);
@@ -424,11 +429,17 @@ pub enum RoomHandle {
 }
 
 impl RoomHandle {
-    /// A part of `kind` for a run of `repository` on `branch`; `None` where
-    /// the room refuses it.
-    fn hold(&self, kind: RunKind, repository: &Path, branch: &str) -> Result<Option<Part>> {
+    /// A part of `kind` for a run of `repository` on `branch`, whose checks
+    /// declare `declared`; `None` where the room refuses it.
+    fn hold(
+        &self,
+        kind: RunKind,
+        repository: &Path,
+        branch: &str,
+        declared: &sluice_seams::DeclaredCost,
+    ) -> Result<Option<Part>> {
         match self {
-            RoomHandle::Here(shared) => shared.hold(kind, repository, branch),
+            RoomHandle::Here(shared) => shared.hold(kind, repository, branch, declared),
         }
     }
 }
@@ -2478,7 +2489,12 @@ impl Tests for Checks {
     }
 
     fn hold(&self, kind: RunKind, branch: &str) -> Result<Option<Part>> {
-        self.room()?.hold(kind, &self.common, branch)
+        self.room()?.hold(
+            kind,
+            &self.common,
+            branch,
+            &sluice_seams::DeclaredCost::EVEN_SHARE,
+        )
     }
 
     fn bound(&self) -> Result<usize> {

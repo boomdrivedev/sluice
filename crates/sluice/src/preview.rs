@@ -262,11 +262,15 @@ impl Ask<'_> {
                 Ok(Ran::code(STOPPED))
             };
             'start: loop {
+                // A preview's command is one check with no declared cost.
                 let mut holding = self.host.host_process().hold(
                     &here,
-                    sluice_seams::RunKind::Session,
-                    &preview.name,
-                    &self.branch,
+                    &crate::host_process::protocol::PartAsk {
+                        kind: sluice_seams::RunKind::Session,
+                        place: preview.name.clone(),
+                        branch: self.branch.clone(),
+                        cost: sluice_seams::DeclaredCost::EVEN_SHARE,
+                    },
                 )?;
                 let part = loop {
                     match holding.next(std::time::Duration::from_millis(100))? {
@@ -306,7 +310,7 @@ impl Ask<'_> {
                         break 'start;
                     }
                     Err(e) if e.downcast_ref::<sluice_seams::AtBound>().is_some() => {
-                        if let Some(words) = told.first(crate::host_process::room::Why::AtBound) {
+                        if let Some(words) = told.first(crate::host_process::room::Why::Full) {
                             say(out, json, words)?;
                         }
                         if !self.pause.pause() {

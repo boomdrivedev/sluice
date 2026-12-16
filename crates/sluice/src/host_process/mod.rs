@@ -1315,6 +1315,7 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
     let settings = tasks::Settings::new(instance.clone());
     let room = Shared::new(Room::over(
         crate::host_count::HostCount::host()?,
+        instance.allocation(),
         instance.bound,
         instance.reserved,
     ));
@@ -1734,7 +1735,8 @@ impl TakeUp {
             }
             Err(why) if afresh => self.not_handed(&tables, "its settings do not bind", &why),
             Ok(()) => {
-                room.lock().bounds(instance.bound, instance.reserved);
+                room.lock()
+                    .allocate(instance.allocation(), instance.bound, instance.reserved);
                 room.changed();
                 settings.take_up(instance.clone());
                 self.settings.accept(instance);
@@ -3835,14 +3837,37 @@ mod tests {
             let file = dir.0.join("config.toml");
             std::fs::write(&file, "[runs]\nmax = 1\n").unwrap();
             let (mut take_up, said) = taking_up(&file);
-            let room = Shared::new(Room::new(1, 0));
+            let room = Shared::new(Room::new(
+                sluice_seams::Cost {
+                    cores: 4,
+                    memory: 0,
+                },
+                1,
+                0,
+            ));
             let settings = tasks::Settings::new(take_up.settings.held().clone());
             // A run under test holds the one part of the bound it was started
             // under; a second waits.
             use sluice_seams::RunKind;
             let (a, b) = (Path::new("/host/a.git"), Path::new("/host/b.git"));
-            let first = room.hold(RunKind::Queue, a, "main").unwrap().expect("room");
-            assert!(room.hold(RunKind::Queue, b, "main").unwrap().is_none());
+            let first = room
+                .hold(
+                    RunKind::Queue,
+                    a,
+                    "main",
+                    &sluice_seams::DeclaredCost::EVEN_SHARE,
+                )
+                .unwrap()
+                .expect("room");
+            assert!(room
+                .hold(
+                    RunKind::Queue,
+                    b,
+                    "main",
+                    &sluice_seams::DeclaredCost::EVEN_SHARE
+                )
+                .unwrap()
+                .is_none());
 
             std::fs::write(&file, "[runs]\nmax = 2\n").unwrap();
             let two = Instance::from_host(Some(&file), 8, 8).unwrap();
@@ -3855,7 +3880,14 @@ mod tests {
             assert_eq!(room.lock().bound(), 2);
             // The first run keeps its part, and the next admission is under the
             // bound taken up: the second starts beside it.
-            let second = room.hold(RunKind::Queue, b, "main").unwrap();
+            let second = room
+                .hold(
+                    RunKind::Queue,
+                    b,
+                    "main",
+                    &sluice_seams::DeclaredCost::EVEN_SHARE,
+                )
+                .unwrap();
             assert!(second.is_some(), "the next admission takes the new bound");
             drop((first, second));
             let (taken_up, held) = settings.current();
@@ -3908,7 +3940,14 @@ mod tests {
             let file = dir.0.join("config.toml");
             std::fs::write(&file, "[runs]\nmax = 1\n").unwrap();
             let (mut take_up, said) = taking_up(&file);
-            let room = Shared::new(Room::new(1, 0));
+            let room = Shared::new(Room::new(
+                sluice_seams::Cost {
+                    cores: 4,
+                    memory: 0,
+                },
+                1,
+                0,
+            ));
             let held = take_up.settings.held().clone();
             let settings = tasks::Settings::new(held.clone());
 
