@@ -37,17 +37,26 @@ const RUNNERS_LINE: &str =
 pub const ROOM_OPEN: &str = "# sluice: your own steps, after the checks, in $SLUICE_CHECKOUT";
 pub const ROOM_CLOSE: &str = "# sluice: end of your own steps";
 
+/// The run job, whose room holds the repository's own steps.
+const CHECKS: &str = "checks";
+
 /// The job a workflow's line at `at` is in: the nearest job's line above
-/// it, a key of `jobs:`.
+/// it, a key of `jobs:`. A job named `run`, the run job as an earlier
+/// sluice named it, is read as `checks`, so its own steps and its
+/// `packages: write` are carried into the job that runs the checks now.
 fn job_of(lines: &[&str], at: usize) -> String {
-    lines[..at]
+    let name = lines[..at]
         .iter()
         .rev()
         .find_map(|l| {
             let name = l.strip_prefix("  ")?.trim_end().strip_suffix(':')?;
             (!name.starts_with([' ', '#']) && !name.contains(' ')).then(|| name.to_string())
         })
-        .unwrap_or_default()
+        .unwrap_or_default();
+    match name.as_str() {
+        "run" => CHECKS.to_string(),
+        _ => name,
+    }
 }
 
 /// The steps of the job `job`, which its room's entries join.
@@ -69,8 +78,8 @@ fn layout() -> Layout<'static> {
         own_line: Some(OwnLine {
             line: "packages: write",
             after: "contents: read",
-            key: "run",
-            at: own_steps::keys(&["jobs", "run", "permissions"]),
+            key: CHECKS,
+            at: own_steps::keys(&["jobs", CHECKS, "permissions"]),
         }),
     }
 }

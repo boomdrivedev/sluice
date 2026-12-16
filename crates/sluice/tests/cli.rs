@@ -11840,18 +11840,29 @@ const OWN_STEPS: &str = "      - name: Push what the checks built\n\
     \x20         STORE: ${{ secrets.STORE_KEY }}\n\
     \x20     - run: echo pushed\n";
 
-/// A workflow as sluice writes it but for steps between its run job's
-/// `# sluice:` lines is said so and left; one an earlier release wrote,
-/// `--force` writes as this release writes it with those steps carried
-/// into its run job's room.
+/// `sluice.yml` and `sluice-pr.yml` as an earlier sluice wrote them, for
+/// `linux-x64` on `ubuntu-24.04`: each with a run job named `run` that
+/// installs Nix and sluice, and `sluice.yml` with `sign` and `sign-head`.
+const EARLIER_SLUICE: &str = include_str!("profiles/github/earlier-sluice.yml");
+const EARLIER_SLUICE_PR: &str = include_str!("profiles/github/earlier-sluice-pr.yml");
+
+/// A workflow as sluice writes it but for steps between its `checks` job's
+/// `# sluice:` lines is said so and left. The workflows an earlier sluice
+/// wrote, each with a run job named `run` holding the same steps,
+/// `sluice.yml`'s with `packages: write`, are left unless forced; forced,
+/// each is written as this sluice writes it, with those steps carried into
+/// its `checks` job's room and `sluice.yml`'s `checks` job keeping
+/// `packages: write`.
 #[test]
 fn init_actions_keeps_the_repositorys_own_steps() {
     support::in_kit(|kit| {
+        use sluice::profiles::github::workflows;
         let f = setup();
         let dir = copy_with(&kit, INIT_POLICY);
         let (code, said) = init_actions(&f, dir.as_path(), false);
         assert_eq!(code, 0, "{said}");
         let at = dir.as_path().join(".github/workflows/sluice.yml");
+        let pr_at = dir.as_path().join(".github/workflows/sluice-pr.yml");
         let ours = with_own_steps(OWN_STEPS);
         std::fs::write(&at, &ours).unwrap();
         let (code, said) = init_actions(&f, dir.as_path(), false);
@@ -11862,24 +11873,64 @@ fn init_actions_keeps_the_repositorys_own_steps() {
         );
         assert_eq!(std::fs::read_to_string(&at).unwrap(), ours, "left");
 
-        // An earlier release's workflow, with the same steps: left unless
-        // forced, and forced, this release's with the steps carried.
-        let earlier = ours.replace(&format!("sluice {}", fakes()), "sluice 0.0.1-earlier");
-        assert_ne!(earlier, ours);
+        let open = format!("      {}\n", workflows::ROOM_OPEN);
+        let with_steps = |w: &str| {
+            assert_eq!(w.matches(&open).count(), 1, "{w}");
+            w.replacen(&open, &format!("{open}{OWN_STEPS}"), 1)
+        };
+        let run = "  run:\n    if: github.event_name == 'workflow_dispatch'\n    \
+                   runs-on: ${{ inputs.runner }}\n    permissions:\n      contents: read\n";
+        assert_eq!(EARLIER_SLUICE.matches(run).count(), 1, "{EARLIER_SLUICE}");
+        let earlier =
+            with_steps(EARLIER_SLUICE).replacen(run, &format!("{run}      packages: write\n"), 1);
+        let earlier_pr = with_steps(EARLIER_SLUICE_PR);
+        for w in [&earlier, &earlier_pr] {
+            assert!(w.contains("\n  run:\n"), "{w}");
+            assert!(w.contains("cachix/install-nix-action@"), "{w}");
+            assert!(w.contains("- name: Install sluice\n"), "{w}");
+        }
         std::fs::write(&at, &earlier).unwrap();
+        std::fs::write(&pr_at, &earlier_pr).unwrap();
         let (code, said) = init_actions(&f, dir.as_path(), false);
         assert_eq!(code, FAILED, "{said}");
-        assert!(
-            said.contains("sluice.yml: left as it is; line 1 holds"),
-            "{said}"
-        );
+        for name in ["sluice.yml", "sluice-pr.yml"] {
+            assert!(
+                said.contains(&format!("{name}: left as it is; line 1 holds")),
+                "{said}"
+            );
+        }
+        assert_eq!(std::fs::read_to_string(&at).unwrap(), earlier, "left");
+        assert_eq!(std::fs::read_to_string(&pr_at).unwrap(), earlier_pr, "left");
+
         let (code, said) = init_actions(&f, dir.as_path(), true);
         assert_eq!(code, 0, "{said}");
         assert!(
-            said.contains("sluice.yml: written, with the repository's own steps"),
+            said.contains(
+                "sluice.yml: written, with the repository's own steps and the run job's \
+                 packages: write"
+            ),
             "{said}"
         );
-        assert_eq!(std::fs::read_to_string(&at).unwrap(), ours);
+        assert!(
+            said.contains("sluice-pr.yml: written, with the repository's own steps\n"),
+            "{said}"
+        );
+        assert!(!said.contains("are not carried"), "{said}");
+        let checks = "  checks:\n    if: github.event_name == 'workflow_dispatch'\n    \
+                      runs-on: ${{ inputs.runner }}\n    permissions:\n      contents: read\n";
+        assert_eq!(ours.matches(checks).count(), 1, "{ours}");
+        assert_eq!(
+            std::fs::read_to_string(&at).unwrap(),
+            ours.replacen(checks, &format!("{checks}      packages: write\n"), 1)
+        );
+        let runners = std::collections::BTreeMap::from([(
+            "linux-x64".to_string(),
+            "ubuntu-24.04".to_string(),
+        )]);
+        assert_eq!(
+            std::fs::read_to_string(&pr_at).unwrap(),
+            with_steps(&workflows::sluice_pr(&runners))
+        );
     });
 }
 
