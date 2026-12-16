@@ -11793,6 +11793,26 @@ fn init_actions_writes_both_workflows_and_the_pool() {
     });
 }
 
+/// Where the repository's root holds no `.prototools`, the pool `sluice
+/// init actions` appends names no setup, so its checks run in the job's
+/// own environment (`a-pool-names-the-setup-of-its-machines`).
+#[test]
+fn init_actions_names_no_setup_where_nothing_is_pinned() {
+    support::in_kit(|kit| {
+        let f = setup();
+        let dir = copy_with(&kit, INIT_POLICY);
+        assert!(!dir.as_path().join(".prototools").exists());
+        let (code, said) = init_actions(&f, dir.as_path(), false);
+        assert_eq!(code, 0, "{said}");
+        let policy = std::fs::read_to_string(dir.as_path().join(POLICY_PATH)).unwrap();
+        assert!(!policy.contains("setup"), "{policy}");
+        let p = sluice_core::policy::Policy::parse(&policy).expect("the policy parses");
+        assert_eq!(p.pools[0].name, "github");
+        assert!(p.pools[0].setup.is_empty(), "{policy}");
+        assert!(!said.contains("setup"), "{said}");
+    });
+}
+
 /// Both workflows that `sluice init actions` writes download the release
 /// of the version that the writing sluice's package names, and say that
 /// sluice wrote them
