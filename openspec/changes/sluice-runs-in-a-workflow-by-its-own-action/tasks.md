@@ -2,7 +2,7 @@
 
 ## 1. The rules this change makes
 
-- [ ] 1.1 Propose to Boom, by the boom:proposing-claims skill, with this change's `design.md` as provenance: a new version of `a-tool-reads-its-version-from-the-package-that-installed-it` (amending its newest version) in which a sluice pool runs the sluice that its action's release names, in place of the version of the sluice that wrote it, citing `sluice-runs-in-a-workflow-by-its-own-action@fbaccfb06e52` (design.md, decision 1); and the invariant that a family tool's action reads what the repository's policy names for it from the tool, never from the policy file, as timber's action reads `timber status` and sluice's reads `sluice job setup` (design.md, decision 5). Check: `boom show a-tool-reads-its-version-from-the-package-that-installed-it` gives the new version as proposed, and `boom show <name>` gives the invariant as proposed.
+- [x] 1.1 Propose to Boom, by the boom:proposing-claims skill, with this change's `design.md` as provenance: a new version of `a-tool-reads-its-version-from-the-package-that-installed-it` (amending its newest version) in which a sluice pool runs the sluice that its action's release names, in place of the version of the sluice that wrote it, citing `sluice-runs-in-a-workflow-by-its-own-action@fbaccfb06e52` (design.md, decision 1); and the invariant that a family tool's action reads what the repository's policy names for it from the tool, never from the policy file, as timber's action reads `timber status` and sluice's reads `sluice job setup` (design.md, decision 5). Check: `boom show a-tool-reads-its-version-from-the-package-that-installed-it` gives the new version as proposed, and `boom show <name>` gives the invariant as proposed.
 
 ## 2. The setup a pool on GitHub names
 
