@@ -8,11 +8,11 @@ A pool on GitHub Actions: the workflows `sluice init actions` writes, a run's tw
 ### Requirement: sluice init actions writes the workflows
 
 `sluice init actions` SHALL write `.github/workflows/sluice.yml` and
-`.github/workflows/sluice-pr.yml` from the templates sluice carries,
-naming the release of sluice that wrote them. It SHALL leave a workflow
-file that differs from what it would write, the repository's own steps
-and its run job's `packages: write` aside (repository-steps), saying how
-and exiting non-zero, and write it only with `--force` (88, C.8).
+`.github/workflows/sluice-pr.yml` from the templates sluice carries. It
+SHALL leave a workflow file that differs from what it would write, the
+repository's own steps and its run job's `packages: write` aside
+(repository-steps), saying how and exiting non-zero, and write it only
+with `--force` (88, C.8).
 
 #### Scenario: A workflow already there
 
@@ -25,30 +25,38 @@ and exiting non-zero, and write it only with `--force` (88, C.8).
 
 ### Requirement: sluice init actions names the pool and its signer
 
-`sluice init actions` SHALL add `[signers.forge]`, naming `sluice.yml` on
-the remote's default branch, else `main`, and `[pools.forge]`, with a
-runner for each system the policy names that GitHub hosts, to
-`.config/sluice.toml` where the policy has neither, and SHALL print what
-the operator must still do on GitHub: the app's permission to run
-workflows, and the `sluice` environment holding the app's key, admitting
-only the signer's branch.
+`sluice init actions` SHALL add `[signers.github]`, naming `sluice.yml`
+on the remote's default branch, else `main`, and `[pools.github]`, with
+a runner for each system the policy names that GitHub hosts and `setup =
+"proto"` where the root holds `.prototools`, to `.config/sluice.toml`
+where the policy names no pool on GitHub. It SHALL print what the
+operator must still do on GitHub: the app's permission to run workflows.
 
 #### Scenario: A repository with no pool
 
 - **WHEN** `sluice init actions` runs on `main` in a repository whose
-  policy names no pool and systems `linux-x64` and `macos-arm64`
-- **THEN** it writes both workflows, adds `[signers.forge]` with
+  policy names no pool and systems `linux-x64` and `macos-arm64`, and
+  whose root holds `.prototools`
+- **THEN** it writes both workflows, adds `[signers.github]` with
   `github = { workflow = ".github/workflows/sluice.yml", ref =
-  "refs/heads/main" }` and `[pools.forge]` with a runner for each system,
-  and prints the permission and the environment to set
+  "refs/heads/main" }` and `[pools.github]` with a runner for each
+  system and `setup = "proto"`, prints the permission to set, and names
+  no environment and no key of the app's
   (`init_actions_writes_both_workflows_and_the_pool` in
+  `crates/sluice/tests/cli.rs`)
+
+#### Scenario: A repository that pins nothing
+
+- **WHEN** the repository's root holds no `.prototools`
+- **THEN** `[pools.github]` names no setup
+  (`init_actions_names_no_setup_where_nothing_is_pinned` in
   `crates/sluice/tests/cli.rs`)
 
 #### Scenario: A system GitHub hosts no runner for
 
 - **WHEN** the policy's `[systems]` also names `riscv`, `linux` on
   `riscv64`
-- **THEN** `[pools.forge]` names no runner for it, and `sluice init
+- **THEN** `[pools.github]` names no runner for it, and `sluice init
   actions` says GitHub hosts none for it
   (`init_actions_writes_both_workflows_and_the_pool` in
   `crates/sluice/tests/cli.rs`)
@@ -63,9 +71,13 @@ only the signer's branch.
 
 #### Scenario: A pool already named
 
-- **WHEN** the policy already has `[signers.forge]` and `[pools.forge]`
+- **WHEN** the policy already names a pool on GitHub and its signer,
+  under any name, such as `[signers.forge]` and `[pools.forge]`
 - **THEN** `sluice init actions` changes neither and writes only the
-  workflows (`init_actions_keeps_a_pool_the_policy_names` in
+  workflows, and where the pool names no setup and the repository's
+  root holds `.prototools`, it says that the pool's checks run in the
+  job's own environment until it names `setup = "proto"`
+  (`init_actions_keeps_a_pool_the_policy_names` in
   `crates/sluice/tests/cli.rs`)
 
 ### Requirement: A pool's run is claimed before its job is dispatched
@@ -133,24 +145,25 @@ a row (88, 77, 115; run-life).
 
 ### Requirement: A run job holds no identity
 
-A run job SHALL run the combination's checks with no environment, no
-`id-token`, no attestations and no secret of sluice's, its permissions
-`contents: read` and, where the repository adds it for its own steps,
-`packages: write`, and nothing else, so no check can obtain the job's
-identity token or the app's key. The repository's own steps MAY name
-the repository's own secrets (79, 109; timber 135; record 0119).
+A run job, the job `checks` of `sluice.yml` and of `sluice-pr.yml`,
+SHALL run the combination's checks with no environment, no `id-token`,
+no attestations and no secret of sluice's, its permissions `contents:
+read` and, where the repository adds it for its own steps, `packages:
+write`, and nothing else, so no check can obtain the job's identity
+token or the app's key. The repository's own steps MAY name the
+repository's own secrets (79, 109; timber 135; record 0119).
 
 #### Scenario: The run job in the template
 
 - **WHEN** `sluice init actions` writes `sluice.yml` and `sluice-pr.yml`
-- **THEN** every run job names no environment, no `id-token` and no
+- **THEN** every `checks` job names no environment, no `id-token` and no
   secret
   (`the_run_job_holds_no_identity_and_the_sign_job_runs_no_check` in
   `crates/sluice/src/profiles/github/workflows.rs`)
 
 #### Scenario: A run job whose token writes the repository's packages
 
-- **WHEN** `sluice.yml`'s run job's `permissions` hold `packages:
+- **WHEN** `sluice.yml`'s `checks` job's `permissions` hold `packages:
   write` after `contents: read`, and the file is otherwise as this
   sluice writes it
 - **THEN** `sluice init actions` reads it as sluice writes it and
@@ -161,18 +174,20 @@ the repository's own secrets (79, 109; timber 135; record 0119).
 
 ### Requirement: A sign job runs none of the combination's code
 
-A sign job, which needs the run job, SHALL run none of the combination's
-code: it SHALL read the run job's report and moon's manifests from the
-run job's artifact, keep only the keys the combination's tree bears out,
-sign the run's statement with its own keyless identity, add the record
-to `refs/sluice/runs/<signer>` and write the run's end under its claim
-(78, 109; record 0119).
+A sign job, which needs the run job and runs whatever that came to,
+SHALL run none of the combination's code. Its one step SHALL be
+`boomdrivedev/sluice-action/sign@v1`, its permissions `contents: read`,
+`actions: read`, `id-token: write` and `attestations: write`, with no
+environment and no secret. `sluice job sign` SHALL keep of the run job's
+report only the keys the combination's tree bears out (78, 109;
+`a-launched-run-runs-in-one-job-and-is-signed-in-another@f2ca38c4e15a`).
 
 #### Scenario: The sign job in the template
 
 - **WHEN** `sluice init actions` writes `sluice.yml`
-- **THEN** its sign job alone names the `sluice` environment and
-  `id-token: write`, and runs no step of the combination's
+- **THEN** its `sign` job alone names `id-token: write`, names no
+  environment and no secret, and its one step is
+  `boomdrivedev/sluice-action/sign@v1`
   (`the_run_job_holds_no_identity_and_the_sign_job_runs_no_check` in
   `crates/sluice/src/profiles/github/workflows.rs`)
 
@@ -222,64 +237,175 @@ longer holds the run (77; run-life).
   (`job_record_under_a_lapsed_claim_is_refused` in
   `crates/sluice/tests/cli.rs`)
 
-### Requirement: The app's key reaches only the sign job of the signer's branch
+### Requirement: Each job of a pool's workflows is one step of sluice's action
 
-The app's key SHALL be given only to the sign job of `sluice.yml`,
-through the `sluice` environment, whose branch rule admits only the
-branch `[signers.forge] github` names. A workflow run for a pull request
-or any other branch SHALL get neither the key nor a certificate that
-verifies as `forge` (113; record 0119).
+Each job that `sluice init actions` writes SHALL hold one step of
+sluice's own action and no other step of sluice's:
+`boomdrivedev/sluice-action@v1` in each run job, followed by the room
+for the repository's own steps, and `boomdrivedev/sluice-action/sign@v1`
+in the sign job. No job SHALL install Nix, sluice or a setup, or run a
+command of sluice's
+(`a-tool-runs-in-a-workflow-only-as-one-step-of-its-own-action@12e7e66d6bbd`,
+`sluice-runs-in-a-workflow-by-its-own-action@fbaccfb06e52`).
 
-#### Scenario: A pull request edits the workflow
+#### Scenario: The pool's workflow
 
-- **WHEN** a pull request changes `.github/workflows/sluice.yml` to
-  print the app's key
-- **THEN** its workflow run gets no key, and anything it signs counts
-  for nothing, its certificate naming the pull request's ref
-  (`a_bundle_from_a_pull_requests_ref_counts_for_nothing` in
-  `crates/sluice/tests/profiles/forge.rs`)
-
-### Requirement: sluice init actions needs a sluice with a version
-
-The workflows that `sluice init actions` writes SHALL download the
-release of the version that the writing sluice's package names, `v<x.y.z>`.
-Run from a sluice of no version, `sluice init actions` SHALL write
-nothing, exit non-zero, and say that it needs a sluice installed from a
-release, naming its own revision.
-(`a-tool-reads-its-version-from-the-package-that-installed-it@41afd6e985c5`)
-
-#### Scenario: A sluice with a version
-
-- **WHEN** `sluice init actions` runs from a sluice of version `9.8.7`
-- **THEN** both workflows download `releases/download/v9.8.7/` and say
-  they were written by sluice 9.8.7
-  (`init_actions_pins_the_version_its_package_names` in
-  `crates/sluice/tests/cli.rs`)
-
-#### Scenario: A sluice of no version
-
-- **WHEN** `sluice init actions` runs from a sluice of no version
-- **THEN** it writes no workflow and no policy line, exits non-zero, and
-  says it needs a sluice installed from a release, naming its revision
-  (`init_actions_refuses_a_sluice_of_no_version` in
-  `crates/sluice/tests/cli.rs`)
-
-### Requirement: Each install in a pool's workflows writes the version it downloaded
-
-Each step of the workflows that `sluice init actions` writes that
-installs sluice SHALL write the version it downloaded to
-`sluice.version` beside the binaries, once it has unpacked them, so that
-the pool's sluice reads the version that its workflow pins. A release's
-archive holds no version, and the install that takes it records it.
-(`a-tool-reads-its-version-from-the-package-that-installed-it@41afd6e985c5`)
-
-#### Scenario: Each install writes the version
-
-- **WHEN** `sluice init actions` writes the workflows from a sluice of
-  version `1.2.3`
-- **THEN** each step that installs sluice, three in `sluice.yml` and one
-  in `sluice-pr.yml`, writes `$SLUICE_VERSION`, `1.2.3`, to
-  `sluice.version` in the folder that it unpacked the release into,
-  after it unpacks it
-  (`each_install_writes_the_version_it_downloaded_beside_sluice` in
+- **WHEN** `sluice init actions` writes `sluice.yml`
+- **THEN** its `checks` job runs on a dispatch alone, on the runner the
+  dispatch names, and holds the one step `uses:
+  boomdrivedev/sluice-action@v1` with `id: sluice`, then its `#
+  sluice:` lines; its `sign` job needs `checks`, runs unless the
+  workflow run is cancelled, on a dispatch and on the end of a
+  `sluice-pr` run, and holds the one step `uses:
+  boomdrivedev/sluice-action/sign@v1`; and no line of it names `nix`,
+  `curl`, `sluice job`, `actions/checkout` or `actions/attest`
+  (`each_job_is_one_step_of_sluices_action` in
   `crates/sluice/src/profiles/github/workflows.rs`)
+
+#### Scenario: The pull requests' workflow
+
+- **WHEN** the pool's runners name `linux-x64` on `ubuntu-24.04` and
+  `linux-arm64` on `ubuntu-24.04-arm`, and `sluice init actions` writes
+  `sluice-pr.yml`
+- **THEN** its `checks` job runs once for each system on its runner,
+  and holds the one step `uses: boomdrivedev/sluice-action@v1` with `id:
+  sluice` and the input `system` naming that system, then its `#
+  sluice:` lines
+  (`each_job_is_one_step_of_sluices_action` in
+  `crates/sluice/src/profiles/github/workflows.rs`)
+
+### Requirement: A pool on GitHub names the setup of its machines
+
+`[pools.<name>] setup` SHALL name the setup of a pool on GitHub's
+machines: one name, or a list of names in the order of their install,
+each once, of the setups sluice knows, `proto`, `nix` and `devenv`.
+sluice SHALL refuse the policy where a pool's `setup` names another,
+names one twice or is of another form, or where a CodeBuild pool names
+a setup, naming the setups it knows
+(`a-pool-names-the-setup-of-its-machines@51b44af9a58d`).
+
+#### Scenario: One setup
+
+- **WHEN** `[pools.github]` names `setup = "proto"`
+- **THEN** the policy reads, the pool's setup `proto`
+  (`a_pool_on_github_names_its_setup` in
+  `crates/sluice-core/src/policy.rs`)
+
+#### Scenario: A pool that names no setup
+
+- **WHEN** `[pools.github]` names no `setup`
+- **THEN** the policy reads, the pool naming no setup
+  (`a_pool_on_github_names_its_setup` in
+  `crates/sluice-core/src/policy.rs`)
+
+#### Scenario: A setup sluice does not know
+
+- **WHEN** `[pools.github]` names `setup = ["proto", "bun"]`
+- **THEN** the policy is refused, naming `[pools.github] setup`, `bun`,
+  and `proto`, `nix` and `devenv`
+  (`a_setup_sluice_does_not_know_is_refused` in
+  `crates/sluice-core/src/policy.rs`)
+
+#### Scenario: A CodeBuild pool
+
+- **WHEN** `[pools.codebuild]` names `setup = "proto"`
+- **THEN** the policy is refused, saying that only a pool on GitHub
+  names a setup
+  (`a_setup_sluice_does_not_know_is_refused` in
+  `crates/sluice-core/src/policy.rs`)
+
+### Requirement: A pool's setup reaches each later step of its job
+
+The setup a pool on GitHub names SHALL be the job machine's, not the
+action's step alone: sluice's action SHALL add the setup's folders to
+the job's `PATH` through `GITHUB_PATH`, proto's shims and bin folders
+for `proto`, only once it has installed the setup and checked each
+digest, so that each later step of the job runs with the setup
+(`a-pool-names-the-setup-of-its-machines@51b44af9a58d`).
+
+#### Scenario: A later step of the job
+
+- **WHEN** `[pools.github]` names `setup = "proto"`, the checkout's
+  `.prototools` pins a release of moon, and a step of the repository's
+  own, between the `checks` job's `# sluice:` lines, runs `moon
+  --version`
+- **THEN** it prints the release that `.prototools` pins, since the step
+  follows sluice's action in the job
+  (`each_run_job_leaves_room_for_the_repositorys_own_steps` in
+  `crates/sluice/src/profiles/github/workflows.rs`) and the action put
+  proto's shims and bin folders on the job's `PATH` (the action's own
+  test, in `boomdrivedev/sluice-action`, out of this change)
+
+### Requirement: sluice job setup names the setup a pool's job installs
+
+`sluice job setup --branch <b>` SHALL print the setup that the pool of
+`--claim <c>`, or with no claim the branch's one pool on GitHub, names,
+in the order of their install, read from the branch's policy at its
+current revision, one name on each line, or as one JSON document with
+`--json`. It SHALL read nothing of a combination and write nothing, and
+SHALL exit 1 with why where the branch's policy names no such pool on
+GitHub (`a-pool-names-the-setup-of-its-machines@51b44af9a58d`).
+
+#### Scenario: A claimed run
+
+- **WHEN** `main`'s policy names `[pools.github]` with `setup = ["nix",
+  "proto"]`, and `sluice job setup --claim pool/github/4 --branch main
+  --json` runs
+- **THEN** it prints `{"pool":"github","setup":["nix","proto"]}` and
+  exits 0, and the records of `main` are as they were
+  (`job_setup_names_the_pools_setup` in `crates/sluice/tests/cli.rs`)
+
+#### Scenario: A pull request's head
+
+- **WHEN** `main`'s policy names one pool on GitHub, `[pools.github]`,
+  with no setup, and `sluice job setup --branch main --json` runs
+- **THEN** it prints `{"pool":"github","setup":[]}` and exits 0
+  (`job_setup_names_the_pools_setup` in `crates/sluice/tests/cli.rs`)
+
+#### Scenario: A claim of a pool the policy does not name
+
+- **WHEN** `sluice job setup --claim pool/other/4 --branch main` runs
+  and `main`'s policy names no pool `other` on GitHub
+- **THEN** it prints nothing on its standard output, says that `main`'s
+  policy names no pool `other` on GitHub, and exits 1
+  (`job_setup_names_the_pools_setup` in `crates/sluice/tests/cli.rs`)
+
+### Requirement: A pool's job on GitHub enters its setup in place of the toolchain
+
+On a pool on GitHub, `sluice job run` SHALL equip the run's checkout with
+the pool's setup in place of `[tests] toolchain`: `devenv` entered by
+`devenv print-dev-env`, and `proto` and `nix` by no step, the run
+keeping the job's `PATH` and `PROTO_HOME`. A pool that names no setup
+SHALL run with the job's own environment and no toolchain step. A host's
+run, and a CodeBuild pool's, SHALL keep `[tests] toolchain`
+(`a-pool-names-the-setup-of-its-machines@51b44af9a58d`).
+
+#### Scenario: A pool that names proto
+
+- **WHEN** `main`'s policy names `[tests] toolchain = ["devenv",
+  "print-dev-env"]` and `[pools.github]` with `setup = "proto"`, and
+  `sluice job run --claim pool/github/4 --branch main` starts the
+  claimed run
+- **THEN** the run is equipped with no toolchain step, and `devenv` is
+  not run
+  (`job_run_on_a_pool_on_github_enters_its_setup_in_place_of_the_toolchain`
+  in `crates/sluice/tests/cli.rs`)
+
+#### Scenario: A pool that names devenv
+
+- **WHEN** `[pools.github]` names `setup = "devenv"` and `[tests]
+  toolchain` names `["direnv", "export", "bash"]`
+- **THEN** the run's toolchain step runs `devenv print-dev-env`, and
+  not the policy's toolchain
+  (`job_run_on_a_pool_on_github_enters_its_setup_in_place_of_the_toolchain`
+  in `crates/sluice/tests/cli.rs`)
+
+#### Scenario: A host's run
+
+- **WHEN** `main`'s policy names `[tests] toolchain = ["devenv",
+  "print-dev-env"]` and `[pools.github]` with `setup = "proto"`, and
+  `sluice exec main` runs main's checks on a host
+- **THEN** its run's toolchain step runs `devenv print-dev-env`, as
+  `[tests] toolchain` names
+  (`a_hosts_run_keeps_the_toolchain_where_its_pool_names_a_setup` in
+  `crates/sluice/tests/exec.rs`)
