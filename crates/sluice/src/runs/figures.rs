@@ -353,3 +353,53 @@ fn cpu_ms(pid: u32) -> Option<u64> {
 fn cpu_ms(_pid: u32) -> Option<u64> {
     None
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A child started with `MOON_TARGET` reads as naming its check where
+    /// the host shows sluice its processes' environments, and as hidden
+    /// where it does not; a child started with none reads as naming no
+    /// check on the one host and hidden on the other. Neither is judged by
+    /// the host's system, only by what the read gives.
+    #[test]
+    fn a_childs_environment_is_judged_by_its_read() {
+        let start = |target: Option<&str>| {
+            let mut command = std::process::Command::new("/bin/sleep");
+            command.arg("30").env_clear().env("PATH", "/usr/bin:/bin");
+            if let Some(target) = target {
+                command.env("MOON_TARGET", target);
+            }
+            command.spawn().unwrap()
+        };
+        let read = |child: &std::process::Child| {
+            let seen = sample(child.id(), Some("MOON_TARGET"));
+            let [one] = seen.as_slice() else {
+                panic!("{seen:?}")
+            };
+            assert_eq!(one.pid, child.id());
+            one.read.clone()
+        };
+        let mut named = start(Some("a:build"));
+        let mut unnamed = start(None);
+        let reads = (read(&named), read(&unnamed));
+        for child in [&mut named, &mut unnamed] {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        assert!(
+            matches!(
+                &reads,
+                (Read::Check(c), Read::NoCheck) if c == "a:build"
+            ) || reads == (Read::Hidden, Read::Hidden),
+            "{reads:?}"
+        );
+        // A read that comes back empty is the host hiding it while the
+        // process is there, and its end once it is gone.
+        assert_eq!(judge(&[], "MOON_TARGET", || true), Read::Hidden);
+        assert_eq!(judge(&[], "MOON_TARGET", || false), Read::Ended);
+        // Once it has ended and been waited for, it is not there.
+        assert!(!alive(named.id()));
+    }
+}
