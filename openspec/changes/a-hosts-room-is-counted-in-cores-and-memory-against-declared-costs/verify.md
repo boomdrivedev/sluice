@@ -1,67 +1,70 @@
 # Verify: a-hosts-room-is-counted-in-cores-and-memory-against-declared-costs
 
-Verified on 2026-12-16 at `735ee3af6`, the head of
+Verified on 2026-12-16 at `0b5742162`, the head of
 `change/a-hosts-room-is-counted-in-cores-and-memory-against-declared-costs`,
-cut from `bolt/sluice-runs-a-pool-by-its-own-action` (merge base
-`e375c5837`, 49 commits; the bolt is now at `16a150e09`). The worktree
-was clean.
+cut from `bolt/sluice-runs-a-pool-by-its-own-action` and merged with the
+bolt at its tip, `16a150e09` (`f8daac581`), 54 commits past it. The
+worktree was clean.
 
 ## The gate's checks
 
 `sluice exec bolt/sluice-runs-a-pool-by-its-own-action` (sluice 0.133.0),
 run once with no command, on the worktree as it stood: the bolt's gate,
-`#check-static`, for what the head touched since `e375c58`. 6 tasks ran
-and passed (`nix:typecheck`, `root:lint`, `core:count`, `root:format`,
-`root:fence`, `cli:count` with its 31 tests, one of them leaky:
-`host_process::tasks::tests::a_reads_reading_is_a_look_and_runs_no_round`).
-Exit 0. sluice recorded the 6 results under their keys for `735ee3a`.
+`#check-static`, for what the worktree changed since `16a150e`. 6 tasks
+passed, one of them replayed: `nix:typecheck`, `root:format` (620 files,
+0 changed), `root:fence`, `root:lint` (`cargo clippy` over the workspace,
+the `sluice` library and its tests among it), `core:count` (12 tests) and
+`cli:count` (31 tests, one of them leaky:
+`profiles::fetches::tests::a_refused_sign_in_or_rate_holds_every_repository_on_its_host`).
+Exit 0. sluice recorded 5 results under their keys for `0b57421`.
 
 ## OpenSpec (2.1.0)
 
 - `openspec instructions apply --change a-hosts-room-is-counted-in-cores-and-memory-against-declared-costs --json`:
-  65 of 65 tasks complete, state `all_done`.
+  66 of 66 tasks complete, state `all_done`.
 - `openspec validate a-hosts-room-is-counted-in-cores-and-memory-against-declared-costs --strict`:
   "Change 'a-hosts-room-is-counted-in-cores-and-memory-against-declared-costs' is valid".
-- Task 4.6's own check, in a scratch copy of the `openspec` folder:
-  `openspec archive … --yes` applied the change (+18, ~11, −1, →1), and
+- Task 4.6's own check, in a scratch copy of the `openspec` folder at
+  `0b5742162`: `openspec archive … --yes` applied the change (check-costs
+  created; +18, ~11, −1, →1), and
   `openspec validate <spec> --type spec --strict` passed for run-bound,
   check-costs, run-claims, exec-checks and standing-executor. No
   requirement of the archived run-bound says every run is given the
   cores divided by the bound; its one mention gives that even share to a
-  run whose checks declare no cost.
-- Tasks 3.15 and 7.5's own check, `vale` on
-  `site/src/content/docs/reference/commands.md`,
-  `site/src/content/docs/guides/parallel-and-batch.md`,
-  `site/src/content/docs/reference/configuration.md` and
-  `site/src/content/docs/guides/executors-and-systems.md`: 0 errors,
-  0 warnings, 62 suggestions.
+  run whose checks declare no cost. The bolt's own archived change
+  touches none of these five specs.
+- Task 4.7's own check is the gate's `root:lint` above, clear.
 - Tasks 9.1 and 9.2: the change's own decisions wait in Boom as proposed
-  versions (`boom accept --waiting`), as the earlier read found.
+  versions (`boom accept --waiting`).
 
 ## Outcome
 
 **Archived.** The gate passes, OpenSpec's checks pass, and the work
 meets each requirement and scenario of the change's specs.
 
-The two shortfalls the last read found are met at the head:
-
-1. The site gives the host's room in cores and memory against costs
-   (`8d5b67033`): `sluice exec` and `sluice preview` count their cost
-   against the host's allocation and wait while the host is full; an
-   agent's or a preview's cost larger than the allocation less the
-   reserve counts as all of that (commands, parallel-and-batch,
-   configuration); the `host:` line, the overview's `room` with `cores`
-   and `memory`, its `hosts[]` with `allocation` and `holds`, and the
-   counts line's slots (`Room::held_by_checks`) are said as the code
-   gives them; executors-and-systems gives each host's line as
-   `crates/sluice/src/overview.rs` prints it.
-2. The run-bound delta modifies "What sluice may use is what the host
-   gives it" and "The keeper states the cores sluice may use where the
-   host gives no limit" (`735ee3af6`), so the even share goes to a run
-   whose checks declare no cost.
+The bolt's `Entering` (`crates/sluice/src/job.rs`), the `Tests` a pool's
+run job wraps around the check seam to enter the pool's setup, fits the
+change's seam: its `hold` passes the run's declared part on to the seam
+it wraps, and its `host_room` is that seam's. A pool's run entering its
+setup therefore holds the cost of its checks, as a run on a host does.
+Nine files both the change and the bolt touched were read after the
+merge: the change's `[costs]`, `[runs] memory`, `sluice costs`, the
+figures on a check's row, the host-is-full wait and a pool's usual start
+stand in the site's configuration, commands and pools pages and in the
+`setting-up-sluice` skill.
 
 ## Notes: not shortfalls
 
+- `Entering` takes `Tests::tasks_of`'s default, each check its own one
+  task, in place of its inner seam's answer. Only `sluice costs` asks
+  `tasks_of` (`crates/sluice/src/costs.rs`), never through `sluice job
+  run`, and the core works out a run's declared part from the policy
+  alone, so no cost a pool's run holds differs.
+- `Unwritten`, the state a pool's run job reads through and writes
+  nowhere, passes `keep_pool_waits` on to the state it wraps. Only the
+  lead's round keeps pool waits (`launch_on_pools`,
+  `crates/sluice-core/src/step.rs`), and `sluice job run` starts its run
+  by `start_claimed` or `start_head`, never a round, so nothing is kept.
 - `site/src/content/docs/reference/commands.md`'s `room` row says "A
   host process older than costs gives neither" of `cores` and `memory`.
   The overview builds `room` from this command's own read of the host's
@@ -112,9 +115,9 @@ The two shortfalls the last read found are met at the head:
 
 ## Requirement by requirement
 
-The tables below come from a read of the code and tests at `735ee3af6`;
-no code changed after `2300b0bac`, and no test suite was run beyond the
-gate's checks above.
+The tables below come from a read of the code and tests at `0b5742162`.
+No test suite was run beyond the gate's checks above.
+
 
 ### run-bound
 
@@ -147,7 +150,7 @@ gate's checks above.
 | Scenario: A Mac keeps six cores for its agents | Met | `the_cores_sluice_may_use`: processors 12, bound 3, jobs 4; `a_run_is_given_the_cores_of_its_cost` gives the even share as `SLUICE_JOBS`, `moon_runs_its_targets_on_the_runs_share_of_the_cores` as `--concurrency` |
 | Scenario: Stated cores and no bound | Met | `the_cores_sluice_may_use`: bound 2, jobs 4 |
 | Removed: Each run is given the cores sluice may use divided by the bound | Met | a run is given its part's cost (`crates/sluice/src/profiles/checks.rs`); `Instance::jobs()` is the even share, used only for equipping, the affected reading and a release (design 2) |
-| Each run is given the cores of its cost | Met | `a_run_is_given_the_cores_of_its_cost` (`SLUICE_JOBS`), `moon_runs_its_targets_on_the_runs_share_of_the_cores` |
+| Each run is given the cores of its cost | Met | `a_run_is_given_the_cores_of_its_cost` (`SLUICE_JOBS`), `moon_runs_its_targets_on_the_runs_share_of_the_cores`; a pool's run entering its setup holds its declared part through `Entering::hold` (`crates/sluice/src/job.rs`) |
 | Scenario: Six cores each (S60) | Met | `even_share(18, 3) == 6`; the S60 instance test |
 | Scenario: A release build | Met | `SLUICE_JOBS=8` in `a_run_is_given_the_cores_of_its_cost` |
 | Scenario: A max above the cores | Met | `even_share(16, 32) == 1` |
