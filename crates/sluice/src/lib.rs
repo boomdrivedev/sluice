@@ -3112,7 +3112,6 @@ fn dispatch(
             command: ForgeCommand::Check { branch, json },
         } => profiles::forge_check(
             &caller::folder()?,
-            host.version(),
             branch.as_deref(),
             json,
             out,

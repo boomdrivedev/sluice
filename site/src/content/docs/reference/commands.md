@@ -1380,13 +1380,8 @@ failed  main holds no .github/workflows/sluice.yml: sluice init actions writes i
 ok      the app may run acme/widgets's workflows
 ```
 
-The pool's workflow downloads the release of the sluice that wrote it,
-so only a sluice installed from a release reads it. A sluice whose
-package names no version fails that line, and reads the rest:
-
-```console
-failed  [pools.forge]'s workflow is read only by a sluice installed from a release: this sluice's package names no version (revision 8d41b7c0e5a2f3d9b6c1e4a7f0d3b8c2e5f1a9d4)
-```
+The pool's workflow names sluice's action and no release of sluice's,
+so a sluice of any version reads it.
 
 ## A landing the forge refused
 
