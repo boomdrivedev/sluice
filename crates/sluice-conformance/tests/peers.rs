@@ -1387,6 +1387,52 @@ fn a_run_kept_to_pools_goes_to_its_pool_at_once() {
     assert!(!claims(&h).contains(&"box".to_string()), "{:?}", claims(&h));
 }
 
+/// satisfies: `a-pool-gets-a-run-only-when-no-live-host-has-room@1ae7e9f4251b`,
+/// run-claims' "A pool the run's checks may not use": the policy lists
+/// `[pools.forge]` before `[pools.github]`, each with a runner for each
+/// system, and `[place]` keeps `#gate` to `github`. The lead starts each
+/// run on `github`, and no job on `forge`.
+#[test]
+fn a_run_goes_only_to_a_pool_its_checks_may_use() {
+    let h = with_pool_and(
+        "\n[pools.github]\ngithub = { workflow = \".github/workflows/sluice.yml\" }\n\
+         signer = \"forge\"\nrunners = { linux-x64 = \"ubuntu-24.04\", macos-arm64 = \"macos-15\" }\n\
+         \n[place]\n\"#gate\" = [\"github\"]\n",
+    );
+    h.w().hold_runs(true);
+    h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+    h.submit("unit/a");
+    keeper(&h).step(BRANCH).unwrap();
+    let launched: Vec<(String, Option<String>)> = h
+        .w()
+        .launches()
+        .iter()
+        .map(|l| (l.pool.clone(), l.system.clone()))
+        .collect();
+    assert_eq!(
+        launched,
+        [
+            ("github".to_string(), Some("linux-x64".to_string())),
+            ("github".to_string(), Some("macos-arm64".to_string())),
+        ]
+    );
+
+    // With no [place], the first pool the policy lists takes them.
+    let h = with_pool_and(
+        "\n[pools.github]\ngithub = { workflow = \".github/workflows/sluice.yml\" }\n\
+         signer = \"forge\"\nrunners = { linux-x64 = \"ubuntu-24.04\", macos-arm64 = \"macos-15\" }\n",
+    );
+    h.w().hold_runs(true);
+    h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+    h.submit("unit/a");
+    keeper(&h).step(BRANCH).unwrap();
+    assert!(
+        h.w().launches().iter().all(|l| l.pool == "forge"),
+        "{:?}",
+        h.w().launches()
+    );
+}
+
 fn signer<'a>(h: &'a Harness, name: &str, signer: &str) -> Sluice<'a> {
     h.w().be_host(name);
     h.w().signs_as(signer);
