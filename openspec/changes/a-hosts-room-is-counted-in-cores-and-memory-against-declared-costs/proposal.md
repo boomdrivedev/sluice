@@ -38,7 +38,10 @@ check's declared cost against it, and a wait before a pool.
   `waiting: the host is full` in place of `waiting: the host is at its
   bound`.
 - sluice records each check's CPU time and peak memory beside its wall
-  time and outcome, on hosts and in a pool's signed result, and a new
+  time and outcome, on hosts and in a pool's signed result; on a host
+  that hides its processes' environments, as macOS does, a run under
+  moon keeps the run's figures and each check the reason it has none. A
+  new
   `sluice costs <branch>` shows each of the branch's checks' declared
   cost beside what its last runs measured. Measurements decide nothing.
 - A host's sign of life carries its allocation, the cores and memory its

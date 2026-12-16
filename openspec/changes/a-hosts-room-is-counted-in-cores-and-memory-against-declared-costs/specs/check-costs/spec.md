@@ -96,7 +96,8 @@ outcome, the check's CPU time, that of its processes and of the children
 they waited for, and its peak memory, the most resident memory its
 processes held at once, each read about once a second while it runs. A
 replay SHALL keep neither. `sluice status <n> --json` SHALL give them on
-each check's row as `cpu_ms` and `peak_memory`, in bytes.
+each check's row as `cpu_ms` and `peak_memory`, in bytes, and where a
+check's figures are absent for a reason, that reason as `unmeasured`.
 
 #### Scenario: A build's figures
 
@@ -114,50 +115,68 @@ each check's row as `cpu_ms` and `peak_memory`, in bytes.
 
 ### Requirement: A check's figures are its own processes'
 
-Under the moon runner, a process SHALL count toward the task whose
-working folder and command it has, as moon gives the task before the
-run, or toward that of its nearest ancestor that has one; a process with
-no such ancestor, moon's own among them, SHALL count toward none. Under
-the command runner every process of the run SHALL count toward its one
-check.
+Under the moon runner, on a host that lets sluice read its processes'
+environments, a process SHALL count toward the check that `MOON_TARGET`
+names in its environment, or in that of its nearest ancestor that names
+one, and moon's own processes toward none. Under the command runner
+every process of the run SHALL count toward its one check, on every
+host.
 
 #### Scenario: Two tasks at once
 
-- **WHEN** moon runs `a:build` and `b:test` of one run at once
+- **WHEN** moon runs `a:build` and `b:test` of one run at once, on a host
+  that lets sluice read its processes' environments
 - **THEN** `a:build`'s CPU time and peak memory count only the processes
   run for `a:build`, and `b:test`'s only those run for `b:test`
 
-#### Scenario: One command in two folders
+#### Scenario: A command on any host
 
-- **WHEN** moon runs `a:format` and `b:format` of one run at once, each
-  `cargo fmt --check` in its own project's folder
-- **THEN** each counts only the processes started in its own folder
+- **WHEN** a session runs `sluice exec main -- cargo build` under the
+  command runner on a host that hides its processes' environments
+- **THEN** its one check keeps the CPU time and peak memory of every
+  process of the run
 
-#### Scenario: Two tasks with one folder and one command
+### Requirement: A host that hides its processes' environments measures no check under moon
 
-- **WHEN** a run holds two tasks that moon runs with the same command in
-  the same folder
-- **THEN** their processes count toward neither, and neither task's
-  result keeps a CPU time or a peak memory
+Where sluice's read of the environment of a live process of a run under
+the moon runner comes back empty or refused, the host hides its
+processes' environments. The run's result SHALL then keep the run's CPU
+time and peak memory, every process of it counted, and each check's
+figures SHALL be absent, with the reason that this host hides other
+processes' environments: never zero, never a share of the run's, never
+guessed. sluice SHALL judge a host by its read, never by its system's
+name.
 
-### Requirement: A check's processes are told the same way on every host
+#### Scenario: A macOS host
 
-sluice SHALL tell a task's processes apart by their working folders and
-commands on every host, and SHALL read no process's environment to do
-so.
+- **WHEN** a run of `main` under the moon runner runs `cli:build` and
+  `root:licenses` on a host whose read of each process's environment
+  comes back empty
+- **THEN** the run's result keeps the run's CPU time and peak memory,
+  and `sluice status <n> --json` gives neither check's row a `cpu_ms` or
+  a `peak_memory`, and each an `unmeasured` of "this host hides other
+  processes' environments"
 
-#### Scenario: A host that hides each process's environment
+#### Scenario: One refused read
 
-- **WHEN** a run of `main` on a macOS host runs `cli:build` and
-  `root:licenses` at once
-- **THEN** each check's result keeps its own CPU time and peak memory, as
-  it would on a Linux host
+- **WHEN** a run under the moon runner holds a process whose
+  environment's read is refused, on a host that reads every other
+  process's environment
+- **THEN** each check's figures are absent with that reason, and the
+  run's result keeps the run's figures
+
+#### Scenario: A process that ends as it is read
+
+- **WHEN** a process of a run ends between being listed and having its
+  environment read
+- **THEN** the read decides nothing, and the checks keep their figures
 
 ### Requirement: A pool's result carries its figures under its signature
 
 A pool's job, and a host that records results under its own claim, SHALL
 carry each check's CPU time and peak memory in its signed result beside
-its wall time. No verifier or verdict SHALL read them.
+its wall time, or the reason they are absent. No verifier or verdict
+SHALL read them.
 
 #### Scenario: A pool's build
 
@@ -166,6 +185,13 @@ its wall time. No verifier or verdict SHALL read them.
 - **THEN** the lead records the check's `cpu_ms` and `peak_memory` with
   its result, and the verdict reads its outcome alone
 
+#### Scenario: A pool that hides its processes' environments
+
+- **WHEN** a pool's job runs `cli:dist-aarch64-darwin` on a host that
+  hides its processes' environments, and its sign job signs the result
+- **THEN** the lead records the check's `unmeasured` reason with its
+  result, and no `cpu_ms` or `peak_memory`
+
 ### Requirement: sluice costs shows each declared cost beside what it measured
 
 `sluice costs <branch>` SHALL show, for each check the branch's gate
@@ -173,7 +199,8 @@ requires, the cost it takes and the key that gives it, or the even share
 on this host where none does, and for each of its tasks what its last
 twenty results on this host measured: cores, its CPU time divided by its
 wall time, as their median; peak memory, the largest; wall time, the
-median; and how many results. `--json` SHALL give the same document.
+median; and how many results, or, where those results carry no figures,
+the reason they give. `--json` SHALL give the same document.
 
 #### Scenario: A release build measured
 
@@ -196,6 +223,13 @@ median; and how many results. `--json` SHALL give the same document.
 - **WHEN** a check of `main`'s gate has no result on this host
 - **THEN** `sluice costs main` shows its cost and says it has no result
   measured here
+
+#### Scenario: A host that hides its processes' environments
+
+- **WHEN** each result this host holds of `cli:build` has no figures,
+  for the reason that this host hides other processes' environments
+- **THEN** `sluice costs main` shows `cli:build`'s cost and gives that
+  reason in place of what it measured
 
 ### Requirement: Measurements decide nothing
 
