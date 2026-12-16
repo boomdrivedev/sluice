@@ -26,4 +26,5 @@
 
 ## 5. herdr
 
-- [ ] 5.1 herdr's `held_of` words a room whose memory held is none as `held_of` does, so the popup's host line says it (design 3); verify with `sluice exec bolt/sluice-runs-a-pool-by-its-own-action -- moon run plugin-herdr:test-sh`, with `tests/run.sh` holding herdr-status' scenario "Memory not declared"
+- [x] 5.1 herdr's `held_of` words a room whose memory held is none as `held_of` does, so the popup's host line says it (design 3); verify with `sluice exec bolt/sluice-runs-a-pool-by-its-own-action -- moon run plugin-herdr:test-sh`, with `tests/run.sh` holding herdr-status' scenario "Memory not declared"
+- [x] 5.2 `site/src/content/docs/guides/herdr.md` and `plugins/herdr/README.md` give the host line's words for memory not declared; verify with `vale site/src/content/docs/guides/herdr.md`, clear of every warning

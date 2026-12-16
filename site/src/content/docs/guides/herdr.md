@@ -160,7 +160,9 @@ is the one `sluice status` prints. It gives the cores and memory the
 host's runs hold of its allocation, then how many runs are the queue's
 combinations and how many agents' checks, those of other repositories on
 the host included. Then it says what waits for room, as in `waiting: 1
-combination`. It counts no runs against `[runs] max`.
+combination`. It counts no runs against `[runs] max`. Where the runs
+hold no memory, since no check of them declares any, it reads `host: 2 of
+12 cores held, memory not declared`, never that the memory is free.
 
 Agents' checks can hold back a queue: the host has no room left for a
 run of the even share, the checks hold some of the allocation, and a

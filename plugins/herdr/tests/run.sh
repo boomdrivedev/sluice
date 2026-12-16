@@ -2236,6 +2236,12 @@ out=$(host_of '.room.queue = 0 | .room.sessions = 0 | .room.waiting = {queue: 1,
 [ "$out" = 'host: 9 of 12 cores and 12G of 48G held · waiting: 1 combination' ] || fail "a wait alone reads: $out"
 out=$(host_of 'del(.room.cores)')
 [ -z "$out" ] || fail "a room with no cores gives a host line: $out"
+# Memory not declared: checks that declare no memory hold none, and the
+# line never says the allocation's memory is free.
+out=$(host_of '.room.queue = 0 | .room.sessions = 2
+  | .room.cores.queue = 0 | .room.cores.sessions = 2 | .room.memory.queue = 0 | .room.memory.sessions = 0')
+[ "$out" = 'host: 2 of 12 cores held, memory not declared · 2 agents' ] ||
+  fail "a room holding no memory reads: $out"
 pass
 
 fresh 'status: a finished check says what it is worth'

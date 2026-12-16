@@ -232,9 +232,16 @@ def size: . as $b
   | first(([1073741824, "G"], [1048576, "M"], [1024, "K"]) | select($b >= .[0])
       | "\(($b / .[0] * 10 | round) / 10)\(.[1])") // "\($b)B";
 
-# `9 of 12 cores and 12G of 48G held`: what $holds holds of $allocation.
+# `9 of 12 cores and 12G of 48G held`: what $holds holds of $allocation;
+# or `9 of 12 cores held, memory not declared` where it holds no memory, as
+# `sluice status` words it. A run holds memory only where a check of it
+# declares some, so the memory is never said to be free.
 def held_of($holds; $allocation):
-  "\($holds.cores) of \($allocation.cores) cores and \($holds.memory | size) of \($allocation.memory | size) held";
+  if ($holds.memory // 0) == 0 then
+    "\($holds.cores) of \($allocation.cores) cores held, memory not declared"
+  else
+    "\($holds.cores) of \($allocation.cores) cores and \($holds.memory | size) of \($allocation.memory | size) held"
+  end;
 
 # The host line as `sluice status` gives it, from the document's room:
 # `host: 9 of 12 cores and 12G of 48G held · 3 queue · 1 agent · waiting: 1
