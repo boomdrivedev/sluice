@@ -3224,6 +3224,36 @@ mod tests {
         }
     }
 
+    /// check-costs' "A command on any host": the command runner's one check
+    /// keeps the CPU time and peak memory of every process of its run, as
+    /// the supervisor measured them with no read of an environment, on a
+    /// host that hides its processes' environments as on any other.
+    #[test]
+    fn a_commands_one_check_keeps_the_runs_figures() {
+        let m = meta(&["cargo build"], &[]);
+        let e = Ended {
+            measured: crate::runs::Measured {
+                figures: Some(crate::runs::Figures {
+                    cpu_ms: 45_000,
+                    peak_memory: 3 << 30,
+                }),
+                ..Default::default()
+            },
+            ..ended(Some(0), false, None)
+        };
+        let (results, not_run) = command_result(&m, &e);
+        assert!(not_run.is_empty());
+        assert_eq!(results.len(), 1, "{results:?}");
+        assert_eq!(
+            results[0].figures,
+            sluice_seams::CheckFigures {
+                cpu_ms: Some(45_000),
+                peak_memory: Some(3 << 30),
+                ..Default::default()
+            }
+        );
+    }
+
     /// A check whose program could not be started did not judge it: it is
     /// timed by nothing, and named as not run with why it could not start,
     /// so no fail is recorded under its key.
@@ -5716,6 +5746,104 @@ mod tests {
             assert_eq!(
                 request.env.get("SLUICE_JOBS").map(String::as_str),
                 Some("8")
+            );
+        })
+    }
+
+    /// A cost of `cores` and `gib` GiB, declared.
+    fn costing(cores: usize, gib: u64) -> sluice_seams::DeclaredCost {
+        sluice_seams::DeclaredCost {
+            cores,
+            memory: gib << 30,
+            undeclared: false,
+        }
+    }
+
+    /// `part` started on a moon run of the place `name` under `host`, and
+    /// the `SLUICE_JOBS` and the `--concurrency` that run is given.
+    fn moon_cores(
+        checks: &Checks,
+        fake: &crate::runs::fake::Host,
+        host: &Host,
+        name: &str,
+        part: Part,
+    ) -> (String, String) {
+        fake.running(moon_answers(Default::default()));
+        let run = checks.start(&moon_run(host, name), part).unwrap();
+        let request = checks.runs().request(&run.0).unwrap();
+        let concurrency = request
+            .argv
+            .windows(2)
+            .find(|w| w[0] == "--concurrency")
+            .map(|w| w[1].clone())
+            .unwrap_or_else(|| panic!("no --concurrency in {:?}", request.argv));
+        (request.env["SLUICE_JOBS"].clone(), concurrency)
+    }
+
+    /// run-bound's "A release build": a run whose largest declared cost is
+    /// eight cores is given eight cores, from the part the host's room
+    /// holds for it to the run moon starts: `SLUICE_JOBS=8` and
+    /// `--concurrency 8`.
+    #[test]
+    fn a_release_build_runs_moon_on_eight_cores() {
+        crate::in_kit(|kit, _| {
+            let host = Host::new(kit.state(), "release-eight");
+            let fake = crate::runs::fake::Host::new();
+            let checks = faked(&host, Vec::new(), fake.clone());
+            let part = checks
+                .hold(RunKind::Queue, "main", &costing(8, 0))
+                .unwrap()
+                .expect("a part of the room");
+            assert_eq!(part.cost().cores, 8);
+            assert_eq!(
+                moon_cores(&checks, &fake, &host, "p1", part),
+                ("8".into(), "8".into())
+            );
+        })
+    }
+
+    /// run-bound's "A release build on a small host": on an allocation of
+    /// eight cores and 16 GiB, a run costing twelve cores and 12 GiB waits
+    /// while another run holds a core, then counts as eight cores and 12
+    /// GiB, starts, and is given eight cores: `SLUICE_JOBS=8` and moon's
+    /// `--concurrency 8`.
+    #[test]
+    fn a_release_build_on_a_small_host_takes_the_whole_allocation() {
+        crate::in_kit(|kit, _| {
+            let host = Host::new(kit.state(), "release-small");
+            let fake = crate::runs::fake::Host::new();
+            let checks = faked(&host, Vec::new(), fake.clone());
+            assert_eq!(
+                (checks.instance().processors, checks.instance().memory),
+                (8, 16 << 30)
+            );
+            let release = costing(12, 12);
+            let other = checks
+                .hold(RunKind::Queue, "main", &costing(1, 0))
+                .unwrap()
+                .expect("a part of the room");
+            assert!(
+                checks
+                    .hold(RunKind::Queue, "main", &release)
+                    .unwrap()
+                    .is_none(),
+                "the release build waits while another run holds a core"
+            );
+            drop(other);
+            let part = checks
+                .hold(RunKind::Queue, "main", &release)
+                .unwrap()
+                .expect("the release build starts once no run holds a core");
+            assert_eq!(
+                part.cost(),
+                sluice_seams::Cost {
+                    cores: 8,
+                    memory: 12 << 30
+                }
+            );
+            assert_eq!(
+                moon_cores(&checks, &fake, &host, "p1", part),
+                ("8".into(), "8".into())
             );
         })
     }

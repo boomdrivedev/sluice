@@ -4232,6 +4232,70 @@ fn exec_waits_for_room() {
     assert_eq!(f.world.started().len(), 1);
 }
 
+/// exec-checks' "An agent waits on another repository's queue": on an
+/// allocation of two even shares (`max = 2`), none reserved and no cost
+/// declared, while two other repositories each have one combination's run
+/// running, `sluice exec` says `waiting: the host is full` and starts once
+/// one of them ends.
+#[test]
+fn exec_waits_on_another_repositorys_queue() {
+    let f = setup();
+    f.world.host_allocation(8, 16 << 30, 2);
+    f.world.other_runs(2);
+    work(
+        &f,
+        "unit/a",
+        "agent-a",
+        &[("plugin/lib/plan.py", Some("p2"))],
+    );
+    let world = f.world.clone();
+    let pause = Then(Cell::new(0), move |n| {
+        if n == 1 {
+            assert!(world.started().is_empty(), "started into a full host");
+            world.other_runs(1);
+        }
+        true
+    });
+    let (code, out) = exec_with(&f, 0, &pause, &[BRANCH, "--worktree", "unit/a"]);
+    assert_eq!(code, LANDED, "{out}");
+    assert!(out.contains("waiting: the host is full\n"), "{out}");
+    assert_eq!(f.world.started().len(), 1, "{out}");
+}
+
+/// exec-checks' "Another repository's submission": while another
+/// repository on the host has one combination's run running, the
+/// overview's `room.queue` counts it, and no branch of this repository
+/// shows it under test.
+#[test]
+fn overview_counts_another_repositorys_combination_in_the_room_alone() {
+    let f = setup();
+    f.world.host_allocation(12, 48 << 30, 3);
+    f.world.other_runs(1);
+    // This repository's own submission, queued and in no run.
+    work(&f, "unit/a", "a", &[("plugin/a", Some("a"))]);
+    let (code, out) = sluice(&f, &["submit", BRANCH, "--worktree", "unit/a", "--no-wait"]);
+    assert_eq!(code, 0, "{out}");
+    let (code, out) = sluice(&f, &["overview", "--json"]);
+    assert_eq!(code, 0, "{out}");
+    let doc = json(&out);
+    assert_eq!(doc["room"]["queue"], 1, "{doc}");
+    assert_eq!(doc["room"]["cores"]["queue"], 4, "{doc}");
+    let branches = doc["branches"].as_array().unwrap();
+    assert_eq!(branches.len(), 1, "{doc}");
+    for b in branches {
+        assert!(
+            b["candidates"].as_array().is_none_or(|c| c.is_empty()),
+            "{b}"
+        );
+        assert!(
+            b["submissions"]
+                .as_array()
+                .is_none_or(|s| s.iter().all(|s| s["state"] != "testing")),
+            "{b}"
+        );
+    }
+}
+
 /// An agent's check waiting while a combination's run waits too says
 /// `a combination's run starts first` once the host has a free run, which
 /// the combination's run takes; the agent's check starts in the next run
@@ -5141,6 +5205,50 @@ fn costs_shows_each_declared_cost_beside_what_it_measured() {
     );
 }
 
+/// check-costs' "sluice costs shows each declared cost beside what it
+/// measured" gives the cost a check takes on this host: on an allocation of
+/// six cores and 8 GiB with `max = 3`, a check `plugin:*` declares at eight
+/// cores and 12 GiB takes the whole allocation, as a submission's run of it
+/// is counted, and says what its key declares; on twelve cores and 48 GiB
+/// it takes what it declares and gives no `declared`.
+#[test]
+fn costs_shows_a_cost_cut_to_this_hosts_allocation() {
+    let f = costed();
+    let (code, out) = sluice(&f, &["costs", BRANCH, "--json"]);
+    assert_eq!(code, 0, "{out}");
+    let doc = json(&out);
+    let row = cost_row(&doc, "plugin:test");
+    assert!(row.get("declared").is_none(), "{row}");
+    f.world.host_allocation(6, 8 << 30, 3);
+    let (code, out) = sluice(&f, &["costs", BRANCH]);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.contains(
+            "plugin:test: costs 6 cores and 8 GiB by plugin:*, which declares \
+             8 cores and 12 GiB, more than this host's allocation\n"
+        ),
+        "{out}"
+    );
+    assert!(
+        out.contains("tests:t-batch-cards: takes the even share, 2 cores\n"),
+        "{out}"
+    );
+    let (code, out) = sluice(&f, &["costs", BRANCH, "--json"]);
+    assert_eq!(code, 0, "{out}");
+    let doc = json(&out);
+    let row = cost_row(&doc, "plugin:test");
+    assert_eq!(
+        (&row["cost"], &row["declared"]),
+        (
+            &serde_json::json!({"cores": 6, "memory": 8_u64 << 30}),
+            &serde_json::json!({"cores": 8, "memory": 12_u64 << 30})
+        ),
+        "{row}"
+    );
+    assert_eq!(row["keys"], serde_json::json!(["plugin:*"]), "{row}");
+    assert_eq!(doc["share"], 2, "{doc}");
+}
+
 /// check-costs' "A check with no cost" and "Never measured": a check no
 /// key of `[costs]` names takes no declared cost and this host's even share
 /// of four cores, and a check with no result on this host shows its cost
@@ -5274,6 +5382,96 @@ fn overview_room_gives_the_hosts_cores_and_memory() {
     assert!(
         line.ends_with(" · 9 of 12 cores and 12G of 48G held"),
         "{line}"
+    );
+}
+
+/// exec-checks' "Room": on an allocation of twelve cores and 48 GiB with
+/// `max = 3` and none reserved, no cost declared, two combinations of the
+/// branch under test and one agent's checks running, the overview's `room`
+/// is `{bound: 3, queue: 2, sessions: 1, reserve: 0}`, beside the four
+/// cores of the even share each run holds and no memory.
+#[test]
+fn overview_room_counts_two_combinations_and_an_agents_checks() {
+    let f = setup();
+    f.world.host_allocation(12, 48 << 30, 3);
+    f.world.hold_runs(true);
+    for w in ["a", "b"] {
+        let worktree = format!("unit/{w}");
+        work(&f, &worktree, w, &[(&format!("plugin/{w}"), Some(w))]);
+        let (code, out) = sluice(
+            &f,
+            &["submit", BRANCH, "--worktree", &worktree, "--no-wait"],
+        );
+        assert_eq!(code, 0, "{out}");
+    }
+    sluice(&f, &["step", BRANCH]);
+    assert_eq!(f.world.live_runs(), 2, "two combinations under test");
+    f.world.session_run("unit/agent", true);
+    let (code, out) = sluice(&f, &["overview", "--json"]);
+    assert_eq!(code, 0, "{out}");
+    let room = &json(&out)["room"];
+    let counts: serde_json::Map<String, serde_json::Value> =
+        ["bound", "queue", "sessions", "reserve"]
+            .into_iter()
+            .map(|k| (k.to_string(), room[k].clone()))
+            .collect();
+    assert_eq!(
+        serde_json::Value::Object(counts),
+        serde_json::json!({"bound": 3, "queue": 2, "sessions": 1, "reserve": 0}),
+        "{room}"
+    );
+    assert_eq!(
+        room["cores"],
+        serde_json::json!({"allocation": 12, "queue": 8, "sessions": 4, "reserve": 0, "share": 4}),
+        "{room}"
+    );
+    assert_eq!(
+        room["memory"],
+        serde_json::json!({"allocation": 48_u64 << 30, "queue": 0, "sessions": 0}),
+        "{room}"
+    );
+}
+
+/// standing-executor's "A host's cores and memory": where the box's last
+/// sign of life, in the shape its round writes, gives an allocation of twelve
+/// cores and 48 GiB and one run holding eight cores and 12 GiB, `sluice
+/// overview` shows the box with one run held and 8 of 12 cores and 12G of
+/// 48G held, and `--json` gives its `allocation` and `holds`.
+#[test]
+fn overview_shows_a_hosts_cores_and_memory_held() {
+    let f = setup();
+    let beat = serde_json::json!({
+        "host": "box",
+        "signer": "box",
+        "system": "x86_64-linux",
+        "systems": ["x86_64-linux"],
+        "held": 1,
+        "bound": 3,
+        "allocation": {"cores": 12, "memory": 48_u64 << 30},
+        "holds": {"cores": 8, "memory": 12_u64 << 30},
+        "share": 4,
+        "at": "2026-12-16T12:00:00Z",
+    });
+    sluice_seams::State::beat(&f.state, "box", beat.to_string().as_bytes()).unwrap();
+    let (code, out) = sluice(&f, &["overview"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.lines().any(|l| l
+            == "host box  box  x86_64-linux  1 held · 8 of 12 cores and 12G of 48G held"),
+        "{out}"
+    );
+    let (code, out) = sluice(&f, &["overview", "--json"]);
+    assert_eq!(code, 0, "{out}");
+    let host = &json(&out)["hosts"][0];
+    assert_eq!(host["host"], "box", "{host}");
+    assert_eq!(host["held"], 1, "{host}");
+    assert_eq!(
+        (&host["allocation"], &host["holds"]),
+        (
+            &serde_json::json!({"cores": 12, "memory": 48_u64 << 30}),
+            &serde_json::json!({"cores": 8, "memory": 12_u64 << 30})
+        ),
+        "{host}"
     );
 }
 
