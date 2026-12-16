@@ -33,7 +33,7 @@ every task is done.
 - [x] 4.3 `start_head` takes the name of the pool the head runs in and holds only the required checks that may run there, its cost theirs, and the peers tests' head runs pass their pool; verify with `cargo test -p sluice-conformance --test peers a_heads_run_holds_only_the_checks_its_pool_may_run`, a new test of check-places' scenario "A host's check on a pull request"
 - [x] 4.4 `sluice job run --head` passes `start_head` the branch's pool on GitHub, as `pool_on_github` finds it for `sluice job setup`; verify with `cargo test -p sluice --test cli job_run_of_a_head_holds_only_the_checks_its_pool_may_run`, a new test
 - [x] 4.5 `site/src/content/docs/reference/commands.md`'s `sluice exec` gives the `left out:` line and `left_out`, and its `sluice job run` says a head's run holds only the checks its pool may run; verify with `vale site/src/content/docs/reference/commands.md`, clear of every warning
-- [ ] 4.6 The `using-sluice` skill's `references/exec.md` says `sluice exec` leaves out the checks the policy keeps to pools, and that the queue runs them there; verify with `cargo test -p sluice --test plugin_docs every_command_is_named_in_the_skills`
+- [x] 4.6 The `using-sluice` skill's `references/exec.md` says `sluice exec` leaves out the checks the policy keeps to pools, and that the queue runs them there; verify with `cargo test -p sluice --test plugin_docs every_command_is_named_in_the_skills`
 
 ## 5. The change's own decisions
 
