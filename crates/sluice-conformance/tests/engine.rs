@@ -260,6 +260,29 @@ fn a_lead_without_an_engine_leaves_the_run_to_a_live_host_or_the_pool() {
     assert!(claims(&h).iter().all(|c| c.starts_with("pool/")));
 }
 
+/// satisfies: `a-pool-gets-a-run-only-when-no-live-host-has-room`,
+/// `a-run-that-needs-an-engine-goes-only-to-a-host-with-one`: a live host
+/// with room that turned the run down for want of an engine has no room for
+/// it, so the lead gives the run to the pool.
+#[test]
+fn a_host_that_turned_the_run_down_leaves_it_to_the_pool() {
+    let h = with_pool();
+    h.w().hold_runs(true);
+    keeper(&h).step(BRANCH).unwrap();
+    on(&h, "b", Some("box")).step(BRANCH).unwrap();
+    h.w().engine_unmet(Some(NO_ENGINE));
+    h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+    h.submit("unit/a");
+    keeper(&h).step(BRANCH).unwrap();
+    assert!(h.w().launches().is_empty(), "b has room for it");
+    on(&h, "b", Some("box")).step(BRANCH).unwrap();
+    assert_eq!(declined(&h), [("b".to_string(), NO_ENGINE.to_string())]);
+    keeper(&h).step(BRANCH).unwrap();
+    assert_eq!(h.w().launches().len(), 1, "b turned it down");
+    assert_eq!(claims(&h).len(), 1);
+    assert!(claims(&h)[0].starts_with("pool/"), "{:?}", claims(&h));
+}
+
 /// satisfies: `a-run-that-needs-an-engine-goes-only-to-a-host-with-one`: a
 /// run that no host takes for want of an engine is not passed at its time
 /// limit, and nobody is blamed.

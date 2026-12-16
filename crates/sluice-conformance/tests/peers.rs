@@ -1024,6 +1024,48 @@ fn s41_a_box_with_room_comes_before_the_pool() {
     assert_eq!(h.w().launches().len(), 2);
 }
 
+/// The peers policy whose branch requires its checks on `linux-x64-big`,
+/// a second name for the system the hosts are, which a host takes only
+/// where its `[runs] systems` names it, and a forge pool with a runner of
+/// it.
+fn second_name_on_a_pool() -> Harness {
+    let p = policy(false, "fail", 4).replace(
+        "trust = [\"open\", \"sandbox\", \"container\"]\n",
+        "trust = [\"box\", \"forge\"]\nremote = \"origin\"\nsystems = [\"linux-x64-big\"]\n",
+    ) + "\n[signers.box]\nssh = \"box ssh-ed25519 AAAA\"\n\
+         \n[signers.forge]\ngithub = { workflow = \".github/workflows/sluice.yml\", ref = \"refs/heads/main\" }\n\
+         \n[pools.forge]\ngithub = { workflow = \".github/workflows/sluice.yml\" }\nsigner = \"forge\"\n\
+         runners = { linux-x64-big = \"ubuntu-24.04\" }\n\
+         \n[systems]\nlinux-x64 = { os = \"linux\", arch = \"x86_64\" }\n\
+         linux-x64-big = { os = \"linux\", arch = \"x86_64\" }\n";
+    let h = Harness::new(&p);
+    h.w().signs_as("box");
+    h
+}
+
+/// satisfies: `a-pool-gets-a-run-only-when-no-live-host-has-room`,
+/// `a-run-is-taken-only-by-its-system-and-a-listed-key`: a live host with
+/// room whose `[runs] systems` names the run's system, though it is not
+/// the system the host is, takes the run, and the pool is given nothing.
+#[test]
+fn a_host_whose_systems_name_the_runs_takes_it_before_the_pool() {
+    let h = second_name_on_a_pool();
+    h.w().hold_runs(true);
+    keeper(&h).step(BRANCH).unwrap();
+    with_systems(&h, "big", &["linux-x64", "linux-x64-big"])
+        .step(BRANCH)
+        .unwrap();
+    h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+    h.submit("unit/a");
+    keeper(&h).step(BRANCH).unwrap();
+    assert!(h.w().launches().is_empty(), "big has room for it");
+    with_systems(&h, "big", &["linux-x64", "linux-x64-big"])
+        .step(BRANCH)
+        .unwrap();
+    assert_eq!(claims(&h), ["big"]);
+    assert!(h.w().launches().is_empty());
+}
+
 /// satisfies: `a-pools-job-start-is-its-claim-and-a-lost-job-lapses`,
 /// `a-submission-reaches-its-outcome-with-its-submitters-host-off`,
 /// `a-claim-lapses-only-when-its-holder-shows-no-sign-of-life`: every host of
