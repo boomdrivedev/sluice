@@ -50,12 +50,18 @@ def normalized:
       | if (.recent_subjects | type) == "object" then .recent_subjects |= map_values(spaced) else . end
       | .candidates = [(.candidates // [])[] | objects | .submissions //= [] | .targets //= [] | .failed //= []
           | .tasks = [(.tasks // [])[] | objects | select((.target | type) == "string")]]
-      | .held_checkouts = [(.held_checkouts // [])[] | objects | select((.place | type) == "string") | .failed |= last_line]]
+      | .held_checkouts = [(.held_checkouts // [])[] | objects | select((.place | type) == "string") | .failed |= last_line]
+      | if (.held_by_checks | type) == "number" then . else del(.held_by_checks) end]
   | .sessions = [(.sessions // [])[] | objects | select((.worktree | type) == "string")
       | if (.run | type) == "object" then .run.tasks = [(.run.tasks // [])[] | objects | select((.target | type) == "string")] else del(.run) end
       | if (.last_result | type) == "object" then .last_result.tasks = [(.last_result.tasks // [])[] | objects | select((.target | type) == "string")] else del(.last_result) end
       | release_failed]
-  | if (.room | type) == "object" and (.room.bound | type) == "number" then . else del(.room) end
+  # A room is kept where it gives the cores and memory the host line counts,
+  # with what waits for room and whose turn is next; an older sluice's,
+  # which counts runs alone, is dropped, so no host line is shown for it.
+  | if (.room | type) == "object" and (.room.cores | type) == "object" and (.room.memory | type) == "object"
+    then .room.waiting |= (if type == "object" then . else {queue: 0, sessions: 0} end)
+    else del(.room) end
   | .previews = [(.previews // [])[] | if type == "object" then release_failed else . end]
   # Nothing a document says is shown with its control characters: a task or
   # path holding an escape would reach the terminal as one.
