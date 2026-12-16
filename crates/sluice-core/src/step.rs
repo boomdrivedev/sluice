@@ -2938,8 +2938,19 @@ impl Sluice<'_> {
                             let x = line.candidate_mut(&c.id).expect("polled candidate");
                             let xr = &mut x.runs[i];
                             xr.state = RunState::Running;
+                            // How long the pool took from its dispatch to
+                            // the start, kept for its usual start.
+                            let waited = xr
+                                .claim
+                                .as_ref()
+                                .and_then(|k| k.dispatched.as_deref())
+                                .and_then(|at| seconds_between(at, &since));
                             xr.running = Some(since);
                             let system = xr.system.clone();
+                            if let (Some(pool), Some(waited)) = (pool_of(&host), waited) {
+                                line.doc
+                                    .note_pool_start(pool, waited.max(0.0).round() as u64);
+                            }
                             line.log(
                                 now,
                                 Event::Running {
@@ -6937,6 +6948,11 @@ pub(crate) fn seconds_since(from: &str, to: &str) -> Option<f64> {
 }
 
 /// Seconds from one record time to another.
+/// The pool a claim `pool/<pool>/<n>` names; none for a host's claim.
+fn pool_of(claim: &str) -> Option<&str> {
+    claim.strip_prefix("pool/")?.split('/').next()
+}
+
 fn seconds_between(from: &str, to: &str) -> Option<f64> {
     let from = chrono::DateTime::parse_from_rfc3339(from).ok()?;
     let to = chrono::DateTime::parse_from_rfc3339(to).ok()?;
@@ -7491,9 +7507,6 @@ mod tests {
             .collect()
     }
 
-    /// `sluices-outcomes-are-events-of-its-store`: each decided outcome is
-    /// one `v4.Delivery` in the store of its submission's drive, `local`
-    /// where it names none, keyed `<repository>:<branch>:<id>:<outcome>`,
     /// `a-hosts-room-is-the-gates-allocation-less-the-costs-it-holds@ac139e14d944`:
     /// a round decides its starts in order, each held at its cost, and
     /// stops at the first that does not fit. On twelve cores with
@@ -7534,6 +7547,45 @@ mod tests {
         assert_eq!(f.world.held_costs(), [two, two], "no third was held");
     }
 
+    /// run-claims' "A pool's usual start is the median of its last twenty
+    /// starts": a pool whose runs started 60, 300 and 90 seconds after
+    /// their dispatch usually starts in 90, the lower middle where the
+    /// starts are even in number; a twenty-first start lets the oldest go;
+    /// a pool with no start recorded has no usual start. The start a claim
+    /// names is its pool's.
+    #[test]
+    fn a_pools_usual_start_is_the_median_of_its_last_twenty() {
+        let mut doc = crate::records::BranchDoc::new("main");
+        assert_eq!(doc.usual_start("forge"), None);
+        for s in [60, 300, 90] {
+            doc.note_pool_start("forge", s);
+        }
+        assert_eq!(doc.usual_start("forge"), Some(90));
+        doc.note_pool_start("forge", 30);
+        assert_eq!(doc.usual_start("forge"), Some(60), "the lower middle");
+        let mut doc = crate::records::BranchDoc::new("main");
+        for s in 1..=20 {
+            doc.note_pool_start("forge", s);
+        }
+        doc.note_pool_start("forge", 21);
+        assert_eq!(
+            doc.pool_starts["forge"],
+            (2..=21).collect::<Vec<u64>>(),
+            "the newest twenty"
+        );
+        assert_eq!(doc.usual_start("codebuild"), None);
+        assert_eq!(pool_of("pool/forge/7"), Some("forge"));
+        assert_eq!(pool_of("box"), None);
+        // The records give them under `pool_starts`, and read back as written.
+        let json = serde_json::to_value(&doc).unwrap();
+        assert_eq!(json["pool_starts"]["forge"][0], 2);
+        let back: crate::records::BranchDoc = serde_json::from_value(json).unwrap();
+        assert_eq!(back.usual_start("forge"), Some(11));
+    }
+
+    /// `sluices-outcomes-are-events-of-its-store`: each decided outcome is
+    /// one `v4.Delivery` in the store of its submission's drive, `local`
+    /// where it names none, keyed `<repository>:<branch>:<id>:<outcome>`,
     /// owed to `<repository>:<work>`, its message the notice; its number is
     /// its place in that store's order, and a round that runs again
     /// records nothing more.
