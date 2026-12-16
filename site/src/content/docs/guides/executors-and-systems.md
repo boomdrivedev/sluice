@@ -151,6 +151,14 @@ that need it: [Parallel and
 batch](/sluice/guides/parallel-and-batch/#systems-multiply-runs) counts
 what each costs.
 
+Each name in `[systems]` is one operating system and one architecture.
+To keep a check off your hosts, such as a release build that should
+run only on a pool, list where it may run in
+[`[place]`](/sluice/reference/configuration/#place-where-a-check-may-run),
+never under a second name for one system. A combination then opens one
+run for each system and each list of where its checks may run, so the
+host's checks and the pool's never share a run.
+
 ## When no box has room
 
 A run waits until a host of its system that the branch trusts has room,

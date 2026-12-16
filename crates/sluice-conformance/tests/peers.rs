@@ -1023,7 +1023,14 @@ fn with_pool() -> Harness {
 
 /// [`with_pool`], its policy ending in `more`.
 fn with_pool_and(more: &str) -> Harness {
-    let p = policy(false, "fail", 4).replace(
+    let h = Harness::new(&pool_policy(more));
+    h.w().signs_as("box");
+    h
+}
+
+/// [`with_pool`]'s policy, ending in `more`.
+fn pool_policy(more: &str) -> String {
+    policy(false, "fail", 4).replace(
         "trust = [\"open\", \"sandbox\", \"container\"]\n",
         "trust = [\"box\", \"forge\"]\nremote = \"origin\"\nsystems = [\"linux-x64\", \"macos-arm64\"]\n",
     ) + "\n[signers.box]\nssh = \"box ssh-ed25519 AAAA\"\nsystems = [\"linux-x64\"]\n\
@@ -1032,10 +1039,33 @@ fn with_pool_and(more: &str) -> Harness {
          runners = { linux-x64 = \"ubuntu-24.04\", macos-arm64 = \"macos-15\" }\n\
          \n[systems]\nlinux-x64 = { os = \"linux\", arch = \"x86_64\" }\n\
          macos-arm64 = { os = \"macos\", arch = \"aarch64\" }\n"
-        + more;
+        + more
+}
+
+/// [`with_pool`], `bolt/*` requiring `a:test` beside `#gate`, on
+/// `linux-x64` alone, and `place` as its `[place]` table.
+fn with_pool_placing(place: &str) -> Harness {
+    let p = pool_policy(&format!("\n[place]\n{place}\n"))
+        .replace("require = [\"#gate\"]", "require = [\"#gate\", \"a:test\"]")
+        .replace(
+            "systems = [\"linux-x64\", \"macos-arm64\"]\n",
+            "systems = [\"linux-x64\"]\n",
+        );
     let h = Harness::new(&p);
     h.w().signs_as("box");
     h
+}
+
+/// The runs of the branch's first candidate: `(checks, holder)`.
+fn held_runs(h: &Harness) -> Vec<(Vec<String>, Option<String>)> {
+    let s = h.sluice();
+    let line =
+        sluice_core::line::Line::load(BRANCH, s.seams().state.read(BRANCH).unwrap()).unwrap();
+    line.doc.candidates[0]
+        .runs
+        .iter()
+        .map(|r| (r.checks.clone(), r.holder().map(str::to_string)))
+        .collect()
 }
 
 /// The box's sign of life, as it last wrote it, rewritten by `change`.
@@ -1290,6 +1320,117 @@ fn a_new_lead_measures_the_pools_wait_afresh() {
     box_holding(&h, 12);
     b().step(BRANCH).unwrap();
     assert_eq!(pooled_on(&h, "linux-x64"), 2, "past 90 seconds of b's own");
+}
+
+/// satisfies: `a-policy-lists-where-a-check-may-run@45e88444965b`,
+/// check-places' "A build kept off an idle box" and "A check with no
+/// entry": `[place]` keeps `a:test` to the pool `forge`, and no key names
+/// `#gate`. The box, of `linux-x64`, trusted and idle, claims the run of
+/// `#gate` and no run of `a:test`, which the lead gives to `forge`, whether
+/// the box leads the branch or another host does.
+#[test]
+fn a_host_claims_no_run_its_checks_keep_off_hosts() {
+    let gate = || vec!["#gate".to_string()];
+    let a_test = || vec!["a:test".to_string()];
+    let pool = |held: &Option<String>| {
+        held.as_deref()
+            .is_some_and(|h| h.starts_with("pool/forge/"))
+    };
+
+    // The box leads, with room.
+    let h = with_pool_placing("\"a:test\" = [\"forge\"]");
+    h.w().hold_runs(true);
+    h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+    h.submit("unit/a");
+    signer(&h, "box", "box").step(BRANCH).unwrap();
+    signer(&h, "box", "box").step(BRANCH).unwrap();
+    let held = held_runs(&h);
+    assert_eq!(held.len(), 2, "{held:?}");
+    assert_eq!(held[0], (gate(), Some("box".to_string())));
+    assert_eq!(held[1].0, a_test());
+    assert!(pool(&held[1].1), "{held:?}");
+    assert_eq!(pooled(&h), [Some("linux-x64".to_string())]);
+
+    // Another host leads, and the box, alive with room, steps.
+    let h = with_pool_placing("\"a:test\" = [\"forge\"]");
+    h.w().hold_runs(true);
+    keeper(&h).step(BRANCH).unwrap();
+    signer(&h, "box", "box").step(BRANCH).unwrap();
+    h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+    h.submit("unit/a");
+    keeper(&h).step(BRANCH).unwrap();
+    signer(&h, "box", "box").step(BRANCH).unwrap();
+    let held = held_runs(&h);
+    assert_eq!(held[0], (gate(), Some("box".to_string())));
+    assert_eq!(held[1].0, a_test());
+    assert!(pool(&held[1].1), "{held:?}");
+    assert_eq!(pooled(&h), [Some("linux-x64".to_string())]);
+}
+
+/// satisfies: `a-pool-gets-a-run-only-when-no-live-host-has-room@1ae7e9f4251b`,
+/// run-claims' "Checks that may run only in pools": `[place]` keeps
+/// `#gate` to `forge`, whose usual start is 90 seconds, and the box, of
+/// `linux-x64`, trusted, alive and holding nothing, has room. The lead
+/// counts no host's room for the run, and starts it on `forge` at its first
+/// round, with no wait; the box claims nothing.
+#[test]
+fn a_run_kept_to_pools_goes_to_its_pool_at_once() {
+    let h = pool_starting_in_90(with_pool_and("\n[place]\n\"#gate\" = [\"forge\"]\n"));
+    signer(&h, "box", "box").step(BRANCH).unwrap();
+    box_holding(&h, 0);
+    h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+    h.submit("unit/a");
+    keeper(&h).step(BRANCH).unwrap();
+    assert_eq!(pooled_on(&h, "linux-x64"), 2, "at its first round");
+    assert_eq!(pooled_on(&h, "macos-arm64"), 2);
+    signer(&h, "box", "box").step(BRANCH).unwrap();
+    assert!(!claims(&h).contains(&"box".to_string()), "{:?}", claims(&h));
+}
+
+/// satisfies: `a-pool-gets-a-run-only-when-no-live-host-has-room@1ae7e9f4251b`,
+/// run-claims' "A pool the run's checks may not use": the policy lists
+/// `[pools.forge]` before `[pools.github]`, each with a runner for each
+/// system, and `[place]` keeps `#gate` to `github`. The lead starts each
+/// run on `github`, and no job on `forge`.
+#[test]
+fn a_run_goes_only_to_a_pool_its_checks_may_use() {
+    let h = with_pool_and(
+        "\n[pools.github]\ngithub = { workflow = \".github/workflows/sluice.yml\" }\n\
+         signer = \"forge\"\nrunners = { linux-x64 = \"ubuntu-24.04\", macos-arm64 = \"macos-15\" }\n\
+         \n[place]\n\"#gate\" = [\"github\"]\n",
+    );
+    h.w().hold_runs(true);
+    h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+    h.submit("unit/a");
+    keeper(&h).step(BRANCH).unwrap();
+    let launched: Vec<(String, Option<String>)> = h
+        .w()
+        .launches()
+        .iter()
+        .map(|l| (l.pool.clone(), l.system.clone()))
+        .collect();
+    assert_eq!(
+        launched,
+        [
+            ("github".to_string(), Some("linux-x64".to_string())),
+            ("github".to_string(), Some("macos-arm64".to_string())),
+        ]
+    );
+
+    // With no [place], the first pool the policy lists takes them.
+    let h = with_pool_and(
+        "\n[pools.github]\ngithub = { workflow = \".github/workflows/sluice.yml\" }\n\
+         signer = \"forge\"\nrunners = { linux-x64 = \"ubuntu-24.04\", macos-arm64 = \"macos-15\" }\n",
+    );
+    h.w().hold_runs(true);
+    h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+    h.submit("unit/a");
+    keeper(&h).step(BRANCH).unwrap();
+    assert!(
+        h.w().launches().iter().all(|l| l.pool == "forge"),
+        "{:?}",
+        h.w().launches()
+    );
 }
 
 fn signer<'a>(h: &'a Harness, name: &str, signer: &str) -> Sluice<'a> {
@@ -1812,7 +1953,8 @@ fn head_run(h: &Harness, head: &sluice_seams::Rev, signer: &str) {
     use sluice_core::records::{to_line, ResultLine};
     h.w().be_host("job");
     let s = h.sluice();
-    let sluice_core::Started::Running(run) = s.start_head(BRANCH, head, None).unwrap() else {
+    let sluice_core::Started::Running(run) = s.start_head(BRANCH, head, None, "forge").unwrap()
+    else {
         panic!("the head's run started");
     };
     let sluice_seams::Progress::Finished(report) = s.seams().tests.progress(&run).unwrap() else {
@@ -1837,6 +1979,52 @@ fn head_run(h: &Harness, head: &sluice_seams::Rev, signer: &str) {
     h.w().signs_as(signer);
     s.seams().state.record_results(&lines).unwrap();
     h.w().signs_as("box");
+}
+
+/// satisfies: `a-policy-lists-where-a-check-may-run@45e88444965b`,
+/// check-places' "A host's check on a pull request": the policy names
+/// `[pools.forge]`, the branch requires `#gate` and `a:test`, and `[place]`
+/// keeps `#gate` to the hosts. A pull request's head run on `forge` holds
+/// `a:test` and not `#gate`, and costs `a:test`'s cost, not `#gate`'s; a
+/// head run in a pool none of the gate's checks may run in starts nothing.
+#[test]
+fn a_heads_run_holds_only_the_checks_its_pool_may_run() {
+    let p = pool_policy(
+        "\n[costs]\n\"#gate\" = { cores = 8 }\n\"a:test\" = { cores = 2 }\n\
+         \n[place]\n\"#gate\" = [\"hosts\"]\n",
+    )
+    .replace("require = [\"#gate\"]", "require = [\"#gate\", \"a:test\"]");
+    let h = Harness::new(&p);
+    h.w().signs_as("box");
+    let head = h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+    h.w().be_host("job");
+    h.w().host_allocation(12, 48 << 30, 3);
+    let s = h.sluice();
+    let started = s.start_head(BRANCH, &head, None, "forge").unwrap();
+    assert!(
+        matches!(started, sluice_core::Started::Running(_)),
+        "{started:?}"
+    );
+    let request = h.w().requests().pop().expect("the head's run");
+    assert_eq!(request.required, ["a:test"]);
+    assert_eq!(
+        h.w().held_costs().last().map(|c| c.cores),
+        Some(2),
+        "a:test's cost, not #gate's"
+    );
+
+    // Every check kept to the hosts: the run starts nothing.
+    let p = pool_policy("\n[place]\n\"#gate\" = [\"hosts\"]\n");
+    let h = Harness::new(&p);
+    h.w().signs_as("box");
+    let head = h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+    h.w().be_host("job");
+    let started = h.sluice().start_head(BRANCH, &head, None, "forge").unwrap();
+    assert!(
+        matches!(&started, sluice_core::Started::NotRun(why) if why.contains("forge")),
+        "{started:?}"
+    );
+    assert!(h.w().requests().is_empty());
 }
 
 /// satisfies: `a-pull-requests-head-run-counts-by-its-key`,

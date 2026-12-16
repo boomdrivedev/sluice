@@ -283,32 +283,9 @@ Every other key that names a system, a branch's `systems` and
 `systems_for` and a signer's `systems`, uses these
 names, and sluice refuses a name the table lacks.
 
-Two names may be of one operating system and one architecture, to keep a
-run off a host. A host is the first such name of its own, by name, and
-takes a run of another name only where its `[runs] systems` names it.
-sluice's own policy builds its macOS archive on its pool and never on the
-Mac its agents run on:
-
-```toml
-[systems]
-macos-arm64      = { os = "macos", arch = "aarch64" }
-pool-macos-arm64 = { os = "macos", arch = "aarch64" }
-
-[signers.sessions]
-ssh = "deneb ssh-ed25519 AAAA..."
-systems = ["macos-arm64"]
-
-[pools.forge]
-github = { workflow = ".github/workflows/sluice.yml" }
-signer = "forge"
-runners = { pool-macos-arm64 = "macos-15" }
-
-[branches.main.systems_for]
-"cli:dist-aarch64-darwin" = ["pool-macos-arm64"]
-```
-
-deneb is `macos-arm64`, and its signer claims that name alone, so the
-pool takes the run of `pool-macos-arm64` even while deneb has room.
+Each name is one operating system and one architecture. To keep a check
+off the hosts, say where it may run in [`[place]`](#place-where-a-check-may-run),
+never with a second name for one system.
 
 ## `[signers."<name>"]`: who may sign results
 
@@ -430,6 +407,65 @@ refuses a setup it does not know, a name given twice, and a value of
 another form, and names the setups it knows. A sluice older than the
 release that reads `setup` refuses a pool that names it, as it refuses
 every key it does not know. Name it once each host runs a newer sluice.
+
+## `[place]`: where a check may run
+
+A check may run on the branch's hosts and in each of its pools unless
+`[place]` lists where it may run. A repository that keeps a release
+build off the machines its agents work on lists only its pool for it:
+
+```toml
+[pools.github]
+github = { workflow = ".github/workflows/sluice.yml" }
+signer = "github"
+runners = { linux-x64 = "ubuntu-24.04", macos-arm64 = "macos-15" }
+
+[place]
+"cli:dist-*" = ["github"]
+"#check-static" = ["hosts"]
+```
+
+Each key names a check as a [`[costs]`](#costs-what-a-check-costs-a-host)
+key does: a task such as `cli:build`, a pattern of tasks such as
+`cli:dist-*`, or a tag such as `#check-static`. A key names a check only
+as the run holds it. A key that names a task the gate reaches only
+through a tag says nothing of where the tag runs, so
+`"cli:lint" = ["github"]` leaves a branch that requires `#check-static`
+free to run it anywhere. To place a task under a tag, require the task
+by name beside the tag, or place the tag.
+
+Each value lists where the check may run: `"hosts"` for the
+branch's hosts, and the name of a pool of `[pools]` for that pool. The
+order of a list decides nothing. Where several keys name one check, it
+may run only where every one of them lets it: under
+`"cli:*" = ["hosts", "github"]` and `"cli:dist-*" = ["github"]`,
+`cli:dist-x86_64-linux` runs only in `github`, and `cli:build` on the
+hosts or in `github`.
+
+A check that no key names runs on a host first. Where no host of its
+system has room, it runs in the first pool the policy writes with a
+runner for its system. A check that may run only in pools goes at once
+to the first of them with a runner for its system, with no wait for a
+host. A combination opens one run for each system and each list of
+where its checks may run, so a host's checks and a pool's checks never
+wait on each other. `sluice exec` runs only the checks
+that may run on hosts, and says which it leaves out.
+
+sluice refuses, naming `[place]` and the check:
+
+- a value that isn't a list of names, or an empty list;
+- a name that is neither `"hosts"` nor a pool of the policy, naming the
+  policy's pools;
+- a list that names one place twice;
+- a list that names `"hosts"` in a policy with a pool named `hosts`,
+  which could mean either;
+- a key that names no check.
+
+sluice also refuses a policy whose branch requires a check that the keys
+naming it leave no place in common, naming the branch, the check and
+each of those keys: the check could run nowhere. A sluice older than the
+release that reads `[place]` refuses a policy that writes it, as it
+refuses every table it does not know.
 
 ## `[branches."<pattern>"]`: rules per target branch
 

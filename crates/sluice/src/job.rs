@@ -97,9 +97,15 @@ pub fn run(
                             format!("no run of {branch} waits for its job under {claim}")
                         })
                 }
-                (None, Some(head)) => {
-                    Ok(s.start_head(&branch, &Rev::new(head), system.as_deref())?)
-                }
+                // A head's run holds only the checks that may run in the
+                // branch's pool on GitHub, the pool `sluice job setup` finds
+                // for it (`a-policy-lists-where-a-check-may-run@45e88444965b`).
+                (None, Some(head)) => match head_pool(&s, &branch)? {
+                    Ok(pool) => {
+                        Ok(s.start_head(&branch, &Rev::new(head), system.as_deref(), &pool)?)
+                    }
+                    Err(why) => Err(why),
+                },
                 _ => bail!("sluice job run: give --claim or --head, not both"),
             };
             let run = match started {
@@ -490,6 +496,18 @@ fn pool_of_claim(claim: &str) -> Result<&str> {
         .and_then(|rest| rest.rsplit_once('/'))
         .map(|(pool, _)| pool)
         .ok_or_else(|| anyhow::anyhow!("{claim} is no pool's claim"))
+}
+
+/// The name of `branch`'s one pool on GitHub, which a pull request's head
+/// runs in, read from its policy at its current revision as
+/// [`pool_on_github`] finds it for `sluice job setup`; else why there is
+/// none.
+fn head_pool(s: &Sluice<'_>, branch: &str) -> Result<std::result::Result<String, String>> {
+    let at = base_of(s, branch)?;
+    let Some(policy) = s.policy_at(&at)? else {
+        return Ok(Err(format!("{branch}'s revision {at} has no policy")));
+    };
+    Ok(pool_on_github(&policy, branch, None).map(|p| p.name.clone()))
 }
 
 /// `branch`'s pool on GitHub in `policy`: the one named `name`, or with no

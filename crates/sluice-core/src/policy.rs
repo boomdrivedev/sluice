@@ -6,8 +6,9 @@
 //! profiles that bind the check and place seams and their settings, which
 //! the core passes on (`each-seam-is-bound-by-naming-one-profile`). It
 //! reads the `[branches]` tables, the gate of each branch, and
-//! `[executor]`, the limits a run is held to, and `[costs]`, what each
-//! check costs a host (`crate::costs`). Two readers read only which
+//! `[executor]`, the limits a run is held to, `[costs]`, what each
+//! check costs a host (`crate::costs`), and `[place]`, where each check may
+//! run (`a-policy-lists-where-a-check-may-run@45e88444965b`). Two readers read only which
 //! branches are guarded and where their records are,
 //! [`Policy::guarding`]: branch protection, and the routing that decides
 //! which remote a branch is on, so a revision refused elsewhere in its
@@ -63,6 +64,10 @@ pub struct Policy {
     /// key that names a task, a pattern of tasks or a `#tag`, each read by
     /// [`names`] (`a-hosts-room-is-the-gates-allocation-less-the-costs-it-holds@ac139e14d944`).
     pub costs: BTreeMap<String, Cost>,
+    /// `[place]`: where each check may run, the branch's hosts or a pool
+    /// of the policy, by a key read as a `[costs]` key is, by [`names`]
+    /// (`a-policy-lists-where-a-check-may-run@45e88444965b`).
+    pub place: BTreeMap<String, Vec<CheckPlace>>,
     /// What the policy says that sluice reads differently than it is
     /// written, for `sluice status` to show.
     pub warnings: Vec<String>,
@@ -143,6 +148,28 @@ fn quarantine_gate(table: BTreeMap<String, toml::Value>) -> Result<QuarantineGat
         }
     }
     Ok(gate)
+}
+
+/// A place a `[place]` list names: the branch's hosts, `"hosts"`, or a pool
+/// of the policy by its name
+/// (`a-policy-lists-where-a-check-may-run@45e88444965b`). Not `Place`,
+/// which is a run's checkout.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum CheckPlace {
+    Hosts,
+    Pool(String),
+}
+
+/// The word a `[place]` list names the branch's hosts by.
+pub const HOSTS: &str = "hosts";
+
+impl std::fmt::Display for CheckPlace {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            CheckPlace::Hosts => f.write_str(HOSTS),
+            CheckPlace::Pool(name) => f.write_str(name),
+        }
+    }
 }
 
 /// `[systems.<name>]`: a processor architecture and operating system, as
@@ -414,6 +441,9 @@ pub struct Rules {
     /// The policy's `[costs]`, by which every run of the branch is costed
     /// ([`Rules::cost_of`]).
     pub costs: BTreeMap<String, Cost>,
+    /// The policy's `[place]`, by which every run of the branch is held to
+    /// the places its checks may run in ([`Rules::places_of`]).
+    pub place: BTreeMap<String, Vec<CheckPlace>>,
 }
 
 /// A branch that takes pull requests on records each host keeps, refused
@@ -525,6 +555,50 @@ impl Rules {
     pub fn systems_of(&self, check: &str) -> &[String] {
         self.systems_for.get(check).unwrap_or(&self.systems)
     }
+
+    /// The keys of `[place]` that name `check` as a run holds it, each with
+    /// its list, by [`names`], as a `[costs]` key names it.
+    pub fn place_keys_of(&self, check: &str) -> Vec<(&str, &[CheckPlace])> {
+        self.place
+            .iter()
+            .filter(|(key, _)| names(key, check))
+            .map(|(key, list)| (key.as_str(), list.as_slice()))
+            .collect()
+    }
+
+    /// Where `check` may run: `None` where no `[place]` key names it, so it
+    /// may run on the branch's hosts and in every pool, else the places
+    /// common to every key that names it
+    /// (`a-policy-lists-where-a-check-may-run@45e88444965b`).
+    pub fn places_of(&self, check: &str) -> Option<BTreeSet<CheckPlace>> {
+        self.place_keys_of(check)
+            .into_iter()
+            .map(|(_, list)| list.iter().cloned().collect::<BTreeSet<_>>())
+            .reduce(|a, b| a.intersection(&b).cloned().collect())
+    }
+
+    /// Where a run of `checks`, as the run holds them, may run: where each
+    /// of them may, `None` where no key names any of them.
+    pub fn run_places(&self, checks: &[String]) -> Option<BTreeSet<CheckPlace>> {
+        checks
+            .iter()
+            .filter_map(|c| self.places_of(c))
+            .reduce(|a, b| a.intersection(&b).cloned().collect())
+    }
+
+    /// Whether every one of `checks` may run on the branch's hosts.
+    pub fn may_run_on_hosts(&self, checks: &[String]) -> bool {
+        self.may_run_at(checks, &CheckPlace::Hosts)
+    }
+
+    /// Whether every one of `checks` may run in the pool `pool`.
+    pub fn may_run_in_pool(&self, checks: &[String], pool: &str) -> bool {
+        self.may_run_at(checks, &CheckPlace::Pool(pool.to_owned()))
+    }
+
+    fn may_run_at(&self, checks: &[String], place: &CheckPlace) -> bool {
+        self.run_places(checks).is_none_or(|p| p.contains(place))
+    }
 }
 
 impl Default for Rules {
@@ -557,6 +631,7 @@ impl Default for Rules {
             pull_requests: None,
             unkept: false,
             costs: BTreeMap::new(),
+            place: BTreeMap::new(),
         }
     }
 }
@@ -590,6 +665,10 @@ struct FileForm {
     /// `[costs]` and the check.
     #[serde(default)]
     costs: BTreeMap<String, toml::Value>,
+    /// Read by hand, after `[pools]`, so a list that names no place sluice
+    /// knows is refused naming `[place]` and the check.
+    #[serde(default)]
+    place: BTreeMap<String, toml::Value>,
 }
 
 /// What [`Policy::guarding`] reads, every other table passed over.
@@ -1052,6 +1131,8 @@ impl Policy {
                     pull_requests,
                     // Set once `[costs]` is read, below.
                     costs: BTreeMap::new(),
+                    // Set once `[place]` is read, below.
+                    place: BTreeMap::new(),
                 },
             ));
         }
@@ -1082,6 +1163,11 @@ impl Policy {
         for (_, rules) in &mut branches {
             rules.costs = costs.clone();
         }
+        let place = place(form.place, &pools)?;
+        for (pattern, rules) in &mut branches {
+            rules.place = place.clone();
+            no_check_left_no_place(pattern, rules)?;
+        }
         Ok(Policy {
             tests,
             checkout,
@@ -1094,6 +1180,7 @@ impl Policy {
             pools,
             quarantine,
             costs,
+            place,
             warnings,
         })
     }
@@ -1162,6 +1249,7 @@ impl Policy {
             pools: Vec::new(),
             quarantine: None,
             costs: BTreeMap::new(),
+            place: BTreeMap::new(),
             warnings: Vec::new(),
         })
     }
@@ -1531,6 +1619,101 @@ fn costs(table: BTreeMap<String, toml::Value>) -> Result<BTreeMap<String, Cost>>
     Ok(costs)
 }
 
+/// `[place]` as written: each key a check, a task, a pattern of tasks or a
+/// `#tag`, and each value the list of places it may run in, `"hosts"` for
+/// the branch's hosts or the name of one of `pools`. A value that is not a
+/// list of names, an empty list, a name that is neither, a name twice, an
+/// empty key, and `"hosts"` where a pool is named `hosts` are refused,
+/// naming `[place]` and the check
+/// (`a-policy-lists-where-a-check-may-run@45e88444965b`).
+fn place(
+    table: BTreeMap<String, toml::Value>,
+    pools: &[Pool],
+) -> Result<BTreeMap<String, Vec<CheckPlace>>> {
+    let mut place = BTreeMap::new();
+    for (check, value) in table {
+        let at = format!("[place] {check:?}");
+        if check.trim().is_empty() {
+            bail!("[place] has a key that names no check; name a task, a pattern or a #tag");
+        }
+        let toml::Value::Array(names) = value else {
+            bail!(
+                "{at} must be a list of places such as [\"{HOSTS}\", \"<pool>\"], not {}",
+                value.type_str()
+            );
+        };
+        if names.is_empty() {
+            bail!(
+                "{at} lists no place, so the check could run nowhere; list \"{HOSTS}\" or a \
+                 pool of the policy"
+            );
+        }
+        let mut list: Vec<CheckPlace> = Vec::new();
+        for name in names {
+            let toml::Value::String(name) = name else {
+                bail!("{at} must list the names of places, not {name}");
+            };
+            let p = if name == HOSTS {
+                if pools.iter().any(|p| p.name == HOSTS) {
+                    bail!(
+                        "{at} names \"{HOSTS}\", which could mean the branch's hosts or the pool \
+                         [pools.{HOSTS}]; rename the pool hosts"
+                    );
+                }
+                CheckPlace::Hosts
+            } else if pools.iter().any(|p| p.name == name) {
+                CheckPlace::Pool(name)
+            } else {
+                let pool_names: Vec<String> = pools.iter().map(|p| p.name.clone()).collect();
+                bail!(
+                    "{at} names {name:?}, which is neither \"{HOSTS}\" nor a pool of the policy; \
+                     {}",
+                    if pool_names.is_empty() {
+                        "the policy names no pool".to_owned()
+                    } else {
+                        format!("its pools are{}", listed(pool_names.iter()))
+                    }
+                );
+            };
+            if list.contains(&p) {
+                bail!("{at} names {p} twice");
+            }
+            list.push(p);
+        }
+        place.insert(check, list);
+    }
+    Ok(place)
+}
+
+/// Refuses `rules`, the gate of the branches `pattern` names, where it
+/// requires a check that the `[place]` keys naming it leave no place in
+/// common: the check could never run, and every combination of the branch
+/// would end with no outcome. The refusal names the branch, the check and
+/// each of those keys.
+fn no_check_left_no_place(pattern: &str, rules: &Rules) -> Result<()> {
+    for check in &rules.require {
+        if rules.places_of(check).is_some_and(|p| p.is_empty()) {
+            let keys: Vec<String> = rules
+                .place_keys_of(check)
+                .into_iter()
+                .map(|(key, list)| {
+                    let list: Vec<String> = list
+                        .iter()
+                        .map(|p| format!("{:?}", p.to_string()))
+                        .collect();
+                    format!("{key:?} = [{}]", list.join(", "))
+                })
+                .collect();
+            bail!(
+                "[branches.\"{pattern}\"] requires {check}, which [place] leaves no place in \
+                 common, so it could run nowhere: {}",
+                keys.join(" and ")
+            );
+        }
+    }
+    Ok(())
+}
+
 /// Whether the key `key`, of `[costs]` or of any table that names checks
 /// by task, pattern or tag, names the check `check` as a run holds it: the
 /// same task or tag, or a pattern that matches it. The one matcher of a
@@ -1723,6 +1906,213 @@ hold = "5m"
         assert!(names("cli:build", "cli:build"));
         assert!(!names("cli:dist-*", "#check-static"));
         assert!(!names("cli:build", "cli:build-docs"));
+    }
+
+    /// A policy with a pool on GitHub of each name in `pools`, `main`
+    /// requiring `require`, and `place` as its `[place]` table.
+    fn placed(pools: &[&str], require: &[&str], place: &str) -> String {
+        let mut text = String::from(
+            "[systems]\nlinux-x64 = { os = \"linux\", arch = \"x86_64\" }\n\n\
+             [signers.forge]\ngithub = { workflow = \".github/workflows/sluice.yml\", \
+             ref = \"refs/heads/main\" }\n\n",
+        );
+        for pool in pools {
+            text.push_str(&format!(
+                "[pools.{pool}]\ngithub = {{ workflow = \".github/workflows/sluice.yml\" }}\n\
+                 signer = \"forge\"\nrunners = {{ linux-x64 = \"ubuntu-24.04\" }}\n\n"
+            ));
+        }
+        let require: Vec<String> = require.iter().map(|c| format!("{c:?}")).collect();
+        text.push_str(&format!(
+            "[branches.main]\nrequire = [{}]\n\n[place]\n{place}\n",
+            require.join(", ")
+        ));
+        text
+    }
+
+    fn places(names: &[&str]) -> Option<BTreeSet<CheckPlace>> {
+        Some(
+            names
+                .iter()
+                .map(|n| match *n {
+                    HOSTS => CheckPlace::Hosts,
+                    pool => CheckPlace::Pool(pool.into()),
+                })
+                .collect(),
+        )
+    }
+
+    /// check-places' "The policy lists where a check may run in [place]"
+    /// and "A [place] list that names no place sluice knows is refused"
+    /// (`a-policy-lists-where-a-check-may-run@45e88444965b`): each key a
+    /// check as a `[costs]` key is, each value the branch's hosts or pools
+    /// of the policy, carried on each branch's gate; a value that is not a
+    /// list of names, an empty list, a name sluice does not know, a name
+    /// twice, an empty key, and `"hosts"` beside a pool named `hosts` are
+    /// refused, naming `[place]` and the check.
+    #[test]
+    fn reads_and_refuses_the_place_table() {
+        // The archives in a pool.
+        let p = Policy::parse(&placed(
+            &["github"],
+            &["#check-static", "cli:dist-x86_64-linux", "cli:build"],
+            "\"cli:dist-*\" = [\"github\"]\n\"#check-static\" = [\"hosts\"]",
+        ))
+        .unwrap();
+        assert_eq!(
+            p.place,
+            BTreeMap::from([
+                ("#check-static".to_string(), vec![CheckPlace::Hosts]),
+                (
+                    "cli:dist-*".to_string(),
+                    vec![CheckPlace::Pool("github".into())]
+                ),
+            ])
+        );
+        let main = p.rules_for("main").unwrap().unwrap();
+        assert_eq!(main.place, p.place);
+        assert_eq!(main.places_of("cli:dist-x86_64-linux"), places(&["github"]));
+        assert_eq!(main.places_of("#check-static"), places(&[HOSTS]));
+        assert_eq!(main.places_of("cli:build"), None);
+        let build = ["cli:build".to_string()];
+        assert!(main.may_run_on_hosts(&build) && main.may_run_in_pool(&build, "github"));
+        let dist = ["cli:dist-x86_64-linux".to_string()];
+        assert!(!main.may_run_on_hosts(&dist) && main.may_run_in_pool(&dist, "github"));
+        let ours = ["#check-static".to_string()];
+        assert!(main.may_run_on_hosts(&ours) && !main.may_run_in_pool(&ours, "github"));
+        // The order of a list decides nothing.
+        let both = Policy::parse(&placed(
+            &["forge", "github"],
+            &["cli:build"],
+            "\"cli:build\" = [\"github\", \"hosts\", \"forge\"]",
+        ))
+        .unwrap();
+        assert_eq!(
+            both.rules_for("main")
+                .unwrap()
+                .unwrap()
+                .places_of("cli:build"),
+            places(&[HOSTS, "forge", "github"])
+        );
+        // No [place]: every check may run on the hosts and in each pool.
+        let none = Policy::parse(&placed(&["forge"], &["cli:build"], "")).unwrap();
+        assert!(none.place.is_empty());
+        let main = none.rules_for("main").unwrap().unwrap();
+        assert_eq!(main.places_of("cli:build"), None);
+        assert!(main.may_run_on_hosts(&build) && main.may_run_in_pool(&build, "forge"));
+
+        let refused = |pools: &[&str], place: &str| match Policy::parse(&placed(
+            pools,
+            &["cli:build"],
+            place,
+        )) {
+            Ok(_) => panic!("{place} was read"),
+            Err(e) => format!("{e:#}"),
+        };
+        // A pool the policy lacks.
+        let lacks = refused(&["github"], "\"cli:dist-*\" = [\"forge\"]");
+        for w in ["[place]", "cli:dist-*", "forge", "github"] {
+            assert!(lacks.contains(w), "{w}: {lacks}");
+        }
+        let no_pool = refused(&[], "\"cli:dist-*\" = [\"forge\"]");
+        assert!(no_pool.contains("names no pool"), "{no_pool}");
+        // An empty list.
+        let empty = refused(&["github"], "\"cli:build\" = []");
+        for w in ["[place]", "cli:build", "no place"] {
+            assert!(empty.contains(w), "{w}: {empty}");
+        }
+        // A pool named hosts.
+        let hosts = refused(&["hosts"], "\"cli:build\" = [\"hosts\"]");
+        for w in ["[place]", "cli:build", "[pools.hosts]"] {
+            assert!(hosts.contains(w), "{w}: {hosts}");
+        }
+        // ...which reads where no list names "hosts".
+        assert!(Policy::parse(&placed(&["hosts"], &["cli:build"], "")).is_ok());
+        // A name twice.
+        let twice = refused(&["github"], "\"cli:build\" = [\"github\", \"github\"]");
+        for w in ["[place]", "cli:build", "github twice"] {
+            assert!(twice.contains(w), "{w}: {twice}");
+        }
+        // Not a list of names.
+        let shape = refused(&["github"], "\"cli:build\" = \"github\"");
+        assert!(
+            shape.contains("[place] \"cli:build\"") && shape.contains("list"),
+            "{shape}"
+        );
+        let shape = refused(&["github"], "\"cli:build\" = [1]");
+        assert!(
+            shape.contains("[place] \"cli:build\"") && shape.contains("names"),
+            "{shape}"
+        );
+        // An empty key.
+        let key = refused(&["github"], "\"\" = [\"hosts\"]");
+        assert!(
+            key.contains("[place]") && key.contains("names no check"),
+            "{key}"
+        );
+    }
+
+    /// check-places' "Two keys" and "A task under a tag": a check may run
+    /// only where every key that names it lets it, a key names no task the
+    /// check reaches only through a tag, and a check no key names may run
+    /// anywhere.
+    #[test]
+    fn a_check_may_run_only_where_every_key_lets_it() {
+        let p = Policy::parse(&placed(
+            &["github"],
+            &["cli:dist-x86_64-linux", "cli:build"],
+            "\"cli:*\" = [\"hosts\", \"github\"]\n\"cli:dist-*\" = [\"github\"]",
+        ))
+        .unwrap();
+        let main = p.rules_for("main").unwrap().unwrap();
+        assert_eq!(main.places_of("cli:dist-x86_64-linux"), places(&["github"]));
+        assert_eq!(main.places_of("cli:build"), places(&[HOSTS, "github"]));
+        // A run may run only where each of its checks may.
+        let run = ["cli:dist-x86_64-linux".to_string(), "cli:build".to_string()];
+        assert_eq!(main.run_places(&run), places(&["github"]));
+        // A check no key names.
+        assert_eq!(main.places_of("#check-fast"), None);
+        let fast = ["#check-fast".to_string()];
+        assert_eq!(main.run_places(&fast), None);
+        assert!(main.may_run_on_hosts(&fast) && main.may_run_in_pool(&fast, "github"));
+        // A run of a check no key names and one a key names may run where
+        // the named one may.
+        let mixed = ["#check-fast".to_string(), "cli:build".to_string()];
+        assert_eq!(main.run_places(&mixed), places(&[HOSTS, "github"]));
+
+        // A task under a tag.
+        let p = Policy::parse(&placed(
+            &["github"],
+            &["#check-static"],
+            "\"cli:lint\" = [\"github\"]",
+        ))
+        .unwrap();
+        let main = p.rules_for("main").unwrap().unwrap();
+        assert_eq!(main.places_of("#check-static"), None);
+        let ours = ["#check-static".to_string()];
+        assert!(main.may_run_on_hosts(&ours) && main.may_run_in_pool(&ours, "github"));
+    }
+
+    /// check-places' "No place in common": a branch that requires a check
+    /// its keys leave no place in common is refused, naming the branch, the
+    /// check and each key; the same keys read where no branch requires
+    /// such a check.
+    #[test]
+    fn a_required_check_left_no_place_is_refused() {
+        let place = "\"cli:*\" = [\"hosts\"]\n\"cli:dist-*\" = [\"github\"]";
+        let e = match Policy::parse(&placed(&["github"], &["cli:dist-x86_64-linux"], place)) {
+            Ok(_) => panic!("a check left no place was read"),
+            Err(e) => format!("{e:#}"),
+        };
+        for w in [
+            "main",
+            "cli:dist-x86_64-linux",
+            "\"cli:*\"",
+            "\"cli:dist-*\"",
+        ] {
+            assert!(e.contains(w), "{w}: {e}");
+        }
+        assert!(Policy::parse(&placed(&["github"], &["cli:build"], place)).is_ok());
     }
 
     /// `sluice-takes-each-landing-into-each-branch-that-follows-its-base@19c074ecf19a`:

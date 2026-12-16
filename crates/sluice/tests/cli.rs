@@ -4824,6 +4824,85 @@ fn exec_json_is_one_document() {
     assert_eq!(doc["tasks"][0]["recorded"], false);
 }
 
+/// The fakes with a pool `github` and `bolt/*` requiring `require`, its
+/// `[place]` keeping `cli:dist-*` to the pool; `cli:lint`, tagged
+/// `check-static`, and `cli:dist-x86_64-linux` each read `cli/`.
+fn placed(require: &str) -> Fakes {
+    let f = Fakes::new();
+    let policy = format!(
+        "[signers.forge]\ngithub = {{ workflow = \".github/workflows/sluice.yml\", \
+         ref = \"refs/heads/main\" }}\n\n[systems]\nlinux-x64 = {{ os = \"linux\", arch = \"x86_64\" }}\n\n\
+         [pools.github]\ngithub = {{ workflow = \".github/workflows/sluice.yml\" }}\n\
+         signer = \"forge\"\nrunners = {{ linux-x64 = \"ubuntu-24.04\" }}\n\n\
+         [branches.\"bolt/*\"]\nrequire = {require}\n\n[place]\n\"cli:dist-*\" = [\"github\"]\n"
+    );
+    f.world.init(
+        BRANCH,
+        &[
+            (".config/sluice.toml", policy.as_str()),
+            ("cli/main.rs", "1"),
+        ],
+    );
+    f.world.tagged_task("cli:lint", "cli/", "check-static");
+    f.world.untagged_task("cli:dist-x86_64-linux", "cli/");
+    f
+}
+
+/// exec-checks' "A release build kept off the host", "The document for
+/// scripts" and "Every check left out"
+/// (`a-policy-lists-where-a-check-may-run@45e88444965b`): `sluice exec`
+/// leaves out the required checks the policy keeps to pools, saying so
+/// before its checks run, runs the rest, and gives each left out in
+/// `--json`; with every check left out, it runs none and exits 0.
+#[test]
+fn exec_leaves_out_the_checks_kept_to_pools() {
+    // A release build kept off the host.
+    let f = placed("[\"#check-static\", \"cli:dist-x86_64-linux\"]");
+    work(&f, "unit/a", "agent-a", &[("cli/main.rs", Some("2"))]);
+    let (code, out) = exec(&f, &[BRANCH, "--worktree", "unit/a"]);
+    assert_eq!(code, LANDED, "{out}");
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!(
+        lines[0], "left out: cli:dist-x86_64-linux runs only in github",
+        "{out}"
+    );
+    assert!(lines[1].starts_with("running the checks"), "{out}");
+    let req = f.world.requests().pop().unwrap();
+    assert_eq!(req.required, ["#check-static"]);
+    let ran: Vec<String> = f.world.observed().into_iter().map(|(t, _, _)| t).collect();
+    assert_eq!(ran, ["cli:lint"], "no task of the archive ran");
+
+    // The document for scripts.
+    let f = placed("[\"#check-static\", \"cli:dist-x86_64-linux\"]");
+    work(&f, "unit/a", "agent-a", &[("cli/main.rs", Some("2"))]);
+    let (code, out) = exec(&f, &[BRANCH, "--worktree", "unit/a", "--json"]);
+    assert_eq!(code, LANDED, "{out}");
+    let doc: serde_json::Value =
+        serde_json::from_str(&out).unwrap_or_else(|e| panic!("{e}: {out}"));
+    assert_eq!(
+        doc["left_out"],
+        serde_json::json!([{"check": "cli:dist-x86_64-linux", "places": ["github"]}])
+    );
+
+    // Every check left out.
+    let f = placed("[\"cli:dist-x86_64-linux\"]");
+    work(&f, "unit/a", "agent-a", &[("cli/main.rs", Some("2"))]);
+    let (code, out) = exec(&f, &[BRANCH, "--worktree", "unit/a"]);
+    assert_eq!(code, LANDED, "{out}");
+    assert!(
+        out.starts_with("left out: cli:dist-x86_64-linux runs only in github\n"),
+        "{out}"
+    );
+    assert!(f.world.requests().is_empty(), "no check ran");
+    assert!(f.world.observed().is_empty());
+    let (code, out) = exec(&f, &[BRANCH, "--worktree", "unit/a", "--json"]);
+    assert_eq!(code, LANDED, "{out}");
+    let doc: serde_json::Value =
+        serde_json::from_str(&out).unwrap_or_else(|e| panic!("{e}: {out}"));
+    assert_eq!(doc["exit"], 0);
+    assert_eq!(doc["left_out"][0]["check"], "cli:dist-x86_64-linux");
+}
+
 /// A worktree's own changes are read from where its head left the branch,
 /// so what the branch landed since is none of its own, and the run opens
 /// saying where the branch is now; a worktree that holds nothing of its
@@ -11087,6 +11166,47 @@ fn job_run_on_a_pool_on_github_enters_its_setup_in_place_of_the_toolchain() {
         let out = support::folder(&kit, "job-run-setup-codebuild");
         job_run(&f, &claim, out.as_path());
         assert_eq!(toolchain(&f), list(&["devenv", "print-dev-env"]));
+    });
+}
+
+/// satisfies: `a-policy-lists-where-a-check-may-run@45e88444965b`: `sluice
+/// job run --head` runs a pull request's head in the branch's one pool on
+/// GitHub, `forge`, as `sluice job setup` finds it, holding only the
+/// required checks that may run there: `main` requires `#gate` and
+/// `a:test`, and `[place]` keeps `#gate` to the hosts.
+#[test]
+fn job_run_of_a_head_holds_only_the_checks_its_pool_may_run() {
+    support::in_kit(|kit| {
+        let f = Fakes::new();
+        let policy = POOLED.replace("require = [\"#gate\"]", "require = [\"#gate\", \"a:test\"]")
+            + "\n[place]\n\"#gate\" = [\"hosts\"]\n";
+        f.world
+            .init("main", &[(POLICY_PATH, policy.as_str()), ("a/lib", "a1")]);
+        f.world.task("a:test", "a/");
+        let head = f.world.work(&f.world.tip("main"), &[("a/lib", Some("a2"))]);
+        let out = support::folder(&kit, "job-run-head-place");
+        let (code, said) = sluice(
+            &f,
+            &[
+                "job",
+                "run",
+                "--head",
+                head.as_str(),
+                "--branch",
+                "main",
+                "--system",
+                "macos-arm64",
+                "--out",
+                out.as_path().join("run").to_str().unwrap(),
+                "--checkout",
+                out.as_path().join("checkout").to_str().unwrap(),
+            ],
+        );
+        assert_eq!(code, 0, "{said}");
+        let requests = f.world.requests();
+        let request = requests.last().expect("the head's run");
+        assert_eq!(request.required, ["a:test"]);
+        assert_eq!(request.system.as_deref(), Some("macos-arm64"));
     });
 }
 
