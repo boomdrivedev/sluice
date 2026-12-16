@@ -38,5 +38,5 @@
 
 ## 6. sluice forge check
 
-- [ ] 6.1 The pool's check in `crates/sluice/src/profiles/github/check.rs` reads no `sluice` environment: its finding and its reads of `/environments/sluice` are gone, and a repository with no environment, or one any branch may use, passes the pool; `forge_check_names_an_environment_any_branch_may_use` becomes `forge_check_asks_for_no_environment`. Check: `sluice exec bolt/sluice-runs-a-pool-by-its-own-action -- cargo test -p sluice --lib forge_check_asks_for_no_environment` passes.
+- [x] 6.1 The pool's check in `crates/sluice/src/profiles/github/check.rs` reads no `sluice` environment: its finding and its reads of `/environments/sluice` are gone, and a repository with no environment, or one any branch may use, passes the pool; `forge_check_names_an_environment_any_branch_may_use` becomes `forge_check_asks_for_no_environment`. Check: `sluice exec bolt/sluice-runs-a-pool-by-its-own-action -- cargo test -p sluice --lib forge_check_asks_for_no_environment` passes.
 - [ ] 6.2 `sluice forge check` reads the pool's workflow against the templates of this sluice, which name no version, and names a workflow the signer's branch lacks. Check: `sluice exec bolt/sluice-runs-a-pool-by-its-own-action -- cargo test -p sluice --lib forge_check_names_a_pools_missing_workflow` passes.

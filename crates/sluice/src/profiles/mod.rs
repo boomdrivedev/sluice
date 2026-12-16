@@ -983,19 +983,6 @@ mod tests {
                     200,
                     json!({ "type": "file", "encoding": "base64", "content": w }),
                 ),
-                ("/repos/o/r/environments/sluice", _) => answer(
-                    200,
-                    json!({
-                        "name": "sluice",
-                        "deployment_branch_policy": {
-                            "protected_branches": false, "custom_branch_policies": true
-                        },
-                    }),
-                ),
-                ("/repos/o/r/environments/sluice/deployment-branch-policies", _) => answer(
-                    200,
-                    json!({ "total_count": 1, "branch_policies": [{ "name": "main", "type": "branch" }] }),
-                ),
                 _ => answer(404, json!({ "message": "Not Found" })),
             }
         })
@@ -1215,7 +1202,6 @@ mod tests {
             let pools = [
                 "ok      the signer forge verifies .github/workflows/sluice.yml at refs/heads/main",
                 "ok      the app may run o/r's workflows",
-                "ok      only main may use o/r's sluice environment",
             ];
             let found = checked(&kit, &repo, "main", &host(true), &github(&kit, None));
             let (code, lines) = said("main", &found, false);

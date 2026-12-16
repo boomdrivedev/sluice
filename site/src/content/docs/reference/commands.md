@@ -1371,14 +1371,13 @@ it up.
 Where the branch's policy names a pool on GitHub Actions, the check
 also reads it as `sluice init actions` sets it up: the signer verifies
 the pool's workflow at its ref; the workflow on that branch is as this
-sluice writes it; the app may run workflows; and only that branch may
-use the `sluice` environment, which holds the app's key.
+sluice writes it; and the app may run workflows. It asks for no
+environment and no key of the app's, since the pool's jobs hold none.
 
 ```console
-ok      the signer forge verifies .github/workflows/sluice.yml at refs/heads/main
+ok      the signer github verifies .github/workflows/sluice.yml at refs/heads/main
 failed  main holds no .github/workflows/sluice.yml: sluice init actions writes it, to land on main
 ok      the app may run acme/widgets's workflows
-failed  any branch may use acme/widgets's sluice environment, and so its key: let only main deploy from it
 ```
 
 The pool's workflow downloads the release of the sluice that wrote it,

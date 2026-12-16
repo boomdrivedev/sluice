@@ -1438,46 +1438,39 @@ fn actions_pool() -> (sluice_core::policy::Pool, (String, sluice_seams::Setting)
 }
 
 /// The fake API answering for the pool's workflow on `main` with
-/// `workflow`, `None` for none, and for the `sluice` environment with
-/// `environment` and its branches `branches`; the app may run workflows.
+/// `workflow`, `None` for none, and for a `sluice` environment with
+/// `environment`, `None` for none, that any branch may use; the app may
+/// run workflows. With it, the paths asked of it, in turn.
 fn pool_forge(
     clock: &Clock,
     workflow: Option<&str>,
-    environment: serde_json::Value,
-    branches: &[&str],
-) -> Fake {
+    environment: Option<serde_json::Value>,
+) -> (Fake, std::sync::Arc<Mutex<Vec<String>>>) {
     use base64::Engine;
     let mut forge = Forge::new(clock);
     forge.permissions["actions"] = json!("write");
     let workflow = workflow.map(|w| base64::engine::general_purpose::STANDARD.encode(w));
-    let policies: Vec<serde_json::Value> = branches
-        .iter()
-        .map(|b| json!({ "name": b, "type": "branch" }))
-        .collect();
+    let asked = std::sync::Arc::new(Mutex::new(Vec::new()));
+    let log = asked.clone();
     let minted = Mutex::new(0);
-    Fake::start(move |r: &Request| match r.path.as_str() {
-        "/repos/o/r/contents/.github/workflows/sluice.yml?ref=main" => match &workflow {
-            Some(w) => json(
-                200,
-                json!({ "type": "file", "encoding": "base64", "content": w }),
-            ),
-            None => json(404, json!({ "message": "Not Found" })),
-        },
-        "/repos/o/r/environments/sluice" => json(200, environment.clone()),
-        "/repos/o/r/environments/sluice/deployment-branch-policies" => json(
-            200,
-            json!({ "total_count": policies.len(), "branch_policies": policies }),
-        ),
-        _ => forge.answer(r, &minted),
-    })
-}
-
-/// The environment GitHub gives with custom branch policies.
-fn custom_environment() -> serde_json::Value {
-    json!({
-        "name": "sluice",
-        "deployment_branch_policy": { "protected_branches": false, "custom_branch_policies": true },
-    })
+    let fake = Fake::start(move |r: &Request| {
+        log.lock().unwrap().push(r.path.clone());
+        match (r.path.as_str(), &environment) {
+            ("/repos/o/r/contents/.github/workflows/sluice.yml?ref=main", _) => match &workflow {
+                Some(w) => json(
+                    200,
+                    json!({ "type": "file", "encoding": "base64", "content": w }),
+                ),
+                None => json(404, json!({ "message": "Not Found" })),
+            },
+            ("/repos/o/r/environments/sluice", Some(e)) => json(200, e.clone()),
+            ("/repos/o/r/environments/sluice", None) => {
+                json(404, json!({ "message": "Not Found" }))
+            }
+            _ => forge.answer(r, &minted),
+        }
+    });
+    (fake, asked)
 }
 
 /// `sluice forge check` names what a pool on GitHub Actions lacks, such
@@ -1488,7 +1481,7 @@ fn forge_check_names_a_pools_missing_workflow() {
     let clock = Clock::new();
     let (pool, signer) = actions_pool();
     let wants = crate::profiles::github::workflows::sluice();
-    let fake = pool_forge(&clock, None, custom_environment(), &["main"]);
+    let (fake, _) = pool_forge(&clock, None, None);
     let found = crate::profiles::github::check::pool(
         &app(&fake, &clock),
         &repo(),
@@ -1506,12 +1499,9 @@ fn forge_check_names_a_pools_missing_workflow() {
     assert!(found
         .iter()
         .any(|f| f.ok && f.what == "the app may run o/r's workflows"));
-    assert!(found
-        .iter()
-        .any(|f| f.ok && f.what == "only main may use o/r's sluice environment"));
 
     // As init writes it: all set. One that differs is named.
-    let fake = pool_forge(&clock, Some(&wants), custom_environment(), &["main"]);
+    let (fake, _) = pool_forge(&clock, Some(&wants), None);
     let found = crate::profiles::github::check::pool(
         &app(&fake, &clock),
         &repo(),
@@ -1520,12 +1510,7 @@ fn forge_check_names_a_pools_missing_workflow() {
         &wants,
     );
     assert!(failures(&found).is_empty(), "{found:?}");
-    let fake = pool_forge(
-        &clock,
-        Some("name: ours\n"),
-        custom_environment(),
-        &["main"],
-    );
+    let (fake, _) = pool_forge(&clock, Some("name: ours\n"), None);
     let found = crate::profiles::github::check::pool(
         &app(&fake, &clock),
         &repo(),
@@ -1542,15 +1527,20 @@ fn forge_check_names_a_pools_missing_workflow() {
     );
 }
 
-/// `sluice forge check` names a `sluice` environment, which holds the
-/// app's key, that a branch other than the signer's may use.
+/// `sluice forge check` asks for no `sluice` environment, since the pool's
+/// sign job holds no key of the app's: a repository with none, or with one
+/// any branch may use, passes the pool, and the check reads no environment
+/// (`sluice-runs-in-a-workflow-by-its-own-action`).
 #[test]
-fn forge_check_names_an_environment_any_branch_may_use() {
+fn forge_check_asks_for_no_environment() {
     let clock = Clock::new();
     let (pool, signer) = actions_pool();
     let wants = crate::profiles::github::workflows::sluice();
-    let check = |environment: serde_json::Value, branches: &[&str]| -> Vec<String> {
-        let fake = pool_forge(&clock, Some(&wants), environment, branches);
+    for environment in [
+        None,
+        Some(json!({ "name": "sluice", "deployment_branch_policy": null })),
+    ] {
+        let (fake, asked) = pool_forge(&clock, Some(&wants), environment.clone());
         let found = crate::profiles::github::check::pool(
             &app(&fake, &clock),
             &repo(),
@@ -1558,27 +1548,15 @@ fn forge_check_names_an_environment_any_branch_may_use() {
             Some(&signer),
             &wants,
         );
-        failures(&found).into_iter().map(String::from).collect()
-    };
-    let any =
-        "any branch may use o/r's sluice environment, and so its key: let only main deploy from it";
-    assert_eq!(
-        check(
-            json!({ "name": "sluice", "deployment_branch_policy": null }),
-            &[]
-        ),
-        vec![any]
-    );
-    assert_eq!(
-        check(
-            json!({ "name": "sluice", "deployment_branch_policy": { "protected_branches": true, "custom_branch_policies": false } }),
-            &[]
-        ),
-        vec![any]
-    );
-    assert_eq!(
-        check(custom_environment(), &["dev", "main"]),
-        vec!["o/r's sluice environment may be used from dev, main: let only main deploy from it"]
-    );
-    assert!(check(custom_environment(), &["main"]).is_empty());
+        assert!(failures(&found).is_empty(), "{environment:?}: {found:?}");
+        assert!(
+            found.iter().all(|f| !f.what.contains("environment")),
+            "{found:?}"
+        );
+        let asked = asked.lock().unwrap();
+        assert!(
+            asked.iter().all(|p| !p.contains("/environments")),
+            "{asked:?}"
+        );
+    }
 }
