@@ -156,6 +156,49 @@ starts first` while the room is owed to a waiting combination.
   agent runs `sluice exec main`
 - **THEN** it prints `waiting: a combination's run starts first`
 
+### Requirement: What sluice may use is what the host gives it
+
+Where the host limits sluice by its affinity or its cgroup quota, the
+cores sluice may use SHALL be that limit. Where the host gives sluice no
+such limit and the host's settings state none, they SHALL be all the
+host's cores (71). A run whose checks declare no cost SHALL take the
+even share, the cores sluice may use divided by the bound
+(`each-run-gets-the-cores-of-its-cost@8dc90c05b3bb`).
+
+#### Scenario: A Linux host whose quota gives sluice six of its sixteen cores
+
+- **WHEN** sluice runs under a quota of six cores on a host of sixteen,
+  the host's settings set `max = 2` and no `cores`, and no check of a
+  run declares a cost
+- **THEN** the run is given three cores
+
+#### Scenario: A Mac with nothing stated
+
+- **WHEN** a Mac has eighteen cores, its host's settings set `max = 3`
+  and no `cores`, and no check of a run declares a cost
+- **THEN** the run is given six cores
+
+### Requirement: The keeper states the cores sluice may use where the host gives no limit
+
+Where the host gives sluice no affinity or quota, `[runs] cores` in the
+host's settings SHALL be the cores sluice may use: the even share, which
+a run whose checks declare no cost takes, is `cores` divided by the
+bound, and with no `max` the bound is a quarter of `cores`, never less
+than one (71; `each-run-gets-the-cores-of-its-cost@8dc90c05b3bb`).
+
+#### Scenario: A Mac keeps six cores for its agents
+
+- **WHEN** a Mac has eighteen cores, its host's settings set `max = 3`
+  and `cores = 12`, and no check of any run declares a cost
+- **THEN** three runs may go at once and each is given four cores:
+  `SLUICE_JOBS=4`, and under the moon runner `--concurrency 4`
+
+#### Scenario: Stated cores and no bound
+
+- **WHEN** a Mac has eighteen cores, its host's settings set `cores = 8`
+  and no `max`, and no check of a run declares a cost
+- **THEN** the bound is two and the run is given four cores
+
 ## REMOVED Requirements
 
 ### Requirement: Each run is given the cores sluice may use divided by the bound
