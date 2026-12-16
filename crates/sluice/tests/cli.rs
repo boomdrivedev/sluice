@@ -5051,6 +5051,38 @@ fn costs_shows_each_declared_cost_beside_what_it_measured() {
     );
 }
 
+/// check-costs' "A check with no cost" and "Never measured": a check no
+/// key of `[costs]` names takes no declared cost and this host's even share
+/// of four cores, and a check with no result on this host shows its cost
+/// and says it has none measured here.
+#[test]
+fn costs_shows_the_even_share_and_a_check_never_measured() {
+    let f = costed();
+    let (code, out) = sluice(&f, &["costs", BRANCH]);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.contains("plugin:test: costs 8 cores and 12 GiB by plugin:*\n  plugin:test: no result measured here\n"),
+        "{out}"
+    );
+    assert!(
+        out.contains("tests:t-batch-cards: takes the even share, 4 cores\n"),
+        "{out}"
+    );
+    let (code, out) = sluice(&f, &["costs", BRANCH, "--json"]);
+    assert_eq!(code, 0, "{out}");
+    let doc = json(&out);
+    let cards = cost_row(&doc, "tests:t-batch-cards");
+    assert!(cards.get("cost").is_none(), "{cards}");
+    assert_eq!(cards["share"], 4, "{cards}");
+    let plugin = cost_row(&doc, "plugin:test");
+    assert!(plugin.get("share").is_none(), "{plugin}");
+    assert_eq!(
+        plugin["tasks"],
+        serde_json::json!([{"task": "plugin:test"}]),
+        "{plugin}"
+    );
+}
+
 /// `a-replay-counts-only-through-a-trusted-pass-for-its-key`: a clean
 /// worktree's second run on the files its first passed replays its checks
 /// and records nothing more; a change runs the check it affects and

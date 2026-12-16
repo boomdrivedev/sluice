@@ -57,6 +57,10 @@ struct CheckCost {
     cost: Option<Cost>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     keys: Vec<String>,
+    /// The even share it takes on this host, in cores, where it has no
+    /// cost.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    share: Option<usize>,
     tasks: Vec<TaskCost>,
 }
 
@@ -127,6 +131,9 @@ impl Costs<'_> {
                     .into_iter()
                     .map(|(key, _)| key.to_string())
                     .collect(),
+                share: of_check(&plan.rules.costs, check)
+                    .is_none()
+                    .then_some(share),
                 tasks: tasks_of
                     .get(check)
                     .into_iter()
