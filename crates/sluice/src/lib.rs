@@ -2438,7 +2438,7 @@ fn dispatch(
         // (`a-setup-command-runs-in-sluice-host-with-the-callers-token-and-aws-profile`).
         Command::Init {
             command: InitCommand::Actions { worktree, force },
-        } => init::actions(&caller::path(&worktree), host.version(), force, out),
+        } => init::actions(&caller::path(&worktree), force, out),
         Command::Init {
             command:
                 InitCommand::Codebuild {

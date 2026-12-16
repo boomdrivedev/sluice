@@ -11813,52 +11813,38 @@ fn init_actions_names_no_setup_where_nothing_is_pinned() {
     });
 }
 
-/// Both workflows that `sluice init actions` writes download the release
-/// of the version that the writing sluice's package names, and say that
-/// sluice wrote them
-/// (`a-tool-reads-its-version-from-the-package-that-installed-it`).
-#[test]
-fn init_actions_pins_the_version_its_package_names() {
-    support::in_kit(|kit| {
-        let f = setup();
-        let dir = copy_with(&kit, INIT_POLICY);
-        let (code, said) = as_sluice_of(Some("9.8.7"), || init_actions(&f, dir.as_path(), false));
-        assert_eq!(code, 0, "{said}");
-        for name in ["sluice.yml", "sluice-pr.yml"] {
-            let written =
-                std::fs::read_to_string(dir.as_path().join(".github/workflows").join(name))
-                    .unwrap();
-            for words in [
-                "# Written by `sluice init actions`, sluice 9.8.7:",
-                "SLUICE_VERSION: \"9.8.7\"",
-                "/releases/download/v${SLUICE_VERSION}/",
-            ] {
-                assert!(written.contains(words), "{name}: {words:?} in {written}");
-            }
-        }
-    });
-}
-
 /// `sluice init actions` from a sluice whose package names no version
-/// writes no workflow and no policy line, exits 2, and says it needs a
-/// sluice installed from a release, naming its revision.
+/// writes both workflows and the pool, as a sluice of a version writes
+/// them, since they name sluice's action and no release of sluice's
+/// (`sluice-runs-in-a-workflow-by-its-own-action`).
 #[test]
-fn init_actions_refuses_a_sluice_of_no_version() {
+fn init_actions_writes_from_a_sluice_of_no_version() {
     support::in_kit(|kit| {
+        use sluice::profiles::github::workflows;
         let f = setup();
         let dir = copy_with(&kit, INIT_POLICY);
         let (code, said) = as_sluice_of(None, || init_actions(&f, dir.as_path(), false));
-        assert_eq!(code, 2, "{said}");
-        assert!(said.contains(&needs_a_release("init actions")), "{said}");
-        assert!(
-            !dir.as_path().join(".github").exists(),
-            "a workflow written"
-        );
-        assert_eq!(
-            std::fs::read_to_string(dir.as_path().join(POLICY_PATH)).unwrap(),
-            INIT_POLICY,
-            "the policy changed"
-        );
+        assert_eq!(code, 0, "{said}");
+        assert!(!said.contains("needs a sluice installed"), "{said}");
+        let runners = std::collections::BTreeMap::from([(
+            "linux-x64".to_string(),
+            "ubuntu-24.04".to_string(),
+        )]);
+        for (name, wants) in [
+            ("sluice.yml", workflows::sluice()),
+            ("sluice-pr.yml", workflows::sluice_pr(&runners)),
+        ] {
+            let written =
+                std::fs::read_to_string(dir.as_path().join(".github/workflows").join(name))
+                    .unwrap();
+            assert_eq!(written, wants, "{name}");
+            assert!(
+                written.contains("uses: boomdrivedev/sluice-action@v1"),
+                "{written}"
+            );
+        }
+        let policy = std::fs::read_to_string(dir.as_path().join(POLICY_PATH)).unwrap();
+        assert!(policy.contains("\n[pools.github]\n"), "{policy}");
     });
 }
 

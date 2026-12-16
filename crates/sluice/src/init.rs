@@ -8,8 +8,12 @@
 //! `--stack`, the deployed stack's key read and its signer and pool
 //! appended to the policy where it names neither.
 //!
-//! What each writes downloads the release of the writing sluice's version,
-//! as its package names it, so each needs a sluice installed from a release
+//! The workflows `sluice init actions` writes name sluice's own action, whose
+//! release names the sluice it installs, so a sluice of any version writes
+//! them (`sluice-runs-in-a-workflow-by-its-own-action`). The template
+//! `sluice init codebuild` writes downloads the release of the writing
+//! sluice's version, as its package names it, so it needs a sluice
+//! installed from a release
 //! (`a-tool-reads-its-version-from-the-package-that-installed-it`).
 
 use std::collections::BTreeMap;
@@ -195,19 +199,10 @@ fn signer_ref(dir: &Path) -> String {
     }
 }
 
-/// `sluice init actions` in the working copy at `dir`, the workflows
-/// downloading the release of `version`, this sluice's; with none, it
-/// writes nothing and says it needs a sluice installed from a release.
-pub fn actions(
-    dir: &Path,
-    version: Option<&Version>,
-    force: bool,
-    out: &mut dyn Write,
-) -> Result<i32> {
-    if version.is_none() {
-        writeln!(out, "{}", needs_a_release("init actions"))?;
-        return Ok(NEEDS_A_RELEASE);
-    }
+/// `sluice init actions` in the working copy at `dir`, from a sluice of
+/// any version: the workflows name sluice's action and no release of
+/// sluice's.
+pub fn actions(dir: &Path, force: bool, out: &mut dyn Write) -> Result<i32> {
     let policy_path = dir.join(POLICY_PATH);
     let policy = std::fs::read_to_string(&policy_path).with_context(|| {
         format!(
