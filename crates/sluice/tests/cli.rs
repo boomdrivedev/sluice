@@ -11935,9 +11935,10 @@ fn init_actions_keeps_the_repositorys_own_steps() {
 }
 
 /// satisfies: `a-launched-run-runs-in-one-job-and-is-signed-in-another`: a
-/// line between the run job's `# sluice:` lines that gives the run job an
-/// environment, a key of the run job, leaves the workflow as it is, named,
-/// exit 1, `--force` or not.
+/// line between the `checks` job's `# sluice:` lines that gives the job an
+/// environment, a key of the job, leaves the workflow as it is, named,
+/// exit 1, `--force` or not, and so does that line in the run job an
+/// earlier sluice named `run`.
 #[test]
 fn init_actions_refuses_own_steps_that_leave_the_run_job() {
     support::in_kit(|kit| {
@@ -11964,13 +11965,26 @@ fn init_actions_refuses_own_steps_that_leave_the_run_job() {
             );
             assert_eq!(std::fs::read_to_string(&at).unwrap(), leaving, "left");
         }
-        // An earlier release's, forced: left all the same.
-        let earlier = leaving.replace(&format!("sluice {}", fakes()), "sluice 0.0.1-earlier");
+        // An earlier sluice's, its run job named `run`, forced: left all
+        // the same, naming its own line.
+        let open = format!("      {}\n", sluice::profiles::github::workflows::ROOM_OPEN);
+        let earlier = EARLIER_SLUICE.replacen(
+            &open,
+            &format!("{open}{OWN_STEPS}    environment: sluice\n"),
+            1,
+        );
+        let line = earlier
+            .lines()
+            .position(|l| l == "    environment: sluice")
+            .unwrap()
+            + 1;
         std::fs::write(&at, &earlier).unwrap();
         let (code, said) = init_actions(&f, dir.as_path(), true);
         assert_eq!(code, FAILED, "{said}");
         assert!(
-            said.contains(&format!("line {line}, \"environment: sluice\" leaves")),
+            said.contains(&format!(
+                "sluice.yml: left as it is; line {line}, \"environment: sluice\" leaves"
+            )),
             "{said}"
         );
         assert_eq!(std::fs::read_to_string(&at).unwrap(), earlier, "left");
