@@ -375,10 +375,14 @@ system having room or being there at all. Its results are signed as its
 signer, which a branch's `trust` names like any other.
 
 ```toml
-[pools.forge]
+[signers.github]
+github = { workflow = ".github/workflows/sluice.yml", ref = "refs/heads/main" }
+
+[pools.github]
 github = { workflow = ".github/workflows/sluice.yml" }
-signer = "forge"
+signer = "github"
 runners = { linux-x64 = "ubuntu-24.04", macos-arm64 = "macos-15" }
+setup = "proto"
 
 [pools.codebuild]
 codebuild = { region = "us-east-1", sign = "sluice-sign" }
@@ -392,8 +396,40 @@ runners = { linux-x64 = "sluice-run-linux-x64" }
 | `codebuild` | A pool on CodeBuild fleets: `region`, where its projects are, and `sign`, the project of the build that signs each run, which `sluice init codebuild` writes. Its signer is a `kms` signer. |
 | `signer` | The signer its results are signed as, one `[signers]` names, of the pool's kind. |
 | `runners` | For each system it takes runs of, by `[systems]`'s names, the runner a GitHub pool asks for, or the run project of a CodeBuild pool's. A run of a system it names no runner for waits for a host. |
+| `setup` | For a pool on GitHub, the [setup](#setup-the-tools-on-a-pools-machine) of its machines: `proto`, `nix` or `devenv`, or a list of them. With none, its checks run in the job's own environment. |
 
 [Running checks on a pool](/sluice/guides/pools/) sets one up.
+
+### `setup`: the tools on a pool's machine
+
+A pool's machine starts fresh, with none of the tools a host has. `setup`
+names how its tools get there. sluice's action installs each setup the
+pool names before the checks, and the run enters it in place of
+[`[tests] toolchain`](#tests-how-tests-run). A host's run keeps
+`toolchain` as the policy writes it.
+
+| setup | the action installs | the run enters it by |
+|---|---|---|
+| `proto` | proto | no command: the run keeps the job's `PATH` and `PROTO_HOME`, and [equipping](#equipping-a-checkout) runs `proto install`, which installs the versions `.prototools` lists |
+| `nix` | Nix | no command |
+| `devenv` | Nix and devenv | `devenv print-dev-env` |
+
+`setup` is one name, `setup = "proto"`, or a list of names in the order
+the action installs them, `setup = ["nix", "proto"]`, each named once.
+The run enters by the last setup in the list that has a command. A pool
+that names no setup, or `setup = []`, runs its checks in the job's own
+environment, with no toolchain step.
+
+Name `nix` or `devenv` only for a pool whose checks build Nix packages.
+A pool whose checks build none names neither, so its machine installs no
+Nix.
+
+Only a pool on GitHub names a setup. A CodeBuild pool's runs keep
+`[tests] toolchain`, and sluice refuses a `setup` on one. sluice also
+refuses a setup it does not know, a name given twice, and a value of
+another form, and names the setups it knows. A sluice older than the
+release that reads `setup` refuses a pool that names it, as it refuses
+every key it does not know. Name it once each host runs a newer sluice.
 
 ## `[branches."<pattern>"]`: rules per target branch
 
