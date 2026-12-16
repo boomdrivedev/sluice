@@ -138,32 +138,31 @@ host.
 
 ### Requirement: A host that hides its processes' environments measures no check under moon
 
-Where sluice's read of the environment of a live process of a run under
-the moon runner comes back empty or refused, the host hides its
-processes' environments. The run's result SHALL then keep the run's CPU
-time and peak memory, every process of it counted, and each check's
-figures SHALL be absent, with the reason that this host hides other
-processes' environments: never zero, never a share of the run's, never
-guessed. sluice SHALL judge a host by its read, never by its system's
-name.
+Where sluice's read of a live process's environment under the moon
+runner comes back empty or refused, the host hides its processes'
+environments. Each check's figures SHALL then be absent, with the reason
+that this host hides other processes' environments, never zero, a share
+or a guess, and its result SHALL keep the run's CPU time and peak
+memory, every process of the run counted. sluice SHALL judge a host by
+its read, never by its system's name.
 
 #### Scenario: A macOS host
 
 - **WHEN** a run of `main` under the moon runner runs `cli:build` and
   `root:licenses` on a host whose read of each process's environment
   comes back empty
-- **THEN** the run's result keeps the run's CPU time and peak memory,
-  and `sluice status <n> --json` gives neither check's row a `cpu_ms` or
-  a `peak_memory`, and each an `unmeasured` of "this host hides other
-  processes' environments"
+- **THEN** `sluice status <n> --json` gives neither check's row a
+  `cpu_ms` or a `peak_memory`, and each an `unmeasured` of "this host
+  hides other processes' environments" and the run's CPU time and peak
+  memory as `run_cpu_ms` and `run_peak_memory`
 
 #### Scenario: One refused read
 
 - **WHEN** a run under the moon runner holds a process whose
   environment's read is refused, on a host that reads every other
   process's environment
-- **THEN** each check's figures are absent with that reason, and the
-  run's result keeps the run's figures
+- **THEN** each check's figures are absent with that reason, and each
+  check's result keeps the run's figures
 
 #### Scenario: A process that ends as it is read
 
@@ -189,8 +188,9 @@ SHALL read them.
 
 - **WHEN** a pool's job runs `cli:dist-aarch64-darwin` on a host that
   hides its processes' environments, and its sign job signs the result
-- **THEN** the lead records the check's `unmeasured` reason with its
-  result, and no `cpu_ms` or `peak_memory`
+- **THEN** the lead records the check's `unmeasured` reason and the
+  run's `run_cpu_ms` and `run_peak_memory` with its result, and no
+  `cpu_ms` or `peak_memory`
 
 ### Requirement: sluice costs shows each declared cost beside what it measured
 

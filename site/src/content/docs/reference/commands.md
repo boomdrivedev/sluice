@@ -647,13 +647,16 @@ hosts and pools signed, which are no measure of this host. A task with
 no result here says so.
 
 sluice reads a run's processes about once a second while it runs, and
-keeps each check's CPU time and peak memory with its result. Under the
-moon runner, a process counts toward the task its `MOON_TARGET` names,
-or the nearest of its parents' that names one. A host that hides its
-processes' environments, as macOS does, shows sluice no process's
-`MOON_TARGET`, so there it measures no check under moon. Each such
-result keeps the run's own figures and the reason its check has none,
-and `sluice costs` gives that reason in place of what it measured. Read
+keeps each check's CPU time and peak memory with its result: `cpu_ms`
+and `peak_memory` on each check's row of `sluice status <n> --json`.
+Under the moon runner, a process counts toward the task its
+`MOON_TARGET` names, or the nearest of its parents' that names one. A
+host that hides its processes' environments, as macOS does, shows
+sluice no process's `MOON_TARGET`, so there it measures no check under
+moon. Each such result keeps the reason its check has none,
+`unmeasured`, and the run's own figures, every process of the run
+counted, as `run_cpu_ms` and `run_peak_memory`. `sluice costs` gives
+that reason in place of what it measured. Read
 the costs of moon's checks on a Linux host. Under the `command` runner,
 the run is its one check, measured on every host.
 

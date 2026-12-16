@@ -342,7 +342,7 @@ fn a_check_that_uses_more_than_it_declares_is_counted_at_its_cost() {
         sluice_seams::CheckFigures {
             cpu_ms: Some(360_000),
             peak_memory: Some(40 << 30),
-            unmeasured: None,
+            ..Default::default()
         },
     );
     let declared = sluice_seams::Cost {

@@ -187,7 +187,9 @@ comes back empty or refused, the host hides them, and the supervisor
 keeps that for the rest of the run. Its result file then holds the
 run's figures and no check's, and gives each check the reason its
 figures are absent, `unmeasured`: "this host hides other processes'
-environments". A check's figures are never zero, never a share of the
+environments". The runner puts the run's figures on each check's
+result beside that reason, as `run_cpu_ms` and `run_peak_memory`, so
+every record of the result keeps them once the run's directory is gone. A check's figures are never zero, never a share of the
 run's and never guessed. A missing figure decides nothing: the room
 counts declared costs and reads no load
 (`each-run-gets-the-cores-of-its-cost@8dc90c05b3bb`,

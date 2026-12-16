@@ -3129,6 +3129,7 @@ fn command_result(meta: &Meta, ended: &Ended) -> (Vec<TaskResult>, Vec<NotRun>) 
                 cpu_ms: ended.measured.figures.map(|f| f.cpu_ms),
                 peak_memory: ended.measured.figures.map(|f| f.peak_memory),
                 unmeasured: ended.measured.unmeasured.clone(),
+                ..Default::default()
             },
         })
         .collect();

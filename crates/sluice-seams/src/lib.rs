@@ -939,6 +939,16 @@ pub struct CheckFigures {
     /// Why it has no figures, where they are absent for a reason.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unmeasured: Option<String>,
+    /// Where it has no figures because its host hid its processes'
+    /// environments, the run's CPU time, every process of the run counted,
+    /// in milliseconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_cpu_ms: Option<u64>,
+    /// Where it has no figures because its host hid its processes'
+    /// environments, the run's peak memory, every process of the run
+    /// counted, in bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_peak_memory: Option<u64>,
 }
 
 /// What a task's JUnit report says of its tests: the one thing sluice reads

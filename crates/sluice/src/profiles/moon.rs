@@ -441,8 +441,9 @@ impl Moon {
     /// Give each ran result of `results` what its task's processes
     /// measured, as the run's supervisor kept it in `measured`: the task's
     /// CPU time and peak memory, or, where the host hid its processes'
-    /// environments, the reason it has none. A replay ran nothing here,
-    /// and a task no reading saw is left with none.
+    /// environments, the reason it has none and the run's own figures. A
+    /// replay ran nothing here, and a task no reading saw is left with
+    /// none.
     pub fn figures(&self, measured: &crate::runs::Measured, results: &mut [TaskResult]) {
         for result in results {
             if !matches!(result.source, Source::Ran { .. }) {
@@ -451,12 +452,14 @@ impl Moon {
             result.figures = match (measured.checks.get(&result.task), &measured.unmeasured) {
                 (_, Some(why)) => CheckFigures {
                     unmeasured: Some(why.clone()),
+                    run_cpu_ms: measured.figures.map(|f| f.cpu_ms),
+                    run_peak_memory: measured.figures.map(|f| f.peak_memory),
                     ..CheckFigures::default()
                 },
                 (Some(f), None) => CheckFigures {
                     cpu_ms: Some(f.cpu_ms),
                     peak_memory: Some(f.peak_memory),
-                    unmeasured: None,
+                    ..CheckFigures::default()
                 },
                 (None, None) => CheckFigures::default(),
             };
@@ -2859,8 +2862,8 @@ mod tests {
 
     /// A ran task takes the CPU time and peak memory its processes
     /// measured; on a host that hid a process's environment each ran task
-    /// takes the reason it has none, never a figure; a replay ran nothing,
-    /// so takes neither.
+    /// takes the reason it has none and the run's own figures, never a
+    /// figure of its own; a replay ran nothing, so takes neither.
     #[test]
     fn a_tasks_figures_join_its_result() {
         use crate::runs::{Figures, Measured, HIDDEN};
@@ -2890,7 +2893,7 @@ mod tests {
             CheckFigures {
                 cpu_ms: Some(240_000),
                 peak_memory: Some(3 << 30),
-                unmeasured: None,
+                ..CheckFigures::default()
             }
         );
         assert_eq!(results[1].figures, CheckFigures::default());
@@ -2907,6 +2910,8 @@ mod tests {
         Moon.figures(&hidden, &mut results);
         let unmeasured = CheckFigures {
             unmeasured: Some("this host hides other processes' environments".into()),
+            run_cpu_ms: Some(250_000),
+            run_peak_memory: Some(3 << 30),
             ..CheckFigures::default()
         };
         assert_eq!(results[0].figures, unmeasured);
@@ -2919,6 +2924,8 @@ mod tests {
             "this host hides other processes' environments"
         );
         assert!(line.get("cpu_ms").is_none());
+        assert_eq!(line["run_cpu_ms"], 250_000);
+        assert_eq!(line["run_peak_memory"], 3u64 << 30);
     }
 
     /// A ran task's report, written in the run, is read into its result.

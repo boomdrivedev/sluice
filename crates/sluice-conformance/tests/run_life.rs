@@ -1546,10 +1546,12 @@ fn a_pools_figures_are_recorded_and_never_read() {
     let measured = sluice_seams::CheckFigures {
         cpu_ms: Some(450_000),
         peak_memory: Some(10 << 30),
-        unmeasured: None,
+        ..Default::default()
     };
     let hidden = sluice_seams::CheckFigures {
         unmeasured: Some("this host hides other processes' environments".into()),
+        run_cpu_ms: Some(470_000),
+        run_peak_memory: Some(11 << 30),
         ..Default::default()
     };
     for figures in [measured, hidden] {

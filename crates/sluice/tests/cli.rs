@@ -4878,7 +4878,7 @@ fn status_gives_each_checks_cpu_time_and_peak_memory() {
         sluice_seams::CheckFigures {
             cpu_ms: Some(240_000),
             peak_memory: Some(3 << 30),
-            unmeasured: None,
+            ..Default::default()
         },
     );
     work(
@@ -4919,7 +4919,8 @@ fn status_gives_each_checks_cpu_time_and_peak_memory() {
 
 /// check-costs' "A macOS host": where a run's host hid its processes'
 /// environments, `sluice status <n> --json` gives each check's row no
-/// `cpu_ms` or `peak_memory`, and the reason it has none.
+/// `cpu_ms` or `peak_memory`, the reason it has none, and the run's own
+/// figures as `run_cpu_ms` and `run_peak_memory`.
 #[test]
 fn status_gives_the_reason_a_check_has_no_figures() {
     let f = setup();
@@ -4929,6 +4930,8 @@ fn status_gives_the_reason_a_check_has_no_figures() {
             task,
             sluice_seams::CheckFigures {
                 unmeasured: Some(hidden.into()),
+                run_cpu_ms: Some(300_000),
+                run_peak_memory: Some(5 << 30),
                 ..Default::default()
             },
         );
@@ -4949,6 +4952,8 @@ fn status_gives_the_reason_a_check_has_no_figures() {
         assert!(row.get("cpu_ms").is_none(), "{row}");
         assert!(row.get("peak_memory").is_none(), "{row}");
         assert_eq!(row["unmeasured"], hidden, "{row}");
+        assert_eq!(row["run_cpu_ms"], 300_000, "{row}");
+        assert_eq!(row["run_peak_memory"], 5u64 << 30, "{row}");
     }
 }
 
@@ -5018,7 +5023,7 @@ fn costs_shows_each_declared_cost_beside_what_it_measured() {
         sluice_seams::CheckFigures {
             cpu_ms: Some(450_000),
             peak_memory: Some(10 << 30),
-            unmeasured: None,
+            ..Default::default()
         },
     );
     land_plugin_changes(&f, 4);
