@@ -610,6 +610,76 @@ command's own environment that a run keeps, and `sluice equip` prints
 each step as it ends. So a worktree is equipped with no toolchain and no
 runner on the command's own `PATH`, where the toolchain puts them there.
 
+## `sluice costs`
+
+`sluice costs <branch>` shows what each check of the branch's gate costs
+this host, beside what its tasks used in their last results here. Read
+it to set a repository's
+[`[costs]`](/sluice/reference/configuration/#costs-what-a-check-costs-a-host)
+from what its checks use.
+
+```console
+$ sluice costs main
+main at c41e8f2: a check with no cost takes this host's even share, 4 cores
+#check-static: costs 1 core by #check-static
+  root:fmt: measured 0.9 cores, 210.4 MiB at most, 12s, over 20 results
+  root:licenses: no result measured here
+cli:dist-aarch64-linux: costs 8 cores and 12 GiB by cli:dist-*
+  cli:dist-aarch64-linux: measured 7.5 cores, 10 GiB at most, 6m 12s, over 4 results
+cli:test: takes the even share, 4 cores
+  cli:test: no figures: this host hides other processes' environments
+```
+
+Each check is named as the branch's `require` names it, with the cost
+`[costs]` gives it and the keys that give it, or the even share it takes
+on this host where no key names it. Beneath each check is each of its
+tasks: a task is its own one, and a tag holds each task moon tags with it
+at the branch's revision. For each task, over its last twenty results on
+this host that carry figures, it gives:
+
+- cores, its CPU time over its wall time, the median of them;
+- the largest peak memory, the most its processes held at once;
+- the median wall time;
+- how many results.
+
+Replays measured nothing, so they're left out, and so are results other
+hosts and pools signed, which are no measure of this host. A task with
+no result here says so.
+
+sluice reads a run's processes about once a second while it runs, and
+keeps each check's CPU time and peak memory with its result. Under the
+moon runner, a process counts toward the task its `MOON_TARGET` names,
+or the nearest of its parents' that names one. A host that hides its
+processes' environments, as macOS does, shows sluice no process's
+`MOON_TARGET`, so there it measures no check under moon. Each such
+result keeps the run's own figures and the reason its check has none,
+and `sluice costs` gives that reason in place of what it measured. Read
+the costs of moon's checks on a Linux host. Under the `command` runner,
+the run is its one check, measured on every host.
+
+It reads the gate and `[costs]` at the branch's current revision as this
+host last fetched the branch, and fetches nothing. It asks sluice's host
+process for the results, starting it where none answers.
+
+`--json` prints one document on stdout:
+
+```console
+$ sluice costs main --json
+{"branch":"main","checks":[{"check":"cli:dist-aarch64-linux","cost":{"cores":8,"memory":12884901888},"keys":["cli:dist-*"],"tasks":[{"measured":{"cores":7.5,"peak_memory":10737418240,"results":4,"took_ms":372000},"task":"cli:dist-aarch64-linux"}]},{"check":"cli:test","share":4,"tasks":[{"task":"cli:test","unmeasured":"this host hides other processes' environments"}]}],"revision":"c41e8f2a91d0…","share":4}
+```
+
+`share` is this host's even share in cores. A check with a cost gives
+`cost`, its cores and its memory in bytes, and `keys`. A check with none
+gives `share` instead. Each task gives `measured`, with `cores`,
+`peak_memory` in bytes, `took_ms` and `results`, or `unmeasured` with
+the reason its results carry no figures, or neither where it has no
+result here.
+
+It exits `0`, and refuses and exits `2` for a branch this host's copy
+doesn't hold and for one whose policy names no `[branches]` table for
+it. What it shows decides nothing: each run counts against the host at
+the cost its policy declares, whatever it measured.
+
 ## Worktrees sluice holds
 
 A worktree keeps its ports and what its runs left running until it is

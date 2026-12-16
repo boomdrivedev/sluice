@@ -856,6 +856,15 @@ stack's memory as its check's cost, so a host holds no more stacks at
 once than fit its memory. Nothing but moon keeps a run to its cores, and
 nothing keeps it to its memory: the cost only counts.
 
+To set a cost, read
+[`sluice costs <branch>`](/sluice/reference/commands/#sluice-costs) on a
+host that measures your checks. It shows each check's cost beside the
+cores, the peak memory and the wall time its last results there used.
+Give a check a little more than it used, since sluice reads its
+processes once a second and misses a spike shorter than that. A host
+that hides its processes' environments, as macOS does, measures no check
+under moon.
+
 ## The host's config: `~/.config/sluice/config.toml`
 
 The cores and memory a host's runs share, who sluice pushes as, what it signs
