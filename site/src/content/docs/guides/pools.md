@@ -226,9 +226,14 @@ sluice's action passes `--own-machine` to `sluice job run` and
 `github-hosted`, and the checks and the
 checkout's release command run under the open executor. Their results
 are recorded under the open executor's grant, so they're never weighed
-with a host's sandboxed results. A policy that names a memory limit, or
-`network = "denied"` or `"localhost"`, is refused before anything runs,
-since the open executor can't hold it. A self-hosted runner can run job
+with a host's sandboxed results. The machine holds the policy's
+`network = "denied"` or `"localhost"` the same way: it holds no identity
+and no secret, nothing the checks reach outlives the run, and their
+results count only once the sign job signs them. So the checks run with
+the network open and aren't told they're offline, and a check that
+needs the network passes there where a host would keep it off. A policy
+that names a memory limit is refused before anything runs, since the
+open executor can't hold it. A self-hosted runner can run job
 after job, and a [CodeBuild fleet](#a-codebuild-fleet)'s instance runs
 build after build, so a run on either keeps the executor the policy
 names. The action saves no cache, so no run restores what an earlier

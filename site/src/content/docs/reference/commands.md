@@ -1844,9 +1844,12 @@ the fetch fails the command, with exit `3`.
   `--own-machine` says the machine was made for this one run and is gone
   after it. That machine holds the policy's `sandbox` itself, so the
   checks and the checkout's release command run under the open executor,
-  and each result is recorded as an open run's. A policy that names a
-  memory limit, or `network = "denied"` or `"localhost"`, is refused
-  before anything runs, since the open executor can't hold it. sluice's
+  and each result is recorded as an open run's. It holds the policy's
+  `network = "denied"` or `"localhost"` too, since it holds no identity
+  and no secret, and nothing the checks reach outlives the run. So the
+  checks run with the network open and aren't told they're offline. A
+  policy that names a memory limit is refused before anything runs, since
+  the open executor can't hold it. sluice's
   action passes `--own-machine` to `sluice job run` and
   `sluice job release` on a GitHub-hosted runner, where
   `RUNNER_ENVIRONMENT` is `github-hosted`, and on no other. A self-hosted

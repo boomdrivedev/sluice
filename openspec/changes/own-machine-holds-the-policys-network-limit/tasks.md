@@ -16,7 +16,7 @@ claims by name and version.
 
 ## 2. Say it to the operator
 
-- [ ] 2.1 `site/src/content/docs/reference/commands.md` and `site/src/content/docs/guides/pools.md` say that on the run's own machine the machine holds the policy's network limit as it holds the sandbox, that the checks are not told they are offline, and that a memory limit is still refused; `site/src/content/docs/reference/configuration.md` says `PROTO_OFFLINE` goes to a sandboxed run, and that a pool's own machine holds `network` for the open executor. Check: `sluice exec bolt/sluice-runs-a-pool-by-its-own-action -- vale site/src/content/docs/reference/commands.md site/src/content/docs/guides/pools.md site/src/content/docs/reference/configuration.md` reports no warning.
+- [x] 2.1 `site/src/content/docs/reference/commands.md` and `site/src/content/docs/guides/pools.md` say that on the run's own machine the machine holds the policy's network limit as it holds the sandbox, that the checks are not told they are offline, and that a memory limit is still refused; `site/src/content/docs/reference/configuration.md` says `PROTO_OFFLINE` goes to a sandboxed run, and that a pool's own machine holds `network` for the open executor. Check: `sluice exec bolt/sluice-runs-a-pool-by-its-own-action -- vale site/src/content/docs/reference/commands.md site/src/content/docs/guides/pools.md site/src/content/docs/reference/configuration.md` reports no warning.
 
 ## 3. The spec
 
