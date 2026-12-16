@@ -1017,6 +1017,72 @@ fn a_run_no_executor_takes_reads_as_not_passed_at_the_time_limit() {
         .all(|l| l.system.as_deref() == Some("linux-x64")));
 }
 
+/// satisfies: `a-pool-gets-a-run-only-when-no-live-host-has-room@1ae7e9f4251b`,
+/// `a-policy-lists-where-a-check-may-run@45e88444965b`, run-claims' "No
+/// pool where the checks may run has a runner": a run needs `macos-arm64`,
+/// `[place]` keeps its checks to `github`, which has no runner for
+/// `macos-arm64`, and this host, on macOS and signing as a signer the gate
+/// trusts, may not run them. The run stays open, and at the branch's
+/// `timeout` ends with no outcome, the combination not passed and nobody
+/// blamed. With no `[place]`, the host runs it.
+#[test]
+fn a_run_no_pool_of_its_places_runs_reads_as_not_passed_at_the_time_limit() {
+    let signed = |place: &str| {
+        let p = systems_policy(
+            "systems = [\"macos-arm64\"]\ntrust = [\"box\", \"forge\"]\nremote = \"origin\"\n",
+        ) + "\n[signers.box]\nssh = \"box ssh-ed25519 AAAA\"\n\
+             \n[signers.forge]\n\
+             github = { workflow = \".github/workflows/sluice.yml\", ref = \"refs/heads/main\" }\n\
+             \n[pools.github]\ngithub = { workflow = \".github/workflows/sluice.yml\" }\n\
+             signer = \"forge\"\nrunners = { linux-x64 = \"ubuntu-24.04\" }\n"
+            + place;
+        let h = Harness::new(&p).as_peer(sluice_core::Peer {
+            name: "box".into(),
+            signer: Some("box".into()),
+            ..sluice_core::Peer::default()
+        });
+        h.w().signs_as("box");
+        h.w().platform("macos", "aarch64");
+        h
+    };
+    let h = signed("\n[place]\n\"a:test\" = [\"github\"]\n\"b:test\" = [\"github\"]\n");
+    h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+    let one = h.submit("unit/a");
+    h.settle();
+    let runs = runs_of(&h);
+    assert_eq!(runs.len(), 1, "{runs:?}");
+    assert_eq!(runs[0].state, sluice_core::records::RunState::Open);
+    assert!(runs[0].no_executor, "no host or pool may take it");
+    assert_eq!(h.sub(one).state, State::Testing);
+    let s = h.sluice();
+    h.w().advance(chrono::Duration::minutes(21));
+    for _ in 0..4 {
+        s.step(BRANCH).unwrap();
+    }
+    let sub = h.sub(one);
+    assert_ne!(sub.state, State::Failed);
+    assert!(sub.failed.is_empty(), "{:?}", sub.failed);
+    let events = h.events();
+    assert!(!events.iter().any(|e| matches!(e, Event::Blamed { .. })));
+    assert!(events.iter().any(|e| matches!(
+        e,
+        Event::Ended { system: Some(s), why: Some(w), .. }
+            if s == "macos-arm64" && w == "no host that may take it was live"
+    )));
+    assert!(events
+        .iter()
+        .any(|e| matches!(e, Event::Result { result, .. } if result == "not passed")));
+    assert!(h.w().requests().is_empty(), "{:?}", h.w().requests());
+    assert!(h.w().launches().is_empty(), "{:?}", h.w().launches());
+
+    // With no [place], this host runs it.
+    let h = signed("");
+    h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+    h.submit("unit/a");
+    h.settle();
+    assert_eq!(h.w().requests()[0].system.as_deref(), Some("macos-arm64"));
+}
+
 /// satisfies: `a-pass-on-one-system-never-stands-for-another`: a check with
 /// no system named takes a pass from the host it ran on.
 #[test]
