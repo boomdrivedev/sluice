@@ -38,6 +38,7 @@
 - [x] 5.4 `sluice_core` gives `BYTES`, the metrics sent in bytes, beside `SECONDS`, and `meter_provider` declares the unit `By` on them by a view; verify with `cargo test -p sluice --lib telemetry::tests::times_are_sent_in_seconds_and_memory_in_bytes`, the test that was `a_submission_s_times_are_sent_in_seconds`, taken to the nine metrics of telemetry's scenario "Each is declared as it measures"
 - [x] 5.5 `site/src/content/docs/reference/telemetry.md`'s metrics give `sluice.host.cores.held`, `sluice.host.memory.held`, `sluice.host.cores.allocation` and `sluice.host.memory.allocation` in place of `sluice.host.bound`, memory in bytes, and `sluice.run.waited_for_room` as the wait for room in the allocation; verify with `vale site/src/content/docs/reference/telemetry.md`, clear of every warning
 - [x] 5.6 `docs/telemetry.md`, the brief for the hosts that receive the telemetry, gives the same rows; verify with `diff <(rg '^  \| .sluice\.(host|run)\.' docs/telemetry.md) <(rg '^  \| .sluice\.(host|run)\.' site/src/content/docs/reference/telemetry.md)`, which prints nothing
+- [x] 5.7 The registry's entry names its branch: one admitted naming `main` is read back naming `main`, and one an older sluice wrote, with no `branch`, is read naming none, as telemetry's scenario "A hold names its branch" now gives it of the registry, the host process taking no `hold` ask; verify with `cargo test -p sluice --lib host_count::tests::an_entry_names_its_branch_and_an_older_one_none`, a new test of that scenario
 
 ## 6. The other pages that name a bound in runs
 

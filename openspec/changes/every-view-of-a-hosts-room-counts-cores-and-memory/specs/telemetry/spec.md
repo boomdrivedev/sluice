@@ -26,11 +26,12 @@ or an entry that names none SHALL count toward the room under no branch.
 
 #### Scenario: A hold names its branch
 
-- **WHEN** a hold naming `main` is written and read, and one an older
-  sluice wrote with no branch is read
-- **THEN** the first reads `main` and the second none
-  (`a_hold_names_its_branch_and_an_older_one_none` in
-  `crates/sluice/src/host_process/protocol.rs`)
+- **WHEN** the registry admits an entry holding a run's room for
+  `main`, and holds one an older sluice wrote with no branch
+- **THEN** the first is read back naming `main` and the second naming
+  none
+  (`an_entry_names_its_branch_and_an_older_one_none` in
+  `crates/sluice/src/host_count.rs`)
 
 ### Requirement: The host's room is measured
 
