@@ -30,8 +30,8 @@ is told a different room from the one that decides.
   `host: 9 of 12 cores and 12G of 48G held · 1 queue · 1 agent`, then
   what waits for room and whose turn is next, as the command line gives
   it, shown while any run holds room or waits. `R of B runs` goes from
-  `sluice status`, `sluice overview`, the home view, the board's pane and
-  the herdr popup.
+  `sluice status`, `sluice overview`, the board's pane and the herdr
+  popup.
 - The board's pane counts the hosts serving a remote in cores and
   memory: `2 hosts, 8 of 24 cores and 12G of 96G held, 1 lapsed`, the
   live hosts' holds of their allocations, in place of `room for 3`.

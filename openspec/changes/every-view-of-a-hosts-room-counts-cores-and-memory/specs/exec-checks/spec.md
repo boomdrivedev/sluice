@@ -76,8 +76,8 @@ counts line does.
 
 ### Requirement: The host line leads with the room
 
-The host line of `sluice status` with no target, `sluice overview` and
-the home view SHALL read `host: C of A cores and M of N held`, then
+The host line of `sluice status` with no target and `sluice overview`
+SHALL read `host: C of A cores and M of N held`, then
 `Q queue`, `S agent(s)`, `waiting: ...` while runs wait for room, and
 `an agent's next` where the next contested run is an agent's, leaving out
 a part that is zero, while any run holds room or waits. It SHALL give no

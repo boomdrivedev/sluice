@@ -923,15 +923,18 @@ feature/concurrent-units at c41e8f2 · 2 in the queue · testing 1 at once (up t
   2026-10-16T09:15:02Z  landed #12 Fix the forecast's dates as c41e8f2
   2026-10-16T09:11:40Z  blamed #11 sidebar on 9a03c1e
 checking /home/me/wt/unit-a → feature/concurrent-units 3/8 since 2026-10-16T09:17:02Z
-host: 2 of 4 runs · 1 queue · 1 agent · 10 of 16 cores and 8G of 64G held
+host: 10 of 16 cores and 8G of 64G held · 1 queue · 1 agent
 2 worktrees held · 0 previews
 ```
 
-The `host:` line says the runs the host holds of `[runs] max`, and,
-while any wait for room, how many: `waiting: 1 combination, 2 agents`,
-ending `an agent's next` where the next contested run is an agent's
-check's. It ends with the cores and memory those runs hold of the
-host's allocation. `sluice status` with no branch says the same line.
+The `host:` line says the cores and memory the host's runs hold of its
+allocation, then how many runs hold them, the combinations under test as
+`queue` and the agents' checks as `agent`. While any wait for room it
+says how many, `waiting: 1 combination, 2 agents`, ending `an agent's
+next` where the next contested run is an agent's check's. A count of
+none is left out. It counts no runs against `[runs] max`:
+the allocation is the room, and runs that cost less than the even share
+may outnumber `max`. `sluice status` with no branch says the same line.
 
 The overview names each submission by its number and the subject its
 submit gave it, or, where it gave none, the branch it was submitted

@@ -165,9 +165,11 @@ fn copy_line(copy: &serde_json::Value) -> String {
         .words()
 }
 
-/// The host's room on one line, as the overview, the home view and
-/// `sluice status` say it, from the room as the overview gives it; `None`
-/// while nothing runs or waits.
+/// The host's room on one line, as the overview and `sluice status` say
+/// it, from the room as the overview gives it: the cores and memory held
+/// of the allocation, then the runs that hold them and those waiting by
+/// kind, each left out while none; `None` while nothing runs or waits. It
+/// counts no runs against `[runs] max`, which costs let runs exceed.
 pub(crate) fn room_line(room: &serde_json::Value) -> Option<String> {
     let n = |v: &serde_json::Value| v.as_u64().unwrap_or(0);
     let (queue, sessions) = (n(&room["queue"]), n(&room["sessions"]));
@@ -176,7 +178,16 @@ pub(crate) fn room_line(room: &serde_json::Value) -> Option<String> {
     if queue + sessions + wq + ws == 0 {
         return None;
     }
-    let mut line = format!("host: {} of {} runs", queue + sessions, n(&room["bound"]));
+    let (cores, memory) = (&room["cores"], &room["memory"]);
+    let holds = sluice_seams::Cost {
+        cores: (n(&cores["queue"]) + n(&cores["sessions"])) as usize,
+        memory: n(&memory["queue"]) + n(&memory["sessions"]),
+    };
+    let allocation = sluice_seams::Cost {
+        cores: n(&cores["allocation"]) as usize,
+        memory: n(&memory["allocation"]),
+    };
+    let mut line = format!("host: {}", crate::words::held_of(&holds, &allocation));
     if queue > 0 {
         line.push_str(&format!(" · {queue} queue"));
     }
@@ -200,23 +211,6 @@ pub(crate) fn room_line(room: &serde_json::Value) -> Option<String> {
         if room["turn"] == "sessions" {
             line.push_str(" · an agent's next");
         }
-    }
-    // The cores and memory they hold of the allocation, where the room
-    // gives them.
-    let (cores, memory) = (&room["cores"], &room["memory"]);
-    if cores.is_object() && memory.is_object() {
-        let holds = sluice_seams::Cost {
-            cores: (n(&cores["queue"]) + n(&cores["sessions"])) as usize,
-            memory: n(&memory["queue"]) + n(&memory["sessions"]),
-        };
-        let allocation = sluice_seams::Cost {
-            cores: n(&cores["allocation"]) as usize,
-            memory: n(&memory["allocation"]),
-        };
-        line.push_str(&format!(
-            " · {}",
-            crate::words::held_of(&holds, &allocation)
-        ));
     }
     Some(line)
 }
