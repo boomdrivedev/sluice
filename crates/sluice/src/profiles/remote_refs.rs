@@ -824,7 +824,7 @@ fn verify(signer: &str, key: &SignerKey, bytes: &[u8]) -> Result<Vec<ResultLine>
             took_ms: r.took_ms,
             attempts: r.attempts,
             tests: r.tests.clone(),
-            figures: Default::default(),
+            figures: r.figures.clone(),
         })
         .collect())
 }
@@ -910,6 +910,7 @@ fn statements(lines: &[ResultLine]) -> Vec<Statement> {
                             took_ms: l.took_ms,
                             attempts: l.attempts,
                             tests: l.tests.clone(),
+                            figures: l.figures.clone(),
                         })
                         .collect(),
                     claims: Claims {
@@ -1474,6 +1475,7 @@ mod tests {
                 took_ms: Some(1_000),
                 attempts: Some(1),
                 tests: None,
+                figures: Default::default(),
             }],
             claims: Claims {
                 executor: "codebuild".into(),

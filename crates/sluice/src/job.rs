@@ -470,6 +470,11 @@ fn kept(s: &Sluice<'_>, branch: &str, target: &Signed, from: &Path) -> Result<Ke
                     .map(sluice_core::records::RecordedTests::of),
                 sluice_seams::Source::Replayed { .. } => None,
             },
+            // Signed with the outcome; a replay measured nothing.
+            figures: match t.source {
+                sluice_seams::Source::Ran { .. } => t.figures.clone(),
+                sluice_seams::Source::Replayed { .. } => Default::default(),
+            },
         })
         .collect();
     let left = report

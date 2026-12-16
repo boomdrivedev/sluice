@@ -1514,3 +1514,66 @@ fn a_gate_trusting_only_a_pools_signer_runs_every_run_on_its_pool() {
     // claim, and gives it back at once: none stays held.
     assert_eq!(h.w().parts_held(), 0, "no part of a bound held for them");
 }
+
+/// The pool's job under `claim`, signing as the pool's signer `forge`, steps
+/// twice: it runs its checks and records their results under its claim.
+fn forge_job(h: &Harness, claim: &str) {
+    h.w().be_host(claim);
+    h.w().signs_as("forge");
+    let job = h.sluice().as_peer(Peer {
+        name: claim.into(),
+        repository: "this-repository".into(),
+        lease: Duration::from_secs(300),
+        alive: Duration::from_secs(120),
+        signer: Some("forge".into()),
+        systems: None,
+        expire_after: sluice_core::EXPIRE_AFTER,
+    });
+    for _ in 0..2 {
+        job.step(BRANCH).unwrap();
+    }
+    h.w().signs_as("box");
+}
+
+/// satisfies: check-costs' "A pool's build" and "A pool that hides its
+/// processes' environments" (`a-runners-own-figures-are-shown-and-never-read@15463dbdf7a0`):
+/// a pool's job records each check's CPU time and peak memory with its
+/// signed result, or, on a host that hid its processes' environments, the
+/// reason it has none, and the lead records them as signed. The verdict
+/// reads the outcome alone: the work lands either way.
+#[test]
+fn a_pools_figures_are_recorded_and_never_read() {
+    let measured = sluice_seams::CheckFigures {
+        cpu_ms: Some(450_000),
+        peak_memory: Some(10 << 30),
+        unmeasured: None,
+    };
+    let hidden = sluice_seams::CheckFigures {
+        unmeasured: Some("this host hides other processes' environments".into()),
+        ..Default::default()
+    };
+    for figures in [measured, hidden] {
+        let h = with_pool();
+        h.w().measures("a:test", figures.clone());
+        h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+        let one = h.submit("unit/a");
+        for _ in 0..4 {
+            lead(&h).step(BRANCH).unwrap();
+            if h.sub(one).state == State::Landed {
+                break;
+            }
+            for launch in h.w().launches() {
+                forge_job(&h, &launch.claim);
+            }
+        }
+        assert_eq!(h.sub(one).state, State::Landed, "{figures:?}");
+        let lines = sluice_core::records::parse_lines::<sluice_core::records::ResultLine>(
+            h.w().results_log().as_bytes(),
+        )
+        .unwrap();
+        let built: Vec<_> = lines.iter().filter(|l| l.task == "a:test").collect();
+        assert_eq!(built.len(), 1, "{lines:?}");
+        assert_eq!(built[0].signer.as_deref(), Some("forge"));
+        assert_eq!(built[0].figures, figures);
+    }
+}
