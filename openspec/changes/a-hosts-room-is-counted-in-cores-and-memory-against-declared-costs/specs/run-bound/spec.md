@@ -200,10 +200,13 @@ and its runner SHALL hand them to the tools it runs: the moon runner as
 
 ### Requirement: A cost larger than the allocation takes the whole allocation
 
-A run whose cost is more cores, or more memory, than the host's
-allocation SHALL count as all of the allocation's cores, or all of its
-memory, so it starts once the host holds none of that part, and SHALL
-be given the allocation's cores.
+A run whose cost is more cores, or more memory, than the part of the
+host's allocation its kind may take SHALL count as all of that part's
+cores, or all of its memory, so it starts once the host holds none of
+that part, and SHALL be given that part's cores. A combination's run may
+take the whole allocation; a session's or a preview's run the
+allocation less the reserve, which is never a session's or a
+preview's.
 
 #### Scenario: A release build on a small host
 
@@ -211,6 +214,15 @@ be given the allocation's cores.
   cost is twelve cores and 12 GiB
 - **THEN** the run counts as eight cores and 12 GiB, starts once no
   other run on the host holds a core, and is given eight cores
+
+#### Scenario: An agent's check larger than the room beside the reserve
+
+- **WHEN** a host's allocation is eight cores with `max = 2` and
+  `reserved = 1`, and an agent runs `sluice exec` of checks costing six
+  cores, or twelve
+- **THEN** the run counts as four cores, starts once no other run on the
+  host holds a core, and is given four cores, and a combination's run
+  may start in the reserve beside it
 
 ### Requirement: No run passes the one room is owed to
 

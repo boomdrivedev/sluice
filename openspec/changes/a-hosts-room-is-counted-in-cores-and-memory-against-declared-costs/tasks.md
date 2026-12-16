@@ -35,6 +35,7 @@ every task is done.
 - [x] 3.11 The previews' tests that wait for room read the new words; verify with `cargo test -p sluice --test previews a_preview_waits_`, its two tests that assert them
 - [x] 3.12 `site/src/content/docs/guides/previews.md` says a preview waits while the host is full; verify with `vale site/src/content/docs/guides/previews.md`, clear of every warning
 - [x] 3.13 The `using-sluice` skill (`SKILL.md` and `references/exec.md`) says a check counts its cost against the host's allocation and waits while the host is full; verify with `cargo test -p sluice --test plugin_docs every_command_is_named_in_the_skills`
+- [x] 3.14 A session's or a preview's run is resolved on the part of the allocation it may take, the allocation less the reserve, so a cost larger than that part counts as all of it, starts once the host holds no core and leaves the reserve to combinations, in the room and in the registry's admission (design 5); verify with `cargo test -p sluice --lib host_process::room::tests::a_sessions_cost_larger_than_its_part_takes_all_of_it`, a new test of run-bound's scenario "An agent's check larger than the room beside the reserve" for six and twelve cores
 
 ## 4. Each run is given the cores of its cost
 
@@ -86,3 +87,4 @@ every task is done.
 ## 9. The change's own decisions
 
 - [x] 9.1 Propose to Boom, with the `boom:proposing-claims` skill and this change as provenance, the decisions this change makes beyond the claims it builds: a cost larger than the allocation takes the whole allocation; no run passes the one room is owed to; `[runs] reserved` keeps that many even shares of cores; stated memory follows the rule of stated cores; a `[costs]` key names a check as the run holds it; a pool's usual start is the median of its last twenty starts in the branch's records; a check's figures are read from its own processes about once a second; verify with `boom accept --waiting`, which lists each as proposed under the cause `a-hosts-room-is-the-gates-allocation-less-the-costs-it-holds`, since `boom query --repository sluice` gives accepted claims alone
+- [x] 9.2 Propose to Boom, with the `boom:proposing-claims` skill, a new version of `a-cost-larger-than-the-allocation-takes-the-whole-allocation` that cuts a session's or a preview's cost to the allocation less the reserve (design 5); verify with `boom accept --waiting`, which lists it among the proposed versions under the cause `a-hosts-room-is-the-gates-allocation-less-the-costs-it-holds`

@@ -141,12 +141,24 @@ checks, and it breaks sessions' order of waiting
 
 ### 5. A cost larger than the allocation takes the whole allocation
 
-Such a run counts as the whole of that part of the allocation and is
-given all its cores, so it runs once it can run alone.
+Such a run counts as the whole of that part of the allocation its kind
+may take and is given all that part's cores, so it runs once it can run
+alone. A combination's run may take the whole allocation. A session's
+or a preview's run may take the allocation less the reserve, which is
+never a session's or a preview's
+(`a-candidates-run-starts-first-and-takes-turns-with-sessions-runs@b0101a7ac57f`):
+its cost is cut to that part, so an agent's check that declares more
+than the reserve leaves still starts once the host holds no core, and a
+combination may start in the reserve beside it. The room resolves each
+ask on the part its kind may take, and the host's registry admits it
+against the same part.
 
-Alternative: the host turns the run down, leaving it to a pool. Not
+Alternatives: the host turns the run down, leaving it to a pool. Not
 taken: `sluice exec` on a laptop, or a branch with no pool, would wait
-for ever.
+for ever. A session's run larger than the room beside the reserve
+takes the whole allocation, the reserve with it. Not taken: the reserve
+keeps combinations from waiting behind a stream of agents' large
+checks, and it is never a session's.
 
 ### 6. The supervisor samples its run's processes once a second
 

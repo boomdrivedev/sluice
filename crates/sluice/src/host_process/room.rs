@@ -9,7 +9,9 @@
 //! given one, so a room made afresh counts the runs that outlived the
 //! process before it at the costs they recorded. Each ask carries its
 //! run's declared part, which the room resolves to a cost on its own
-//! allocation and even share (`sluice_core::costs::resolve`). It keeps the
+//! allocation and even share (`sluice_core::costs::resolve`), a cost
+//! larger than the part of the allocation the run's kind may take cut to
+//! that part, so it starts once the host holds none of it. It keeps the
 //! runs waiting for room, by kind and repository, each with the cost of
 //! its last ask, and whose turn the next contested run is.
 //!
@@ -315,9 +317,20 @@ impl Room {
         }
     }
 
-    /// What `declared` costs on this room's allocation.
-    pub fn cost_of(&self, declared: &DeclaredCost) -> Cost {
-        costs::resolve(declared, &self.allocation, self.share())
+    /// The part of the allocation a run of `kind` may take: all of it for
+    /// a combination's, and for a session's or a preview's all of it but
+    /// the reserve.
+    fn allocation_for(&self, kind: RunKind) -> Cost {
+        match kind {
+            RunKind::Queue => self.allocation,
+            RunKind::Session => self.allocation.less(&self.reserve()),
+        }
+    }
+
+    /// What `declared` costs a run of `kind` on this room's allocation: a
+    /// cost larger than the part of it `kind` may take is cut to that part.
+    pub fn cost_of(&self, kind: RunKind, declared: &DeclaredCost) -> Cost {
+        costs::resolve(declared, &self.allocation_for(kind), self.share())
     }
 
     pub fn turn(&self) -> Turn {
@@ -448,7 +461,7 @@ impl Room {
     /// [`Room::wait`], from `now`.
     pub fn wait_at(&mut self, repository: &Path, branch: Option<&str>, now: Instant) -> u64 {
         let id = self.id();
-        let cost = self.cost_of(&DeclaredCost::EVEN_SHARE);
+        let cost = self.cost_of(RunKind::Session, &DeclaredCost::EVEN_SHARE);
         self.session_waits.push(SessionWait {
             id,
             repository: repository.to_path_buf(),
@@ -589,9 +602,9 @@ impl Room {
                 .and_then(|w| w.branch.clone()),
             Asker::Queue(_) => None,
         });
-        let cost = self.cost_of(declared);
-        let free = self.allocation.less(&self.holds()?.total());
         let kind = asker.kind();
+        let cost = self.cost_of(kind, declared);
+        let free = self.allocation.less(&self.holds()?.total());
         // When a session's or a preview's run came to wait.
         let mut session_since = None;
         let refused = match asker {
@@ -656,10 +669,7 @@ impl Room {
         }
         let admission = match &self.count {
             Count::Registry(r) => {
-                let limit = match kind {
-                    RunKind::Queue => self.allocation,
-                    RunKind::Session => self.allocation.less(&self.reserve()),
-                };
+                let limit = self.allocation_for(kind);
                 let entry = host_count::Entry {
                     kind: entry_kind(kind),
                     repository: repository.to_path_buf(),
@@ -1200,6 +1210,56 @@ mod tests {
         let second = room.wait(&repo(), None);
         assert_eq!(refused(&mut room, &Asker::Session(second), now), Why::Full);
         held(&mut room, &queue(), now);
+    }
+
+    /// A session's or a preview's run costing more than the allocation
+    /// less the reserve counts as all of that part and starts once the host
+    /// holds no core, leaving the reserve: on eight cores with `max = 2`
+    /// and `reserved = 1`, an agent's check of six cores, or of twelve,
+    /// counts as four, waits while a combination holds four, starts once it
+    /// ends, and a combination still starts in the reserve beside it; the
+    /// same through the host's registry.
+    #[test]
+    fn a_sessions_cost_larger_than_its_part_takes_all_of_it() {
+        let eight = Cost {
+            cores: 8,
+            memory: 64 << 30,
+        };
+        for cores in [6, 12] {
+            let now = Instant::now();
+            let mut room = Room::new(eight, 2, 1);
+            let combination = go(&mut room, &queue(), now);
+            let agent = room.wait(&repo(), None);
+            assert_eq!(
+                room.ask(
+                    &Asker::Session(agent),
+                    &repo(),
+                    None,
+                    &costing(cores, 0),
+                    now
+                )
+                .unwrap(),
+                Asked::Refused(Why::Full),
+                "{cores} cores wait while a combination holds a core"
+            );
+            room.ended(combination);
+            let id = held_at(&mut room, &Asker::Session(agent), &costing(cores, 0), now);
+            assert_eq!(room.held_cost(id).unwrap().cores, 4, "{cores} cores");
+            room.started(id);
+            held(&mut room, &queue(), now);
+        }
+        crate::in_kit(move |kit, _| {
+            let registry = HostCount::new(kit.state().join("room-session-cut/running"));
+            let mut room = Room::over(registry, eight, 2, 1);
+            let agent = room.wait(&repo(), None);
+            let id = held_at(
+                &mut room,
+                &Asker::Session(agent),
+                &costing(12, 0),
+                Instant::now(),
+            );
+            assert_eq!(room.held_cost(id).unwrap().cores, 4);
+        })
     }
 
     /// A cost of `cores` and `gib` GiB, declared.
