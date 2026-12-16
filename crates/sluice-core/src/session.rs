@@ -13,7 +13,7 @@ use sluice_seams::{
     TaskState,
 };
 
-use crate::policy::{Policy, Rules};
+use crate::policy::{CheckPlace, Policy, Rules};
 use crate::records::{Event, ResultLine, UnprovenKey};
 use crate::Sluice;
 
@@ -49,14 +49,42 @@ pub enum SessionWork {
 }
 
 impl SessionPlan {
+    /// The gate's required checks that may run on the branch's hosts, which
+    /// a worktree's run holds: a worktree is on a host
+    /// (`a-policy-lists-where-a-check-may-run@45e88444965b`).
+    pub fn on_hosts(&self) -> Vec<String> {
+        self.rules
+            .require
+            .iter()
+            .filter(|c| self.rules.may_run_on_hosts(std::slice::from_ref(*c)))
+            .cloned()
+            .collect()
+    }
+
+    /// The gate's required checks a worktree's run leaves out, each with
+    /// the places `[place]` lets it run in, none of them the branch's
+    /// hosts; the queue runs them there.
+    pub fn left_out(&self) -> Vec<(String, Vec<CheckPlace>)> {
+        self.rules
+            .require
+            .iter()
+            .filter_map(|c| match self.rules.places_of(c) {
+                Some(places) if !places.contains(&CheckPlace::Hosts) => {
+                    Some((c.clone(), places.into_iter().collect()))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
     /// What a session run of `work` declares of its cost, as its checks are
-    /// costed in the policy at the branch's revision: the gate's checks, or
-    /// the checks run again, as the run holds them; a command one check
-    /// with no declared cost, which takes the host's even share
-    /// (`each-run-gets-the-cores-of-its-cost@8dc90c05b3bb`).
+    /// costed in the policy at the branch's revision: the gate's checks
+    /// that may run on hosts, or the checks run again, as the run holds
+    /// them; a command one check with no declared cost, which takes the
+    /// host's even share (`each-run-gets-the-cores-of-its-cost@8dc90c05b3bb`).
     pub fn cost_of(&self, work: &SessionWork) -> sluice_seams::DeclaredCost {
         match work {
-            SessionWork::Checks { .. } => self.rules.cost_of(&self.rules.require),
+            SessionWork::Checks { .. } => self.rules.cost_of(&self.on_hosts()),
             SessionWork::Again(checks) => self.rules.cost_of(checks),
             SessionWork::Command(_) => sluice_seams::DeclaredCost::EVEN_SHARE,
         }
@@ -361,7 +389,7 @@ impl Sluice<'_> {
         let mut tests = plan.policy.tests.clone();
         let (required, since, beyond) = match work {
             SessionWork::Checks { since, beyond } => {
-                (plan.rules.require.clone(), since.clone(), beyond.clone())
+                (plan.on_hosts(), since.clone(), beyond.clone())
             }
             SessionWork::Command(_) => {
                 // A not-run exit says a check could not run here; a
@@ -1182,6 +1210,93 @@ mod tests {
         );
         let again = super::SessionWork::Again(vec!["cli:build".into()]);
         assert_eq!(plan.cost_of(&again).cores, 8);
+    }
+
+    /// `a-policy-lists-where-a-check-may-run@45e88444965b`: a worktree's
+    /// run holds the gate's checks that may run on the branch's hosts, and
+    /// costs theirs; the plan gives each check it leaves out with the pools
+    /// it may run in. A policy with no `[place]` leaves out none.
+    #[test]
+    fn a_sessions_run_holds_only_the_checks_that_may_run_on_hosts() {
+        let f = Fakes::new();
+        let policy = "[tests]\nrunner = \"fake\"\n\n[signers.forge]\n\
+                      github = { workflow = \".github/workflows/sluice.yml\", ref = \"refs/heads/main\" }\n\n\
+                      [systems]\nlinux-x64 = { os = \"linux\", arch = \"x86_64\" }\n\n\
+                      [pools.github]\ngithub = { workflow = \".github/workflows/sluice.yml\" }\n\
+                      signer = \"forge\"\nrunners = { linux-x64 = \"ubuntu-24.04\" }\n\n\
+                      [branches.main]\nrequire = [\"#check-static\", \"cli:dist-x86_64-linux\", \"cli:build\"]\n\n\
+                      [costs]\n\"#check-static\" = { cores = 1 }\n\
+                      \"cli:dist-*\" = { cores = 8, memory = \"12G\" }\n\
+                      \"cli:build\" = { cores = 2 }\n\n\
+                      [place]\n\"cli:dist-*\" = [\"github\"]\n\"cli:build\" = [\"hosts\", \"github\"]\n";
+        let base = f
+            .world
+            .init("main", &[(POLICY_PATH, policy), ("a/lib", "1")]);
+        f.world.task("a:test", "a/");
+        let head = f.world.work(&base, &[("a/lib", Some("2"))]);
+        f.world.session("/w/a", "agent-a", &head);
+        let s = Sluice::new(
+            Seams {
+                checkout: &f.checkout,
+                tests: &f.tests,
+                branch: &f.branch,
+                driver: &f.driver,
+                state: &f.state,
+                deliveries: &f.deliveries,
+                approvals: &f.approvals,
+                quarantine: &sluice_seams::NoQuarantine,
+            },
+            &Noon,
+        );
+        let plan = s.session_plan("main").unwrap().unwrap();
+        assert_eq!(plan.on_hosts(), ["#check-static", "cli:build"]);
+        assert_eq!(
+            plan.left_out(),
+            [(
+                "cli:dist-x86_64-linux".to_string(),
+                vec![crate::policy::CheckPlace::Pool("github".into())]
+            )]
+        );
+        let session = s.seams.driver.session("/w/a").unwrap();
+        let work = s.session_work(&plan, &session, None).unwrap();
+        // Its cost is theirs: two cores, none of the archive's eight.
+        assert_eq!(
+            plan.cost_of(&work),
+            sluice_seams::DeclaredCost {
+                cores: 2,
+                memory: 0,
+                undeclared: false,
+            }
+        );
+        let place = f
+            .checkout
+            .adopt("/w/a", "main", &Settings::new(), "2026-10-27T09:00:00Z")
+            .unwrap();
+        let request = Sluice::session_request(&plan, place, &head, &work);
+        assert_eq!(request.required, ["#check-static", "cli:build"]);
+
+        // No [place]: every required check, nothing left out.
+        let f = Fakes::new();
+        let policy = "[tests]\nrunner = \"fake\"\n\n[branches.main]\n\
+                      require = [\"#check-static\", \"cli:build\"]\n";
+        f.world
+            .init("main", &[(POLICY_PATH, policy), ("a/lib", "1")]);
+        let s = Sluice::new(
+            Seams {
+                checkout: &f.checkout,
+                tests: &f.tests,
+                branch: &f.branch,
+                driver: &f.driver,
+                state: &f.state,
+                deliveries: &f.deliveries,
+                approvals: &f.approvals,
+                quarantine: &sluice_seams::NoQuarantine,
+            },
+            &Noon,
+        );
+        let plan = s.session_plan("main").unwrap().unwrap();
+        assert_eq!(plan.on_hosts(), ["#check-static", "cli:build"]);
+        assert!(plan.left_out().is_empty());
     }
 
     /// A session run of the checks in the worktree `worktree`, started and

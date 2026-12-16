@@ -28,7 +28,7 @@ every task is done.
 
 ## 4. A worktree's run and a pull request's head run
 
-- [ ] 4.1 `SessionPlan` gives the gate's checks that may run on hosts and the checks it leaves out, each with its places, and `session_request` and `cost_of` read the first (design 5); verify with `cargo test -p sluice-core --lib session::tests::a_sessions_run_holds_only_the_checks_that_may_run_on_hosts`, a new test
+- [x] 4.1 `SessionPlan` gives the gate's checks that may run on hosts and the checks it leaves out, each with its places, and `session_request` and `cost_of` read the first (design 5); verify with `cargo test -p sluice-core --lib session::tests::a_sessions_run_holds_only_the_checks_that_may_run_on_hosts`, a new test
 - [ ] 4.2 `sluice exec` says `left out: <check> runs only in <places>` for each check left out before its checks run, gives `left_out` in `--json`, and with every check left out runs none and exits 0; verify with `cargo test -p sluice --test cli exec_leaves_out_the_checks_kept_to_pools`, a new test of exec-checks' three scenarios of "exec runs only the checks that may run on hosts"
 - [ ] 4.3 `start_head` takes the name of the pool the head runs in and holds only the required checks that may run there, its cost theirs, and the peers tests' head runs pass their pool; verify with `cargo test -p sluice-conformance --test peers a_heads_run_holds_only_the_checks_its_pool_may_run`, a new test of check-places' scenario "A host's check on a pull request"
 - [ ] 4.4 `sluice job run --head` passes `start_head` the branch's pool on GitHub, as `pool_on_github` finds it for `sluice job setup`; verify with `cargo test -p sluice --test cli job_run_of_a_head_holds_only_the_checks_its_pool_may_run`, a new test
