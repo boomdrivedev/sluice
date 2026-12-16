@@ -79,7 +79,7 @@ fn telemetry_goes_to_the_tables_collector_as_otlp_over_http() {
             &[
                 (
                     ".config/sluice.toml",
-                    "[branches.\"bolt/*\"]\nrequired = [\"#gate\"]\n",
+                    "[branches.\"bolt/*\"]\nrequire = [\"#gate\"]\n",
                 ),
                 ("tests/t_a.py", "t"),
             ],
@@ -116,7 +116,14 @@ fn telemetry_goes_to_the_tables_collector_as_otlp_over_http() {
             assert_eq!(r.header("content-type"), Some("application/x-protobuf"));
         }
         let traces = seen.iter().find(|r| r.path == "/v1/traces").unwrap();
-        for text in ["sluice-under-test", sluice::VERSION, "sluice.verdict"] {
+        for text in [
+            "sluice-under-test",
+            "sluice.revision",
+            sluice::REVISION,
+            "sluice.build",
+            sluice::BUILD,
+            "sluice.verdict",
+        ] {
             assert!(traces.body.contains(text), "no {text} in the traces sent");
         }
         for r in &seen {

@@ -1,6 +1,5 @@
 [package]
 name = "sluice"
-version.workspace = true
 edition.workspace = true
 license.workspace = true
 description = "A merge queue for agents in worktrees."
@@ -43,6 +42,8 @@ opentelemetry_sdk.workspace = true
 opentelemetry-otlp.workspace = true
 opentelemetry-appender-tracing.workspace = true
 regex.workspace = true
+# A task's JUnit report (profiles/moon/junit.rs).
+roxmltree.workspace = true
 jsonwebtoken.workspace = true
 ureq.workspace = true
 octocrab.workspace = true

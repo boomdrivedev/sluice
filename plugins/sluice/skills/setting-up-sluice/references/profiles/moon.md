@@ -16,15 +16,15 @@ not_run = [77]                            # optional: exits meaning "could not r
 cold = ["#bench"]                         # optional: tests run with none of the host's caches
 
 [branches."feature/*"]                    # a placeholder: the project's own pattern
-required = ["#check-fast"]                # moon targets: a tag (#tag) or project:task
+require = ["#check-fast"]                 # moon targets: a tag (#tag) or project:task
 trust = ["open", "sandbox", "cache"]   # "cache" lets moon replays count
 
 [branches.main]
-required = ["#check-fast", "#check-tools"]
+require = ["#check-fast", "#check-tools"]
 trust = ["confined", "sandbox"]           # no "cache": every required task really runs
 ```
 
-- `required` names moon targets. Tag the tasks a branch needs (`tags:
+- `require` names moon targets. Tag the tasks a branch needs (`tags:
   [check-fast]` in `moon.yml`) and require `#check-fast`; a slower tag can be
   required on `main` only.
 - A branch may require one task that runs nothing (`command: 'noop'`) and
@@ -39,9 +39,12 @@ trust = ["confined", "sandbox"]           # no "cache": every required task real
 - Before moon runs in any checkout, worktree or preview, sluice equips it,
   outside the executor: `proto install --config-mode upwards` where it holds
   a `.prototools`, installing the tool versions listed there, moon among
-  them; then `moon --version`, refused below 2.6; then `moon setup`.
+  them; then `moon --version`, refused below 2.6; then `moon setup`; then,
+  before a run whose policy says `[executor] network = false` or
+  `"localhost"`, `cargo fetch --locked` of what the top's `Cargo.lock`
+  names, offline first and with the network only for what the caches lack.
   `sluice equip <branch>` does the same in a worktree sluice did not make.
-- `cold` names tests, as `required` does, that a cache must not warm (a
+- `cold` names tests, as `require` does, that a cache must not warm (a
   benchmark, a timing). A run holding one gets none of the host's
   `[[caches]]`: no cache directory, socket or variable. The run's other
   tasks lose only speed.
@@ -53,6 +56,40 @@ trust = ["confined", "sandbox"]           # no "cache": every required task real
 - A task that needs a server depends on it with moon 2.6's `wait` and
   `cleanup` dependencies, so the task brings it up and tears it down. sluice
   starts no services.
+
+## Declare a task's test report for the quarantine
+
+Where the policy has a `[quarantine]` table, sluice reads each ran task's
+JUnit report to find its failed and flaky tests. A task declares the report
+among its `outputs`, a file path ending in `.xml`; a glob names no report.
+sluice reads a declared file only where the run wrote it, never one an
+earlier run left in the checkout, and never for a replay.
+
+For cargo-nextest, give a profile retries and a JUnit path, run the task
+under it, and declare the file the profile writes:
+
+```toml
+# .config/nextest.toml
+[profile.ci]
+retries = 2
+
+[profile.ci.junit]
+path = "junit.xml"
+```
+
+```yaml
+# crates/app/moon.yml
+tasks:
+  test:
+    command: 'cargo nextest run --profile ci -p app'
+    outputs: ['/target/nextest/ci/junit.xml']
+```
+
+A test is `<classname>::<name>`, or its name where it has no class. One
+holding `<failure>` or `<error>` failed; one holding `<flakyFailure>` or
+`<flakyError>` alone is flaky. A report that does not parse, has another
+root than `<testsuites>` or `<testsuite>`, or names more than 100 failed
+tests names no test, and its task's fail counts.
 
 ## Traps
 

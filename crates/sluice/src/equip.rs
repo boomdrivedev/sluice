@@ -1,6 +1,8 @@
 //! `sluice equip`: the worktree it runs in, equipped for a branch's
 //! runner as sluice equips every checkout before it runs anything there,
-//! through the setup (`every-working-copy-is-equipped-by-one-sequence`).
+//! through the setup, and through `cargo fetch` where the policy holds the
+//! branch's runs from the network
+//! (`every-working-copy-is-equipped-by-one-sequence@690712ac387f`).
 //! It holds nothing: no ports, no record of the worktree, no part of the
 //! host's bound, and nothing of its own once it answers. The steps are
 //! the check profile's, named as it runs them, so this command names no

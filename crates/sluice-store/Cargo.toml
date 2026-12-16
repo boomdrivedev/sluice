@@ -1,6 +1,5 @@
 [package]
 name = "sluice-store"
-version.workspace = true
 edition.workspace = true
 license.workspace = true
 description = "sluice's store for each drive its host serves: the events weir writes from the schema, the store's tables, the events of a write of a branch's records and of a preview's acts, and the drive's store that sluice host commits them to."

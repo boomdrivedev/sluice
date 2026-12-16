@@ -142,7 +142,7 @@ fn an_expired_blame_is_confirmed_as_an_owed_one() {
 fn two_keys_are_confirmed_each_on_its_own_branch() {
     // `main` requires only `c:test`; on `bolt/x`, `unit/b`'s work on
     // `a/lib` goes first, so `unit/a`'s conflicts with it there.
-    let main = policy(false, "fail", 4) + "\n[branches.main]\nrequired = [\"c:test\"]\n";
+    let main = policy(false, "fail", 4) + "\n[branches.main]\nrequire = [\"c:test\"]\n";
     let h = Harness::new(&main);
     h.branch_at("main", &h.tip());
     h.work("unit/b", "agent-b", &[("a/lib", Some("from b"))]);

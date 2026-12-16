@@ -24,7 +24,7 @@ use sluice_fakes::Fakes;
 
 const BRANCH: &str = "bolt/x";
 
-const POLICY: &str = "[branches.\"bolt/*\"]\nrequired = [\"#gate\"]\ntrust = [\"open\"]\n";
+const POLICY: &str = "[branches.\"bolt/*\"]\nrequire = [\"#gate\"]\ntrust = [\"open\"]\n";
 
 thread_local! {
     /// How long this test's host owes an outcome once recorded, the
@@ -1773,7 +1773,7 @@ fn a_read_past_a_position_moves_nothing() {
 
 /// A position that is not a number is refused: a `--after` that is not a
 /// whole number, the list of branches of the earlier form among them, or a
-/// `--drive` that is no drive, is refused naming the option and what it
+/// `--drive` that is no drive, `host` among them, is refused naming the option and what it
 /// could not read, with the error document under `--json`, exit 2, and
 /// nothing read (`sluice-outcomes-reads-every-delivery-after-a-position`).
 #[test]
@@ -1811,7 +1811,7 @@ fn a_position_that_does_not_read_is_refused() {
     ] {
         refused(&["outcomes", &format!("--after={after}")], "--after");
     }
-    for drive in ["no drive", "d/1", ""] {
+    for drive in ["no drive", "d/1", "", "host"] {
         refused(&["outcomes", &format!("--drive={drive}")], "--drive");
     }
 }

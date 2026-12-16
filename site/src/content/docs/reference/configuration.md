@@ -22,7 +22,7 @@ network = "localhost"
 subject = "chore(land): #{id} {from}"
 
 [branches."feature/*"]
-required = ["#suite"]
+require = ["#suite"]
 parallel = 4
 batch = false
 flaky = "fail"
@@ -30,7 +30,7 @@ timeout = "20m"
 trust = ["open", "sandbox", "container"]
 
 [branches.main]
-required = ["#suite", "#live"]
+require = ["#suite", "#live"]
 parallel = 2
 batch = true
 hold = "5m"
@@ -47,11 +47,11 @@ trust = ["confined", "sandbox"]
 | `release` | a command | The release command: what removes what the tests handed to another process to keep, a container above all. It runs once a checkout is released, under the same executor, toolchain and environment as the tests, ports included. It runs for a worktree too when `sluice release` runs in it, whether or not sluice holds anything for it. In a worktree sluice holds nothing for, the default branch's command runs, with no ports. One that fails holds the checkout; see [`release_retries`](#release_retries). A list, the command first, or a string run by `sh -c`. |
 | `toolchain` | a command | Prints the shell the tests run in, e.g. `["devenv", "print-dev-env"]`. It is the first step of [equipping](#equipping-a-checkout) the checkout: it runs there, outside the sandbox, and every later step and the tests run inside it with what it printed. sluice reads nothing from it. A toolchain that fails runs nothing: no result is recorded, the checkout is released, and the combination is tested again, blaming nobody. After three runs in a row whose tests could not run, the combination is not passed, and each test is named with the toolchain's exit and what it printed. |
 | `not_run` | an exit or a list of them | Exits by which a test says it could not run here, e.g. `[77]`. A test that exits with one has no result. Unset, every exit but `0` is a fail. A test that needs a container engine, a database or a stack starts it, waits for it within the branch's [`timeout`](#timeout), and exits with one of these when it could not set up. |
-| `cold` | a list of tests | Tests that run with none of the host's [caches](#caches), e.g. `["#bench"]` for timings a warm cache would skew. Each is named as `required` names it: a moon target or a `#tag`, or the command with `runner = "command"`. A run that holds one gets no cache directory, no cache socket and none of the caches' variables, and its other tests lose only speed. |
+| `cold` | a list of tests | Tests that run with none of the host's [caches](#caches), e.g. `["#bench"]` for timings a warm cache would skew. Each is named as `require` names it: a moon target or a `#tag`, or the command with `runner = "command"`. A run that holds one gets no cache directory, no cache socket and none of the caches' variables, and its other tests lose only speed. |
 
 Nothing in `[tests]` chooses what runs on a branch. With
 `runner = "command"`, its command runs on every gated branch; with
-`runner = "moon"`, each branch's [`required`](#required) names the tasks
+`runner = "moon"`, each branch's [`require`](#require) names the tasks
 that must pass there.
 
 ### Equipping a checkout
@@ -61,7 +61,16 @@ the environment the run starts from. The `toolchain` runs first. Under
 moon, `proto install --config-mode upwards` follows where the checkout
 holds a `.prototools`, installing the tool versions it lists, then
 `moon --version`, which has to say 2.6 or later, then `moon setup`.
-Equipping stops at the first step that fails, and the run never starts.
+Last, `cargo fetch` runs before a run whose policy says
+[`network = false` or `"localhost"`](#executor-what-the-tests-may-touch),
+where the checkout's top holds a `Cargo.lock` beside its `Cargo.toml`.
+It fetches every package the lock names into the cargo home the run's
+environment names, which the host declares as a [cache](#caches). It
+asks cargo offline first, and with the network only where the caches
+lack a package. Every call is `--locked`, so cargo never writes the
+lock. Under the `command` runner, the toolchain and the fetch are the
+only steps. Equipping stops at the first step that fails,
+a fetch among them, and the run never starts.
 A combination that affects none of its branch's required tasks runs
 nothing, so it stops after `moon --version`. sluice equips an agent's
 worktree before `sluice exec` and a preview's checkout before its
@@ -74,8 +83,8 @@ worktree sluice did not make.
 With `runner = "moon"`, sluice runs moon in its CI mode, as `moon ci`
 does, with three differences:
 
-- **The targets.** sluice runs the branch's `required` tasks that the
-  combination affects, with everything that depends on them, where
+- **The targets.** sluice runs the tasks the branch's `require` names
+  that the combination affects, with everything that depends on them, where
   `moon ci` runs every affected task.
 - **Base and head.** sluice sets `MOON_BASE` and `MOON_HEAD` to the
   branch's tested revision and the combination, so moon never has to
@@ -205,7 +214,9 @@ for a refusal that makes a test fail is the policy, the host's
 
 Under `network = "denied"` or `"localhost"`, the run's command gets
 `PROTO_OFFLINE=1`, so moon and the tools proto runs don't look up names
-to find out whether they're offline. Under the moon runner the sandbox
+to find out whether they're offline. The fetch of the checkout's locked
+crates runs before the run, outside the executor, and isn't told it:
+it may reach the network where the caches lack a package. Under the moon runner the sandbox
 also lets the run write moon's task archives, the checkout's
 `.moon/cache/outputs`, wherever a link there points.
 
@@ -272,6 +283,33 @@ Every other key that names a system, a branch's `systems` and
 `systems_for` and a signer's `systems`, uses these
 names, and sluice refuses a name the table lacks.
 
+Two names may be of one operating system and one architecture, to keep a
+run off a host. A host is the first such name of its own, by name, and
+takes a run of another name only where its `[runs] systems` names it.
+sluice's own policy builds its macOS archive on its pool and never on the
+Mac its agents run on:
+
+```toml
+[systems]
+macos-arm64      = { os = "macos", arch = "aarch64" }
+pool-macos-arm64 = { os = "macos", arch = "aarch64" }
+
+[signers.sessions]
+ssh = "deneb ssh-ed25519 AAAA..."
+systems = ["macos-arm64"]
+
+[pools.forge]
+github = { workflow = ".github/workflows/sluice.yml" }
+signer = "forge"
+runners = { pool-macos-arm64 = "macos-15" }
+
+[branches.main.systems_for]
+"cli:dist-aarch64-darwin" = ["pool-macos-arm64"]
+```
+
+deneb is `macos-arm64`, and its signer claims that name alone, so the
+pool takes the run of `pool-macos-arm64` even while deneb has room.
+
 ## `[signers."<name>"]`: who may sign results
 
 A policy with signers keeps the state of every branch with a `remote`
@@ -297,7 +335,7 @@ ssh = ".config/sluice.sessions"
 | `github` | A workflow's own identity on GitHub Actions: `{ workflow = ".github/workflows/sluice.yml", ref = "refs/heads/main" }`, the workflow and the branch it runs from, in the repository the branch's remote is. A result counts only when that workflow on that branch signed it, checked against the roots sluice carries ([Running checks on a pool](/sluice/guides/pools/#github-actions)). |
 | `kms` | A key in AWS KMS: `{ key = "arn:aws:kms:us-east-1:111122223333:key/1234abcd-...", public = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE..." }`, the key by its ARN, never an alias, and its public half, the base64 of its DER public key as KMS gives it, an `ECC_NIST_P256` key. A result counts only when that key signed it, which every host verifies with the public half, asking AWS nothing. A CodeBuild pool's sign build signs with it ([Running checks on a pool](/sluice/guides/pools/#a-codebuild-fleet)). |
 | `confined` | Whether results it signs may count as confined: no agent could reach the checkout or what the test wrote. Say it only of a host that runs no agents; sluice never works it out. The default is `false`. |
-| `systems` | The systems its results may say they ran on. The default is every system. An empty list, `systems = []`, claims no run and counts for no result, whatever the run's system. A branch trusts such a signer so that its hosts may run the branch's queue and run none of its checks, as a branch on a CodeBuild fleet trusts the hosts that may run its queue ([Running checks on a pool](/sluice/guides/pools/#test-side-by-side)). |
+| `systems` | The systems its results may say they ran on. The default is every system. An empty list, `systems = []`, claims no run and counts for no result, whatever the run's system. It is for hosts that only run a branch's queue. A branch trusts such a signer so that its hosts may run the queue and none of its checks, as a branch on a CodeBuild fleet trusts the hosts that run its queue. A host where agents run their checks signs as a signer that names its system, or `sluice exec` refuses its checks ([Running checks on a pool](/sluice/guides/pools/#test-side-by-side)). |
 
 A signer has exactly one `ssh`, one `github` or one `kms`.
 
@@ -362,18 +400,104 @@ runners = { linux-x64 = "sluice-run-linux-x64" }
 One table per pattern of branch names. Every branch that matches one is
 protected: only sluice moves it.
 
-### `required`
+### `require`
 
 The moon targets that must pass for a submission to land on this branch,
 run only where the combination affects them. A repository that tags
 every test `suite` requires `#suite`; a slower tag such as `#live` can be
 required on `main` and not on feature branches. With `runner = "command"` the
-command is the only test and `required` is left out.
+command is the only test and `require` is left out.
 
-With `runner = "moon"`, a branch with no `required`, or one whose tags no
+With `runner = "moon"`, a branch with no `require`, or one whose tags no
 task carries, runs no tests: every submission to it lands untested. The
 [Claude Code plugin](/sluice/guides/claude-code/)'s setup skill warns of
 such a branch when it reads the policy back.
+
+`required` is the old word for `require`. A table that still writes
+`required` is read as if it wrote `require`, and `sluice status` warns
+that the table spells its required checks `required`. Rename the key to
+clear the warning. A table that writes both is refused, naming the table
+and both keys.
+
+### `policy`
+
+When work lands on this branch.
+
+| value | work lands |
+|---|---|
+| `"auto"` | once its required checks pass. The default. |
+| `"manual"` | once the approvals it asks for name its head and its required checks pass. |
+
+Under `"manual"`, each submission waits, untested, for the approvals of
+its head that [`approvals`](#approvals) asks for, one unless set, by the
+branch's [`approvers`](#approvers), or by any member of the drive where
+the branch names none. Its wait holds no other submission. Once approved, it takes its place in the queue by priority,
+then by submission, and lands once its required checks pass. Work that no
+required check reads lands beside the queue only once approved.
+
+An approval names one head. A submission at a new head waits for an
+approval of that head, whatever an earlier head's approval said. sluice
+counts the approvals at each round, so work whose approval no longer
+counts, such as one by an approver the branch no longer names, waits
+again, untested, and its combination is dropped.
+
+Approvals are Rollway's: a member approves a head in Rollway, signed with
+their own key, and sluice checks that signature. A host that reads no
+approvals holds every submission to a manual branch, and `sluice status`
+says so. When a round can't read the approvals, it starts, drops and
+lands nothing on the branch, and `sluice status` says why.
+
+The policy is read from the branch, so a submission that sets `policy`
+to `"auto"` still waits for an approval under the gate it changes.
+
+### `approvers`
+
+The member IDs whose approval counts on a manual branch, such as
+`["member-7f3a", "member-91c2"]`. Without `approvers`, or with an empty
+list, any member of the drive may approve. sluice refuses an empty member
+ID. [`approvals`](#approvals) asks for no more approvals than the
+approvers named here. Under `policy = "auto"`, `approvers` is read and
+changes nothing of the branch's landings.
+
+### `approvals`
+
+How many approvals a manual branch asks for before a submission is
+tested and lands: an integer of at least 1. The default is 1.
+
+| value | a submission is tested and lands once |
+|---|---|
+| none, or `1` | one approval of its head counts. |
+| `2` or more | that many approvals of its head count, each by a different approver. |
+
+```toml
+[branches.main]
+require   = ["#check-static"]
+policy    = "manual"
+approvers = ["member-7f3a", "member-91c2", "member-c044"]
+approvals = 2
+```
+
+Here each submission to `main` waits, untested, until two of the
+three approvers approve its head. An approver who approves the same
+head twice counts once. Without `approvers`, any members of the drive
+may give the approvals.
+
+sluice refuses:
+
+- `approvals` larger than the number of approvers the branch names,
+  each member ID counted once;
+- `approvals` less than 1;
+- `approvals` on a branch whose `policy` is `"auto"` or that writes no
+  `policy`: that branch asks for no approval.
+
+The number is read from the branch, as `policy` is, so a submission
+that changes `approvals` waits under the number it changes. When a
+landing raises the number, a submission under test with fewer
+approvals waits again, untested.
+
+`approvals` counts approvals in the drive. GitHub's approving reviews
+of a pull request are counted apart, by
+[`reviews`](#branchespatternpull_requests).
 
 ### `parallel`
 
@@ -472,6 +596,23 @@ sluice/try/<branch>/<n>` runs its release again or, with
 `--accept-failure`, frees it without
 ([commands](/sluice/reference/commands/#checkouts-held-because-their-release-failed)).
 A preview's release is tried the same number of times.
+
+### `follow_base`
+
+Whether a branch sluice made from another follows it. A branch made
+with `sluice branch create <branch> --from <other>` follows `<other>`:
+after each landing on `<other>`, sluice takes that landing into the
+branch through the branch's own queue and checks
+([commands](/sluice/reference/commands/#sluice-branch)). `true` when
+unset. With `follow_base = false`, the branch follows nothing: sluice
+takes nothing into it, and `sluice status <branch> --json` gives no
+`follows`. Read from the policy at the branch's own revision, as the
+rest of its rules are. A branch sluice didn't make follows nothing,
+whatever its table says.
+
+A sluice from before this key refuses a policy that holds it, as it
+refuses every key it doesn't know. Set it once every host that lands on
+the repository runs a sluice that reads it.
 
 ### `trust`
 
@@ -573,7 +714,7 @@ log_lines = 40               # post the end of a failed test's output
 
 The conditions are read from the branch itself, so a pull request that
 changes `.config/sluice.toml` can't loosen its own. They decide when
-sluice takes a pull request, never what it tests: that is `required`.
+sluice takes a pull request, never what it tests: that is `require`.
 The table needs `remote`, and sluice refuses a policy that has it
 without one. It needs
 [`[signers]`](#signersname-who-may-sign-results) too: then the branch's
@@ -593,6 +734,81 @@ it up.
 
 No key covers operator approval: that is the caller's business, and
 a tool submits only once the work is approved.
+
+## `[quarantine]`: flaky tests that keep running
+
+A test that failed and then passed on a retry, in a run sluice counts, is
+flaky. With this table, sluice puts it on the repository's list of
+flaky tests and quarantines it there. A quarantined test keeps running in
+every run of its task, and sluice keeps its result in each. A failed
+check whose report names only quarantined tests among its failed tests
+fails no required check: it reads passed, with those tests named, and
+its result keeps its fail.
+
+```toml
+[quarantine]
+policy = "manual"            # "auto" where unwritten
+approvers = ["member-7f3a"]  # any member of the drive where empty
+passes_to_release = 20       # 20 where unwritten
+```
+
+| key | meaning |
+|---|---|
+| `policy` | `"auto"` quarantines a flaky test in the round that finds it. `"manual"` quarantines it once an approval of its quarantine counts. The default is `"auto"`. |
+| `approvers` | The member IDs whose approval of a quarantine counts under `"manual"`. Without it, or with an empty list, any member of the drive may approve. |
+| `passes_to_release` | How many runs of the default branch in a row a quarantined test passes before it leaves the list, 1 or more. A run in which it fails or is flaky starts the count again. The default is 20. |
+
+The table takes no `require`, and sluice refuses any key or value it
+doesn't take, naming it in `[quarantine]`.
+
+The repository has one list, and its gate is the table on the default
+branch, the branch the repository's HEAD names. A branch's own table
+turns the list on for that branch's checks: on a branch with no table,
+every failure counts and nothing goes on the list. Each reading takes
+the table from the branch's current revision, so a submission can't
+change the gate that judges it. Where the default branch has no table,
+a flaky test waits, and `sluice status` says the list has no gate.
+
+The list lives in sluice's store of the drive that registers the
+repository, else the drive `local`. When sluice can't read it, each
+failure counts, and the result says why.
+
+### A task's test report
+
+sluice reads a task's test report from a JUnit XML file that the task
+declares among its moon `outputs`. A test that failed every try failed,
+and one that failed and then passed on a retry is flaky. A report that
+doesn't parse, or names more than 100 failed tests, names no test, and
+its task's failure counts. sluice reads a declared file only when the
+run wrote it, never one an earlier run left in the checkout. Under
+`runner = "command"`, sluice reads no report.
+
+For cargo-nextest, give a profile a JUnit path and retries, run the
+tests under it, and declare the file:
+
+```toml
+# .config/nextest.toml
+[profile.ci]
+retries = 2
+
+[profile.ci.junit]
+path = "junit.xml"
+```
+
+```yaml
+# crates/app/moon.yml
+tasks:
+  test:
+    command: 'cargo nextest run --profile ci -p app'
+    outputs: ['/target/nextest/ci/junit.xml']
+```
+
+### The list's records
+
+The list's records are version 7 of sluice's store's schema, as
+boomdrive-cloud defines it. A quarantine's record keeps each approval
+that its gate counted as the approval's own record holds it: the test
+it approves, its approver, when it was approved, and its signature.
 
 ## The host's config: `~/.config/sluice/config.toml`
 
@@ -675,7 +891,7 @@ refresh = true          # default: false; fetch each clone once an interval
 refresh_interval = "5m" # default: 5m; a minute at least
 
 [conflicts]
-early_check = true          # default: false; check each worktree with work against its branch
+early_check = true          # default: true; check each worktree with work against its branch
 early_check_interval = "5m" # default: 5m; a minute at least
 ```
 
@@ -692,7 +908,7 @@ early_check_interval = "5m" # default: 5m; a minute at least
 | [`[[caches]]`](#caches) | The caches every run on the host shares. | Its builds share a cache, a compile server's or the task runner's. |
 | [`[telemetry]`](#telemetry) | Whether sluice sends its telemetry, where, as what, which signals and how much of a failure. | It sends sluice's telemetry. |
 | [`[clones]`](#clones) | The folder of the host's clone of each repository, and whether sluice fetches each clone there once an interval. | Its people read the copies with no network, or want them fresh while no command fetches them. |
-| [`[conflicts]`](#conflicts) | Whether sluice checks each worktree with work against its branch once an interval, and tells it when it no longer merges. | Its agents want to learn of a conflict before they submit. |
+| [`[conflicts]`](#conflicts) | Whether sluice checks each worktree with work against its branch once an interval, and tells it when it no longer merges. | It turns the check off, or checks at another interval. |
 
 ### Who writes it
 
@@ -1195,8 +1411,9 @@ unless the host sets it.
 ### `[conflicts]`
 
 Whether sluice tells each worktree with work, before it submits, that its
-head no longer merges with its branch. Without it, a conflict shows only
-when the submission's combination is formed.
+head no longer merges with its branch. The check is on unless the host
+turns it off. With it off, a conflict shows only when the submission's
+combination is formed.
 
 ```toml
 [conflicts]
@@ -1206,7 +1423,7 @@ early_check_interval = "5m"
 
 | key | meaning |
 |---|---|
-| `early_check` | `true` to check each worktree with work once in each `early_check_interval`. The default is `false`: sluice checks no worktree, and fetches nothing for it. |
+| `early_check` | Whether to check each worktree with work once in each `early_check_interval`. The default is `true`. `false` turns the check off: sluice checks no worktree, and fetches nothing for it. |
 | `early_check_interval` | How often the check runs, a duration such as `"5m"` or `"15m"`, a minute at least. The default is `"5m"`. A shorter one, or one that is no duration, is refused, naming `[conflicts] early_check_interval` and `1m`. |
 
 The check reads the worktrees sluice holds: each one that ran
@@ -1217,15 +1434,26 @@ says. Of those, it checks each whose folder is there and whose head has a
 commit the branch lacks, as this host's copy holds the branch. A worktree
 that never ran `sluice exec` isn't checked.
 
+The check passes over a worktree whose head is the head of a branch that
+follows a base, as this host's copy holds that branch: a bolt's own
+worktree, for one. sluice's
+[take of each landing on the base](/sluice/reference/commands/#sluice-branch)
+into that branch checks it already. That worktree gets no finding, and
+sluice fetches nothing for it. Once it commits on top of that head, the
+next interval checks it.
+
 At each interval, sluice fetches each branch it checks against once, the
-fetch a submission's would be. It passes over a branch a command fetched
+fetch a submission's would be. So a host that sets nothing fetches each
+branch that a held worktree with work is checked against, once in each
+`early_check_interval`. It passes over a branch a command fetched
 within the interval, and a branch in this host's own refs needs no fetch. It then merges
 each worktree's head onto the branch as fetched, as a combination is
 formed, and keeps whether it merges and, where it doesn't, the files in
-conflict. `sluice status --json`'s `worktrees[]` and
+conflict and the branch's commits that changed each of them, newest
+first and ten at most. `sluice status --json`'s `worktrees[]` and
 `sluice overview --json`'s `sessions[]` give it as the worktree's
 `base_check`, and `sluice status` says on the worktree's line that it no
-longer merges with its branch, naming the files. A watch prints a new
+longer merges with its branch, naming the files and the commits. A watch prints a new
 finding. Each check replaces the last, and a release removes it.
 
 The check changes nothing: it writes no ref, no commit and nothing of
@@ -1236,7 +1464,7 @@ check said.
 
 Like the refresh of [`[clones]`](#clones), the check runs while sluice's
 host process runs and keeps none running of its own, so a host that
-turns it on keeps `sluice daemon` running under its service manager. The
+leaves it on keeps `sluice daemon` running under its service manager. The
 host process takes a change of `[conflicts]` up with nothing to restart.
 sluice's nix-darwin and NixOS modules write the table from
 `services.sluice.settings.conflicts`, each key unset unless the host sets

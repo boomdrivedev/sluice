@@ -8,13 +8,19 @@ use std::path::PathBuf;
 
 use sluice::Locked as _;
 
+/// The version of sluice a fakes' host is unless its test names another.
+pub const FAKES_VERSION: sluice::version::Version = sluice::version::Version::new(9, 8, 7);
+
 thread_local! {
-    /// The version of sluice this thread's fakes' host is.
-    static VERSION: Cell<&'static str> = const { Cell::new(sluice::VERSION) };
+    /// The version of sluice this thread's fakes' host is, as its package
+    /// would name it: [`FAKES_VERSION`] unless the test sets another, or
+    /// none for a sluice whose package names no version.
+    pub static VERSION: Cell<Option<&'static sluice::version::Version>> =
+        const { Cell::new(Some(&FAKES_VERSION)) };
 }
 
-/// The version of sluice the fakes' host is on this thread: `VERSION`.
-pub fn version() -> &'static str {
+/// The version of sluice the fakes' host is on this thread.
+pub fn version() -> Option<&'static sluice::version::Version> {
     VERSION.with(Cell::get)
 }
 
@@ -282,7 +288,13 @@ impl sluice::host_process::HostProcess for FakeProcess {
             repositories: room.repositories(now)?,
         };
         let named = sluice::host_process::protocol::Named {
-            version: here.host.version().to_string(),
+            version: here
+                .host
+                .version()
+                .map(ToString::to_string)
+                .unwrap_or_default(),
+            revision: sluice::REVISION.to_string(),
+            build: sluice::BUILD.to_string(),
             pid: std::process::id(),
             since: "2026-11-07T00:00:00Z".into(),
             asked_only: true,
@@ -587,7 +599,7 @@ impl sluice::exec::Host for FakeHost {
         self.world.holds_path(sluice_core::policy::POLICY_PATH)
     }
 
-    fn version(&self) -> &str {
+    fn version(&self) -> Option<&sluice::version::Version> {
         version()
     }
 

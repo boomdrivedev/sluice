@@ -78,7 +78,7 @@ impl FakeAws {
     pub fn deploy(&self, stack: &str, repository: &str, most: i32) {
         use sluice::profiles::codebuild::template::{buildspecs, System};
         let x64 = System::linux("linux-x64", "linux", "x86_64").unwrap();
-        let (run, sign) = buildspecs(sluice::VERSION, repository, &x64);
+        let (run, sign) = buildspecs(&super::FAKES_VERSION.to_string(), repository, &x64);
         let fleet = format!("arn:aws:codebuild:{REGION}:{ACCOUNT}:fleet/{stack}-linux-x64:1");
         let project = |name: &str, environment: Value, buildspec: &str, timeout: i32| {
             json!({

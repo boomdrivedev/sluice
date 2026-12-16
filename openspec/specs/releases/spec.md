@@ -1,0 +1,212 @@
+# releases Specification
+
+## Purpose
+How a landing of `main` becomes a release of sluice: main's gate builds
+each system's archive on sluice's Actions pool, the pool pushes each
+build's cache entry to timber's store, timber's policy names the
+component and what accepts a version, CI's `publish` job publishes and
+follows each landing, and the GitHub release follows `beta`.
+
+## Requirements
+
+### Requirement: sluice is one component of timber's policy
+
+`.config/timber.toml` SHALL declare one component, `sluice`, with the tag
+prefix `v`. Its outputs SHALL be `sluice-aarch64-darwin.tar.gz`,
+`sluice-x86_64-linux.tar.gz` and `sluice-aarch64-linux.tar.gz`, each
+packed as `file` and made by `cli:dist-<system>`. Its paths SHALL be the
+inputs of those tasks. `root:release` SHALL fail where an output's task
+is no task of `cli`, or where a path that the tasks read is not among
+the component's paths.
+
+#### Scenario: The tree as it lands
+
+- **WHEN** `root:release` reads `.config/timber.toml` and the tasks of
+  `cli`
+- **THEN** it passes: each output's task is a task of `cli`, and each of
+  its inputs is among the component's paths
+
+#### Scenario: A task that moon lacks
+
+- **WHEN** `[build.outputs."sluice-x86_64-linux.tar.gz"]` names
+  `task = "cli:dist-x86-linux"`
+- **THEN** `root:release` fails, naming the output and the task
+  ("a task moon lacks" in `check-release-cases.sh`)
+
+#### Scenario: An input outside the component
+
+- **WHEN** a dist task reads `schema/**` and the component's paths leave
+  it out
+- **THEN** `root:release` fails, naming the task and `schema/**`
+
+### Requirement: Each archive is built on its own system
+
+`cli:dist-<system>` SHALL build `sluice` and `wt-submit` with cargo,
+`--release --locked`, for its system's target, and pack them into
+`sluice-<system>.tar.gz` as its moon output. The Linux binaries SHALL be
+static, built against musl. Each task SHALL refuse to run on another
+system, naming both. Each SHALL fail unless the binary it packed prints
+its revision line.
+
+#### Scenario: Another system
+
+- **WHEN** `moon run cli:dist-x86_64-linux` runs on an Apple-silicon Mac
+- **THEN** it exits non-zero, naming `x86_64-linux` and the host's
+  system, and packs nothing
+
+#### Scenario: A Linux archive
+
+- **WHEN** `cli:dist-x86_64-linux` runs on an `x86_64` Linux runner
+- **THEN** `sluice-x86_64-linux.tar.gz` holds `sluice` and `wt-submit`,
+  each linked statically, and `sluice --version` prints its revision
+  line
+
+### Requirement: Main's gate requires the archives, built on the pool
+
+`main` SHALL require `#check-static` on `macos-arm64`, and each
+`cli:dist-<system>` on its own system: `pool-macos-arm64`, `linux-x64`
+and `linux-arm64`. Only the pool SHALL have runners for those three, and
+deneb's signer SHALL claim `macos-arm64` alone, so no archive is built on
+deneb. A bolt's gate SHALL require none of them
+(`a-bolts-gate-runs-the-unit-and-seam-tiers-and-mains-gate-adds-the-binary-tier@fe209f764601`).
+
+#### Scenario: The policy
+
+- **WHEN** `root:release` reads `.config/sluice.toml`
+- **THEN** `main` requires each output's task on a system that
+  `[pools.forge]` has a runner for and that `[signers.sessions]` does not
+  claim, and `bolt/*` requires none of them
+
+#### Scenario: A dist task deneb could take
+
+- **WHEN** `[signers.sessions]` claims every system
+- **THEN** `root:release` fails, naming `sessions` and
+  `pool-macos-arm64`
+
+### Requirement: The pool's run job pushes each archive's cache entry
+
+The run job of sluice's pool SHALL run `timber push --left` as the
+repository's own step, after the checks, in the checkout that they ran
+in. Each archive's cache entry is then in timber's store before the
+landing, for the publish to take
+(`a-publish-with-verdicts-asks-the-build-seam-for-nothing@46d5e8f58815`).
+The step SHALL run timber at the release that `.github/workflows/ci.yml`'s
+`publish` job runs.
+
+#### Scenario: The run job's own steps
+
+- **WHEN** `root:release` reads `.github/workflows/sluice.yml`
+- **THEN** its run job's own steps run `timber push --left` in
+  `$SLUICE_CHECKOUT`, at the timber release that the `publish` job names
+
+### Requirement: A version is accepted on the pool's verdicts of the archives
+
+`.config/timber.toml`'s `[acceptance]` SHALL require a verdict of each
+`cli:dist-<system>` by the signer `forge`. That signer is the workflow
+identity of `.github/workflows/sluice.yml` on `main`, as
+`.config/sluice.toml`'s `[signers.forge]` names it, and may claim only
+those verdicts. The signer `main` is the workflow identity of
+`.github/workflows/ci.yml` on `main`, which claims provenance and
+promotions and no verdict.
+
+#### Scenario: The acceptance
+
+- **WHEN** `root:release` reads both policies
+- **THEN** `[acceptance]` requires a verdict of each output's task by
+  `forge`, whose workflow and branch are those of sluice's
+  `[signers.forge]`
+
+#### Scenario: Another workflow as the verdicts' signer
+
+- **WHEN** timber's `[signers.forge]` names `.github/workflows/ci.yml`
+- **THEN** `root:release` fails, naming `forge` and both workflows
+
+### Requirement: Main's publish job publishes and follows each landing
+
+On each push to `main` that a sluice landing made, `ci.yml`'s job
+`publish` SHALL run `timber publish` on the pushed commit, then `timber
+follow` with the version it named. It SHALL be the only job granted
+`id-token: write`, and SHALL run no step of the build or its tests. The
+`publish` jobs SHALL run one at a time, none in progress cancelled
+(`mains-ci-job-runs-timber-follow-after-its-publish@5271b38ab406`).
+
+#### Scenario: The workflow
+
+- **WHEN** `root:release` reads `.github/workflows/ci.yml`
+- **THEN** `publish` runs only on a push where the `landing` job's
+  `result` is not empty, runs `timber publish` and then `timber
+  follow`, and is the one job with `id-token: write`
+- **AND** its group allows one at a time, with `cancel-in-progress:
+  false`
+
+#### Scenario: A test job given the identity
+
+- **WHEN** the `fast` job is granted `id-token: write`
+- **THEN** `root:release` fails, naming `fast`
+
+#### Scenario: A publish of a landing through the queue alone
+
+- **WHEN** `publish` runs where the `landing` job found a
+  `Sluice-Tested` trailer
+- **THEN** `root:release` fails, naming `publish`
+
+### Requirement: CI tests no landing again and tests whole a push no landing made
+
+CI SHALL tell a push to main that a landing made by the `Sluice-Result`
+trailer of its head commit, which every landing writes, through the
+queue or beside it, and SHALL NOT read `Sluice-Tested` to tell one. A
+push whose head has a `Sluice-Result` SHALL run no build and no test
+job, and goes on to its publish. A push whose head has none SHALL be
+built and tested whole, and is not published
+(`sluices-ci-tells-a-landing-by-its-sluice-result@0a2b699855b8`).
+
+#### Scenario: A landing through the queue
+
+- **WHEN** `root:release` runs the `landing` job's step of
+  `.github/workflows/ci.yml` on a head with `Sluice-Tested` and
+  `Sluice-Result: passed (6 run, 1 replayed)`
+- **THEN** the step's `result` is `passed (6 run, 1 replayed)`
+- **AND** `build`, `fast`, `linux` and `conventional` each run only
+  where `result` is empty, on a condition with no `||`
+
+#### Scenario: A landing beside the queue
+
+- **WHEN** `root:release` runs the step on a head with no
+  `Sluice-Tested` and a `Sluice-Result` that opens `passed (0 run, 0
+  replayed) beside the queue`
+- **THEN** the step's `result` is that `Sluice-Result`'s words
+- **AND** `publish` runs where `result` is not empty
+
+#### Scenario: A push made by hand
+
+- **WHEN** `root:release` runs the step on a head with no `Sluice-Result`
+  and a `Co-Authored-By` trailer
+- **THEN** the step's `result` is empty, so each of `build`, `fast`,
+  `linux` and `conventional` runs, and `publish` does not
+
+#### Scenario: A landing job that reads Sluice-Tested
+
+- **WHEN** the `landing` job's step reads `Sluice-Tested` in place of
+  `Sluice-Result`
+- **THEN** `root:release` fails, naming the landing beside the queue
+
+#### Scenario: A test job run for a landing too
+
+- **WHEN** the `fast` job's condition adds `|| always()`
+- **THEN** `root:release` fails, naming `fast` and its `||`
+
+### Requirement: The GitHub release follows beta
+
+`.config/timber.toml` SHALL declare the installation `github` of
+`sluice`. It SHALL follow `beta`, be applied by GitHub Actions, and
+target `github_release`, with the credential `sluice-releases` and the
+three archives as its assets. So each version that `beta` takes, and
+each `stable` version after it, has the archives that the pools
+download.
+
+#### Scenario: The installation
+
+- **WHEN** `root:release` reads `.config/timber.toml`
+- **THEN** `github` names `channel = "beta"`, `runs = { ci =
+  "github-actions" }`, and `target.github_release` with each output as
+  an asset

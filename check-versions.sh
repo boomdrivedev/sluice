@@ -1,202 +1,147 @@
 #!/bin/sh
-# Every file of the tree that carries sluice's version gives the
-# workspace's, which each crate takes: the files `set-version.sh --files`
-# lists, Cargo.lock's packages for sluice's own crates among them. main
-# gives 0.0.0 in each, and a release's tag names a release commit in which
-# set-version.sh wrote the release's (`main-names-version-0-0-0`,
-# `a-release-tags-a-release-commit-off-main`). So a release's plugins carry
-# the release's version, which Claude Code and herdr read, and never drift
-# from its binary's. The marketplace names no version for a plugin, which
-# its manifest says once; and every plugin manifest under plugins/ is among
-# the writer's files, so a new plugin's is refused until the writer
-# writes it.
+# No file of sluice's tree carries sluice's version
+# (`no-file-of-a-tree-carries-a-version`), and only timber's publish names,
+# tags and releases one
+# (`a-version-is-timbers-name-for-a-landing-and-beta-and-stable-share-it`,
+# `a-release-commit-is-an-option-that-writes-only-git-cliffs-outputs`). It
+# reads the tree at <root>, the repository by default, and fails one line
+# `versions: <file>: <what>` per finding:
 #
-# And set-version.sh, which the release job runs on the commit it
-# releases, run on a scratch copy of those files with a version no release
-# has, leaves each giving that version and changes no line but the ones
-# that give it; refuses a version that is not major.minor.patch, and a
-# file with no version, naming it, and writes nothing then.
+# - a `version` in Cargo.toml's [workspace.package] or [package], or in a
+#   crate's [package];
+# - a `version` in a plugin's plugin.json, or in an entry of the
+#   marketplace;
+# - a herdr manifest whose `version` is not `unversioned`, the word that
+#   names none, which herdr needs in place of a version;
+# - a cliff.toml whose [changelog] names an `output`, a file for git-cliff
+#   to write, which would make sluice take a release commit;
+# - a workflow line that makes a tag, pushes one, makes a GitHub release or
+#   runs set-version.sh. A comment, and a line that lists tags, are no
+#   finding.
+#
+# Cargo.lock is cargo's own record: it gives 0.0.0 for a crate whose
+# manifest gives no version, and is not read. jq is devenv's.
+#
+# Usage: check-versions.sh [<root>]
 set -u
-root=$(cd "$(dirname "$0")" && pwd)
+root=${1:-$(cd "$(dirname "$0")" && pwd)}
 cd "$root" || exit 1
+status=0
 
-files=$(sh set-version.sh --files) || {
-  echo "versions: set-version.sh --files failed" >&2
-  exit 1
+# A finding: the file $1 and what it gives, $2.
+found() {
+  echo "versions: $1: $2" >&2
+  status=1
 }
 
-# The workspace's version in the tree at $1.
-workspace() {
-  awk '
-    /^\[/ { section = $0 }
-    section == "[workspace.package]" && /^version = "/ {
-      gsub(/^version = "|"$/, "")
-      print
+# The line that gives a `version` key in the table $2 of the TOML file $1,
+# the table as its header writes it with no spaces; nothing where it gives
+# none. `version.workspace = true` gives one too, the workspace's.
+version_in() {
+  awk -v table="$2" '
+    /^[[:space:]]*\[/ {
+      section = $0
+      gsub(/[[:space:]]/, "", section)
+      next
+    }
+    section == table && /^[[:space:]]*version[[:space:]]*[.=]/ {
+      line = $0
+      sub(/^[[:space:]]*/, "", line)
+      print line
       exit
     }
-  ' "$1/Cargo.toml"
+  ' "$1"
 }
 
-# Each place the tree at $1 gives sluice's version, a line of where and the
-# version it gives, "none" where it gives none, for each of the files.
-carried() {
-  for file in $files; do
-    case $file in
-    Cargo.toml)
-      version=$(workspace "$1")
-      printf '%s\t%s\n' "$file" "${version:-none}"
-      ;;
-    Cargo.lock)
-      awk '
-          function flush() {
-            if (package && !sourced) print "Cargo.lock: " name "\t" (version == "" ? "none" : version)
-            package = 0
-            sourced = 0
-            name = ""
-            version = ""
-          }
-          /^\[\[package\]\]$/ { flush(); package = 1; next }
-          package && /^name = "/ { name = $0; gsub(/^name = "|"$/, "", name) }
-          package && /^version = "/ { version = $0; gsub(/^version = "|"$/, "", version) }
-          package && /^source = / { sourced = 1 }
-          END { flush() }
-        ' "$1/$file"
-      ;;
-    */plugin.json)
-      jq -r --arg file "$file" '"\($file)\t\(.version // "none")"' "$1/$file"
-      ;;
-    */herdr-plugin.toml)
-      awk -v file="$file" '
-          /^\[/ { exit }
-          /^version = "/ { version = $0; gsub(/^version = "|"$/, "", version) }
-          END { print file "\t" (version == "" ? "none" : version) }
-        ' "$1/$file"
-      ;;
-    *)
-      printf '%s\t%s\n' "$file" "unread: check-versions.sh has no reader for it"
-      ;;
-    esac
-  done
-}
-
-# Each place in the tree at $1 that does not give the version $2, said with
-# $3 ahead of it; fails where there is one.
-agree() {
-  carried "$1" | awk -F '\t' -v want="$2" -v said="$3" '
-    $2 != want {
-      print said $1 " gives " $2 ", and the workspace " want > "/dev/stderr"
-      failed = 1
-    }
-    END { exit failed }
-  '
-}
-
-status=0
-version=$(workspace .)
-if [ -z "$version" ]; then
-  echo "versions: Cargo.toml gives no version under [workspace.package]" >&2
-  exit 1
-fi
-agree . "$version" "versions: " || status=1
-
-# The marketplace names no version for a plugin.
-named=$(jq -r '.plugins[] | select(has("version")) | "\(.name)\t\(.version)"' .claude-plugin/marketplace.json) || {
-  echo "versions: .claude-plugin/marketplace.json could not be read" >&2
-  status=1
-}
-printf '%s\n' "$named" | while IFS="$(printf '\t')" read -r name given; do
-  [ -n "$name" ] || continue
-  echo "versions: .claude-plugin/marketplace.json gives $name the version $given; a plugin's version is its manifest's alone" >&2
-done
-[ -z "$named" ] || status=1
-
-# Every plugin manifest under plugins/ is among the writer's files.
-for manifest in plugins/*/.claude-plugin/plugin.json plugins/*/herdr-plugin.toml; do
+# Cargo's manifests: the workspace's, and each crate's.
+for manifest in Cargo.toml crates/*/Cargo.toml; do
   [ -f "$manifest" ] || continue
-  printf '%s\n' "$files" | grep -Fqx "$manifest" || {
-    echo "versions: $manifest is not among the files set-version.sh writes" >&2
-    status=1
-  }
+  for table in '[workspace.package]' '[package]'; do
+    given=$(version_in "$manifest" "$table")
+    [ -z "$given" ] || found "$manifest" "gives $given in $table"
+  done
 done
 
-# The release's writer on a scratch copy.
-scratch=$(mktemp -d "${SLUICE_TMP:-${TMPDIR:-/tmp}}/sluice-versions.XXXXXX")
-trap 'rm -rf "$scratch"' EXIT
-copy() {
-  rm -rf "$scratch/tree"
-  for file in $files; do
-    mkdir -p "$scratch/tree/$(dirname "$file")"
-    cp "$file" "$scratch/tree/$file"
+# The plugins' manifests and the marketplace.
+for manifest in plugins/*/.claude-plugin/plugin.json; do
+  [ -f "$manifest" ] || continue
+  given=$(jq -r '.version // empty' "$manifest") || {
+    found "$manifest" "could not be read"
+    continue
+  }
+  [ -z "$given" ] || found "$manifest" "gives the version $given"
+done
+marketplace=.claude-plugin/marketplace.json
+if [ -f "$marketplace" ]; then
+  named=$(jq -r '.plugins[]? | select(has("version")) | "\(.name) \(.version)"' "$marketplace") || {
+    found "$marketplace" "could not be read"
+  }
+  printf '%s\n' "${named:-}" | while read -r name given; do
+    [ -n "$name" ] || continue
+    echo "versions: $marketplace: gives $name the version $given" >&2
   done
-}
-# Whether the copy still holds the tree's files as they are; says which
-# differs, after $1.
-unchanged() {
-  for file in $files; do
-    cmp -s "$file" "$scratch/tree/$file" || {
-      echo "versions: $1 changed $file" >&2
-      return 1
+  [ -z "${named:-}" ] || status=1
+fi
+
+# A herdr manifest's version, which herdr requires, names none.
+for manifest in plugins/*/herdr-plugin.toml; do
+  [ -f "$manifest" ] || continue
+  given=$(version_in "$manifest" '')
+  case $given in
+  'version = "unversioned"') ;;
+  '') found "$manifest" 'gives no version, where herdr needs one: give version = "unversioned"' ;;
+  *) found "$manifest" "gives $given, where it gives version = \"unversioned\"" ;;
+  esac
+done
+
+# git-cliff writes no file of the tree.
+if [ -f cliff.toml ]; then
+  output=$(awk '
+    /^[[:space:]]*\[/ {
+      section = $0
+      gsub(/[[:space:]]/, "", section)
+      next
     }
-  done
+    section == "[changelog]" && /^[[:space:]]*output[[:space:]]*=/ {
+      line = $0
+      sub(/^[[:space:]]*/, "", line)
+      print line
+      exit
+    }
+  ' cliff.toml)
+  [ -z "$output" ] || found cliff.toml "[changelog] names $output, a file for git-cliff to write"
+fi
+
+# No workflow makes a tag, pushes one, makes a GitHub release or writes a
+# version: each such line of the workflow $1, its number and what it does.
+made() {
+  awk '
+    /^[[:space:]]*#/ { next }
+    /git tag([[:space:]]|$)/ && !/git tag[[:space:]]+(--list|-l|--sort|--points-at|--contains|--no-contains|--merged|--no-merged)([[:space:]=]|$)/ {
+      what = "makes a tag"
+    }
+    !what && /git push.*(refs\/tags\/|--tags|--follow-tags)/ { what = "pushes a tag" }
+    !what && /gh release/ && !/gh release[[:space:]]+(view|list|download)([[:space:]]|$)/ {
+      what = "makes a GitHub release"
+    }
+    !what && /set-version/ { what = "runs set-version.sh" }
+    what {
+      line = $0
+      sub(/^[[:space:]]*/, "", line)
+      print "line " NR " " what ": " line
+      what = ""
+    }
+  ' "$1"
 }
-
-copy
-release=98.76.54
-if ! sh set-version.sh "$release" "$scratch/tree"; then
-  echo "versions: set-version.sh $release failed" >&2
-  exit 1
-fi
-agree "$scratch/tree" "$release" "versions: set-version.sh $release left " || status=1
-for file in $files; do
-  # A line it changed gives the version; it changes as many as it writes.
-  changes=$(diff "$file" "$scratch/tree/$file")
-  removed=$(printf '%s\n' "$changes" | grep -c '^<')
-  added=$(printf '%s\n' "$changes" | grep -c '^>')
-  stray=$(printf '%s\n' "$changes" | grep '^>' | grep -vF "\"$release\"")
-  if [ "$removed" != "$added" ] || [ -n "$stray" ]; then
-    echo "versions: set-version.sh $release changed $file beyond its versions:" >&2
-    printf '%s\n' "$changes" >&2
-    status=1
-  fi
+for workflow in .github/workflows/*.yml .github/workflows/*.yaml; do
+  [ -f "$workflow" ] || continue
+  lines=$(made "$workflow")
+  [ -n "$lines" ] || continue
+  printf '%s\n' "$lines" | while IFS= read -r line; do
+    echo "versions: $workflow: $line" >&2
+  done
+  status=1
 done
 
-# A version that is not major.minor.patch is refused, and nothing written.
-copy
-if sh set-version.sh 0.88 "$scratch/tree" 2>"$scratch/said"; then
-  echo "versions: set-version.sh 0.88 did not refuse the version" >&2
-  status=1
-elif ! grep -Fq '0.88 is not a version major.minor.patch' "$scratch/said"; then
-  echo "versions: set-version.sh 0.88 refused without saying 0.88 is not a version:" >&2
-  cat "$scratch/said" >&2
-  status=1
-fi
-unchanged "set-version.sh 0.88" || status=1
-
-# A file with no version is refused, naming it, and nothing written.
-copy
-herdr=plugins/herdr/herdr-plugin.toml
-grep -v '^version = "' "$herdr" >"$scratch/tree/$herdr"
-cp "$scratch/tree/$herdr" "$scratch/stripped"
-if sh set-version.sh "$release" "$scratch/tree" 2>"$scratch/said"; then
-  echo "versions: set-version.sh $release did not refuse $herdr with no version" >&2
-  status=1
-elif ! grep -Fq "$herdr" "$scratch/said"; then
-  echo "versions: set-version.sh $release refused $herdr with no version without naming it:" >&2
-  cat "$scratch/said" >&2
-  status=1
-fi
-for file in $files; do
-  [ "$file" = "$herdr" ] && want=$scratch/stripped || want=$file
-  cmp -s "$want" "$scratch/tree/$file" || {
-    echo "versions: set-version.sh $release changed $file though it refused $herdr" >&2
-    status=1
-  }
-done
-left=$(find "$scratch/tree" -name '*.set-version')
-if [ -n "$left" ]; then
-  echo "versions: set-version.sh $release left its scratch files behind: $left" >&2
-  status=1
-fi
-
-[ "$status" -ne 0 ] || echo "versions: every file gives $version, and set-version.sh writes each"
+[ "$status" -ne 0 ] || echo "versions: no file of the tree gives sluice's version, and no workflow tags or releases"
 exit $status

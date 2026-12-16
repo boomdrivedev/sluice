@@ -12,11 +12,6 @@ members = [
 ]
 
 [workspace.package]
-# main gives 0.0.0. A release's tag names a release commit that writes the
-# release's version here and into every file that carries sluice's
-# (set-version.sh), and root:versions holds them equal
-# (`a-release-tags-a-release-commit-off-main`).
-version = "0.0.0"
 edition = "2021"
 # Each user takes sluice under one of the two licenses, LICENSE-MIT or
 # LICENSE-APACHE (`each-tool-is-licensed-mit-or-apache-2-0`).
@@ -99,6 +94,9 @@ opentelemetry-otlp = { version = "0.33", default-features = false, features = [
 ] }
 # What a failure's output is scrubbed of before it is sent.
 regex = "1"
+# A task's JUnit report, read for the quarantine of a flaky test, at the
+# version Cargo.lock already held.
+roxmltree = "0.14.1"
 
 # sluice's identity on a forge: a JWT signed with the app's key (RS256).
 jsonwebtoken = "9"

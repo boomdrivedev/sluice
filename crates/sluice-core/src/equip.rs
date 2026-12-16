@@ -1,7 +1,9 @@
 //! `sluice equip`: a working copy sluice did not make, equipped as sluice
 //! equips every checkout before it runs anything there, by the check
-//! seam's one sequence through the runner's setup
-//! (`every-working-copy-is-equipped-by-one-sequence`).
+//! seam's one sequence through the runner's setup, and through the fetch
+//! of its locked dependencies where the policy's `[executor] network`
+//! holds the branch's runs from the network, which the seam is asked with
+//! (`every-working-copy-is-equipped-by-one-sequence@690712ac387f`).
 //!
 //! The policy is read at the revision named, or at the branch's current
 //! revision where none is, a branch on a remote as this host last fetched
@@ -76,6 +78,7 @@ impl Sluice<'_> {
             working_copy: working_copy.to_path_buf(),
             tests: policy.tests,
             through: Through::Running,
+            network: policy.limits.network,
         })?;
         Ok(Ok(Equipment {
             branch: branch.into(),

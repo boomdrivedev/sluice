@@ -464,6 +464,14 @@ fn kept(s: &Sluice<'_>, branch: &str, target: &Signed, from: &Path) -> Result<Ke
             replayed: matches!(t.source, sluice_seams::Source::Replayed { .. }),
             took_ms: t.took_ms,
             attempts: t.attempts,
+            // Signed with the outcome; a replay records no test.
+            tests: match t.source {
+                sluice_seams::Source::Ran { .. } => t
+                    .tests
+                    .as_ref()
+                    .map(sluice_core::records::RecordedTests::of),
+                sluice_seams::Source::Replayed { .. } => None,
+            },
         })
         .collect();
     let left = report

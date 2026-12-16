@@ -981,11 +981,23 @@ export function supported(text: string | null): Supported | null {
 }
 
 /**
- * A release's numbers from what `sluice --version` printed (`sluice 0.56.0`),
- * or null where it printed none, or names a build of no release (`0.0.0`).
+ * A release's numbers from what `sluice --version` printed, only where its
+ * first line is `sluice <x.y.z>`, as each release before the binary named
+ * its revision prints it (`sluice 0.56.0`); null where it printed none,
+ * names a build of no release (`0.0.0`), or names its revision and its
+ * build in place of a version (`sluice revision 8d41b7c, built by rustc
+ * 1.99.1 (2026-11-01) for aarch64-apple-darwin`), whose rustc's numbers
+ * are no release of sluice's.
  */
 export function releaseOf(printed: string | null): number[] | null {
-  const m = /(\d+)\.(\d+)\.(\d+)/.exec(printed ?? "");
+  const first = (printed ?? "").split("\n")[0]?.trim() ?? "";
+  const m = /^sluice (\d+\.\d+\.\d+)$/.exec(first);
+  return m ? numbersOf(m[1] ?? null) : null;
+}
+
+/** A version's three numbers (`0.115.0`); null for none, or `0.0.0`. */
+function numbersOf(version: string | null): number[] | null {
+  const m = /^(\d+)\.(\d+)\.(\d+)$/.exec(version ?? "");
   if (!m) return null;
   const n = [Number(m[1]), Number(m[2]), Number(m[3])];
   return n.every((x) => x === 0) ? null : n;
@@ -1003,8 +1015,8 @@ function before(a: number[], b: number[]): boolean {
  */
 export function unsupported(printed: string | null, range: Supported): string | null {
   const at = releaseOf(printed);
-  const from = releaseOf(range.from);
-  const upTo = releaseOf(range.before);
+  const from = numbersOf(range.from);
+  const upTo = numbersOf(range.before);
   if (!at || !from || !upTo) return null;
   const which = `sluice ${at.join(".")}`;
   if (before(at, from))
