@@ -629,7 +629,7 @@ fn findings(
             for pool in policy.pools.iter().filter(|p| p.kind.0 == "github") {
                 // A pool's workflow downloads the release of the sluice that
                 // wrote it, so only a sluice of a version reads it.
-                let Some(version) = version else {
+                if version.is_none() {
                     found.push(github::check::Finding {
                         ok: false,
                         what: format!(
@@ -639,8 +639,8 @@ fn findings(
                         ),
                     });
                     continue;
-                };
-                let wants = github::workflows::sluice(&version.to_string(), &pool.runners);
+                }
+                let wants = github::workflows::sluice();
                 let signer = policy.signers.get(&pool.signer).map(|s| &s.identity);
                 found.extend(github::check::pool(&app, &repo, pool, signer, &wants));
             }
@@ -1270,10 +1270,7 @@ mod tests {
                 "{lines}"
             );
 
-            let pool = &sluice_core::policy::Policy::parse(POOL_POLICY)
-                .unwrap()
-                .pools[0];
-            let wants = github::workflows::sluice(VERSION, &pool.runners);
+            let wants = github::workflows::sluice();
             let found = checked(&kit, &repo, "main", &host(true), &github(&kit, Some(wants)));
             let (code, lines) = said("main", &found, false);
             assert_eq!(code, 0, "{lines}");

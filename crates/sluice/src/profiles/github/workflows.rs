@@ -1,12 +1,13 @@
 //! The workflows `sluice init actions` writes: `sluice.yml`, a pool's run in
-//! two jobs, a run job on the runner its system names that holds no key, no
-//! identity token and no secret, and a sign job that runs none of the
-//! combination's code, signs the keys its tree bears out with the job's own
-//! identity and records the run's end
-//! (`a-launched-run-runs-in-one-job-and-is-signed-in-another`); and
-//! `sluice-pr.yml`, a pull request's head run on each system the pool's
-//! runners name. Each is rendered with the release that writes it, which its
-//! jobs install.
+//! two jobs, a `checks` job on the runner its system names that holds no
+//! key, no identity token and no secret, and a `sign` job that runs none of
+//! the combination's code and signs the keys its tree bears out with the
+//! job's own identity (`a-launched-run-runs-in-one-job-and-is-signed-in-another`);
+//! and `sluice-pr.yml`, a pull request's head run on each system the pool's
+//! runners name. Each job is one step of sluice's own action, which names
+//! the release of sluice it installs, so neither workflow names a version
+//! (`a-tool-runs-in-a-workflow-only-as-one-step-of-its-own-action`,
+//! `sluice-runs-in-a-workflow-by-its-own-action`).
 
 use std::collections::BTreeMap;
 
@@ -30,10 +31,6 @@ const SLUICE_PR_TEMPLATE: &str = include_str!("workflows/sluice-pr.yml");
 /// runners, one entry per system.
 const RUNNERS_LINE: &str =
     "        include: [{system: linux-x64, runner: ubuntu-24.04}] # the pool's runners";
-
-/// The line of `sluice.yml`'s template that stands for the pool's systems,
-/// whose head runs its `sign-head` job signs one each.
-const SYSTEMS_LINE: &str = "        system: [linux-x64] # the pool's systems";
 
 /// The lines that open and close a run job's room for the repository's
 /// own steps.
@@ -105,22 +102,14 @@ pub fn carry(had: &str, wants: &str) -> Result<Carry> {
     own_steps::carry(had, wants, &layout())
 }
 
-/// `sluice.yml` as sluice `version` writes it, its `sign-head` job signing
-/// a pull request's head run on each system of the pool's `runners`.
-pub fn sluice(version: &str, runners: &BTreeMap<String, String>) -> String {
-    let systems: Vec<&str> = runners.keys().map(String::as_str).collect();
-    let line = format!(
-        "        system: [{}] # the pool's systems",
-        systems.join(", ")
-    );
-    SLUICE_TEMPLATE
-        .replace(SYSTEMS_LINE, &line)
-        .replace("{{version}}", version)
+/// `sluice.yml` as this sluice writes it.
+pub fn sluice() -> String {
+    SLUICE_TEMPLATE.to_string()
 }
 
-/// `sluice-pr.yml` as sluice `version` writes it, one run job for each of
+/// `sluice-pr.yml` as this sluice writes it, one `checks` job for each of
 /// the pool's `runners`, by the system it names.
-pub fn sluice_pr(version: &str, runners: &BTreeMap<String, String>) -> String {
+pub fn sluice_pr(runners: &BTreeMap<String, String>) -> String {
     let entries: Vec<String> = runners
         .iter()
         .map(|(system, runner)| format!("{{system: {system}, runner: {runner}}}"))
@@ -129,9 +118,7 @@ pub fn sluice_pr(version: &str, runners: &BTreeMap<String, String>) -> String {
         "        include: [{}] # the pool's runners",
         entries.join(", ")
     );
-    SLUICE_PR_TEMPLATE
-        .replace(RUNNERS_LINE, &line)
-        .replace("{{version}}", version)
+    SLUICE_PR_TEMPLATE.replace(RUNNERS_LINE, &line)
 }
 
 #[cfg(test)]
@@ -166,214 +153,212 @@ mod tests {
         jobs
     }
 
-    /// The run job runs the claimed run on the runner its system names,
-    /// reading the repository alone: no environment, no identity token, no
-    /// attestation and no secret; the sign job follows it whatever it came
-    /// to, in the `sluice` environment, with the identity token and
-    /// attestations, signing with a pinned `actions/attest` and running none
-    /// of the combination's checks
+    /// The steps of a job's lines: each line from a `- ` at the steps'
+    /// indentation to the next.
+    fn steps(job: &str) -> Vec<String> {
+        let mut steps: Vec<String> = Vec::new();
+        let mut within = false;
+        for line in job.lines() {
+            if line == "    steps:" {
+                within = true;
+                continue;
+            }
+            if !within || line.trim_start().starts_with('#') {
+                continue;
+            }
+            if line.starts_with("      - ") {
+                steps.push(String::new());
+            }
+            if let Some(step) = steps.last_mut() {
+                step.push_str(line.trim());
+                step.push('\n');
+            }
+        }
+        steps
+    }
+
+    fn runners() -> BTreeMap<String, String> {
+        BTreeMap::from([
+            ("linux-x64".to_string(), "ubuntu-24.04".to_string()),
+            ("linux-arm64".to_string(), "ubuntu-24.04-arm".to_string()),
+        ])
+    }
+
+    /// Each job of both workflows is one step of sluice's own action: the
+    /// `checks` job of `sluice.yml` runs on a dispatch alone, on the runner
+    /// it names, `boomdrivedev/sluice-action@v1` then its room; the `sign`
+    /// job needs it and runs unless the workflow run is cancelled, on a
+    /// dispatch and on the end of a `sluice-pr` run,
+    /// `boomdrivedev/sluice-action/sign@v1`; `sluice-pr.yml`'s `checks` job
+    /// runs once for each of the pool's runners, the action naming its
+    /// system. Neither workflow installs anything, runs a command of
+    /// sluice's, or names a version of sluice's
+    /// (`a-tool-runs-in-a-workflow-only-as-one-step-of-its-own-action`,
+    /// `sluice-runs-in-a-workflow-by-its-own-action`).
+    #[test]
+    fn each_job_is_one_step_of_sluices_action() {
+        let w = sluice();
+        assert!(w.contains("workflows: [sluice-pr]"), "{w}");
+        let j = jobs(&w);
+        assert_eq!(
+            j.keys().map(String::as_str).collect::<Vec<_>>(),
+            ["checks", "sign"],
+            "{w}"
+        );
+        let checks = &j["checks"];
+        for needed in [
+            "    if: github.event_name == 'workflow_dispatch'\n",
+            "    runs-on: ${{ inputs.runner }}\n",
+        ] {
+            assert!(checks.contains(needed), "checks lacks {needed}: {checks}");
+        }
+        assert_eq!(
+            steps(checks),
+            ["- uses: boomdrivedev/sluice-action@v1\nid: sluice\n"],
+            "{checks}"
+        );
+        let sign = &j["sign"];
+        for needed in ["    needs: checks\n", "    if: ${{ !cancelled() }}\n"] {
+            assert!(sign.contains(needed), "sign lacks {needed}: {sign}");
+        }
+        assert_eq!(
+            steps(sign),
+            ["- uses: boomdrivedev/sluice-action/sign@v1\n"],
+            "{sign}"
+        );
+
+        let pr = sluice_pr(&runners());
+        assert!(pr.contains("on: pull_request"), "{pr}");
+        assert!(
+            pr.contains(
+                "        include: [{system: linux-arm64, runner: ubuntu-24.04-arm}, \
+                 {system: linux-x64, runner: ubuntu-24.04}] # the pool's runners\n"
+            ),
+            "{pr}"
+        );
+        let j = jobs(&pr);
+        assert_eq!(j.keys().map(String::as_str).collect::<Vec<_>>(), ["checks"]);
+        let checks = &j["checks"];
+        assert!(
+            checks.contains("    runs-on: ${{ matrix.runner }}\n"),
+            "{checks}"
+        );
+        assert_eq!(
+            steps(checks),
+            ["- uses: boomdrivedev/sluice-action@v1\nid: sluice\nwith:\nsystem: ${{ matrix.system }}\n"],
+            "{checks}"
+        );
+
+        for (name, w) in [("sluice.yml", &w), ("sluice-pr.yml", &pr)] {
+            for line in w.lines() {
+                let l = line.to_lowercase();
+                for named in [
+                    "nix",
+                    "curl",
+                    "sluice job",
+                    "actions/checkout",
+                    "actions/attest",
+                    "environment:",
+                    "version",
+                ] {
+                    assert!(!l.contains(named), "{name} names {named}: {line}");
+                }
+            }
+            // Its header says what it does, and names no version.
+            let header: Vec<&str> = w.lines().take_while(|l| l.starts_with('#')).collect();
+            assert!(
+                header[0].starts_with("# Written by `sluice init actions`: "),
+                "{name}: {header:?}"
+            );
+            assert!(
+                !header.iter().any(|l| l.bytes().any(|b| b.is_ascii_digit())),
+                "{name}'s header names a version: {header:?}"
+            );
+        }
+    }
+
+    /// The `checks` job runs the claimed run on the runner its system
+    /// names, reading the repository alone: no environment, no identity
+    /// token, no attestation and no secret; the `sign` job follows it
+    /// whatever it came to, with the identity token and attestations, and
+    /// no environment and no secret, since it signs with the workflow's own
+    /// identity and writes nothing
     /// (`a-launched-run-runs-in-one-job-and-is-signed-in-another`). The pull
-    /// requests' workflow runs a job per runner with neither, and both are
-    /// rendered with the release that writes them.
+    /// requests' workflow runs a `checks` job per runner with neither.
     #[test]
     fn the_run_job_holds_no_identity_and_the_sign_job_runs_no_check() {
-        let runners = BTreeMap::from([
-            ("linux-x64".to_string(), "ubuntu-24.04".to_string()),
-            ("macos-arm64".to_string(), "macos-15".to_string()),
-        ]);
-        let w = sluice("1.2.3", &runners);
+        let w = sluice();
         assert!(w.contains("run-name: sluice ${{ inputs.claim"), "{w}");
         for input in ["claim:", "branch:", "combination:", "system:", "runner:"] {
             assert!(w.contains(&format!("      {input}")), "input {input}");
         }
-        assert!(w.contains("workflows: [sluice-pr]"));
-        assert!(!w.contains("{{version}}"));
-        assert!(w.contains("SLUICE_VERSION: \"1.2.3\""));
-        let j = jobs(&w);
-        let run = &j["run"];
-        assert!(run.contains("runs-on: ${{ inputs.runner }}"), "{run}");
-        assert!(run.contains("contents: read"));
-        for held in ["environment:", "id-token", "attestations", "secrets."] {
-            assert!(!run.contains(held), "the run job holds {held}: {run}");
-        }
-        assert!(run.contains("sluice job run --claim"));
-        let sign = &j["sign"];
-        for needed in [
-            "needs: run",
-            "if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' }}",
-            "environment: sluice",
-            "id-token: write",
-            "attestations: write",
-            "actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6",
-            "sluice job sign",
-            "sluice job record",
-        ] {
-            assert!(sign.contains(needed), "the sign job lacks {needed}: {sign}");
-        }
-        assert!(!sign.contains("sluice job run"), "{sign}");
-        // A pull request's head run is signed on each of the pool's
-        // systems, as the sign job signs a claimed run.
-        let head = &j["sign-head"];
-        for needed in [
-            "if: github.event_name == 'workflow_run'",
-            "system: [linux-x64, macos-arm64]",
-            "environment: sluice",
-            "id-token: write",
-            "sluice job sign --head",
-            "sluice job record --head",
-        ] {
-            assert!(head.contains(needed), "sign-head lacks {needed}: {head}");
-        }
-        assert!(!head.contains("sluice job run"), "{head}");
-        for line in w.lines().filter(|l| l.contains("uses: ")) {
-            let at = line.split('@').nth(1).unwrap_or_default();
+        let pr = sluice_pr(&runners());
+        for (name, w) in [("sluice.yml", &w), ("sluice-pr.yml", &pr)] {
+            let checks = &jobs(w)["checks"];
             assert!(
-                at.len() >= 40 && at[..40].bytes().all(|b| b.is_ascii_hexdigit()),
-                "pinned by commit: {line}"
+                checks.contains("    permissions:\n      contents: read\n    steps:\n"),
+                "{name}'s checks job holds contents: read alone: {checks}"
             );
+            for held in ["environment:", "id-token", "attestations", "secrets."] {
+                assert!(
+                    !checks.contains(held),
+                    "{name}'s checks job holds {held}: {checks}"
+                );
+            }
         }
-
-        let pr = sluice_pr("1.2.3", &runners);
-        assert!(pr.contains(
-            "include: [{system: linux-x64, runner: ubuntu-24.04}, {system: macos-arm64, runner: macos-15}]"
-        ));
-        assert!(pr.contains("on: pull_request"));
-        let run = &jobs(&pr)["run"];
-        for held in ["environment:", "id-token", "attestations", "secrets."] {
-            assert!(!run.contains(held), "the head's run job holds {held}");
+        let sign = &jobs(&w)["sign"];
+        assert!(
+            sign.contains(
+                "    permissions:\n      contents: read\n      actions: read\n      \
+                 id-token: write\n      attestations: write\n    steps:\n"
+            ),
+            "the sign job holds its four permissions alone: {sign}"
+        );
+        for held in ["environment:", "secrets.", "vars."] {
+            assert!(!sign.contains(held), "the sign job holds {held}: {sign}");
         }
-        assert!(run.contains("sluice job run --head"));
+        assert!(
+            !sign.contains("sluice-action@"),
+            "the sign job runs no check: {sign}"
+        );
     }
 
-    /// Each run job, `sluice.yml`'s and `sluice-pr.yml`'s, runs `sluice job
-    /// run` naming its checkout, then names it as `SLUICE_CHECKOUT` unless
-    /// cancelled, then leaves its room, the two `# sluice:` lines with
-    /// nothing between, at the steps' indentation, then releases the
-    /// checkout and uploads the hand-over, each whatever came before
-    /// (`a-pools-job-releases-its-checkout-before-it-ends`).
+    /// Each `checks` job, `sluice.yml`'s and `sluice-pr.yml`'s, leaves its
+    /// room after its one step, sluice's action, whose post step frees the
+    /// checkout after every other step of the job: the two `# sluice:`
+    /// lines with nothing between, at the steps' indentation, as the job's
+    /// last lines (`a-pools-job-releases-its-checkout-before-it-ends`).
     #[test]
     fn each_run_job_leaves_room_for_the_repositorys_own_steps() {
-        let runners = BTreeMap::from([("linux-x64".to_string(), "ubuntu-24.04".to_string())]);
         for (name, w) in [
-            ("sluice.yml", sluice("1.2.3", &runners)),
-            ("sluice-pr.yml", sluice_pr("1.2.3", &runners)),
+            ("sluice.yml", sluice()),
+            ("sluice-pr.yml", sluice_pr(&runners())),
         ] {
-            let run = &jobs(&w)["run"];
-            let lines: Vec<&str> = run.lines().collect();
-            let at = |what: &dyn Fn(&str) -> bool, said: &str| {
-                lines
-                    .iter()
-                    .position(|l| what(l))
-                    .unwrap_or_else(|| panic!("{name}'s run job has no {said}: {run}"))
-            };
-            let job_run = at(
-                &|l| {
-                    l.contains("sluice job run")
-                        && l.contains("--checkout \"$RUNNER_TEMP/sluice-checkout\"")
-                },
-                "sluice job run --checkout",
+            let checks = &jobs(&w)["checks"];
+            let lines: Vec<&str> = checks.lines().collect();
+            let n = lines.len();
+            assert_eq!(
+                lines[n - 2..],
+                [
+                    "      # sluice: your own steps, after the checks, in $SLUICE_CHECKOUT",
+                    "      # sluice: end of your own steps",
+                ],
+                "{name}'s checks job ends with its room: {checks}"
             );
-            let named = at(
-                &|l| l.contains("echo \"SLUICE_CHECKOUT="),
-                "step naming SLUICE_CHECKOUT",
-            );
-            let step = lines[..named]
+            let step = lines
                 .iter()
-                .rposition(|l| l.starts_with("      - "))
-                .unwrap_or_else(|| panic!("{name}: no step names SLUICE_CHECKOUT: {run}"));
-            assert!(
-                lines[step..named]
-                    .iter()
-                    .any(|l| l.trim() == "if: ${{ !cancelled() }}"),
-                "{name}: SLUICE_CHECKOUT is named unless cancelled: {run}"
-            );
-            let open = at(
-                &|l| l == "      # sluice: your own steps, after the checks, in $SLUICE_CHECKOUT",
-                "room's opening line",
-            );
+                .position(|l| l.starts_with("      - "))
+                .unwrap_or_else(|| panic!("{name}: no step: {checks}"));
             assert_eq!(
-                lines[open + 1],
-                "      # sluice: end of your own steps",
-                "{name}: nothing between the room's lines"
-            );
-            let release = at(
-                &|l| {
-                    l.contains("sluice job release --checkout \"$RUNNER_TEMP/sluice-checkout\"")
-                        && l.contains("--out \"$RUNNER_TEMP/sluice-run\"")
-                },
-                "sluice job release",
-            );
-            assert_eq!(
-                lines[release - 1].trim(),
-                "if: always()",
-                "{name}: the release runs whatever came before"
-            );
-            let upload = at(&|l| l.contains("actions/upload-artifact@"), "upload");
-            assert_eq!(lines[upload + 1].trim(), "if: always()", "{name}");
-            assert!(
-                job_run < named && named < open && open < release && release < upload,
-                "{name}: in order: {run}"
-            );
-            assert!(
-                run.contains("    permissions:\n      contents: read\n    steps:"),
+                lines[step], "      - uses: boomdrivedev/sluice-action@v1",
                 "{name}"
             );
-        }
-    }
-
-    /// Each step of a workflow that installs sluice: its lines, from its
-    /// `- name: Install sluice` to the next step.
-    fn install_steps(workflow: &str) -> Vec<String> {
-        let mut steps = Vec::new();
-        let mut step: Option<String> = None;
-        for line in workflow.lines() {
-            if line.trim_start().starts_with("- ") {
-                steps.extend(step.take());
-                if line.trim() == "- name: Install sluice" {
-                    step = Some(String::new());
-                }
-            }
-            if let Some(s) = step.as_mut() {
-                s.push_str(line);
-                s.push('\n');
-            }
-        }
-        steps.extend(step);
-        steps
-    }
-
-    /// Each step that installs sluice, in `sluice.yml`'s three jobs and
-    /// `sluice-pr.yml`'s one, writes the version it downloaded,
-    /// `$SLUICE_VERSION`, to `sluice.version` beside the binaries once it
-    /// has unpacked them, so the pool's sluice reads the version that its
-    /// workflow pins
-    /// (`a-tool-reads-its-version-from-the-package-that-installed-it`).
-    #[test]
-    fn each_install_writes_the_version_it_downloaded_beside_sluice() {
-        let runners = BTreeMap::from([("linux-x64".to_string(), "ubuntu-24.04".to_string())]);
-        for (name, w, count) in [
-            ("sluice.yml", sluice("1.2.3", &runners), 3),
-            ("sluice-pr.yml", sluice_pr("1.2.3", &runners), 1),
-        ] {
-            let steps = install_steps(&w);
-            assert_eq!(steps.len(), count, "{name}'s steps that install sluice");
-            for step in steps {
-                let lines: Vec<&str> = step.lines().map(str::trim).collect();
-                let at = |what: &str| {
-                    lines
-                        .iter()
-                        .position(|l| *l == what)
-                        .unwrap_or_else(|| panic!("{name}: no {what}: {step}"))
-                };
-                let unpacked = at("| tar -xz -C \"$RUNNER_TEMP/bin\"");
-                let written =
-                    at("printf '%s\\n' \"$SLUICE_VERSION\" > \"$RUNNER_TEMP/bin/sluice.version\"");
-                assert!(
-                    unpacked < written,
-                    "{name}: written before unpacked: {step}"
-                );
-                assert!(step.contains("SLUICE_VERSION: \"1.2.3\""), "{step}");
-            }
+            assert!(
+                lines[step + 1..n - 2]
+                    .iter()
+                    .all(|l| l.starts_with("        ")),
+                "{name}: the room follows the action's one step: {checks}"
+            );
         }
     }
 }

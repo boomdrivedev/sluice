@@ -181,11 +181,10 @@ pub fn actions(
     force: bool,
     out: &mut dyn Write,
 ) -> Result<i32> {
-    let Some(version) = version else {
+    if version.is_none() {
         writeln!(out, "{}", needs_a_release("init actions"))?;
         return Ok(NEEDS_A_RELEASE);
-    };
-    let version = &version.to_string();
+    }
     let policy_path = dir.join(POLICY_PATH);
     let policy = std::fs::read_to_string(&policy_path).with_context(|| {
         format!(
@@ -199,11 +198,8 @@ pub fn actions(
         Pool::Named(r) | Pool::Appended { runners: r, .. } => r.clone(),
     };
     let files = [
-        (workflows::SLUICE, workflows::sluice(version, &runners)),
-        (
-            workflows::SLUICE_PR,
-            workflows::sluice_pr(version, &runners),
-        ),
+        (workflows::SLUICE, workflows::sluice()),
+        (workflows::SLUICE_PR, workflows::sluice_pr(&runners)),
     ];
     let mut left = false;
     let at = dir.join(workflows::DIR);

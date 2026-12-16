@@ -11677,11 +11677,8 @@ fn init_actions_writes_both_workflows_and_the_pool() {
             "linux-x64".to_string(),
             "ubuntu-24.04".to_string(),
         )]);
-        assert_eq!(read("sluice.yml"), workflows::sluice(&fakes(), &runners));
-        assert_eq!(
-            read("sluice-pr.yml"),
-            workflows::sluice_pr(&fakes(), &runners)
-        );
+        assert_eq!(read("sluice.yml"), workflows::sluice());
+        assert_eq!(read("sluice-pr.yml"), workflows::sluice_pr(&runners));
         let policy = std::fs::read_to_string(dir.as_path().join(POLICY_PATH)).unwrap();
         assert!(
             policy.starts_with(INIT_POLICY),
@@ -11803,12 +11800,7 @@ fn init_actions_leaves_a_differing_workflow_unless_forced() {
         let dir = copy_with(&kit, INIT_POLICY);
         let at = dir.as_path().join(".github/workflows");
         std::fs::create_dir_all(&at).unwrap();
-        let runners = std::collections::BTreeMap::from([(
-            "linux-x64".to_string(),
-            "ubuntu-24.04".to_string(),
-        )]);
-        let edited =
-            workflows::sluice(&fakes(), &runners).replace("name: sluice\n", "name: ours\n");
+        let edited = workflows::sluice().replace("name: sluice\n", "name: ours\n");
         std::fs::write(at.join("sluice.yml"), &edited).unwrap();
         let line = edited.lines().position(|l| l == "name: ours").unwrap() + 1;
         let (code, said) = init_actions(&f, dir.as_path(), false);
@@ -11827,19 +11819,17 @@ fn init_actions_leaves_a_differing_workflow_unless_forced() {
         assert_eq!(code, 0, "{said}");
         assert_eq!(
             std::fs::read_to_string(at.join("sluice.yml")).unwrap(),
-            workflows::sluice(&fakes(), &runners)
+            workflows::sluice()
         );
     });
 }
 
-/// `sluice.yml` as this sluice writes it for `linux-x64` on
-/// `ubuntu-24.04`, with `lines` between its run job's `# sluice:` lines.
+/// `sluice.yml` as this sluice writes it, with `lines` between its
+/// `checks` job's `# sluice:` lines.
 fn with_own_steps(lines: &str) -> String {
     use sluice::profiles::github::workflows;
-    let runners =
-        std::collections::BTreeMap::from([("linux-x64".to_string(), "ubuntu-24.04".to_string())]);
     let open = format!("      {}\n", workflows::ROOM_OPEN);
-    workflows::sluice(&fakes(), &runners).replacen(&open, &format!("{open}{lines}"), 1)
+    workflows::sluice().replacen(&open, &format!("{open}{lines}"), 1)
 }
 
 /// Two steps of the repository's, after the checks, in their checkout.
