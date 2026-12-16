@@ -1,0 +1,1158 @@
+-set v0.8.0
+    root:lint |    Compiling generic-array v0.14.7
+   core:count |    Compiling hashbrown v0.17.1
+   core:count |    Compiling toml v1.0.6+spec-1.1.0
+    root:lint |     Checking deranged v0.5.9
+    root:lint |    Compiling time-macros v0.2.32
+   core:count |    Compiling croner v4.0.3
+    root:lint |     Checking jiff-core v0.1.1
+   core:count |    Compiling fluent-uri v0.4.1
+   core:count |    Compiling fraction v0.17.0
+    root:lint |     Checking powerfmt v0.2.1
+   core:count |    Compiling parking_lot v0.12.5
+    root:lint |     Checking jiff v0.2.38
+   core:count |    Compiling crypto-common v0.2.2
+   core:count |    Compiling block-buffer v0.12.1
+   core:count |    Compiling strum_macros v0.28.0
+   core:count |    Compiling generic-array v0.14.7
+nix:typecheck | nix: typecheck: every case holds
+    root:lint |     Checking time v0.3.55
+   core:count |    Compiling const-oid v0.10.2
+    root:lint |    Compiling zerocopy v0.8.62
+▮▮▮▮ nix:typecheck (5s 630ms, 9dbb62f5)
+▮▮▮▮ root:fence (cb2c86bd)
+   root:fence | Running 8 tests
+   root:fence | 
+   root:fence | ----------- Case Details -----------
+   root:fence | PASS git-remote-calls-rust  .................
+   root:fence | PASS git-remote-calls-bash  ........
+   root:fence | PASS git-remote-calls-yaml  .....
+   root:fence | PASS git-remote-calls-nix  ....
+   root:fence | PASS git-remote-calls-typescript  .....
+   root:fence | PASS git-remote-calls-tsx  ...
+   root:fence | PASS git-remote-calls-javascript  ...
+   root:fence | PASS git-remote-calls-python  .......
+   root:fence | 
+   root:fence | test result: ok. 8 passed; 0 failed;
+   core:count |    Compiling bytecount v0.6.9
+   core:count |    Compiling vsimd v0.8.0
+   core:count |    Compiling deranged v0.5.9
+   core:count |    Compiling time-core v0.1.9
+    root:lint |    Compiling zerocopy-derive v0.8.62
+   core:count |    Compiling num-conv v0.2.2
+   core:count |    Compiling outref v0.5.2
+▮▮▮▮ root:fence (279ms, cb2c86bd)
+   core:count |    Compiling powerfmt v0.2.1
+▮▮▮▮ cli:count (c690c9e1)
+   core:count |    Compiling percent-encoding v2.3.2
+   core:count |    Compiling micromap v0.3.0
+   core:count |    Compiling num-cmp v0.1.0
+    root:lint |     Checking errno v0.3.14
+   core:count |    Compiling time v0.3.55
+   core:count |    Compiling referencing v0.60.2
+    root:lint |     Checking crypto-common v0.1.7
+   core:count |    Compiling strum v0.28.0
+   core:count |    Compiling uuid-simd v0.8.0
+    root:lint |     Checking block-buffer v0.10.4
+   core:count |    Compiling digest v0.11.3
+    root:lint |     Checking digest v0.10.7
+   core:count |    Compiling weir-cadence v0.0.0 (https://github.com/boomdrivedev/weir?rev=47487cc3b530ca373cf59ae531976bc45a1774e3#47487cc3)
+   core:count |    Compiling fancy-regex v0.19.2
+   core:count |    Compiling regex v1.13.1
+    root:lint |     Checking hybrid-array v0.4.15
+   core:count |    Compiling email_address v0.2.9
+   core:count |    Compiling jsonschema-regex v0.60.2
+    root:lint |    Compiling getrandom v0.3.4
+    root:lint |     Checking cmov v0.5.4
+   core:count |    Compiling cpufeatures v0.3.1
+    root:lint |    Compiling heck v0.5.0
+   core:count |    Compiling data-encoding v2.11.1
+   core:count |    Compiling sha2 v0.11.1
+   core:count |    Compiling weir-policy v0.0.0 (https://github.com/boomdrivedev/weir?rev=47487cc3b530ca373cf59ae531976bc45a1774e3#47487cc3)
+    cli:count |     Blocking waiting for file lock on build directory
+    root:lint |     Checking crypto-common v0.2.2
+  root:format | traversed 2205 files
+  root:format | emitted 620 files for processing
+  root:format | formatted 620 files (0 changed) in 6.706s
+   core:count |    Compiling jsonschema v0.60.2
+    root:lint |     Checking ctutils v0.4.8
+▮▮▮▮ root:format (6s 750ms, ee272d66)
+    root:lint |     Checking block-buffer v0.12.1
+   core:count |    Compiling anyhow v1.0.104
+   core:count |    Compiling crypto-common v0.1.7
+    root:lint |     Checking const-oid v0.10.2
+   core:count |    Compiling block-buffer v0.10.4
+    root:lint |     Checking num-bigint v0.4.8
+   core:count |    Compiling core-foundation-sys v0.8.7
+    root:lint |     Checking digest v0.11.3
+    root:lint |    Compiling ahash v0.8.12
+   core:count |    Compiling iana-time-zone v0.1.65
+    root:lint |    Compiling ref-cast v1.0.27
+   core:count |    Compiling digest v0.10.7
+   core:count |    Compiling tracing-core v0.1.36
+   core:count |    Compiling toml_datetime v0.7.5+spec-1.1.0
+   core:count |    Compiling tracing-attributes v0.1.31
+    root:lint |    Compiling ref-cast-impl v1.0.27
+   core:count |    Compiling cpufeatures v0.2.17
+   core:count |    Compiling pin-project-lite v0.2.17
+    root:lint |     Checking cpufeatures v0.3.1
+   core:count |    Compiling toml v0.9.12+spec-1.1.0
+   core:count |    Compiling sha2 v0.10.9
+    root:lint |     Checking num-rational v0.4.2
+    root:lint |     Checking data-encoding v2.11.1
+    root:lint |     Checking regex v1.13.1
+   core:count |    Compiling sluice-seams v0.0.0 (/Users/chuck/.local/share/boomdrive/repositories/boomdrivedev/sluice/sluice.git/sluice/.places/sluice+2Ftry+2Fbolt+2Fsluice-runs-a-pool-by-its-own-action+2F2/crates/sluice-seams)
+    root:lint |     Checking core-foundation-sys v0.8.7
+    root:lint |     Checking num-iter v0.1.46
+   core:count |    Compiling tracing v0.1.44
+    root:lint |     Checking num-complex v0.4.6
+    root:lint |     Checking sha2 v0.11.1
+    root:lint |     Checking num v0.4.3
+    root:lint |     Checking cpufeatures v0.2.17
+    root:lint |     Checking bytes v1.12.1
+   core:count |    Compiling chrono v0.4.45
+    root:lint |     Checking bitflags v2.13.2
+    root:lint |     Checking borrow-or-share v0.2.4
+   core:count |    Compiling weir-engine v0.0.0 (https://github.com/boomdrivedev/weir?rev=47487cc3b530ca373cf59ae531976bc45a1774e3#47487cc3)
+    root:lint |     Checking bit-vec v0.8.0
+    root:lint |     Checking fluent-uri v0.4.1
+    root:lint |     Checking fraction v0.17.0
+    root:lint |     Checking bit-set v0.8.0
+    root:lint |     Checking micromap v0.3.0
+    root:lint |    Compiling unicode-general-category v1.1.0
+    root:lint |     Checking num-cmp v0.1.0
+    root:lint |     Checking bytecount v0.6.9
+   core:count |    Compiling weir-pack v0.0.0 (https://github.com/boomdrivedev/weir?rev=47487cc3b530ca373cf59ae531976bc45a1774e3#47487cc3)
+    root:lint |    Compiling strum_macros v0.28.0
+   core:count |    Compiling base64 v0.22.1
+    root:lint |     Checking sha2 v0.10.9
+    root:lint |     Checking email_address v0.2.9
+    root:lint |     Checking uuid-simd v0.8.0
+    root:lint |    Compiling strsim v0.11.1
+    root:lint |    Compiling ident_case v1.0.1
+    root:lint |    Compiling fnv v1.0.7
+    root:lint |    Compiling jsonschema-value v0.60.2
+    root:lint |    Compiling darling_core v0.20.11
+    root:lint |     Checking strum v0.28.0
+    root:lint |     Checking winnow v0.7.14
+    root:lint |     Checking futures-core v0.3.34
+    root:lint |     Checking futures-io v0.3.34
+    root:lint |     Checking serde_spanned v1.0.4
+    root:lint |     Checking base64 v0.22.1
+    root:lint |     Checking toml_writer v1.0.6+spec-1.1.0
+    root:lint |     Checking referencing v0.60.2
+    root:lint |     Checking fancy-regex v0.19.2
+    root:lint |     Checking toml_datetime v1.1.3+spec-1.1.0
+    root:lint |     Checking toml_parser v1.0.9+spec-1.1.0
+    root:lint |    Compiling darling_macro v0.20.11
+    root:lint |     Checking jsonschema-regex v0.60.2
+    root:lint |     Checking futures-sink v0.3.34
+    root:lint |     Checking stable_deref_trait v1.2.1
+    root:lint |    Compiling anyhow v1.0.104
+    root:lint |    Compiling darling v0.20.11
+    root:lint |     Checking jsonschema v0.60.2
+    root:lint |     Checking toml v1.0.6+spec-1.1.0
+    root:lint |    Compiling derive_builder_core v0.20.2
+    root:lint |    Compiling strum_macros v0.27.2
+    root:lint |     Checking fastrand v2.5.0
+    root:lint |     Checking signal-hook-registry v1.4.8
+    root:lint |    Compiling derive_builder_macro v0.20.2
+    root:lint |    Compiling tokio-macros v2.7.2
+    root:lint |     Checking derive_builder v0.20.2
+    root:lint |     Checking mio v1.2.4
+    root:lint |     Checking strum v0.27.2
+    root:lint |     Checking socket2 v0.6.5
+    root:lint |     Checking futures-channel v0.3.34
+    root:lint |     Checking tokio v1.53.2
+    root:lint |     Checking iana-time-zone v0.1.65
+    root:lint |     Checking croner v4.0.3
+    root:lint |    Compiling futures-macro v0.3.34
+    root:lint |     Checking weir-cadence v0.0.0 (https://github.com/boomdrivedev/weir?rev=47487cc3b530ca373cf59ae531976bc45a1774e3#47487cc3)
+   core:count |    Compiling weir-capture v0.0.0 (https://github.com/boomdrivedev/weir?rev=47487cc3b530ca373cf59ae531976bc45a1774e3#47487cc3)
+    root:lint |     Checking futures-task v0.3.34
+    root:lint |     Checking slab v0.4.12
+    root:lint |     Checking weir-policy v0.0.0 (https://github.com/boomdrivedev/weir?rev=47487cc3b530ca373cf59ae531976bc45a1774e3#47487cc3)
+    root:lint |     Checking futures-util v0.3.34
+    root:lint |     Checking chrono v0.4.45
+   core:count |    Compiling weir-delivery v0.0.0 (https://github.com/boomdrivedev/weir?rev=47487cc3b530ca373cf59ae531976bc45a1774e3#47487cc3)
+   core:count |    Compiling weir-kinds v0.0.0 (https://github.com/boomdrivedev/weir?rev=47487cc3b530ca373cf59ae531976bc45a1774e3#47487cc3)
+    root:lint |     Checking rand_core v0.10.1
+    root:lint |    Compiling getrandom v0.4.3
+   core:count |    Compiling sluice-core v0.0.0 (/Users/chuck/.local/share/boomdrive/repositories/boomdrivedev/sluice/sluice.git/sluice/.places/sluice+2Ftry+2Fbolt+2Fsluice-runs-a-pool-by-its-own-action+2F2/crates/sluice-core)
+    root:lint |     Checking weir-capture v0.0.0 (https://github.com/boomdrivedev/weir?rev=47487cc3b530ca373cf59ae531976bc45a1774e3#47487cc3)
+    root:lint |     Checking toml_datetime v0.7.5+spec-1.1.0
+    root:lint |     Checking weir-delivery v0.0.0 (https://github.com/boomdrivedev/weir?rev=47487cc3b530ca373cf59ae531976bc45a1774e3#47487cc3)
+    root:lint |     Checking toml v0.9.12+spec-1.1.0
+    root:lint |     Checking sluice-seams v0.0.0 (/Users/chuck/.local/share/boomdrive/repositories/boomdrivedev/sluice/sluice.git/sluice/.places/sluice+2Ftry+2Fbolt+2Fsluice-runs-a-pool-by-its-own-action+2F2/crates/sluice-seams)
+    root:lint |     Checking http v1.5.0
+    root:lint |    Compiling jobserver v0.1.35
+    root:lint |    Compiling shlex v2.0.1
+    root:lint |    Compiling find-msvc-tools v0.1.12
+    root:lint |     Checking tokio-util v0.7.20
+    root:lint |     Checking bstr v1.13.1
+    root:lint |    Compiling cc v1.4.5
+    root:lint |    Compiling thiserror v2.0.21
+    root:lint |     Checking sluice-core v0.0.0 (/Users/chuck/.local/share/boomdrive/repositories/boomdrivedev/sluice/sluice.git/sluice/.places/sluice+2Ftry+2Fbolt+2Fsluice-runs-a-pool-by-its-own-action+2F2/crates/sluice-core)
+    root:lint |     Checking gix-error v0.5.1
+    root:lint |    Compiling thiserror-impl v2.0.21
+    root:lint |     Checking http-body v1.1.0
+    root:lint |     Checking getrandom v0.2.17
+    root:lint |     Checking http-body-util v0.1.5
+    root:lint |     Checking tinyvec v1.13.3
+    root:lint |     Checking unicode-normalization v0.1.25
+    root:lint |     Checking prodash v31.0.1
+    root:lint |    Compiling synstructure v0.14.0
+    root:lint |     Checking gix-utils v0.5.1
+    root:lint |    Compiling rustix v1.1.5
+    root:lint |     Checking gix-trace v0.3.0
+    root:lint |    Compiling zerofrom-derive v0.1.8
+    root:lint |    Compiling crossbeam-utils v0.8.23
+    root:lint |    Compiling yoke-derive v0.8.4
+    root:lint |     Checking zerofrom v0.1.8
+    root:lint |     Checking gix-validate v0.13.0
+    root:lint |     Checking rustls-pki-types v1.15.1
+    root:lint |     Checking yoke v0.8.3
+    root:lint |     Checking tempfile v3.27.0
+    root:lint |     Checking gix-path v0.14.0
+    root:lint |    Compiling zerovec-derive v0.11.6
+    root:lint |    Compiling semver v1.0.28
+    root:lint |    Compiling ring v0.17.14
+    root:lint |    Compiling displaydoc v0.2.7
+    root:lint |     Checking same-file v1.0.6
+    root:lint |     Checking walkdir v2.5.0
+    root:lint |     Checking zerovec v0.11.8
+    root:lint |     Checking form_urlencoded v1.2.2
+   core:count |    Compiling sluice-fakes v0.0.0 (/Users/chuck/.local/share/boomdrive/repositories/boomdrivedev/sluice/sluice.git/sluice/.places/sluice+2Ftry+2Fbolt+2Fsluice-runs-a-pool-by-its-own-action+2F2/crates/sluice-fakes)
+    root:lint |     Checking base64 v0.23.1
+    root:lint |     Checking sluice-fakes v0.0.0 (/Users/chuck/.local/share/boomdrive/repositories/boomdrivedev/sluice/sluice.git/sluice/.places/sluice+2Ftry+2Fbolt+2Fsluice-runs-a-pool-by-its-own-action+2F2/crates/sluice-fakes)
+    root:lint |     Checking log v0.4.34
+    root:lint |     Checking byteorder v1.5.0
+    root:lint |    Compiling heapless v0.8.0
+    root:lint |     Checking hash32 v0.3.1
+    root:lint |     Checking crossbeam-channel v0.5.17
+    root:lint |    Compiling faster-hex v0.10.1
+    root:lint |     Checking sluice-conformance v0.0.0 (/Users/chuck/.local/share/boomdrive/repositories/boomdrivedev/sluice/sluice.git/sluice/.places/sluice+2Ftry+2Fbolt+2Fsluice-runs-a-pool-by-its-own-action+2F2/crates/sluice-conformance)
+    root:lint |     Checking untrusted v0.9.0
+    root:lint |     Checking gix-parallel v0.50.0
+    root:lint |     Checking tinystr v0.8.4
+    root:lint |     Checking writeable v0.6.4
+    root:lint |     Checking litemap v0.8.3
+    root:lint |     Checking ryu v1.0.23
+    root:lint |    Compiling pkg-config v0.3.34
+    root:lint |     Checking icu_locale_core v2.3.0
+    root:lint |     Checking gix-fs v0.24.0
+    root:lint |     Checking potential_utf v0.1.6
+    root:lint |     Checking zerotrie v0.2.5
+    root:lint |     Checking utf8_iter v1.0.4
+    root:lint |    Compiling icu_normalizer_data v2.3.0
+    root:lint |     Checking either v1.19.0
+    root:lint |    Compiling icu_properties_data v2.3.0
+    root:lint |     Checking bytes-utils v0.1.4
+    root:lint |     Checking icu_provider v2.3.1
+    root:lint |     Checking icu_collections v2.3.0
+    root:lint |    Compiling rustc_version v0.4.1
+    root:lint |     Checking base64-simd v0.8.0
+    root:lint |     Checking aws-smithy-types v1.9.0
+    root:lint |     Checking sha1dc v0.1.5
+    root:lint |    Compiling httparse v1.10.1
+    root:lint |     Checking gix-hash v0.28.0
+    root:lint |     Checking icu_properties v2.3.0
+    root:lint |     Checking icu_normalizer v2.3.0
+    root:lint |     Checking gix-quote v0.10.0
+    root:lint |     Checking aws-smithy-async v1.3.1
+    root:lint |    Compiling aws-smithy-runtime-api-macros v1.1.0
+    root:lint |     Checking hashbrown v0.14.5
+    root:lint |    Compiling rustls v0.23.46
+    root:lint |     Checking idna_adapter v1.2.2
+    root:lint |     Checking dashmap v6.2.1
+    root:lint |     Checking aws-smithy-runtime-api v1.19.1
+    root:lint |     Checking gix-tempfile v26.0.0
+    root:lint |     Checking rustls-webpki v0.103.15
+    root:lint |     Checking idna v1.1.0
+    root:lint |     Checking base64ct v1.8.3
+    root:lint |    Compiling glob v0.3.4
+    root:lint |    Compiling rustversion v1.0.23
+    root:lint |    Compiling clang-sys v1.9.1
+    root:lint |     Checking url v2.5.8
+    root:lint |     Checking pem-rfc7468 v0.7.0
+    root:lint |     Checking gix-command v0.12.0
+    root:lint |     Checking rand_core v0.6.4
+    root:lint |     Checking gix-date v0.18.0
+    root:lint |    Compiling crc32fast v1.5.2
+    root:lint |     Checking hex v0.4.3
+    root:lint |     Checking gix-actor v0.44.0
+    root:lint |     Checking gix-hashtable v0.18.0
+    root:lint |     Checking webpki-roots v1.0.9
+    root:lint |     Checking security-framework-sys v2.17.0
+    root:lint |     Checking core-foundation v0.10.1
+    root:lint |     Checking atomic-waker v1.1.2
+    root:lint |     Checking tower-service v0.3.3
+    root:lint |    Compiling minimal-lexical v0.2.1
+    root:lint |     Checking try-lock v0.2.5
+    root:lint |     Checking h2 v0.4.20
+    root:lint |     Checking security-framework v3.7.0
+    root:lint |     Checking want v0.3.2
+    root:lint |    Compiling nom v7.1.3
+    root:lint |     Checking gix-object v0.66.0
+    root:lint |    Compiling libloading v0.8.9
+    root:lint |    Compiling der_derive v0.7.3
+    root:lint |     Checking memmap2 v0.9.11
+    root:lint |    Compiling bindgen v0.72.1
+    root:lint |     Checking flagset v0.4.7
+    root:lint |     Checking der v0.7.10
+    root:lint |    Compiling cexpr v0.6.0
+    root:lint |     Checking tokio-rustls v0.26.6
+    root:lint |     Checking hyper v1.12.0
+    root:lint |    Compiling itertools v0.13.0
+    root:lint |     Checking futures-executor v0.3.34
+    root:lint |     Checking sync_wrapper v1.0.2
+    root:lint |    Compiling rustc-hash v2.1.3
+    root:lint |     Checking ipnet v2.12.2
+    root:lint |    Compiling shlex v1.3.0
+    root:lint |     Checking tower-layer v0.3.3
+    root:lint |     Checking hyper-util v0.1.21
+    root:lint |     Checking rustls-native-certs v0.8.5
+    root:lint |     Checking tower v0.5.3
+    root:lint |    Compiling vcpkg v0.2.15
+    root:lint |    Compiling cfg_aliases v0.2.2
+    root:lint |     Checking foldhash v0.1.5
+    root:lint |     Checking hashbrown v0.15.5
+    root:lint |     Checking tower-http v0.6.11
+    root:lint |     Checking spki v0.7.3
+    root:lint |     Checking hyper-rustls v0.27.10
+    root:lint |     Checking signature v2.2.0
+    root:lint |     Checking aws-smithy-schema v1.1.0
+    root:lint |     Checking hashlink v0.10.0
+    root:lint |     Checking futures v0.3.34
+    root:lint |     Checking aws-smithy-eventstream v0.61.6
+    root:lint |     Checking rustls-platform-verifier v0.7.1
+    root:lint |     Checking gix-lock v26.0.0
+    root:lint |    Compiling curve25519-dalek v4.1.3
+    root:lint |     Checking livestore-core v0.0.0 (https://github.com/afterthought/livestore-contrib?rev=fc59ceea48433714d97ba23bd27273d40aac11a2#fc59ceea)
+    root:lint |     Checking gix-chunk v0.10.0
+    root:lint |     Checking objc2-core-foundation v0.3.2
+    root:lint |     Checking sha1 v0.11.0
+    root:lint |    Compiling livestore-macros v0.0.0 (https://github.com/afterthought/livestore-contrib?rev=fc59ceea48433714d97ba23bd27273d40aac11a2#fc59ceea)
+    root:lint |     Checking fallible-streaming-iterator v0.1.9
+    root:lint |     Checking nonempty v0.12.0
+    root:lint |     Checking fallible-iterator v0.3.0
+    root:lint |     Checking aws-smithy-http v0.64.2
+    root:lint |     Checking livestore-schema v0.0.0 (https://github.com/afterthought/livestore-contrib?rev=fc59ceea48433714d97ba23bd27273d40aac11a2#fc59ceea)
+    root:lint |     Checking reqwest v0.13.5
+    root:lint |     Checking gix-glob v0.29.0
+    root:lint |    Compiling cmake v0.1.58
+    root:lint |     Checking chacha20 v0.10.2
+    root:lint |     Checking unicode-bom v2.0.3
+    root:lint |    Compiling fs_extra v1.3.0
+    root:lint |    Compiling dunce v1.0.5
+    root:lint |     Checking uuid v1.29.2
+    root:lint |     Checking rand v0.10.4
+    root:lint |    Compiling aws-lc-sys v0.47.0
+    root:lint |    Compiling libsqlite3-sys v0.35.0
+    root:lint |     Checking ed25519 v2.2.3
+    root:lint |    Compiling nix v0.31.3
+    root:lint |    Compiling nix v0.32.0
+    root:lint |     Checking arc-swap v1.9.2
+    root:lint |     Checking aws-credential-types v1.3.1
+    root:lint |    Compiling aws-types v1.7.0
+    root:lint |     Checking regex-lite v0.1.9
+    root:lint |     Checking ed25519-dalek v2.2.0
+    root:lint |     Checking tungstenite v0.30.0
+    root:lint |     Checking gix-commitgraph v0.41.0
+    root:lint |     Checking webpki-roots v0.26.11
+    root:lint |     Checking aws-smithy-observability v0.3.0
+    root:lint |     Checking pem v4.0.0
+    root:lint |     Checking hmac v0.13.0
+    root:lint |    Compiling tls_codec_derive v0.4.2
+    root:lint |     Checking hashbrown v0.16.1
+    root:lint |     Checking rusqlite v0.37.0
+    root:lint |     Checking lazy_static v1.5.1
+    root:lint |     Checking tls_codec v0.4.2
+    root:lint |     Checking sharded-slab v0.1.7
+    root:lint |     Checking livestore-sqlite v0.0.0 (https://github.com/afterthought/livestore-contrib?rev=fc59ceea48433714d97ba23bd27273d40aac11a2#fc59ceea)
+    root:lint |     Checking aws-sigv4 v1.6.3
+    root:lint |     Checking aws-smithy-runtime v1.16.1
+    root:lint |     Checking livestore-sync v0.0.0 (https://github.com/afterthought/livestore-contrib?rev=fc59ceea48433714d97ba23bd27273d40aac11a2#fc59ceea)
+    root:lint |     Checking tokio-tungstenite v0.30.0
+    root:lint |     Checking gix-revwalk v0.37.0
+    root:lint |     Checking gix-attributes v0.37.0
+   core:count |     Finished `test` profile [unoptimized + debuginfo] target(s) in 27.16s
+    cli:count |    Compiling libc v0.2.189
+    cli:count |    Compiling syn v2.0.119
+    cli:count |    Compiling syn v3.0.5
+    cli:count |    Compiling smallvec v1.16.3
+    root:lint |     Checking objc2-io-kit v0.3.2
+    cli:count |    Compiling bytes v1.12.1
+    cli:count |    Compiling bitflags v2.13.2
+   core:count | ────────────
+   core:count |  Nextest run ID db6796ce-6000-4fd7-9f81-ad50336113f6 with nextest profile: default
+   core:count |     Starting 12 tests across 1 binary (296 tests skipped)
+    root:lint |     Checking weir-bounded v0.0.0 (https://github.com/boomdrivedev/weir?rev=47487cc3b530ca373cf59ae531976bc45a1774e3#47487cc3)
+   core:count |         PASS [   0.022s] ( 1/12) sluice-core step::tests::a_round_decides_again_on_what_its_ask_brought
+   core:count |         PASS [   0.026s] ( 2/12) sluice-core step::tests::a_refused_act_still_keeps_the_lead
+   core:count |         PASS [   0.048s] ( 3/12) sluice-core step::tests::takes::a_take_whose_lease_is_refused_asks_once
+   core:count |         PASS [   0.056s] ( 4/12) sluice-core step::tests::takes::a_landing_with_takes_on_asks_only_for_itself
+    cli:count |    Compiling zeroize_derive v1.5.0
+    cli:count |    Compiling serde_derive v1.0.229
+    cli:count |    Compiling futures-core v0.3.34
+   core:count |         PASS [   0.094s] ( 5/12) sluice-core step::tests::a_round_asks_only_where_its_own_verdict_has_it_form
+   core:count |         PASS [   0.104s] ( 6/12) sluice-core step::tests::a_refused_ask_lapses_no_claim
+    root:lint |     Checking backon v1.6.0
+    root:lint |     Checking weir-instance v0.0.0 (https://github.com/boomdrivedev/weir?rev=47487cc3b530ca373cf59ae531976bc45a1774e3#47487cc3)
+    cli:count |    Compiling futures-io v0.3.34
+    root:lint |     Checking gix-sec v0.16.0
+   core:count |         PASS [   0.185s] ( 7/12) sluice-core step::tests::a_held_landing_with_work_behind_it_is_pushed_once_a_minute
+   core:count |         PASS [   0.186s] ( 8/12) sluice-core step::tests::a_round_asks_once_when_a_claims_bound_passes
+    cli:count |    Compiling stable_deref_trait v1.2.1
+    cli:count |    Compiling errno v0.3.14
+    root:lint |     Checking thread_local v1.1.10
+    root:lint |    Compiling aws-lc-rs v1.19.0
+    cli:count |    Compiling parking_lot_core v0.9.12
+    root:lint |     Checking xmlparser v0.13.6
+    cli:count |    Compiling futures-sink v0.3.34
+    cli:count |    Compiling zeroize v1.9.1
+    cli:count |    Compiling parking_lot v0.12.5
+    cli:count |    Compiling signal-hook-registry v1.4.8
+    root:lint |     Checking tracing-subscriber v0.3.23
+    cli:count |    Compiling mio v1.2.4
+    root:lint |     Checking weir-attach v0.0.0 (https://github.com/boomdrivedev/weir?rev=47487cc3b530ca373cf59ae531976bc45a1774e3#47487cc3)
+    cli:count |    Compiling socket2 v0.6.5
+    root:lint |     Checking process-wrap v11.0.0
+   core:count |         PASS [   0.549s] ( 9/12) sluice-core step::tests::a_round_waiting_on_another_hosts_verdict_asks_once_a_minute
+    cli:count |    Compiling tokio-macros v2.7.2
+    cli:count |    Compiling tracing-core v0.1.36
+   core:count |         PASS [   0.577s] (10/12) sluice-core step::tests::a_round_that_does_not_act_keeps_its_lead_while_a_refusal_stands
+   core:count |         PASS [   0.577s] (11/12) sluice-core step::tests::a_round_under_a_hold_asks_nothing_until_it_lands
+    cli:count |    Compiling fastrand v2.5.0
+    cli:count |    Compiling futures-channel v0.3.34
+    cli:count |    Compiling futures-macro v0.3.34
+    root:lint |     Checking sysinfo v0.37.2
+    root:lint |     Checking aws-runtime v1.10.2
+   core:count |         PASS [   0.715s] (12/12) sluice-core step::tests::a_round_behind_a_combination_under_test_asks_nothing
+   core:count | ────────────
+   core:count |      Summary [   0.716s] 12 tests run: 12 passed, 296 skipped
+▮▮▮▮ core:count (28s 789ms, 8136e36b)
+    cli:count |    Compiling tracing-attributes v0.1.31
+    cli:count |    Compiling tokio v1.53.2
+    root:lint |     Checking livestore v0.0.0 (https://github.com/afterthought/livestore-contrib?rev=fc59ceea48433714d97ba23bd27273d40aac11a2#fc59ceea)
+    cli:count |    Compiling futures-task v0.3.34
+    root:lint |     Checking livestore-sync-cf v0.0.0 (https://github.com/afterthought/livestore-contrib?rev=fc59ceea48433714d97ba23bd27273d40aac11a2#fc59ceea)
+    cli:count |    Compiling serde v1.0.229
+    cli:count |    Compiling slab v0.4.12
+    cli:count |    Compiling futures-util v0.3.34
+    cli:count |    Compiling tracing v0.1.44
+    root:lint |     Checking x509-cert v0.2.5
+    cli:count |    Compiling subtle v2.6.1
+    cli:count |    Compiling rand_core v0.10.1
+    cli:count |    Compiling getrandom v0.4.3
+    root:lint |     Checking sigstore-types v0.15.1
+    root:lint |     Checking aws-smithy-json v0.65.0
+    root:lint |     Checking gix-ref v0.69.0
+    cli:count |    Compiling bstr v1.13.1
+    cli:count |    Compiling indexmap v2.14.2
+    cli:count |    Compiling const-oid v0.9.6
+▮▮▮▮ root:lint (running for 30s)
+    root:lint |    Compiling encoding_rs v0.8.42
+    cli:count |    Compiling num-integer v0.1.47
+    root:lint |     Checking gix-config-value v0.21.0
+    cli:count |    Compiling gix-error v0.5.1
+    root:lint |     Checking untrusted v0.7.1
+    cli:count |    Compiling http v1.5.0
+    root:lint |     Checking weir-resident v0.0.0 (https://github.com/boomdrivedev/weir?rev=47487cc3b530ca373cf59ae531976bc45a1774e3#47487cc3)
+    root:lint |     Checking gix-traverse v0.63.0
+    root:lint |     Checking ureq-proto v0.6.4
+    cli:count |    Compiling jobserver v0.1.35
+    cli:count |    Compiling shlex v2.0.1
+    cli:count |    Compiling find-msvc-tools v0.1.12
+    cli:count |    Compiling generic-array v0.14.7
+    cli:count |    Compiling cc v1.4.5
+    root:lint |     Checking gix-packetline v0.24.0
+    root:lint |     Checking opentelemetry v0.33.1
+    cli:count |    Compiling serde_json v1.0.151
+    root:lint |     Checking gix-bitmap v0.6.0
+    cli:count |    Compiling jiff v0.2.38
+    cli:count |    Compiling time-macros v0.2.32
+    root:lint |     Checking filetime v0.2.29
+    root:lint |     Checking zlib-rs v0.6.8
+    root:lint |    Compiling multiversion_no_op v1.0.0
+    root:lint |    Compiling camino v1.2.6
+    root:lint |     Checking utf8-zero v0.8.1
+    root:lint |     Checking simdutf8 v0.1.5
+    root:lint |     Checking base16ct v0.2.0
+    root:lint |    Compiling crossbeam-epoch v0.9.21
+    root:lint |     Checking sec1 v0.7.3
+    cli:count |    Compiling time v0.3.55
+    root:lint |     Checking ureq v3.4.2
+    root:lint |     Checking gix-index v0.57.0
+    cli:count |    Compiling http-body v1.1.0
+    root:lint |     Checking gix-pathspec v0.22.0
+    cli:count |    Compiling tinyvec v1.13.3
+    cli:count |    Compiling fnv v1.0.7
+    cli:count |    Compiling unicode-normalization v0.1.25
+    root:lint |     Checking gix-ignore v0.24.0
+    cli:count |    Compiling tokio-util v0.7.20
+    cli:count |    Compiling prodash v31.0.1
+    root:lint |     Checking ff v0.13.1
+    root:lint |     Checking ppv-lite86 v0.2.21
+    cli:count |    Compiling gix-utils v0.5.1
+    cli:count |    Compiling crypto-common v0.1.7
+    cli:count |    Compiling thiserror v2.0.21
+    root:lint |     Checking half v2.7.1
+    cli:count |    Compiling block-buffer v0.10.4
+    root:lint |     Checking rand_core v0.9.5
+    root:lint |    Compiling crossbeam-deque v0.8.8
+    cli:count |    Compiling getrandom v0.2.17
+    cli:count |    Compiling thiserror-impl v2.0.21
+    root:lint |     Checking group v0.13.0
+    root:lint |     Checking rand_chacha v0.9.0
+    root:lint |     Checking gix-worktree v0.58.0
+    cli:count |    Compiling digest v0.10.7
+    cli:count |    Compiling gix-trace v0.3.0
+    cli:count |    Compiling crossbeam-utils v0.8.23
+    cli:count |    Compiling http-body-util v0.1.5
+    root:lint |     Checking sluice-store v0.0.0 (/Users/chuck/.local/share/boomdrive/repositories/boomdrivedev/sluice/sluice.git/sluice/.places/sluice+2Ftry+2Fbolt+2Fsluice-runs-a-pool-by-its-own-action+2F2/crates/sluice-store)
+    root:lint |     Checking aws-smithy-xml v0.64.0
+    cli:count |    Compiling gix-validate v0.13.0
+    cli:count |    Compiling serde_core v1.0.229
+    cli:count |    Compiling gix-path v0.14.0
+    root:lint |     Checking pkcs8 v0.10.2
+    cli:count |    Compiling synstructure v0.14.0
+    root:lint |     Checking crypto-bigint v0.5.5
+    root:lint |    Compiling itertools v0.14.0
+    cli:count |    Compiling cmov v0.5.4
+    cli:count |    Compiling zerocopy v0.8.62
+    cli:count |    Compiling same-file v1.0.6
+    cli:count |    Compiling ctutils v0.4.8
+    cli:count |    Compiling walkdir v2.5.0
+    cli:count |    Compiling zerofrom-derive v0.1.8
+    cli:count |    Compiling zerocopy-derive v0.8.62
+    cli:count |    Compiling rustix v1.1.5
+    cli:count |    Compiling byteorder v1.5.0
+    root:lint |     Checking gix-url v0.40.0
+    cli:count |    Compiling heapless v0.8.0
+    root:lint |    Compiling cargo-platform v0.3.3
+    cli:count |    Compiling hash32 v0.3.1
+    cli:count |    Compiling zerofrom v0.1.8
+    root:lint |     Checking hmac v0.12.1
+    root:lint |     Checking arrayvec v0.7.8
+    cli:count |    Compiling digest v0.11.3
+    root:lint |     Checking utf8parse v0.2.2
+    cli:count |    Compiling crossbeam-channel v0.5.17
+    root:lint |     Checking ciborium-io v0.2.2
+    cli:count |    Compiling yoke-derive v0.8.4
+    cli:count |    Compiling rustls-pki-types v1.15.1
+    root:lint |     Checking uluru v3.1.0
+    root:lint |     Checking ciborium-ll v0.2.2
+    cli:count |    Compiling faster-hex v0.10.1
+    root:lint |    Compiling prost-derive v0.14.4
+    cli:count |    Compiling gix-parallel v0.50.0
+    root:lint |     Checking anstyle-parse v1.0.0
+    root:lint |    Compiling cargo_metadata v0.23.1
+    cli:count |    Compiling yoke v0.8.3
+    cli:count |    Compiling ryu v1.0.23
+    cli:count |    Compiling tempfile v3.27.0
+    cli:count |    Compiling gix-fs v0.24.0
+    cli:count |    Compiling cpufeatures v0.3.1
+    cli:count |    Compiling zerovec-derive v0.11.6
+    cli:count |    Compiling either v1.19.0
+    root:lint |     Checking elliptic-curve v0.13.8
+    cli:count |    Compiling semver v1.0.28
+    cli:count |    Compiling bytes-utils v0.1.4
+    cli:count |    Compiling base64-simd v0.8.0
+    root:lint |     Checking rand v0.9.5
+    cli:count |    Compiling ring v0.17.14
+    root:lint |     Checking gix-filter v0.36.0
+    cli:count |    Compiling displaydoc v0.2.7
+    root:lint |     Checking gix-zlib v0.3.0
+    cli:count |    Compiling zerovec v0.11.8
+    root:lint |     Checking gix-discover v0.57.0
+    root:lint |     Checking gix-imara-diff v0.3.1
+    cli:count |    Compiling aws-smithy-types v1.9.0
+    root:lint |     Checking clru v0.6.3
+    root:lint |     Checking inout v0.1.4
+    cli:count |    Compiling form_urlencoded v1.2.2
+    root:lint |     Checking bs58 v0.5.1
+    root:lint |     Checking colorchoice v1.0.5
+    root:lint |     Checking spin v0.10.1
+    cli:count |    Compiling getrandom v0.3.4
+    root:lint |     Checking is_terminal_polyfill v1.70.2
+    cli:count |    Compiling sha1dc v0.1.5
+    root:lint |     Checking diff v0.1.13
+    root:lint |     Checking anstyle v1.0.14
+    root:lint |     Checking anstyle-query v1.1.5
+    cli:count |    Compiling base64 v0.23.1
+    root:lint |     Checking urlencoding v2.1.3
+    root:lint |     Checking yansi v1.0.1
+    root:lint |     Checking separator v0.4.1
+    cli:count |    Compiling gix-hash v0.28.0
+    cli:count |    Compiling gix-quote v0.10.0
+    root:lint |     Checking aws-smithy-query v0.64.0
+    root:lint |     Checking cbor-diag v0.1.12
+    cli:count |    Compiling aws-smithy-async v1.3.1
+    cli:count |    Compiling cpufeatures v0.2.17
+    root:lint |     Checking pretty_assertions v1.4.1
+    cli:count |    Compiling aws-smithy-runtime-api-macros v1.1.0
+    cli:count |    Compiling untrusted v0.9.0
+    root:lint |     Checking anstream v1.0.0
+    cli:count |    Compiling hashbrown v0.14.5
+    root:lint |     Checking crc-fast v1.10.0
+    root:lint |     Checking cipher v0.4.4
+    cli:count |    Compiling dashmap v6.2.1
+    cli:count |    Compiling tinystr v0.8.4
+    cli:count |    Compiling aws-smithy-runtime-api v1.19.1
+    cli:count |    Compiling num-bigint v0.4.8
+    root:lint |     Checking gix-pack v0.76.0
+    root:lint |     Checking gix-diff v0.69.0
+    cli:count |    Compiling writeable v0.6.4
+    cli:count |    Compiling litemap v0.8.3
+    cli:count |    Compiling pkg-config v0.3.34
+    root:lint |     Checking gix-dir v0.31.0
+▮▮▮▮ cli:count (running for 30s)
+    cli:count |    Compiling icu_locale_core v2.3.0
+    cli:count |    Compiling gix-tempfile v26.0.0
+    cli:count |    Compiling potential_utf v0.1.6
+    root:lint |     Checking opentelemetry_sdk v0.33.1
+    root:lint |    Compiling octocrab v0.54.9
+    root:lint |     Checking prost v0.14.4
+    cli:count |    Compiling zerotrie v0.2.5
+    root:lint |     Checking ciborium v0.2.2
+    cli:count |    Compiling sha2 v0.11.1
+    root:lint |     Checking rfc6979 v0.4.0
+    cli:count |    Compiling base64ct v1.8.3
+    cli:count |    Compiling utf8_iter v1.0.4
+    cli:count |    Compiling icu_normalizer_data v2.3.0
+    cli:count |    Compiling rustversion v1.0.23
+    root:lint |     Checking gix-transport v0.61.0
+    cli:count |    Compiling icu_properties_data v2.3.0
+    root:lint |     Checking gix-config v0.62.0
+    root:lint |     Checking cms v0.2.3
+    root:lint |     Checking roxmltree v0.14.1
+    cli:count |    Compiling icu_collections v2.3.0
+    cli:count |    Compiling pem-rfc7468 v0.7.0
+    root:lint |     Checking gix-shallow v0.15.0
+    cli:count |    Compiling icu_provider v2.3.1
+    root:lint |     Checking objc2-core-services v0.3.2
+    cli:count |    Compiling sha2 v0.10.9
+    root:lint |     Checking ssh-encoding v0.2.0
+    cli:count |    Compiling gix-command v0.12.0
+    root:lint |     Checking gix-refspec v0.47.0
+    root:lint |     Checking http v0.2.12
+    cli:count |    Compiling rustc_version v0.4.1
+    cli:count |    Compiling gix-date v0.18.0
+    cli:count |    Compiling crc32fast v1.5.2
+    root:lint |     Checking sluice-forge v0.0.0 (/Users/chuck/.local/share/boomdrive/repositories/boomdrivedev/sluice/sluice.git/sluice/.places/sluice+2Ftry+2Fbolt+2Fsluice-runs-a-pool-by-its-own-action+2F2/crates/sluice-forge)
+    root:lint |     Checking notify-types v2.3.1
+    cli:count |    Compiling log v0.4.34
+    root:lint |     Checking md-5 v0.11.0
+    cli:count |    Compiling strsim v0.11.1
+    root:lint |    Compiling snafu-derive v0.8.9
+    cli:count |    Compiling hex v0.4.3
+    root:lint |     Checking assert-json-diff v2.0.2
+    cli:count |    Compiling gix-actor v0.44.0
+    root:lint |    Compiling pin-project-internal v1.2.0
+    root:lint |    Compiling async-trait v0.1.92
+    cli:count |    Compiling num-rational v0.4.2
+    cli:count |    Compiling gix-hashtable v0.18.0
+    cli:count |    Compiling memchr v2.8.3
+    cli:count |    Compiling httparse v1.10.1
+    cli:count |    Compiling gix-object v0.66.0
+    cli:count |    Compiling icu_normalizer v2.3.0
+    root:lint |    Compiling gix-macros v0.2.0
+    cli:count |    Compiling icu_properties v2.3.0
+    root:lint |     Checking clap_lex v1.1.0
+    root:lint |    Compiling rlimit v0.11.0
+    cli:count |    Compiling rustls-webpki v0.103.15
+    cli:count |    Compiling memmap2 v0.9.11
+    root:lint |     Checking ryu-js v1.0.3
+    root:lint |     Checking clap_builder v4.6.6
+    root:lint |     Checking gix-protocol v0.67.0
+    cli:count |    Compiling der_derive v0.7.3
+    cli:count |    Compiling minimal-lexical v0.2.1
+    root:lint |     Checking serde_json_canonicalizer v0.4.1
+    cli:count |    Compiling rustls v0.23.46
+    root:lint |     Checking snafu v0.8.9
+    root:lint |     Checking opentelemetry-http v0.33.1
+    cli:count |    Compiling flagset v0.4.7
+    cli:count |    Compiling darling_core v0.20.11
+    cli:count |    Compiling der v0.7.10
+    cli:count |    Compiling idna_adapter v1.2.2
+    root:lint |     Checking pin-project v1.2.0
+    cli:count |    Compiling idna v1.1.0
+    cli:count |    Compiling darling_macro v0.20.11
+    root:lint |     Checking aws-smithy-protocol-test v0.64.0
+    cli:count |    Compiling num-iter v0.1.46
+    root:lint |     Checking aws-smithy-checksums v0.65.0
+    cli:count |    Compiling ref-cast-impl v1.0.27
+    cli:count |    Compiling glob v0.3.4
+    root:lint |     Checking notify v8.2.2
+    cli:count |    Compiling darling v0.20.11
+    root:lint |     Checking gix-submodule v0.36.0
+    cli:count |    Compiling clang-sys v1.9.1
+    root:lint |     Checking ssh-cipher v0.2.0
+    cli:count |    Compiling ref-cast v1.0.27
+    root:lint |     Checking opentelemetry-proto v0.33.1
+    root:lint |     Checking ecdsa v0.16.9
+    cli:count |    Compiling num v0.4.3
+    cli:count |    Compiling url v2.5.8
+    cli:count |    Compiling ahash v0.8.12
+    root:lint |     Checking gix-odb v0.86.0
+    cli:count |    Compiling rand_core v0.6.4
+    cli:count |    Compiling fluent-uri v0.4.1
+    cli:count |    Compiling spki v0.7.3
+    root:lint |     Checking gix-status v0.36.0
+    cli:count |    Compiling fraction v0.17.0
+    cli:count |    Compiling derive_builder_core v0.20.2
+    cli:count |    Compiling aws-smithy-schema v1.1.0
+    root:lint |     Checking aws-sdk-sts v1.122.0
+    root:lint |     Checking primeorder v0.13.6
+    cli:count |    Compiling strum_macros v0.28.0
+    root:lint |     Checking flate2 v1.1.11
+    cli:count |    Compiling security-framework-sys v2.17.0
+    cli:count |    Compiling core-foundation v0.10.1
+    cli:count |    Compiling webpki-roots v1.0.9
+    cli:count |    Compiling regex-syntax v0.8.11
+    cli:count |    Compiling atomic-waker v1.1.2
+    root:lint |     Checking sigstore-bundle v0.15.1
+    cli:count |    Compiling tower-service v0.3.3
+    cli:count |    Compiling try-lock v0.2.5
+    root:lint |     Checking aws-sdk-sso v1.117.0
+    cli:count |    Compiling regex-automata v0.4.18
+    cli:count |    Compiling jsonschema-value v0.60.2
+    cli:count |    Compiling want v0.3.2
+    root:lint |     Checking aws-sdk-ssooidc v1.119.0
+    cli:count |    Compiling h2 v0.4.20
+    cli:count |    Compiling referencing v0.60.2
+    cli:count |    Compiling security-framework v3.7.0
+    cli:count |    Compiling strum v0.28.0
+    cli:count |    Compiling derive_builder_macro v0.20.2
+    root:lint |     Checking gix-revision v0.51.0
+    cli:count |    Compiling nom v7.1.3
+    root:lint |     Checking hashlink v0.11.1
+    cli:count |    Compiling aws-smithy-eventstream v0.61.6
+    cli:count |    Compiling gix-lock v26.0.0
+    cli:count |    Compiling strum_macros v0.27.2
+    root:lint |     Checking serde_urlencoded v0.7.1
+    cli:count |    Compiling gix-chunk v0.10.0
+    root:lint |     Checking simple_asn1 v0.6.4
+    cli:count |    Compiling email_address v0.2.9
+    root:lint |     Checking http-serde v2.1.1
+    cli:count |    Compiling libloading v0.8.9
+    root:lint |     Checking pem v3.0.6
+    cli:count |    Compiling nonempty v0.12.0
+    root:lint |     Checking sha1 v0.10.7
+    root:lint |    Compiling clap_derive v4.6.4
+    cli:count |    Compiling bindgen v0.72.1
+    cli:count |    Compiling jsonschema v0.60.2
+    root:lint |     Checking secrecy v0.10.3
+    root:lint |     Checking serde_path_to_error v0.1.20
+    root:lint |     Checking lru v0.18.5
+    root:lint |    Compiling sluice v0.0.0 (/Users/chuck/.local/share/boomdrive/repositories/boomdrivedev/sluice/sluice.git/sluice/.places/sluice+2Ftry+2Fbolt+2Fsluice-runs-a-pool-by-its-own-action+2F2/crates/sluice)
+    root:lint |     Checking arraydeque v0.5.1
+    root:lint |     Checking file-id v0.2.3
+    cli:count |    Compiling strum v0.27.2
+    cli:count |    Compiling cexpr v0.6.0
+    root:lint |     Checking typed-path v0.13.0
+    cli:count |    Compiling aws-smithy-http v0.64.2
+    root:lint |     Checking httpdate v1.0.3
+    root:lint |     Checking web-time v1.1.0
+    root:lint |     Checking opentelemetry-otlp v0.33.1
+    cli:count |    Compiling derive_builder v0.20.2
+    cli:count |    Compiling regex v1.13.1
+    cli:count |    Compiling hyper v1.12.0
+    cli:count |    Compiling tokio-rustls v0.26.6
+    cli:count |    Compiling itertools v0.13.0
+    cli:count |    Compiling gix-glob v0.29.0
+    root:lint |     Checking clap v4.6.6
+    cli:count |    Compiling futures-executor v0.3.34
+    cli:count |    Compiling cmake v0.1.58
+    root:lint |     Checking zip v9.2.1
+    cli:count |    Compiling sync_wrapper v1.0.2
+    cli:count |    Compiling dunce v1.0.5
+    cli:count |    Compiling shlex v1.3.0
+    cli:count |    Compiling ipnet v2.12.2
+    cli:count |    Compiling rustc-hash v2.1.3
+    root:lint |     Checking notify-debouncer-full v0.6.0
+    cli:count |    Compiling uuid v1.29.2
+    cli:count |    Compiling unicode-bom v2.0.3
+    cli:count |    Compiling tower-layer v0.3.3
+    root:lint |     Checking yaml-rust2 v0.11.1
+    cli:count |    Compiling fs_extra v1.3.0
+    cli:count |    Compiling tower v0.5.3
+    cli:count |    Compiling aws-lc-sys v0.47.0
+    cli:count |    Compiling hyper-util v0.1.21
+    root:lint |     Checking aws-sdk-s3 v1.155.0
+    root:lint |     Checking aws-config v1.13.0
+    cli:count |    Compiling chrono v0.4.45
+    cli:count |    Compiling croner v4.0.3
+    cli:count |    Compiling rustls-native-certs v0.8.5
+    cli:count |    Compiling arc-swap v1.9.2
+    cli:count |    Compiling aws-types v1.7.0
+    root:lint |     Checking jsonwebtoken v9.3.1
+    cli:count |    Compiling aws-credential-types v1.3.1
+    cli:count |    Compiling regex-lite v0.1.9
+    cli:count |    Compiling vcpkg v0.2.15
+    cli:count |    Compiling cfg_aliases v0.2.2
+    root:lint |     Checking gix v0.89.0
+    cli:count |    Compiling hyper-rustls v0.27.10
+    cli:count |    Compiling weir-cadence v0.0.0 (https://github.com/boomdrivedev/weir?rev=47487cc3b530ca373cf59ae531976bc45a1774e3#47487cc3)
+    cli:count |    Compiling gix-commitgraph v0.41.0
+    cli:count |    Compiling aws-smithy-observability v0.3.0
+    cli:count |    Compiling pem v4.0.0
+    cli:count |    Compiling hmac v0.13.0
+    cli:count |    Compiling libsqlite3-sys v0.35.0
+    cli:count |    Compiling tls_codec_derive v0.4.2
+    cli:count |    Compiling hashbrown v0.16.1
+    cli:count |    Compiling foldhash v0.1.5
+    cli:count |    Compiling tls_codec v0.4.2
+    cli:count |    Compiling hashbrown v0.15.5
+    root:lint |     Checking p256 v0.13.2
+    root:lint |     Checking ssh-key v0.6.7
+    cli:count |    Compiling aws-sigv4 v1.6.3
+    cli:count |    Compiling aws-smithy-runtime v1.16.1
+    cli:count |    Compiling gix-revwalk v0.37.0
+    root:lint |     Checking aws-smithy-http-client v1.5.1
+    cli:count |    Compiling weir-policy v0.0.0 (https://github.com/boomdrivedev/weir?rev=47487cc3b530ca373cf59ae531976bc45a1774e3#47487cc3)
+    cli:count |    Compiling tower-http v0.6.11
+    cli:count |    Compiling gix-attributes v0.37.0
+    cli:count |    Compiling signature v2.2.0
+    cli:count |    Compiling gix-sec v0.16.0
+    cli:count |    Compiling xmlparser v0.13.6
+    cli:count |    Compiling aws-lc-rs v1.19.0
+    cli:count |    Compiling aws-runtime v1.10.2
+    cli:count |    Compiling weir-capture v0.0.0 (https://github.com/boomdrivedev/weir?rev=47487cc3b530ca373cf59ae531976bc45a1774e3#47487cc3)
+    cli:count |    Compiling x509-cert v0.2.5
+    cli:count |    Compiling hashlink v0.10.0
+    cli:count |    Compiling sigstore-types v0.15.1
+    cli:count |    Compiling futures v0.3.34
+    cli:count |    Compiling gix-ref v0.69.0
+    cli:count |    Compiling rustls-platform-verifier v0.7.1
+    root:lint |     Checking opentelemetry-appender-tracing v0.33.1
+    cli:count |    Compiling aws-smithy-json v0.65.0
+    root:lint |     Checking tracing-opentelemetry v0.34.0
+    cli:count |    Compiling encoding_rs v0.8.42
+    cli:count |    Compiling curve25519-dalek v4.1.3
+    root:lint |     Checking aws-sdk-codebuild v1.143.0
+    cli:count |    Compiling sha1 v0.11.0
+    cli:count |    Compiling livestore-core v0.0.0 (https://github.com/afterthought/livestore-contrib?rev=fc59ceea48433714d97ba23bd27273d40aac11a2#fc59ceea)
+    cli:count |    Compiling gix-config-value v0.21.0
+    cli:count |    Compiling objc2-core-foundation v0.3.2
+    cli:count |    Compiling livestore-macros v0.0.0 (https://github.com/afterthought/livestore-contrib?rev=fc59ceea48433714d97ba23bd27273d40aac11a2#fc59ceea)
+    cli:count |    Compiling fallible-iterator v0.3.0
+    cli:count |    Compiling untrusted v0.7.1
+    cli:count |    Compiling fallible-streaming-iterator v0.1.9
+    cli:count |    Compiling livestore-schema v0.0.0 (https://github.com/afterthought/livestore-contrib?rev=fc59ceea48433714d97ba23bd27273d40aac11a2#fc59ceea)
+    cli:count |    Compiling rusqlite v0.37.0
+    cli:count |    Compiling reqwest v0.13.5
+    cli:count |    Compiling weir-delivery v0.0.0 (https://github.com/boomdrivedev/weir?rev=47487cc3b530ca373cf59ae531976bc45a1774e3#47487cc3)
+    cli:count |    Compiling gix-traverse v0.63.0
+    cli:count |    Compiling sluice-seams v0.0.0 (/Users/chuck/.local/share/boomdrive/repositories/boomdrivedev/sluice/sluice.git/sluice/.places/sluice+2Ftry+2Fbolt+2Fsluice-runs-a-pool-by-its-own-action+2F2/crates/sluice-seams)
+    cli:count |    Compiling gix-packetline v0.24.0
+    cli:count |    Compiling opentelemetry v0.33.1
+    cli:count |    Compiling gix-bitmap v0.6.0
+    cli:count |    Compiling chacha20 v0.10.2
+    cli:count |    Compiling filetime v0.2.29
+    cli:count |    Compiling base16ct v0.2.0
+    cli:count |    Compiling zlib-rs v0.6.8
+    cli:count |    Compiling multiversion_no_op v1.0.0
+    cli:count |    Compiling camino v1.2.6
+    cli:count |    Compiling simdutf8 v0.1.5
+    cli:count |    Compiling crossbeam-epoch v0.9.21
+    cli:count |    Compiling sec1 v0.7.3
+    cli:count |    Compiling gix-index v0.57.0
+    cli:count |    Compiling rand v0.10.4
+    cli:count |    Compiling sluice-core v0.0.0 (/Users/chuck/.local/share/boomdrive/repositories/boomdrivedev/sluice/sluice.git/sluice/.places/sluice+2Ftry+2Fbolt+2Fsluice-runs-a-pool-by-its-own-action+2F2/crates/sluice-core)
+    cli:count |    Compiling livestore-sqlite v0.0.0 (https://github.com/afterthought/livestore-contrib?rev=fc59ceea48433714d97ba23bd27273d40aac11a2#fc59ceea)
+    cli:count |    Compiling gix-pathspec v0.22.0
+    root:lint |     Checking aws-sdk-kms v1.126.0
+    cli:count |    Compiling ed25519 v2.2.3
+    cli:count |    Compiling nix v0.32.0
+    cli:count |    Compiling nix v0.31.3
+    root:lint |     Checking tokio-stream v0.1.19
+    cli:count |    Compiling gix-ignore v0.24.0
+    cli:count |    Compiling ff v0.13.1
+    cli:count |    Compiling rand_core v0.9.5
+    cli:count |    Compiling half v2.7.1
+    root:lint |     Checking yasna v0.6.0
+    cli:count |    Compiling ppv-lite86 v0.2.21
+    cli:count |    Compiling crossbeam-deque v0.8.8
+    cli:count |    Compiling rand_chacha v0.9.0
+    cli:count |    Compiling gix-worktree v0.58.0
+    root:lint |     Checking rcgen v0.14.10
+    cli:count |    Compiling group v0.13.0
+    root:lint |     Checking sluice-forge-fake v0.0.0 (/Users/chuck/.local/share/boomdrive/repositories/boomdrivedev/sluice/sluice.git/sluice/.places/sluice+2Ftry+2Fbolt+2Fsluice-runs-a-pool-by-its-own-action+2F2/crates/sluice-forge-fake)
+    cli:count |    Compiling livestore-sync v0.0.0 (https://github.com/afterthought/livestore-contrib?rev=fc59ceea48433714d97ba23bd27273d40aac11a2#fc59ceea)
+    cli:count |    Compiling ed25519-dalek v2.2.0
+    cli:count |    Compiling tungstenite v0.30.0
+    cli:count |    Compiling aws-smithy-xml v0.64.0
+    cli:count |    Compiling webpki-roots v0.26.11
+    cli:count |    Compiling pkcs8 v0.10.2
+    cli:count |    Compiling crypto-bigint v0.5.5
+    cli:count |    Compiling itertools v0.14.0
+    cli:count |    Compiling cargo-platform v0.3.3
+    cli:count |    Compiling gix-url v0.40.0
+    cli:count |    Compiling hmac v0.12.1
+    cli:count |    Compiling lazy_static v1.5.1
+    cli:count |    Compiling ciborium-io v0.2.2
+    cli:count |    Compiling arrayvec v0.7.8
+    cli:count |    Compiling utf8parse v0.2.2
+    cli:count |    Compiling uluru v3.1.0
+    cli:count |    Compiling anstyle-parse v1.0.0
+    cli:count |    Compiling ciborium-ll v0.2.2
+    cli:count |    Compiling sharded-slab v0.1.7
+    cli:count |    Compiling cargo_metadata v0.23.1
+    cli:count |    Compiling prost-derive v0.14.4
+    cli:count |    Compiling elliptic-curve v0.13.8
+    cli:count |    Compiling tokio-tungstenite v0.30.0
+    cli:count |    Compiling rand v0.9.5
+    cli:count |    Compiling gix-filter v0.36.0
+    cli:count |    Compiling gix-zlib v0.3.0
+    cli:count |    Compiling objc2-io-kit v0.3.2
+    cli:count |    Compiling gix-discover v0.57.0
+    cli:count |    Compiling weir-instance v0.0.0 (https://github.com/boomdrivedev/weir?rev=47487cc3b530ca373cf59ae531976bc45a1774e3#47487cc3)
+    cli:count |    Compiling gix-imara-diff v0.3.1
+    cli:count |    Compiling clru v0.6.3
+    cli:count |    Compiling weir-bounded v0.0.0 (https://github.com/boomdrivedev/weir?rev=47487cc3b530ca373cf59ae531976bc45a1774e3#47487cc3)
+    cli:count |    Compiling backon v1.6.0
+    cli:count |    Compiling inout v0.1.4
+    cli:count |    Compiling thread_local v1.1.10
+    cli:count |    Compiling bs58 v0.5.1
+    cli:count |    Compiling colorchoice v1.0.5
+    cli:count |    Compiling spin v0.10.1
+    cli:count |    Compiling is_terminal_polyfill v1.70.2
+    cli:count |    Compiling diff v0.1.13
+    cli:count |    Compiling anstyle v1.0.14
+    cli:count |    Compiling anstyle-query v1.1.5
+    cli:count |    Compiling urlencoding v2.1.3
+    cli:count |    Compiling yansi v1.0.1
+    cli:count |    Compiling separator v0.4.1
+    cli:count |    Compiling pretty_assertions v1.4.1
+    cli:count |    Compiling cbor-diag v0.1.12
+    cli:count |    Compiling aws-smithy-query v0.64.0
+    cli:count |    Compiling anstream v1.0.0
+    root:lint |    Compiling toml_edit v0.25.4+spec-1.1.0
+    cli:count |    Compiling crc-fast v1.10.0
+    root:lint |    Compiling proc-macro-crate v3.5.0
+    root:lint |    Compiling referencing v0.61.2
+    cli:count |    Compiling tracing-subscriber v0.3.23
+    cli:count |    Compiling cipher v0.4.4
+    cli:count |    Compiling weir-attach v0.0.0 (https://github.com/boomdrivedev/weir?rev=47487cc3b530ca373cf59ae531976bc45a1774e3#47487cc3)
+    root:lint |    Compiling fancy-regex v0.20.2
+    cli:count |    Compiling gix-pack v0.76.0
+    cli:count |    Compiling gix-diff v0.69.0
+▮▮▮▮ root:lint (running for 60s)
+    root:lint |    Compiling jsonschema-regex v0.61.2
+    root:lint |    Compiling jsonschema-value v0.61.2
+    root:lint |    Compiling jsonschema-macros-core v0.61.2
+    cli:count |    Compiling gix-dir v0.31.0
+    cli:count |    Compiling sysinfo v0.37.2
+    root:lint |    Compiling serde_derive_internals v0.29.1
+    cli:count |    Compiling opentelemetry_sdk v0.33.1
+    cli:count |    Compiling process-wrap v11.0.0
+    cli:count |    Compiling livestore-sync-cf v0.0.0 (https://github.com/afterthought/livestore-contrib?rev=fc59ceea48433714d97ba23bd27273d40aac11a2#fc59ceea)
+    root:lint |    Compiling schemars v0.8.22
+    cli:count |    Compiling octocrab v0.54.9
+    root:lint |     Checking version-ranges v0.1.3
+    cli:count |    Compiling prost v0.14.4
+    root:lint |    Compiling schemars_derive v0.8.22
+    cli:count |    Compiling ciborium v0.2.2
+    root:lint |     Checking dyn-clone v1.0.20
+    cli:count |    Compiling rfc6979 v0.4.0
+    root:lint |     Checking codespace v0.1.1
+    cli:count |    Compiling gix-transport v0.61.0
+    cli:count |    Compiling livestore v0.0.0 (https://github.com/afterthought/livestore-contrib?rev=fc59ceea48433714d97ba23bd27273d40aac11a2#fc59ceea)
+    cli:count |    Compiling objc2-core-services v0.3.2
+    root:lint |    Compiling jsonschema-macros v0.61.2
+    cli:count |    Compiling gix-config v0.62.0
+    cli:count |    Compiling cms v0.2.3
+    root:lint |     Checking regress v0.12.0
+    cli:count |    Compiling roxmltree v0.14.1
+    cli:count |    Compiling gix-shallow v0.15.0
+    root:lint |     Checking weir-engine v0.0.0 (https://github.com/boomdrivedev/weir?rev=47487cc3b530ca373cf59ae531976bc45a1774e3#47487cc3)
+    root:lint |     Checking jsonschema v0.61.2
+    cli:count |    Compiling ssh-encoding v0.2.0
+    cli:count |    Compiling gix-refspec v0.47.0
+    root:lint |    Compiling weir-pack v0.0.0 (https://github.com/boomdrivedev/weir?rev=47487cc3b530ca373cf59ae531976bc45a1774e3#47487cc3)
+    root:lint |    Compiling prettyplease v0.3.0
+    cli:count |    Compiling snafu-derive v0.8.9
+    root:lint |     Checking weir-kinds v0.0.0 (https://github.com/boomdrivedev/weir?rev=47487cc3b530ca373cf59ae531976bc45a1774e3#47487cc3)
+    cli:count |    Compiling md-5 v0.11.0
+    cli:count |    Compiling http v0.2.12
+    cli:count |    Compiling assert-json-diff v2.0.2
+    cli:count |    Compiling notify-types v2.3.1
+    cli:count |    Compiling pin-project-internal v1.2.0
+    cli:count |    Compiling async-trait v0.1.92
+    cli:count |    Compiling gix-macros v0.2.0
+    cli:count |    Compiling rlimit v0.11.0
+    cli:count |    Compiling clap_lex v1.1.0
+    cli:count |    Compiling ryu-js v1.0.3
+    cli:count |    Compiling clap_builder v4.6.6
+    cli:count |    Compiling serde_json_canonicalizer v0.4.1
+    cli:count |    Compiling weir-resident v0.0.0 (https://github.com/boomdrivedev/weir?rev=47487cc3b530ca373cf59ae531976bc45a1774e3#47487cc3)
+    cli:count |    Compiling gix-protocol v0.67.0
+    cli:count |    Compiling pin-project v1.2.0
+    cli:count |    Compiling opentelemetry-http v0.33.1
+    cli:count |    Compiling notify v8.2.2
+    cli:count |    Compiling aws-smithy-protocol-test v0.64.0
+    cli:count |    Compiling snafu v0.8.9
+    cli:count |    Compiling aws-smithy-checksums v0.65.0
+    cli:count |    Compiling gix-submodule v0.36.0
+    cli:count |    Compiling ssh-cipher v0.2.0
+    cli:count |    Compiling ecdsa v0.16.9
+    cli:count |    Compiling opentelemetry-proto v0.33.1
+    cli:count |    Compiling gix-status v0.36.0
+    cli:count |    Compiling gix-odb v0.86.0
+    cli:count |    Compiling aws-sdk-sts v1.122.0
+▮▮▮▮ cli:count (running for 60s)
+    cli:count |    Compiling primeorder v0.13.6
+    cli:count |    Compiling sluice-fakes v0.0.0 (/Users/chuck/.local/share/boomdrive/repositories/boomdrivedev/sluice/sluice.git/sluice/.places/sluice+2Ftry+2Fbolt+2Fsluice-runs-a-pool-by-its-own-action+2F2/crates/sluice-fakes)
+    cli:count |    Compiling sluice-forge v0.0.0 (/Users/chuck/.local/share/boomdrive/repositories/boomdrivedev/sluice/sluice.git/sluice/.places/sluice+2Ftry+2Fbolt+2Fsluice-runs-a-pool-by-its-own-action+2F2/crates/sluice-forge)
+    root:lint |     Checking typespace v0.1.4
+    cli:count |    Compiling flate2 v1.1.11
+    cli:count |    Compiling sigstore-bundle v0.15.1
+    cli:count |    Compiling aws-sdk-sso v1.117.0
+    root:lint |     Checking typify-impl v0.10.2
+    cli:count |    Compiling aws-sdk-ssooidc v1.119.0
+    root:lint |     Checking typify v0.10.2
+    cli:count |    Compiling gix-revision v0.51.0
+    cli:count |    Compiling hashlink v0.11.1
+    root:lint |     Checking weir-schema v0.0.0 (https://github.com/boomdrivedev/weir?rev=47487cc3b530ca373cf59ae531976bc45a1774e3#47487cc3)
+    cli:count |    Compiling pem v3.0.6
+    cli:count |    Compiling ureq-proto v0.6.4
+    cli:count |    Compiling simple_asn1 v0.6.4
+    cli:count |    Compiling sha1 v0.10.7
+    cli:count |    Compiling serde_urlencoded v0.7.1
+    cli:count |    Compiling clap_derive v4.6.4
+    cli:count |    Compiling yasna v0.6.0
+    cli:count |    Compiling http-serde v2.1.1
+    cli:count |    Compiling secrecy v0.10.3
+    cli:count |    Compiling lru v0.18.5
+    cli:count |    Compiling serde_path_to_error v0.1.20
+    cli:count |    Compiling httpdate v1.0.3
+    cli:count |    Compiling web-time v1.1.0
+    cli:count |    Compiling arraydeque v0.5.1
+    cli:count |    Compiling file-id v0.2.3
+    cli:count |    Compiling utf8-zero v0.8.1
+    cli:count |    Compiling typed-path v0.13.0
+    cli:count |    Compiling sluice v0.0.0 (/Users/chuck/.local/share/boomdrive/repositories/boomdrivedev/sluice/sluice.git/sluice/.places/sluice+2Ftry+2Fbolt+2Fsluice-runs-a-pool-by-its-own-action+2F2/crates/sluice)
+    cli:count |    Compiling ureq v3.4.2
+    cli:count |    Compiling zip v9.2.1
+    cli:count |    Compiling notify-debouncer-full v0.6.0
+    cli:count |    Compiling clap v4.6.6
+    cli:count |    Compiling yaml-rust2 v0.11.1
+    cli:count |    Compiling opentelemetry-otlp v0.33.1
+    root:lint |     Checking sigstore-crypto v0.15.1
+    root:lint |     Checking sigstore-merkle v0.15.1
+    root:lint |     Checking sigstore-tsa v0.15.1
+    root:lint |     Checking sigstore-trust-root v0.15.1
+    cli:count |    Compiling aws-sdk-s3 v1.155.0
+    root:lint |     Checking sigstore-rekor v0.15.1
+    cli:count |    Compiling aws-config v1.13.0
+    root:lint |     Checking sigstore-verify v0.15.1
+    cli:count |    Compiling rcgen v0.14.10
+    cli:count |    Compiling jsonwebtoken v9.3.1
+    cli:count |    Compiling gix v0.89.0
+    root:lint | error[E0050]: method `hold` has 3 parameters but the declaration in trait `sluice_seams::Tests::hold` has 4
+    root:lint |    --> crates/sluice/src/job.rs:337:17
+    root:lint |     |
+    root:lint | 337 |         fn hold(&self, kind: RunKind, branch: &str) -> Result<Option<Part>> {
+    root:lint |     |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ expected 4 parameters, found 3
+    root:lint |     |
+    root:lint |     = note: `hold` from trait: `fn(&Self, sluice_seams::RunKind, &str, &sluice_seams::DeclaredCost) -> std::result::Result<std::option::Option<sluice_seams::Part>, anyhow::Error>`
+    root:lint | help: add the missing parameter from the trait
+    root:lint |     |
+    root:lint | 337 |         fn hold(&self, kind: RunKind, branch: &str, cost: &sluice_seams::DeclaredCost) -> Result<Option<Part>> {
+    root:lint |     |                                                   +++++++++++++++++++++++++++++++++++
+    root:lint | 
+    root:lint | error[E0046]: not all trait items implemented, missing: `host_room`
+    root:lint |    --> crates/sluice/src/job.rs:324:5
+    root:lint |     |
+    root:lint | 324 |     impl Tests for Entering<'_> {
+    root:lint |     |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^ missing `host_room` in implementation
+    root:lint |     |
+    root:lint |     = help: implement the missing item: `fn host_room(&self) -> std::result::Result<sluice_seams::HostRoom, anyhow::Error> { todo!() }`
+    root:lint | 
+    root:lint | error[E0061]: this method takes 3 arguments but 2 arguments were supplied
+    root:lint |     --> crates/sluice/src/job.rs:338:24
+    root:lint |      |
+    root:lint |  338 |             self.inner.hold(kind, branch)
+    root:lint |      |                        ^^^^-------------- argument #3 of type `&sluice_seams::DeclaredCost` is missing
+    root:lint |      |
+    root:lint | note: method defined here
+    root:lint |     --> crates/sluice-seams/src/lib.rs:1233:8
+    root:lint |      |
+    root:lint | 1233 |     fn hold(&self, kind: RunKind, branch: &str, cost: &DeclaredCost) -> Result<Option<Part>>;
+    root:lint |      |        ^^^^
+    root:lint | help: provide the argument
+    root:lint |      |
+    root:lint |  338 |             self.inner.hold(kind, branch, /* &DeclaredCost */)
+    root:lint |      |                                         +++++++++++++++++++++
+    root:lint | 
+    cli:count |    Compiling sluice-conformance v0.0.0 (/Users/chuck/.local/share/boomdrive/repositories/boomdrivedev/sluice/sluice.git/sluice/.places/sluice+2Ftry+2Fbolt+2Fsluice-runs-a-pool-by-its-own-action+2F2/crates/sluice-conformance)
+    cli:count |    Compiling sluice-forge-fake v0.0.0 (/Users/chuck/.local/share/boomdrive/repositories/boomdrivedev/sluice/sluice.git/sluice/.places/sluice+2Ftry+2Fbolt+2Fsluice-runs-a-pool-by-its-own-action+2F2/crates/sluice-forge-fake)
+    cli:count |    Compiling p256 v0.13.2
+    cli:count |    Compiling ssh-key v0.6.7
+    cli:count |    Compiling sluice-store v0.0.0 (/Users/chuck/.local/share/boomdrive/repositories/boomdrivedev/sluice/sluice.git/sluice/.places/sluice+2Ftry+2Fbolt+2Fsluice-runs-a-pool-by-its-own-action+2F2/crates/sluice-store)
+    root:lint | Some errors have detailed explanations: E0046, E0050, E0061.
+    root:lint | For more information about an error, try `rustc --explain E0046`.
+    root:lint | error: could not compile `sluice` (lib) due to 3 previous errors
+    root:lint | warning: build failed, waiting for other jobs to finish...
+    cli:count |    Compiling aws-smithy-http-client v1.5.1
+    cli:count |    Compiling opentelemetry-appender-tracing v0.33.1
+    cli:count |    Compiling tracing-opentelemetry v0.34.0
+    root:lint | error: could not compile `sluice` (lib test) due to 3 previous errors
+▮▮▮▮ root:lint (1m 24s 287ms, 51445cde)
+    cli:count |    Compiling aws-sdk-codebuild v1.143.0
+    cli:count |    Compiling aws-sdk-kms v1.126.0
+    cli:count |    Compiling sigstore-crypto v0.15.1
+    cli:count |    Compiling sigstore-merkle v0.15.1
+    cli:count |    Compiling sigstore-rekor v0.15.1
+    cli:count |    Compiling sigstore-trust-root v0.15.1
+    cli:count |    Compiling sigstore-tsa v0.15.1
+    cli:count |    Compiling sigstore-verify v0.15.1
+    cli:count |    Compiling tokio-stream v0.1.19
+▮▮▮▮ cli:count (running for 90s)
+    cli:count | error[E0050]: method `hold` has 3 parameters but the declaration in trait `sluice_seams::Tests::hold` has 4
+    cli:count |    --> crates/sluice/src/job.rs:337:17
+    cli:count |     |
+    cli:count | 337 |         fn hold(&self, kind: RunKind, branch: &str) -> Result<Option<Part>> {
+    cli:count |     |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ expected 4 parameters, found 3
+    cli:count |     |
+    cli:count |     = note: `hold` from trait: `fn(&Self, sluice_seams::RunKind, &str, &sluice_seams::DeclaredCost) -> std::result::Result<std::option::Option<sluice_seams::Part>, anyhow::Error>`
+    cli:count | help: add the missing parameter from the trait
+    cli:count |     |
+    cli:count | 337 |         fn hold(&self, kind: RunKind, branch: &str, cost: &sluice_seams::DeclaredCost) -> Result<Option<Part>> {
+    cli:count |     |                                                   +++++++++++++++++++++++++++++++++++
+    cli:count | 
+    cli:count | error[E0046]: not all trait items implemented, missing: `host_room`
+    cli:count |    --> crates/sluice/src/job.rs:324:5
+    cli:count |     |
+    cli:count | 324 |     impl Tests for Entering<'_> {
+    cli:count |     |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^ missing `host_room` in implementation
+    cli:count |     |
+    cli:count |     = help: implement the missing item: `fn host_room(&self) -> std::result::Result<HostRoom, anyhow::Error> { todo!() }`
+    cli:count | 
+    cli:count | error[E0061]: this method takes 3 arguments but 2 arguments were supplied
+    cli:count |     --> crates/sluice/src/job.rs:338:24
+    cli:count |      |
+    cli:count |  338 |             self.inner.hold(kind, branch)
+    cli:count |      |                        ^^^^-------------- argument #3 of type `&sluice_seams::DeclaredCost` is missing
+    cli:count |      |
+    cli:count | note: method defined here
+    cli:count |     --> crates/sluice-seams/src/lib.rs:1233:8
+    cli:count |      |
+    cli:count | 1233 |     fn hold(&self, kind: RunKind, branch: &str, cost: &DeclaredCost) -> Result<Option<Part>>;
+    cli:count |      |        ^^^^
+    cli:count | help: provide the argument
+    cli:count |      |
+    cli:count |  338 |             self.inner.hold(kind, branch, /* &DeclaredCost */)
+    cli:count |      |                                         +++++++++++++++++++++
+    cli:count | 
+    cli:count | Some errors have detailed explanations: E0046, E0050, E0061.
+    cli:count | For more information about an error, try `rustc --explain E0046`.
+    cli:count | error: could not compile `sluice` (lib test) due to 3 previous errors
+    cli:count | error: command `/Users/chuck/.rustup/toolchains/1.99.1-aarch64-apple-darwin/bin/cargo test --no-run --message-format json-render-diagnostics --package sluice --lib` exited with code 101
+▮▮▮▮ cli:count (1m 41s 530ms, c690c9e1)
+
+Tasks: 4 completed, 2 failed
+ Time: 1m 47s 607ms
+
