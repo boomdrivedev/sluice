@@ -35,7 +35,7 @@ sidebar:
 | `sluice forge check [<branch>]` | Whether sluice's own identity on GitHub is set up so only sluice may move the branch there, and, for a pool on GitHub Actions, whether it is set up as `sluice init actions` sets it up. `--json` for scripts. |
 | `sluice init actions` | Set up a pool on GitHub Actions in this working copy: write its two workflows and append its signer and pool to the policy where it names none ([below](#sluice-init-actions)). `--force` writes a workflow that differs. |
 | `sluice init codebuild` | Write the CloudFormation template of a pool on a CodeBuild fleet and say how to deploy it; `--stack <name>` reads the deployed stack's key and appends its signer and pool to the policy ([below](#sluice-init-codebuild)). |
-| `sluice job setup`, `run`, `release`, `sign`, `record` | A pool's job, as the workflow `sluice init actions` writes or the builds of `sluice init codebuild`'s stack run it; you don't run them yourself ([below](#sluice-job)). |
+| `sluice job setup`, `run`, `release`, `sign`, `record` | A pool's job, as sluice's action in the workflows `sluice init actions` writes, or the builds of `sluice init codebuild`'s stack, run it; you don't run them yourself ([below](#sluice-job)). |
 | `sluice pool check <branch>` | Read each CodeBuild pool the branch's policy names back from AWS: its projects, fleets, buildspecs, timeout and key, and whether the branch tests side by side at the fleet's size ([below](#sluice-pool-check)). |
 
 ## Forecasting a conflict
@@ -1552,39 +1552,47 @@ Under `--json`, `quarantine_unread` holds why.
 ## `sluice init actions`
 
 Sets up a pool on GitHub Actions in the working copy it runs in, or
-`--worktree <path>`. It writes `.github/workflows/sluice.yml`, a pool's
-run in two jobs, and `sluice-pr.yml`, which runs a pull request's head
-on each of the pool's systems. Where the policy names no pool on
-GitHub, it appends `[signers.forge]`, whose workflow runs from the
-remote's default branch, and `[pools.forge]`, with a runner for each
-system `[systems]` names that GitHub hosts, leaving the file's own lines
-as they were. It names each system GitHub hosts no runner for, and a
-policy with no `[systems]` gains `linux-x64`. A workflow that differs from what it writes is
-left as it is, naming the first line that differs, and it exits `1`;
-`--force` writes it. Then it says what to set on GitHub: the app's
-permission to run workflows, and the `sluice` environment.
+`--worktree <path>`, from a sluice of any version. It writes
+`.github/workflows/sluice.yml`, a pool's run in two jobs, and
+`sluice-pr.yml`, which runs a pull request's head on each of the pool's
+systems. Each job is one step of sluice's own action,
+`boomdrivedev/sluice-action@v1` in each `checks` job, followed by the
+room for your own steps, and `boomdrivedev/sluice-action/sign@v1` in the
+`sign` job. No workflow installs Nix or sluice, runs a command of
+sluice's, names a release of sluice's or names an environment: each
+release of the action names the sluice it installs.
+
+Where the policy names no pool on GitHub, it appends `[signers.github]`,
+whose workflow runs from the remote's default branch, and
+`[pools.github]`, with a runner for each system `[systems]` names that
+GitHub hosts and `setup = "proto"` where the repository's root holds
+`.prototools`, leaving the file's own lines as they were. It names each
+system GitHub hosts no runner for, and a policy with no `[systems]`
+gains `linux-x64`. It refuses a policy that names `[signers.github]` and
+no pool on GitHub, or a `[pools.github]` of another kind. A policy that
+names a pool on GitHub under any name keeps it; where that pool names no
+setup and the root holds `.prototools`, it says that the pool's checks
+run in the job's own environment until it names `setup = "proto"`.
+
+A workflow that differs from what it writes is left as it is, naming the
+first line that differs, and it exits `1`; `--force` writes it. Either
+way, the steps between a `checks` job's `# sluice:` lines, and its
+`packages: write`, are your own and kept. Over a workflow an earlier
+sluice wrote, whose run job is named `run` and installs Nix and sluice,
+`--force` carries that job's own steps and its `packages: write` into
+`checks`. Then it says what to set on GitHub: the app's permission to
+run workflows, and the landing of the files.
 
 ```console
 $ sluice init actions
 .github/workflows/sluice.yml: written
 .github/workflows/sluice-pr.yml: written
-.config/sluice.toml: [signers.forge] and [pools.forge] appended; a branch's `systems` names the systems its runs need, and `trust` names forge
+.config/sluice.toml: [signers.github] and [pools.github] appended; a branch's `systems` names the systems its runs need, and `trust` names github
+.config/sluice.toml: [pools.github] names setup = "proto", for the tools .prototools pins
 
 Then, on GitHub:
   - give sluice's app the permission to run workflows: Actions, read and write
-  - make an environment named `sluice` that only main may deploy from, holding the secret SLUICE_APP_KEY, the app's private key, and the variable SLUICE_APP_ID, its id
   - land these files on main, where the workflow runs from
-```
-
-Its workflows download the release of this sluice's version, so it
-needs a sluice installed from a release, whose package names its
-version ([`sluice --version`](#sluice---version)). A sluice of no
-version, built from source or installed from the flake alone, writes
-nothing and exits `2`:
-
-```console
-$ sluice init actions
-sluice init actions needs a sluice installed from a release: this sluice's package names no version (revision 8d41b7c0e5a2f3d9b6c1e4a7f0d3b8c2e5f1a9d4)
 ```
 
 [Running checks on a pool](/sluice/guides/pools/#github-actions) walks
@@ -1628,11 +1636,10 @@ Then, in AWS:
 appends `[pools.codebuild]` too, naming the region, the sign project
 and each system's run project. The file's own lines stay as they were.
 
-Its builds install the release of this sluice's version, so, as
-`sluice init actions` does, it needs a sluice installed from a release.
-A sluice of no version writes nothing, reads no stack and exits `2`,
-saying that `sluice init codebuild` needs a sluice installed from a
-release.
+Its builds install the release of this sluice's version, so it needs a
+sluice installed from a release. A sluice of no version writes nothing,
+reads no stack and exits `2`, saying that `sluice init codebuild` needs
+a sluice installed from a release.
 
 [Running checks on a pool](/sluice/guides/pools/#a-codebuild-fleet)
 walks through it.
@@ -1670,8 +1677,9 @@ note    a branch on a fleet tests side by side: batch = false, with parallel = 1
 
 ## `sluice job`
 
-The workflow `sluice init actions` writes, and the builds of the stack
-`sluice init codebuild` writes, run these; you don't run them yourself.
+sluice's action, in the workflows `sluice init actions` writes, and the
+builds of the stack `sluice init codebuild` writes, run these; you don't
+run them yourself.
 
 - `sluice job setup --branch <branch> --claim <claim>`, before the
   checks, prints the setup that the claim's pool names, one name to a
@@ -2337,10 +2345,12 @@ A sluice's version is its package's. It reads the file `sluice.version`
 beside its executable, the path resolved through every link: one line
 that holds three numbers, such as `0.127.0`. The flake's `withVersion`
 writes that file, as each install from a release's archive does: the
-setup skill's, and a pool's install of the release it pins. A release's
+setup skill's, sluice's action's, and a CodeBuild pool's install of the
+release it pins. A release's
 archive holds no version itself. A sluice built from source, or installed from the flake alone,
-has no version. `sluice init actions`, `sluice init codebuild` and
-`sluice pool check` need a version, and refuse to run without one.
+has no version. `sluice init codebuild` and `sluice pool check` need a
+version, and refuse to run without one; every other command runs from a
+sluice of no version.
 
 Each command says its version, its revision and its build to the host
 process, and the overview's `host_process` gives the host process's. A
