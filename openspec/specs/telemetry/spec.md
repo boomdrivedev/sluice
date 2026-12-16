@@ -639,7 +639,8 @@ Each metric sluice sends SHALL carry `sluice.repository` and
 `sluice.branch`, `sluice.outcome` where it has one, and no other
 attribute, so none names a run's trace, span, revision or place, a
 submission, a submitter or a task (record 0014 as amended 2026-11-18;
-rule core.66).
+rule core.66). The host's allocation SHALL carry none: it is the
+host's, which its resource's `host.name` names.
 
 #### Scenario: A round's metrics carry nothing of a run
 
@@ -1068,15 +1069,13 @@ the ask first refused to the hold, 0 where none was (71, 150, 154).
 #### Scenario: The room is sent by branch
 
 - **WHEN** the room counts two runs for `main` holding eight cores and
-  4 GiB of an allocation of twelve cores and 48 GiB, then none, and a
-  wait of 20 s was drained
+  4 GiB, then none, and a wait of 20 s was drained
 - **THEN** the first sending reports `sluice.host.running` 2,
-  `sluice.host.cores.held` 8, `sluice.host.memory.held` 4 GiB in bytes,
-  `sluice.host.cores.allocation` 12 and `sluice.host.memory.allocation`
-  48 GiB in bytes for `main`, and `sluice.run.waited_for_room` 20; the
-  second the runs, cores and memory held 0 for `main` beside the
-  allocation; and the third nothing for it, each with the repository and
-  the branch (`the_host_s_room_is_measured_by_branch` in
+  `sluice.host.cores.held` 8 and `sluice.host.memory.held` 4 GiB in
+  bytes for `main`, and `sluice.run.waited_for_room` 20; the second the
+  runs, cores and memory held 0 for `main`; and the third nothing for
+  it, each with the repository and the branch, and none of them the
+  allocation (`the_host_s_room_is_measured_by_branch` in
   `crates/sluice/src/host_process/mod.rs`)
 
 ### Requirement: Times are sent in seconds and memory in bytes
@@ -1245,20 +1244,29 @@ or an entry that names none SHALL count toward the room under no branch.
   (`the_host_s_running_checks_are_counted_by_branch` in
   `crates/sluice/src/host_process/room.rs`)
 
-### Requirement: The host's allocation is sent beside its room
+### Requirement: The host's allocation is sent once for the host
 
-With each branch's room it sends, sluice's host process SHALL send
+Each time it measures the room, sluice's host process SHALL send
 `sluice.host.cores.allocation` and `sluice.host.memory.allocation`, the
-gate's allocation of cores and memory, the same on each branch's row, so
-a reader sets the cores and memory held, summed over branches, against
-it. It SHALL send no `sluice.host.bound`.
+gate's allocation of cores and memory, once, with no repository and no
+branch, whether or not a run holds room, and neither on a branch's row,
+so a reader sums the cores and memory held over branches against one
+allocation. It SHALL send no `sluice.host.bound`.
 
-#### Scenario: The allocation on each branch's row
+#### Scenario: The allocation once for the host
 
 - **WHEN** the room counts a run for `main` and a run for `bolt/x` of an
   allocation of twelve cores and 48 GiB
 - **THEN** the sending reports `sluice.host.cores.allocation` 12 and
-  `sluice.host.memory.allocation` 48 GiB in bytes for each of `main` and
-  `bolt/x`, and no `sluice.host.bound`
-  (`the_host_s_allocation_is_sent_on_each_branch_s_row` in
+  `sluice.host.memory.allocation` 48 GiB in bytes once each, with no
+  repository and no branch, neither on `main`'s row nor on `bolt/x`'s,
+  and no `sluice.host.bound`
+  (`the_host_s_allocation_is_sent_once_for_the_host` in
+  `crates/sluice/src/host_process/mod.rs`)
+
+#### Scenario: An idle host's allocation
+
+- **WHEN** the room counts no run, and counted none at its last sending
+- **THEN** the sending reports the allocation once, and no branch's row
+  (`an_idle_host_s_allocation_is_sent` in
   `crates/sluice/src/host_process/mod.rs`)

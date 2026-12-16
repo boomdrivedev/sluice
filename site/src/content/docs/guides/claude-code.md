@@ -248,9 +248,13 @@ again to fold them. A check that runs a command has no tasks, and says so:
 `runs make e2e · no tasks`. Under the rows, `host: 9 of 12 cores and 12G
 of 48G held · 3 queue · 1 agent` says how much of the host's allocation
 its runs hold and whose runs they are, then what waits for room, as
-`sluice status` says it. On a remote that several hosts serve, the
-pane's last line sums what the live hosts' runs hold of their
-allocations: `2 hosts, 8 of 12 cores and 12G of 48G held, 1 lapsed`.
+`sluice status` says it. Where those runs hold no memory, since no check
+of them declares any, it says `host: 2 of 12 cores held, memory not
+declared`, never that the memory is free. On a remote that several hosts
+serve, the pane ends with each host's room on its own,
+`host box · 8 of 12 cores and 12G of 48G held` or `host mini · lapsed`.
+The board never adds one host's room to another's: a run fits on one
+host or waits.
 
 When one of the session's submissions lands, fails or conflicts, a toast
 says so, and the board collects with `sluice inbox --new`, which hands over

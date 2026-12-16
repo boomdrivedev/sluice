@@ -934,7 +934,11 @@ says how many, `waiting: 1 combination, 2 agents`, ending `an agent's
 next` where the next contested run is an agent's check's. A count of
 none is left out. It counts no runs against `[runs] max`:
 the allocation is the room, and runs that cost less than the even share
-may outnumber `max`. `sluice status` with no branch says the same line.
+may outnumber `max`. A run holds memory only where a check of it
+declares some in `[costs]`, so where the runs hold none it reads
+`host: 12 of 12 cores held, memory not declared`, never that the
+allocation's memory is free. `sluice status` with no branch gives the
+same words, and so does the overview for each host serving the remote.
 
 The overview names each submission by its number and the subject its
 submit gave it, or, where it gave none, the branch it was submitted

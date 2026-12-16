@@ -1478,16 +1478,9 @@ mod tests {
                 sluice.repository = repository,
                 sluice.branch = branch,
             );
-            tracing::info!(
-                gauge.sluice.host.cores.allocation = 12u64,
-                sluice.repository = repository,
-                sluice.branch = branch,
-            );
-            tracing::info!(
-                gauge.sluice.host.memory.allocation = 48u64 << 30,
-                sluice.repository = repository,
-                sluice.branch = branch,
-            );
+            // The allocation is the host's, sent with no attribute.
+            tracing::info!(gauge.sluice.host.cores.allocation = 12u64);
+            tracing::info!(gauge.sluice.host.memory.allocation = 48u64 << 30);
             tracing::info!(
                 histogram.sluice.run.waited_for_room = 20.0f64,
                 sluice.repository = repository,

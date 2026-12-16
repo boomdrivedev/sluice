@@ -57,7 +57,9 @@ submits, withdraws or lands anything.
   submitted, `not kept: uncommitted changes` when the worktree held more
   than its head. Under it, the host line as `sluice status` gives it:
   `host: 9 of 12 cores and 12G of 48G held · 3 queue · 1 agent`, then
-  what waits for room. A check is load on the host, never a submission:
+  what waits for room; `host: 2 of 12 cores held, memory not declared`
+  where the runs hold no memory, since no check of them declares any. A
+  check is load on the host, never a submission:
   it waits in no queue and lands nothing, but it holds its cost of the
   host's allocation of cores and memory, the allocation the queue's
   combinations are tested in.

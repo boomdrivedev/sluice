@@ -60,28 +60,19 @@ export function errorLine(v: unknown): string | null {
 }
 
 /**
- * The hosts serving a remote: `2 hosts, 8 of 12 cores and 12G of 48G held,
- * 1 lapsed`, the sums of what each live host's runs hold of its allocation
- * by its last sign of life, as `sluice overview` gives each host. A lapsed
- * host, or one whose sign of life gives no allocation, adds nothing; with
- * none left the line gives the counts alone. It reads no host's `room`.
+ * Each host serving a remote on a line of its own, in the overview's order:
+ * `host box · 8 of 12 cores and 12G of 48G held`, what its runs hold of its
+ * allocation by its last sign of life in the host line's words; `host gone
+ * · lapsed` for a host that has lapsed; and `host old` alone where its sign
+ * of life gives no allocation. No host's room is summed with another's, since
+ * a run fits on one host or waits, and no host's `room` is read.
  */
-export function hostsLine(hosts: readonly OverviewHost[]): string {
-  const live = hosts.filter((h) => !h.lapsed && h.allocation && h.holds);
-  const sum = (of: (h: OverviewHost) => Cost | undefined): Cost =>
-    live.reduce(
-      (t, h) => ({ cores: t.cores + (of(h)?.cores ?? 0), memory: t.memory + (of(h)?.memory ?? 0) }),
-      { cores: 0, memory: 0 },
-    );
-  const held =
-    live.length > 0
-      ? `, ${heldOf(
-          sum((h) => h.holds),
-          sum((h) => h.allocation),
-        )}`
-      : "";
-  const lapsed = hosts.filter((h) => h.lapsed).length;
-  return `${plural(hosts.length, "host")}${held}${lapsed > 0 ? `, ${lapsed} lapsed` : ""}`;
+export function hostLines(hosts: readonly OverviewHost[]): string[] {
+  return hosts.map((h) => {
+    if (h.lapsed) return `host ${h.host} · lapsed`;
+    if (h.allocation && h.holds) return `host ${h.host} · ${heldOf(h.holds, h.allocation)}`;
+    return `host ${h.host}`;
+  });
 }
 
 /** A failed test by name, and the system it failed on where there is one. */
@@ -581,8 +572,16 @@ export function size(bytes: number): string {
   return `${bytes}B`;
 }
 
-/** `8 of 12 cores and 12G of 48G held`: what `holds` holds of `allocation`. */
+/**
+ * `8 of 12 cores and 12G of 48G held`: what `holds` holds of `allocation`;
+ * or `8 of 12 cores held, memory not declared` where it holds no memory, as
+ * `sluice status` words it. A run holds memory only where a check of it
+ * declares some, so the memory is never said to be free.
+ */
 export function heldOf(holds: Cost, allocation: Cost): string {
+  if (holds.memory === 0) {
+    return `${holds.cores} of ${allocation.cores} cores held, memory not declared`;
+  }
   return `${holds.cores} of ${allocation.cores} cores and ${size(holds.memory)} of ${size(allocation.memory)} held`;
 }
 

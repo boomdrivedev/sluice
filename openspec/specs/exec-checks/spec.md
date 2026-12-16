@@ -403,5 +403,21 @@ one decimal place, a whole number without it.
 
 - **WHEN** the allocation is twelve cores and 48 GiB with `max = 3`, and
   twelve agents' checks costing one core each are running
-- **THEN** the host line reads `host: 12 of 12 cores and 0B of 48G held ·
-  12 agents`, and names no `of 3 runs`
+- **THEN** the host line reads `host: 12 of 12 cores held, memory not
+  declared · 12 agents`, and names no `of 3 runs`
+
+### Requirement: A room that holds no memory says memory is not declared
+
+Where the runs a host holds hold no memory, since no check of them
+declares memory, the host line of `sluice status` and `sluice overview`
+SHALL read `host: C of A cores held, memory not declared` in place of the
+memory held of the allocation, and SHALL never say the memory is free.
+
+#### Scenario: Checks that declare no memory
+
+- **WHEN** the allocation is twelve cores and 48 GiB, and an agent's
+  checks costing one core, declaring no memory, are running
+- **THEN** the host line reads `host: 1 of 12 cores held, memory not
+  declared · 1 agent`, and gives no `of 48G`
+  (`a_room_that_holds_no_memory_says_it_is_not_declared` in
+  `crates/sluice/tests/cli.rs`)

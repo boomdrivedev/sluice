@@ -248,6 +248,13 @@ waits. It SHALL give no count of runs against `[runs] max`.
 - **THEN** the pane shows `host: 9 of 12 cores and 12G of 48G held · 3
   queue · 1 agent · waiting: 1 agent · an agent's next`
 
+#### Scenario: Memory not declared
+
+- **WHEN** `room` counts two agents' checks holding two of twelve cores
+  and no memory, of an allocation of 48 GiB
+- **THEN** the pane shows `host: 2 of 12 cores held, memory not declared
+  · 2 agents`, and no `0B of 48G`
+
 ### Requirement: The branches keep the overview's order
 
 The band and the pane SHALL list branches in the order of the overview's
@@ -1061,13 +1068,14 @@ its release.
 - **WHEN** the host's `sluice --version` prints `sluice 0.114.0`
 - **THEN** the board says it needs sluice `0.115.0` or later, as before
 
-### Requirement: The pane counts the hosts' room in cores and memory
+### Requirement: The pane shows each host's room alone
 
-The pane's last line SHALL count the hosts serving a remote as `N hosts,
-C of A cores and M of T held`: the sums of the `holds` and the
-`allocation` of each host that has not lapsed and gives them, then `, L
-lapsed` where any has lapsed. Where no such host gives them, it SHALL
-give the count of hosts and of lapsed hosts alone. It SHALL read no
+The pane SHALL give each host serving a remote a line of its own, in the
+overview's order: `host <name> · C of A cores and M of N held` from its
+`holds` and `allocation` in the host line's words, `host <name> ·
+lapsed` for a host that has lapsed, and `host <name>` alone where its
+sign of life gives no allocation. It SHALL sum no host's room with
+another's, since a run fits on one host or waits, and SHALL read no
 host's `room`.
 
 #### Scenario: Two hosts and one lapsed
@@ -1075,10 +1083,24 @@ host's `room`.
 - **WHEN** host A's last sign of life gives an allocation of twelve cores
   and 48 GiB with eight cores and 12 GiB held, and host B, whose
   allocation is sixteen cores and 64 GiB, has lapsed
-- **THEN** the pane's last line ends `2 hosts, 8 of 12 cores and 12G of
-  48G held, 1 lapsed`
+- **THEN** the pane shows `host A · 8 of 12 cores and 12G of 48G held`
+  and `host B · lapsed`
+
+#### Scenario: Two live hosts, never summed
+
+- **WHEN** host A gives eight of twelve cores and 12 GiB of 48 GiB held,
+  and host C four of sixteen cores and 8 GiB of 64 GiB
+- **THEN** the pane shows `host A · 8 of 12 cores and 12G of 48G held`
+  and `host C · 4 of 16 cores and 8G of 64G held`, and no line counts 12
+  of 28 cores
+
+#### Scenario: A host whose runs declare no memory
+
+- **WHEN** host A's runs hold four of its twelve cores and no memory
+- **THEN** the pane shows `host A · 4 of 12 cores held, memory not
+  declared`
 
 #### Scenario: Every host lapsed
 
 - **WHEN** both hosts serving the remote have lapsed
-- **THEN** the pane's last line ends `2 hosts, 2 lapsed`
+- **THEN** the pane shows `host A · lapsed` and `host B · lapsed`
