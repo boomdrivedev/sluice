@@ -23,6 +23,13 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha }}
       - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31
+      # This step installs a build of e181483, a commit of sluice that has
+      # not landed, published as the prerelease sluice-e181483 and given no
+      # version (`a-versions-tag-names-the-commit-that-main-landed`). From
+      # 0.125.2 on, a job's read of a remote's records fetches nothing, so
+      # no job of this pool finds its run of main; e181483 fixes that, and
+      # it lands only through this pool. `sluice init actions --force` at
+      # sluice's next version writes the template's step again.
       - name: Install sluice
         run: |
           case "$(uname -sm)" in
@@ -32,11 +39,9 @@ jobs:
             *) echo "no release of sluice runs on $(uname -sm)" >&2; exit 1 ;;
           esac
           mkdir -p "$RUNNER_TEMP/bin"
-          curl -fsSL "https://github.com/agentplot/sluice/releases/download/v${SLUICE_VERSION}/sluice-${system}.tar.gz" \
+          curl -fsSL "https://github.com/boomdrivedev/sluice/releases/download/sluice-e181483/sluice-${system}.tar.gz" \
             | tar -xz -C "$RUNNER_TEMP/bin"
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
-        env:
-          SLUICE_VERSION: "0.126.0"
       - name: Run the head's checks
         run: sluice job run --head "$HEAD" --branch "$BASE" --system "$SYSTEM" --out "$RUNNER_TEMP/sluice-run" --checkout "$RUNNER_TEMP/sluice-checkout"
         env:

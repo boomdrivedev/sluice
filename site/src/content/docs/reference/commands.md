@@ -1802,6 +1802,12 @@ run them yourself.
   sluice: main's policy names no pool other on GitHub
   ```
 
+A job's machine runs no `sluice host`, and its checkout holds none of
+sluice's refs. So each of these but `release` first fetches every remote
+of its checkout once, and then reads the branch, its records and the
+run its claim holds from what that fetch brought. A remote that refuses
+the fetch fails the command, with exit `3`.
+
 - `sluice job run --claim <claim> --branch <branch> --out <dir>
   --checkout <file>`, in the run job, starts the run its claim holds and
   keeps its report and what proves its keys in `<dir>`, recording

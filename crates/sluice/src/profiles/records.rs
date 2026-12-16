@@ -1472,6 +1472,36 @@ mod tests {
         })
     }
 
+    /// `a-head-and-a-candidate-are-fetchable-by-every-host-that-can-act-on-them@31f5f6683fe2`:
+    /// a pool's machine whose repository names `origin` and holds nothing
+    /// of it, as a CodeBuild sign build's, reads none of `main`'s records,
+    /// and an ask of `main`, whose remote it cannot read with no revision
+    /// of `main`, calls no remote; its ask of every remote brings them in
+    /// one call.
+    #[test]
+    fn a_repository_that_holds_nothing_reads_the_records_once_it_asks_every_remote() {
+        crate::in_kit(|kit, _| {
+            let (world, _a, _other) = asked(&kit, "records-ask-every-remote");
+            let empty = ScratchRepo::new(kit.state(), "records-ask-every-remote-empty");
+            empty.config(&format!(
+                "[remote \"origin\"]\n\turl = {}\n",
+                world.origin.path().display()
+            ));
+            let r = records(&world, &empty);
+            assert!(r.read("main").unwrap().files.is_empty(), "nothing held");
+            let before = world.remotes.made("fetch");
+            sluice_seams::Branch::ask(&r.branches, "main").unwrap();
+            assert_eq!(world.remotes.made("fetch"), before, "no remote to ask");
+            assert!(r.read("main").unwrap().files.is_empty());
+
+            sluice_seams::Branch::ask_every_remote(&r.branches).unwrap();
+            assert_eq!(world.remotes.made("fetch"), before + 1, "one call");
+            let read = r.read("main").unwrap();
+            assert_eq!(read.version, 1);
+            assert_eq!(read.files["branch.json"], b"{}\n");
+        })
+    }
+
     /// An ask origin refuses leaves both branches read as last fetched, each
     /// stale in the remote's words, and the ask a refused read; an ask within the
     /// wait after it gets the refusal, and the next ask after the wait,

@@ -203,6 +203,9 @@ struct Inner {
     /// by host and branch, once a read fetched it: until then, the value
     /// its copy starts at.
     fetched: BTreeMap<(String, String), Option<Rev>>,
+    /// Each host that is a pool's machine whose checkout holds nothing of
+    /// the remote yet ([`World::holds_nothing_yet`]).
+    holding_nothing: BTreeSet<String>,
     /// How many reads and asks fetched a branch kept on a remote, or the
     /// work submitted to it.
     fetches: usize,
@@ -992,6 +995,17 @@ impl World {
         let mut inner = self.0.locked();
         let at = inner.refs.get(branch).cloned();
         inner.remote.insert(branch.into(), at);
+    }
+
+    /// From now, `host` is a pool's machine in the checkout it just made,
+    /// as a GitHub runner's of one revision or a CodeBuild sign build's
+    /// empty repository: it reads none of the records a remote keeps, and,
+    /// holding no revision of a branch to read the branch's remote from,
+    /// no ask of one branch or of its work brings them. Its ask of every
+    /// remote ([`Branch::ask_every_remote`]) brings them, and it reads
+    /// them from then on.
+    pub fn holds_nothing_yet(&self, host: &str) {
+        self.0.locked().holding_nothing.insert(host.into());
     }
 
     /// Whether `branch` is kept on a remote.
@@ -3330,6 +3344,36 @@ impl Branch for FakeBranch {
         self.ask(branch)
     }
 
+    /// The remote asked as a pool's machine asks it, needing no branch to
+    /// route by: one call, counted as a fetch, that brings every branch
+    /// kept on a remote, every candidate and the records kept there, read
+    /// from then on by a host that held nothing of them
+    /// ([`World::holds_nothing_yet`]); a refusal of any such branch's
+    /// reads or records refuses it.
+    fn ask_every_remote(&self) -> Result<()> {
+        let mut inner = self.0 .0.locked();
+        World::fetch(&mut inner);
+        let on: Vec<(String, Option<Rev>)> = inner
+            .remote
+            .keys()
+            .map(|b| (b.clone(), inner.refs.get(b).cloned()))
+            .collect();
+        if let Some(refused) = on.iter().find_map(|(b, _)| World::ask_refused(&inner, b)) {
+            return Err(refused);
+        }
+        let host = inner.host.clone();
+        for (b, at) in on {
+            inner.fetched.insert((host.clone(), b), at);
+        }
+        let candidates: Vec<Rev> = inner.candidates.values().cloned().collect();
+        for rev in candidates {
+            inner.lacking.remove(&rev);
+        }
+        inner.holding_nothing.remove(&host);
+        World::bring_beats(&mut inner);
+        Ok(())
+    }
+
     /// A branch kept on a remote as this host last fetched it, with no
     /// fetch; any other as [`FakeBranch::fetch`] reads it.
     fn held(&self, branch: &str) -> Result<Option<Rev>> {
@@ -5171,6 +5215,11 @@ impl State for FakeState {
             bail!("{said}");
         }
         let key = (World::route(&inner, branch)?, branch.to_string());
+        // A pool's machine that has asked no remote holds none of the
+        // records a remote keeps.
+        if inner.holding_nothing.contains(&inner.host) && !key.0.starts_with("here@") {
+            return Ok(Snapshot::default());
+        }
         if let Some(said) = World::state_refused(&inner, branch) {
             // Answered from what was last read, when there is any.
             if !inner.lines.get(&key).is_some_and(|l| l.version > 0) {

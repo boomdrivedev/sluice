@@ -763,8 +763,12 @@ On a branch whose state is on its remote, a landing reads each passed
 test again from the signed results. A test whose pass no signed result
 the gate counts bears out is failed with no `hash`, and its
 `unsigned_pass` gives why, naming the branch's policy and the signers it
-trusts. sluice doesn't test that combination again for it. A record
-written by an older sluice has no `unsigned_pass`:
+trusts. sluice doesn't test that combination again for it. A run runs
+no test of a combination that changes nothing the gate's tests read
+from the branch's revision, so there is no signed result to read. That
+combination lands with nothing run where the landing asks again what it
+changes, and no test reads it. A record written by an older sluice has
+no `unsigned_pass`:
 
 ```json
 "failed": [
