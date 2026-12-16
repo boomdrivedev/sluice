@@ -35,7 +35,7 @@ sidebar:
 | `sluice forge check [<branch>]` | Whether sluice's own identity on GitHub is set up so only sluice may move the branch there, and, for a pool on GitHub Actions, whether it is set up as `sluice init actions` sets it up. `--json` for scripts. |
 | `sluice init actions` | Set up a pool on GitHub Actions in this working copy: write its two workflows and append its signer and pool to the policy where it names none ([below](#sluice-init-actions)). `--force` writes a workflow that differs. |
 | `sluice init codebuild` | Write the CloudFormation template of a pool on a CodeBuild fleet and say how to deploy it; `--stack <name>` reads the deployed stack's key and appends its signer and pool to the policy ([below](#sluice-init-codebuild)). |
-| `sluice job run`, `release`, `sign`, `record` | A pool's job, as the workflow `sluice init actions` writes or the builds of `sluice init codebuild`'s stack run it; you don't run them yourself ([below](#sluice-job)). |
+| `sluice job setup`, `run`, `release`, `sign`, `record` | A pool's job, as the workflow `sluice init actions` writes or the builds of `sluice init codebuild`'s stack run it; you don't run them yourself ([below](#sluice-job)). |
 | `sluice pool check <branch>` | Read each CodeBuild pool the branch's policy names back from AWS: its projects, fleets, buildspecs, timeout and key, and whether the branch tests side by side at the fleet's size ([below](#sluice-pool-check)). |
 
 ## Forecasting a conflict
@@ -1673,6 +1673,26 @@ note    a branch on a fleet tests side by side: batch = false, with parallel = 1
 The workflow `sluice init actions` writes, and the builds of the stack
 `sluice init codebuild` writes, run these; you don't run them yourself.
 
+- `sluice job setup --branch <branch> --claim <claim>`, before the
+  checks, prints the setup that the claim's pool names, one name to a
+  line in the order of their install, read from the branch's policy at
+  its current revision. With no `--claim`, as for a pull request's head,
+  it prints the branch's one pool on GitHub's. `--json` prints one
+  document, `{"pool":"github","setup":["proto"]}`. A pool that names no
+  setup prints no line, or `"setup":[]`, and exits `0`. It reads no state
+  and no combination, and writes nothing. Where the policy names no such
+  pool on GitHub, it prints nothing on its standard output, says why and
+  exits `1`. sluice's action runs it to learn which
+  [setup](/sluice/reference/configuration/#setup-the-tools-on-a-pools-machine)
+  to install, and reads no policy itself.
+
+  ```console
+  $ sluice job setup --claim pool/github/3 --branch main --json
+  {"pool":"github","setup":["proto"]}
+  $ sluice job setup --claim pool/other/3 --branch main
+  sluice: main's policy names no pool other on GitHub
+  ```
+
 - `sluice job run --claim <claim> --branch <branch> --out <dir>
   --checkout <file>`, in the run job, starts the run its claim holds and
   keeps its report and what proves its keys in `<dir>`, recording
@@ -1685,7 +1705,12 @@ The workflow `sluice init actions` writes, and the builds of the stack
   Ctrl-C or by the pool's SIGTERM, it releases the checkout at once,
   writes no file, and says a release that failed in its output and in
   `<dir>`'s `why`. It exits `0` once the report is kept, and `3` with why where
-  the run reported nothing.
+  the run reported nothing. On a pool on GitHub, the run enters the
+  pool's setup in place of `[tests] toolchain`: `devenv` by
+  `devenv print-dev-env`, and `proto` and `nix` by no command, with the
+  job's `PATH` and `PROTO_HOME` kept. A pool that names no setup runs
+  its checks in the job's own environment, with no toolchain step. A
+  CodeBuild pool's run, and every host's, keep `[tests] toolchain`.
 - `sluice job release --checkout <file> --out <dir>`, after the job's
   own steps, whatever they came to, releases the checkout `<file>`
   names, by the release the policy names, its ports and scratch freed,
