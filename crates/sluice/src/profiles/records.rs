@@ -1338,6 +1338,7 @@ mod tests {
             took_ms: None,
             attempts: None,
             tests: None,
+            figures: Default::default(),
         }
     }
 

@@ -22,14 +22,15 @@ use sluice_core::records::{HomeDoc, HomeState, HERE, HOME_FILE};
 use sluice_core::{Clock, Seams, Sluice};
 use sluice_seams::NumberedEvent;
 use sluice_seams::{
-    Adopted, Approval, Approvals, AtBound, BaseCheck, Branch, Carried, Changes, CheckedOut,
-    Checkout, ContestingCommit, Cost, DeclaredCost, Deliveries, Delivery, Driver, Enforced, Equip,
-    EquipStep, Equipped, Formed, GoneRelease, Guard, HostCopy, HostRun, KeptOutTask, LandingCommit,
-    LastResult, Merges, Moved, Network, NotRun, Notification, Outcome, Part, Place, PreviewPlace,
-    Progress, Proof, ReadRefused, Reading, Reads, ReleaseFailure, ReleasePolicy, Released,
-    ResultAsk, Rev, RunHandle, RunKind, RunLogs, RunReport, RunRequest, Running, Session,
-    SessionPlace, Settings, Snapshot, Source, StartFailed, State, Stopped, StoreEvent, Submitter,
-    TaskLog, TaskProgress, TaskResult, TaskState, Tests, Unanswered, Written, RUN_LOG,
+    Adopted, Approval, Approvals, AtBound, BaseCheck, Branch, Carried, Changes, CheckFigures,
+    CheckedOut, Checkout, ContestingCommit, Cost, DeclaredCost, Deliveries, Delivery, Driver,
+    Enforced, Equip, EquipStep, Equipped, Formed, GoneRelease, Guard, HostCopy, HostRun,
+    KeptOutTask, LandingCommit, LastResult, Merges, Moved, Network, NotRun, Notification, Outcome,
+    Part, Place, PreviewPlace, Progress, Proof, ReadRefused, Reading, Reads, ReleaseFailure,
+    ReleasePolicy, Released, ResultAsk, Rev, RunHandle, RunKind, RunLogs, RunReport, RunRequest,
+    Running, Session, SessionPlace, Settings, Snapshot, Source, StartFailed, State, Stopped,
+    StoreEvent, Submitter, TaskLog, TaskProgress, TaskResult, TaskState, Tests, Unanswered,
+    Written, RUN_LOG,
 };
 
 /// A lock of the fakes' shared state, which a thread's panic does not
@@ -288,6 +289,8 @@ struct Inner {
     /// fetched it, its branch and its id, in order.
     candidate_fetches: Vec<(String, String, String)>,
     took: BTreeMap<String, (u64, u32)>,
+    /// What each task's processes measure each time it runs.
+    measured: BTreeMap<String, CheckFigures>,
     /// Tasks the runner answers from an earlier run, whatever the request asks.
     replays: BTreeSet<String>,
     /// Checks a run leaves not run, with why.
@@ -1214,6 +1217,12 @@ impl World {
     /// took the sum against an estimate of twice it.
     pub fn takes(&self, task: &str, ms: u64, attempts: u32) {
         self.0.locked().took.insert(task.into(), (ms, attempts));
+    }
+
+    /// Each run of `task` measures `figures`: its CPU time and peak memory,
+    /// or why it has none, as a run's supervisor reads its processes.
+    pub fn measures(&self, task: &str, figures: CheckFigures) {
+        self.0.locked().measured.insert(task.into(), figures);
     }
 
     /// The runner answers `task` from an earlier run, a pass, whatever the
@@ -2266,7 +2275,7 @@ impl World {
             source: Source::Ran {
                 host: inner.host.clone(),
             },
-            figures: Default::default(),
+            figures: inner.measured.get(&t.name).cloned().unwrap_or_default(),
         }
     }
 

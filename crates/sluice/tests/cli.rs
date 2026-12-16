@@ -4859,6 +4859,58 @@ fn exec_reads_only_the_worktrees_own_changes() {
     assert_eq!(f.world.observed().len(), ran, "no check ran: {out}");
 }
 
+/// check-costs' "A build's figures" and "A replay": `sluice status <n>
+/// --json` gives a check that ran the CPU time and peak memory its
+/// processes measured, in bytes, beside its time, and a check answered from
+/// an earlier pass neither.
+#[test]
+fn status_gives_each_checks_cpu_time_and_peak_memory() {
+    let f = setup();
+    f.world.takes("plugin:test", 60_000, 1);
+    f.world.measures(
+        "plugin:test",
+        sluice_seams::CheckFigures {
+            cpu_ms: Some(240_000),
+            peak_memory: Some(3 << 30),
+            unmeasured: None,
+        },
+    );
+    work(
+        &f,
+        "unit/a",
+        "agent-a",
+        &[("plugin/lib/plan.py", Some("a"))],
+    );
+    let (code, out) = sluice(&f, &["submit", BRANCH, "--worktree", "unit/a"]);
+    assert_eq!(code, LANDED, "{out}");
+    let row = |id: &str, task: &str| {
+        let (_, out) = sluice(&f, &["status", id, "--json"]);
+        let doc = json(&out);
+        doc["checks"]
+            .as_array()
+            .and_then(|rows| rows.iter().find(|r| r["task"] == task))
+            .unwrap_or_else(|| panic!("{task}'s row: {doc}"))
+            .clone()
+    };
+    let built = row("1", "plugin:test");
+    assert_eq!(built["cpu_ms"], 240_000, "{built}");
+    assert_eq!(built["peak_memory"], 3_u64 << 30, "{built}");
+    assert_eq!(built["took_ms"], 60_000, "{built}");
+    assert!(built.get("unmeasured").is_none(), "{built}");
+
+    // #3 takes plugin:test's files back to what #1 passed: its pass is
+    // replayed.
+    for (worktree, agent, plan) in [("unit/b", "agent-b", "b"), ("unit/c", "agent-c", "a")] {
+        work(&f, worktree, agent, &[("plugin/lib/plan.py", Some(plan))]);
+        let (code, out) = sluice(&f, &["submit", BRANCH, "--worktree", worktree]);
+        assert_eq!(code, LANDED, "{out}");
+    }
+    let replayed = row("3", "plugin:test");
+    assert_eq!(replayed["replayed"], true, "{replayed}");
+    assert!(replayed.get("cpu_ms").is_none(), "{replayed}");
+    assert!(replayed.get("peak_memory").is_none(), "{replayed}");
+}
+
 /// `a-replay-counts-only-through-a-trusted-pass-for-its-key`: a clean
 /// worktree's second run on the files its first passed replays its checks
 /// and records nothing more; a change runs the check it affects and

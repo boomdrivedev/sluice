@@ -7096,6 +7096,7 @@ mod tests {
             took_ms: None,
             attempts: None,
             tests: None,
+            figures: Default::default(),
         };
         let results = vec![
             line("a:test", Outcome::Pass, "box"),
@@ -7249,6 +7250,7 @@ mod tests {
             took_ms: None,
             attempts: None,
             tests: None,
+            figures: Default::default(),
         };
         // The run's replay, signed on the host's system.
         let replay = line(ResultKind::Replayed, "combination", home);

@@ -2153,6 +2153,13 @@ pub struct ResultLine {
     /// recorded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tests: Option<RecordedTests>,
+    /// What its processes measured as it ran, its CPU time and its peak
+    /// memory, or why they were not: shown, never read for a verdict
+    /// (`a-runners-own-figures-are-shown-and-never-read@15463dbdf7a0`).
+    /// None for a replay, and for every line written before figures were
+    /// recorded.
+    #[serde(flatten)]
+    pub figures: sluice_seams::CheckFigures,
 }
 
 /// What a result records of its task's test report: the tests that failed
@@ -2242,6 +2249,11 @@ impl ResultLine {
             took_ms: task.took_ms,
             attempts: task.attempts,
             tests,
+            // A replay measured nothing.
+            figures: match kind {
+                ResultKind::Ran => task.figures.clone(),
+                ResultKind::Replayed => Default::default(),
+            },
         }
     }
 

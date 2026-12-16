@@ -2204,6 +2204,10 @@ pub struct Row {
     /// result failed. Empty for any other row.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub quarantined: Vec<String>,
+    /// What its processes measured as it ran, or why they were not; none
+    /// for a replay, and for a check with no result.
+    #[serde(flatten)]
+    pub figures: CheckFigures,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]

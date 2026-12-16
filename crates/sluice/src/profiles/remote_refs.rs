@@ -824,6 +824,7 @@ fn verify(signer: &str, key: &SignerKey, bytes: &[u8]) -> Result<Vec<ResultLine>
             took_ms: r.took_ms,
             attempts: r.attempts,
             tests: r.tests.clone(),
+            figures: Default::default(),
         })
         .collect())
 }
@@ -1583,6 +1584,7 @@ mod tests {
             took_ms: None,
             attempts: None,
             tests: None,
+            figures: Default::default(),
         }
     }
 
