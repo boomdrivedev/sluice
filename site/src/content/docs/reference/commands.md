@@ -516,7 +516,9 @@ runner, or the command it runs, and when it started. When agents' checks
 hold room, the host has none left for a run of the even share, and a
 branch has a submission queued with fewer combinations under test than
 its window, the branch's counts line says how many agents' checks hold
-room: `testing 2 at once (up to 3) · 1 slot to an agent's checks`.
+its queue back: `testing 2 at once (up to 3) · held back by 1 agent's
+checks`. `sluice overview --json` gives that branch `held_by_checks`,
+the same number.
 
 What a run starts and hands to another process, a container above all,
 stays up between runs, so the next run finds it. `sluice release` ends
@@ -993,6 +995,7 @@ line or a script. Fields are only ever added to it.
 | `branches[].recent_failed` | the checks each blamed submission the recent lines name failed, in its record's order, for one still in the live records: `{"13": ["cli:test", "core:test"]}`. It's `{}` when the recent lines name no blame |
 | `branches[].home` | where the branch's queue lives, as `sluice status <branch> --json` gives it: `at`, `here` or the remote's name, and while a move is written `moving`, with `to`, `since` and `waiting`, the combinations under test it waits for. Left out for a branch with no home yet |
 | `branches[].gone` | `true` where the branch is gone from this host: its state stays, and the host holds no revision of it, as after [`sluice branch delete`](#sluice-branch). `sluice status <branch>` answers it all the same. Left out otherwise |
+| `branches[].held_by_checks` | while agents' checks hold the branch's queue back, the number of them its counts line names: the host has no room for a run of the even share, an agent's check holds some, and the branch has a submission queued with fewer combinations under test than its window. Left out otherwise, so a reader says a queue is held back exactly when the counts line does |
 | `branches[].held` | while the branch is held ([`sluice branch`](#sluice-branch)): `read`, the revision it is read at, `lacks`, the landing that revision lacks, and `since`; left out otherwise |
 | `branches[].held_checkouts[]` | the branch's checkouts whose release failed, as `sluice status <branch> --json` lists them: `place`, `failed`, `tries`, `at`, `stopped` (tried no more: held) and, on a branch whose state is on its remote, the `host` that made it. Read from the branch's state, so every host's overview lists them. It's `[]` when there are none |
 | `branches[].refused_writes[]` | the writes sluice's protection refused on the branch in the last day, one for each command and host, the last refused first, as `sluice status <branch> --json` lists them. Each has `host`, `ref`, `command`, `times`, `first` and `last`, and the last refused write's `from` and `to` (`null` for a deletion). `command` is the command as git ran it, each full revision in it as `<revision>`, and `times` how many of its writes were refused. Read from the branch's state, so every host's overview lists them. It's `[]` when there are none. A tool that watches the host reads them here, or from `sluice status <branch> --json`, and never from `log.jsonl` or `branch.json`: the log says each command once, and the state's form is sluice's own |

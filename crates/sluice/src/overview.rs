@@ -43,6 +43,9 @@ fn document_held(
 ) -> Result<(Vec<BranchView>, serde_json::Value)> {
     let branches = s.overview(host.default_branch()?.as_ref())?;
     let mut views = serde_json::to_value(&branches)?;
+    // Each branch the document lists, in its order, for what the room
+    // answers of it.
+    let mut listed = branches.clone();
     // Each branch with pull requests the host follows and another host
     // takes in carries them, as `sluice status` gives them; one this host
     // has no records of is listed with its empty queue, as status shows it,
@@ -57,6 +60,7 @@ fn document_held(
                     .branch_view_of(&branch)
                     .unwrap_or_else(|e| BranchView::unread(&branch, &e));
                 views.push(serde_json::to_value(&view)?);
+                listed.push(view);
                 views.len() - 1
             }
         };
@@ -82,6 +86,16 @@ fn document_held(
     let previews: Vec<serde_json::Value> = s.previews()?.iter().map(preview_json).collect();
     let hosts = s.hosts()?;
     let (room, process) = room_and_process(s, host, clock)?;
+    // Each branch whose queue agents' checks hold back, as the same room
+    // the document gives answers for it, so a reader says it exactly when
+    // the counts line does.
+    let counted: Option<Room> = serde_json::from_value(room.clone()).ok();
+    let views_mut = views.as_array_mut().expect("the branches are a list");
+    for (view, b) in views_mut.iter_mut().zip(&listed) {
+        if let Some(n) = held_by_checks(counted.as_ref(), b) {
+            view["held_by_checks"] = n.into();
+        }
+    }
     let doc = serde_json::json!({
         "schema": OVERVIEW_SCHEMA,
         "host": host.name(),
@@ -742,25 +756,37 @@ pub(crate) fn command_line(command: &str) -> String {
     shown
 }
 
-/// The clause a branch's counts line ends with when agents' checks hold
-/// its queue back; empty otherwise.
-pub fn held_back(room: Option<&Room>, b: &BranchView) -> String {
+/// How many agents' checks hold a branch's queue back, as
+/// [`Room::held_by_checks`] answers for it; `None` when they hold nothing
+/// back.
+pub fn held_by_checks(room: Option<&Room>, b: &BranchView) -> Option<usize> {
     let queued = b
         .submissions
         .iter()
         .filter(|s| s.state == State::Queued)
         .count();
     let testing = b.candidates.iter().filter(|c| c.state.under_test()).count();
-    held_clause(room, queued, testing, b.window)
+    room.and_then(|r| r.held_by_checks(queued, testing, b.window))
+}
+
+/// The clause a branch's counts line ends with when agents' checks hold
+/// its queue back; empty otherwise.
+pub fn held_back(room: Option<&Room>, b: &BranchView) -> String {
+    checks_clause(held_by_checks(room, b))
 }
 
 /// The clause for `queued` submissions, `testing` candidates and a
 /// `window`, as [`Room::held_by_checks`] decides it.
 pub fn held_clause(room: Option<&Room>, queued: usize, testing: usize, window: usize) -> String {
-    match room.and_then(|r| r.held_by_checks(queued, testing, window)) {
+    checks_clause(room.and_then(|r| r.held_by_checks(queued, testing, window)))
+}
+
+/// The clause for `held` agents' checks holding a queue back.
+fn checks_clause(held: Option<usize>) -> String {
+    match held {
         None => String::new(),
-        Some(1) => " · 1 slot to an agent's checks".into(),
-        Some(n) => format!(" · {n} slots to agents' checks"),
+        Some(1) => " · held back by 1 agent's checks".into(),
+        Some(n) => format!(" · held back by {n} agents' checks"),
     }
 }
 

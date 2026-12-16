@@ -4479,7 +4479,7 @@ fn the_counts_say_when_agents_checks_hold_the_queue_back() {
         sluice(&f, &["submit", BRANCH, "--worktree", w, "--no-wait"]);
     }
     sluice(&f, &["run", "--rounds", "2"]);
-    let clause = "testing 1 at once (up to 4) · 1 slot to an agent's checks";
+    let clause = "testing 1 at once (up to 4) · held back by 1 agent's checks";
 
     let (_, text) = sluice(&f, &["overview"]);
     assert!(text.lines().next().unwrap().ends_with(clause), "{text}");
@@ -4500,6 +4500,80 @@ fn the_counts_say_when_agents_checks_hold_the_queue_back() {
         let (_, text) = sluice(&f, args);
         assert!(!text.contains("checks"), "{text}");
     }
+}
+
+/// exec-checks' "The overview names each branch that checks hold back":
+/// with the host full, an agent's check holding a run and a submission of
+/// `main` queued with room in its window, `main`'s entry of `branches[]`
+/// gives `held_by_checks: 1` ("A branch held back"); with room for a run
+/// of the even share beside the agent's check, no entry gives it ("A
+/// branch with room").
+#[test]
+fn the_overview_names_each_branch_checks_hold_back() {
+    let held_by_checks = |doc: &serde_json::Value| -> Vec<(String, serde_json::Value)> {
+        doc["branches"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|b| b.get("held_by_checks").is_some())
+            .map(|b| {
+                (
+                    b["branch"].as_str().unwrap().to_string(),
+                    b["held_by_checks"].clone(),
+                )
+            })
+            .collect()
+    };
+
+    // A branch held back.
+    let f = setup();
+    f.world.host_limit(2);
+    f.world.session_run("/w/agent", true);
+    work(
+        &f,
+        "unit/touches",
+        "crw-1-unit-1",
+        &[("plugin/lib/plan.py", Some("touched"))],
+    );
+    work(
+        &f,
+        "unit/cards",
+        "crw-1-unit-2",
+        &[("tests/t_cards.py", Some("cards 2"))],
+    );
+    f.world.hold_runs(true);
+    for w in ["unit/touches", "unit/cards"] {
+        sluice(&f, &["submit", BRANCH, "--worktree", w, "--no-wait"]);
+    }
+    sluice(&f, &["run", "--rounds", "2"]);
+    let (code, out) = sluice(&f, &["overview", "--json"]);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(
+        held_by_checks(&json(&out)),
+        vec![(BRANCH.to_string(), serde_json::json!(1))],
+        "{out}"
+    );
+
+    // A branch with room: the agent's check holds one run of three, and
+    // the submission queued has room in its window.
+    let f = setup();
+    f.world.host_limit(3);
+    f.world.session_run("/w/agent", true);
+    work(
+        &f,
+        "unit/touches",
+        "crw-1-unit-1",
+        &[("plugin/lib/plan.py", Some("touched"))],
+    );
+    sluice(
+        &f,
+        &["submit", BRANCH, "--worktree", "unit/touches", "--no-wait"],
+    );
+    let (code, out) = sluice(&f, &["overview", "--json"]);
+    assert_eq!(code, 0, "{out}");
+    let doc = json(&out);
+    assert_eq!(doc["room"]["sessions"], 1, "{out}");
+    assert!(held_by_checks(&doc).is_empty(), "{out}");
 }
 
 /// The overview's document, as a fake host with `reserved` reads it.
