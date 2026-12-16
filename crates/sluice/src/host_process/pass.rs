@@ -537,7 +537,15 @@ mod tests {
         let s = Sluice::new(f.seams(), &f.clock);
         let plan = s.preview_plan("main", &rev).unwrap().unwrap();
         let (place, made) = s.make_preview(&plan, None, None).unwrap().unwrap();
-        let part = f.tests.hold(RunKind::Session, "main").unwrap().unwrap();
+        let part = f
+            .tests
+            .hold(
+                RunKind::Session,
+                "main",
+                &sluice_seams::DeclaredCost::EVEN_SHARE,
+            )
+            .unwrap()
+            .unwrap();
         s.start_preview(&plan, place, part).unwrap();
         f.world.complete_all();
 
@@ -740,7 +748,11 @@ mod tests {
                     let part = self
                         .f
                         .tests
-                        .hold(RunKind::Session, "main")
+                        .hold(
+                            RunKind::Session,
+                            "main",
+                            &sluice_seams::DeclaredCost::EVEN_SHARE,
+                        )
                         .unwrap()
                         .unwrap();
                     s.start_preview(&plan, place, part).unwrap();
@@ -937,7 +949,15 @@ mod tests {
                     .unwrap()
                     .unwrap();
                 let (place, made) = s.make_preview(&plan, None, None).unwrap().unwrap();
-                let part = a.f.tests.hold(RunKind::Session, "main").unwrap().unwrap();
+                let part =
+                    a.f.tests
+                        .hold(
+                            RunKind::Session,
+                            "main",
+                            &sluice_seams::DeclaredCost::EVEN_SHARE,
+                        )
+                        .unwrap()
+                        .unwrap();
                 s.start_preview(&plan, place, part).unwrap();
                 let row = PreviewAsk {
                     preview: made.id.clone().unwrap(),

@@ -446,9 +446,14 @@ fn asked_preview(f: &Fakes, rev: &sluice_seams::Rev, lease: &str) -> String {
         .make_preview(&plan, Some("d1"), Some(&asked))
         .unwrap()
         .unwrap();
-    let part = sluice_seams::Tests::hold(&f.tests, sluice_seams::RunKind::Session, BRANCH)
-        .unwrap()
-        .unwrap();
+    let part = sluice_seams::Tests::hold(
+        &f.tests,
+        sluice_seams::RunKind::Session,
+        BRANCH,
+        &sluice_seams::DeclaredCost::EVEN_SHARE,
+    )
+    .unwrap()
+    .unwrap();
     s.start_preview(&plan, place, part).unwrap();
     made.name
 }

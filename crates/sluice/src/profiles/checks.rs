@@ -2488,13 +2488,13 @@ impl Tests for Checks {
         }))
     }
 
-    fn hold(&self, kind: RunKind, branch: &str) -> Result<Option<Part>> {
-        self.room()?.hold(
-            kind,
-            &self.common,
-            branch,
-            &sluice_seams::DeclaredCost::EVEN_SHARE,
-        )
+    fn hold(
+        &self,
+        kind: RunKind,
+        branch: &str,
+        cost: &sluice_seams::DeclaredCost,
+    ) -> Result<Option<Part>> {
+        self.room()?.hold(kind, &self.common, branch, cost)
     }
 
     fn bound(&self) -> Result<usize> {
@@ -4580,7 +4580,11 @@ mod tests {
     /// `request` started by `checks` on a part of its room.
     fn started(checks: &Checks, request: &RunRequest) -> RunHandle {
         let part = checks
-            .hold(RunKind::Queue, "main")
+            .hold(
+                RunKind::Queue,
+                "main",
+                &sluice_seams::DeclaredCost::EVEN_SHARE,
+            )
             .unwrap()
             .expect("a part of the room");
         checks.start(request, part).unwrap()
@@ -4953,7 +4957,11 @@ mod tests {
             });
             let failed_at = |request: &RunRequest| {
                 let part = checks
-                    .hold(RunKind::Queue, "main")
+                    .hold(
+                        RunKind::Queue,
+                        "main",
+                        &sluice_seams::DeclaredCost::EVEN_SHARE,
+                    )
                     .unwrap()
                     .expect("a part of the room");
                 let e = checks.start(request, part).unwrap_err();
@@ -5001,7 +5009,11 @@ mod tests {
             ));
             let request = held_run(moon_run(&host, "p1"), Network::Localhost);
             let part = checks
-                .hold(RunKind::Queue, "main")
+                .hold(
+                    RunKind::Queue,
+                    "main",
+                    &sluice_seams::DeclaredCost::EVEN_SHARE,
+                )
                 .unwrap()
                 .expect("a part of the room");
             let e = checks.start(&request, part).unwrap_err();
@@ -5620,7 +5632,8 @@ mod tests {
                 programs.clone(),
             );
             for kind in [RunKind::Queue, RunKind::Session] {
-                let e = format!("{:#}", checks.hold(kind, "main").unwrap_err());
+                let even = sluice_seams::DeclaredCost::EVEN_SHARE;
+                let e = format!("{:#}", checks.hold(kind, "main", &even).unwrap_err());
                 assert_eq!(
                     e, "a run's part of the host's bound is held only in sluice's host process",
                     "{kind:?}"

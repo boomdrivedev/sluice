@@ -1100,10 +1100,24 @@ fn a_pools_launch_holds_no_part() {
         1,
         "only the other repository's run counts"
     );
-    assert!(tests.hold(RunKind::Queue, BRANCH).unwrap().is_none());
+    assert!(tests
+        .hold(
+            RunKind::Queue,
+            BRANCH,
+            &sluice_seams::DeclaredCost::EVEN_SHARE
+        )
+        .unwrap()
+        .is_none());
     // The other repository's run ends: its next takes the host's run.
     h.w().other_runs(0);
-    assert!(tests.hold(RunKind::Queue, BRANCH).unwrap().is_some());
+    assert!(tests
+        .hold(
+            RunKind::Queue,
+            BRANCH,
+            &sluice_seams::DeclaredCost::EVEN_SHARE
+        )
+        .unwrap()
+        .is_some());
 }
 
 /// Each claim in the branch's log, with the forge's words when its

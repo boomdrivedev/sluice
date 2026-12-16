@@ -952,7 +952,8 @@ impl Shared {
     /// The seam's part for the room's part `id`, which gives it back when
     /// dropped unstarted.
     pub fn part(&self, kind: RunKind, id: u64) -> Part {
-        Part::new(kind, self.holding(id))
+        let holding = self.holding(id);
+        Part::new(kind, holding.cost(), holding)
     }
 }
 

@@ -36,7 +36,11 @@ impl Scratch {
 /// A run of `request` started on a part held for `main`'s queue.
 fn start(tests: &dyn Tests, request: &RunRequest) -> anyhow::Result<sluice_seams::RunHandle> {
     let part = tests
-        .hold(sluice_seams::RunKind::Queue, "main")?
+        .hold(
+            sluice_seams::RunKind::Queue,
+            "main",
+            &sluice_seams::DeclaredCost::EVEN_SHARE,
+        )?
         .ok_or(sluice_seams::AtBound)?;
     tests.start(request, part)
 }

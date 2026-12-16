@@ -280,6 +280,47 @@ fn another_repositorys_run_leaves_less_of_the_hosts_bound() {
     assert_eq!(h.w().live_runs(), 1);
 }
 
+/// satisfies: `a-hosts-room-is-the-gates-allocation-less-the-costs-it-holds@ac139e14d944`,
+/// `each-run-gets-the-cores-of-its-cost@8dc90c05b3bb`: a round holds each
+/// run's part at the cost its checks declare in the policy at the
+/// branch's revision, so on an allocation of twelve cores a run of a gate
+/// costing eight holds eight cores and 12 GiB, and no second such run
+/// starts beside it, though the window and a count of runs would allow
+/// three.
+#[test]
+fn a_run_holds_the_cost_of_its_checks() {
+    let costed = format!(
+        "{}\n[costs]\n\"#gate\" = {{ cores = 8, memory = \"12G\" }}\n",
+        sluice_conformance::policy(false, "fail", 4)
+    );
+    let h = Harness::new(&costed);
+    h.w().host_allocation(12, 48 << 30, 3);
+    h.w().hold_runs(true);
+    for n in 1..=3 {
+        h.work(
+            &format!("unit/{n}"),
+            "agent",
+            &[(&format!("a/{n}"), Some("ok"))],
+        );
+        h.submit(&format!("unit/{n}"));
+    }
+    h.step();
+    let release = sluice_seams::Cost {
+        cores: 8,
+        memory: 12 << 30,
+    };
+    assert_eq!(h.w().started_costs(), [release]);
+    assert_eq!(h.w().live_runs(), 1);
+    // Each run that ends frees its cost, and the next takes it, one at a
+    // time, until each submission lands.
+    h.w().hold_runs(false);
+    h.w().complete_all();
+    h.settle();
+    let started = h.w().started_costs();
+    assert!(started.len() >= 3, "{started:?}");
+    assert!(started.iter().all(|c| *c == release), "{started:?}");
+}
+
 /// The run states of `main`'s candidates' runs, with whether each has a
 /// place and a claim.
 fn run_states(h: &Harness) -> Vec<(sluice_core::records::RunState, bool, bool)> {

@@ -1182,18 +1182,22 @@ pub trait Tests {
     /// copy, the runner's plan or the executor, is a [`StartFailed`].
     fn start(&self, request: &RunRequest, part: Part) -> Result<RunHandle>;
 
-    /// A run's room in the host's bound, counted and held in one step
+    /// A run's room in the host's allocation, counted and held in one step
     /// against every repository's runs, before the decision to start the
-    /// run is written: a combination's where a run of the bound is free,
-    /// owed to no waiting session and to no repository with fewer runs
-    /// under test; a session's or a preview's where a run of the bound less
-    /// the part kept for combinations is free and owed to no one. `None`
-    /// where there is none: the run's wait is recorded for the host, and
-    /// nothing is held. The part is held until [`Tests::start`] takes it,
-    /// or is dropped, which gives it back at once. The profile names its
-    /// own repository to the host's room, so the core names none; the round
-    /// names the branch the run is for, which the room holds it for.
-    fn hold(&self, kind: RunKind, branch: &str) -> Result<Option<Part>>;
+    /// run is written: `cost`, what the run's checks declare, resolved on
+    /// the host's allocation and even share, held where it fits what the
+    /// host's runs leave: a combination's where it is owed to no waiting
+    /// session and to no repository with fewer runs under test; a
+    /// session's or a preview's where it fits less the cores kept for
+    /// combinations and is owed to no one. `None` where it does not: the
+    /// run's wait and its cost are recorded for the host, and nothing is
+    /// held. The part answers the cost it held ([`Part::cost`]), and is
+    /// held until [`Tests::start`] takes it, or is dropped, which gives it
+    /// back at once. The profile names its own repository to the host's
+    /// room, so the core names none; the round names the branch the run is
+    /// for, which the room holds it for
+    /// (`a-hosts-room-is-the-gates-allocation-less-the-costs-it-holds@ac139e14d944`).
+    fn hold(&self, kind: RunKind, branch: &str, cost: &DeclaredCost) -> Result<Option<Part>>;
 
     /// A started run's progress; once finished, every check's key,
     /// outcome, executor and whether it was replayed.
@@ -1573,20 +1577,28 @@ pub enum RunKind {
 /// it drops.
 pub struct Part {
     kind: RunKind,
+    cost: Cost,
     held: Box<dyn std::any::Any + Send>,
 }
 
 impl Part {
-    /// A part of `kind`, holding `held`, whose drop gives the room back.
-    pub fn new(kind: RunKind, held: impl std::any::Any + Send) -> Part {
+    /// A part of `kind` holding `cost` of the host's allocation, holding
+    /// `held`, whose drop gives the room back.
+    pub fn new(kind: RunKind, cost: Cost, held: impl std::any::Any + Send) -> Part {
         Part {
             kind,
+            cost,
             held: Box::new(held),
         }
     }
 
     pub fn kind(&self) -> RunKind {
         self.kind
+    }
+
+    /// The cores and memory the part holds: what its run is given.
+    pub fn cost(&self) -> Cost {
+        self.cost
     }
 
     /// What the part holds, as the profile that held it made it; the part
@@ -1596,6 +1608,7 @@ impl Part {
             Ok(held) => Ok(*held),
             Err(held) => Err(Part {
                 kind: self.kind,
+                cost: self.cost,
                 held,
             }),
         }
@@ -1604,7 +1617,10 @@ impl Part {
 
 impl fmt::Debug for Part {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Part").field("kind", &self.kind).finish()
+        f.debug_struct("Part")
+            .field("kind", &self.kind)
+            .field("cost", &self.cost)
+            .finish()
     }
 }
 

@@ -2660,7 +2660,12 @@ mod tests {
             unreachable!("a submit runs nothing")
         }
 
-        fn hold(&self, _: sluice_seams::RunKind, _: &str) -> Result<Option<sluice_seams::Part>> {
+        fn hold(
+            &self,
+            _: sluice_seams::RunKind,
+            _: &str,
+            _: &sluice_seams::DeclaredCost,
+        ) -> Result<Option<sluice_seams::Part>> {
             unreachable!("a submit runs nothing")
         }
 

@@ -76,39 +76,33 @@ impl Roomed<'_> {
         let Ok(holding) = self.room.part(kind, id).take::<Holding>() else {
             panic!("the room's part holds its holding");
         };
-        Part::new(kind, FakePart { id, holding })
+        Part::new(kind, holding.cost(), FakePart { id, holding })
     }
 }
 
 impl Tests for Roomed<'_> {
     fn start(&self, request: &RunRequest, part: Part) -> Result<RunHandle> {
-        let kind = part.kind();
+        let (kind, cost) = (part.kind(), part.cost());
         let Ok(held) = part.take::<FakePart>() else {
             return Err(AtBound.into());
         };
         // The seam counts the run from its start, and the room no longer:
         // the part is the room's until then, and given back where the start
         // fails.
-        let run = self.inner.start(request, Part::new(kind, ()))?;
+        let run = self.inner.start(request, Part::new(kind, cost, ()))?;
         held.holding.started();
         self.room.lock().ended(held.id);
         Ok(run)
     }
 
-    fn hold(&self, kind: RunKind, branch: &str) -> Result<Option<Part>> {
+    fn hold(&self, kind: RunKind, branch: &str, cost: &DeclaredCost) -> Result<Option<Part>> {
         let asked = match kind {
-            RunKind::Queue => self.ask(
-                &Asker::Queue(self.repository.clone()),
-                Some(branch),
-                &DeclaredCost::EVEN_SHARE,
-            )?,
+            RunKind::Queue => {
+                self.ask(&Asker::Queue(self.repository.clone()), Some(branch), cost)?
+            }
             RunKind::Session => {
                 let waiter = self.room.lock().wait(&self.repository, Some(branch));
-                let asked = self.ask(
-                    &Asker::Session(waiter),
-                    Some(branch),
-                    &DeclaredCost::EVEN_SHARE,
-                );
+                let asked = self.ask(&Asker::Session(waiter), Some(branch), cost);
                 self.room.lock().let_go(waiter);
                 asked?
             }

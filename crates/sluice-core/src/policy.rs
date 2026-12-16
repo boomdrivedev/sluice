@@ -302,6 +302,9 @@ pub struct Rules {
     /// remote to take them in: [`Policy::rules_for`] refuses this branch
     /// alone (`a-branch-in-each-hosts-own-files-takes-no-pull-requests`).
     pub unkept: bool,
+    /// The policy's `[costs]`, by which every run of the branch is costed
+    /// ([`Rules::cost_of`]).
+    pub costs: BTreeMap<String, Cost>,
 }
 
 /// A branch that takes pull requests on records each host keeps, refused
@@ -352,6 +355,13 @@ pub const OWN_CHECK: &str = "sluice";
 const TRUSTS: [&str; 4] = ["confined", "open", "sandbox", "container"];
 
 impl Rules {
+    /// What a run of `checks`, as the run holds them, declares: the
+    /// largest cores and memory the policy's `[costs]` give them, and
+    /// whether a check of them takes none (`crate::costs::declared`).
+    pub fn cost_of(&self, checks: &[String]) -> sluice_seams::DeclaredCost {
+        crate::costs::declared(&self.costs, checks.iter().map(String::as_str))
+    }
+
     /// Whether a ran result's executor satisfies the gate.
     pub fn trusts_run(&self, kind: &str, confined: bool) -> bool {
         self.trust.iter().any(|t| t == kind) || (confined && self.trusts("confined"))
@@ -437,6 +447,7 @@ impl Default for Rules {
             remote: None,
             pull_requests: None,
             unkept: false,
+            costs: BTreeMap::new(),
         }
     }
 }
@@ -918,6 +929,8 @@ impl Policy {
                     remote: r.remote,
                     unkept: pull_requests.is_some() && signers.is_empty(),
                     pull_requests,
+                    // Set once `[costs]` is read, below.
+                    costs: BTreeMap::new(),
                 },
             ));
         }
@@ -945,6 +958,9 @@ impl Policy {
             rules.quarantine = quarantine.is_some();
         }
         let costs = costs(form.costs)?;
+        for (_, rules) in &mut branches {
+            rules.costs = costs.clone();
+        }
         Ok(Policy {
             tests,
             checkout,

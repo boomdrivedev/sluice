@@ -1114,7 +1114,11 @@ mod tests {
         let part = s
             .seams
             .tests
-            .hold(sluice_seams::RunKind::Session, "bolt/x")
+            .hold(
+                sluice_seams::RunKind::Session,
+                "bolt/x",
+                &sluice_seams::DeclaredCost::EVEN_SHARE,
+            )
             .unwrap()
             .unwrap();
         let started = s

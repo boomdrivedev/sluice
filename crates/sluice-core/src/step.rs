@@ -1475,7 +1475,8 @@ impl Sluice<'_> {
                     if full {
                         continue;
                     }
-                    match self.seams.tests.hold(RunKind::Queue, branch)? {
+                    let cost = from.rules.cost_of(&given_checks(&c.runs[i], &from.rules));
+                    match self.seams.tests.hold(RunKind::Queue, branch, &cost)? {
                         Some(part) => held = Some(part),
                         None => {
                             full = true;
@@ -1512,7 +1513,11 @@ impl Sluice<'_> {
                 // A run a lead marked starting under the claim it gave this
                 // pool's job holds its room at the job's start, as
                 // `start_claimed` holds it.
-                None => match self.seams.tests.hold(RunKind::Queue, branch)? {
+                None => match self.seams.tests.hold(
+                    RunKind::Queue,
+                    branch,
+                    &from.rules.cost_of(&given),
+                )? {
                     Some(part) => part,
                     None => {
                         self.reopen_made(branch, &c.id, i, &name, &given, releases)?;
@@ -1613,9 +1618,10 @@ impl Sluice<'_> {
             return Ok(None);
         };
         from.claim = Some(claim.to_string());
-        let Some(part) = self.seams.tests.hold(RunKind::Queue, branch)? else {
+        let given = given_checks(&c.runs[i], &from.rules);
+        let cost = from.rules.cost_of(&given);
+        let Some(part) = self.seams.tests.hold(RunKind::Queue, branch, &cost)? else {
             let name = c.runs[i].place.clone().expect("a starting run has a place");
-            let given = given_checks(&c.runs[i], &from.rules);
             self.reopen_made(branch, &c.id, i, &name, &given, releases)?;
             return Ok(Some(Started::AtBound));
         };
@@ -1728,7 +1734,8 @@ impl Sluice<'_> {
             .policy_at(&base)?
             .ok_or_else(|| anyhow!("{branch}'s revision {base} has no {POLICY_PATH}"))?;
         let rules = self.gate(branch, &base)?;
-        let Some(part) = self.seams.tests.hold(RunKind::Queue, branch)? else {
+        let cost = rules.cost_of(&rules.require);
+        let Some(part) = self.seams.tests.hold(RunKind::Queue, branch, &cost)? else {
             return Ok(Started::AtBound);
         };
         let name = head_place(head);
@@ -4762,7 +4769,15 @@ impl Sluice<'_> {
             })
             .collect();
         for (id, i) in reopened {
-            let Some(part) = self.seams.tests.hold(RunKind::Queue, branch)? else {
+            let given = given_checks(
+                &line.candidate(&id).expect("a chain's candidate").runs[i],
+                rules,
+            );
+            let Some(part) =
+                self.seams
+                    .tests
+                    .hold(RunKind::Queue, branch, &rules.cost_of(&given))?
+            else {
                 full = true;
                 break;
             };
@@ -4854,7 +4869,11 @@ impl Sluice<'_> {
             let part = match mine {
                 Some(_) if full && rules.signed => None,
                 Some(_) if full => break,
-                Some(_) => match self.seams.tests.hold(RunKind::Queue, branch)? {
+                Some(i) => match self.seams.tests.hold(
+                    RunKind::Queue,
+                    branch,
+                    &rules.cost_of(&given_checks(&runs[i], rules)),
+                )? {
                     Some(part) => Some(part),
                     None if rules.signed => {
                         full = true;
@@ -5769,26 +5788,35 @@ impl Sluice<'_> {
             self.seams.state.fetch_work(branch)?;
         }
         let mut parts = Parts::new();
-        while let Some(part) = self.seams.tests.hold(RunKind::Queue, branch)? {
+        // The next run this host may claim, earliest first, and what its
+        // checks declare.
+        let next_of = |l: &Line| {
+            l.doc
+                .candidates
+                .iter()
+                .filter(|c| c.state.under_test())
+                .flat_map(|c| {
+                    c.runs
+                        .iter()
+                        .enumerate()
+                        .find(|(_, r)| self.claimable(r, home.as_deref(), &rules, listed, &unmet))
+                        .map(|(i, r)| (c.id.clone(), i, rules.cost_of(&given_checks(r, &rules))))
+                })
+                .next()
+        };
+        loop {
+            let Some((_, _, cost)) = next_of(&self.read_line(branch)?) else {
+                break;
+            };
+            let Some(part) = self.seams.tests.hold(RunKind::Queue, branch, &cost)? else {
+                break;
+            };
             let mut part = Some(part);
             let claimed = self.update(branch, |l| {
                 let now = self.now();
-                let next = l
-                    .doc
-                    .candidates
-                    .iter()
-                    .filter(|c| c.state.under_test())
-                    .flat_map(|c| {
-                        c.runs
-                            .iter()
-                            .enumerate()
-                            .find(|(_, r)| {
-                                self.claimable(r, home.as_deref(), &rules, listed, &unmet)
-                            })
-                            .map(|(i, _)| (c.id.clone(), i))
-                    })
-                    .next();
-                let Some((id, i)) = next else {
+                // The run claimed is the one costed, unless another took it
+                // meanwhile; the next is costed afresh.
+                let Some((id, i, _)) = next_of(l).filter(|(_, _, c)| *c == cost) else {
                     return Ok(false);
                 };
                 let place = self.next_place(l);
