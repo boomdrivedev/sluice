@@ -2779,19 +2779,29 @@ mod tests {
         assert!(run.peak_memory >= 90_000_000, "{measured:?}");
     }
 
-    /// The supervisor of a moon run, its leader moon's own process, whose
-    /// readings name `a:build` and `b:test` by `MOON_TARGET`, `seen` giving
-    /// each process at each second; what its `result.json` keeps.
+    /// What the `result.json` of a run of three and a half seconds keeps,
+    /// `seen` giving its processes at each second's reading: a moon run's,
+    /// its leader moon's own process and its checks named by `MOON_TARGET`.
     fn measured_by_check(
         name: &'static str,
         seen: impl FnMut(Duration) -> Vec<super::figures::Seen> + Send + 'static,
     ) -> super::Measured {
-        crate::in_kit(|kit, programs| {
+        measured_as(name, Some("MOON_TARGET"), seen)
+    }
+
+    /// [`measured_by_check`] of a run whose processes are told apart by
+    /// `variable`, or none, a run of one check.
+    fn measured_as(
+        name: &'static str,
+        variable: Option<&'static str>,
+        seen: impl FnMut(Duration) -> Vec<super::figures::Seen> + Send + 'static,
+    ) -> super::Measured {
+        crate::in_kit(move |kit, programs| {
             let root = scratch(kit.state(), name);
             let runs = Runs::new(&root, "sluice".into(), programs.clone());
             let place = root.join("place");
             let request = Request {
-                check_variable: Some("MOON_TARGET".into()),
+                check_variable: variable.map(str::to_string),
                 ..request(&place, "moon run", None)
             };
             let dir = laid(&runs, "p1", &request);
@@ -2920,6 +2930,71 @@ mod tests {
                 }),
                 checks: BTreeMap::new(),
                 unmeasured: Some(HIDDEN.into()),
+            }
+        );
+    }
+
+    /// A process that ended before its read, or as it was read, decides
+    /// nothing: its parent's check keeps its figures and the host is not
+    /// taken to hide environments. A command run, a run of one check, reads
+    /// no environment, so readings that would come back empty keep every
+    /// process's figures for it.
+    #[test]
+    fn a_process_that_ends_as_it_is_read_decides_nothing() {
+        use super::figures::Read::{Check, Ended, Hidden, NoCheck};
+        use super::Figures;
+        let ending = measured_by_check("ending", |at| {
+            let s = at.as_secs();
+            vec![
+                process(100, None, NoCheck, 50, 10),
+                process(101, Some(100), Check("a:build".into()), 1_000, 2_000 * s),
+                // A child of `a:build` that ended as the second reading
+                // read it, and is gone by the third.
+                process(102, Some(101), NoCheck, 500, 100 * s),
+            ]
+            .into_iter()
+            .filter(|p| !(p.pid == 102 && s == 3))
+            .map(|mut p| {
+                if p.pid == 102 && s == 2 {
+                    p.read = Ended;
+                }
+                p
+            })
+            .collect()
+        });
+        assert_eq!(
+            ending,
+            super::Measured {
+                figures: Some(Figures {
+                    cpu_ms: 6_010,
+                    peak_memory: 1_550
+                }),
+                checks: BTreeMap::from([(
+                    "a:build".to_string(),
+                    Figures {
+                        cpu_ms: 6_000,
+                        peak_memory: 1_500
+                    }
+                )]),
+                unmeasured: None,
+            }
+        );
+        let command = measured_as("command", None, |at| {
+            let s = at.as_secs();
+            vec![
+                process(100, None, Hidden, 50, 10),
+                process(101, Some(100), Hidden, 1_000, 2_000 * s),
+            ]
+        });
+        assert_eq!(
+            command,
+            super::Measured {
+                figures: Some(Figures {
+                    cpu_ms: 6_010,
+                    peak_memory: 1_050
+                }),
+                checks: BTreeMap::new(),
+                unmeasured: None,
             }
         );
     }
