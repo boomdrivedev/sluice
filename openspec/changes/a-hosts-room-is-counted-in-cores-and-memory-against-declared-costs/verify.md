@@ -1,85 +1,80 @@
 # Verify: a-hosts-room-is-counted-in-cores-and-memory-against-declared-costs
 
-Verified on 2026-12-16 at `2300b0bac`, the head of
+Verified on 2026-12-16 at `735ee3af6`, the head of
 `change/a-hosts-room-is-counted-in-cores-and-memory-against-declared-costs`,
 cut from `bolt/sluice-runs-a-pool-by-its-own-action` (merge base
-`e375c5837`, 46 commits). The worktree also held uncommitted edits to
-four site pages, none of them this stage's:
-`site/src/content/docs/guides/executors-and-systems.md`,
-`site/src/content/docs/guides/parallel-and-batch.md`,
-`site/src/content/docs/reference/commands.md` and
-`site/src/content/docs/reference/configuration.md`.
+`e375c5837`, 49 commits; the bolt is now at `16a150e09`). The worktree
+was clean.
 
 ## The gate's checks
 
 `sluice exec bolt/sluice-runs-a-pool-by-its-own-action` (sluice 0.133.0),
 run once with no command, on the worktree as it stood: the bolt's gate,
-`#check-static`, for what the head touched. 6 tasks ran and passed
-(`nix:typecheck`, `root:lint`, `core:count`, `root:format`,
-`root:fence`, `cli:count` with its 31 tests). Exit 0. sluice recorded
-none of them: "not recorded: worktree is not clean", the four
-uncommitted site pages above.
+`#check-static`, for what the head touched since `e375c58`. 6 tasks ran
+and passed (`nix:typecheck`, `root:lint`, `core:count`, `root:format`,
+`root:fence`, `cli:count` with its 31 tests, one of them leaky:
+`host_process::tasks::tests::a_reads_reading_is_a_look_and_runs_no_round`).
+Exit 0. sluice recorded the 6 results under their keys for `735ee3a`.
 
 ## OpenSpec (2.1.0)
 
 - `openspec instructions apply --change a-hosts-room-is-counted-in-cores-and-memory-against-declared-costs --json`:
-  62 of 62 tasks complete, none remaining.
+  65 of 65 tasks complete, state `all_done`.
 - `openspec validate a-hosts-room-is-counted-in-cores-and-memory-against-declared-costs --strict`:
   "Change 'a-hosts-room-is-counted-in-cores-and-memory-against-declared-costs' is valid".
-- Tasks 9.1 and 9.2, read by their own check, `boom accept --waiting`:
-  seven new versions wait under the cause
-  `a-hosts-room-is-the-gates-allocation-less-the-costs-it-holds@ac139e14d944`,
-  `a-cost-larger-than-the-allocation-takes-the-whole-allocation@1386c72144b0`
-  among them, proposed and amending `00c20958bc38` to cut a session's or
-  a preview's cost to the allocation less the reserve.
+- Task 4.6's own check, in a scratch copy of the `openspec` folder:
+  `openspec archive … --yes` applied the change (+18, ~11, −1, →1), and
+  `openspec validate <spec> --type spec --strict` passed for run-bound,
+  check-costs, run-claims, exec-checks and standing-executor. No
+  requirement of the archived run-bound says every run is given the
+  cores divided by the bound; its one mention gives that even share to a
+  run whose checks declare no cost.
+- Tasks 3.15 and 7.5's own check, `vale` on
+  `site/src/content/docs/reference/commands.md`,
+  `site/src/content/docs/guides/parallel-and-batch.md`,
+  `site/src/content/docs/reference/configuration.md` and
+  `site/src/content/docs/guides/executors-and-systems.md`: 0 errors,
+  0 warnings, 62 suggestions.
+- Tasks 9.1 and 9.2: the change's own decisions wait in Boom as proposed
+  versions (`boom accept --waiting`), as the earlier read found.
 
 ## Outcome
 
-**Not archived.** The gate passes and OpenSpec's checks pass, but the
-committed work falls short of the change's specs in two places, so the
-change goes back to its apply stage.
+**Archived.** The gate passes, OpenSpec's checks pass, and the work
+meets each requirement and scenario of the change's specs.
 
-## Shortfalls: the apply stage's work
+The two shortfalls the last read found are met at the head:
 
-1. **The site's reference and guides still describe the host's room in
-   counts of the bound, at the branch's head.** (exec-checks, "The
-   overview's room gives the host's cores and memory"; standing-executor,
-   "The overview shows hosts and their room"; run-bound, "The gate's
-   allocation is the host's" and "A cost larger than the allocation
-   takes the whole allocation".) The edits that would fix it are in the
-   worktree but not committed, so the branch does not hold them. At
-   `2300b0bac`, `site/src/content/docs/reference/commands.md` says
-   `sluice exec` "counts against the host's bound … waiting while the
-   bound is full" (its table row and its section), the held-back clause
-   "Each check takes a run of the host's bound", the `host:` line with no
-   cores or memory held, the overview's `room` row with no `cores` or
-   `memory` and `reserve` as "the part of the bound", no `hosts[]` row
-   with `allocation` and `holds`, and `sluice preview` "counts against
-   the host's bound". `site/src/content/docs/guides/executors-and-systems.md`
-   lists each host's runs held and room left with no cores or memory.
-   Neither the reference nor
-   `site/src/content/docs/guides/parallel-and-batch.md` or
-   `site/src/content/docs/reference/configuration.md` says that an
-   agent's or a preview's cost is cut to the allocation less the
-   reserve. The uncommitted edits cover each of these. Commit them, with
-   the configuration page's new sentence wrapped as its paragraph is.
-
-2. **The delta leaves two of run-bound's requirements saying every run
-   is given the cores divided by the bound.** In
-   `openspec/specs/run-bound/spec.md`, "What sluice may use is what the
-   host gives it" (its scenarios: "every run is given three cores",
-   "every run is given six cores") and "The keeper states the cores
-   sluice may use where the host gives no limit" ("each run's share is
-   `cores` divided by the bound"; "every run is given four cores:
-   `SLUICE_JOBS=4`"; "every run is given four cores") stand unmodified
-   in the change's run-bound delta. Once archived they contradict the
-   added "Each run is given the cores of its cost" and the removal of
-   "Each run is given the cores sluice may use divided by the bound".
-   The delta should modify them to say a run of no declared cost takes
-   the even share, the cores sluice may use divided by the bound.
+1. The site gives the host's room in cores and memory against costs
+   (`8d5b67033`): `sluice exec` and `sluice preview` count their cost
+   against the host's allocation and wait while the host is full; an
+   agent's or a preview's cost larger than the allocation less the
+   reserve counts as all of that (commands, parallel-and-batch,
+   configuration); the `host:` line, the overview's `room` with `cores`
+   and `memory`, its `hosts[]` with `allocation` and `holds`, and the
+   counts line's slots (`Room::held_by_checks`) are said as the code
+   gives them; executors-and-systems gives each host's line as
+   `crates/sluice/src/overview.rs` prints it.
+2. The run-bound delta modifies "What sluice may use is what the host
+   gives it" and "The keeper states the cores sluice may use where the
+   host gives no limit" (`735ee3af6`), so the even share goes to a run
+   whose checks declare no cost.
 
 ## Notes: not shortfalls
 
+- `site/src/content/docs/reference/commands.md`'s `room` row says "A
+  host process older than costs gives neither" of `cores` and `memory`.
+  The overview builds `room` from this command's own read of the host's
+  count (`Sluice::room`, `crates/sluice-core/src/step.rs`), so it always
+  gives both.
+- `site/src/content/docs/guides/herdr.md` says an agent's `sluice exec`
+  "takes one of the runs the host's bound allows", and
+  `site/src/content/docs/guides/walkthrough.md` that agents "share the
+  host's bound". Neither page is in the proposal's list of site pages.
+- Two edited lines run past the pages' wrap:
+  `site/src/content/docs/guides/executors-and-systems.md` (the host
+  line's example) and the `sluice exec` section of
+  `site/src/content/docs/reference/commands.md`. `root:format` passes.
 - Test gaps, the code being right: exec-checks "Room", "Another
   repository's submission" and "An agent waits on another repository's
   queue", and standing-executor's text line `8 of 12 cores and 12G of
@@ -106,6 +101,10 @@ change goes back to its apply stage.
   the same kind.
 - `Sluice::session_capacity` and `Room::for_sessions` still count runs;
   only conformance tests call them.
+- Cosmetic: the doc comments of `instance::tests::the_bound_and_each_runs_share`
+  and `the_cores_sluice_may_use` cite
+  `each-run-gets-the-cores-sluice-may-use-divided-by-the-bound`, not
+  `each-run-gets-the-cores-of-its-cost@8dc90c05b3bb`.
 - Cosmetic: `AtBound`'s words, "the host is at its bound"
   (`crates/sluice-seams/src/lib.rs`), are never shown to a waiting user;
   `crates/sluice/src/instance.rs:84` says `reserved` "keeps that many
@@ -113,15 +112,16 @@ change goes back to its apply stage.
 
 ## Requirement by requirement
 
-The tables below come from a read of the code and tests at `2300b0bac`;
-no test suite was run beyond the gate's checks above.
+The tables below come from a read of the code and tests at `735ee3af6`;
+no code changed after `2300b0bac`, and no test suite was run beyond the
+gate's checks above.
 
 ### run-bound
 
 | Requirement / scenario | Verdict | Evidence |
 |---|---|---|
 | Renamed: The bound is the host's → The gate's allocation is the host's, across every repository | Met | the source requirement stands in `openspec/specs/run-bound/spec.md` |
-| The gate's allocation is the host's, across every repository | Met in code; the site at the head still says the bound (Shortfall 1) | `crates/sluice/src/host_process/room.rs` (free = allocation less holds, cores and memory); `crates/sluice/src/host_count.rs` admission |
+| The gate's allocation is the host's, across every repository | Met | `crates/sluice/src/host_process/room.rs` (free = allocation less holds, cores and memory); `crates/sluice/src/host_count.rs` admission; the site's `sluice exec`, `sluice preview` and parallel-and-batch |
 | Scenario: Three repositories share a bound of three (S60) | Met | `three_repositories_share_the_hosts_bound_and_each_combination_is_tested` |
 | Scenario: Another repository's agent run holds the bound | Met | `session_runs_hold_the_bound`, `another_repositorys_run_leaves_less_of_the_hosts_bound` |
 | Scenario: Twelve static checks at once | Met | `twelve_static_checks_go_at_once` |
@@ -140,12 +140,18 @@ no test suite was run beyond the gate's checks above.
 | A check waiting for room says why | Met | `room.rs` `waiting: the host is full`, used by `exec` and `preview` |
 | Scenario: A full host | Met | `exec_waits_for_room`, `exec_waits_on_a_start_refused_at_the_bound`, the previews' waits |
 | Scenario: A free run owed to a combination | Met | `exec_waits_for_a_combinations_run` |
-| Removed: Each run is given the cores sluice may use divided by the bound | Met in code; two unmodified requirements still say it (Shortfall 2) | a run is given its part's cost (`crates/sluice/src/profiles/checks.rs`); `Instance::jobs()` is the even share, used only for equipping, the affected reading and a release (design 2) |
+| What sluice may use is what the host gives it (modified) | Met | `crates/sluice/src/instance.rs` cores from affinity or quota, else all the host's; a run of no declared cost takes the even share, `Instance::jobs()` |
+| Scenario: A Linux host whose quota gives sluice six of its sixteen cores | Met | `instance::tests::the_cores_sluice_may_use`: processors 6, jobs 3 |
+| Scenario: A Mac with nothing stated | Met | `the_cores_sluice_may_use`: processors 18, jobs 6; `even_share(18, 3) == 6` |
+| The keeper states the cores sluice may use where the host gives no limit (modified) | Met | `instance.rs` `[runs] cores`; with no `max` the bound is a quarter of `cores`, at least one; `the_bound_and_each_runs_share` |
+| Scenario: A Mac keeps six cores for its agents | Met | `the_cores_sluice_may_use`: processors 12, bound 3, jobs 4; `a_run_is_given_the_cores_of_its_cost` gives the even share as `SLUICE_JOBS`, `moon_runs_its_targets_on_the_runs_share_of_the_cores` as `--concurrency` |
+| Scenario: Stated cores and no bound | Met | `the_cores_sluice_may_use`: bound 2, jobs 4 |
+| Removed: Each run is given the cores sluice may use divided by the bound | Met | a run is given its part's cost (`crates/sluice/src/profiles/checks.rs`); `Instance::jobs()` is the even share, used only for equipping, the affected reading and a release (design 2) |
 | Each run is given the cores of its cost | Met | `a_run_is_given_the_cores_of_its_cost` (`SLUICE_JOBS`), `moon_runs_its_targets_on_the_runs_share_of_the_cores` |
 | Scenario: Six cores each (S60) | Met | `even_share(18, 3) == 6`; the S60 instance test |
 | Scenario: A release build | Met | `SLUICE_JOBS=8` in `a_run_is_given_the_cores_of_its_cost` |
 | Scenario: A max above the cores | Met | `even_share(16, 32) == 1` |
-| A cost larger than the allocation takes the whole allocation | Met | `Room::cost_of` resolves on `allocation_for(kind)`, the allocation less the reserve for a session or a preview, and the registry admits against the same part (`room.rs:320-334`, `room.rs:672`); the part handed to the run carries the cut cost (`room.rs:950-966`) |
+| A cost larger than the allocation takes the whole allocation | Met | `Room::cost_of` resolves on `allocation_for(kind)`, the allocation less the reserve for a session or a preview, and the registry admits against the same part (`room.rs:320-334`, `room.rs:672`); the part handed to the run carries the cut cost (`room.rs:950-966`); the site's commands, parallel-and-batch and configuration say it |
 | Scenario: A release build on a small host | Met for a combination's run, tested only through `costs::resolve` | `a_cost_resolves_on_the_hosts_allocation` |
 | Scenario: An agent's check larger than the room beside the reserve | Met | `host_process::room::tests::a_sessions_cost_larger_than_its_part_takes_all_of_it`, six and twelve cores, in the room and through the registry |
 | No run passes the one room is owed to | Met | `room.rs` `owed_of` |
@@ -158,8 +164,6 @@ no test suite was run beyond the gate's checks above.
 | Scenario: More memory than the host has | Met | `[runs] memory = "96G" is more than this host's 64G` |
 | Scenario: Not a size | Met | `[runs] memory = "lots" is not a size such as "48G"; this host has 64G` |
 | Scenario: Stated memory on a host that already limits sluice | Met | `… already gives sluice 32G of its 128G by its cgroup's limit … memory is for a host that gives none` |
-| Unmodified: What sluice may use is what the host gives it | **Contradicts the delta** | Shortfall 2 |
-| Unmodified: The keeper states the cores sluice may use where the host gives no limit | **Contradicts the delta** | Shortfall 2 |
 
 ### check-costs
 
@@ -182,8 +186,8 @@ no test suite was run beyond the gate's checks above.
 | A check's figures are its own processes' | Met | `crates/sluice/src/runs/figures.rs` |
 | Scenario: Two tasks at once | Met | `runs::tests::a_runs_checks_are_measured_by_their_own_processes`, `figures::tests::a_childs_environment_is_judged_by_its_read` |
 | Scenario: A command on any host | Met in code; the join onto the check's result untested | `crates/sluice/src/profiles/checks.rs:3127-3133` |
-| A host that hides its processes' environments measures no check under moon | Met | `Moon::figures` gives each ran check `unmeasured` with the run's `run_cpu_ms` and `run_peak_memory` (`crates/sluice/src/profiles/moon.rs:446-466`), carried by `CheckFigures` (`crates/sluice-seams/src/lib.rs`); `profiles::moon::tests::a_tasks_figures_join_its_result` reads them on each check and its line |
-| Scenario: A macOS host | Met | cli `status_gives_the_reason_a_check_has_no_figures`: no `cpu_ms` or `peak_memory`, the reason, `run_cpu_ms` and `run_peak_memory` |
+| A host that hides its processes' environments measures no check under moon | Met | `Moon::figures` gives each ran check `unmeasured` with the run's `run_cpu_ms` and `run_peak_memory` (`crates/sluice/src/profiles/moon.rs:446-466`), carried by `CheckFigures` (`crates/sluice-seams/src/lib.rs`); `profiles::moon::tests::a_tasks_figures_join_its_result` |
+| Scenario: A macOS host | Met | cli `status_gives_the_reason_a_check_has_no_figures` |
 | Scenario: One refused read | Met | `a_host_that_hides_environments_keeps_the_runs_figures_alone`, and `Moon::figures` as above |
 | Scenario: A process that ends as it is read | Met | `a_process_that_ends_as_it_is_read_decides_nothing` |
 | A pool's result carries its figures under its signature | Met | `crates/sluice/src/job.rs`, `signing/statement.rs`; run_life `a_pools_figures_are_recorded_and_never_read` |
@@ -223,16 +227,16 @@ no test suite was run beyond the gate's checks above.
 
 | Requirement / scenario | Verdict | Evidence |
 |---|---|---|
-| exec-checks: The overview gives the host's room | Met in code; the site at the head does not say it (Shortfall 1) | room built from the host's room in `crates/sluice-core/src/step.rs` (`room`), `cores.reserve` = `reserved` even shares as in `host_process/room.rs`; tests `the_reserve_is_never_a_sessions`, `memory_fills_before_the_cores`, cli `exec_never_takes_the_reserve` |
+| exec-checks: The overview gives the host's room | Met | room built by `Sluice::room` (`crates/sluice-core/src/step.rs`), `cores.reserve` = `reserved` even shares as in `host_process/room.rs`; tests `the_reserve_is_never_a_sessions`, `memory_fills_before_the_cores`, cli `exec_never_takes_the_reserve`; the site's `room` row |
 | Scenario: Room | Met in code; no test of its exact numbers | `overview_shows_an_agents_check_and_the_hosts_room`, `overview_room_gives_the_hosts_cores_and_memory` cover nearby cases |
 | Scenario: Another repository's check | Met | `overview_names_a_commands_check_and_counts_another_repositorys` |
 | Scenario: Another repository's submission | Met in code; tested at the seam only | sluice-fakes `the_host_count_holds_other_repositories_runs` |
 | Scenario: An agent waits on another repository's queue | Met in code; words tested | `waiting: the host is full`; `exec_waits_for_room`, `exec_never_takes_the_reserve` |
-| exec-checks: The counts say when checks hold the queue back | Met in code; the site at the head gives the old reading (Shortfall 1) | `crates/sluice-core/src/overview.rs`, `crates/sluice/src/overview.rs` |
+| exec-checks: The counts say when checks hold the queue back | Met | `Room::held_by_checks` (`crates/sluice-core/src/overview.rs`), `crates/sluice/src/overview.rs`; the site's `sluice exec` section says the same test |
 | Scenario: Held back | Met | `checks_hold_a_queue_back_only_when_they_take_its_room`, cli `the_counts_say_when_agents_checks_hold_the_queue_back` |
 | Scenario: Not held back | Met | the same two tests |
-| exec-checks: The overview's room gives the host's cores and memory | Met in code; the site's `room` row at the head gives neither (Shortfall 1) | `crates/sluice-core/src/overview.rs`, `crates/sluice/src/overview.rs` |
+| exec-checks: The overview's room gives the host's cores and memory | Met | `RoomCores`, `RoomMemory` (`crates/sluice-core/src/overview.rs`), `room_line` (`crates/sluice/src/overview.rs`); the site's `room` row and `host:` line |
 | Scenario: A release build and an agent's checks | Met | `overview_room_gives_the_hosts_cores_and_memory`: cores `{12, 8, 1, 0, 4}`, memory 48G/12G/0, `· 9 of 12 cores and 12G of 48G held` |
-| standing-executor: The overview shows hosts and their room | Met in code; the site at the head does not say it (Shortfall 1) | `HostView` `allocation`, `holds` (`crates/sluice-core/src/overview.rs`), text in `crates/sluice/src/overview.rs` |
+| standing-executor: The overview shows hosts and their room | Met | `HostView` `allocation`, `holds` (`crates/sluice-core/src/overview.rs`), text in `crates/sluice/src/overview.rs`; the site's `hosts[]` row and executors-and-systems |
 | Scenario: A host gone quiet | Met | `the_overview_shows_hosts_their_room_and_a_lapse` |
 | Scenario: A host's cores and memory | Met in code; text line not tested | the same test asserts `allocation` and `holds` |
