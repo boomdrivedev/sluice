@@ -1115,7 +1115,12 @@ fn an_older_hosts_sign_of_life_has_no_room() {
 /// first submission's runs went to the pool, and each started 90 seconds
 /// after its dispatch, which the lead kept as it wrote them running.
 fn with_pool_starting_in_90() -> Harness {
-    let h = with_pool();
+    pool_starting_in_90(with_pool())
+}
+
+/// `h`, a [`with_pool`] harness, its pool usually starting in 90 seconds
+/// as [`with_pool_starting_in_90`] has it.
+fn pool_starting_in_90(h: Harness) -> Harness {
     h.w().hold_runs(true);
     h.work("unit/first", "agent-f", &[("b/lib", Some("b2"))]);
     h.submit("unit/first");
@@ -1210,6 +1215,36 @@ fn a_run_waits_the_pools_usual_start_while_the_box_is_full() {
         2,
         "past 90 seconds, the pool takes it"
     );
+}
+
+/// satisfies: `a-pool-gets-a-run-only-when-no-live-host-has-room@1ae7e9f4251b`,
+/// run-claims' "A pool with no recorded start" and "No host of the run's
+/// system": with the box full and the branch's records holding no start
+/// of the pool, the run goes to the pool at once; and with a usual start of
+/// 90 seconds but no live host that takes `linux-x64`, it goes at once too.
+#[test]
+fn a_run_goes_to_the_pool_at_once_with_no_host_or_no_start() {
+    // A pool with no recorded start.
+    let h = with_pool();
+    h.w().hold_runs(true);
+    keeper(&h).step(BRANCH).unwrap();
+    signer(&h, "box", "box").step(BRANCH).unwrap();
+    box_holding(&h, 12);
+    h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+    h.submit("unit/a");
+    keeper(&h).step(BRANCH).unwrap();
+    assert_eq!(h.doc().usual_start("forge"), None);
+    assert_eq!(pooled_on(&h, "linux-x64"), 1, "at once");
+
+    // No live host of the run's system: the lead is on macOS, where its
+    // signer may claim nothing, and no box is alive.
+    let h = with_pool();
+    h.w().platform("macos", "aarch64");
+    let h = pool_starting_in_90(h);
+    h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+    h.submit("unit/a");
+    keeper(&h).step(BRANCH).unwrap();
+    assert_eq!(pooled_on(&h, "linux-x64"), 2, "at once, whatever its start");
 }
 
 fn signer<'a>(h: &'a Harness, name: &str, signer: &str) -> Sluice<'a> {
