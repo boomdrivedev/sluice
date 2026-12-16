@@ -41,10 +41,10 @@
 
 ## 6. The other pages that name a bound in runs
 
-- [ ] 6.1 `site/src/content/docs/guides/walkthrough.md` says agents' checks share the host's allocation of cores and memory with the submissions' runs, each holding its cost; verify with `vale site/src/content/docs/guides/walkthrough.md`, clear of every warning
-- [ ] 6.2 `site/src/content/docs/guides/executors-and-systems.md` says a pool's run holds none of any host's allocation, and `site/src/content/docs/roadmap.md` lists an agent's own runs under the host's allocation; verify with `vale site/src/content/docs/guides/executors-and-systems.md site/src/content/docs/roadmap.md`, clear of every warning
-- [ ] 6.3 `site/src/content/docs/reference/commands.md`'s `sluice daemon` says it holds the host's room in one place, in place of its bound on runs; verify with `vale site/src/content/docs/reference/commands.md`, clear of every warning
-- [ ] 6.4 `README.md`'s `sluice exec` runs the tests within the host's allocation, in place of under the host's bound; verify with `rg -n "host's bound" README.md`, which finds nothing
+- [x] 6.1 `site/src/content/docs/guides/walkthrough.md` says agents' checks share the host's allocation of cores and memory with the submissions' runs, each holding its cost; verify with `vale site/src/content/docs/guides/walkthrough.md`, clear of every warning
+- [x] 6.2 `site/src/content/docs/guides/executors-and-systems.md` says a pool's run holds none of any host's allocation, and `site/src/content/docs/roadmap.md` lists an agent's own runs under the host's allocation; verify with `vale site/src/content/docs/guides/executors-and-systems.md site/src/content/docs/roadmap.md`, clear of every warning
+- [x] 6.3 `site/src/content/docs/reference/commands.md`'s `sluice daemon` says it holds the host's room in one place, in place of its bound on runs; verify with `vale site/src/content/docs/reference/commands.md`, clear of every warning
+- [x] 6.4 `README.md`'s `sluice exec` runs the tests within the host's allocation, in place of under the host's bound; verify with `rg -n "host's bound" README.md`, which finds nothing
 
 ## 7. The change's own decision
 

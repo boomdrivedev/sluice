@@ -16,7 +16,7 @@ host, gated on every test tier in a sandbox.
 | Sandboxed checks | ✓ Seatbelt | planned: bubblewrap, Landlock |
 | moon as the task runner, or one command | ✓ | ✓ |
 | The host's shared caches, given to every run | ✓ | ✓ |
-| An agent's own test runs, under the host's bound | ✓ | ✓ |
+| An agent's own test runs, under the host's allocation of cores and memory | ✓ | ✓ |
 | Previews of what a branch landed, held until released | ✓ | ✓ |
 | Telemetry over OTLP, opt-in | ✓ | ✓ |
 | Many hosts sharing one queue on the git remote, with signed results: [executors and systems](/sluice/guides/executors-and-systems/) | ✓ | ✓ |

@@ -2880,7 +2880,7 @@ branch.
   process, which never ends for being idle. It holds every repository on
   the host that has sluice, each in a task of its own, so a branch one
   repository cannot read holds up no round of another, and it holds the
-  host's bound on runs in one place. It takes up a change of the host's
+  host's room, its allocation of cores and memory, in one place. It takes up a change of the host's
   settings file between its passes, and hands a change of `[telemetry]`
   to a fresh host process it starts itself, so nothing restarts it
   ([configuration](/sluice/reference/configuration/)). `sluice daemon`
