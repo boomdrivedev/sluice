@@ -43,6 +43,17 @@ pub const PREDICATE: &str = "predicate.json";
 pub const PREDICATE_TYPE: &str = "predicate-type";
 
 /// One `sluice job` command.
+///
+/// A pool's job runs on a machine no sluice host serves, in a checkout
+/// that holds none of sluice's refs and may hold no revision of the branch
+/// whose policy names its remote: a GitHub runner's checks out one
+/// revision, and a CodeBuild sign build's repository is empty. Every
+/// command but `release` asks each remote of that checkout once, first,
+/// and reads the branch, its records and the run its claim holds from what
+/// that ask brought, since a read fetches nothing
+/// (`sluice-host-alone-fetches-and-only-when-an-act-asks@bc314639bc63`,
+/// `a-head-and-a-candidate-are-fetchable-by-every-host-that-can-act-on-them@31f5f6683fe2`).
+/// `release` reads only the checkout the job kept.
 pub fn run(
     command: JobCommand,
     seams: Seams<'_>,
@@ -51,6 +62,9 @@ pub fn run(
     pause: &dyn Pause,
     out: &mut dyn Write,
 ) -> Result<i32> {
+    if !matches!(command, JobCommand::Release { .. }) {
+        seams.branch.ask_every_remote()?;
+    }
     match command {
         JobCommand::Run {
             claim,

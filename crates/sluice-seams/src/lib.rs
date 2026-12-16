@@ -1892,6 +1892,18 @@ pub trait Branch {
         self.ask(branch)
     }
 
+    /// Ask each of the repository's remotes, as [`Branch::ask`] asks one,
+    /// for an act on a machine that may hold nothing of them yet, and so
+    /// no revision of a branch whose policy names its remote: a pool's job
+    /// in the checkout its machine made, which reads the run its claim
+    /// holds from what the ask brought
+    /// (`a-head-and-a-candidate-are-fetchable-by-every-host-that-can-act-on-them@31f5f6683fe2`).
+    /// One call for each remote; a refusal is a [`ReadRefused`]. A
+    /// repository with no remote needs no asking.
+    fn ask_every_remote(&self) -> Result<()> {
+        Ok(())
+    }
+
     /// The branch's revision as the host's own files hold it, with no
     /// fetch: a branch in the host's own refs as it stands, and a branch
     /// on a remote at its revision as the last ask fetched
