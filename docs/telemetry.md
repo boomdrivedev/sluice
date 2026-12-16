@@ -100,9 +100,12 @@ statement's clauses 151, 153 and 154).
   decides reads them.
 - **Metrics**, each with `sluice.repository` and `sluice.branch`, and
   `sluice.outcome` where the table names it, and nothing else, so no
-  metric carries a value that grows with each run. `sluice.repository`
-  is the owner and name of the repository's `origin`, `acme/app` for
-  `git@github.com:acme/app.git` or `https://github.com/acme/app`, else
+  metric carries a value that grows with each run. The host's
+  allocation is the one exception: it is the host's and carries none of
+  them, and a reader takes it by the resource's `host.name`.
+  `sluice.repository` is the owner and name of the repository's
+  `origin`, `acme/app` for `git@github.com:acme/app.git` or
+  `https://github.com/acme/app`, else
   the repository's folder's name, `.git` dropped; nothing else of the
   origin's address is kept:
 
@@ -124,8 +127,8 @@ statement's clauses 151, 153 and 154).
   | `sluice.host.running` | gauge | the host's checks running for the branch, sent by sluice's host process every three seconds, and 0 once after its last run |
   | `sluice.host.cores.held` | gauge | the cores the branch's checks running on the host hold, each at its cost, sent with `sluice.host.running`, and 0 once after its last run |
   | `sluice.host.memory.held` | gauge, bytes, declared in `By` | the memory the branch's checks running on the host hold, sent as `sluice.host.cores.held` is |
-  | `sluice.host.cores.allocation` | gauge | the cores of the gate's allocation, the same on each branch's row: read `sluice.host.cores.held` summed over branches against it |
-  | `sluice.host.memory.allocation` | gauge, bytes, declared in `By` | the memory of the gate's allocation, the same on each branch's row: read `sluice.host.memory.held` summed over branches against it |
+  | `sluice.host.cores.allocation` | gauge | the cores of the gate's allocation, sent once for the host each time the room is measured, with no repository and no branch: read `sluice.host.cores.held` summed over branches against it |
+  | `sluice.host.memory.allocation` | gauge, bytes, declared in `By` | the memory of the gate's allocation, sent as `sluice.host.cores.allocation` is: read `sluice.host.memory.held` summed over branches against it |
   | `sluice.run.waited_for_room` | histogram, seconds, declared in `s` | how long a run waited for room in the host's allocation, from its ask first refused to its hold |
 
 - **Logs**: one record for each failed task, sent by the round that

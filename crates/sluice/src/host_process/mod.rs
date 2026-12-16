@@ -2541,16 +2541,18 @@ fn name_of(hosting: &Hosting, repository: &Path) -> Option<String> {
     }
 }
 
-/// For each repository and branch with runs counted now (`running`) or at
-/// the last sending (`sent`), `sluice.host.running`, its runs,
-/// `sluice.host.cores.held` and `sluice.host.memory.held`, the cores and the
-/// bytes of memory they hold, a row whose runs ended reading 0 once, and
-/// beside them `sluice.host.cores.allocation` and
-/// `sluice.host.memory.allocation`, the gate's `allocation`, the same on
-/// each row; and for each of `waits` that names a branch,
-/// `sluice.run.waited_for_room` in seconds. Each carries the repository as
-/// `name` gives it, and the branch, and nothing else; a repository `name`
-/// gives none is passed by. `sent` becomes the rows with runs now.
+/// `sluice.host.cores.allocation` and `sluice.host.memory.allocation`, the
+/// gate's `allocation`, once, with no attribute: the host's, which the
+/// resource's `host.name` names, sent whether or not a run holds room and
+/// on no branch's row. Then, for each repository and branch with runs
+/// counted now (`running`) or at the last sending (`sent`),
+/// `sluice.host.running`, its runs, and `sluice.host.cores.held` and
+/// `sluice.host.memory.held`, the cores and the bytes of memory they hold,
+/// a row whose runs ended reading 0 once; and for each of `waits` that
+/// names a branch, `sluice.run.waited_for_room` in seconds. Each of those
+/// carries the repository as `name` gives it, and the branch, and nothing
+/// else; a repository `name` gives none is passed by. `sent` becomes the
+/// rows with runs now.
 pub(crate) fn measure_room(
     running: &std::collections::BTreeMap<(PathBuf, String), room::BranchRuns>,
     allocation: sluice_core::costs::Cost,
@@ -2558,6 +2560,8 @@ pub(crate) fn measure_room(
     name: &dyn Fn(&Path) -> Option<String>,
     sent: &mut std::collections::BTreeSet<(PathBuf, String)>,
 ) {
+    tracing::info!(gauge.sluice.host.cores.allocation = allocation.cores as u64);
+    tracing::info!(gauge.sluice.host.memory.allocation = allocation.memory);
     let rows: std::collections::BTreeSet<&(PathBuf, String)> =
         running.keys().chain(sent.iter()).collect();
     for row in rows {
@@ -2578,16 +2582,6 @@ pub(crate) fn measure_room(
         );
         tracing::info!(
             gauge.sluice.host.memory.held = now.holds.memory,
-            sluice.repository = repository,
-            sluice.branch = branch,
-        );
-        tracing::info!(
-            gauge.sluice.host.cores.allocation = allocation.cores as u64,
-            sluice.repository = repository,
-            sluice.branch = branch,
-        );
-        tracing::info!(
-            gauge.sluice.host.memory.allocation = allocation.memory,
             sluice.repository = repository,
             sluice.branch = branch,
         );
@@ -3429,23 +3423,24 @@ mod tests {
         }
     }
 
+    /// The allocation's two lines as `measure_room` sends them for an
+    /// allocation of twelve cores and 48 GiB: once, with no attribute.
+    fn allocation_lines() -> [String; 2] {
+        [
+            "gauge.sluice.host.cores.allocation 12".to_string(),
+            format!("gauge.sluice.host.memory.allocation {}", 48_u64 << 30),
+        ]
+    }
+
     /// telemetry's "The room is sent by branch": two runs for `main`
-    /// holding eight cores and 4 GiB of twelve and 48 GiB, with a wait of
-    /// 20 s drained, are sent as such beside the allocation; then none, as
-    /// 0 held once beside it; then nothing for it; each with the repository
-    /// and the branch.
+    /// holding eight cores and 4 GiB, with a wait of 20 s drained, are sent
+    /// as such; then none, as 0 held once; then nothing for it; each with
+    /// the repository and the branch, and no row with the allocation.
     #[test]
     fn the_host_s_room_is_measured_by_branch() {
         let main = (PathBuf::from("/host/repo.git"), "main".to_string());
         let mut sent = std::collections::BTreeSet::new();
         let named = "sluice.repository=acme/app sluice.branch=main";
-        let allocation = [
-            format!("gauge.sluice.host.cores.allocation 12 {named}"),
-            format!(
-                "gauge.sluice.host.memory.allocation {} {named}",
-                48_u64 << 30
-            ),
-        ];
         let first = sending(
             std::collections::BTreeMap::from([(main.clone(), branch_runs(2, 8, 4))]),
             vec![room::Wait {
@@ -3455,38 +3450,50 @@ mod tests {
             }],
             &mut sent,
         );
+        let rows = |lines: &[String]| -> Vec<String> {
+            lines
+                .iter()
+                .filter(|l| !l.contains(".allocation "))
+                .cloned()
+                .collect()
+        };
         assert_eq!(
-            first,
+            rows(&first),
             [
                 format!("gauge.sluice.host.running 2 {named}"),
                 format!("gauge.sluice.host.cores.held 8 {named}"),
                 format!("gauge.sluice.host.memory.held {} {named}", 4_u64 << 30),
-                allocation[0].clone(),
-                allocation[1].clone(),
                 format!("histogram.sluice.run.waited_for_room 20.0 {named}"),
             ]
         );
         let second = sending(Default::default(), Vec::new(), &mut sent);
         assert_eq!(
-            second,
+            rows(&second),
             [
                 format!("gauge.sluice.host.running 0 {named}"),
                 format!("gauge.sluice.host.cores.held 0 {named}"),
                 format!("gauge.sluice.host.memory.held 0 {named}"),
-                allocation[0].clone(),
-                allocation[1].clone(),
             ]
         );
         let third = sending(Default::default(), Vec::new(), &mut sent);
-        assert!(third.is_empty(), "{third:?}");
+        assert!(rows(&third).is_empty(), "{third:?}");
+        for lines in [first, second, third] {
+            assert!(
+                lines
+                    .iter()
+                    .filter(|l| l.contains(".allocation "))
+                    .all(|l| !l.contains("sluice.repository") && !l.contains("sluice.branch")),
+                "{lines:?}"
+            );
+        }
     }
 
-    /// telemetry's "The allocation on each branch's row": a run for `main`
+    /// telemetry's "The allocation once for the host": a run for `main`
     /// and one for `bolt/x` of an allocation of twelve cores and 48 GiB
-    /// each carry the allocation, and nothing is sent as
-    /// `sluice.host.bound`.
+    /// send the allocation once each, with no repository and no branch,
+    /// on neither branch's row, and nothing as `sluice.host.bound`.
     #[test]
-    fn the_host_s_allocation_is_sent_on_each_branch_s_row() {
+    fn the_host_s_allocation_is_sent_once_for_the_host() {
         let repo = PathBuf::from("/host/repo.git");
         let lines = sending(
             std::collections::BTreeMap::from([
@@ -3496,22 +3503,34 @@ mod tests {
             Vec::new(),
             &mut std::collections::BTreeSet::new(),
         );
+        let allocation: Vec<&String> = lines
+            .iter()
+            .filter(|l| l.contains(".allocation "))
+            .collect();
+        assert_eq!(allocation, allocation_lines().iter().collect::<Vec<_>>());
         for branch in ["main", "bolt/x"] {
-            let named = format!("sluice.repository=acme/app sluice.branch={branch}");
-            for metric in [
-                format!("gauge.sluice.host.cores.allocation 12 {named}"),
-                format!(
-                    "gauge.sluice.host.memory.allocation {} {named}",
-                    48_u64 << 30
-                ),
-            ] {
-                assert!(lines.contains(&metric), "{metric} in {lines:?}");
-            }
+            let named = format!("sluice.branch={branch}");
+            let row: Vec<&String> = lines.iter().filter(|l| l.contains(&named)).collect();
+            assert_eq!(row.len(), 3, "{row:?}");
+            assert!(row.iter().all(|l| !l.contains(".allocation ")), "{row:?}");
         }
         assert!(
             !lines.iter().any(|l| l.contains("sluice.host.bound")),
             "{lines:?}"
         );
+    }
+
+    /// telemetry's "An idle host's allocation": a room that counts no run,
+    /// and counted none at its last sending, sends the allocation once and
+    /// no branch's row.
+    #[test]
+    fn an_idle_host_s_allocation_is_sent() {
+        let lines = sending(
+            Default::default(),
+            Vec::new(),
+            &mut std::collections::BTreeSet::new(),
+        );
+        assert_eq!(lines, allocation_lines());
     }
 
     /// A folder of the test's own under the kit's state folder.
