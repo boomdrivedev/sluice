@@ -11169,6 +11169,47 @@ fn job_run_on_a_pool_on_github_enters_its_setup_in_place_of_the_toolchain() {
     });
 }
 
+/// satisfies: `a-policy-lists-where-a-check-may-run@45e88444965b`: `sluice
+/// job run --head` runs a pull request's head in the branch's one pool on
+/// GitHub, `forge`, as `sluice job setup` finds it, holding only the
+/// required checks that may run there: `main` requires `#gate` and
+/// `a:test`, and `[place]` keeps `#gate` to the hosts.
+#[test]
+fn job_run_of_a_head_holds_only_the_checks_its_pool_may_run() {
+    support::in_kit(|kit| {
+        let f = Fakes::new();
+        let policy = POOLED.replace("require = [\"#gate\"]", "require = [\"#gate\", \"a:test\"]")
+            + "\n[place]\n\"#gate\" = [\"hosts\"]\n";
+        f.world
+            .init("main", &[(POLICY_PATH, policy.as_str()), ("a/lib", "a1")]);
+        f.world.task("a:test", "a/");
+        let head = f.world.work(&f.world.tip("main"), &[("a/lib", Some("a2"))]);
+        let out = support::folder(&kit, "job-run-head-place");
+        let (code, said) = sluice(
+            &f,
+            &[
+                "job",
+                "run",
+                "--head",
+                head.as_str(),
+                "--branch",
+                "main",
+                "--system",
+                "macos-arm64",
+                "--out",
+                out.as_path().join("run").to_str().unwrap(),
+                "--checkout",
+                out.as_path().join("checkout").to_str().unwrap(),
+            ],
+        );
+        assert_eq!(code, 0, "{said}");
+        let requests = f.world.requests();
+        let request = requests.last().expect("the head's run");
+        assert_eq!(request.required, ["a:test"]);
+        assert_eq!(request.system.as_deref(), Some("macos-arm64"));
+    });
+}
+
 /// satisfies: `a-pools-job-releases-its-checkout-before-it-ends`: `sluice
 /// job run` keeps the checkout it made for the job's own steps, with its
 /// ports and scratch, its release not run, and names it in `--checkout`'s
