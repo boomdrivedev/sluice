@@ -114,16 +114,44 @@ each check's row as `cpu_ms` and `peak_memory`, in bytes.
 
 ### Requirement: A check's figures are its own processes'
 
-Under the moon runner, a process SHALL count toward the check moon runs
-it for, read from the task's target in the process's environment, and
-the runner's own processes toward none. Under the command runner every
-process of the run SHALL count toward its one check.
+Under the moon runner, a process SHALL count toward the task whose
+working folder and command it has, as moon gives the task before the
+run, or toward that of its nearest ancestor that has one; a process with
+no such ancestor, moon's own among them, SHALL count toward none. Under
+the command runner every process of the run SHALL count toward its one
+check.
 
 #### Scenario: Two tasks at once
 
 - **WHEN** moon runs `a:build` and `b:test` of one run at once
 - **THEN** `a:build`'s CPU time and peak memory count only the processes
   run for `a:build`, and `b:test`'s only those run for `b:test`
+
+#### Scenario: One command in two folders
+
+- **WHEN** moon runs `a:format` and `b:format` of one run at once, each
+  `cargo fmt --check` in its own project's folder
+- **THEN** each counts only the processes started in its own folder
+
+#### Scenario: Two tasks with one folder and one command
+
+- **WHEN** a run holds two tasks that moon runs with the same command in
+  the same folder
+- **THEN** their processes count toward neither, and neither task's
+  result keeps a CPU time or a peak memory
+
+### Requirement: A check's processes are told the same way on every host
+
+sluice SHALL tell a task's processes apart by their working folders and
+commands on every host, and SHALL read no process's environment to do
+so.
+
+#### Scenario: A host that hides each process's environment
+
+- **WHEN** a run of `main` on a macOS host runs `cli:build` and
+  `root:licenses` at once
+- **THEN** each check's result keeps its own CPU time and peak memory, as
+  it would on a Linux host
 
 ### Requirement: A pool's result carries its figures under its signature
 

@@ -149,14 +149,32 @@ for ever.
 ### 6. The supervisor samples its run's processes once a second
 
 The run's supervisor reads, once a second, every process descended from
-the run's leader: its parent, its environment, its resident memory
-(`sysinfo`), and its CPU time with that of the children it has waited
-for (`proc_pid_rusage` on macOS, `/proc/<pid>/stat`'s `utime`, `stime`,
-`cutime` and `cstime` on Linux). A process counts toward the check of
-its nearest ancestor, itself included, whose environment names
-`MOON_TARGET`; under the command runner, toward the run's one check. A
-check's CPU time is the largest sum of its processes' times seen at a
+the run's leader: its parent, its working folder and arguments
+(`sysinfo`'s `cwd` and `cmd`), its resident memory, and its CPU time with
+that of the children it has waited for (`proc_pid_rusage` on macOS,
+`/proc/<pid>/stat`'s `utime`, `stime`, `cutime` and `cstime` on Linux).
+A check's CPU time is the largest sum of its processes' times seen at a
 reading, and its peak memory the largest sum of their resident memory.
+
+Under the moon runner a process counts toward the task moon started it
+for, told by its working folder and command, the same way on every host.
+moon starts each task as its own child: `bash -c` with the task's
+command line, which `bash` replaces with the command itself where the
+line is one simple command, in the task's working folder. The runner
+already reads each task with `moon query tasks` before the run; it puts
+in the supervisor's request each task the run may start, its targets and
+their dependencies, with its working folder, the workspace's root where
+the task runs from it, else its project's folder, and its command words,
+its `command` and `args`, or its `script` split as a shell splits it. A
+process has a task's command where its arguments are those words, the
+first compared by its file name, or where it is a shell given by `-c` a
+line that splits into them. It counts toward the task of its nearest
+ancestor, itself included, with a task's working folder and command; a
+process with none, moon's own and its `git` calls among them, counts
+toward none, and a process whose folder and command two tasks of the run
+share counts toward neither. Under the command runner every process
+counts toward the run's one check.
+
 The supervisor writes each check's figures into its result file, and
 the runner puts them on each `TaskResult` beside `took_ms`; the round
 writes them on each `ResultLine`, a signed `RunResult` carries them, and
@@ -164,11 +182,26 @@ writes them on each `ResultLine`, a signed `RunResult` carries them, and
 room reads them
 (`a-runners-own-figures-are-shown-and-never-read@15463dbdf7a0`).
 
-Alternatives: the run's `getrusage` after it ends, exact but one figure
-for all its checks; moon's run report, which holds wall time alone; a
-wrapper around each task, which moon has no place for. Sampling misses
-at most the last second of a check's CPU time and a spike of memory
-shorter than a second, which the costs it informs can bear.
+Alternatives for telling a task's processes:
+
+- moon's `MOON_TARGET` in each process's environment. Not taken: macOS
+  shows no unprivileged process another's environment
+  (`KERN_PROCARGS2` gives its arguments alone, `ps -E` shows none), so
+  a Mac would measure no check.
+- moon's debug log, whose `Running command` line names each task's child
+  by its process id and target. Not taken: moon writes its log to its
+  standard error at the level it writes the file, so every run's output
+  would carry it, and the line's shape is moon's to change.
+- moon's trace profile (`--dump`), which holds its spans and no process
+  id; and moon's run report, written once the run ends, whose commands
+  would name the processes only after the readings that needed them.
+
+Alternatives for the figures themselves: the run's `getrusage` after it
+ends, exact but one figure for all its checks; moon's run report, which
+holds wall time alone; a wrapper around each task, which moon has no
+place for. Sampling misses at most the last second of a check's CPU
+time, a spike of memory shorter than a second, and a process that lives
+less than a second, which the costs it informs can bear.
 
 ### 7. `sluice costs <branch>` reads through the host process
 
@@ -179,7 +212,7 @@ last twenty results on this host
 (`the-host-process-verifies-each-result-once@66b7a3efe0ff`), a new ask
 answered from the results it already holds. Cores are CPU time over wall
 time, their median; memory the largest peak; wall time the median.
-Replays are left out.
+Replays, and results that carry no figures, are left out.
 
 ### 8. The sign of life carries the allocation, the holds and the even share
 
@@ -229,8 +262,10 @@ even share.
   a heavy task by name, or cost its tag for it.
 - [Sampling misses short processes' last second and short spikes] →
   figures inform costs and decide nothing; the cost is set with headroom.
-- [Reading other processes' environment fails under a tool that clears
-  it] → a process takes its nearest named ancestor's check.
+- [A task whose process does not show the command moon's query gives,
+  under a wrapper of its own or a token moon expands only as it runs, is
+  not told] → its processes count toward none, never another task, and
+  `sluice costs` says it has no result measured here.
 - [A mixed-version fleet: an older host's sign of life has no
   allocation] → the lead counts it full, so a run waits the pool's usual
   start, while the older host still claims it by its own room.
