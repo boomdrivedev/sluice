@@ -1642,7 +1642,7 @@ pub enum JobCommand {
     /// once and writes none. Exits 0 once the report is kept, and 3 with
     /// why where the run reported nothing.
     #[command(
-        after_help = "Examples:\n  $ sluice job run --claim pool/forge/3 --branch main --out run --checkout checkout\n  $ sluice job run --head 4f2c9e1 --branch main --system linux-x64 --out run --checkout checkout"
+        after_help = "Examples:\n  $ sluice job run --claim pool/forge/3 --branch main --out run --checkout checkout\n  $ sluice job run --claim pool/forge/3 --branch main --out run --checkout checkout --own-machine\n  $ sluice job run --head 4f2c9e1 --branch main --system linux-x64 --out run --checkout checkout"
     )]
     Run {
         /// The claim the pool's job runs under, `pool/<pool>/<n>`.
@@ -1664,6 +1664,13 @@ pub enum JobCommand {
         /// which `sluice job release --checkout` reads.
         #[arg(long)]
         checkout: PathBuf,
+        /// The machine was made for this one run and is gone after it, as
+        /// a runner GitHub hosts is: it holds the policy's sandbox, so the
+        /// checks and the release command run under the open executor, and
+        /// a memory or network limit is refused. sluice's action passes it
+        /// on a runner GitHub hosts alone.
+        #[arg(long)]
+        own_machine: bool,
     },
     /// Print the setup that the claim's pool, or with no claim the
     /// branch's one pool on GitHub, names for its machines, in the order

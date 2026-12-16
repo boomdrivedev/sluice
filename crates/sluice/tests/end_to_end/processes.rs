@@ -488,6 +488,7 @@ fn instance() -> sluice::instance::Instance {
         managed: false,
         clones: Default::default(),
         early_check: None,
+        machine: sluice::instance::Machine::Shared,
     }
 }
 
