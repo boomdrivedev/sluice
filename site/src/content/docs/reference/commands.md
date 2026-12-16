@@ -1836,6 +1836,17 @@ the fetch fails the command, with exit `3`.
   job's `PATH` and `PROTO_HOME` kept. A pool that names no setup runs
   its checks in the job's own environment, with no toolchain step. A
   CodeBuild pool's run, and every host's, keep `[tests] toolchain`.
+
+  `--own-machine` says the machine was made for this one run and is gone
+  after it. That machine holds the policy's `sandbox` itself, so the
+  checks and the checkout's release command run under the open executor,
+  and each result is recorded as an open run's. A policy that names a
+  memory limit, or `network = "denied"` or `"localhost"`, is refused
+  before anything runs, since the open executor can't hold it. sluice's
+  action passes `--own-machine` on a GitHub-hosted runner, where
+  `RUNNER_ENVIRONMENT` is `github-hosted`, and on no other. A self-hosted
+  runner can run job after job, so its run keeps the executor the policy
+  names.
 - `sluice job release --checkout <file> --out <dir>`, after the job's
   own steps, whatever they came to, releases the checkout `<file>`
   names, by the release the policy names, its ports and scratch freed,

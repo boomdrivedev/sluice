@@ -218,6 +218,21 @@ roots sluice carries, with nothing fetched, by the workflow and the
 branch the signer names. A result signed by any other workflow, or by
 this one on another branch, counts for nothing.
 
+On a runner GitHub hosts, the machine is made for this one run and is
+gone after it, so the machine itself holds the policy's
+[`sandbox`](/sluice/reference/configuration/#executor-what-the-tests-may-touch).
+sluice's action passes `--own-machine` to `sluice job run` there, where
+`RUNNER_ENVIRONMENT` is `github-hosted`, and the checks and the
+checkout's release command run under the open executor. Their results
+are recorded under the open executor's grant, so they're never weighed
+with a host's sandboxed results. A policy that names a memory limit, or
+`network = "denied"` or `"localhost"`, is refused before anything runs,
+since the open executor can't hold it. A self-hosted runner can run job
+after job, and a [CodeBuild fleet](#a-codebuild-fleet)'s instance runs
+build after build, so a run on either keeps the executor the policy
+names. The action saves no cache, so no run restores what an earlier
+one saved.
+
 ### Your own steps after the checks
 
 The `checks` job leaves room for steps of your own after the checks,

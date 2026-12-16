@@ -409,3 +409,122 @@ run, and a CodeBuild pool's, SHALL keep `[tests] toolchain`
   `[tests] toolchain` names
   (`a_hosts_run_keeps_the_toolchain_where_its_pool_names_a_setup` in
   `crates/sluice/tests/exec.rs`)
+
+### Requirement: A run on its own machine runs its checks under the open executor
+
+`sluice job run --own-machine` SHALL hold a policy's `sandbox` by the
+machine, made for the one run, and run the run's checks and its
+checkout's release command under the open executor, each result under
+its grant, `open:1`. Without `--own-machine`, it SHALL hold the run to
+the executor the policy names, as any host does.
+(`a-pools-runner-holds-the-sandbox-as-the-runs-own-machine@0ca915b0a864`)
+
+#### Scenario: A sandboxed policy on the run's own machine
+
+- **WHEN** `sluice job run --own-machine` starts the run a claim holds of
+  a branch whose policy names `[executor] kind = "sandbox"` and
+  `network = true`
+- **THEN** each check runs with no sandbox around it, and the report's
+  executor reads `open`, not confined, under the grant `open:1`
+  (`a_run_on_its_own_machine_runs_under_the_open_executor` in
+  `crates/sluice/src/profiles/checks.rs`)
+
+#### Scenario: The release command on the run's own machine
+
+- **WHEN** the checkout of that run is released, and the policy names a
+  release command
+- **THEN** the release command runs with no sandbox around it
+  (`a_release_on_its_own_machine_runs_open` in
+  `crates/sluice/src/profiles/checks.rs`)
+
+#### Scenario: A run job's machine that is not its own
+
+- **WHEN** `sluice job run` starts the same run with no `--own-machine`
+  on Linux
+- **THEN** the run is refused before anything runs, saying the sandbox
+  is not built on this host yet, as on any Linux host
+  (`a_run_on_a_shared_machine_keeps_the_policys_executor` in
+  `crates/sluice/src/profiles/checks.rs`)
+
+#### Scenario: A pool's results beside a sandboxed host's
+
+- **WHEN** a key holds a fail of `a:test` that deneb ran under the
+  sandbox, and a run on its own machine passes it, on a branch with
+  `flaky = "fail"`
+- **THEN** the run reads the test passed, and names no flake, since the
+  two results are under two grants
+  (`a_fail_under_another_grant_is_never_weighed_against_a_pass` in
+  `crates/sluice-conformance/tests/verdicts.rs`)
+
+### Requirement: A run on its own machine refuses a limit the open executor cannot hold
+
+A run that `sluice job run --own-machine` starts under a policy naming a
+memory limit, `network = "denied"` or `network = "localhost"` SHALL be
+refused before anything runs, naming the limit, as on any host, and the
+job's directory SHALL say why and hold no report. A policy naming the
+container executor SHALL be refused as before.
+(`a-run-is-recorded-with-what-its-executor-enforced@7fb45d1de721`)
+
+#### Scenario: A network the open executor cannot hold
+
+- **WHEN** the policy names `[executor] kind = "sandbox"` and
+  `network = "localhost"`, and `sluice job run --own-machine` starts its
+  run
+- **THEN** nothing of the run runs, and its refusal names the network
+  (`a_run_on_its_own_machine_refuses_what_the_open_executor_cannot_hold`
+  in `crates/sluice/src/profiles/checks.rs`)
+
+#### Scenario: A memory limit, and the container executor
+
+- **WHEN** the policy names a memory limit, or `kind = "container"`
+- **THEN** nothing of the run runs, and its refusal names the memory
+  limit, or the container executor not built yet
+  (`a_run_on_its_own_machine_refuses_what_the_open_executor_cannot_hold`)
+
+### Requirement: sluice's action runs on the run's own machine only on GitHub's runners
+
+sluice's action SHALL pass `--own-machine` to `sluice job run` only where
+`RUNNER_ENVIRONMENT` is `github-hosted`, a runner GitHub makes for the
+one job, and nothing on a self-hosted runner, whose run keeps the
+policy's executor. No workflow `sluice init actions` writes SHALL name it
+(`a-pools-runner-holds-the-sandbox-as-the-runs-own-machine@0ca915b0a864`,
+`a-tool-runs-in-a-workflow-only-as-one-step-of-its-own-action@12e7e66d6bbd`).
+
+#### Scenario: The workflows
+
+- **WHEN** `sluice init actions` writes `sluice.yml` and `sluice-pr.yml`
+- **THEN** each `checks` job holds sluice's action as its one step, with
+  no input naming the machine, and no line runs `sluice job`
+  (`each_job_is_one_step_of_sluices_action` in
+  `crates/sluice/src/profiles/github/workflows.rs`)
+
+#### Scenario: A runner GitHub hosts, and a self-hosted one
+
+- **WHEN** sluice's action runs a `checks` job on a runner whose
+  `RUNNER_ENVIRONMENT` is `github-hosted`, and on a self-hosted runner
+- **THEN** its `sluice job run` passes `--own-machine` on the first and
+  not on the second (the action's own test, in
+  `boomdrivedev/sluice-action`, out of this change)
+
+### Requirement: sluice's action keeps no cache
+
+sluice's action SHALL restore no cache that an earlier run saved and save
+none that a later run restores, for sluice's release, the setups it
+installs and the checks, so no check writes into another run
+(`a-pools-runner-holds-the-sandbox-as-the-runs-own-machine@0ca915b0a864`,
+`a-pool-names-the-setup-of-its-machines@51b44af9a58d`).
+
+#### Scenario: The workflows
+
+- **WHEN** `sluice init actions` writes `sluice.yml` and `sluice-pr.yml`
+- **THEN** no job holds a step of sluice's but sluice's action, so none
+  uses `actions/cache` or a setup action's cache
+  (`each_job_is_one_step_of_sluices_action` in
+  `crates/sluice/src/profiles/github/workflows.rs`)
+
+#### Scenario: The action's steps
+
+- **WHEN** sluice's action installs sluice's release and the pool's
+  setup, and runs the checks
+- **THEN** none of its steps restores or saves a cache (the action's own
+  test, in `boomdrivedev/sluice-action`, out of this change)
