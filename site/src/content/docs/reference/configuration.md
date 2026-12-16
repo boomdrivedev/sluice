@@ -846,9 +846,66 @@ boomdrive-cloud defines it. A quarantine's record keeps each approval
 that its gate counted as the approval's own record holds it: the test
 it approves, its approver, when it was approved, and its signature.
 
+## `[costs]`: what a check costs a host
+
+A check's cost is the cores and memory it counts against a host's
+allocation, the host's [`[runs]`](#runs) `cores` and `memory`. A run
+starts only while the costs the host already holds, with the run's own,
+fit the allocation, so a release build and a format check needn't count
+the same.
+
+```toml
+[costs]
+"#check-static" = { cores = 1 }
+"cli:dist-*" = { cores = 8, memory = "12G" }
+"app:e2e" = { cores = 4, memory = "6G" }
+```
+
+Each key names a check as a branch's `require` names it: a task such as
+`cli:build`, a pattern of tasks such as `cli:dist-*`, whose `*` matches
+any run of characters but `/`, or a tag such as `#check-static`. Each
+value gives `cores`, a whole number of at least 1, and may give
+`memory`, a size such as `"12G"`. Where several keys name one check, it
+takes the largest cores of theirs and the largest memory. sluice refuses
+a cost with no `cores`, cores below 1, a size that doesn't read or a key
+it doesn't take, naming `[costs]` and the check.
+
+A run costs the largest cores and the largest memory of its checks: a
+run of `#check-static` and `cli:dist-aarch64-linux` above costs eight
+cores and 12G. A check that no key names takes the host's even share,
+its `cores` divided by `[runs] max`, never less than one core, and no
+memory. So a run of `#check-static` and a check with no cost, on a host
+of twelve cores with `max = 3`, costs four cores. A cost of more cores
+or memory than a host's allocation counts there as the whole of it: the
+run starts once the host holds none of that part, and gets all its
+cores. For an agent's or a preview's run, which never takes the
+reserve, the allocation is what `[runs] reserved` leaves. sluice hands
+each run the cores of its cost as `SLUICE_JOBS`, and to moon as
+`--concurrency`.
+
+A key names a check only as the run holds it. sluice costs a run before
+its checkout exists, so it can't see the tasks a tag holds. A key that
+names a task the gate reaches only through a tag gives that tag no cost.
+To cost a heavy task under a tag, require the task by name beside the
+tag, or cost the tag for its heaviest task.
+
+A repository whose tests bring up a stack of containers declares the
+stack's memory as its check's cost, so a host holds no more stacks at
+once than fit its memory. Nothing but moon keeps a run to its cores, and
+nothing keeps it to its memory: the cost only counts.
+
+To set a cost, read
+[`sluice costs <branch>`](/sluice/reference/commands/#sluice-costs) on a
+host that measures your checks. It shows each check's cost beside the
+cores, the peak memory and the wall time its last results there used.
+Give a check a little more than it used, since sluice reads its
+processes once a second and misses a spike shorter than that. A host
+that hides its processes' environments, as macOS does, measures no check
+under moon.
+
 ## The host's config: `~/.config/sluice/config.toml`
 
-How many runs a host tests at once, who sluice pushes as, what it signs
+The cores and memory a host's runs share, who sluice pushes as, what it signs
 its results as and which caches every run shares are the host's own
 settings, never a repository's. So is where its telemetry goes. They live in one file on the host,
 `$XDG_CONFIG_HOME/sluice/config.toml`, which is
@@ -861,7 +918,7 @@ sluice's host process looks at the file between its passes, and takes a
 change up before each repository's next pass, with nothing to restart.
 Its log says which tables it took up. A run already testing keeps what
 it started with: its cores, its caches and what its executor lets it
-touch. A new bound holds the runs that start after it. A file that is
+touch. A new allocation holds the runs that start after it. A file that is
 gone, doesn't read, or names a key that doesn't read leaves the host
 process on the settings it holds. It says so once in its log, with the
 file and the reason, and reads the file again once it changes again. To
@@ -884,9 +941,10 @@ alone.
 
 ```toml
 [runs]
-max = 2        # default: a quarter of the cores; every repository shares it
-cores = 12     # default: what the host gives sluice; the cores sluice may use
-reserved = 1   # default: 0; runs of the bound agents' own runs never use
+cores = 12       # default: what the host gives sluice; the cores sluice may use
+memory = "48G"   # default: what the host gives sluice; the memory sluice may use
+max = 2          # default: a quarter of the cores; divides them into the even share
+reserved = 1     # default: 0; even shares of cores agents' own runs never use
 
 [forge]
 app_id = 123456                  # the GitHub App sluice pushes as
@@ -1057,49 +1115,58 @@ up.
 
 ### `[runs]`
 
-`max` is the host's bound: how many runs share the host's cores at once,
-whatever repository or branch each is for. It counts submissions' runs,
-the runs agents start in their own worktrees with `sluice exec` and
-previews' commands together, across every repository on the host. Every
-sluice on the host reads that one count from the host's state, and a run waits while the bound is
-full. sluice reads nothing of how busy the host is: what runs beside it,
-the agents' sessions among it, is yours to leave room for when you set
-`max` and `cores`.
+`cores` and `memory` are the gate's allocation on the host: the cores
+and memory every run sluice starts here shares, whatever repository or
+branch it's for. Submissions' runs, the runs agents start in their own
+worktrees with `sluice exec` and previews' commands all count against
+it, across every repository on the host. Every sluice on the host reads
+one count of what its runs hold from the host's state. A run starts only
+while what the host holds, with the run's own cost, fits the allocation
+in cores and in memory, and waits otherwise. sluice reads nothing of how
+busy the host is: what runs beside it, the agents' sessions among it, is
+yours to leave room for when you set `cores` and `memory`.
 
 `cores` is how many of the host's logical CPUs sluice may use. Without
 it, sluice uses what the host gives it. On Linux that is the process's
 CPU affinity or its cgroup's quota, as systemd and container engines
-set, and every core where the host sets neither. Each run gets the
-cores sluice may use divided by `max`, and never less than one: sluice
-hands that number to the run as `SLUICE_JOBS`, and to moon as
-`--concurrency`. With the bound shared, the runs going at once use the
-cores sluice may use and no more. With no `max`, the bound is a quarter
-of those cores, and never less than one, so a lower `cores` lowers the
-default bound too; set `max` to keep it where you want it.
+set, and every core where the host sets neither.
+
+`memory` is how much of the host's memory sluice may use, a size such as
+`"48G"`. Without it, sluice uses what the host gives it: on Linux the
+cgroup's memory limit, and all the host's memory where the host sets
+none.
 
 A Mac never limits what sluice may use, so there the runs going at once
-take every core. Set `cores` to leave the rest for the agents' sessions
-and whatever else runs beside sluice: on a Mac of eighteen cores,
-`max = 3` and `cores = 12` run three at once with four cores each and
-leave six. sluice refuses to start, with the setting named, when
-`cores` is below 1, when it is more than the host's cores, or when the
-host already limits sluice by its affinity or quota. That limit is then
-what sluice may use, so leave `cores` out.
+may take every core and all the memory. Set `cores` and `memory` to
+leave the rest for the agents' sessions and whatever else runs beside
+sluice: on a Mac of eighteen cores and 64G, `cores = 12` and
+`memory = "48G"` leave six cores and 16G. sluice refuses to start, with
+the setting named, when `cores` is below 1, when `memory` reads as no
+size or as none, or when either is more than the host has. It refuses
+too when the host already limits sluice by its affinity, quota or memory
+limit: that limit is then what sluice may use, so leave the setting out.
 
-`max` is the one setting for memory as well. Nothing but moon keeps to
-the share of cores, and an executor's `memory` limit holds the run's own
-processes, never the containers they ask a container engine for. A
-repository whose tests bring up a stack of containers sets `max` to how
-many of those stacks the host holds in memory at once, whatever its
-count of cores.
+`max` divides the allocation's cores into the even share: the cost a
+check takes when its repository's [`[costs]`](#costs-what-a-check-costs-a-host)
+declares none, `cores` divided by `max`,
+never less than one core, and no memory. With `cores = 12` and
+`max = 3`, a run of such checks holds four cores, and three of them fill
+the host. With no `max`, it's a quarter of the cores, never less than
+one, so a lower `cores` lowers the default too; set `max` to keep the
+even share where you want it. sluice hands each run the cores of its
+cost as `SLUICE_JOBS`, and to moon as `--concurrency`.
 
-`reserved` splits the bound. It keeps that many runs of the bound for
-submissions: an agent's run in its worktree waits rather than take one,
-and a submission's run starts whenever the bound has room. With the
-default, 0, agents' runs may hold the whole bound. A `reserved` at or
-above `max` leaves agents no run, and sluice refuses to start with the
-setting named. `sluice overview --json` shows the bound, what holds it
-and the reserve as `room`, and its counts line says when agents' runs
+A check with no declared cost counts no memory. Nothing but moon keeps
+to a run's cores, and an executor's `memory` limit holds the run's own
+processes, never the containers they ask a container engine for.
+
+`reserved` keeps that many even shares of cores for submissions: an
+agent's run in its worktree waits rather than take them, and a
+submission's run starts whenever the rest has room. With the default, 0,
+agents' runs may hold the whole allocation. A `reserved` at or above
+`max` leaves agents nothing, and sluice refuses to start with the
+setting named. `sluice overview --json` shows the allocation, what holds
+it and the reserve as `room`, and its counts line says when agents' runs
 hold back a submission that would otherwise start. What the host records
 of its runs and ports is on the [state page](/sluice/reference/state/).
 

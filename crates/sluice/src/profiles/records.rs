@@ -244,6 +244,15 @@ impl Records {
         Ok(bytes)
     }
 
+    /// The logs of this host's own results that may hold `branch`'s: the
+    /// repository's, and the one it keeps for each remote.
+    pub fn own_results(&self, branch: &str) -> Result<Vec<std::path::PathBuf>> {
+        self.route(branch)?;
+        let mut logs = vec![self.local.results_path()];
+        logs.extend(self.remotes.locked().values().map(|r| r.own_results_path()));
+        Ok(logs)
+    }
+
     /// The same, from the host process's index of each log: the host's own
     /// results, then each remote's replays and the runs each signer
     /// `branch`'s policy names signed there, as the host last fetched them,
@@ -782,6 +791,21 @@ impl State for Records {
         match self.route(branch)? {
             None => self.local.held_pushed(branch),
             Some(r) => r.held_pushed(branch),
+        }
+    }
+
+    /// A branch in this host's own files has no pools to wait for.
+    fn pool_waits(&self, branch: &str) -> Result<BTreeMap<String, String>> {
+        match self.route(branch)? {
+            None => Ok(BTreeMap::new()),
+            Some(r) => r.pool_waits(branch),
+        }
+    }
+
+    fn keep_pool_waits(&self, branch: &str, waits: &BTreeMap<String, String>) -> Result<()> {
+        match self.route(branch)? {
+            None => Ok(()),
+            Some(r) => r.keep_pool_waits(branch, waits),
         }
     }
 
@@ -1338,6 +1362,7 @@ mod tests {
             took_ms: None,
             attempts: None,
             tests: None,
+            figures: Default::default(),
         }
     }
 

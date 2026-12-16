@@ -77,6 +77,8 @@ key = "~/.config/sluice/signing"   # an SSH private key, mode 0600
 
 [runs]
 systems = ["linux-x64"]            # default: the one system the host is
+cores = 12                         # the gate's allocation: the cores sluice may use
+memory = "48G"                     # and the memory; each defaults to what the host gives sluice
 
 [peers]
 lease = "5m"   # how long a quiet host that runs the queue keeps it before another takes it
@@ -87,6 +89,11 @@ name = "build-1" # default: the host name; set it when two hosts share one
 sluice's host process on a host with `[signing]` claims the runs its
 signer counts for, while it runs. A host with no `[signing]` records nothing on a branch kept on the
 remote, and says so.
+
+Each host's sign of life gives its allocation, the cores and memory its
+runs hold, and its even share: `cores` divided by `[runs] max`, the cost
+of a check whose repository declares none. The lead reads each host's
+room against a run's cost on that host, in cores and in memory.
 
 ## Set it up, in order
 

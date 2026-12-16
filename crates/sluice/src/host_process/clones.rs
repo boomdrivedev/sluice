@@ -472,7 +472,15 @@ mod tests {
     /// The host's settings with the clone root `root` and the refresh every
     /// `refresh`, none for off.
     fn settings(root: Option<&Path>, refresh: Option<Duration>) -> Instance {
-        let mut instance = Instance::from_text("", None, 4, 4, None).unwrap();
+        let mut instance = Instance::from_text(
+            "",
+            None,
+            4,
+            4,
+            crate::instance::HostMemory::all(16 << 30),
+            None,
+        )
+        .unwrap();
         instance.clones = Clones {
             root: root.map(Path::to_path_buf),
             refresh,

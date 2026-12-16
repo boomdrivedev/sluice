@@ -73,7 +73,7 @@ use sluice_seams::{
     log_tail, AtBound, Enforced, Equip, EquipStep, Equipped, Found, HostRun, KeptOutTask, Limits,
     Network, NotRun, Outcome, Part, Place, Progress, Proof, Reading, Reads, Refusals, Rev,
     RunHandle, RunKind, RunLogs, RunReport, RunRequest, Running, Setting, Settings, Source,
-    StartFailed, TaskLog, TaskProgress, TaskResult, TaskState, Tests, Through,
+    StartFailed, TaskLog, TaskProgress, TaskResult, TaskState, TasksOf, Tests, Through,
 };
 
 use super::moon::{self, Moon};
@@ -313,7 +313,12 @@ impl Checks {
     pub fn with_running(mut self, dir: PathBuf) -> Self {
         let count = HostCount::new(dir);
         if self.room.get().is_none() {
-            let room = Room::over(count.clone(), self.instance.bound, self.instance.reserved);
+            let room = Room::over(
+                count.clone(),
+                self.instance.allocation(),
+                self.instance.bound,
+                self.instance.reserved,
+            );
             let _ = self.room.set(RoomHandle::Here(Shared::new(room)));
         }
         self.running = Some(count);
@@ -424,11 +429,17 @@ pub enum RoomHandle {
 }
 
 impl RoomHandle {
-    /// A part of `kind` for a run of `repository` on `branch`; `None` where
-    /// the room refuses it.
-    fn hold(&self, kind: RunKind, repository: &Path, branch: &str) -> Result<Option<Part>> {
+    /// A part of `kind` for a run of `repository` on `branch`, whose checks
+    /// declare `declared`; `None` where the room refuses it.
+    fn hold(
+        &self,
+        kind: RunKind,
+        repository: &Path,
+        branch: &str,
+        declared: &sluice_seams::DeclaredCost,
+    ) -> Result<Option<Part>> {
         match self {
-            RoomHandle::Here(shared) => shared.hold(kind, repository, branch),
+            RoomHandle::Here(shared) => shared.hold(kind, repository, branch, declared),
         }
     }
 }
@@ -1937,6 +1948,7 @@ pub fn release_request(
         meta: serde_json::Value::Null,
         release: Some(argv),
         watch: None,
+        check_variable: None,
     }))
 }
 
@@ -2063,6 +2075,9 @@ pub fn hostname() -> String {
 
 impl Tests for Checks {
     fn start(&self, request: &RunRequest, part: Part) -> Result<RunHandle> {
+        // The run is given the cores of the cost its part holds
+        // (`each-run-gets-the-cores-of-its-cost@8dc90c05b3bb`).
+        let jobs = part.cost().cores.max(1);
         // The room its part holds, or none it honours.
         let Some(mut begun) = Begun::of(part) else {
             return Err(AtBound.into());
@@ -2075,7 +2090,6 @@ impl Tests for Checks {
         let kind =
             choose(&request.limits).map_err(|e| StartFailed::at(StartFailed::EXECUTOR, e))?;
         outside_checkout(&request.place.path, &self.instance.caches)?;
-        let jobs = self.instance.jobs();
         // What the checks export is found beside the round.
         let telemetry = crate::telemetry::run_env(&[
             ("sluice.place", &request.place.name),
@@ -2275,6 +2289,10 @@ impl Tests for Checks {
                 }
             }
         };
+        // moon names in each task's processes the task they run for, by
+        // which the supervisor tells a check's processes; the command
+        // runner's run is its one check.
+        let check_variable = (runner == "moon").then(|| super::moon::CHECK_VARIABLE.to_string());
         let meta = Meta {
             runner,
             revision: request.revision.to_string(),
@@ -2306,6 +2324,7 @@ impl Tests for Checks {
                     meta,
                     release,
                     watch,
+                    check_variable,
                 },
             )
             .map_err(|e| StartFailed::at(StartFailed::EXECUTOR, e))?;
@@ -2418,6 +2437,7 @@ impl Tests for Checks {
                     // Each ran task's test report, written in this run.
                     for results in [&mut read.tasks, &mut read.dependencies] {
                         Moon.tests(&meta.place, &meta.reports, meta.started_ms, results);
+                        Moon.figures(&ended.measured, results);
                     }
                     detail = read.detail;
                     dependencies = read.dependencies;
@@ -2477,8 +2497,13 @@ impl Tests for Checks {
         }))
     }
 
-    fn hold(&self, kind: RunKind, branch: &str) -> Result<Option<Part>> {
-        self.room()?.hold(kind, &self.common, branch)
+    fn hold(
+        &self,
+        kind: RunKind,
+        branch: &str,
+        cost: &sluice_seams::DeclaredCost,
+    ) -> Result<Option<Part>> {
+        self.room()?.hold(kind, &self.common, branch, cost)
     }
 
     fn bound(&self) -> Result<usize> {
@@ -2536,6 +2561,22 @@ impl Tests for Checks {
 
     fn running(&self) -> Result<Running> {
         self.host_count()?.running()
+    }
+
+    /// The host's allocation from its settings, and what the entries of
+    /// its registry hold, each part held for a run about to start among
+    /// them.
+    fn host_room(&self) -> Result<sluice_seams::HostRoom> {
+        let allocation = self.instance.allocation();
+        let share = sluice_core::costs::even_share(allocation.cores, self.instance.bound);
+        let holds = self.host_count()?.holds(share)?;
+        Ok(sluice_seams::HostRoom {
+            allocation,
+            holds: holds.total(),
+            share,
+            queue: holds.queue,
+            sessions: holds.sessions,
+        })
     }
 
     /// A command runner's one key is sluice's own, so every task is proven.
@@ -2891,6 +2932,51 @@ impl Tests for Checks {
         Moon.reads(&equipping.context(), &reading.pairs)
     }
 
+    /// moon's tasks of each required check, read in a tree of `of.at`
+    /// equipped through `Reading`, as the affected reading reads them; each
+    /// check its own one task under another runner.
+    fn tasks_of(&self, of: &TasksOf) -> Result<BTreeMap<String, Vec<String>>> {
+        if text(&of.tests, "runner")? != Some("moon") {
+            return Ok(of
+                .required
+                .iter()
+                .map(|c| (c.clone(), vec![c.clone()]))
+                .collect());
+        }
+        let scratch = Scratch::make(&self.runs, "reading")?;
+        let tmp = scratch.tmp();
+        let tree = ReadingTree::make(
+            &self.common,
+            &scratch.0.join("tree"),
+            &of.at,
+            self.runs.programs(),
+        )?;
+        let request = RunRequest {
+            place: Place {
+                name: "reading".into(),
+                path: tree.path.clone(),
+                tmp,
+                env: BTreeMap::new(),
+            },
+            revision: of.at.clone(),
+            required: of.required.clone(),
+            since: None,
+            beyond: Vec::new(),
+            limit: None,
+            limits: Limits::default(),
+            tests: of.tests.clone(),
+            command: None,
+            replay: false,
+            system: None,
+        };
+        let jobs = self.instance.jobs();
+        let env = environment(&request, jobs, &self.instance.caches);
+        let script = scratch.0.join("toolchain.sh");
+        let mut equipping = Equipping::new(&request, &env, jobs, &script, self.runs.programs())?;
+        equipping.ready(Through::Reading)?;
+        Moon.tasks_of(&equipping.context(), &of.required)
+    }
+
     /// `equip.working_copy` equipped through `equip.through` in a scratch
     /// directory of this equip's own, `.runs/equip-<pid>-<n>/`, which no
     /// other equip names, removed before it answers, with the environment a
@@ -3002,8 +3088,9 @@ fn command_timed(meta: &Meta, ended: &Ended) -> Vec<TaskProgress> {
 }
 
 /// The `command` runner's one check: its key is the command and the
-/// candidate, its outcome the exit; a run ended by its time limit observed
-/// nothing, and an exit `[tests] not_run` names judged nothing.
+/// candidate, its outcome the exit, and its figures the whole run's; a run
+/// ended by its time limit observed nothing, and an exit `[tests] not_run`
+/// names judged nothing.
 fn command_result(meta: &Meta, ended: &Ended) -> (Vec<TaskResult>, Vec<NotRun>) {
     if ended.timed_out {
         return (Vec::new(), Vec::new());
@@ -3036,6 +3123,13 @@ fn command_result(meta: &Meta, ended: &Ended) -> (Vec<TaskResult>, Vec<NotRun>) 
             },
             source: Source::Ran {
                 host: meta.host.clone(),
+            },
+            // The run's processes are all its one check's.
+            figures: sluice_seams::CheckFigures {
+                cpu_ms: ended.measured.figures.map(|f| f.cpu_ms),
+                peak_memory: ended.measured.figures.map(|f| f.peak_memory),
+                unmeasured: ended.measured.unmeasured.clone(),
+                ..Default::default()
             },
         })
         .collect();
@@ -3098,6 +3192,7 @@ mod tests {
             error: error.map(str::to_string),
             started: "2026-12-02T10:00:00.000Z".into(),
             ended: "2026-12-02T10:00:00.300Z".into(),
+            measured: crate::runs::Measured::default(),
         }
     }
 
@@ -3298,6 +3393,7 @@ mod tests {
             meta,
             release: None,
             watch: None,
+            check_variable: None,
         };
         std::fs::write(
             dir.join("request.json"),
@@ -3433,6 +3529,7 @@ mod tests {
                     meta,
                     release: None,
                     watch: None,
+                    check_variable: None,
                 };
                 std::fs::write(
                     dir.join("request.json"),
@@ -4528,6 +4625,7 @@ mod tests {
             bound: 2,
             reserved: 0,
             processors: 8,
+            memory: 16 << 30,
             forge: None,
             signing: None,
             peers: Default::default(),
@@ -4563,7 +4661,11 @@ mod tests {
     /// `request` started by `checks` on a part of its room.
     fn started(checks: &Checks, request: &RunRequest) -> RunHandle {
         let part = checks
-            .hold(RunKind::Queue, "main")
+            .hold(
+                RunKind::Queue,
+                "main",
+                &sluice_seams::DeclaredCost::EVEN_SHARE,
+            )
             .unwrap()
             .expect("a part of the room");
         checks.start(request, part).unwrap()
@@ -4936,7 +5038,11 @@ mod tests {
             });
             let failed_at = |request: &RunRequest| {
                 let part = checks
-                    .hold(RunKind::Queue, "main")
+                    .hold(
+                        RunKind::Queue,
+                        "main",
+                        &sluice_seams::DeclaredCost::EVEN_SHARE,
+                    )
                     .unwrap()
                     .expect("a part of the room");
                 let e = checks.start(request, part).unwrap_err();
@@ -4984,7 +5090,11 @@ mod tests {
             ));
             let request = held_run(moon_run(&host, "p1"), Network::Localhost);
             let part = checks
-                .hold(RunKind::Queue, "main")
+                .hold(
+                    RunKind::Queue,
+                    "main",
+                    &sluice_seams::DeclaredCost::EVEN_SHARE,
+                )
                 .unwrap()
                 .expect("a part of the room");
             let e = checks.start(&request, part).unwrap_err();
@@ -5571,13 +5681,14 @@ mod tests {
         assert!(!env(false).contains_key("DOCKER_HOST"));
     }
 
-    /// A run is given its share of the host's cores, so the host's bound of
-    /// runs at once, of whatever repositories, uses what sluice may use and
-    /// no more; a command, which holds no share, is recorded so.
+    /// A run is given the cores of the cost its part holds: the even share,
+    /// the allocation's cores divided by `[runs] max`, for checks with no
+    /// declared cost, and eight cores for a release build that declares
+    /// eight; a command, which holds no share, is recorded so.
     #[test]
-    fn a_run_is_given_its_share_of_the_hosts_cores() {
+    fn a_run_is_given_the_cores_of_its_cost() {
         crate::in_kit(|kit, _| {
-            let host = Host::new(kit.state(), "share-of-cores");
+            let host = Host::new(kit.state(), "cores-of-cost");
             let checks = faked(&host, Vec::new(), crate::runs::fake::Host::new());
             let run = started(&checks, &placed(&host, "p1", command_tests("true")));
             let request = checks.runs().request(&run.0).unwrap();
@@ -5588,6 +5699,24 @@ mod tests {
             );
             let meta: Meta = serde_json::from_value(request.meta).unwrap();
             assert_eq!(meta.executor.processors, None);
+            let release = sluice_seams::DeclaredCost {
+                cores: 8,
+                memory: 0,
+                undeclared: false,
+            };
+            let part = checks
+                .hold(RunKind::Queue, "main", &release)
+                .unwrap()
+                .expect("a part of the room");
+            assert_eq!(part.cost().cores, 8);
+            let built = checks
+                .start(&placed(&host, "p2", command_tests("true")), part)
+                .unwrap();
+            let request = checks.runs().request(&built.0).unwrap();
+            assert_eq!(
+                request.env.get("SLUICE_JOBS").map(String::as_str),
+                Some("8")
+            );
         })
     }
 
@@ -5603,7 +5732,8 @@ mod tests {
                 programs.clone(),
             );
             for kind in [RunKind::Queue, RunKind::Session] {
-                let e = format!("{:#}", checks.hold(kind, "main").unwrap_err());
+                let even = sluice_seams::DeclaredCost::EVEN_SHARE;
+                let e = format!("{:#}", checks.hold(kind, "main", &even).unwrap_err());
                 assert_eq!(
                     e, "a run's part of the host's bound is held only in sluice's host process",
                     "{kind:?}"

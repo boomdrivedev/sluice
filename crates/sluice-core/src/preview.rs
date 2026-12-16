@@ -645,7 +645,15 @@ mod tests {
         let s = sluice(f);
         let plan = s.preview_plan("main", &rev).unwrap().unwrap();
         let (place, made) = s.make_preview(&plan, None, None).unwrap().unwrap();
-        let part = f.tests.hold(RunKind::Session, "main").unwrap().unwrap();
+        let part = f
+            .tests
+            .hold(
+                RunKind::Session,
+                "main",
+                &sluice_seams::DeclaredCost::EVEN_SHARE,
+            )
+            .unwrap()
+            .unwrap();
         s.start_preview(&plan, place, part).unwrap();
         made.name
     }
@@ -742,7 +750,15 @@ mod tests {
             .make_preview(&plan, Some("d1"), Some(&asked(ASKED)))
             .unwrap()
             .unwrap();
-        let part = f.tests.hold(RunKind::Session, "main").unwrap().unwrap();
+        let part = f
+            .tests
+            .hold(
+                RunKind::Session,
+                "main",
+                &sluice_seams::DeclaredCost::EVEN_SHARE,
+            )
+            .unwrap()
+            .unwrap();
         s.start_preview(&plan, place, part).unwrap();
         made.name
     }

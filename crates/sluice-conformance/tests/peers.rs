@@ -520,15 +520,20 @@ fn a_host_naming_a_system_it_is_not_is_refused() {
         .unwrap();
 }
 
-/// satisfies: `a-claim-lapses-only-when-its-holder-shows-no-sign-of-life`:
-/// the overview shows each host, the lead among them, with its room, and a
-/// host gone quiet past the bound as lapsed.
+/// satisfies: `a-claim-lapses-only-when-its-holder-shows-no-sign-of-life`,
+/// standing-executor's "A host's cores and memory": the overview shows each
+/// host, the lead among them, with the runs it holds and the cores and
+/// memory they hold of its allocation, and a host gone quiet past the bound
+/// as lapsed, with no room.
 #[test]
 fn the_overview_shows_hosts_their_room_and_a_lapse() {
-    let h = peers();
+    let h = peers_with("\n[costs]\n\"#gate\" = { cores = 8, memory = \"12G\" }\n");
+    h.w().host_allocation(12, 48 << 30, 3);
     opened(&h);
-    h.w().host_limit(3);
-    as_signer(&h, "b", Some("box")).step(BRANCH).unwrap();
+    // b takes the run, and its next sign of life counts it.
+    for _ in 0..2 {
+        as_signer(&h, "b", Some("box")).step(BRANCH).unwrap();
+    }
     let lead = keeper(&h);
     let hosts = lead.hosts().unwrap();
     // The lead shows its sign of life too.
@@ -537,7 +542,25 @@ fn the_overview_shows_hosts_their_room_and_a_lapse() {
     assert_eq!(hosts[0].signer.as_deref(), Some("box"));
     assert_eq!(
         (hosts[0].held, hosts[0].room, hosts[0].lapsed),
-        (0, 3, false)
+        (1, 2, false)
+    );
+    assert_eq!(
+        (hosts[0].allocation, hosts[0].holds),
+        (
+            Some(sluice_seams::Cost {
+                cores: 12,
+                memory: 48 << 30
+            }),
+            Some(sluice_seams::Cost {
+                cores: 8,
+                memory: 12 << 30
+            })
+        )
+    );
+    let doc = serde_json::to_value(&hosts[0]).unwrap();
+    assert_eq!(
+        doc["holds"],
+        serde_json::json!({"cores": 8, "memory": 12_u64 << 30})
     );
     // The lead watches b's beat stand still past the bound.
     lead.step(BRANCH).unwrap();
@@ -569,21 +592,58 @@ fn a_host_full_with_another_repositorys_runs_claims_nothing() {
     assert!(claims(&h).is_empty());
 }
 
-/// satisfies: `a-pool-gets-a-run-only-when-no-live-host-has-room`: another
-/// repository's runs leave less room in a host's sign of life.
+/// `host`'s last sign of life, as the remote holds it.
+fn beat_of(h: &Harness, host: &str) -> serde_json::Value {
+    let beats = h.sluice().seams().state.beats().unwrap();
+    let (_, beat) = beats.get(host).expect("a sign of life");
+    serde_json::from_slice(beat).unwrap()
+}
+
+/// satisfies: `a-pool-gets-a-run-only-when-no-live-host-has-room`,
+/// `a-hosts-room-is-the-gates-allocation-less-the-costs-it-holds@ac139e14d944`,
+/// run-claims' "A host's sign of life" and "Another repository's runs leave
+/// less room": a host's sign of life gives its allocation of cores and
+/// memory, the cores and memory its runs hold, every repository's, and its
+/// even share, beside the runs it holds.
 #[test]
 fn another_repositorys_runs_leave_less_room_in_a_hosts_sign_of_life() {
-    let h = peers();
+    // A run costing eight cores and 12 GiB, on twelve cores and 48 GiB
+    // with `max = 4`.
+    let h = peers_with("\n[costs]\n\"#gate\" = { cores = 8, memory = \"12G\" }\n");
+    h.w().host_allocation(12, 48 << 30, 4);
     opened(&h);
-    h.w().host_limit(4);
+    as_signer(&h, "b", Some("box")).step(BRANCH).unwrap();
+    assert_eq!(h.w().live_runs(), 1, "b runs main's combination");
+    // Its next round's sign of life counts the run it holds.
+    as_signer(&h, "b", Some("box")).step(BRANCH).unwrap();
+    let beat = beat_of(&h, "b");
+    assert_eq!(beat["held"], 1, "{beat}");
+    assert_eq!(
+        (&beat["allocation"], &beat["holds"], &beat["share"]),
+        (
+            &serde_json::json!({"cores": 12, "memory": 48_u64 << 30}),
+            &serde_json::json!({"cores": 8, "memory": 12_u64 << 30}),
+            &serde_json::json!(3)
+        ),
+        "{beat}"
+    );
+
+    // No cost declared, and another repository's run beside main's.
+    let h = peers();
+    h.w().host_allocation(12, 48 << 30, 4);
+    opened(&h);
     as_signer(&h, "b", Some("box")).step(BRANCH).unwrap();
     assert_eq!(h.w().live_runs(), 1, "b runs main's combination");
     h.w().be_host("b");
     h.w().other_runs(1);
     as_signer(&h, "b", Some("box")).step(BRANCH).unwrap();
+    let beat = beat_of(&h, "b");
+    assert_eq!(beat["held"], 2, "{beat}");
+    assert_eq!(beat["holds"]["cores"], 6, "{beat}");
+    assert_eq!(beat["allocation"]["cores"], 12, "{beat}");
     let hosts = keeper(&h).hosts().unwrap();
     assert_eq!(hosts[0].host, "b");
-    assert_eq!((hosts[0].held, hosts[0].room), (2, 2));
+    assert_eq!(hosts[0].held, 2);
 }
 
 /// satisfies: `a-landing-reads-its-verdict-again-from-the-signed-runs`,
@@ -958,6 +1018,11 @@ fn a_signed_pass_on_no_system_proves_no_replay_on_a_named_one() {
 /// Two systems, a box that signs for `linux-x64` and a forge pool with a
 /// runner for each, both trusted.
 fn with_pool() -> Harness {
+    with_pool_and("")
+}
+
+/// [`with_pool`], its policy ending in `more`.
+fn with_pool_and(more: &str) -> Harness {
     let p = policy(false, "fail", 4).replace(
         "trust = [\"open\", \"sandbox\", \"container\"]\n",
         "trust = [\"box\", \"forge\"]\nremote = \"origin\"\nsystems = [\"linux-x64\", \"macos-arm64\"]\n",
@@ -966,10 +1031,265 @@ fn with_pool() -> Harness {
          \n[pools.forge]\ngithub = { workflow = \".github/workflows/sluice.yml\" }\nsigner = \"forge\"\n\
          runners = { linux-x64 = \"ubuntu-24.04\", macos-arm64 = \"macos-15\" }\n\
          \n[systems]\nlinux-x64 = { os = \"linux\", arch = \"x86_64\" }\n\
-         macos-arm64 = { os = \"macos\", arch = \"aarch64\" }\n";
+         macos-arm64 = { os = \"macos\", arch = \"aarch64\" }\n"
+        + more;
     let h = Harness::new(&p);
     h.w().signs_as("box");
     h
+}
+
+/// The box's sign of life, as it last wrote it, rewritten by `change`.
+fn box_shows(h: &Harness, change: impl FnOnce(&mut serde_json::Value)) {
+    let state = h.sluice().seams().state;
+    let mut beat: serde_json::Value = {
+        let beats = state.beats().unwrap();
+        serde_json::from_slice(&beats.get("box").expect("the box's sign of life").1).unwrap()
+    };
+    change(&mut beat);
+    state.beat("box", beat.to_string().as_bytes()).unwrap();
+}
+
+/// The systems of the runs started on the pool.
+fn pooled(h: &Harness) -> Vec<Option<String>> {
+    h.w().launches().iter().map(|l| l.system.clone()).collect()
+}
+
+/// satisfies: `a-pool-gets-a-run-only-when-no-live-host-has-room@1ae7e9f4251b`,
+/// run-claims' "Room for the cores but not the build" and "Room for the
+/// build": the lead reads the box's room from its last sign of life
+/// against the run's cost of eight cores: holding six of its twelve cores,
+/// it has no room and the run goes to the pool; holding four, and none of
+/// its memory, the box claims the run and no job of it starts on a pool.
+#[test]
+fn a_host_with_room_for_cores_but_not_the_build_has_no_room() {
+    for (held, to_pool) in [(6, true), (4, false)] {
+        let h = with_pool_and("\n[costs]\n\"#gate\" = { cores = 8 }\n");
+        h.w().hold_runs(true);
+        keeper(&h).step(BRANCH).unwrap();
+        signer(&h, "box", "box").step(BRANCH).unwrap();
+        box_shows(&h, |beat| {
+            beat["allocation"] = serde_json::json!({"cores": 12, "memory": 48_u64 << 30});
+            beat["holds"] = serde_json::json!({"cores": held, "memory": 0});
+            beat["share"] = 4.into();
+        });
+        h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+        h.submit("unit/a");
+        keeper(&h).step(BRANCH).unwrap();
+        let linux = Some("linux-x64".to_string());
+        assert_eq!(pooled(&h).contains(&linux), to_pool, "holding {held}");
+        if !to_pool {
+            signer(&h, "box", "box").step(BRANCH).unwrap();
+            assert!(claims(&h).contains(&"box".to_string()));
+        }
+    }
+}
+
+/// satisfies: `a-pool-gets-a-run-only-when-no-live-host-has-room@1ae7e9f4251b`,
+/// run-claims' "An older host's sign of life": a live box whose sign of
+/// life gives no allocation, as an older sluice's gives none, has no room
+/// for the lead, which gives the run to the pool.
+#[test]
+fn an_older_hosts_sign_of_life_has_no_room() {
+    let h = with_pool();
+    h.w().hold_runs(true);
+    keeper(&h).step(BRANCH).unwrap();
+    signer(&h, "box", "box").step(BRANCH).unwrap();
+    box_shows(&h, |beat| {
+        let beat = beat.as_object_mut().unwrap();
+        for key in ["allocation", "holds", "share"] {
+            beat.remove(key);
+        }
+    });
+    h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+    h.submit("unit/a");
+    keeper(&h).step(BRANCH).unwrap();
+    assert!(
+        pooled(&h).contains(&Some("linux-x64".to_string())),
+        "{:?}",
+        pooled(&h)
+    );
+}
+
+/// [`with_pool`], its pool `forge` usually starting a run 90 seconds after
+/// its dispatch: with no live host beside the lead, which has no room, a
+/// first submission's runs went to the pool, and each started 90 seconds
+/// after its dispatch, which the lead kept as it wrote them running.
+fn with_pool_starting_in_90() -> Harness {
+    pool_starting_in_90(with_pool())
+}
+
+/// `h`, a [`with_pool`] harness, its pool usually starting in 90 seconds
+/// as [`with_pool_starting_in_90`] has it.
+fn pool_starting_in_90(h: Harness) -> Harness {
+    h.w().hold_runs(true);
+    h.work("unit/first", "agent-f", &[("b/lib", Some("b2"))]);
+    h.submit("unit/first");
+    keeper(&h).step(BRANCH).unwrap();
+    assert_eq!(h.w().launches().len(), 2, "both runs to the pool at once");
+    for c in h.doc().candidates {
+        for r in c.runs {
+            let k = r.claim.expect("the pool's claim");
+            let at = chrono::DateTime::parse_from_rfc3339(&k.dispatched.expect("dispatched"))
+                .unwrap()
+                + chrono::Duration::seconds(90);
+            h.w().move_job(
+                &k.by,
+                sluice_seams::Job::Running {
+                    since: at.to_rfc3339(),
+                },
+            );
+        }
+    }
+    keeper(&h).step(BRANCH).unwrap();
+    assert_eq!(h.doc().usual_start("forge"), Some(90));
+    h
+}
+
+/// The box, alive, and by its sign of life holding `cores` of its twelve.
+fn box_holding(h: &Harness, cores: usize) {
+    box_shows(h, |beat| {
+        beat["allocation"] = serde_json::json!({"cores": 12, "memory": 48_u64 << 30});
+        beat["holds"] = serde_json::json!({"cores": cores, "memory": 0});
+        beat["share"] = 4.into();
+    });
+}
+
+/// How many runs of `system` went to the pool.
+fn pooled_on(h: &Harness, system: &str) -> usize {
+    pooled(h)
+        .iter()
+        .filter(|s| s.as_deref() == Some(system))
+        .count()
+}
+
+/// satisfies: `a-pool-gets-a-run-only-when-no-live-host-has-room@1ae7e9f4251b`,
+/// run-claims' "The box frees within the pool's start" and "The box stays
+/// full", on the fakes' clock, which moves only as the test moves it: while
+/// the box, which can take a run, is full, the run waits the pool's usual
+/// start of 90 seconds from the lead's first round that saw it open. The
+/// box freeing 40 seconds in takes it, and no job of it starts on the pool;
+/// a box that stays full leaves it to the pool at the first round past 90
+/// seconds. A run of a system no live host takes goes to the pool at once.
+#[test]
+fn a_run_waits_the_pools_usual_start_while_the_box_is_full() {
+    // The box frees within the pool's start.
+    let h = with_pool_starting_in_90();
+    signer(&h, "box", "box").step(BRANCH).unwrap();
+    box_holding(&h, 12);
+    h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+    h.submit("unit/a");
+    keeper(&h).step(BRANCH).unwrap();
+    assert_eq!(
+        pooled_on(&h, "linux-x64"),
+        1,
+        "the first's alone: the run waits"
+    );
+    assert_eq!(
+        pooled_on(&h, "macos-arm64"),
+        2,
+        "no box runs macOS: at once"
+    );
+    h.w().advance(chrono::Duration::seconds(40));
+    box_holding(&h, 0);
+    keeper(&h).step(BRANCH).unwrap();
+    assert_eq!(pooled_on(&h, "linux-x64"), 1, "the box has room");
+    signer(&h, "box", "box").step(BRANCH).unwrap();
+    assert!(claims(&h).contains(&"box".to_string()));
+
+    // The box stays full.
+    let h = with_pool_starting_in_90();
+    signer(&h, "box", "box").step(BRANCH).unwrap();
+    box_holding(&h, 12);
+    h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+    h.submit("unit/a");
+    keeper(&h).step(BRANCH).unwrap();
+    h.w().advance(chrono::Duration::seconds(60));
+    box_holding(&h, 12);
+    keeper(&h).step(BRANCH).unwrap();
+    assert_eq!(pooled_on(&h, "linux-x64"), 1, "60 seconds in, it waits");
+    h.w().advance(chrono::Duration::seconds(31));
+    box_holding(&h, 12);
+    keeper(&h).step(BRANCH).unwrap();
+    assert_eq!(
+        pooled_on(&h, "linux-x64"),
+        2,
+        "past 90 seconds, the pool takes it"
+    );
+}
+
+/// satisfies: `a-pool-gets-a-run-only-when-no-live-host-has-room@1ae7e9f4251b`,
+/// run-claims' "A pool with no recorded start" and "No host of the run's
+/// system": with the box full and the branch's records holding no start
+/// of the pool, the run goes to the pool at once; and with a usual start of
+/// 90 seconds but no live host that takes `linux-x64`, it goes at once too.
+#[test]
+fn a_run_goes_to_the_pool_at_once_with_no_host_or_no_start() {
+    // A pool with no recorded start.
+    let h = with_pool();
+    h.w().hold_runs(true);
+    keeper(&h).step(BRANCH).unwrap();
+    signer(&h, "box", "box").step(BRANCH).unwrap();
+    box_holding(&h, 12);
+    h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+    h.submit("unit/a");
+    keeper(&h).step(BRANCH).unwrap();
+    assert_eq!(h.doc().usual_start("forge"), None);
+    assert_eq!(pooled_on(&h, "linux-x64"), 1, "at once");
+
+    // No live host of the run's system: the lead is on macOS, where its
+    // signer may claim nothing, and no box is alive.
+    let h = with_pool();
+    h.w().platform("macos", "aarch64");
+    let h = pool_starting_in_90(h);
+    h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+    h.submit("unit/a");
+    keeper(&h).step(BRANCH).unwrap();
+    assert_eq!(pooled_on(&h, "linux-x64"), 2, "at once, whatever its start");
+}
+
+/// satisfies: `a-pool-gets-a-run-only-when-no-live-host-has-room@1ae7e9f4251b`,
+/// `a-taker-measures-the-lease-by-its-own-observation@03b43dc96d51`,
+/// run-claims' "A new lead": host `b` takes the branch from the lead while
+/// a run waits for the pool's usual start of 90 seconds, its box full, and
+/// measures the wait from its own first round that saw the run open: it
+/// gives the run to the pool no sooner than 90 seconds after it, though
+/// the run has been open for longer.
+#[test]
+fn a_new_lead_measures_the_pools_wait_afresh() {
+    let h = with_pool_starting_in_90();
+    signer(&h, "box", "box").step(BRANCH).unwrap();
+    box_holding(&h, 12);
+    h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+    h.submit("unit/a");
+    keeper(&h).step(BRANCH).unwrap();
+    assert_eq!(pooled_on(&h, "linux-x64"), 1, "the lead waits");
+    // The lead stops; b, with no room of its own, waits out its lease by
+    // its own observation and takes the branch.
+    let b = || {
+        let b = as_signer(&h, "b", Some("box"));
+        h.w().no_room();
+        b
+    };
+    b().step(BRANCH).unwrap();
+    for _ in 0..2 {
+        h.w().advance(chrono::Duration::seconds(160));
+        box_holding(&h, 12);
+        b().step(BRANCH).unwrap();
+    }
+    assert_eq!(h.doc().lead.as_deref(), Some("b"), "b took the branch");
+    assert_eq!(pooled_on(&h, "linux-x64"), 1, "b's first sight of the run");
+    h.w().advance(chrono::Duration::seconds(60));
+    box_holding(&h, 12);
+    b().step(BRANCH).unwrap();
+    assert_eq!(
+        pooled_on(&h, "linux-x64"),
+        1,
+        "60 seconds after b's first sight"
+    );
+    h.w().advance(chrono::Duration::seconds(31));
+    box_holding(&h, 12);
+    b().step(BRANCH).unwrap();
+    assert_eq!(pooled_on(&h, "linux-x64"), 2, "past 90 seconds of b's own");
 }
 
 fn signer<'a>(h: &'a Harness, name: &str, signer: &str) -> Sluice<'a> {
@@ -1100,10 +1420,24 @@ fn a_pools_launch_holds_no_part() {
         1,
         "only the other repository's run counts"
     );
-    assert!(tests.hold(RunKind::Queue, BRANCH).unwrap().is_none());
+    assert!(tests
+        .hold(
+            RunKind::Queue,
+            BRANCH,
+            &sluice_seams::DeclaredCost::EVEN_SHARE
+        )
+        .unwrap()
+        .is_none());
     // The other repository's run ends: its next takes the host's run.
     h.w().other_runs(0);
-    assert!(tests.hold(RunKind::Queue, BRANCH).unwrap().is_some());
+    assert!(tests
+        .hold(
+            RunKind::Queue,
+            BRANCH,
+            &sluice_seams::DeclaredCost::EVEN_SHARE
+        )
+        .unwrap()
+        .is_some());
 }
 
 /// Each claim in the branch's log, with the forge's words when its

@@ -169,9 +169,10 @@ fleet then takes only the runs no such host has room for:
 ## Watching it
 
 `sluice overview` lists the hosts serving a remote, by their last sign
-of life: the signer, the system, the runs held, the room left, and a
-host whose sign of life has stood still past `alive`. `sluice step
-<branch>` says `elsewhere` on a host that does not run the branch's
+of life: the signer, the system, the runs held, the cores and memory
+those runs hold of the host's allocation, and a host whose sign of life
+has stood still past `alive`: `host box  box-signer  linux-x64  1 held ·
+8 of 12 cores and 12G of 48G held`. `sluice step <branch>` says `elsewhere` on a host that does not run the branch's
 queue, and still takes its runs. `sluice status <branch>` reads the queue from the remote.
 When the remote is out of reach, it shows the queue as last fetched and
 says so.

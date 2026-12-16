@@ -568,6 +568,7 @@ fn a_session_run_records_what_it_ran_and_never_a_replay() {
         hash: format!("{name}-hash"),
         outcome: Outcome::Pass,
         source,
+        figures: Default::default(),
     };
     let report = RunReport {
         detail: None,

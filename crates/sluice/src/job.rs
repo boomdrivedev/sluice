@@ -289,9 +289,9 @@ mod entering {
 
     use anyhow::Result;
     use sluice_seams::{
-        Equip, Equipped, Found, HostRun, Job, KeptOutTask, Launch, Limits, Part, Platform,
-        Progress, Proof, Reading, Reads, Refusals, Rev, RunHandle, RunKind, RunLogs, RunReport,
-        RunRequest, Running, Setting, Settings, TaskProgress, Tests,
+        DeclaredCost, Equip, Equipped, Found, HostRoom, HostRun, Job, KeptOutTask, Launch, Limits,
+        Part, Platform, Progress, Proof, Reading, Reads, Refusals, Rev, RunHandle, RunKind,
+        RunLogs, RunReport, RunRequest, Running, Setting, Settings, TaskProgress, Tests,
     };
 
     pub(super) struct Entering<'a> {
@@ -334,8 +334,8 @@ mod entering {
             self.inner.equip(equip)
         }
 
-        fn hold(&self, kind: RunKind, branch: &str) -> Result<Option<Part>> {
-            self.inner.hold(kind, branch)
+        fn hold(&self, kind: RunKind, branch: &str, cost: &DeclaredCost) -> Result<Option<Part>> {
+            self.inner.hold(kind, branch, cost)
         }
 
         fn progress(&self, run: &RunHandle) -> Result<Progress> {
@@ -386,6 +386,10 @@ mod entering {
 
         fn running(&self) -> Result<Running> {
             self.inner.running()
+        }
+
+        fn host_room(&self) -> Result<HostRoom> {
+            self.inner.host_room()
         }
 
         fn proven(&self, run: &RunHandle, report: &RunReport) -> Result<Proof> {
@@ -762,6 +766,11 @@ fn kept(s: &Sluice<'_>, branch: &str, target: &Signed, from: &Path) -> Result<Ke
                     .as_ref()
                     .map(sluice_core::records::RecordedTests::of),
                 sluice_seams::Source::Replayed { .. } => None,
+            },
+            // Signed with the outcome; a replay measured nothing.
+            figures: match t.source {
+                sluice_seams::Source::Ran { .. } => t.figures.clone(),
+                sluice_seams::Source::Replayed { .. } => Default::default(),
             },
         })
         .collect();
@@ -1199,6 +1208,14 @@ impl State for Unwritten<'_> {
 
     fn held_pushed(&self, branch: &str) -> Result<Option<String>> {
         self.inner.held_pushed(branch)
+    }
+
+    fn pool_waits(&self, branch: &str) -> Result<BTreeMap<String, String>> {
+        self.inner.pool_waits(branch)
+    }
+
+    fn keep_pool_waits(&self, branch: &str, waits: &BTreeMap<String, String>) -> Result<()> {
+        self.inner.keep_pool_waits(branch, waits)
     }
 
     fn fetch_work(&self, branch: &str) -> Result<()> {

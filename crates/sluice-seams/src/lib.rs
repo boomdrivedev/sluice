@@ -916,6 +916,39 @@ pub struct TaskResult {
     /// and for every replay.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tests: Option<TaskTests>,
+    /// What its processes measured while it ran, or why they were not;
+    /// nothing for a replay.
+    #[serde(flatten)]
+    pub figures: CheckFigures,
+}
+
+/// What a check's processes measured while it ran: their CPU time and
+/// their peak memory, or why it has neither. Shown, and never read by a
+/// round, a start, the room, a claim, a gate, a verdict, a blame or a
+/// replay: a run's cost is what its policy declares
+/// (`a-runners-own-figures-are-shown-and-never-read@15463dbdf7a0`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CheckFigures {
+    /// Its processes' CPU time, with that of the children they waited
+    /// for, in milliseconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu_ms: Option<u64>,
+    /// The most resident memory its processes held at once, in bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peak_memory: Option<u64>,
+    /// Why it has no figures, where they are absent for a reason.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unmeasured: Option<String>,
+    /// Where it has no figures because its host hid its processes'
+    /// environments, the run's CPU time, every process of the run counted,
+    /// in milliseconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_cpu_ms: Option<u64>,
+    /// Where it has no figures because its host hid its processes'
+    /// environments, the run's peak memory, every process of the run
+    /// counted, in bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_peak_memory: Option<u64>,
 }
 
 /// What a task's JUnit report says of its tests: the one thing sluice reads
@@ -1182,18 +1215,22 @@ pub trait Tests {
     /// copy, the runner's plan or the executor, is a [`StartFailed`].
     fn start(&self, request: &RunRequest, part: Part) -> Result<RunHandle>;
 
-    /// A run's room in the host's bound, counted and held in one step
+    /// A run's room in the host's allocation, counted and held in one step
     /// against every repository's runs, before the decision to start the
-    /// run is written: a combination's where a run of the bound is free,
-    /// owed to no waiting session and to no repository with fewer runs
-    /// under test; a session's or a preview's where a run of the bound less
-    /// the part kept for combinations is free and owed to no one. `None`
-    /// where there is none: the run's wait is recorded for the host, and
-    /// nothing is held. The part is held until [`Tests::start`] takes it,
-    /// or is dropped, which gives it back at once. The profile names its
-    /// own repository to the host's room, so the core names none; the round
-    /// names the branch the run is for, which the room holds it for.
-    fn hold(&self, kind: RunKind, branch: &str) -> Result<Option<Part>>;
+    /// run is written: `cost`, what the run's checks declare, resolved on
+    /// the host's allocation and even share, held where it fits what the
+    /// host's runs leave: a combination's where it is owed to no waiting
+    /// session and to no repository with fewer runs under test; a
+    /// session's or a preview's where it fits less the cores kept for
+    /// combinations and is owed to no one. `None` where it does not: the
+    /// run's wait and its cost are recorded for the host, and nothing is
+    /// held. The part answers the cost it held ([`Part::cost`]), and is
+    /// held until [`Tests::start`] takes it, or is dropped, which gives it
+    /// back at once. The profile names its own repository to the host's
+    /// room, so the core names none; the round names the branch the run is
+    /// for, which the room holds it for
+    /// (`a-hosts-room-is-the-gates-allocation-less-the-costs-it-holds@ac139e14d944`).
+    fn hold(&self, kind: RunKind, branch: &str, cost: &DeclaredCost) -> Result<Option<Part>>;
 
     /// A started run's progress; once finished, every check's key,
     /// outcome, executor and whether it was replayed.
@@ -1290,6 +1327,12 @@ pub trait Tests {
     /// and the records never hold the count.
     fn running(&self) -> Result<Running>;
 
+    /// This host's room as its count holds it: the gate's allocation, the
+    /// cores and memory the checks running on it and the parts held hold,
+    /// every repository's of both kinds, and its even share. What a lead
+    /// reads of its own room, and what its sign of life carries.
+    fn host_room(&self) -> Result<HostRoom>;
+
     /// What a finished run's place proves of it, read while its place still
     /// exists, running nothing, in one walk of what the run kept. `proven`
     /// names the tasks whose keys the candidate's tree bears out, its
@@ -1376,6 +1419,20 @@ pub trait Tests {
         Ok(vec![Reads::Every; reading.pairs.len()])
     }
 
+    /// The tasks each of `of.required` holds at `of.at`, by the runner's
+    /// names, asked outside any run: a task is its own one task, and a tag
+    /// holds each task the runner tags with it. A query, as
+    /// [`Tests::reads`] is: it takes no place, runs no check and counts
+    /// nothing against the host's bound. A runner that cannot say gives
+    /// each check as its own one task.
+    fn tasks_of(&self, of: &TasksOf) -> Result<BTreeMap<String, Vec<String>>> {
+        Ok(of
+            .required
+            .iter()
+            .map(|c| (c.clone(), vec![c.clone()]))
+            .collect())
+    }
+
     /// Equip `equip.working_copy` by the runner `equip.tests` names,
     /// through `equip.through`, as the check profile equips every working
     /// copy before it runs anything there: each step run outside any
@@ -1456,6 +1513,16 @@ pub struct Reading {
     pub pairs: Vec<(Rev, Rev)>,
 }
 
+/// What [`Tests::tasks_of`] is asked: the checks a branch's gate requires,
+/// as the policy names them, and the policy's `[tests]` table, both read at
+/// the branch's revision `at`, where the runner reads its tasks.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TasksOf {
+    pub required: Vec<String>,
+    pub tests: Settings,
+    pub at: Rev,
+}
+
 /// Which required checks one change reads.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Reads {
@@ -1488,6 +1555,96 @@ impl Running {
     }
 }
 
+/// Cores and memory: what a run counts against a host's allocation, and
+/// the allocation itself, the cores and memory the gate may use on the
+/// host (`a-hosts-room-is-the-gates-allocation-less-the-costs-it-holds@ac139e14d944`).
+/// Memory is in bytes, and none where a check declares none.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Cost {
+    pub cores: usize,
+    #[serde(default)]
+    pub memory: u64,
+}
+
+impl Cost {
+    /// Whether this cost fits in `room`, in cores and in memory.
+    pub fn fits(&self, room: &Cost) -> bool {
+        self.cores <= room.cores && self.memory <= room.memory
+    }
+
+    /// This cost and `other` together.
+    pub fn plus(&self, other: &Cost) -> Cost {
+        Cost {
+            cores: self.cores.saturating_add(other.cores),
+            memory: self.memory.saturating_add(other.memory),
+        }
+    }
+
+    /// What is left of this once `other` is taken, none below nothing.
+    pub fn less(&self, other: &Cost) -> Cost {
+        Cost {
+            cores: self.cores.saturating_sub(other.cores),
+            memory: self.memory.saturating_sub(other.memory),
+        }
+    }
+}
+
+/// A host's room: the gate's allocation, the cores and memory its runs
+/// hold, and its even share, the cores a check with no declared cost
+/// takes there.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostRoom {
+    pub allocation: Cost,
+    pub holds: Cost,
+    pub share: usize,
+    /// Of `holds`, what the submissions' runs hold, every repository's.
+    #[serde(default)]
+    pub queue: Cost,
+    /// Of `holds`, what the session runs and previews' commands hold.
+    #[serde(default)]
+    pub sessions: Cost,
+}
+
+impl HostRoom {
+    /// What the allocation leaves free.
+    pub fn free(&self) -> Cost {
+        self.allocation.less(&self.holds)
+    }
+}
+
+/// The part of a run's cost its policy declares, worked out from its
+/// checks as the run holds them: the largest cores and the largest memory
+/// the policy's `[costs]` give them, and whether a check of the run takes
+/// no declared cost, and so the even share of whichever host holds it. A
+/// host resolves it to a [`Cost`] on its own allocation
+/// (`each-run-gets-the-cores-of-its-cost@8dc90c05b3bb`). Its default, a
+/// run that declares nothing, takes the even share.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct DeclaredCost {
+    /// The largest cores a check of the run declares; 0 where none does.
+    pub cores: usize,
+    /// The largest memory a check of the run declares, in bytes.
+    #[serde(default)]
+    pub memory: u64,
+    /// Whether a check of the run declares no cost.
+    pub undeclared: bool,
+}
+
+impl DeclaredCost {
+    /// A run none of whose checks declares a cost: the even share.
+    pub const EVEN_SHARE: DeclaredCost = DeclaredCost {
+        cores: 0,
+        memory: 0,
+        undeclared: true,
+    };
+}
+
+impl Default for DeclaredCost {
+    fn default() -> DeclaredCost {
+        DeclaredCost::EVEN_SHARE
+    }
+}
+
 /// What a part of the host's bound is held for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -1506,20 +1663,28 @@ pub enum RunKind {
 /// it drops.
 pub struct Part {
     kind: RunKind,
+    cost: Cost,
     held: Box<dyn std::any::Any + Send>,
 }
 
 impl Part {
-    /// A part of `kind`, holding `held`, whose drop gives the room back.
-    pub fn new(kind: RunKind, held: impl std::any::Any + Send) -> Part {
+    /// A part of `kind` holding `cost` of the host's allocation, holding
+    /// `held`, whose drop gives the room back.
+    pub fn new(kind: RunKind, cost: Cost, held: impl std::any::Any + Send) -> Part {
         Part {
             kind,
+            cost,
             held: Box::new(held),
         }
     }
 
     pub fn kind(&self) -> RunKind {
         self.kind
+    }
+
+    /// The cores and memory the part holds: what its run is given.
+    pub fn cost(&self) -> Cost {
+        self.cost
     }
 
     /// What the part holds, as the profile that held it made it; the part
@@ -1529,6 +1694,7 @@ impl Part {
             Ok(held) => Ok(*held),
             Err(held) => Err(Part {
                 kind: self.kind,
+                cost: self.cost,
                 held,
             }),
         }
@@ -1537,7 +1703,10 @@ impl Part {
 
 impl fmt::Debug for Part {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Part").field("kind", &self.kind).finish()
+        f.debug_struct("Part")
+            .field("kind", &self.kind)
+            .field("cost", &self.cost)
+            .finish()
     }
 }
 
@@ -2075,6 +2244,10 @@ pub struct Row {
     /// result failed. Empty for any other row.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub quarantined: Vec<String>,
+    /// What its processes measured as it ran, or why they were not; none
+    /// for a replay, and for a check with no result.
+    #[serde(flatten)]
+    pub figures: CheckFigures,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -2693,6 +2866,19 @@ pub trait State {
         Ok(())
     }
 
+    /// When this host, leading `branch`, last found room for each of its
+    /// open runs that a live host could take, or first saw it open, by its
+    /// own clock, by the run's `<candidate>/<run>`: what its wait before a
+    /// pool is measured from. Kept on this host alone, beside what it
+    /// observed of the branch and never in its records, so a host process
+    /// that starts again keeps the measure and a new lead measures afresh
+    /// (`a-taker-measures-the-lease-by-its-own-observation@03b43dc96d51`).
+    fn pool_waits(&self, branch: &str) -> Result<BTreeMap<String, String>>;
+
+    /// Keep `waits` as `branch`'s [`State::pool_waits`], in place of what
+    /// it kept.
+    fn keep_pool_waits(&self, branch: &str, waits: &BTreeMap<String, String>) -> Result<()>;
+
     /// Make a submitted head fetchable by every host that may run its checks or
     /// keep its branch, before its submission is written
     /// (`a-head-and-a-candidate-are-fetchable-by-every-host-that-can-act-on-them`).
@@ -2935,6 +3121,7 @@ mod tests {
                 took_ms: None,
                 attempts: None,
                 tests: None,
+                figures: Default::default(),
             }],
             executor: Enforced {
                 kind: "open".into(),

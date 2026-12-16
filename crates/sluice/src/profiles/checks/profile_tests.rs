@@ -36,7 +36,11 @@ impl Scratch {
 /// A run of `request` started on a part held for `main`'s queue.
 fn start(tests: &dyn Tests, request: &RunRequest) -> anyhow::Result<sluice_seams::RunHandle> {
     let part = tests
-        .hold(sluice_seams::RunKind::Queue, "main")?
+        .hold(
+            sluice_seams::RunKind::Queue,
+            "main",
+            &sluice_seams::DeclaredCost::EVEN_SHARE,
+        )?
         .ok_or(sluice_seams::AtBound)?;
     tests.start(request, part)
 }
@@ -62,6 +66,7 @@ fn caching_at(
             bound: 2,
             reserved: 0,
             processors: 8,
+            memory: 16 << 30,
             forge: None,
             signing: None,
             peers: Default::default(),
@@ -270,6 +275,7 @@ fn the_check_seam_counts_the_hosts_running_checks() {
                 bound: 2,
                 reserved: 0,
                 processors: 2,
+                memory: 16 << 30,
                 forge: None,
                 signing: None,
                 peers: Default::default(),
@@ -296,11 +302,19 @@ fn the_check_seam_counts_the_hosts_running_checks() {
             pid: std::process::id(),
             admitted: "2026-10-23T09:00:00Z".into(),
             branch: None,
+            cost: None,
         };
         checks
             .host_count()
             .unwrap()
-            .admit(&entry, 2)
+            .admit(
+                &entry,
+                sluice_seams::Cost {
+                    cores: 2,
+                    memory: 0,
+                },
+                1,
+            )
             .unwrap()
             .expect("room under the bound")
             .started();

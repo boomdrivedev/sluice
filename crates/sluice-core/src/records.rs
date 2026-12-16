@@ -1307,7 +1307,17 @@ pub struct BranchDoc {
     /// (`a-lead-keeps-a-branch-only-by-writing-its-records`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kept: Option<String>,
+    /// Each pool's last [`POOL_STARTS`] times from a run's dispatch to its
+    /// start, in whole seconds, oldest first, by the pool's name: written
+    /// as the lead writes each pool's run running, and read for the pool's
+    /// usual start ([`BranchDoc::usual_start`]; design 9 of
+    /// `a-hosts-room-is-counted-in-cores-and-memory-against-declared-costs`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub pool_starts: BTreeMap<String, Vec<u64>>,
 }
+
+/// How many of a pool's starts a branch's records keep.
+pub const POOL_STARTS: usize = 20;
 
 /// A take a landing owes a branch that follows the branch it landed on:
 /// the branch, and the revision the landing made, the take's head.
@@ -1431,7 +1441,28 @@ impl BranchDoc {
             proof_missing: Vec::new(),
             start_failures: Vec::new(),
             kept: None,
+            pool_starts: BTreeMap::new(),
         }
+    }
+
+    /// The pool `pool` started a run `seconds` after its dispatch: kept
+    /// among its last [`POOL_STARTS`], the oldest let go.
+    pub fn note_pool_start(&mut self, pool: &str, seconds: u64) {
+        let starts = self.pool_starts.entry(pool.to_string()).or_default();
+        starts.push(seconds);
+        starts.drain(..starts.len().saturating_sub(POOL_STARTS));
+    }
+
+    /// The pool `pool`'s usual start: the median of its starts the records
+    /// keep, the lower of the two middle ones where they are even in
+    /// number; none where they keep none.
+    pub fn usual_start(&self, pool: &str) -> Option<u64> {
+        let mut starts = self.pool_starts.get(pool)?.clone();
+        if starts.is_empty() {
+            return None;
+        }
+        starts.sort_unstable();
+        Some(starts[(starts.len() - 1) / 2])
     }
 }
 
@@ -2153,6 +2184,13 @@ pub struct ResultLine {
     /// recorded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tests: Option<RecordedTests>,
+    /// What its processes measured as it ran, its CPU time and its peak
+    /// memory, or why they were not: shown, never read for a verdict
+    /// (`a-runners-own-figures-are-shown-and-never-read@15463dbdf7a0`).
+    /// None for a replay, and for every line written before figures were
+    /// recorded.
+    #[serde(flatten)]
+    pub figures: sluice_seams::CheckFigures,
 }
 
 /// What a result records of its task's test report: the tests that failed
@@ -2242,6 +2280,11 @@ impl ResultLine {
             took_ms: task.took_ms,
             attempts: task.attempts,
             tests,
+            // A replay measured nothing.
+            figures: match kind {
+                ResultKind::Ran => task.figures.clone(),
+                ResultKind::Replayed => Default::default(),
+            },
         }
     }
 
@@ -3769,6 +3812,7 @@ mod tests {
                 flaky: vec!["app::cli::a_refund_is_refused".into()],
                 passed: vec!["app::cli::it_starts".into()],
             }),
+            figures: Default::default(),
         }
     }
 

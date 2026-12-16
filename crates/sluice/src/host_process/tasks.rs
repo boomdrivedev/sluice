@@ -3104,7 +3104,12 @@ mod tests {
             self.passes.fetch_add(1, Ordering::SeqCst);
             let part = self
                 .room
-                .hold(sluice_seams::RunKind::Queue, &self.repository, "main")
+                .hold(
+                    sluice_seams::RunKind::Queue,
+                    &self.repository,
+                    "main",
+                    &sluice_seams::DeclaredCost::EVEN_SHARE,
+                )
                 .map_err(|e| e.to_string())?;
             self.checks.extend(part);
             Ok(Report {
@@ -3134,9 +3139,21 @@ mod tests {
             use super::super::room::{Room, Shared};
             use sluice_seams::RunKind;
             let repo = PathBuf::from("/host/held.git");
-            let room = Shared::new(Room::new(1, 0));
+            let room = Shared::new(Room::new(
+                sluice_seams::Cost {
+                    cores: 4,
+                    memory: 0,
+                },
+                1,
+                0,
+            ));
             let check = room
-                .hold(RunKind::Session, &repo, "main")
+                .hold(
+                    RunKind::Session,
+                    &repo,
+                    "main",
+                    &sluice_seams::DeclaredCost::EVEN_SHARE,
+                )
                 .unwrap()
                 .expect("the one part");
             let passes = Arc::new(AtomicUsize::new(0));
@@ -3178,7 +3195,14 @@ mod tests {
             assert_eq!(began.elapsed(), Duration::ZERO, "no wait on the clock");
             assert_eq!(super::super::view_of(&room).unwrap(), before);
             assert!(
-                room.hold(RunKind::Queue, &repo, "main").unwrap().is_none(),
+                room.hold(
+                    RunKind::Queue,
+                    &repo,
+                    "main",
+                    &sluice_seams::DeclaredCost::EVEN_SHARE
+                )
+                .unwrap()
+                .is_none(),
                 "the check holds the one part"
             );
             drop(check);
@@ -3204,15 +3228,34 @@ mod tests {
                     true => fakes.tasks(&kit).passes_when_asked(),
                     false => fakes.tasks(&kit),
                 };
-                let room = Shared::new(Room::new(1, 0));
+                let room = Shared::new(Room::new(
+                    sluice_seams::Cost {
+                        cores: 4,
+                        memory: 0,
+                    },
+                    1,
+                    0,
+                ));
                 let told = tasks.clone();
                 room.on_free(move |r| told.owed(r));
                 let part = room
-                    .hold(RunKind::Queue, &busy, "main")
+                    .hold(
+                        RunKind::Queue,
+                        &busy,
+                        "main",
+                        &sluice_seams::DeclaredCost::EVEN_SHARE,
+                    )
                     .unwrap()
                     .expect("room");
                 assert!(
-                    room.hold(RunKind::Queue, &idle, "main").unwrap().is_none(),
+                    room.hold(
+                        RunKind::Queue,
+                        &idle,
+                        "main",
+                        &sluice_seams::DeclaredCost::EVEN_SHARE
+                    )
+                    .unwrap()
+                    .is_none(),
                     "the idle repository waits"
                 );
                 drop(part);

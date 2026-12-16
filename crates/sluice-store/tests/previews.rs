@@ -112,7 +112,11 @@ impl Life {
         let part = self
             .fakes
             .tests
-            .hold(RunKind::Session, BRANCH)
+            .hold(
+                RunKind::Session,
+                BRANCH,
+                &sluice_seams::DeclaredCost::EVEN_SHARE,
+            )
             .unwrap()
             .unwrap();
         s.start_preview(&plan, place, part).unwrap();
@@ -301,7 +305,11 @@ fn a_preview_with_no_id_has_no_event() {
         let part = life
             .fakes
             .tests
-            .hold(RunKind::Session, BRANCH)
+            .hold(
+                RunKind::Session,
+                BRANCH,
+                &sluice_seams::DeclaredCost::EVEN_SHARE,
+            )
             .unwrap()
             .unwrap();
         s.start_preview(&plan, place, part).unwrap();

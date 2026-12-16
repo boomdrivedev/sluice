@@ -30,7 +30,35 @@ A pool takes a run only when no host could take it now. None of its
 system has room, or none of its system is there at all, or no host
 signs as a signer the branch's `trust` names. A host that may take the
 run and has room takes it first. A pool's runs hold no part of any
-host's bound.
+host's allocation.
+
+A host has room for a run where the run's cost fits what its allocation
+leaves free, in cores and in memory, by the host's last sign of life.
+The run's cost on that host is what the policy's
+[`[costs]`](/sluice/reference/configuration/#costs-what-a-check-costs-a-host)
+declares for its checks, or the host's even share where a check declares
+none. So a host with four cores free has room for a run of format
+checks and none for a release build of eight. A host running a sluice
+too old to say its allocation counts as having no room, and still claims
+runs by its own count.
+
+While a host that could take the run is full, the run waits before it
+goes to a pool, for the pool's usual start: the time its jobs took to
+start. A host that frees within that time takes the run, and no job
+starts. A
+host that stays full leaves the run to the pool at the first round past
+it. The wait counts from the last round that found room for the run, or
+else from the first round that saw it open, on the clock of the host
+that runs the queue. That host keeps the count in its own files, so a
+host that takes the queue over counts afresh from its own first round.
+A run that no host of its system could take, or bound for a pool with
+no usual start yet, goes to the pool at once.
+
+A pool's usual start is the median time from dispatch to start of its
+last twenty runs on the branch. The branch's state keeps those twenty
+times, each written as the host that runs the queue sees the pool's job
+start. Where there are an even number of them, the lower of the two
+middle times counts.
 
 A gate that trusts the pool's signer, and a signer of your hosts that
 may claim no system, sends the pool every run. Your hosts may run the

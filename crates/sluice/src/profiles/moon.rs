@@ -39,8 +39,8 @@ use std::process::Output;
 use anyhow::{anyhow, bail, Context as _, Result};
 use serde_json::Value;
 use sluice_seams::{
-    EquipStep, FailedBy, KeptOutTask, NotRun, Outcome, Reads, Rev, RunDetail, Source, TaskProgress,
-    TaskResult, TaskState, Through,
+    CheckFigures, EquipStep, FailedBy, KeptOutTask, NotRun, Outcome, Reads, Rev, RunDetail, Source,
+    TaskProgress, TaskResult, TaskState, Through,
 };
 
 use super::checks::{cold_tests, failed, judged, not_run_reason, printed, Context, Plan};
@@ -50,6 +50,10 @@ const REPORT: &str = ".moon/cache/runReport.json";
 
 /// What starts each of moon's checkpoint lines in a run's output.
 const CHECKPOINT: &str = "\u{25AE}\u{25AE}\u{25AE}\u{25AE} ";
+
+/// The variable moon names a task's target in, in the environment of each
+/// process it runs for that task.
+pub(crate) const CHECK_VARIABLE: &str = "MOON_TARGET";
 
 /// The oldest moon the runner reads: 2.6 added `wait` and `cleanup`
 /// dependencies, which a repository's checks use to bring up what they
@@ -247,6 +251,40 @@ impl Moon {
         self.reads_by(cx, &InPlace(cx), pairs)
     }
 
+    /// The tasks each of `required` holds in the place `cx` is equipped
+    /// in: a task its own one, a tag each task moon tags with it, in
+    /// moon's order.
+    pub fn tasks_of(
+        &self,
+        cx: &Context,
+        required: &[String],
+    ) -> Result<BTreeMap<String, Vec<String>>> {
+        self.tasks_of_by(&InPlace(cx), required)
+    }
+
+    /// [`Moon::tasks_of`], moon asked through `asks`.
+    pub fn tasks_of_by(
+        &self,
+        asks: &dyn Asks,
+        required: &[String],
+    ) -> Result<BTreeMap<String, Vec<String>>> {
+        let tasks = self.tasks(asks, Affected::All)?;
+        Ok(required
+            .iter()
+            .map(|check| {
+                let held = match check.strip_prefix('#') {
+                    Some(tag) => tasks
+                        .iter()
+                        .filter(|(_, task)| task.tags.iter().any(|t| t == tag))
+                        .map(|(t, _)| t.clone())
+                        .collect(),
+                    None => vec![check.clone()],
+                };
+                (check.clone(), held)
+            })
+            .collect())
+    }
+
     /// [`Moon::reads`], moon and git asked through `asks`.
     pub fn reads_by(
         &self,
@@ -396,6 +434,34 @@ impl Moon {
                 Some(why) => Some(sluice_seams::TaskTests::Unread { why }),
                 None if read.is_empty() => None,
                 None => Some(junit::read(read.iter().map(|(p, c)| (*p, c.as_str())))),
+            };
+        }
+    }
+
+    /// Give each ran result of `results` what its task's processes
+    /// measured, as the run's supervisor kept it in `measured`: the task's
+    /// CPU time and peak memory, or, where the host hid its processes'
+    /// environments, the reason it has none and the run's own figures. A
+    /// replay ran nothing here, and a task no reading saw is left with
+    /// none.
+    pub fn figures(&self, measured: &crate::runs::Measured, results: &mut [TaskResult]) {
+        for result in results {
+            if !matches!(result.source, Source::Ran { .. }) {
+                continue;
+            }
+            result.figures = match (measured.checks.get(&result.task), &measured.unmeasured) {
+                (_, Some(why)) => CheckFigures {
+                    unmeasured: Some(why.clone()),
+                    run_cpu_ms: measured.figures.map(|f| f.cpu_ms),
+                    run_peak_memory: measured.figures.map(|f| f.peak_memory),
+                    ..CheckFigures::default()
+                },
+                (Some(f), None) => CheckFigures {
+                    cpu_ms: Some(f.cpu_ms),
+                    peak_memory: Some(f.peak_memory),
+                    ..CheckFigures::default()
+                },
+                (None, None) => CheckFigures::default(),
             };
         }
     }
@@ -1129,6 +1195,7 @@ impl<'a> Action<'a> {
                     host: host.to_string(),
                 }
             },
+            figures: Default::default(),
         }
     }
 
@@ -2782,6 +2849,7 @@ mod tests {
             took_ms: None,
             attempts: None,
             tests: None,
+            figures: Default::default(),
         }
     }
 
@@ -2790,6 +2858,74 @@ mod tests {
             "app:test".to_string(),
             vec!["app/target/junit/app.xml".to_string()],
         )])
+    }
+
+    /// A ran task takes the CPU time and peak memory its processes
+    /// measured; on a host that hid a process's environment each ran task
+    /// takes the reason it has none and the run's own figures, never a
+    /// figure of its own; a replay ran nothing, so takes neither.
+    #[test]
+    fn a_tasks_figures_join_its_result() {
+        use crate::runs::{Figures, Measured, HIDDEN};
+        let ran = || Source::Ran { host: "h".into() };
+        let replayed = Source::Replayed { from_run_at: None };
+        let measured = Measured {
+            figures: Some(Figures {
+                cpu_ms: 250_000,
+                peak_memory: 3 << 30,
+            }),
+            checks: BTreeMap::from([(
+                "cli:build".to_string(),
+                Figures {
+                    cpu_ms: 240_000,
+                    peak_memory: 3 << 30,
+                },
+            )]),
+            unmeasured: None,
+        };
+        let mut results = [
+            result_of("cli:build", ran()),
+            result_of("root:licenses", replayed.clone()),
+        ];
+        Moon.figures(&measured, &mut results);
+        assert_eq!(
+            results[0].figures,
+            CheckFigures {
+                cpu_ms: Some(240_000),
+                peak_memory: Some(3 << 30),
+                ..CheckFigures::default()
+            }
+        );
+        assert_eq!(results[1].figures, CheckFigures::default());
+        let hidden = Measured {
+            checks: BTreeMap::new(),
+            unmeasured: Some(HIDDEN.into()),
+            ..measured
+        };
+        let mut results = [
+            result_of("cli:build", ran()),
+            result_of("root:licenses", ran()),
+            result_of("app:test", replayed),
+        ];
+        Moon.figures(&hidden, &mut results);
+        let unmeasured = CheckFigures {
+            unmeasured: Some("this host hides other processes' environments".into()),
+            run_cpu_ms: Some(250_000),
+            run_peak_memory: Some(3 << 30),
+            ..CheckFigures::default()
+        };
+        assert_eq!(results[0].figures, unmeasured);
+        assert_eq!(results[1].figures, unmeasured);
+        assert_eq!(results[2].figures, CheckFigures::default());
+        // On a result line, the figures sit beside its time.
+        let line = serde_json::to_value(&results[0]).unwrap();
+        assert_eq!(
+            line["unmeasured"],
+            "this host hides other processes' environments"
+        );
+        assert!(line.get("cpu_ms").is_none());
+        assert_eq!(line["run_cpu_ms"], 250_000);
+        assert_eq!(line["run_peak_memory"], 3u64 << 30);
     }
 
     /// A ran task's report, written in the run, is read into its result.
@@ -3070,6 +3206,7 @@ mod tests {
                 took_ms: Some(34),
                 attempts: Some(1),
                 tests: None,
+                figures: Default::default(),
             }]
         );
     }
@@ -4216,6 +4353,7 @@ mod tests {
                     meta,
                     release: None,
                     watch: None,
+                    check_variable: None,
                 };
                 std::fs::write(
                     dir.join("request.json"),
@@ -4290,6 +4428,7 @@ mod tests {
                 took_ms: None,
                 attempts: None,
                 tests: None,
+                figures: Default::default(),
             }
         }
 

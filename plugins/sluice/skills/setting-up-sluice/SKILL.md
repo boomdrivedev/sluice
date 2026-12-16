@@ -192,6 +192,7 @@ Find out what the repository already uses before writing anything:
 | `.prototools` | moon and tools pinned by proto; sluice runs `proto install` for you |
 | tests that start docker, compose or testcontainers | `[executor] docker = true`, a `[tests] release`, and a test that starts the engine's containers, waits for them, and exits with a `[tests] not_run` code when it cannot ([profiles/checkout.md](references/profiles/checkout.md)) |
 | tests that listen on ports | `[checkout] ports` ([profiles/checkout.md](references/profiles/checkout.md)) |
+| checks far heavier than the rest: release builds, stacks of containers | `[costs]` for them ([Parallel, batch and the host's allocation](#parallel-batch-and-the-hosts-allocation)) |
 | `.config/wt.toml`, `wt` on `PATH`, `wt merge` in scripts | worktrunk driver ([profiles/worktrunk.md](references/profiles/worktrunk.md)) |
 | `git remote get-url origin` on github.com, and the target branch lives there | `remote = "origin"` ([profiles/remote-branches.md](references/profiles/remote-branches.md)) |
 | reviews or other systems' checks must pass before landing | pull requests ([profiles/pull-requests.md](references/profiles/pull-requests.md)) |
@@ -354,7 +355,7 @@ made from; set `follow_base = false` only on a branch that must stay at
 the revision it was made at, and only once every host runs a sluice
 that reads the key.
 
-### Parallel, batch and the host's bound
+### Parallel, batch and the host's allocation
 
 Never leave `parallel` and `batch` to their defaults unexamined: they decide
 how long agents wait and how much the host runs. Find out, for each gated
@@ -392,18 +393,44 @@ Then choose, and tell the user why:
 - Leave `release_retries` unset. A checkout whose release command fails is
   tried three more times, one a round, then held for the user to release
   with `sluice release <checkout>`; it never holds the branch.
-- Set the host's `[runs] max` (step 6) to how many runs the host holds at
-  once. It caps every branch of every repository on the host together,
-  agents' `sluice exec` runs and previews too: every sluice on the host
-  reads one count. With no `max`, a quarter of the cores sluice may use is
-  shared by every repository on the host. Leave room in it for what else the
-  host runs, agents' sessions included; sluice reads nothing of how busy the
-  host is. On a Mac, which gives sluice every core, set `[runs] cores` too,
-  to the cores sluice may use, so the runs leave the rest to the sessions.
+- Set the host's `[runs] cores` and `[runs] memory` (step 6), the gate's
+  allocation: the cores and memory every branch of every repository on the
+  host shares, agents' `sluice exec` runs and previews too. Every sluice on
+  the host reads one count of what its runs hold, and a run starts only
+  while its cost fits what is left. Leave room for what else the host runs,
+  agents' sessions included; sluice reads nothing of how busy the host is.
+  On a Mac, which gives sluice every core and all its memory, set both, so
+  the runs leave the rest to the sessions.
 - Every run gets its own checkout and its own ports. Check the tests write
   nothing outside the checkout (a fixed output directory, a lock file, a port
   they choose themselves): two overlapping runs collide there and fail
   unrelated submissions.
+
+Declare in `[costs]` what each heavy check costs a host, so a release build
+and a format check don't count the same against the host's allocation:
+
+```toml
+[costs]
+"#check-static" = { cores = 1 }                 # a tag, as `require` names it
+"cli:dist-*" = { cores = 8, memory = "12G" }    # a pattern of tasks
+```
+
+- A key names a check as `require` names it: a task, a pattern of tasks
+  (`*` matches anything but `/`) or a `#tag`. A value gives `cores`, at least
+  1, and may give `memory`, a size. sluice refuses a cost with no `cores`.
+- A run costs the largest cores and the largest memory of its checks, and is
+  given those cores (`SLUICE_JOBS`, moon's `--concurrency`). A check no key
+  names takes the even share, the host's `cores` divided by `[runs] max`, and
+  no memory. A cost above a host's allocation counts as all of it there.
+- A key never reaches a task the gate requires only through a tag: sluice
+  costs the run before its checkout exists. Require a heavy task by name
+  beside its tag, or cost the tag for its heaviest task.
+- Set memory for checks that hold much of it, such as release builds and
+  stacks of containers, so a host never runs more of them than fit.
+- Set each cost from `sluice costs <branch>`, which shows each check's cost
+  beside the cores, peak memory and wall time its last results on this host
+  used, with a little headroom. A host that hides its processes'
+  environments, as macOS does, measures no check under moon.
 
 After a failure sluice tests fewer at once, halving the number for each
 blamed submission and adding one back per pass; `sluice status <branch>`
@@ -509,7 +536,7 @@ What the file holds:
 
 | table | sets | the host needs it when |
 |---|---|---|
-| `[runs]` `max`, `cores`, `reserved` | runs at once, the cores they use, runs kept for submissions | always; each has a default |
+| `[runs]` `cores`, `memory`, `max`, `reserved` | the gate's allocation of cores and memory, the even share, the even shares kept for submissions | always; each has a default |
 | `[runs] systems` | the systems the host runs | it runs only some of the policy's systems |
 | `[forge]` | the GitHub App sluice pushes as, by its key or by a command that gives its token | it lands on a branch on GitHub ([github-app](references/profiles/github-app.md)) |
 | `[signing]` | its signer and SSH key | it runs checks for a branch whose state is on its remote ([peers](references/profiles/peers.md)) |
@@ -524,24 +551,27 @@ gets each `env` exactly as written, so the agents' shells need the same
 values; on a managed host, set both from the same configuration. sluice
 starts no cache's server.
 
-Every host has a bound, in `[runs]`:
+Every host has the gate's allocation, in `[runs]`:
 
 ```toml
 [runs]
-max = 2         # runs at once on this host, every repository's; default a quarter of the cores
-cores = 12      # the cores sluice may use; default what the host gives it, every core on a Mac
-reserved = 1    # of those, kept for submissions; agents' `sluice exec` never takes them
+cores = 12       # the cores sluice may use; default what the host gives it, every core on a Mac
+memory = "48G"   # the memory sluice may use; default what the host gives it, all of it on a Mac
+max = 3          # divides the cores into the even share; default a quarter of the cores
+reserved = 1     # even shares of cores kept for submissions; agents' `sluice exec` never takes them
 ```
 
-Each run is given the cores sluice may use divided by `max` (`SLUICE_JOBS`,
-and moon's `--concurrency`), so the runs going at once, whatever their
-repositories, use those cores and no more. Without `cores`, sluice may use
-what the host gives it: its CPU affinity or cgroup quota on Linux, and every
-core where the host sets neither, as on a Mac. sluice refuses a `cores` below
-1, above the host's cores, or on a host that already limits it.
-
-A repository whose tests bring up a stack of containers sets `max` to how
-many stacks fit in memory at once.
+A run starts only while the costs the host holds, with its own, fit the
+allocation in cores and in memory, whatever their repositories. `max`
+divides the allocation's cores into the even share: the cost of a check
+whose repository declares none, `cores` divided by `max`, never less than
+one core, and no memory. Each run is given the cores of its cost
+(`SLUICE_JOBS`, and moon's `--concurrency`). Without `cores` or `memory`,
+sluice may use what the host gives it: its CPU affinity or cgroup quota, and
+its cgroup's memory limit, on Linux, and every core and all the memory where
+the host sets none, as on a Mac. sluice refuses a `cores` below 1, a
+`memory` that is no size or none, either above what the host has, or either
+on a host that already limits it.
 
 ### A branch on GitHub, and several hosts
 

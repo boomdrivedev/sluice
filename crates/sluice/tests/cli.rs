@@ -4228,7 +4228,7 @@ fn exec_waits_for_room() {
     });
     let (code, out) = exec_with(&f, 0, &pause, &[BRANCH, "--worktree", "unit/a"]);
     assert_eq!(code, LANDED, "{out}");
-    assert!(out.contains("waiting: the host is at its bound\n"), "{out}");
+    assert!(out.contains("waiting: the host is full\n"), "{out}");
     assert_eq!(f.world.started().len(), 1);
 }
 
@@ -4273,7 +4273,7 @@ fn exec_waits_for_a_combinations_run() {
     });
     let (code, out) = exec_with(&f, 0, &pause, &[BRANCH, "--worktree", "unit/a"]);
     assert_eq!(code, LANDED, "{out}");
-    assert!(out.contains("waiting: the host is at its bound\n"), "{out}");
+    assert!(out.contains("waiting: the host is full\n"), "{out}");
     assert!(
         out.contains("waiting: a combination's run starts first\n"),
         "{out}"
@@ -4333,7 +4333,7 @@ fn the_overview_names_the_runs_waiting_and_the_turn() {
     assert_eq!(doc["host_process"]["build"], sluice::BUILD, "{doc}");
     let said = said.into_inner();
     assert!(
-        said.contains("host: 1 of 1 runs · 1 queue · waiting: 1 agent\n"),
+        said.contains("host: 1 of 1 runs · 1 queue · waiting: 1 agent · "),
         "{said}"
     );
 }
@@ -4355,7 +4355,7 @@ fn exec_waits_on_a_start_refused_at_the_bound() {
     let (code, out) = exec(&f, &[BRANCH, "--worktree", "unit/a"]);
     assert_eq!(code, LANDED, "{out}");
     assert_eq!(
-        out.matches("waiting: the host is at its bound\n").count(),
+        out.matches("waiting: the host is full\n").count(),
         1,
         "{out}"
     );
@@ -4379,7 +4379,7 @@ fn exec_never_takes_the_reserve() {
     let (code, out) = exec_with(&f, 1, &pause, &[BRANCH, "--worktree", "unit/a"]);
     assert_eq!(code, sluice::STOPPED);
     assert!(
-        out.ends_with("waiting: the host is at its bound\nstopped: nothing ran\n"),
+        out.ends_with("waiting: the host is full\nstopped: nothing ran\n"),
         "{out}"
     );
     assert!(f.world.started().is_empty());
@@ -4420,7 +4420,7 @@ fn the_counts_say_when_agents_checks_hold_the_queue_back() {
     let (_, text) = sluice(&f, &["overview"]);
     assert!(text.lines().next().unwrap().ends_with(clause), "{text}");
     assert!(
-        text.contains("\nhost: 2 of 2 runs · 1 queue · 1 agent · waiting: 1 combination\n"),
+        text.contains("\nhost: 2 of 2 runs · 1 queue · 1 agent · waiting: 1 combination · "),
         "{text}"
     );
     let (_, text) = sluice(&f, &["status", BRANCH]);
@@ -4499,8 +4499,14 @@ fn overview_shows_an_agents_check_and_the_hosts_room() {
     assert!(w["run"].get("command").is_none());
     assert_eq!(w["run"]["tasks"][0]["target"], "plugin:test");
     assert_eq!(w["run"]["tasks"][0]["state"], "running");
+    // Its counts of runs; its cores and memory are
+    // `overview_room_gives_the_hosts_cores_and_memory`'s.
+    let mut room = during["room"].clone();
+    for key in ["cores", "memory"] {
+        room.as_object_mut().unwrap().remove(key);
+    }
     assert_eq!(
-        during["room"],
+        room,
         serde_json::json!({
             "bound": 3, "queue": 0, "sessions": 1, "reserve": 1,
             "waiting": {"queue": 0, "sessions": 0}, "turn": "queue",
@@ -4857,6 +4863,339 @@ fn exec_reads_only_the_worktrees_own_changes() {
     let (code, out) = exec(&f, &[BRANCH, "--worktree", "unit/b"]);
     assert_eq!(code, LANDED, "{out}");
     assert_eq!(f.world.observed().len(), ran, "no check ran: {out}");
+}
+
+/// check-costs' "A build's figures" and "A replay": `sluice status <n>
+/// --json` gives a check that ran the CPU time and peak memory its
+/// processes measured, in bytes, beside its time, and a check answered from
+/// an earlier pass neither.
+#[test]
+fn status_gives_each_checks_cpu_time_and_peak_memory() {
+    let f = setup();
+    f.world.takes("plugin:test", 60_000, 1);
+    f.world.measures(
+        "plugin:test",
+        sluice_seams::CheckFigures {
+            cpu_ms: Some(240_000),
+            peak_memory: Some(3 << 30),
+            ..Default::default()
+        },
+    );
+    work(
+        &f,
+        "unit/a",
+        "agent-a",
+        &[("plugin/lib/plan.py", Some("a"))],
+    );
+    let (code, out) = sluice(&f, &["submit", BRANCH, "--worktree", "unit/a"]);
+    assert_eq!(code, LANDED, "{out}");
+    let row = |id: &str, task: &str| {
+        let (_, out) = sluice(&f, &["status", id, "--json"]);
+        let doc = json(&out);
+        doc["checks"]
+            .as_array()
+            .and_then(|rows| rows.iter().find(|r| r["task"] == task))
+            .unwrap_or_else(|| panic!("{task}'s row: {doc}"))
+            .clone()
+    };
+    let built = row("1", "plugin:test");
+    assert_eq!(built["cpu_ms"], 240_000, "{built}");
+    assert_eq!(built["peak_memory"], 3_u64 << 30, "{built}");
+    assert_eq!(built["took_ms"], 60_000, "{built}");
+    assert!(built.get("unmeasured").is_none(), "{built}");
+
+    // #3 takes plugin:test's files back to what #1 passed: its pass is
+    // replayed.
+    for (worktree, agent, plan) in [("unit/b", "agent-b", "b"), ("unit/c", "agent-c", "a")] {
+        work(&f, worktree, agent, &[("plugin/lib/plan.py", Some(plan))]);
+        let (code, out) = sluice(&f, &["submit", BRANCH, "--worktree", worktree]);
+        assert_eq!(code, LANDED, "{out}");
+    }
+    let replayed = row("3", "plugin:test");
+    assert_eq!(replayed["replayed"], true, "{replayed}");
+    assert!(replayed.get("cpu_ms").is_none(), "{replayed}");
+    assert!(replayed.get("peak_memory").is_none(), "{replayed}");
+}
+
+/// check-costs' "A macOS host": where a run's host hid its processes'
+/// environments, `sluice status <n> --json` gives each check's row no
+/// `cpu_ms` or `peak_memory`, the reason it has none, and the run's own
+/// figures as `run_cpu_ms` and `run_peak_memory`.
+#[test]
+fn status_gives_the_reason_a_check_has_no_figures() {
+    let f = setup();
+    let hidden = "this host hides other processes' environments";
+    for task in ["plugin:test", "tests:t-batch-cards"] {
+        f.world.measures(
+            task,
+            sluice_seams::CheckFigures {
+                unmeasured: Some(hidden.into()),
+                run_cpu_ms: Some(300_000),
+                run_peak_memory: Some(5 << 30),
+                ..Default::default()
+            },
+        );
+    }
+    work(
+        &f,
+        "unit/a",
+        "agent-a",
+        &[("plugin/lib/plan.py", Some("a"))],
+    );
+    let (code, out) = sluice(&f, &["submit", BRANCH, "--worktree", "unit/a"]);
+    assert_eq!(code, LANDED, "{out}");
+    let (_, out) = sluice(&f, &["status", "1", "--json"]);
+    let doc = json(&out);
+    let rows = doc["checks"].as_array().unwrap();
+    assert_eq!(rows.len(), 2, "{doc}");
+    for row in rows {
+        assert!(row.get("cpu_ms").is_none(), "{row}");
+        assert!(row.get("peak_memory").is_none(), "{row}");
+        assert_eq!(row["unmeasured"], hidden, "{row}");
+        assert_eq!(row["run_cpu_ms"], 300_000, "{row}");
+        assert_eq!(row["run_peak_memory"], 5u64 << 30, "{row}");
+    }
+}
+
+/// A world whose branch requires `plugin:test` and `tests:t-batch-cards`
+/// by name, `[costs]` giving `plugin:*` eight cores and 12 GiB, on a host
+/// whose allocation is twelve cores with `max = 3`: an even share of four.
+fn costed() -> Fakes {
+    let f = Fakes::new();
+    f.world.init(
+        BRANCH,
+        &[
+            (
+                ".config/sluice.toml",
+                &POLICY
+                    .replace(
+                        "require = [\"#gate\"]",
+                        "require = [\"plugin:test\", \"tests:t-batch-cards\"]",
+                    )
+                    .replace(
+                        "trust = [\"open\", \"sandbox\", \"container\"]\n",
+                        "trust = [\"open\", \"sandbox\", \"container\"]\n\n\
+                     [costs]\n\"plugin:*\" = { cores = 8, memory = \"12G\" }\n",
+                    ),
+            ),
+            ("plugin/lib/plan.py", "plan"),
+            ("tests/t_cards.py", "cards"),
+        ],
+    );
+    f.world.task("tests:t-batch-cards", "tests/");
+    f.world.task("plugin:test", "plugin/");
+    f.world.host_allocation(12, 48 << 30, 3);
+    f
+}
+
+/// `n` submissions, each landing a change to `plugin:test`'s files.
+fn land_plugin_changes(f: &Fakes, n: usize) {
+    for i in 0..n {
+        let worktree = format!("unit/{i}");
+        work(
+            f,
+            &worktree,
+            &format!("agent-{i}"),
+            &[("plugin/lib/plan.py", Some(&format!("p{i}")))],
+        );
+        let (code, out) = sluice(f, &["submit", BRANCH, "--worktree", &worktree]);
+        assert_eq!(code, LANDED, "{out}");
+    }
+}
+
+/// The row of `check` in `sluice costs`' document `doc`.
+fn cost_row<'a>(doc: &'a serde_json::Value, check: &str) -> &'a serde_json::Value {
+    doc["checks"]
+        .as_array()
+        .and_then(|checks| checks.iter().find(|c| c["check"] == check))
+        .unwrap_or_else(|| panic!("{check} in {doc}"))
+}
+
+/// check-costs' "A release build measured": `sluice costs` shows a check
+/// declared at eight cores and 12 GiB by `plugin:*`, beside the 7.5 cores
+/// and 10 GiB its last four results on this host measured.
+#[test]
+fn costs_shows_each_declared_cost_beside_what_it_measured() {
+    let f = costed();
+    f.world.takes("plugin:test", 60_000, 1);
+    f.world.measures(
+        "plugin:test",
+        sluice_seams::CheckFigures {
+            cpu_ms: Some(450_000),
+            peak_memory: Some(10 << 30),
+            ..Default::default()
+        },
+    );
+    land_plugin_changes(&f, 4);
+    let (code, out) = sluice(&f, &["costs", BRANCH]);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.contains("plugin:test: costs 8 cores and 12 GiB by plugin:*\n"),
+        "{out}"
+    );
+    assert!(
+        out.contains("  plugin:test: measured 7.5 cores, 10 GiB at most, 1m, over 4 results\n"),
+        "{out}"
+    );
+    let (code, out) = sluice(&f, &["costs", BRANCH, "--json"]);
+    assert_eq!(code, 0, "{out}");
+    let doc = json(&out);
+    let row = cost_row(&doc, "plugin:test");
+    assert_eq!(
+        row["cost"],
+        serde_json::json!({"cores": 8, "memory": 12_u64 << 30}),
+        "{row}"
+    );
+    assert_eq!(row["keys"], serde_json::json!(["plugin:*"]), "{row}");
+    assert_eq!(
+        row["tasks"],
+        serde_json::json!([{
+            "task": "plugin:test",
+            "measured": {
+                "cores": 7.5,
+                "peak_memory": 10_u64 << 30,
+                "took_ms": 60_000,
+                "results": 4,
+            },
+        }]),
+        "{row}"
+    );
+}
+
+/// check-costs' "A check with no cost" and "Never measured": a check no
+/// key of `[costs]` names takes no declared cost and this host's even share
+/// of four cores, and a check with no result on this host shows its cost
+/// and says it has none measured here.
+#[test]
+fn costs_shows_the_even_share_and_a_check_never_measured() {
+    let f = costed();
+    let (code, out) = sluice(&f, &["costs", BRANCH]);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.contains("plugin:test: costs 8 cores and 12 GiB by plugin:*\n  plugin:test: no result measured here\n"),
+        "{out}"
+    );
+    assert!(
+        out.contains("tests:t-batch-cards: takes the even share, 4 cores\n"),
+        "{out}"
+    );
+    let (code, out) = sluice(&f, &["costs", BRANCH, "--json"]);
+    assert_eq!(code, 0, "{out}");
+    let doc = json(&out);
+    let cards = cost_row(&doc, "tests:t-batch-cards");
+    assert!(cards.get("cost").is_none(), "{cards}");
+    assert_eq!(cards["share"], 4, "{cards}");
+    let plugin = cost_row(&doc, "plugin:test");
+    assert!(plugin.get("share").is_none(), "{plugin}");
+    assert_eq!(
+        plugin["tasks"],
+        serde_json::json!([{"task": "plugin:test"}]),
+        "{plugin}"
+    );
+}
+
+/// check-costs' "A host that hides its processes' environments": where
+/// every result this host holds of a task carries no figures, for the
+/// reason that this host hides other processes' environments, `sluice
+/// costs` shows the check's cost and gives that reason in place of what it
+/// measured.
+#[test]
+fn costs_gives_the_reason_a_host_measured_no_check() {
+    let f = costed();
+    let hidden = "this host hides other processes' environments";
+    f.world.measures(
+        "plugin:test",
+        sluice_seams::CheckFigures {
+            unmeasured: Some(hidden.into()),
+            ..Default::default()
+        },
+    );
+    land_plugin_changes(&f, 2);
+    let (code, out) = sluice(&f, &["costs", BRANCH]);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.contains(&format!(
+            "plugin:test: costs 8 cores and 12 GiB by plugin:*\n  plugin:test: no figures: {hidden}\n"
+        )),
+        "{out}"
+    );
+    let (code, out) = sluice(&f, &["costs", BRANCH, "--json"]);
+    assert_eq!(code, 0, "{out}");
+    let doc = json(&out);
+    assert_eq!(
+        cost_row(&doc, "plugin:test")["tasks"],
+        serde_json::json!([{"task": "plugin:test", "unmeasured": hidden}]),
+        "{doc}"
+    );
+}
+
+/// exec-checks' "The overview's room gives the host's cores and memory": on
+/// an allocation of twelve cores and 48 GiB with `max = 3` and none
+/// reserved, a combination's run costing eight cores and 12 GiB under test
+/// and an agent's checks costing one core running, the overview's `room`
+/// gives the cores and memory each holds beside its counts of runs, and the
+/// host line of `sluice status` says 9 of 12 cores and 12G of 48G are held.
+#[test]
+fn overview_room_gives_the_hosts_cores_and_memory() {
+    let f = Fakes::new();
+    f.world.init(
+        BRANCH,
+        &[
+            (
+                ".config/sluice.toml",
+                &format!("{POLICY}\n[costs]\n\"#gate\" = {{ cores = 8, memory = \"12G\" }}\n"),
+            ),
+            ("plugin/lib/plan.py", "plan"),
+            ("tests/t_cards.py", "cards"),
+        ],
+    );
+    f.world.task("tests:t-batch-cards", "tests/");
+    f.world.task("plugin:test", "plugin/");
+    f.world.host_allocation(12, 48 << 30, 3);
+    f.world.hold_runs(true);
+    work(
+        &f,
+        "unit/a",
+        "agent-a",
+        &[("plugin/lib/plan.py", Some("a"))],
+    );
+    sluice(&f, &["submit", BRANCH, "--worktree", "unit/a", "--no-wait"]);
+    sluice(&f, &["step", BRANCH]);
+    f.world.session_run_costing(
+        "unit/agent",
+        sluice_seams::Cost {
+            cores: 1,
+            memory: 0,
+        },
+    );
+    let (code, out) = sluice(&f, &["overview", "--json"]);
+    assert_eq!(code, 0, "{out}");
+    let room = &json(&out)["room"];
+    assert_eq!(
+        (&room["bound"], &room["queue"]),
+        (&3.into(), &1.into()),
+        "{room}"
+    );
+    assert_eq!(
+        room["cores"],
+        serde_json::json!({"allocation": 12, "queue": 8, "sessions": 1, "reserve": 0, "share": 4}),
+        "{room}"
+    );
+    assert_eq!(
+        room["memory"],
+        serde_json::json!({"allocation": 48_u64 << 30, "queue": 12_u64 << 30, "sessions": 0}),
+        "{room}"
+    );
+    let (code, out) = sluice(&f, &["status"]);
+    assert_eq!(code, 0, "{out}");
+    let line = out
+        .lines()
+        .find(|l| l.starts_with("host: "))
+        .unwrap_or_else(|| panic!("a host line: {out}"));
+    assert!(
+        line.ends_with(" · 9 of 12 cores and 12G of 48G held"),
+        "{line}"
+    );
 }
 
 /// `a-replay-counts-only-through-a-trusted-pass-for-its-key`: a clean
