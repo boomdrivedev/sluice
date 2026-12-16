@@ -3129,6 +3129,8 @@ mod tests {
             error: error.map(str::to_string),
             started: "2026-12-02T10:00:00.000Z".into(),
             ended: "2026-12-02T10:00:00.300Z".into(),
+            figures: None,
+            checks: BTreeMap::new(),
         }
     }
 

@@ -27,7 +27,8 @@
 //!   pgid           the command's process group, once it is spawned
 //!   out.log        the command's stdout and stderr
 //!   out.times      when out.log grew: `<length> <time>` a line
-//!   result.json    how it ended; written last, by rename
+//!   result.json    how it ended, and what its checks measured; written
+//!                  last, by rename
 //!   release.log    the release command's stdout and stderr
 //!   released       the release command finished; written last
 //!   watch.out      the watch's stdout, where the request names a watch
@@ -65,6 +66,10 @@
 //! [`Runs::discard`] and [`Runs::discard_all`] end and remove a place's
 //! runs, running no release.
 //!
+//! While the command runs, the supervisor reads its processes about once a
+//! second, and writes what each check measured, its CPU time and its peak
+//! memory, into `result.json` beside how it ended ([`figures`]).
+//!
 //! This module names no tool: the runners and executors in `profiles`
 //! say what to run, and the place seam's profiles end a place's run
 //! through [`Runs::end`] before they remove the place.
@@ -81,6 +86,10 @@ use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use weir_bounded::end_group;
 use weir_resident::children::{Call, Direct, DirectChild};
+
+pub(crate) mod figures;
+pub use figures::Figures;
+use figures::{Measures, Seen};
 
 /// What a supervisor runs: `request.json`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -136,6 +145,13 @@ pub struct Ended {
     pub error: Option<String>,
     pub started: String,
     pub ended: String,
+    /// What the run measured with every process of it counted, the
+    /// command runner's one check; none where no reading was taken.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub figures: Option<Figures>,
+    /// What each check measured, by the target moon ran it for.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub checks: BTreeMap<String, Figures>,
 }
 
 impl Ended {
@@ -255,6 +271,8 @@ fn unstarted(dir: &Path, words: &str) -> Result<()> {
         error: Some(words.to_string()),
         started: at.clone(),
         ended: at,
+        figures: None,
+        checks: BTreeMap::new(),
     };
     write_atomic(&dir.join("result.json"), &serde_json::to_vec(&ended)?)
 }
@@ -1208,6 +1226,9 @@ pub(crate) trait Supervising {
     fn owner_ended(&self) -> bool;
     /// Say to whoever started it that it holds its run, once it does.
     fn held(&mut self);
+    /// The processes descended from `leader`, the run's, the leader among
+    /// them, as they stand now.
+    fn sample(&mut self, leader: u32) -> Vec<Seen>;
 }
 
 /// A process a supervisor started: the run's checks or its watch.
@@ -1265,6 +1286,10 @@ impl Supervising for Direct {
                 .ok()
                 .and_then(crate::protect::started)
                 != Some(owner.start)
+    }
+
+    fn sample(&mut self, leader: u32) -> Vec<Seen> {
+        figures::sample(leader)
     }
 
     /// [`HELD`] on its standard output, where the edge of `sluice host`
@@ -1381,6 +1406,8 @@ fn run_held(dir: &Path, started: String, system: &mut dyn Supervising) -> Result
             error: Some("the run names no command".into()),
             started,
             ended: system.noted(),
+            figures: None,
+            checks: BTreeMap::new(),
         });
     };
     // The watch is ready, or said, before the command starts.
@@ -1412,6 +1439,8 @@ fn run_held(dir: &Path, started: String, system: &mut dyn Supervising) -> Result
                 error: Some(format!("starting {program}: {e}")),
                 started,
                 ended: system.noted(),
+                figures: None,
+                checks: BTreeMap::new(),
             });
         }
     };
@@ -1422,10 +1451,17 @@ fn run_held(dir: &Path, started: String, system: &mut dyn Supervising) -> Result
     let deadline = request.limit.map(|s| system.now() + Duration::from_secs(s));
     let mut status = None;
     let mut timed_out = false;
+    // Its processes are read once a second while it runs.
+    let mut measures = Measures::default();
+    let mut reading = system.now() + figures::READING;
     loop {
         if let Some(s) = child.try_wait()? {
             status = Some(s);
             break;
+        }
+        if system.now() >= reading {
+            measures.read(&system.sample(child.id()));
+            reading = system.now() + figures::READING;
         }
         if deadline.is_some_and(|d| system.now() >= d) {
             timed_out = true;
@@ -1478,6 +1514,8 @@ fn run_held(dir: &Path, started: String, system: &mut dyn Supervising) -> Result
         error: None,
         started,
         ended: system.noted(),
+        figures: measures.run,
+        checks: measures.checks,
     })
 }
 
@@ -1919,6 +1957,8 @@ pub(crate) mod fake {
     pub(crate) struct Supervisor {
         base: Instant,
         at: Rc<Cell<Duration>>,
+        /// What a reading of the run's processes finds, at each time.
+        readings: Box<dyn FnMut(Duration) -> Vec<Seen>>,
         scripts: VecDeque<Script>,
         procs: Vec<Rc<RefCell<Proc>>>,
         /// What its processes still have to do, each at its time.
@@ -1932,12 +1972,23 @@ pub(crate) mod fake {
             Supervisor {
                 base: crate::kit_instant(),
                 at: Rc::new(Cell::new(Duration::ZERO)),
+                readings: Box::new(|_| Vec::new()),
                 scripts: scripts.into_iter().collect(),
                 procs: Vec::new(),
                 pending: Vec::new(),
                 log: Rc::default(),
                 next: 100,
             }
+        }
+
+        /// The same, its readings of the run's processes finding what
+        /// `readings` gives at each time.
+        pub(crate) fn reading(
+            mut self,
+            readings: impl FnMut(Duration) -> Vec<Seen> + 'static,
+        ) -> Supervisor {
+            self.readings = Box::new(readings);
+            self
         }
 
         /// What it did, in order, each with its time.
@@ -2020,6 +2071,10 @@ pub(crate) mod fake {
         }
 
         fn held(&mut self) {}
+
+        fn sample(&mut self, _leader: u32) -> Vec<Seen> {
+            (self.readings)(self.at.get())
+        }
     }
 
     /// The supervisors of a unit that starts no run: a start fails the
@@ -2231,6 +2286,8 @@ pub(crate) mod fake {
                     error: None,
                     started: String::new(),
                     ended: String::new(),
+                    figures: None,
+                    checks: BTreeMap::new(),
                 };
                 write_atomic(
                     &dir.join("result.json"),
@@ -2681,6 +2738,104 @@ mod tests {
             assert_eq!(lens, [6, 13], "{times:?}");
             assert_eq!(apart(&times[0].1, &times[1].1), 1500, "{times:?}");
             assert_eq!(runs.times("none").unwrap(), []);
+        })
+    }
+
+    /// A run's processes are read from the host: a leader's busy child and
+    /// a child that holds a hundred megabytes, each found among the
+    /// leader's descendants with its CPU time and its resident memory, so
+    /// the run counts both.
+    #[test]
+    fn a_runs_processes_are_read_from_the_host() {
+        use super::figures::{sample, Measures};
+        use std::os::unix::process::CommandExt as _;
+        let mut leader = std::process::Command::new("/bin/sh")
+            .args([
+                "-c",
+                "/bin/sh -c 'while :; do :; done' & \
+                 /bin/sh -c 'x=$(head -c 100000000 /dev/zero | tr \"\\0\" a); sleep 30' & \
+                 wait",
+            ])
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let mut measures = Measures::default();
+        for _ in 0..3 {
+            std::thread::sleep(SECOND);
+            measures.read(&sample(leader.id()));
+        }
+        // SAFETY: killpg ends the test's own group of processes.
+        unsafe {
+            libc::killpg(leader.id() as i32, libc::SIGKILL);
+        }
+        let _ = leader.wait();
+        let run = measures.run.expect("a reading");
+        assert!(run.cpu_ms >= 1_000, "{measures:?}");
+        assert!(run.peak_memory >= 90_000_000, "{measures:?}");
+    }
+
+    /// Each reading of a second counts a process toward the check its
+    /// nearest ancestor names, itself included, and the runner's own toward
+    /// none; the largest sum each check reached, and the run's, are written
+    /// into `result.json`.
+    #[test]
+    fn a_supervisor_writes_what_each_checks_processes_measured() {
+        use super::figures::Seen;
+        use super::Figures;
+        crate::in_kit(|kit, programs| {
+            let root = scratch(kit.state(), "figures");
+            let runs = Runs::new(&root, "sluice".into(), programs.clone());
+            let place = root.join("place");
+            let dir = laid(&runs, "p1", &request(&place, "moon run", None));
+            // moon, its leader, runs `a:build` and `b:test` at once; a
+            // child of `a:build`'s process names no target of its own.
+            let seen = |at: Duration| {
+                let s = at.as_secs();
+                let process = |pid, parent, target: Option<&str>, resident, cpu_ms| Seen {
+                    pid,
+                    parent,
+                    target: target.map(str::to_string),
+                    resident,
+                    cpu_ms,
+                };
+                vec![
+                    process(100, None, None, 50, 10),
+                    process(101, Some(100), Some("a:build"), 1_000, 2_000 * s),
+                    process(102, Some(101), None, 3_000, 2_000 * s),
+                    process(103, Some(100), Some("b:test"), 9_000 / s, 100 * s),
+                ]
+            };
+            let mut supervisor = Supervisor::new([Script::exits(SECOND * 5 / 2, 0)]).reading(seen);
+            hold(&dir, &mut supervisor).unwrap();
+            let ended = ended(&dir);
+            assert_eq!(
+                ended.checks,
+                BTreeMap::from([
+                    (
+                        "a:build".to_string(),
+                        Figures {
+                            cpu_ms: 8_000,
+                            peak_memory: 4_000
+                        }
+                    ),
+                    (
+                        "b:test".to_string(),
+                        Figures {
+                            cpu_ms: 200,
+                            peak_memory: 9_000
+                        }
+                    ),
+                ])
+            );
+            assert_eq!(
+                ended.figures,
+                Some(Figures {
+                    cpu_ms: 8_210,
+                    peak_memory: 13_050
+                })
+            );
         })
     }
 
