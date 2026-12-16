@@ -4488,10 +4488,9 @@ fn the_counts_say_when_agents_checks_hold_the_queue_back() {
         .lines()
         .find(|l| l.starts_with("host: "))
         .unwrap_or_else(|| panic!("a host line: {text}"));
-    assert!(
-        line.starts_with("host: 8 of 8 cores and ")
-            && line.ends_with(" held · 1 queue · 1 agent · waiting: 1 combination"),
-        "{line}"
+    assert_eq!(
+        line,
+        "host: 8 of 8 cores held, memory not declared · 1 queue · 1 agent · waiting: 1 combination"
     );
     let (_, text) = sluice(&f, &["status", BRANCH]);
     assert!(text.lines().next().unwrap().ends_with(clause), "{text}");
@@ -5467,9 +5466,9 @@ fn overview_room_gives_the_hosts_cores_and_memory() {
 }
 
 /// exec-checks' "The host line leads with the room": twelve agents' checks
-/// of one core each under a `max` of 3 give `host: 12 of 12 cores and 0B
-/// of 48G held · 12 agents`, and no count of runs against `max` ("More runs
-/// than max"); a combination's run holding eight cores and 12 GiB of twelve
+/// of one core each under a `max` of 3 give `host: 12 of 12 cores held,
+/// memory not declared · 12 agents`, and no count of runs against `max`
+/// ("More runs than max"); a combination's run holding eight cores and 12 GiB of twelve
 /// and 48 GiB, an agent's checks one core and a second combination waiting
 /// give `host: 9 of 12 cores and 12G of 48G held · 1 queue · 1 agent ·
 /// waiting: 1 combination` ("A combination, an agent and a wait").
@@ -5497,7 +5496,10 @@ fn the_host_line_leads_with_the_room() {
             .session_run_costing(&format!("unit/agent-{n}"), one_core);
     }
     let line = host_line(&f);
-    assert_eq!(line, "host: 12 of 12 cores and 0B of 48G held · 12 agents");
+    assert_eq!(
+        line,
+        "host: 12 of 12 cores held, memory not declared · 12 agents"
+    );
     assert!(!line.contains("of 3 runs"), "{line}");
 
     // A combination, an agent and a wait.
@@ -5534,6 +5536,34 @@ fn the_host_line_leads_with_the_room() {
         host_line(&f),
         "host: 9 of 12 cores and 12G of 48G held · 1 queue · 1 agent · waiting: 1 combination"
     );
+}
+
+/// exec-checks' "Checks that declare no memory": an agent's checks costing
+/// one core and declaring no memory, on an allocation of twelve cores and
+/// 48 GiB, give `host: 1 of 12 cores held, memory not declared · 1 agent`,
+/// and never the memory of the allocation as free.
+#[test]
+fn a_room_that_holds_no_memory_says_it_is_not_declared() {
+    let f = setup();
+    f.world.host_allocation(12, 48 << 30, 3);
+    f.world.session_run_costing(
+        "unit/agent",
+        sluice_seams::Cost {
+            cores: 1,
+            memory: 0,
+        },
+    );
+    let (code, out) = sluice(&f, &["status"]);
+    assert_eq!(code, 0, "{out}");
+    let line = out
+        .lines()
+        .find(|l| l.starts_with("host: "))
+        .unwrap_or_else(|| panic!("a host line: {out}"));
+    assert_eq!(
+        line,
+        "host: 1 of 12 cores held, memory not declared · 1 agent"
+    );
+    assert!(!line.contains("of 48G"), "{line}");
 }
 
 /// exec-checks' "Room": on an allocation of twelve cores and 48 GiB with
@@ -5581,6 +5611,36 @@ fn overview_room_counts_two_combinations_and_an_agents_checks() {
         serde_json::json!({"allocation": 48_u64 << 30, "queue": 0, "sessions": 0}),
         "{room}"
     );
+}
+
+/// standing-executor's "A host whose runs declare no memory": where the
+/// box's last sign of life gives an allocation of twelve cores and 48 GiB
+/// and one run holding four cores and no memory, `sluice overview` says its
+/// memory is not declared, never `0B of 48G`.
+#[test]
+fn overview_says_a_hosts_memory_is_not_declared() {
+    let f = setup();
+    let beat = serde_json::json!({
+        "host": "box",
+        "signer": "box",
+        "system": "x86_64-linux",
+        "systems": ["x86_64-linux"],
+        "held": 1,
+        "bound": 3,
+        "allocation": {"cores": 12, "memory": 48_u64 << 30},
+        "holds": {"cores": 4, "memory": 0},
+        "share": 4,
+        "at": "2026-12-16T12:00:00Z",
+    });
+    sluice_seams::State::beat(&f.state, "box", beat.to_string().as_bytes()).unwrap();
+    let (code, out) = sluice(&f, &["overview"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.lines().any(|l| l
+            == "host box  box  x86_64-linux  1 held · 4 of 12 cores held, memory not declared"),
+        "{out}"
+    );
+    assert!(!out.contains("0B of 48G"), "{out}");
 }
 
 /// standing-executor's "A host's cores and memory": where the box's last

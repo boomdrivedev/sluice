@@ -13,10 +13,10 @@
 
 ## 3. Memory not declared on the command line
 
-- [ ] 3.1 `held_of` in `crates/sluice/src/words.rs` words a room whose memory held is none `C of A cores held, memory not declared` (design 3); verify with `cargo test -p sluice --lib words::tests::memory_held_by_no_check_is_not_declared`
-- [ ] 3.2 The host line of `sluice status` says memory is not declared where the runs hold none; verify with `sluice exec bolt/sluice-runs-a-pool-by-its-own-action -- cargo test -p sluice --test cli a_room_that_holds_no_memory_says_it_is_not_declared`, a new test of exec-checks' "Checks that declare no memory", and `sluice exec bolt/sluice-runs-a-pool-by-its-own-action -- cargo test -p sluice --test cli the_host_line_leads_with_the_room`, its "More runs than max" taken to the new words
-- [ ] 3.3 `sluice overview`'s line for each host serving a remote says memory is not declared where its runs hold none; verify with `sluice exec bolt/sluice-runs-a-pool-by-its-own-action -- cargo test -p sluice --test cli overview_says_a_hosts_memory_is_not_declared`, a new test of standing-executor's "A host whose runs declare no memory"
-- [ ] 3.4 `site/src/content/docs/reference/commands.md` says the host line reads `memory not declared` where no check it holds declares memory; verify with `vale site/src/content/docs/reference/commands.md`, clear of every warning
+- [x] 3.1 `held_of` in `crates/sluice/src/words.rs` words a room whose memory held is none `C of A cores held, memory not declared` (design 3); verify with `cargo test -p sluice --lib words::tests::memory_held_by_no_check_is_not_declared`
+- [x] 3.2 The host line of `sluice status` says memory is not declared where the runs hold none; verify with `sluice exec bolt/sluice-runs-a-pool-by-its-own-action -- cargo test -p sluice --test cli a_room_that_holds_no_memory_says_it_is_not_declared`, a new test of exec-checks' "Checks that declare no memory", and `sluice exec bolt/sluice-runs-a-pool-by-its-own-action -- cargo test -p sluice --test cli the_host_line_leads_with_the_room`, its "More runs than max" taken to the new words
+- [x] 3.3 `sluice overview`'s line for each host serving a remote says memory is not declared where its runs hold none; verify with `sluice exec bolt/sluice-runs-a-pool-by-its-own-action -- cargo test -p sluice --test cli overview_says_a_hosts_memory_is_not_declared`, a new test of standing-executor's "A host whose runs declare no memory"
+- [x] 3.4 `site/src/content/docs/reference/commands.md` says the host line reads `memory not declared` where no check it holds declares memory; verify with `vale site/src/content/docs/reference/commands.md`, clear of every warning
 
 ## 4. The board
 
