@@ -12749,31 +12749,49 @@ fn pool_check_names_own_commands_that_leave_the_buildspec() {
     assert_eq!(said.matches("failed").count(), 1, "{said}");
 }
 
-/// A pool the policy names is kept.
+/// A pool on GitHub the policy names, under any name, is kept, and the
+/// policy left as it is. Where the pool names no setup and the repository's
+/// root holds `.prototools`, `sluice init actions` says that its checks run
+/// in the job's own environment until it names `setup = "proto"`; where it
+/// names one, or nothing is pinned, it says nothing of a setup
+/// (`a-pool-names-the-setup-of-its-machines`).
 #[test]
 fn init_actions_keeps_a_pool_the_policy_names() {
     support::in_kit(|kit| {
         let f = setup();
-        let policy = format!(
+        let named = format!(
             "{INIT_POLICY}\n[systems]\nmacos-arm64 = {{ os = \"macos\", arch = \"aarch64\" }}\n\
              \n[signers.ci]\ngithub = {{ workflow = \".github/workflows/sluice.yml\", ref = \"refs/heads/main\" }}\n\
              \n[pools.ci]\ngithub = {{ workflow = \".github/workflows/sluice.yml\" }}\nsigner = \"ci\"\n\
              runners = {{ macos-arm64 = \"macos-15-large\" }}\n"
         );
-        let dir = copy_with(&kit, &policy);
-        let (code, said) = init_actions(&f, dir.as_path(), false);
-        assert_eq!(code, 0, "{said}");
-        assert_eq!(
-            std::fs::read_to_string(dir.as_path().join(POLICY_PATH)).unwrap(),
-            policy,
-            "the policy as it was"
-        );
-        let pr =
-            std::fs::read_to_string(dir.as_path().join(".github/workflows/sluice-pr.yml")).unwrap();
-        assert!(
-            pr.contains("include: [{system: macos-arm64, runner: macos-15-large}]"),
-            "{pr}"
-        );
+        let notice = "[pools.ci] names no setup, so its checks run in the job's own environment \
+                      until it names setup = \"proto\"";
+        for (policy, pinned, said_so) in [
+            (named.clone(), false, false),
+            (named.clone(), true, true),
+            (format!("{named}setup = \"proto\"\n"), true, false),
+        ] {
+            let dir = copy_with(&kit, &policy);
+            if pinned {
+                std::fs::write(dir.as_path().join(".prototools"), "moon = \"1.41.0\"\n").unwrap();
+            }
+            let (code, said) = init_actions(&f, dir.as_path(), false);
+            assert_eq!(code, 0, "{said}");
+            assert_eq!(
+                std::fs::read_to_string(dir.as_path().join(POLICY_PATH)).unwrap(),
+                policy,
+                "the policy as it was"
+            );
+            assert!(said.contains("names its pool on GitHub already"), "{said}");
+            assert_eq!(said.contains(notice), said_so, "{policy}\n{said}");
+            let pr = std::fs::read_to_string(dir.as_path().join(".github/workflows/sluice-pr.yml"))
+                .unwrap();
+            assert!(
+                pr.contains("include: [{system: macos-arm64, runner: macos-15-large}]"),
+                "{pr}"
+            );
+        }
     });
 }
 
