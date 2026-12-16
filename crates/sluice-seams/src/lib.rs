@@ -1587,6 +1587,12 @@ pub struct HostRoom {
     pub allocation: Cost,
     pub holds: Cost,
     pub share: usize,
+    /// Of `holds`, what the submissions' runs hold, every repository's.
+    #[serde(default)]
+    pub queue: Cost,
+    /// Of `holds`, what the session runs and previews' commands hold.
+    #[serde(default)]
+    pub sessions: Cost,
 }
 
 impl HostRoom {

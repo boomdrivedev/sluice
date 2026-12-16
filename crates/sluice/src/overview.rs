@@ -187,6 +187,23 @@ pub(crate) fn room_line(room: &serde_json::Value) -> Option<String> {
             line.push_str(" · an agent's next");
         }
     }
+    // The cores and memory they hold of the allocation, where the room
+    // gives them.
+    let (cores, memory) = (&room["cores"], &room["memory"]);
+    if cores.is_object() && memory.is_object() {
+        let holds = sluice_seams::Cost {
+            cores: (n(&cores["queue"]) + n(&cores["sessions"])) as usize,
+            memory: n(&memory["queue"]) + n(&memory["sessions"]),
+        };
+        let allocation = sluice_seams::Cost {
+            cores: n(&cores["allocation"]) as usize,
+            memory: n(&memory["allocation"]),
+        };
+        line.push_str(&format!(
+            " · {}",
+            crate::words::held_of(&holds, &allocation)
+        ));
+    }
     Some(line)
 }
 

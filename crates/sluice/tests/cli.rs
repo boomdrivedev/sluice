@@ -4333,7 +4333,7 @@ fn the_overview_names_the_runs_waiting_and_the_turn() {
     assert_eq!(doc["host_process"]["build"], sluice::BUILD, "{doc}");
     let said = said.into_inner();
     assert!(
-        said.contains("host: 1 of 1 runs · 1 queue · waiting: 1 agent\n"),
+        said.contains("host: 1 of 1 runs · 1 queue · waiting: 1 agent · "),
         "{said}"
     );
 }
@@ -4420,7 +4420,7 @@ fn the_counts_say_when_agents_checks_hold_the_queue_back() {
     let (_, text) = sluice(&f, &["overview"]);
     assert!(text.lines().next().unwrap().ends_with(clause), "{text}");
     assert!(
-        text.contains("\nhost: 2 of 2 runs · 1 queue · 1 agent · waiting: 1 combination\n"),
+        text.contains("\nhost: 2 of 2 runs · 1 queue · 1 agent · waiting: 1 combination · "),
         "{text}"
     );
     let (_, text) = sluice(&f, &["status", BRANCH]);
@@ -4499,8 +4499,14 @@ fn overview_shows_an_agents_check_and_the_hosts_room() {
     assert!(w["run"].get("command").is_none());
     assert_eq!(w["run"]["tasks"][0]["target"], "plugin:test");
     assert_eq!(w["run"]["tasks"][0]["state"], "running");
+    // Its counts of runs; its cores and memory are
+    // `overview_room_gives_the_hosts_cores_and_memory`'s.
+    let mut room = during["room"].clone();
+    for key in ["cores", "memory"] {
+        room.as_object_mut().unwrap().remove(key);
+    }
     assert_eq!(
-        during["room"],
+        room,
         serde_json::json!({
             "bound": 3, "queue": 0, "sessions": 1, "reserve": 1,
             "waiting": {"queue": 0, "sessions": 0}, "turn": "queue",
@@ -5115,6 +5121,75 @@ fn costs_gives_the_reason_a_host_measured_no_check() {
         cost_row(&doc, "plugin:test")["tasks"],
         serde_json::json!([{"task": "plugin:test", "unmeasured": hidden}]),
         "{doc}"
+    );
+}
+
+/// exec-checks' "The overview's room gives the host's cores and memory": on
+/// an allocation of twelve cores and 48 GiB with `max = 3` and none
+/// reserved, a combination's run costing eight cores and 12 GiB under test
+/// and an agent's checks costing one core running, the overview's `room`
+/// gives the cores and memory each holds beside its counts of runs, and the
+/// host line of `sluice status` says 9 of 12 cores and 12G of 48G are held.
+#[test]
+fn overview_room_gives_the_hosts_cores_and_memory() {
+    let f = Fakes::new();
+    f.world.init(
+        BRANCH,
+        &[
+            (
+                ".config/sluice.toml",
+                &format!("{POLICY}\n[costs]\n\"#gate\" = {{ cores = 8, memory = \"12G\" }}\n"),
+            ),
+            ("plugin/lib/plan.py", "plan"),
+            ("tests/t_cards.py", "cards"),
+        ],
+    );
+    f.world.task("tests:t-batch-cards", "tests/");
+    f.world.task("plugin:test", "plugin/");
+    f.world.host_allocation(12, 48 << 30, 3);
+    f.world.hold_runs(true);
+    work(
+        &f,
+        "unit/a",
+        "agent-a",
+        &[("plugin/lib/plan.py", Some("a"))],
+    );
+    sluice(&f, &["submit", BRANCH, "--worktree", "unit/a", "--no-wait"]);
+    sluice(&f, &["step", BRANCH]);
+    f.world.session_run_costing(
+        "unit/agent",
+        sluice_seams::Cost {
+            cores: 1,
+            memory: 0,
+        },
+    );
+    let (code, out) = sluice(&f, &["overview", "--json"]);
+    assert_eq!(code, 0, "{out}");
+    let room = &json(&out)["room"];
+    assert_eq!(
+        (&room["bound"], &room["queue"]),
+        (&3.into(), &1.into()),
+        "{room}"
+    );
+    assert_eq!(
+        room["cores"],
+        serde_json::json!({"allocation": 12, "queue": 8, "sessions": 1, "reserve": 0, "share": 4}),
+        "{room}"
+    );
+    assert_eq!(
+        room["memory"],
+        serde_json::json!({"allocation": 48_u64 << 30, "queue": 12_u64 << 30, "sessions": 0}),
+        "{room}"
+    );
+    let (code, out) = sluice(&f, &["status"]);
+    assert_eq!(code, 0, "{out}");
+    let line = out
+        .lines()
+        .find(|l| l.starts_with("host: "))
+        .unwrap_or_else(|| panic!("a host line: {out}"));
+    assert!(
+        line.ends_with(" · 9 of 12 cores and 12G of 48G held"),
+        "{line}"
     );
 }
 

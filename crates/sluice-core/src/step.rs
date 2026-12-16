@@ -4716,11 +4716,26 @@ impl Sluice<'_> {
     /// runs, as `session_capacity` decides on it, for a person to read.
     pub fn room(&self, reserved: usize) -> Result<Room> {
         let running = self.seams.tests.running()?;
+        let host = self.seams.tests.host_room()?;
         Ok(Room {
             bound: self.seams.tests.bound()?,
             queue: running.queue,
             sessions: running.sessions,
             reserve: reserved,
+            cores: crate::overview::RoomCores {
+                allocation: host.allocation.cores,
+                queue: host.queue.cores,
+                sessions: host.sessions.cores,
+                reserve: reserved
+                    .saturating_mul(host.share)
+                    .min(host.allocation.cores),
+                share: host.share,
+            },
+            memory: crate::overview::RoomMemory {
+                allocation: host.allocation.memory,
+                queue: host.queue.memory,
+                sessions: host.sessions.memory,
+            },
         })
     }
 

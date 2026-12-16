@@ -69,7 +69,7 @@ every task is done.
 
 - [x] 7.1 A host's sign of life carries `allocation`, `holds` and `share` beside `held` and `bound` (design 8); verify with `cargo test -p sluice-conformance --test peers another_repositorys_runs_leave_less_room_in_a_hosts_sign_of_life`, the existing test taken to run-claims' two scenarios of cores and memory
 - [x] 7.2 The overview's `HostView` gives each host's `allocation` and `holds`, and its text line the cores and memory held of the allocation, a lapsed host none free; verify with `cargo test -p sluice-conformance --test peers the_overview_shows_hosts_their_room_and_a_lapse`, the existing test taken to standing-executor's scenario "A host's cores and memory"
-- [ ] 7.3 The overview's top-level `room` gains `cores` and `memory`, its counts of runs kept, and the host line of `sluice status` and `sluice overview` gives cores and memory held; verify with `cargo test -p sluice --test cli overview_room_gives_the_hosts_cores_and_memory`, a new test of exec-checks' "The overview's room gives the host's cores and memory"
+- [x] 7.3 The overview's top-level `room` gains `cores` and `memory`, its counts of runs kept, and the host line of `sluice status` and `sluice overview` gives cores and memory held; verify with `cargo test -p sluice --test cli overview_room_gives_the_hosts_cores_and_memory`, a new test of exec-checks' "The overview's room gives the host's cores and memory"
 - [ ] 7.4 The counts line gives slots to agents' checks when the host has no room for a run of the even share; verify with `cargo test -p sluice-core --lib overview::tests::checks_hold_a_queue_back_only_when_they_take_its_room`, the existing test taken to cores
 
 ## 8. The lead's read of hosts and the wait before a pool

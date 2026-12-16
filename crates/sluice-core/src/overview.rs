@@ -827,7 +827,8 @@ impl Sluice<'_> {
 
 /// The host's runs against its bound: the bound, the submissions' runs
 /// running on the host, every repository's, the host's session runs, and
-/// the part of the bound session runs never take. It decides nothing;
+/// the part of the bound session runs never take; and the cores and memory
+/// of the gate's allocation that they hold. It decides nothing;
 /// `session_capacity` reads the same numbers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, serde::Deserialize)]
 pub struct Room {
@@ -835,6 +836,34 @@ pub struct Room {
     pub queue: usize,
     pub sessions: usize,
     pub reserve: usize,
+    /// The cores of the allocation, of what holds them and kept; none
+    /// from an older host process, which counts runs alone.
+    #[serde(default)]
+    pub cores: RoomCores,
+    /// The memory of the allocation and of what holds it, in bytes.
+    #[serde(default)]
+    pub memory: RoomMemory,
+}
+
+/// The host's cores: the gate's allocation, what the submissions' runs and
+/// the session runs hold, the cores kept from session runs, and the even
+/// share.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, serde::Deserialize)]
+pub struct RoomCores {
+    pub allocation: usize,
+    pub queue: usize,
+    pub sessions: usize,
+    pub reserve: usize,
+    pub share: usize,
+}
+
+/// The host's memory, in bytes: the gate's allocation and what the
+/// submissions' runs and the session runs hold.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, serde::Deserialize)]
+pub struct RoomMemory {
+    pub allocation: u64,
+    pub queue: u64,
+    pub sessions: u64,
 }
 
 impl Room {
@@ -1742,6 +1771,8 @@ mod tests {
             queue,
             sessions,
             reserve: 0,
+            cores: Default::default(),
+            memory: Default::default(),
         };
         assert_eq!(room(3, 2, 1).held_by_checks(1, 2, 3), Some(1));
         assert_eq!(room(4, 2, 2).held_by_checks(1, 2, 3), Some(2));

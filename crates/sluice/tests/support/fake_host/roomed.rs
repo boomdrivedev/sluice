@@ -171,9 +171,11 @@ impl Tests for Roomed<'_> {
     /// The seam's room, the parts the room holds among what it holds.
     fn host_room(&self) -> Result<sluice_seams::HostRoom> {
         let seen = self.inner.host_room()?;
-        let held = self.room.lock().holds()?.total();
+        let held = self.room.lock().holds()?;
         Ok(sluice_seams::HostRoom {
-            holds: seen.holds.plus(&held),
+            holds: seen.holds.plus(&held.total()),
+            queue: seen.queue.plus(&held.queue),
+            sessions: seen.sessions.plus(&held.sessions),
             ..seen
         })
     }

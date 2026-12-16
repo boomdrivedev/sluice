@@ -2569,10 +2569,13 @@ impl Tests for Checks {
     fn host_room(&self) -> Result<sluice_seams::HostRoom> {
         let allocation = self.instance.allocation();
         let share = sluice_core::costs::even_share(allocation.cores, self.instance.bound);
+        let holds = self.host_count()?.holds(share)?;
         Ok(sluice_seams::HostRoom {
             allocation,
-            holds: self.host_count()?.holds(share)?.total(),
+            holds: holds.total(),
             share,
+            queue: holds.queue,
+            sessions: holds.sessions,
         })
     }
 

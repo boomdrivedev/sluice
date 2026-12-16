@@ -423,6 +423,9 @@ struct Inner {
     /// Session runs on the host, by worktree: whether each still runs, and
     /// what its `sluice exec` kept of it.
     sessions: BTreeMap<String, (bool, HostRun)>,
+    /// The cost a session run holds, by its worktree, where a test gave
+    /// one; the even share otherwise.
+    session_costs: BTreeMap<String, Cost>,
     observed: Vec<(String, String, Outcome)>,
     host: String,
     // the place
@@ -2869,6 +2872,13 @@ impl World {
         String::from_utf8(self.0.locked().results.clone()).expect("records are text")
     }
 
+    /// A session run on `worktree`, running, that holds `cost` of the
+    /// host's room in place of the even share.
+    pub fn session_run_costing(&self, worktree: &str, cost: Cost) {
+        self.0.locked().session_costs.insert(worktree.into(), cost);
+        self.session_run(worktree, true);
+    }
+
     /// A session run on `worktree`, running or ended with its record
     /// left.
     pub fn session_run(&self, worktree: &str, running: bool) {
@@ -3606,8 +3616,16 @@ impl FakeTests {
 
     /// What the host's runs hold: the submissions' runs it started that
     /// still go at their costs, the parts held, and other repositories'
-    /// runs and the session runs at the even share.
+    /// runs and the session runs at the even share, or a session run at
+    /// the cost a test gave it.
     fn holds(inner: &Inner) -> Cost {
+        let (queue, sessions) = FakeTests::holds_by_kind(inner);
+        queue.plus(&sessions)
+    }
+
+    /// [`FakeTests::holds`] by kind: the submissions' runs, other
+    /// repositories' and the parts held among them; and the session runs.
+    fn holds_by_kind(inner: &Inner) -> (Cost, Cost) {
         let (_, share) = FakeTests::allocation(inner);
         let even = |n: usize| Cost {
             cores: n.saturating_mul(share),
@@ -3618,17 +3636,30 @@ impl FakeTests {
             .iter()
             .filter(|r| r.live() && r.queue() && r.host == inner.host)
             .fold(Cost::default(), |sum, r| sum.plus(&r.cost));
-        own.plus(&even(
-            inner.other_runs.get(&inner.host).copied().unwrap_or(0),
-        ))
-        .plus(&even(inner.sessions.values().filter(|(r, _)| *r).count()))
-        .plus(
-            &inner
-                .part_costs
-                .get(&inner.host)
-                .copied()
-                .unwrap_or_default(),
-        )
+        let queue = own
+            .plus(&even(
+                inner.other_runs.get(&inner.host).copied().unwrap_or(0),
+            ))
+            .plus(
+                &inner
+                    .part_costs
+                    .get(&inner.host)
+                    .copied()
+                    .unwrap_or_default(),
+            );
+        let sessions = inner.sessions.iter().filter(|(_, (r, _))| *r).fold(
+            Cost::default(),
+            |sum, (worktree, _)| {
+                sum.plus(
+                    &inner
+                        .session_costs
+                        .get(worktree)
+                        .copied()
+                        .unwrap_or_else(|| even(1)),
+                )
+            },
+        );
+        (queue, sessions)
     }
 
     /// The host's count: the submissions' runs it started that still go,
@@ -3997,10 +4028,13 @@ impl Tests for FakeTests {
     fn host_room(&self) -> Result<sluice_seams::HostRoom> {
         let inner = self.0 .0.locked();
         let (allocation, share) = FakeTests::allocation(&inner);
+        let (queue, sessions) = FakeTests::holds_by_kind(&inner);
         Ok(sluice_seams::HostRoom {
             allocation,
-            holds: FakeTests::holds(&inner),
+            holds: queue.plus(&sessions),
             share,
+            queue,
+            sessions,
         })
     }
 
