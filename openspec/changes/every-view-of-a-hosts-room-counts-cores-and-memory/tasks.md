@@ -48,4 +48,4 @@
 
 ## 7. The change's own decision
 
-- [ ] 7.1 Propose to Boom, with the `boom:proposing-claims` skill and this change as provenance, the rule decision 1 makes beyond the claim it builds, as a general invariant of the plugins: a plugin shows what sluice decides as the overview gives it, and decides none of it itself (design 7); verify with `boom accept --waiting`, which lists it as proposed under the cause `a-hosts-room-is-the-gates-allocation-less-the-costs-it-holds`
+- [x] 7.1 Propose to Boom, with the `boom:proposing-claims` skill and this change as provenance, the rule decision 1 makes beyond the claim it builds, as a general invariant of the plugins: a plugin shows what sluice decides as the overview gives it, and decides none of it itself (design 7); verify with `boom accept --waiting`, which lists it as proposed under the cause `a-hosts-room-is-the-gates-allocation-less-the-costs-it-holds`
