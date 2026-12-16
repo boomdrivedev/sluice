@@ -1023,7 +1023,14 @@ fn with_pool() -> Harness {
 
 /// [`with_pool`], its policy ending in `more`.
 fn with_pool_and(more: &str) -> Harness {
-    let p = policy(false, "fail", 4).replace(
+    let h = Harness::new(&pool_policy(more));
+    h.w().signs_as("box");
+    h
+}
+
+/// [`with_pool`]'s policy, ending in `more`.
+fn pool_policy(more: &str) -> String {
+    policy(false, "fail", 4).replace(
         "trust = [\"open\", \"sandbox\", \"container\"]\n",
         "trust = [\"box\", \"forge\"]\nremote = \"origin\"\nsystems = [\"linux-x64\", \"macos-arm64\"]\n",
     ) + "\n[signers.box]\nssh = \"box ssh-ed25519 AAAA\"\nsystems = [\"linux-x64\"]\n\
@@ -1032,10 +1039,33 @@ fn with_pool_and(more: &str) -> Harness {
          runners = { linux-x64 = \"ubuntu-24.04\", macos-arm64 = \"macos-15\" }\n\
          \n[systems]\nlinux-x64 = { os = \"linux\", arch = \"x86_64\" }\n\
          macos-arm64 = { os = \"macos\", arch = \"aarch64\" }\n"
-        + more;
+        + more
+}
+
+/// [`with_pool`], `bolt/*` requiring `a:test` beside `#gate`, on
+/// `linux-x64` alone, and `place` as its `[place]` table.
+fn with_pool_placing(place: &str) -> Harness {
+    let p = pool_policy(&format!("\n[place]\n{place}\n"))
+        .replace("require = [\"#gate\"]", "require = [\"#gate\", \"a:test\"]")
+        .replace(
+            "systems = [\"linux-x64\", \"macos-arm64\"]\n",
+            "systems = [\"linux-x64\"]\n",
+        );
     let h = Harness::new(&p);
     h.w().signs_as("box");
     h
+}
+
+/// The runs of the branch's first candidate: `(checks, holder)`.
+fn held_runs(h: &Harness) -> Vec<(Vec<String>, Option<String>)> {
+    let s = h.sluice();
+    let line =
+        sluice_core::line::Line::load(BRANCH, s.seams().state.read(BRANCH).unwrap()).unwrap();
+    line.doc.candidates[0]
+        .runs
+        .iter()
+        .map(|r| (r.checks.clone(), r.holder().map(str::to_string)))
+        .collect()
 }
 
 /// The box's sign of life, as it last wrote it, rewritten by `change`.
@@ -1290,6 +1320,51 @@ fn a_new_lead_measures_the_pools_wait_afresh() {
     box_holding(&h, 12);
     b().step(BRANCH).unwrap();
     assert_eq!(pooled_on(&h, "linux-x64"), 2, "past 90 seconds of b's own");
+}
+
+/// satisfies: `a-policy-lists-where-a-check-may-run@45e88444965b`,
+/// check-places' "A build kept off an idle box" and "A check with no
+/// entry": `[place]` keeps `a:test` to the pool `forge`, and no key names
+/// `#gate`. The box, of `linux-x64`, trusted and idle, claims the run of
+/// `#gate` and no run of `a:test`, which the lead gives to `forge`, whether
+/// the box leads the branch or another host does.
+#[test]
+fn a_host_claims_no_run_its_checks_keep_off_hosts() {
+    let gate = || vec!["#gate".to_string()];
+    let a_test = || vec!["a:test".to_string()];
+    let pool = |held: &Option<String>| {
+        held.as_deref()
+            .is_some_and(|h| h.starts_with("pool/forge/"))
+    };
+
+    // The box leads, with room.
+    let h = with_pool_placing("\"a:test\" = [\"forge\"]");
+    h.w().hold_runs(true);
+    h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+    h.submit("unit/a");
+    signer(&h, "box", "box").step(BRANCH).unwrap();
+    signer(&h, "box", "box").step(BRANCH).unwrap();
+    let held = held_runs(&h);
+    assert_eq!(held.len(), 2, "{held:?}");
+    assert_eq!(held[0], (gate(), Some("box".to_string())));
+    assert_eq!(held[1].0, a_test());
+    assert!(pool(&held[1].1), "{held:?}");
+    assert_eq!(pooled(&h), [Some("linux-x64".to_string())]);
+
+    // Another host leads, and the box, alive with room, steps.
+    let h = with_pool_placing("\"a:test\" = [\"forge\"]");
+    h.w().hold_runs(true);
+    keeper(&h).step(BRANCH).unwrap();
+    signer(&h, "box", "box").step(BRANCH).unwrap();
+    h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+    h.submit("unit/a");
+    keeper(&h).step(BRANCH).unwrap();
+    signer(&h, "box", "box").step(BRANCH).unwrap();
+    let held = held_runs(&h);
+    assert_eq!(held[0], (gate(), Some("box".to_string())));
+    assert_eq!(held[1].0, a_test());
+    assert!(pool(&held[1].1), "{held:?}");
+    assert_eq!(pooled(&h), [Some("linux-x64".to_string())]);
 }
 
 fn signer<'a>(h: &'a Harness, name: &str, signer: &str) -> Sluice<'a> {

@@ -5079,12 +5079,15 @@ impl Sluice<'_> {
     }
 
     /// Whether this instance may take `run`: open and unclaimed, of the
-    /// system it is, and one whose result signed here the gate would count
-    /// ([`Sluice::counts_here`]).
+    /// system it is, one every check of which may run on the branch's
+    /// hosts, whatever room this host has
+    /// (`a-policy-lists-where-a-check-may-run@45e88444965b`), and one whose
+    /// result signed here the gate would count ([`Sluice::counts_here`]).
     fn may_claim(&self, run: &SystemRun, home: Option<&str>, rules: &Rules, listed: bool) -> bool {
         run.state == RunState::Open
             && run.claim.is_none()
             && self.runs_system(run, home)
+            && rules.may_run_on_hosts(&given_checks(run, rules))
             && self.counts_here(run, home, rules, listed)
     }
 
@@ -5265,8 +5268,13 @@ impl Sluice<'_> {
             let key = format!("{id}/{i}");
             seen.insert(key.clone());
             // A live instance that may take it, with room for its cost,
-            // comes first.
-            let cost = rules.cost_of(&given_checks(&run, rules));
+            // comes first, where every check of it may run on the branch's
+            // hosts; a run kept to pools counts no host's room, and goes to
+            // its pool at once
+            // (`a-pool-gets-a-run-only-when-no-live-host-has-room@1ae7e9f4251b`).
+            let checks = given_checks(&run, rules);
+            let cost = rules.cost_of(&checks);
+            let on_hosts = rules.may_run_on_hosts(&checks);
             let mut could = self.claimable(&run, home, rules, listed, unmet);
             if could {
                 if let Some(held) = crate::costs::fits(&lead_room, &cost) {
@@ -5279,9 +5287,10 @@ impl Sluice<'_> {
             // the even share of that host where a check declares none.
             let mut taker = None;
             for (signer, system, room) in rooms.iter_mut() {
-                let may = signer
-                    .as_deref()
-                    .is_some_and(|s| trusted(s, run.system.as_deref()))
+                let may = on_hosts
+                    && signer
+                        .as_deref()
+                        .is_some_and(|s| trusted(s, run.system.as_deref()))
                     && (run.system.is_none() || *system == run.system);
                 if !may {
                     continue;
@@ -5300,14 +5309,15 @@ impl Sluice<'_> {
                 waits.insert(key, now.to_string());
                 continue;
             }
-            // A pool with a runner of the run's system, whose signer the
-            // gate trusts.
+            // The first pool with a runner of the run's system, whose
+            // signer the gate trusts, where every check of it may run.
             let pool = policy.pools.iter().find(|p| {
                 trusted(&p.signer, run.system.as_deref())
                     && match &run.system {
                         Some(s) => p.runners.contains_key(s),
                         None => !p.runners.is_empty(),
                     }
+                    && rules.may_run_in_pool(&checks, &p.name)
             });
             let Some(pool) = pool else {
                 continue;
@@ -5567,14 +5577,21 @@ impl Sluice<'_> {
         if !rules.signed {
             return Ok(false);
         }
+        // Only a pool, or a live host, where every check of the run may run
+        // (`a-policy-lists-where-a-check-may-run@45e88444965b`).
+        let checks = given_checks(run, rules);
         if pools.iter().any(|p| {
             trusted(&p.signer)
                 && match &run.system {
                     Some(s) => p.runners.contains_key(s),
                     None => !p.runners.is_empty(),
                 }
+                && rules.may_run_in_pool(&checks, &p.name)
         }) {
             return Ok(true);
+        }
+        if !rules.may_run_on_hosts(&checks) {
+            return Ok(false);
         }
         for (host, (_, beat)) in self.seams.state.beats()? {
             if host == self.peer.name
