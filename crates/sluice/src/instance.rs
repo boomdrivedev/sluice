@@ -731,9 +731,10 @@ impl Instance {
         }
     }
 
-    /// The cores each run is given, so the host's `bound` runs at once,
-    /// whatever repositories they are of, use what sluice may use and no
-    /// more (`each-run-gets-the-cores-sluice-may-use-divided-by-the-bound`).
+    /// The even share: the allocation's cores divided by `[runs] max`,
+    /// never less than one, the cores a check with no declared cost takes
+    /// and what equipping, reads and a release are given
+    /// (`each-run-gets-the-cores-of-its-cost@8dc90c05b3bb`).
     pub fn jobs(&self) -> usize {
         (self.processors / self.bound).max(1)
     }

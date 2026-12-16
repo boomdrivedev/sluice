@@ -2074,6 +2074,9 @@ pub fn hostname() -> String {
 
 impl Tests for Checks {
     fn start(&self, request: &RunRequest, part: Part) -> Result<RunHandle> {
+        // The run is given the cores of the cost its part holds
+        // (`each-run-gets-the-cores-of-its-cost@8dc90c05b3bb`).
+        let jobs = part.cost().cores.max(1);
         // The room its part holds, or none it honours.
         let Some(mut begun) = Begun::of(part) else {
             return Err(AtBound.into());
@@ -2086,7 +2089,6 @@ impl Tests for Checks {
         let kind =
             choose(&request.limits).map_err(|e| StartFailed::at(StartFailed::EXECUTOR, e))?;
         outside_checkout(&request.place.path, &self.instance.caches)?;
-        let jobs = self.instance.jobs();
         // What the checks export is found beside the round.
         let telemetry = crate::telemetry::run_env(&[
             ("sluice.place", &request.place.name),
@@ -5613,13 +5615,14 @@ mod tests {
         assert!(!env(false).contains_key("DOCKER_HOST"));
     }
 
-    /// A run is given its share of the host's cores, so the host's bound of
-    /// runs at once, of whatever repositories, uses what sluice may use and
-    /// no more; a command, which holds no share, is recorded so.
+    /// A run is given the cores of the cost its part holds: the even share,
+    /// the allocation's cores divided by `[runs] max`, for checks with no
+    /// declared cost, and eight cores for a release build that declares
+    /// eight; a command, which holds no share, is recorded so.
     #[test]
-    fn a_run_is_given_its_share_of_the_hosts_cores() {
+    fn a_run_is_given_the_cores_of_its_cost() {
         crate::in_kit(|kit, _| {
-            let host = Host::new(kit.state(), "share-of-cores");
+            let host = Host::new(kit.state(), "cores-of-cost");
             let checks = faked(&host, Vec::new(), crate::runs::fake::Host::new());
             let run = started(&checks, &placed(&host, "p1", command_tests("true")));
             let request = checks.runs().request(&run.0).unwrap();
@@ -5630,6 +5633,24 @@ mod tests {
             );
             let meta: Meta = serde_json::from_value(request.meta).unwrap();
             assert_eq!(meta.executor.processors, None);
+            let release = sluice_seams::DeclaredCost {
+                cores: 8,
+                memory: 0,
+                undeclared: false,
+            };
+            let part = checks
+                .hold(RunKind::Queue, "main", &release)
+                .unwrap()
+                .expect("a part of the room");
+            assert_eq!(part.cost().cores, 8);
+            let built = checks
+                .start(&placed(&host, "p2", command_tests("true")), part)
+                .unwrap();
+            let request = checks.runs().request(&built.0).unwrap();
+            assert_eq!(
+                request.env.get("SLUICE_JOBS").map(String::as_str),
+                Some("8")
+            );
         })
     }
 
