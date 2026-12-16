@@ -875,14 +875,16 @@ impl Room {
     }
 
     /// How many runs agents' checks hold while they hold a branch's queue
-    /// back: the host has no free run, a session run holds one, and the
-    /// branch has `queued` submissions while fewer than its `window` of
-    /// candidates are under test. `None` when they hold nothing back.
+    /// back: the host has no room for a run of the even share, a session
+    /// run holds some, and the branch has `queued` submissions while fewer
+    /// than its `window` of candidates are under test. `None` when they hold
+    /// nothing back.
     pub fn held_by_checks(&self, queued: usize, testing: usize, window: usize) -> Option<usize> {
-        (self.sessions > 0
-            && self.queue + self.sessions >= self.bound
-            && queued > 0
-            && testing < window)
+        let free = self
+            .cores
+            .allocation
+            .saturating_sub(self.cores.queue + self.cores.sessions);
+        (self.sessions > 0 && free < self.cores.share.max(1) && queued > 0 && testing < window)
             .then_some(self.sessions)
     }
 }
@@ -1762,24 +1764,51 @@ mod tests {
         );
     }
 
-    /// Checks hold a branch back only with the host full, a check holding a
-    /// run, and the branch with room in its window for a submission queued.
+    /// Checks hold a branch back only with no room on the host for a run
+    /// of the even share, a check holding some of it, and the branch with
+    /// room in its window for a submission queued: on twelve cores with an
+    /// even share of four, the runs and the cores each kind holds.
     #[test]
     fn checks_hold_a_queue_back_only_when_they_take_its_room() {
-        let room = |bound, queue, sessions| Room {
-            bound,
+        let room = |(queue, queue_cores), (sessions, session_cores)| Room {
+            bound: 3,
             queue,
             sessions,
             reserve: 0,
-            cores: Default::default(),
-            memory: Default::default(),
+            cores: RoomCores {
+                allocation: 12,
+                queue: queue_cores,
+                sessions: session_cores,
+                reserve: 0,
+                share: 4,
+            },
+            memory: RoomMemory::default(),
         };
-        assert_eq!(room(3, 2, 1).held_by_checks(1, 2, 3), Some(1));
-        assert_eq!(room(4, 2, 2).held_by_checks(1, 2, 3), Some(2));
-        assert_eq!(room(4, 2, 1).held_by_checks(1, 2, 3), None, "a free run");
-        assert_eq!(room(3, 3, 0).held_by_checks(1, 3, 4), None, "no check");
-        assert_eq!(room(3, 2, 1).held_by_checks(0, 2, 3), None, "none queued");
-        assert_eq!(room(3, 2, 1).held_by_checks(1, 2, 2), None, "window full");
+        assert_eq!(room((2, 8), (1, 4)).held_by_checks(1, 2, 3), Some(1));
+        assert_eq!(room((1, 4), (2, 8)).held_by_checks(1, 1, 3), Some(2));
+        // A release build of eight cores and an agent's check of one leave
+        // three cores, less than the even share, though a run is free.
+        assert_eq!(room((1, 8), (1, 1)).held_by_checks(1, 1, 3), Some(1));
+        assert_eq!(
+            room((2, 2), (1, 1)).held_by_checks(1, 2, 3),
+            None,
+            "room for a run of the even share"
+        );
+        assert_eq!(
+            room((3, 12), (0, 0)).held_by_checks(1, 3, 4),
+            None,
+            "no check"
+        );
+        assert_eq!(
+            room((2, 8), (1, 4)).held_by_checks(0, 2, 3),
+            None,
+            "none queued"
+        );
+        assert_eq!(
+            room((2, 8), (1, 4)).held_by_checks(1, 2, 2),
+            None,
+            "window full"
+        );
     }
 
     #[test]
