@@ -159,6 +159,16 @@ another form, or a setup on a CodeBuild pool refuses the policy, naming
 it is entered: `devenv` by the command `["devenv", "print-dev-env"]`,
 `proto` and `nix` by none.
 
+The setup is the job machine's, not the action's step alone
+(`a-pool-names-the-setup-of-its-machines@51b44af9a58d`): sluice's action
+adds the setup's folders to the job's `PATH` through `GITHUB_PATH`,
+proto's shims and bin folders for `proto`, so `moon` and each tool the
+setup's pins name, and adds them only once it has installed the setup
+and checked each digest. So each later step of the job runs with the
+machine's setup: the repository's own steps in `$SLUICE_CHECKOUT`, and an
+action such as `timber-action/push`, which needs `moon` while it
+installs timber 0.18.0.
+
 A sluice before this change refuses a pool that names `setup`, as it
 refuses any key it does not know. A repository names `setup` once its
 hosts run this sluice.

@@ -61,8 +61,9 @@ None.
 ### Modified Capabilities
 
 - `actions-pool`: the workflows `sluice init actions` writes, the pool and
-  signer it names, the setup a pool on GitHub names, `sluice job setup`,
-  and the setup entered in place of the toolchain; the requirements that
+  signer it names, the setup a pool on GitHub names and its reach to each
+  later step of the job, `sluice job setup`, and the setup entered in
+  place of the toolchain; the requirements that
   the workflows pin and install sluice's release, and that the app's key
   reaches the sign job, go.
 - `repository-steps`: the room follows the action's one step, and a run
@@ -79,7 +80,8 @@ None.
   repository of its own in timber-action's shape
   (`timbers-action-is-a-github-marketplace-action@ce4e1f263377`): the
   download of sluice's release and the check of its digest, the install of
-  each setup that `sluice job setup` names, the claimed run's checks, the
+  each setup that `sluice job setup` names and its folders on the job's
+  `PATH` for each later step of the job, the claimed run's checks, the
   output `checkout`, the report carried to the sign job, the post step
   that frees the checkout, the signature and the result left on the
   workflow run. It waits on a change in that repository that builds

@@ -215,6 +215,28 @@ a setup, naming the setups it knows
   (`a_setup_sluice_does_not_know_is_refused` in
   `crates/sluice-core/src/policy.rs`)
 
+### Requirement: A pool's setup reaches each later step of its job
+
+The setup a pool on GitHub names SHALL be the job machine's, not the
+action's step alone: sluice's action SHALL add the setup's folders to
+the job's `PATH` through `GITHUB_PATH`, proto's shims and bin folders
+for `proto`, only once it has installed the setup and checked each
+digest, so that each later step of the job runs with the setup
+(`a-pool-names-the-setup-of-its-machines@51b44af9a58d`).
+
+#### Scenario: A later step of the job
+
+- **WHEN** `[pools.github]` names `setup = "proto"`, the checkout's
+  `.prototools` pins a release of moon, and a step of the repository's
+  own, between the `checks` job's `# sluice:` lines, runs `moon
+  --version`
+- **THEN** it prints the release that `.prototools` pins, since the step
+  follows sluice's action in the job
+  (`each_run_job_leaves_room_for_the_repositorys_own_steps` in
+  `crates/sluice/src/profiles/github/workflows.rs`) and the action put
+  proto's shims and bin folders on the job's `PATH` (the action's own
+  test, in `boomdrivedev/sluice-action`, out of this change)
+
 ### Requirement: sluice job setup names the setup a pool's job installs
 
 `sluice job setup --branch <b>` SHALL print the setup that the pool of
