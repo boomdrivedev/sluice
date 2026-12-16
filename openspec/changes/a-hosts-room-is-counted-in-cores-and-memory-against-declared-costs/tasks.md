@@ -54,7 +54,7 @@ every task is done.
 - [x] 5.6 `ResultLine` and the status rows keep `cpu_ms`, `peak_memory` and `unmeasured`, and `sluice status <n> --json` gives them on each check's row; verify with `cargo test -p sluice --test cli status_gives_each_checks_cpu_time_and_peak_memory`, a new test of check-costs' scenarios "A build's figures" and "A replay"
 - [x] 5.7 A check whose figures are absent reads in `sluice status <n> --json` with no `cpu_ms` or `peak_memory` and its `unmeasured` reason; verify with `cargo test -p sluice --test cli status_gives_the_reason_a_check_has_no_figures`, a new test of check-costs' scenario "A macOS host"
 - [x] 5.8 A signed `RunResult` carries each check's `cpu_ms` and `peak_memory`, or its `unmeasured` reason, and the lead records them with the result while the verdict reads its outcome alone; verify with `cargo test -p sluice-conformance --test run_life a_pools_figures_are_recorded_and_never_read`, a new test of check-costs' scenarios "A pool's build" and "A pool that hides its processes' environments"
-- [ ] 5.9 No round, start, room, claim, gate, verdict, blame or replay reads the figures; verify with `cargo test -p sluice-conformance --test queue a_check_that_uses_more_than_it_declares_is_counted_at_its_cost`, a new test of check-costs' "Measurements decide nothing"
+- [x] 5.9 No round, start, room, claim, gate, verdict, blame or replay reads the figures; verify with `cargo test -p sluice-conformance --test queue a_check_that_uses_more_than_it_declares_is_counted_at_its_cost`, a new test of check-costs' "Measurements decide nothing"
 
 ## 6. sluice costs
 

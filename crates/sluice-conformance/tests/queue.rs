@@ -321,6 +321,60 @@ fn a_run_holds_the_cost_of_its_checks() {
     assert!(started.iter().all(|c| *c == release), "{started:?}");
 }
 
+/// satisfies: check-costs' "Measurements decide nothing"
+/// (`a-runners-own-figures-are-shown-and-never-read@15463dbdf7a0`,
+/// `each-run-gets-the-cores-of-its-cost@8dc90c05b3bb`): a check that
+/// declares two cores, whose runs measure six cores and 40 GiB, is counted
+/// and started at two cores and no memory each time it runs, so three of
+/// its runs go at once on an allocation of twelve cores and 48 GiB, where
+/// what they measured would have room for one.
+#[test]
+fn a_check_that_uses_more_than_it_declares_is_counted_at_its_cost() {
+    let costed = format!(
+        "{}\n[costs]\n\"#gate\" = {{ cores = 2 }}\n",
+        sluice_conformance::policy(false, "fail", 4)
+    );
+    let h = Harness::new(&costed);
+    h.w().host_allocation(12, 48 << 30, 3);
+    h.w().takes("a:test", 60_000, 1);
+    h.w().measures(
+        "a:test",
+        sluice_seams::CheckFigures {
+            cpu_ms: Some(360_000),
+            peak_memory: Some(40 << 30),
+            unmeasured: None,
+        },
+    );
+    let declared = sluice_seams::Cost {
+        cores: 2,
+        memory: 0,
+    };
+    h.work("unit/0", "agent", &[("a/0", Some("ok"))]);
+    let first = h.submit("unit/0");
+    h.settle();
+    assert_eq!(h.sub(first).state, State::Landed);
+    assert_eq!(h.w().started_costs(), [declared]);
+    // Its result keeps what it measured.
+    let lines = sluice_core::records::parse_lines::<sluice_core::records::ResultLine>(
+        h.w().results_log().as_bytes(),
+    )
+    .unwrap();
+    assert_eq!(lines[0].figures.cpu_ms, Some(360_000), "{lines:?}");
+
+    h.w().hold_runs(true);
+    for n in 1..=3 {
+        h.work(
+            &format!("unit/{n}"),
+            "agent",
+            &[(&format!("a/{n}"), Some("ok"))],
+        );
+        h.submit(&format!("unit/{n}"));
+    }
+    h.step();
+    assert_eq!(h.w().started_costs(), [declared; 4]);
+    assert_eq!(h.w().live_runs(), 3);
+}
+
 /// The run states of `main`'s candidates' runs, with whether each has a
 /// place and a claim.
 fn run_states(h: &Harness) -> Vec<(sluice_core::records::RunState, bool, bool)> {
