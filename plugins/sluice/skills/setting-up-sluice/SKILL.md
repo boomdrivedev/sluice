@@ -192,6 +192,7 @@ Find out what the repository already uses before writing anything:
 | `.prototools` | moon and tools pinned by proto; sluice runs `proto install` for you |
 | tests that start docker, compose or testcontainers | `[executor] docker = true`, a `[tests] release`, and a test that starts the engine's containers, waits for them, and exits with a `[tests] not_run` code when it cannot ([profiles/checkout.md](references/profiles/checkout.md)) |
 | tests that listen on ports | `[checkout] ports` ([profiles/checkout.md](references/profiles/checkout.md)) |
+| checks far heavier than the rest: release builds, stacks of containers | `[costs]` for them ([Parallel, batch and the host's allocation](#parallel-batch-and-the-hosts-allocation)) |
 | `.config/wt.toml`, `wt` on `PATH`, `wt merge` in scripts | worktrunk driver ([profiles/worktrunk.md](references/profiles/worktrunk.md)) |
 | `git remote get-url origin` on github.com, and the target branch lives there | `remote = "origin"` ([profiles/remote-branches.md](references/profiles/remote-branches.md)) |
 | reviews or other systems' checks must pass before landing | pull requests ([profiles/pull-requests.md](references/profiles/pull-requests.md)) |
@@ -404,6 +405,28 @@ Then choose, and tell the user why:
   nothing outside the checkout (a fixed output directory, a lock file, a port
   they choose themselves): two overlapping runs collide there and fail
   unrelated submissions.
+
+Declare in `[costs]` what each heavy check costs a host, so a release build
+and a format check don't count the same against the host's allocation:
+
+```toml
+[costs]
+"#check-static" = { cores = 1 }                 # a tag, as `require` names it
+"cli:dist-*" = { cores = 8, memory = "12G" }    # a pattern of tasks
+```
+
+- A key names a check as `require` names it: a task, a pattern of tasks
+  (`*` matches anything but `/`) or a `#tag`. A value gives `cores`, at least
+  1, and may give `memory`, a size. sluice refuses a cost with no `cores`.
+- A run costs the largest cores and the largest memory of its checks, and is
+  given those cores (`SLUICE_JOBS`, moon's `--concurrency`). A check no key
+  names takes the even share, the host's `cores` divided by `[runs] max`, and
+  no memory. A cost above a host's allocation counts as all of it there.
+- A key never reaches a task the gate requires only through a tag: sluice
+  costs the run before its checkout exists. Require a heavy task by name
+  beside its tag, or cost the tag for its heaviest task.
+- Set memory for checks that hold much of it, such as release builds and
+  stacks of containers, so a host never runs more of them than fit.
 
 After a failure sluice tests fewer at once, halving the number for each
 blamed submission and adding one back per pass; `sluice status <branch>`

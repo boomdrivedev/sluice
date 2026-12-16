@@ -810,6 +810,52 @@ boomdrive-cloud defines it. A quarantine's record keeps each approval
 that its gate counted as the approval's own record holds it: the test
 it approves, its approver, when it was approved, and its signature.
 
+## `[costs]`: what a check costs a host
+
+A check's cost is the cores and memory it counts against a host's
+allocation, the host's [`[runs]`](#runs) `cores` and `memory`. A run
+starts only while the costs the host already holds, with the run's own,
+fit the allocation, so a release build and a format check needn't count
+the same.
+
+```toml
+[costs]
+"#check-static" = { cores = 1 }
+"cli:dist-*" = { cores = 8, memory = "12G" }
+"app:e2e" = { cores = 4, memory = "6G" }
+```
+
+Each key names a check as a branch's `require` names it: a task such as
+`cli:build`, a pattern of tasks such as `cli:dist-*`, whose `*` matches
+any run of characters but `/`, or a tag such as `#check-static`. Each
+value gives `cores`, a whole number of at least 1, and may give
+`memory`, a size such as `"12G"`. Where several keys name one check, it
+takes the largest cores of theirs and the largest memory. sluice refuses
+a cost with no `cores`, cores below 1, a size that doesn't read or a key
+it doesn't take, naming `[costs]` and the check.
+
+A run costs the largest cores and the largest memory of its checks: a
+run of `#check-static` and `cli:dist-aarch64-linux` above costs eight
+cores and 12G. A check that no key names takes the host's even share,
+its `cores` divided by `[runs] max`, never less than one core, and no
+memory. So a run of `#check-static` and a check with no cost, on a host
+of twelve cores with `max = 3`, costs four cores. A cost of more cores
+or memory than a host's allocation counts there as the whole of it: the
+run starts once the host holds none of that part, and gets all its
+cores. sluice hands each run the cores of its cost as `SLUICE_JOBS`, and
+to moon as `--concurrency`.
+
+A key names a check only as the run holds it. sluice costs a run before
+its checkout exists, so it can't see the tasks a tag holds. A key that
+names a task the gate reaches only through a tag gives that tag no cost.
+To cost a heavy task under a tag, require the task by name beside the
+tag, or cost the tag for its heaviest task.
+
+A repository whose tests bring up a stack of containers declares the
+stack's memory as its check's cost, so a host holds no more stacks at
+once than fit its memory. Nothing but moon keeps a run to its cores, and
+nothing keeps it to its memory: the cost only counts.
+
 ## The host's config: `~/.config/sluice/config.toml`
 
 The cores and memory a host's runs share, who sluice pushes as, what it signs
@@ -1054,7 +1100,8 @@ too when the host already limits sluice by its affinity, quota or memory
 limit: that limit is then what sluice may use, so leave the setting out.
 
 `max` divides the allocation's cores into the even share: the cost a
-check takes when its repository declares none, `cores` divided by `max`,
+check takes when its repository's [`[costs]`](#costs-what-a-check-costs-a-host)
+declares none, `cores` divided by `max`,
 never less than one core, and no memory. With `cores = 12` and
 `max = 3`, a run of such checks holds four cores, and three of them fill
 the host. With no `max`, it's a quarter of the cores, never less than

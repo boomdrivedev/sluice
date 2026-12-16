@@ -1787,6 +1787,18 @@ hold = "5m"
         let main = peers.rules_for("main").unwrap().unwrap();
         assert!(main.signed && main.confined);
         assert_eq!(main.systems_of("cli:build").len(), 3);
+        // Its heavy task, required by name, costs eight cores and 12G,
+        // and main's run costs that; the rest take the even share.
+        assert_eq!(
+            crate::costs::of_check(&peers.costs, "cli:build"),
+            Some(Cost {
+                cores: 8,
+                memory: 12 << 30
+            })
+        );
+        assert_eq!(crate::costs::of_check(&peers.costs, "#check-fast"), None);
+        let run = crate::costs::declared(&peers.costs, main.require.iter().map(String::as_str));
+        assert_eq!((run.cores, run.memory, run.undeclared), (8, 12 << 30, true));
     }
 
     /// sluice's own policy reads: its one signer deneb's key, signing as
