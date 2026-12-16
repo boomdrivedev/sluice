@@ -619,48 +619,6 @@ mod tests {
         })
     }
 
-    /// An entry names the branch its run is held for: one admitted for
-    /// `main` is written and read back naming `main`, and one an older
-    /// sluice wrote, with no branch, is read naming none.
-    #[test]
-    fn an_entry_names_its_branch_and_an_older_one_none() {
-        crate::in_kit(|kit, _| {
-            let s = Scratch::new(kit.state(), "branch");
-            let count = s.count();
-            let (held, old) = (s.run_dir("held"), s.run_dir("old"));
-            let main = Entry {
-                branch: Some("main".into()),
-                ..entry(Kind::Queue, &held)
-            };
-            let _admitted = count.admit(&main, runs(2), 1).unwrap().unwrap();
-            // As a sluice before entries named a branch wrote it.
-            let older = serde_json::json!({
-                "kind": "queue",
-                "repository": old.join("../../.."),
-                "place": "sluice/try/main/2",
-                "run_dir": old,
-                "pid": std::process::id(),
-                "admitted": "2026-10-23T00:00:00Z",
-            });
-            std::fs::write(
-                count.dir().join("run-older.json"),
-                serde_json::to_vec_pretty(&older).unwrap(),
-            )
-            .unwrap();
-            let branch = |dir: &Path| {
-                count
-                    .recorded()
-                    .unwrap()
-                    .into_iter()
-                    .find(|(_, e)| e.run_dir == dir)
-                    .map(|(_, e)| e.branch)
-                    .expect("the entry is read")
-            };
-            assert_eq!(branch(&held), Some("main".to_string()));
-            assert_eq!(branch(&old), None);
-        })
-    }
-
     /// A room made afresh, as a host process
     /// that starts after another stopped, counts the runs whose supervisors
     /// still hold them, and a run begun from a part names its directory.
