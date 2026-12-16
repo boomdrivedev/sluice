@@ -80,7 +80,7 @@ every task is done.
 - [x] 8.4 The lead keeps, in this host's own state, when it last found room for each open run a live host could take, or first saw it open, and gives the run to its pool only once that wait passes the pool's usual start (design 10); verify with `cargo test -p sluice-conformance --test peers a_run_waits_the_pools_usual_start_while_the_box_is_full`, a new test on a paused clock of the scenarios "The box frees within the pool's start" and "The box stays full"
 - [x] 8.5 A run no live host can take, or bound for a pool with no usual start, goes to the pool at once; verify with `cargo test -p sluice-conformance --test peers a_run_goes_to_the_pool_at_once_with_no_host_or_no_start`, a new test of those two scenarios
 - [x] 8.6 A new lead measures the wait from its own first sight of the run; verify with `cargo test -p sluice-conformance --test peers a_new_lead_measures_the_pools_wait_afresh`, a new test
-- [ ] 8.7 The lead's earlier pool tests hold with the wait, a pool with no recorded start taking a run at once; verify with `cargo test -p sluice-conformance --test peers s41_a_box_with_room_comes_before_the_pool`
+- [x] 8.7 The lead's earlier pool tests hold with the wait, a pool with no recorded start taking a run at once; verify with `cargo test -p sluice-conformance --test peers s41_a_box_with_room_comes_before_the_pool`
 - [ ] 8.8 `site/src/content/docs/guides/pools.md` says a run waits the pool's usual start while a host that can take it is full, and how that start is kept; verify with `vale site/src/content/docs/guides/pools.md`, clear of every warning
 
 ## 9. The change's own decisions
