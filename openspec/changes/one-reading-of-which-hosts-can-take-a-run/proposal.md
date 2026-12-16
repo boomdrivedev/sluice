@@ -50,10 +50,9 @@ None.
 
 ### Modified Capabilities
 
-- `run-claims`: "Runs go to standing hosts before pools" counts the live
-  hosts able to take a run, which the new requirement "A live host can
-  take a run of its systems that it has not turned down" names, for the
-  launch on a pool and the read of whether a run waits alike.
+- `run-claims`: "Runs go to standing hosts before pools" says which
+  live hosts are able to take a run, for the launch on a pool and the
+  read of whether a run waits alike.
 
 ## Out of scope
 
