@@ -35,7 +35,7 @@ use crate::deliveries::{
 };
 use crate::line::Line;
 use crate::overview::Room;
-use crate::policy::{Rules, POLICY_PATH};
+use crate::policy::{CheckPlace, Rules, POLICY_PATH};
 use crate::records::{
     Beside, BesideWhy, BranchHold, Candidate, CandidateState, CheckOutcome, Claim, ConflictRecord,
     CopyBehind, DecidedRecord, Ended, Event, FailedTask, Held, HomeState, KeyHold,
@@ -6693,15 +6693,43 @@ fn ours(run: &SystemRun, home: Option<&str>) -> bool {
 }
 
 /// A candidate's runs, one per system its gate names for some required
-/// check, each holding the checks that need it
-/// (`a-pass-on-one-system-never-stands-for-another`); the checks that need
-/// no system ride in this host's run where it has one, else the first, or
-/// make a run of their own for any system when no check names one.
+/// check and per list of places its checks may run in, each holding the
+/// checks that need that system and may run in those places
+/// (`a-pass-on-one-system-never-stands-for-another`,
+/// `a-policy-lists-where-a-check-may-run@45e88444965b`). The checks are
+/// grouped by [`Rules::places_of`] first, those no `[place]` key names a
+/// group of their own, and the groups go in one order, that group first,
+/// so a combination's runs are numbered the same on every host and a
+/// policy with no `[place]` opens the runs it did. Within a group, the
+/// checks that need no system ride in this host's run where it has one,
+/// else the first, or make a run of their own for any system when no
+/// check of the group names one.
 fn open_runs(rules: &Rules, home: Option<&str>) -> Vec<SystemRun> {
+    let mut groups: BTreeMap<Option<BTreeSet<CheckPlace>>, Vec<String>> = BTreeMap::new();
+    for check in &rules.require {
+        groups
+            .entry(rules.places_of(check))
+            .or_default()
+            .push(check.clone());
+    }
+    if groups.is_empty() {
+        groups.insert(None, Vec::new());
+    }
+    groups
+        .into_values()
+        .flat_map(|checks| runs_by_system(rules, home, checks))
+        .collect()
+}
+
+/// The runs of `checks`, which may all run in the same places: one per
+/// system some of them needs, the checks that need none in this host's run
+/// where it has one, else the first, or one run for any system when none
+/// of them names a system.
+fn runs_by_system(rules: &Rules, home: Option<&str>, checks: Vec<String>) -> Vec<SystemRun> {
     let mut by: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut any = Vec::new();
-    for check in &rules.require {
-        let systems = rules.systems_of(check);
+    for check in checks {
+        let systems = rules.systems_of(&check);
         if systems.is_empty() {
             any.push(check.clone());
         }
@@ -7122,6 +7150,101 @@ mod tests {
             follows,
             no_executor: false,
         }
+    }
+
+    /// check-systems' "Runs of one combination" and "Two places on one
+    /// system": a combination opens one run per system and per list of
+    /// places its checks may run in, the checks no `[place]` key names
+    /// first, so a policy with no `[place]` opens the runs it did
+    /// (`a-policy-lists-where-a-check-may-run@45e88444965b`).
+    #[test]
+    fn a_combination_opens_one_run_per_system_and_place() {
+        let systems = "[systems]\nlinux-x64 = { os = \"linux\", arch = \"x86_64\" }\n\
+                       linux-arm64 = { os = \"linux\", arch = \"aarch64\" }\n\
+                       macos-arm64 = { os = \"macos\", arch = \"aarch64\" }\n\n";
+        let opened = |text: &str, home: Option<&str>| {
+            let policy = crate::policy::Policy::parse(text).unwrap();
+            let rules = policy.rules_for("main").unwrap().unwrap().clone();
+            let runs: Vec<(Option<String>, Vec<String>)> = open_runs(&rules, home)
+                .into_iter()
+                .map(|r| (r.system, r.checks))
+                .collect();
+            (rules, runs)
+        };
+        let run = |system: Option<&str>, checks: &[&str]| {
+            (
+                system.map(str::to_string),
+                checks.iter().map(|c| c.to_string()).collect::<Vec<_>>(),
+            )
+        };
+        // Runs of one combination: no [place], the runs it opened before.
+        let (_, runs) = opened(
+            &format!(
+                "{systems}[branches.main]\nrequire = [\"#check-fast\", \"cli:build\"]\n\
+                 systems = [\"linux-x64\"]\n\n[branches.main.systems_for]\n\
+                 \"cli:build\" = [\"linux-x64\", \"linux-arm64\", \"macos-arm64\"]\n"
+            ),
+            None,
+        );
+        assert_eq!(
+            runs,
+            [
+                run(Some("linux-arm64"), &["cli:build"]),
+                run(Some("linux-x64"), &["#check-fast", "cli:build"]),
+                run(Some("macos-arm64"), &["cli:build"]),
+            ]
+        );
+        // No system named: one run any system may take.
+        let (_, runs) = opened(
+            "[branches.main]\nrequire = [\"#check-fast\", \"cli:build\"]\n",
+            None,
+        );
+        assert_eq!(runs, [run(None, &["#check-fast", "cli:build"])]);
+
+        // Two places on one system.
+        let pool = "[signers.forge]\ngithub = { workflow = \".github/workflows/sluice.yml\", \
+                    ref = \"refs/heads/main\" }\n\n[pools.github]\n\
+                    github = { workflow = \".github/workflows/sluice.yml\" }\nsigner = \"forge\"\n\
+                    runners = { macos-arm64 = \"macos-15\" }\n\n";
+        let (rules, runs) = opened(
+            &format!(
+                "{systems}{pool}[branches.main]\n\
+                 require = [\"cli:dist-aarch64-darwin\", \"#check-static\"]\n\
+                 systems = [\"macos-arm64\"]\n\n[place]\n\"cli:dist-*\" = [\"github\"]\n"
+            ),
+            Some("macos-arm64"),
+        );
+        assert_eq!(
+            runs,
+            [
+                run(Some("macos-arm64"), &["#check-static"]),
+                run(Some("macos-arm64"), &["cli:dist-aarch64-darwin"]),
+            ]
+        );
+        // The first a host or a pool may take, the second only github.
+        assert!(rules.may_run_on_hosts(&runs[0].1) && rules.may_run_in_pool(&runs[0].1, "github"));
+        assert!(!rules.may_run_on_hosts(&runs[1].1) && rules.may_run_in_pool(&runs[1].1, "github"));
+        // A check of no system rides in a run of its own places.
+        let (_, runs) = opened(
+            &format!(
+                "{systems}{pool}[branches.main]\n\
+                 require = [\"cli:dist-aarch64-darwin\", \"#check-static\", \"cli:docs\"]\n\n\
+                 [branches.main.systems_for]\n\"cli:dist-aarch64-darwin\" = [\"macos-arm64\"]\n\
+                 \"#check-static\" = [\"macos-arm64\"]\n\n\
+                 [place]\n\"cli:d*\" = [\"github\"]\n"
+            ),
+            None,
+        );
+        assert_eq!(
+            runs,
+            [
+                run(Some("macos-arm64"), &["#check-static"]),
+                run(
+                    Some("macos-arm64"),
+                    &["cli:dist-aarch64-darwin", "cli:docs"]
+                ),
+            ]
+        );
     }
 
     /// `a-landing-reads-its-verdict-again-from-the-signed-runs`: a landing

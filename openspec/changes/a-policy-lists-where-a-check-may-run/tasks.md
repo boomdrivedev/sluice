@@ -15,7 +15,7 @@ every task is done.
 
 ## 2. Runs per system and place
 
-- [ ] 2.1 `open_runs` groups the required checks by `places_of`, the checks no key names a group of their own, and within each group by system as today, the groups in a fixed order with the unplaced group first, so a policy with no `[place]` opens the runs it opens today (design 3); verify with `cargo test -p sluice-core --lib step::tests::a_combination_opens_one_run_per_system_and_place`, a new test of check-systems' scenarios "Runs of one combination" and "Two places on one system"
+- [x] 2.1 `open_runs` groups the required checks by `places_of`, the checks no key names a group of their own, and within each group by system as today, the groups in a fixed order with the unplaced group first, so a policy with no `[place]` opens the runs it opens today (design 3); verify with `cargo test -p sluice-core --lib step::tests::a_combination_opens_one_run_per_system_and_place`, a new test of check-systems' scenarios "Runs of one combination" and "Two places on one system"
 
 ## 3. Hosts and pools
 
