@@ -1018,6 +1018,11 @@ fn a_signed_pass_on_no_system_proves_no_replay_on_a_named_one() {
 /// Two systems, a box that signs for `linux-x64` and a forge pool with a
 /// runner for each, both trusted.
 fn with_pool() -> Harness {
+    with_pool_and("")
+}
+
+/// [`with_pool`], its policy ending in `more`.
+fn with_pool_and(more: &str) -> Harness {
     let p = policy(false, "fail", 4).replace(
         "trust = [\"open\", \"sandbox\", \"container\"]\n",
         "trust = [\"box\", \"forge\"]\nremote = \"origin\"\nsystems = [\"linux-x64\", \"macos-arm64\"]\n",
@@ -1026,10 +1031,57 @@ fn with_pool() -> Harness {
          \n[pools.forge]\ngithub = { workflow = \".github/workflows/sluice.yml\" }\nsigner = \"forge\"\n\
          runners = { linux-x64 = \"ubuntu-24.04\", macos-arm64 = \"macos-15\" }\n\
          \n[systems]\nlinux-x64 = { os = \"linux\", arch = \"x86_64\" }\n\
-         macos-arm64 = { os = \"macos\", arch = \"aarch64\" }\n";
+         macos-arm64 = { os = \"macos\", arch = \"aarch64\" }\n"
+        + more;
     let h = Harness::new(&p);
     h.w().signs_as("box");
     h
+}
+
+/// The box's sign of life, as it last wrote it, rewritten by `change`.
+fn box_shows(h: &Harness, change: impl FnOnce(&mut serde_json::Value)) {
+    let state = h.sluice().seams().state;
+    let mut beat: serde_json::Value = {
+        let beats = state.beats().unwrap();
+        serde_json::from_slice(&beats.get("box").expect("the box's sign of life").1).unwrap()
+    };
+    change(&mut beat);
+    state.beat("box", beat.to_string().as_bytes()).unwrap();
+}
+
+/// The systems of the runs started on the pool.
+fn pooled(h: &Harness) -> Vec<Option<String>> {
+    h.w().launches().iter().map(|l| l.system.clone()).collect()
+}
+
+/// satisfies: `a-pool-gets-a-run-only-when-no-live-host-has-room@1ae7e9f4251b`,
+/// run-claims' "Room for the cores but not the build" and "Room for the
+/// build": the lead reads the box's room from its last sign of life
+/// against the run's cost of eight cores: holding six of its twelve cores,
+/// it has no room and the run goes to the pool; holding four, and none of
+/// its memory, the box claims the run and no job of it starts on a pool.
+#[test]
+fn a_host_with_room_for_cores_but_not_the_build_has_no_room() {
+    for (held, to_pool) in [(6, true), (4, false)] {
+        let h = with_pool_and("\n[costs]\n\"#gate\" = { cores = 8 }\n");
+        h.w().hold_runs(true);
+        keeper(&h).step(BRANCH).unwrap();
+        signer(&h, "box", "box").step(BRANCH).unwrap();
+        box_shows(&h, |beat| {
+            beat["allocation"] = serde_json::json!({"cores": 12, "memory": 48_u64 << 30});
+            beat["holds"] = serde_json::json!({"cores": held, "memory": 0});
+            beat["share"] = 4.into();
+        });
+        h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+        h.submit("unit/a");
+        keeper(&h).step(BRANCH).unwrap();
+        let linux = Some("linux-x64".to_string());
+        assert_eq!(pooled(&h).contains(&linux), to_pool, "holding {held}");
+        if !to_pool {
+            signer(&h, "box", "box").step(BRANCH).unwrap();
+            assert!(claims(&h).contains(&"box".to_string()));
+        }
+    }
 }
 
 fn signer<'a>(h: &'a Harness, name: &str, signer: &str) -> Sluice<'a> {

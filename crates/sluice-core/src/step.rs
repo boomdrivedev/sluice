@@ -5192,7 +5192,16 @@ impl Sluice<'_> {
         if policy.pools.is_empty() {
             return Ok(());
         }
-        let mut rooms: Vec<(Option<String>, Option<String>, u64)> = Vec::new();
+        // Each live host's room by its last sign of life: its allocation
+        // less the cores and memory it holds, and its even share. One that
+        // gives no allocation, an older host's, has none: it claims by its
+        // own room (design 8 of
+        // `a-hosts-room-is-counted-in-cores-and-memory-against-declared-costs`).
+        let mut rooms: Vec<(
+            Option<String>,
+            Option<String>,
+            Option<sluice_seams::HostRoom>,
+        )> = Vec::new();
         for (host, (_, beat)) in self.seams.state.beats()? {
             if host == self.peer.name
                 || host.starts_with("pool/")
@@ -5201,14 +5210,10 @@ impl Sluice<'_> {
                 continue;
             }
             let v: serde_json::Value = serde_json::from_slice(&beat).unwrap_or_default();
-            let room = v["bound"]
-                .as_u64()
-                .unwrap_or(0)
-                .saturating_sub(v["held"].as_u64().unwrap_or(0));
             rooms.push((
                 v["signer"].as_str().map(str::to_string),
                 v["system"].as_str().map(str::to_string),
-                room,
+                serde_json::from_value::<sluice_seams::HostRoom>(v.clone()).ok(),
             ));
         }
         // A host whose signer may claim no run of the system takes none
@@ -5249,15 +5254,19 @@ impl Sluice<'_> {
                     continue;
                 }
             }
-            let taker = rooms.iter_mut().find(|(signer, system, room)| {
-                *room > 0
-                    && signer
-                        .as_deref()
-                        .is_some_and(|s| trusted(s, run.system.as_deref()))
-                    && (run.system.is_none() || *system == run.system)
+            // A live host that may take it, with room for its cost there,
+            // the even share of that host where a check declares none.
+            let taker = rooms.iter_mut().find_map(|(signer, system, room)| {
+                let room = room.as_mut()?;
+                let may = signer
+                    .as_deref()
+                    .is_some_and(|s| trusted(s, run.system.as_deref()))
+                    && (run.system.is_none() || *system == run.system);
+                let held = crate::costs::fits(room, &cost).filter(|_| may)?;
+                Some((room, held))
             });
-            if let Some(t) = taker {
-                t.2 -= 1;
+            if let Some((room, held)) = taker {
+                room.holds = room.holds.plus(&held);
                 continue;
             }
             // A pool with a runner of the run's system, whose signer the
