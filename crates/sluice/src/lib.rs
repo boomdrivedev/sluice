@@ -3543,6 +3543,11 @@ fn refusal(
             format!("refused: {worktree} is {earlier}'s worktree, named twice")
         }
         SubmitRefusal::KeptOut(kept) => words::kept_out_refusal(branch, named, kept),
+        SubmitRefusal::TakeOpen {
+            branch: work,
+            base,
+            takes,
+        } => words::take_open_refusal(work, base, takes),
     })
 }
 
@@ -3562,6 +3567,18 @@ fn refusal_next(r: &SubmitRefusal, branch: &str) -> Vec<String> {
         SubmitRefusal::NotLandedOn => vec!["sluice overview".into()],
         SubmitRefusal::NamedTwice(_) => vec![],
         SubmitRefusal::KeptOut(_) => vec![format!("sluice status {branch}")],
+        // The newest take is decided last, and a wait on it follows any
+        // take that replaces it.
+        SubmitRefusal::TakeOpen {
+            branch: work,
+            takes,
+            ..
+        } => takes
+            .last()
+            .map(|t| format!("sluice wait {} --branch {work}", t.id))
+            .into_iter()
+            .chain([format!("sluice status {work}")])
+            .collect(),
     }
 }
 
