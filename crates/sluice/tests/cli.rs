@@ -5141,6 +5141,50 @@ fn costs_shows_each_declared_cost_beside_what_it_measured() {
     );
 }
 
+/// check-costs' "sluice costs shows each declared cost beside what it
+/// measured" gives the cost a check takes on this host: on an allocation of
+/// six cores and 8 GiB with `max = 3`, a check `plugin:*` declares at eight
+/// cores and 12 GiB takes the whole allocation, as a submission's run of it
+/// is counted, and says what its key declares; on twelve cores and 48 GiB
+/// it takes what it declares and gives no `declared`.
+#[test]
+fn costs_shows_a_cost_cut_to_this_hosts_allocation() {
+    let f = costed();
+    let (code, out) = sluice(&f, &["costs", BRANCH, "--json"]);
+    assert_eq!(code, 0, "{out}");
+    let doc = json(&out);
+    let row = cost_row(&doc, "plugin:test");
+    assert!(row.get("declared").is_none(), "{row}");
+    f.world.host_allocation(6, 8 << 30, 3);
+    let (code, out) = sluice(&f, &["costs", BRANCH]);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.contains(
+            "plugin:test: costs 6 cores and 8 GiB by plugin:*, which declares \
+             8 cores and 12 GiB, more than this host's allocation\n"
+        ),
+        "{out}"
+    );
+    assert!(
+        out.contains("tests:t-batch-cards: takes the even share, 2 cores\n"),
+        "{out}"
+    );
+    let (code, out) = sluice(&f, &["costs", BRANCH, "--json"]);
+    assert_eq!(code, 0, "{out}");
+    let doc = json(&out);
+    let row = cost_row(&doc, "plugin:test");
+    assert_eq!(
+        (&row["cost"], &row["declared"]),
+        (
+            &serde_json::json!({"cores": 6, "memory": 8_u64 << 30}),
+            &serde_json::json!({"cores": 8, "memory": 12_u64 << 30})
+        ),
+        "{row}"
+    );
+    assert_eq!(row["keys"], serde_json::json!(["plugin:*"]), "{row}");
+    assert_eq!(doc["share"], 2, "{doc}");
+}
+
 /// check-costs' "A check with no cost" and "Never measured": a check no
 /// key of `[costs]` names takes no declared cost and this host's even share
 /// of four cores, and a check with no result on this host shows its cost

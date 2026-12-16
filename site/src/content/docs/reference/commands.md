@@ -652,11 +652,18 @@ cli:test: takes the even share, 4 cores
   cli:test: no figures: this host hides other processes' environments
 ```
 
-Each check is named as the branch's `require` names it, with the cost
-`[costs]` gives it and the keys that give it, or the even share it takes
-on this host where no key names it. Beneath each check is each of its
-tasks: a task is its own one, and a tag holds each task moon tags with it
-at the branch's revision. For each task, over its last twenty results on
+Each check is named as the branch's `require` names it, with the cost it
+takes on this host and the keys of `[costs]` that give it, or the even
+share it takes on this host where no key names it. A cost larger than
+this host's allocation is cut to the allocation, as a submission's run
+of the check is counted, and it says what the keys declare:
+
+```console
+cli:dist-aarch64-linux: costs 6 cores and 8 GiB by cli:dist-*, which declares 8 cores and 12 GiB, more than this host's allocation
+```
+
+Beneath each check is each of its tasks: a task is its own one, and a
+tag holds each task moon tags with it at the branch's revision. For each task, over its last twenty results on
 this host that carry figures, it gives:
 
 - cores, its CPU time over its wall time, the median of them;
@@ -694,7 +701,9 @@ $ sluice costs main --json
 ```
 
 `share` is this host's even share in cores. A check with a cost gives
-`cost`, its cores and its memory in bytes, and `keys`. A check with none
+`cost`, the cores and the memory in bytes it takes on this host, and
+`keys`, and where its keys declare more than this host's allocation,
+`declared`, what they declare. A check with none
 gives `share` instead. Each task gives `measured`, with `cores`,
 `peak_memory` in bytes, `took_ms` and `results`, or `unmeasured` with
 the reason its results carry no figures, or neither where it has no

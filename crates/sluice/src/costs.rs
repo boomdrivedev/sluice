@@ -1,5 +1,7 @@
 //! `sluice costs <branch>`: each check the branch's gate requires, with
 //! the cost it takes on this host and the keys of `[costs]` that give it,
+//! what they declare cut to this host's allocation as a submission's run
+//! takes it (`a-hosts-room-is-the-gates-allocation-less-the-costs-it-holds@ac139e14d944`),
 //! or the even share where none does, beside what each of its tasks
 //! measured in its last results on this host: the median of their cores,
 //! CPU time over wall time; the largest of their peak memory; the median
@@ -18,7 +20,7 @@ use std::io::Write;
 
 use anyhow::Result;
 use serde::Serialize;
-use sluice_core::costs::{keys_naming, of_check, Cost};
+use sluice_core::costs::{keys_naming, of_check, resolve, Cost, DeclaredCost};
 use sluice_core::session::SessionRefusal;
 use sluice_core::Sluice;
 use sluice_seams::{Rev, TasksOf};
@@ -48,13 +50,19 @@ struct Document {
     checks: Vec<CheckCost>,
 }
 
-/// One check of the gate: its cost and the keys that give it, or none and
-/// the even share; and each of its tasks.
+/// One check of the gate: the cost it takes on this host and the keys that
+/// give it, or none and the even share; and each of its tasks.
 #[derive(Serialize)]
 struct CheckCost {
     check: String,
+    /// The cost it takes on this host: what its keys declare, cut to this
+    /// host's allocation.
     #[serde(skip_serializing_if = "Option::is_none")]
     cost: Option<Cost>,
+    /// What its keys declare, where that is more than this host's
+    /// allocation and so cut to it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    declared: Option<Cost>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     keys: Vec<String>,
     /// The even share it takes on this host, in cores, where it has no
@@ -116,7 +124,8 @@ impl Costs<'_> {
             tests: plan.policy.tests.clone(),
             at: plan.base.clone(),
         })?;
-        let share = s.seams().tests.host_room()?.share;
+        let room = s.seams().tests.host_room()?;
+        let share = room.share;
         let every: BTreeSet<String> = tasks_of.values().flatten().cloned().collect();
         let measured = self
             .host
@@ -124,22 +133,34 @@ impl Costs<'_> {
             .measured(here, &self.branch, &every)?;
         let checks = required
             .iter()
-            .map(|check| CheckCost {
-                check: check.clone(),
-                cost: of_check(&plan.rules.costs, check),
-                keys: keys_naming(&plan.rules.costs, check)
-                    .into_iter()
-                    .map(|(key, _)| key.to_string())
-                    .collect(),
-                share: of_check(&plan.rules.costs, check)
-                    .is_none()
-                    .then_some(share),
-                tasks: tasks_of
-                    .get(check)
-                    .into_iter()
-                    .flatten()
-                    .map(|task| task_cost(task, measured.get(task)))
-                    .collect(),
+            .map(|check| {
+                let declared = of_check(&plan.rules.costs, check);
+                // A submission's run of the check takes the whole
+                // allocation at most, as the host's room counts it.
+                let cost = declared.map(|d| {
+                    let run = DeclaredCost {
+                        cores: d.cores,
+                        memory: d.memory,
+                        undeclared: false,
+                    };
+                    resolve(&run, &room.allocation, share)
+                });
+                CheckCost {
+                    check: check.clone(),
+                    cost,
+                    declared: declared.filter(|d| Some(*d) != cost),
+                    keys: keys_naming(&plan.rules.costs, check)
+                        .into_iter()
+                        .map(|(key, _)| key.to_string())
+                        .collect(),
+                    share: declared.is_none().then_some(share),
+                    tasks: tasks_of
+                        .get(check)
+                        .into_iter()
+                        .flatten()
+                        .map(|task| task_cost(task, measured.get(task)))
+                        .collect(),
+                }
             })
             .collect();
         let doc = Document {
@@ -218,13 +239,19 @@ fn write_text(doc: &Document, out: &mut dyn Write) -> Result<()> {
         cores(doc.share as f64)
     )?;
     for check in &doc.checks {
-        let cost = match &check.cost {
-            Some(cost) => format!(
+        let cost = match (&check.cost, &check.declared) {
+            (Some(cost), None) => format!(
                 "costs {} by {}",
                 cost_words(cost),
                 crate::words::and_list(&check.keys)
             ),
-            None => format!("takes the even share, {}", cores(doc.share as f64)),
+            (Some(cost), Some(declared)) => format!(
+                "costs {} by {}, which declares {}, more than this host's allocation",
+                cost_words(cost),
+                crate::words::and_list(&check.keys),
+                cost_words(declared)
+            ),
+            (None, _) => format!("takes the even share, {}", cores(doc.share as f64)),
         };
         writeln!(out, "{}: {cost}", check.check)?;
         for task in &check.tasks {
