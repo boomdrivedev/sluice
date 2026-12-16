@@ -1367,6 +1367,26 @@ fn a_host_claims_no_run_its_checks_keep_off_hosts() {
     assert_eq!(pooled(&h), [Some("linux-x64".to_string())]);
 }
 
+/// satisfies: `a-pool-gets-a-run-only-when-no-live-host-has-room@1ae7e9f4251b`,
+/// run-claims' "Checks that may run only in pools": `[place]` keeps
+/// `#gate` to `forge`, whose usual start is 90 seconds, and the box, of
+/// `linux-x64`, trusted, alive and holding nothing, has room. The lead
+/// counts no host's room for the run, and starts it on `forge` at its first
+/// round, with no wait; the box claims nothing.
+#[test]
+fn a_run_kept_to_pools_goes_to_its_pool_at_once() {
+    let h = pool_starting_in_90(with_pool_and("\n[place]\n\"#gate\" = [\"forge\"]\n"));
+    signer(&h, "box", "box").step(BRANCH).unwrap();
+    box_holding(&h, 0);
+    h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+    h.submit("unit/a");
+    keeper(&h).step(BRANCH).unwrap();
+    assert_eq!(pooled_on(&h, "linux-x64"), 2, "at its first round");
+    assert_eq!(pooled_on(&h, "macos-arm64"), 2);
+    signer(&h, "box", "box").step(BRANCH).unwrap();
+    assert!(!claims(&h).contains(&"box".to_string()), "{:?}", claims(&h));
+}
+
 fn signer<'a>(h: &'a Harness, name: &str, signer: &str) -> Sluice<'a> {
     h.w().be_host(name);
     h.w().signs_as(signer);
