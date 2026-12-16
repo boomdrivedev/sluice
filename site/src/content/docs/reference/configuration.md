@@ -212,8 +212,8 @@ sluice can't read what the sandbox refused a run, it says so:
 for a refusal that makes a test fail is the policy, the host's
 [`[[caches]]`](#caches) or the test.
 
-Under `network = "denied"` or `"localhost"`, the run's command gets
-`PROTO_OFFLINE=1`, so moon and the tools proto runs don't look up names
+Under the sandbox with `network = "denied"` or `"localhost"`, the run's
+command gets `PROTO_OFFLINE=1`, so moon and the tools proto runs don't look up names
 to find out whether they're offline. The fetch of the checkout's locked
 crates runs before the run, outside the executor, and isn't told it:
 it may reach the network where the caches lack a package. Under the moon runner the sandbox
@@ -222,7 +222,10 @@ also lets the run write moon's task archives, the checkout's
 
 Some executors cannot hold every limit: the open executor holds no `memory`
 limit and cannot keep a run off the network, and the sandbox on macOS
-holds no `memory` limit. A host whose
+holds no `memory` limit. A pool's runner that GitHub makes for one run
+holds `sandbox` and `network` itself, so its run goes ahead under the
+open executor
+([pools](/sluice/guides/pools/#what-a-workflow-run-does)). A host whose
 executor cannot hold the policy's limits runs none of the branch's tests
 and makes no checkout for them. It leaves them for a host that can. `sluice status` and `sluice wait`
 say a combination is waiting for a host that can run its tests as its

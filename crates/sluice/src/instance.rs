@@ -212,10 +212,11 @@ pub struct Instance {
 
 /// Whether the machine a process runs on outlives its run. A pool's runner
 /// that the job service makes for the one run and discards after it holds
-/// a policy's sandbox by being the run's own machine, so the run's checks
-/// and its release command run there under the open executor; every other
-/// machine holds the run to the executor the policy names
-/// (`a-pools-runner-holds-the-sandbox-as-the-runs-own-machine@03356528fbc2`).
+/// a policy's sandbox and its network limit by being the run's own machine,
+/// so the run's checks and its release command run there under the open
+/// executor; every other machine holds the run to the executor the policy
+/// names
+/// (`a-pools-runner-holds-the-sandbox-as-the-runs-own-machine@09f8c603e3f9`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Machine {
     /// A machine that outlives the run, a host's, a self-hosted runner's or
