@@ -2437,6 +2437,7 @@ impl Tests for Checks {
                     // Each ran task's test report, written in this run.
                     for results in [&mut read.tasks, &mut read.dependencies] {
                         Moon.tests(&meta.place, &meta.reports, meta.started_ms, results);
+                        Moon.figures(&ended.measured, results);
                     }
                     detail = read.detail;
                     dependencies = read.dependencies;
@@ -3039,8 +3040,9 @@ fn command_timed(meta: &Meta, ended: &Ended) -> Vec<TaskProgress> {
 }
 
 /// The `command` runner's one check: its key is the command and the
-/// candidate, its outcome the exit; a run ended by its time limit observed
-/// nothing, and an exit `[tests] not_run` names judged nothing.
+/// candidate, its outcome the exit, and its figures the whole run's; a run
+/// ended by its time limit observed nothing, and an exit `[tests] not_run`
+/// names judged nothing.
 fn command_result(meta: &Meta, ended: &Ended) -> (Vec<TaskResult>, Vec<NotRun>) {
     if ended.timed_out {
         return (Vec::new(), Vec::new());
@@ -3073,6 +3075,12 @@ fn command_result(meta: &Meta, ended: &Ended) -> (Vec<TaskResult>, Vec<NotRun>) 
             },
             source: Source::Ran {
                 host: meta.host.clone(),
+            },
+            // The run's processes are all its one check's.
+            figures: sluice_seams::CheckFigures {
+                cpu_ms: ended.measured.figures.map(|f| f.cpu_ms),
+                peak_memory: ended.measured.figures.map(|f| f.peak_memory),
+                unmeasured: ended.measured.unmeasured.clone(),
             },
         })
         .collect();

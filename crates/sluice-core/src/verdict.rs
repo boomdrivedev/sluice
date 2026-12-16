@@ -588,6 +588,7 @@ mod tests {
                     hash: format!("{t}-key"),
                     outcome: Outcome::Pass,
                     source: Source::Replayed { from_run_at: None },
+                    figures: Default::default(),
                 })
                 .collect(),
             ..report(
@@ -654,6 +655,7 @@ mod tests {
                 hash: "h".into(),
                 outcome: Outcome::Pass,
                 source,
+                figures: Default::default(),
             }],
             missing: Vec::new(),
             not_run: Vec::new(),
@@ -970,6 +972,7 @@ mod tests {
                     hash: format!("{t}-key"),
                     outcome: Outcome::Pass,
                     source: Source::Replayed { from_run_at: None },
+                    figures: Default::default(),
                 })
                 .collect(),
             ..report(
@@ -1534,6 +1537,7 @@ mod tests {
                 hash: "d".into(),
                 outcome: Outcome::Fail,
                 source: Source::Ran { host: "h".into() },
+                figures: Default::default(),
             }],
             failed_by: vec![sluice_seams::FailedBy {
                 task: "root:integration".into(),

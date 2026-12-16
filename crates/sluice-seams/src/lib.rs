@@ -916,6 +916,29 @@ pub struct TaskResult {
     /// and for every replay.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tests: Option<TaskTests>,
+    /// What its processes measured while it ran, or why they were not;
+    /// nothing for a replay.
+    #[serde(flatten)]
+    pub figures: CheckFigures,
+}
+
+/// What a check's processes measured while it ran: their CPU time and
+/// their peak memory, or why it has neither. Shown, and never read by a
+/// round, a start, the room, a claim, a gate, a verdict, a blame or a
+/// replay: a run's cost is what its policy declares
+/// (`a-runners-own-figures-are-shown-and-never-read@15463dbdf7a0`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CheckFigures {
+    /// Its processes' CPU time, with that of the children they waited
+    /// for, in milliseconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu_ms: Option<u64>,
+    /// The most resident memory its processes held at once, in bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peak_memory: Option<u64>,
+    /// Why it has no figures, where they are absent for a reason.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unmeasured: Option<String>,
 }
 
 /// What a task's JUnit report says of its tests: the one thing sluice reads
@@ -3041,6 +3064,7 @@ mod tests {
                 took_ms: None,
                 attempts: None,
                 tests: None,
+                figures: Default::default(),
             }],
             executor: Enforced {
                 kind: "open".into(),

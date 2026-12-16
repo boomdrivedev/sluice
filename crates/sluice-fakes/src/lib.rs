@@ -1930,6 +1930,7 @@ impl World {
                     source: Source::Ran {
                         host: inner.host.clone(),
                     },
+                    figures: Default::default(),
                 }],
                 executor: Enforced {
                     kind: "open".into(),
@@ -1974,6 +1975,7 @@ impl World {
                     source: Source::Ran {
                         host: inner.host.clone(),
                     },
+                    figures: Default::default(),
                 }],
                 executor: Enforced {
                     kind: "open".into(),
@@ -2211,6 +2213,7 @@ impl World {
                 hash,
                 outcome: Outcome::Pass,
                 source: Source::Replayed { from_run_at: None },
+                figures: Default::default(),
             };
         }
         if scripted.is_none() && request.replay {
@@ -2225,6 +2228,7 @@ impl World {
                     source: Source::Replayed {
                         from_run_at: Some(at.clone()),
                     },
+                    figures: Default::default(),
                 };
             }
         }
@@ -2262,6 +2266,7 @@ impl World {
             source: Source::Ran {
                 host: inner.host.clone(),
             },
+            figures: Default::default(),
         }
     }
 

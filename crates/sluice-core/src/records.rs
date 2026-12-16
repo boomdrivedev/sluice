@@ -3769,6 +3769,7 @@ mod tests {
                 flaky: vec!["app::cli::a_refund_is_refused".into()],
                 passed: vec!["app::cli::it_starts".into()],
             }),
+            figures: Default::default(),
         }
     }
 

@@ -7197,6 +7197,7 @@ mod tests {
                 hash: "a-k".into(),
                 outcome: Outcome::Pass,
                 source: Source::Replayed { from_run_at: None },
+                figures: Default::default(),
             }],
             executor: executor.clone(),
             missing: Vec::new(),
