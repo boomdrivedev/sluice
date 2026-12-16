@@ -19,4 +19,4 @@ claims by name and version.
 
 ## 3. The gate
 
-- [ ] 3.1 Run the bolt's gate on the committed work with `sluice exec bolt/sluice-runs-a-pool-by-its-own-action`. Check: every task passes, and `openspec validate job-release-binds-the-runs-own-machine --strict` passes.
+- [x] 3.1 Run the bolt's gate on the committed work with `sluice exec bolt/sluice-runs-a-pool-by-its-own-action`. Check: every task passes, and `openspec validate job-release-binds-the-runs-own-machine --strict` passes.
