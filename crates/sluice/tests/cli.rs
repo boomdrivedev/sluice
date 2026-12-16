@@ -5083,6 +5083,41 @@ fn costs_shows_the_even_share_and_a_check_never_measured() {
     );
 }
 
+/// check-costs' "A host that hides its processes' environments": where
+/// every result this host holds of a task carries no figures, for the
+/// reason that this host hides other processes' environments, `sluice
+/// costs` shows the check's cost and gives that reason in place of what it
+/// measured.
+#[test]
+fn costs_gives_the_reason_a_host_measured_no_check() {
+    let f = costed();
+    let hidden = "this host hides other processes' environments";
+    f.world.measures(
+        "plugin:test",
+        sluice_seams::CheckFigures {
+            unmeasured: Some(hidden.into()),
+            ..Default::default()
+        },
+    );
+    land_plugin_changes(&f, 2);
+    let (code, out) = sluice(&f, &["costs", BRANCH]);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.contains(&format!(
+            "plugin:test: costs 8 cores and 12 GiB by plugin:*\n  plugin:test: no figures: {hidden}\n"
+        )),
+        "{out}"
+    );
+    let (code, out) = sluice(&f, &["costs", BRANCH, "--json"]);
+    assert_eq!(code, 0, "{out}");
+    let doc = json(&out);
+    assert_eq!(
+        cost_row(&doc, "plugin:test")["tasks"],
+        serde_json::json!([{"task": "plugin:test", "unmeasured": hidden}]),
+        "{doc}"
+    );
+}
+
 /// `a-replay-counts-only-through-a-trusted-pass-for-its-key`: a clean
 /// worktree's second run on the files its first passed replays its checks
 /// and records nothing more; a change runs the check it affects and
