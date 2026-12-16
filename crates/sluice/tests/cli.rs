@@ -4232,6 +4232,70 @@ fn exec_waits_for_room() {
     assert_eq!(f.world.started().len(), 1);
 }
 
+/// exec-checks' "An agent waits on another repository's queue": on an
+/// allocation of two even shares (`max = 2`), none reserved and no cost
+/// declared, while two other repositories each have one combination's run
+/// running, `sluice exec` says `waiting: the host is full` and starts once
+/// one of them ends.
+#[test]
+fn exec_waits_on_another_repositorys_queue() {
+    let f = setup();
+    f.world.host_allocation(8, 16 << 30, 2);
+    f.world.other_runs(2);
+    work(
+        &f,
+        "unit/a",
+        "agent-a",
+        &[("plugin/lib/plan.py", Some("p2"))],
+    );
+    let world = f.world.clone();
+    let pause = Then(Cell::new(0), move |n| {
+        if n == 1 {
+            assert!(world.started().is_empty(), "started into a full host");
+            world.other_runs(1);
+        }
+        true
+    });
+    let (code, out) = exec_with(&f, 0, &pause, &[BRANCH, "--worktree", "unit/a"]);
+    assert_eq!(code, LANDED, "{out}");
+    assert!(out.contains("waiting: the host is full\n"), "{out}");
+    assert_eq!(f.world.started().len(), 1, "{out}");
+}
+
+/// exec-checks' "Another repository's submission": while another
+/// repository on the host has one combination's run running, the
+/// overview's `room.queue` counts it, and no branch of this repository
+/// shows it under test.
+#[test]
+fn overview_counts_another_repositorys_combination_in_the_room_alone() {
+    let f = setup();
+    f.world.host_allocation(12, 48 << 30, 3);
+    f.world.other_runs(1);
+    // This repository's own submission, queued and in no run.
+    work(&f, "unit/a", "a", &[("plugin/a", Some("a"))]);
+    let (code, out) = sluice(&f, &["submit", BRANCH, "--worktree", "unit/a", "--no-wait"]);
+    assert_eq!(code, 0, "{out}");
+    let (code, out) = sluice(&f, &["overview", "--json"]);
+    assert_eq!(code, 0, "{out}");
+    let doc = json(&out);
+    assert_eq!(doc["room"]["queue"], 1, "{doc}");
+    assert_eq!(doc["room"]["cores"]["queue"], 4, "{doc}");
+    let branches = doc["branches"].as_array().unwrap();
+    assert_eq!(branches.len(), 1, "{doc}");
+    for b in branches {
+        assert!(
+            b["candidates"].as_array().is_none_or(|c| c.is_empty()),
+            "{b}"
+        );
+        assert!(
+            b["submissions"]
+                .as_array()
+                .is_none_or(|s| s.iter().all(|s| s["state"] != "testing")),
+            "{b}"
+        );
+    }
+}
+
 /// An agent's check waiting while a combination's run waits too says
 /// `a combination's run starts first` once the host has a free run, which
 /// the combination's run takes; the agent's check starts in the next run

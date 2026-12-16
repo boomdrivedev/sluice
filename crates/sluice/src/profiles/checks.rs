@@ -3224,6 +3224,36 @@ mod tests {
         }
     }
 
+    /// check-costs' "A command on any host": the command runner's one check
+    /// keeps the CPU time and peak memory of every process of its run, as
+    /// the supervisor measured them with no read of an environment, on a
+    /// host that hides its processes' environments as on any other.
+    #[test]
+    fn a_commands_one_check_keeps_the_runs_figures() {
+        let m = meta(&["cargo build"], &[]);
+        let e = Ended {
+            measured: crate::runs::Measured {
+                figures: Some(crate::runs::Figures {
+                    cpu_ms: 45_000,
+                    peak_memory: 3 << 30,
+                }),
+                ..Default::default()
+            },
+            ..ended(Some(0), false, None)
+        };
+        let (results, not_run) = command_result(&m, &e);
+        assert!(not_run.is_empty());
+        assert_eq!(results.len(), 1, "{results:?}");
+        assert_eq!(
+            results[0].figures,
+            sluice_seams::CheckFigures {
+                cpu_ms: Some(45_000),
+                peak_memory: Some(3 << 30),
+                ..Default::default()
+            }
+        );
+    }
+
     /// A check whose program could not be started did not judge it: it is
     /// timed by nothing, and named as not run with why it could not start,
     /// so no fail is recorded under its key.
