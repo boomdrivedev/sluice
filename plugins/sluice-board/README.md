@@ -76,9 +76,12 @@ sluice's queue inside a Claude Code session.
   again to fold them. A check that runs a command has none, and says so:
   `runs make e2e · no tasks`. Under them, the host line as `sluice status`
   gives it: `host: 9 of 12 cores and 12G of 48G held · 3 queue · 1 agent`,
-  then what waits for room. The pane's last line sums the live hosts'
-  holds of their allocations on a remote several hosts serve:
-  `2 hosts, 8 of 12 cores and 12G of 48G held, 1 lapsed`.
+  then what waits for room; `host: 2 of 12 cores held, memory not
+  declared` where the runs hold no memory, since no check of them
+  declares any. On a remote several hosts serve, each host gets a line
+  of its own under the pane's last line, `host box · 8 of 12 cores and
+  12G of 48G held` or `host mini · lapsed`, and no host's room is added
+  to another's: a run fits on one host or waits.
 - **Status line**: `sluice: 3 submissions · yours #13 testing`, with the
   same `· held back by 1 agent's checks` when checks hold the queue back; or
   the state of the branch named for the session

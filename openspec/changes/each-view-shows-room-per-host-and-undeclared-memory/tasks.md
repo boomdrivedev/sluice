@@ -20,9 +20,9 @@
 
 ## 4. The board
 
-- [ ] 4.1 `heldOf` words a room whose memory held is none as `held_of` does, so `hostLine` says it (design 3); verify with `sluice exec bolt/sluice-runs-a-pool-by-its-own-action -- moon run plugin-board:test`, with `tests/board.test.ts` holding plugin-board's scenario "Memory not declared"
-- [ ] 4.2 `hostLines` gives each host serving the remote a line of its own, `host <name> · …`, `host <name> · lapsed` or `host <name>`, the pane draws each under its last line, and nothing sums a host's room with another's (design 2); verify with `sluice exec bolt/sluice-runs-a-pool-by-its-own-action -- moon run plugin-board:test`, with `tests/board.test.ts` holding plugin-board's scenarios "Two hosts and one lapsed", "Two live hosts, never summed", "A host whose runs declare no memory" and "Every host lapsed"
-- [ ] 4.3 `site/src/content/docs/guides/claude-code.md` and `plugins/sluice-board/README.md` give a line for each host and the words for memory not declared; verify with `vale site/src/content/docs/guides/claude-code.md`, clear of every warning, and `rg -n "[0-9] hosts," plugins/sluice-board/README.md site/src/content/docs/guides/claude-code.md`, which finds nothing
+- [x] 4.1 `heldOf` words a room whose memory held is none as `held_of` does, so `hostLine` says it (design 3); verify with `sluice exec bolt/sluice-runs-a-pool-by-its-own-action -- moon run plugin-board:test`, with `tests/board.test.ts` holding plugin-board's scenario "Memory not declared"
+- [x] 4.2 `hostLines` gives each host serving the remote a line of its own, `host <name> · …`, `host <name> · lapsed` or `host <name>`, the pane draws each under its last line, and nothing sums a host's room with another's (design 2); verify with `sluice exec bolt/sluice-runs-a-pool-by-its-own-action -- moon run plugin-board:test`, with `tests/board.test.ts` holding plugin-board's scenarios "Two hosts and one lapsed", "Two live hosts, never summed", "A host whose runs declare no memory" and "Every host lapsed"
+- [x] 4.3 `site/src/content/docs/guides/claude-code.md` and `plugins/sluice-board/README.md` give a line for each host and the words for memory not declared; verify with `vale site/src/content/docs/guides/claude-code.md`, clear of every warning, and `rg -n "[0-9] hosts," plugins/sluice-board/README.md site/src/content/docs/guides/claude-code.md`, which finds nothing
 
 ## 5. herdr
 

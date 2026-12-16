@@ -55,7 +55,7 @@ import {
   heldLines,
   heldPlaces,
   hostLine,
-  hostsLine,
+  hostLines,
   isMine,
   isOverview,
   lastLines,
@@ -1165,11 +1165,16 @@ export const register: Register = (on, options) => {
             ))}
           </Box>
         )}
-        <Box marginTop={1}>
+        <Box marginTop={1} flexDirection="column">
           <Text dimColor>
             {plural(held, "worktree")} held · {d.previews.length} previews
-            {(d.hosts ?? []).length > 0 ? ` · ${hostsLine(d.hosts ?? [])}` : ""}
           </Text>
+          {/* Each host's room alone: a run fits on one host or waits. */}
+          {hostLines(d.hosts ?? []).map((line) => (
+            <Text key={line} dimColor>
+              {line}
+            </Text>
+          ))}
         </Box>
       </Box>
     );

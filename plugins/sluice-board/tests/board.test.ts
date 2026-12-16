@@ -28,9 +28,10 @@ import {
   githubBase,
   heldAll,
   heldLines,
+  heldOf,
   heldPlaces,
   hostLine,
-  hostsLine,
+  hostLines,
   isMine,
   isOverview,
   lastLines,
@@ -330,6 +331,18 @@ describe("agents' checks", () => {
     expect(hostLine(empty)).toBeNull();
     const { cores: _, ...older } = room();
     expect(hostLine(older)).toBeNull();
+  });
+
+  test("Memory not declared: a room whose runs hold none says so, never that it is free", () => {
+    const declaresNone = {
+      ...room(),
+      queue: 0,
+      sessions: 2,
+      cores: { allocation: 12, queue: 0, sessions: 2, reserve: 0, share: 2 },
+      memory: { allocation: gib(48), queue: 0, sessions: 0 },
+    };
+    expect(hostLine(declaresNone)).toBe("host: 2 of 12 cores held, memory not declared · 2 agents");
+    expect(heldOf({ cores: 2, memory: 0 }, { cores: 12, memory: gib(48) })).not.toContain("of 48G");
   });
 
   test("memory as sluice status words it", () => {
@@ -833,20 +846,41 @@ describe("hosts", () => {
     lapsed: true,
   };
 
-  test("Two hosts and one lapsed: the live host's cores and memory held of its allocation", () => {
-    expect(hostsLine([a, b])).toBe("2 hosts, 8 of 12 cores and 12G of 48G held, 1 lapsed");
+  test("Two hosts and one lapsed: each host's room on its own line", () => {
+    expect(hostLines([a, b])).toEqual([
+      "host box · 8 of 12 cores and 12G of 48G held",
+      "host gone · lapsed",
+    ]);
   });
 
-  test("Every host lapsed: the counts alone", () => {
-    expect(hostsLine([{ ...a, lapsed: true }, b])).toBe("2 hosts, 2 lapsed");
-  });
-
-  test("the live hosts' holds and allocations summed, and no host's room read", () => {
+  test("Two live hosts, never summed: each host's room alone, and no host's room read", () => {
     const c = { ...b, host: "other", lapsed: false, room: 9 };
-    expect(hostsLine([a, c])).toBe("2 hosts, 12 of 28 cores and 20G of 112G held");
-    // An older host's sign of life gives no allocation: counted, and nothing summed.
-    const { allocation: _, holds: __, ...older } = c;
-    expect(hostsLine([older])).toBe("1 host");
+    const lines = hostLines([a, c]);
+    expect(lines).toEqual([
+      "host box · 8 of 12 cores and 12G of 48G held",
+      "host other · 4 of 16 cores and 8G of 64G held",
+    ]);
+    // No line counts the two hosts' room together.
+    expect(lines.some((l) => l.includes("of 28 cores") || l.includes("of 112G"))).toBe(false);
+  });
+
+  test("A host whose runs declare no memory: memory not declared, never free", () => {
+    expect(hostLines([{ ...a, holds: { cores: 4, memory: 0 } }])).toEqual([
+      "host box · 4 of 12 cores held, memory not declared",
+    ]);
+  });
+
+  test("Every host lapsed: each says so", () => {
+    expect(hostLines([{ ...a, lapsed: true }, b])).toEqual([
+      "host box · lapsed",
+      "host gone · lapsed",
+    ]);
+  });
+
+  test("an older host's sign of life gives no allocation: its name alone", () => {
+    const { allocation: _, holds: __, ...older } = a;
+    expect(hostLines([older])).toEqual(["host box"]);
+    expect(hostLines([])).toEqual([]);
   });
 });
 
