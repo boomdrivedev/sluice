@@ -54,6 +54,23 @@ host that takes the queue over counts afresh from its own first round.
 A run that no host of its system could take, or bound for a pool with
 no usual start yet, goes to the pool at once.
 
+A pool takes only a run whose checks may run in it. A policy's
+[`[place]`](/sluice/reference/configuration/#place-where-a-check-may-run)
+lists where a check may run: the branch's hosts, some of its pools, or
+both. A check it doesn't name runs on a host first, then in the first
+pool the policy writes with a runner for its system. A run whose
+checks may run only in pools goes at once to the first of them with a
+runner for its system, and no host takes it, whatever room it has. That
+keeps a release build off the machines your agents work on:
+
+```toml
+[place]
+"cli:dist-*" = ["github"]
+```
+
+A run whose checks may run only in pools that have no runner for its
+system waits, as any run nothing can take waits.
+
 A pool's usual start is the median time from dispatch to start of its
 last twenty runs on the branch. The branch's state keeps those twenty
 times, each written as the host that runs the queue sees the pool's job
