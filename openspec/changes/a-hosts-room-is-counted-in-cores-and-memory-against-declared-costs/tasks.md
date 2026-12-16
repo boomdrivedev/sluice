@@ -42,7 +42,7 @@ every task is done.
 - [x] 4.2 A round decides its starts in order and stops at the first run whose cost does not fit, in place of counting free runs; verify with `cargo test -p sluice-core --lib step::tests::a_round_starts_runs_while_their_costs_fit`, a new test
 - [x] 4.3 `sluice exec` and `sluice preview` ask for room with their run's declared part, a session's from its checks and the policy at its branch's revision, a command's and a preview's as one check with no cost; verify with `cargo test -p sluice-core --lib session::tests::a_sessions_run_costs_its_checks`, a new test of check-costs' scenario "An agent's checks"
 - [x] 4.4 The runner gives a run the cores of the cost it held, as `SLUICE_JOBS` and moon's `--concurrency`, while equip, reads and a release keep the even share; verify with `cargo test -p sluice --lib profiles::checks::tests::a_run_is_given_the_cores_of_its_cost`, the test that was `a_run_is_given_its_share_of_the_hosts_cores`, taken to a declared cost of eight cores and to the even share
-- [ ] 4.5 `site/src/content/docs/guides/parallel-and-batch.md`'s "The host's bound" becomes the host's allocation: cores and memory, costs, the even share and the reserve; verify with `vale site/src/content/docs/guides/parallel-and-batch.md`, clear of every warning
+- [x] 4.5 `site/src/content/docs/guides/parallel-and-batch.md`'s "The host's bound" becomes the host's allocation: cores and memory, costs, the even share and the reserve; verify with `vale site/src/content/docs/guides/parallel-and-batch.md`, clear of every warning
 
 ## 5. Each check's CPU time and peak memory
 

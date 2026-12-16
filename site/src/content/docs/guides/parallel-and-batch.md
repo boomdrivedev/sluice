@@ -62,7 +62,7 @@ now. The answer may be none every time, and the change may merge
 without conflict onto all of them and the work of every submission
 ahead of it. Then the next round lands it beside the queue, ahead of
 everything queued, with nothing run. It takes no checkout and no room in `parallel` or the
-host's bound.
+host's allocation.
 
 The combinations under test keep their runs and their results. Say
 `main + A` and `main + A + B` are under test when the guide fix lands.
@@ -136,30 +136,45 @@ submissions keep failing. If unrelated submissions all fail the same
 check, look for the cause in the tests or on the host. `sluice status
 <id>` names each failed check's log.
 
-## The host's bound
+## The host's allocation
 
-`parallel` is per branch. The host's `[runs] max`, in
-`~/.config/sluice/config.toml`, caps every branch of every repository on
-the host together, along with the runs agents start in their own
-worktrees with `sluice exec` and previews' commands. Every sluice on the
-host reads one count of the runs going there, so three repositories
-under `max = 3` run three at once, not nine. With no `max`, the bound is
-a quarter of the logical CPUs sluice may use, and never less than one,
-and every repository on the host shares it. A branch with room under its
-own number still waits while the host's bound is full, whichever
-repository fills it. `reserved` keeps some of the bound for submissions, so agents'
-own runs can't take all of it
+`parallel` is per branch. Every branch of every repository on the host
+shares the host's allocation, `[runs] cores` and `[runs] memory` in
+`~/.config/sluice/config.toml`, along with the runs agents start in
+their own worktrees with `sluice exec` and previews' commands.
+Every sluice on the host reads one count of the cores and memory the
+runs going there hold. A run starts only while what the host holds, with
+the run's own cost, fits the allocation in cores and in memory. A branch
+with room under its own number still waits while the host is full,
+whichever repository fills it.
+
+A run's cost is the largest cost the policy's
+[`[costs]`](/sluice/reference/configuration/#costs-what-a-check-costs-a-host)
+gives its checks. A check with no declared cost takes the even share:
+the allocation's cores divided by `[runs] max`, and no memory. So with
+`cores = 12` and `max = 3`, three runs of uncosted checks fill the
+host, and twelve runs of format checks at one core each go at once. A
+release build declared at eight cores and 12G leaves room for one run of
+the even share beside it. A cost larger than the allocation counts as
+all of it, so such a run starts once it can run alone. Each run is given
+the cores of its cost as `SLUICE_JOBS`, and moon as `--concurrency`.
+
+The host never lets a cheaper run pass the one that waits first. A
+release build waiting for eight cores starts before an agent's one-core
+check that asks after it, once runs that end leave it room. No run under
+test is stopped to make room. `reserved` keeps that many even shares of
+cores for submissions, so agents' own runs can't take all of them
 ([configuration](/sluice/reference/configuration/#runs)).
 
 sluice reads nothing of how busy the host is. What runs beside it, the
 agents' sessions among it, is yours to leave room for when you set
-`max`. On a host that gives sluice all its cores, as a Mac does,
-`[runs] cores` keeps the bound's runs to fewer cores than the host has,
-and leaves the rest for them.
+`cores` and `memory`. On a host that gives sluice all its cores and
+memory, as a Mac does, set both to leave the rest for them.
 
-If each run starts containers, an emulator or a database, set `max` to
-how many of those the host holds in memory at once, whatever its count
-of cores. Two runs that each need 6 GB on a 16 GB host is `max = 2`.
+If a check starts containers, an emulator or a database, declare the
+memory they hold as its cost, so the host runs no more of them at once
+than fit. Two runs that each need 6G on a 16G allocation fit, and a
+third waits.
 
 Runs at once also have to stay out of each other's way. sluice gives
 each run its own checkout and its own ports (`[checkout] ports`).
@@ -232,7 +247,7 @@ failure, so it halves how many are tested at once too.
 
 On one branch, `batch = true` tests one combination at a time, so one
 branch can't have both. Several branches can: each branch has its own
-queue, and all of them share the host's bound. A repository whose agents
+queue, and all of them share the host's allocation. A repository whose agents
 land on feature branches (`feature/*` here) and that lands each one on `main` tests every
 feature branch's queue at once.
 
@@ -266,8 +281,8 @@ check these in order:
    does.
 2. **Recent failures.** Each one halved the number, and it grows back by
    one for each pass.
-3. **The host's bound.** `[runs] max` is full, perhaps with agents'
-   `sluice exec` runs.
+3. **The host is full.** The runs going hold its allocation, perhaps
+   with agents' `sluice exec` runs, or a run that costs more waits first.
 4. **One submission at a time.** If each submission arrives after the
    last one landed, there is only ever one combination to test.
 
