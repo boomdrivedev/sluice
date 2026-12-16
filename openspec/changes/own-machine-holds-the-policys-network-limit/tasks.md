@@ -20,4 +20,4 @@ claims by name and version.
 
 ## 3. The spec
 
-- [ ] 3.1 The delta spec's requirements, as the archive writes them, each hold 500 characters or less. Check: `moon run root:changes` passes.
+- [x] 3.1 The delta spec's requirements, as the archive writes them, each hold 500 characters or less. Check: `moon run root:changes` passes.
