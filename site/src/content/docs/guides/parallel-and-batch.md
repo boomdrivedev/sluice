@@ -156,8 +156,11 @@ the allocation's cores divided by `[runs] max`, and no memory. So with
 host, and twelve runs of format checks at one core each go at once. A
 release build declared at eight cores and 12G leaves room for one run of
 the even share beside it. A cost larger than the allocation counts as
-all of it, so such a run starts once it can run alone. Each run is given
-the cores of its cost as `SLUICE_JOBS`, and moon as `--concurrency`.
+all of it, so such a run starts once it can run alone. An agent's or a
+preview's run never takes the reserve, so for it the allocation is what
+`reserved` leaves: a larger cost counts as all of that, and the run
+starts once the host holds no core. Each run is given the cores of its
+cost as `SLUICE_JOBS`, and moon as `--concurrency`.
 
 The host never lets a cheaper run pass the one that waits first. A
 release build waiting for eight cores starts before an agent's one-core

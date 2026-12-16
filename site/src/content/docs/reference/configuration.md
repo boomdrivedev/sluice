@@ -842,8 +842,10 @@ memory. So a run of `#check-static` and a check with no cost, on a host
 of twelve cores with `max = 3`, costs four cores. A cost of more cores
 or memory than a host's allocation counts there as the whole of it: the
 run starts once the host holds none of that part, and gets all its
-cores. sluice hands each run the cores of its cost as `SLUICE_JOBS`, and
-to moon as `--concurrency`.
+cores. For an agent's or a preview's run, which never takes the
+reserve, the allocation is what `[runs] reserved` leaves. sluice hands
+each run the cores of its cost as `SLUICE_JOBS`, and to moon as
+`--concurrency`.
 
 A key names a check only as the run holds it. sluice costs a run before
 its checkout exists, so it can't see the tasks a tag holds. A key that
