@@ -520,15 +520,20 @@ fn a_host_naming_a_system_it_is_not_is_refused() {
         .unwrap();
 }
 
-/// satisfies: `a-claim-lapses-only-when-its-holder-shows-no-sign-of-life`:
-/// the overview shows each host, the lead among them, with its room, and a
-/// host gone quiet past the bound as lapsed.
+/// satisfies: `a-claim-lapses-only-when-its-holder-shows-no-sign-of-life`,
+/// standing-executor's "A host's cores and memory": the overview shows each
+/// host, the lead among them, with the runs it holds and the cores and
+/// memory they hold of its allocation, and a host gone quiet past the bound
+/// as lapsed, with no room.
 #[test]
 fn the_overview_shows_hosts_their_room_and_a_lapse() {
-    let h = peers();
+    let h = peers_with("\n[costs]\n\"#gate\" = { cores = 8, memory = \"12G\" }\n");
+    h.w().host_allocation(12, 48 << 30, 3);
     opened(&h);
-    h.w().host_limit(3);
-    as_signer(&h, "b", Some("box")).step(BRANCH).unwrap();
+    // b takes the run, and its next sign of life counts it.
+    for _ in 0..2 {
+        as_signer(&h, "b", Some("box")).step(BRANCH).unwrap();
+    }
     let lead = keeper(&h);
     let hosts = lead.hosts().unwrap();
     // The lead shows its sign of life too.
@@ -537,7 +542,25 @@ fn the_overview_shows_hosts_their_room_and_a_lapse() {
     assert_eq!(hosts[0].signer.as_deref(), Some("box"));
     assert_eq!(
         (hosts[0].held, hosts[0].room, hosts[0].lapsed),
-        (0, 3, false)
+        (1, 2, false)
+    );
+    assert_eq!(
+        (hosts[0].allocation, hosts[0].holds),
+        (
+            Some(sluice_seams::Cost {
+                cores: 12,
+                memory: 48 << 30
+            }),
+            Some(sluice_seams::Cost {
+                cores: 8,
+                memory: 12 << 30
+            })
+        )
+    );
+    let doc = serde_json::to_value(&hosts[0]).unwrap();
+    assert_eq!(
+        doc["holds"],
+        serde_json::json!({"cores": 8, "memory": 12_u64 << 30})
     );
     // The lead watches b's beat stand still past the bound.
     lead.step(BRANCH).unwrap();

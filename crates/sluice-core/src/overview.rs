@@ -775,6 +775,13 @@ pub struct HostView {
     /// The runs it has room for by its last sign of life; none once it
     /// has lapsed.
     pub room: u64,
+    /// The gate's allocation of cores and memory by its last sign of life;
+    /// none where an older host's gives none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub allocation: Option<sluice_seams::Cost>,
+    /// The cores and memory its runs hold of it by its last sign of life.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub holds: Option<sluice_seams::Cost>,
     /// Its sign of life has stood still for the bound, by this host's observation
     /// (`a-claim-lapses-only-when-its-holder-shows-no-sign-of-life`).
     pub lapsed: bool,
@@ -807,6 +814,8 @@ impl Sluice<'_> {
                 } else {
                     bound.saturating_sub(held)
                 },
+                allocation: serde_json::from_value(v["allocation"].clone()).ok(),
+                holds: serde_json::from_value(v["holds"].clone()).ok(),
                 lapsed,
                 at: v["at"].as_str().map(str::to_string),
                 host,
