@@ -427,6 +427,10 @@ and a format check don't count the same against the host's allocation:
   beside its tag, or cost the tag for its heaviest task.
 - Set memory for checks that hold much of it, such as release builds and
   stacks of containers, so a host never runs more of them than fit.
+- Set each cost from `sluice costs <branch>`, which shows each check's cost
+  beside the cores, peak memory and wall time its last results on this host
+  used, with a little headroom. A host that hides its processes'
+  environments, as macOS does, measures no check under moon.
 
 After a failure sluice tests fewer at once, halving the number for each
 blamed submission and adding one back per pass; `sluice status <branch>`

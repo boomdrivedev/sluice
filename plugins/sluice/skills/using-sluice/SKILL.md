@@ -386,6 +386,14 @@ host process stops; nothing of `sluice exec` runs on without it.
 before removing a worktree by hand (`sluice exec <branch> --release` runs
 and releases in one go). See [references/exec.md](references/exec.md).
 
+When runs wait while the host is full, or a heavy check slows the host,
+read `sluice costs <branch>`: each check of the gate with the cost
+`[costs]` declares for it, or the even share, beside the cores, peak
+memory and wall time its last results on this host used. A host that
+hides its processes' environments, as macOS does, measures no check
+under moon and says so; read it on a Linux host. What it shows decides
+nothing: a run counts at its declared cost.
+
 ## Servers in your worktree
 
 A dev server or stack you keep up while you work is started by
