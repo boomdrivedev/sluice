@@ -1665,6 +1665,29 @@ pub enum JobCommand {
         #[arg(long)]
         checkout: PathBuf,
     },
+    /// Print the setup that the claim's pool, or with no claim the
+    /// branch's one pool on GitHub, names for its machines, in the order
+    /// of their install, read from the branch's policy at its current
+    /// revision: one name to a line, none where it names none. Reads no
+    /// record and no combination, and writes nothing. Where the policy
+    /// names no such pool on GitHub it prints nothing, says why and exits
+    /// 1.
+    #[command(
+        after_help = "Examples:\n  $ sluice job setup --claim pool/github/3 --branch main --json\n  {\"pool\":\"github\",\"setup\":[\"proto\"]}\n  $ sluice job setup --branch main\n  proto"
+    )]
+    Setup {
+        /// The branch whose policy names the pool.
+        #[arg(long)]
+        branch: String,
+        /// The claim the pool's job runs under, `pool/<pool>/<n>`; with
+        /// none, the branch's one pool on GitHub, as for a pull request's
+        /// head.
+        #[arg(long)]
+        claim: Option<String>,
+        /// Print `{"pool":"<name>","setup":[...]}`.
+        #[arg(long)]
+        json: bool,
+    },
     /// Release the checkout `sluice job run` kept, named in --checkout's
     /// file, after the job's own steps, whatever they came to: by the
     /// release the policy names, its ports and scratch freed, and the file
@@ -1967,6 +1990,7 @@ impl Cli {
                 },
                 Command::Job { command } => match command {
                     JobCommand::Run { .. } => "job run",
+                    JobCommand::Setup { .. } => "job setup",
                     JobCommand::Sign { .. } => "job sign",
                     JobCommand::Record { .. } => "job record",
                     JobCommand::Release { .. } => "job release",
@@ -2003,6 +2027,9 @@ impl Cli {
                 | Command::Protect { json, .. }
                 | Command::Forge {
                     command: ForgeCommand::Check { json, .. },
+                }
+                | Command::Job {
+                    command: JobCommand::Setup { json, .. },
                 }
                 | Command::Branch {
                     command:
@@ -2434,7 +2461,7 @@ fn dispatch(
         // (`a-setup-command-runs-in-sluice-host-with-the-callers-token-and-aws-profile`).
         Command::Init {
             command: InitCommand::Actions { worktree, force },
-        } => init::actions(&caller::path(&worktree), host.version(), force, out),
+        } => init::actions(&caller::path(&worktree), force, out),
         Command::Init {
             command:
                 InitCommand::Codebuild {
@@ -3115,7 +3142,6 @@ fn dispatch(
             command: ForgeCommand::Check { branch, json },
         } => profiles::forge_check(
             &caller::folder()?,
-            host.version(),
             branch.as_deref(),
             json,
             out,

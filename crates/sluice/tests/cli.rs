@@ -10920,6 +10920,176 @@ fn job_run_writes_its_report_and_records_nothing() {
     });
 }
 
+/// satisfies: `a-pool-names-the-setup-of-its-machines`: `sluice job setup`
+/// prints the setup the claim's pool, or the branch's one pool on GitHub,
+/// names, from the branch's policy at its current revision, and writes
+/// nothing; a pool the policy does not name on GitHub prints nothing on
+/// standard output, says why and exits 1.
+#[test]
+fn job_setup_names_the_pools_setup() {
+    let on_github = |setup: &str| {
+        POOLED.replace("[pools.forge]", "[pools.github]").replace(
+            "signer = \"forge\"\n",
+            &format!("signer = \"forge\"\n{setup}"),
+        )
+    };
+    let f = Fakes::new();
+    f.world.init(
+        "main",
+        &[(POLICY_PATH, &on_github("setup = [\"nix\", \"proto\"]\n"))],
+    );
+    let version = f.world.version("main");
+    let results = f.world.results_log();
+    let (code, said) = sluice(
+        &f,
+        &[
+            "job",
+            "setup",
+            "--claim",
+            "pool/github/4",
+            "--branch",
+            "main",
+            "--json",
+        ],
+    );
+    assert_eq!(code, 0, "{said}");
+    assert_eq!(
+        said,
+        "{\"pool\":\"github\",\"setup\":[\"nix\",\"proto\"]}\n"
+    );
+    let (code, said) = sluice(&f, &["job", "setup", "--branch", "main"]);
+    assert_eq!(code, 0, "{said}");
+    assert_eq!(said, "nix\nproto\n", "one name to a line, in install order");
+    assert_eq!(f.world.version("main"), version, "no state written");
+    assert_eq!(f.world.results_log(), results, "nothing recorded");
+
+    // A pull request's head: the branch's one pool on GitHub, naming none.
+    let f = Fakes::new();
+    f.world.init("main", &[(POLICY_PATH, &on_github(""))]);
+    let (code, said) = sluice(&f, &["job", "setup", "--branch", "main", "--json"]);
+    assert_eq!(code, 0, "{said}");
+    assert_eq!(said, "{\"pool\":\"github\",\"setup\":[]}\n");
+    let (code, said) = sluice(&f, &["job", "setup", "--branch", "main"]);
+    assert_eq!((code, said.as_str()), (0, ""), "no setup, no line");
+
+    // A claim of a pool the policy does not name on GitHub.
+    let ((code, said), lines) = sluice::telemetry::capturing(|| {
+        sluice(
+            &f,
+            &[
+                "job",
+                "setup",
+                "--claim",
+                "pool/other/4",
+                "--branch",
+                "main",
+                "--json",
+            ],
+        )
+    });
+    assert_eq!(code, sluice::FAILED, "{said}");
+    assert_eq!(said, "", "nothing on standard output");
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.contains("main's policy names no pool other on GitHub")),
+        "{lines:?}"
+    );
+}
+
+/// satisfies: `a-pool-names-the-setup-of-its-machines`: on a pool on
+/// GitHub, `sluice job run` starts its run with the pool's setup in place
+/// of `[tests] toolchain`, the claim's or a head's; a pool that names
+/// `proto`, or no setup, has no toolchain step, one that names `devenv`
+/// enters it by `devenv print-dev-env`; a CodeBuild pool's run keeps
+/// `[tests]` as the policy writes it.
+#[test]
+fn job_run_on_a_pool_on_github_enters_its_setup_in_place_of_the_toolchain() {
+    support::in_kit(|kit| {
+        let policy = |toolchain: &str, setup: &str| {
+            POOLED
+                .replace(
+                    "runner = \"fake\"\n",
+                    &format!("runner = \"fake\"\ntoolchain = {toolchain}\n"),
+                )
+                .replace("[pools.forge]", "[pools.github]")
+                .replace(
+                    "signer = \"forge\"\n",
+                    &format!("signer = \"forge\"\n{setup}"),
+                )
+        };
+        let toolchain = |f: &Fakes| -> Option<sluice_seams::Setting> {
+            let requests = f.world.requests();
+            requests
+                .last()
+                .expect("a run started")
+                .tests
+                .get("toolchain")
+                .cloned()
+        };
+        let list = |argv: &[&str]| {
+            Some(sluice_seams::Setting::List(
+                argv.iter().map(|w| w.to_string()).collect(),
+            ))
+        };
+        let devenv = "[\"devenv\", \"print-dev-env\"]";
+        for (n, (toolchain_is, setup, entered)) in [
+            (devenv, "setup = \"proto\"\n", None),
+            (devenv, "", None),
+            (
+                "[\"direnv\", \"export\", \"bash\"]",
+                "setup = \"devenv\"\n",
+                list(&["devenv", "print-dev-env"]),
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let f = Fakes::new();
+            let claim = pooled_as(&f, &policy(toolchain_is, setup), &["a"]);
+            assert!(claim.starts_with("pool/github/"), "{claim}");
+            let out = support::folder(&kit, &format!("job-run-setup-{n}"));
+            job_run(&f, &claim, out.as_path());
+            assert_eq!(toolchain(&f), entered, "{setup:?}");
+
+            // A pull request's head on the branch's one pool on GitHub.
+            let head = f.world.tip("main");
+            let (code, said) = sluice(
+                &f,
+                &[
+                    "job",
+                    "run",
+                    "--head",
+                    head.as_str(),
+                    "--branch",
+                    "main",
+                    "--system",
+                    "macos-arm64",
+                    "--out",
+                    out.as_path().join("head-run").to_str().unwrap(),
+                    "--checkout",
+                    out.as_path().join("head-checkout").to_str().unwrap(),
+                ],
+            );
+            assert_eq!(code, 0, "{said}");
+            assert_eq!(toolchain(&f), entered, "a head, {setup:?}");
+        }
+
+        // A CodeBuild pool's run keeps `[tests]` as the policy writes it.
+        let aws = support::aws::FakeAws::new();
+        let key = aws.with_key("alias/sluice-sign");
+        let f = Fakes::new();
+        let on_codebuild = on_codebuild(&support::aws::public(&key)).replace(
+            "runner = \"fake\"\n",
+            &format!("runner = \"fake\"\ntoolchain = {devenv}\n"),
+        );
+        let claim = pooled_as(&f, &on_codebuild, &["a"]);
+        let out = support::folder(&kit, "job-run-setup-codebuild");
+        job_run(&f, &claim, out.as_path());
+        assert_eq!(toolchain(&f), list(&["devenv", "print-dev-env"]));
+    });
+}
+
 /// satisfies: `a-pools-job-releases-its-checkout-before-it-ends`: `sluice
 /// job run` keeps the checkout it made for the job's own steps, with its
 /// ports and scratch, its release not run, and names it in `--checkout`'s
@@ -11829,8 +11999,11 @@ const INIT_POLICY: &str = "[tests]\nrunner = \"moon\"\n\n# The queue's gate.\n\
     [branches.main]\nrequire = [\"#gate\"]\nremote = \"origin\"\n";
 
 /// `sluice init actions` sets the pool up: it writes both workflows and
-/// the policy's pool and signer, says what to set on GitHub, and run again
-/// changes nothing.
+/// the policy's pool and signer, both named `github`, says what to set on
+/// GitHub, the app's permission to run workflows and no environment or key
+/// of the app's, and run again changes nothing. Where the repository's
+/// root holds `.prototools`, the pool names `setup = "proto"`
+/// (`a-pool-names-the-setup-of-its-machines`).
 #[test]
 fn init_actions_writes_both_workflows_and_the_pool() {
     support::in_kit(|kit| {
@@ -11846,11 +12019,8 @@ fn init_actions_writes_both_workflows_and_the_pool() {
             "linux-x64".to_string(),
             "ubuntu-24.04".to_string(),
         )]);
-        assert_eq!(read("sluice.yml"), workflows::sluice(&fakes(), &runners));
-        assert_eq!(
-            read("sluice-pr.yml"),
-            workflows::sluice_pr(&fakes(), &runners)
-        );
+        assert_eq!(read("sluice.yml"), workflows::sluice());
+        assert_eq!(read("sluice-pr.yml"), workflows::sluice_pr(&runners));
         let policy = std::fs::read_to_string(dir.as_path().join(POLICY_PATH)).unwrap();
         assert!(
             policy.starts_with(INIT_POLICY),
@@ -11858,12 +12028,20 @@ fn init_actions_writes_both_workflows_and_the_pool() {
         );
         let p = sluice_core::policy::Policy::parse(&policy).expect("the policy parses");
         assert_eq!(p.pools.len(), 1);
-        assert_eq!(p.pools[0].name, "forge");
-        assert_eq!(p.pools[0].signer, "forge");
+        assert_eq!(p.pools[0].name, "github");
+        assert_eq!(p.pools[0].signer, "github");
         assert_eq!(p.pools[0].runners, runners);
-        assert!(p.signers.contains_key("forge"));
+        assert!(p.signers.contains_key("github"));
         assert!(said.contains("Actions, read and write"), "{said}");
-        assert!(said.contains("environment named `sluice`"), "{said}");
+        assert!(said.contains("trust` names github"), "{said}");
+        for named in [
+            "environment",
+            "SLUICE_APP_KEY",
+            "SLUICE_APP_ID",
+            "private key",
+        ] {
+            assert!(!said.contains(named), "{named}: {said}");
+        }
 
         assert!(said.contains("[systems], naming linux-x64,"), "{said}");
 
@@ -11878,14 +12056,16 @@ fn init_actions_writes_both_workflows_and_the_pool() {
         );
 
         // A policy naming linux-x64 and macos-arm64, and a system GitHub hosts
-        // no runner for: a runner for each it hosts, the other named, and the
-        // signer's workflow on main, where it runs from.
+        // no runner for, in a repository whose root holds `.prototools`: a
+        // runner for each it hosts, the other named, the signer's workflow
+        // on main, where it runs from, and the pool's setup proto.
         let systems = format!(
             "{INIT_POLICY}\n[systems]\nlinux-x64 = {{ os = \"linux\", arch = \"x86_64\" }}\n\
              macos-arm64 = {{ os = \"macos\", arch = \"aarch64\" }}\n\
              riscv = {{ os = \"linux\", arch = \"riscv64\" }}\n"
         );
         let dir = copy_with(&kit, &systems);
+        std::fs::write(dir.as_path().join(".prototools"), "moon = \"1.41.0\"\n").unwrap();
         let (code, said) = init_actions(&f, dir.as_path(), false);
         assert_eq!(code, 0, "{said}");
         let policy = std::fs::read_to_string(dir.as_path().join(POLICY_PATH)).unwrap();
@@ -11893,12 +12073,13 @@ fn init_actions_writes_both_workflows_and_the_pool() {
         assert_eq!(policy.matches("[systems]").count(), 1, "{policy}");
         assert!(
             policy.contains(
-                "[signers.forge]\ngithub = { workflow = \".github/workflows/sluice.yml\", ref = \
+                "[signers.github]\ngithub = { workflow = \".github/workflows/sluice.yml\", ref = \
                  \"refs/heads/main\" }\n"
             ),
             "{policy}"
         );
         let p = sluice_core::policy::Policy::parse(&policy).expect("the policy parses");
+        assert_eq!(p.pools[0].name, "github");
         assert_eq!(
             p.pools[0].runners,
             std::collections::BTreeMap::from([
@@ -11906,60 +12087,103 @@ fn init_actions_writes_both_workflows_and_the_pool() {
                 ("macos-arm64".to_string(), "macos-15".to_string()),
             ])
         );
+        assert_eq!(p.pools[0].setup, [sluice_core::policy::Setup::Proto]);
+        assert!(
+            said.contains("[pools.github] names setup = \"proto\""),
+            "{said}"
+        );
         assert!(
             said.contains("GitHub hosts no runner for riscv (linux riscv64)"),
             "{said}"
         );
         assert!(!said.contains("[systems], naming"), "{said}");
-    });
-}
 
-/// Both workflows that `sluice init actions` writes download the release
-/// of the version that the writing sluice's package names, and say that
-/// sluice wrote them
-/// (`a-tool-reads-its-version-from-the-package-that-installed-it`).
-#[test]
-fn init_actions_pins_the_version_its_package_names() {
-    support::in_kit(|kit| {
-        let f = setup();
-        let dir = copy_with(&kit, INIT_POLICY);
-        let (code, said) = as_sluice_of(Some("9.8.7"), || init_actions(&f, dir.as_path(), false));
-        assert_eq!(code, 0, "{said}");
-        for name in ["sluice.yml", "sluice-pr.yml"] {
-            let written =
-                std::fs::read_to_string(dir.as_path().join(".github/workflows").join(name))
-                    .unwrap();
-            for words in [
-                "# Written by `sluice init actions`, sluice 9.8.7:",
-                "SLUICE_VERSION: \"9.8.7\"",
-                "/releases/download/v${SLUICE_VERSION}/",
-            ] {
-                assert!(written.contains(words), "{name}: {words:?} in {written}");
-            }
+        // A policy naming `[signers.github]` and no pool on GitHub, or a
+        // `[pools.github]` of another kind, is refused, and nothing written.
+        for (named, why) in [
+            (
+                "\n[signers.github]\ngithub = { workflow = \".github/workflows/sluice.yml\", \
+                 ref = \"refs/heads/main\" }\n",
+                "names [signers.github] and no pool on GitHub",
+            ),
+            (
+                "\n[pools.github]\ncodebuild = { project = \"sluice-run\" }\nsigner = \"aws\"\n",
+                "names [pools.github], which is no pool on GitHub",
+            ),
+        ] {
+            let policy = format!("{INIT_POLICY}{named}");
+            let dir = copy_with(&kit, &policy);
+            let said = sluice_err(
+                &f,
+                &[
+                    "init",
+                    "actions",
+                    "--worktree",
+                    dir.as_path().to_str().unwrap(),
+                ],
+            );
+            assert!(said.contains(why), "{why}: {said}");
+            assert!(!dir.as_path().join(".github").exists(), "{said}");
+            assert_eq!(
+                std::fs::read_to_string(dir.as_path().join(POLICY_PATH)).unwrap(),
+                policy
+            );
         }
     });
 }
 
-/// `sluice init actions` from a sluice whose package names no version
-/// writes no workflow and no policy line, exits 2, and says it needs a
-/// sluice installed from a release, naming its revision.
+/// Where the repository's root holds no `.prototools`, the pool `sluice
+/// init actions` appends names no setup, so its checks run in the job's
+/// own environment (`a-pool-names-the-setup-of-its-machines`).
 #[test]
-fn init_actions_refuses_a_sluice_of_no_version() {
+fn init_actions_names_no_setup_where_nothing_is_pinned() {
     support::in_kit(|kit| {
         let f = setup();
         let dir = copy_with(&kit, INIT_POLICY);
+        assert!(!dir.as_path().join(".prototools").exists());
+        let (code, said) = init_actions(&f, dir.as_path(), false);
+        assert_eq!(code, 0, "{said}");
+        let policy = std::fs::read_to_string(dir.as_path().join(POLICY_PATH)).unwrap();
+        assert!(!policy.contains("setup"), "{policy}");
+        let p = sluice_core::policy::Policy::parse(&policy).expect("the policy parses");
+        assert_eq!(p.pools[0].name, "github");
+        assert!(p.pools[0].setup.is_empty(), "{policy}");
+        assert!(!said.contains("setup"), "{said}");
+    });
+}
+
+/// `sluice init actions` from a sluice whose package names no version
+/// writes both workflows and the pool, as a sluice of a version writes
+/// them, since they name sluice's action and no release of sluice's
+/// (`sluice-runs-in-a-workflow-by-its-own-action`).
+#[test]
+fn init_actions_writes_from_a_sluice_of_no_version() {
+    support::in_kit(|kit| {
+        use sluice::profiles::github::workflows;
+        let f = setup();
+        let dir = copy_with(&kit, INIT_POLICY);
         let (code, said) = as_sluice_of(None, || init_actions(&f, dir.as_path(), false));
-        assert_eq!(code, 2, "{said}");
-        assert!(said.contains(&needs_a_release("init actions")), "{said}");
-        assert!(
-            !dir.as_path().join(".github").exists(),
-            "a workflow written"
-        );
-        assert_eq!(
-            std::fs::read_to_string(dir.as_path().join(POLICY_PATH)).unwrap(),
-            INIT_POLICY,
-            "the policy changed"
-        );
+        assert_eq!(code, 0, "{said}");
+        assert!(!said.contains("needs a sluice installed"), "{said}");
+        let runners = std::collections::BTreeMap::from([(
+            "linux-x64".to_string(),
+            "ubuntu-24.04".to_string(),
+        )]);
+        for (name, wants) in [
+            ("sluice.yml", workflows::sluice()),
+            ("sluice-pr.yml", workflows::sluice_pr(&runners)),
+        ] {
+            let written =
+                std::fs::read_to_string(dir.as_path().join(".github/workflows").join(name))
+                    .unwrap();
+            assert_eq!(written, wants, "{name}");
+            assert!(
+                written.contains("uses: boomdrivedev/sluice-action@v1"),
+                "{written}"
+            );
+        }
+        let policy = std::fs::read_to_string(dir.as_path().join(POLICY_PATH)).unwrap();
+        assert!(policy.contains("\n[pools.github]\n"), "{policy}");
     });
 }
 
@@ -11972,12 +12196,7 @@ fn init_actions_leaves_a_differing_workflow_unless_forced() {
         let dir = copy_with(&kit, INIT_POLICY);
         let at = dir.as_path().join(".github/workflows");
         std::fs::create_dir_all(&at).unwrap();
-        let runners = std::collections::BTreeMap::from([(
-            "linux-x64".to_string(),
-            "ubuntu-24.04".to_string(),
-        )]);
-        let edited =
-            workflows::sluice(&fakes(), &runners).replace("name: sluice\n", "name: ours\n");
+        let edited = workflows::sluice().replace("name: sluice\n", "name: ours\n");
         std::fs::write(at.join("sluice.yml"), &edited).unwrap();
         let line = edited.lines().position(|l| l == "name: ours").unwrap() + 1;
         let (code, said) = init_actions(&f, dir.as_path(), false);
@@ -11996,19 +12215,17 @@ fn init_actions_leaves_a_differing_workflow_unless_forced() {
         assert_eq!(code, 0, "{said}");
         assert_eq!(
             std::fs::read_to_string(at.join("sluice.yml")).unwrap(),
-            workflows::sluice(&fakes(), &runners)
+            workflows::sluice()
         );
     });
 }
 
-/// `sluice.yml` as this sluice writes it for `linux-x64` on
-/// `ubuntu-24.04`, with `lines` between its run job's `# sluice:` lines.
+/// `sluice.yml` as this sluice writes it, with `lines` between its
+/// `checks` job's `# sluice:` lines.
 fn with_own_steps(lines: &str) -> String {
     use sluice::profiles::github::workflows;
-    let runners =
-        std::collections::BTreeMap::from([("linux-x64".to_string(), "ubuntu-24.04".to_string())]);
     let open = format!("      {}\n", workflows::ROOM_OPEN);
-    workflows::sluice(&fakes(), &runners).replacen(&open, &format!("{open}{lines}"), 1)
+    workflows::sluice().replacen(&open, &format!("{open}{lines}"), 1)
 }
 
 /// Two steps of the repository's, after the checks, in their checkout.
@@ -12019,18 +12236,29 @@ const OWN_STEPS: &str = "      - name: Push what the checks built\n\
     \x20         STORE: ${{ secrets.STORE_KEY }}\n\
     \x20     - run: echo pushed\n";
 
-/// A workflow as sluice writes it but for steps between its run job's
-/// `# sluice:` lines is said so and left; one an earlier release wrote,
-/// `--force` writes as this release writes it with those steps carried
-/// into its run job's room.
+/// `sluice.yml` and `sluice-pr.yml` as an earlier sluice wrote them, for
+/// `linux-x64` on `ubuntu-24.04`: each with a run job named `run` that
+/// installs Nix and sluice, and `sluice.yml` with `sign` and `sign-head`.
+const EARLIER_SLUICE: &str = include_str!("profiles/github/earlier-sluice.yml");
+const EARLIER_SLUICE_PR: &str = include_str!("profiles/github/earlier-sluice-pr.yml");
+
+/// A workflow as sluice writes it but for steps between its `checks` job's
+/// `# sluice:` lines is said so and left. The workflows an earlier sluice
+/// wrote, each with a run job named `run` holding the same steps,
+/// `sluice.yml`'s with `packages: write`, are left unless forced; forced,
+/// each is written as this sluice writes it, with those steps carried into
+/// its `checks` job's room and `sluice.yml`'s `checks` job keeping
+/// `packages: write`.
 #[test]
 fn init_actions_keeps_the_repositorys_own_steps() {
     support::in_kit(|kit| {
+        use sluice::profiles::github::workflows;
         let f = setup();
         let dir = copy_with(&kit, INIT_POLICY);
         let (code, said) = init_actions(&f, dir.as_path(), false);
         assert_eq!(code, 0, "{said}");
         let at = dir.as_path().join(".github/workflows/sluice.yml");
+        let pr_at = dir.as_path().join(".github/workflows/sluice-pr.yml");
         let ours = with_own_steps(OWN_STEPS);
         std::fs::write(&at, &ours).unwrap();
         let (code, said) = init_actions(&f, dir.as_path(), false);
@@ -12041,31 +12269,72 @@ fn init_actions_keeps_the_repositorys_own_steps() {
         );
         assert_eq!(std::fs::read_to_string(&at).unwrap(), ours, "left");
 
-        // An earlier release's workflow, with the same steps: left unless
-        // forced, and forced, this release's with the steps carried.
-        let earlier = ours.replace(&format!("sluice {}", fakes()), "sluice 0.0.1-earlier");
-        assert_ne!(earlier, ours);
+        let open = format!("      {}\n", workflows::ROOM_OPEN);
+        let with_steps = |w: &str| {
+            assert_eq!(w.matches(&open).count(), 1, "{w}");
+            w.replacen(&open, &format!("{open}{OWN_STEPS}"), 1)
+        };
+        let run = "  run:\n    if: github.event_name == 'workflow_dispatch'\n    \
+                   runs-on: ${{ inputs.runner }}\n    permissions:\n      contents: read\n";
+        assert_eq!(EARLIER_SLUICE.matches(run).count(), 1, "{EARLIER_SLUICE}");
+        let earlier =
+            with_steps(EARLIER_SLUICE).replacen(run, &format!("{run}      packages: write\n"), 1);
+        let earlier_pr = with_steps(EARLIER_SLUICE_PR);
+        for w in [&earlier, &earlier_pr] {
+            assert!(w.contains("\n  run:\n"), "{w}");
+            assert!(w.contains("cachix/install-nix-action@"), "{w}");
+            assert!(w.contains("- name: Install sluice\n"), "{w}");
+        }
         std::fs::write(&at, &earlier).unwrap();
+        std::fs::write(&pr_at, &earlier_pr).unwrap();
         let (code, said) = init_actions(&f, dir.as_path(), false);
         assert_eq!(code, FAILED, "{said}");
-        assert!(
-            said.contains("sluice.yml: left as it is; line 1 holds"),
-            "{said}"
-        );
+        for name in ["sluice.yml", "sluice-pr.yml"] {
+            assert!(
+                said.contains(&format!("{name}: left as it is; line 1 holds")),
+                "{said}"
+            );
+        }
+        assert_eq!(std::fs::read_to_string(&at).unwrap(), earlier, "left");
+        assert_eq!(std::fs::read_to_string(&pr_at).unwrap(), earlier_pr, "left");
+
         let (code, said) = init_actions(&f, dir.as_path(), true);
         assert_eq!(code, 0, "{said}");
         assert!(
-            said.contains("sluice.yml: written, with the repository's own steps"),
+            said.contains(
+                "sluice.yml: written, with the repository's own steps and the run job's \
+                 packages: write"
+            ),
             "{said}"
         );
-        assert_eq!(std::fs::read_to_string(&at).unwrap(), ours);
+        assert!(
+            said.contains("sluice-pr.yml: written, with the repository's own steps\n"),
+            "{said}"
+        );
+        assert!(!said.contains("are not carried"), "{said}");
+        let checks = "  checks:\n    if: github.event_name == 'workflow_dispatch'\n    \
+                      runs-on: ${{ inputs.runner }}\n    permissions:\n      contents: read\n";
+        assert_eq!(ours.matches(checks).count(), 1, "{ours}");
+        assert_eq!(
+            std::fs::read_to_string(&at).unwrap(),
+            ours.replacen(checks, &format!("{checks}      packages: write\n"), 1)
+        );
+        let runners = std::collections::BTreeMap::from([(
+            "linux-x64".to_string(),
+            "ubuntu-24.04".to_string(),
+        )]);
+        assert_eq!(
+            std::fs::read_to_string(&pr_at).unwrap(),
+            with_steps(&workflows::sluice_pr(&runners))
+        );
     });
 }
 
 /// satisfies: `a-launched-run-runs-in-one-job-and-is-signed-in-another`: a
-/// line between the run job's `# sluice:` lines that gives the run job an
-/// environment, a key of the run job, leaves the workflow as it is, named,
-/// exit 1, `--force` or not.
+/// line between the `checks` job's `# sluice:` lines that gives the job an
+/// environment, a key of the job, leaves the workflow as it is, named,
+/// exit 1, `--force` or not, and so does that line in the run job an
+/// earlier sluice named `run`.
 #[test]
 fn init_actions_refuses_own_steps_that_leave_the_run_job() {
     support::in_kit(|kit| {
@@ -12092,13 +12361,26 @@ fn init_actions_refuses_own_steps_that_leave_the_run_job() {
             );
             assert_eq!(std::fs::read_to_string(&at).unwrap(), leaving, "left");
         }
-        // An earlier release's, forced: left all the same.
-        let earlier = leaving.replace(&format!("sluice {}", fakes()), "sluice 0.0.1-earlier");
+        // An earlier sluice's, its run job named `run`, forced: left all
+        // the same, naming its own line.
+        let open = format!("      {}\n", sluice::profiles::github::workflows::ROOM_OPEN);
+        let earlier = EARLIER_SLUICE.replacen(
+            &open,
+            &format!("{open}{OWN_STEPS}    environment: sluice\n"),
+            1,
+        );
+        let line = earlier
+            .lines()
+            .position(|l| l == "    environment: sluice")
+            .unwrap()
+            + 1;
         std::fs::write(&at, &earlier).unwrap();
         let (code, said) = init_actions(&f, dir.as_path(), true);
         assert_eq!(code, FAILED, "{said}");
         assert!(
-            said.contains(&format!("line {line}, \"environment: sluice\" leaves")),
+            said.contains(&format!(
+                "sluice.yml: left as it is; line {line}, \"environment: sluice\" leaves"
+            )),
             "{said}"
         );
         assert_eq!(std::fs::read_to_string(&at).unwrap(), earlier, "left");
@@ -12106,10 +12388,10 @@ fn init_actions_refuses_own_steps_that_leave_the_run_job() {
 }
 
 /// satisfies: `a-launched-run-runs-in-one-job-and-is-signed-in-another`:
-/// `packages: write` after `contents: read` in the run job, its token
+/// `packages: write` after `contents: read` in the `checks` job, its token
 /// writing the repository's packages, reads as sluice writes it and
-/// `--force` keeps it; in the sign job, or `id-token: write` in its place,
-/// the workflow differs.
+/// `--force` keeps it, over an earlier sluice's run job too; in the sign
+/// job, or `id-token: write` in its place, the workflow differs.
 #[test]
 fn init_actions_takes_the_run_jobs_packages_write_alone() {
     support::in_kit(|kit| {
@@ -12119,9 +12401,10 @@ fn init_actions_takes_the_run_jobs_packages_write_alone() {
         assert_eq!(code, 0, "{said}");
         let at = dir.as_path().join(".github/workflows/sluice.yml");
         let written = std::fs::read_to_string(&at).unwrap();
-        let run = "  run:\n    if: github.event_name == 'workflow_dispatch'\n    runs-on: ${{ inputs.runner }}\n    permissions:\n      contents: read\n";
-        assert_eq!(written.matches(run).count(), 1, "{written}");
-        let packages = written.replacen(run, &format!("{run}      packages: write\n"), 1);
+        let checks = "  checks:\n    if: github.event_name == 'workflow_dispatch'\n    \
+                      runs-on: ${{ inputs.runner }}\n    permissions:\n      contents: read\n";
+        assert_eq!(written.matches(checks).count(), 1, "{written}");
+        let packages = written.replacen(checks, &format!("{checks}      packages: write\n"), 1);
         std::fs::write(&at, &packages).unwrap();
         let (code, said) = init_actions(&f, dir.as_path(), false);
         assert_eq!(code, 0, "{said}");
@@ -12129,22 +12412,29 @@ fn init_actions_takes_the_run_jobs_packages_write_alone() {
             said.contains("sluice.yml: as sluice writes it, with the run job's packages: write"),
             "{said}"
         );
-        // Forced over an earlier release's, the line is kept.
-        let earlier = packages.replace(&format!("sluice {}", fakes()), "sluice 0.0.1-earlier");
+        // Forced, the line is kept, and over an earlier sluice's run job,
+        // carried into `checks`.
+        let (code, said) = init_actions(&f, dir.as_path(), true);
+        assert_eq!(code, 0, "{said}");
+        assert_eq!(std::fs::read_to_string(&at).unwrap(), packages);
+        let run = "  run:\n    if: github.event_name == 'workflow_dispatch'\n    \
+                   runs-on: ${{ inputs.runner }}\n    permissions:\n      contents: read\n";
+        let earlier = EARLIER_SLUICE.replacen(run, &format!("{run}      packages: write\n"), 1);
+        assert_ne!(earlier, EARLIER_SLUICE);
         std::fs::write(&at, &earlier).unwrap();
         let (code, said) = init_actions(&f, dir.as_path(), true);
         assert_eq!(code, 0, "{said}");
         assert_eq!(std::fs::read_to_string(&at).unwrap(), packages);
 
         // `id-token: write` there instead differs.
-        let identity = written.replacen(run, &format!("{run}      id-token: write\n"), 1);
+        let identity = written.replacen(checks, &format!("{checks}      id-token: write\n"), 1);
         std::fs::write(&at, &identity).unwrap();
         let (code, said) = init_actions(&f, dir.as_path(), false);
         assert_eq!(code, FAILED, "{said}");
         assert!(said.contains("holds \"id-token: write\""), "{said}");
         // In the sign job, `packages: write` differs too.
-        let sign = "    environment: sluice\n    permissions:\n      contents: read\n";
-        assert_eq!(written.matches(sign).count(), 2, "the sign jobs");
+        let sign = "    runs-on: ubuntu-latest\n    permissions:\n      contents: read\n";
+        assert_eq!(written.matches(sign).count(), 1, "the sign job");
         let signs = written.replacen(sign, &format!("{sign}      packages: write\n"), 1);
         std::fs::write(&at, &signs).unwrap();
         let (code, said) = init_actions(&f, dir.as_path(), false);
@@ -12792,31 +13082,49 @@ fn pool_check_names_own_commands_that_leave_the_buildspec() {
     assert_eq!(said.matches("failed").count(), 1, "{said}");
 }
 
-/// A pool the policy names is kept.
+/// A pool on GitHub the policy names, under any name, is kept, and the
+/// policy left as it is. Where the pool names no setup and the repository's
+/// root holds `.prototools`, `sluice init actions` says that its checks run
+/// in the job's own environment until it names `setup = "proto"`; where it
+/// names one, or nothing is pinned, it says nothing of a setup
+/// (`a-pool-names-the-setup-of-its-machines`).
 #[test]
 fn init_actions_keeps_a_pool_the_policy_names() {
     support::in_kit(|kit| {
         let f = setup();
-        let policy = format!(
+        let named = format!(
             "{INIT_POLICY}\n[systems]\nmacos-arm64 = {{ os = \"macos\", arch = \"aarch64\" }}\n\
              \n[signers.ci]\ngithub = {{ workflow = \".github/workflows/sluice.yml\", ref = \"refs/heads/main\" }}\n\
              \n[pools.ci]\ngithub = {{ workflow = \".github/workflows/sluice.yml\" }}\nsigner = \"ci\"\n\
              runners = {{ macos-arm64 = \"macos-15-large\" }}\n"
         );
-        let dir = copy_with(&kit, &policy);
-        let (code, said) = init_actions(&f, dir.as_path(), false);
-        assert_eq!(code, 0, "{said}");
-        assert_eq!(
-            std::fs::read_to_string(dir.as_path().join(POLICY_PATH)).unwrap(),
-            policy,
-            "the policy as it was"
-        );
-        let pr =
-            std::fs::read_to_string(dir.as_path().join(".github/workflows/sluice-pr.yml")).unwrap();
-        assert!(
-            pr.contains("include: [{system: macos-arm64, runner: macos-15-large}]"),
-            "{pr}"
-        );
+        let notice = "[pools.ci] names no setup, so its checks run in the job's own environment \
+                      until it names setup = \"proto\"";
+        for (policy, pinned, said_so) in [
+            (named.clone(), false, false),
+            (named.clone(), true, true),
+            (format!("{named}setup = \"proto\"\n"), true, false),
+        ] {
+            let dir = copy_with(&kit, &policy);
+            if pinned {
+                std::fs::write(dir.as_path().join(".prototools"), "moon = \"1.41.0\"\n").unwrap();
+            }
+            let (code, said) = init_actions(&f, dir.as_path(), false);
+            assert_eq!(code, 0, "{said}");
+            assert_eq!(
+                std::fs::read_to_string(dir.as_path().join(POLICY_PATH)).unwrap(),
+                policy,
+                "the policy as it was"
+            );
+            assert!(said.contains("names its pool on GitHub already"), "{said}");
+            assert_eq!(said.contains(notice), said_so, "{policy}\n{said}");
+            let pr = std::fs::read_to_string(dir.as_path().join(".github/workflows/sluice-pr.yml"))
+                .unwrap();
+            assert!(
+                pr.contains("include: [{system: macos-arm64, runner: macos-15-large}]"),
+                "{pr}"
+            );
+        }
     });
 }
 

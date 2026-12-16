@@ -548,3 +548,32 @@ fn exec_refuses_the_checks_of_a_host_whose_signer_names_another_system() {
     assert!(f.world.requests().is_empty(), "nothing runs");
     assert_eq!(f.world.results_log(), "", "nothing is recorded");
 }
+
+/// `a-pool-names-the-setup-of-its-machines`: a host's run keeps `[tests]
+/// toolchain` where the branch's pool on GitHub names a setup, which only
+/// that pool's runs enter.
+#[test]
+fn a_hosts_run_keeps_the_toolchain_where_its_pool_names_a_setup() {
+    let policy = "[tests]\nrunner = \"fake\"\ntoolchain = [\"devenv\", \"print-dev-env\"]\n\n\
+                  [branches.main]\nrequired = [\"#gate\"]\ntrust = [\"box\", \"github\"]\n\
+                  remote = \"origin\"\n\n[signers.box]\nssh = \"box ssh-ed25519 AAAA\"\n\
+                  systems = [\"linux-x64\"]\n\n[signers.github]\n\
+                  github = { workflow = \".github/workflows/sluice.yml\", ref = \"refs/heads/main\" }\n\n\
+                  [pools.github]\ngithub = { workflow = \".github/workflows/sluice.yml\" }\n\
+                  signer = \"github\"\nrunners = { macos-arm64 = \"macos-15\" }\nsetup = \"proto\"\n\n\
+                  [systems]\nlinux-x64 = { os = \"linux\", arch = \"x86_64\" }\n\
+                  macos-arm64 = { os = \"macos\", arch = \"aarch64\" }\n";
+    let (f, host) = signed_on_origin(policy, "box", ("linux", "x86_64"));
+    let (code, out) = exec_on(&f, &host, &rounds(), "main", &[]);
+    assert_eq!(code, LANDED, "{out}");
+    let requests = f.world.requests();
+    let run = requests.last().expect("the checks ran");
+    assert_eq!(
+        run.tests.get("toolchain"),
+        Some(&sluice_seams::Setting::List(vec![
+            "devenv".into(),
+            "print-dev-env".into()
+        ])),
+        "the host's run is equipped with [tests] toolchain"
+    );
+}

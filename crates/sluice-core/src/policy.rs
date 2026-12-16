@@ -185,6 +185,115 @@ pub struct Pool {
     pub kind: (String, Setting),
     pub signer: String,
     pub runners: BTreeMap<String, String>,
+    /// `setup`: the setups of a pool on GitHub's machines in the order of
+    /// their install, none where it names none
+    /// (`a-pool-names-the-setup-of-its-machines@51b44af9a58d`).
+    pub setup: Vec<Setup>,
+}
+
+impl Pool {
+    /// The command a run on this pool's machine enters its setup by, in
+    /// place of `[tests] toolchain`: the last of its setups that has one,
+    /// or none, where the run keeps the job's own environment.
+    pub fn entering(&self) -> Option<Vec<String>> {
+        self.setup
+            .iter()
+            .rev()
+            .find_map(|s| s.entering())
+            .map(|c| c.iter().map(|w| (*w).to_owned()).collect())
+    }
+}
+
+/// A setup sluice knows: a named way to get the repository's tools onto a
+/// pool's fresh machine, which sluice's action installs before the checks
+/// (`a-pool-names-the-setup-of-its-machines@51b44af9a58d`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Setup {
+    /// proto's release; a run enters it by no command, keeping `PATH` and
+    /// `PROTO_HOME`, and the moon runner's install puts `.prototools`'
+    /// pins in place.
+    Proto,
+    /// Nix; a run enters it by no command.
+    Nix,
+    /// Nix and devenv; a run enters it by `devenv print-dev-env`.
+    Devenv,
+}
+
+impl Setup {
+    /// Every setup sluice knows.
+    pub const KNOWN: [Setup; 3] = [Setup::Proto, Setup::Nix, Setup::Devenv];
+
+    /// Its name in the policy.
+    pub fn name(self) -> &'static str {
+        match self {
+            Setup::Proto => "proto",
+            Setup::Nix => "nix",
+            Setup::Devenv => "devenv",
+        }
+    }
+
+    /// The setup the policy names `name`, if sluice knows one.
+    pub fn named(name: &str) -> Option<Setup> {
+        Setup::KNOWN.into_iter().find(|s| s.name() == name)
+    }
+
+    /// The command that prints the setup's variables, as `[tests]
+    /// toolchain` does, or none where a run enters it by no command.
+    pub fn entering(self) -> Option<&'static [&'static str]> {
+        match self {
+            Setup::Devenv => Some(&["devenv", "print-dev-env"]),
+            Setup::Proto | Setup::Nix => None,
+        }
+    }
+}
+
+/// `proto, nix and devenv`.
+fn known_setups() -> String {
+    let names: Vec<&str> = Setup::KNOWN.iter().map(|s| s.name()).collect();
+    match names.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
+        _ => names.join(""),
+    }
+}
+
+/// `[pools.<name>] setup`: one setup's name, or a list of names in the
+/// order of their install, each a setup sluice knows and named once.
+fn setups(value: toml::Value, at: &str) -> Result<Vec<Setup>> {
+    let at = format!("{at} setup");
+    let names = match value {
+        toml::Value::String(s) => vec![s],
+        toml::Value::Array(items) => items
+            .into_iter()
+            .map(|v| match v {
+                toml::Value::String(s) => Ok(s),
+                v => bail!(
+                    "{at} must name setups by their names, of {}, not {v}",
+                    known_setups()
+                ),
+            })
+            .collect::<Result<_>>()?,
+        other => bail!(
+            "{at} must be a setup's name or a list of them, of {}, not {other}",
+            known_setups()
+        ),
+    };
+    let mut setup = Vec::new();
+    for name in names {
+        let Some(s) = Setup::named(&name) else {
+            bail!(
+                "{at} names {name}, which sluice does not know; the setups sluice knows are {}",
+                known_setups()
+            );
+        };
+        if setup.contains(&s) {
+            bail!(
+                "{at} names {name} twice; it names each setup once, of {}",
+                known_setups()
+            );
+        }
+        setup.push(s);
+    }
+    Ok(setup)
 }
 
 /// `[preview]`: what brings a preview of the revision up, and the
@@ -661,7 +770,18 @@ impl Policy {
                     "{at} names no runners: a table of each system it runs and the runner for it"
                 ),
             };
+            let setup = table.remove("setup");
             let kind = one(table, &at, "kind")?;
+            let setup = match setup {
+                None => Vec::new(),
+                Some(_) if kind.0 != "github" => bail!(
+                    "{at} setup: only a pool on GitHub names a setup, of {}; a {} pool's runs \
+                     keep [tests] toolchain",
+                    known_setups(),
+                    kind.0
+                ),
+                Some(v) => setups(v, &at)?,
+            };
             let Some(s) = signers.get(&signer) else {
                 bail!("{at} signs as {signer:?}, which [signers] does not name");
             };
@@ -693,6 +813,7 @@ impl Policy {
                     kind,
                     signer,
                     runners,
+                    setup,
                 },
             ));
         }
@@ -2882,6 +3003,93 @@ checks = ["codeql"]
         assert!(e.contains("[pools.forge] is a gitlab pool"), "{e}");
         let e = refused(&PEERS.replace("signer = \"forge\"", "signer = \"nobody\""));
         assert!(e.contains("nobody"), "{e}");
+    }
+
+    /// `PEERS` with its pool named `github` and `setup` set to `setup`,
+    /// or no `setup` key for `None`.
+    fn with_setup(setup: Option<&str>) -> String {
+        let line = setup.map(|s| format!("setup = {s}\n")).unwrap_or_default();
+        PEERS.replace("[pools.forge]", "[pools.github]").replace(
+            "signer = \"forge\"\n",
+            &format!("signer = \"forge\"\n{line}"),
+        )
+    }
+
+    #[test]
+    fn a_pool_on_github_names_its_setup() {
+        for (setup, names, entering) in [
+            (Some("\"proto\""), &["proto"][..], None),
+            (None, &[][..], None),
+            (Some("[]"), &[][..], None),
+            (Some("[\"nix\", \"proto\"]"), &["nix", "proto"][..], None),
+            (
+                Some("\"devenv\""),
+                &["devenv"][..],
+                Some(vec!["devenv", "print-dev-env"]),
+            ),
+            (
+                Some("[\"devenv\", \"proto\"]"),
+                &["devenv", "proto"][..],
+                Some(vec!["devenv", "print-dev-env"]),
+            ),
+        ] {
+            let p = Policy::parse(&with_setup(setup)).unwrap();
+            let pool = &p.pools[0];
+            assert_eq!(pool.name, "github");
+            let read: Vec<&str> = pool.setup.iter().map(|s| s.name()).collect();
+            assert_eq!(read, names, "{setup:?}");
+            assert_eq!(
+                pool.entering(),
+                entering.map(|c| c.into_iter().map(String::from).collect()),
+                "{setup:?}"
+            );
+        }
+        assert_eq!(
+            Setup::Devenv.entering(),
+            Some(&["devenv", "print-dev-env"][..])
+        );
+        assert_eq!(Setup::Proto.entering(), None);
+        assert_eq!(Setup::Nix.entering(), None);
+    }
+
+    #[test]
+    fn a_setup_sluice_does_not_know_is_refused() {
+        let known = "proto, nix and devenv";
+        // A name sluice does not know.
+        let e = refused(&with_setup(Some("[\"proto\", \"bun\"]")));
+        assert!(
+            e.contains("[pools.github] setup") && e.contains("bun") && e.contains(known),
+            "{e}"
+        );
+        // A name given twice.
+        let e = refused(&with_setup(Some("[\"proto\", \"nix\", \"proto\"]")));
+        assert!(
+            e.contains("[pools.github] setup") && e.contains("proto twice") && e.contains(known),
+            "{e}"
+        );
+        // Another form.
+        for other in ["3", "{ proto = true }", "[\"proto\", 3]"] {
+            let e = refused(&with_setup(Some(other)));
+            assert!(
+                e.contains("[pools.github] setup") && e.contains(known),
+                "{other}: {e}"
+            );
+        }
+        // A setup on a CodeBuild pool.
+        let e = refused(&format!(
+            "{}{}",
+            with_kms(&kms(KEY_ARN, P256)),
+            CODEBUILD.replace(
+                "signer = \"codebuild\"\n",
+                "signer = \"codebuild\"\nsetup = \"proto\"\n"
+            )
+        ));
+        assert!(
+            e.contains("[pools.codebuild] setup")
+                && e.contains("only a pool on GitHub names a setup")
+                && e.contains(known),
+            "{e}"
+        );
     }
 
     #[test]
