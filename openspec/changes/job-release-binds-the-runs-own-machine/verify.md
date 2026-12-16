@@ -33,6 +33,9 @@ passed, `job_release_releases_the_kept_checkout` and
 - `openspec validate job-release-binds-the-runs-own-machine --strict`:
   the change is valid.
 - Every task in `tasks.md` is done.
+- In a scratch copy of `openspec`,
+  `openspec archive job-release-binds-the-runs-own-machine --yes` then
+  `openspec validate actions-pool --type spec --strict` pass.
 
 ## The specs against the work
 

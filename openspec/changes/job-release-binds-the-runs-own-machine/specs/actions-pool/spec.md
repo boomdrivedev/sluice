@@ -3,12 +3,10 @@
 ### Requirement: A run on its own machine runs its checks under the open executor
 
 `sluice job run --own-machine` SHALL hold a policy's `sandbox` by the
-machine, made for the one run, and run the run's checks under the open
-executor, each result under its grant, `open:1`.
-`sluice job release --own-machine` SHALL release the checkout that run
-kept on the same machine, its release command under the open executor.
-Without `--own-machine`, each SHALL hold the run and its release to the
-executor the policy names, as any host does.
+machine, made for the one run, and run its checks under the open
+executor, each result under `open:1`; `sluice job release --own-machine`
+SHALL run the checkout's release command so. Without the flag, each
+SHALL keep the executor the policy names, as any host does.
 (`a-pools-runner-holds-the-sandbox-as-the-runs-own-machine@0ca915b0a864`,
 `a-release-command-runs-under-its-checks-executor-and-may-run-again@609ca25759ff`)
 
