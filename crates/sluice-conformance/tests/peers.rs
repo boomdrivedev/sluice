@@ -1247,6 +1247,51 @@ fn a_run_goes_to_the_pool_at_once_with_no_host_or_no_start() {
     assert_eq!(pooled_on(&h, "linux-x64"), 2, "at once, whatever its start");
 }
 
+/// satisfies: `a-pool-gets-a-run-only-when-no-live-host-has-room@1ae7e9f4251b`,
+/// `a-taker-measures-the-lease-by-its-own-observation@03b43dc96d51`,
+/// run-claims' "A new lead": host `b` takes the branch from the lead while
+/// a run waits for the pool's usual start of 90 seconds, its box full, and
+/// measures the wait from its own first round that saw the run open: it
+/// gives the run to the pool no sooner than 90 seconds after it, though
+/// the run has been open for longer.
+#[test]
+fn a_new_lead_measures_the_pools_wait_afresh() {
+    let h = with_pool_starting_in_90();
+    signer(&h, "box", "box").step(BRANCH).unwrap();
+    box_holding(&h, 12);
+    h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+    h.submit("unit/a");
+    keeper(&h).step(BRANCH).unwrap();
+    assert_eq!(pooled_on(&h, "linux-x64"), 1, "the lead waits");
+    // The lead stops; b, with no room of its own, waits out its lease by
+    // its own observation and takes the branch.
+    let b = || {
+        let b = as_signer(&h, "b", Some("box"));
+        h.w().no_room();
+        b
+    };
+    b().step(BRANCH).unwrap();
+    for _ in 0..2 {
+        h.w().advance(chrono::Duration::seconds(160));
+        box_holding(&h, 12);
+        b().step(BRANCH).unwrap();
+    }
+    assert_eq!(h.doc().lead.as_deref(), Some("b"), "b took the branch");
+    assert_eq!(pooled_on(&h, "linux-x64"), 1, "b's first sight of the run");
+    h.w().advance(chrono::Duration::seconds(60));
+    box_holding(&h, 12);
+    b().step(BRANCH).unwrap();
+    assert_eq!(
+        pooled_on(&h, "linux-x64"),
+        1,
+        "60 seconds after b's first sight"
+    );
+    h.w().advance(chrono::Duration::seconds(31));
+    box_holding(&h, 12);
+    b().step(BRANCH).unwrap();
+    assert_eq!(pooled_on(&h, "linux-x64"), 2, "past 90 seconds of b's own");
+}
+
 fn signer<'a>(h: &'a Harness, name: &str, signer: &str) -> Sluice<'a> {
     h.w().be_host(name);
     h.w().signs_as(signer);
