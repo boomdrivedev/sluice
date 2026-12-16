@@ -1,4 +1,5 @@
-//! `sluice job`, a pool's job as `sluice.yml` runs it: `run`, in the run
+//! `sluice job`, a pool's job as `sluice.yml` runs it: `setup` names the
+//! setup the pool's machines install before the checks; `run`, in the run
 //! job, starts the run its claim holds, or a pull request's head, and hands
 //! what it reported and what proves its keys to the sign job in a
 //! directory, recording nothing, writing no state and holding no key, and
@@ -148,6 +149,22 @@ pub fn run(
             }
             ended
         }
+        JobCommand::Setup {
+            branch,
+            claim,
+            json,
+        } => {
+            let unwritten = Unwritten::over(seams.state);
+            let s = Sluice::new(
+                Seams {
+                    state: &unwritten,
+                    ..seams
+                },
+                clock,
+            )
+            .as_peer(host.peer());
+            setup(&s, &branch, claim.as_deref(), json, out)
+        }
         JobCommand::Release {
             checkout: kept,
             out: dir,
@@ -261,6 +278,85 @@ fn pool_signer(s: &Sluice<'_>, branch: &str, at: &Rev, pool: Option<&str>) -> Re
     }
 }
 
+/// The pool a claim names: `<pool>` of `pool/<pool>/<n>`.
+fn pool_of_claim(claim: &str) -> Result<&str> {
+    claim
+        .strip_prefix("pool/")
+        .and_then(|rest| rest.rsplit_once('/'))
+        .map(|(pool, _)| pool)
+        .ok_or_else(|| anyhow::anyhow!("{claim} is no pool's claim"))
+}
+
+/// `branch`'s pool on GitHub in `policy`: the one named `name`, or with no
+/// name its one pool on GitHub, as a pull request's head finds it; else
+/// why the policy names no such pool.
+fn pool_on_github<'p>(
+    policy: &'p sluice_core::policy::Policy,
+    branch: &str,
+    name: Option<&str>,
+) -> std::result::Result<&'p sluice_core::policy::Pool, String> {
+    let mut on_github = policy
+        .pools
+        .iter()
+        .filter(|p| p.kind.0 == "github" && name.is_none_or(|n| p.name == n));
+    match (on_github.next(), on_github.next()) {
+        (Some(p), None) => Ok(p),
+        (None, _) => Err(match name {
+            Some(n) => format!("{branch}'s policy names no pool {n} on GitHub"),
+            None => format!("{branch}'s policy names no pool on GitHub"),
+        }),
+        (Some(_), Some(_)) => Err(format!(
+            "{branch}'s policy names more than one pool on GitHub; give the run's --claim"
+        )),
+    }
+}
+
+/// `sluice job setup`: the setup the pool of `claim`, or `branch`'s one
+/// pool on GitHub, names, read from `branch`'s policy at its current
+/// revision, so sluice's action installs it before the checks and reads no
+/// policy itself (`a-tools-action-reads-the-policy-from-the-tool`). It
+/// reads no record and no combination. Where the policy names no such
+/// pool, it prints nothing, says why and exits 1.
+fn setup(
+    s: &Sluice<'_>,
+    branch: &str,
+    claim: Option<&str>,
+    json: bool,
+    out: &mut dyn Write,
+) -> Result<i32> {
+    let found = (|| -> Result<std::result::Result<sluice_core::policy::Pool, String>> {
+        let name = match claim.map(pool_of_claim).transpose() {
+            Ok(name) => name,
+            Err(e) => return Ok(Err(format!("{e:#}"))),
+        };
+        let at = base_of(s, branch)?;
+        let Some(policy) = s.policy_at(&at)? else {
+            return Ok(Err(format!("{branch}'s revision {at} has no policy")));
+        };
+        Ok(pool_on_github(&policy, branch, name).cloned())
+    })()?;
+    let pool = match found {
+        Ok(pool) => pool,
+        Err(why) => {
+            crate::telemetry::error(&format!("sluice: {why}"));
+            return Ok(FAILED);
+        }
+    };
+    let names: Vec<&str> = pool.setup.iter().map(|s| s.name()).collect();
+    if json {
+        writeln!(
+            out,
+            "{}",
+            serde_json::json!({ "pool": pool.name, "setup": names })
+        )?;
+    } else {
+        for name in names {
+            writeln!(out, "{name}")?;
+        }
+    }
+    Ok(0)
+}
+
 /// Where a signed record of `run` of `combination` is kept among its
 /// signer's runs: by its combination, its system and its own digest.
 fn record_path(combination: &Rev, system: Option<&str>, bytes: &[u8]) -> String {
@@ -361,11 +457,7 @@ fn record(
                 .base
                 .clone()
                 .ok_or_else(|| anyhow::anyhow!("{branch}'s records hold no revision yet"))?;
-            let pool = claim
-                .strip_prefix("pool/")
-                .and_then(|rest| rest.rsplit_once('/'))
-                .map(|(pool, _)| pool)
-                .ok_or_else(|| anyhow::anyhow!("{claim} is no pool's claim"))?;
+            let pool = pool_of_claim(claim)?;
             let signer = pool_signer(s, branch, &base, Some(pool))?;
             let path = record_path(&c.revision, r.system.as_deref(), &bytes);
             s.seams().state.add_signed(branch, &signer, &path, &bytes)?;

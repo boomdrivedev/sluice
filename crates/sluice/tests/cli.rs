@@ -10581,6 +10581,83 @@ fn job_run_writes_its_report_and_records_nothing() {
     });
 }
 
+/// satisfies: `a-pool-names-the-setup-of-its-machines`: `sluice job setup`
+/// prints the setup the claim's pool, or the branch's one pool on GitHub,
+/// names, from the branch's policy at its current revision, and writes
+/// nothing; a pool the policy does not name on GitHub prints nothing on
+/// standard output, says why and exits 1.
+#[test]
+fn job_setup_names_the_pools_setup() {
+    let on_github = |setup: &str| {
+        POOLED.replace("[pools.forge]", "[pools.github]").replace(
+            "signer = \"forge\"\n",
+            &format!("signer = \"forge\"\n{setup}"),
+        )
+    };
+    let f = Fakes::new();
+    f.world.init(
+        "main",
+        &[(POLICY_PATH, &on_github("setup = [\"nix\", \"proto\"]\n"))],
+    );
+    let version = f.world.version("main");
+    let results = f.world.results_log();
+    let (code, said) = sluice(
+        &f,
+        &[
+            "job",
+            "setup",
+            "--claim",
+            "pool/github/4",
+            "--branch",
+            "main",
+            "--json",
+        ],
+    );
+    assert_eq!(code, 0, "{said}");
+    assert_eq!(
+        said,
+        "{\"pool\":\"github\",\"setup\":[\"nix\",\"proto\"]}\n"
+    );
+    let (code, said) = sluice(&f, &["job", "setup", "--branch", "main"]);
+    assert_eq!(code, 0, "{said}");
+    assert_eq!(said, "nix\nproto\n", "one name to a line, in install order");
+    assert_eq!(f.world.version("main"), version, "no state written");
+    assert_eq!(f.world.results_log(), results, "nothing recorded");
+
+    // A pull request's head: the branch's one pool on GitHub, naming none.
+    let f = Fakes::new();
+    f.world.init("main", &[(POLICY_PATH, &on_github(""))]);
+    let (code, said) = sluice(&f, &["job", "setup", "--branch", "main", "--json"]);
+    assert_eq!(code, 0, "{said}");
+    assert_eq!(said, "{\"pool\":\"github\",\"setup\":[]}\n");
+    let (code, said) = sluice(&f, &["job", "setup", "--branch", "main"]);
+    assert_eq!((code, said.as_str()), (0, ""), "no setup, no line");
+
+    // A claim of a pool the policy does not name on GitHub.
+    let ((code, said), lines) = sluice::telemetry::capturing(|| {
+        sluice(
+            &f,
+            &[
+                "job",
+                "setup",
+                "--claim",
+                "pool/other/4",
+                "--branch",
+                "main",
+                "--json",
+            ],
+        )
+    });
+    assert_eq!(code, sluice::FAILED, "{said}");
+    assert_eq!(said, "", "nothing on standard output");
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.contains("main's policy names no pool other on GitHub")),
+        "{lines:?}"
+    );
+}
+
 /// satisfies: `a-pools-job-releases-its-checkout-before-it-ends`: `sluice
 /// job run` keeps the checkout it made for the job's own steps, with its
 /// ports and scratch, its release not run, and names it in `--checkout`'s
