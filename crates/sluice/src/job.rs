@@ -913,6 +913,14 @@ impl State for Unwritten<'_> {
         self.inner.held_pushed(branch)
     }
 
+    fn pool_waits(&self, branch: &str) -> Result<BTreeMap<String, String>> {
+        self.inner.pool_waits(branch)
+    }
+
+    fn keep_pool_waits(&self, branch: &str, waits: &BTreeMap<String, String>) -> Result<()> {
+        self.inner.keep_pool_waits(branch, waits)
+    }
+
     fn fetch_work(&self, branch: &str) -> Result<()> {
         self.inner.fetch_work(branch)
     }

@@ -2460,6 +2460,14 @@ mod tests {
             Ok(Some(Box::new(Held)))
         }
 
+        fn pool_waits(&self, _: &str) -> Result<BTreeMap<String, String>> {
+            Ok(BTreeMap::new())
+        }
+
+        fn keep_pool_waits(&self, _: &str, _: &BTreeMap<String, String>) -> Result<()> {
+            Ok(())
+        }
+
         fn wait_lock<'a>(&'a self, _: &str) -> Result<Box<dyn Guard + 'a>> {
             Ok(Box::new(Held))
         }

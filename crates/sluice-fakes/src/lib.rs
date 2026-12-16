@@ -396,6 +396,8 @@ struct Inner {
     /// When each host last pushed each branch's held landing, by host and
     /// branch.
     held_pushed: BTreeMap<(String, String), String>,
+    /// Each host's waits before a pool, by host and branch.
+    pool_waits: BTreeMap<(String, String), BTreeMap<String, String>>,
     /// Whether each host reads the hosts' beats as its last ask brought
     /// them, rather than as they stand.
     beats_by_ask: bool,
@@ -5095,6 +5097,20 @@ impl State for FakeState {
         let mut inner = self.0 .0.locked();
         let key = (inner.host.clone(), branch.to_string());
         inner.held_pushed.insert(key, at.into());
+        Ok(())
+    }
+
+    /// Each host's own, as its files keep them.
+    fn pool_waits(&self, branch: &str) -> Result<BTreeMap<String, String>> {
+        let inner = self.0 .0.locked();
+        let key = (inner.host.clone(), branch.to_string());
+        Ok(inner.pool_waits.get(&key).cloned().unwrap_or_default())
+    }
+
+    fn keep_pool_waits(&self, branch: &str, waits: &BTreeMap<String, String>) -> Result<()> {
+        let mut inner = self.0 .0.locked();
+        let key = (inner.host.clone(), branch.to_string());
+        inner.pool_waits.insert(key, waits.clone());
         Ok(())
     }
 

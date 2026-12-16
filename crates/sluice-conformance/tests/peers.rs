@@ -1110,6 +1110,108 @@ fn an_older_hosts_sign_of_life_has_no_room() {
     );
 }
 
+/// [`with_pool`], its pool `forge` usually starting a run 90 seconds after
+/// its dispatch: with no live host beside the lead, which has no room, a
+/// first submission's runs went to the pool, and each started 90 seconds
+/// after its dispatch, which the lead kept as it wrote them running.
+fn with_pool_starting_in_90() -> Harness {
+    let h = with_pool();
+    h.w().hold_runs(true);
+    h.work("unit/first", "agent-f", &[("b/lib", Some("b2"))]);
+    h.submit("unit/first");
+    keeper(&h).step(BRANCH).unwrap();
+    assert_eq!(h.w().launches().len(), 2, "both runs to the pool at once");
+    for c in h.doc().candidates {
+        for r in c.runs {
+            let k = r.claim.expect("the pool's claim");
+            let at = chrono::DateTime::parse_from_rfc3339(&k.dispatched.expect("dispatched"))
+                .unwrap()
+                + chrono::Duration::seconds(90);
+            h.w().move_job(
+                &k.by,
+                sluice_seams::Job::Running {
+                    since: at.to_rfc3339(),
+                },
+            );
+        }
+    }
+    keeper(&h).step(BRANCH).unwrap();
+    assert_eq!(h.doc().usual_start("forge"), Some(90));
+    h
+}
+
+/// The box, alive, and by its sign of life holding `cores` of its twelve.
+fn box_holding(h: &Harness, cores: usize) {
+    box_shows(h, |beat| {
+        beat["allocation"] = serde_json::json!({"cores": 12, "memory": 48_u64 << 30});
+        beat["holds"] = serde_json::json!({"cores": cores, "memory": 0});
+        beat["share"] = 4.into();
+    });
+}
+
+/// How many runs of `system` went to the pool.
+fn pooled_on(h: &Harness, system: &str) -> usize {
+    pooled(h)
+        .iter()
+        .filter(|s| s.as_deref() == Some(system))
+        .count()
+}
+
+/// satisfies: `a-pool-gets-a-run-only-when-no-live-host-has-room@1ae7e9f4251b`,
+/// run-claims' "The box frees within the pool's start" and "The box stays
+/// full", on the fakes' clock, which moves only as the test moves it: while
+/// the box, which can take a run, is full, the run waits the pool's usual
+/// start of 90 seconds from the lead's first round that saw it open. The
+/// box freeing 40 seconds in takes it, and no job of it starts on the pool;
+/// a box that stays full leaves it to the pool at the first round past 90
+/// seconds. A run of a system no live host takes goes to the pool at once.
+#[test]
+fn a_run_waits_the_pools_usual_start_while_the_box_is_full() {
+    // The box frees within the pool's start.
+    let h = with_pool_starting_in_90();
+    signer(&h, "box", "box").step(BRANCH).unwrap();
+    box_holding(&h, 12);
+    h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+    h.submit("unit/a");
+    keeper(&h).step(BRANCH).unwrap();
+    assert_eq!(
+        pooled_on(&h, "linux-x64"),
+        1,
+        "the first's alone: the run waits"
+    );
+    assert_eq!(
+        pooled_on(&h, "macos-arm64"),
+        2,
+        "no box runs macOS: at once"
+    );
+    h.w().advance(chrono::Duration::seconds(40));
+    box_holding(&h, 0);
+    keeper(&h).step(BRANCH).unwrap();
+    assert_eq!(pooled_on(&h, "linux-x64"), 1, "the box has room");
+    signer(&h, "box", "box").step(BRANCH).unwrap();
+    assert!(claims(&h).contains(&"box".to_string()));
+
+    // The box stays full.
+    let h = with_pool_starting_in_90();
+    signer(&h, "box", "box").step(BRANCH).unwrap();
+    box_holding(&h, 12);
+    h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+    h.submit("unit/a");
+    keeper(&h).step(BRANCH).unwrap();
+    h.w().advance(chrono::Duration::seconds(60));
+    box_holding(&h, 12);
+    keeper(&h).step(BRANCH).unwrap();
+    assert_eq!(pooled_on(&h, "linux-x64"), 1, "60 seconds in, it waits");
+    h.w().advance(chrono::Duration::seconds(31));
+    box_holding(&h, 12);
+    keeper(&h).step(BRANCH).unwrap();
+    assert_eq!(
+        pooled_on(&h, "linux-x64"),
+        2,
+        "past 90 seconds, the pool takes it"
+    );
+}
+
 fn signer<'a>(h: &'a Harness, name: &str, signer: &str) -> Sluice<'a> {
     h.w().be_host(name);
     h.w().signs_as(signer);

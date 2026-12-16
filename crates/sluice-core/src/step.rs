@@ -5254,30 +5254,50 @@ impl Sluice<'_> {
                     .collect::<Vec<_>>()
             })
             .collect();
+        // When this host last found room for each open run, or first saw
+        // it open, by its own clock (design 10 of
+        // `a-hosts-room-is-counted-in-cores-and-memory-against-declared-costs`).
+        let mut waits = self.seams.state.pool_waits(branch)?;
+        let kept = waits.clone();
+        let mut seen = BTreeSet::new();
         for (id, i) in open {
             let run = line.candidate(&id).expect("a chain's candidate").runs[i].clone();
+            let key = format!("{id}/{i}");
+            seen.insert(key.clone());
             // A live instance that may take it, with room for its cost,
             // comes first.
             let cost = rules.cost_of(&given_checks(&run, rules));
-            if self.claimable(&run, home, rules, listed, unmet) {
+            let mut could = self.claimable(&run, home, rules, listed, unmet);
+            if could {
                 if let Some(held) = crate::costs::fits(&lead_room, &cost) {
                     lead_room.holds = lead_room.holds.plus(&held);
+                    waits.insert(key, now.to_string());
                     continue;
                 }
             }
             // A live host that may take it, with room for its cost there,
             // the even share of that host where a check declares none.
-            let taker = rooms.iter_mut().find_map(|(signer, system, room)| {
-                let room = room.as_mut()?;
+            let mut taker = None;
+            for (signer, system, room) in rooms.iter_mut() {
                 let may = signer
                     .as_deref()
                     .is_some_and(|s| trusted(s, run.system.as_deref()))
                     && (run.system.is_none() || *system == run.system);
-                let held = crate::costs::fits(room, &cost).filter(|_| may)?;
-                Some((room, held))
-            });
+                if !may {
+                    continue;
+                }
+                could = true;
+                let Some(room) = room.as_mut() else {
+                    continue;
+                };
+                if let Some(held) = crate::costs::fits(room, &cost) {
+                    taker = Some((room, held));
+                    break;
+                }
+            }
             if let Some((room, held)) = taker {
                 room.holds = room.holds.plus(&held);
+                waits.insert(key, now.to_string());
                 continue;
             }
             // A pool with a runner of the run's system, whose signer the
@@ -5292,6 +5312,21 @@ impl Sluice<'_> {
             let Some(pool) = pool else {
                 continue;
             };
+            // While a live host that could take it is full, it waits the
+            // pool's usual start, from the last round that found room for
+            // it or else the first that saw it open; a run no live host
+            // can take, or bound for a pool with no usual start, goes at
+            // once.
+            if let (true, Some(usual)) = (could, line.doc.usual_start(&pool.name)) {
+                let since = waits
+                    .entry(key.clone())
+                    .or_insert_with(|| now.to_string())
+                    .clone();
+                if seconds_between(&since, now).is_none_or(|s| s <= usual as f64) {
+                    continue;
+                }
+            }
+            waits.remove(&key);
             let place = self.next_place(line);
             let claim = format!("pool/{}/{}", pool.name, line.doc.next_place - 1);
             // The claim is written first; the job is dispatched by the
@@ -5302,6 +5337,11 @@ impl Sluice<'_> {
             r.state = RunState::Claimed;
             r.claim = Some(Claim::new(&claim, now));
             r.place = Some(place);
+        }
+        // A run no longer open waits for nothing.
+        waits.retain(|key, _| seen.contains(key));
+        if waits != kept {
+            self.seams.state.keep_pool_waits(branch, &waits)?;
         }
         Ok(())
     }

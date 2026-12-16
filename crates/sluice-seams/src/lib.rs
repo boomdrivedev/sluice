@@ -2856,6 +2856,19 @@ pub trait State {
         Ok(())
     }
 
+    /// When this host, leading `branch`, last found room for each of its
+    /// open runs that a live host could take, or first saw it open, by its
+    /// own clock, by the run's `<candidate>/<run>`: what its wait before a
+    /// pool is measured from. Kept on this host alone, beside what it
+    /// observed of the branch and never in its records, so a host process
+    /// that starts again keeps the measure and a new lead measures afresh
+    /// (`a-taker-measures-the-lease-by-its-own-observation@03b43dc96d51`).
+    fn pool_waits(&self, branch: &str) -> Result<BTreeMap<String, String>>;
+
+    /// Keep `waits` as `branch`'s [`State::pool_waits`], in place of what
+    /// it kept.
+    fn keep_pool_waits(&self, branch: &str, waits: &BTreeMap<String, String>) -> Result<()>;
+
     /// Make a submitted head fetchable by every host that may run its checks or
     /// keep its branch, before its submission is written
     /// (`a-head-and-a-candidate-are-fetchable-by-every-host-that-can-act-on-them`).

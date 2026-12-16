@@ -794,6 +794,21 @@ impl State for Records {
         }
     }
 
+    /// A branch in this host's own files has no pools to wait for.
+    fn pool_waits(&self, branch: &str) -> Result<BTreeMap<String, String>> {
+        match self.route(branch)? {
+            None => Ok(BTreeMap::new()),
+            Some(r) => r.pool_waits(branch),
+        }
+    }
+
+    fn keep_pool_waits(&self, branch: &str, waits: &BTreeMap<String, String>) -> Result<()> {
+        match self.route(branch)? {
+            None => Ok(()),
+            Some(r) => r.keep_pool_waits(branch, waits),
+        }
+    }
+
     fn note_held_pushed(&self, branch: &str, at: &str) -> Result<()> {
         match self.route(branch)? {
             None => self.local.note_held_pushed(branch, at),
