@@ -11660,8 +11660,11 @@ const INIT_POLICY: &str = "[tests]\nrunner = \"moon\"\n\n# The queue's gate.\n\
     [branches.main]\nrequire = [\"#gate\"]\nremote = \"origin\"\n";
 
 /// `sluice init actions` sets the pool up: it writes both workflows and
-/// the policy's pool and signer, says what to set on GitHub, and run again
-/// changes nothing.
+/// the policy's pool and signer, both named `github`, says what to set on
+/// GitHub, the app's permission to run workflows and no environment or key
+/// of the app's, and run again changes nothing. Where the repository's
+/// root holds `.prototools`, the pool names `setup = "proto"`
+/// (`a-pool-names-the-setup-of-its-machines`).
 #[test]
 fn init_actions_writes_both_workflows_and_the_pool() {
     support::in_kit(|kit| {
@@ -11686,12 +11689,20 @@ fn init_actions_writes_both_workflows_and_the_pool() {
         );
         let p = sluice_core::policy::Policy::parse(&policy).expect("the policy parses");
         assert_eq!(p.pools.len(), 1);
-        assert_eq!(p.pools[0].name, "forge");
-        assert_eq!(p.pools[0].signer, "forge");
+        assert_eq!(p.pools[0].name, "github");
+        assert_eq!(p.pools[0].signer, "github");
         assert_eq!(p.pools[0].runners, runners);
-        assert!(p.signers.contains_key("forge"));
+        assert!(p.signers.contains_key("github"));
         assert!(said.contains("Actions, read and write"), "{said}");
-        assert!(said.contains("environment named `sluice`"), "{said}");
+        assert!(said.contains("trust` names github"), "{said}");
+        for named in [
+            "environment",
+            "SLUICE_APP_KEY",
+            "SLUICE_APP_ID",
+            "private key",
+        ] {
+            assert!(!said.contains(named), "{named}: {said}");
+        }
 
         assert!(said.contains("[systems], naming linux-x64,"), "{said}");
 
@@ -11706,14 +11717,16 @@ fn init_actions_writes_both_workflows_and_the_pool() {
         );
 
         // A policy naming linux-x64 and macos-arm64, and a system GitHub hosts
-        // no runner for: a runner for each it hosts, the other named, and the
-        // signer's workflow on main, where it runs from.
+        // no runner for, in a repository whose root holds `.prototools`: a
+        // runner for each it hosts, the other named, the signer's workflow
+        // on main, where it runs from, and the pool's setup proto.
         let systems = format!(
             "{INIT_POLICY}\n[systems]\nlinux-x64 = {{ os = \"linux\", arch = \"x86_64\" }}\n\
              macos-arm64 = {{ os = \"macos\", arch = \"aarch64\" }}\n\
              riscv = {{ os = \"linux\", arch = \"riscv64\" }}\n"
         );
         let dir = copy_with(&kit, &systems);
+        std::fs::write(dir.as_path().join(".prototools"), "moon = \"1.41.0\"\n").unwrap();
         let (code, said) = init_actions(&f, dir.as_path(), false);
         assert_eq!(code, 0, "{said}");
         let policy = std::fs::read_to_string(dir.as_path().join(POLICY_PATH)).unwrap();
@@ -11721,12 +11734,13 @@ fn init_actions_writes_both_workflows_and_the_pool() {
         assert_eq!(policy.matches("[systems]").count(), 1, "{policy}");
         assert!(
             policy.contains(
-                "[signers.forge]\ngithub = { workflow = \".github/workflows/sluice.yml\", ref = \
+                "[signers.github]\ngithub = { workflow = \".github/workflows/sluice.yml\", ref = \
                  \"refs/heads/main\" }\n"
             ),
             "{policy}"
         );
         let p = sluice_core::policy::Policy::parse(&policy).expect("the policy parses");
+        assert_eq!(p.pools[0].name, "github");
         assert_eq!(
             p.pools[0].runners,
             std::collections::BTreeMap::from([
@@ -11734,11 +11748,48 @@ fn init_actions_writes_both_workflows_and_the_pool() {
                 ("macos-arm64".to_string(), "macos-15".to_string()),
             ])
         );
+        assert_eq!(p.pools[0].setup, [sluice_core::policy::Setup::Proto]);
+        assert!(
+            said.contains("[pools.github] names setup = \"proto\""),
+            "{said}"
+        );
         assert!(
             said.contains("GitHub hosts no runner for riscv (linux riscv64)"),
             "{said}"
         );
         assert!(!said.contains("[systems], naming"), "{said}");
+
+        // A policy naming `[signers.github]` and no pool on GitHub, or a
+        // `[pools.github]` of another kind, is refused, and nothing written.
+        for (named, why) in [
+            (
+                "\n[signers.github]\ngithub = { workflow = \".github/workflows/sluice.yml\", \
+                 ref = \"refs/heads/main\" }\n",
+                "names [signers.github] and no pool on GitHub",
+            ),
+            (
+                "\n[pools.github]\ncodebuild = { project = \"sluice-run\" }\nsigner = \"aws\"\n",
+                "names [pools.github], which is no pool on GitHub",
+            ),
+        ] {
+            let policy = format!("{INIT_POLICY}{named}");
+            let dir = copy_with(&kit, &policy);
+            let said = sluice_err(
+                &f,
+                &[
+                    "init",
+                    "actions",
+                    "--worktree",
+                    dir.as_path().to_str().unwrap(),
+                ],
+            );
+            assert!(said.contains(why), "{why}: {said}");
+            assert!(!dir.as_path().join(".github").exists(), "{said}");
+            assert_eq!(
+                std::fs::read_to_string(dir.as_path().join(POLICY_PATH)).unwrap(),
+                policy
+            );
+        }
     });
 }
 
