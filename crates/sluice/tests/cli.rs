@@ -4911,6 +4911,41 @@ fn status_gives_each_checks_cpu_time_and_peak_memory() {
     assert!(replayed.get("peak_memory").is_none(), "{replayed}");
 }
 
+/// check-costs' "A macOS host": where a run's host hid its processes'
+/// environments, `sluice status <n> --json` gives each check's row no
+/// `cpu_ms` or `peak_memory`, and the reason it has none.
+#[test]
+fn status_gives_the_reason_a_check_has_no_figures() {
+    let f = setup();
+    let hidden = "this host hides other processes' environments";
+    for task in ["plugin:test", "tests:t-batch-cards"] {
+        f.world.measures(
+            task,
+            sluice_seams::CheckFigures {
+                unmeasured: Some(hidden.into()),
+                ..Default::default()
+            },
+        );
+    }
+    work(
+        &f,
+        "unit/a",
+        "agent-a",
+        &[("plugin/lib/plan.py", Some("a"))],
+    );
+    let (code, out) = sluice(&f, &["submit", BRANCH, "--worktree", "unit/a"]);
+    assert_eq!(code, LANDED, "{out}");
+    let (_, out) = sluice(&f, &["status", "1", "--json"]);
+    let doc = json(&out);
+    let rows = doc["checks"].as_array().unwrap();
+    assert_eq!(rows.len(), 2, "{doc}");
+    for row in rows {
+        assert!(row.get("cpu_ms").is_none(), "{row}");
+        assert!(row.get("peak_memory").is_none(), "{row}");
+        assert_eq!(row["unmeasured"], hidden, "{row}");
+    }
+}
+
 /// `a-replay-counts-only-through-a-trusted-pass-for-its-key`: a clean
 /// worktree's second run on the files its first passed replays its checks
 /// and records nothing more; a change runs the check it affects and
