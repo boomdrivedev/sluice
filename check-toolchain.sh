@@ -1,9 +1,11 @@
 #!/bin/sh
 # Every Rust tool the gate runs is the build .prototools pins, on every
 # host (`tools-at-their-pinned-versions`): rust-toolchain.toml names the
-# same version, and rustc, cargo, clippy and rustfmt each report it. A tool
-# found in another toolchain, a runner's rustup default say, fails here
-# rather than holding the tree to another version's rules.
+# same version, and rustc, cargo, clippy and rustfmt each report it; zig
+# and cargo-zigbuild, which build the Linux archives, are the releases
+# .prototools lists beside them. A tool found in another toolchain, a
+# runner's rustup default say, fails here rather than holding the tree to
+# another version's rules.
 set -eu
 
 fail() {
@@ -45,6 +47,28 @@ for target in x86_64-unknown-linux-musl aarch64-unknown-linux-musl; do
   esac
 done
 echo "rust-toolchain.toml lists the Linux archives' musl targets"
+
+# zig and cargo-zigbuild, which compile and link the Linux archives on a
+# host and on a pool alike, are the releases .prototools lists
+# (`the-linux-archives-build-with-zig-from-the-trees-pins@abbffdfad5ef`).
+# The cargo-zigbuild asked is the one `cargo zigbuild` runs: cargo finds a
+# subcommand in its home's bin before PATH, so a host's own there would
+# stand in for the listed one.
+listed() {
+  sed -n "s/^$1 *= *\"\(.*\)\"\$/\1/p" .prototools
+}
+zig=$(listed zig)
+[ -n "$zig" ] || fail ".prototools lists no zig"
+said=$(zig version 2>&1) || fail "zig did not answer zig version: $said"
+[ "$said" = "$zig" ] || fail "zig is $said, where .prototools lists $zig"
+zigbuild=$(listed '"cargo:cargo-zigbuild"')
+[ -n "$zigbuild" ] || fail ".prototools lists no cargo-zigbuild"
+found=${CARGO_HOME:-$HOME/.cargo}/bin/cargo-zigbuild
+[ -e "$found" ] || found=cargo-zigbuild
+said=$("$found" --version 2>&1) || fail "$found did not answer --version: $said"
+[ "$said" = "cargo-zigbuild $zigbuild" ] ||
+  fail "cargo-zigbuild is ${said#cargo-zigbuild }, where .prototools lists $zigbuild: $found"
+echo "zig is $zig and cargo-zigbuild is $zigbuild"
 
 # cargo-nextest, which runs the crates' test tasks, is the version
 # devenv.nix pins.
