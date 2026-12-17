@@ -382,6 +382,48 @@ fn install(
     })
 }
 
+/// The one command that enters `chain`, in place of `[tests] toolchain`:
+/// the entering commands of its setups that have one, given or installed,
+/// in order, each run with what the ones before it printed in effect, and
+/// printing what each printed, in order. None where no setup has one, and
+/// a setup's own command where one alone has one.
+pub fn entering(chain: &[&Setup]) -> Option<Vec<String>> {
+    let commands: Vec<&[&str]> = chain.iter().filter_map(|s| s.entering).collect();
+    one_command(&commands)
+}
+
+/// `commands` as one: none, the one, or several as a bash script that runs
+/// each inside what the ones before it printed, evaluated, and prints it
+/// all. bash, since what a toolchain prints is written for a current bash,
+/// as the check profile sources it. A command that fails fails the script
+/// with its exit code.
+fn one_command(commands: &[&[&str]]) -> Option<Vec<String>> {
+    match commands {
+        [] => None,
+        [one] => Some(one.iter().map(|w| (*w).to_owned()).collect()),
+        several => {
+            let mut script = String::from("set -e\ns=\n");
+            for (i, command) in several.iter().enumerate() {
+                let words: Vec<String> = command.iter().map(|w| quoted(w)).collect();
+                let words = words.join(" ");
+                let run = if i == 0 {
+                    words
+                } else {
+                    format!("eval \"$s\" >&2 && {words}")
+                };
+                script.push_str(&format!("p=$({run}); s=\"$s$p\n\"\n"));
+            }
+            script.push_str("printf '%s' \"$s\"\n");
+            Some(vec!["bash".into(), "-c".into(), script])
+        }
+    }
+}
+
+/// `word` in single quotes for a shell, a `'` in it written `'\''`.
+fn quoted(word: &str) -> String {
+    format!("'{}'", word.replace('\'', r"'\''"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -708,6 +750,50 @@ mod tests {
             matches!(e, Refused::Version { setup: "proto", .. }),
             "{e:?}"
         );
+    }
+
+    /// The one command `commands` give, run with `PATH` alone in its
+    /// environment: its exit code and what it printed.
+    fn run(commands: &[&[&str]]) -> (Option<i32>, String) {
+        let command = one_command(commands).unwrap();
+        let out = std::process::Command::new("env")
+            .arg("-i")
+            .arg(format!("PATH={}", std::env::var("PATH").unwrap()))
+            .args(&command)
+            .output()
+            .unwrap();
+        (out.status.code(), String::from_utf8(out.stdout).unwrap())
+    }
+
+    #[test]
+    fn a_chain_is_entered_in_order_each_inside_the_ones_before() {
+        let chain = |names: &[&str]| -> Option<Vec<String>> {
+            let setups: Vec<&Setup> = names.iter().map(|n| named(n).unwrap()).collect();
+            entering(&setups)
+        };
+        let devenv = Some(vec!["devenv".to_owned(), "print-dev-env".to_owned()]);
+        assert_eq!(chain(&["devenv", "proto"]), devenv);
+        assert_eq!(chain(&["proto", "devenv"]), devenv);
+        assert_eq!(chain(&["devenv"]), devenv);
+        assert_eq!(chain(&["nix", "proto"]), None);
+        assert_eq!(chain(&[]), None);
+
+        // Two commands: the second runs with what the first printed in
+        // effect, and the one command prints both, in order. The first's
+        // words hold a `'`, which the crate quotes.
+        let first: &[&str] = &["sh", "-c", "echo 'export A=1'"];
+        let second: &[&str] = &["sh", "-c", "echo \"export B=$A$A\""];
+        let command = one_command(&[first, second]).unwrap();
+        assert_eq!(command[..2], ["bash", "-c"]);
+        assert_eq!(
+            run(&[first, second]),
+            (Some(0), "export A=1\nexport B=11\n".into())
+        );
+
+        // A first command that fails fails the one command with its exit
+        // code, and the second never runs.
+        let fails: &[&str] = &["sh", "-c", "echo 'export A=1'; exit 3"];
+        assert_eq!(run(&[fails, second]).0, Some(3));
     }
 
     /// The tables of a manifest that name dependencies, at its top or
