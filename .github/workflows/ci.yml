@@ -157,8 +157,8 @@ jobs:
   # The publishes go one at a time, none in progress cancelled. GitHub
   # keeps one waiting, and a later push takes its place: the next publish
   # names a version from every commit since the last tag, the replaced
-  # landing's among them. timber runs at the release the pool's run job
-  # names, from its flake. Its bindings name the store, the registry the
+  # landing's among them. timber runs as the fix build the job installs.
+  # Its bindings name the store, the registry the
   # repository's variable TIMBER_REGISTRY names, which the job's own token
   # reaches, and the drive is the variable TIMBER_DRIVE's; ops set both as
   # the repository is registered with its drive.
@@ -174,14 +174,39 @@ jobs:
       group: timber-publish
       cancel-in-progress: false
     env:
-      TIMBER: github:boomdrivedev/timber/v0.16.0
       TIMBER_DRIVE: ${{ vars.TIMBER_DRIVE }}
     steps:
       - uses: actions/checkout@v5
         with:
           fetch-depth: 0
           fetch-tags: true
-      - uses: cachix/install-nix-action@v31
+      # This step installs a build of timber's 8425f0c, the landing of
+      # a-publish-runs-no-build-tool on timber's main, published as the
+      # prerelease timber-8425f0c and given no version
+      # (`a-versions-tag-names-the-commit-that-main-landed`). Every timber
+      # release is stuck for this job: none reads a run record the pool
+      # signs, a Sigstore bundle, and each runs moon on a runner that has
+      # none. This workflow runs the fix build, its SHA-256 checked before
+      # it is extracted
+      # (`a-tools-workflows-run-its-release-or-a-stuck-releases-fix-build`).
+      # The archive holds a static binary, so the job installs no Nix
+      # (`nix-is-installed-on-a-github-hosted-runner-only-to-build-nix-packages`,
+      # `a-timber-release-runs-on-a-runner-with-no-nix`). The commit that
+      # takes timber's next stable release moves this job back to it.
+      - name: Install timber
+        run: |
+          archive="$RUNNER_TEMP/timber-x86_64-linux.tar.gz"
+          curl -fsSL -o "$archive" \
+            "https://github.com/boomdrivedev/timber/releases/download/timber-8425f0c/timber-x86_64-linux.tar.gz"
+          if ! printf '%s  %s\n' "$DIGEST" "$archive" | sha256sum --check --status; then
+            echo "timber-8425f0c's timber-x86_64-linux.tar.gz has the SHA-256 $(sha256sum "$archive" | cut -d ' ' -f 1), not $DIGEST" >&2
+            exit 1
+          fi
+          mkdir -p "$RUNNER_TEMP/bin"
+          tar -xzf "$archive" -C "$RUNNER_TEMP/bin"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+        env:
+          DIGEST: 79ff030c29153aea05d28353fdfffea67e55a39d5f9eebaadd76256ae518c9b3
       - name: Write timber's bindings
         run: |
           bindings="$RUNNER_TEMP/timber/config/timber"
@@ -201,11 +226,11 @@ jobs:
       - name: Publish the landing, and follow the version it names
         run: |
           status=0
-          nix run "$TIMBER" -- publish "$GITHUB_SHA" --json > "$RUNNER_TEMP/published.json" || status=$?
+          timber publish "$GITHUB_SHA" --json > "$RUNNER_TEMP/published.json" || status=$?
           cat "$RUNNER_TEMP/published.json"
           [ "$status" -eq 0 ] || exit "$status"
           version=$(jq -r '[.. | objects | select(.published? == "version") | .version] | first // empty' \
             "$RUNNER_TEMP/published.json")
           if [ -n "$version" ]; then
-            nix run "$TIMBER" -- follow "$version"
+            timber follow "$version"
           fi
