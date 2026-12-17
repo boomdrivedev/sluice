@@ -1,0 +1,30 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 140,
+  "branch": "bolt/sluice-runs-a-pool-by-its-own-action",
+  "head": "df399da31971677ac146adf16f13363bfd44c6b7",
+  "from": {
+    "agent": "main",
+    "worktree": "main",
+    "head": "main",
+    "host": "deneb"
+  },
+  "submitted": "2026-12-17T22:42:34Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 4,
+  "state": "conflict",
+  "conflict": {
+    "paths": [
+      "crates/sluice/src/profiles/github/actions.rs",
+      "crates/sluice/src/profiles/github/workflows.rs",
+      "openspec/specs/actions-pool/spec.md"
+    ],
+    "with": []
+  },
+  "span": "00-bfa25b909fc54bc018fa066aa6adf751-b21fd72b5bccbd44-01",
+  "sent_back": {
+    "name": "conflicting",
+    "at": "2026-12-17T22:43:08Z"
+  }
+}

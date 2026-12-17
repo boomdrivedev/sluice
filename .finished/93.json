@@ -1,0 +1,29 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 93,
+  "branch": "bolt/sluice-runs-a-pool-by-its-own-action",
+  "head": "1a457fe8aa6736a4e20da3b763758515d0df80f3",
+  "from": {
+    "agent": "change/a-hosts-room-is-counted-in-cores-and-memory-against-declared-costs",
+    "worktree": "change/a-hosts-room-is-counted-in-cores-and-memory-against-declared-costs",
+    "path": "/Users/chuck/.local/share/flume/places/2db1db6f889b/change--a-hosts-room-is-counted-in-cores-and-memory-against-declared-costs",
+    "host": "deneb"
+  },
+  "submitted": "2026-12-16T11:27:21Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 2,
+  "state": "landed",
+  "tested": {
+    "combination": "0cab2dd2b2fa225edf81026ca4ec5d394641e9b0",
+    "on": "16a150e093c4849159be34e9c61b0a4eba03701e",
+    "submissions": [
+      93
+    ]
+  },
+  "result": "passed",
+  "landed_as": "26287f1abbb9c655de2b3007798fcef798063d33",
+  "drive": "32eaa027-ca86-8bc8-aaa8-f77481c0a7c1",
+  "under_test_ms": 30000,
+  "span": "00-900fc695fa2fd1ccebe701362bba532d-802e0a0ef8c93bd8-01"
+}

@@ -1,0 +1,29 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 91,
+  "branch": "bolt/sluice-runs-a-pool-by-its-own-action",
+  "head": "c469bac1d3d934c9a1f05bd031650ca4560cdbb1",
+  "from": {
+    "agent": "change/sluice-runs-in-a-workflow-by-its-own-action",
+    "worktree": "change/sluice-runs-in-a-workflow-by-its-own-action",
+    "path": "/Users/chuck/.local/share/flume/places/2db1db6f889b/change--sluice-runs-in-a-workflow-by-its-own-action",
+    "host": "deneb"
+  },
+  "submitted": "2026-12-16T09:32:46Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 1,
+  "state": "landed",
+  "tested": {
+    "combination": "8fed69c7b80be2448c88c1987465c7257c230ee4",
+    "on": "e375c58372ee7400fdf61cc4f30ede5d9fe9291f",
+    "submissions": [
+      91
+    ]
+  },
+  "result": "passed",
+  "landed_as": "16a150e093c4849159be34e9c61b0a4eba03701e",
+  "drive": "32eaa027-ca86-8bc8-aaa8-f77481c0a7c1",
+  "under_test_ms": 34000,
+  "span": "00-4c7ca2affadb84470334264e4033d2bd-72cf231bc736c8cb-01"
+}

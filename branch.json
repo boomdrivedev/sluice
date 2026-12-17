@@ -1,0 +1,24 @@
+{
+  "schema": "sluice/branch@1",
+  "branch": "bolt/sluice-runs-a-pool-by-its-own-action",
+  "log": "sluice/log@1",
+  "base": "ce99d108b800178cfe42aa110d5a366f40b6d346",
+  "verified": true,
+  "covered_by": {
+    "at": "a5516c4bd5061fd535578611d96f75d1b6268a8f",
+    "result": "passed",
+    "ran": 0,
+    "replayed": 10
+  },
+  "window": 4,
+  "next_place": 18,
+  "next_candidate": 18,
+  "candidates": [],
+  "landing": null,
+  "release": [],
+  "outbox": [],
+  "lead": "deneb",
+  "landed": "ce99d108b800178cfe42aa110d5a366f40b6d346",
+  "made_from": "main",
+  "kept": "2026-12-17T23:13:28Z"
+}

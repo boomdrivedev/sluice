@@ -1,0 +1,28 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 123,
+  "branch": "bolt/sluice-runs-a-pool-by-its-own-action",
+  "head": "3906e78e7fb2e7d09e1a7c3e9656d449aa9adb0f",
+  "from": {
+    "agent": "main",
+    "worktree": "main",
+    "head": "main",
+    "host": "deneb"
+  },
+  "submitted": "2026-12-17T21:43:40Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 1,
+  "state": "landed",
+  "tested": {
+    "combination": "3dd49afc37f4ca3ecf0d80ab53d7a6f8095aaf85",
+    "on": "574b05bfd7e30f4b62a8985f16cbdf409366bcad",
+    "submissions": [
+      123
+    ]
+  },
+  "result": "passed",
+  "landed_as": "bd341efee4b13b420c2f11fa01aed64e1c6158b7",
+  "under_test_ms": 246000,
+  "span": "00-7047adbf9d90e4f571a198e560f60af9-a81cf5b16568e903-01"
+}

@@ -1,0 +1,29 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 119,
+  "branch": "bolt/sluice-runs-a-pool-by-its-own-action",
+  "head": "c71318c95c2fe88377562275f5d715302e3bad3c",
+  "from": {
+    "agent": "fix/sluice-runs-a-pool-by-its-own-action--setup-crate-decision-stays-in-its-design",
+    "worktree": "fix/sluice-runs-a-pool-by-its-own-action--setup-crate-decision-stays-in-its-design",
+    "path": "/Users/chuck/.local/share/flume/places/2db1db6f889b/fix--sluice-runs-a-pool-by-its-own-action--setup-crate-decision-stays-in-its-design",
+    "host": "deneb"
+  },
+  "submitted": "2026-12-17T19:13:03Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 1,
+  "state": "landed",
+  "tested": {
+    "combination": "86d13ed1ce770b3b9791674a9a1c15ca3e5eef7d",
+    "on": "9d9e7e0cc545da6de23080303289d1547d28216d",
+    "submissions": [
+      119
+    ]
+  },
+  "result": "passed",
+  "landed_as": "574b05bfd7e30f4b62a8985f16cbdf409366bcad",
+  "drive": "32eaa027-ca86-8bc8-aaa8-f77481c0a7c1",
+  "under_test_ms": 38000,
+  "span": "00-e4e8df89e625549cf818ddf7c866c466-10bba140ec0f8c86-01"
+}

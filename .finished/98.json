@@ -1,0 +1,29 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 98,
+  "branch": "bolt/sluice-runs-a-pool-by-its-own-action",
+  "head": "ebcdced22ad3a894ac3c3d1392ef5be39206b9be",
+  "from": {
+    "agent": "fix/sluice-runs-a-pool-by-its-own-action--sluice-costs-shows-the-hosts-share-and-each-scenario-is-tested",
+    "worktree": "fix/sluice-runs-a-pool-by-its-own-action--sluice-costs-shows-the-hosts-share-and-each-scenario-is-tested",
+    "path": "/Users/chuck/.local/share/flume/places/2db1db6f889b/fix--sluice-runs-a-pool-by-its-own-action--sluice-costs-shows-the-hosts-share-and-each-scenario-is-tested",
+    "host": "deneb"
+  },
+  "submitted": "2026-12-16T14:07:24Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 1,
+  "state": "landed",
+  "tested": {
+    "combination": "45955d197dcf09d127bc69b471a9e047a5ac6a3d",
+    "on": "dd751a5979418569bbda446ed592ba0d1372f1fb",
+    "submissions": [
+      98
+    ]
+  },
+  "result": "passed",
+  "landed_as": "c239acb81d1913d6a0c7d615109b18f05b004263",
+  "drive": "32eaa027-ca86-8bc8-aaa8-f77481c0a7c1",
+  "under_test_ms": 33000,
+  "span": "00-9159c3d68f5a31ffdfe9ca8208e2b7c4-faa86bc2a19c44aa-01"
+}

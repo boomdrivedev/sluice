@@ -1,0 +1,29 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 103,
+  "branch": "bolt/sluice-runs-a-pool-by-its-own-action",
+  "head": "a7b49f84f612e25cb0fb050b92e7d51e06c0674d",
+  "from": {
+    "agent": "fix/sluice-runs-a-pool-by-its-own-action--takes-three-held-main-fixes-for-the-build",
+    "worktree": "fix/sluice-runs-a-pool-by-its-own-action--takes-three-held-main-fixes-for-the-build",
+    "path": "/Users/chuck/.local/share/flume/places/2db1db6f889b/fix--sluice-runs-a-pool-by-its-own-action--takes-three-held-main-fixes-for-the-build",
+    "host": "deneb"
+  },
+  "submitted": "2026-12-16T14:22:26Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 1,
+  "state": "landed",
+  "tested": {
+    "combination": "f55b872b542d2d7586e2eeec8ce8133142861efb",
+    "on": "c239acb81d1913d6a0c7d615109b18f05b004263",
+    "submissions": [
+      103
+    ]
+  },
+  "result": "passed",
+  "landed_as": "5f0ec491047d62360d2199733cc768e59998e859",
+  "drive": "32eaa027-ca86-8bc8-aaa8-f77481c0a7c1",
+  "under_test_ms": 46000,
+  "span": "00-c3662e11db17b1c9b2199d11d3a32b1a-a71f4814d0810ee9-01"
+}

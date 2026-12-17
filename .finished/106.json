@@ -1,0 +1,29 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 106,
+  "branch": "bolt/sluice-runs-a-pool-by-its-own-action",
+  "head": "3acfeaaa01e846f52d35d1c8822923da2319205f",
+  "from": {
+    "agent": "fix/sluice-runs-a-pool-by-its-own-action--each-view-shows-room-per-host-and-undeclared-memory",
+    "worktree": "fix/sluice-runs-a-pool-by-its-own-action--each-view-shows-room-per-host-and-undeclared-memory",
+    "path": "/Users/chuck/.local/share/flume/places/2db1db6f889b/fix--sluice-runs-a-pool-by-its-own-action--each-view-shows-room-per-host-and-undeclared-memory",
+    "host": "deneb"
+  },
+  "submitted": "2026-12-16T16:56:29Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 1,
+  "state": "landed",
+  "tested": {
+    "combination": "f363c5d19e31919b513488d4cbcc0cb6ce20fa14",
+    "on": "21fcf76dfe764d6b9aeecdf27be18e4462e19b84",
+    "submissions": [
+      106
+    ]
+  },
+  "result": "passed",
+  "landed_as": "4a6b1b782de4703511478a2df86f4293350e6f82",
+  "drive": "32eaa027-ca86-8bc8-aaa8-f77481c0a7c1",
+  "under_test_ms": 218000,
+  "span": "00-b394df9894a8272286c23ed691f8d3ee-edfd596395c63b13-01"
+}

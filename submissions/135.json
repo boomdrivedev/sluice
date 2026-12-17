@@ -1,0 +1,29 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 135,
+  "branch": "bolt/sluice-runs-a-pool-by-its-own-action",
+  "head": "c04db597d1768a1734d2dea10e795c8901835669",
+  "from": {
+    "agent": "main",
+    "worktree": "main",
+    "head": "main",
+    "host": "deneb"
+  },
+  "submitted": "2026-12-17T22:17:56Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 3,
+  "state": "conflict",
+  "conflict": {
+    "paths": [
+      "plugins/sluice/skills/setting-up-sluice/SKILL.md",
+      "site/src/content/docs/reference/configuration.md"
+    ],
+    "with": []
+  },
+  "span": "00-ebbb86e22658977fe234fbc6709eef75-a388952372918054-01",
+  "sent_back": {
+    "name": "conflicting",
+    "at": "2026-12-17T22:19:01Z"
+  }
+}

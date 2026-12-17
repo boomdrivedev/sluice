@@ -1,0 +1,29 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 118,
+  "branch": "bolt/sluice-runs-a-pool-by-its-own-action",
+  "head": "359bf2811fe2d1897926c9c03fd89fec53ec1cde",
+  "from": {
+    "agent": "change/sluices-setup-crate-holds-each-setup-and-a-pool-chains-them",
+    "worktree": "change/sluices-setup-crate-holds-each-setup-and-a-pool-chains-them",
+    "path": "/Users/chuck/.local/share/flume/places/2db1db6f889b/change--sluices-setup-crate-holds-each-setup-and-a-pool-chains-them",
+    "host": "deneb"
+  },
+  "submitted": "2026-12-17T18:53:14Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 1,
+  "state": "landed",
+  "tested": {
+    "combination": "973217b5fd21738aff61738a55b5042e5dec0fca",
+    "on": "a70d071bd6c8b1d333abe5ce41a94f40e8103221",
+    "submissions": [
+      118
+    ]
+  },
+  "result": "passed",
+  "landed_as": "9d9e7e0cc545da6de23080303289d1547d28216d",
+  "drive": "32eaa027-ca86-8bc8-aaa8-f77481c0a7c1",
+  "under_test_ms": 33000,
+  "span": "00-f930924e61c261b4bc6fd2b8ed2e0bfa-50da5c432f80133b-01"
+}

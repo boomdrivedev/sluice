@@ -1,0 +1,29 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 105,
+  "branch": "bolt/sluice-runs-a-pool-by-its-own-action",
+  "head": "fc970bd0792a493d729b9dc8d095752c708791b1",
+  "from": {
+    "agent": "fix/sluice-runs-a-pool-by-its-own-action--takes-the-sandbox-bolt-for-the-build",
+    "worktree": "fix/sluice-runs-a-pool-by-its-own-action--takes-the-sandbox-bolt-for-the-build",
+    "path": "/Users/chuck/.local/share/flume/places/2db1db6f889b/fix--sluice-runs-a-pool-by-its-own-action--takes-the-sandbox-bolt-for-the-build",
+    "host": "deneb"
+  },
+  "submitted": "2026-12-16T16:39:39Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 1,
+  "state": "landed",
+  "tested": {
+    "combination": "20ce86c77c6ea2c072671c216c045c813c7cc8d9",
+    "on": "eca5d829fb5b9ae1099e50af108e950a947866dd",
+    "submissions": [
+      105
+    ]
+  },
+  "result": "passed",
+  "landed_as": "21fcf76dfe764d6b9aeecdf27be18e4462e19b84",
+  "drive": "32eaa027-ca86-8bc8-aaa8-f77481c0a7c1",
+  "under_test_ms": 28000,
+  "span": "00-80687334be88a3511e1844229a462040-4ac9af86507de1c8-01"
+}

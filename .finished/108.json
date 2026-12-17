@@ -1,0 +1,29 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 108,
+  "branch": "bolt/sluice-runs-a-pool-by-its-own-action",
+  "head": "682fdca0260592c92de6b26c3db659a1084a62f8",
+  "from": {
+    "agent": "fix/sluice-runs-a-pool-by-its-own-action--own-machine-holds-the-policys-network-limit",
+    "worktree": "fix/sluice-runs-a-pool-by-its-own-action--own-machine-holds-the-policys-network-limit",
+    "path": "/Users/chuck/.local/share/flume/places/2db1db6f889b/fix--sluice-runs-a-pool-by-its-own-action--own-machine-holds-the-policys-network-limit",
+    "host": "deneb"
+  },
+  "submitted": "2026-12-16T18:55:28Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 1,
+  "state": "landed",
+  "tested": {
+    "combination": "497a10472c3e23f0a1d76dc38dd7c81e2097832e",
+    "on": "a9d7da89c35627b15d7fc71b3ba44d608cd2d9aa",
+    "submissions": [
+      108
+    ]
+  },
+  "result": "passed",
+  "landed_as": "a70d071bd6c8b1d333abe5ce41a94f40e8103221",
+  "drive": "32eaa027-ca86-8bc8-aaa8-f77481c0a7c1",
+  "under_test_ms": 30000,
+  "span": "00-0fcb8ca86917eb3094823ae1fb4e0727-80dc541c3f42f5a9-01"
+}

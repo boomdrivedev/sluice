@@ -1,0 +1,56 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 92,
+  "branch": "bolt/sluice-runs-a-pool-by-its-own-action",
+  "head": "28ed5d3cd25241dc60417268a6eee4072653f43f",
+  "from": {
+    "agent": "change/a-hosts-room-is-counted-in-cores-and-memory-against-declared-costs",
+    "worktree": "change/a-hosts-room-is-counted-in-cores-and-memory-against-declared-costs",
+    "path": "/Users/chuck/.local/share/flume/places/2db1db6f889b/change--a-hosts-room-is-counted-in-cores-and-memory-against-declared-costs",
+    "host": "deneb"
+  },
+  "submitted": "2026-12-16T11:13:16Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 1,
+  "state": "withdrawn",
+  "tested": {
+    "combination": "1888e85711d824c3abf33c210f3813d07d286a93",
+    "on": "16a150e093c4849159be34e9c61b0a4eba03701e",
+    "submissions": [
+      92
+    ]
+  },
+  "result": "failed",
+  "failed": [
+    {
+      "task": "cli:count",
+      "hash": "c690c9e1ab2b928de43710be0d8f309d29d2405626f8c6c374cce0d137329124",
+      "log": "/Users/chuck/.local/share/boomdrive/repositories/boomdrivedev/sluice/sluice.git/sluice-remote/origin/.logs/bolt/sluice-runs-a-pool-by-its-own-action/c2/cli:count.log",
+      "system": "macos-arm64"
+    },
+    {
+      "task": "root:lint",
+      "hash": "51445cded0eb4052363a3bc7c7b2c0c19a2533f4a63d3d220acead6acca3b0eb",
+      "log": "/Users/chuck/.local/share/boomdrive/repositories/boomdrivedev/sluice/sluice.git/sluice-remote/origin/.logs/bolt/sluice-runs-a-pool-by-its-own-action/c2/root:lint.log",
+      "system": "macos-arm64"
+    }
+  ],
+  "run_logs": [
+    {
+      "system": "macos-arm64",
+      "log": "/Users/chuck/.local/share/boomdrive/repositories/boomdrivedev/sluice/sluice.git/sluice-remote/origin/.logs/bolt/sluice-runs-a-pool-by-its-own-action/c2/run.out"
+    }
+  ],
+  "withdrawn": {
+    "by": "resubmission",
+    "at": "2026-12-16T11:27:21Z"
+  },
+  "drive": "32eaa027-ca86-8bc8-aaa8-f77481c0a7c1",
+  "under_test_ms": 134000,
+  "span": "00-bc0d439e2d0ee3db289b907e4f2dd005-2452677b62d5e770-01",
+  "sent_back": {
+    "name": "blamed",
+    "at": "2026-12-16T11:15:44Z"
+  }
+}
