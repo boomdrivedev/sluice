@@ -28,8 +28,8 @@ use sluice_seams::{
     Moved, Network, NotRun, Notification, Outcome, Part, Place, PreviewPlace, Progress, Proof,
     ReadRefused, Reading, Reads, ReleaseFailure, ReleasePolicy, Released, ResultAsk, Rev,
     RunHandle, RunKind, RunLogs, RunReport, RunRequest, Running, Session, SessionPlace, Settings,
-    Snapshot, Source, StartFailed, State, Stopped, StoreEvent, Submitter, TaskLog, TaskProgress,
-    TaskResult, TaskState, Tests, Unanswered, Written, RUN_LOG,
+    Snapshot, Source, StartFailed, State, Stopped, StoreEvent, Submitter, TaskLog, TaskOutput,
+    TaskProgress, TaskResult, TaskState, Tests, Unanswered, Written, RUN_LOG,
 };
 
 /// A lock of the fakes' shared state, which a thread's panic does not
@@ -1920,6 +1920,7 @@ impl World {
                 timed_out: false,
                 refusals_unread: None,
                 refused: None,
+                output: Vec::new(),
             };
         }
         let tree = inner.commits[&request.revision].tree.clone();
@@ -1964,6 +1965,7 @@ impl World {
                 timed_out: false,
                 refusals_unread: None,
                 refused: None,
+                output: Vec::new(),
             };
         }
         let since = request
@@ -2003,6 +2005,7 @@ impl World {
             timed_out: false,
             refusals_unread: None,
             refused: None,
+            output: Vec::new(),
         };
         // Ended at the limit with nothing observed and no test named.
         if inner.past_the_limit && request.limit.is_some() {
@@ -2098,6 +2101,43 @@ impl World {
             });
         }
         report
+    }
+
+    /// What each task of `run` that failed, or ended with no result,
+    /// printed last, as the check profile keeps it in the report: what
+    /// [`Tests::logs`] reads of it, its own or else the run's, a failed
+    /// task's exit 1.
+    fn outputs(inner: &Inner, run: &RunHandle, report: &RunReport) -> Vec<TaskOutput> {
+        let failed = report
+            .tasks
+            .iter()
+            .chain(&report.dependencies)
+            .filter(|t| t.outcome == Outcome::Fail)
+            .map(|t| (t.task.clone(), Some(1)));
+        let none = report
+            .missing
+            .iter()
+            .cloned()
+            .chain(report.not_run.iter().map(|n| n.task.clone()))
+            .map(|t| (t, None));
+        failed
+            .chain(none)
+            .map(|(task, exit)| {
+                let run_output = inner.silent.contains(&task);
+                let tail = match run_output {
+                    true => format!("{} printed\n", run.0),
+                    false => format!("{task} failed in {}\n", run.0),
+                };
+                TaskOutput {
+                    task,
+                    exit,
+                    signal: None,
+                    tail,
+                    cut: false,
+                    run_output,
+                }
+            })
+            .collect()
     }
 
     /// Every task `task` depends on, at any depth, each once, sorted.
@@ -3718,7 +3758,8 @@ impl Tests for FakeTests {
         if let Some(report) = r.report {
             return Ok(Progress::Finished(report));
         }
-        let report = World::evaluate(&mut inner, &r.request);
+        let mut report = World::evaluate(&mut inner, &r.request);
+        report.output = World::outputs(&inner, run, &report);
         inner.runs[n].report = Some(report.clone());
         Ok(Progress::Finished(report))
     }

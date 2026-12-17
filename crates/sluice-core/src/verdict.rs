@@ -663,6 +663,7 @@ mod tests {
             executor,
             refusals_unread: None,
             refused: None,
+            output: Vec::new(),
         }
     }
 

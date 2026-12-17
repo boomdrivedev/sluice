@@ -1061,6 +1061,44 @@ pub struct RunReport {
     /// wherever it was not asked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refused: Option<String>,
+    /// What each task that failed, or ended with no result, printed last,
+    /// with how it ended, so the run's report and the job's log show why
+    /// (`a-failed-checks-output-is-kept-for-the-last-twenty-failed-combinations`).
+    /// Shown, never read as an outcome
+    /// (`a-runners-own-figures-are-shown-and-never-read`), and signed in no
+    /// statement. Empty where every task passed, and in a report an older
+    /// sluice wrote; an older sluice reads a report that holds it, leaving
+    /// it out.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub output: Vec<TaskOutput>,
+}
+
+/// The most lines of one task's output a run's report keeps: its last ones,
+/// and at most [`LOG_LIMIT`] bytes of them.
+pub const TAIL_LINES: usize = 200;
+
+/// What one task of a run that failed, or ended with no result, printed
+/// last, and how it ended: [`RunReport::output`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskOutput {
+    pub task: String,
+    /// The code it exited with, where its runner gives one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit: Option<i32>,
+    /// The signal that ended it, where its runner gives one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signal: Option<i32>,
+    /// The end of what it printed, its last [`TAIL_LINES`] lines and at
+    /// most [`LOG_LIMIT`] bytes, each secret replaced; empty where it
+    /// printed nothing.
+    pub tail: String,
+    /// The tail is cut from a longer output.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cut: bool,
+    /// The tail is the run's own output, since the task printed nothing of
+    /// its own that its runner kept.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub run_output: bool,
 }
 
 /// What the executor reports it refused a finished run, read from its
@@ -2954,6 +2992,7 @@ mod tests {
             kept_out: vec![],
             refusals_unread: None,
             refused: None,
+            output: Vec::new(),
         }
     }
 
@@ -2987,6 +3026,51 @@ mod tests {
             ..report()
         };
         assert!(!not_run.failed());
+    }
+
+    /// A report that keeps a failed task's output is read by a sluice
+    /// whose report knows no `output`, as 0.133.0's is, which leaves it out;
+    /// a report written before it reads with none, and one with none is
+    /// written with no `output` key.
+    #[test]
+    fn an_older_reader_reads_a_report_that_keeps_output() {
+        /// `RunReport` as sluice 0.133.0 has it.
+        #[derive(Deserialize)]
+        #[allow(dead_code)]
+        struct Older {
+            tasks: Vec<TaskResult>,
+            executor: Enforced,
+            missing: Vec<String>,
+            not_run: Vec<NotRun>,
+            dependencies: Vec<TaskResult>,
+            failed_by: Vec<FailedBy>,
+            timed_out: bool,
+            detail: Option<RunDetail>,
+            kept_out: Vec<String>,
+            refusals_unread: Option<String>,
+            #[serde(default)]
+            refused: Option<String>,
+        }
+        let mut kept = report();
+        kept.tasks[0].outcome = Outcome::Fail;
+        kept.output = vec![TaskOutput {
+            task: "app:test".into(),
+            exit: Some(1),
+            signal: None,
+            tail: "error: no nix on PATH\n".into(),
+            cut: false,
+            run_output: false,
+        }];
+        let written = serde_json::to_vec(&kept).unwrap();
+        let older: Older = serde_json::from_slice(&written).unwrap();
+        assert_eq!(older.tasks, kept.tasks);
+        assert_eq!(serde_json::from_slice::<RunReport>(&written).unwrap(), kept);
+
+        let mut before = serde_json::to_value(report()).unwrap();
+        assert!(before.get("output").is_none(), "{before}");
+        before.as_object_mut().unwrap().remove("output");
+        let read: RunReport = serde_json::from_value(before).unwrap();
+        assert!(read.output.is_empty());
     }
 
     /// A result written before results carried their tests reads with

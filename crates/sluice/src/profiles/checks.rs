@@ -73,7 +73,8 @@ use sluice_seams::{
     log_tail, AtBound, Enforced, Equip, EquipStep, Equipped, Found, HostRun, KeptOutTask, Limits,
     Network, NotRun, Outcome, Part, Place, Progress, Proof, Reading, Reads, Refusals, Rev,
     RunHandle, RunKind, RunLogs, RunReport, RunRequest, Running, Setting, Settings, Source,
-    StartFailed, TaskLog, TaskProgress, TaskResult, TaskState, Tests, Through,
+    StartFailed, TaskLog, TaskProgress, TaskResult, TaskState, Tests, Through, LOG_LIMIT,
+    TAIL_LINES,
 };
 
 use super::moon::{self, Moon};
@@ -191,6 +192,22 @@ pub struct Plan {
     /// that declares none is not in it, and the command runner declares
     /// none.
     pub reports: BTreeMap<String, Vec<String>>,
+}
+
+/// The most of a run's output read for one task's tail: enough beyond the
+/// tail's [`LOG_LIMIT`] that a secret is replaced whole before the tail is
+/// cut from it.
+const TAIL_READ: usize = 16 * LOG_LIMIT;
+
+/// What a task printed as a report keeps it ([`TaskOutput`]): the end of
+/// `bytes`, each secret `scrub` finds replaced before it is cut to its last
+/// [`TAIL_LINES`] lines and [`LOG_LIMIT`] bytes, so no secret is left half
+/// replaced at its start.
+fn task_tail(bytes: &[u8], scrub: &crate::scrub::Scrub) -> (String, bool) {
+    let read = &bytes[bytes.len().saturating_sub(TAIL_READ)..];
+    let scrubbed = scrub.scrub(&String::from_utf8_lossy(read));
+    let (tail, cut) = crate::scrub::tail(&scrubbed, TAIL_LINES, LOG_LIMIT);
+    (tail.to_string(), cut || read.len() < bytes.len())
 }
 
 /// What a run's request carries for reading its result.
@@ -2403,6 +2420,7 @@ impl Tests for Checks {
         let mut detail = None;
         let mut dependencies = Vec::new();
         let mut failed_by = Vec::new();
+        let mut exits = BTreeMap::new();
         let (mut tasks, not_run) = match &ended.error {
             Some(e) => (Vec::new(), could_not_start(&meta, e)),
             None => match meta.runner.as_str() {
@@ -2422,6 +2440,7 @@ impl Tests for Checks {
                     detail = read.detail;
                     dependencies = read.dependencies;
                     failed_by = read.failed_by;
+                    exits = read.exits;
                     (read.tasks, read.not_run)
                 }
                 _ => command_result(&meta, &ended),
@@ -2462,11 +2481,11 @@ impl Tests for Checks {
                 .cloned()
                 .collect()
         };
-        Ok(Progress::Finished(RunReport {
+        let mut report = RunReport {
             detail,
-            kept_out: meta.kept_out,
+            kept_out: meta.kept_out.clone(),
             tasks,
-            executor: meta.executor,
+            executor: meta.executor.clone(),
             missing,
             not_run,
             dependencies,
@@ -2474,7 +2493,10 @@ impl Tests for Checks {
             timed_out: ended.timed_out,
             refusals_unread: None,
             refused: None,
-        }))
+            output: Vec::new(),
+        };
+        report.output = self.outputs(run, &request, &meta, &ended, &exits, &report);
+        Ok(Progress::Finished(report))
     }
 
     fn hold(&self, kind: RunKind, branch: &str) -> Result<Option<Part>> {
@@ -2977,6 +2999,76 @@ impl Checks {
         let times = self.runs.times(&run.0).unwrap_or_default();
         Moon.progress(&meta.place, &out, &times, &meta.targets, started)
     }
+
+    /// What each task of the finished run `run` that failed, or ended with
+    /// no result, printed last, and how it ended, for its report
+    /// (`a-failed-checks-output-is-kept-for-the-last-twenty-failed-combinations`):
+    /// each failed task, the run's checks and the tasks a check was failed
+    /// by, then each check left without a result, then each the run did
+    /// not judge. A check failed by a task it depends on ran nothing and
+    /// has none; a run every task of which passed has none. Its tail is
+    /// what the task printed of its own as the runner kept it, moon's log
+    /// of it, or else the run's own output, as [`Tests::logs`] reads them;
+    /// its exit is moon's for the task, or the command's. Each secret of
+    /// the run's environment, by its variable's name, and each text shaped
+    /// as one is replaced (`no-tool-repeats-a-secret-or-a-private-name`).
+    /// Read from the run's files alone; one that cannot be read leaves an
+    /// empty tail, and never fails the reading of the run.
+    fn outputs(
+        &self,
+        run: &RunHandle,
+        request: &Request,
+        meta: &Meta,
+        ended: &Ended,
+        exits: &BTreeMap<String, i32>,
+        report: &RunReport,
+    ) -> Vec<sluice_seams::TaskOutput> {
+        let mut tasks: Vec<&str> = report
+            .tasks
+            .iter()
+            .chain(&report.dependencies)
+            .filter(|t| t.outcome == Outcome::Fail)
+            .map(|t| t.task.as_str())
+            .chain(report.missing.iter().map(String::as_str))
+            .chain(report.not_run.iter().map(|n| n.task.as_str()))
+            .collect();
+        let mut seen = std::collections::BTreeSet::new();
+        tasks.retain(|t| seen.insert(*t));
+        if tasks.is_empty() {
+            return Vec::new();
+        }
+        let scrub = crate::scrub::Scrub::new(request.env.clone().into_iter());
+        let moon = meta.runner == "moon";
+        let out = std::cell::OnceCell::new();
+        let run_out = || {
+            out.get_or_init(|| {
+                std::fs::read(self.runs.dir(&run.0).join("out.log")).unwrap_or_default()
+            })
+        };
+        tasks
+            .into_iter()
+            .map(|task| {
+                let own = moon
+                    .then(|| Moon.log(&meta.place, task))
+                    .flatten()
+                    .filter(|b| !b.is_empty());
+                let (exit, signal) = match moon {
+                    true => (exits.get(task).copied(), None),
+                    false => (ended.exit, ended.signal),
+                };
+                let run_output = own.is_none();
+                let (tail, cut) = task_tail(own.as_deref().unwrap_or_else(|| run_out()), &scrub);
+                sluice_seams::TaskOutput {
+                    task: task.to_string(),
+                    exit,
+                    signal,
+                    tail,
+                    cut,
+                    run_output,
+                }
+            })
+            .collect()
+    }
 }
 
 /// The `command` runner's one check, timed by the run's own start and end
@@ -3351,6 +3443,228 @@ mod tests {
             let logs = checks.logs(&run, &["make test".into()]).unwrap();
             assert_eq!(logs.run.as_deref(), Some("cannot reach the database\n"));
             assert!(logs.tasks.is_empty(), "{logs:?}");
+        })
+    }
+
+    /// The finished run of the place `name`, as its supervisor leaves its
+    /// folder: a run of `runner` in `place` for `targets`, started with
+    /// `env`, each of `files`, and its end.
+    #[allow(clippy::too_many_arguments)]
+    fn finished_run(
+        checks: &Checks,
+        name: &str,
+        runner: &str,
+        place: &Path,
+        targets: &[&str],
+        env: &[(&str, &str)],
+        files: &[(&str, &str)],
+        end: Ended,
+    ) -> RunHandle {
+        let dir = checks.runs().dir(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut meta = serde_json::to_value(meta(targets, &[])).unwrap();
+        meta["runner"] = runner.into();
+        meta["place"] = place.display().to_string().into();
+        let request = crate::runs::Request {
+            argv: vec!["sh".into(), "-c".into(), "exit 1".into()],
+            cwd: place.to_path_buf(),
+            env: env
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
+            limit: None,
+            grace: 1,
+            meta,
+            release: None,
+            watch: None,
+        };
+        std::fs::write(
+            dir.join("request.json"),
+            serde_json::to_vec(&request).unwrap(),
+        )
+        .unwrap();
+        std::fs::write(dir.join("result.json"), serde_json::to_vec(&end).unwrap()).unwrap();
+        for (file, text) in files {
+            std::fs::write(dir.join(file), text).unwrap();
+        }
+        RunHandle(name.into())
+    }
+
+    /// The report of the finished run `run`.
+    fn finished(checks: &Checks, run: &RunHandle) -> RunReport {
+        use sluice_seams::Tests as _;
+        match checks.progress(run).unwrap() {
+            Progress::Finished(report) => report,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// `a-failed-checks-output-is-kept-for-the-last-twenty-failed-combinations`
+    /// and `no-tool-repeats-a-secret-or-a-private-name`: a failed task's
+    /// report keeps its exit and the end of what it printed, its last 200
+    /// lines and at most 64 KiB of them from a line's start, each secret of
+    /// the run's environment and each text shaped as one replaced; a task
+    /// ended by a signal keeps the signal; a run that passed keeps none.
+    #[test]
+    fn a_failed_tasks_output_is_kept_in_its_report_bounded_and_scrubbed() {
+        crate::in_kit(|kit, programs| {
+            let (host, checks) = checks_of(&kit, &programs, "output-kept");
+            let place = host.dir("place");
+            let secret = "s3cr3t-deploy-value";
+            let token = "ghp_abcdefghijklmnopqrstuvwxyz0123";
+            let mut printed = String::new();
+            for n in 1..=300 {
+                match n {
+                    250 => printed.push_str(&format!("deploying with {secret}\n")),
+                    260 => printed.push_str(&format!("GITHUB_TOKEN={token}\n")),
+                    _ => printed.push_str(&format!("line {n}\n")),
+                }
+            }
+            let env = [("DEPLOY_TOKEN", secret), ("HOME", "/home/runner")];
+            let mut exit_1 = ended(Some(1), false, None);
+            let run = finished_run(
+                &checks,
+                "p1",
+                "command",
+                &place,
+                &["a:test"],
+                &env,
+                &[("out.log", &printed)],
+                exit_1.clone(),
+            );
+            let report = finished(&checks, &run);
+            assert_eq!(report.output.len(), 1, "{:?}", report.output);
+            let o = &report.output[0];
+            assert_eq!(
+                (o.task.as_str(), o.exit, o.signal),
+                ("a:test", Some(1), None)
+            );
+            assert!(o.cut && o.run_output, "{o:?}");
+            assert_eq!(o.tail.lines().count(), sluice_seams::TAIL_LINES);
+            assert!(o.tail.starts_with("line 101\n"), "{}", &o.tail[..40]);
+            assert!(o.tail.ends_with("line 300\n"));
+            assert!(!o.tail.contains(secret) && !o.tail.contains(token));
+            assert!(o.tail.contains("deploying with [redacted]\n"));
+            assert!(o.tail.contains("GITHUB_TOKEN=[redacted]\n"));
+
+            // Lines longer than the bytes allow: at most 64 KiB, from the
+            // start of a line.
+            let long: String = (1..=100)
+                .map(|n| format!("{n:04} {}\n", "x".repeat(995)))
+                .collect();
+            let run = finished_run(
+                &checks,
+                "p2",
+                "command",
+                &place,
+                &["a:test"],
+                &env,
+                &[("out.log", &long)],
+                exit_1.clone(),
+            );
+            let o = &finished(&checks, &run).output[0];
+            assert!(
+                o.cut && o.tail.len() <= sluice_seams::LOG_LIMIT,
+                "{}",
+                o.tail.len()
+            );
+            assert!(o.tail.starts_with("0036 x"), "{}", &o.tail[..10]);
+
+            // Ended by a signal.
+            exit_1.exit = None;
+            exit_1.signal = Some(9);
+            let run = finished_run(
+                &checks,
+                "p3",
+                "command",
+                &place,
+                &["a:test"],
+                &env,
+                &[("out.log", "started\n")],
+                exit_1,
+            );
+            let o = &finished(&checks, &run).output[0];
+            assert_eq!(
+                (o.exit, o.signal, o.tail.as_str()),
+                (None, Some(9), "started\n")
+            );
+            assert!(!o.cut);
+
+            // A run that passed keeps none.
+            let run = finished_run(
+                &checks,
+                "p4",
+                "command",
+                &place,
+                &["a:test"],
+                &env,
+                &[("out.log", "all good\n")],
+                ended(Some(0), false, None),
+            );
+            let report = finished(&checks, &run);
+            assert!(report.output.is_empty(), "{:?}", report.output);
+            assert!(serde_json::to_value(&report)
+                .unwrap()
+                .get("output")
+                .is_none());
+        })
+    }
+
+    /// A moon task that failed keeps moon's own log of it, its output then
+    /// its error stream, and the code moon says it exited with; a task that
+    /// passed beside it keeps none, and one that printed nothing of its own
+    /// keeps the run's output.
+    #[test]
+    fn a_failed_moon_tasks_output_is_its_own_log_and_exit() {
+        crate::in_kit(|kit, programs| {
+            let (host, checks) = checks_of(&kit, &programs, "output-moon");
+            let place = host.dir("place");
+            let a = host.dir("place/.moon/cache/states/a/test");
+            std::fs::write(a.join("stdout.log"), "compiling\n").unwrap();
+            std::fs::write(a.join("stderr.log"), "error: no nix on PATH\n").unwrap();
+            std::fs::write(
+                place.join(".moon/cache/runReport.json"),
+                r#"{"actions":[
+                  {"label":"RunTask(a:test)","status":"failed","node":{"params":{"target":"a:test"}},
+                   "operations":[{"status":"passed","meta":{"type":"hash-generation","hash":"h1"}},
+                                 {"status":"failed","meta":{"type":"task-execution","exitCode":127}}]},
+                  {"label":"RunTask(b:test)","status":"passed","node":{"params":{"target":"b:test"}},
+                   "operations":[{"status":"passed","meta":{"type":"hash-generation","hash":"h2"}},
+                                 {"status":"passed","meta":{"type":"task-execution","exitCode":0}}]},
+                  {"label":"RunTask(c:test)","status":"failed","node":{"params":{"target":"c:test"}},
+                   "operations":[{"status":"passed","meta":{"type":"hash-generation","hash":"h3"}},
+                                 {"status":"failed","meta":{"type":"task-execution","exitCode":1}}]}
+                ]}"#,
+            )
+            .unwrap();
+            let run = finished_run(
+                &checks,
+                "p1",
+                "moon",
+                &place,
+                &["a:test", "b:test", "c:test"],
+                &[],
+                &[("out.log", "moon: c:test failed\n")],
+                ended(Some(1), false, None),
+            );
+            let report = finished(&checks, &run);
+            let kept: Vec<(&str, Option<i32>, &str, bool)> = report
+                .output
+                .iter()
+                .map(|o| (o.task.as_str(), o.exit, o.tail.as_str(), o.run_output))
+                .collect();
+            assert_eq!(
+                kept,
+                [
+                    (
+                        "a:test",
+                        Some(127),
+                        "--- stdout ---\ncompiling\n--- stderr ---\nerror: no nix on PATH\n",
+                        false
+                    ),
+                    ("c:test", Some(1), "moon: c:test failed\n", true),
+                ]
+            );
         })
     }
 
