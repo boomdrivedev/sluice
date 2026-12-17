@@ -333,3 +333,31 @@ fn a_zig_other_than_the_one_listed_builds_nothing() {
         assert!(!s.tree().join("crates/sluice/dist").exists());
     });
 }
+
+/// Where `PATH` holds the cargo-zigbuild release that `.prototools` lists
+/// and cargo's home holds another, which `cargo zigbuild` would run first,
+/// dist.sh asks the one in cargo's home, fails naming both releases, runs
+/// no cargo and packs nothing.
+#[test]
+fn a_cargo_zigbuild_in_cargos_home_other_than_the_one_listed_builds_nothing() {
+    support::in_kit(|kit| {
+        let s = Scratch::new(&kit, X86_64_LINUX, ZIG, ZIGBUILD);
+        let home_bin = s.cargo_home().join("bin");
+        std::fs::create_dir_all(&home_bin).unwrap();
+        s.zigbuild_in(&home_bin, "cargo-zigbuild in cargo's home", "0.23.0");
+        let ended = s.run(&kit, "x86_64-linux");
+        assert!(!passed(&ended), "{}", said(&ended));
+        let errors = String::from_utf8_lossy(&ended.stderr);
+        for release in [ZIGBUILD, "0.23.0"] {
+            assert!(errors.contains(release), "{}", said(&ended));
+        }
+        assert_eq!(
+            s.calls_of("cargo-zigbuild"),
+            ["cargo-zigbuild in cargo's home --version"],
+            "{:?}",
+            s.calls()
+        );
+        assert!(s.calls_of("cargo").is_empty(), "{:?}", s.calls());
+        assert!(!s.tree().join("crates/sluice/dist").exists());
+    });
+}
