@@ -5,8 +5,12 @@
 # (`tools-at-their-pinned-versions`). check-toolchain.sh holds the channel
 # to .prototools. 1.99.1 is the least release that builds LiveStore's Rust
 # client, which the drive's store takes. The two musl targets are the Linux
-# archives', static, which main's gate builds on sluice's pool
-# (crates/sluice/dist.sh); check-toolchain.sh holds the list.
+# archives', static, which main's gate builds with zig on sluice's pool
+# (crates/sluice/dist.sh;
+# `the-linux-archives-build-with-zig-from-the-trees-pins@abbffdfad5ef`).
+# proto's Rust plugin adds no target: rustup adds each one listed here at
+# the first cargo in the tree, on a host and on a pool alike.
+# check-toolchain.sh holds the list.
 [toolchain]
 channel = "1.99.1"
 components = ["clippy", "rustfmt"]
