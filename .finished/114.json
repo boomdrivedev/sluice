@@ -1,0 +1,29 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 114,
+  "branch": "bolt/sluice-builds-its-linux-archives-with-zig",
+  "head": "7013ff32af63ad2eefa25440f25bd7db6d18d42f",
+  "from": {
+    "agent": "change/sluices-linux-archives-build-with-zig-from-its-pins",
+    "worktree": "change/sluices-linux-archives-build-with-zig-from-its-pins",
+    "path": "/Users/chuck/.local/share/flume/places/2db1db6f889b/change--sluices-linux-archives-build-with-zig-from-its-pins",
+    "host": "deneb"
+  },
+  "submitted": "2026-12-17T16:53:08Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 1,
+  "state": "landed",
+  "tested": {
+    "combination": "dd6b70449a93b478875f6b309e5ade0dd193c146",
+    "on": "cfd0e10e9fd7202513ae45533ab7ed0a9e65ee27",
+    "submissions": [
+      114
+    ]
+  },
+  "result": "passed",
+  "landed_as": "45d0b0417eb57b26a6fe7758730d621afa116760",
+  "drive": "32eaa027-ca86-8bc8-aaa8-f77481c0a7c1",
+  "under_test_ms": 37000,
+  "span": "00-2d3fe46d079efc3e363010d4dabc27f4-f52cb5e3eb5bdbd9-01"
+}
