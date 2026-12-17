@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
   "crates/sluice-seams",
+  "crates/sluice-setup",
   "crates/sluice-core",
   "crates/sluice-fakes",
   "crates/sluice-forge",

@@ -227,7 +227,7 @@ tasks:
   screenshots-scene:
     command: 'bash plugins/screenshots-scene.sh --check'
     # The scene and the sluice it builds from this tree.
-    inputs: ['/plugins/screenshots-scene.sh', '/tests/git-fence.sh', '/tests/git-fence.gitconfig', '/crates/sluice/**/*', '/crates/sluice-seams/**/*', '/crates/sluice-core/**/*', '/Cargo.toml', '/Cargo.lock', '/devenv.nix', '/devenv.lock']
+    inputs: ['/plugins/screenshots-scene.sh', '/tests/git-fence.sh', '/tests/git-fence.gitconfig', '/crates/sluice/**/*', '/crates/sluice-seams/**/*', '/crates/sluice-core/**/*', '/crates/sluice-setup/**/*', '/Cargo.toml', '/Cargo.lock', '/devenv.nix', '/devenv.lock']
     tags: [check-e2e]
     options: {runFromWorkspaceRoot: true, cache: false, os: macos}
   # The screenshots themselves (plugins/screenshots-capture.sh), run by hand

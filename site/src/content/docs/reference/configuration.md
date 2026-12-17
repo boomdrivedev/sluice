@@ -384,21 +384,37 @@ runners = { linux-x64 = "sluice-run-linux-x64" }
 
 A pool's machine starts fresh, with none of the tools a host has. `setup`
 names how its tools get there. sluice's action installs each setup the
-pool names before the checks, and the run enters it in place of
+pool names before the checks, from the release and SHA-256 sluice holds
+for it, and the run enters it in place of
 [`[tests] toolchain`](#tests-how-tests-run). A host's run keeps
 `toolchain` as the policy writes it.
 
 | setup | the action installs | the run enters it by |
 |---|---|---|
-| `proto` | proto | no command: the run keeps the job's `PATH` and `PROTO_HOME`, and [equipping](#equipping-a-checkout) runs `proto install`, which installs the versions `.prototools` lists |
-| `nix` | Nix | no command |
-| `devenv` | Nix and devenv | `devenv print-dev-env` |
+| `proto` | proto 0.64.2 | no command: the run keeps the job's `PATH` and `PROTO_HOME`, and [equipping](#equipping-a-checkout) runs `proto install`, which installs the versions `.prototools` lists |
+| `nix` | Nix 2.36.0 | no command |
+| `devenv` | Nix 2.36.0, then devenv 2.4.0 as nixpkgs builds it | `devenv print-dev-env` |
+
+sluice holds one release of each setup, with its archive and SHA-256 for
+Linux on x86_64, Linux on arm64 and macOS on arm64. A repository's
+`.prototools` may name proto's version, `proto = "0.64.2"`. sluice
+refuses a version it holds no release of, a range among them, and the
+action installs nothing. `sluice job setup` says which version
+`.prototools` names and which one sluice holds.
 
 `setup` is one name, `setup = "proto"`, or a list of names in the order
 the action installs them, `setup = ["nix", "proto"]`, each named once.
-The run enters by the last setup in the list that has a command. A pool
+The run enters each setup inside the ones before it: the command of
+each runs with what the commands before it printed in effect. A pool
 that names no setup, or `setup = []`, runs its checks in the job's own
 environment, with no toolchain step.
+
+A setup that an earlier one gives is entered, and the action doesn't
+install it again. devenv's install gives Nix, and its shell gives proto.
+With `setup = ["devenv", "proto"]` the action installs Nix and devenv,
+and the run uses the proto of devenv's shell, whatever version
+`.prototools` names. So name `proto` after `devenv` only where your
+devenv shell holds proto.
 
 Name `nix` or `devenv` only for a pool whose checks build Nix packages.
 A pool whose checks build none names neither, so its machine installs no
