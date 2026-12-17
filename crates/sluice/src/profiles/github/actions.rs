@@ -408,6 +408,124 @@ mod tests {
         })
     }
 
+    /// A run of the workflow `sluice init actions` writes reads back as its
+    /// jobs go: GitHub lists each job of a run by its `name:`, else its key,
+    /// so the fake GitHub answers the jobs the written `sluice.yml` holds,
+    /// named as GitHub names them and by no name of sluice's. A run in
+    /// progress, each job that needs none started and each that needs
+    /// another queued, reads running since its run job's start; a completed
+    /// one, every job succeeded, reads ended and recorded.
+    #[test]
+    fn a_run_of_the_workflow_init_actions_writes_reads_back() {
+        crate::in_kit(|kit, _| {
+            use crate::profiles::github::fake::api::testing::{skipping, KEY};
+            use crate::profiles::github::fake::api::{json as answer, Answering, Api};
+            use crate::scratch_repo::ScratchRepo;
+            use yaml_rust2::{Yaml, YamlLoader};
+            const SINCE: &str = "2026-11-16T09:00:00Z";
+            let dir = ScratchRepo::new(kit.state(), "init-actions-read-back");
+            dir.config("[remote \"origin\"]\n\turl = https://github.com/o/r.git\n");
+            let policy = dir.path().join(sluice_core::policy::POLICY_PATH);
+            std::fs::create_dir_all(policy.parent().unwrap()).unwrap();
+            std::fs::write(
+                &policy,
+                "[systems]\nlinux-x64 = { os = \"linux\", arch = \"x86_64\" }\n",
+            )
+            .unwrap();
+            let version = crate::version::Version::parse("1.2.3").unwrap();
+            let mut said = Vec::new();
+            let code = crate::init::actions(dir.path(), Some(&version), false, &mut said).unwrap();
+            assert_eq!(code, 0, "{}", String::from_utf8_lossy(&said));
+            let written =
+                std::fs::read_to_string(dir.path().join(".github/workflows/sluice.yml")).unwrap();
+            let doc = &YamlLoader::load_from_str(&written).unwrap()[0];
+            // Each job as GitHub lists it, by its `name:` or else its key,
+            // and whether it needs another.
+            let jobs: Vec<(String, bool)> = doc["jobs"]
+                .as_hash()
+                .expect("sluice.yml holds its jobs")
+                .iter()
+                .map(|(key, job)| {
+                    let name = job["name"].as_str().or(key.as_str()).unwrap();
+                    let needs = match &job["needs"] {
+                        Yaml::String(_) => true,
+                        Yaml::Array(a) => !a.is_empty(),
+                        _ => false,
+                    };
+                    (name.to_string(), needs)
+                })
+                .collect();
+            assert!(
+                jobs.iter().any(|(_, needs)| *needs),
+                "a job needs another: {jobs:?}"
+            );
+            let in_progress: Vec<Value> = jobs
+                .iter()
+                .map(|(name, needs)| match needs {
+                    false => json!({ "name": name, "status": "in_progress", "started_at": SINCE }),
+                    true => json!({ "name": name, "status": "queued" }),
+                })
+                .collect();
+            let completed: Vec<Value> = jobs
+                .iter()
+                .map(|(name, _)| {
+                    json!({ "name": name, "status": "completed", "conclusion": "success",
+                            "started_at": SINCE })
+                })
+                .collect();
+            let now = crate::kit_clock(&kit);
+            let api = Api::start(move |r| {
+                let path = r.path.as_str();
+                if path == "/repos/o/r/installation" {
+                    return answer(200, json!({ "id": 7, "app_id": 4242, "permissions": {} }));
+                }
+                if path.ends_with("/access_tokens") {
+                    let ends = now() + chrono::TimeDelta::hours(1);
+                    return answer(
+                        201,
+                        json!({ "token": "token-1", "expires_at": ends.to_rfc3339() }),
+                    );
+                }
+                if path.starts_with("/repos/o/r/actions/workflows/sluice.yml/runs") {
+                    return answer(
+                        200,
+                        json!({ "workflow_runs": [
+                            { "id": 7, "display_title": "sluice pool/forge/7", "status": "in_progress" },
+                            { "id": 8, "display_title": "sluice pool/forge/8", "status": "completed",
+                              "html_url": "https://github.com/o/r/actions/runs/8" },
+                        ] }),
+                    );
+                }
+                let jobs = match path.split('?').next().unwrap_or_default() {
+                    "/repos/o/r/actions/runs/7/jobs" => in_progress.clone(),
+                    "/repos/o/r/actions/runs/8/jobs" => completed.clone(),
+                    _ => return answer(404, json!({ "message": "Not Found" })),
+                };
+                answer(200, json!({ "jobs": jobs }))
+            });
+            let app = App::new(4242, KEY, api.url(), Box::new(now), skipping())
+                .unwrap()
+                .answered_by(api.answerer());
+            let kind = github(&[("workflow", ".github/workflows/sluice.yml")]);
+            let pool = Actions::new(Arc::new(app), dir.path());
+            let runners = BTreeMap::new();
+            let job = |claim: &str| pool.job(&kind, &runners, claim, Some("origin")).unwrap();
+            assert_eq!(
+                job("pool/forge/7"),
+                Job::Running {
+                    since: SINCE.into()
+                }
+            );
+            assert_eq!(
+                job("pool/forge/8"),
+                Job::Ended {
+                    recorded: true,
+                    why: None
+                }
+            );
+        })
+    }
+
     #[test]
     fn a_github_table_names_its_workflow_file() {
         let kind = github(&[("workflow", ".github/workflows/sluice.yml")]);
