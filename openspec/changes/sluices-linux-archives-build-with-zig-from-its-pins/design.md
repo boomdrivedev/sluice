@@ -78,6 +78,16 @@ the cargo-zigbuild release. cargo runs a subcommand from
 `${CARGO_HOME:-$HOME/.cargo}/bin` before `PATH`, so the script asks
 that one where it exists, and the one on `PATH` otherwise.
 
+The zig it asks is the listed zig's own file, which `zig env`, run in
+the tree, names as `zig_exe`. `dist.sh` holds that file to the release
+and gives it to cargo-zigbuild as `CARGO_ZIGBUILD_ZIG_PATH`, with
+`CARGO_ZIGBUILD_PYTHON_PATH` naming no Python, since cargo-zigbuild
+would take a Python `ziglang` package before any zig. On a pool, proto's
+shim stands for zig on `PATH`, and the cc crate runs the compiler from a
+folder outside the tree, where the shim finds no `.prototools` and
+answers no release. timber met it on a machine set up as its pool on
+2026-12-17, and its `dist.sh` does the same (D3).
+
 The check is in `dist.sh` itself because a pool runs only the archive's
 task. `root:toolchain` never runs there, so nothing else would hold the
 pool's tools to the tree's releases (`tools-at-their-pinned-versions@274efe1244ff`).
@@ -91,6 +101,9 @@ opening comment says how each archive builds and cites the decision.
 
 Paths not taken:
 
+- zig by the name `zig` on `PATH`, as cargo-zigbuild finds it by
+  default. On a pool that is proto's shim, which answers no release
+  outside the tree.
 - zig for the macOS archive too. The decision binds the Linux archives
   alone, and the macOS archive links with the runner's own Apple
   toolchain, which no pool or host lacks.
@@ -173,10 +186,12 @@ Paths not taken:
 `crates/sluice/tests/dist.rs` copies `dist.sh` into a scratch tree with
 a `.prototools` of its own, and runs it with stand-ins first on `PATH`
 for `uname`, `zig`, `cargo`, `cargo-zigbuild` and `readelf`, and with
-`CARGO_HOME` and `CARGO_TARGET_DIR` in the scratch tree. The stand-in
-cargo records its arguments and writes the two binaries the script
-packs; the stand-in sluice prints a revision line. The tests run no
-git, and reach no network.
+`CARGO_HOME` and `CARGO_TARGET_DIR` in the scratch tree, through the
+kit's children. The stand-in zig answers `zig env` with its own file and
+`zig version` with its release. The stand-in cargo records its arguments
+and the zig cargo-zigbuild is given, and writes the two binaries the
+script packs; the stand-in sluice prints a revision line. The tests run
+no git, and reach no network.
 
 Each test is one of the spec's scenarios: the cargo command of each
 system, a zig other than the one listed, and a cargo-zigbuild in cargo's
