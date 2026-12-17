@@ -6,7 +6,10 @@
 //! (`a-launched-run-runs-in-one-job-and-is-signed-in-another`); and
 //! `sluice-pr.yml`, a pull request's head run on each system the pool's
 //! runners name. Each is rendered with the release that writes it, which its
-//! jobs install.
+//! jobs install. `sluice.yml`'s template is the one place that names its run
+//! job, the job that holds the room for the repository's own steps, and its
+//! sign job, the job that needs the run job: [`run_job`] and [`sign_job`]
+//! read those names from it.
 
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
@@ -100,8 +103,11 @@ fn steps_of(job: &str) -> Vec<own_steps::Seg> {
 /// line the repository may add directly after `contents: read` in the run
 /// job's `permissions` for a store on GitHub's registry, and no other, since
 /// the run job holds no key
-/// (`a-launched-run-runs-in-one-job-and-is-signed-in-another`).
+/// (`a-launched-run-runs-in-one-job-and-is-signed-in-another`). The run job
+/// is the job that holds the room for the repository's own steps, under the
+/// name the template gives it, [`run_job`].
 fn layout() -> Layout<'static> {
+    let run = run_job();
     Layout {
         open: ROOM_OPEN,
         close: ROOM_CLOSE,
@@ -110,8 +116,8 @@ fn layout() -> Layout<'static> {
         own_line: Some(OwnLine {
             line: "packages: write",
             after: "contents: read",
-            key: "run",
-            at: own_steps::keys(&["jobs", "run", "permissions"]),
+            key: run,
+            at: own_steps::keys(&["jobs", run, "permissions"]),
         }),
     }
 }
