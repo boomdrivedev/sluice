@@ -12,7 +12,7 @@ host, gated on every test tier in a sandbox.
 | | macOS | Linux |
 |---|---|---|
 | The queue, worktrees, checks, branch protection | ✓ | ✓ |
-| Release binaries | Apple silicon | x86-64, ARM |
+| Release binaries | none: nix or cargo | x86-64, ARM |
 | Sandboxed checks | ✓ Seatbelt | planned: bubblewrap, Landlock |
 | moon as the task runner, or one command | ✓ | ✓ |
 | The host's shared caches, given to every run | ✓ | ✓ |

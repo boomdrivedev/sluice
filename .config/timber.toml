@@ -1,6 +1,6 @@
 # timber's policy for sluice, read by timber at a landed revision: sluice
-# as one component, its three archives, what accepts a version, and the
-# GitHub release that follows beta
+# as one component, its two Linux archives, what accepts a version, and
+# the GitHub release that follows beta
 # (openspec/changes/sluice-is-versioned-by-timbers-publish, design.md,
 # decisions 14, 18 and 20). No file of the tree carries sluice's version:
 # timber's publish names each, under cliff.toml, and tags the commit main
@@ -8,7 +8,7 @@
 # `a-versions-tag-names-the-commit-that-main-landed`). check-release.sh,
 # root:release, holds this file to cli's tasks and to sluice's policy.
 
-# sluice: one version for its three archives, each `sluice` and
+# sluice: one version for its two Linux archives, each `sluice` and
 # `wt-submit` for one system, packed in the `file` ecosystem as their own
 # bytes, so an installer writes the version beside them. Its paths are the
 # inputs of the tasks that build the archives: the crates, the toolchain,
@@ -17,13 +17,21 @@
 # what a version of sluice is made from moves its version, and no other
 # landing makes one. The prefix `v` carries on from sluice's releases
 # before timber's publish named them.
+#
+# sluice publishes no macOS archive, though it runs on macOS, and so
+# departs from
+# `every-family-tool-has-a-command-line-for-each-system-and-a-site@008d87057759`.
+# A publish takes each archive from the cache entry its build pushed to
+# timber's store, and deneb, the Mac that would build a macOS archive,
+# has no store it can write to: deneb signs in to the cloud's registry as
+# itself and gets no token for ghcr.io
+# (`a-host-signs-in-to-the-registry-with-its-key-and-a-job-with-githubs-token@9eb29a4551c0`,
+# `docker-credential-timber-signs-in-to-the-clouds-registry@6f2fe340fbd2`).
+# The user, 2026-12-17: "Publish sluice's Linux archives now; Mac comes
+# back with the cloud's registry".
 [[component]]
 name = "sluice"
-outputs = [
-  "sluice-aarch64-darwin.tar.gz",
-  "sluice-x86_64-linux.tar.gz",
-  "sluice-aarch64-linux.tar.gz",
-]
+outputs = ["sluice-x86_64-linux.tar.gz", "sluice-aarch64-linux.tar.gz"]
 paths = [
   "crates/**",
   "schema/**",
@@ -40,16 +48,15 @@ paths = [
   "nix/**",
 ]
 prefix = "v"
-projections = { "sluice-aarch64-darwin.tar.gz" = "file", "sluice-x86_64-linux.tar.gz" = "file", "sluice-aarch64-linux.tar.gz" = "file" }
+projections = { "sluice-x86_64-linux.tar.gz" = "file", "sluice-aarch64-linux.tar.gz" = "file" }
 
 # The moon task that makes each archive, which main's gate requires on the
 # archive's own system on sluice's pool (.config/sluice.toml), so that each
 # landing's verdicts name its build, and a publish takes the cache entry
 # the pool pushed and builds nothing
-# (`a-publish-with-verdicts-asks-the-build-seam-for-nothing`).
-[build.outputs."sluice-aarch64-darwin.tar.gz"]
-task = "cli:dist-aarch64-darwin"
-
+# (`a-publish-with-verdicts-asks-the-build-seam-for-nothing`). No task
+# here makes a macOS archive, which sluice does not publish: deneb, the
+# Mac that would build it, has no store to push its cache entry to.
 [build.outputs."sluice-x86_64-linux.tar.gz"]
 task = "cli:dist-x86_64-linux"
 
@@ -58,16 +65,12 @@ task = "cli:dist-aarch64-linux"
 
 # sluice's Actions pool: the workflow identity of
 # .github/workflows/sluice.yml on main, as .config/sluice.toml's
-# [signers.forge] names it, claiming the verdicts of the archives' tasks
-# alone.
+# [signers.forge] names it, claiming the verdicts of the Linux archives'
+# tasks alone: sluice publishes no macOS archive.
 [signers.forge]
 workflow = "https://github.com/boomdrivedev/sluice/.github/workflows/sluice.yml@refs/heads/main"
 kinds = ["verdict"]
-checks = [
-  "cli:dist-aarch64-darwin",
-  "cli:dist-x86_64-linux",
-  "cli:dist-aarch64-linux",
-]
+checks = ["cli:dist-x86_64-linux", "cli:dist-aarch64-linux"]
 
 # main's CI job, the workflow identity of .github/workflows/ci.yml on main,
 # whose publish job publishes each landing and follows it
@@ -78,14 +81,13 @@ checks = [
 workflow = "https://github.com/boomdrivedev/sluice/.github/workflows/ci.yml@refs/heads/main"
 kinds = ["provenance", "promotion"]
 
-# A version is accepted only with the pool's verdict of each archive's
-# task: each archive was built, on its own system, by the build the
-# landing's verdicts name.
+# A version is accepted only with the pool's verdict of each Linux
+# archive's task: each archive was built, on its own system, by the build
+# the landing's verdicts name. It asks no verdict of a macOS archive,
+# which sluice does not publish: deneb, the Mac that would build it, has
+# no store to push its cache entry to.
 [acceptance]
 require = [
-  { kind = "verdict", check = "cli:dist-aarch64-darwin", signers = [
-    "forge",
-  ] },
   { kind = "verdict", check = "cli:dist-x86_64-linux", signers = [
     "forge",
   ] },
@@ -94,17 +96,18 @@ require = [
   ] },
 ]
 
-# The GitHub release of each version that beta takes, its three archives
-# as its assets, applied by a GitHub Actions job: so each version a host
-# runs, every stable one a beta one first, has the archives that the
-# pools' workflows download. The credential is the operator's, by its
+# The GitHub release of each version that beta takes, its two Linux
+# archives as its assets, applied by a GitHub Actions job: so each version
+# a host runs, every stable one a beta one first, has the archives that
+# the pools' workflows download on Linux. It holds no macOS archive, which sluice
+# does not publish: deneb, the Mac that would build it, has no store to
+# push its cache entry to. The credential is the operator's, by its
 # name in the applying host's bindings
 # (`a-github-release-target-runs-gh-with-a-token-read-at-use`).
 [installations.sluice.github]
 channel = "beta"
 runs = { ci = "github-actions" }
 target.github_release = { credential = "sluice-releases", assets = [
-  "sluice-aarch64-darwin.tar.gz",
   "sluice-x86_64-linux.tar.gz",
   "sluice-aarch64-linux.tar.gz",
 ] }
