@@ -12,12 +12,12 @@ follows each landing, and the GitHub release follows `beta`.
 ### Requirement: sluice is one component of timber's policy
 
 `.config/timber.toml` SHALL declare one component, `sluice`, with the tag
-prefix `v`. Its outputs SHALL be `sluice-aarch64-darwin.tar.gz`,
-`sluice-x86_64-linux.tar.gz` and `sluice-aarch64-linux.tar.gz`, each
-packed as `file` and made by `cli:dist-<system>`. Its paths SHALL be the
-inputs of those tasks. `root:release` SHALL fail where an output's task
-is no task of `cli`, or where a path that the tasks read is not among
-the component's paths.
+prefix `v`. Its outputs SHALL be `sluice-x86_64-linux.tar.gz` and
+`sluice-aarch64-linux.tar.gz` alone, each packed as `file` and made by
+`cli:dist-<system>`. Its paths SHALL be the inputs of those tasks.
+`root:release` SHALL fail where an output's task is no task of `cli`,
+where a path that the tasks read is not among the component's paths, or
+where the component names another output.
 
 #### Scenario: The tree as it lands
 
@@ -38,6 +38,12 @@ the component's paths.
 - **WHEN** a dist task reads `schema/**` and the component's paths leave
   it out
 - **THEN** `root:release` fails, naming the task and `schema/**`
+
+#### Scenario: A macOS archive among the outputs
+
+- **WHEN** the component's outputs name `sluice-aarch64-darwin.tar.gz`
+- **THEN** `root:release` fails, naming it as none of the release's
+  archives
 
 ### Requirement: Each archive is built on its own system
 
@@ -64,10 +70,11 @@ its revision line.
 ### Requirement: Main's gate requires the archives, built on the pool
 
 `main` SHALL require `#check-static` on `macos-arm64`, and each
-`cli:dist-<system>` on its own system: `pool-macos-arm64`, `linux-x64`
-and `linux-arm64`. Only the pool SHALL have runners for those three, and
-deneb's signer SHALL claim `macos-arm64` alone, so no archive is built on
-deneb. A bolt's gate SHALL require none of them
+archive's `cli:dist-<system>` on its own system, `linux-x64` or
+`linux-arm64`, which only the pool has runners for and deneb's signer,
+claiming `macos-arm64` alone, does not claim. It SHALL require no dist
+task whose archive the release does not publish. A bolt's gate SHALL
+require none of them
 (`a-bolts-gate-runs-the-unit-and-seam-tiers-and-mains-gate-adds-the-binary-tier@fe209f764601`).
 
 #### Scenario: The policy
@@ -80,8 +87,13 @@ deneb. A bolt's gate SHALL require none of them
 #### Scenario: A dist task deneb could take
 
 - **WHEN** `[signers.sessions]` claims every system
-- **THEN** `root:release` fails, naming `sessions` and
-  `pool-macos-arm64`
+- **THEN** `root:release` fails, naming `sessions` and `linux-x64`
+
+#### Scenario: A macOS archive in main's gate
+
+- **WHEN** `main` requires `cli:dist-aarch64-darwin`
+- **THEN** `root:release` fails, naming it as a task whose archive the
+  release does not publish
 
 ### Requirement: The pool's run job pushes each archive's cache entry
 
@@ -200,9 +212,9 @@ built and tested whole, and is not published
 `.config/timber.toml` SHALL declare the installation `github` of
 `sluice`. It SHALL follow `beta`, be applied by GitHub Actions, and
 target `github_release`, with the credential `sluice-releases` and the
-three archives as its assets. So each version that `beta` takes, and
-each `stable` version after it, has the archives that the pools
-download.
+two Linux archives as its assets. So each version that `beta` takes, and
+each `stable` version after it, has the archives that the pools download
+on Linux.
 
 #### Scenario: The installation
 

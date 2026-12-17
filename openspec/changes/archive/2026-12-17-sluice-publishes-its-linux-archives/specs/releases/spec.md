@@ -5,12 +5,10 @@
 `.config/timber.toml` SHALL declare one component, `sluice`, with the tag
 prefix `v`. Its outputs SHALL be `sluice-x86_64-linux.tar.gz` and
 `sluice-aarch64-linux.tar.gz` alone, each packed as `file` and made by
-`cli:dist-<system>`: sluice publishes no macOS archive, since deneb, the
-Mac that would build it, has no store to push its cache entry to. Its
-paths SHALL be the inputs of those tasks. `root:release` SHALL fail
-where an output's task is no task of `cli`, where a path that the tasks
-read is not among the component's paths, or where the component names
-another output.
+`cli:dist-<system>`. Its paths SHALL be the inputs of those tasks.
+`root:release` SHALL fail where an output's task is no task of `cli`,
+where a path that the tasks read is not among the component's paths, or
+where the component names another output.
 
 #### Scenario: The tree as it lands
 
@@ -41,12 +39,11 @@ another output.
 ### Requirement: Main's gate requires the archives, built on the pool
 
 `main` SHALL require `#check-static` on `macos-arm64`, and each
-`cli:dist-<system>` of the release's archives on its own system:
-`linux-x64` and `linux-arm64`. Only the pool SHALL have runners for
-those, and deneb's signer SHALL claim `macos-arm64` alone, so no archive
-is built on deneb. `main` SHALL require no dist task of `cli` whose
-archive the release does not publish. A bolt's gate SHALL require none
-of them
+archive's `cli:dist-<system>` on its own system, `linux-x64` or
+`linux-arm64`, which only the pool has runners for and deneb's signer,
+claiming `macos-arm64` alone, does not claim. It SHALL require no dist
+task whose archive the release does not publish. A bolt's gate SHALL
+require none of them
 (`a-bolts-gate-runs-the-unit-and-seam-tiers-and-mains-gate-adds-the-binary-tier@fe209f764601`).
 
 #### Scenario: The policy
