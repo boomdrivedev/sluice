@@ -207,8 +207,9 @@ pub fn known() -> String {
     }
 }
 
-/// A setup of a chain, as the chain installs and enters it.
-#[derive(Debug, PartialEq, Eq)]
+/// A setup of a chain, as the chain installs and enters it, and as a
+/// tool answers it: every key on every setup.
+#[derive(Debug, PartialEq, Eq, Serialize)]
 pub struct Resolved {
     pub name: &'static str,
     /// The earlier setup of the chain whose install gave this one, which
@@ -222,7 +223,7 @@ pub struct Resolved {
 }
 
 /// A release that a setup's install installs.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, Serialize)]
 pub struct Install {
     /// The setup it is the release of.
     pub name: &'static str,
@@ -794,6 +795,85 @@ mod tests {
         // code, and the second never runs.
         let fails: &[&str] = &["sh", "-c", "echo 'export A=1'; exit 3"];
         assert_eq!(run(&[fails, second]).0, Some(3));
+    }
+
+    #[test]
+    fn a_resolved_chain_is_answered_in_one_form() {
+        let chain = resolve(&["devenv", "proto"], tree(&[])).unwrap();
+        let nix = "https://releases.nixos.org/nix/nix-2.36.0/";
+        assert_eq!(
+            serde_json::to_value(&chain).unwrap(),
+            serde_json::json!([
+                {
+                    "name": "devenv",
+                    "given_by": null,
+                    "installs": [
+                        {
+                            "name": "nix",
+                            "version": "2.36.0",
+                            "archives": [
+                                {
+                                    "os": "linux",
+                                    "arch": "x86_64",
+                                    "url": format!("{nix}nix-2.36.0-x86_64-linux.tar.xz"),
+                                    "sha256": "c4d1aed088f62aa729823cffa3269e880de6ce6102fecb8909f2821eedb2f2eb",
+                                },
+                                {
+                                    "os": "linux",
+                                    "arch": "aarch64",
+                                    "url": format!("{nix}nix-2.36.0-aarch64-linux.tar.xz"),
+                                    "sha256": "ee696971de946d311699f6dd639cccc8c6734aec9a061b8e205de0ce6515e5ae",
+                                },
+                                {
+                                    "os": "macos",
+                                    "arch": "aarch64",
+                                    "url": format!("{nix}nix-2.36.0-aarch64-darwin.tar.xz"),
+                                    "sha256": "0e1cadd91de1580f1c5c34d9004b65c6465f0eba055a33c203c305bf68c1e765",
+                                },
+                            ],
+                        },
+                        {
+                            "name": "devenv",
+                            "version": "2.4.0",
+                            "archives": [
+                                {
+                                    "os": "linux",
+                                    "arch": "x86_64",
+                                    "store_path": "/nix/store/hjx1wsj7r5zgmzsj3fw9r5g4qafxhj45-devenv-2.4.0",
+                                    "sha256": "963bea01138724aad2fc8a44fd2ba53eac63fed439059d483b530dc5d70025d1",
+                                },
+                                {
+                                    "os": "linux",
+                                    "arch": "aarch64",
+                                    "store_path": "/nix/store/ipsch3mipk0f177354gsnw59lrn40fhp-devenv-2.4.0",
+                                    "sha256": "f89db292b6cd324d723197d012a31e159ee8677175d3de9a7c3e924fb299e0eb",
+                                },
+                                {
+                                    "os": "macos",
+                                    "arch": "aarch64",
+                                    "store_path": "/nix/store/gh411anz5b210m9az4f1n1pkb98mli35-devenv-2.4.0",
+                                    "sha256": "0a5d9fdba4a4008da2428f083ab1351dbc9ba7799db4d16724b5b44d4636aa25",
+                                },
+                            ],
+                        },
+                    ],
+                    "entering": ["devenv", "print-dev-env"],
+                },
+                {
+                    "name": "proto",
+                    "given_by": "devenv",
+                    "installs": [],
+                    "entering": null,
+                },
+            ])
+        );
+        // Each archive's keys in the answer's order, on one line.
+        let line = serde_json::to_string(&chain[0].installs[1].archives[0]).unwrap();
+        assert!(
+            line.starts_with("{\"os\":\"linux\",\"arch\":\"x86_64\",\"store_path\":")
+                && line.contains("\",\"sha256\":"),
+            "{line}"
+        );
     }
 
     /// The tables of a manifest that name dependencies, at its top or
