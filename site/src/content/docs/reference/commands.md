@@ -1685,7 +1685,21 @@ The workflow `sluice init actions` writes, and the builds of the stack
   Ctrl-C or by the pool's SIGTERM, it releases the checkout at once,
   writes no file, and says a release that failed in its output and in
   `<dir>`'s `why`. It exits `0` once the report is kept, and `3` with why where
-  the run reported nothing.
+  the run reported nothing. After its count of results it prints each
+  task that failed, was left without a result or could not run. Each
+  comes with its exit and the end of what it printed, one line after
+  each `  | `, so the job's log says why. The report keeps the same under
+  `output`. The end is at most the last 200 lines and 64 KiB of what the
+  task printed. Where the task printed nothing of its own, it's what the
+  run printed. Each secret of the run's environment, and each text shaped
+  as a secret, reads `[redacted]`:
+
+  ```console
+  0 passed, 1 failed, 0 without a result; its report is in /runner/sluice-run/report.json
+  cli:dist failed, exited 127; the last lines it printed:
+    | --- stderr ---
+    | sh: nix: command not found
+  ```
 - `sluice job release --checkout <file> --out <dir>`, after the job's
   own steps, whatever they came to, releases the checkout `<file>`
   names, by the release the policy names, its ports and scratch freed,
@@ -1851,6 +1865,16 @@ main at c41e8f2 · 0 in the queue · testing 0 at once (up to 4)
 Under `--json`, the record's `run_logs` holds each failed run's, with its
 `log`, and its `system` where the policy names systems. A run whose
 output was gone has no `log`.
+
+A test a pool's job ran was run on a machine that's gone once the job
+ends, so no host keeps its log. Its `log of` row names the job instead,
+by the claim it ran under; the job's log and its `sluice-run` artifact's
+`report.json` hold the end of what the test printed. On GitHub, the
+workflow's run is named `sluice <claim>`:
+
+```console
+  log of cli:dist (linux-arm64): in the log of pool/forge/73's run job, and in its report.json
+```
 
 A wait reports its own submission, and never another's outcome as its
 own. Its own is the number given, the submission a waiting submit made,

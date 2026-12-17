@@ -146,6 +146,16 @@ roots sluice carries, with nothing fetched, by the workflow and the
 branch the signer names. A result signed by any other workflow, or by
 this one on another branch, counts for nothing.
 
+When a test fails, the run job's log says why. After its count of
+results, `sluice job run` prints each test that failed or was left
+without a result, with its exit and the last 200 lines it printed, at
+most 64 KiB. Each secret of the run's environment reads `[redacted]`. The
+`sluice-run` artifact's `report.json` keeps the same under `output`. The
+runner's machine is gone once the job ends, so no host keeps that
+output: `sluice wait` names the job instead, by its claim, and GitHub
+names the workflow's run `sluice <claim>`. The log and the artifact last
+as long as the repository keeps them.
+
 ### Your own steps after the checks
 
 The run job leaves room for steps of your own after the checks, such as
@@ -400,6 +410,11 @@ A run is two builds:
   It keeps only the results whose keys the combination's tree bears
   out, signs them with the key, and writes the run ended in the
   branch's state.
+
+When a test fails, the run build's log says why, as a workflow run's
+does. It prints each test that failed or was left without a result, with
+its exit and the end of what it printed. The report in its zip keeps the
+same, and `sluice wait` names the build by its claim.
 
 A run build someone stopped starts no sign build: the host that runs
 the queue ends its run with no outcome, saying the build was stopped. So does a run build no
