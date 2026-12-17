@@ -286,8 +286,8 @@ names, and sluice refuses a name the table lacks.
 Two names may be of one operating system and one architecture, to keep a
 run off a host. A host is the first such name of its own, by name, and
 takes a run of another name only where its `[runs] systems` names it.
-sluice's own policy builds its macOS archive on its pool and never on the
-Mac its agents run on:
+This policy builds its macOS app on its pool and never on the Mac its
+agents run on:
 
 ```toml
 [systems]
@@ -295,7 +295,7 @@ macos-arm64      = { os = "macos", arch = "aarch64" }
 pool-macos-arm64 = { os = "macos", arch = "aarch64" }
 
 [signers.sessions]
-ssh = "deneb ssh-ed25519 AAAA..."
+ssh = "studio ssh-ed25519 AAAA..."
 systems = ["macos-arm64"]
 
 [pools.forge]
@@ -304,11 +304,12 @@ signer = "forge"
 runners = { pool-macos-arm64 = "macos-15" }
 
 [branches.main.systems_for]
-"cli:dist-aarch64-darwin" = ["pool-macos-arm64"]
+"app:build" = ["pool-macos-arm64"]
 ```
 
-deneb is `macos-arm64`, and its signer claims that name alone, so the
-pool takes the run of `pool-macos-arm64` even while deneb has room.
+The agents' Mac, `studio`, is `macos-arm64`, and its signer claims that
+name alone, so the pool takes the run of `pool-macos-arm64` even while
+that Mac has room.
 
 ## `[signers."<name>"]`: who may sign results
 
