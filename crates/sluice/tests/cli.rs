@@ -12657,7 +12657,8 @@ fn init_actions_writes_both_workflows_and_the_pool() {
                 ("macos-arm64".to_string(), "macos-15".to_string()),
             ])
         );
-        assert_eq!(p.pools[0].setup, [sluice_core::policy::Setup::Proto]);
+        let setup: Vec<&str> = p.pools[0].setup.iter().map(|s| s.name).collect();
+        assert_eq!(setup, ["proto"]);
         assert!(
             said.contains("[pools.github] names setup = \"proto\""),
             "{said}"

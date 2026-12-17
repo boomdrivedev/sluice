@@ -213,79 +213,24 @@ pub struct Pool {
     pub signer: String,
     pub runners: BTreeMap<String, String>,
     /// `setup`: the setups of a pool on GitHub's machines in the order of
-    /// their install, none where it names none
-    /// (`a-pool-names-the-setup-of-its-machines@51b44af9a58d`).
-    pub setup: Vec<Setup>,
+    /// their install, as sluice's setup crate holds them, none where it
+    /// names none (`a-pool-names-the-setup-of-its-machines@0f8ba9b0548e`).
+    pub setup: Vec<&'static sluice_setup::Setup>,
 }
 
 impl Pool {
-    /// The command a run on this pool's machine enters its setup by, in
-    /// place of `[tests] toolchain`: the last of its setups that has one,
-    /// or none, where the run keeps the job's own environment.
+    /// The command a run on this pool's machine enters its setups by, in
+    /// place of `[tests] toolchain`: the setup crate's one command for the
+    /// chain, each setup entered inside the ones before it, or none, where
+    /// the run keeps the job's own environment.
     pub fn entering(&self) -> Option<Vec<String>> {
-        self.setup
-            .iter()
-            .rev()
-            .find_map(|s| s.entering())
-            .map(|c| c.iter().map(|w| (*w).to_owned()).collect())
-    }
-}
-
-/// A setup sluice knows: a named way to get the repository's tools onto a
-/// pool's fresh machine, which sluice's action installs before the checks
-/// (`a-pool-names-the-setup-of-its-machines@51b44af9a58d`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Setup {
-    /// proto's release; a run enters it by no command, keeping `PATH` and
-    /// `PROTO_HOME`, and the moon runner's install puts `.prototools`'
-    /// pins in place.
-    Proto,
-    /// Nix; a run enters it by no command.
-    Nix,
-    /// Nix and devenv; a run enters it by `devenv print-dev-env`.
-    Devenv,
-}
-
-impl Setup {
-    /// Every setup sluice knows.
-    pub const KNOWN: [Setup; 3] = [Setup::Proto, Setup::Nix, Setup::Devenv];
-
-    /// Its name in the policy.
-    pub fn name(self) -> &'static str {
-        match self {
-            Setup::Proto => "proto",
-            Setup::Nix => "nix",
-            Setup::Devenv => "devenv",
-        }
-    }
-
-    /// The setup the policy names `name`, if sluice knows one.
-    pub fn named(name: &str) -> Option<Setup> {
-        Setup::KNOWN.into_iter().find(|s| s.name() == name)
-    }
-
-    /// The command that prints the setup's variables, as `[tests]
-    /// toolchain` does, or none where a run enters it by no command.
-    pub fn entering(self) -> Option<&'static [&'static str]> {
-        match self {
-            Setup::Devenv => Some(&["devenv", "print-dev-env"]),
-            Setup::Proto | Setup::Nix => None,
-        }
-    }
-}
-
-/// `proto, nix and devenv`.
-fn known_setups() -> String {
-    let names: Vec<&str> = Setup::KNOWN.iter().map(|s| s.name()).collect();
-    match names.split_last() {
-        Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
-        _ => names.join(""),
+        sluice_setup::entering(&self.setup)
     }
 }
 
 /// `[pools.<name>] setup`: one setup's name, or a list of names in the
 /// order of their install, each a setup sluice knows and named once.
-fn setups(value: toml::Value, at: &str) -> Result<Vec<Setup>> {
+fn setups(value: toml::Value, at: &str) -> Result<Vec<&'static sluice_setup::Setup>> {
     let at = format!("{at} setup");
     let names = match value {
         toml::Value::String(s) => vec![s],
@@ -295,27 +240,27 @@ fn setups(value: toml::Value, at: &str) -> Result<Vec<Setup>> {
                 toml::Value::String(s) => Ok(s),
                 v => bail!(
                     "{at} must name setups by their names, of {}, not {v}",
-                    known_setups()
+                    sluice_setup::known()
                 ),
             })
             .collect::<Result<_>>()?,
         other => bail!(
             "{at} must be a setup's name or a list of them, of {}, not {other}",
-            known_setups()
+            sluice_setup::known()
         ),
     };
     let mut setup = Vec::new();
     for name in names {
-        let Some(s) = Setup::named(&name) else {
+        let Some(s) = sluice_setup::named(&name) else {
             bail!(
                 "{at} names {name}, which sluice does not know; the setups sluice knows are {}",
-                known_setups()
+                sluice_setup::known()
             );
         };
         if setup.contains(&s) {
             bail!(
                 "{at} names {name} twice; it names each setup once, of {}",
-                known_setups()
+                sluice_setup::known()
             );
         }
         setup.push(s);
@@ -856,7 +801,7 @@ impl Policy {
                 Some(_) if kind.0 != "github" => bail!(
                     "{at} setup: only a pool on GitHub names a setup, of {}; a {} pool's runs \
                      keep [tests] toolchain",
-                    known_setups(),
+                    sluice_setup::known(),
                     kind.0
                 ),
                 Some(v) => setups(v, &at)?,
@@ -3422,24 +3367,27 @@ checks = ["codeql"]
                 &["devenv", "proto"][..],
                 Some(vec!["devenv", "print-dev-env"]),
             ),
+            (
+                Some("[\"proto\", \"devenv\"]"),
+                &["proto", "devenv"][..],
+                Some(vec!["devenv", "print-dev-env"]),
+            ),
         ] {
             let p = Policy::parse(&with_setup(setup)).unwrap();
             let pool = &p.pools[0];
             assert_eq!(pool.name, "github");
-            let read: Vec<&str> = pool.setup.iter().map(|s| s.name()).collect();
+            let read: Vec<&str> = pool.setup.iter().map(|s| s.name).collect();
             assert_eq!(read, names, "{setup:?}");
+            // Each setup is the crate's own.
+            for s in &pool.setup {
+                assert!(std::ptr::eq(*s, sluice_setup::named(s.name).unwrap()));
+            }
             assert_eq!(
                 pool.entering(),
                 entering.map(|c| c.into_iter().map(String::from).collect()),
                 "{setup:?}"
             );
         }
-        assert_eq!(
-            Setup::Devenv.entering(),
-            Some(&["devenv", "print-dev-env"][..])
-        );
-        assert_eq!(Setup::Proto.entering(), None);
-        assert_eq!(Setup::Nix.entering(), None);
     }
 
     #[test]

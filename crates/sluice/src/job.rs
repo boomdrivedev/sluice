@@ -583,7 +583,7 @@ fn setup(
             return Ok(FAILED);
         }
     };
-    let names: Vec<&str> = pool.setup.iter().map(|s| s.name()).collect();
+    let names: Vec<&str> = pool.setup.iter().map(|s| s.name).collect();
     if json {
         writeln!(
             out,
