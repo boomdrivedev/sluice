@@ -2288,8 +2288,8 @@ hold = "5m"
         assert_eq!(p.limits.network, Some(Network::Localhost));
         assert!(p.checkout.is_empty(), "{:?}", p.checkout);
         // Two names of one operating system and one architecture: deneb
-        // claims macos-arm64 alone, so the macOS archive's run, of
-        // pool-macos-arm64, goes to the pool.
+        // claims macos-arm64 alone, and pool-macos-arm64 names the pool's
+        // macOS runner.
         let system = |os: &str, arch: &str| System {
             os: os.into(),
             arch: arch.into(),
@@ -2353,11 +2353,12 @@ hold = "5m"
         assert!(bolt.systems.is_empty() && bolt.systems_for.is_empty());
         assert_eq!(bolt.remote.as_deref(), Some("origin"));
         assert_eq!(bolt.pull_requests, None);
-        // main adds the binary tier: each archive on its own system, which
-        // only the pool has a runner for and deneb's signer does not claim.
+        // main adds the binary tier: each Linux archive on its own system,
+        // which only the pool has a runner for and deneb's signer does not
+        // claim. It builds no macOS archive, which sluice does not publish
+        // (.config/timber.toml).
         let main = p.rules_for("main").unwrap().unwrap();
         let archives = [
-            ("cli:dist-aarch64-darwin", "pool-macos-arm64"),
             ("cli:dist-x86_64-linux", "linux-x64"),
             ("cli:dist-aarch64-linux", "linux-arm64"),
         ];

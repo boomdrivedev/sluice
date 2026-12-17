@@ -86,8 +86,31 @@ edit .config/sluice.toml '
 '
 check
 expect "$named" "check-release.sh exits $status" [ "$status" -ne 0 ]
-expect "$named" "it names not sessions and pool-macos-arm64: $out" \
-  says "$out" "release: sessions claims pool-macos-arm64, so deneb could build cli:dist-aarch64-darwin"
+expect "$named" "it names not sessions and linux-x64: $out" \
+  says "$out" "release: sessions claims linux-x64, so deneb could build cli:dist-x86_64-linux"
+
+named="A macOS archive among the outputs"
+fresh
+edit .config/timber.toml '
+  /^outputs = \[/ { sub(/^outputs = \[/, "outputs = [\"sluice-aarch64-darwin.tar.gz\", ") }
+  { print }
+'
+check
+expect "$named" "check-release.sh exits $status" [ "$status" -ne 0 ]
+expect "$named" "it names not the macOS archive: $out" \
+  says "$out" "release: component: names the output sluice-aarch64-darwin.tar.gz, which is none of the release's archives"
+
+named="A macOS archive in main's gate"
+fresh
+edit .config/sluice.toml '
+  /^\[/ { table = $0 }
+  table == "[branches.main]" && /^required = \[/ { sub(/^required = \[/, "required = [\"cli:dist-aarch64-darwin\", ") }
+  { print }
+'
+check
+expect "$named" "check-release.sh exits $status" [ "$status" -ne 0 ]
+expect "$named" "it names not the macOS archive's task: $out" \
+  says "$out" "release: main: requires cli:dist-aarch64-darwin, whose archive the release does not publish"
 
 named="Another workflow as the verdicts' signer"
 fresh
