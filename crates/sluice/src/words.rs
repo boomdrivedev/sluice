@@ -6,7 +6,7 @@
 use sluice_core::notice::NO_CHECK_READS;
 use sluice_core::records::{BesideWhy, FlakyKey, Recorded};
 use sluice_core::KeptOut;
-use sluice_seams::{Outcome, Rev, Submitter};
+use sluice_seams::{Outcome, Rev, Submitter, TaskOutput};
 
 /// `passed` or `failed`.
 pub fn outcome(o: Outcome) -> &'static str {
@@ -269,6 +269,43 @@ pub fn confirmed(key: &str, id: u64, branch: &str) -> String {
 /// A check that could not run, and why.
 pub fn could_not_run(task: &str, why: &str) -> String {
     format!("{task} could not run: {why}")
+}
+
+/// How a task a run's report keeps the output of ended, `exited <code>` or
+/// `ended by signal <n>`; `None` where its runner gives neither.
+pub fn task_exit(o: &TaskOutput) -> Option<String> {
+    match (o.exit, o.signal) {
+        (Some(code), _) => Some(format!("exited {code}")),
+        (None, Some(signal)) => Some(format!("ended by signal {signal}")),
+        (None, None) => None,
+    }
+}
+
+/// The line before what a task that failed, or ended with no result,
+/// printed last, as a pool's run job prints it: `ended`, how the run read
+/// it, then its exit, then what follows
+/// (`a-failed-checks-output-is-kept-for-the-last-twenty-failed-combinations`).
+pub fn task_output(ended: &str, o: &TaskOutput) -> String {
+    let mut line = format!("{} {ended}", o.task);
+    if let Some(exit) = task_exit(o) {
+        line.push_str(&format!(", {exit}"));
+    }
+    let what = match (o.tail.is_empty(), o.run_output, o.cut) {
+        (true, false, _) => "it printed nothing",
+        (true, true, _) => "neither it nor the run printed anything",
+        (false, false, false) => "what it printed:",
+        (false, false, true) => "the last lines it printed:",
+        (false, true, false) => "it printed nothing of its own; what the run printed:",
+        (false, true, true) => "it printed nothing of its own; the last lines the run printed:",
+    };
+    format!("{line}; {what}")
+}
+
+/// Where what a check a pool's job ran printed is, where no host kept it:
+/// the log of the run job that ran it under `claim`, and the report it
+/// handed over (`a-failed-checks-output-is-kept-for-the-last-twenty-failed-combinations`).
+pub fn pool_log(claim: &str) -> String {
+    format!("in the log of {claim}'s run job, and in its report.json")
 }
 
 /// Where what a failed run printed is kept, the run on `system` where the

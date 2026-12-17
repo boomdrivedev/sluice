@@ -245,6 +245,7 @@ fn draw(view: &VerdictView, cx: &Context, fit: Fit) -> String {
         s.push_str(&outputs(&view.rows, cx));
     }
     s.push_str(&kept(&view.rows, cx));
+    s.push_str(&pooled(&view.rows));
     s
 }
 
@@ -466,6 +467,30 @@ fn kept(rows: &[Row], cx: &Context) -> String {
     )
 }
 
+/// Where what each failed check a pool's job ran printed is, where no host
+/// kept it: that job's log and its report
+/// (`a-failed-checks-output-is-kept-for-the-last-twenty-failed-combinations`).
+fn pooled(rows: &[Row]) -> String {
+    let lines: Vec<String> = rows
+        .iter()
+        .filter(|r| r.result != RowResult::Passed)
+        .filter_map(|r| Some(format!("- {}: {}", check(r), pool_words(r)?)))
+        .collect();
+    if lines.is_empty() {
+        return String::new();
+    }
+    format!(
+        "\nWhat the failed checks a pool's job ran printed:\n\n{}\n",
+        lines.join("\n")
+    )
+}
+
+/// Where what `r`'s check printed is, where a pool's job ran it and no host
+/// kept it.
+fn pool_words(r: &Row) -> Option<String> {
+    crate::job::pool_job(r).map(crate::words::pool_log)
+}
+
 /// `8 GiB`, `512 MiB`.
 fn bytes(n: u64) -> String {
     const MIB: u64 = 1 << 20;
@@ -519,7 +544,12 @@ pub fn row_check(r: &Row, cx: &Context) -> (String, Posting) {
     if let Some(k) = &r.key {
         summary.push_str(&format!("\nKey `{k}`.\n"));
     }
-    let text = Some(outputs(std::slice::from_ref(r), cx)).filter(|t| !t.is_empty());
+    let text = Some(outputs(std::slice::from_ref(r), cx))
+        .filter(|t| !t.is_empty())
+        .or_else(|| {
+            let at = pool_words(r).filter(|_| r.result != RowResult::Passed)?;
+            Some(format!("What it printed is {at}.\n"))
+        });
     (
         check_name(&r.task, r.system.as_deref()),
         Posting {
@@ -708,6 +738,35 @@ mod tests {
         assert!(s.find("app:test").unwrap() < s.find("app:lint").unwrap());
         // Deterministic: drawn twice, the same.
         assert_eq!(s, with(None, |cx| report(&blamed(), cx)));
+    }
+
+    /// `a-failed-checks-output-is-kept-for-the-last-twenty-failed-combinations`:
+    /// a failed check a pool's job ran, whose output no host kept, names
+    /// that job's log and report, in the comment and in its own check; a
+    /// check the pool's job passed names nothing.
+    #[test]
+    fn a_pools_failed_check_names_the_job_that_holds_its_output() {
+        let mut failed = row("cli:dist", RowResult::Failed);
+        failed.host = Some("pool/forge/73".into());
+        let mut passed = row("cli:lint", RowResult::Passed);
+        passed.host = Some("pool/forge/73".into());
+        let v = view(Standing::Blamed { timed_out: false }, vec![failed, passed]);
+        let s = with(None, |cx| report(&v, cx));
+        assert!(
+            s.contains(
+                "What the failed checks a pool's job ran printed:\n\n- `cli:dist`: in the log \
+                 of pool/forge/73's run job, and in its report.json\n"
+            ),
+            "{s}"
+        );
+        assert!(!s.contains("- `cli:lint`"), "{s}");
+        let (_, posting) = with(Some(5), |cx| row_check(&v.rows[0], cx));
+        assert_eq!(
+            posting.text.as_deref(),
+            Some("What it printed is in the log of pool/forge/73's run job, and in its report.json.\n")
+        );
+        let (_, posting) = with(Some(5), |cx| row_check(&v.rows[1], cx));
+        assert_eq!(posting.text, None);
     }
 
     /// A check failed by a task it depends on is drawn failed, saying

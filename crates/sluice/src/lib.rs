@@ -2581,7 +2581,7 @@ fn dispatch(
                     // kept, as a wait names it.
                     let mut logs = Vec::new();
                     if sub.state == State::Failed {
-                        write_logs(&sub, &mut logs)?;
+                        write_logs(&sub, &checks_of(&s, &sub), &mut logs)?;
                     }
                     let quarantine = quarantine_lines(&s, &sub);
                     write_status(
@@ -4960,6 +4960,16 @@ fn document(
 /// each required check of the combination it was last tested in, as its
 /// report gives them, read from the results of that combination alone. It
 /// decides nothing, so a read that fails adds nothing, and says so.
+/// `sub`'s checks as its report shows them, for naming where what each
+/// failed check printed is; none where they cannot be read, which decides
+/// nothing.
+fn checks_of(s: &Sluice<'_>, sub: &Submission) -> Vec<sluice_core::verdict_view::Row> {
+    match s.verdict_of(&sub.branch, sub.id) {
+        Ok(Some(v)) => v.rows,
+        _ => Vec::new(),
+    }
+}
+
 fn with_checks(s: &Sluice<'_>, sub: &Submission, doc: &mut serde_json::Value) {
     match s.verdict_of(&sub.branch, sub.id) {
         Ok(Some(v)) => {
@@ -5657,7 +5667,7 @@ fn report(
                         .join(", ")
                 )?,
             }
-            write_logs(sub, out)?;
+            write_logs(sub, &checks_of(s, sub), out)?;
             if !flaky.is_empty() {
                 writeln!(
                     out,
@@ -7731,17 +7741,33 @@ fn exit_for(sub: &Submission) -> i32 {
 /// gone before sluice read it
 /// (`a-failed-checks-output-is-kept-for-the-last-twenty-failed-combinations`).
 /// The rows a wait and `sluice status <id>` both print.
-fn write_logs(sub: &Submission, out: &mut dyn Write) -> Result<()> {
+///
+/// A check a pool's job ran, whose output no host kept, is named with that
+/// job, whose log and report hold it, as `rows`, the submission's checks,
+/// name it.
+fn write_logs(
+    sub: &Submission,
+    rows: &[sluice_core::verdict_view::Row],
+    out: &mut dyn Write,
+) -> Result<()> {
+    let at = |f: &sluice_core::records::FailedTask| -> Option<String> {
+        f.log.clone().or_else(|| {
+            rows.iter()
+                .filter(|r| r.task == f.task && (f.system.is_none() || r.system == f.system))
+                .find_map(job::pool_job)
+                .map(words::pool_log)
+        })
+    };
     for f in &sub.failed {
         let Some(k) = &f.flaky else {
-            if let Some(at) = &f.log {
+            if let Some(at) = at(f) {
                 writeln!(out, "  log of {}: {at}", failed_name(f))?;
             }
             continue;
         };
         let word = words::outcome;
         writeln!(out, "  {}", words::flaky(&f.task, k))?;
-        if let Some(at) = &f.log {
+        if let Some(at) = at(f) {
             writeln!(out, "  log of this run: {at}")?;
         }
         if let Some(at) = &k.other.log {
@@ -8625,6 +8651,44 @@ fn base_check_text(c: &sluice_seams::BaseCheck) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `a-failed-checks-output-is-kept-for-the-last-twenty-failed-combinations`:
+    /// a wait names, for a check a pool's job ran and no host kept the
+    /// output of, the job whose log and report hold it; a check a host kept
+    /// the output of keeps its file, and a passed check names nothing.
+    #[test]
+    fn a_pools_failed_check_is_named_with_the_job_that_holds_its_output() {
+        let sub: Submission = serde_json::from_value(serde_json::json!({
+            "schema": "sluice/submission@1", "id": 7, "branch": "main",
+            "head": "abc1234", "from": {"agent": "a", "worktree": "unit/a"},
+            "submitted": "2026-12-17T10:00:00Z", "after": [], "priority": 0,
+            "attempt": 1, "state": "failed",
+            "failed": [
+                {"task": "cli:dist", "hash": "h1", "system": "linux-arm64"},
+                {"task": "cli:test", "hash": "h2", "log": "/kept/cli-test.log"}
+            ]
+        }))
+        .unwrap();
+        let row = |task: &str, system: Option<&str>, host: &str, result: &str| {
+            serde_json::from_value::<sluice_core::verdict_view::Row>(serde_json::json!({
+                "task": task, "system": system, "result": result, "replayed": false,
+                "host": host
+            }))
+            .unwrap()
+        };
+        let rows = [
+            row("cli:dist", Some("linux-arm64"), "pool/forge/73", "failed"),
+            row("cli:test", None, "box", "failed"),
+            row("cli:lint", None, "pool/forge/73", "passed"),
+        ];
+        let mut out = Vec::new();
+        write_logs(&sub, &rows, &mut out).unwrap();
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            "  log of cli:dist (linux-arm64): in the log of pool/forge/73's run job, \
+             and in its report.json\n  log of cli:test: /kept/cli-test.log\n"
+        );
+    }
 
     /// A worktree `name` at a head with work, held by `sluice exec main`,
     /// whose last run passed and whose early check found that it no
