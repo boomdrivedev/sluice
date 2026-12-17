@@ -1793,23 +1793,47 @@ builds of the stack `sluice init codebuild` writes, run these; you don't
 run them yourself.
 
 - `sluice job setup --branch <branch> --claim <claim>`, before the
-  checks, prints the setup that the claim's pool names, one name to a
-  line in the order of their install, read from the branch's policy at
-  its current revision. With no `--claim`, as for a pull request's head,
-  it prints the branch's one pool on GitHub's. `--json` prints one
-  document, `{"pool":"github","setup":["proto"]}`. A pool that names no
-  setup prints no line, or `"setup":[]`, and exits `0`. It reads no state
-  and no combination, and writes nothing. Where the policy names no such
-  pool on GitHub, it prints nothing on its standard output, says why and
-  exits `1`. sluice's action runs it to learn which
+  checks, prints each
   [setup](/sluice/reference/configuration/#setup-the-tools-on-a-pools-machine)
-  to install, and reads no policy itself.
+  that the claim's pool names, in the order of their install, each on
+  its own line. It reads them from the branch's policy and tree at its
+  current revision. Each line names the release the setup installs, with
+  each setup it needs that no earlier one gives, or the earlier setup
+  that gives it. With no
+  `--claim`, as for a pull request's head, it prints the branch's one
+  pool on GitHub's. A pool that names no setup prints no line, and exits
+  `0`. It reads no state and no combination, and writes nothing. sluice's
+  action runs it to learn what to install, and reads no policy itself.
+
+  ```console
+  $ sluice job setup --claim pool/github/3 --branch main
+  devenv 2.4.0, with nix 2.36.0
+  proto, given by devenv
+  ```
+
+  `--json` prints one document on one line: the pool, and for each setup
+  its `name`, `given_by`, the earlier setup that gives it or `null`,
+  `installs`, each release it installs with its `name`, `version` and
+  `archives`, and `entering`, the command that enters it or `null`. Each
+  archive names its system by `os` and `arch`, where to get it, a `url`
+  or a Nix `store_path`, and its `sha256`. Every setup has each key. A
+  pool that names no setup prints `{"pool":"github","setup":[]}`.
 
   ```console
   $ sluice job setup --claim pool/github/3 --branch main --json
-  {"pool":"github","setup":["proto"]}
+  {"pool":"github","setup":[{"name":"proto","given_by":null,"installs":[{"name":"proto","version":"0.64.2","archives":[{"os":"linux","arch":"x86_64","url":"https://github.com/moonrepo/proto/releases/download/v0.64.2/proto_cli-x86_64-unknown-linux-gnu.tar.xz","sha256":"2148571ecd36f85fb76a671515dccd73d187cc628c487d987b27f645d964c8a2"},{"os":"linux","arch":"aarch64","url":"https://github.com/moonrepo/proto/releases/download/v0.64.2/proto_cli-aarch64-unknown-linux-gnu.tar.xz","sha256":"9259e0b72944ab1780fcbe9149dc806865e85b857e83332d7e8442e0f5409aa1"},{"os":"macos","arch":"aarch64","url":"https://github.com/moonrepo/proto/releases/download/v0.64.2/proto_cli-aarch64-apple-darwin.tar.xz","sha256":"5bbcae319320c61aecf4a3a2f448b30e86b239ba4bca256677262048846e1fab"}]}],"entering":null}]}
+  ```
+
+  Where the policy names no such pool on GitHub, it prints nothing on
+  its standard output, says why and exits `1`. It does the same where the
+  pool installs proto and the branch's `.prototools` names a version of
+  proto that sluice holds no release of.
+
+  ```console
   $ sluice job setup --claim pool/other/3 --branch main
   sluice: main's policy names no pool other on GitHub
+  $ sluice job setup --claim pool/github/3 --branch main
+  sluice: main's tree at c41e8f2a9d0b6e3f7a1c5d8e2b4f6a0c9e7d1b3a: .prototools names proto 0.63.1, and sluice holds proto 0.64.2 alone; name 0.64.2 there, or no version
   ```
 
 A job's machine runs no `sluice host`, and its checkout holds none of
