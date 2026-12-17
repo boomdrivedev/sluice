@@ -11408,19 +11408,25 @@ fn job_run_writes_its_report_and_records_nothing() {
     });
 }
 
-/// satisfies: `a-pool-names-the-setup-of-its-machines`: `sluice job setup`
-/// prints the setup the claim's pool, or the branch's one pool on GitHub,
-/// names, from the branch's policy at its current revision, and writes
-/// nothing; a pool the policy does not name on GitHub prints nothing on
-/// standard output, says why and exits 1.
+/// `POOLED` with its pool on GitHub, naming `setup`, a line of its table.
+fn setup_on_github(setup: &str) -> String {
+    POOLED.replace("[pools.forge]", "[pools.github]").replace(
+        "signer = \"forge\"\n",
+        &format!("signer = \"forge\"\n{setup}"),
+    )
+}
+
+/// satisfies: `a-pool-names-the-setup-of-its-machines@0f8ba9b0548e`:
+/// `sluice job setup` answers each setup the claim's pool, or the branch's
+/// one pool on GitHub, names, from the branch's policy at its current
+/// revision, in order, with each release it installs, its archives and
+/// their SHA-256 as sluice's setup crate holds them, the command that
+/// enters it, or the earlier setup that gives it, and writes nothing; a
+/// pool the policy does not name on GitHub prints nothing on standard
+/// output, says why and exits 1.
 #[test]
 fn job_setup_names_the_pools_setup() {
-    let on_github = |setup: &str| {
-        POOLED.replace("[pools.forge]", "[pools.github]").replace(
-            "signer = \"forge\"\n",
-            &format!("signer = \"forge\"\n{setup}"),
-        )
-    };
+    let on_github = setup_on_github;
     let f = Fakes::new();
     f.world.init(
         "main",
@@ -11441,15 +11447,113 @@ fn job_setup_names_the_pools_setup() {
         ],
     );
     assert_eq!(code, 0, "{said}");
+    assert_eq!(said.lines().count(), 1, "one JSON document: {said}");
+    let answer: serde_json::Value = serde_json::from_str(&said).unwrap();
+    assert_eq!(answer["pool"], "github", "{said}");
+    let systems = [
+        ("linux", "x86_64"),
+        ("linux", "aarch64"),
+        ("macos", "aarch64"),
+    ];
+    let setup = answer["setup"].as_array().unwrap();
+    assert_eq!(setup.len(), 2, "{said}");
+    for (s, (name, version)) in setup.iter().zip([("nix", "2.36.0"), ("proto", "0.64.2")]) {
+        assert_eq!(s["name"], name, "{said}");
+        assert_eq!(
+            s["given_by"],
+            serde_json::Value::Null,
+            "{name} is given by none"
+        );
+        assert_eq!(
+            s["entering"],
+            serde_json::Value::Null,
+            "{name} is entered by none"
+        );
+        let installs = s["installs"].as_array().unwrap();
+        assert_eq!(installs.len(), 1, "{name}: {said}");
+        assert_eq!(installs[0]["name"], name);
+        assert_eq!(installs[0]["version"], version);
+        let archives = installs[0]["archives"].as_array().unwrap();
+        let at: Vec<(&str, &str)> = archives
+            .iter()
+            .map(|a| (a["os"].as_str().unwrap(), a["arch"].as_str().unwrap()))
+            .collect();
+        assert_eq!(at, systems, "{name}");
+        for a in archives {
+            let url = a["url"].as_str().unwrap();
+            assert!(
+                url.starts_with("https://") && url.contains(version),
+                "{url}"
+            );
+            let sha256 = a["sha256"].as_str().unwrap();
+            assert!(
+                sha256.len() == 64
+                    && sha256
+                        .bytes()
+                        .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')),
+                "{sha256}"
+            );
+        }
+    }
+    // Each release as sluice's setup crate holds it.
     assert_eq!(
-        said,
-        "{\"pool\":\"github\",\"setup\":[\"nix\",\"proto\"]}\n"
+        answer["setup"],
+        serde_json::to_value(sluice_setup::resolve(&["nix", "proto"], |_| None).unwrap()).unwrap()
     );
     let (code, said) = sluice(&f, &["job", "setup", "--branch", "main"]);
     assert_eq!(code, 0, "{said}");
-    assert_eq!(said, "nix\nproto\n", "one name to a line, in install order");
+    assert_eq!(
+        said, "nix 2.36.0\nproto 0.64.2\n",
+        "one setup to a line, in install order"
+    );
     assert_eq!(f.world.version("main"), version, "no state written");
     assert_eq!(f.world.results_log(), results, "nothing recorded");
+
+    // A setup that an earlier one gives: devenv installs Nix and itself,
+    // and its shell gives proto.
+    let f = Fakes::new();
+    f.world.init(
+        "main",
+        &[(POLICY_PATH, &on_github("setup = [\"devenv\", \"proto\"]\n"))],
+    );
+    let (code, said) = sluice(&f, &["job", "setup", "--branch", "main", "--json"]);
+    assert_eq!(code, 0, "{said}");
+    let answer: serde_json::Value = serde_json::from_str(&said).unwrap();
+    let setup = answer["setup"].as_array().unwrap();
+    let installs: Vec<(&str, &str)> = setup[0]["installs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| (i["name"].as_str().unwrap(), i["version"].as_str().unwrap()))
+        .collect();
+    assert_eq!(setup[0]["name"], "devenv");
+    assert_eq!(installs, [("nix", "2.36.0"), ("devenv", "2.4.0")]);
+    assert_eq!(
+        setup[0]["entering"],
+        serde_json::json!(["devenv", "print-dev-env"])
+    );
+    assert!(
+        setup[0]["installs"][1]["archives"][0]["store_path"]
+            .as_str()
+            .unwrap()
+            .starts_with("/nix/store/"),
+        "{said}"
+    );
+    assert_eq!(
+        setup[1],
+        serde_json::json!({
+            "name": "proto",
+            "given_by": "devenv",
+            "installs": [],
+            "entering": null,
+        })
+    );
+    let (code, said) = sluice(&f, &["job", "setup", "--branch", "main"]);
+    assert_eq!(code, 0, "{said}");
+    assert_eq!(
+        said,
+        "devenv 2.4.0, with nix 2.36.0\nproto, given by devenv\n"
+    );
 
     // A pull request's head: the branch's one pool on GitHub, naming none.
     let f = Fakes::new();

@@ -552,12 +552,19 @@ fn pool_on_github<'p>(
     }
 }
 
-/// `sluice job setup`: the setup the pool of `claim`, or `branch`'s one
+/// `sluice job setup`: the setups the pool of `claim`, or `branch`'s one
 /// pool on GitHub, names, read from `branch`'s policy at its current
-/// revision, so sluice's action installs it before the checks and reads no
-/// policy itself (`a-tools-action-reads-the-policy-from-the-tool`). It
-/// reads no record and no combination. Where the policy names no such
-/// pool, it prints nothing, says why and exits 1.
+/// revision and resolved by sluice's setup crate with the tree of that
+/// revision, so sluice's action installs each from the release and digest
+/// the crate holds before the checks, and reads no policy itself
+/// (`a-tools-action-reads-the-policy-from-the-tool`,
+/// `a-pool-names-the-setup-of-its-machines@0f8ba9b0548e`). Each setup is
+/// answered in order, with each release it installs, the command that
+/// enters it, or the earlier setup that gives it. It reads no record and
+/// no combination, whose tree a submission writes
+/// (`a-branchs-gate-is-read-from-its-current-revision@69972742d595`).
+/// Where the policy names no such pool, or the tree names a version the
+/// crate holds no release of, it prints nothing, says why and exits 1.
 fn setup(
     s: &Sluice<'_>,
     branch: &str,
@@ -565,7 +572,7 @@ fn setup(
     json: bool,
     out: &mut dyn Write,
 ) -> Result<i32> {
-    let found = (|| -> Result<std::result::Result<sluice_core::policy::Pool, String>> {
+    let found = (|| -> Result<std::result::Result<(sluice_core::policy::Pool, Rev), String>> {
         let name = match claim.map(pool_of_claim).transpose() {
             Ok(name) => name,
             Err(e) => return Ok(Err(format!("{e:#}"))),
@@ -574,25 +581,55 @@ fn setup(
         let Some(policy) = s.policy_at(&at)? else {
             return Ok(Err(format!("{branch}'s revision {at} has no policy")));
         };
-        Ok(pool_on_github(&policy, branch, name).cloned())
+        Ok(pool_on_github(&policy, branch, name)
+            .cloned()
+            .map(|pool| (pool, at)))
     })()?;
-    let pool = match found {
-        Ok(pool) => pool,
+    let (pool, at) = match found {
+        Ok(found) => found,
         Err(why) => {
             crate::telemetry::error(&format!("sluice: {why}"));
             return Ok(FAILED);
         }
     };
+    // A file of the tree at the branch's revision, the one whose policy
+    // names the setup. A read the branch seam could not make is kept, and
+    // fails the command once the crate is done.
+    let unread = RefCell::new(None);
+    let read = |path: &str| match s.seams().branch.read_file(&at, path) {
+        Ok(bytes) => bytes.map(|b| String::from_utf8_lossy(&b).into_owned()),
+        Err(e) => {
+            unread.borrow_mut().get_or_insert(e);
+            None
+        }
+    };
     let names: Vec<&str> = pool.setup.iter().map(|s| s.name).collect();
+    let resolved = sluice_setup::resolve(&names, read);
+    if let Some(e) = unread.into_inner() {
+        return Err(e.context(format!("reading {branch}'s tree at {at}")));
+    }
+    let resolved = match resolved {
+        Ok(resolved) => resolved,
+        Err(why) => {
+            crate::telemetry::error(&format!("sluice: {branch}'s tree at {at}: {why}"));
+            return Ok(FAILED);
+        }
+    };
     if json {
-        writeln!(
-            out,
-            "{}",
-            serde_json::json!({ "pool": pool.name, "setup": names })
-        )?;
+        /// The answer, its keys in this order.
+        #[derive(serde::Serialize)]
+        struct Answer<'a> {
+            pool: &'a str,
+            setup: &'a [sluice_setup::Resolved],
+        }
+        let answer = Answer {
+            pool: &pool.name,
+            setup: &resolved,
+        };
+        writeln!(out, "{}", serde_json::to_string(&answer)?)?;
     } else {
-        for name in names {
-            writeln!(out, "{name}")?;
+        for setup in &resolved {
+            writeln!(out, "{setup}")?;
         }
     }
     Ok(0)

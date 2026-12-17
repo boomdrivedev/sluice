@@ -5552,6 +5552,7 @@ dependencies = [
  "sluice-forge",
  "sluice-forge-fake",
  "sluice-seams",
+ "sluice-setup",
  "sluice-store",
  "ssh-key",
  "sysinfo",

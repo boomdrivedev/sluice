@@ -289,6 +289,30 @@ impl std::fmt::Display for Refused {
 
 impl std::error::Error for Refused {}
 
+/// A setup's line: `proto 0.64.2`, `devenv 2.4.0, with nix 2.36.0` where
+/// it installs a setup it needs, or `proto, given by devenv`.
+impl std::fmt::Display for Resolved {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if let Some(by) = self.given_by {
+            return write!(f, "{}, given by {by}", self.name);
+        }
+        let (own, needs): (Vec<&Install>, Vec<&Install>) =
+            self.installs.iter().partition(|i| i.name == self.name);
+        let releases = |installs: &[&Install]| -> Vec<String> {
+            installs
+                .iter()
+                .map(|i| format!("{} {}", i.name, i.version))
+                .collect()
+        };
+        write!(f, "{}", releases(&own).concat())?;
+        match releases(&needs).split_last() {
+            None => Ok(()),
+            Some((last, [])) => write!(f, ", with {last}"),
+            Some((last, rest)) => write!(f, ", with {} and {last}", rest.join(", ")),
+        }
+    }
+}
+
 /// The chain of setups `chain` names, in order, as it is installed and
 /// entered: each setup that an earlier one gives is given by it and
 /// installs nothing; each other installs every setup it needs that no
