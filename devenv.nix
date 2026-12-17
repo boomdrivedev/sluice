@@ -333,19 +333,17 @@ let
     cd ${lib.escapeShellArg config.devenv.root} || exit
     ${config.tasks."devenv:files".exec}
   '';
-
-  # The Linux archive's musl target of the host's architecture, as Rust and
-  # the cc crate name it, and its C compiler: evaluated on Linux alone.
-  muslTarget = "${pkgs.stdenv.hostPlatform.parsed.cpu.name}-unknown-linux-musl";
-  muslUnderscored = builtins.replaceStrings [ "-" ] [ "_" ] muslTarget;
-  muslCc = pkgs.pkgsMusl.stdenv.cc;
 in
 {
   # The system tools are this file's, pinned by devenv.lock; the application
-  # tools (moon, Rust) are .prototools', installed by the
-  # sluice:proto:install task on entering the shell and activated by
-  # enterShell. Every cargo and moon command in this
-  # repository runs inside `devenv shell`.
+  # tools (moon, Rust, and the zig and cargo-zigbuild that build the Linux
+  # archives) are .prototools', installed by the sluice:proto:install task
+  # on entering the shell and activated by enterShell. The shell gives no C
+  # compiler of its own for the archives: zig compiles and links them on a
+  # host and on a pool alike
+  # (`the-linux-archives-build-with-zig-from-the-trees-pins@abbffdfad5ef`).
+  # Every cargo and moon command in this repository runs inside `devenv
+  # shell`.
   packages = [
     pkgs.git
     pkgs.jq
@@ -402,7 +400,17 @@ in
       assert pkgs.cargo-deny.version == cargoDenyVersion;
       pkgs.cargo-deny
     )
-  ];
+  ]
+  # LiveStore's crates turn on libsqlite3-sys's `buildtime_bindgen`, so
+  # bindgen reads sqlite3.h at each build of sluice. On Linux the shell
+  # gives it nixpkgs' libclang, as sluice's package does, since the host's
+  # own is one the shell's loader cannot load
+  # (`sluices-package-takes-bindgens-libclang-from-nixpkgs-on-linux-alone@7edf9966c4ff`).
+  # macOS takes nothing for bindgen, which finds Xcode's libclang. On a pool
+  # set up by proto alone, with no devenv shell, bindgen loads the runner's
+  # libclang. cargo-zigbuild gives bindgen zig's musl headers for a Linux
+  # archive's target wherever it runs.
+  ++ lib.optionals pkgs.stdenv.hostPlatform.isLinux [ pkgs.rustPlatform.bindgenHook ];
 
   # The flake's inputs as flake.lock locks them (nix/inputs.nix), fetched
   # by this shell outside the gate's sandbox and given to nix:typecheck
@@ -416,21 +424,6 @@ in
   env.SLUICE_GIT_TREES = builtins.toJSON (import ./nix/git-trees.nix { });
 
   env.PLAYWRIGHT_BROWSERS_PATH = "${pkgs.playwright-driver.browsers-chromium}";
-
-  # On Linux, the musl C compiler of the host's architecture, which cargo
-  # links a Linux archive's static binaries with and the cc crate compiles
-  # LiveStore's C code with, for the target crates/sluice/dist.sh builds
-  # (rust-toolchain.toml lists it). Nothing of it on macOS.
-  # A module of its own, since the variables are none at all on macOS.
-  imports = [
-    {
-      env = lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
-        "CC_${muslUnderscored}" = "${muslCc}/bin/${muslCc.targetPrefix}cc";
-        "AR_${muslUnderscored}" = "${muslCc.bintools}/bin/${muslCc.targetPrefix}ar";
-        "CARGO_TARGET_${lib.toUpper muslUnderscored}_LINKER" = "${muslCc}/bin/${muslCc.targetPrefix}cc";
-      };
-    }
-  ];
 
   # Claude Code's project files (`sluices-devenv-declares-its-mcp-servers`):
   # .mcp.json from the servers below and .claude/settings.json from the
