@@ -16,14 +16,9 @@ use serde_json::{json, Value};
 use sluice_seams::{Job, Launch, Setting};
 
 use super::app::{App, Bearer, Call, Repo};
+use super::workflows;
 use crate::profiles::checks::Launcher;
 use crate::profiles::pushed_refs::remote_url;
-
-/// The name of a pool run's job that runs the checks, holding no identity.
-pub const RUN_JOB: &str = "run";
-
-/// The name of a pool run's job that signs and records the run's end.
-pub const SIGN_JOB: &str = "sign";
 
 pub struct Actions {
     app: Arc<App>,
@@ -110,9 +105,12 @@ impl Launcher for Actions {
     /// The workflow's runs listed, completed ones among them, in one call
     /// conditional on what the host keeps
     /// (`every-forge-read-is-conditional`), the newest bearing `sluice
-    /// <claim>` in its title read: queued until its `run` job starts,
-    /// running since that job's own start, and, completed, recorded where
-    /// its `sign` job succeeded.
+    /// <claim>` in its title read: queued until its run job starts, running
+    /// since that job's own start, and, completed, recorded where its sign
+    /// job succeeded. The run job runs the checks holding no identity, and
+    /// the sign job signs and records the run's end; each is found by the
+    /// name `sluice.yml`'s template gives it, [`workflows::run_job`] and
+    /// [`workflows::sign_job`].
     fn job(
         &self,
         kind: &(String, Setting),
@@ -153,7 +151,7 @@ impl Launcher for Actions {
                 .and_then(|j| j.iter().find(|x| x["name"] == name).cloned())
         };
         if status == "completed" {
-            let recorded = job(SIGN_JOB).is_some_and(|j| j["conclusion"] == "success");
+            let recorded = job(workflows::sign_job()).is_some_and(|j| j["conclusion"] == "success");
             // A job lost names the workflow run whose log GitHub keeps, which
             // the culprit's session is told past the bound
             // (`a-candidate-with-no-outcome-in-runs-in-a-row-reads-not-passed`).
@@ -163,7 +161,8 @@ impl Launcher for Actions {
             return Ok(Job::Ended { recorded, why });
         }
         Ok(
-            match job(RUN_JOB).and_then(|j| j["started_at"].as_str().map(String::from)) {
+            match job(workflows::run_job()).and_then(|j| j["started_at"].as_str().map(String::from))
+            {
                 Some(since) => Job::Running { since },
                 None => Job::Queued,
             },
@@ -231,7 +230,7 @@ mod tests {
     #[test]
     fn a_dispatch_sends_the_inputs_sluice_yml_declares() {
         let runners = BTreeMap::from([("macos-arm64".to_string(), "macos-15".to_string())]);
-        let workflow = super::super::workflows::sluice("0.0.0", &runners);
+        let workflow = workflows::sluice("0.0.0", &runners);
         let declared = declared(&workflow);
         assert!(declared.len() >= 5, "{declared:?}");
         let launch = Launch {
@@ -319,18 +318,19 @@ mod tests {
                         ] }),
                     );
                 }
+                let (run, sign) = (workflows::run_job(), workflows::sign_job());
                 let jobs = match path.split('?').next().unwrap_or_default() {
                     "/repos/o/r/actions/runs/2/jobs" => json!([
-                        { "name": "run", "status": "in_progress", "started_at": "2026-11-16T09:00:00Z" },
-                        { "name": "sign", "status": "queued" },
+                        { "name": run, "status": "in_progress", "started_at": "2026-11-16T09:00:00Z" },
+                        { "name": sign, "status": "queued" },
                     ]),
                     "/repos/o/r/actions/runs/3/jobs" => json!([
-                        { "name": "run", "status": "completed", "conclusion": "success", "started_at": "2026-11-16T09:00:00Z" },
-                        { "name": "sign", "status": "completed", "conclusion": "success" },
+                        { "name": run, "status": "completed", "conclusion": "success", "started_at": "2026-11-16T09:00:00Z" },
+                        { "name": sign, "status": "completed", "conclusion": "success" },
                     ]),
                     "/repos/o/r/actions/runs/4/jobs" => json!([
-                        { "name": "run", "status": "completed", "conclusion": "cancelled" },
-                        { "name": "sign", "status": "completed", "conclusion": "skipped" },
+                        { "name": run, "status": "completed", "conclusion": "cancelled" },
+                        { "name": sign, "status": "completed", "conclusion": "skipped" },
                     ]),
                     _ => return answer(404, json!({ "message": "Not Found" })),
                 };
