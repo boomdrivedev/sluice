@@ -37,9 +37,10 @@ its revision line.
 - **WHEN** `dist.sh` runs for `aarch64-linux` on an arm64 Linux host, and
   for `aarch64-darwin` on an Apple-silicon Mac
 - **THEN** the first runs `cargo zigbuild --release --locked -p sluice
-  --target aarch64-unknown-linux-musl`, and the second runs `cargo build
-  --release --locked -p sluice --target aarch64-apple-darwin`, which
-  asks nothing of zig
+  --target aarch64-unknown-linux-musl`, giving cargo-zigbuild the zig
+  that `zig env` names, and the second runs `cargo build --release
+  --locked -p sluice --target aarch64-apple-darwin`, which asks nothing
+  of zig, and each packs `sluice` and `wt-submit`
 
 ## ADDED Requirements
 
