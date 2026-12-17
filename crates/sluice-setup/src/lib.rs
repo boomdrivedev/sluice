@@ -157,7 +157,11 @@ pub const DEVENV_NIXPKGS: &str = "1e69be93f90631933f1b6cb823bc985c152d2575";
 /// its NAR, the narinfo's `NarHash` in hexadecimal, each checked on
 /// 2026-12-17. Its install takes Nix's first, and gives Nix and its
 /// shell's proto, so a chain enters a later `nix` or `proto` and installs
-/// neither (`a-pool-names-the-setup-of-its-machines@0f8ba9b0548e`).
+/// neither (`a-pool-names-the-setup-of-its-machines@0f8ba9b0548e`). A store
+/// path is realised only by Nix, so this setup serves only machines that
+/// may run Nix, such as a pool's sandbox, and never a GitHub-hosted runner
+/// in a job that builds no Nix package
+/// (`nix-is-installed-on-a-github-hosted-runner-only-to-build-nix-packages@0d6f717edaec`).
 pub static DEVENV: Setup = Setup {
     name: "devenv",
     release: Release {

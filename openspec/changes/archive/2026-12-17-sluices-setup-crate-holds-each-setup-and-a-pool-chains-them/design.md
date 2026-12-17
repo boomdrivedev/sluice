@@ -136,13 +136,25 @@ In the answer such an archive has `store_path` where a download has
 `url`, so an action that knows only downloads refuses it, never misreads
 it.
 
-This is the agent's choice, and cheap to change: no action installs
-devenv yet, since sluice-action refuses it. Not taken: devenv's flake at
-its tag by its `narHash`, one digest for all systems, with devenv built
-on every run or taken from devenv.cachix.org, whose key each machine
-would have to trust; and `nix profile add nixpkgs#devenv`, which checks
-no digest of the crate's
+This is the design's own decision, and cheap to change: no action
+installs devenv yet, since sluice-action refuses it. How the crate pins
+a setup with no archive is the crate's own construction, and timber
+takes the crate whole at a named revision, so no second tool needs a
+rule of it and no claim in Boom holds it
+(`boom-holds-an-invariant-or-a-decision-only-where-it-guides-other-work@4d6946a8e551`).
+Not taken: devenv's flake at its tag by its `narHash`, one digest for
+all systems, with devenv built on every run or taken from
+devenv.cachix.org, whose key each machine would have to trust; and
+`nix profile add nixpkgs#devenv`, which checks no digest of the crate's
 (`a-tool-runs-in-a-workflow-only-as-one-step-of-its-own-action@f003ba29d660`).
+
+Realising a store path needs Nix on the machine, and Nix is installed
+on a GitHub-hosted runner only in a job that builds Nix packages
+(`nix-is-installed-on-a-github-hosted-runner-only-to-build-nix-packages@0d6f717edaec`).
+So on a GitHub-hosted runner the action refuses a pool that names
+devenv, naming that claim, and the crate's devenv serves only machines
+that may run Nix, such as a pool's sandbox, as its doc comment says.
+No pool names devenv on GitHub's runners today.
 
 ### 4. A chain is resolved by needs and gives
 

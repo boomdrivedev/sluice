@@ -115,6 +115,8 @@ The rest of the tasks hold as their checks state: `.moon/workspace.yml`
 names `setup: 'crates/sluice-setup'` and its `moon.yml` the `test` and
 `test-files` tasks; task 2.2's two `grep` checks print nothing; the
 configuration and commands reference pages say what each setup installs,
-the tree's version and its refusal, and the chain; and
-`a-setup-with-no-published-archive-installs-from-nixpkgs-by-its-store-path@aa0b0d8e29e7`
-stands proposed, listed by `boom accept --waiting`.
+the tree's version and its refusal, and the chain; and devenv's store
+paths are design.md's decision 3, the design's own, which with
+`DEVENV`'s doc comment says that devenv serves only machines that may
+run Nix
+(`nix-is-installed-on-a-github-hosted-runner-only-to-build-nix-packages@0d6f717edaec`).
