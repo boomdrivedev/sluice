@@ -2,7 +2,7 @@ $schema: 'https://moonrepo.dev/schemas/project.json'
 
 language: 'rust'
 
-dependsOn: [seams, core]
+dependsOn: [seams, setup, core]
 
 tasks:
   # The store's tests read the schema, which the generated Rust is held to.
@@ -10,7 +10,7 @@ tasks:
   # the whole suite (.moon/workspace.yml).
   test:
     script: 'cargo nextest run -p sluice-store'
-    inputs: ['/crates/sluice-store/**/*', '/crates/sluice-seams/**/*', '/crates/sluice-core/**/*', '/crates/sluice-fakes/**/*', '/schema/**/*', '/Cargo.toml', '/Cargo.lock', '/.config/nextest.toml', '/devenv.nix', '/devenv.lock']
+    inputs: ['/crates/sluice-store/**/*', '/crates/sluice-seams/**/*', '/crates/sluice-core/**/*', '/crates/sluice-setup/**/*', '/crates/sluice-fakes/**/*', '/schema/**/*', '/Cargo.toml', '/Cargo.lock', '/.config/nextest.toml', '/devenv.nix', '/devenv.lock']
     tags: [cargo-test, check-fast]
     options: {runFromWorkspaceRoot: true}
   # Never cached, in no tier and never run in CI: it runs the tests named

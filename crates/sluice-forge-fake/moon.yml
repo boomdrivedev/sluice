@@ -9,7 +9,7 @@ tasks:
   # the whole suite (.moon/workspace.yml).
   test:
     script: 'cargo nextest run -p sluice-forge-fake'
-    inputs: ['/crates/sluice-forge-fake/**/*', '/crates/sluice-forge/**/*', '/crates/sluice-core/**/*', '/crates/sluice-seams/**/*', '/Cargo.toml', '/Cargo.lock', '/.config/nextest.toml', '/devenv.nix', '/devenv.lock']
+    inputs: ['/crates/sluice-forge-fake/**/*', '/crates/sluice-forge/**/*', '/crates/sluice-core/**/*', '/crates/sluice-setup/**/*', '/crates/sluice-seams/**/*', '/Cargo.toml', '/Cargo.lock', '/.config/nextest.toml', '/devenv.nix', '/devenv.lock']
     tags: [cargo-test, check-fast]
     options: {runFromWorkspaceRoot: true}
   # Never cached, in no tier and never run in CI: it runs the tests named
