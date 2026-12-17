@@ -27,18 +27,21 @@ or older than 0.12, install or upgrade it. Pick the first that fits:
 |---|---|---|
 | sluice from a flake input or home-manager (path under `/nix/store` or `/etc/profiles`) | bump the input in the user's own flake and rebuild; it is their config, so tell them, don't edit it unasked | same |
 | nix | `nix profile install github:agentplot/sluice`, a sluice of no version | `nix profile upgrade --all` (or its name in `nix profile list`) |
-| neither, macOS on Apple silicon or Linux x86-64/ARM | the release tarball, below | the same command again |
+| neither, Linux x86-64/ARM | the release tarball, below | the same command again |
 | Rust 1.99+ | `cargo install --locked --git https://github.com/agentplot/sluice sluice`, a sluice of no version | the same with `--force` |
+
+sluice publishes no macOS archive. On a Mac with neither nix nor Rust,
+say so, and propose installing nix first, then the nix row.
 
 The release tarball comes from the latest release's tag, and the install
 writes that tag's version, with no `v`, to `sluice.version` beside the
 binaries: a sluice reads its version there.
 
 ```sh
-# targets: aarch64-darwin, x86_64-linux, aarch64-linux
+# targets: x86_64-linux, aarch64-linux
 mkdir -p ~/.local/bin
 tag=$(curl -fsSLI -o /dev/null -w '%{url_effective}' https://github.com/agentplot/sluice/releases/latest | sed 's|.*/tag/||')
-curl -fsSL "https://github.com/agentplot/sluice/releases/download/$tag/sluice-aarch64-darwin.tar.gz" \
+curl -fsSL "https://github.com/agentplot/sluice/releases/download/$tag/sluice-x86_64-linux.tar.gz" \
   | tar -xz -C ~/.local/bin sluice wt-submit
 echo "${tag#v}" > ~/.local/bin/sluice.version
 ```
@@ -51,7 +54,7 @@ has no version: its package writes no `sluice.version`. It runs every
 command but two: `sluice init codebuild` and `sluice pool check` write
 or read what downloads the release of the writing sluice's version, and
 refuse a sluice of no version. For those, install from the release
-tarball, or a flake input's `withVersion`.
+tarball on Linux, or a flake input's `withVersion`.
 
 After an upgrade, run `sluice hand-over`. Where sluice's host process
 runs an older sluice, it starts afresh as the new one and keeps the tests
