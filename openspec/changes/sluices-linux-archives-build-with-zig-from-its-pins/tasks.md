@@ -33,7 +33,7 @@ decision and the design's D-numbers.
 
 ## 5. The spec
 
-- [ ] 5.1 The change's delta of `releases` holds what tasks 3.1 to 4.1 built, each scenario's names as the tests and the shell have them, and checks as it would archive. True when `sluice exec bolt/sluice-builds-its-linux-archives-with-zig -- moon run root:changes` passes.
+- [x] 5.1 The change's delta of `releases` holds what tasks 3.1 to 4.1 built, each scenario's names as the tests and the shell have them, and checks as it would archive. True when `sluice exec bolt/sluice-builds-its-linux-archives-with-zig -- moon run root:changes` passes.
 
 ## Workflow follow-up
 
