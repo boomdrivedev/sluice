@@ -7,12 +7,13 @@
 # tasks` gives them in this repository, and fails one line
 # `release: <what>` per finding:
 #
-# - the component `sluice`, prefix `v`: each archive an output packed as
-#   `file`, made by its task of cli, and each input of that task among the
-#   component's paths;
+# - the component `sluice`, prefix `v`: its outputs the two Linux
+#   archives alone, each packed as `file`, made by its task of cli, and
+#   each input of that task among the component's paths;
 # - main's gate requires #check-static on macos-arm64 and each archive's
 #   task on its own system, which only the pool has a runner for and
-#   deneb's signer does not claim; no bolt's gate requires them
+#   deneb's signer does not claim, and no dist task of cli whose archive
+#   the release does not publish; no bolt's gate requires them
 #   (`a-bolts-gate-runs-the-unit-and-seam-tiers-and-mains-gate-adds-the-binary-tier@fe209f764601`);
 # - the pool's run job pushes each build's cache entry, `timber push
 #   --left`, as the repository's own step in $SLUICE_CHECKOUT;
@@ -100,9 +101,10 @@ said() {
   fi
 }
 
-# The archives: each `<output> <task> <system>`.
-archives='sluice-aarch64-darwin.tar.gz cli:dist-aarch64-darwin pool-macos-arm64
-sluice-x86_64-linux.tar.gz cli:dist-x86_64-linux linux-x64
+# The archives: each `<output> <task> <system>`. sluice publishes no
+# macOS archive: deneb, the Mac that would build it, has no store to push
+# its cache entry to (.config/timber.toml).
+archives='sluice-x86_64-linux.tar.gz cli:dist-x86_64-linux linux-x64
 sluice-aarch64-linux.tar.gz cli:dist-aarch64-linux linux-arm64'
 
 # The component.
@@ -113,6 +115,12 @@ sluice-aarch64-linux.tar.gz cli:dist-aarch64-linux linux-arm64'
 [ "$(of "$timber" '.component[0].prefix // ""')" = v ] ||
   fail "component: its prefix is $(of "$timber" '.component[0].prefix // "none"'), where it is v"
 paths=$(of "$timber" '.component[0].paths[]?')
+outputs=$(printf '%s\n' "$archives" | cut -d ' ' -f 1)
+of "$timber" '.component[0].outputs[]?' | while read -r output; do
+  printf '%s\n' "$outputs" | grep -Fqx -- "$output" ||
+    echo "release: component: names the output $output, which is none of the release's archives"
+done >"$scratch/outputs"
+said "$scratch/outputs"
 printf '%s\n' "$archives" | while read -r output task system; do
   [ "$(of "$timber" '(.component[0].outputs // []) | index($v) != null' "$output")" = true ] ||
     echo "release: component: names no output $output"
@@ -148,6 +156,12 @@ said "$scratch/component"
 [ "$(of "$sluice" '.branches.main.trust // [] | index("forge") != null')" = true ] ||
   fail "main: trusts no forge, whose verdicts of the archives it requires"
 sessions=$(of "$sluice" 'if .signers.sessions.systems == null then "every" else (.signers.sessions.systems | join(" ")) end')
+built=$(printf '%s\n' "$archives" | cut -d ' ' -f 2)
+of "$sluice" '.branches.main.required // [] | .[] | select(startswith("cli:dist-"))' | while read -r task; do
+  printf '%s\n' "$built" | grep -Fqx -- "$task" ||
+    echo "release: main: requires $task, whose archive the release does not publish"
+done >"$scratch/unpublished"
+said "$scratch/unpublished"
 printf '%s\n' "$archives" | while read -r output task system; do
   [ "$(of "$sluice" '.branches.main.required // [] | index($v) != null' "$task")" = true ] ||
     echo "release: main: requires no $task"

@@ -111,9 +111,10 @@ tasks:
     inputs: ['/deny.toml', '/check-licenses-cases.sh', '/devenv.nix', '/devenv.lock', '/.prototools', '/rust-toolchain.toml']
     tags: [check-fast]
     options: {runFromWorkspaceRoot: true}
-  # rustc, cargo, clippy and rustfmt are the build .prototools pins, and
-  # cargo-nextest and cargo-deny the releases devenv.nix pins, on whichever
-  # host runs the gate (`tools-at-their-pinned-versions`). It reads the
+  # rustc, cargo, clippy and rustfmt are the build .prototools pins, zig
+  # and cargo-zigbuild the releases it lists beside them, and cargo-nextest
+  # and cargo-deny the releases devenv.nix pins, on whichever host runs the
+  # gate (`tools-at-their-pinned-versions`). It reads the
   # tools it checks from outside the tree, so it never replays.
   toolchain:
     command: 'sh check-toolchain.sh'
