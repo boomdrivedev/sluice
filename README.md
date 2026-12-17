@@ -147,18 +147,17 @@ nix profile install github:boomdrivedev/sluice
 <details>
 <summary>Other ways: a release binary, cargo, a flake input</summary>
 
-**A release binary**, for macOS on Apple silicon and Linux on x86-64 and
-ARM:
+**A release binary**, for Linux on x86-64 and ARM:
 
 ```sh
 tag=$(curl -fsSLI -o /dev/null -w '%{url_effective}' https://github.com/boomdrivedev/sluice/releases/latest | sed 's|.*/tag/||')
-curl -fsSL "https://github.com/boomdrivedev/sluice/releases/download/$tag/sluice-aarch64-darwin.tar.gz" \
+curl -fsSL "https://github.com/boomdrivedev/sluice/releases/download/$tag/sluice-x86_64-linux.tar.gz" \
   | tar -xz -C ~/.local/bin sluice wt-submit
 echo "${tag#v}" > ~/.local/bin/sluice.version
 ```
 
-Linux: `sluice-x86_64-linux.tar.gz` or `sluice-aarch64-linux.tar.gz`.
-A sluice reads its version from `sluice.version` beside it, which the
+ARM: `sluice-aarch64-linux.tar.gz`. sluice publishes no macOS archive:
+on a Mac, install with nix or cargo. A sluice reads its version from `sluice.version` beside it, which the
 install writes: the pools' setup needs it.
 
 **With cargo** (Rust 1.99 or later), a sluice of no version:
@@ -356,7 +355,7 @@ Setting up a host to receive it: [docs/telemetry.md](docs/telemetry.md).
 | | macOS | Linux |
 |---|---|---|
 | The queue, worktrees, checks, branch protection | ✓ | ✓ |
-| Release binaries | Apple silicon | x86-64, ARM |
+| Release binaries | none: nix or cargo | x86-64, ARM |
 | Sandboxed checks | ✓ Seatbelt | planned: bubblewrap, Landlock |
 
 Several hosts, macOS and Linux among them, share one branch's queue as

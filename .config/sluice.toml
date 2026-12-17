@@ -17,10 +17,13 @@ docker = true
 
 # The systems a run says it ran on. The two macOS names are of one
 # operating system and one architecture. A host is the first name, by
-# name, of its own: deneb is macos-arm64, and its signer claims that alone,
-# so a run of pool-macos-arm64, the macOS archive's, goes to the pool even
-# while deneb has room, and no archive is built on deneb, whose processor
-# the user keeps free.
+# name, of its own: deneb is macos-arm64, and its signer claims that alone.
+# pool-macos-arm64 names the pool's macOS runner. No gate builds a macOS
+# archive, which sluice does not publish: a publish takes each archive
+# from the cache entry its build pushed to timber's store, and deneb has
+# no store it can write to, since it signs in to the cloud's registry as
+# itself and gets no token for ghcr.io. The user, 2026-12-17: "Publish
+# sluice's Linux archives now; Mac comes back with the cloud's registry".
 [systems]
 macos-arm64 = { os = "macos", arch = "aarch64" }
 pool-macos-arm64 = { os = "macos", arch = "aarch64" }
@@ -44,9 +47,9 @@ systems = ["macos-arm64"]
 [signers.forge]
 github = { workflow = ".github/workflows/sluice.yml", ref = "refs/heads/main" }
 
-# The pool that builds the archives, each on a runner of its system, the
-# macOS one on GitHub's macOS runner. Its run job pushes each build's cache
-# entry to timber's store (.github/workflows/sluice.yml).
+# The pool that builds the Linux archives, each on a runner of its system.
+# Its run job pushes each build's cache entry to timber's store
+# (.github/workflows/sluice.yml).
 [pools.forge]
 github = { workflow = ".github/workflows/sluice.yml" }
 signer = "forge"
@@ -72,15 +75,12 @@ remote = "origin"
 
 # main counts the runs deneb signs, sandboxed until runs are confined, and
 # the pool's. A replay counts only when such a run recorded a pass for its
-# key. #check-static runs on deneb, and each archive on its own system on
-# the pool, whose verdicts of them timber's publish takes.
+# key. #check-static runs on deneb, and each Linux archive on its own
+# system on the pool, whose verdicts of them timber's publish takes. main
+# builds no macOS archive, which sluice does not publish: deneb, the Mac
+# that would build it, has no store to push its cache entry to.
 [branches.main]
-required = [
-  "#check-static",
-  "cli:dist-aarch64-darwin",
-  "cli:dist-x86_64-linux",
-  "cli:dist-aarch64-linux",
-]
+required = ["#check-static", "cli:dist-x86_64-linux", "cli:dist-aarch64-linux"]
 systems = ["macos-arm64"]
 batch = true
 trust = ["sessions", "forge"]
@@ -94,8 +94,7 @@ remote = "origin"
 [branches.main.pull_requests]
 reviews = 0
 
-# Each archive on its own system, which only the pool has runners for.
+# Each Linux archive on its own system, on the pool's runners.
 [branches.main.systems_for]
-"cli:dist-aarch64-darwin" = ["pool-macos-arm64"]
 "cli:dist-x86_64-linux" = ["linux-x64"]
 "cli:dist-aarch64-linux" = ["linux-arm64"]
