@@ -280,8 +280,9 @@ pub fn run(
 
 /// What a run of `branch` on a pool on GitHub, the claim's pool or with no
 /// claim the branch's one pool on GitHub, is equipped by in place of
-/// `[tests] toolchain`: the command that enters the pool's setup, or none
-/// where it has none or the pool names no setup. `None` where the run is
+/// `[tests] toolchain`: the setup crate's one command for the pool's chain
+/// of setups, each entered inside the ones before it, or none where no
+/// setup of it has a command or the pool names no setup. `None` where the run is
 /// no pool on GitHub's: a CodeBuild pool's run keeps `[tests]` as the
 /// policy writes it. Read as `sluice job setup` reads it, so the run
 /// enters the setup the action installed.

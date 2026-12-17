@@ -11663,11 +11663,13 @@ fn job_setup_refuses_a_version_the_setup_crate_does_not_hold() {
     assert_eq!(answer["setup"][1]["given_by"], "devenv", "{said}");
 }
 
-/// satisfies: `a-pool-names-the-setup-of-its-machines`: on a pool on
-/// GitHub, `sluice job run` starts its run with the pool's setup in place
-/// of `[tests] toolchain`, the claim's or a head's; a pool that names
-/// `proto`, or no setup, has no toolchain step, one that names `devenv`
-/// enters it by `devenv print-dev-env`; a CodeBuild pool's run keeps
+/// satisfies: `a-pool-names-the-setup-of-its-machines@0f8ba9b0548e`: on a
+/// pool on GitHub, `sluice job run` starts its run with the pool's setups
+/// in place of `[tests] toolchain`, the claim's or a head's, each entered
+/// inside the ones before it by the setup crate's one command for the
+/// chain; a pool that names `proto`, or no setup, has no toolchain step,
+/// one that names `devenv`, alone or with `proto` before or after it,
+/// enters by `devenv print-dev-env` alone; a CodeBuild pool's run keeps
 /// `[tests]` as the policy writes it.
 #[test]
 fn job_run_on_a_pool_on_github_enters_its_setup_in_place_of_the_toolchain() {
@@ -11705,6 +11707,16 @@ fn job_run_on_a_pool_on_github_enters_its_setup_in_place_of_the_toolchain() {
             (
                 "[\"direnv\", \"export\", \"bash\"]",
                 "setup = \"devenv\"\n",
+                list(&["devenv", "print-dev-env"]),
+            ),
+            (
+                "[\"direnv\", \"export\", \"bash\"]",
+                "setup = [\"devenv\", \"proto\"]\n",
+                list(&["devenv", "print-dev-env"]),
+            ),
+            (
+                "[\"direnv\", \"export\", \"bash\"]",
+                "setup = [\"proto\", \"devenv\"]\n",
                 list(&["devenv", "print-dev-env"]),
             ),
         ]
