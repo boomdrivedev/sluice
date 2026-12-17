@@ -1708,6 +1708,16 @@ The workflow `sluice init actions` writes, and the builds of the stack
   writes no file, and says a release that failed in its output and in
   `<dir>`'s `why`. It exits `0` once the report is kept, and `3` with why where
   the run reported nothing.
+
+  `--own-machine` says the machine was made for this one run and is gone
+  after it. That machine holds the policy's `sandbox` itself, so the
+  checks and the checkout's release command run under the open executor,
+  and each result is recorded as an open run's. A policy that names a
+  memory limit, or `network = "denied"` or `"localhost"`, is refused
+  before anything runs, since the open executor can't hold it. The
+  workflows `sluice init actions` writes pass `--own-machine` on GitHub's
+  own runners alone. A self-hosted runner can run job after job, so its
+  run keeps the executor the policy names.
 - `sluice job release --checkout <file> --out <dir>`, after the job's
   own steps, whatever they came to, releases the checkout `<file>`
   names, by the release the policy names, its ports and scratch freed,

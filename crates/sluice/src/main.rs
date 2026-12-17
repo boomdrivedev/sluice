@@ -202,6 +202,9 @@ fn main() {
         }),
         _ => instance,
     };
+    // A pool's run job on a machine made for its one run says so, and
+    // holds the policy's sandbox by the machine.
+    let instance = sluice::job::bound_instance(cli.command.as_ref(), instance);
     let settings = Settings::choose(
         cli.choices(),
         instance.telemetry.as_ref(),
