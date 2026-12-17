@@ -123,14 +123,15 @@ tool stands alone, and sluice is the one in use today.
 nix profile install github:boomdrivedev/sluice
 ```
 
-Other ways: a release binary for macOS on Apple silicon and Linux on
-x86-64 and ARM, `cargo install --locked --git https://github.com/boomdrivedev/sluice sluice`
-with Rust 1.99 or later, or the flake as an input. Each installs two
+Other ways: a release binary for Linux on x86-64 and ARM,
+`cargo install --locked --git https://github.com/boomdrivedev/sluice sluice`
+with Rust 1.99 or later, or the flake as an input. sluice publishes no
+macOS archive: on a Mac, install with nix or cargo. Each installs two
 executables: `sluice`, and `wt-submit`, which
 [worktrunk](https://github.com/max-sixty/worktrunk) runs as `wt submit`.
 
 ```sh
-curl -fsSL https://github.com/boomdrivedev/sluice/releases/latest/download/sluice-aarch64-darwin.tar.gz \
+curl -fsSL https://github.com/boomdrivedev/sluice/releases/latest/download/sluice-x86_64-linux.tar.gz \
   | tar -xz -C ~/.local/bin sluice wt-submit
 ```
 
