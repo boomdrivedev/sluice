@@ -18,4 +18,4 @@ Each slow check runs through sluice: `sluice exec main -- <command>`.
 ## 3. The change
 
 - [x] 3.1 Run `openspec validate a-failed-tasks-output-reaches-its-report-and-the-log --strict`, and the change's check as it would archive. Check: `moon run root:changes`.
-- [ ] 3.2 Archive the change with `openspec archive a-failed-tasks-output-reaches-its-report-and-the-log`.
+- [x] 3.2 Archive the change with `openspec archive a-failed-tasks-output-reaches-its-report-and-the-log`.
