@@ -1,0 +1,28 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 129,
+  "branch": "bolt/sluice-reads-the-run-job-its-template-names",
+  "head": "c158d1305a6a15e24221dcad57532bcf96f30869",
+  "from": {
+    "agent": "main",
+    "worktree": "main",
+    "head": "main",
+    "host": "deneb"
+  },
+  "submitted": "2026-12-17T21:53:48Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 2,
+  "state": "landed",
+  "tested": {
+    "combination": "8cae6b1140d4efd63e24ed727acb01aface75ac4",
+    "on": "cb6e598fab98baaef891ff574b1ce8577208003f",
+    "submissions": [
+      129
+    ]
+  },
+  "result": "passed",
+  "landed_as": "4693e58ff2ba610cb22b59f51795456f24013041",
+  "under_test_ms": 80000,
+  "span": "00-18bcdb48b73ae9942a0df0a994826d41-533fa6623b484b0f-01"
+}

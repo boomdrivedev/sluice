@@ -1,0 +1,18 @@
+{
+  "schema": "sluice/branch@1",
+  "branch": "bolt/sluice-reads-the-run-job-its-template-names",
+  "log": "sluice/log@1",
+  "base": "374a7400a944d47f47eeb076df9b1efdcc55cbc1",
+  "verified": false,
+  "window": 4,
+  "next_place": 5,
+  "next_candidate": 5,
+  "candidates": [],
+  "landing": null,
+  "release": [],
+  "outbox": [],
+  "lead": "deneb",
+  "landed": "374a7400a944d47f47eeb076df9b1efdcc55cbc1",
+  "made_from": "main",
+  "kept": "2026-12-17T22:22:29Z"
+}

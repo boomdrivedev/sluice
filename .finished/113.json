@@ -1,0 +1,29 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 113,
+  "branch": "bolt/sluice-reads-the-run-job-its-template-names",
+  "head": "8386c122a051ae017a0e834f601310a46a3cc872",
+  "from": {
+    "agent": "change/sluice-reads-a-pools-run-job-by-the-name-its-template-writes",
+    "worktree": "change/sluice-reads-a-pools-run-job-by-the-name-its-template-writes",
+    "path": "/Users/chuck/.local/share/flume/places/2db1db6f889b/change--sluice-reads-a-pools-run-job-by-the-name-its-template-writes",
+    "host": "deneb"
+  },
+  "submitted": "2026-12-17T16:26:21Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 1,
+  "state": "landed",
+  "tested": {
+    "combination": "62913db1614bf53406d593ed3bea43b1eb2864bd",
+    "on": "cfd0e10e9fd7202513ae45533ab7ed0a9e65ee27",
+    "submissions": [
+      113
+    ]
+  },
+  "result": "passed",
+  "landed_as": "fe2cf93ed6daa3c1bfb12e3215669ee442e50f37",
+  "drive": "32eaa027-ca86-8bc8-aaa8-f77481c0a7c1",
+  "under_test_ms": 49000,
+  "span": "00-b41d9840cd5afe59d20b859626b62b2c-b0716373651e274c-01"
+}
