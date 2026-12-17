@@ -99,6 +99,26 @@ pub fn end(text: &str, limit: usize) -> &str {
     &text[start..]
 }
 
+/// The end of `text`: its last `lines` lines, and of them at most `bytes`,
+/// from the start of a line where one starts within those bytes, else from
+/// a character's start; with whether anything of `text` was left out.
+pub fn tail(text: &str, lines: usize, bytes: usize) -> (&str, bool) {
+    let by_lines = last_lines(text, lines);
+    let kept = match by_lines.len() > bytes {
+        false => by_lines,
+        true => {
+            let cut = end(by_lines, bytes);
+            let start = by_lines.len() - cut.len();
+            let at_line = by_lines.as_bytes()[start - 1] == b'\n';
+            match cut.find('\n') {
+                Some(i) if !at_line && i + 1 < cut.len() => &cut[i + 1..],
+                _ => cut,
+            }
+        }
+    };
+    (kept, kept.len() < text.len())
+}
+
 /// The last `n` lines of `text`.
 pub fn last_lines(text: &str, n: usize) -> &str {
     let mut start = text.len();
@@ -172,6 +192,23 @@ mod tests {
             "the module's prefixes in nix/modules/options.nix, {modules:?}, \
              and sluice's GITHUB_TOKEN_PREFIXES, {sluices:?}, differ"
         );
+    }
+
+    /// A tail is the last lines, at most so many bytes of them from a
+    /// line's start where one starts within them, and says whether it left
+    /// anything out.
+    #[test]
+    fn a_tail_is_the_last_lines_within_its_bytes() {
+        assert_eq!(tail("a\nb\nc\n", 5, 100), ("a\nb\nc\n", false));
+        assert_eq!(tail("a\nb\nc\n", 2, 100), ("b\nc\n", true));
+        // Five bytes from the end start inside `bb`, so the tail starts at
+        // the next line.
+        assert_eq!(tail("aaa\nbb\ncc\n", 3, 5), ("cc\n", true));
+        // Six bytes from the end start at `bb`'s own start.
+        assert_eq!(tail("aaa\nbb\ncc\n", 3, 6), ("bb\ncc\n", true));
+        // One line longer than the bytes is cut at a character's start.
+        assert_eq!(tail("héllo", 1, 4), ("llo", true));
+        assert_eq!(tail("", 3, 4), ("", false));
     }
 
     #[test]

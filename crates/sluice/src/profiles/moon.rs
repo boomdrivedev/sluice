@@ -98,6 +98,10 @@ pub struct Read {
     /// What moon says of the run
     /// (`a-runners-own-figures-are-shown-and-never-read`).
     pub detail: Option<RunDetail>,
+    /// The code each task moon ran last exited with, by task, as its run
+    /// report gives it; shown with what a task that failed printed, never
+    /// read as an outcome.
+    pub exits: BTreeMap<String, i32>,
 }
 
 /// What the moon runner asks of a working copy before any run: moon's
@@ -1177,6 +1181,11 @@ fn read_report(
         .collect();
     let mut read = Read {
         detail: run_detail(report),
+        exits: actions
+            .iter()
+            .filter(|a| !a.persistent)
+            .filter_map(|a| Some((a.target.to_string(), a.exit?)))
+            .collect(),
         ..Read::default()
     };
     for a in actions
@@ -4314,6 +4323,7 @@ mod tests {
                 kept_out: Vec::new(),
                 refusals_unread: None,
                 refused: None,
+                output: Vec::new(),
             }
         }
 

@@ -10666,6 +10666,62 @@ fn job_run_keeps_its_checkout_for_the_jobs_own_steps() {
     });
 }
 
+/// satisfies:
+/// `a-failed-checks-output-is-kept-for-the-last-twenty-failed-combinations`:
+/// a pool's run job prints each task that failed, with its exit and what it
+/// printed last, after its count, each line after `  | `, and its report
+/// keeps the same; a task that passed keeps nothing.
+#[test]
+fn job_run_prints_each_failed_tasks_output() {
+    support::in_kit(|kit| {
+        let f = Fakes::new();
+        let claim = pooled(&f, &["a", "b"]);
+        f.world.fails_with("a:test", "a/lib", "a2");
+        let out = support::folder(&kit, "job-run-output");
+        let dir = out.as_path().join("sluice-run");
+        let (code, said) = sluice(
+            &f,
+            &[
+                "job",
+                "run",
+                "--claim",
+                &claim,
+                "--branch",
+                "main",
+                "--out",
+                dir.to_str().unwrap(),
+                "--checkout",
+                out.as_path().join("sluice-checkout").to_str().unwrap(),
+            ],
+        );
+        assert_eq!(code, 0, "{said}");
+        let lines: Vec<&str> = said.lines().collect();
+        let count = lines
+            .iter()
+            .position(|l| l.starts_with("1 passed, 1 failed, 0 without a result"))
+            .unwrap_or_else(|| panic!("{said}"));
+        assert_eq!(
+            lines[count + 1],
+            "a:test failed, exited 1; what it printed:",
+            "{said}"
+        );
+        assert!(
+            lines[count + 2].starts_with("  | a:test failed in run-"),
+            "{said}"
+        );
+        assert!(!said.contains("b:test"), "{said}");
+        let report: sluice_seams::RunReport =
+            serde_json::from_slice(&std::fs::read(dir.join("report.json")).unwrap()).unwrap();
+        let kept: Vec<(&str, Option<i32>)> = report
+            .output
+            .iter()
+            .map(|o| (o.task.as_str(), o.exit))
+            .collect();
+        assert_eq!(kept, [("a:test", Some(1))]);
+        assert!(report.output[0].tail.starts_with("a:test failed in run-"));
+    });
+}
+
 /// satisfies: `a-pools-job-releases-its-checkout-before-it-ends`,
 /// `a-release-ends-everything-started-in-its-place`: a job stopped while
 /// its run goes ends the run's process group, runs the release, says it

@@ -28,6 +28,16 @@ pub mod codebuild;
 /// The file of a run job's directory holding its run's report, as JSON.
 pub const REPORT: &str = "report.json";
 
+/// The claim of the pool's job whose run gave `row` its result, where no
+/// host kept what the check printed: that job's log and its report hold it
+/// (`a-failed-checks-output-is-kept-for-the-last-twenty-failed-combinations`).
+/// A pool's job reports its results as its claim, `pool/<pool>/<n>`.
+pub fn pool_job(row: &sluice_core::verdict_view::Row) -> Option<&str> {
+    row.host
+        .as_deref()
+        .filter(|h| h.starts_with("pool/") && row.log.is_none())
+}
+
 /// The directory of a run job's directory holding what proves its keys, in
 /// the check profile's own form.
 pub const PROOF: &str = "proof";
@@ -696,7 +706,37 @@ fn hand_over(
         report.missing.len() + report.not_run.len(),
         dir.join(REPORT).display()
     )?;
+    write_outputs(report, out)?;
     Ok(0)
+}
+
+/// Each task of `report` that failed, or ended with no result, with its
+/// exit and what it printed last, as the report keeps them, so the job's
+/// log shows why
+/// (`a-failed-checks-output-is-kept-for-the-last-twenty-failed-combinations`).
+/// The report replaced each secret before it kept them, and GitHub masks
+/// its own in the job's log
+/// (`no-tool-repeats-a-secret-or-a-private-name`). Each line is printed
+/// after `  | `, so none the task printed starts a line of the job's log.
+fn write_outputs(report: &RunReport, out: &mut dyn Write) -> Result<()> {
+    for o in &report.output {
+        let failed = report
+            .tasks
+            .iter()
+            .chain(&report.dependencies)
+            .any(|t| t.task == o.task && t.outcome == sluice_seams::Outcome::Fail);
+        let not_run = report.not_run.iter().find(|n| n.task == o.task);
+        let ended = match (failed, not_run) {
+            (true, _) => "failed".to_string(),
+            (false, Some(n)) => format!("could not run: {}", n.reason),
+            (false, None) => "was left without a result".to_string(),
+        };
+        writeln!(out, "{}", crate::words::task_output(&ended, o))?;
+        for line in o.tail.lines() {
+            writeln!(out, "  | {line}")?;
+        }
+    }
+    Ok(())
 }
 
 /// The checkout `place` at `path`, kept for the job's own steps, named in

@@ -6221,6 +6221,7 @@ fn unstarted(checks: &[String], kind: &str, reason: String) -> RunReport {
         kept_out: Vec::new(),
         refusals_unread: None,
         refused: None,
+        output: Vec::new(),
     }
 }
 
@@ -7181,6 +7182,7 @@ mod tests {
             timed_out: false,
             refusals_unread: None,
             refused: None,
+            output: Vec::new(),
         };
         let ended = Ended {
             at: "t".into(),

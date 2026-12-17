@@ -597,6 +597,7 @@ fn a_session_run_records_what_it_ran_and_never_a_replay() {
         timed_out: false,
         refusals_unread: None,
         refused: None,
+        output: Vec::new(),
     };
     assert_eq!(s.record_session(&plan, &head, "/w/a", &report).unwrap(), 1);
     // The same run again is never recorded twice.
