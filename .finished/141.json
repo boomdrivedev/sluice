@@ -1,0 +1,29 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 141,
+  "branch": "bolt/sluice-runs-a-pools-sandbox-on-githubs-runners",
+  "head": "4063ee7e60a05778798aefd23c3a602a4e0e77d2",
+  "from": {
+    "agent": "fix/sluice-runs-a-pools-sandbox-on-githubs-runners--takes-main-after-the-run-job-bolt",
+    "worktree": "fix/sluice-runs-a-pools-sandbox-on-githubs-runners--takes-main-after-the-run-job-bolt",
+    "path": "/Users/chuck/.local/share/flume/places/2db1db6f889b/fix--sluice-runs-a-pools-sandbox-on-githubs-runners--takes-main-after-the-run-job-bolt",
+    "host": "deneb"
+  },
+  "submitted": "2026-12-17T22:53:19Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 1,
+  "state": "landed",
+  "tested": {
+    "combination": "558b17c234cbadd154011eb18e9fc9f700cd7809",
+    "on": "7e1c0b601d44e8bcd14558fda753d016b149ed16",
+    "submissions": [
+      141
+    ]
+  },
+  "result": "passed",
+  "landed_as": "c7d4d6131313c2f3b0e85102d0aec0da9af99edf",
+  "drive": "32eaa027-ca86-8bc8-aaa8-f77481c0a7c1",
+  "under_test_ms": 27000,
+  "span": "00-066769e5993013a68d0966781f4e1b1a-9f6ac89683f83c9d-01"
+}

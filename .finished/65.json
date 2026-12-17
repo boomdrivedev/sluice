@@ -1,0 +1,29 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 65,
+  "branch": "bolt/sluice-runs-a-pools-sandbox-on-githubs-runners",
+  "head": "1091bf240af8748515c4a0e3c77085f98d74002d",
+  "from": {
+    "agent": "change/a-pools-run-holds-the-sandbox-as-its-own-machine",
+    "worktree": "change/a-pools-run-holds-the-sandbox-as-its-own-machine",
+    "path": "/Users/chuck/.local/share/flume/places/2db1db6f889b/change--a-pools-run-holds-the-sandbox-as-its-own-machine",
+    "host": "deneb"
+  },
+  "submitted": "2026-12-13T21:29:21Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 1,
+  "state": "landed",
+  "tested": {
+    "combination": "8e7a1fe23a5aa0a2284bd5973568239c83187326",
+    "on": "16ab7bbd13c4fa606d6fd74e4d399e8ce11690a0",
+    "submissions": [
+      65
+    ]
+  },
+  "result": "passed",
+  "landed_as": "f234caaf71afe102e1cbcca060c563fddc92724b",
+  "drive": "32eaa027-ca86-8bc8-aaa8-f77481c0a7c1",
+  "under_test_ms": 32000,
+  "span": "00-b35a5b33fd70d69ca0195e64a05f5e31-430733cc9662e5ea-01"
+}
