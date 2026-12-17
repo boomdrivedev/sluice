@@ -12887,6 +12887,63 @@ fn a_take_that_conflicts_is_its_branchs_own_work() {
     assert_eq!(json(&out)["outcomes"], serde_json::json!([]), "{out}");
 }
 
+/// `a-branchs-submission-to-its-base-and-a-take-into-it-never-run-at-once@1b6be39ada65`:
+/// `bolt/x`, made from `main`, lands work of its own, and a landing on
+/// `main` is taken into it, queued. `sluice submit main --head bolt/x`
+/// exits 2 naming the take and when a submission of `bolt/x` is taken;
+/// with `--json`, the error document gives a wait on the take and the
+/// branch's status as the way on. Nothing is queued on `main`.
+#[test]
+fn a_submit_while_its_take_is_open_names_the_take() {
+    let f = bolts(false);
+    let main = f.world.tip("main");
+    let (code, out) = sluice(&f, &["branch", "create", "bolt/x", "--from", "main"]);
+    assert_eq!(code, 0, "{out}");
+    let head = f.world.work(&main, &[("src/lib.rs", Some("bolt"))]);
+    f.world.session("unit/a", "agent-a", &head);
+    let (code, out) = sluice(&f, &["submit", "bolt/x", "--worktree", "unit/a"]);
+    assert_eq!(code, LANDED, "{out}");
+    let head = f.world.work(&main, &[("src/lib.rs", Some("main"))]);
+    f.world.session("unit/b", "agent-b", &head);
+    let (code, out) = sluice(&f, &["submit", "main", "--worktree", "unit/b"]);
+    assert_eq!(code, LANDED, "{out}");
+    let (code, out) = sluice(&f, &["status", "bolt/x", "--json"]);
+    assert_eq!(code, 0, "{out}");
+    let doc = json(&out);
+    let take = doc["submissions"]
+        .as_array()
+        .and_then(|subs| subs.iter().find(|s| s["from"]["head"] == "main"))
+        .unwrap_or_else(|| panic!("the take of main among bolt/x's submissions: {doc}"))
+        .clone();
+    assert_eq!(take["state"], "queued", "{take}");
+    let id = take["id"].as_u64().unwrap();
+    let line = format!(
+        "bolt/x takes main in as #{id}, queued: a submission of bolt/x to main is taken once \
+         #{id} is decided"
+    );
+
+    let (code, out) = sluice(&f, &["submit", "main", "--head", "bolt/x"]);
+    assert_eq!(code, CONFLICT, "{out}");
+    assert_eq!(out, format!("refused: {line}\n"));
+    let (code, out) = sluice(&f, &["submit", "main", "--head", "bolt/x", "--json"]);
+    assert_eq!(code, CONFLICT, "{out}");
+    assert_eq!(
+        json(&out),
+        serde_json::json!({"error": {
+            "kind": "refused",
+            "message": line,
+            "next": [format!("sluice wait {id} --branch bolt/x"), "sluice status bolt/x"],
+        }}),
+        "{out}"
+    );
+    let (code, out) = sluice(&f, &["status", "main", "--all", "--json"]);
+    assert_eq!(code, 0, "{out}");
+    let queued = json(&out)["submissions"]
+        .as_array()
+        .map(|subs| subs.iter().any(|s| s["from"]["worktree"] == "bolt/x"));
+    assert_eq!(queued, Some(false), "{out}");
+}
+
 /// A bolt made here and deleted with nothing submitted to it here, as when
 /// every submission to it was made in another copy of the repository, so
 /// its records hold the revision it was made at alone: `sluice status`
