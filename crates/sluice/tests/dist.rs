@@ -45,6 +45,10 @@ const ARM64_LINUX: Host = Host {
     system: "Linux",
     machine: "aarch64",
 };
+const X86_64_LINUX: Host = Host {
+    system: "Linux",
+    machine: "x86_64",
+};
 const APPLE_SILICON: Host = Host {
     system: "Darwin",
     machine: "arm64",
@@ -309,5 +313,23 @@ fn the_cargo_command_of_each_system() {
             assert!(mac.calls_of(asked).is_empty(), "{:?}", mac.calls());
         }
         assert_eq!(mac.packed(&kit, "aarch64-darwin"), ["sluice", "wt-submit"]);
+    });
+}
+
+/// Where the zig that dist.sh would run for `x86_64-linux` answers
+/// `0.16.0` and `.prototools` lists `0.17.1`, it fails naming both, runs no
+/// cargo and packs nothing.
+#[test]
+fn a_zig_other_than_the_one_listed_builds_nothing() {
+    support::in_kit(|kit| {
+        let s = Scratch::new(&kit, X86_64_LINUX, "0.16.0", ZIGBUILD);
+        let ended = s.run(&kit, "x86_64-linux");
+        assert!(!passed(&ended), "{}", said(&ended));
+        let errors = String::from_utf8_lossy(&ended.stderr);
+        for release in [ZIG, "0.16.0"] {
+            assert!(errors.contains(release), "{}", said(&ended));
+        }
+        assert!(s.calls_of("cargo").is_empty(), "{:?}", s.calls());
+        assert!(!s.tree().join("crates/sluice/dist").exists());
     });
 }
