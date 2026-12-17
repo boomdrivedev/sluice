@@ -16,14 +16,9 @@ use serde_json::{json, Value};
 use sluice_seams::{Job, Launch, Setting};
 
 use super::app::{App, Bearer, Call, Repo};
+use super::workflows;
 use crate::profiles::checks::Launcher;
 use crate::profiles::pushed_refs::remote_url;
-
-/// The name of a pool run's job that runs the checks, holding no identity.
-pub const RUN_JOB: &str = "run";
-
-/// The name of a pool run's job that signs and records the run's end.
-pub const SIGN_JOB: &str = "sign";
 
 pub struct Actions {
     app: Arc<App>,
@@ -110,9 +105,12 @@ impl Launcher for Actions {
     /// The workflow's runs listed, completed ones among them, in one call
     /// conditional on what the host keeps
     /// (`every-forge-read-is-conditional`), the newest bearing `sluice
-    /// <claim>` in its title read: queued until its `run` job starts,
-    /// running since that job's own start, and, completed, recorded where
-    /// its `sign` job succeeded.
+    /// <claim>` in its title read: queued until its run job starts, running
+    /// since that job's own start, and, completed, recorded where its sign
+    /// job succeeded. The run job runs the checks holding no identity, and
+    /// the sign job signs and records the run's end; each is found by the
+    /// name `sluice.yml`'s template gives it, [`workflows::run_job`] and
+    /// [`workflows::sign_job`].
     fn job(
         &self,
         kind: &(String, Setting),
@@ -153,7 +151,7 @@ impl Launcher for Actions {
                 .and_then(|j| j.iter().find(|x| x["name"] == name).cloned())
         };
         if status == "completed" {
-            let recorded = job(SIGN_JOB).is_some_and(|j| j["conclusion"] == "success");
+            let recorded = job(workflows::sign_job()).is_some_and(|j| j["conclusion"] == "success");
             // A job lost names the workflow run whose log GitHub keeps, which
             // the culprit's session is told past the bound
             // (`a-candidate-with-no-outcome-in-runs-in-a-row-reads-not-passed`).
@@ -163,7 +161,8 @@ impl Launcher for Actions {
             return Ok(Job::Ended { recorded, why });
         }
         Ok(
-            match job(RUN_JOB).and_then(|j| j["started_at"].as_str().map(String::from)) {
+            match job(workflows::run_job()).and_then(|j| j["started_at"].as_str().map(String::from))
+            {
                 Some(since) => Job::Running { since },
                 None => Job::Queued,
             },
@@ -230,7 +229,7 @@ mod tests {
     /// does not declare, or lacking one it requires.
     #[test]
     fn a_dispatch_sends_the_inputs_sluice_yml_declares() {
-        let workflow = super::super::workflows::sluice();
+        let workflow = workflows::sluice();
         let declared = declared(&workflow);
         assert!(declared.len() >= 5, "{declared:?}");
         let launch = Launch {
@@ -318,18 +317,19 @@ mod tests {
                         ] }),
                     );
                 }
+                let (run, sign) = (workflows::run_job(), workflows::sign_job());
                 let jobs = match path.split('?').next().unwrap_or_default() {
                     "/repos/o/r/actions/runs/2/jobs" => json!([
-                        { "name": "run", "status": "in_progress", "started_at": "2026-11-16T09:00:00Z" },
-                        { "name": "sign", "status": "queued" },
+                        { "name": run, "status": "in_progress", "started_at": "2026-11-16T09:00:00Z" },
+                        { "name": sign, "status": "queued" },
                     ]),
                     "/repos/o/r/actions/runs/3/jobs" => json!([
-                        { "name": "run", "status": "completed", "conclusion": "success", "started_at": "2026-11-16T09:00:00Z" },
-                        { "name": "sign", "status": "completed", "conclusion": "success" },
+                        { "name": run, "status": "completed", "conclusion": "success", "started_at": "2026-11-16T09:00:00Z" },
+                        { "name": sign, "status": "completed", "conclusion": "success" },
                     ]),
                     "/repos/o/r/actions/runs/4/jobs" => json!([
-                        { "name": "run", "status": "completed", "conclusion": "cancelled" },
-                        { "name": "sign", "status": "completed", "conclusion": "skipped" },
+                        { "name": run, "status": "completed", "conclusion": "cancelled" },
+                        { "name": sign, "status": "completed", "conclusion": "skipped" },
                     ]),
                     _ => return answer(404, json!({ "message": "Not Found" })),
                 };
@@ -404,6 +404,123 @@ mod tests {
             let sent = api.requests().len();
             pool.wake(&kind, "main", Some("origin")).unwrap();
             assert_eq!(api.requests().len(), sent, "a wake calls nothing");
+        })
+    }
+
+    /// A run of the workflow `sluice init actions` writes reads back as its
+    /// jobs go: GitHub lists each job of a run by its `name:`, else its key,
+    /// so the fake GitHub answers the jobs the written `sluice.yml` holds,
+    /// named as GitHub names them and by no name of sluice's. A run in
+    /// progress, each job that needs none started and each that needs
+    /// another queued, reads running since its run job's start; a completed
+    /// one, every job succeeded, reads ended and recorded.
+    #[test]
+    fn a_run_of_the_workflow_init_actions_writes_reads_back() {
+        crate::in_kit(|kit, _| {
+            use crate::profiles::github::fake::api::testing::{skipping, KEY};
+            use crate::profiles::github::fake::api::{json as answer, Answering, Api};
+            use crate::scratch_repo::ScratchRepo;
+            use yaml_rust2::{Yaml, YamlLoader};
+            const SINCE: &str = "2026-11-16T09:00:00Z";
+            let dir = ScratchRepo::new(kit.state(), "init-actions-read-back");
+            dir.config("[remote \"origin\"]\n\turl = https://github.com/o/r.git\n");
+            let policy = dir.path().join(sluice_core::policy::POLICY_PATH);
+            std::fs::create_dir_all(policy.parent().unwrap()).unwrap();
+            std::fs::write(
+                &policy,
+                "[systems]\nlinux-x64 = { os = \"linux\", arch = \"x86_64\" }\n",
+            )
+            .unwrap();
+            let mut said = Vec::new();
+            let code = crate::init::actions(dir.path(), false, &mut said).unwrap();
+            assert_eq!(code, 0, "{}", String::from_utf8_lossy(&said));
+            let written =
+                std::fs::read_to_string(dir.path().join(".github/workflows/sluice.yml")).unwrap();
+            let doc = &YamlLoader::load_from_str(&written).unwrap()[0];
+            // Each job as GitHub lists it, by its `name:` or else its key,
+            // and whether it needs another.
+            let jobs: Vec<(String, bool)> = doc["jobs"]
+                .as_hash()
+                .expect("sluice.yml holds its jobs")
+                .iter()
+                .map(|(key, job)| {
+                    let name = job["name"].as_str().or(key.as_str()).unwrap();
+                    let needs = match &job["needs"] {
+                        Yaml::String(_) => true,
+                        Yaml::Array(a) => !a.is_empty(),
+                        _ => false,
+                    };
+                    (name.to_string(), needs)
+                })
+                .collect();
+            assert!(
+                jobs.iter().any(|(_, needs)| *needs),
+                "a job needs another: {jobs:?}"
+            );
+            let in_progress: Vec<Value> = jobs
+                .iter()
+                .map(|(name, needs)| match needs {
+                    false => json!({ "name": name, "status": "in_progress", "started_at": SINCE }),
+                    true => json!({ "name": name, "status": "queued" }),
+                })
+                .collect();
+            let completed: Vec<Value> = jobs
+                .iter()
+                .map(|(name, _)| {
+                    json!({ "name": name, "status": "completed", "conclusion": "success",
+                            "started_at": SINCE })
+                })
+                .collect();
+            let now = crate::kit_clock(&kit);
+            let api = Api::start(move |r| {
+                let path = r.path.as_str();
+                if path == "/repos/o/r/installation" {
+                    return answer(200, json!({ "id": 7, "app_id": 4242, "permissions": {} }));
+                }
+                if path.ends_with("/access_tokens") {
+                    let ends = now() + chrono::TimeDelta::hours(1);
+                    return answer(
+                        201,
+                        json!({ "token": "token-1", "expires_at": ends.to_rfc3339() }),
+                    );
+                }
+                if path.starts_with("/repos/o/r/actions/workflows/sluice.yml/runs") {
+                    return answer(
+                        200,
+                        json!({ "workflow_runs": [
+                            { "id": 7, "display_title": "sluice pool/forge/7", "status": "in_progress" },
+                            { "id": 8, "display_title": "sluice pool/forge/8", "status": "completed",
+                              "html_url": "https://github.com/o/r/actions/runs/8" },
+                        ] }),
+                    );
+                }
+                let jobs = match path.split('?').next().unwrap_or_default() {
+                    "/repos/o/r/actions/runs/7/jobs" => in_progress.clone(),
+                    "/repos/o/r/actions/runs/8/jobs" => completed.clone(),
+                    _ => return answer(404, json!({ "message": "Not Found" })),
+                };
+                answer(200, json!({ "jobs": jobs }))
+            });
+            let app = App::new(4242, KEY, api.url(), Box::new(now), skipping())
+                .unwrap()
+                .answered_by(api.answerer());
+            let kind = github(&[("workflow", ".github/workflows/sluice.yml")]);
+            let pool = Actions::new(Arc::new(app), dir.path());
+            let runners = BTreeMap::new();
+            let job = |claim: &str| pool.job(&kind, &runners, claim, Some("origin")).unwrap();
+            assert_eq!(
+                job("pool/forge/7"),
+                Job::Running {
+                    since: SINCE.into()
+                }
+            );
+            assert_eq!(
+                job("pool/forge/8"),
+                Job::Ended {
+                    recorded: true,
+                    why: None
+                }
+            );
         })
     }
 

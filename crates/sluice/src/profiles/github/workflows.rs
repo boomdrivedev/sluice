@@ -1,15 +1,20 @@
 //! The workflows `sluice init actions` writes: `sluice.yml`, a pool's run in
-//! two jobs, a `checks` job on the runner its system names that holds no
-//! key, no identity token and no secret, and a `sign` job that runs none of
-//! the combination's code and signs the keys its tree bears out with the
-//! job's own identity (`a-launched-run-runs-in-one-job-and-is-signed-in-another`);
+//! The workflows `sluice init actions` writes: `sluice.yml`, a pool's run in
+//! two jobs, a run job on the runner its system names that holds no key, no
+//! identity token and no secret, and a sign job that runs none of the
+//! combination's code and signs the keys its tree bears out with the job's
+//! own identity (`a-launched-run-runs-in-one-job-and-is-signed-in-another`);
 //! and `sluice-pr.yml`, a pull request's head run on each system the pool's
 //! runners name. Each job is one step of sluice's own action, which names
 //! the release of sluice it installs, so neither workflow names a version
 //! (`a-tool-runs-in-a-workflow-only-as-one-step-of-its-own-action`,
-//! `sluice-runs-in-a-workflow-by-its-own-action`).
+//! `sluice-runs-in-a-workflow-by-its-own-action`). `sluice.yml`'s template
+//! is the one place that names its run job, the job that holds the room for
+//! the repository's own steps, and its sign job, the job that needs the run
+//! job: [`run_job`] and [`sign_job`] read those names from it.
 
 use std::collections::BTreeMap;
+use std::sync::OnceLock;
 
 use anyhow::Result;
 
@@ -37,26 +42,67 @@ const RUNNERS_LINE: &str =
 pub const ROOM_OPEN: &str = "# sluice: your own steps, after the checks, in $SLUICE_CHECKOUT";
 pub const ROOM_CLOSE: &str = "# sluice: end of your own steps";
 
-/// The run job, whose room holds the repository's own steps.
-const CHECKS: &str = "checks";
-
-/// The job a workflow's line at `at` is in: the nearest job's line above
-/// it, a key of `jobs:`. A job named `run`, the run job as an earlier
-/// sluice named it, is read as `checks`, so its own steps and its
-/// `packages: write` are carried into the job that runs the checks now.
-fn job_of(lines: &[&str], at: usize) -> String {
-    let name = lines[..at]
+/// The job a workflow's line at `at` is in, by the name the workflow gives
+/// it: the nearest job's line above it, a key of `jobs:`.
+fn job_at(lines: &[&str], at: usize) -> String {
+    lines[..at]
         .iter()
         .rev()
         .find_map(|l| {
             let name = l.strip_prefix("  ")?.trim_end().strip_suffix(':')?;
             (!name.starts_with([' ', '#']) && !name.contains(' ')).then(|| name.to_string())
         })
-        .unwrap_or_default();
+        .unwrap_or_default()
+}
+
+/// The job a workflow's line at `at` is in, as its rooms are carried: the
+/// job [`job_at`] names, except that a job named `run`, the run job as an
+/// earlier sluice named it, is read as the template's run job, [`run_job`],
+/// so its own steps and its `packages: write` are carried into the job that
+/// runs the checks now.
+fn job_of(lines: &[&str], at: usize) -> String {
+    let name = job_at(lines, at);
     match name.as_str() {
-        "run" => CHECKS.to_string(),
+        "run" => run_job().to_string(),
         _ => name,
     }
+}
+
+/// The names `workflow`'s text gives its run job, the job whose steps hold
+/// the room for the repository's own steps, at the room's opening line,
+/// and its sign job, the job whose line reads `needs: <run job>`; none
+/// where it lacks either.
+fn run_and_sign_jobs(workflow: &str) -> Option<(String, String)> {
+    let lines: Vec<&str> = workflow.lines().collect();
+    let room = lines.iter().position(|l| l.trim() == ROOM_OPEN)?;
+    let run = job_at(&lines, room);
+    let needs = format!("needs: {run}");
+    let at = lines.iter().position(|l| l.trim() == needs)?;
+    let sign = job_at(&lines, at);
+    (!run.is_empty() && !sign.is_empty()).then_some((run, sign))
+}
+
+/// The run job's and the sign job's names in `sluice.yml`'s template, read
+/// once for the process's life: the template is the one place that names
+/// them.
+fn template_jobs() -> &'static (String, String) {
+    static JOBS: OnceLock<(String, String)> = OnceLock::new();
+    JOBS.get_or_init(|| {
+        run_and_sign_jobs(SLUICE_TEMPLATE)
+            .expect("sluice.yml's template names its run job and its sign job")
+    })
+}
+
+/// The name `sluice.yml`'s template gives its run job, the job that holds
+/// the room for the repository's own steps and no identity.
+pub fn run_job() -> &'static str {
+    &template_jobs().0
+}
+
+/// The name `sluice.yml`'s template gives its sign job, the job that needs
+/// the run job, signs its keys and records the run's end.
+pub fn sign_job() -> &'static str {
+    &template_jobs().1
 }
 
 /// The steps of the job `job`, which its room's entries join.
@@ -68,8 +114,11 @@ fn steps_of(job: &str) -> Vec<own_steps::Seg> {
 /// line the repository may add directly after `contents: read` in the run
 /// job's `permissions` for a store on GitHub's registry, and no other, since
 /// the run job holds no key
-/// (`a-launched-run-runs-in-one-job-and-is-signed-in-another`).
+/// (`a-launched-run-runs-in-one-job-and-is-signed-in-another`). The run job
+/// is the job that holds the room for the repository's own steps, under the
+/// name the template gives it, [`run_job`].
 fn layout() -> Layout<'static> {
+    let run = run_job();
     Layout {
         open: ROOM_OPEN,
         close: ROOM_CLOSE,
@@ -78,8 +127,8 @@ fn layout() -> Layout<'static> {
         own_line: Some(OwnLine {
             line: "packages: write",
             after: "contents: read",
-            key: CHECKS,
-            at: own_steps::keys(&["jobs", CHECKS, "permissions"]),
+            key: run,
+            at: own_steps::keys(&["jobs", run, "permissions"]),
         }),
     }
 }
@@ -369,5 +418,28 @@ mod tests {
                 "{name}: the room follows the action's one step: {checks}"
             );
         }
+    }
+
+    /// The run job is the job that holds the room for the repository's own
+    /// steps, and the sign job the job that needs it, by the names the
+    /// template gives them: `checks` and `sign` in the template sluice
+    /// carries, and a copy's own names where it renames them.
+    #[test]
+    fn the_run_and_sign_jobs_are_named_by_the_template() {
+        assert_eq!((run_job(), sign_job()), ("checks", "sign"));
+        let renamed = SLUICE_TEMPLATE
+            .replacen("\n  checks:\n", "\n  test:\n", 1)
+            .replacen("\n    needs: checks\n", "\n    needs: test\n", 1)
+            .replacen("\n  sign:\n", "\n  attest:\n", 1);
+        assert!(
+            renamed.contains("\n  test:\n")
+                && renamed.contains("\n    needs: test\n")
+                && renamed.contains("\n  attest:\n"),
+            "the copy renames its run job and its sign job: {renamed}"
+        );
+        assert_eq!(
+            run_and_sign_jobs(&renamed),
+            Some(("test".to_string(), "attest".to_string()))
+        );
     }
 }
