@@ -11589,6 +11589,80 @@ fn job_setup_names_the_pools_setup() {
     );
 }
 
+/// satisfies: `a-pool-names-the-setup-of-its-machines@0f8ba9b0548e`, point
+/// 6: where the branch's tree at its current revision names a version of a
+/// setup the pool installs that sluice's setup crate holds no release of,
+/// `sluice job setup` prints nothing on standard output, says which setup,
+/// version and file, and the version the crate holds, and exits 1, so
+/// sluice's action installs nothing; a setup an earlier one gives reads no
+/// version.
+#[test]
+fn job_setup_refuses_a_version_the_setup_crate_does_not_hold() {
+    let older = (".prototools", "proto = \"0.63.1\"\n");
+    let f = Fakes::new();
+    f.world.init(
+        "main",
+        &[
+            (POLICY_PATH, &setup_on_github("setup = \"proto\"\n")),
+            older,
+        ],
+    );
+    let version = f.world.version("main");
+    let ((code, said), lines) = sluice::telemetry::capturing(|| {
+        sluice(
+            &f,
+            &[
+                "job",
+                "setup",
+                "--claim",
+                "pool/github/4",
+                "--branch",
+                "main",
+                "--json",
+            ],
+        )
+    });
+    assert_eq!(code, sluice::FAILED, "{said}");
+    assert_eq!(said, "", "nothing on standard output");
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.contains(".prototools names proto 0.63.1")
+                && l.contains("sluice holds proto 0.64.2")),
+        "{lines:?}"
+    );
+    assert_eq!(f.world.version("main"), version, "no state written");
+
+    // The same version, of a proto that devenv gives.
+    let f = Fakes::new();
+    f.world.init(
+        "main",
+        &[
+            (
+                POLICY_PATH,
+                &setup_on_github("setup = [\"devenv\", \"proto\"]\n"),
+            ),
+            older,
+        ],
+    );
+    let (code, said) = sluice(
+        &f,
+        &[
+            "job",
+            "setup",
+            "--claim",
+            "pool/github/4",
+            "--branch",
+            "main",
+            "--json",
+        ],
+    );
+    assert_eq!(code, 0, "{said}");
+    let answer: serde_json::Value = serde_json::from_str(&said).unwrap();
+    assert_eq!(answer["setup"][1]["name"], "proto", "{said}");
+    assert_eq!(answer["setup"][1]["given_by"], "devenv", "{said}");
+}
+
 /// satisfies: `a-pool-names-the-setup-of-its-machines`: on a pool on
 /// GitHub, `sluice job run` starts its run with the pool's setup in place
 /// of `[tests] toolchain`, the claim's or a head's; a pool that names
