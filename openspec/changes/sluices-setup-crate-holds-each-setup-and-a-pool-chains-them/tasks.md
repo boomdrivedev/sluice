@@ -30,4 +30,4 @@ tree, citing claims by name and version.
 
 ## 4. The decision in Boom
 
-- [ ] 4.1 The decision of design.md's decision 3 is proposed to Boom as a claim for the whole system, written by the `boom:proposing-claims` skill: a setup whose project publishes no archive is installed from nixpkgs's build at a named revision, by the store path that cache.nixos.org serves for each system and the SHA-256 of its NAR, held in sluice's setup crate, with the paths not taken and this change's name as its provenance. Check: `boom query --repository sluice` lists the claim, proposed.
+- [x] 4.1 The decision of design.md's decision 3 is proposed to Boom as a claim for the whole system, written by the `boom:proposing-claims` skill: a setup whose project publishes no archive is installed from nixpkgs's build at a named revision, by the store path that cache.nixos.org serves for each system and the SHA-256 of its NAR, held in sluice's setup crate, with the paths not taken and this change's name as its provenance. Check: `boom show <the claim>` names its newest version proposed, and `boom accept --waiting` lists it.
