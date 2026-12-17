@@ -3005,11 +3005,13 @@ impl Checks {
     /// (`a-failed-checks-output-is-kept-for-the-last-twenty-failed-combinations`):
     /// each failed task, the run's checks and the tasks a check was failed
     /// by, then each check left without a result, then each the run did
-    /// not judge. A check failed by a task it depends on ran nothing and
-    /// has none; a run every task of which passed has none. Its tail is
-    /// what the task printed of its own as the runner kept it, moon's log
-    /// of it, or else the run's own output, as [`Tests::logs`] reads them;
-    /// its exit is moon's for the task, or the command's. Each secret of
+    /// not judge, then, for a `[tests] command` the time limit ended, its
+    /// command. A check failed by a task it depends on ran nothing and
+    /// has none; a run every task of which passed has none. A moon task's
+    /// tail is what it printed of its own as moon kept it, or else the
+    /// run's own output, as [`Tests::logs`] reads them, and its exit is
+    /// moon's for it; a command's is the run's output, its own, and its
+    /// exit or signal the command's. Each secret of
     /// the run's environment, by its variable's name, and each text shaped
     /// as one is replaced (`no-tool-repeats-a-secret-or-a-private-name`).
     /// Read from the run's files alone; one that cannot be read leaves an
@@ -3031,6 +3033,12 @@ impl Checks {
             .map(|t| t.task.as_str())
             .chain(report.missing.iter().map(String::as_str))
             .chain(report.not_run.iter().map(|n| n.task.as_str()))
+            .chain(
+                meta.targets
+                    .iter()
+                    .filter(|_| report.timed_out && meta.runner != "moon")
+                    .map(String::as_str),
+            )
             .collect();
         let mut seen = std::collections::BTreeSet::new();
         tasks.retain(|t| seen.insert(*t));
@@ -3056,7 +3064,7 @@ impl Checks {
                     true => (exits.get(task).copied(), None),
                     false => (ended.exit, ended.signal),
                 };
-                let run_output = own.is_none();
+                let run_output = moon && own.is_none();
                 let (tail, cut) = task_tail(own.as_deref().unwrap_or_else(|| run_out()), &scrub);
                 sluice_seams::TaskOutput {
                     task: task.to_string(),
@@ -3539,7 +3547,7 @@ mod tests {
                 (o.task.as_str(), o.exit, o.signal),
                 ("a:test", Some(1), None)
             );
-            assert!(o.cut && o.run_output, "{o:?}");
+            assert!(o.cut && !o.run_output, "{o:?}");
             assert_eq!(o.tail.lines().count(), sluice_seams::TAIL_LINES);
             assert!(o.tail.starts_with("line 101\n"), "{}", &o.tail[..40]);
             assert!(o.tail.ends_with("line 300\n"));
@@ -3589,6 +3597,26 @@ mod tests {
                 (None, Some(9), "started\n")
             );
             assert!(!o.cut);
+
+            // Ended by the time limit, with no result.
+            let run = finished_run(
+                &checks,
+                "p5",
+                "command",
+                &place,
+                &["a:test"],
+                &env,
+                &[("out.log", "waiting for the database\n")],
+                ended(None, true, None),
+            );
+            let report = finished(&checks, &run);
+            assert!(report.timed_out && report.tasks.is_empty());
+            let kept: Vec<(&str, &str)> = report
+                .output
+                .iter()
+                .map(|o| (o.task.as_str(), o.tail.as_str()))
+                .collect();
+            assert_eq!(kept, [("a:test", "waiting for the database\n")]);
 
             // A run that passed keeps none.
             let run = finished_run(

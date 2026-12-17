@@ -88,12 +88,14 @@ each one's own tail.
 
 ### 3. The tail is the output as the runner kept it
 
-The tail is read as `Tests::logs` reads a host's: the task's own output,
-moon's `stdout.log` then `stderr.log` of it, or, where the task printed
-nothing of its own that the runner kept, the run's own output, marked
-`run_output`. A `[tests] command` run's one task is its command, whose
-two streams the run's supervisor writes to one file, so its tail has them
-in the order they came. moon captures a task's two streams apart and
+The tail is read as `Tests::logs` reads a host's. A moon task's is its
+own output, moon's `stdout.log` then `stderr.log` of it, or, where the
+task printed nothing of its own that moon kept, the run's own output,
+marked `run_output`. A `[tests] command` run's one task is its command,
+so the run's output is its own; the run's supervisor writes the
+command's two streams to one file, so its tail has them in the order
+they came. A command the time limit ended has no result and keeps its
+tail too, as a moon task the limit cut off does. moon captures a task's two streams apart and
 keeps them in two files, so a moon task's tail is its stdout then its
 stderr, as moon kept them: their order across the two is moon's, and
 sluice cannot restore it. Where moon kept nothing, as for a task that
