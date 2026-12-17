@@ -197,6 +197,191 @@ pub fn named(name: &str) -> Option<&'static Setup> {
     KNOWN.iter().copied().find(|s| s.name == name)
 }
 
+/// The setups sluice knows as a refusal names them: `proto, nix and
+/// devenv`.
+pub fn known() -> String {
+    let names: Vec<&str> = KNOWN.iter().map(|s| s.name).collect();
+    match names.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
+        _ => names.concat(),
+    }
+}
+
+/// A setup of a chain, as the chain installs and enters it.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Resolved {
+    pub name: &'static str,
+    /// The earlier setup of the chain whose install gave this one, which
+    /// then installs nothing and is only entered.
+    pub given_by: Option<&'static str>,
+    /// The releases its install installs, in order: each setup it needs
+    /// that no earlier one gives, then its own.
+    pub installs: Vec<Install>,
+    /// The command that enters it, or none.
+    pub entering: Option<&'static [&'static str]>,
+}
+
+/// A release that a setup's install installs.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Install {
+    /// The setup it is the release of.
+    pub name: &'static str,
+    pub version: &'static str,
+    pub archives: &'static [Archive; 3],
+}
+
+/// Why a chain cannot be resolved.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Refused {
+    /// A name of no setup sluice knows.
+    Unknown(String),
+    /// A setup the chain names twice.
+    Twice(&'static str),
+    /// A version a tree names of a setup the chain installs, of which the
+    /// crate holds no release: a range, an alias, another version or a
+    /// value of another form.
+    Version {
+        setup: &'static str,
+        /// What the tree names.
+        named: String,
+        /// The file that names it.
+        file: &'static str,
+        /// The version the crate holds.
+        holds: &'static str,
+    },
+    /// A file a setup's version is read from that is not TOML.
+    NotToml {
+        setup: &'static str,
+        file: &'static str,
+        why: String,
+    },
+}
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Refused::Unknown(name) => write!(
+                f,
+                "{name} is no setup sluice knows; the setups sluice knows are {}",
+                known()
+            ),
+            Refused::Twice(name) => {
+                write!(f, "{name} is named twice; a chain names each setup once")
+            }
+            Refused::Version {
+                setup,
+                named,
+                file,
+                holds,
+            } => write!(
+                f,
+                "{file} names {setup} {named}, and sluice holds {setup} {holds} alone; \
+                 name {holds} there, or no version"
+            ),
+            Refused::NotToml { setup, file, why } => write!(
+                f,
+                "{file} is not TOML, so sluice reads no version of {setup} from it: {why}"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for Refused {}
+
+/// The chain of setups `chain` names, in order, as it is installed and
+/// entered: each setup that an earlier one gives is given by it and
+/// installs nothing; each other installs every setup it needs that no
+/// earlier one gives, then its own release, and gives itself, what it
+/// needs and what it gives to the setups after it. A release is installed
+/// at the version the tree names, read through `read`, which gives a file
+/// of the tree by its path or none where the tree holds no such file, and
+/// is refused where the crate holds no release of that version.
+pub fn resolve(
+    chain: &[&str],
+    read: impl Fn(&str) -> Option<String>,
+) -> Result<Vec<Resolved>, Refused> {
+    // Each setup given so far, with the setup whose install gave it.
+    let mut given: Vec<(&'static str, &'static str)> = Vec::new();
+    let mut resolved: Vec<Resolved> = Vec::new();
+    for name in chain {
+        let setup = named(name).ok_or_else(|| Refused::Unknown((*name).to_owned()))?;
+        if resolved.iter().any(|r| r.name == setup.name) {
+            return Err(Refused::Twice(setup.name));
+        }
+        let by = |name: &str| given.iter().find(|(g, _)| *g == name).map(|(_, by)| *by);
+        if let Some(by) = by(setup.name) {
+            resolved.push(Resolved {
+                name: setup.name,
+                given_by: Some(by),
+                installs: Vec::new(),
+                entering: setup.entering,
+            });
+            continue;
+        }
+        let mut installs = Vec::new();
+        for need in setup.needs.iter().filter(|n| by(n).is_none()) {
+            let need = named(need).ok_or_else(|| Refused::Unknown((*need).to_owned()))?;
+            installs.push(install(need, &read)?);
+        }
+        installs.push(install(setup, &read)?);
+        for g in std::iter::once(&setup.name)
+            .chain(setup.needs)
+            .chain(setup.gives)
+        {
+            if !given.iter().any(|(n, _)| n == g) {
+                given.push((g, setup.name));
+            }
+        }
+        resolved.push(Resolved {
+            name: setup.name,
+            given_by: None,
+            installs,
+            entering: setup.entering,
+        });
+    }
+    Ok(resolved)
+}
+
+/// `setup`'s release, where the tree names its version as the crate holds
+/// it or names none.
+fn install(
+    setup: &'static Setup,
+    read: &impl Fn(&str) -> Option<String>,
+) -> Result<Install, Refused> {
+    let release = &setup.release;
+    if let Some((file, key)) = setup.version_in {
+        if let Some(text) = read(file) {
+            let table: toml::Table =
+                text.parse()
+                    .map_err(|e: toml::de::Error| Refused::NotToml {
+                        setup: setup.name,
+                        file,
+                        why: e.message().to_owned(),
+                    })?;
+            match table.get(key) {
+                None => {}
+                Some(toml::Value::String(v)) if v == release.version => {}
+                Some(other) => {
+                    return Err(Refused::Version {
+                        setup: setup.name,
+                        named: match other {
+                            toml::Value::String(v) => v.clone(),
+                            v => v.to_string(),
+                        },
+                        file,
+                        holds: release.version,
+                    })
+                }
+            }
+        }
+    }
+    Ok(Install {
+        name: setup.name,
+        version: release.version,
+        archives: &release.archives,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -345,6 +530,184 @@ mod tests {
             PROTO.release.version
         );
         assert!(numbers("0.64.10") > numbers("0.64.2"));
+    }
+
+    /// A tree that holds `files`, each a path and its text.
+    fn tree<'a>(files: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {
+        |path| {
+            files
+                .iter()
+                .find(|(p, _)| *p == path)
+                .map(|(_, text)| (*text).to_owned())
+        }
+    }
+
+    /// Each setup of `chain` resolved over a tree with no file: its name,
+    /// the setup that gives it, and each release it installs.
+    fn resolved(
+        chain: &[&str],
+    ) -> Vec<(
+        &'static str,
+        Option<&'static str>,
+        Vec<(&'static str, &'static str)>,
+    )> {
+        resolve(chain, tree(&[]))
+            .unwrap()
+            .into_iter()
+            .map(|r| {
+                (
+                    r.name,
+                    r.given_by,
+                    r.installs.iter().map(|i| (i.name, i.version)).collect(),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_chain_installs_each_setup_once() {
+        // devenv, then proto: devenv installs Nix and then itself, and
+        // its shell gives proto.
+        assert_eq!(
+            resolved(&["devenv", "proto"]),
+            [
+                ("devenv", None, vec![("nix", "2.36.0"), ("devenv", "2.4.0")]),
+                ("proto", Some("devenv"), vec![]),
+            ]
+        );
+        // nix, then devenv: devenv installs itself alone.
+        assert_eq!(
+            resolved(&["nix", "devenv"]),
+            [
+                ("nix", None, vec![("nix", "2.36.0")]),
+                ("devenv", None, vec![("devenv", "2.4.0")]),
+            ]
+        );
+        // devenv, then nix: nix is given by devenv.
+        assert_eq!(
+            resolved(&["devenv", "nix"]),
+            [
+                ("devenv", None, vec![("nix", "2.36.0"), ("devenv", "2.4.0")]),
+                ("nix", Some("devenv"), vec![]),
+            ]
+        );
+        // proto, then devenv: proto is installed first, and devenv's
+        // install gives it again to no later setup.
+        assert_eq!(
+            resolved(&["proto", "devenv"]),
+            [
+                ("proto", None, vec![("proto", "0.64.2")]),
+                ("devenv", None, vec![("nix", "2.36.0"), ("devenv", "2.4.0")]),
+            ]
+        );
+        // proto alone.
+        assert_eq!(
+            resolved(&["proto"]),
+            [("proto", None, vec![("proto", "0.64.2")])]
+        );
+        assert_eq!(resolved(&[]), []);
+
+        // Each release's archives are the crate's, and each setup's
+        // entering command its own, given or installed.
+        let chain = resolve(&["devenv", "proto"], tree(&[])).unwrap();
+        assert_eq!(chain[0].installs[0].archives, &NIX.release.archives);
+        assert_eq!(chain[0].installs[1].archives, &DEVENV.release.archives);
+        assert_eq!(chain[0].entering, DEVENV.entering);
+        assert_eq!(chain[1].entering, PROTO.entering);
+
+        // A name of no setup, and a setup named twice.
+        let e = resolve(&["proto", "bun"], tree(&[])).unwrap_err();
+        assert_eq!(e, Refused::Unknown("bun".into()));
+        assert!(e.to_string().contains("proto, nix and devenv"), "{e}");
+        let e = resolve(&["nix", "devenv", "nix"], tree(&[])).unwrap_err();
+        assert_eq!(e, Refused::Twice("nix"));
+    }
+
+    #[test]
+    fn the_trees_version_is_installed_only_where_the_crate_holds_it() {
+        let read = std::cell::RefCell::new(Vec::new());
+        let proto = |files: &[(&str, &str)], chain: &[&str]| {
+            read.borrow_mut().clear();
+            let files: Vec<(&str, &str)> = files.to_vec();
+            resolve(chain, |path: &str| {
+                read.borrow_mut().push(path.to_owned());
+                tree(&files)(path)
+            })
+        };
+
+        // The version the crate holds.
+        let r = proto(&[(".prototools", "proto = \"0.64.2\"\n")], &["proto"]).unwrap();
+        assert_eq!(r[0].installs[0].version, "0.64.2");
+        assert_eq!(*read.borrow(), [".prototools"]);
+
+        // A version the crate does not hold, a range among them, and a
+        // value of another form.
+        for (text, named) in [
+            ("proto = \"0.63.1\"\n", "0.63.1"),
+            ("proto = \"^0.64\"\n", "^0.64"),
+            ("proto = \"latest\"\n", "latest"),
+            ("proto = 64\n", "64"),
+        ] {
+            let e = proto(&[(".prototools", text)], &["proto"]).unwrap_err();
+            assert_eq!(
+                e,
+                Refused::Version {
+                    setup: "proto",
+                    named: named.into(),
+                    file: ".prototools",
+                    holds: "0.64.2",
+                },
+                "{text}"
+            );
+            let said = e.to_string();
+            assert!(
+                said.contains(&format!(".prototools names proto {named}"))
+                    && said.contains("sluice holds proto 0.64.2"),
+                "{said}"
+            );
+        }
+
+        // A tree that names no version: no `.prototools`, or one with no
+        // `proto` key.
+        for files in [&[][..], &[(".prototools", "node = \"22.0.0\"\n")][..]] {
+            let r = proto(files, &["proto"]).unwrap();
+            assert_eq!(r[0].installs[0].version, "0.64.2", "{files:?}");
+        }
+
+        // A `.prototools` that is not TOML is refused, naming it.
+        let e = proto(&[(".prototools", "proto = \n")], &["proto"]).unwrap_err();
+        assert!(
+            matches!(
+                &e,
+                Refused::NotToml {
+                    setup: "proto",
+                    file: ".prototools",
+                    ..
+                }
+            ),
+            "{e:?}"
+        );
+        assert!(e.to_string().contains(".prototools is not TOML"), "{e}");
+
+        // A version of a setup that another gives: no version is read.
+        let r = proto(
+            &[(".prototools", "proto = \"0.63.1\"\n")],
+            &["devenv", "proto"],
+        )
+        .unwrap();
+        assert_eq!(r[1].given_by, Some("devenv"));
+        assert!(read.borrow().is_empty(), "{:?}", read.borrow());
+
+        // proto installed before devenv still reads its version.
+        let e = proto(
+            &[(".prototools", "proto = \"0.63.1\"\n")],
+            &["proto", "devenv"],
+        )
+        .unwrap_err();
+        assert!(
+            matches!(e, Refused::Version { setup: "proto", .. }),
+            "{e:?}"
+        );
     }
 
     /// The tables of a manifest that name dependencies, at its top or
