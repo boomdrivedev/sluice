@@ -231,10 +231,11 @@ combinations tested on this host.
 
 Your agents' own runs of `sluice exec` are checks, not submissions, and
 the board shows them as load on the host, never in a branch's queue. A
-check takes one of the host's runs, the same runs combinations are tested
-in, so a busy host can test fewer combinations than a branch allows. When
-it does, the band ends that branch's line with `· 1 slot to an agent's
-checks`, and the status line says it once. The pane lists each check
+check holds its cost of the host's allocation of cores and memory, the
+same allocation combinations are tested in, so a busy host can test
+fewer combinations than a branch allows. When sluice finds that it does,
+the band ends that branch's line with `· held back by 1 agent's checks`,
+and the status line says it once. The pane lists each check
 under CHECKING, one row per checkout and the branch it checks against:
 `fix-cards → main 3/8 ▓▓▓░░░░░░░ 1m10s` while it runs, or the command it
 runs. A check that ended stays a quarter hour. `14 passed · reused when
@@ -244,8 +245,16 @@ uncommitted changes` means the checkout held more than its commit and
 nothing was kept. Press a check's row to list its tasks as a combination's
 list shows them, from the run going or the one that ended, and press it
 again to fold them. A check that runs a command has no tasks, and says so:
-`runs make e2e · no tasks`. Under the rows, `host: 4 of 6 runs · 3 queue ·
-1 agent` says where the host's runs go.
+`runs make e2e · no tasks`. Under the rows, `host: 9 of 12 cores and 12G
+of 48G held · 3 queue · 1 agent` says how much of the host's allocation
+its runs hold and whose runs they are, then what waits for room, as
+`sluice status` says it. Where those runs hold no memory, since no check
+of them declares any, it says `host: 2 of 12 cores held, memory not
+declared`, never that the memory is free. On a remote that several hosts
+serve, the pane ends with each host's room on its own,
+`host box · 8 of 12 cores and 12G of 48G held` or `host mini · lapsed`.
+The board never adds one host's room to another's: a run fits on one
+host or waits.
 
 When one of the session's submissions lands, fails or conflicts, a toast
 says so, and the board collects with `sluice inbox --new`, which hands over

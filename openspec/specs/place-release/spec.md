@@ -548,9 +548,11 @@ of the run's outcome (core.10; record 0016; 123).
 
 - **WHEN** `sluice init actions` writes its workflows and `sluice init
   codebuild` its template
-- **THEN** each run job runs `sluice job release` after the repository's
-  own steps, `if: always()`, and before the hand-over's upload, and each
-  run buildspec runs it in its `post_build` phase's `finally` block
+- **THEN** each run job's last lines are its `# sluice:` lines, after
+  its one step, sluice's action, whose post step frees the checkout
+  after every other step of the job, and the workflows name no step of
+  their own after the repository's; and each run buildspec runs
+  `sluice job release` in its `post_build` phase's `finally` block
   (`each_run_job_leaves_room_for_the_repositorys_own_steps` in
   `crates/sluice/src/profiles/github/workflows.rs`;
   `each_run_build_leaves_room_for_the_repositorys_own_commands` in

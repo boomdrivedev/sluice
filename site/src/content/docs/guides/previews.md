@@ -164,10 +164,11 @@ would give every worktree one name, each route replacing the last.
 
 ## The life of a preview
 
-A preview is `waiting` while the host is at its bound, `starting` while
-its command runs, `up` once the command exited 0, or `failed`. Its
-command counts against the host's bound only while it runs. A preview
-held after that counts against nothing.
+A preview is `waiting` while the host is full, `starting` while its
+command runs, `up` once the command exited 0, or `failed`. Its command
+counts against the host's allocation only while it runs, as one check
+with no declared cost: the even share of the host's cores. A preview held
+after that counts against nothing.
 
 sluice never ends a preview that is up on its own: it cannot tell when a
 person has finished looking. The caller ends it with

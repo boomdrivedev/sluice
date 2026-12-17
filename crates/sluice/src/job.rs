@@ -1,4 +1,5 @@
-//! `sluice job`, a pool's job as `sluice.yml` runs it: `run`, in the run
+//! `sluice job`, a pool's job as `sluice.yml` runs it: `setup` names the
+//! setup the pool's machines install before the checks; `run`, in the run
 //! job, starts the run its claim holds, or a pull request's head, and hands
 //! what it reported and what proves its keys to the sign job in a
 //! directory, recording nothing, writing no state and holding no key, and
@@ -42,6 +43,17 @@ pub const PREDICATE: &str = "predicate.json";
 pub const PREDICATE_TYPE: &str = "predicate-type";
 
 /// One `sluice job` command.
+///
+/// A pool's job runs on a machine no sluice host serves, in a checkout
+/// that holds none of sluice's refs and may hold no revision of the branch
+/// whose policy names its remote: a GitHub runner's checks out one
+/// revision, and a CodeBuild sign build's repository is empty. Every
+/// command but `release` asks each remote of that checkout once, first,
+/// and reads the branch, its records and the run its claim holds from what
+/// that ask brought, since a read fetches nothing
+/// (`sluice-host-alone-fetches-and-only-when-an-act-asks@bc314639bc63`,
+/// `a-head-and-a-candidate-are-fetchable-by-every-host-that-can-act-on-them@31f5f6683fe2`).
+/// `release` reads only the checkout the job kept.
 pub fn run(
     command: JobCommand,
     seams: Seams<'_>,
@@ -50,6 +62,9 @@ pub fn run(
     pause: &dyn Pause,
     out: &mut dyn Write,
 ) -> Result<i32> {
+    if !matches!(command, JobCommand::Release { .. }) {
+        seams.branch.ask_every_remote()?;
+    }
     match command {
         JobCommand::Run {
             claim,
@@ -59,9 +74,27 @@ pub fn run(
             out: dir,
             checkout: kept,
             // Read before the repository is bound, by `bound_instance`.
-            own_machine: _,
+            machine: _,
         } => {
             let unwritten = Unwritten::over(seams.state);
+            // On a pool on GitHub, the run enters the pool's setup in place
+            // of `[tests] toolchain` (`a-pool-names-the-setup-of-its-machines`).
+            let reading = Sluice::new(
+                Seams {
+                    state: &unwritten,
+                    ..seams
+                },
+                clock,
+            )
+            .as_peer(host.peer());
+            let entering = pool_toolchain(&reading, &branch, claim.as_deref())?
+                .map(|toolchain| entering::Entering::new(seams.tests, toolchain));
+            let seams = Seams {
+                tests: entering
+                    .as_ref()
+                    .map_or(seams.tests, |e| e as &dyn sluice_seams::Tests),
+                ..seams
+            };
             let (tests, checkout) = (seams.tests, seams.checkout);
             let stopped = std::cell::Cell::new(false);
             let s = Sluice::new(
@@ -80,9 +113,15 @@ pub fn run(
                             format!("no run of {branch} waits for its job under {claim}")
                         })
                 }
-                (None, Some(head)) => {
-                    Ok(s.start_head(&branch, &Rev::new(head), system.as_deref())?)
-                }
+                // A head's run holds only the checks that may run in the
+                // branch's pool on GitHub, the pool `sluice job setup` finds
+                // for it (`a-policy-lists-where-a-check-may-run@45e88444965b`).
+                (None, Some(head)) => match head_pool(&s, &branch)? {
+                    Ok(pool) => {
+                        Ok(s.start_head(&branch, &Rev::new(head), system.as_deref(), &pool)?)
+                    }
+                    Err(why) => Err(why),
+                },
                 _ => bail!("sluice job run: give --claim or --head, not both"),
             };
             let run = match started {
@@ -150,9 +189,27 @@ pub fn run(
             }
             ended
         }
+        JobCommand::Setup {
+            branch,
+            claim,
+            json,
+        } => {
+            let unwritten = Unwritten::over(seams.state);
+            let s = Sluice::new(
+                Seams {
+                    state: &unwritten,
+                    ..seams
+                },
+                clock,
+            )
+            .as_peer(host.peer());
+            setup(&s, &branch, claim.as_deref(), json, out)
+        }
         JobCommand::Release {
             checkout: kept,
             out: dir,
+            // Read before the repository is bound, by `bound_instance`.
+            machine: _,
         } => release(seams.checkout, &kept, dir.as_deref(), out),
         JobCommand::Sign {
             claim,
@@ -221,6 +278,194 @@ pub fn run(
     }
 }
 
+/// What a run of `branch` on a pool on GitHub, the claim's pool or with no
+/// claim the branch's one pool on GitHub, is equipped by in place of
+/// `[tests] toolchain`: the setup crate's one command for the pool's chain
+/// of setups, each entered inside the ones before it, or none where no
+/// setup of it has a command or the pool names no setup. `None` where the run is
+/// no pool on GitHub's: a CodeBuild pool's run keeps `[tests]` as the
+/// policy writes it. Read as `sluice job setup` reads it, so the run
+/// enters the setup the action installed.
+fn pool_toolchain(
+    s: &Sluice<'_>,
+    branch: &str,
+    claim: Option<&str>,
+) -> Result<Option<Option<Vec<String>>>> {
+    let name = match claim.map(pool_of_claim) {
+        Some(Err(_)) => return Ok(None),
+        Some(Ok(name)) => Some(name),
+        None => None,
+    };
+    let at = base_of(s, branch)?;
+    let Some(policy) = s.policy_at(&at)? else {
+        return Ok(None);
+    };
+    Ok(pool_on_github(&policy, branch, name)
+        .ok()
+        .map(|pool| pool.entering()))
+}
+
+mod entering {
+    //! A check seam whose runs start with `[tests] toolchain` in place of
+    //! the policy's, every other ask its inner seam's.
+
+    use std::collections::BTreeMap;
+    use std::path::Path;
+
+    use anyhow::Result;
+    use sluice_seams::{
+        DeclaredCost, Equip, Equipped, Found, HostRoom, HostRun, Job, KeptOutTask, Launch, Limits,
+        Part, Platform, Progress, Proof, Reading, Reads, Refusals, Rev, RunHandle, RunKind,
+        RunLogs, RunReport, RunRequest, Running, Setting, Settings, TaskProgress, Tests,
+    };
+
+    pub(super) struct Entering<'a> {
+        inner: &'a dyn Tests,
+        /// The command each run's toolchain step runs, or none for no
+        /// toolchain step.
+        toolchain: Option<Vec<String>>,
+    }
+
+    impl<'a> Entering<'a> {
+        pub(super) fn new(inner: &'a dyn Tests, toolchain: Option<Vec<String>>) -> Self {
+            Self { inner, toolchain }
+        }
+
+        /// `tests` with its toolchain this seam's.
+        fn entered(&self, tests: &Settings) -> Settings {
+            let mut tests = tests.clone();
+            match &self.toolchain {
+                Some(argv) => {
+                    tests.insert("toolchain".into(), Setting::List(argv.clone()));
+                }
+                None => {
+                    tests.remove("toolchain");
+                }
+            }
+            tests
+        }
+    }
+
+    impl Tests for Entering<'_> {
+        fn start(&self, request: &RunRequest, part: Part) -> Result<RunHandle> {
+            let request = RunRequest {
+                tests: self.entered(&request.tests),
+                ..request.clone()
+            };
+            self.inner.start(&request, part)
+        }
+
+        fn equip(&self, equip: &Equip) -> Result<Equipped> {
+            self.inner.equip(equip)
+        }
+
+        fn hold(&self, kind: RunKind, branch: &str, cost: &DeclaredCost) -> Result<Option<Part>> {
+            self.inner.hold(kind, branch, cost)
+        }
+
+        fn progress(&self, run: &RunHandle) -> Result<Progress> {
+            self.inner.progress(run)
+        }
+
+        fn found(&self, place: &str) -> Result<Option<Found>> {
+            self.inner.found(place)
+        }
+
+        fn unmet(&self, limits: &Limits) -> Result<Option<String>> {
+            self.inner.unmet(limits)
+        }
+
+        fn switched(&self, run: &RunHandle) -> Result<Option<String>> {
+            self.inner.switched(run)
+        }
+
+        fn refused(&self, run: &RunHandle) -> Result<Refusals> {
+            self.inner.refused(run)
+        }
+
+        fn bound(&self) -> Result<usize> {
+            self.inner.bound()
+        }
+
+        fn platform(&self) -> Result<Platform> {
+            self.inner.platform()
+        }
+
+        fn launch(&self, launch: &Launch) -> Result<()> {
+            self.inner.launch(launch)
+        }
+
+        fn job(
+            &self,
+            kind: &(String, Setting),
+            runners: &BTreeMap<String, String>,
+            claim: &str,
+            remote: Option<&str>,
+        ) -> Result<Job> {
+            self.inner.job(kind, runners, claim, remote)
+        }
+
+        fn wake(&self, kind: &(String, Setting), branch: &str, remote: Option<&str>) -> Result<()> {
+            self.inner.wake(kind, branch, remote)
+        }
+
+        fn running(&self) -> Result<Running> {
+            self.inner.running()
+        }
+
+        fn host_room(&self) -> Result<HostRoom> {
+            self.inner.host_room()
+        }
+
+        fn proven(&self, run: &RunHandle, report: &RunReport) -> Result<Proof> {
+            self.inner.proven(run, report)
+        }
+
+        fn keep_proof(&self, run: &RunHandle, report: &RunReport, dir: &Path) -> Result<()> {
+            self.inner.keep_proof(run, report, dir)
+        }
+
+        fn proven_from(
+            &self,
+            dir: &Path,
+            revision: &Rev,
+            tests: &Settings,
+            report: &RunReport,
+        ) -> Result<Proof> {
+            self.inner.proven_from(dir, revision, tests, report)
+        }
+
+        fn session_runs(&self) -> Result<Vec<HostRun>> {
+            self.inner.session_runs()
+        }
+
+        fn logs(&self, run: &RunHandle, tasks: &[String]) -> Result<RunLogs> {
+            self.inner.logs(run, tasks)
+        }
+
+        fn tasks(&self, run: &RunHandle) -> Result<Vec<TaskProgress>> {
+            self.inner.tasks(run)
+        }
+
+        fn timed(&self, run: &RunHandle) -> Result<Vec<TaskProgress>> {
+            self.inner.timed(run)
+        }
+
+        fn kept_out(
+            &self,
+            worktree: &Path,
+            tests: &Settings,
+            required: &[String],
+        ) -> Result<Vec<KeptOutTask>> {
+            self.inner.kept_out(worktree, tests, required)
+        }
+
+        fn reads(&self, reading: &Reading) -> Result<Vec<Reads>> {
+            self.inner.reads(reading)
+        }
+    }
+}
+
 /// The run a signed record's statement holds, read without verifying it:
 /// the readers of the signer's runs verify it
 /// (`a-run-counts-only-through-a-signer-the-gate-trusts`). A Sigstore
@@ -261,6 +506,134 @@ fn pool_signer(s: &Sluice<'_>, branch: &str, at: &Rev, pool: Option<&str>) -> Re
         ),
         (Some(_), Some(_)) => bail!("{branch}'s policy names more than one pool on GitHub"),
     }
+}
+
+/// The pool a claim names: `<pool>` of `pool/<pool>/<n>`.
+fn pool_of_claim(claim: &str) -> Result<&str> {
+    claim
+        .strip_prefix("pool/")
+        .and_then(|rest| rest.rsplit_once('/'))
+        .map(|(pool, _)| pool)
+        .ok_or_else(|| anyhow::anyhow!("{claim} is no pool's claim"))
+}
+
+/// The name of `branch`'s one pool on GitHub, which a pull request's head
+/// runs in, read from its policy at its current revision as
+/// [`pool_on_github`] finds it for `sluice job setup`; else why there is
+/// none.
+fn head_pool(s: &Sluice<'_>, branch: &str) -> Result<std::result::Result<String, String>> {
+    let at = base_of(s, branch)?;
+    let Some(policy) = s.policy_at(&at)? else {
+        return Ok(Err(format!("{branch}'s revision {at} has no policy")));
+    };
+    Ok(pool_on_github(&policy, branch, None).map(|p| p.name.clone()))
+}
+
+/// `branch`'s pool on GitHub in `policy`: the one named `name`, or with no
+/// name its one pool on GitHub, as a pull request's head finds it; else
+/// why the policy names no such pool.
+fn pool_on_github<'p>(
+    policy: &'p sluice_core::policy::Policy,
+    branch: &str,
+    name: Option<&str>,
+) -> std::result::Result<&'p sluice_core::policy::Pool, String> {
+    let mut on_github = policy
+        .pools
+        .iter()
+        .filter(|p| p.kind.0 == "github" && name.is_none_or(|n| p.name == n));
+    match (on_github.next(), on_github.next()) {
+        (Some(p), None) => Ok(p),
+        (None, _) => Err(match name {
+            Some(n) => format!("{branch}'s policy names no pool {n} on GitHub"),
+            None => format!("{branch}'s policy names no pool on GitHub"),
+        }),
+        (Some(_), Some(_)) => Err(format!(
+            "{branch}'s policy names more than one pool on GitHub; give the run's --claim"
+        )),
+    }
+}
+
+/// `sluice job setup`: the setups the pool of `claim`, or `branch`'s one
+/// pool on GitHub, names, read from `branch`'s policy at its current
+/// revision and resolved by sluice's setup crate with the tree of that
+/// revision, so sluice's action installs each from the release and digest
+/// the crate holds before the checks, and reads no policy itself
+/// (`a-tools-action-reads-the-policy-from-the-tool`,
+/// `a-pool-names-the-setup-of-its-machines@0f8ba9b0548e`). Each setup is
+/// answered in order, with each release it installs, the command that
+/// enters it, or the earlier setup that gives it. It reads no record and
+/// no combination, whose tree a submission writes
+/// (`a-branchs-gate-is-read-from-its-current-revision@69972742d595`).
+/// Where the policy names no such pool, or the tree names a version the
+/// crate holds no release of, it prints nothing, says why and exits 1.
+fn setup(
+    s: &Sluice<'_>,
+    branch: &str,
+    claim: Option<&str>,
+    json: bool,
+    out: &mut dyn Write,
+) -> Result<i32> {
+    let found = (|| -> Result<std::result::Result<(sluice_core::policy::Pool, Rev), String>> {
+        let name = match claim.map(pool_of_claim).transpose() {
+            Ok(name) => name,
+            Err(e) => return Ok(Err(format!("{e:#}"))),
+        };
+        let at = base_of(s, branch)?;
+        let Some(policy) = s.policy_at(&at)? else {
+            return Ok(Err(format!("{branch}'s revision {at} has no policy")));
+        };
+        Ok(pool_on_github(&policy, branch, name)
+            .cloned()
+            .map(|pool| (pool, at)))
+    })()?;
+    let (pool, at) = match found {
+        Ok(found) => found,
+        Err(why) => {
+            crate::telemetry::error(&format!("sluice: {why}"));
+            return Ok(FAILED);
+        }
+    };
+    // A file of the tree at the branch's revision, the one whose policy
+    // names the setup. A read the branch seam could not make is kept, and
+    // fails the command once the crate is done.
+    let unread = RefCell::new(None);
+    let read = |path: &str| match s.seams().branch.read_file(&at, path) {
+        Ok(bytes) => bytes.map(|b| String::from_utf8_lossy(&b).into_owned()),
+        Err(e) => {
+            unread.borrow_mut().get_or_insert(e);
+            None
+        }
+    };
+    let names: Vec<&str> = pool.setup.iter().map(|s| s.name).collect();
+    let resolved = sluice_setup::resolve(&names, read);
+    if let Some(e) = unread.into_inner() {
+        return Err(e.context(format!("reading {branch}'s tree at {at}")));
+    }
+    let resolved = match resolved {
+        Ok(resolved) => resolved,
+        Err(why) => {
+            crate::telemetry::error(&format!("sluice: {branch}'s tree at {at}: {why}"));
+            return Ok(FAILED);
+        }
+    };
+    if json {
+        /// The answer, its keys in this order.
+        #[derive(serde::Serialize)]
+        struct Answer<'a> {
+            pool: &'a str,
+            setup: &'a [sluice_setup::Resolved],
+        }
+        let answer = Answer {
+            pool: &pool.name,
+            setup: &resolved,
+        };
+        writeln!(out, "{}", serde_json::to_string(&answer)?)?;
+    } else {
+        for setup in &resolved {
+            writeln!(out, "{setup}")?;
+        }
+    }
+    Ok(0)
 }
 
 /// Where a signed record of `run` of `combination` is kept among its
@@ -363,11 +736,7 @@ fn record(
                 .base
                 .clone()
                 .ok_or_else(|| anyhow::anyhow!("{branch}'s records hold no revision yet"))?;
-            let pool = claim
-                .strip_prefix("pool/")
-                .and_then(|rest| rest.rsplit_once('/'))
-                .map(|(pool, _)| pool)
-                .ok_or_else(|| anyhow::anyhow!("{claim} is no pool's claim"))?;
+            let pool = pool_of_claim(claim)?;
             let signer = pool_signer(s, branch, &base, Some(pool))?;
             let path = record_path(&c.revision, r.system.as_deref(), &bytes);
             s.seams().state.add_signed(branch, &signer, &path, &bytes)?;
@@ -471,6 +840,11 @@ fn kept(s: &Sluice<'_>, branch: &str, target: &Signed, from: &Path) -> Result<Ke
                     .as_ref()
                     .map(sluice_core::records::RecordedTests::of),
                 sluice_seams::Source::Replayed { .. } => None,
+            },
+            // Signed with the outcome; a replay measured nothing.
+            figures: match t.source {
+                sluice_seams::Source::Ran { .. } => t.figures.clone(),
+                sluice_seams::Source::Replayed { .. } => Default::default(),
             },
         })
         .collect();
@@ -837,23 +1211,23 @@ pub fn with_app_from_env(
 }
 
 /// The instance a pool's job binds, from its parsed `command`: on the run's
-/// own machine for `sluice job run --own-machine`, which the workflow states
-/// on a machine the job service made for the one run, and `instance` as it
-/// is for every other command
-/// (`a-pools-runner-holds-the-sandbox-as-the-runs-own-machine@03356528fbc2`).
+/// own machine for each `sluice job` command given `--own-machine`, `run`
+/// and `release`, which sluice's action states on a machine the job service
+/// made for the one run, so a checkout's release runs under the executor
+/// its checks ran under; and `instance` as it is for every other command
+/// (`a-pools-runner-holds-the-sandbox-as-the-runs-own-machine@0ca915b0a864`,
+/// `a-release-command-runs-under-its-checks-executor-and-may-run-again@609ca25759ff`).
 pub fn bound_instance(
     command: Option<&crate::Command>,
     instance: crate::instance::Instance,
 ) -> crate::instance::Instance {
     match command {
-        Some(crate::Command::Job {
-            command: JobCommand::Run {
-                own_machine: true, ..
-            },
-        }) => crate::instance::Instance {
-            machine: crate::instance::Machine::RunsOwn,
-            ..instance
-        },
+        Some(crate::Command::Job { command }) if command.own_machine() => {
+            crate::instance::Instance {
+                machine: crate::instance::Machine::RunsOwn,
+                ..instance
+            }
+        }
         _ => instance,
     }
 }
@@ -930,6 +1304,14 @@ impl State for Unwritten<'_> {
 
     fn held_pushed(&self, branch: &str) -> Result<Option<String>> {
         self.inner.held_pushed(branch)
+    }
+
+    fn pool_waits(&self, branch: &str) -> Result<BTreeMap<String, String>> {
+        self.inner.pool_waits(branch)
+    }
+
+    fn keep_pool_waits(&self, branch: &str, waits: &BTreeMap<String, String>) -> Result<()> {
+        self.inner.keep_pool_waits(branch, waits)
     }
 
     fn fetch_work(&self, branch: &str) -> Result<()> {
@@ -1030,7 +1412,7 @@ impl State for Unwritten<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::instance::{Instance, Machine};
+    use crate::instance::{HostMemory, Instance, Machine};
     use clap::Parser as _;
 
     /// The command `words` parse to after `sluice`.
@@ -1045,7 +1427,7 @@ mod tests {
     /// (`a-pools-runner-holds-the-sandbox-as-the-runs-own-machine@03356528fbc2`).
     #[test]
     fn a_job_run_on_its_own_machine_binds_its_instance_so() {
-        let host = Instance::from_text("", None, 4, 4, None).unwrap();
+        let host = Instance::from_text("", None, 4, 4, HostMemory::all(16 << 30), None).unwrap();
         let machine =
             |words: &[&str]| bound_instance(parsed(words).command.as_ref(), host.clone()).machine;
         let run = [
@@ -1075,5 +1457,131 @@ mod tests {
         assert_eq!(machine(&release), Machine::Shared);
         assert_eq!(machine(&["status"]), Machine::Shared);
         assert_eq!(bound_instance(None, host.clone()).machine, Machine::Shared);
+    }
+
+    /// `sluice job release --own-machine` binds the instance that `sluice job
+    /// run --own-machine` bound, on the run's own machine, and the checkout's
+    /// release command it builds runs with no sandbox around it, as the run's
+    /// checks did; with no flag the release binds the instance as the host's
+    /// settings read it, and where sluice builds the sandbox its release
+    /// command runs in it
+    /// (`a-pools-runner-holds-the-sandbox-as-the-runs-own-machine@0ca915b0a864`,
+    /// `a-release-command-runs-under-its-checks-executor-and-may-run-again@609ca25759ff`).
+    #[test]
+    fn a_job_release_on_its_own_machine_binds_its_instance_so() {
+        use sluice_seams::{Limits, Network, Place, Setting, Settings};
+        crate::in_kit(|kit, programs| {
+            let host =
+                Instance::from_text("", None, 4, 4, HostMemory::all(16 << 30), None).unwrap();
+            let bound =
+                |words: &[&str]| bound_instance(parsed(words).command.as_ref(), host.clone());
+            let run = [
+                "job",
+                "run",
+                "--claim",
+                "pool/forge/3",
+                "--branch",
+                "main",
+                "--out",
+                "run",
+                "--checkout",
+                "checkout",
+                "--own-machine",
+            ];
+            let release = ["job", "release", "--checkout", "checkout", "--out", "run"];
+            let own = [&release[..], &["--own-machine"]].concat();
+            assert_eq!(bound(&own), bound(&run), "the instance the run bound");
+            assert_eq!(bound(&own).machine, Machine::RunsOwn);
+            assert_eq!(bound(&release), host, "as the host's settings read it");
+
+            // The release command each binding builds, under a policy naming
+            // the sandbox and a release command.
+            let dir = kit.state().join("job-release-own-machine");
+            let place = Place {
+                name: "pool//checkout".into(),
+                path: dir.join("w"),
+                tmp: dir.join("tmp"),
+                env: std::collections::BTreeMap::new(),
+            };
+            let tests = Settings::from([("release".into(), Setting::Text("scripts/down".into()))]);
+            let limits = Limits {
+                executor: Some("sandbox".into()),
+                network: Some(Network::Allowed),
+                ..Limits::default()
+            };
+            let released = |words: &[&str], into: &str| {
+                let instance = bound(words);
+                crate::profiles::checks::release_request(
+                    &place,
+                    &tests,
+                    &limits,
+                    instance.machine,
+                    instance.jobs(),
+                    &instance.caches,
+                    &dir.join(into),
+                    &programs,
+                )
+                .unwrap()
+                .expect("the policy names a release")
+                .release
+                .expect("a release command")
+            };
+            let open = released(&own, "own");
+            assert!(!open.iter().any(|a| a.contains("sandbox-exec")), "{open:?}");
+            assert!(!dir.join("own/sandbox.sb").exists());
+            if cfg!(target_os = "macos") {
+                let shared = released(&release, "shared");
+                assert_eq!(shared[0], "/usr/bin/sandbox-exec", "{shared:?}");
+                assert!(dir.join("shared/sandbox.sb").exists());
+            }
+        })
+    }
+
+    /// Only `sluice job run` and `sluice job release` take `--own-machine`:
+    /// `setup`, `sign` and `record` run no check and no release command, so
+    /// each refuses the flag, and binds the instance as the host's settings
+    /// read it
+    /// (`a-pools-runner-holds-the-sandbox-as-the-runs-own-machine@0ca915b0a864`,
+    /// `a-launched-run-runs-in-one-job-and-is-signed-in-another@f2ca38c4e15a`).
+    #[test]
+    fn only_run_and_release_take_the_runs_own_machine() {
+        let host = Instance::from_text("", None, 4, 4, HostMemory::all(16 << 30), None).unwrap();
+        let commands: [&[&str]; 3] = [
+            &["job", "setup", "--branch", "main"],
+            &[
+                "job",
+                "sign",
+                "--claim",
+                "pool/forge/3",
+                "--branch",
+                "main",
+                "--from",
+                "run",
+                "--out",
+                "sign",
+            ],
+            &[
+                "job",
+                "record",
+                "--claim",
+                "pool/forge/3",
+                "--branch",
+                "main",
+                "--bundle",
+                "bundle.json",
+            ],
+        ];
+        for words in commands {
+            let own = [words, &["--own-machine"]].concat();
+            let refused = crate::Cli::try_parse_from(std::iter::once("sluice").chain(own))
+                .expect_err("no machine taken");
+            assert_eq!(
+                refused.kind(),
+                clap::error::ErrorKind::UnknownArgument,
+                "{words:?}"
+            );
+            let bound = bound_instance(parsed(words).command.as_ref(), host.clone());
+            assert_eq!(bound, host, "{words:?}");
+        }
     }
 }

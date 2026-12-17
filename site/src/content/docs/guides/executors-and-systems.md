@@ -151,12 +151,20 @@ that need it: [Parallel and
 batch](/sluice/guides/parallel-and-batch/#systems-multiply-runs) counts
 what each costs.
 
+Each name in `[systems]` is one operating system and one architecture.
+To keep a check off your hosts, such as a release build that should
+run only on a pool, list where it may run in
+[`[place]`](/sluice/reference/configuration/#place-where-a-check-may-run),
+never under a second name for one system. A combination then opens one
+run for each system and each list of where its checks may run, so the
+host's checks and the pool's never share a run.
+
 ## When no box has room
 
 A run waits until a host of its system that the branch trusts has room,
 and claims go earliest combination first. A pool takes a run no host
 takes, a burst or a system no box runs, in a job of its own, and holds
-no part of any host's bound. sluice has two. GitHub Actions starts one
+none of any host's allocation of cores and memory. sluice has two. GitHub Actions starts one
 workflow run for each run. A CodeBuild fleet of your own starts one
 build on a warm instance for each run. A branch on the fleet trusts its
 signer beside the signer the hosts that run the branch's queue sign as.
@@ -169,9 +177,10 @@ fleet then takes only the runs no such host has room for:
 ## Watching it
 
 `sluice overview` lists the hosts serving a remote, by their last sign
-of life: the signer, the system, the runs held, the room left, and a
-host whose sign of life has stood still past `alive`. `sluice step
-<branch>` says `elsewhere` on a host that does not run the branch's
+of life: the signer, the system, the runs held, the cores and memory
+those runs hold of the host's allocation, and a host whose sign of life
+has stood still past `alive`: `host box  box-signer  linux-x64  1 held ·
+8 of 12 cores and 12G of 48G held`. `sluice step <branch>` says `elsewhere` on a host that does not run the branch's
 queue, and still takes its runs. `sluice status <branch>` reads the queue from the remote.
 When the remote is out of reach, it shows the queue as last fetched and
 says so.

@@ -4,6 +4,7 @@ import { expect, mock, test } from "claude-code/testing";
 
 import type { Flaky, Mine, Overview, Recent, WatchedWorktree } from "../types";
 import {
+  gib,
   NOW,
   overview,
   withChecks,
@@ -730,6 +731,52 @@ test("a combination's tasks: the count and bar in the band, the list in the pane
   await after.unmount();
 });
 
+test("the pane gives each host serving the remote its own line, and sums none", async ($, on) => {
+  const clock = mock.clock(on);
+  await clock.set(NOW);
+  const doc = withChecks();
+  doc.hosts = [
+    {
+      host: "box",
+      held: 1,
+      room: 2,
+      allocation: { cores: 12, memory: gib(48) },
+      holds: { cores: 8, memory: gib(12) },
+      lapsed: false,
+    },
+    {
+      host: "mini",
+      held: 1,
+      room: 3,
+      allocation: { cores: 16, memory: gib(64) },
+      holds: { cores: 4, memory: 0 },
+      lapsed: false,
+    },
+    { host: "gone", held: 0, room: 0, lapsed: true },
+  ];
+  host(on, [doc], { prompts: [], toasts: [], status: [] });
+  await $.session.start({ cwd: ROOT, surface: "terminal", isInteractive: true });
+  await clock.settle();
+  const pane = await $.ui.mount({
+    plugin: "sluice-board",
+    surface: "terminal",
+    component: "Pane",
+    props: PANE,
+    requestId: "sluice",
+  });
+  expect(await pane.find({ type: "Text", text: "6 worktrees held · 0 previews" })).toBeDefined();
+  for (const line of [
+    "host box · 8 of 12 cores and 12G of 48G held",
+    "host mini · 4 of 16 cores held, memory not declared",
+    "host gone · lapsed",
+  ]) {
+    expect(await pane.find({ type: "Text", text: line })).toBeDefined();
+  }
+  // A run fits on one host or waits: no line counts two hosts' room.
+  expect(await pane.find({ type: "Text", text: /of 28 cores|hosts,/ })).toBeUndefined();
+  await pane.unmount();
+});
+
 test("agents' checks: the clause in the band, CHECKING and the host line in the pane", async ($, on) => {
   const clock = mock.clock(on);
   await clock.set(NOW);
@@ -742,7 +789,7 @@ test("agents' checks: the clause in the band, CHECKING and the host line in the 
   await $.session.start({ cwd: ROOT, surface: "terminal", isInteractive: true });
   await clock.settle();
   expect(seen.status).toContain(
-    "sluice: 3 submissions · yours #13 testing · 1 slot to an agent's checks",
+    "sluice: 3 submissions · yours #13 testing · held back by 1 agent's checks",
   );
 
   const band = await $.ui.mount({
@@ -752,7 +799,7 @@ test("agents' checks: the clause in the band, CHECKING and the host line in the 
     props: BAND,
   });
   expect(
-    await band.find({ type: "Text", text: /#14 waiting · .* · 1 slot to an agent's checks$/ }),
+    await band.find({ type: "Text", text: /#14 waiting · .* · held back by 1 agent's checks$/ }),
   ).toBeDefined();
   expect(await band.find({ type: "Text", text: /fix-cards/ })).toBeUndefined();
   await band.unmount();
@@ -782,7 +829,10 @@ test("agents' checks: the clause in the band, CHECKING and the host line in the 
   expect(await pane.find({ type: "Text", text: /broke → main 2 of 14 failed/ })).toBeDefined();
   expect(await pane.find({ type: "Text", text: /long-ago/ })).toBeUndefined();
   expect(
-    await pane.find({ type: "Text", text: "host: 2 of 2 runs · 1 queue · 1 agent" }),
+    await pane.find({
+      type: "Text",
+      text: "host: 8 of 8 cores and 4G of 32G held · 1 queue · 1 agent",
+    }),
   ).toBeDefined();
   // A check is never a submission: QUEUED lists #14 alone.
   expect(await pane.findAll({ type: "Text", text: /^\s+#\d+ queued/ })).toHaveLength(1);

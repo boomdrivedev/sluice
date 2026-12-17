@@ -690,8 +690,8 @@ The skill's install from a release's archive SHALL name the release's
 tag, and SHALL write that tag's version, with no `v`, to `sluice.version`
 beside `sluice` and `wt-submit`, so the sluice it installs has a version.
 It SHALL say that a sluice built from source or installed from the flake
-alone has no version, which `sluice init actions`, `sluice init
-codebuild` and `sluice pool check` need.
+alone has no version, which `sluice init codebuild` and `sluice pool
+check` need.
 
 #### Scenario: A Mac without nix
 

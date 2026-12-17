@@ -354,8 +354,43 @@ pub struct Carried {
     /// The first run, finished, where `work` runs its replays again.
     #[serde(default)]
     pub first: Option<FirstRun>,
+    /// The gate's checks the run leaves out, each with the pools it may run
+    /// in, as the JSON document gives them
+    /// (`a-policy-lists-where-a-check-may-run@45e88444965b`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub left_out: Vec<LeftOut>,
     /// Where it is: waiting for room, or following its run.
     pub at: At,
+}
+
+/// A required check a worktree's run leaves out, since the policy's
+/// `[place]` lets it run only in pools, and those places.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LeftOut {
+    pub check: String,
+    pub places: Vec<String>,
+}
+
+impl LeftOut {
+    /// Each check `plan` leaves out of a worktree's run.
+    fn of(plan: &SessionPlan) -> Vec<LeftOut> {
+        plan.left_out()
+            .into_iter()
+            .map(|(check, places)| LeftOut {
+                check,
+                places: places.iter().map(ToString::to_string).collect(),
+            })
+            .collect()
+    }
+
+    /// `left out: <check> runs only in <places>`.
+    fn line(&self) -> String {
+        format!(
+            "left out: {} runs only in {}",
+            self.check,
+            self.places.join(", ")
+        )
+    }
 }
 
 /// A session's first run, finished, whose replays run again: its place
@@ -488,11 +523,20 @@ impl Exec<'_> {
                 return Ok(CONFLICT);
             }
         };
+        // The gate's checks the policy keeps to pools are left out of the
+        // worktree's run, which is on a host; where it leaves out every
+        // required check, nothing runs here
+        // (`a-policy-lists-where-a-check-may-run@45e88444965b`).
+        let left_out = match self.command.is_empty() {
+            true => LeftOut::of(&plan),
+            false => Vec::new(),
+        };
+        let none_here = !left_out.is_empty() && plan.on_hosts().is_empty();
         // The branch's tests on a host that lacks what they ask of it, a
         // container engine, are refused, nothing run or recorded
         // (`a-run-that-needs-an-engine-goes-only-to-a-host-with-one`); a
         // command after `--` is the session's own.
-        if self.command.is_empty() {
+        if self.command.is_empty() && !none_here {
             if let Some(why) = s.session_unmet(&plan)? {
                 let text = format!(
                     "refused: {why}; {}'s tests \
@@ -540,30 +584,49 @@ impl Exec<'_> {
         let forecast = forecast.as_ref().map(crate::forecast_json);
         let command = (!self.command.is_empty()).then(|| shell_line(&self.command));
         let work = s.session_work(&plan, &session, command.as_deref())?;
-        say(out, json, &opening(&work, &self.branch, &plan.base))?;
+        for l in &left_out {
+            say(out, json, &l.line())?;
+        }
         // Where the worktree's own changes are read from.
         let since = match &work {
             SessionWork::Checks { since, .. } => since.clone(),
             SessionWork::Command(_) | SessionWork::Again(_) => None,
         };
-        self.carry_on(
-            s,
-            out,
-            &plan,
-            Carried {
-                worktree,
-                base: plan.base.clone(),
-                session,
-                work,
-                since,
-                forecast,
-                copy,
-                first: None,
-                at: At::Waiting {
-                    told: Default::default(),
-                },
+        let carried = Carried {
+            worktree,
+            base: plan.base.clone(),
+            session,
+            work,
+            since,
+            forecast,
+            copy,
+            first: None,
+            left_out,
+            at: At::Waiting {
+                told: Default::default(),
             },
-        )
+        };
+        if none_here {
+            say(
+                out,
+                json,
+                "ran nothing: every required check runs only in a pool",
+            )?;
+            self.finish(
+                out,
+                None,
+                &[],
+                false,
+                None,
+                &Default::default(),
+                &carried,
+                LANDED,
+                (&[], None),
+            )?;
+            return Ok(LANDED);
+        }
+        say(out, json, &opening(&carried.work, &self.branch, &plan.base))?;
+        self.carry_on(s, out, &plan, carried)
     }
 
     /// The run a host process that handed over passed on, followed on from
@@ -815,9 +878,12 @@ impl Exec<'_> {
         loop {
             let mut holding = self.host.host_process().hold(
                 &here,
-                sluice_seams::RunKind::Session,
-                worktree,
-                &self.branch,
+                &crate::host_process::protocol::PartAsk {
+                    kind: sluice_seams::RunKind::Session,
+                    place: worktree.to_string(),
+                    branch: self.branch.clone(),
+                    cost: plan.cost_of(work),
+                },
             )?;
             let part = loop {
                 match holding.next(std::time::Duration::from_millis(100))? {
@@ -861,7 +927,7 @@ impl Exec<'_> {
                     return Ok(Started::Run(place, run));
                 }
                 Err(e) if e.downcast_ref::<AtBound>().is_some() => {
-                    if let Some(words) = told.first(crate::host_process::room::Why::AtBound) {
+                    if let Some(words) = told.first(crate::host_process::room::Why::Full) {
                         say(out, json, words)?;
                     }
                     if self.pause.handing_over() {
@@ -1090,6 +1156,7 @@ impl Exec<'_> {
                 "ports": ports,
                 "forecast": c.forecast,
                 "copy": c.copy,
+                "left_out": c.left_out,
                 "exit": code,
         });
         // Each check passed over its quarantined tests, and why the list

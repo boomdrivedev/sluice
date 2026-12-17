@@ -135,9 +135,9 @@ shows a branch with nothing queued that has one:
 
 ## Agents' checks
 
-An agent that runs its checks with `sluice exec` takes one of the runs the
-host's bound allows, the same runs the queue's combinations start under.
-The popup shows those checks under CHECKING, after the branches, as load
+An agent that runs its checks with `sluice exec` holds its cost of the
+host's allocation of cores and memory, beside the queue's combinations,
+which hold theirs of the same allocation. The popup shows those checks under CHECKING, after the branches, as load
 on the host rather than as submissions: a check waits in no queue and
 lands nothing.
 
@@ -146,7 +146,7 @@ CHECKING
     e2e-run → main ./scripts/e2e.sh 30s
     fix-cards → main 3/8 ▓▓▓░░░░░░░ 1m10s
     plugin-board → main 14 passed · reused when submitted
-  host: 3 of 6 runs · 1 queue · 2 agents
+  host: 10 of 12 cores and 12G of 48G held · 3 queue · 2 agents
 ```
 
 Each row names the worktree and the branch its checks are held to. A check
@@ -156,13 +156,19 @@ passed · reused when submitted` means the branch's gate takes those passes
 once that head is submitted, so the combination it joins replays them
 rather than running them again. `not kept: uncommitted changes` means the
 worktree held more than its head, so nothing was recorded. The host line
-counts the runs against the bound: the queue's combinations and the
-agents' checks, those of other repositories on the host included.
+is the one `sluice status` prints. It gives the cores and memory the
+host's runs hold of its allocation, then how many runs are the queue's
+combinations and how many agents' checks, those of other repositories on
+the host included. Then it says what waits for room, as in `waiting: 1
+combination`. It counts no runs against `[runs] max`. Where the runs
+hold no memory, since no check of them declares any, it reads `host: 2 of
+12 cores held, memory not declared`, never that the memory is free.
 
-When the host has no run free while a submission is queued, and agents' checks
-hold some of those runs, the tab bar's line ends with
-`· 1 slot to an agent's checks`. That is why a queue tests fewer
-combinations at once than its window allows.
+Agents' checks can hold back a queue: the host has no room left for a
+run of the even share, the checks hold some of the allocation, and a
+submission is queued. sluice says when they do, and the tab bar's line
+then ends with `· held back by 1 agent's checks`. That is why a queue
+tests fewer combinations at once than its window allows.
 
 When the popup is too short for all of it, each combination keeps its
 running and failed tasks and counts the rest, as in

@@ -99,11 +99,13 @@ pub fn fake_room(bound: usize, reserved: usize) -> sluice::host_process::room::S
             .borrow_mut()
             .get_or_insert_with(|| {
                 sluice::host_process::room::Shared::new(sluice::host_process::room::Room::new(
-                    bound, reserved,
+                    roomed::runs(bound),
+                    bound,
+                    reserved,
                 ))
             })
             .clone();
-        room.lock().bounds(bound, reserved);
+        room.lock().allocate(roomed::runs(bound), bound, reserved);
         room
     })
 }
@@ -251,16 +253,18 @@ impl sluice::host_process::HostProcess for FakeProcess {
     fn hold<'a>(
         &'a self,
         here: &sluice::host_process::Here<'a, '_>,
-        kind: sluice_seams::RunKind,
-        _place: &str,
-        branch: &str,
+        ask: &sluice::host_process::protocol::PartAsk,
     ) -> anyhow::Result<Box<dyn sluice::host_process::Holding + 'a>> {
         let roomed = self.roomed(here)?;
-        let waiter = roomed.room.lock().wait(&roomed.repository, Some(branch));
+        let waiter = roomed
+            .room
+            .lock()
+            .wait(&roomed.repository, Some(&ask.branch));
         Ok(Box::new(FakeHolding {
             roomed,
             waiter,
-            kind,
+            kind: ask.kind,
+            cost: ask.cost,
             said: None,
         }))
     }
@@ -464,6 +468,7 @@ struct FakeHolding<'a> {
     roomed: roomed::Roomed<'a>,
     waiter: u64,
     kind: sluice_seams::RunKind,
+    cost: sluice_seams::DeclaredCost,
     said: Option<sluice::host_process::room::Why>,
 }
 
@@ -473,7 +478,10 @@ impl sluice::host_process::Holding for FakeHolding<'_> {
         _: std::time::Duration,
     ) -> anyhow::Result<Option<sluice::host_process::Holds>> {
         use sluice::host_process::room::{Asked, Asker};
-        match self.roomed.ask(&Asker::Session(self.waiter), None)? {
+        match self
+            .roomed
+            .ask(&Asker::Session(self.waiter), None, &self.cost)?
+        {
             Asked::Held(id) => Ok(Some(sluice::host_process::Holds::Held(
                 self.roomed.part(self.kind, id),
             ))),

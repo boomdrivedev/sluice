@@ -30,7 +30,52 @@ A pool takes a run only when no host could take it now. None of its
 system has room, or none of its system is there at all, or no host
 signs as a signer the branch's `trust` names. A host that may take the
 run and has room takes it first. A pool's runs hold no part of any
-host's bound.
+host's allocation.
+
+A host has room for a run where the run's cost fits what its allocation
+leaves free, in cores and in memory, by the host's last sign of life.
+The run's cost on that host is what the policy's
+[`[costs]`](/sluice/reference/configuration/#costs-what-a-check-costs-a-host)
+declares for its checks, or the host's even share where a check declares
+none. So a host with four cores free has room for a run of format
+checks and none for a release build of eight. A host running a sluice
+too old to say its allocation counts as having no room, and still claims
+runs by its own count.
+
+While a host that could take the run is full, the run waits before it
+goes to a pool, for the pool's usual start: the time its jobs took to
+start. A host that frees within that time takes the run, and no job
+starts. A
+host that stays full leaves the run to the pool at the first round past
+it. The wait counts from the last round that found room for the run, or
+else from the first round that saw it open, on the clock of the host
+that runs the queue. That host keeps the count in its own files, so a
+host that takes the queue over counts afresh from its own first round.
+A run that no host of its system could take, or bound for a pool with
+no usual start yet, goes to the pool at once.
+
+A pool takes only a run whose checks may run in it. A policy's
+[`[place]`](/sluice/reference/configuration/#place-where-a-check-may-run)
+lists where a check may run: the branch's hosts, some of its pools, or
+both. A check it doesn't name runs on a host first, then in the first
+pool the policy writes with a runner for its system. A run whose
+checks may run only in pools goes at once to the first of them with a
+runner for its system, and no host takes it, whatever room it has. That
+keeps a release build off the machines your agents work on:
+
+```toml
+[place]
+"cli:dist-*" = ["github"]
+```
+
+A run whose checks may run only in pools that have no runner for its
+system waits, as any run nothing can take waits.
+
+A pool's usual start is the median time from dispatch to start of its
+last twenty runs on the branch. The branch's state keeps those twenty
+times, each written as the host that runs the queue sees the pool's job
+start. Where there are an even number of them, the lower of the two
+middle times counts.
 
 A gate that trusts the pool's signer, and a signer of your hosts that
 may claim no system, sends the pool every run. Your hosts may run the
@@ -44,7 +89,7 @@ to take it, the combination is not passed: no one is blamed, and the
 combination is formed again.
 
 sluice claims the run, writes the claim in the branch's state, and then
-starts the pool's job, under the claim, `pool/forge/12`. The next round
+starts the pool's job, under the claim, `pool/github/12`. The next round
 starts a claim written and not started, and never starts one twice.
 The host that runs the queue reads the run as running from the job's
 own start, and its time limit counts from there.
@@ -53,31 +98,18 @@ run again in a run of their own.
 
 ## GitHub Actions
 
-A pool's workflows and builds download the release of the sluice that
-wrote them, and write its version to `sluice.version` beside the
-binaries they unpack, so the pool's sluice has the version they pin.
-`sluice init actions`, `sluice init codebuild` and
-`sluice pool check` need a sluice installed from a release, whose
-package names its version. A sluice built from source, or installed from
-the flake alone, has no version: each writes and reads nothing, and
-exits `2`:
-
-```console
-$ sluice init actions
-sluice init actions needs a sluice installed from a release: this sluice's package names no version (revision 8d41b7c0e5a2f3d9b6c1e4a7f0d3b8c2e5f1a9d4)
-```
-
-In a working copy of the branch the workflow runs from, such as `main`:
+In a working copy of the branch the workflow runs from, such as `main`,
+with a sluice of any version:
 
 ```console
 $ sluice init actions
 .github/workflows/sluice.yml: written
 .github/workflows/sluice-pr.yml: written
-.config/sluice.toml: [signers.forge] and [pools.forge] appended; a branch's `systems` names the systems its runs need, and `trust` names forge
+.config/sluice.toml: [signers.github] and [pools.github] appended; a branch's `systems` names the systems its runs need, and `trust` names github
+.config/sluice.toml: [pools.github] names setup = "proto", for the tools .prototools pins
 
 Then, on GitHub:
   - give sluice's app the permission to run workflows: Actions, read and write
-  - make an environment named `sluice` that only main may deploy from, holding the secret SLUICE_APP_KEY, the app's private key, and the variable SLUICE_APP_ID, its id
   - land these files on main, where the workflow runs from
 ```
 
@@ -85,38 +117,44 @@ It appends two tables to the policy, leaving your own lines as they
 were:
 
 ```toml
-[signers.forge]
+[signers.github]
 github = { workflow = ".github/workflows/sluice.yml", ref = "refs/heads/main" }
 
-[pools.forge]
+[pools.github]
 github = { workflow = ".github/workflows/sluice.yml" }
-signer = "forge"
+signer = "github"
 runners = { linux-x64 = "ubuntu-24.04", macos-arm64 = "macos-15" }
+setup = "proto"
 ```
 
 The signer is the workflow itself, at the branch it runs from: a result
 counts only when that workflow on that branch signed it. The pool names
-the runner GitHub gives each system. Add `forge` to the `trust` of each
-branch whose runs it may take, and name in its `systems` the systems
-its runs need.
+the runner GitHub gives each system, and the
+[setup](/sluice/reference/configuration/#setup-the-tools-on-a-pools-machine)
+its machines install: `proto` where the repository's root holds
+`.prototools`, and none where it doesn't, so the checks run in the
+job's own environment. Add `github` to the `trust` of each branch whose
+runs it may take, and name in its `systems` the systems its runs need.
+
+A policy that already names a pool on GitHub, under any name, keeps it,
+and `sluice init actions` writes only the workflows. Where that pool
+names no setup and the root holds `.prototools`, it says that the pool's
+checks run in the job's own environment until the pool names
+`setup = "proto"`.
 
 Then do what it printed on GitHub. In the app's settings, give it
-**Actions: Read and write**, so sluice can start the workflow. In the
-repository's settings, make an environment named `sluice`. Under
-**Deployment branches**, choose the branch the workflow runs from
-alone, so no other branch's workflow can read the app's key. Give the
-environment the secret `SLUICE_APP_KEY`, the app's private key, and the
-variable `SLUICE_APP_ID`.
+**Actions: Read and write**, so sluice can start the workflow, and land
+the files on the branch the workflow runs from. The workflows hold no
+key of the app's, so there is no secret and no environment to make.
 
 `sluice forge check main` reads all of it back:
 
 ```console
 $ sluice forge check main
 ...
-ok      the signer forge verifies .github/workflows/sluice.yml at refs/heads/main
+ok      the signer github verifies .github/workflows/sluice.yml at refs/heads/main
 ok      .github/workflows/sluice.yml on main is as sluice init actions writes it
 ok      the app may run acme/widgets's workflows
-ok      only main may use acme/widgets's sluice environment
 ```
 
 Each workflow run uses the repository's Actions minutes, and a macOS
@@ -125,59 +163,91 @@ and let the pool take what they can't.
 
 ### What a workflow run does
 
-The run has two jobs:
+Each job of the two workflows is one step of sluice's own action,
+`boomdrivedev/sluice-action`. The workflows name its major version,
+`v1`, and no release of sluice's: each release of the action names the
+release of sluice it installs, and checks its digest. A sluice of any
+version writes them, and the pool runs the sluice its action's release
+names. `sluice.yml` holds two jobs:
 
-- **run**, on the system's runner, installs sluice and the toolchain,
-  starts the claimed run as a host would, and keeps its report. It
-  keeps the checkout the checks ran in for [your own
-  steps](#your-own-steps-after-the-checks), then releases it after
-  them, whatever they came to, and hands the report over. It reads the
-  repository and nothing else: it holds no key, no identity and no
-  secret of sluice's, so nothing the combination's checks do can sign
-  anything.
-- **sign**, after it, whatever it came to, in the `sluice` environment.
-  It runs none of the combination's code. It keeps only the results
-  whose keys the combination's tree bears out, signs them with the
-  workflow's own identity through GitHub's attestations, and writes the
-  run ended in the branch's state.
+```yaml
+jobs:
+  checks:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ${{ inputs.runner }}
+    permissions:
+      contents: read
+    steps:
+      - uses: boomdrivedev/sluice-action@v1
+        id: sluice
+      # sluice: your own steps, after the checks, in $SLUICE_CHECKOUT
+      # sluice: end of your own steps
+  sign:
+    needs: checks
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: boomdrivedev/sluice-action/sign@v1
+```
+
+- **checks**, on the system's runner. The action installs sluice, then
+  the setup the pool names, which
+  [`sluice job setup`](/sluice/reference/commands/#sluice-job) reads
+  from the branch's policy. It starts the claimed run as a host would,
+  with the pool's setup in place of `[tests] toolchain`, so the job
+  installs no Nix unless the pool names `nix` or `devenv`, and keeps the
+  run's report. It keeps the checkout the checks ran in for
+  [your own steps](#your-own-steps-after-the-checks); the action's last
+  step releases it after them, whatever they came to, and hands the
+  report over. The job reads the repository and nothing else: it holds
+  no key, no identity and no secret of sluice's, so nothing the
+  combination's checks do can sign anything.
+- **sign**, after it, whatever it came to. It runs none of the
+  combination's code. It keeps only the results whose keys the
+  combination's tree bears out, signs them with the workflow's own
+  identity through GitHub's attestations, and leaves them on the
+  workflow run. It holds no key of the app's and names no environment.
 
 A signed result is checked on every host that reads it against the
 roots sluice carries, with nothing fetched, by the workflow and the
 branch the signer names. A result signed by any other workflow, or by
 this one on another branch, counts for nothing.
 
-The run job installs Nix before the run, and devenv too where the
-policy's `[tests] toolchain` runs devenv. `sluice job run` then enters
-the toolchain as a host does. Where the toolchain runs another program,
-`sluice init actions` says so, and each runner the pool names must hold
-that program. The run job keeps no cache: no run restores what an
-earlier one saved.
-
 On a runner GitHub hosts, the machine is made for this one run and is
 gone after it, so the machine itself holds the policy's
 [`sandbox`](/sluice/reference/configuration/#executor-what-the-tests-may-touch).
-The run job passes `--own-machine` there, and the checks and the
+sluice's action passes `--own-machine` to `sluice job run` and
+`sluice job release` there, where `RUNNER_ENVIRONMENT` is
+`github-hosted`, and the checks and the
 checkout's release command run under the open executor. Their results
 are recorded under the open executor's grant, so they're never weighed
-with a host's sandboxed results. A policy that names a memory limit, or
-`network = "denied"` or `"localhost"`, is refused before anything runs,
-since the open executor can't hold it. A self-hosted runner can run job
+with a host's sandboxed results. The machine holds the policy's
+`network = "denied"` or `"localhost"` the same way: it holds no identity
+and no secret, nothing the checks reach outlives the run, and their
+results count only once the sign job signs them. So the checks run with
+the network open and aren't told they're offline, and a check that
+needs the network passes there where a host would keep it off. A policy
+that names a memory limit is refused before anything runs, since the
+open executor can't hold it. A self-hosted runner can run job
 after job, and a [CodeBuild fleet](#a-codebuild-fleet)'s instance runs
 build after build, so a run on either keeps the executor the policy
-names.
-
-A repository whose workflows an older sluice wrote writes them again
-with `sluice init actions --force`, which keeps your own steps. Until
-then, `sluice init actions` and `sluice forge check` read them as
-differing, as they do when the policy's toolchain changes.
+names. The action saves no cache, so no run restores what an earlier
+one saved.
 
 ### Your own steps after the checks
 
-The run job leaves room for steps of your own after the checks, such as
-pushing what the checks built to a shared cache. Write them between its
-two `# sluice:` lines:
+The `checks` job leaves room for steps of your own after the checks,
+such as pushing what the checks built to a shared cache. Write them
+between its two `# sluice:` lines, after the action's step:
 
 ```yaml
+      - uses: boomdrivedev/sluice-action@v1
+        id: sluice
       # sluice: your own steps, after the checks, in $SLUICE_CHECKOUT
       - name: Push what the checks built
         if: ${{ !cancelled() && env.SLUICE_CHECKOUT != '' }}
@@ -188,13 +258,15 @@ two `# sluice:` lines:
       # sluice: end of your own steps
 ```
 
-They run in the checkout the checks ran in, which the job names as
-`SLUICE_CHECKOUT`: `${{ env.SLUICE_CHECKOUT }}` as a step's
-`working-directory`, or `cd "$SLUICE_CHECKOUT"` in its `run`. The
-checkout still holds what the checks wrote. The job releases it after
-your steps, whatever they came to. A step with no `if:` runs after any
-run that kept its report, whether its checks passed or failed;
-`if: ${{ !cancelled() }}` runs it even where the run kept none.
+They run in the checkout the checks ran in, which the action names as
+`SLUICE_CHECKOUT` and as its output `checkout`:
+`${{ env.SLUICE_CHECKOUT }}` or `${{ steps.sluice.outputs.checkout }}`
+as a step's `working-directory`, or `cd "$SLUICE_CHECKOUT"` in its
+`run`. The checkout still holds what the checks wrote. The action
+releases it after your steps, whatever they came to. A step with no
+`if:` runs after any run that kept its report, whether its checks
+passed or failed; `if: ${{ !cancelled() }}` runs it even where the run
+kept none.
 
 Your steps hold the credential you give them, never one of sluice's:
 
@@ -202,7 +274,7 @@ Your steps hold the credential you give them, never one of sluice's:
   write your store's cache and nothing else.
 - **For a store on GitHub's registry**, the job's own token, given
   `packages: write` directly below `contents: read` in the
-  run job's `permissions`:
+  `checks` job's `permissions`:
 
   ```yaml
       permissions:
@@ -212,32 +284,49 @@ Your steps hold the credential you give them, never one of sluice's:
 
   The token reaches the checks too, so keep the repository's other
   packages out of its Actions access in each package's settings. No
-  other permission, environment or identity token belongs in the run
-  job.
+  other permission, environment or identity token belongs in the
+  `checks` job.
 
 A pull request from a fork gets no secrets and a token that only reads,
-so its run job's steps push nothing. `sluice-pr.yml`'s run job leaves
-the same room as `sluice.yml`'s.
+so its `checks` job's steps push nothing. `sluice-pr.yml`'s `checks`
+job leaves the same room as `sluice.yml`'s.
 
 `sluice init actions` reads a workflow that differs only between those
 lines, and in that `packages: write`, as it writes it, and
 `sluice init actions --force` keeps them when it writes a newer
-release's workflow. A step you added after the step that runs
-`sluice job run` before this room existed would be written over: move
-it between the lines first. A line between them that would reach past
-the run job's steps, such as `environment:` at the job's own
+release's workflow. A line between them that would reach past the
+`checks` job's steps, such as `environment:` at the job's own
 indentation, is refused, by `sluice init actions` with `--force` or not
 and by `sluice forge check`, which names that line of the workflow.
+
+An earlier sluice wrote each workflow's run job as `run`, with steps
+that install Nix and sluice and run sluice's commands. Over such a
+workflow, `sluice init actions --force` writes the jobs above, and
+carries the steps between the run job's `# sluice:` lines, and its
+`packages: write`, into `checks`. A step you added outside those lines
+is written over: move it between them first. A carried step that needs
+a tool the job no longer installs, such as Nix, is yours to change.
 
 ### Pull requests
 
 `sluice-pr.yml` runs each pull request's head on each of the pool's
-systems, with no secret and no identity. `sluice.yml` signs what those
-runs bear out, as it signs a claimed run, and adds the results to the
-signer's runs. A combination that holds the same work reads them by
-key: a check whose key passed on the head runs nothing again. A pull
-request that edits `sluice.yml` runs its own copy of the workflow, from
-its own branch, so nothing it signs counts.
+systems, with no secret and no identity. Its `checks` job runs once for
+each system on its runner, its one step the same action, naming the
+system:
+
+```yaml
+      - uses: boomdrivedev/sluice-action@v1
+        id: sluice
+        with:
+          system: ${{ matrix.system }}
+```
+
+When the `sluice-pr` run ends, `sluice.yml`'s sign job signs what each
+system's run bears out, as it signs a claimed run. A combination that
+holds the same work reads them by key: a check whose key passed on the
+head runs nothing again. A pull request that edits `sluice.yml` runs
+its own copy of the workflow, from its own branch, so nothing it signs
+counts.
 
 A `pull_requests.checks` entry names checks other systems post. One
 that names `sluice`, or one of sluice's own checks of a task, is
@@ -253,9 +342,20 @@ again.
 
 ### Write the stack
 
-In a working copy of the branch, write the stack's template, with a
-sluice installed from a release, as for
-[GitHub Actions](#github-actions):
+The stack's builds download the release of the sluice that wrote its
+template, and write its version to `sluice.version` beside the binaries
+they unpack, so the pool's sluice has the version they pin.
+`sluice init codebuild` and `sluice pool check` need a sluice installed
+from a release, whose package names its version. A sluice built from
+source, or installed from the flake alone, has no version: each writes
+and reads nothing, and exits `2`:
+
+```console
+$ sluice init codebuild
+sluice init codebuild needs a sluice installed from a release: this sluice's package names no version (revision 8d41b7c0e5a2f3d9b6c1e4a7f0d3b8c2e5f1a9d4)
+```
+
+In a working copy of the branch, write the stack's template:
 
 ```console
 $ sluice init codebuild

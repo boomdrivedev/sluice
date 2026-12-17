@@ -423,6 +423,15 @@ impl Branch for Branches {
         }
     }
 
+    /// Each of the repository's remotes asked through its one fetcher, one
+    /// after another, needing no revision of a branch to route by.
+    fn ask_every_remote(&self) -> Result<()> {
+        for remote in self.remotes()? {
+            self.on_remote(&remote)?.ask()?;
+        }
+        Ok(())
+    }
+
     fn held(&self, branch: &str) -> Result<Option<Rev>> {
         match self.route(branch)? {
             Some(p) => p.held(branch),

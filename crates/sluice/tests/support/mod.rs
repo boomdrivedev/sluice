@@ -355,7 +355,11 @@ pub fn start(
     request: &sluice_seams::RunRequest,
 ) -> anyhow::Result<sluice_seams::RunHandle> {
     let part = tests
-        .hold(sluice_seams::RunKind::Queue, "main")?
+        .hold(
+            sluice_seams::RunKind::Queue,
+            "main",
+            &sluice_seams::DeclaredCost::EVEN_SHARE,
+        )?
         .ok_or(sluice_seams::AtBound)?;
     tests.start(request, part)
 }
@@ -1212,6 +1216,7 @@ pub fn moon_checks(kit: &Kit, common: &Path) -> sluice::profiles::checks::Checks
             bound: 2,
             reserved: 0,
             processors: 8,
+            memory: 16 << 30,
             forge: None,
             signing: None,
             peers: Default::default(),

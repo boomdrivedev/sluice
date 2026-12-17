@@ -244,6 +244,15 @@ impl Records {
         Ok(bytes)
     }
 
+    /// The logs of this host's own results that may hold `branch`'s: the
+    /// repository's, and the one it keeps for each remote.
+    pub fn own_results(&self, branch: &str) -> Result<Vec<std::path::PathBuf>> {
+        self.route(branch)?;
+        let mut logs = vec![self.local.results_path()];
+        logs.extend(self.remotes.locked().values().map(|r| r.own_results_path()));
+        Ok(logs)
+    }
+
     /// The same, from the host process's index of each log: the host's own
     /// results, then each remote's replays and the runs each signer
     /// `branch`'s policy names signed there, as the host last fetched them,
@@ -782,6 +791,21 @@ impl State for Records {
         match self.route(branch)? {
             None => self.local.held_pushed(branch),
             Some(r) => r.held_pushed(branch),
+        }
+    }
+
+    /// A branch in this host's own files has no pools to wait for.
+    fn pool_waits(&self, branch: &str) -> Result<BTreeMap<String, String>> {
+        match self.route(branch)? {
+            None => Ok(BTreeMap::new()),
+            Some(r) => r.pool_waits(branch),
+        }
+    }
+
+    fn keep_pool_waits(&self, branch: &str, waits: &BTreeMap<String, String>) -> Result<()> {
+        match self.route(branch)? {
+            None => Ok(()),
+            Some(r) => r.keep_pool_waits(branch, waits),
         }
     }
 
@@ -1338,6 +1362,7 @@ mod tests {
             took_ms: None,
             attempts: None,
             tests: None,
+            figures: Default::default(),
         }
     }
 
@@ -1444,6 +1469,36 @@ mod tests {
             super::super::fetches::floor_passes();
             r.fetch_work("main").unwrap();
             assert_eq!(r.branches().unwrap(), ["bolt/y", "main", "release"]);
+        })
+    }
+
+    /// `a-head-and-a-candidate-are-fetchable-by-every-host-that-can-act-on-them@31f5f6683fe2`:
+    /// a pool's machine whose repository names `origin` and holds nothing
+    /// of it, as a CodeBuild sign build's, reads none of `main`'s records,
+    /// and an ask of `main`, whose remote it cannot read with no revision
+    /// of `main`, calls no remote; its ask of every remote brings them in
+    /// one call.
+    #[test]
+    fn a_repository_that_holds_nothing_reads_the_records_once_it_asks_every_remote() {
+        crate::in_kit(|kit, _| {
+            let (world, _a, _other) = asked(&kit, "records-ask-every-remote");
+            let empty = ScratchRepo::new(kit.state(), "records-ask-every-remote-empty");
+            empty.config(&format!(
+                "[remote \"origin\"]\n\turl = {}\n",
+                world.origin.path().display()
+            ));
+            let r = records(&world, &empty);
+            assert!(r.read("main").unwrap().files.is_empty(), "nothing held");
+            let before = world.remotes.made("fetch");
+            sluice_seams::Branch::ask(&r.branches, "main").unwrap();
+            assert_eq!(world.remotes.made("fetch"), before, "no remote to ask");
+            assert!(r.read("main").unwrap().files.is_empty());
+
+            sluice_seams::Branch::ask_every_remote(&r.branches).unwrap();
+            assert_eq!(world.remotes.made("fetch"), before + 1, "one call");
+            let read = r.read("main").unwrap();
+            assert_eq!(read.version, 1);
+            assert_eq!(read.files["branch.json"], b"{}\n");
         })
     }
 

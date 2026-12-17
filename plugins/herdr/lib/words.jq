@@ -163,22 +163,16 @@ def shown($now; $held): shown($now) or $held > 0;
 
 # --- Agents' checks ---------------------------------------------------
 
-# Whether agents' checks hold back this branch's queue, by the document's
-# $room: the host has no free run, a session run holds one, and the branch
-# has a submission queued while fewer of its combinations are under test
-# than its window. One whose combination passed waits on no run. Nothing
-# without a room: an older sluice gives none.
-def held_back($room): $room != null and ($room.sessions // 0) > 0
-  and (($room.queue // 0) + $room.sessions) >= ($room.bound // 0)
-  and any(.submissions[]; .state == "queued") and (testing | length) < (.window // 0);
-
-def checks_words($room): if $room.sessions == 1 then "1 slot to an agent's checks"
-  else "\($room.sessions) slots to agents' checks" end;
+# `held back by 1 agent's checks`: what holds a queue back, when it is $n
+# agents' checks. sluice decides it, and the document gives each branch it
+# holds back `held_by_checks`; the plugin tests no room of its own.
+def checks_words($n): if $n == 1 then "held back by 1 agent's checks"
+  else "held back by \($n) agents' checks" end;
 
 # The band's line for one branch, or null when it has nothing to show,
-# saying so at its end when agents' checks hold its queue back, and last
-# how many of its places are held because their release failed.
-def branch_line($now; $room; $held): . as $b | testing as $under
+# saying so at its end when its document gives it `held_by_checks`, and
+# last how many of its places are held because their release failed.
+def branch_line($now; $held): . as $b | testing as $under
   | if ($b | busy | not) and $held == 0 then null
     else [["sluice \($b.branch)"], [plural($b.depth; "submission")]]
       + ($under | map((.started | since($now)) as $took
@@ -187,7 +181,7 @@ def branch_line($now; $room; $held): . as $b | testing as $under
               + (if $took == null then "" else " \($took | duration)" + (if .limit then "/\(.limit | limit)" else "" end) end)]))
       + ($b | waiting | if length > 0 then [[.[] | ", ", .][1:] + [" waiting"]] else [] end)
       + ($b.recent | if length > 0 then [["last "] + (.[-1] | recent_pieces)] else [] end)
-      + (if $b | held_back($room) then [[checks_words($room)]] else [] end)
+      + (if ($b.held_by_checks // 0) > 0 then [[checks_words($b.held_by_checks)]] else [] end)
       + (if $held > 0 then [[held_words($held)]] else [] end)
       | joined(" · ") | said($b) end;
 
@@ -195,9 +189,9 @@ def branch_line($now; $room; $held): . as $b | testing as $under
 def no_records: {branch: ., depth: 0, window: 0, candidates: [], submissions: [], recent: []};
 
 # The tab-bar segment: every branch with a queue or a held place, on one line.
-def segment($now): [.[] | . as $d | .room as $room
+def segment($now): [.[] | . as $d
   | ($d.branches + (unlisted_held($d) | map(no_records)))[]
-  | branch_line($now; $room; held_places($d; .branch) | length) | select(. != null)] | join("  |  ");
+  | branch_line($now; held_places($d; .branch) | length) | select(. != null)] | join("  |  ");
 
 def paint($on; $code): if $on then "\u001b[\($code)m\(.)\u001b[0m" else . end;
 
@@ -232,13 +226,43 @@ def check_rows($now; $color): [ .sessions[]
     else .last_result | (if .outcome == "pass" then "32" else "31" end) as $c
       | {text: ($who + result_words | paint($color; $c)), kind: "check"} end ];
 
-# `host: 4 of 6 runs · 3 queue · 1 agent`: the runs counted against the
-# host's bound, or null while none is.
+# A size in bytes as `sluice status` words memory: `12G`, `1.5G`, `512M`,
+# to a tenth of its unit, and bytes below a kibibyte as `0B`.
+def size: . as $b
+  | first(([1073741824, "G"], [1048576, "M"], [1024, "K"]) | select($b >= .[0])
+      | "\(($b / .[0] * 10 | round) / 10)\(.[1])") // "\($b)B";
+
+# `9 of 12 cores and 12G of 48G held`: what $holds holds of $allocation;
+# or `9 of 12 cores held, memory not declared` where it holds no memory, as
+# `sluice status` words it. A run holds memory only where a check of it
+# declares some, so the memory is never said to be free.
+def held_of($holds; $allocation):
+  if ($holds.memory // 0) == 0 then
+    "\($holds.cores) of \($allocation.cores) cores held, memory not declared"
+  else
+    "\($holds.cores) of \($allocation.cores) cores and \($holds.memory | size) of \($allocation.memory | size) held"
+  end;
+
+# The host line as `sluice status` gives it, from the document's room:
+# `host: 9 of 12 cores and 12G of 48G held · 3 queue · 1 agent · waiting: 1
+# agent · an agent's next`, each count left out while none; null while no
+# run holds room or waits, and without a room, which keep.jq drops where it
+# gives no cores and memory.
 def host_line: .room as $r
-  | if $r == null or (($r.queue // 0) + ($r.sessions // 0)) == 0 then null
-    else (["host: \(($r.queue // 0) + ($r.sessions // 0)) of \($r.bound) runs"]
-      + (if ($r.queue // 0) > 0 then ["\($r.queue) queue"] else [] end)
-      + (if ($r.sessions // 0) > 0 then [plural($r.sessions; "agent")] else [] end)) | join(" · ") end;
+  | if $r == null then null else
+      ($r.waiting // {}) as $w
+      | if (($r.queue // 0) + ($r.sessions // 0) + ($w.queue // 0) + ($w.sessions // 0)) == 0 then null
+        else (["host: " + held_of(
+              {cores: (($r.cores.queue // 0) + ($r.cores.sessions // 0)),
+               memory: (($r.memory.queue // 0) + ($r.memory.sessions // 0))};
+              {cores: ($r.cores.allocation // 0), memory: ($r.memory.allocation // 0)})]
+          + (if ($r.queue // 0) > 0 then ["\($r.queue) queue"] else [] end)
+          + (if ($r.sessions // 0) > 0 then [plural($r.sessions; "agent")] else [] end)
+          + (if (($w.queue // 0) + ($w.sessions // 0)) > 0 then
+              ["waiting: " + ([(if ($w.queue // 0) > 0 then plural($w.queue; "combination") else empty end),
+                  (if ($w.sessions // 0) > 0 then plural($w.sessions; "agent") else empty end)] | join(", "))]
+              + (if $r.turn == "sessions" then ["an agent's next"] else [] end)
+            else [] end)) | join(" · ") end end;
 
 # The branch named for a pane ($named, or null) first, then the rest in
 # their order.

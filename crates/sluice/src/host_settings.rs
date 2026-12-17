@@ -35,7 +35,9 @@ use std::time::SystemTime;
 
 use anyhow::Result;
 
-use crate::instance::{config_path, config_path_in, home, host_cores, settings_text, Instance};
+use crate::instance::{
+    config_path, config_path_in, home, host_cores, host_memory, settings_text, HostMemory, Instance,
+};
 
 /// The settings a process holds, and the sign of the file it read them from.
 pub struct HostSettings {
@@ -44,6 +46,8 @@ pub struct HostSettings {
     /// were first read on.
     given: usize,
     all: usize,
+    /// The host's memory and its limit, read once with the cores.
+    memory: HostMemory,
     held: Instance,
     sign: Sign,
 }
@@ -131,11 +135,20 @@ impl HostSettings {
     /// the first look.
     pub fn at(path: Option<&Path>, given: usize, all: usize) -> Result<HostSettings> {
         let sign = Sign::of(path);
-        let held = Instance::from_host(path, given, all)?;
+        let memory = host_memory();
+        let held = Instance::from_text(
+            &settings_text(path)?,
+            path,
+            given,
+            all,
+            memory,
+            home().as_deref(),
+        )?;
         Ok(HostSettings {
             path: path.map(Path::to_path_buf),
             given,
             all,
+            memory,
             held,
             sign,
         })
@@ -161,11 +174,13 @@ impl HostSettings {
         given: usize,
         all: usize,
     ) -> Result<HostSettings> {
-        let held = Instance::from_text(text, path, given, all, home().as_deref())?;
+        let memory = host_memory();
+        let held = Instance::from_text(text, path, given, all, memory, home().as_deref())?;
         Ok(HostSettings {
             path: path.map(Path::to_path_buf),
             given,
             all,
+            memory,
             held,
             sign: Sign::default(),
         })
@@ -195,8 +210,14 @@ impl HostSettings {
             Some(Err(e)) if e.kind() == std::io::ErrorKind::NotFound => Err(GONE.to_string()),
             _ => settings_text(path)
                 .and_then(|text| {
-                    let read =
-                        Instance::from_text(&text, path, self.given, self.all, home().as_deref())?;
+                    let read = Instance::from_text(
+                        &text,
+                        path,
+                        self.given,
+                        self.all,
+                        self.memory,
+                        home().as_deref(),
+                    )?;
                     Ok((read, text))
                 })
                 .map_err(|e| format!("{e:#}")),

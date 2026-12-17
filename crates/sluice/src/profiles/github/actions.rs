@@ -229,8 +229,7 @@ mod tests {
     /// does not declare, or lacking one it requires.
     #[test]
     fn a_dispatch_sends_the_inputs_sluice_yml_declares() {
-        let runners = BTreeMap::from([("macos-arm64".to_string(), "macos-15".to_string())]);
-        let workflow = workflows::sluice("0.0.0", &runners, None);
+        let workflow = workflows::sluice();
         let declared = declared(&workflow);
         assert!(declared.len() >= 5, "{declared:?}");
         let launch = Launch {
@@ -432,9 +431,8 @@ mod tests {
                 "[systems]\nlinux-x64 = { os = \"linux\", arch = \"x86_64\" }\n",
             )
             .unwrap();
-            let version = crate::version::Version::parse("1.2.3").unwrap();
             let mut said = Vec::new();
-            let code = crate::init::actions(dir.path(), Some(&version), false, &mut said).unwrap();
+            let code = crate::init::actions(dir.path(), false, &mut said).unwrap();
             assert_eq!(code, 0, "{}", String::from_utf8_lossy(&said));
             let written =
                 std::fs::read_to_string(dir.path().join(".github/workflows/sluice.yml")).unwrap();

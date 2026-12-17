@@ -824,6 +824,7 @@ fn verify(signer: &str, key: &SignerKey, bytes: &[u8]) -> Result<Vec<ResultLine>
             took_ms: r.took_ms,
             attempts: r.attempts,
             tests: r.tests.clone(),
+            figures: r.figures.clone(),
         })
         .collect())
 }
@@ -909,6 +910,7 @@ fn statements(lines: &[ResultLine]) -> Vec<Statement> {
                             took_ms: l.took_ms,
                             attempts: l.attempts,
                             tests: l.tests.clone(),
+                            figures: l.figures.clone(),
                         })
                         .collect(),
                     claims: Claims {
@@ -1111,6 +1113,22 @@ impl State for RemoteRefs {
 
     fn held_pushed(&self, branch: &str) -> Result<Option<String>> {
         read_pushed(&self.own_file("held", branch)?)
+    }
+
+    fn pool_waits(&self, branch: &str) -> Result<BTreeMap<String, String>> {
+        match std::fs::read(self.own_file("pool-waits", branch)?) {
+            Ok(b) => Ok(serde_json::from_slice(&b).unwrap_or_default()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(BTreeMap::new()),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    fn keep_pool_waits(&self, branch: &str, waits: &BTreeMap<String, String>) -> Result<()> {
+        let doc = crate::json::line(&serde_json::to_value(waits)?);
+        keep_file(
+            &self.own_file("pool-waits", branch)?,
+            (!waits.is_empty()).then_some(doc.as_bytes()),
+        )
     }
 
     fn note_held_pushed(&self, branch: &str, at: &str) -> Result<()> {
@@ -1473,6 +1491,7 @@ mod tests {
                 took_ms: Some(1_000),
                 attempts: Some(1),
                 tests: None,
+                figures: Default::default(),
             }],
             claims: Claims {
                 executor: "codebuild".into(),
@@ -1583,6 +1602,7 @@ mod tests {
             took_ms: None,
             attempts: None,
             tests: None,
+            figures: Default::default(),
         }
     }
 
@@ -2144,6 +2164,63 @@ mod tests {
                 .files
                 .keys()
                 .any(|k| k.contains("refused")));
+        })
+    }
+
+    /// run-claims' "A run waits a pool's usual start before the pool takes
+    /// it", as the lead's store keeps its waits: what a lead keeps of when
+    /// it began to wait for each run is in its own files alone, read back
+    /// whole and replaced whole, kept by a host process that starts again,
+    /// and never another host's, so a new lead measures afresh ("A new
+    /// lead"); an empty keep removes it, and a branch in this host's own
+    /// files keeps none, having no pools.
+    #[test]
+    fn a_leads_waits_before_a_pool_are_its_own() {
+        crate::in_kit(|kit, _| {
+            let (world, a, b) = two_hosts(&kit, "rr-pool-waits");
+            let waits = |pairs: &[(&str, &str)]| -> BTreeMap<String, String> {
+                pairs
+                    .iter()
+                    .map(|(k, v)| (k.to_string(), v.to_string()))
+                    .collect()
+            };
+            let lead = host(&world, &a, None);
+            assert!(lead.pool_waits("main").unwrap().is_empty());
+            let first = waits(&[("c1/run-1", "2026-12-16T12:00:00Z")]);
+            lead.keep_pool_waits("main", &first).unwrap();
+            let at = a
+                .git_dir()
+                .join("sluice-remote/origin/pool-waits/main.json");
+            assert!(at.exists());
+            // Its host process starts again and reads what it kept.
+            assert_eq!(host(&world, &a, None).pool_waits("main").unwrap(), first);
+            // Replaced whole.
+            let next = waits(&[
+                ("c1/run-2", "2026-12-16T12:00:40Z"),
+                ("c2/run-1", "2026-12-16T12:01:00Z"),
+            ]);
+            lead.keep_pool_waits("main", &next).unwrap();
+            assert_eq!(lead.pool_waits("main").unwrap(), next);
+            assert!(lead.pool_waits("bolt/x").unwrap().is_empty());
+            // A new lead on another host measures from its own first sight.
+            assert!(host(&world, &b, None)
+                .pool_waits("main")
+                .unwrap()
+                .is_empty());
+            // Never the branch's records.
+            assert!(!lead
+                .read("main")
+                .unwrap()
+                .files
+                .keys()
+                .any(|k| k.contains("wait")));
+            lead.keep_pool_waits("main", &BTreeMap::new()).unwrap();
+            assert!(!at.exists());
+            assert!(lead.pool_waits("main").unwrap().is_empty());
+            // A branch in this host's own files has no pools to wait for.
+            let local = LocalFiles::new(&a.git_dir());
+            local.keep_pool_waits("bolt/x", &first).unwrap();
+            assert!(local.pool_waits("bolt/x").unwrap().is_empty());
         })
     }
 

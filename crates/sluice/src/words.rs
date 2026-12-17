@@ -507,9 +507,56 @@ pub fn kept_out_refusal(branch: &str, worktree: &str, kept: &[KeptOut]) -> Strin
     s
 }
 
+/// A size in bytes as the overview gives memory: `12G`, `1.5G`, `512M`,
+/// to a tenth of its unit.
+pub fn size(bytes: u64) -> String {
+    for (unit, name) in [(1u64 << 30, "G"), (1 << 20, "M"), (1 << 10, "K")] {
+        if bytes >= unit {
+            let tenths = (bytes as f64 / unit as f64 * 10.0).round() / 10.0;
+            return format!("{tenths}{name}");
+        }
+    }
+    format!("{bytes}B")
+}
+
+/// `8 of 12 cores and 12G of 48G held`: what `holds` holds of
+/// `allocation`; or `8 of 12 cores held, memory not declared` where it
+/// holds no memory. A run holds memory only where a check of it declares
+/// some, so none held is no check declaring any, and the memory is never
+/// said to be free.
+pub fn held_of(holds: &sluice_seams::Cost, allocation: &sluice_seams::Cost) -> String {
+    match holds.memory {
+        0 => format!(
+            "{} of {} cores held, memory not declared",
+            holds.cores, allocation.cores
+        ),
+        memory => format!(
+            "{} of {} cores and {} of {} held",
+            holds.cores,
+            allocation.cores,
+            size(memory),
+            size(allocation.memory)
+        ),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// exec-checks' "A room that holds no memory says memory is not
+    /// declared": a room whose runs hold no memory says so, never that the
+    /// memory is free; one that holds some gives it of the allocation.
+    #[test]
+    fn memory_held_by_no_check_is_not_declared() {
+        let allocation = sluice_seams::Cost {
+            cores: 12,
+            memory: 48 << 30,
+        };
+        let held = |cores, memory| held_of(&sluice_seams::Cost { cores, memory }, &allocation);
+        assert_eq!(held(12, 0), "12 of 12 cores held, memory not declared");
+        assert_eq!(held(9, 12 << 30), "9 of 12 cores and 12G of 48G held");
+    }
 
     /// A check passed over reads as passed, naming each quarantined test
     /// that failed.

@@ -106,6 +106,13 @@ _: {
   settings.formatter.taplo.includes = [ ".prototools" ];
   programs.yamlfmt.enable = true;
   settings.formatter.yamlfmt.includes = [ ".versionrc" ];
+  # The workflows `sluice init actions` writes, kept as sluice writes them:
+  # each run job ends with the room for the repository's own steps, two
+  # comments at the steps' indentation, which yamlfmt moves to another.
+  # actionlint still reads them.
+  settings.formatter.yamlfmt.excludes = [
+    "crates/sluice/src/profiles/github/workflows/*.yml"
+  ];
   programs.yamlfmt.settings.formatter = {
     type = "basic";
     retain_line_breaks_single = true;

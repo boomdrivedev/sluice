@@ -16,11 +16,11 @@ SHALL write nothing between them and name no tool there (timber 135).
 #### Scenario: The workflows
 
 - **WHEN** `sluice init actions` writes `sluice.yml` and `sluice-pr.yml`
-- **THEN** each run job holds `# sluice: your own steps, after the
+- **THEN** each `checks` job holds `# sluice: your own steps, after the
   checks, in $SLUICE_CHECKOUT` and `# sluice: end of your own steps`,
-  with nothing between, after the step that runs `sluice job run` and
-  the step that names `SLUICE_CHECKOUT`, and before the step that runs
-  `sluice job release`
+  with nothing between, after its one step, `boomdrivedev/sluice-action@v1`,
+  whose post step frees the checkout after them, and as the job's last
+  lines
   (`each_run_job_leaves_room_for_the_repositorys_own_steps` in
   `crates/sluice/src/profiles/github/workflows.rs`)
 
@@ -59,7 +59,9 @@ release` releases it after them (timber 135, 139; 88).
 differs from what they write only between its `# sluice:` lines as
 written, and leave it. `--force` SHALL write sluice's file with each
 room's lines carried over, a workflow's by its job and a template's by
-its system, saying a room of a system it no longer writes.
+its system, saying a room of a system it no longer writes. A run job
+that an earlier sluice named `run` SHALL be carried as the job `checks`,
+with its `packages: write`.
 
 #### Scenario: A workflow with the repository's own steps
 
@@ -73,11 +75,14 @@ its system, saying a room of a system it no longer writes.
 
 #### Scenario: A workflow an earlier release wrote
 
-- **WHEN** `sluice.yml` names an earlier release and holds steps of the
-  repository's between its `# sluice:` lines, and `sluice init actions
+- **WHEN** `sluice.yml` and `sluice-pr.yml` are as an earlier sluice
+  wrote them, each with a run job named `run` that installs Nix and
+  sluice and holds steps of the repository's between its `# sluice:`
+  lines, `sluice.yml`'s with `packages: write`, and `sluice init actions
   --force` runs
-- **THEN** the workflow written names this release and holds those
-  steps between its run job's `# sluice:` lines
+- **THEN** each workflow written is as this sluice writes it, with
+  those steps between its `checks` job's `# sluice:` lines, and
+  `sluice.yml`'s `checks` job keeps `packages: write`
   (`init_actions_keeps_the_repositorys_own_steps` in
   `crates/sluice/tests/cli.rs`)
 

@@ -2183,14 +2183,18 @@ out=$(cd "$work" && sh "$HERDR_PLUGIN_STATE_DIR/segment/bin/segment.sh")
   fail "beside another repository's broken document the segment printed: $out"
 pass
 
-# The board with agents' checks: e2e-run running a command, fix-cards its
-# checks with 3 of 8 tasks ended, plugin-board's ended 2 minutes ago with
-# 14 passed and reused, stale's 45 minutes ago, and a worktree that only
-# has main checked out; two of the host's six runs are agents'.
-checks_board=$(printf '%s\n' "$board" | jq -c '.room = {bound: 6, queue: 1, sessions: 2, reserve: 0}
+# The board with agents' checks: e2e-run's command ended 20 seconds ago,
+# fix-cards runs its checks with 3 of 8 tasks ended, plugin-board's ended 2
+# minutes ago with 14 passed and reused, stale's 45 minutes ago, and a
+# worktree only has main checked out. Three runs of the queue hold eight
+# cores and 12 GiB, and fix-cards' checks one core, of twelve and 48 GiB.
+checks_board=$(printf '%s\n' "$board" | jq -c '.room = {bound: 6, queue: 3, sessions: 1, reserve: 0,
+      cores: {allocation: 12, queue: 8, sessions: 1, reserve: 0, share: 2},
+      memory: {allocation: 51539607552, queue: 12884901888, sessions: 0},
+      waiting: {queue: 0, sessions: 0}, turn: "queue"}
   | .sessions = [
       {worktree: "/work/sluice/e2e-run", branch: "main", ports: {}, last_run: "2026-10-16T19:44:40Z", removed: false,
-       run: {started: "2026-10-16T19:44:40Z", command: "./scripts/e2e.sh"}},
+       last_result: {at: "2026-10-16T19:44:50Z", head: "abc1234", kind: "command", outcome: "pass", recorded: false}},
       {worktree: "/work/sluice/fix-cards", branch: "main", ports: {web: "4310"}, last_run: "2026-10-16T19:44:00Z", removed: false,
        run: {started: "2026-10-16T19:44:00Z",
              tasks: ([range(3) | {target: "t\(.):test", state: "passed"}] + [range(5) | {target: "w\(.):test", state: "waiting"}])}},
@@ -2207,6 +2211,37 @@ frame_of "$work" --once >"$t/frame"
 sed "s|$common|REPO|" "$t/frame" >"$t/got"
 diff -u "$here/docs/checks.frame" "$t/got" >"$t/diff" || fail "the frame differs: $(cat "$t/diff")"
 grep -Eq 'testing.*e2e-run|#.*fix-cards' "$t/frame" && fail "a check is shown as a submission or as testing: $(cat "$t/frame")"
+pass
+
+fresh "status: the host line under CHECKING is the command line's"
+host_of() {
+  # $1 the document's changes, as jq; the frame's host line, or nothing
+  feed "$(printf '%s\n' "$checks_board" | jq -c --arg repo "$common" ".repository = \$repo | $1")"
+  frame_of "$work" --once | sed -n 's/^  host: /host: /p'
+}
+# A command's check under way: its command and its time.
+feed "$(printf '%s\n' "$checks_board" | jq -c --arg repo "$common" '.repository = $repo
+  | .room.sessions = 2 | .room.cores.sessions = 2
+  | .sessions[0] |= (del(.last_result) | .run = {started: "2026-10-16T19:44:40Z", command: "./scripts/e2e.sh"})')"
+frame_of "$work" --once | grep -qx '    e2e-run → main ./scripts/e2e.sh 30s' || fail "a command under way is not its row"
+# A wait for room.
+out=$(host_of '.room.waiting = {queue: 1, sessions: 0}')
+[ "$out" = 'host: 9 of 12 cores and 12G of 48G held · 3 queue · 1 agent · waiting: 1 combination' ] ||
+  fail "a combination's wait reads: $out"
+out=$(host_of '.room.waiting = {queue: 0, sessions: 1} | .room.turn = "sessions"')
+[ "$out" = "host: 9 of 12 cores and 12G of 48G held · 3 queue · 1 agent · waiting: 1 agent · an agent's next" ] ||
+  fail "an agent's wait and turn read: $out"
+# A wait alone shows the line; a room from a sluice that gives no cores shows none.
+out=$(host_of '.room.queue = 0 | .room.sessions = 0 | .room.waiting = {queue: 1, sessions: 0}')
+[ "$out" = 'host: 9 of 12 cores and 12G of 48G held · waiting: 1 combination' ] || fail "a wait alone reads: $out"
+out=$(host_of 'del(.room.cores)')
+[ -z "$out" ] || fail "a room with no cores gives a host line: $out"
+# Memory not declared: checks that declare no memory hold none, and the
+# line never says the allocation's memory is free.
+out=$(host_of '.room.queue = 0 | .room.sessions = 2
+  | .room.cores.queue = 0 | .room.cores.sessions = 2 | .room.memory.queue = 0 | .room.memory.sessions = 0')
+[ "$out" = 'host: 2 of 12 cores held, memory not declared · 2 agents' ] ||
+  fail "a room holding no memory reads: $out"
 pass
 
 fresh 'status: a finished check says what it is worth'
@@ -2235,18 +2270,21 @@ segment_with() {
   SLUICE_HERDR_TICK=1 sh "$plugin/bin/watch.sh" --ticks 1 2>/dev/null
   (cd "$work" && sh "$seg")
 }
-out=$(segment_with '.branches[0].window = 2 | .room = {bound: 2, queue: 1, sessions: 1, reserve: 0}')
-[ "$out" = "$band · 1 slot to an agent's checks" ] || fail "held back by one check it printed: $out"
-out=$(segment_with '.branches[0].window = 2 | .room = {bound: 3, queue: 1, sessions: 2, reserve: 0}')
-[ "$out" = "$band · 2 slots to agents' checks" ] || fail "held back by two checks it printed: $out"
-out=$(segment_with '.branches[0].window = 2 | .room = {bound: 3, queue: 1, sessions: 1, reserve: 0}')
-[ "$out" = "$band" ] || fail "with a run free it printed: $out"
-out=$(segment_with '.room = {bound: 2, queue: 1, sessions: 1, reserve: 0}')
-[ "$out" = "$band" ] || fail "with the window full it printed: $out"
-# #14's combination passed: it waits on no run.
-out=$(segment_with '.branches[0].window = 2 | .room = {bound: 2, queue: 1, sessions: 1, reserve: 0}
-  | .branches[0].submissions |= map(if .id == 14 then .state = "passed" else . end)')
-[ "$out" = "$band" ] || fail "with nothing queued it printed: $out"
+# Held back by checks: the document gives main held_by_checks, and the
+# segment says it as sluice decided it, whatever the runs.
+out=$(segment_with '.branches[0].held_by_checks = 1')
+[ "$out" = "$band · held back by 1 agent's checks" ] || fail "held back by one check it printed: $out"
+out=$(segment_with '.branches[0].held_by_checks = 2')
+[ "$out" = "$band · held back by 2 agents' checks" ] || fail "held back by two checks it printed: $out"
+# Held back with runs to spare: two runs of a max of 3.
+out=$(segment_with '.room = {bound: 3, queue: 1, sessions: 1, reserve: 0} | .branches[0].held_by_checks = 1')
+[ "$out" = "$band · held back by 1 agent's checks" ] || fail "held back with runs to spare it printed: $out"
+# Every run of max held, one an agent's, and no branch held back.
+out=$(segment_with '.branches[0].window = 4 | .room = {bound: 3, queue: 2, sessions: 1, reserve: 0}')
+[ "$out" = "$band" ] || fail "with every run held and nothing held back it printed: $out"
+# A count that is no number is no document's: the segment says nothing of checks.
+out=$(segment_with '.branches[0].held_by_checks = "1"')
+[ "$out" = "$band" ] || fail "with a held_by_checks that is no number it printed: $out"
 pass
 
 fresh "status: branches keep the overview's order"

@@ -23,7 +23,7 @@ sidebar:
 | `sluice amend <id>` | Reorder a queued submission (`--after`, `--priority`) until it is under test. `--branch <branch>` names the branch its number is on, where more than one branch holds it ([below](#sluice-wait)). `--json` for scripts. |
 | `sluice withdraw <id>` | Take a submission out of the queue. One already withdrawn is said so, and exits `0`; one landed is refused. `--branch <branch>` names the branch its number is on, where more than one branch holds it ([below](#sluice-wait)). `--json` for scripts. |
 | `sluice protect` | Install the branch-protection hook; `--remove` takes it out. Warns of a worktree that has checked out a protected branch. `--list` installs nothing and prints the patterns of the branches the policy committed at this folder's head protects, each on its own line, which the Claude Code plugin's session note reads. `--json` for scripts. |
-| `sluice exec <branch>` | Run the tests the worktree's own changes affect since it left the branch, its uncommitted and untracked files included, in the worktree, under the host's bound, with the worktree's ports and the branch's limits. `-- <command>` runs a command instead. `--json` for scripts. |
+| `sluice exec <branch>` | Run the tests the worktree's own changes affect since it left the branch, its uncommitted and untracked files included, in the worktree, counting its cost against the host's allocation, with the worktree's ports and the branch's limits. `-- <command>` runs a command instead. `--json` for scripts. |
 | `sluice equip <branch>` | Make this worktree ready for the branch's runner, as sluice makes every checkout ready before it runs anything there: the toolchain, then under moon the tool versions `.prototools` lists installed, moon's version checked and `moon setup`. It holds nothing. `--at <revision>` reads the policy at that revision; `--json` for scripts ([below](#sluice-equip)). |
 | `sluice release` | Release this worktree: run the policy's release command, end what its runs left running, and free its ports. The worktree stays. In a worktree sluice holds nothing for, it runs the default branch's release command all the same ([below](#worktrees-sluice-holds)). Where no host process answers, it frees nothing, says so and exits `0`. `--accept-failure` frees its ports and ends its runs without running the release command. `--json` for scripts. |
 | `sluice preview <branch> <revision>` | Bring up a revision the branch has landed in a checkout of its own, at addresses a person opens, until it is released. `--drive <id>` names the drive that the preview belongs to, and its events go to that drive's store; with no `--drive`, it has none, and `--drive host` is refused ([the drive's store](/sluice/reference/state/#the-drives-store)). `--wait` returns once its command has ended; `--json` for scripts. |
@@ -35,7 +35,7 @@ sidebar:
 | `sluice forge check [<branch>]` | Whether sluice's own identity on GitHub is set up so only sluice may move the branch there, and, for a pool on GitHub Actions, whether it is set up as `sluice init actions` sets it up. `--json` for scripts. |
 | `sluice init actions` | Set up a pool on GitHub Actions in this working copy: write its two workflows and append its signer and pool to the policy where it names none ([below](#sluice-init-actions)). `--force` writes a workflow that differs. |
 | `sluice init codebuild` | Write the CloudFormation template of a pool on a CodeBuild fleet and say how to deploy it; `--stack <name>` reads the deployed stack's key and appends its signer and pool to the policy ([below](#sluice-init-codebuild)). |
-| `sluice job run`, `release`, `sign`, `record` | A pool's job, as the workflow `sluice init actions` writes or the builds of `sluice init codebuild`'s stack run it; you don't run them yourself ([below](#sluice-job)). |
+| `sluice job setup`, `run`, `release`, `sign`, `record` | A pool's job, as sluice's action in the workflows `sluice init actions` writes, or the builds of `sluice init codebuild`'s stack, run it; you don't run them yourself ([below](#sluice-job)). |
 | `sluice pool check <branch>` | Read each CodeBuild pool the branch's policy names back from AWS: its projects, fleets, buildspecs, timeout and key, and whether the branch tests side by side at the fleet's size ([below](#sluice-pool-check)). |
 
 ## Forecasting a conflict
@@ -319,10 +319,15 @@ says more.
 ## `sluice exec`
 
 An agent runs its tests while it works with `sluice exec`, in its own
-worktree. The run counts against the host's bound for as long as it runs,
-waiting while the bound is full, and never uses the part
-`[runs] reserved` keeps for submissions. It gets the worktree's ports,
-the same on every run, runs under the branch's executor, memory,
+worktree. The run counts its cost against the host's allocation of
+cores and memory for as long as it runs, waiting while the host is full,
+and never uses the cores `[runs] reserved` keeps for submissions. Its
+cost is the largest
+[`[costs]`](/sluice/reference/configuration/#costs-what-a-check-costs-a-host)
+cost of the gate's checks it runs, or the even share where one declares
+none. A cost larger than the allocation less the reserve counts as all
+of that, so the run starts once the host holds no core. It gets the
+worktree's ports, the same on every run, runs under the branch's executor, memory,
 network and time limit, and ends with its process group. The tests are
 the branch's required tests, read from the branch's own policy, never
 the worktree's, that the worktree's own changes affect, with the tasks
@@ -348,6 +353,20 @@ host's own refs has no copy, and exec says no such line. The round that
 lands the work reads the gate again after its own fetch, so nothing
 lands on a gate exec read before the branch moved on.
 
+exec runs only the required tests that may run on the branch's hosts. It
+leaves out a test the policy's
+[`[place]`](/sluice/reference/configuration/#place-where-a-check-may-run)
+lets run only in pools, and says `left out: <test> runs only in <pools>`
+on its own line before the tests run. It runs no task of that test and
+counts no cost of it against the host. The queue runs it there.
+Where every required test is left out, exec runs none and exits `0`.
+
+```console
+$ sluice exec main
+left out: cli:dist-x86_64-linux runs only in github
+running the checks the worktree's own changes affect since c41e8f2 on main
+```
+
 The line that starts the run names the commit its changes are read
 from, and the branch's revision where the branch has moved on past it.
 A head with no commit in common with the branch says `running every
@@ -372,7 +391,7 @@ tasks (1 replayed)`. Where the runner replays a test sluice holds no
 such pass for, as one a run of an unclean worktree passed, exec says
 `replayed with no result sluice recorded: <test>, …; running them
 again`. It then runs those tests again in the worktree, with no replay,
-waiting for room in the host's bound as the first run did. Their
+waiting for room on the host as the first run did. Their
 results stand in place of the replays, recorded as the first run's are,
 and the summary, the exit and `--json` are of the two runs together. A
 replay is never recorded as a run.
@@ -463,6 +482,8 @@ answered from its cache. `dependencies` gives each task that failed a
 test as `tasks` gives a test, and `failed_by` gives each test a task
 failed, `{task, by}`, `by` naming the tasks. Neither is in `missing`,
 which lists only the required tests the run left without a result.
+`left_out` gives each test the run left out as `{check, places}`,
+`places` the pools it may run in, or `[]` where it left out none.
 
 `sluice exec <branch> -- <command>` runs any command the same way, with
 `SLUICE_CHECKOUT`, `SLUICE_TMP` and the ports in its environment, and
@@ -480,21 +501,24 @@ the variables of its own environment that a run keeps, `PATH`, `HOME`
 and the locale among them, and prints what the run writes as it comes.
 The run takes those variables, so it finds what the agent's own shell
 finds. Ctrl-C on `sluice exec`, or the command killed, ends the run,
-gives its part of the bound back and leaves the worktree's last result
+gives its cores and memory back and leaves the worktree's last result
 `stopped`; a `sluice exec` stopped while it waits for room is counted
 nowhere. When sluice's host process stops, the run ends with it, and
 `sluice exec` says that sluice's host process ended and exits `3`.
 
 Run suites through `sluice exec` so the agents on one host take turns
-under its bound rather than all running at once. A quick, narrow call,
+in its room rather than all running at once. A quick, narrow call,
 such as a type check or one unit test, can run directly.
 
 While it runs, `sluice overview` shows it as a check on the worktree,
 never as a submission: how many of its tasks have ended under the moon
-runner, or the command it runs, and when it started. Each check takes a
-run of the host's bound, so when the bound is full and a submission
-waits, the branch's counts line says how many runs the checks hold:
-`testing 2 at once (up to 3) · 1 slot to an agent's checks`.
+runner, or the command it runs, and when it started. When agents' checks
+hold room, the host has none left for a run of the even share, and a
+branch has a submission queued with fewer combinations under test than
+its window, the branch's counts line says how many agents' checks hold
+its queue back: `testing 2 at once (up to 3) · held back by 1 agent's
+checks`. `sluice overview --json` gives that branch `held_by_checks`,
+the same number.
 
 What a run starts and hands to another process, a container above all,
 stays up between runs, so the next run finds it. `sluice release` ends
@@ -600,8 +624,8 @@ copy of origin holds no bolt/x: origin as fetched at
 2026-12-12T09:58:02Z`. Under
 `--json` a refusal is the error document, with no `steps`.
 
-It holds nothing: no ports, no record of the worktree and no part of
-the host's bound, and it never waits for room in it. Nothing of its own
+It holds nothing: no ports, no record of the worktree and no room on
+the host, and it never waits for room. Nothing of its own
 is left once it answers, so `sluice release` there runs the policy's
 release command, as in any worktree sluice holds nothing for.
 
@@ -609,6 +633,88 @@ sluice's host process runs the steps, with the variables of the
 command's own environment that a run keeps, and `sluice equip` prints
 each step as it ends. So a worktree is equipped with no toolchain and no
 runner on the command's own `PATH`, where the toolchain puts them there.
+
+## `sluice costs`
+
+`sluice costs <branch>` shows what each check of the branch's gate costs
+this host, beside what its tasks used in their last results here. Read
+it to set a repository's
+[`[costs]`](/sluice/reference/configuration/#costs-what-a-check-costs-a-host)
+from what its checks use.
+
+```console
+$ sluice costs main
+main at c41e8f2: a check with no cost takes this host's even share, 4 cores
+#check-static: costs 1 core by #check-static
+  root:fmt: measured 0.9 cores, 210.4 MiB at most, 12s, over 20 results
+  root:licenses: no result measured here
+cli:dist-aarch64-linux: costs 8 cores and 12 GiB by cli:dist-*
+  cli:dist-aarch64-linux: measured 7.5 cores, 10 GiB at most, 6m 12s, over 4 results
+cli:test: takes the even share, 4 cores
+  cli:test: no figures: this host hides other processes' environments
+```
+
+Each check is named as the branch's `require` names it, with the cost it
+takes on this host and the keys of `[costs]` that give it, or the even
+share it takes on this host where no key names it. A cost larger than
+this host's allocation is cut to the allocation, as a submission's run
+of the check is counted, and it says what the keys declare:
+
+```console
+cli:dist-aarch64-linux: costs 6 cores and 8 GiB by cli:dist-*, which declares 8 cores and 12 GiB, more than this host's allocation
+```
+
+Beneath each check is each of its tasks: a task is its own one, and a
+tag holds each task moon tags with it at the branch's revision. For each task, over its last twenty results on
+this host that carry figures, it gives:
+
+- cores, its CPU time over its wall time, the median of them;
+- the largest peak memory, the most its processes held at once;
+- the median wall time;
+- how many results.
+
+Replays measured nothing, so they're left out, and so are results other
+hosts and pools signed, which are no measure of this host. A task with
+no result here says so.
+
+sluice reads a run's processes about once a second while it runs, and
+keeps each check's CPU time and peak memory with its result: `cpu_ms`
+and `peak_memory` on each check's row of `sluice status <n> --json`.
+Under the moon runner, a process counts toward the task its
+`MOON_TARGET` names, or the nearest of its parents' that names one. A
+host that hides its processes' environments, as macOS does, shows
+sluice no process's `MOON_TARGET`, so there it measures no check under
+moon. Each such result keeps the reason its check has none,
+`unmeasured`, and the run's own figures, every process of the run
+counted, as `run_cpu_ms` and `run_peak_memory`. `sluice costs` gives
+that reason in place of what it measured. Read
+the costs of moon's checks on a Linux host. Under the `command` runner,
+the run is its one check, measured on every host.
+
+It reads the gate and `[costs]` at the branch's current revision as this
+host last fetched the branch, and fetches nothing. It asks sluice's host
+process for the results, starting it where none answers.
+
+`--json` prints one document on stdout:
+
+```console
+$ sluice costs main --json
+{"branch":"main","checks":[{"check":"cli:dist-aarch64-linux","cost":{"cores":8,"memory":12884901888},"keys":["cli:dist-*"],"tasks":[{"measured":{"cores":7.5,"peak_memory":10737418240,"results":4,"took_ms":372000},"task":"cli:dist-aarch64-linux"}]},{"check":"cli:test","share":4,"tasks":[{"task":"cli:test","unmeasured":"this host hides other processes' environments"}]}],"revision":"c41e8f2a91d0…","share":4}
+```
+
+`share` is this host's even share in cores. A check with a cost gives
+`cost`, the cores and the memory in bytes it takes on this host, and
+`keys`, and where its keys declare more than this host's allocation,
+`declared`, what they declare. A check with none
+gives `share` instead. Each task gives `measured`, with `cores`,
+`peak_memory` in bytes, `took_ms` and `results`, or `unmeasured` with
+the reason its results carry no figures, or neither where it has no
+result here.
+
+It exits `0`, and refuses and exits `2` for a branch this host's copy
+doesn't hold and for one whose policy names no `[branches]` table for
+it. What it shows decides nothing: each run counts against the host at
+the cost its policy declares, whatever it measured.
 
 ## Worktrees sluice holds
 
@@ -817,14 +923,22 @@ feature/concurrent-units at c41e8f2 · 2 in the queue · testing 1 at once (up t
   2026-10-16T09:15:02Z  landed #12 Fix the forecast's dates as c41e8f2
   2026-10-16T09:11:40Z  blamed #11 sidebar on 9a03c1e
 checking /home/me/wt/unit-a → feature/concurrent-units 3/8 since 2026-10-16T09:17:02Z
-host: 2 of 4 runs · 1 queue · 1 agent
+host: 10 of 16 cores and 8G of 64G held · 1 queue · 1 agent
 2 worktrees held · 0 previews
 ```
 
-The `host:` line says the runs the host holds, and, while any wait for
-room, how many: `waiting: 1 combination, 2 agents`, ending `an agent's
-next` where the next contested run is an agent's check's. `sluice
-status` with no branch says the same line.
+The `host:` line says the cores and memory the host's runs hold of its
+allocation, then how many runs hold them, the combinations under test as
+`queue` and the agents' checks as `agent`. While any wait for room it
+says how many, `waiting: 1 combination, 2 agents`, ending `an agent's
+next` where the next contested run is an agent's check's. A count of
+none is left out. It counts no runs against `[runs] max`:
+the allocation is the room, and runs that cost less than the even share
+may outnumber `max`. A run holds memory only where a check of it
+declares some in `[costs]`, so where the runs hold none it reads
+`host: 12 of 12 cores held, memory not declared`, never that the
+allocation's memory is free. `sluice status` with no branch gives the
+same words, and so does the overview for each host serving the remote.
 
 The overview names each submission by its number and the subject its
 submit gave it, or, where it gave none, the branch it was submitted
@@ -888,6 +1002,7 @@ line or a script. Fields are only ever added to it.
 | `branches[].recent_failed` | the checks each blamed submission the recent lines name failed, in its record's order, for one still in the live records: `{"13": ["cli:test", "core:test"]}`. It's `{}` when the recent lines name no blame |
 | `branches[].home` | where the branch's queue lives, as `sluice status <branch> --json` gives it: `at`, `here` or the remote's name, and while a move is written `moving`, with `to`, `since` and `waiting`, the combinations under test it waits for. Left out for a branch with no home yet |
 | `branches[].gone` | `true` where the branch is gone from this host: its state stays, and the host holds no revision of it, as after [`sluice branch delete`](#sluice-branch). `sluice status <branch>` answers it all the same. Left out otherwise |
+| `branches[].held_by_checks` | while agents' checks hold the branch's queue back, the number of them its counts line names: the host has no room for a run of the even share, an agent's check holds some, and the branch has a submission queued with fewer combinations under test than its window. Left out otherwise, so a reader says a queue is held back exactly when the counts line does |
 | `branches[].held` | while the branch is held ([`sluice branch`](#sluice-branch)): `read`, the revision it is read at, `lacks`, the landing that revision lacks, and `since`; left out otherwise |
 | `branches[].held_checkouts[]` | the branch's checkouts whose release failed, as `sluice status <branch> --json` lists them: `place`, `failed`, `tries`, `at`, `stopped` (tried no more: held) and, on a branch whose state is on its remote, the `host` that made it. Read from the branch's state, so every host's overview lists them. It's `[]` when there are none |
 | `branches[].refused_writes[]` | the writes sluice's protection refused on the branch in the last day, one for each command and host, the last refused first, as `sluice status <branch> --json` lists them. Each has `host`, `ref`, `command`, `times`, `first` and `last`, and the last refused write's `from` and `to` (`null` for a deletion). `command` is the command as git ran it, each full revision in it as `<revision>`, and `times` how many of its writes were refused. Read from the branch's state, so every host's overview lists them. It's `[]` when there are none. A tool that watches the host reads them here, or from `sluice status <branch> --json`, and never from `log.jsonl` or `branch.json`: the log says each command once, and the state's form is sluice's own |
@@ -898,7 +1013,8 @@ line or a script. Fields are only ever added to it.
 | `sessions[].run` | while a `sluice exec` runs in the worktree: `started`, `command` for a run of a command, and `tasks`, as a combination's, while the moon runner says them |
 | `previews[]` | the previews on the host, as `sluice previews --json` lists them |
 | `set_up` | `false` on a watch's last line, where the repository has no sluice: no branch has state, and no branch here or a remote's as last fetched holds `.config/sluice.toml`. Left out otherwise |
-| `room` | the host's runs: `bound`, `queue` (the combinations under test, and those about to start), `sessions` (every `sluice exec` and preview command running on the host) and `reserve` (the part of the bound `[runs] reserved` keeps from `sluice exec`). `waiting` gives the runs waiting for room by kind, as sluice's host process holds them: `queue`, combinations whose round asked for room within thirty seconds, and `sessions`, every `sluice exec` and preview command waiting. `turn` is whose the next run a combination and an agent's check both want is: `queue` or `sessions`. `repositories` gives each repository on the host with a run under test or waiting, by its git directory: `under_test`, its runs holding a part of the bound of any kind, and `waiting`, its runs waiting. A run that frees goes to the repository with a combination waiting and the fewest under test. Where no host process answers, nothing waits, `turn` is `queue` and `repositories` is empty |
+| `room` | the host's room: `bound` (`[runs] max`), `queue` (the combinations under test, and those about to start), `sessions` (every `sluice exec` and preview command running on the host) and `reserve` (the even shares of cores `[runs] reserved` keeps from `sluice exec` and previews). `cores` gives the host's cores: `allocation` (the cores sluice may use), `queue` and `sessions` (the cores those runs hold, each at its cost), `reserve` (the cores kept from `sluice exec` and previews) and `share` (the even share, the cores a check with no cost takes). `memory` gives its memory in bytes: `allocation`, `queue` and `sessions`. A host process older than costs gives neither. `waiting` gives the runs waiting for room by kind, as sluice's host process holds them: `queue`, combinations whose round asked for room within thirty seconds, and `sessions`, every `sluice exec` and preview command waiting. `turn` is whose the next run a combination and an agent's check both want is: `queue` or `sessions`. `repositories` gives each repository on the host with a run under test or waiting, by its git directory: `under_test`, its runs holding room of any kind, and `waiting`, its runs waiting. A run that frees goes to the repository with a combination waiting and the fewest under test. Where no host process answers, nothing waits, `turn` is `queue` and `repositories` is empty |
+| `hosts[]` | for a repository whose state is on its remote, each host serving it, by its last sign of life: `host`, `signer`, `system`, `held` (the runs it holds), `room` (the runs of its `[runs] max` it has room for), `allocation` and `holds` (its gate's allocation and what its runs hold of it, each `{cores, memory}`, memory in bytes), `lapsed` (its sign of life has stood still past `alive`, so none of its room is free) and `at` (when it wrote its sign of life). An older host's sign of life gives no `allocation` or `holds`, and the host that runs the queue counts it as having no room |
 | `copies[]` | this host's copy of each of the repository's remotes, which sluice host fetches only when an act needs it: `remote`, and `began` and `ended`, when its last answered fetch began and ended, `null` where none is kept. The copy's age is the time since `began`. `refused` holds the remote's words while a later fetch's refusal stands, and is `null` otherwise. sluice host keeps them in its own state, so a restart keeps them |
 | `host_process` | sluice's host process that answers, which runs the rounds and holds the room: its `version`, `null` where its package names none; the `revision` and the `build` it names in [`--version`](#sluice---version); its `pid` and `since`, when it started; and `daemon`, `true` where it is [`sluice daemon`](#sluice-daemon). `null` where none answers. `host` stays the host's name |
 
@@ -1039,11 +1155,12 @@ preview/2eb676c8e45d of feature/concurrent-units at 2eb676c: starting
 Only a revision in the branch's history is previewed: the head of a
 submission still queued, or a combination under test, is refused. The
 addresses are printed as soon as the command starts, filled in from the
-policy's templates. The command counts against the host's bound while it
-runs, waiting while the bound is full and never using the part
-`[runs] reserved` keeps for submissions; once it has ended, the preview
-counts against nothing. Ctrl-C while it waits leaves the preview to be
-started by the next `sluice preview` of that revision.
+policy's templates. The command counts the even share against the
+host's allocation while it runs, waiting while the host is full and
+never using the cores `[runs] reserved` keeps for submissions; once it
+has ended, the preview counts against nothing. Ctrl-C while it waits
+leaves the preview to be started by the next `sluice preview` of that
+revision.
 
 sluice's host process runs the command, as it runs a combination's
 tests, and the command stays up after `sluice preview` returns, until
@@ -1371,23 +1488,17 @@ it up.
 Where the branch's policy names a pool on GitHub Actions, the check
 also reads it as `sluice init actions` sets it up: the signer verifies
 the pool's workflow at its ref; the workflow on that branch is as this
-sluice writes it; the app may run workflows; and only that branch may
-use the `sluice` environment, which holds the app's key.
+sluice writes it; and the app may run workflows. It asks for no
+environment and no key of the app's, since the pool's jobs hold none.
 
 ```console
-ok      the signer forge verifies .github/workflows/sluice.yml at refs/heads/main
+ok      the signer github verifies .github/workflows/sluice.yml at refs/heads/main
 failed  main holds no .github/workflows/sluice.yml: sluice init actions writes it, to land on main
 ok      the app may run acme/widgets's workflows
-failed  any branch may use acme/widgets's sluice environment, and so its key: let only main deploy from it
 ```
 
-The pool's workflow downloads the release of the sluice that wrote it,
-so only a sluice installed from a release reads it. A sluice whose
-package names no version fails that line, and reads the rest:
-
-```console
-failed  [pools.forge]'s workflow is read only by a sluice installed from a release: this sluice's package names no version (revision 8d41b7c0e5a2f3d9b6c1e4a7f0d3b8c2e5f1a9d4)
-```
+The pool's workflow names sluice's action and no release of sluice's,
+so a sluice of any version reads it.
 
 ## A landing the forge refused
 
@@ -1552,39 +1663,47 @@ Under `--json`, `quarantine_unread` holds why.
 ## `sluice init actions`
 
 Sets up a pool on GitHub Actions in the working copy it runs in, or
-`--worktree <path>`. It writes `.github/workflows/sluice.yml`, a pool's
-run in two jobs, and `sluice-pr.yml`, which runs a pull request's head
-on each of the pool's systems. Where the policy names no pool on
-GitHub, it appends `[signers.forge]`, whose workflow runs from the
-remote's default branch, and `[pools.forge]`, with a runner for each
-system `[systems]` names that GitHub hosts, leaving the file's own lines
-as they were. It names each system GitHub hosts no runner for, and a
-policy with no `[systems]` gains `linux-x64`. A workflow that differs from what it writes is
-left as it is, naming the first line that differs, and it exits `1`;
-`--force` writes it. Then it says what to set on GitHub: the app's
-permission to run workflows, and the `sluice` environment.
+`--worktree <path>`, from a sluice of any version. It writes
+`.github/workflows/sluice.yml`, a pool's run in two jobs, and
+`sluice-pr.yml`, which runs a pull request's head on each of the pool's
+systems. Each job is one step of sluice's own action,
+`boomdrivedev/sluice-action@v1` in each `checks` job, followed by the
+room for your own steps, and `boomdrivedev/sluice-action/sign@v1` in the
+`sign` job. No workflow installs Nix or sluice, runs a command of
+sluice's, names a release of sluice's or names an environment: each
+release of the action names the sluice it installs.
+
+Where the policy names no pool on GitHub, it appends `[signers.github]`,
+whose workflow runs from the remote's default branch, and
+`[pools.github]`, with a runner for each system `[systems]` names that
+GitHub hosts and `setup = "proto"` where the repository's root holds
+`.prototools`, leaving the file's own lines as they were. It names each
+system GitHub hosts no runner for, and a policy with no `[systems]`
+gains `linux-x64`. It refuses a policy that names `[signers.github]` and
+no pool on GitHub, or a `[pools.github]` of another kind. A policy that
+names a pool on GitHub under any name keeps it; where that pool names no
+setup and the root holds `.prototools`, it says that the pool's checks
+run in the job's own environment until it names `setup = "proto"`.
+
+A workflow that differs from what it writes is left as it is, naming the
+first line that differs, and it exits `1`; `--force` writes it. Either
+way, the steps between a `checks` job's `# sluice:` lines, and its
+`packages: write`, are your own and kept. Over a workflow an earlier
+sluice wrote, whose run job is named `run` and installs Nix and sluice,
+`--force` carries that job's own steps and its `packages: write` into
+`checks`. Then it says what to set on GitHub: the app's permission to
+run workflows, and the landing of the files.
 
 ```console
 $ sluice init actions
 .github/workflows/sluice.yml: written
 .github/workflows/sluice-pr.yml: written
-.config/sluice.toml: [signers.forge] and [pools.forge] appended; a branch's `systems` names the systems its runs need, and `trust` names forge
+.config/sluice.toml: [signers.github] and [pools.github] appended; a branch's `systems` names the systems its runs need, and `trust` names github
+.config/sluice.toml: [pools.github] names setup = "proto", for the tools .prototools pins
 
 Then, on GitHub:
   - give sluice's app the permission to run workflows: Actions, read and write
-  - make an environment named `sluice` that only main may deploy from, holding the secret SLUICE_APP_KEY, the app's private key, and the variable SLUICE_APP_ID, its id
   - land these files on main, where the workflow runs from
-```
-
-Its workflows download the release of this sluice's version, so it
-needs a sluice installed from a release, whose package names its
-version ([`sluice --version`](#sluice---version)). A sluice of no
-version, built from source or installed from the flake alone, writes
-nothing and exits `2`:
-
-```console
-$ sluice init actions
-sluice init actions needs a sluice installed from a release: this sluice's package names no version (revision 8d41b7c0e5a2f3d9b6c1e4a7f0d3b8c2e5f1a9d4)
 ```
 
 [Running checks on a pool](/sluice/guides/pools/#github-actions) walks
@@ -1628,11 +1747,10 @@ Then, in AWS:
 appends `[pools.codebuild]` too, naming the region, the sign project
 and each system's run project. The file's own lines stay as they were.
 
-Its builds install the release of this sluice's version, so, as
-`sluice init actions` does, it needs a sluice installed from a release.
-A sluice of no version writes nothing, reads no stack and exits `2`,
-saying that `sluice init codebuild` needs a sluice installed from a
-release.
+Its builds install the release of this sluice's version, so it needs a
+sluice installed from a release. A sluice of no version writes nothing,
+reads no stack and exits `2`, saying that `sluice init codebuild` needs
+a sluice installed from a release.
 
 [Running checks on a pool](/sluice/guides/pools/#a-codebuild-fleet)
 walks through it.
@@ -1670,14 +1788,69 @@ note    a branch on a fleet tests side by side: batch = false, with parallel = 1
 
 ## `sluice job`
 
-The workflow `sluice init actions` writes, and the builds of the stack
-`sluice init codebuild` writes, run these; you don't run them yourself.
+sluice's action, in the workflows `sluice init actions` writes, and the
+builds of the stack `sluice init codebuild` writes, run these; you don't
+run them yourself.
+
+- `sluice job setup --branch <branch> --claim <claim>`, before the
+  checks, prints each
+  [setup](/sluice/reference/configuration/#setup-the-tools-on-a-pools-machine)
+  that the claim's pool names, in the order of their install, each on
+  its own line. It reads them from the branch's policy and tree at its
+  current revision. Each line names the release the setup installs, with
+  each setup it needs that no earlier one gives, or the earlier setup
+  that gives it. With no
+  `--claim`, as for a pull request's head, it prints the branch's one
+  pool on GitHub's. A pool that names no setup prints no line, and exits
+  `0`. It reads no state and no combination, and writes nothing. sluice's
+  action runs it to learn what to install, and reads no policy itself.
+
+  ```console
+  $ sluice job setup --claim pool/github/3 --branch main
+  devenv 2.4.0, with nix 2.36.0
+  proto, given by devenv
+  ```
+
+  `--json` prints one document on one line: the pool, and for each setup
+  its `name`, `given_by`, the earlier setup that gives it or `null`,
+  `installs`, each release it installs with its `name`, `version` and
+  `archives`, and `entering`, the command that enters it or `null`. Each
+  archive names its system by `os` and `arch`, where to get it, a `url`
+  or a Nix `store_path`, and its `sha256`. Every setup has each key. A
+  pool that names no setup prints `{"pool":"github","setup":[]}`.
+
+  ```console
+  $ sluice job setup --claim pool/github/3 --branch main --json
+  {"pool":"github","setup":[{"name":"proto","given_by":null,"installs":[{"name":"proto","version":"0.64.2","archives":[{"os":"linux","arch":"x86_64","url":"https://github.com/moonrepo/proto/releases/download/v0.64.2/proto_cli-x86_64-unknown-linux-gnu.tar.xz","sha256":"2148571ecd36f85fb76a671515dccd73d187cc628c487d987b27f645d964c8a2"},{"os":"linux","arch":"aarch64","url":"https://github.com/moonrepo/proto/releases/download/v0.64.2/proto_cli-aarch64-unknown-linux-gnu.tar.xz","sha256":"9259e0b72944ab1780fcbe9149dc806865e85b857e83332d7e8442e0f5409aa1"},{"os":"macos","arch":"aarch64","url":"https://github.com/moonrepo/proto/releases/download/v0.64.2/proto_cli-aarch64-apple-darwin.tar.xz","sha256":"5bbcae319320c61aecf4a3a2f448b30e86b239ba4bca256677262048846e1fab"}]}],"entering":null}]}
+  ```
+
+  Where the policy names no such pool on GitHub, it prints nothing on
+  its standard output, says why and exits `1`. It does the same where the
+  pool installs proto and the branch's `.prototools` names a version of
+  proto that sluice holds no release of.
+
+  ```console
+  $ sluice job setup --claim pool/other/3 --branch main
+  sluice: main's policy names no pool other on GitHub
+  $ sluice job setup --claim pool/github/3 --branch main
+  sluice: main's tree at c41e8f2a9d0b6e3f7a1c5d8e2b4f6a0c9e7d1b3a: .prototools names proto 0.63.1, and sluice holds proto 0.64.2 alone; name 0.64.2 there, or no version
+  ```
+
+A job's machine runs no `sluice host`, and its checkout holds none of
+sluice's refs. So each of these but `release` first fetches every remote
+of its checkout once, and then reads the branch, its records and the
+run its claim holds from what that fetch brought. A remote that refuses
+the fetch fails the command, with exit `3`.
 
 - `sluice job run --claim <claim> --branch <branch> --out <dir>
   --checkout <file>`, in the run job, starts the run its claim holds and
   keeps its report and what proves its keys in `<dir>`, recording
   nothing, writing no state and holding no key. `--head <revision>
-  --system <system>` runs a pull request's head with no claim. Whatever
+  --system <system>` runs a pull request's head with no claim, in the
+  branch's one pool on GitHub, as `sluice job setup` finds it. A head's
+  run holds only the required tests that may run in that pool. A test
+  the policy's `[place]` keeps elsewhere runs on a combination of the
+  branch, as any test does. Whatever
   its run came to, it keeps the checkout it made, with its ports and
   scratch, for the job's own steps after it, and names it in `<file>`:
   the checkout's path on the first line and its place's name on the
@@ -1685,24 +1858,37 @@ The workflow `sluice init actions` writes, and the builds of the stack
   Ctrl-C or by the pool's SIGTERM, it releases the checkout at once,
   writes no file, and says a release that failed in its output and in
   `<dir>`'s `why`. It exits `0` once the report is kept, and `3` with why where
-  the run reported nothing.
+  the run reported nothing. On a pool on GitHub, the run enters the
+  pool's setup in place of `[tests] toolchain`: `devenv` by
+  `devenv print-dev-env`, and `proto` and `nix` by no command, with the
+  job's `PATH` and `PROTO_HOME` kept. A pool that names no setup runs
+  its checks in the job's own environment, with no toolchain step. A
+  CodeBuild pool's run, and every host's, keep `[tests] toolchain`.
 
   `--own-machine` says the machine was made for this one run and is gone
   after it. That machine holds the policy's `sandbox` itself, so the
   checks and the checkout's release command run under the open executor,
-  and each result is recorded as an open run's. A policy that names a
-  memory limit, or `network = "denied"` or `"localhost"`, is refused
-  before anything runs, since the open executor can't hold it. The
-  workflows `sluice init actions` writes pass `--own-machine` on GitHub's
-  own runners alone. A self-hosted runner can run job after job, so its
-  run keeps the executor the policy names.
+  and each result is recorded as an open run's. It holds the policy's
+  `network = "denied"` or `"localhost"` too, since it holds no identity
+  and no secret, and nothing the checks reach outlives the run. So the
+  checks run with the network open and aren't told they're offline. A
+  policy that names a memory limit is refused before anything runs, since
+  the open executor can't hold it. sluice's
+  action passes `--own-machine` to `sluice job run` and
+  `sluice job release` on a GitHub-hosted runner, where
+  `RUNNER_ENVIRONMENT` is `github-hosted`, and on no other. A self-hosted
+  runner can run job after job, so its run keeps the executor the policy
+  names.
 - `sluice job release --checkout <file> --out <dir>`, after the job's
   own steps, whatever they came to, releases the checkout `<file>`
   names, by the release the policy names, its ports and scratch freed,
   and removes `<file>`. A release that fails is said in its output and
   appended to `<dir>`'s `why`, and exits `1`; it decides nothing of the
   run's outcome. Where `<file>` does not exist it releases nothing, says
-  so and exits `0`.
+  so and exits `0`. `--own-machine` means what it means to
+  `sluice job run`: the release command runs under the open executor,
+  as the run's checks did. Without it, the release command runs under
+  the executor the policy names.
 - `sluice job sign --claim <claim> --branch <branch> --from <dir> --out
   <dir>`, in the sign job, keeps of that report only the keys the
   combination's tree bears out, running nothing of it, and writes what
@@ -1725,6 +1911,9 @@ The workflow `sluice init actions` writes, and the builds of the stack
   the branch from the run build again, adds `<dir>/record.json`, where
   the sign build wrote one, to the signer's runs, and writes the run
   ended and closed under its claim, as `--claim` does.
+
+`sluice job setup`, `sluice job sign` and `sluice job record` take no
+`--own-machine`, since none runs a check or a release command.
 
 ## `sluice wait`
 
@@ -2322,10 +2511,12 @@ A sluice's version is its package's. It reads the file `sluice.version`
 beside its executable, the path resolved through every link: one line
 that holds three numbers, such as `0.127.0`. The flake's `withVersion`
 writes that file, as each install from a release's archive does: the
-setup skill's, and a pool's install of the release it pins. A release's
+setup skill's, sluice's action's, and a CodeBuild pool's install of the
+release it pins. A release's
 archive holds no version itself. A sluice built from source, or installed from the flake alone,
-has no version. `sluice init actions`, `sluice init codebuild` and
-`sluice pool check` need a version, and refuse to run without one.
+has no version. `sluice init codebuild` and `sluice pool check` need a
+version, and refuse to run without one; every other command runs from a
+sluice of no version.
 
 Each command says its version, its revision and its build to the host
 process, and the overview's `host_process` gives the host process's. A
@@ -2744,7 +2935,7 @@ branch.
   process, which never ends for being idle. It holds every repository on
   the host that has sluice, each in a task of its own, so a branch one
   repository cannot read holds up no round of another, and it holds the
-  host's bound on runs in one place. It takes up a change of the host's
+  host's room, its allocation of cores and memory, in one place. It takes up a change of the host's
   settings file between its passes, and hands a change of `[telemetry]`
   to a fresh host process it starts itself, so nothing restarts it
   ([configuration](/sluice/reference/configuration/)). `sluice daemon`

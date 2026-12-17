@@ -73,7 +73,7 @@ use sluice_seams::{
     log_tail, AtBound, Enforced, Equip, EquipStep, Equipped, Found, HostRun, KeptOutTask, Limits,
     Network, NotRun, Outcome, Part, Place, Progress, Proof, Reading, Reads, Refusals, Rev,
     RunHandle, RunKind, RunLogs, RunReport, RunRequest, Running, Setting, Settings, Source,
-    StartFailed, TaskLog, TaskProgress, TaskResult, TaskState, Tests, Through,
+    StartFailed, TaskLog, TaskProgress, TaskResult, TaskState, TasksOf, Tests, Through,
 };
 
 use super::moon::{self, Moon};
@@ -313,7 +313,12 @@ impl Checks {
     pub fn with_running(mut self, dir: PathBuf) -> Self {
         let count = HostCount::new(dir);
         if self.room.get().is_none() {
-            let room = Room::over(count.clone(), self.instance.bound, self.instance.reserved);
+            let room = Room::over(
+                count.clone(),
+                self.instance.allocation(),
+                self.instance.bound,
+                self.instance.reserved,
+            );
             let _ = self.room.set(RoomHandle::Here(Shared::new(room)));
         }
         self.running = Some(count);
@@ -424,11 +429,17 @@ pub enum RoomHandle {
 }
 
 impl RoomHandle {
-    /// A part of `kind` for a run of `repository` on `branch`; `None` where
-    /// the room refuses it.
-    fn hold(&self, kind: RunKind, repository: &Path, branch: &str) -> Result<Option<Part>> {
+    /// A part of `kind` for a run of `repository` on `branch`, whose checks
+    /// declare `declared`; `None` where the room refuses it.
+    fn hold(
+        &self,
+        kind: RunKind,
+        repository: &Path,
+        branch: &str,
+        declared: &sluice_seams::DeclaredCost,
+    ) -> Result<Option<Part>> {
         match self {
-            RoomHandle::Here(shared) => shared.hold(kind, repository, branch),
+            RoomHandle::Here(shared) => shared.hold(kind, repository, branch, declared),
         }
     }
 }
@@ -461,10 +472,10 @@ enum Kind {
 
 /// The executor the policy names (`open` when it names none), or a refusal
 /// naming the limit it cannot hold, before anything runs. On the run's own
-/// machine, which holds a policy's `sandbox` by being made for the one run,
-/// `sandbox` is the open executor, which then refuses what it cannot hold
-/// as for `open`
-/// (`a-pools-runner-holds-the-sandbox-as-the-runs-own-machine@03356528fbc2`).
+/// machine, which holds a policy's `sandbox` and its network limit by being
+/// made for the one run, `sandbox` is the open executor, which then refuses
+/// a memory limit alone
+/// (`a-pools-runner-holds-the-sandbox-as-the-runs-own-machine@09f8c603e3f9`).
 fn choose(limits: &Limits, machine: Machine) -> Result<Kind> {
     let kind = match limits.executor.as_deref() {
         None | Some("open") => Kind::Open,
@@ -479,8 +490,8 @@ fn choose(limits: &Limits, machine: Machine) -> Result<Kind> {
     };
     match kind {
         Kind::Open => {
-            // Where the policy names the sandbox, the refusal says why the
-            // open executor holds the run.
+            // Where the policy names the sandbox, the memory's refusal says
+            // why the open executor holds the run.
             let held = match limits.executor.as_deref() {
                 Some("sandbox") => {
                     ", and on the run's own machine the sandbox is held by the machine, so the \
@@ -494,11 +505,15 @@ fn choose(limits: &Limits, machine: Machine) -> Result<Kind> {
                      limit{held}"
                 );
             }
-            if let Some(n @ (Network::Denied | Network::Localhost)) = limits.network {
-                bail!(
-                    "[executor] network = {n:?}: the open executor cannot hold a run's \
-                     network{held}"
-                );
+            // The run's own machine holds the network limit itself, so only
+            // a machine that outlives its run refuses it.
+            if machine == Machine::Shared {
+                if let Some(n @ (Network::Denied | Network::Localhost)) = limits.network {
+                    bail!(
+                        "[executor] network = {n:?}: the open executor cannot hold a run's \
+                         network"
+                    );
+                }
             }
         }
         Kind::Sandbox => {
@@ -1782,14 +1797,18 @@ fn sandbox_reach(
 /// What a run's command is told of the network, `PROTO_OFFLINE=1` where the
 /// sandbox holds it from the network, so proto and moon take themselves for
 /// offline and ask no host whether they are, which the sandbox would
-/// refuse; nothing where the run may reach the network.
+/// refuse; nothing where the run may reach the network, an open run on its
+/// own machine under a held policy among them
+/// (`a-pools-runner-holds-the-sandbox-as-the-runs-own-machine@09f8c603e3f9`).
 fn offline(kind: Kind, network: Option<Network>) -> Option<(String, String)> {
     (kind == Kind::Sandbox && held(network)).then(|| ("PROTO_OFFLINE".to_string(), "1".to_string()))
 }
 
 /// Whether a run whose policy says `network` is held from the network:
 /// `[executor] network = false` or `"localhost"`. The one test read by the
-/// offline word and by [`Equipping`]'s fetch, so the two never disagree.
+/// offline word, which only the sandbox's run gets, and by [`Equipping`]'s
+/// fetch, which the policy keys on every machine
+/// (`every-working-copy-is-equipped-by-one-sequence@690712ac387f`).
 fn held(network: Option<Network>) -> bool {
     matches!(network, Some(Network::Denied | Network::Localhost))
 }
@@ -1958,6 +1977,7 @@ pub fn release_request(
         meta: serde_json::Value::Null,
         release: Some(argv),
         watch: None,
+        check_variable: None,
     }))
 }
 
@@ -2084,6 +2104,9 @@ pub fn hostname() -> String {
 
 impl Tests for Checks {
     fn start(&self, request: &RunRequest, part: Part) -> Result<RunHandle> {
+        // The run is given the cores of the cost its part holds
+        // (`each-run-gets-the-cores-of-its-cost@8dc90c05b3bb`).
+        let jobs = part.cost().cores.max(1);
         // The room its part holds, or none it honours.
         let Some(mut begun) = Begun::of(part) else {
             return Err(AtBound.into());
@@ -2096,7 +2119,6 @@ impl Tests for Checks {
         let kind = choose(&request.limits, self.instance.machine)
             .map_err(|e| StartFailed::at(StartFailed::EXECUTOR, e))?;
         outside_checkout(&request.place.path, &self.instance.caches)?;
-        let jobs = self.instance.jobs();
         // What the checks export is found beside the round.
         let telemetry = crate::telemetry::run_env(&[
             ("sluice.place", &request.place.name),
@@ -2296,6 +2318,10 @@ impl Tests for Checks {
                 }
             }
         };
+        // moon names in each task's processes the task they run for, by
+        // which the supervisor tells a check's processes; the command
+        // runner's run is its one check.
+        let check_variable = (runner == "moon").then(|| super::moon::CHECK_VARIABLE.to_string());
         let meta = Meta {
             runner,
             revision: request.revision.to_string(),
@@ -2327,6 +2353,7 @@ impl Tests for Checks {
                     meta,
                     release,
                     watch,
+                    check_variable,
                 },
             )
             .map_err(|e| StartFailed::at(StartFailed::EXECUTOR, e))?;
@@ -2439,6 +2466,7 @@ impl Tests for Checks {
                     // Each ran task's test report, written in this run.
                     for results in [&mut read.tasks, &mut read.dependencies] {
                         Moon.tests(&meta.place, &meta.reports, meta.started_ms, results);
+                        Moon.figures(&ended.measured, results);
                     }
                     detail = read.detail;
                     dependencies = read.dependencies;
@@ -2498,8 +2526,13 @@ impl Tests for Checks {
         }))
     }
 
-    fn hold(&self, kind: RunKind, branch: &str) -> Result<Option<Part>> {
-        self.room()?.hold(kind, &self.common, branch)
+    fn hold(
+        &self,
+        kind: RunKind,
+        branch: &str,
+        cost: &sluice_seams::DeclaredCost,
+    ) -> Result<Option<Part>> {
+        self.room()?.hold(kind, &self.common, branch, cost)
     }
 
     fn bound(&self) -> Result<usize> {
@@ -2557,6 +2590,22 @@ impl Tests for Checks {
 
     fn running(&self) -> Result<Running> {
         self.host_count()?.running()
+    }
+
+    /// The host's allocation from its settings, and what the entries of
+    /// its registry hold, each part held for a run about to start among
+    /// them.
+    fn host_room(&self) -> Result<sluice_seams::HostRoom> {
+        let allocation = self.instance.allocation();
+        let share = sluice_core::costs::even_share(allocation.cores, self.instance.bound);
+        let holds = self.host_count()?.holds(share)?;
+        Ok(sluice_seams::HostRoom {
+            allocation,
+            holds: holds.total(),
+            share,
+            queue: holds.queue,
+            sessions: holds.sessions,
+        })
     }
 
     /// A command runner's one key is sluice's own, so every task is proven.
@@ -2912,6 +2961,51 @@ impl Tests for Checks {
         Moon.reads(&equipping.context(), &reading.pairs)
     }
 
+    /// moon's tasks of each required check, read in a tree of `of.at`
+    /// equipped through `Reading`, as the affected reading reads them; each
+    /// check its own one task under another runner.
+    fn tasks_of(&self, of: &TasksOf) -> Result<BTreeMap<String, Vec<String>>> {
+        if text(&of.tests, "runner")? != Some("moon") {
+            return Ok(of
+                .required
+                .iter()
+                .map(|c| (c.clone(), vec![c.clone()]))
+                .collect());
+        }
+        let scratch = Scratch::make(&self.runs, "reading")?;
+        let tmp = scratch.tmp();
+        let tree = ReadingTree::make(
+            &self.common,
+            &scratch.0.join("tree"),
+            &of.at,
+            self.runs.programs(),
+        )?;
+        let request = RunRequest {
+            place: Place {
+                name: "reading".into(),
+                path: tree.path.clone(),
+                tmp,
+                env: BTreeMap::new(),
+            },
+            revision: of.at.clone(),
+            required: of.required.clone(),
+            since: None,
+            beyond: Vec::new(),
+            limit: None,
+            limits: Limits::default(),
+            tests: of.tests.clone(),
+            command: None,
+            replay: false,
+            system: None,
+        };
+        let jobs = self.instance.jobs();
+        let env = environment(&request, jobs, &self.instance.caches);
+        let script = scratch.0.join("toolchain.sh");
+        let mut equipping = Equipping::new(&request, &env, jobs, &script, self.runs.programs())?;
+        equipping.ready(Through::Reading)?;
+        Moon.tasks_of(&equipping.context(), &of.required)
+    }
+
     /// `equip.working_copy` equipped through `equip.through` in a scratch
     /// directory of this equip's own, `.runs/equip-<pid>-<n>/`, which no
     /// other equip names, removed before it answers, with the environment a
@@ -3023,8 +3117,9 @@ fn command_timed(meta: &Meta, ended: &Ended) -> Vec<TaskProgress> {
 }
 
 /// The `command` runner's one check: its key is the command and the
-/// candidate, its outcome the exit; a run ended by its time limit observed
-/// nothing, and an exit `[tests] not_run` names judged nothing.
+/// candidate, its outcome the exit, and its figures the whole run's; a run
+/// ended by its time limit observed nothing, and an exit `[tests] not_run`
+/// names judged nothing.
 fn command_result(meta: &Meta, ended: &Ended) -> (Vec<TaskResult>, Vec<NotRun>) {
     if ended.timed_out {
         return (Vec::new(), Vec::new());
@@ -3057,6 +3152,13 @@ fn command_result(meta: &Meta, ended: &Ended) -> (Vec<TaskResult>, Vec<NotRun>) 
             },
             source: Source::Ran {
                 host: meta.host.clone(),
+            },
+            // The run's processes are all its one check's.
+            figures: sluice_seams::CheckFigures {
+                cpu_ms: ended.measured.figures.map(|f| f.cpu_ms),
+                peak_memory: ended.measured.figures.map(|f| f.peak_memory),
+                unmeasured: ended.measured.unmeasured.clone(),
+                ..Default::default()
             },
         })
         .collect();
@@ -3119,6 +3221,7 @@ mod tests {
             error: error.map(str::to_string),
             started: "2026-12-02T10:00:00.000Z".into(),
             ended: "2026-12-02T10:00:00.300Z".into(),
+            measured: crate::runs::Measured::default(),
         }
     }
 
@@ -3148,6 +3251,36 @@ mod tests {
             assert_eq!(results[0].outcome, outcome);
             assert_eq!(results[0].took_ms, Some(300));
         }
+    }
+
+    /// check-costs' "A command on any host": the command runner's one check
+    /// keeps the CPU time and peak memory of every process of its run, as
+    /// the supervisor measured them with no read of an environment, on a
+    /// host that hides its processes' environments as on any other.
+    #[test]
+    fn a_commands_one_check_keeps_the_runs_figures() {
+        let m = meta(&["cargo build"], &[]);
+        let e = Ended {
+            measured: crate::runs::Measured {
+                figures: Some(crate::runs::Figures {
+                    cpu_ms: 45_000,
+                    peak_memory: 3 << 30,
+                }),
+                ..Default::default()
+            },
+            ..ended(Some(0), false, None)
+        };
+        let (results, not_run) = command_result(&m, &e);
+        assert!(not_run.is_empty());
+        assert_eq!(results.len(), 1, "{results:?}");
+        assert_eq!(
+            results[0].figures,
+            sluice_seams::CheckFigures {
+                cpu_ms: Some(45_000),
+                peak_memory: Some(3 << 30),
+                ..Default::default()
+            }
+        );
     }
 
     /// A check whose program could not be started did not judge it: it is
@@ -3264,64 +3397,53 @@ mod tests {
     }
 
     /// On the run's own machine a policy's `sandbox` is the open executor,
-    /// so a memory limit and a network held to the host or denied are
-    /// refused before anything runs, each named, as the open executor
-    /// refuses them; the container executor stays refused, and a sandbox
-    /// with the network allowed runs open
-    /// (`a-pools-runner-holds-the-sandbox-as-the-runs-own-machine@03356528fbc2`).
+    /// and a memory limit the runner cannot hold is refused before anything
+    /// runs, named, under any executor the policy names; the container
+    /// executor stays refused. The machine holds the network, so a network
+    /// held to the host, denied or allowed runs open, whichever executor the
+    /// policy names
+    /// (`a-pools-runner-holds-the-sandbox-as-the-runs-own-machine@09f8c603e3f9`).
     #[test]
-    fn a_run_on_its_own_machine_refuses_what_the_open_executor_cannot_hold() {
-        let sandbox = |limits: Limits| Limits {
-            executor: Some("sandbox".into()),
-            ..limits
-        };
-        let refused = |limits: Limits, words: &[&str]| {
-            let e = format!("{:#}", choose(&limits, Machine::RunsOwn).unwrap_err());
-            for word in words {
-                assert!(e.contains(word), "{word}: {e}");
-            }
-        };
-        refused(
-            sandbox(Limits {
-                memory: Some(1 << 30),
-                ..Limits::default()
-            }),
-            &["memory", "open executor", "own machine"],
-        );
-        for network in [Network::Denied, Network::Localhost] {
-            refused(
-                sandbox(Limits {
-                    network: Some(network),
-                    ..Limits::default()
-                }),
-                &["network", "open executor", "own machine"],
-            );
-        }
-        refused(
-            Limits {
-                executor: Some("container".into()),
-                ..Limits::default()
-            },
-            &["container", "not built"],
-        );
-        refused(
-            Limits {
-                memory: Some(1 << 30),
-                ..Limits::default()
-            },
-            &["memory", "open executor"],
-        );
-        for executor in [None, Some("open"), Some("sandbox")] {
+    fn a_run_on_its_own_machine_refuses_a_memory_limit_and_holds_the_network() {
+        let executors = [None, Some("open"), Some("sandbox")];
+        for executor in executors {
             let limits = Limits {
                 executor: executor.map(str::to_string),
-                network: Some(Network::Allowed),
+                memory: Some(1 << 30),
                 ..Limits::default()
             };
-            assert_eq!(
-                choose(&limits, Machine::RunsOwn).unwrap(),
-                Kind::Open,
-                "{executor:?}"
-            );
+            let e = format!("{:#}", choose(&limits, Machine::RunsOwn).unwrap_err());
+            assert!(e.contains("memory"), "{executor:?}: {e}");
+            assert!(e.contains("open executor"), "{executor:?}: {e}");
+            if executor == Some("sandbox") {
+                assert!(e.contains("own machine"), "{e}");
+            }
+        }
+        let e = format!(
+            "{:#}",
+            choose(
+                &Limits {
+                    executor: Some("container".into()),
+                    ..Limits::default()
+                },
+                Machine::RunsOwn
+            )
+            .unwrap_err()
+        );
+        assert!(e.contains("container") && e.contains("not built"), "{e}");
+        for executor in executors {
+            for network in [Network::Denied, Network::Localhost, Network::Allowed] {
+                let limits = Limits {
+                    executor: executor.map(str::to_string),
+                    network: Some(network),
+                    ..Limits::default()
+                };
+                assert_eq!(
+                    choose(&limits, Machine::RunsOwn).unwrap(),
+                    Kind::Open,
+                    "{executor:?} {network:?}"
+                );
+            }
         }
     }
 
@@ -3409,6 +3531,7 @@ mod tests {
             meta,
             release: None,
             watch: None,
+            check_variable: None,
         };
         std::fs::write(
             dir.join("request.json"),
@@ -3544,6 +3667,7 @@ mod tests {
                     meta,
                     release: None,
                     watch: None,
+                    check_variable: None,
                 };
                 std::fs::write(
                     dir.join("request.json"),
@@ -4558,10 +4682,11 @@ mod tests {
     }
 
     /// On the run's own machine a release under a policy naming the
-    /// sandbox runs with no sandbox around it and writes no sandbox
-    /// profile, as the run it releases did; on a shared machine where
-    /// sluice builds the sandbox, the same release runs in it
-    /// (`a-pools-runner-holds-the-sandbox-as-the-runs-own-machine@03356528fbc2`).
+    /// sandbox, its network held to the host, runs with no sandbox around
+    /// it, writes no sandbox profile and is told nothing of being offline,
+    /// as the run it releases was; on a shared machine where sluice builds
+    /// the sandbox, the same release runs in it
+    /// (`a-pools-runner-holds-the-sandbox-as-the-runs-own-machine@09f8c603e3f9`).
     #[test]
     fn a_release_on_its_own_machine_runs_open() {
         crate::in_kit(|kit, programs| {
@@ -4573,9 +4698,9 @@ mod tests {
                 env: BTreeMap::new(),
             };
             let tests = Settings::from([("release".into(), Setting::Text("scripts/down".into()))]);
-            let limits = sandbox(Some(Network::Allowed), false);
+            let limits = sandbox(Some(Network::Localhost), false);
             let release = |machine: Machine, into: &str| {
-                let built = release_request(
+                release_request(
                     &place,
                     &tests,
                     &limits,
@@ -4586,14 +4711,17 @@ mod tests {
                     &programs,
                 )
                 .unwrap()
-                .expect("the policy names a release");
-                built.release.expect("a release command")
+                .expect("the policy names a release")
             };
-            let own = release(Machine::RunsOwn, "own");
+            let built = release(Machine::RunsOwn, "own");
+            assert_eq!(built.env.get("PROTO_OFFLINE"), None, "{:?}", built.env);
+            let own = built.release.expect("a release command");
             assert!(!own.iter().any(|a| a.contains("sandbox-exec")), "{own:?}");
             assert!(!dir.join("own/sandbox.sb").exists());
             if cfg!(target_os = "macos") {
-                let shared = release(Machine::Shared, "shared");
+                let shared = release(Machine::Shared, "shared")
+                    .release
+                    .expect("a release command");
                 assert_eq!(shared[0], "/usr/bin/sandbox-exec", "{shared:?}");
                 assert!(dir.join("shared/sandbox.sb").exists());
             }
@@ -4686,6 +4814,7 @@ mod tests {
             bound: 2,
             reserved: 0,
             processors: 8,
+            memory: 16 << 30,
             forge: None,
             signing: None,
             peers: Default::default(),
@@ -4722,7 +4851,11 @@ mod tests {
     /// `request` started by `checks` on a part of its room.
     fn started(checks: &Checks, request: &RunRequest) -> RunHandle {
         let part = checks
-            .hold(RunKind::Queue, "main")
+            .hold(
+                RunKind::Queue,
+                "main",
+                &sluice_seams::DeclaredCost::EVEN_SHARE,
+            )
             .unwrap()
             .expect("a part of the room");
         checks.start(request, part).unwrap()
@@ -5095,7 +5228,11 @@ mod tests {
             });
             let failed_at = |request: &RunRequest| {
                 let part = checks
-                    .hold(RunKind::Queue, "main")
+                    .hold(
+                        RunKind::Queue,
+                        "main",
+                        &sluice_seams::DeclaredCost::EVEN_SHARE,
+                    )
                     .unwrap()
                     .expect("a part of the room");
                 let e = checks.start(request, part).unwrap_err();
@@ -5143,7 +5280,11 @@ mod tests {
             ));
             let request = held_run(moon_run(&host, "p1"), Network::Localhost);
             let part = checks
-                .hold(RunKind::Queue, "main")
+                .hold(
+                    RunKind::Queue,
+                    "main",
+                    &sluice_seams::DeclaredCost::EVEN_SHARE,
+                )
                 .unwrap()
                 .expect("a part of the room");
             let e = checks.start(&request, part).unwrap_err();
@@ -5730,13 +5871,14 @@ mod tests {
         assert!(!env(false).contains_key("DOCKER_HOST"));
     }
 
-    /// A run is given its share of the host's cores, so the host's bound of
-    /// runs at once, of whatever repositories, uses what sluice may use and
-    /// no more; a command, which holds no share, is recorded so.
+    /// A run is given the cores of the cost its part holds: the even share,
+    /// the allocation's cores divided by `[runs] max`, for checks with no
+    /// declared cost, and eight cores for a release build that declares
+    /// eight; a command, which holds no share, is recorded so.
     #[test]
-    fn a_run_is_given_its_share_of_the_hosts_cores() {
+    fn a_run_is_given_the_cores_of_its_cost() {
         crate::in_kit(|kit, _| {
-            let host = Host::new(kit.state(), "share-of-cores");
+            let host = Host::new(kit.state(), "cores-of-cost");
             let checks = faked(&host, Vec::new(), crate::runs::fake::Host::new());
             let run = started(&checks, &placed(&host, "p1", command_tests("true")));
             let request = checks.runs().request(&run.0).unwrap();
@@ -5747,16 +5889,133 @@ mod tests {
             );
             let meta: Meta = serde_json::from_value(request.meta).unwrap();
             assert_eq!(meta.executor.processors, None);
+            let release = sluice_seams::DeclaredCost {
+                cores: 8,
+                memory: 0,
+                undeclared: false,
+            };
+            let part = checks
+                .hold(RunKind::Queue, "main", &release)
+                .unwrap()
+                .expect("a part of the room");
+            assert_eq!(part.cost().cores, 8);
+            let built = checks
+                .start(&placed(&host, "p2", command_tests("true")), part)
+                .unwrap();
+            let request = checks.runs().request(&built.0).unwrap();
+            assert_eq!(
+                request.env.get("SLUICE_JOBS").map(String::as_str),
+                Some("8")
+            );
+        })
+    }
+
+    /// A cost of `cores` and `gib` GiB, declared.
+    fn costing(cores: usize, gib: u64) -> sluice_seams::DeclaredCost {
+        sluice_seams::DeclaredCost {
+            cores,
+            memory: gib << 30,
+            undeclared: false,
+        }
+    }
+
+    /// `part` started on a moon run of the place `name` under `host`, and
+    /// the `SLUICE_JOBS` and the `--concurrency` that run is given.
+    fn moon_cores(
+        checks: &Checks,
+        fake: &crate::runs::fake::Host,
+        host: &Host,
+        name: &str,
+        part: Part,
+    ) -> (String, String) {
+        fake.running(moon_answers(Default::default()));
+        let run = checks.start(&moon_run(host, name), part).unwrap();
+        let request = checks.runs().request(&run.0).unwrap();
+        let concurrency = request
+            .argv
+            .windows(2)
+            .find(|w| w[0] == "--concurrency")
+            .map(|w| w[1].clone())
+            .unwrap_or_else(|| panic!("no --concurrency in {:?}", request.argv));
+        (request.env["SLUICE_JOBS"].clone(), concurrency)
+    }
+
+    /// run-bound's "A release build": a run whose largest declared cost is
+    /// eight cores is given eight cores, from the part the host's room
+    /// holds for it to the run moon starts: `SLUICE_JOBS=8` and
+    /// `--concurrency 8`.
+    #[test]
+    fn a_release_build_runs_moon_on_eight_cores() {
+        crate::in_kit(|kit, _| {
+            let host = Host::new(kit.state(), "release-eight");
+            let fake = crate::runs::fake::Host::new();
+            let checks = faked(&host, Vec::new(), fake.clone());
+            let part = checks
+                .hold(RunKind::Queue, "main", &costing(8, 0))
+                .unwrap()
+                .expect("a part of the room");
+            assert_eq!(part.cost().cores, 8);
+            assert_eq!(
+                moon_cores(&checks, &fake, &host, "p1", part),
+                ("8".into(), "8".into())
+            );
+        })
+    }
+
+    /// run-bound's "A release build on a small host": on an allocation of
+    /// eight cores and 16 GiB, a run costing twelve cores and 12 GiB waits
+    /// while another run holds a core, then counts as eight cores and 12
+    /// GiB, starts, and is given eight cores: `SLUICE_JOBS=8` and moon's
+    /// `--concurrency 8`.
+    #[test]
+    fn a_release_build_on_a_small_host_takes_the_whole_allocation() {
+        crate::in_kit(|kit, _| {
+            let host = Host::new(kit.state(), "release-small");
+            let fake = crate::runs::fake::Host::new();
+            let checks = faked(&host, Vec::new(), fake.clone());
+            assert_eq!(
+                (checks.instance().processors, checks.instance().memory),
+                (8, 16 << 30)
+            );
+            let release = costing(12, 12);
+            let other = checks
+                .hold(RunKind::Queue, "main", &costing(1, 0))
+                .unwrap()
+                .expect("a part of the room");
+            assert!(
+                checks
+                    .hold(RunKind::Queue, "main", &release)
+                    .unwrap()
+                    .is_none(),
+                "the release build waits while another run holds a core"
+            );
+            drop(other);
+            let part = checks
+                .hold(RunKind::Queue, "main", &release)
+                .unwrap()
+                .expect("the release build starts once no run holds a core");
+            assert_eq!(
+                part.cost(),
+                sluice_seams::Cost {
+                    cores: 8,
+                    memory: 12 << 30
+                }
+            );
+            assert_eq!(
+                moon_cores(&checks, &fake, &host, "p1", part),
+                ("8".into(), "8".into())
+            );
         })
     }
 
     /// On the run's own machine a policy naming the sandbox, its network
-    /// allowed, runs its checks and their release with no sandbox around
-    /// them, and writes no sandbox profile; the run is recorded as every
-    /// open run is, not confined, under the grant `open:1`. The lead's
-    /// question reads the run as one this process takes, and a network the
-    /// open executor cannot hold as unmet
-    /// (`a-pools-runner-holds-the-sandbox-as-the-runs-own-machine@03356528fbc2`).
+    /// held to the host as sluice's own policy holds it, runs its checks and
+    /// their release with no sandbox around them, writes no sandbox profile,
+    /// and tells the run's command nothing of being offline; the run is
+    /// recorded as every open run is, not confined, holding no network,
+    /// under the grant `open:1`. The lead's question reads the run as one
+    /// this process takes, and a memory limit the runner cannot hold as unmet
+    /// (`a-pools-runner-holds-the-sandbox-as-the-runs-own-machine@09f8c603e3f9`).
     #[test]
     fn a_run_on_its_own_machine_runs_under_the_open_executor() {
         crate::in_kit(|kit, _| {
@@ -5776,7 +6035,7 @@ mod tests {
             let mut tests = command_tests("true");
             tests.insert("release".into(), Setting::Text("scripts/down".into()));
             let mut request = placed(&host, "p1", tests);
-            request.limits = sandbox(Some(Network::Allowed), false);
+            request.limits = sandbox(Some(Network::Localhost), false);
             assert_eq!(checks.unmet(&request.limits).unwrap(), None);
             let run = started(&checks, &request);
             let started = checks.runs().request(&run.0).unwrap();
@@ -5785,16 +6044,21 @@ mod tests {
             let release = started.release.expect("the policy names a release");
             assert!(!sandboxed(&release), "{release:?}");
             assert!(!checks.runs().dir(&run.0).join("sandbox.sb").exists());
+            assert_eq!(started.env.get("PROTO_OFFLINE"), None, "{:?}", started.env);
             let meta: Meta = serde_json::from_value(started.meta).unwrap();
             assert_eq!(meta.executor.kind, "open");
             assert!(!meta.executor.confined);
+            assert_eq!(meta.executor.network, None);
             assert_eq!(meta.executor.grant.as_deref(), Some("open:1"));
-            let held = sandbox(Some(Network::Localhost), false);
+            let memory = Limits {
+                memory: Some(1 << 30),
+                ..sandbox(Some(Network::Localhost), false)
+            };
             let unmet = checks
-                .unmet(&held)
+                .unmet(&memory)
                 .unwrap()
-                .expect("a network it cannot hold");
-            assert!(unmet.contains("network"), "{unmet}");
+                .expect("a memory limit it cannot hold");
+            assert!(unmet.contains("memory"), "{unmet}");
         })
     }
 
@@ -5810,7 +6074,8 @@ mod tests {
                 programs.clone(),
             );
             for kind in [RunKind::Queue, RunKind::Session] {
-                let e = format!("{:#}", checks.hold(kind, "main").unwrap_err());
+                let even = sluice_seams::DeclaredCost::EVEN_SHARE;
+                let e = format!("{:#}", checks.hold(kind, "main", &even).unwrap_err());
                 assert_eq!(
                     e, "a run's part of the host's bound is held only in sluice's host process",
                     "{kind:?}"

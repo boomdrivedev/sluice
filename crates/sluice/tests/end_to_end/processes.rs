@@ -52,6 +52,7 @@ fn request(place: &Path, script: &str, limit: Option<u64>) -> Request {
         meta: serde_json::Value::Null,
         release: None,
         watch: None,
+        check_variable: None,
     }
 }
 
@@ -475,6 +476,7 @@ fn instance() -> sluice::instance::Instance {
         bound: 2,
         reserved: 0,
         processors: 2,
+        memory: 16 << 30,
         forge: None,
         signing: None,
         peers: Default::default(),
