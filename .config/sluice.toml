@@ -17,10 +17,12 @@ docker = true
 
 # The systems a run says it ran on. The two macOS names are of one
 # operating system and one architecture. A host is the first name, by
-# name, of its own: deneb is macos-arm64, and its signer claims that alone,
-# so a run of pool-macos-arm64, the macOS archive's, goes to the pool even
-# while deneb has room, and no archive is built on deneb, whose processor
-# the user keeps free.
+# name, of its own: deneb is macos-arm64, and its signer claims that alone.
+# The macOS archive is built on deneb and signed as sessions, since
+# GitHub's macOS runners take the pool's runs only after hours: the user,
+# 2026-12-17, "My machine is a Mac and we can build it on my machine".
+# pool-macos-arm64 names the pool's macOS runner, which builds none of
+# main's archives.
 [systems]
 macos-arm64 = { os = "macos", arch = "aarch64" }
 pool-macos-arm64 = { os = "macos", arch = "aarch64" }
@@ -44,9 +46,9 @@ systems = ["macos-arm64"]
 [signers.forge]
 github = { workflow = ".github/workflows/sluice.yml", ref = "refs/heads/main" }
 
-# The pool that builds the archives, each on a runner of its system, the
-# macOS one on GitHub's macOS runner. Its run job pushes each build's cache
-# entry to timber's store (.github/workflows/sluice.yml).
+# The pool that builds the Linux archives, each on a runner of its system.
+# Its run job pushes each build's cache entry to timber's store
+# (.github/workflows/sluice.yml).
 [pools.forge]
 github = { workflow = ".github/workflows/sluice.yml" }
 signer = "forge"
@@ -94,8 +96,9 @@ remote = "origin"
 [branches.main.pull_requests]
 reviews = 0
 
-# Each archive on its own system, which only the pool has runners for.
+# Each archive on its own system: the macOS one on deneb, the Linux ones on
+# the pool's runners.
 [branches.main.systems_for]
-"cli:dist-aarch64-darwin" = ["pool-macos-arm64"]
+"cli:dist-aarch64-darwin" = ["macos-arm64"]
 "cli:dist-x86_64-linux" = ["linux-x64"]
 "cli:dist-aarch64-linux" = ["linux-arm64"]
