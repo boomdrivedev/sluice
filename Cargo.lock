@@ -5646,6 +5646,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "sluice-setup"
+version = "0.0.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "toml 0.9.12+spec-1.1.0",
+]
+
+[[package]]
 name = "sluice-store"
 version = "0.0.0"
 dependencies = [

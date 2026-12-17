@@ -1,0 +1,20 @@
+[package]
+name = "sluice-setup"
+edition.workspace = true
+license.workspace = true
+description = "The setups sluice knows: each one's release and digests, and how a chain of them is installed and entered."
+
+# It takes no other crate of sluice's, so another tool takes it whole at a
+# revision of sluice (`a-rule-two-tools-apply-has-one-owner@9141538ac2c2`).
+[dependencies]
+serde = { workspace = true, features = ["derive"] }
+toml.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[lib]
+doctest = false
+
+[lints]
+workspace = true
