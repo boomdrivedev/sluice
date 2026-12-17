@@ -81,13 +81,20 @@ checks = ["cli:dist-x86_64-linux", "cli:dist-aarch64-linux"]
 workflow = "https://github.com/boomdrivedev/sluice/.github/workflows/ci.yml@refs/heads/main"
 kinds = ["provenance", "promotion"]
 
-# A version is accepted only with the pool's verdict of each Linux
-# archive's task: each archive was built, on its own system, by the build
-# the landing's verdicts name. It asks no verdict of a macOS archive,
-# which sluice does not publish: deneb, the Mac that would build it, has
-# no store to push its cache entry to.
+# A version is accepted only with main's provenance of every artifact and
+# the pool's verdict of each Linux archive's task: each archive was built,
+# on its own system, by the build the landing's verdicts name. main's
+# counted provenance tells each archive's output, so each archive is
+# asked its own task's verdict alone, and tells the notes rendered, so
+# they are asked none
+# (`the-policy-names-the-artifacts-each-claim-is-asked-of`). It asks no
+# verdict of a macOS archive, which sluice does not publish: deneb, the
+# Mac that would build it, has no store to push its cache entry to.
 [acceptance]
 require = [
+  { kind = "provenance", signers = [
+    "main",
+  ] },
   { kind = "verdict", check = "cli:dist-x86_64-linux", signers = [
     "forge",
   ] },

@@ -120,6 +120,14 @@ expect "$named" "check-release.sh exits $status" [ "$status" -ne 0 ]
 expect "$named" "it names not forge and both workflows: $out" \
   says "$out" "release: forge: timber's verdicts' signer is https://github.com/boomdrivedev/sluice/.github/workflows/ci.yml@refs/heads/main, and sluice's pool signs as .github/workflows/sluice.yml@refs/heads/main"
 
+named="An acceptance that asks no provenance"
+fresh
+edit .config/timber.toml '{ sub(/kind = "provenance"/, "kind = \"review\""); print }'
+check
+expect "$named" "check-release.sh exits $status" [ "$status" -ne 0 ]
+expect "$named" "it names not main's provenance: $out" \
+  says "$out" "release: acceptance: requires no provenance by main, which tells each archive's output"
+
 named="A test job given the identity"
 fresh
 edit .github/workflows/ci.yml '

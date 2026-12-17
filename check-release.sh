@@ -19,7 +19,10 @@
 #   --left`, as the repository's own step in $SLUICE_CHECKOUT;
 # - timber's acceptance requires the verdict of each archive's task by
 #   `forge`, the workflow identity sluice's [signers.forge] names, and
-#   `main` is ci.yml's on main, claiming provenance and promotion alone;
+#   main's provenance of every artifact, which tells each archive's
+#   output, so each is asked its own task's verdict alone
+#   (`the-policy-names-the-artifacts-each-claim-is-asked-of`), and `main`
+#   is ci.yml's on main, claiming provenance and promotion alone;
 # - ci.yml's `landing` tells a push that a landing made by its head's
 #   Sluice-Result trailer, which every landing writes: its step, run on a
 #   landing through the queue and a landing beside it, which has no
@@ -202,6 +205,8 @@ https://github.com/*/*/.github/workflows/ci.yml@refs/heads/main) ;;
 esac
 [ "$(of "$timber" '.signers.main.kinds // [] | sort | join(" ")')" = "promotion provenance" ] ||
   fail "main: claims $(of "$timber" '.signers.main.kinds // [] | join(", ")'), where it claims provenance and promotion alone"
+[ "$(of "$timber" '[.acceptance.require[]? | select(.kind == "provenance" and .signers == ["main"])] | length')" = 1 ] ||
+  fail "acceptance: requires no provenance by main, which tells each archive's output"
 printf '%s\n' "$archives" | while read -r output task system; do
   [ "$(of "$timber" '.signers.forge.checks // [] | index($v) != null' "$task")" = true ] ||
     echo "release: forge: claims no verdict of $task"
