@@ -82,16 +82,19 @@ remote = "origin"
 # main counts the runs deneb signs, sandboxed until runs are confined, and
 # the pool's. A replay counts only when such a run recorded a pass for its
 # key. #check-static and #check-fast run on deneb, and each Linux archive
-# on its own system on the pool, whose verdicts of them timber's publish
-# takes. main builds no macOS archive, which sluice does not publish:
-# deneb, the Mac that would build it, has no store to push its cache entry
-# to.
+# and the site's archive on its own system on the pool, whose verdicts of
+# them timber's publish takes. main builds no macOS archive, which sluice
+# does not publish: deneb, the Mac that would build it, has no store to
+# push its cache entry to. The flake's package builds on deneb, nix:build,
+# in place of a workflow's job: no pool's setup installs Nix.
 [branches.main]
 required = [
   "#check-static",
   "#check-fast",
   "cli:dist-x86_64-linux",
   "cli:dist-aarch64-linux",
+  "site:archive",
+  "nix:build",
 ]
 systems = ["macos-arm64"]
 batch = true
@@ -106,7 +109,18 @@ remote = "origin"
 [branches.main.pull_requests]
 reviews = 0
 
-# Each Linux archive on its own system, on the pool's runners.
+# Each Linux archive on its own system, on the pool's runners, and the
+# site's archive on linux-x64, whose runner carries the Google Chrome its
+# diagrams are drawn in (site/astro.config.mjs).
 [branches.main.systems_for]
 "cli:dist-x86_64-linux" = ["linux-x64"]
 "cli:dist-aarch64-linux" = ["linux-arm64"]
+"site:archive" = ["linux-x64"]
+
+# The flake's package builds on main's hosts alone, deneb, whose host
+# gives every run the nix daemon's socket and Nix's cache: the pool's
+# setup, proto, installs no Nix, and sluice's action installs no other
+# setup (`nix-is-installed-on-a-github-hosted-runner-only-to-build-nix-packages@0d6f717edaec`,
+# `a-policy-lists-where-a-check-may-run@45e88444965b`).
+[place]
+"nix:build" = ["hosts"]

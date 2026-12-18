@@ -53,13 +53,13 @@ output.
 
 #### Scenario: The workflow
 
-- **WHEN** `root:versions` reads `.github/workflows/ci.yml`
+- **WHEN** `root:versions` reads each workflow of `.github/workflows`
 - **THEN** no line runs `git tag`, pushes a `refs/tags/` ref, runs
   `gh release` or runs `set-version.sh`
 
 #### Scenario: A workflow that tags
 
-- **WHEN** a job of `.github/workflows/ci.yml` runs `git tag "$TAG"`
+- **WHEN** a job of `.github/workflows/timber.yml` runs `git tag "$TAG"`
 - **THEN** `root:versions` fails, naming the workflow and the line
 
 #### Scenario: A changelog for git-cliff to write
