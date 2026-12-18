@@ -797,12 +797,15 @@ pub struct Enforced {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub docker: bool,
     /// What the executor let the run reach, as one string a key's results
-    /// are weighed under. The sandbox's is `sb1:` and a digest of the
-    /// profile it wrote with every path named by its role, so places and
-    /// hosts given one profile give one grant; the open executor's is
-    /// `open:1`. sluice's version is no part of it. `None` on a line
-    /// recorded before the grant, which is weighed only with others that
-    /// carry none (`a-keys-results-are-weighed-only-under-one-grant`).
+    /// are weighed under. The sandbox's is `sb2:` and a digest of the
+    /// profile it wrote with every path named by its role and each host
+    /// cache by its path under `~/`, so places and hosts given one profile
+    /// give one grant, and a run given another cache or socket another;
+    /// an `sb1:` grant, recorded before caches were named, is kept as it
+    /// is. The open executor's is `open:1`. sluice's version is no part
+    /// of it. `None` on a line recorded before the grant, which is weighed
+    /// only with others that carry none
+    /// (`a-keys-results-are-weighed-only-under-one-grant`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub grant: Option<String>,
 }
