@@ -376,7 +376,7 @@ The design is a statement of invariants in
 number.
 
 sluice lands its own changes: `main` here moves only through sluice,
-gated on every test tier in a sandbox.
+gated on the static and fast tiers in a sandbox.
 
 ## Development
 
@@ -389,7 +389,7 @@ moon run ':#check-fast' ':#check-tools' ':#check-e2e'
 ```
 
 Commits follow [Conventional Commits](https://www.conventionalcommits.org),
-checked by a commit hook. No file of the tree carries sluice's version.
+checked by a commit hook and by the gate's `root:commits`. No file of the tree carries sluice's version.
 `main`'s gate builds the release's archives, one for each system, on
 sluice's own pool on GitHub's runners, and the pool pushes each build to
 timber's store. timber's publish then releases each landing of `main`:

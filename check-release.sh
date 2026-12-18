@@ -10,13 +10,17 @@
 # - the component `sluice`, prefix `v`: its outputs the two Linux
 #   archives alone, each packed as `file`, made by its task of cli, and
 #   each input of that task among the component's paths;
-# - main's gate requires #check-static on macos-arm64 and each archive's
-#   task on its own system, which only the pool has a runner for and
-#   deneb's signer does not claim, and no dist task of cli whose archive
-#   the release does not publish; no bolt's gate requires them
-#   (`a-bolts-gate-runs-the-unit-and-seam-tiers-and-mains-gate-adds-the-binary-tier@fe209f764601`);
-# - the pool's run job pushes each build's cache entry, `timber push
-#   --left`, as the repository's own step in $SLUICE_CHECKOUT;
+# - every branch's gate requires #check-static and #check-fast, main's on
+#   macos-arm64, and none requires a slow tier, check-tools or check-e2e;
+#   main's gate requires each archive's task on its own system, which only
+#   the pool has a runner for and deneb's signer does not claim, and no
+#   dist task of cli whose archive the release does not publish; no
+#   bolt's gate requires them
+#   (`each-gate-requires-the-layers-that-the-changes-risk-tier-asks-for@635eacb32908`);
+# - the pool's run job pushes each build's cache entry as the
+#   repository's own step, timber's action's push given the checkout that
+#   sluice's action names
+#   (`timbers-action-pushes-a-checks-jobs-cache-entries@537375c8d33a`);
 # - timber's acceptance requires the verdict of each archive's task by
 #   `forge`, the workflow identity sluice's [signers.forge] names, and
 #   main's provenance of every artifact, which tells each archive's
@@ -27,13 +31,13 @@
 #   Sluice-Result trailer, which every landing writes: its step, run on a
 #   landing through the queue and a landing beside it, which has no
 #   Sluice-Tested, gives each its result, and on a push made by hand gives
-#   none; `build`, `fast`, `linux` and `conventional` run only where it
-#   gives none
+#   none; every other job but `publish` runs only where it gives none,
+#   and none runs a check, which the gate runs
 #   (`sluices-ci-tells-a-landing-by-its-sluice-result@0a2b699855b8`);
 # - ci.yml's `publish` runs on each landing alone, where the landing job
-#   gives a result, publishes and then follows, one at a time with none
-#   cancelled, builds and tests nothing, and is ci.yml's one job granted
-#   the workflow's identity, at the timber release the run job names;
+#   gives a result, one at a time with none cancelled; its one step is
+#   timber's action, which publishes and then follows; it builds and tests
+#   nothing, and is ci.yml's one job granted the workflow's identity;
 # - the installation `github` follows beta, applied by GitHub Actions, to
 #   a GitHub release whose assets are the archives.
 #
@@ -151,11 +155,21 @@ printf '%s\n' "$archives" | while read -r output task system; do
 done >"$scratch/component"
 said "$scratch/component"
 
-# The gates and the pool.
-[ "$(of "$sluice" '.branches.main.required // [] | index("#check-static") != null')" = true ] ||
-  fail "main: requires no #check-static"
+# The gates and the pool. Every branch's gate requires the static and the
+# fast tiers, and none a slow tier.
+of "$sluice" '.branches | keys[]' | while read -r branch; do
+  for tier in '#check-static' '#check-fast'; do
+    [ "$(of "$sluice" '.branches[$v].required // [] | index("'"$tier"'") != null' "$branch")" = true ] ||
+      echo "release: $branch: requires no $tier"
+  done
+  for tier in '#check-tools' '#check-e2e'; do
+    [ "$(of "$sluice" '.branches[$v].required // [] | index("'"$tier"'") != null' "$branch")" != true ] ||
+      echo "release: $branch: requires $tier, a slow tier, which no gate runs"
+  done
+done >"$scratch/tiers"
+said "$scratch/tiers"
 [ "$(of "$sluice" '.branches.main.systems // [] | join(" ")')" = macos-arm64 ] ||
-  fail "main: runs #check-static on $(of "$sluice" '.branches.main.systems // [] | join(", ")'), where it runs on macos-arm64"
+  fail "main: runs #check-static and #check-fast on $(of "$sluice" '.branches.main.systems // [] | join(", ")'), where they run on macos-arm64"
 [ "$(of "$sluice" '.branches.main.trust // [] | index("forge") != null')" = true ] ||
   fail "main: trusts no forge, whose verdicts of the archives it requires"
 sessions=$(of "$sluice" 'if .signers.sessions.systems == null then "every" else (.signers.sessions.systems | join(" ")) end')
@@ -245,23 +259,18 @@ jobs() {
     on && /^  [a-z][a-z0-9_-]*:$/ { sub(/^  /, ""); sub(/:$/, ""); print }
   ' "$1"
 }
-# The timber release the lines $1 name as TIMBER.
-release_of() {
-  printf '%s\n' "$1" | sed -n 's/^ *TIMBER: *//p' | head -n 1
-}
 
-# The pool's run job: its own step pushes each build's cache entry.
+# The pool's run job: its own step pushes each build's cache entry, by
+# timber's action's push given the checkout that sluice's action names.
 own=$(job "$pool" run | awk '
   /# sluice: your own steps/ { on = 1; next }
   /# sluice: end of your own steps/ { exit }
   on { print }
 ')
-printf '%s\n' "$own" | grep -q -- '-- push --left' ||
-  fail "sluice.yml: the run job's own steps run no timber push --left"
-printf '%s\n' "$own" | grep -Fq 'working-directory: ${{ env.SLUICE_CHECKOUT }}' ||
-  fail "sluice.yml: the run job's push runs in no \$SLUICE_CHECKOUT"
-pushes=$(release_of "$own")
-[ -n "$pushes" ] || fail "sluice.yml: the run job's push names no TIMBER"
+printf '%s\n' "$own" | grep -Eq '^ *- uses: boomdrivedev/timber-action/push@[^ ]+$' ||
+  fail "sluice.yml: the run job's own steps run no boomdrivedev/timber-action/push"
+printf '%s\n' "$own" | grep -Fq 'checkout: ${{ steps.sluice.outputs.checkout }}' ||
+  fail "sluice.yml: the run job's push is given no checkout of sluice's action, steps.sluice.outputs.checkout"
 
 # ci.yml's landing job: its step run on the head of each kind of push,
 # then each job that builds or tests gated on its result. The step is the
@@ -328,9 +337,14 @@ Co-Authored-By: A Person <a.person@example.invalid>'
     fail "landing: gives '$got' for a push made by hand: CI would publish it untested"
 fi
 
-# Each job that builds or tests runs only where the landing gave no
-# result, on a condition with no `||` that would run it for a landing too.
-for name in build fast linux conventional; do
+# Each job but landing and publish runs only where the landing gave no
+# result, on a condition with no `||` that would run it for a landing
+# too, and none runs a check, which the gate runs.
+for name in $(jobs "$ci"); do
+  case $name in landing | publish) continue ;; esac
+  if job "$ci" "$name" | grep -Eq 'moon run|cargo |devenv shell|convco'; then
+    fail "$name: runs a check, which the gate runs"
+  fi
   condition=$(job "$ci" "$name" | sed -n 's/^    if: //p')
   case $condition in
   *"needs.landing.outputs.result == ''"*) ;;
@@ -350,13 +364,13 @@ else
     fail "publish: needs no landing"
   printf '%s\n' "$publish" | grep -q "^    if: github.event_name == 'push' && needs.landing.outputs.result != ''$" ||
     fail "publish: runs on other than each push to main whose Sluice-Result the landing job gives"
-  published=$(printf '%s\n' "$publish" | grep -n -- '-- publish "$GITHUB_SHA"' | head -n 1 | cut -d : -f 1)
-  followed=$(printf '%s\n' "$publish" | grep -n -- '-- follow "$version"' | head -n 1 | cut -d : -f 1)
-  if [ -z "$published" ]; then
-    fail 'publish: runs no timber publish "$GITHUB_SHA"'
-  elif [ -z "$followed" ] || [ "$followed" -le "$published" ]; then
-    fail "publish: runs no timber follow after its publish"
-  fi
+  # Its one step is timber's action, which publishes the push's commit
+  # and then follows each version the publish names.
+  printf '%s\n' "$publish" | grep -Eq '^      - uses: boomdrivedev/timber-action@[^ /]+$' ||
+    fail "publish: runs no boomdrivedev/timber-action, which publishes and then follows"
+  steps=$(printf '%s\n' "$publish" | grep -c '^      - ')
+  [ "$steps" -eq 1 ] ||
+    fail "publish: runs $steps steps, where its one step is timber's action"
   printf '%s\n' "$publish" | grep -q '^      id-token: write$' ||
     fail "publish: is granted no id-token: write, the workflow identity it signs with"
   printf '%s\n' "$publish" | grep -q '^      group: timber-publish$' ||
@@ -366,10 +380,6 @@ else
   if printf '%s\n' "$publish" | grep -Eq 'moon run|cargo |nix build|devenv shell'; then
     fail "publish: runs a step of the build or of its tests"
   fi
-  publishes=$(release_of "$publish")
-  [ -n "$publishes" ] || fail "publish: names no TIMBER"
-  [ -z "$pushes" ] || [ -z "$publishes" ] || [ "$pushes" = "$publishes" ] ||
-    fail "TIMBER: sluice.yml's run job runs timber at $pushes, and ci.yml's publish job at $publishes"
 fi
 for name in $(jobs "$ci"); do
   [ "$name" = publish ] && continue

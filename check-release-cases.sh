@@ -132,12 +132,31 @@ named="A test job given the identity"
 fresh
 edit .github/workflows/ci.yml '
   { print }
-  $0 == "  fast:" { print "    permissions:"; print "      id-token: write" }
+  $0 == "  build:" { print "    permissions:"; print "      id-token: write" }
+'
+check
+expect "$named" "check-release.sh exits $status" [ "$status" -ne 0 ]
+expect "$named" "it names not build: $out" \
+  says "$out" "release: build: is granted id-token: write, which only publish is"
+
+named="A check run in CI"
+fresh
+edit .github/workflows/ci.yml '
+  $0 == "  publish:" {
+    print "  fast:"
+    print "    needs: landing"
+    print "    if: needs.landing.outputs.result == '"''"'"
+    print "    runs-on: ubuntu-latest"
+    print "    steps:"
+    print "      - run: devenv shell -- moon run '"':#check-fast'"'"
+    print ""
+  }
+  { print }
 '
 check
 expect "$named" "check-release.sh exits $status" [ "$status" -ne 0 ]
 expect "$named" "it names not fast: $out" \
-  says "$out" "release: fast: is granted id-token: write, which only publish is"
+  says "$out" "release: fast: runs a check, which the gate runs"
 
 named="A landing job that reads Sluice-Tested"
 fresh
@@ -156,13 +175,13 @@ named="A test job run for a landing too"
 fresh
 edit .github/workflows/ci.yml '
   /^  [a-z][a-z0-9_-]*:$/ { job = $0 }
-  job == "  fast:" && /^    if: / { $0 = $0 " || always()" }
+  job == "  build:" && /^    if: / { $0 = $0 " || always()" }
   { print }
 '
 check
 expect "$named" "check-release.sh exits $status" [ "$status" -ne 0 ]
-expect "$named" "it names not fast and its ||: $out" \
-  says "$out" "release: fast: runs on a condition with ||, which can test a landing again"
+expect "$named" "it names not build and its ||: $out" \
+  says "$out" "release: build: runs on a condition with ||, which can test a landing again"
 
 named="A publish of a landing through the queue alone"
 fresh
@@ -177,13 +196,49 @@ expect "$named" "check-release.sh exits $status" [ "$status" -ne 0 ]
 expect "$named" "it names not publish: $out" \
   says "$out" "release: publish: runs on other than each push to main whose Sluice-Result the landing job gives"
 
-named="Two TIMBER tags that differ"
+named="A publish by steps of its own"
 fresh
-edit .github/workflows/ci.yml '{ sub(/TIMBER: github:boomdrivedev\/timber\/v[0-9.]*$/, "TIMBER: github:boomdrivedev/timber/v0.1.0"); print }'
+edit .github/workflows/ci.yml '
+  /^  [a-z][a-z0-9_-]*:$/ { job = $0 }
+  job == "  publish:" && $0 == "    steps:" { print; print "      - run: timber follow"; next }
+  { print }
+'
 check
 expect "$named" "check-release.sh exits $status" [ "$status" -ne 0 ]
-expect "$named" "it names not both tags: $out" \
-  says "$out" "and ci.yml's publish job at github:boomdrivedev/timber/v0.1.0"
+expect "$named" "it names not the publish's steps: $out" \
+  says "$out" "release: publish: runs 2 steps, where its one step is timber's action"
+
+named="A push of another checkout"
+fresh
+edit .github/workflows/sluice.yml '{ sub(/checkout: \$\{\{ steps\.sluice\.outputs\.checkout \}\}/, "checkout: ."); print }'
+check
+expect "$named" "check-release.sh exits $status" [ "$status" -ne 0 ]
+expect "$named" "it names not the push's checkout: $out" \
+  says "$out" "release: sluice.yml: the run job's push is given no checkout of sluice's action"
+
+named="A bolt's gate without the fast tier"
+fresh
+edit .config/sluice.toml '
+  /^\[/ { table = $0 }
+  table == "[branches.\"bolt/*\"]" && /^required = / { $0 = "required = [\"#check-static\"]" }
+  { print }
+'
+check
+expect "$named" "check-release.sh exits $status" [ "$status" -ne 0 ]
+expect "$named" "it names not bolt/* and #check-fast: $out" \
+  says "$out" "release: bolt/*: requires no #check-fast"
+
+named="A slow tier in main's gate"
+fresh
+edit .config/sluice.toml '
+  /^\[/ { table = $0 }
+  table == "[branches.main]" && /^required = \[/ { sub(/^required = \[/, "required = [\"#check-e2e\", ") }
+  { print }
+'
+check
+expect "$named" "check-release.sh exits $status" [ "$status" -ne 0 ]
+expect "$named" "it names not main and #check-e2e: $out" \
+  says "$out" "release: main: requires #check-e2e, a slow tier, which no gate runs"
 
 if [ "$failed" -ne 0 ]; then
   exit 1
