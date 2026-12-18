@@ -89,13 +89,12 @@ its revision line.
 
 ### Requirement: Main's gate requires the archives, built on the pool
 
-`main` SHALL require `#check-static` on `macos-arm64`, and each
-archive's `cli:dist-<system>` on its own system, `linux-x64` or
+`main` SHALL require `#check-static` and `#check-fast` on `macos-arm64`,
+and each archive's `cli:dist-<system>` on its own system, `linux-x64` or
 `linux-arm64`, which only the pool has runners for and deneb's signer,
 claiming `macos-arm64` alone, does not claim. It SHALL require no dist
 task whose archive the release does not publish. A bolt's gate SHALL
-require none of them
-(`a-bolts-gate-runs-the-unit-and-seam-tiers-and-mains-gate-adds-the-binary-tier@fe209f764601`).
+require none of them.
 
 #### Scenario: The policy
 
@@ -117,19 +116,25 @@ require none of them
 
 ### Requirement: The pool's run job pushes each archive's cache entry
 
-The run job of sluice's pool SHALL run `timber push --left` as the
-repository's own step, after the checks, in the checkout that they ran
-in. Each archive's cache entry is then in timber's store before the
-landing, for the publish to take
-(`a-publish-with-verdicts-asks-the-build-seam-for-nothing@46d5e8f58815`).
-The step SHALL run timber at the release that `.github/workflows/ci.yml`'s
-`publish` job runs.
+The run job of sluice's pool SHALL push the cache entries of each build
+that its checks left, by the repository's own step after the checks,
+`boomdrivedev/timber-action/push`, given the checkout that sluice's
+action names. Each archive's cache entry is then in timber's store
+before the landing, for the publish to take
+(`a-publish-with-verdicts-asks-the-build-seam-for-nothing@46d5e8f58815`,
+`timbers-action-pushes-a-checks-jobs-cache-entries@537375c8d33a`).
 
 #### Scenario: The run job's own steps
 
 - **WHEN** `root:release` reads `.github/workflows/sluice.yml`
-- **THEN** its run job's own steps run `timber push --left` in
-  `$SLUICE_CHECKOUT`, at the timber release that the `publish` job names
+- **THEN** its run job's own steps run `boomdrivedev/timber-action/push`
+  with `checkout: ${{ steps.sluice.outputs.checkout }}`
+
+#### Scenario: A push of another checkout
+
+- **WHEN** the push step is given `checkout: .`
+- **THEN** `root:release` fails, saying that the push is given no
+  checkout of sluice's action
 
 ### Requirement: A version is accepted on the pool's verdicts of the archives
 
@@ -163,25 +168,32 @@ alone.
 ### Requirement: Main's publish job publishes and follows each landing
 
 On each push to `main` that a sluice landing made, `ci.yml`'s job
-`publish` SHALL run `timber publish` on the pushed commit, then `timber
-follow` with the version it named. It SHALL be the only job granted
-`id-token: write`, and SHALL run no step of the build or its tests. The
-`publish` jobs SHALL run one at a time, none in progress cancelled
+`publish` SHALL run one step, `boomdrivedev/timber-action`, which
+publishes the pushed commit and then follows each version that it
+names. It SHALL be the only job granted `id-token: write`, and SHALL run
+no step of the build or its tests. The `publish` jobs SHALL run one at a
+time, none in progress cancelled
 (`mains-ci-job-runs-timber-follow-after-its-publish@5271b38ab406`).
 
 #### Scenario: The workflow
 
 - **WHEN** `root:release` reads `.github/workflows/ci.yml`
 - **THEN** `publish` runs only on a push where the `landing` job's
-  `result` is not empty, runs `timber publish` and then `timber
-  follow`, and is the one job with `id-token: write`
+  `result` is not empty, its one step is `boomdrivedev/timber-action`,
+  and it is the one job with `id-token: write`
 - **AND** its group allows one at a time, with `cancel-in-progress:
   false`
 
 #### Scenario: A test job given the identity
 
-- **WHEN** the `fast` job is granted `id-token: write`
-- **THEN** `root:release` fails, naming `fast`
+- **WHEN** the `build` job is granted `id-token: write`
+- **THEN** `root:release` fails, naming `build`
+
+#### Scenario: A publish by steps of its own
+
+- **WHEN** the `publish` job runs `timber follow` in a step of its own
+  before timber's action
+- **THEN** `root:release` fails, naming the publish's two steps
 
 #### Scenario: A publish of a landing through the queue alone
 
@@ -189,14 +201,14 @@ follow` with the version it named. It SHALL be the only job granted
   `Sluice-Tested` trailer
 - **THEN** `root:release` fails, naming `publish`
 
-### Requirement: CI tests no landing again and tests whole a push no landing made
+### Requirement: CI runs no check, and builds a push no landing made
 
 CI SHALL tell a push to main that a landing made by the `Sluice-Result`
-trailer of its head commit, which every landing writes, through the
-queue or beside it, and SHALL NOT read `Sluice-Tested` to tell one. A
-push whose head has a `Sluice-Result` SHALL run no build and no test
-job, and goes on to its publish. A push whose head has none SHALL be
-built and tested whole, and is not published
+trailer of its head commit, through the queue or beside it, and SHALL
+NOT read `Sluice-Tested` to tell one. A push whose head has a
+`Sluice-Result` SHALL run no build, and goes on to its publish. A push
+whose head has none SHALL have its flake built, and is not published.
+No job of CI SHALL run a check, which the gate runs
 (`sluices-ci-tells-a-landing-by-its-sluice-result@0a2b699855b8`).
 
 #### Scenario: A landing through the queue
@@ -205,8 +217,8 @@ built and tested whole, and is not published
   `.github/workflows/ci.yml` on a head with `Sluice-Tested` and
   `Sluice-Result: passed (6 run, 1 replayed)`
 - **THEN** the step's `result` is `passed (6 run, 1 replayed)`
-- **AND** `build`, `fast`, `linux` and `conventional` each run only
-  where `result` is empty, on a condition with no `||`
+- **AND** `build` runs only where `result` is empty, on a condition
+  with no `||`
 
 #### Scenario: A landing beside the queue
 
@@ -220,8 +232,8 @@ built and tested whole, and is not published
 
 - **WHEN** `root:release` runs the step on a head with no `Sluice-Result`
   and a `Co-Authored-By` trailer
-- **THEN** the step's `result` is empty, so each of `build`, `fast`,
-  `linux` and `conventional` runs, and `publish` does not
+- **THEN** the step's `result` is empty, so `build` runs, and `publish`
+  does not
 
 #### Scenario: A landing job that reads Sluice-Tested
 
@@ -231,8 +243,15 @@ built and tested whole, and is not published
 
 #### Scenario: A test job run for a landing too
 
-- **WHEN** the `fast` job's condition adds `|| always()`
-- **THEN** `root:release` fails, naming `fast` and its `||`
+- **WHEN** the `build` job's condition adds `|| always()`
+- **THEN** `root:release` fails, naming `build` and its `||`
+
+#### Scenario: A check run in CI
+
+- **WHEN** `ci.yml` has a job `fast` that runs `devenv shell -- moon run
+  ':#check-fast'`
+- **THEN** `root:release` fails, naming `fast` as a job that runs a
+  check
 
 ### Requirement: The GitHub release follows beta
 
@@ -311,3 +330,28 @@ bindgen SHALL take the runner's libclang.
 - **WHEN** `cli:dist-aarch64-linux` runs on an `ubuntu-24.04-arm` runner
   that proto alone set up
 - **THEN** bindgen loads the runner's libclang, and the archive builds
+
+### Requirement: Every gate requires the fast tier and no slow tier
+
+Every branch's gate SHALL require `#check-static` and `#check-fast`, and
+no gate SHALL require `#check-tools` or `#check-e2e`, which agents and
+people run by hand with `sluice exec`
+(`each-gate-requires-the-layers-that-the-changes-risk-tier-asks-for@635eacb32908`).
+`root:release` SHALL fail naming each branch whose gate lacks either
+tier or requires a slow one.
+
+#### Scenario: The policy as it lands
+
+- **WHEN** `root:release` reads `.config/sluice.toml`
+- **THEN** `bolt/*` and `main` each require `#check-static` and
+  `#check-fast`, and neither requires `#check-tools` or `#check-e2e`
+
+#### Scenario: A bolt's gate without the fast tier
+
+- **WHEN** `bolt/*` requires `#check-static` alone
+- **THEN** `root:release` fails, naming `bolt/*` and `#check-fast`
+
+#### Scenario: A slow tier in main's gate
+
+- **WHEN** `main` requires `#check-e2e`
+- **THEN** `root:release` fails, naming `main` and `#check-e2e`

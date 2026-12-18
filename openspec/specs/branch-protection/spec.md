@@ -144,14 +144,14 @@ recorded for it (124).
 - **THEN** the update succeeds with exactly one warning from sluice naming the policy and `remote`, and `bolt/x`'s log has no `protected` line
 
 ### Requirement: The hook runs the sluice that installed it
-The hook SHALL run the sluice that installed it, by the path it was
-installed with, never a `sluice` found where the command that ran git
-looks for one, since what the hook refuses may not turn on who ran git.
-Every command of sluice that changes something in a repository SHALL
-re-install the hook there for itself where sluice's hook stands for
-another sluice; a read SHALL leave the hook as it stands. A repository
-with no sluice hook gets one only from `sluice protect`, `submit`,
-`wait`, `step` and `run` (1, 124; `the-hook-runs-the-sluice-that-installed-it`,
+
+The hook SHALL run the sluice that installed it, by the path that it was
+installed with, never a `sluice` on the `PATH` of the command that ran
+git: what the hook refuses SHALL NOT turn on who ran git. Each change of
+sluice's in a repository SHALL put the hook back there where it stands
+for another sluice, and a read SHALL leave it as it stands. Only
+`sluice protect`, `submit`, `wait`, `step` and `run` SHALL install a
+hook where none stands (1, 124;
 `a-read-of-sluice-changes-nothing`).
 
 #### Scenario: A sluice on the caller's PATH is not the one that judges
