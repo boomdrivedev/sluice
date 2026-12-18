@@ -50,6 +50,17 @@ paths = [
 prefix = "v"
 projections = { "sluice-x86_64-linux.tar.gz" = "file", "sluice-aarch64-linux.tar.gz" = "file" }
 
+# sluice's bump: a feature bumps the minor version, timber's given, and
+# while sluice's major version is 0, a breaking change does too, where
+# timber's given rule would make sluice 1.0.0, which no one has decided
+# (`a-breaking-change-bumps-the-minor-version-while-the-major-is-0`,
+# `a-version-is-timbers-name-for-a-landing-and-beta-and-stable-share-it`).
+# timber bumps from the highest release tag a landing reaches, never from
+# a prerelease, and names timber's given first version, 0.1.0, where it
+# reaches none.
+[version]
+breaking_always_bump_major = false
+
 # The moon task that makes each archive, which main's gate requires on the
 # archive's own system on sluice's pool (.config/sluice.toml), so that each
 # landing's verdicts name its build, and a publish takes the cache entry
