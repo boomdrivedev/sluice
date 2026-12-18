@@ -48,12 +48,13 @@ systems = ["macos-arm64"]
 github = { workflow = ".github/workflows/sluice.yml", ref = "refs/heads/main" }
 
 # The pool that builds the Linux archives, each on a runner of its system.
-# Its checks job pushes each build's cache entry to timber's store
+# Its run job pushes each build's cache entry to timber's store
 # (.github/workflows/sluice.yml). sluice's release is stuck, since no
 # release records a pool's run on the host that leads the branch, so the
 # pool names `action`, the commit of sluice's action that installs the
-# fix build sluice-a70d071, by its full hash, sluice-action's v1.0.0, and
-# `sluice init actions` writes both workflows at it
+# fix build sluice-a70d071, by its full hash, sluice-action's v1.0.0;
+# `sluice init actions` writes sluice-pr.yml at it, and sluice.yml, main's
+# written by hand, names it in its run job
 # (`a-tools-workflows-run-its-release-or-a-stuck-releases-fix-build@dead0e25f435`).
 # It sits in the pool's github table, which every sluice passes to its
 # pool unread, so a sluice that knows no `action` still reads the policy.

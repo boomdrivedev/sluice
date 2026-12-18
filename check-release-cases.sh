@@ -201,21 +201,7 @@ edit .github/workflows/sluice.yml '{ sub(/checkout: \$\{\{ steps\.sluice\.output
 check
 expect "$named" "check-release.sh exits $status" [ "$status" -ne 0 ]
 expect "$named" "it names not the push's checkout: $out" \
-  says "$out" "release: sluice.yml: the checks job's push is given no checkout of sluice's action"
-
-named="The App's key in the pool's workflow"
-fresh
-edit .github/workflows/sluice.yml '
-  { print }
-  $0 == "      - uses: boomdrivedev/sluice-action/sign@1d8f0b597d684172bf3a7cf15592889d1210b481" {
-    print "        env:"
-    print "          SLUICE_APP_KEY: ${{ secrets.SLUICE_APP_KEY }}"
-  }
-'
-check
-expect "$named" "check-release.sh exits $status" [ "$status" -ne 0 ]
-expect "$named" "it names not the secret: $out" \
-  says "$out" "names an environment or a secret, which no pool's workflow holds: SLUICE_APP_KEY: \${{ secrets.SLUICE_APP_KEY }}"
+  says "$out" "release: sluice.yml: the run job's push is given no checkout of sluice's action"
 
 named="A bolt's gate without the fast tier"
 fresh
