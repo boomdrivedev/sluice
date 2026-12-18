@@ -126,22 +126,23 @@ does not publish. A bolt's gate SHALL require none of them.
 ### Requirement: Main's gate builds the flake's package on its hosts
 
 `main` SHALL require `nix:build`, which builds the flake's package for
-the host's system and runs its `sluice`, and `[place]` SHALL run it on
-the branch's hosts alone: no pool's setup installs Nix
+the host's system and runs its `sluice`, on its hosts alone, on a
+system the pool has no runner for: no pool's setup installs Nix
 (`nix-is-installed-on-a-github-hosted-runner-only-to-build-nix-packages@0d6f717edaec`).
 `root:release` SHALL fail where main requires no `nix:build`, or where
-`[place]` lets another place run it.
+the pool has a runner for its system.
 
 #### Scenario: The policy as it lands
 
 - **WHEN** `root:release` reads `.config/sluice.toml`
-- **THEN** `main` requires `nix:build`, and `[place]` names `hosts` alone
-  for it
+- **THEN** `main` requires `nix:build` on `macos-arm64`, which
+  `[pools.forge]` has no runner for
 
 #### Scenario: The flake's package on the pool
 
-- **WHEN** `[place]` names `forge` for `nix:build`
-- **THEN** `root:release` fails, naming `nix:build` and `forge`
+- **WHEN** `[pools.forge]` gives `macos-arm64` a runner
+- **THEN** `root:release` fails, naming the pool, `macos-arm64` and
+  `nix:build`
 
 ### Requirement: The pool's run job pushes each archive's cache entry
 

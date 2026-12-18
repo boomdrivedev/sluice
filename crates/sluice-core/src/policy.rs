@@ -2368,11 +2368,10 @@ hold = "5m"
         required.extend(archives.iter().map(|(task, _)| *task));
         required.push("nix:build");
         assert_eq!(main.require, required);
+        // On deneb alone: the pool has no runner of main's system, and no
+        // [place], which deneb's sluice 0.133.0 refuses, names it.
         assert_eq!(main.systems_of("nix:build"), ["macos-arm64"]);
-        assert_eq!(
-            p.place,
-            BTreeMap::from([("nix:build".to_string(), vec![CheckPlace::Hosts])])
-        );
+        assert!(p.place.is_empty(), "{:?}", p.place);
         assert_eq!(main.systems, ["macos-arm64"]);
         assert_eq!(main.systems_of("#check-static"), ["macos-arm64"]);
         assert_eq!(main.systems_of("#check-fast"), ["macos-arm64"]);

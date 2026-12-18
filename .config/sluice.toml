@@ -126,10 +126,13 @@ reviews = 0
 "cli:dist-aarch64-linux" = ["linux-arm64"]
 "site:archive" = ["linux-x64"]
 
-# The flake's package builds on main's hosts alone, deneb, whose host
-# gives every run the nix daemon's socket and Nix's cache: the pool's
-# setup, proto, installs no Nix, and sluice's action installs no other
-# setup (`nix-is-installed-on-a-github-hosted-runner-only-to-build-nix-packages@0d6f717edaec`,
-# `a-policy-lists-where-a-check-may-run@45e88444965b`).
-[place]
-"nix:build" = ["hosts"]
+# The flake's package, nix:build, builds on main's system, macos-arm64,
+# which the pool has no runner for (its Mac is pool-macos-arm64), so it
+# builds on main's hosts alone, deneb, whose host gives every run the nix
+# daemon's socket and Nix's cache: the pool's setup, proto, installs no
+# Nix, and sluice's action installs no other setup
+# (`nix-is-installed-on-a-github-hosted-runner-only-to-build-nix-packages@0d6f717edaec`).
+# The policy names no [place] for it: the sluice that runs deneb's host,
+# 0.133.0, refuses a policy with a [place] table, and that host lands
+# this policy and then the release that reads one
+# (`a-policy-lists-where-a-check-may-run@45e88444965b`).

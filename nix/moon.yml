@@ -43,8 +43,8 @@ tasks:
     tags: [check-fast]
     options: {runFromWorkspaceRoot: true}
   # The package built for the host's system, and its sluice run once: in
-  # main's gate by name, on its hosts alone, since no pool's setup installs
-  # Nix (.config/sluice.toml), as timber's nix:build is. The nix daemon
+  # main's gate by name, on its hosts alone, on a system the pool has no
+  # runner for, since no pool's setup installs Nix (.config/sluice.toml). The nix daemon
   # builds it and fetches what the build needs, so the run reaches the
   # daemon's socket and writes Nix's own cache, which the host gives every
   # run as one of its caches. Its inputs are the flake's source, the paths

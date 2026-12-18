@@ -24,7 +24,8 @@
 #   dist task of cli whose archive the release does not publish; no
 #   bolt's gate requires them
 #   (`each-gate-requires-the-layers-that-the-changes-risk-tier-asks-for@635eacb32908`);
-#   main's gate requires nix:build, on its hosts alone;
+#   main's gate requires nix:build, on its hosts alone, on a system the
+#   pool has no runner for;
 # - the pool's workflows name no environment and no secret, the App's key
 #   among them;
 # - the pool's checks job pushes each build's cache entry as the
@@ -233,11 +234,16 @@ printf '%s\n' "$archives" | while read -r component output task system; do
     done
 done >"$scratch/gates"
 said "$scratch/gates"
-# The flake's package, on main's hosts alone: no pool's setup installs Nix.
+# The flake's package, on main's hosts alone: no pool's setup installs
+# Nix, so main runs nix:build on its own systems, none of which the pool
+# has a runner for.
 [ "$(of "$sluice" '.branches.main.required // [] | index("nix:build") != null')" = true ] ||
   fail "main: requires no nix:build, the flake's package"
-[ "$(of "$sluice" '.place["nix:build"] // [] | join(" ")')" = hosts ] ||
-  fail "place: runs nix:build on $(of "$sluice" '.place["nix:build"] // ["every place"] | join(", ")'), where it runs on the hosts alone"
+on=$(of "$sluice" '.branches.main.systems_for["nix:build"] // .branches.main.systems // [] | join(" ")')
+for system in $on; do
+  [ -z "$(of "$sluice" '.pools.forge.runners[$v] // ""' "$system")" ] ||
+    fail "pools.forge: has a runner for $system, which main runs nix:build on, where it runs on the hosts alone"
+done
 
 # The signers and the acceptance.
 forge_workflow=$(of "$sluice" '.signers.forge.github.workflow // ""')
