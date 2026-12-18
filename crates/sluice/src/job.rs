@@ -809,8 +809,15 @@ pub fn record_ended(
     checks: &crate::profiles::checks::Checks,
     branch: &str,
 ) -> Result<Vec<String>> {
-    let snap = s.seams().state.read(branch)?;
-    let doc = sluice_core::line::Line::load(branch, snap)?.doc;
+    // A branch whose records cannot be read is the round's to say, which
+    // reads them next (`a-branch-that-cannot-be-read-is-refused-alone`).
+    let Ok(snap) = s.seams().state.read(branch) else {
+        return Ok(Vec::new());
+    };
+    let Ok(line) = sluice_core::line::Line::load(branch, snap) else {
+        return Ok(Vec::new());
+    };
+    let doc = line.doc;
     let claims: Vec<String> = doc
         .candidates
         .iter()
@@ -823,10 +830,12 @@ pub fn record_ended(
     let Some(base) = doc.base.clone().filter(|_| !claims.is_empty()) else {
         return Ok(Vec::new());
     };
-    let Some(policy) = s.policy_at(&base)? else {
+    let Ok(Some(policy)) = s.policy_at(&base) else {
         return Ok(Vec::new());
     };
-    let remote = policy.remote_of(branch)?;
+    let Ok(remote) = policy.remote_of(branch) else {
+        return Ok(Vec::new());
+    };
     let mut said = Vec::new();
     for claim in claims {
         let Some(pool) = pool_of_claim(&claim)
