@@ -20,7 +20,11 @@
 //! repository's one fetcher ([`PushedRefs::ask`];
 //! `sluice-host-alone-fetches-and-only-when-an-act-asks@6356e2d574f7`). A
 //! write leased on a ref the remote moved since fetches that ref again, as
-//! a part of the write.
+//! a part of the write; a branch's state is fetched so with every signer's
+//! runs, in one fetch. A signer adds a run's record before the run's end
+//! is written in the state, so the runs read beside a state are never
+//! older than an end it holds, and a round never reads a pass whose
+//! record is on the remote as unsigned.
 //!
 //! What a host keeps of its own, its runs' tasks and the logs it read, is in
 //! `<common>/sluice-remote/<remote>/`, a `local files` of its own. A replay
@@ -321,6 +325,18 @@ impl RemoteRefs {
             .map(|r| r.0))
     }
 
+    /// Fetch the branch state `name` and every signer's runs in one fetch,
+    /// as an ask fetches them: a signer adds a run's record before the
+    /// run's end is written in the state, so the runs fetched with it are
+    /// as new as every end it holds. Where the remote holds no `name`,
+    /// nothing is fetched.
+    fn fetch_state(&self, name: &str) -> Result<()> {
+        let state = format!("+{name}:{}", self.fetched(name));
+        let runs = format!("+refs/sluice/runs/*:{}", self.fetched("refs/sluice/runs/*"));
+        self.pushed.fetch_specs(name, &[&state, &runs], false)?;
+        Ok(())
+    }
+
     /// Every file of a commit's tree, by path, with its blob, read with
     /// no process.
     fn tree(&self, commit: &str) -> Result<BTreeMap<String, (String, Vec<u8>)>> {
@@ -527,7 +543,8 @@ impl RemoteRefs {
 
     /// `branch`'s state as the last ask fetched it, or as this host last
     /// wrote it, kept for a write: nothing is fetched. A write leased on
-    /// it that the remote refuses fetches it again.
+    /// it that the remote refuses fetches it again, with every signer's
+    /// runs.
     fn read_remote(&self, branch: &str) -> Result<Read> {
         self.read_fetched(branch)
     }
@@ -540,9 +557,10 @@ impl RemoteRefs {
         self.state_at(branch, &name, at)
     }
 
-    /// The statements under a signer's ref as the last ask fetched it, or
-    /// as this host last added to it, verified, as result lines; one that
-    /// does not verify is left out and logged.
+    /// The statements under a signer's ref as the last ask or refused
+    /// write of a branch's state fetched it, or as this host last added to
+    /// it, verified, as result lines; one that does not verify is left out
+    /// and logged.
     fn signed(&self, signer: &str, key: &SignerKey) -> Result<Vec<ResultLine>> {
         let name = format!("refs/sluice/runs/{signer}");
         let Some(commit) = self.pushed.read_ref(&self.fetched(&name))?.map(|r| r.0) else {
@@ -1264,10 +1282,11 @@ impl State for RemoteRefs {
         let name = state_ref(branch)?;
         if !self.push_leased(&commit, &name, read.commit.as_deref())? {
             self.read.locked().remove(branch);
-            // The write's own fetch, so the next read reads what the
-            // remote holds; one that fails leaves the next write to fetch
-            // again.
-            if let Err(e) = self.fetch(&name) {
+            // The write's own fetch, of the state with every signer's
+            // runs, so the next read reads what the remote holds and
+            // judges a run's end on its signer's runs as new as it; one
+            // that fails leaves the next write to fetch again.
+            if let Err(e) = self.fetch_state(&name) {
                 tracing::warn!(
                     sluice.branch = branch,
                     "reading {name} again from {} after its write was refused failed: {e:#}",

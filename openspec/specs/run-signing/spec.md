@@ -182,6 +182,17 @@ be run again for it.
 - **WHEN** a host writes a passing verdict for a combination into `main`'s state with no signed results behind it
 - **THEN** the lead reads the combination's checks as missing, does not land it, and blames its newest submission once, running nothing again (`a_verdict_the_state_alone_holds_lands_nothing` in `crates/sluice-conformance/tests/peers.rs`)
 
+### Requirement: A run's end is judged on its signer's runs as new as the end
+A round that reads a run's end SHALL read the runs of the signer that
+signs it as one fetch of the remote gave them at the moment it fetched
+the state holding that end, or later, never older (remote-records). An
+unsigned pass SHALL be recorded only where the signer's runs, read so,
+hold no signed result of the run.
+
+#### Scenario: A pool's pass read after a refused write
+- **WHEN** a pool's sign job adds its signed record of a pass and then writes the run's end, and the lead's leased write of `main`'s state is refused before its next round
+- **THEN** that round reads the end with the pool signer's record and lands the combination, and logs no `unsigned` line (`a_round_judges_a_pool_runs_end_on_its_signers_runs_as_new_as_the_end` in `crates/sluice/src/profiles/records.rs`)
+
 ### Requirement: A shared branch's run is taken only by a host whose signature its gate would count
 On a branch whose records are on its remote, a run SHALL be taken only by
 a host signing as a signer its policy names, with a key the policy
