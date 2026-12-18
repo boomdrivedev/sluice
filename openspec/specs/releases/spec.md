@@ -157,9 +157,8 @@ before the landing, for the publish to take
 #### Scenario: The run job's own steps
 
 - **WHEN** `root:release` reads `.github/workflows/sluice.yml`
-- **THEN** its `checks` job's own steps run
-  `boomdrivedev/timber-action/push` with `checkout: ${{
-  steps.sluice.outputs.checkout }}`
+- **THEN** its run job's own steps run `boomdrivedev/timber-action/push`
+  with `checkout: ${{ steps.sluice.outputs.checkout }}`
 
 #### Scenario: A push of another checkout
 
@@ -236,11 +235,11 @@ SHALL go one at a time, none cancelled
 ### Requirement: The workflows are the pool's and timber's alone
 
 `.github/workflows` SHALL hold `sluice.yml` and `sluice-pr.yml`, which
-`sluice init actions` writes, and `timber.yml`, and no other file; the
-pool's two name no environment and no secret. No workflow runs a check,
-builds a package or deploys a site by steps of its own. `root:release`
-SHALL fail naming each other file, each of the three that is missing,
-and each environment or secret of the pool's
+`sluice init actions` writes, and `timber.yml`, and no other file. No
+workflow runs a check, builds a package or deploys a site by steps of
+its own: the gate runs the checks and builds, and timber publishes and
+applies. `root:release` SHALL fail naming each other file, and each of
+the three that is missing
 (`a-workflow-runs-the-repositorys-tasks-with-the-tools-the-tree-pins@4b443d003ef9`).
 
 #### Scenario: The tree as it lands
@@ -259,13 +258,6 @@ and each environment or secret of the pool's
 
 - **WHEN** `.github/workflows/sluice-pr.yml` is removed
 - **THEN** `root:release` fails, naming `sluice-pr.yml`
-
-#### Scenario: The App's key in the pool's workflow
-
-- **WHEN** the sign job of `sluice.yml` is given `SLUICE_APP_KEY` from
-  the repository's secrets
-- **THEN** `root:release` fails, naming `sluice.yml`, the line and the
-  secret
 
 ### Requirement: The GitHub release follows beta
 
