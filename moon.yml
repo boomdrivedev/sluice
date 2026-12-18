@@ -2,43 +2,66 @@ $schema: 'https://moonrepo.dev/schemas/project.json'
 
 # The workspace as a whole: a candidate is held to what the commit hooks
 # hold a commit to.
+
+# The tree's files, which root:format and root:commits read. They take in
+# no file git ignores (`a-tasks-key-names-only-files-the-commit-holds`): a
+# key that names a file the tree does not hold is one no signer bears out.
+# moon 2.6.1 has no setting for it: a root project's globs walk the disk
+# whatever hasher.walkStrategy says, and it hashes ignored files
+# (task_hasher.rs, aggregate_inputs; app_context.rs, hash_files). So the
+# group leaves out each line of .gitignore, in its order, a line added
+# there added here, and ruff's cache, which ignores itself; the walk drops
+# .DS_Store itself. The rules page, Markdown, is read by no formatter
+# whether the tree holds it or not. A host's own excludes name files no
+# place sluice makes for a run is given.
+fileGroups:
+  tree:
+    - '/**/*'
+    - '!/target/**'
+    - '!/**/.devenv/**'
+    - '!/**/.devenv.flake.nix'
+    - '!/**/devenv.local.nix'
+    - '!/**/.pre-commit-config.yaml'
+    - '!/**/.moon/cache/**'
+    - '!/result'
+    - '!/result/**'
+    - '!/site/node_modules/**'
+    - '!/site/dist/**'
+    - '!/site/.astro/**'
+    - '!/site/src/generated/**'
+    - '!/site/public/screenshots/**'
+    - '!/.mcp.json'
+    - '!/.claude/settings.json'
+    - '!/.ruff_cache/**'
+
 tasks:
   # Every formatter treefmt.nix configures, writing nothing it would change
   # and keeping no cache outside the tree. It reads every tracked file: one
   # that no formatter claims and no exclude names fails it
-  # (`each-tracked-file-has-a-formatter`). Its inputs take in no file git
-  # ignores (`a-tasks-key-names-only-files-the-commit-holds`): a key that
-  # names a file the tree does not hold is one no signer bears out. moon
-  # 2.6.1 has no setting for it: a root project's globs walk the disk
-  # whatever hasher.walkStrategy says, and it hashes ignored files
-  # (task_hasher.rs, aggregate_inputs; app_context.rs, hash_files). So the
-  # inputs leave out each line of .gitignore, in its order, a line added
-  # there added here, and ruff's cache, which ignores itself; the walk drops
-  # .DS_Store itself. The rules page, Markdown, is read by no formatter
-  # whether the tree holds it or not. A host's own excludes name files no
-  # place sluice makes for a run is given.
+  # (`each-tracked-file-has-a-formatter`). Its inputs are the tree's files.
   format:
     command: 'treefmt --ci'
-    inputs:
-      - '/**/*'
-      - '!/target/**'
-      - '!/**/.devenv/**'
-      - '!/**/.devenv.flake.nix'
-      - '!/**/devenv.local.nix'
-      - '!/**/.pre-commit-config.yaml'
-      - '!/**/.moon/cache/**'
-      - '!/result'
-      - '!/result/**'
-      - '!/site/node_modules/**'
-      - '!/site/dist/**'
-      - '!/site/.astro/**'
-      - '!/site/src/generated/**'
-      - '!/site/public/screenshots/**'
-      - '!/.mcp.json'
-      - '!/.claude/settings.json'
-      - '!/.ruff_cache/**'
+    inputs: ['@group(tree)']
     tags: [check-fast, check-static]
     options: {runFromWorkspaceRoot: true}
+  # Each commit since the newest v* tag by version is a Conventional
+  # Commit, as .versionrc says one is, since timber's publish names each
+  # version from them under cliff.toml, and a session can skip the
+  # commit-msg hook. It runs the hook's checker, the shell's convco, with
+  # the hook's configuration, over the range in place of the hook's one
+  # message; with no v* tag, over the whole history. convco checks no
+  # merge commit, and takes a commit `git revert` wrote, whose subject
+  # opens `Revert "`, as the hook does (devenv.nix). Its inputs are the
+  # tree's files, so every candidate runs it, and its cache is off, since
+  # what it reads is the history
+  # (`a-workflow-runs-the-repositorys-tasks-with-the-tools-the-tree-pins@4b443d003ef9`).
+  commits:
+    script: |
+      last="$(git tag --list 'v*' --sort=-v:refname | head -n 1)"
+      convco check --config .versionrc --ignore-reverts ${last:+"$last..HEAD"}
+    inputs: ['@group(tree)']
+    tags: [check-fast, check-static]
+    options: {cache: false, runFromWorkspaceRoot: true}
   lint:
     command: 'cargo clippy --workspace --all-targets -- -D warnings'
     inputs: ['/crates/**/*', '/Cargo.toml', '/Cargo.lock', '/devenv.nix', '/devenv.lock', '/.prototools', '/rust-toolchain.toml']
