@@ -19,7 +19,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: boomdrivedev/sluice-action@ae218a1a1987d3c624a27e5053c9cc7a3e5c6050
+      - uses: boomdrivedev/sluice-action@1d8f0b597d684172bf3a7cf15592889d1210b481
         id: sluice
         with:
           system: ${{ matrix.system }}

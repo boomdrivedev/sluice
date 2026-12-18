@@ -25,7 +25,9 @@
 #   bolt's gate requires them
 #   (`each-gate-requires-the-layers-that-the-changes-risk-tier-asks-for@635eacb32908`);
 #   main's gate requires nix:build, on its hosts alone;
-# - the pool's run job pushes each build's cache entry as the
+# - the pool's workflows name no environment and no secret, the App's key
+#   among them;
+# - the pool's checks job pushes each build's cache entry as the
 #   repository's own step, timber's action's push given the checkout that
 #   sluice's action names
 #   (`timbers-action-pushes-a-checks-jobs-cache-entries@537375c8d33a`);
@@ -306,19 +308,31 @@ jobs() {
   ' "$1"
 }
 
-# The pool's run job: its own step pushes each build's cache entry, by
-# timber's action's push given the checkout that sluice's action names.
+# The pool's checks job, as `sluice init actions` names it: its own step
+# pushes each build's cache entry, by timber's action's push given the
+# checkout that sluice's action names.
 if [ -f "$pool" ]; then
-  own=$(job "$pool" run | awk '
+  own=$(job "$pool" checks | awk '
     /# sluice: your own steps/ { on = 1; next }
     /# sluice: end of your own steps/ { exit }
     on { print }
   ')
   printf '%s\n' "$own" | grep -Eq '^ *- uses: boomdrivedev/timber-action/push@[^ ]+$' ||
-    fail "sluice.yml: the run job's own steps run no boomdrivedev/timber-action/push"
+    fail "sluice.yml: the checks job's own steps run no boomdrivedev/timber-action/push"
   printf '%s\n' "$own" | grep -Fq 'checkout: ${{ steps.sluice.outputs.checkout }}' ||
-    fail "sluice.yml: the run job's push is given no checkout of sluice's action, steps.sluice.outputs.checkout"
+    fail "sluice.yml: the checks job's push is given no checkout of sluice's action, steps.sluice.outputs.checkout"
 fi
+
+# The pool's workflows hold no environment and no secret: the sign job
+# signs with its own identity and writes nothing, and the host that leads
+# the branch records the run (`the-leading-host-records-a-pools-signed-result`).
+for name in sluice.yml sluice-pr.yml; do
+  [ -f "$workflows/$name" ] || continue
+  grep -En '^ *environment:|secrets\.' "$workflows/$name" | while IFS=: read -r line text; do
+    echo "release: $name: line $line names an environment or a secret, which no pool's workflow holds: ${text#"${text%%[! ]*}"}"
+  done
+done >"$scratch/keys"
+said "$scratch/keys"
 
 # timber.yml: one job, run on each push of main, whose one step is
 # timber's action, which publishes the push's commit and follows each
