@@ -115,6 +115,15 @@
             nativeBuildInputs = pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [
               platform.bindgenHook
             ];
+            # The crates build the C libraries their features ask for, as
+            # Cargo.lock locks them: rusqlite's `bundled` SQLite, which its
+            # `session` feature needs compiled in, and aws-lc-sys's own
+            # AWS-LC, as a cargo build in the devenv shell does
+            # (`each-tools-package-builds-sqlite-and-aws-lc-from-their-crates-sources`).
+            # Since nixpkgs 26.11, cargoSetupHook points libsqlite3-sys,
+            # aws-lc-sys and others at nixpkgs' own libraries, which the
+            # build has none of, unless a package opts out.
+            dontCargoUseSystemLibs = true;
             cargoBuildFlags = [
               "-p"
               "sluice"
