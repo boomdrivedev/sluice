@@ -160,14 +160,32 @@ pub fn carry(had: &str, wants: &str) -> Result<Carry> {
     own_steps::carry(had, wants, &layout())
 }
 
+/// sluice's action as the templates name it, at its released major.
+const ACTION: &str = "boomdrivedev/sluice-action";
+const RELEASED: &str = "@v1";
+
 /// `sluice.yml` as this sluice writes it.
 pub fn sluice() -> String {
-    SLUICE_TEMPLATE.to_string()
+    sluice_at(None)
+}
+
+/// `sluice.yml` as this sluice writes it, sluice's action at `action`, the
+/// full hash of the commit the pool names while sluice's release is
+/// stuck, else at its released major
+/// (`a-tools-workflows-run-its-release-or-a-stuck-releases-fix-build`).
+pub fn sluice_at(action: Option<&str>) -> String {
+    at_action(SLUICE_TEMPLATE, action)
 }
 
 /// `sluice-pr.yml` as this sluice writes it, one `checks` job for each of
 /// the pool's `runners`, by the system it names.
 pub fn sluice_pr(runners: &BTreeMap<String, String>) -> String {
+    sluice_pr_at(runners, None)
+}
+
+/// [`sluice_pr`], sluice's action at `action` where the pool names one, as
+/// [`sluice_at`] writes it.
+pub fn sluice_pr_at(runners: &BTreeMap<String, String>, action: Option<&str>) -> String {
     let entries: Vec<String> = runners
         .iter()
         .map(|(system, runner)| format!("{{system: {system}, runner: {runner}}}"))
@@ -176,7 +194,33 @@ pub fn sluice_pr(runners: &BTreeMap<String, String>) -> String {
         "        include: [{}] # the pool's runners",
         entries.join(", ")
     );
-    SLUICE_PR_TEMPLATE.replace(RUNNERS_LINE, &line)
+    at_action(&SLUICE_PR_TEMPLATE.replace(RUNNERS_LINE, &line), action)
+}
+
+/// `template` with each of its steps of sluice's action, the run's and the
+/// sign's, at `action` where it is given.
+fn at_action(template: &str, action: Option<&str>) -> String {
+    match action {
+        None => template.to_string(),
+        Some(commit) => template
+            .replace(
+                &format!("{ACTION}{RELEASED}"),
+                &format!("{ACTION}@{commit}"),
+            )
+            .replace(
+                &format!("{ACTION}/sign{RELEASED}"),
+                &format!("{ACTION}/sign@{commit}"),
+            ),
+    }
+}
+
+/// Whether `commit` names a commit by its full hash, as a pool's `action`
+/// must: forty lowercase hexadecimal digits.
+pub fn is_full_hash(commit: &str) -> bool {
+    commit.len() == 40
+        && commit
+            .chars()
+            .all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c))
 }
 
 #[cfg(test)]
@@ -240,6 +284,32 @@ mod tests {
             ("linux-x64".to_string(), "ubuntu-24.04".to_string()),
             ("linux-arm64".to_string(), "ubuntu-24.04-arm".to_string()),
         ])
+    }
+
+    /// While sluice's release is stuck, the pool names the commit of
+    /// sluice's action that names the fix build, and each step of the
+    /// action in both workflows names it by its full hash, nothing else
+    /// written otherwise
+    /// (`a-tools-workflows-run-its-release-or-a-stuck-releases-fix-build`).
+    #[test]
+    fn a_stuck_release_names_the_action_at_its_commit() {
+        const AT: &str = "1d8f0b597d684172bf3a7cf15592889d1210b481";
+        let w = sluice_at(Some(AT));
+        for step in ["sluice-action", "sluice-action/sign"] {
+            let named = format!("boomdrivedev/{step}@{AT}");
+            assert_eq!(w.matches(&named).count(), 1, "{named}: {w}");
+        }
+        assert!(!w.contains("@v1"), "{w}");
+        assert_eq!(w.replace(AT, "v1"), sluice());
+        let pr = sluice_pr_at(&runners(), Some(AT));
+        assert!(
+            pr.contains(&format!("boomdrivedev/sluice-action@{AT}")),
+            "{pr}"
+        );
+        assert_eq!(pr.replace(AT, "v1"), sluice_pr(&runners()));
+        assert!(is_full_hash(AT));
+        assert!(!is_full_hash("1d8f0b5"));
+        assert!(!is_full_hash(&AT.to_uppercase()));
     }
 
     /// Each job of both workflows is one step of sluice's own action: the

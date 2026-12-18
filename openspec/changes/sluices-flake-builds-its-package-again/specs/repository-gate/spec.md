@@ -7,8 +7,8 @@ The flake's `nix/` SHALL be a moon project, `nix`, listed in
 be `nix:lint`, statix over `flake.nix` and `nix/`; `nix:typecheck`,
 every system's package, each module in a system of its platform and each
 git crate's hash; and `nix:test`, the cases under `nix/tests` and the
-activation's. `nix:build`, in no tier, SHALL build the host's package.
-Its format SHALL be `root:format`'s (rule core.21; record 0098).
+activation's. `nix:build`, main's on its hosts, SHALL build the host's
+package. Its format is `root:format`'s (core.21; record 0098).
 
 #### Scenario: Listing the flake's project
 

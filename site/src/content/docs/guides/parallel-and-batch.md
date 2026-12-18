@@ -149,7 +149,7 @@ with room under its own number still waits while the host is full,
 whichever repository fills it.
 
 A run's cost is the largest cost the policy's
-[`[costs]`](/sluice/reference/configuration/#costs-what-a-check-costs-a-host)
+[`[costs]`](/reference/configuration/#costs-what-a-check-costs-a-host)
 gives its checks. A check with no declared cost takes the even share:
 the allocation's cores divided by `[runs] max`, and no memory. So with
 `cores = 12` and `max = 3`, three runs of uncosted checks fill the
@@ -167,7 +167,7 @@ release build waiting for eight cores starts before an agent's one-core
 check that asks after it, once runs that end leave it room. No run under
 test is stopped to make room. `reserved` keeps that many even shares of
 cores for submissions, so agents' own runs can't take all of them
-([configuration](/sluice/reference/configuration/#runs)).
+([configuration](/reference/configuration/#runs)).
 
 sluice reads nothing of how busy the host is. What runs beside it, the
 agents' sessions among it, is yours to leave room for when you set
@@ -189,7 +189,7 @@ how many the branch tests at once.
 
 ## Systems multiply runs
 
-A branch that names [systems](/sluice/reference/configuration/#systems-what-a-test-runs-on)
+A branch that names [systems](/reference/configuration/#systems-what-a-test-runs-on)
 tests each combination once per system: a pass on Linux says nothing
 of macOS. Each combination is one run per system its required tests
 need, and each run holds only the tests that need that system.
@@ -214,7 +214,7 @@ in `systems_for`, and leave the rest to one.
 
 `parallel` counts combinations, never runs, and a combination passes
 only once every run of it has. A host runs only the system it is, up to
-its own [`[runs] max`](/sluice/reference/configuration/#runs). Runs for
+its own [`[runs] max`](/reference/configuration/#runs). Runs for
 another system wait for a host of that system, and a run nobody takes fails
 the combination when `timeout` passes. `batch = true` keeps the count
 down: one combination at a time is one run per system.
@@ -230,7 +230,7 @@ Start from how long the gate takes and how often submissions arrive.
 | runs that each start a large stack | `batch = true`, and the host's `max` set by memory | `batch = false` needs a stack for every combination at once |
 | failures are common | `batch = false` | a failed batch costs a second run before anyone is told |
 | a slow gate with few submissions | either | with nothing queued behind it, a submission is tested alone in both modes |
-| every run on a CodeBuild fleet | `batch = false`, `parallel` at the fleet's maximum instances | the fleet runs as many runs at once as it holds instances, so each combination is tested as it forms, and none waits for room ([Running checks on a pool](/sluice/guides/pools/#test-side-by-side)) |
+| every run on a CodeBuild fleet | `batch = false`, `parallel` at the fleet's maximum instances | the fleet runs as many runs at once as it holds instances, so each combination is tested as it forms, and none waits for room ([Running checks on a pool](/guides/pools/#test-side-by-side)) |
 
 The two diagrams above are the trade in numbers. On a 20-minute gate
 with four submissions a minute apart, `batch = false` runs four at once
@@ -273,7 +273,7 @@ timeout = "45m"
 `hold` keeps a submission that passed from landing alone while a longer
 combination holding it is under test, so submissions arriving a few
 seconds apart land in one move of `main` and start one deployment
-([`hold`](/sluice/reference/configuration/#hold)).
+([`hold`](/reference/configuration/#hold)).
 
 ## A queue that tests one at a time
 
@@ -289,4 +289,4 @@ check these in order:
 4. **One submission at a time.** If each submission arrives after the
    last one landed, there is only ever one combination to test.
 
-Every key is in the [configuration reference](/sluice/reference/configuration/).
+Every key is in the [configuration reference](/reference/configuration/).

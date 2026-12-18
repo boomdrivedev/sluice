@@ -1151,9 +1151,11 @@ pub enum Job {
     Queued,
     /// Its run job runs, since its own start.
     Running { since: String },
-    /// Its run is over: `recorded` where its sign job recorded the run's
-    /// end, and otherwise not, a lapsed claim, with why where the pool
-    /// says, which the lapse writes in place of its own words.
+    /// Its run is over: `recorded` where its run's end is recorded, by its
+    /// sign job or, on GitHub, by the host that leads the branch from what
+    /// the sign job left, and otherwise not, a lapsed claim, with why
+    /// where the pool says, which the lapse writes in place of its own
+    /// words.
     Ended { recorded: bool, why: Option<String> },
 }
 

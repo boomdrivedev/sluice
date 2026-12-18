@@ -21,7 +21,7 @@ fresh() {
   cases=$((cases + 1))
   tree=$scratch/$cases
   mkdir -p "$tree/.config" "$tree/.github/workflows"
-  for file in .config/timber.toml .config/sluice.toml .github/workflows/ci.yml .github/workflows/sluice.yml; do
+  for file in .config/timber.toml .config/sluice.toml .github/workflows/sluice.yml .github/workflows/sluice-pr.yml .github/workflows/timber.yml; do
     cp "$here/$file" "$tree/$file"
   done
 }
@@ -62,6 +62,22 @@ expect "$named" "check-release.sh exits $status: $out" [ "$status" -eq 0 ]
 expect "$named" "it says not that the release is wired: $out" \
   says "$out" "are wired as the releases spec has them"
 
+named="A fourth workflow"
+fresh
+printf 'name: ci\non: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - run: nix build\n' >"$tree/.github/workflows/ci.yml"
+check
+expect "$named" "check-release.sh exits $status" [ "$status" -ne 0 ]
+expect "$named" "it names not the fourth workflow: $out" \
+  says "$out" "release: .github/workflows: holds ci.yml, where it holds sluice.yml, sluice-pr.yml and timber.yml alone"
+
+named="A workflow missing"
+fresh
+rm "$tree/.github/workflows/sluice-pr.yml"
+check
+expect "$named" "check-release.sh exits $status" [ "$status" -ne 0 ]
+expect "$named" "it names not the missing workflow: $out" \
+  says "$out" "release: .github/workflows: holds no sluice-pr.yml"
+
 named="A task moon lacks"
 fresh
 edit .config/timber.toml '{ sub(/task = "cli:dist-x86_64-linux"/, "task = \"cli:dist-x86-linux\""); print }'
@@ -76,7 +92,15 @@ edit .config/timber.toml '$0 != "  \"schema/**\"," { print }'
 check
 expect "$named" "check-release.sh exits $status" [ "$status" -ne 0 ]
 expect "$named" "it names not the task and schema/**: $out" \
-  says "$out" "release: cli:dist-x86_64-linux reads schema/**, which is not among the component's paths"
+  says "$out" "release: cli:dist-x86_64-linux reads schema/**, which is not among the paths of the component sluice"
+
+named="An input outside the site"
+fresh
+edit .config/timber.toml '$0 != "  \"docs/diagrams/sluice.py\"," { print }'
+check
+expect "$named" "check-release.sh exits $status" [ "$status" -ne 0 ]
+expect "$named" "it names not the task and the diagram: $out" \
+  says "$out" "release: site:archive reads docs/diagrams/sluice.py, which is not among the paths of the component site"
 
 named="A dist task deneb could take"
 fresh
@@ -98,7 +122,7 @@ edit .config/timber.toml '
 check
 expect "$named" "check-release.sh exits $status" [ "$status" -ne 0 ]
 expect "$named" "it names not the macOS archive: $out" \
-  says "$out" "release: component: names the output sluice-aarch64-darwin.tar.gz, which is none of the release's archives"
+  says "$out" "release: component sluice: names the output sluice-aarch64-darwin.tar.gz, which is none of its archives"
 
 named="A macOS archive in main's gate"
 fresh
@@ -128,85 +152,48 @@ expect "$named" "check-release.sh exits $status" [ "$status" -ne 0 ]
 expect "$named" "it names not main's provenance: $out" \
   says "$out" "release: acceptance: requires no provenance by main, which tells each archive's output"
 
-named="A test job given the identity"
+named="Another workflow as main's signer"
 fresh
-edit .github/workflows/ci.yml '
-  { print }
-  $0 == "  build:" { print "    permissions:"; print "      id-token: write" }
-'
+edit .config/timber.toml '{ sub(/workflows\/timber\.yml@refs\/heads\/main/, "workflows/ci.yml@refs/heads/main"); print }'
 check
 expect "$named" "check-release.sh exits $status" [ "$status" -ne 0 ]
-expect "$named" "it names not build: $out" \
-  says "$out" "release: build: is granted id-token: write, which only publish is"
+expect "$named" "it names not main and both workflows: $out" \
+  says "$out" "release: main: timber's signer main is https://github.com/boomdrivedev/sluice/.github/workflows/ci.yml@refs/heads/main, where it is .github/workflows/timber.yml@refs/heads/main"
 
-named="A check run in CI"
+named="The flake's package on the pool"
 fresh
-edit .github/workflows/ci.yml '
-  $0 == "  publish:" {
-    print "  fast:"
-    print "    needs: landing"
-    print "    if: needs.landing.outputs.result == '"''"'"
-    print "    runs-on: ubuntu-latest"
-    print "    steps:"
-    print "      - run: devenv shell -- moon run '"':#check-fast'"'"
-    print ""
-  }
+edit .config/sluice.toml '{ sub(/^runners = \{ pool-macos-arm64 = /, "runners = { macos-arm64 = \"macos-15\", pool-macos-arm64 = "); print }'
+check
+expect "$named" "check-release.sh exits $status" [ "$status" -ne 0 ]
+expect "$named" "it names not the pool's runner of nix:build's system: $out" \
+  says "$out" "release: pools.forge: has a runner for macos-arm64, which main runs nix:build on, where it runs on the hosts alone"
+
+named="timber.yml by steps of its own"
+fresh
+edit .github/workflows/timber.yml '
+  $0 == "    steps:" { print; print "      - run: timber follow"; next }
   { print }
 '
 check
 expect "$named" "check-release.sh exits $status" [ "$status" -ne 0 ]
-expect "$named" "it names not fast: $out" \
-  says "$out" "release: fast: runs a check, which the gate runs"
+expect "$named" "it names not the job's two steps: $out" \
+  says "$out" "release: timber.yml: its job runs 2 steps, where its one step is timber's action"
 
-named="A landing job that reads Sluice-Tested"
+named="A second job in timber.yml"
 fresh
-edit .github/workflows/ci.yml '{
-  t = "/^Sluice-Result: /{s///p;q;}"
-  i = index($0, t)
-  if (i) $0 = substr($0, 1, i - 1) "s/^Sluice-Tested: //p" substr($0, i + length(t))
-  print
-}'
+printf '  build:\n    runs-on: ubuntu-latest\n    steps:\n      - run: nix build\n' >>"$tree/.github/workflows/timber.yml"
 check
 expect "$named" "check-release.sh exits $status" [ "$status" -ne 0 ]
-expect "$named" "it names not the landing beside the queue: $out" \
-  says "$out" "release: landing: gives '' for a landing beside the queue, which has no Sluice-Tested, not its Sluice-Result"
+expect "$named" "it names not both jobs: $out" \
+  says "$out" "release: timber.yml: runs the jobs timber build, where it runs one, timber"
 
-named="A test job run for a landing too"
+named="timber.yml without the identity"
 fresh
-edit .github/workflows/ci.yml '
-  /^  [a-z][a-z0-9_-]*:$/ { job = $0 }
-  job == "  build:" && /^    if: / { $0 = $0 " || always()" }
-  { print }
-'
+edit .github/workflows/timber.yml '$0 != "      id-token: write" { print }'
 check
 expect "$named" "check-release.sh exits $status" [ "$status" -ne 0 ]
-expect "$named" "it names not build and its ||: $out" \
-  says "$out" "release: build: runs on a condition with ||, which can test a landing again"
-
-named="A publish of a landing through the queue alone"
-fresh
-edit .github/workflows/ci.yml '{
-  t = "needs.landing.outputs.result != "
-  i = index($0, t)
-  if (i) $0 = substr($0, 1, i - 1) "needs.landing.outputs.tested != " substr($0, i + length(t))
-  print
-}'
-check
-expect "$named" "check-release.sh exits $status" [ "$status" -ne 0 ]
-expect "$named" "it names not publish: $out" \
-  says "$out" "release: publish: runs on other than each push to main whose Sluice-Result the landing job gives"
-
-named="A publish by steps of its own"
-fresh
-edit .github/workflows/ci.yml '
-  /^  [a-z][a-z0-9_-]*:$/ { job = $0 }
-  job == "  publish:" && $0 == "    steps:" { print; print "      - run: timber follow"; next }
-  { print }
-'
-check
-expect "$named" "check-release.sh exits $status" [ "$status" -ne 0 ]
-expect "$named" "it names not the publish's steps: $out" \
-  says "$out" "release: publish: runs 2 steps, where its one step is timber's action"
+expect "$named" "it names not the identity: $out" \
+  says "$out" "release: timber.yml: its job is granted no id-token: write, the workflow identity it signs with"
 
 named="A push of another checkout"
 fresh

@@ -12,9 +12,9 @@
 Agents submit. sluice tests each submission exactly as it would land,<br>
 names the one that broke the build, and moves the branch only to code that passed.
 
-**New to sluice?** [What it is, and what it leaves to other tools](https://boomdrivedev.github.io/sluice/guides/new-to-sluice/).
+**New to sluice?** [What it is, and what it leaves to other tools](https://sluice.boomdrive.dev/guides/new-to-sluice/).
 
-[![ci](https://github.com/boomdrivedev/sluice/actions/workflows/ci.yml/badge.svg)](https://github.com/boomdrivedev/sluice/actions/workflows/ci.yml)
+[![timber](https://github.com/boomdrivedev/sluice/actions/workflows/timber.yml/badge.svg)](https://github.com/boomdrivedev/sluice/actions/workflows/timber.yml)
 [![release](https://img.shields.io/github/v/release/boomdrivedev/sluice?sort=semver)](https://github.com/boomdrivedev/sluice/releases/latest)
 [![license](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue)](#license)
 
@@ -44,30 +44,30 @@ names what has the folder open, carries your Claude Code sessions'
 history to the new path, and goes on in the plain clone only if you tell
 it to. Then it writes `.config/sluice.toml` for the tools you already use,
 and lands its own work through the queue from then on. [The Claude Code
-plugin](https://boomdrivedev.github.io/sluice/guides/claude-code/#set-up-a-repository)
+plugin](https://sluice.boomdrive.dev/guides/claude-code/#set-up-a-repository)
 says what it does.
 
 **With herdr.** herdr is optional for seeing the queue. The Claude Code
 board (`sluice-board`) shows it in any Claude Code session, with
 full-screen mode on or off: [the queue in your
-session](https://boomdrivedev.github.io/sluice/guides/claude-code/#the-queue-in-your-session).
-[The herdr plugin](https://boomdrivedev.github.io/sluice/guides/herdr/) adds a
+session](https://sluice.boomdrive.dev/guides/claude-code/#the-queue-in-your-session).
+[The herdr plugin](https://sluice.boomdrive.dev/guides/herdr/) adds a
 view beside your agents' panes. It is not released yet.
 
 **On a pool.** With [sluice's GitHub
-App](https://boomdrivedev.github.io/sluice/guides/github-app/) set up,
+App](https://sluice.boomdrive.dev/guides/github-app/) set up,
 `sluice init actions` lets GitHub Actions take the runs your own hosts
 don't, a burst or a system none of them runs, each signed by the
 workflow itself. `sluice init codebuild` sets up a CodeBuild fleet in
 your own AWS account instead, which can take every run of a branch,
 each signed by a key in AWS KMS: [running checks on a
-pool](https://boomdrivedev.github.io/sluice/guides/pools/).
+pool](https://sluice.boomdrive.dev/guides/pools/).
 
 **By hand.** Start from a repository laid out with a working copy per
 branch, as [one working copy per
-branch](https://boomdrivedev.github.io/sluice/guides/worktrees/#one-working-copy-per-branch)
+branch](https://sluice.boomdrive.dev/guides/worktrees/#one-working-copy-per-branch)
 shows. Then [install](#install) the binary and follow the
-[walkthrough](https://boomdrivedev.github.io/sluice/guides/walkthrough/) in
+[walkthrough](https://sluice.boomdrive.dev/guides/walkthrough/) in
 its `main` worktree.
 
 ## Why
@@ -122,7 +122,7 @@ combination passes.
   up on the repository's own stack, at addresses a person opens, and
   keeps it until it is released: one per landing, with nothing kept
   checked out by hand. It is a cheap environment on the tests' own fakes,
-  not a deployment ([previews](https://boomdrivedev.github.io/sluice/guides/previews/)).
+  not a deployment ([previews](https://sluice.boomdrive.dev/guides/previews/)).
 - **Nothing to install.** sluice is one binary, and nothing needs a
   service kept for it. A submit, like every command that reads or
   changes a queue, asks sluice's own host process, which makes the
@@ -184,7 +184,7 @@ an installer that takes a version's tag, as in
 Its modules, `darwinModules.sluice` and `nixosModules.sluice`, install
 the package and write the host's own settings from
 `services.sluice.settings`, each key named as the file names it
-([who writes it](https://boomdrivedev.github.io/sluice/reference/configuration/#who-writes-it)):
+([who writes it](https://sluice.boomdrive.dev/reference/configuration/#who-writes-it)):
 
 ```nix
 imports = [ inputs.sluice.nixosModules.sluice ];
@@ -229,7 +229,7 @@ branch with `batch = true` tests one run at a time.
   <img src="docs/diagrams/modes.svg" alt="Four submissions a minute apart on a 20-minute gate: with batch false, four runs at once land all four by minute 23; with batch true, two runs, one at a time, land them by minute 40" width="820">
 </p>
 
-[Parallel and batch](https://boomdrivedev.github.io/sluice/guides/parallel-and-batch/)
+[Parallel and batch](https://sluice.boomdrive.dev/guides/parallel-and-batch/)
 shows a failure in each, why a queue tests fewer at once after
 failures, and how the host's `[runs] max` caps them all.
 
@@ -285,7 +285,7 @@ policy, and the branch's queue moves to its git remote, shared by every
 host, with no server. Each host signs the results it runs; another host
 whose sluice is moving its queues takes the checks, and an agent can
 submit and switch its machine off. [Executors and
-systems](https://boomdrivedev.github.io/sluice/guides/executors-and-systems/)
+systems](https://sluice.boomdrive.dev/guides/executors-and-systems/)
 sets it up.
 
 ## Commands
@@ -380,8 +380,10 @@ gated on the static and fast tiers in a sandbox.
 
 ## Development
 
-Developer documentation: https://boomdrivedev.github.io/sluice (source in
-`site/`, published by `.github/workflows/pages.yml`).
+Developer documentation: https://sluice.boomdrive.dev (source in
+`site/`, timber's component `site`, deployed to its Worker by timber's
+workflow, `.github/workflows/timber.yml`, as each landing that changes it
+reaches beta).
 
 ```sh
 devenv shell

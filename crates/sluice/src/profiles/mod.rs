@@ -624,7 +624,8 @@ fn findings(
         Ok(None) => {}
         Ok(Some(policy)) => {
             for pool in policy.pools.iter().filter(|p| p.kind.0 == "github") {
-                let wants = github::workflows::sluice();
+                let action = github::actions::field(&pool.kind, "action").ok();
+                let wants = github::workflows::sluice_at(action.as_deref());
                 let signer = policy.signers.get(&pool.signer).map(|s| &s.identity);
                 found.extend(github::check::pool(&app, &repo, pool, signer, &wants));
             }
@@ -752,6 +753,11 @@ fn operator_token() -> Option<String> {
 impl crate::exec::Host for Bound {
     fn host_process(&self) -> &dyn crate::host_process::HostProcess {
         &*self.host_process
+    }
+
+    fn record_pool_ends(&self, s: &sluice_core::Sluice<'_>, branch: &str) -> Vec<String> {
+        crate::job::record_ended(s, &self.tests, branch)
+            .unwrap_or_else(|e| vec![format!("{branch}'s pool runs could not be read: {e:#}")])
     }
 
     fn programs(&self) -> Result<crate::programs::Programs> {

@@ -110,18 +110,18 @@ finds one SHALL dispatch nothing more (88; run-life).
 
 A pool's run SHALL be written `running` by the lead from the run job's
 own start as the forge gives it, its limit counting from then, and
-`ended` and `closed` by its sign job under its claim. A workflow run the
-pool lost, cancelled or timed out before its sign job wrote the run's
-end SHALL be a lapsed claim, whose run ends with no outcome naming the
-workflow run, where GitHub keeps its log, and counts toward the runs in
-a row (88, 77, 115; run-life).
+`ended` and `closed` under its claim by the host that leads the branch,
+from what its sign job left. A workflow run the pool lost, cancelled or
+timed out before its sign job signed SHALL be a lapsed claim, whose run
+ends with no outcome naming the workflow run, where GitHub keeps its
+log, and counts toward the runs in a row (88, 77, 115; run-life).
 
 #### Scenario: A run job starts
 
 - **WHEN** the run job of `pool/forge/<n>`'s workflow run starts on
   `macos-15`
 - **THEN** the run reads `running` from that start, and its end is
-  written by the sign job
+  written by the host that leads the branch
   (`a_pools_run_is_running_from_its_run_jobs_start` in
   `crates/sluice-conformance/tests/run_life.rs`)
 
@@ -175,12 +175,12 @@ repository's own secrets (79, 109; timber 135; record 0119).
 ### Requirement: A sign job runs none of the combination's code
 
 A sign job, which needs the run job and runs whatever that came to,
-SHALL run none of the combination's code. Its one step SHALL be
-`boomdrivedev/sluice-action/sign@v1`, its permissions `contents: read`,
-`actions: read`, `id-token: write` and `attestations: write`, with no
-environment and no secret. `sluice job sign` SHALL keep of the run job's
-report only the keys the combination's tree bears out (78, 109;
-`a-launched-run-runs-in-one-job-and-is-signed-in-another@f2ca38c4e15a`).
+SHALL run none of the combination's code and write nothing. Its one step
+SHALL be `boomdrivedev/sluice-action/sign`, its permissions `contents:
+read`, `actions: read`, `id-token: write` and `attestations: write`,
+with no environment and no secret. `sluice job sign` SHALL keep of the
+run job's report only the keys the combination's tree bears out (78,
+109; `a-launched-run-runs-in-one-job-and-is-signed-in-another@f2ca38c4e15a`).
 
 #### Scenario: The sign job in the template
 
@@ -203,6 +203,35 @@ report only the keys the combination's tree bears out (78, 109;
   in `crates/sluice/tests/cli.rs`;
   `a_run_jobs_kept_proof_proves_its_keys_and_no_forged_one` in
   `crates/sluice/tests/profiles/moon.rs`)
+
+### Requirement: The host that leads the branch records a pool's run from its workflow run
+
+Before a branch's round, the host that leads it SHALL record each run
+of a pool on GitHub whose workflow run completed with its sign job done,
+from the artifacts `sluice-run` and `sluice-signed`, its bundle verified
+against the pool's signer, as `sluice job record` writes it. A bundle
+that does not verify SHALL end the run with no outcome, saying why
+(`the-leading-host-records-a-pools-signed-result`).
+
+#### Scenario: A run that ended signed
+
+- **WHEN** `pool/forge/10`'s workflow run completed, its sign job done,
+  and it keeps `sluice-run` and `sluice-signed`
+- **THEN** the pool hands over the report and the bundle, verified
+  against the signer's workflow, each archive asked with the token and
+  then at its signed address with none; a run still going, and one
+  whose sign job failed, hand over nothing
+  (`a_run_that_ended_signed_hands_over_its_report_and_its_signed_result`
+  in `crates/sluice/src/profiles/github/actions.rs`)
+
+#### Scenario: A bundle another identity signed
+
+- **WHEN** the bundle the run keeps was signed by a workflow other than
+  the pool's signer's
+- **THEN** it is handed over as refused, saying its signed result counts
+  for nothing, and the run ends with no outcome
+  (`a_run_that_ended_signed_hands_over_its_report_and_its_signed_result`
+  in `crates/sluice/src/profiles/github/actions.rs`)
 
 ### Requirement: sluice job run records nothing
 
@@ -240,11 +269,10 @@ longer holds the run (77; run-life).
 ### Requirement: Each job of a pool's workflows is one step of sluice's action
 
 Each job that `sluice init actions` writes SHALL hold one step of
-sluice's own action and no other step of sluice's:
-`boomdrivedev/sluice-action@v1` in each run job, followed by the room
-for the repository's own steps, and `boomdrivedev/sluice-action/sign@v1`
-in the sign job. No job SHALL install Nix, sluice or a setup, or run a
-command of sluice's
+sluice's own action: `sluice-action@v1` in each run job, then the room
+for the repository's own steps, and `sluice-action/sign@v1` in the sign
+job, at the pool's `action` commit while sluice's release is stuck. No
+job SHALL install Nix, sluice or a setup, or run a command of sluice's
 (`a-tool-runs-in-a-workflow-only-as-one-step-of-its-own-action@12e7e66d6bbd`,
 `sluice-runs-in-a-workflow-by-its-own-action@fbaccfb06e52`).
 
@@ -260,6 +288,18 @@ command of sluice's
   boomdrivedev/sluice-action/sign@v1`; and no line of it names `nix`,
   `curl`, `sluice job`, `actions/checkout` or `actions/attest`
   (`each_job_is_one_step_of_sluices_action` in
+  `crates/sluice/src/profiles/github/workflows.rs`)
+
+#### Scenario: A stuck release's commit
+
+- **WHEN** the pool's `github` table names `action =
+  "1d8f0b597d684172bf3a7cf15592889d1210b481"`
+- **THEN** `sluice init actions` writes both workflows with each step of
+  sluice's action at that commit, and refuses an `action` that names a
+  commit by less than its full hash, writing nothing
+  (`init_actions_names_the_action_at_the_commit_the_pool_names` in
+  `crates/sluice/src/profiles/github/actions.rs`;
+  `a_stuck_release_names_the_action_at_its_commit` in
   `crates/sluice/src/profiles/github/workflows.rs`)
 
 #### Scenario: The pull requests' workflow
