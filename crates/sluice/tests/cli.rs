@@ -9830,6 +9830,8 @@ mod refused_alone {
 
     /// Status, amend and withdraw answer for a submission on another branch
     /// as when the branch that cannot be read reads, and say nothing of it.
+    /// Each submission's span is a trace id of its own, drawn at its
+    /// submit, so the two worlds' answers are compared with it left out.
     #[test]
     fn status_amend_and_withdraw_answer_as_when_every_branch_reads() {
         let answers = |f: &Fakes| -> Vec<(i32, String)> {
@@ -9841,7 +9843,20 @@ mod refused_alone {
                 &["withdraw", "1"],
             ]
             .iter()
-            .map(|args| sluice(f, args))
+            .map(|args| {
+                let (code, out) = sluice(f, args);
+                let out: Vec<&str> = out
+                    .lines()
+                    .map(|l| {
+                        if l.trim_start().starts_with("\"span\": ") {
+                            "  \"span\": <its own>,"
+                        } else {
+                            l
+                        }
+                    })
+                    .collect();
+                (code, out.join("\n"))
+            })
             .collect()
         };
         let past = answers(&queued(true));

@@ -1,14 +1,16 @@
-# sluice on GitHub tests a tree once. sluice's own gate is sluice
-# (.config/sluice.toml), on macOS under its sandbox; a pull request runs
-# here only what that gate cannot: the fast tier and the deeper tiers on
-# Linux, in the devenv shell a session uses, and the commit messages. A
-# push to main that a sluice landing made carries the gate's verdict:
-# through the queue, on the tree the gate tested
-# (`a-landing-commit-holds-the-tested-tree`), and beside it, on work no
-# required check reads, at a revision a verdict covers
-# (`work-no-required-check-reads-lands-beside-the-chain`). So it builds and
-# tests nothing; a push to main no landing made is built on macOS and
-# Linux and tested whole.
+# sluice's checks are its gate's (.config/sluice.toml): every branch
+# requires the fast tier beside the static one, on deneb under its
+# sandbox, and main adds the Linux archives on sluice's pool
+# (.github/workflows/sluice.yml). The slow tiers run nowhere but by hand.
+# So this workflow tests nothing. A push to main that a sluice landing
+# made carries the gate's verdict: through the queue, on the tree the gate
+# tested (`a-landing-commit-holds-the-tested-tree`), and beside it, on work
+# no required check reads, at a revision a verdict covers
+# (`work-no-required-check-reads-lands-beside-the-chain`). Such a push is
+# published. A push to main no landing made, the owner's one push past
+# main's rules, has its flake built on macOS and Linux, the one check the
+# gate's sandbox cannot run, since a Nix build needs the daemon and the
+# network.
 #
 # Each landing of main is released by timber's publish, in the job
 # `publish`: it names the version under cliff.toml, takes each archive
@@ -18,12 +20,20 @@
 # tree carries sluice's version, and no other job makes a version, a tag
 # or a release (`no-file-of-a-tree-carries-a-version`,
 # `mains-ci-job-runs-timber-follow-after-its-publish@5271b38ab406`).
+#
+# This workflow stays until timber's own workflow, .github/workflows/timber.yml,
+# which `timber init actions` writes, can take its publish
+# (`every-merge-and-each-deploy-runs-one-timber-workflow@9bd399a55c1e`):
+# `timber init actions` writes timber's action at its release, v1, whose
+# timber reads no run record the pool signs, and names no commit of a
+# stuck release's fix build, as
+# `a-tools-workflows-run-its-release-or-a-stuck-releases-fix-build@dead0e25f435`
+# asks of it.
 name: ci
 
 on:
   push:
     branches: [main]
-  pull_request:
 
 permissions:
   contents: read
@@ -33,9 +43,8 @@ jobs:
   # Sluice-Result trailer as git reads trailers, which every landing of
   # sluice's writes, through the queue or beside it
   # (`a-landing-writes-one-commit-per-entry-naming-its-work-and-its-verdict`);
-  # empty on a pull request, which has no head commit, and on a push no
-  # landing made. Sluice-Tested names a tested tree, not a landing: a
-  # landing beside has none
+  # empty on a push no landing made. Sluice-Tested names a tested tree,
+  # not a landing: a landing beside has none
   # (`a-landing-beside-names-its-own-verdict-passed-with-nothing-run`).
   landing:
     runs-on: ubuntu-latest
@@ -63,87 +72,6 @@ jobs:
       - uses: cachix/install-nix-action@v31
       - run: nix build .#default --print-build-logs
       - run: ./result/bin/sluice --help
-
-  # The fast tier: on Linux alone for a pull request, whose macOS run is
-  # sluice's gate's, and on both for a push no landing made.
-  fast:
-    needs: landing
-    if: needs.landing.outputs.result == ''
-    strategy:
-      fail-fast: false
-      matrix:
-        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-latest"]' || '["ubuntu-latest", "macos-latest"]') }}
-    runs-on: ${{ matrix.os }}
-    steps:
-      # On a pull request moon compares the change against its base
-      # branch, `main` by name: it needs the history and the branch.
-      - uses: actions/checkout@v5
-        with:
-          fetch-depth: 0
-      - if: github.event_name == 'pull_request'
-        run: git branch main origin/main
-      - uses: cachix/install-nix-action@v31
-      - uses: cachix/cachix-action@v16
-        with:
-          name: devenv
-      - run: nix profile add nixpkgs#devenv
-      - uses: actions/cache@v4
-        with:
-          path: |
-            target
-            ~/.cargo/registry
-            ~/.cargo/git
-          key: fast-${{ runner.os }}-${{ hashFiles('Cargo.lock', '.prototools') }}
-          restore-keys: fast-${{ runner.os }}-
-      - run: devenv shell -- moon run ':#check-fast'
-
-  # The tiers sluice's own gate runs on the macOS host it lands from, here
-  # on Linux: the profiles against real git, moon and worktrunk, and e2e.
-  # The sandbox tests are the host's (Seatbelt) and are not run.
-  linux:
-    needs: landing
-    if: needs.landing.outputs.result == ''
-    runs-on: ubuntu-latest
-    steps:
-      # As in `fast`: moon compares a pull request against `main`.
-      - uses: actions/checkout@v5
-        with:
-          fetch-depth: 0
-      - if: github.event_name == 'pull_request'
-        run: git branch main origin/main
-      - uses: cachix/install-nix-action@v31
-      - uses: cachix/cachix-action@v16
-        with:
-          name: devenv
-      - run: nix profile add nixpkgs#devenv
-      - uses: actions/cache@v4
-        with:
-          path: |
-            target
-            ~/.cargo/registry
-            ~/.cargo/git
-          key: linux-${{ hashFiles('Cargo.lock', '.prototools') }}
-          restore-keys: linux-
-      - run: devenv shell -- moon run ':#check-tools' ':#check-e2e'
-
-  # The commits since the last release are conventional: a session can
-  # skip the commit-msg hook, and timber's publish names each version from
-  # them under cliff.toml. Merge commits are not checked, nor a commit
-  # `git revert` wrote, whose subject opens `Revert "`, as the hook takes it
-  # (devenv.nix). The last release is the newest v* tag by version, and the
-  # range from it is the commits main took since.
-  conventional:
-    needs: landing
-    if: needs.landing.outputs.result == ''
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v5
-        with:
-          fetch-depth: 0
-      - uses: cachix/install-nix-action@v31
-      - run: |
-          last="$(git tag --list 'v*' --sort=-v:refname | head -n 1)"
-          nix shell --inputs-from . nixpkgs#convco -c convco check --ignore-reverts ${last:+"$last..HEAD"}
 
   # timber's publish of each landing, through the queue or beside it, as
   # the landing job's result tells it, then its follow, which moves beta;

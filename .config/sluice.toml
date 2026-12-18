@@ -56,16 +56,22 @@ signer = "forge"
 runners = { pool-macos-arm64 = "macos-15", linux-x64 = "ubuntu-24.04", linux-arm64 = "ubuntu-24.04-arm" }
 
 # Every branch requires the tasks tagged check-static, each project's
-# format, lint and typecheck, for the projects a candidate affects. The
-# slow tests stay out of every gate: the user, 2026-12-03, through
-# afterthought-design and boomdrive-design: "We still want Crew, Flume, and
-# Sluice running but we do not want the slow tests running anywhere." The
-# tiers' tags stay on their tasks for agents and people to run by hand. A
-# bolt's gate runs no binary tier, and main's gate adds it: the release's
-# archives
-# (`a-bolts-gate-runs-the-unit-and-seam-tiers-and-mains-gate-adds-the-binary-tier@fe209f764601`).
+# format, lint and typecheck, and those tagged check-fast, each crate's
+# cargo tests over the fakes and the tree's fast checks, for the projects
+# a candidate affects
+# (`each-gate-requires-the-layers-that-the-changes-risk-tier-asks-for@635eacb32908`).
+# The fast tier is in the gate: the person, 2026-12-18, through
+# boomdrive-planner: "Agents shouldn't be running by hand. They need to be
+# part of the merge sluice gate and then they could run by hand using
+# `sluice exec`". The slow tests stay out of every gate: the user,
+# 2026-12-03, through afterthought-design and boomdrive-design: "We still
+# want Crew, Flume, and Sluice running but we do not want the slow tests
+# running anywhere." So the slow tiers' tags, check-tools and check-e2e,
+# stay on their tasks for agents and people to run by hand, and no
+# workflow runs them. A bolt's gate runs no binary tier, and main's gate
+# adds it: the release's archives.
 [branches."bolt/*"]
-required = ["#check-static"]
+required = ["#check-static", "#check-fast"]
 # A replay counts when a run deneb signed recorded a pass for its key
 # (`a-replay-counts-only-through-a-trusted-pass-for-its-key`).
 trust = ["sessions"]
@@ -75,12 +81,18 @@ remote = "origin"
 
 # main counts the runs deneb signs, sandboxed until runs are confined, and
 # the pool's. A replay counts only when such a run recorded a pass for its
-# key. #check-static runs on deneb, and each Linux archive on its own
-# system on the pool, whose verdicts of them timber's publish takes. main
-# builds no macOS archive, which sluice does not publish: deneb, the Mac
-# that would build it, has no store to push its cache entry to.
+# key. #check-static and #check-fast run on deneb, and each Linux archive
+# on its own system on the pool, whose verdicts of them timber's publish
+# takes. main builds no macOS archive, which sluice does not publish:
+# deneb, the Mac that would build it, has no store to push its cache entry
+# to.
 [branches.main]
-required = ["#check-static", "cli:dist-x86_64-linux", "cli:dist-aarch64-linux"]
+required = [
+  "#check-static",
+  "#check-fast",
+  "cli:dist-x86_64-linux",
+  "cli:dist-aarch64-linux",
+]
 systems = ["macos-arm64"]
 batch = true
 trust = ["sessions", "forge"]
