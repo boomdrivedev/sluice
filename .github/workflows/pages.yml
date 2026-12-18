@@ -3,6 +3,17 @@
 # repository's Pages source must be set to "GitHub Actions" (Settings →
 # Pages → Build and deployment → Source); after that every push to main
 # that touches the site or the documents it is generated from deploys.
+# No job reads the pages' words: Vale is a writer's tool from the shell
+# (`no-task-reads-markdown@a25dda6425d7`).
+#
+# This workflow stays until the site is a component of timber's policy,
+# deployed by its installation
+# (`a-site-is-a-component-that-timber-publishes-and-applies@745e48ce99fd`,
+# `boomdrives-own-sites-deploy-to-cloudflare-workers-through-timber@239a34727949`):
+# timber's publish runs in ci.yml's own job until timber's workflow can
+# take it, the site's build draws its diagrams in a headless Chromium that
+# no setup of timber's action installs, and the site has no Worker, no
+# Alchemy program and no deploy key of Cloudflare's yet.
 name: pages
 
 on:
@@ -25,20 +36,7 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # The prose, by Vale, before anything is built (.vale.ini).
-  prose:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v5
-      - uses: cachix/install-nix-action@v31
-      - uses: cachix/cachix-action@v16
-        with:
-          name: devenv
-      - run: nix profile add nixpkgs#devenv
-      - run: devenv shell -- prose
-
   build:
-    needs: prose
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
