@@ -266,9 +266,15 @@ pub fn run(
                 bail!("sluice job record: give --branch, or --build");
             };
             match (claim, head, bundle) {
-                (Some(claim), None, bundle) => {
-                    record(&s, &branch, &claim, bundle.as_deref(), from.as_deref(), out)
-                }
+                (Some(claim), None, bundle) => record(
+                    &s,
+                    &branch,
+                    &claim,
+                    bundle.as_deref(),
+                    from.as_deref(),
+                    None,
+                    out,
+                ),
                 (None, Some(head), Some(bundle)) => {
                     record_head(&s, &branch, &Rev::new(head), &bundle, out)
                 }
@@ -680,9 +686,11 @@ fn record_head(
     Ok(0)
 }
 
-/// The sign job's end of the run `claim` holds: its bundle, where it signed
-/// one, added to the pool's signer's runs, then the run written ended,
-/// from the bundle's results, and closed in one write. Where the claim no
+/// The end of the run `claim` holds, as its sign job left it: its bundle,
+/// where it signed one, added to the pool's signer's runs, then the run
+/// written ended, from the bundle's results, and closed in one write; with
+/// no bundle, ended with no outcome, saying `refused` where the signed
+/// result was refused, and else why nothing was signed. Where the claim no
 /// longer holds the run, nothing is written and the record is refused
 /// (`a-claim-lapses-only-when-its-holder-shows-no-sign-of-life`); where it
 /// lapses between the two, the bundle stays among the signer's runs, which
@@ -693,6 +701,7 @@ fn record(
     claim: &str,
     bundle: Option<&Path>,
     from: Option<&Path>,
+    refused: Option<&str>,
     out: &mut dyn Write,
 ) -> Result<i32> {
     let snap = s.seams().state.read(branch)?;
@@ -751,6 +760,7 @@ fn record(
                 .collect();
             (signed, "the sign job signed no outcome for it".to_string())
         }
+        None if refused.is_some() => (Vec::new(), refused.unwrap_or_default().to_string()),
         None if ran.is_some() => (Vec::new(), NOTHING_SIGNED.to_string()),
         None => {
             let why = from
@@ -781,6 +791,97 @@ fn record(
         writeln!(out, "left without a result: {}: {}", n.task, n.reason)?;
     }
     Ok(0)
+}
+
+/// The host that leads `branch` records each run of it that a pool's job
+/// holds whose run ended with its sign job done, from what the job left
+/// on its run, as `sluice job record` would have from the sign job
+/// (`the-leading-host-records-a-pools-signed-result`): no repository keeps
+/// a key of sluice's App for it. Each run is asked of its pool through
+/// `checks`, the policy at the branch's revision naming the pool and its
+/// signer; a run still going, one whose sign job did not succeed, which
+/// lapses as a job ended with no record, and a pool whose own jobs record
+/// are passed over. What it said, each run's end or why it could not be
+/// recorded this time, one line each; a run that could not be recorded is
+/// asked again at the next round.
+pub fn record_ended(
+    s: &Sluice<'_>,
+    checks: &crate::profiles::checks::Checks,
+    branch: &str,
+) -> Result<Vec<String>> {
+    let snap = s.seams().state.read(branch)?;
+    let doc = sluice_core::line::Line::load(branch, snap)?.doc;
+    let claims: Vec<String> = doc
+        .candidates
+        .iter()
+        .flat_map(|c| c.runs.iter())
+        .filter(|r| r.state.held())
+        .filter_map(|r| r.holder())
+        .filter(|h| h.starts_with("pool/"))
+        .map(String::from)
+        .collect();
+    let Some(base) = doc.base.clone().filter(|_| !claims.is_empty()) else {
+        return Ok(Vec::new());
+    };
+    let Some(policy) = s.policy_at(&base)? else {
+        return Ok(Vec::new());
+    };
+    let remote = policy.remote_of(branch)?;
+    let mut said = Vec::new();
+    for claim in claims {
+        let Some(pool) = pool_of_claim(&claim)
+            .ok()
+            .and_then(|name| policy.pools.iter().find(|p| p.name == name))
+        else {
+            continue;
+        };
+        let Some(signer) = policy.signers.get(&pool.signer) else {
+            continue;
+        };
+        let into = tempfile::tempdir().context("making a folder for a pool's hand-over")?;
+        let handed = match checks.handed(
+            &pool.kind,
+            &signer.identity,
+            &claim,
+            remote.as_deref(),
+            into.path(),
+        ) {
+            Ok(Some(handed)) => handed,
+            Ok(None) => continue,
+            Err(e) => {
+                said.push(format!(
+                    "{claim}'s run of {branch} could not be read from its pool: {e:#}"
+                ));
+                continue;
+            }
+        };
+        let mut out: Vec<u8> = Vec::new();
+        let recorded = record(
+            s,
+            branch,
+            &claim,
+            handed.bundle.as_deref(),
+            handed.report.as_deref(),
+            handed.refused.as_deref(),
+            &mut out,
+        );
+        let at = handed
+            .at
+            .as_deref()
+            .map(|at| format!(" (its log is at {at})"))
+            .unwrap_or_default();
+        match recorded {
+            Ok(_) => said.extend(
+                String::from_utf8_lossy(&out)
+                    .lines()
+                    .map(|l| format!("{l}{at}")),
+            ),
+            Err(e) => said.push(format!(
+                "{claim}'s run of {branch} could not be recorded{at}: {e:#}"
+            )),
+        }
+    }
+    Ok(said)
 }
 
 /// Why a run whose report the sign job signed nothing of ended so.

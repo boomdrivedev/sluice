@@ -120,7 +120,7 @@ signature sluice cannot verify SHALL count for nothing.
 - **THEN** `refs/sluice/runs/box` holds a DSSE envelope over an in-toto statement with a subject for that key on `linux-x64`, signed by the box's SSH key
 
 #### Scenario: A forge job's result
-- **WHEN** the pool's sign job records a pass of `cli:build` on `macos-arm64`
+- **WHEN** the pool's sign job signs a pass of `cli:build` on `macos-arm64`, and the host that leads the branch records it
 - **THEN** `refs/sluice/runs/forge` holds a sigstore bundle whose envelope is the same statement, signed with the sign job's keyless identity
   (`a_keyless_bundle_holds_the_runs_statement` in
   `crates/sluice/src/profiles/github/keyless.rs`)

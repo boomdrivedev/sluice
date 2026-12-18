@@ -372,7 +372,7 @@ runners = { linux-x64 = "sluice-run-linux-x64" }
 
 | key | meaning |
 |---|---|
-| `github` | A pool on GitHub Actions: the workflow sluice starts for each run, which `sluice init actions` writes. Its signer is a `github` signer. |
+| `github` | A pool on GitHub Actions: the workflow sluice starts for each run, which `sluice init actions` writes. Its signer is a `github` signer. While sluice's release is stuck, `action` names the commit of sluice's action that installs its fix build, by its full hash, and `sluice init actions` writes both workflows at it. |
 | `codebuild` | A pool on CodeBuild fleets: `region`, where its projects are, and `sign`, the project of the build that signs each run, which `sluice init codebuild` writes. Its signer is a `kms` signer. |
 | `signer` | The signer its results are signed as, one `[signers]` names, of the pool's kind. |
 | `runners` | For each system it takes runs of, by `[systems]`'s names, the runner a GitHub pool asks for, or the run project of a CodeBuild pool's. A run of a system it names no runner for waits for a host. |

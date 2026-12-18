@@ -213,6 +213,13 @@ jobs:
   identity through GitHub's attestations, and leaves them on the
   workflow run. It holds no key of the app's and names no environment.
 
+The host that leads the branch records the run. Once the workflow run
+has completed and its sign job is done, the host downloads what the two
+jobs left on it, checks the signed result against the pool's signer,
+and writes the run's end, before the branch's next round reads it. A
+signed result that doesn't verify ends the run with no outcome, saying
+why.
+
 A signed result is checked on every host that reads it against the
 roots sluice carries, with nothing fetched, by the workflow and the
 branch the signer names. A result signed by any other workflow, or by

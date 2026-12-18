@@ -74,6 +74,10 @@ enum Pool {
         runners: BTreeMap<String, String>,
         /// Whether the pool names a setup.
         setup: bool,
+        /// The commit of sluice's action its workflows name, by its full
+        /// hash, where its `github` table names one while sluice's release
+        /// is stuck.
+        action: Option<String>,
     },
     Appended {
         text: String,
@@ -118,10 +122,23 @@ fn pool_of(policy: &str, git_ref: &str, pinned: bool) -> Result<Pool> {
             Some(toml::Value::Array(a)) => !a.is_empty(),
             _ => false,
         };
+        // While sluice's release is stuck, the pool names the commit of
+        // sluice's action that names its fix build, and both workflows name
+        // the action at it by its full hash
+        // (`a-tools-workflows-run-its-release-or-a-stuck-releases-fix-build`).
+        let action = match pool.get("github").and_then(|g| g.get("action")) {
+            None => None,
+            Some(toml::Value::String(c)) if workflows::is_full_hash(c) => Some(c.clone()),
+            Some(v) => bail!(
+                "{POLICY_PATH}'s [pools.{name}] github.action is {v}, where it names a commit of \
+                 sluice's action by its full hash, forty lowercase hexadecimal digits"
+            ),
+        };
         return Ok(Pool::Named {
             name: name.clone(),
             runners,
             setup,
+            action,
         });
     }
     let workflow = format!("{}/{}", workflows::DIR, workflows::SLUICE);
@@ -213,12 +230,18 @@ pub fn actions(dir: &Path, force: bool, out: &mut dyn Write) -> Result<i32> {
     let git_ref = signer_ref(dir);
     let pinned = dir.join(PROTOTOOLS).is_file();
     let pool = pool_of(&policy, &git_ref, pinned)?;
-    let runners = match &pool {
-        Pool::Named { runners: r, .. } | Pool::Appended { runners: r, .. } => r.clone(),
+    let (runners, action) = match &pool {
+        Pool::Named {
+            runners, action, ..
+        } => (runners.clone(), action.clone()),
+        Pool::Appended { runners, .. } => (runners.clone(), None),
     };
     let files = [
-        (workflows::SLUICE, workflows::sluice()),
-        (workflows::SLUICE_PR, workflows::sluice_pr(&runners)),
+        (workflows::SLUICE, workflows::sluice_at(action.as_deref())),
+        (
+            workflows::SLUICE_PR,
+            workflows::sluice_pr_at(&runners, action.as_deref()),
+        ),
     ];
     let mut left = false;
     let at = dir.join(workflows::DIR);

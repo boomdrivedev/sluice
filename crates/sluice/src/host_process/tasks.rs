@@ -2255,6 +2255,12 @@ impl Worker for RepositoryWorker {
         // release at a time with the release apart from the passes.
         let _one = locked(&self.apart.one_release);
         let s = sluice_of(&self.bound, &self.policies, clock).showing(&self.apart.alive);
+        // Each pool run that ended signed is recorded before the step's
+        // round reads its claim, as a pass records it
+        // (`the-leading-host-records-a-pools-signed-result`).
+        for line in crate::exec::Host::record_pool_ends(&*self.bound, &s, branch) {
+            crate::telemetry::warn(&format!("sluice: {line}"));
+        }
         let answer =
             pass::step(&s, &*self.bound.pulls, clock, branch).map_err(|e| format!("{e:#}"));
         let asks = self
