@@ -10,7 +10,7 @@ one machine. The repository runs its tests with moon, and its agents each
 work in a git worktree of their own. Everything here runs today on one
 machine; sluice lands its own `main` this way. If the agents work in
 worktrunk, read this page first and then
-[worktrunk integration](/sluice/guides/worktrunk/).
+[worktrunk integration](/guides/worktrunk/).
 
 ## What sluice does, in one paragraph
 
@@ -29,7 +29,7 @@ nix profile install github:boomdrivedev/sluice
 ```
 
 That installs `sluice`, and beside it `wt-submit`, which matters only to
-a team on [worktrunk](/sluice/guides/worktrunk/). (`cargo install --git
+a team on [worktrunk](/guides/worktrunk/). (`cargo install --git
 https://github.com/boomdrivedev/sluice sluice` does the same without nix.)
 
 ## 2. The config: `.config/sluice.toml`
@@ -66,7 +66,7 @@ trust = ["confined", "sandbox"]
 ```
 
 Every table and key is in the
-[configuration reference](/sluice/reference/configuration/). The parts
+[configuration reference](/reference/configuration/). The parts
 that matter most:
 
 **`[tests]`** says how tests run: with moon, so only the tasks a
@@ -81,7 +81,7 @@ of its own, apart from every agent's worktree, with nothing running in it
 but the tests. A checkout starts from its revision alone. For a warm
 build, the host's config declares the caches every run on the host
 shares, a compile server's or moon's, as
-[`[[caches]]`](/sluice/reference/configuration/#caches). A cache only
+[`[[caches]]`](/reference/configuration/#caches). A cache only
 spares work: it never decides a result.
 
 **`[executor]`** says what the tests may touch: nothing held back, or a
@@ -105,7 +105,7 @@ with its processes and per-instance ports, testcontainers, Playwright's
 picked at start, or port 0. Such a port is the host's to hand any
 process next, so two checkouts running side by side can collide on it.
 A stack that may run beside another names its ports in
-[`[checkout] ports`](/sluice/reference/configuration/#checkout-where-a-combination-is-tested)
+[`[checkout] ports`](/reference/configuration/#checkout-where-a-combination-is-tested)
 and reads each from `SLUICE_PORT_<NAME>`. sluice gives every checkout
 ports no other on the host holds, the same for its whole life and free
 when the tests receive them.
@@ -136,12 +136,12 @@ next run or round on the host once the worktree is removed. A run in
 a clean worktree is recorded for the submission that follows, which
 replays it when the policy declares the cache, as one combination
 replays another's. See
-[commands](/sluice/reference/commands/#sluice-exec).
+[commands](/reference/commands/#sluice-exec).
 
 The same stack serves a person who wants to try what a branch landed:
 `sluice preview <branch> <revision>` brings it up in a checkout of its
 own, at addresses the policy's `[preview]` table names, and keeps it up
-until it is released. See [previews](/sluice/guides/previews/).
+until it is released. See [previews](/guides/previews/).
 
 ## 3. What changes for the agents
 
@@ -161,7 +161,7 @@ untested. Agents still run their tests while they work; they never
 merge.
 
 A team on worktrunk makes the same change, from `wt merge` to
-`wt submit`; [worktrunk integration](/sluice/guides/worktrunk/) has the
+`wt submit`; [worktrunk integration](/guides/worktrunk/) has the
 details.
 
 ## 4. Branch protection
@@ -318,7 +318,7 @@ readable with plain tools whether or not sluice is running:
 ```
 
 The files, the submission record and the log's events are in the
-[state reference](/sluice/reference/state/).
+[state reference](/reference/state/).
 
 ## 8. What a landing looks like in history
 

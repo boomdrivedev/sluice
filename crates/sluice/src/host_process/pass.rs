@@ -179,6 +179,11 @@ pub fn pass(
         for c in &intaken.logged {
             telemetry::warn(&format!("sluice: warning: {}", c.line(branch)));
         }
+        // Each pool run that ended signed is recorded before the round
+        // reads its claim (`the-leading-host-records-a-pools-signed-result`).
+        for line in host.record_pool_ends(s, branch) {
+            telemetry::warn(&format!("sluice: {line}"));
+        }
         // A branch whose records' read or round fails is that branch's
         // alone; the pass goes on to every other branch
         // (`a-branch-that-cannot-be-read-is-refused-alone`). One with

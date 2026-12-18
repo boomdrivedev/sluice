@@ -232,6 +232,22 @@ struct Meta {
     mark: Option<String>,
 }
 
+/// What a pool's job left once its run ended and its sign job signed,
+/// downloaded for the host that leads the branch to record
+/// (`the-leading-host-records-a-pools-signed-result`): the run job's
+/// directory, holding its report and proof or why it holds none, where
+/// the run kept one; the sign job's signed result, a Sigstore bundle
+/// verified against the pool's signer, where it signed any key; why its
+/// signed result counts for nothing, where it does not verify; and where
+/// the pool keeps the run's log.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Handed {
+    pub report: Option<PathBuf>,
+    pub bundle: Option<PathBuf>,
+    pub refused: Option<String>,
+    pub at: Option<String>,
+}
+
 /// A pool the binding hands this profile, to start runs on.
 pub trait Launcher: Send + Sync {
     fn launch(&self, launch: &sluice_seams::Launch) -> Result<()>;
@@ -243,6 +259,22 @@ pub trait Launcher: Send + Sync {
         remote: Option<&str>,
     ) -> Result<sluice_seams::Job>;
     fn wake(&self, kind: &(String, Setting), branch: &str, remote: Option<&str>) -> Result<()>;
+    /// What the job `claim` holds handed over, once its run ended and its
+    /// sign job signed, downloaded into `into` for the host that leads the
+    /// branch to record, its signed result verified against `signer`, the
+    /// pool's signer's identity; `None` while it runs, where its sign job
+    /// did not end done, and for a pool whose own jobs record their runs,
+    /// as a CodeBuild sign build does.
+    fn handed(
+        &self,
+        _kind: &(String, Setting),
+        _signer: &(String, Setting),
+        _claim: &str,
+        _remote: Option<&str>,
+        _into: &Path,
+    ) -> Result<Option<Handed>> {
+        Ok(None)
+    }
 }
 
 /// The check seam's profile, for the repository whose common dir is
@@ -270,6 +302,23 @@ pub struct Checks {
 }
 
 impl Checks {
+    /// What the job `claim` holds of the pool of `kind` handed over, as
+    /// its pool's [`Launcher::handed`] gives it; `None` from a pool this
+    /// host cannot ask.
+    pub fn handed(
+        &self,
+        kind: &(String, Setting),
+        signer: &(String, Setting),
+        claim: &str,
+        remote: Option<&str>,
+        into: &Path,
+    ) -> Result<Option<Handed>> {
+        match self.pools.get(&kind.0) {
+            Some(p) => p.handed(kind, signer, claim, remote, into),
+            None => Ok(None),
+        }
+    }
+
     /// `program` is the `sluice` executable that supervises a run.
     /// The check seam of the repository whose common directory is
     /// `common`, its runs supervised by `program`, under the host's

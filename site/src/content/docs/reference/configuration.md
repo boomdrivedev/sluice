@@ -75,7 +75,7 @@ A combination that affects none of its branch's required tasks runs
 nothing, so it stops after `moon --version`. sluice equips an agent's
 worktree before `sluice exec` and a preview's checkout before its
 command the same way, and
-[`sluice equip`](/sluice/reference/commands/#sluice-equip) equips a
+[`sluice equip`](/reference/commands/#sluice-equip) equips a
 worktree sluice did not make.
 
 ### moon, as your CI runs it
@@ -143,7 +143,7 @@ doesn't hold, for one. While a combination is tested again for any of
 these reasons,
 `sluice status` and `sluice wait` say which host's run had no outcome
 and why. The branch's log names the host and the store once, as the
-[state page](/sluice/reference/state/#the-log) shows.
+[state page](/reference/state/#the-log) shows.
 
 On a host whose system Nix manages, NixOS or nix-darwin, sluice notes
 the system `/run/current-system` links to as a run begins. A test that
@@ -188,7 +188,7 @@ share as [`[[caches]]`](#caches). The caches an earlier sluice saved in
 |---|---|---|
 | `kind` | `"open"` | The tests run as a process group, with nothing held back. |
 | | `"sandbox"` | The tests may write only their checkout, their scratch directory, the host's declared [cache directories](#caches) and where the task runner keeps what it shares for the run. They may reach the host's declared cache sockets whatever `network` says (macOS: Seatbelt; Linux: not built yet). |
-| | `"container"` | The tests run in a container from the image the policy names. Planned, for a box that runs no agents ([executors and systems](/sluice/guides/executors-and-systems/)); not built. |
+| | `"container"` | The tests run in a container from the image the policy names. Planned, for a box that runs no agents ([executors and systems](/guides/executors-and-systems/)); not built. |
 | `network` | `false`, `"localhost"`, `true` | No network; only 127.0.0.1 and ::1, for tests that start a server and talk to it; or any. `"localhost"` refuses a name lookup too, so a test that needs `localhost` by name reaches it and one that looks up any other name is refused. |
 | `memory` | e.g. `"8G"` | Refused where the executor cannot hold it, never run without it. |
 | `docker` | `true` | The tests may reach the host's container engine. A container may mount any path, so such a run is never counted as confined. The engine is looked for where the tests would reach it: at `DOCKER_HOST`, a unix socket or a TCP address, and at the usual sockets. A TCP address is asked plainly, or over TLS as `DOCKER_TLS_VERIFY` and `DOCKER_CERT_PATH` say, as the engine's own client does, and the sandbox lets the tests reach it whatever `network` says. An `ssh://` address and Docker contexts are not read. A host where no container engine answers runs none of the branch's tests. It leaves them for a host that can run them, and `sluice status` says what they wait for. A test that did not pass, after which the engine no longer answers, has no result, and the combination is tested again. A container sees a folder under [`SLUICE_TMP`](#environment) only where the engine's machine shares `/tmp` (`/private/tmp` on macOS) with the host. An engine whose machine shares only the user's home mounts an empty folder in its place. |
@@ -225,7 +225,7 @@ limit and cannot keep a run off the network, and the sandbox on macOS
 holds no `memory` limit. A pool's runner that GitHub makes for one run
 holds `sandbox` and `network` itself, so its run goes ahead under the
 open executor
-([pools](/sluice/guides/pools/#what-a-workflow-run-does)). A host whose
+([pools](/guides/pools/#what-a-workflow-run-does)). A host whose
 executor cannot hold the policy's limits runs none of the branch's tests
 and makes no checkout for them. It leaves them for a host that can. `sluice status` and `sluice wait`
 say a combination is waiting for a host that can run its tests as its
@@ -235,7 +235,7 @@ not passed, and each test says why.
 
 ## `[preview]`: a running copy of a landed revision
 
-What brings a [preview](/sluice/guides/previews/) up. Read from the
+What brings a [preview](/guides/previews/) up. Read from the
 revision being previewed, since it describes that revision's stack;
 what its command may use and reach, `[executor]` and the time limit,
 comes from the branch's current revision. With no `[preview]` table,
@@ -294,7 +294,7 @@ never with a second name for one system.
 
 A policy with signers keeps the state of every branch with a `remote`
 on that remote, so every host that submits to it reads and writes the
-same queue ([Executors and systems](/sluice/guides/executors-and-systems/)).
+same queue ([Executors and systems](/guides/executors-and-systems/)).
 A result counts there only when a signer the branch trusts signed it.
 A policy with no `[signers]` keeps every branch's state on the host,
 as before.
@@ -312,10 +312,10 @@ ssh = ".config/sluice.sessions"
 | key | meaning |
 |---|---|
 | `ssh` | An SSH public key in `allowed_signers` form, or the path in the repository of a file of them, one per host. A host signs with the private half its own [`[signing]`](#signing) names. |
-| `github` | A workflow's own identity on GitHub Actions: `{ workflow = ".github/workflows/sluice.yml", ref = "refs/heads/main" }`, the workflow and the branch it runs from, in the repository the branch's remote is. A result counts only when that workflow on that branch signed it, checked against the roots sluice carries ([Running checks on a pool](/sluice/guides/pools/#github-actions)). |
-| `kms` | A key in AWS KMS: `{ key = "arn:aws:kms:us-east-1:111122223333:key/1234abcd-...", public = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE..." }`, the key by its ARN, never an alias, and its public half, the base64 of its DER public key as KMS gives it, an `ECC_NIST_P256` key. A result counts only when that key signed it, which every host verifies with the public half, asking AWS nothing. A CodeBuild pool's sign build signs with it ([Running checks on a pool](/sluice/guides/pools/#a-codebuild-fleet)). |
+| `github` | A workflow's own identity on GitHub Actions: `{ workflow = ".github/workflows/sluice.yml", ref = "refs/heads/main" }`, the workflow and the branch it runs from, in the repository the branch's remote is. A result counts only when that workflow on that branch signed it, checked against the roots sluice carries ([Running checks on a pool](/guides/pools/#github-actions)). |
+| `kms` | A key in AWS KMS: `{ key = "arn:aws:kms:us-east-1:111122223333:key/1234abcd-...", public = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE..." }`, the key by its ARN, never an alias, and its public half, the base64 of its DER public key as KMS gives it, an `ECC_NIST_P256` key. A result counts only when that key signed it, which every host verifies with the public half, asking AWS nothing. A CodeBuild pool's sign build signs with it ([Running checks on a pool](/guides/pools/#a-codebuild-fleet)). |
 | `confined` | Whether results it signs may count as confined: no agent could reach the checkout or what the test wrote. Say it only of a host that runs no agents; sluice never works it out. The default is `false`. |
-| `systems` | The systems its results may say they ran on. The default is every system. An empty list, `systems = []`, claims no run and counts for no result, whatever the run's system. It is for hosts that only run a branch's queue. A branch trusts such a signer so that its hosts may run the queue and none of its checks, as a branch on a CodeBuild fleet trusts the hosts that run its queue. A host where agents run their checks signs as a signer that names its system, or `sluice exec` refuses its checks ([Running checks on a pool](/sluice/guides/pools/#test-side-by-side)). |
+| `systems` | The systems its results may say they ran on. The default is every system. An empty list, `systems = []`, claims no run and counts for no result, whatever the run's system. It is for hosts that only run a branch's queue. A branch trusts such a signer so that its hosts may run the queue and none of its checks, as a branch on a CodeBuild fleet trusts the hosts that run its queue. A host where agents run their checks signs as a signer that names its system, or `sluice exec` refuses its checks ([Running checks on a pool](/guides/pools/#test-side-by-side)). |
 
 A signer has exactly one `ssh`, one `github` or one `kms`.
 
@@ -372,13 +372,13 @@ runners = { linux-x64 = "sluice-run-linux-x64" }
 
 | key | meaning |
 |---|---|
-| `github` | A pool on GitHub Actions: the workflow sluice starts for each run, which `sluice init actions` writes. Its signer is a `github` signer. |
+| `github` | A pool on GitHub Actions: the workflow sluice starts for each run, which `sluice init actions` writes. Its signer is a `github` signer. While sluice's release is stuck, `action` names the commit of sluice's action that installs its fix build, by its full hash, and `sluice init actions` writes both workflows at it. |
 | `codebuild` | A pool on CodeBuild fleets: `region`, where its projects are, and `sign`, the project of the build that signs each run, which `sluice init codebuild` writes. Its signer is a `kms` signer. |
 | `signer` | The signer its results are signed as, one `[signers]` names, of the pool's kind. |
 | `runners` | For each system it takes runs of, by `[systems]`'s names, the runner a GitHub pool asks for, or the run project of a CodeBuild pool's. A run of a system it names no runner for waits for a host. |
 | `setup` | For a pool on GitHub, the [setup](#setup-the-tools-on-a-pools-machine) of its machines: `proto`, `nix` or `devenv`, or a list of them. With none, its checks run in the job's own environment. |
 
-[Running checks on a pool](/sluice/guides/pools/) sets one up.
+[Running checks on a pool](/guides/pools/) sets one up.
 
 ### `setup`: the tools on a pool's machine
 
@@ -501,7 +501,7 @@ command is the only test and `require` is left out.
 
 With `runner = "moon"`, a branch with no `require`, or one whose tags no
 task carries, runs no tests: every submission to it lands untested. The
-[Claude Code plugin](/sluice/guides/claude-code/)'s setup skill warns of
+[Claude Code plugin](/guides/claude-code/)'s setup skill warns of
 such a branch when it reads the policy back.
 
 `required` is the old word for `require`. A table that still writes
@@ -605,7 +605,7 @@ when something fails. After a failure sluice tests fewer at once, and
 builds back up to this number as things pass. With `batch = true`,
 `parallel` is the largest batch instead. (GitHub's merge queue calls
 this "maximum pull requests to build"; Mergify calls it "speculative
-checks".) [Parallel and batch](/sluice/guides/parallel-and-batch/) shows
+checks".) [Parallel and batch](/guides/parallel-and-batch/) shows
 both over time and says which to choose.
 
 ### `batch`
@@ -685,7 +685,7 @@ A held checkout never holds the branch: the queue goes on in other
 checkouts. `sluice status <branch>` lists it, and `sluice release
 sluice/try/<branch>/<n>` runs its release again or, with
 `--accept-failure`, frees it without
-([commands](/sluice/reference/commands/#checkouts-held-because-their-release-failed)).
+([commands](/reference/commands/#checkouts-held-because-their-release-failed)).
 A preview's release is tried the same number of times.
 
 ### `follow_base`
@@ -694,7 +694,7 @@ Whether a branch sluice made from another follows it. A branch made
 with `sluice branch create <branch> --from <other>` follows `<other>`:
 after each landing on `<other>`, sluice takes that landing into the
 branch through the branch's own queue and checks
-([commands](/sluice/reference/commands/#sluice-branch)). `true` when
+([commands](/reference/commands/#sluice-branch)). `true` when
 unset. With `follow_base = false`, the branch follows nothing: sluice
 takes nothing into it, and `sluice status <branch> --json` gives no
 `follows`. Read from the policy at the branch's own revision, as the
@@ -753,7 +753,7 @@ systems = ["linux-x64"]
 
 A combination of `main` then passes only when `cli:build` passed on all
 three and every other required test passed on `linux-x64`.
-[Parallel and batch](/sluice/guides/parallel-and-batch/#systems-multiply-runs)
+[Parallel and batch](/guides/parallel-and-batch/#systems-multiply-runs)
 counts the runs this costs.
 
 ### `remote`
@@ -774,7 +774,7 @@ remote before anything is submitted to it: `sluice branch create
 <branch> --from main` makes one there, such as a feature branch, and a submission
 to a branch the remote lacks is refused saying so. A host with no local
 copy of the branch, only a fetched `origin/<branch>`, reads `remote` from
-the policy there. The guide [sluice on GitHub](/sluice/guides/github/)
+the policy there. The guide [sluice on GitHub](/guides/github/)
 sets one up.
 
 ### `[branches."<pattern>".pull_requests]`
@@ -820,7 +820,7 @@ main takes pull requests, which only the host that keeps it on origin takes in, 
 
 A submit to it exits 2 before anything is pushed or opened, and status,
 a step and the overview show it. Without the table, `sluice submit` puts
-work straight into the queue. The guide [Pull requests](/sluice/guides/pull-requests/) sets
+work straight into the queue. The guide [Pull requests](/guides/pull-requests/) sets
 it up.
 
 No key covers operator approval: that is the caller's business, and
@@ -950,7 +950,7 @@ once than fit its memory. Nothing but moon keeps a run to its cores, and
 nothing keeps it to its memory: the cost only counts.
 
 To set a cost, read
-[`sluice costs <branch>`](/sluice/reference/commands/#sluice-costs) on a
+[`sluice costs <branch>`](/reference/commands/#sluice-costs) on a
 host that measures your checks. It shows each check's cost beside the
 cores, the peak memory and the wall time its last results there used.
 Give a check a little more than it used, since sluice reads its
@@ -986,7 +986,7 @@ of `[telemetry]` up by handing its repositories to a fresh host process
 it starts itself, with nothing to restart. Runs already testing keep
 what they started with. Its log says the file and the tables as it
 hands over, and the fresh host process reads the file itself.
-[`sluice daemon`](/sluice/reference/commands/#sluice-daemon) starts
+[`sluice daemon`](/reference/commands/#sluice-daemon) starts
 afresh in its own process instead, keeping its process ID, so whatever
 keeps it running keeps the new one, and it keeps running. A change whose settings don't bind, or whose fresh host process
 doesn't start, leaves it on the settings it holds, and it says so once,
@@ -1137,7 +1137,7 @@ to install none. It writes nothing else and installs no service, since
 sluice needs none, unless you turn the daemon on.
 
 `services.sluice.daemon.enable = true` keeps
-[`sluice daemon`](/sluice/reference/commands/#sluice-daemon) running for
+[`sluice daemon`](/reference/commands/#sluice-daemon) running for
 the same user, for a machine that runs queues for other hosts and runs
 no sluice command itself. On nix-darwin it's a launchd agent of the
 primary user, and what it says before it holds the host goes to
@@ -1147,7 +1147,7 @@ once in that log. On NixOS it's a systemd user unit of
 `services.sluice.user`, who lingers, so it runs from boot with no one
 logged in. A switch to a new package doesn't restart it: the daemon
 starts afresh as the new sluice and keeps its tests, as
-[`sluice hand-over`](/sluice/reference/commands/#sluice-hand-over) has it
+[`sluice hand-over`](/reference/commands/#sluice-hand-over) has it
 do. It's off unless you set it, and nothing needs it. A host that moves sluice's state folder with
 `XDG_STATE_HOME` in its users' shells gives the service the same
 variable, in `launchd.user.agents.sluice.serviceConfig.EnvironmentVariables`
@@ -1165,7 +1165,7 @@ name. Each host that lands a branch on GitHub names the app in its own
 `[forge]`, with the app's key on that host. What the hosts share is the
 branch's policy, whose [`[signers]`](#signersname-who-may-sign-results)
 list each host's public key. The guide
-[Executors and systems](/sluice/guides/executors-and-systems/) sets them
+[Executors and systems](/guides/executors-and-systems/) sets them
 up.
 
 ### `[runs]`
@@ -1223,7 +1223,7 @@ agents' runs may hold the whole allocation. A `reserved` at or above
 setting named. `sluice overview --json` shows the allocation, what holds
 it and the reserve as `room`, and its counts line says when agents' runs
 hold back a submission that would otherwise start. What the host records
-of its runs and ports is on the [state page](/sluice/reference/state/).
+of its runs and ports is on the [state page](/reference/state/).
 
 ### `[forge]`
 
@@ -1237,8 +1237,8 @@ file that anyone but its owner may read, and names the mode it needs,
 `0600`. Without `[forge]`, sluice pushes with the host's own git
 credentials, and `sluice status` says the branch has no identity of its
 own, unless the host is attached to the cloud. The guide [Give sluice its own GitHub
-identity](/sluice/guides/github-app/) sets it up, and
-[`sluice forge check`](/sluice/reference/commands/#sluice-forge-check)
+identity](/guides/github-app/) sets it up, and
+[`sluice forge check`](/reference/commands/#sluice-forge-check)
 says whether it is set up right.
 
 On a host attached to the cloud, where an account's `host.toml` names a
@@ -1365,7 +1365,7 @@ outcome.
 ### `[daemon]`
 
 Whether the host's service manager, launchd or systemd, keeps
-[`sluice daemon`](/sluice/reference/commands/#sluice-daemon) running
+[`sluice daemon`](/reference/commands/#sluice-daemon) running
 for the user who runs sluice. Where it does, no sluice command starts
 the host process of its own. A command that finds no host process
 answering fails at once, and says that the service manager runs
@@ -1387,7 +1387,7 @@ the host sets `services.sluice.daemon.enable`. A host that keeps
 
 Whether sluice sends its telemetry, where, as what, which signals and
 how much of a failure. sluice sends OTLP over HTTP, protobuf, to a
-collector, as the [telemetry reference](/sluice/reference/telemetry/)
+collector, as the [telemetry reference](/reference/telemetry/)
 describes. A host with no `[telemetry]` sends nothing unless a command
 asks. sluice's host process takes a change of the table up by handing
 its repositories to a fresh host process it starts itself, as
@@ -1559,7 +1559,7 @@ root that is no bare repository at that path.
 The refresh runs while sluice's host process runs, and keeps no host
 process running of its own: one that is no daemon still ends once it's
 idle. A host that turns the refresh on keeps
-[`sluice daemon`](/sluice/reference/commands/#sluice-daemon) running
+[`sluice daemon`](/reference/commands/#sluice-daemon) running
 under its service manager, as [`[daemon]`](#daemon) says. The host
 process takes a change of `[clones]` up with nothing to restart, and
 counts the next interval from it. sluice's nix-darwin and NixOS modules
@@ -1585,9 +1585,9 @@ early_check_interval = "5m"
 | `early_check_interval` | How often the check runs, a duration such as `"5m"` or `"15m"`, a minute at least. The default is `"5m"`. A shorter one, or one that is no duration, is refused, naming `[conflicts] early_check_interval` and `1m`. |
 
 The check reads the worktrees sluice holds: each one that ran
-[`sluice exec <branch>`](/sluice/reference/commands/#sluice-exec), against
+[`sluice exec <branch>`](/reference/commands/#sluice-exec), against
 the branch it named, until `sluice release` releases it, as
-[Worktrees sluice holds](/sluice/reference/commands/#worktrees-sluice-holds)
+[Worktrees sluice holds](/reference/commands/#worktrees-sluice-holds)
 says. Of those, it checks each whose folder is there and whose head has a
 commit the branch lacks, as this host's copy holds the branch. A worktree
 that never ran `sluice exec` isn't checked.
@@ -1595,7 +1595,7 @@ that never ran `sluice exec` isn't checked.
 The check passes over a worktree whose head is the head of a branch that
 follows a base, as this host's copy holds that branch: a bolt's own
 worktree, for one. sluice's
-[take of each landing on the base](/sluice/reference/commands/#sluice-branch)
+[take of each landing on the base](/reference/commands/#sluice-branch)
 into that branch checks it already. That worktree gets no finding, and
 sluice fetches nothing for it. Once it commits on top of that head, the
 next interval checks it.
@@ -1634,7 +1634,7 @@ it.
 |---|---|---|
 | `SLUICE_AGENT` | the agent | The agent's name, recorded on its submissions and shown in `sluice status`. |
 | `SLUICE_CHECKOUT` | sluice, for a run | The absolute path of the checkout under test. |
-| `SLUICE_TMP` | sluice, for a run | A scratch directory of the run's own, for sockets, pid files and data directories, so parallel checkouts never collide. It is in a directory of the user's own under `/tmp` ([state](/sluice/reference/state/)). Its path is one length for every checkout of every repository on the host: 45 bytes on macOS for user 501, 38 on Linux for user 1000. A socket a tool keeps a few folders down fits under the 104 bytes macOS allows: `$SLUICE_TMP/x/sessions/work/x-client.sock` is 75. An agent's worktree keeps one across its runs, until the host empties `/tmp`, as it may when it restarts. The next run makes it again, empty, so keep nothing there the tests can't make again. A container sees a folder under it only where the container engine's machine shares `/tmp` with the host, as [`docker`](#executor-what-the-tests-may-touch) says. |
+| `SLUICE_TMP` | sluice, for a run | A scratch directory of the run's own, for sockets, pid files and data directories, so parallel checkouts never collide. It is in a directory of the user's own under `/tmp` ([state](/reference/state/)). Its path is one length for every checkout of every repository on the host: 45 bytes on macOS for user 501, 38 on Linux for user 1000. A socket a tool keeps a few folders down fits under the 104 bytes macOS allows: `$SLUICE_TMP/x/sessions/work/x-client.sock` is 75. An agent's worktree keeps one across its runs, until the host empties `/tmp`, as it may when it restarts. The next run makes it again, empty, so keep nothing there the tests can't make again. A container sees a folder under it only where the container engine's machine shares `/tmp` with the host, as [`docker`](#executor-what-the-tests-may-touch) says. |
 | `SLUICE_PLACE` | sluice, for a run | A short name of the checkout's own, for labelling what the tests start, so the release command finds it. |
 | `SLUICE_PORT_<NAME>` | sluice, for a run | The port given for each name in `[checkout] ports`, upper-cased, `-` written `_`. |
 | `SLUICE_NAME_<NAME>` | sluice, for a preview | The preview's name for each port: one DNS label, unique among the repository's previews, for a proxy to route to the port. |
@@ -1642,5 +1642,5 @@ it.
 | `SLUICE_REVISION` | sluice, for a preview | The full revision the preview holds. |
 | `SLUICE_JOBS` | sluice, for a run | The cores the run may use: the cores sluice may use, `[runs] cores` where set and else what the host gives it, divided by `[runs] max`, the bound every repository on the host shares, and never less than one. |
 | each `[[caches]]` `env` | the host's config, for every run | The variables a cache's clients read, exactly as the host's [`[[caches]]`](#caches) declares them: for a submission's run, an agent's `sluice exec` and a preview's command, under any executor. Nothing else of sluice's own environment reaches a run. |
-| `SLUICE_OTEL` | the caller, for one command | `1`, `true`, `yes` or `on` turns telemetry on for the command, and `0`, `false`, `no` or `off` turns it off, over the host's [`[telemetry] send`](#telemetry); see [telemetry](/sluice/reference/telemetry/). |
+| `SLUICE_OTEL` | the caller, for one command | `1`, `true`, `yes` or `on` turns telemetry on for the command, and `0`, `false`, `no` or `off` turns it off, over the host's [`[telemetry] send`](#telemetry); see [telemetry](/reference/telemetry/). |
 | `SLUICE_FORGE_API` | tests | Where the `[forge]` app's API calls go instead of `https://api.github.com`: a fake one. |

@@ -135,7 +135,7 @@ fn handed(aws: &dyn Aws, build: &Build) -> Result<Result<Vec<u8>, String>> {
 /// `zip`'s files written under `dir`, each by a name enclosed in it, links
 /// and anything past [`MOST`] left out: what a run build hands over is the
 /// combination's to write.
-fn unpack(zip: &[u8], dir: &Path) -> Result<()> {
+pub(crate) fn unpack(zip: &[u8], dir: &Path) -> Result<()> {
     let mut archive =
         zip::ZipArchive::new(std::io::Cursor::new(zip)).context("the hand-over is no zip")?;
     let mut total = 0u64;
@@ -285,6 +285,7 @@ pub(super) fn record(
         &claim,
         signed.as_deref(),
         Some(&from.join(RUN)),
+        None,
         out,
     )
 }

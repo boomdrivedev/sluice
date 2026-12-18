@@ -8,7 +8,7 @@ sidebar:
 [worktrunk](https://github.com/max-sixty/worktrunk) gives each agent a
 worktree and a `wt merge` to finish with. sluice replaces the merge and
 nothing else. This page is for a team that already uses worktrunk; the
-[walkthrough](/sluice/guides/walkthrough/) assumes plain git and is the
+[walkthrough](/guides/walkthrough/) assumes plain git and is the
 place to start.
 
 ## Coming from worktrunk
@@ -65,7 +65,7 @@ group, so a container the server started outlives it, and its port is
 whatever the command picked. The worktree gets ports and `SLUICE_PLACE`
 but no names, which only a preview gets: a script it shares with the
 preview defaults each name from `SLUICE_PLACE`, as
-[previews](/sluice/guides/previews/) shows.
+[previews](/guides/previews/) shows.
 
 **The branch.** Every branch with a `[branches]` section in
 `.config/sluice.toml` is protected: `wt merge` into it is refused with
@@ -103,7 +103,7 @@ fixes a failure and runs `wt submit` again is in the queue once.
 
 worktrunk's own worktree for the default branch is the exception: once
 sluice lands on `main`, keep no worktree on `main` or on any branch
-sluice lands on. [Worktrees beside sluice](/sluice/guides/worktrees/)
+sluice lands on. [Worktrees beside sluice](/guides/worktrees/)
 says what to use instead.
 
 ## Waiting in rounds

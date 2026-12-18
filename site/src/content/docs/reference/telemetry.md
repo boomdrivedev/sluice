@@ -11,7 +11,7 @@ back: the queue never depends on it.
 ## What sluice sends
 
 - **Off unless asked**: the host's
-  [`[telemetry]`](/sluice/reference/configuration/#telemetry), in
+  [`[telemetry]`](/reference/configuration/#telemetry), in
   `~/.config/sluice/config.toml`, turns it on with `send = true`. A
   command's own `--otel`, or `SLUICE_OTEL=1` (or `true`, `yes`, `on`),
   turns it on for that command alone, and `--otel=false` or
@@ -189,7 +189,7 @@ back: the queue never depends on it.
 
 1. **A receiver on `localhost:4318`**, OTLP/HTTP. It must listen on
    localhost: sluice's sandboxed runs reach localhost and nothing else.
-2. **A [`[telemetry]`](/sluice/reference/configuration/#telemetry)
+2. **A [`[telemetry]`](/reference/configuration/#telemetry)
    table** in the host's own settings, `~/.config/sluice/config.toml`,
    that sends to it and names what the host adds:
 

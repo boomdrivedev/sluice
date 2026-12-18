@@ -72,7 +72,7 @@ readable with plain tools whether or not sluice is running.
                        started: what it said and how it ended
 ```
 
-A checkout's scratch, the [`SLUICE_TMP`](/sluice/reference/configuration/#environment)
+A checkout's scratch, the [`SLUICE_TMP`](/reference/configuration/#environment)
 its tests may write, is kept apart from every repository, in a directory
 of the user's own under `/tmp`. Its path is the same short length for
 every checkout of every repository on the host, whatever they are called
@@ -281,12 +281,12 @@ last document until the new one comes. A status, a one-shot `sluice
 overview`, `sluice` with no command, a forecast and `sluice inbox` read
 no file: each sends its folder to the host process, which answers with
 what the command prints, starting it where none answers
-([one-shot reads](/sluice/reference/commands/#one-shot-reads)). A
+([one-shot reads](/reference/commands/#one-shot-reads)). A
 submit, `sluice amend`, `sluice withdraw`, `sluice confirm`, `sluice
 release` of a preview or a held checkout, `sluice branch` and `sluice
 protect` write no file either: sluice's host process makes each change
 in its own process and answers with what the command prints
-([changes](/sluice/reference/commands/#changes)).
+([changes](/reference/commands/#changes)).
 
 ## The drive's store
 
@@ -333,7 +333,7 @@ prints keeps the key `12:landed` and the work alone
 reached and who confirmed each outcome; the store holds neither.
 
 A submitter's claim of a worktree
-([a worktree's submitter](/sluice/reference/commands/#a-worktrees-submitter))
+([a worktree's submitter](/reference/commands/#a-worktrees-submitter))
 is an event of `sluice_host` alone, whatever drive the worktree's work
 belongs to, since it names paths of this host. `sluice_host`, in
 `host/stores/sluice_host/`, is sluice's store of the host, and belongs
@@ -402,7 +402,7 @@ owed, and where each worktree's confirmations stand.
 ## A branch whose state is on its remote
 
 A branch with a `remote`, in a policy with
-[`[signers]`](/sluice/reference/configuration/#signersname-who-may-sign-results),
+[`[signers]`](/reference/configuration/#signersname-who-may-sign-results),
 keeps its state on that remote as refs. Every host that submits to the
 branch reads the same queue, and none of them has to be running for the
 rest to go on:
@@ -477,7 +477,7 @@ opened for. Where the policy names no system for the host, the result
 names none and is kept under `any`. Every host reads a signed result on
 the system it names, so a result that names none never stands for a run
 on a named system. A host signs with the SSH key
-its [`[signing]`](/sluice/reference/configuration/#signing) names. sluice counts a result
+its [`[signing]`](/reference/configuration/#signing) names. sluice counts a result
 only once the signature checks against a signer the branch's policy
 names.
 
@@ -570,7 +570,7 @@ over them.
 
 `made_from` names the branch `sluice branch create` made this one from,
 such as `"main"`, which the branch follows unless its rules give
-[`follow_base = false`](/sluice/reference/configuration/#follow_base).
+[`follow_base = false`](/reference/configuration/#follow_base).
 Making the branch again from another sets it to that one. It's left out
 for a branch sluice didn't make, and in a record an older sluice wrote,
 so such a branch follows nothing.
@@ -676,7 +676,7 @@ since this host last pushed it, even with submissions waiting behind
 it, until the forge takes it. Refused in other words, `refused` takes
 the newest. It is dropped once any of its
 submissions is withdrawn ([a landing the forge
-refused](/sluice/reference/commands/#a-landing-the-forge-refused)).
+refused](/reference/commands/#a-landing-the-forge-refused)).
 
 ## A submission
 
@@ -744,7 +744,7 @@ A test with neither `hash` nor `failed_by` was left without a result:
 skipped for another reason, never reached or cut off by the time limit.
 Or it could not run, and then its `not_run` says why. A test read as
 failed because its key both passed and failed has `flaky`, as
-[`sluice overview --json`](/sluice/reference/commands/#sluice-overview)
+[`sluice overview --json`](/reference/commands/#sluice-overview)
 gives it. A record written by an older sluice has no `failed_by`.
 
 On a branch whose state is on its remote, a test is failed under a key
@@ -841,7 +841,7 @@ the submission whose work it conflicts with. A submission that a check reads on 
 has no `beside`. A submission made with others in one act has `"act"`,
 the id of the act's first.
 
-A passed submission waiting under its branch's [`hold`](/sluice/reference/configuration/#hold)
+A passed submission waiting under its branch's [`hold`](/reference/configuration/#hold)
 has `"held": { "by": [12, 13, 14], "until": "2026-10-11T09:26:40Z" }`:
 the longer combination it waits for, by its submissions, and when the
 hold runs out. Nothing reads it to decide; the round decides from the
@@ -869,7 +869,7 @@ each round, and shown there as the `sluice` check. Submission ids
 are numbered in order, and that order is the queue's order.
 
 A [submission by
-name](/sluice/reference/commands/#submitting-a-branch-by-name), `sluice
+name](/reference/commands/#submitting-a-branch-by-name), `sluice
 submit main --head feature/runner`, names the branch as its work and
 its head: `"from": { "agent": "feature/runner", "worktree":
 "feature/runner", "head": "feature/runner", "host": "build-1" }`. It
@@ -976,7 +976,7 @@ store gives it, and no count of sluice's numbers it again. The outcome
 names the submission's work, the worktree's branch or `pull/<n>`, under
 its repository, as its reader, with the notice as its message, and
 expires after the host's
-[`[deliveries] expire_after`](/sluice/reference/configuration/#deliveries),
+[`[deliveries] expire_after`](/reference/configuration/#deliveries),
 a week where unset. Each hand-over is an event of its own beside it, and
 so is a name the first time anything is confirmed under it.
 
@@ -1045,7 +1045,7 @@ this host's branch holds:
 An earlier sluice kept `forge/intake/` in the host's state, for a mark
 it pushed to the remote, `refs/sluice/intake/<branch>`. Nothing reads
 either now: the folder may be removed, and the mark deleted as the
-[pull requests guide](/sluice/guides/pull-requests/) says.
+[pull requests guide](/guides/pull-requests/) says.
 
 `read-refused` is logged when a round can't read the branch, or its
 state, from the branch's remote, or when the host's intake can't ask
@@ -1235,7 +1235,7 @@ Author: sluice <sluice@localhost>
 ```
 
 On a branch sluice pushes to GitHub as
-[its app](/sluice/guides/github-app/), the landing and the commits that
+[its app](/guides/github-app/), the landing and the commits that
 keep its records name the app's bot, `<app slug>[bot]`, as author and
 committer. GitHub then shows the app on every landing. Every other
 landing names `sluice <sluice@localhost>`, as above.

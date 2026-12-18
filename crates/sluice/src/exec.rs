@@ -47,6 +47,14 @@ pub trait Host {
     /// sluice's host process, as this command asks it: through its socket,
     /// or, in the host process's own tasks and the tests' host, in place.
     fn host_process(&self) -> &dyn crate::host_process::HostProcess;
+    /// Each run of `branch` a pool's job holds whose run ended with its
+    /// sign job done, recorded by this host from what the job left on its
+    /// run, before the branch's round reads its claims
+    /// (`the-leading-host-records-a-pools-signed-result`): what it said,
+    /// one line each. A host with no pool it can ask records none.
+    fn record_pool_ends(&self, _s: &Sluice<'_>, _branch: &str) -> Vec<String> {
+        Vec::new()
+    }
     /// This host among the hosts of a branch whose records are on its
     /// remote: its name and the lease it waits out.
     fn peer(&self) -> sluice_core::Peer {

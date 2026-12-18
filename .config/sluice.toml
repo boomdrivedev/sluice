@@ -48,10 +48,19 @@ systems = ["macos-arm64"]
 github = { workflow = ".github/workflows/sluice.yml", ref = "refs/heads/main" }
 
 # The pool that builds the Linux archives, each on a runner of its system.
-# Its run job pushes each build's cache entry to timber's store
-# (.github/workflows/sluice.yml).
+# Its checks job pushes each build's cache entry to timber's store
+# (.github/workflows/sluice.yml). sluice's release is stuck, since no
+# release records a pool's run on the host that leads the branch, so the
+# pool names `action`, the commit of sluice's action that installs the
+# fix build sluice-a70d071, by its full hash, sluice-action's v1.0.0, and
+# `sluice init actions` writes both workflows at it
+# (`a-tools-workflows-run-its-release-or-a-stuck-releases-fix-build@dead0e25f435`).
+# It sits in the pool's github table, which every sluice passes to its
+# pool unread, so a sluice that knows no `action` still reads the policy.
+# Once sluice-action releases a v1 that names a release of sluice, the
+# key goes and `sluice init actions --force` writes v1.
 [pools.forge]
-github = { workflow = ".github/workflows/sluice.yml" }
+github = { workflow = ".github/workflows/sluice.yml", action = "1d8f0b597d684172bf3a7cf15592889d1210b481" }
 signer = "forge"
 runners = { pool-macos-arm64 = "macos-15", linux-x64 = "ubuntu-24.04", linux-arm64 = "ubuntu-24.04-arm" }
 
@@ -82,16 +91,19 @@ remote = "origin"
 # main counts the runs deneb signs, sandboxed until runs are confined, and
 # the pool's. A replay counts only when such a run recorded a pass for its
 # key. #check-static and #check-fast run on deneb, and each Linux archive
-# on its own system on the pool, whose verdicts of them timber's publish
-# takes. main builds no macOS archive, which sluice does not publish:
-# deneb, the Mac that would build it, has no store to push its cache entry
-# to.
+# and the site's archive on its own system on the pool, whose verdicts of
+# them timber's publish takes. main builds no macOS archive, which sluice
+# does not publish: deneb, the Mac that would build it, has no store to
+# push its cache entry to. The flake's package builds on deneb, nix:build,
+# in place of a workflow's job: no pool's setup installs Nix.
 [branches.main]
 required = [
   "#check-static",
   "#check-fast",
   "cli:dist-x86_64-linux",
   "cli:dist-aarch64-linux",
+  "site:archive",
+  "nix:build",
 ]
 systems = ["macos-arm64"]
 batch = true
@@ -106,7 +118,21 @@ remote = "origin"
 [branches.main.pull_requests]
 reviews = 0
 
-# Each Linux archive on its own system, on the pool's runners.
+# Each Linux archive on its own system, on the pool's runners, and the
+# site's archive on linux-x64, whose runner carries the Google Chrome its
+# diagrams are drawn in (site/astro.config.mjs).
 [branches.main.systems_for]
 "cli:dist-x86_64-linux" = ["linux-x64"]
 "cli:dist-aarch64-linux" = ["linux-arm64"]
+"site:archive" = ["linux-x64"]
+
+# The flake's package, nix:build, builds on main's system, macos-arm64,
+# which the pool has no runner for (its Mac is pool-macos-arm64), so it
+# builds on main's hosts alone, deneb, whose host gives every run the nix
+# daemon's socket and Nix's cache: the pool's setup, proto, installs no
+# Nix, and sluice's action installs no other setup
+# (`nix-is-installed-on-a-github-hosted-runner-only-to-build-nix-packages@0d6f717edaec`).
+# The policy names no [place] for it: the sluice that runs deneb's host,
+# 0.133.0, refuses a policy with a [place] table, and that host lands
+# this policy and then the release that reads one
+# (`a-policy-lists-where-a-check-may-run@45e88444965b`).

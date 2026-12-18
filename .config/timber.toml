@@ -1,6 +1,7 @@
 # timber's policy for sluice, read by timber at a landed revision: sluice
-# as one component, its two Linux archives, what accepts a version, and
-# the GitHub release that follows beta
+# and its site as its two components, sluice's two Linux archives and the
+# site's archive, what accepts a version, the GitHub release that follows
+# beta and the site's Worker that follows it too
 # (openspec/changes/sluice-is-versioned-by-timbers-publish, design.md,
 # decisions 14, 18 and 20). No file of the tree carries sluice's version:
 # timber's publish names each, under cliff.toml, and tags the commit main
@@ -50,6 +51,26 @@ paths = [
 prefix = "v"
 projections = { "sluice-x86_64-linux.tar.gz" = "file", "sluice-aarch64-linux.tar.gz" = "file" }
 
+# sluice's site, the developer documentation, served at
+# sluice.boomdrive.dev: one archive of the built site, which
+# site:archive packs, whose root is the site's root
+# (`a-site-is-a-component-that-timber-publishes-and-applies@745e48ce99fd`).
+# Its paths are the inputs of that task: the site, the animated diagram
+# and the plugins' screenshots it copies in, and the bun and the Node.js
+# that .prototools lists. So a landing that changes only the site makes a
+# site version and no version of sluice. Its tags are site-v<version>.
+[[component]]
+name = "site"
+outputs = ["site.tar.gz"]
+paths = [
+  "site/**",
+  "docs/diagrams/sluice.py",
+  "plugins/*/screenshots/*.png",
+  ".prototools",
+]
+prefix = "site-v"
+projections = { "site.tar.gz" = "file" }
+
 # The moon task that makes each archive, which main's gate requires on the
 # archive's own system on sluice's pool (.config/sluice.toml), so that each
 # landing's verdicts name its build, and a publish takes the cache entry
@@ -63,27 +84,33 @@ task = "cli:dist-x86_64-linux"
 [build.outputs."sluice-aarch64-linux.tar.gz"]
 task = "cli:dist-aarch64-linux"
 
+[build.outputs."site.tar.gz"]
+task = "site:archive"
+
 # sluice's Actions pool: the workflow identity of
 # .github/workflows/sluice.yml on main, as .config/sluice.toml's
-# [signers.forge] names it, claiming the verdicts of the Linux archives'
-# tasks alone: sluice publishes no macOS archive.
+# [signers.forge] names it, claiming the verdicts of the archives' tasks
+# alone, the Linux archives' and the site's: sluice publishes no macOS
+# archive.
 [signers.forge]
 workflow = "https://github.com/boomdrivedev/sluice/.github/workflows/sluice.yml@refs/heads/main"
 kinds = ["verdict"]
-checks = ["cli:dist-x86_64-linux", "cli:dist-aarch64-linux"]
+checks = ["cli:dist-x86_64-linux", "cli:dist-aarch64-linux", "site:archive"]
 
-# main's CI job, the workflow identity of .github/workflows/ci.yml on main,
-# whose publish job publishes each landing and follows it
-# (`mains-ci-job-runs-timber-follow-after-its-publish@5271b38ab406`): the
-# provenance of each version and the promotion of beta. It claims no
+# timber's one workflow, the workflow identity of
+# .github/workflows/timber.yml on main, whose one job publishes each
+# landing of main and follows it, and applies each installation that the
+# cloud's dispatch names
+# (`every-merge-and-each-deploy-runs-one-timber-workflow@9bd399a55c1e`):
+# the provenance of each version and the promotion of beta. It claims no
 # verdict, so no job of it judges a build.
 [signers.main]
-workflow = "https://github.com/boomdrivedev/sluice/.github/workflows/ci.yml@refs/heads/main"
+workflow = "https://github.com/boomdrivedev/sluice/.github/workflows/timber.yml@refs/heads/main"
 kinds = ["provenance", "promotion"]
 
 # A version is accepted only with main's provenance of every artifact and
-# the pool's verdict of each Linux archive's task: each archive was built,
-# on its own system, by the build the landing's verdicts name. main's
+# the pool's verdict of each archive's task: each archive was built, on
+# its own system, by the build the landing's verdicts name. main's
 # counted provenance tells each archive's output, so each archive is
 # asked its own task's verdict alone, and tells the notes rendered, so
 # they are asked none
@@ -99,6 +126,9 @@ require = [
     "forge",
   ] },
   { kind = "verdict", check = "cli:dist-aarch64-linux", signers = [
+    "forge",
+  ] },
+  { kind = "verdict", check = "site:archive", signers = [
     "forge",
   ] },
 ]
@@ -118,3 +148,18 @@ target.github_release = { credential = "sluice-releases", assets = [
   "sluice-x86_64-linux.tar.gz",
   "sluice-aarch64-linux.tar.gz",
 ] }
+
+# The site's Worker, sluice-site in production's Cloudflare account, which
+# holds sluice.boomdrive.dev as its custom domain (site/wrangler.jsonc). It
+# follows beta, so a change to the site goes live when it lands, and is
+# applied by timber's job in GitHub Actions, through timber's
+# cloudflare_workers, with the tools that proto installs from .prototools
+# (`boomdrives-own-sites-deploy-to-cloudflare-workers-through-timber@239a34727949`).
+# The credential is the deploy token by its name, a line of the
+# installation's TIMBER_CREDENTIALS. It names no account: the token
+# reaches the one that holds boomdrive.dev.
+[installations.site.live]
+channel = "beta"
+runs = { ci = "github-actions" }
+setup = "proto"
+target.cloudflare_workers = { credentials = { CLOUDFLARE_API_TOKEN = "cloudflare-sites" } }

@@ -173,30 +173,32 @@ tasks:
     inputs: ['/check-versions.sh', '/check-versions-cases.sh', '/devenv.nix', '/devenv.lock']
     tags: [check-fast]
     options: {runFromWorkspaceRoot: true}
-  # How a landing of main becomes a release of sluice, as the releases
-  # spec has it: timber's component and its archives against cli's tasks,
-  # main's gate building them on the pool and no bolt's, the pool's push
-  # of each cache entry, timber's acceptance and signers against sluice's,
-  # main's publish job on each push a landing made, through the queue or
-  # beside it, told by its head's Sluice-Result, the landing job's step run
-  # on each kind of push, its git fenced, and the GitHub release
-  # (check-release.sh;
-  # `a-bolts-gate-runs-the-unit-and-seam-tiers-and-mains-gate-adds-the-binary-tier@fe209f764601`).
-  # It reads cli's tasks by `moon query tasks`, so moon's own
-  # configuration and cli's are inputs too. nix and jq are devenv's.
+  # How a landing of main becomes a release of sluice and of its site, as
+  # the releases spec has it: .github/workflows holding sluice.yml,
+  # sluice-pr.yml and timber.yml and no other file, timber's components
+  # and their archives against the tasks of cli and site, main's gate
+  # building them on the pool and no bolt's, and the flake's package on
+  # its hosts, the pool's push of each cache entry, timber's acceptance
+  # and signers against sluice's, timber.yml's one job of one step, the
+  # GitHub release and the site's Worker (check-release.sh;
+  # `a-bolts-gate-runs-the-unit-and-seam-tiers-and-mains-gate-adds-the-binary-tier@fe209f764601`,
+  # `every-merge-and-each-deploy-runs-one-timber-workflow@9bd399a55c1e`).
+  # It reads the tasks by `moon query tasks`, so moon's own configuration
+  # and the two projects' are inputs too, and every file of
+  # .github/workflows, so a fourth one fails it. nix and jq are devenv's.
   release:
     command: 'sh check-release.sh'
-    inputs: ['/.config/timber.toml', '/.config/sluice.toml', '/.github/workflows/ci.yml', '/.github/workflows/sluice.yml', '/crates/sluice/moon.yml', '/.moon/*.yml', '/check-release.sh', '/tests/git-fence.sh', '/tests/git-fence.gitconfig', '/devenv.nix', '/devenv.lock']
+    inputs: ['/.config/timber.toml', '/.config/sluice.toml', '/.github/workflows/**/*', '/crates/sluice/moon.yml', '/site/moon.yml', '/.moon/*.yml', '/check-release.sh', '/devenv.nix', '/devenv.lock']
     tags: [check-fast]
     options: {runFromWorkspaceRoot: true}
   # check-release.sh fails each break of the releases spec's scenarios:
   # its cases, each a scratch copy of the files it reads with one break
   # planted, check its exit and its words, and the tree's own files pass
-  # (check-release-cases.sh). cli's tasks are this repository's, as moon
-  # gives them.
+  # (check-release-cases.sh). The tasks of cli and site are this
+  # repository's, as moon gives them.
   release-cases:
     command: 'sh check-release-cases.sh'
-    inputs: ['/check-release.sh', '/check-release-cases.sh', '/tests/git-fence.sh', '/tests/git-fence.gitconfig', '/.config/timber.toml', '/.config/sluice.toml', '/.github/workflows/ci.yml', '/.github/workflows/sluice.yml', '/crates/sluice/moon.yml', '/.moon/*.yml', '/devenv.nix', '/devenv.lock']
+    inputs: ['/check-release.sh', '/check-release-cases.sh', '/.config/timber.toml', '/.config/sluice.toml', '/.github/workflows/**/*', '/crates/sluice/moon.yml', '/site/moon.yml', '/.moon/*.yml', '/devenv.nix', '/devenv.lock']
     tags: [check-fast]
     options: {runFromWorkspaceRoot: true}
   # Every spec under openspec/specs passes openspec validate --strict
