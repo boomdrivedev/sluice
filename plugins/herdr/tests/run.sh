@@ -747,6 +747,48 @@ for p in $(watching); do kill "$p" 2>/dev/null; done
 end_copy "$again" || fail "a process of the copy still runs after 20s"
 pass
 
+fresh 'watch: a watcher stopped before its source opens its input leaves no process'
+doc >"$FAKE/watch-work.jsonl"
+touch "$FAKE/hold"
+again=$t/copy
+cp -R "$plugin" "$again"
+# The order a loaded host can give: the watcher has forked its source's
+# processes, and is stopped before it opens the source's input. It is held
+# there by the tool that reads a process's identity here, ps, or sed on
+# /proc: a stand-in that, armed, waits as it reads the identity of the
+# first child of the lease's watcher that it is asked for, until the test
+# lets it go, and is the tool itself otherwise.
+mkdir "$t/slow"
+printf '%s\n' '#!/bin/sh' \
+  'for a in "$@"; do last=$a; done' \
+  'p=${last#/proc/}' \
+  'p=${p%/stat}' \
+  'w=' \
+  '[ -e "$SLOW/armed" ] && read -r w 2>/dev/null <"$HERDR_PLUGIN_STATE_DIR/watch.lease"' \
+  'if [ -n "$w" ] && pgrep -P "$w" | grep -qx -- "$p"; then' \
+  '  rm -f "$SLOW/armed"' \
+  '  : >"$SLOW/holding"' \
+  '  while [ ! -e "$SLOW/go" ]; do sleep 0.1; done' \
+  'fi' \
+  'PATH=${PATH#"$SLOW/slow:"}' \
+  'exec "${0##*/}" "$@"' >"$t/slow/ps"
+cp "$t/slow/ps" "$t/slow/sed"
+chmod +x "$t/slow/ps" "$t/slow/sed"
+: >"$t/armed"
+SLOW=$t PATH="$t/slow:$PATH" HERDR_PLUGIN_ROOT=$again SLUICE_HERDR_TICK=1 \
+  sh "$again/bin/watch.sh" --ticks 60 2>/dev/null &
+w=$!
+within 15 '[ -e "$t/holding" ]' || fail "the watcher did not start its source"
+kill -TERM "$w"
+: >"$t/go"
+wait "$w" 2>/dev/null
+within 5 '[ -z "$(pgrep -f "$again/bin/" 2>/dev/null)" ] && [ -z "$(watching)" ]' ||
+  fail "processes of the watcher outlive it: $(pgrep -f "$again/bin/" 2>/dev/null | tr '\n' ' ')$(watching)"
+rm -f "$FAKE/hold"
+for p in $(watching); do kill "$p" 2>/dev/null; done
+end_copy "$again" || fail "a process of the copy still runs after 20s"
+pass
+
 fresh 'watch: a source'"'"'s command is left no child of the watcher'"'"'s'
 doc >"$FAKE/watch-work.jsonl"
 touch "$FAKE/hold"

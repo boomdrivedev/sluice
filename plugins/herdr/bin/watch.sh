@@ -303,8 +303,22 @@ stop() {
     drop_lock
   fi
 }
-trap 'stop; exit 0' INT TERM
+
+# A stop that a signal asks for while the watcher starts a process waits
+# until the process is kept: a process forked and not yet kept would
+# outlive the watcher, and a source's command, waiting for its input,
+# would wait for ever. `starting` holds the stop; `started` runs it, if
+# one was asked meanwhile.
+starting=false
+stop_asked=false
+trap 'if [ "$starting" = true ]; then stop_asked=true; else stop; exit 0; fi' INT TERM
 trap stop EXIT
+started() {
+  starting=false
+  [ "$stop_asked" = true ] || return 0
+  stop
+  exit 0
+}
 
 # Whether a server's socket is gone, or is a file other than its link's.
 gone() {
@@ -455,19 +469,21 @@ take_dirty() {
   return 0
 }
 
-# Run one source, as one pipeline of two processes, both the watcher's
-# children: its command, in the plugin's config directory, and its
-# reader, document.sh, which keeps each document it prints, wakes the
-# watcher for each kept, and marks the source ended at its input's end, for
-# the next tick to start it again. The command's pid is kept as it
-# starts, so a stop before its identity is read still ends it, and its
-# identity is read by the watcher itself at its next tick
-# (settle_started), with no process started for it; the reader's, as the
-# watcher's child. A source that names its folders
-# reads a named pipe beside its run file, which the watcher holds open for
-# writing on the descriptor $4 while the source runs, so its input stays
-# open between looks; any other's input is closed. Neither process
-# holds another source's descriptor.
+# Run one source as two processes, each the watcher's child, started
+# apart so that the watcher knows each one's pid: its command, in the
+# plugin's config directory, and its reader, document.sh, which reads the
+# command's output from a named pipe beside the run file, `.out`, keeps
+# each document it prints, wakes the watcher for each kept, and marks the
+# source ended at its input's end, for the next tick to start it again.
+# Both are kept as they start, under a held stop, so a stop at any moment
+# ends both. The command is kept by its pid alone too, and given its
+# identity by the watcher itself at its next tick (settle_started), with
+# no process started for it, for a later watcher to know it once it has
+# become the command. A source that names its folders reads a named pipe
+# beside its run file, `.in`, which the watcher holds open for writing on
+# the descriptor $4 while the source runs, so its input stays open between
+# looks; any other's input is closed. Neither process holds another
+# source's descriptor.
 start() {
   # $1 run file, $2 source name, $3 argv as JSON, $4 descriptor, "" for none
   run=$1
@@ -484,20 +500,30 @@ start() {
     fi
     st_in=$run.in
   fi
+  rm -f "$run.out"
+  if ! mkfifo "$run.out"; then
+    say "cannot make $run.out; $name is not started"
+    return 1
+  fi
+  starting=true
   (
     exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-
     cd "$config" || exit 1
     eval "set -- $(printf '%s' "$argv" | jq -r 'map(@sh) | join(" ")')"
-    me=$(exec sh -c 'echo $PPID')
-    printf '%s\tpid:%s:%s\n' "$me" "$me" $$ >>"$run.pids"
     exec "$@"
-  ) <"$st_in" | sh "$root/bin/document.sh" "$name" "$run" $$ 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&- &
-  remember $! "$run.pids"
+  ) <"$st_in" >"$run.out" &
+  st_cmd=$!
+  sh "$root/bin/document.sh" "$name" "$run" $$ <"$run.out" 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&- &
+  st_rdr=$!
+  printf '%s\tpid:%s:%s\n' "$st_cmd" "$st_cmd" $$ >>"$run.pids"
+  remember "$st_cmd" "$run.pids"
+  remember "$st_rdr" "$run.pids"
   if [ -n "$st_fd" ]; then
     # Opened once the source's side has: each waits for the other.
     eval "exec $st_fd>\"\$run.in\""
     eval "fd_${run##*/}=$st_fd"
   fi
+  started
   return 0
 }
 
@@ -1199,8 +1225,10 @@ while :; do
   # The tick's one sleep, waited on until it ends: a signal ends the wait
   # at once, the markers say what changed, and the wait is taken up again
   # on the same sleep.
+  starting=true
   sleep "$tick" &
   timer=$!
+  started
   while :; do
     if [ "$woke" = 1 ]; then
       woke=0
