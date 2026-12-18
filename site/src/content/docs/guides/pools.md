@@ -5,7 +5,7 @@ sidebar:
   order: 8
 ---
 
-With [several hosts sharing a queue](/sluice/guides/executors-and-systems/),
+With [several hosts sharing a queue](/guides/executors-and-systems/),
 a run waits until a host of its system has room. A pool takes the runs
 no host takes: a burst your hosts can't keep up with, or a system none
 of them runs. sluice starts one job on the pool for each such run, and
@@ -20,7 +20,7 @@ sluice has two pools:
   a build on a reserved-capacity fleet of warm instances, signed by a
   key in AWS KMS. It suits a queue whose every run goes to the pool.
 
-Either needs sluice's [GitHub App](/sluice/guides/github-app/) set up
+Either needs sluice's [GitHub App](/guides/github-app/) set up
 for the branch, and a policy with `[signers]`, so the queue lives on the
 remote where a pool's job can read it.
 
@@ -35,7 +35,7 @@ host's allocation.
 A host has room for a run where the run's cost fits what its allocation
 leaves free, in cores and in memory, by the host's last sign of life.
 The run's cost on that host is what the policy's
-[`[costs]`](/sluice/reference/configuration/#costs-what-a-check-costs-a-host)
+[`[costs]`](/reference/configuration/#costs-what-a-check-costs-a-host)
 declares for its checks, or the host's even share where a check declares
 none. So a host with four cores free has room for a run of format
 checks and none for a release build of eight. A host running a sluice
@@ -55,7 +55,7 @@ A run that no host of its system could take, or bound for a pool with
 no usual start yet, goes to the pool at once.
 
 A pool takes only a run whose checks may run in it. A policy's
-[`[place]`](/sluice/reference/configuration/#place-where-a-check-may-run)
+[`[place]`](/reference/configuration/#place-where-a-check-may-run)
 lists where a check may run: the branch's hosts, some of its pools, or
 both. A check it doesn't name runs on a host first, then in the first
 pool the policy writes with a runner for its system. A run whose
@@ -130,7 +130,7 @@ setup = "proto"
 The signer is the workflow itself, at the branch it runs from: a result
 counts only when that workflow on that branch signed it. The pool names
 the runner GitHub gives each system, and the
-[setup](/sluice/reference/configuration/#setup-the-tools-on-a-pools-machine)
+[setup](/reference/configuration/#setup-the-tools-on-a-pools-machine)
 its machines install: `proto` where the repository's root holds
 `.prototools`, and none where it doesn't, so the checks run in the
 job's own environment. Add `github` to the `trust` of each branch whose
@@ -197,7 +197,7 @@ jobs:
 
 - **checks**, on the system's runner. The action installs sluice, then
   the setup the pool names, which
-  [`sluice job setup`](/sluice/reference/commands/#sluice-job) reads
+  [`sluice job setup`](/reference/commands/#sluice-job) reads
   from the branch's policy. It starts the claimed run as a host would,
   with the pool's setup in place of `[tests] toolchain`, so the job
   installs no Nix unless the pool names `nix` or `devenv`, and keeps the
@@ -220,7 +220,7 @@ this one on another branch, counts for nothing.
 
 On a runner GitHub hosts, the machine is made for this one run and is
 gone after it, so the machine itself holds the policy's
-[`sandbox`](/sluice/reference/configuration/#executor-what-the-tests-may-touch).
+[`sandbox`](/reference/configuration/#executor-what-the-tests-may-touch).
 sluice's action passes `--own-machine` to `sluice job run` and
 `sluice job release` there, where `RUNNER_ENVIRONMENT` is
 `github-hosted`, and the checks and the
@@ -484,7 +484,7 @@ A fleet runs as many runs at once as it has instances, so test each
 combination side by side at the fleet's size. `batch = false` tests each
 combination as it forms, rather than waiting to test the deepest, and
 `parallel` at the fleet's maximum keeps every instance busy. See
-[Parallel and batch](/sluice/guides/parallel-and-batch/).
+[Parallel and batch](/guides/parallel-and-batch/).
 
 `sluice pool check main` reads the pool back from AWS:
 
@@ -599,4 +599,4 @@ The sign builds run on demand, for a minute or two each.
 A pool takes runs; it doesn't run the queue. A round runs on the host
 of yours that runs the branch's queue, so with every host off a
 submission waits.
-Rounds run as a job of their own are [designed, not built](/sluice/roadmap/).
+Rounds run as a job of their own are [designed, not built](/roadmap/).

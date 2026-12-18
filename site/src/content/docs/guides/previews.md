@@ -222,5 +222,5 @@ host that runs it. A host whose dev servers already reach your
 workstation through a tunnel, or a mirror of its proxy's routes, carries
 a preview's routes the same way.
 
-See [commands](/sluice/reference/commands/#sluice-preview) and
-[configuration](/sluice/reference/configuration/#preview-a-running-copy-of-a-landed-revision).
+See [commands](/reference/commands/#sluice-preview) and
+[configuration](/reference/configuration/#preview-a-running-copy-of-a-landed-revision).

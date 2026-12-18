@@ -16,18 +16,18 @@ every host runs the same sluice, and the queue lives on the git remote.
 
 Nothing here changes a policy with no `[signers]` table. Each host keeps
 its own queue, runs its own checks, and a branch's
-[`trust`](/sluice/reference/configuration/#trust) lists executors, as
+[`trust`](/reference/configuration/#trust) lists executors, as
 before.
 
 ## What moves to the remote
 
 A branch with a `remote`, in a policy with signers, keeps its queue on
 that remote under `refs/sluice/`
-([state](/sluice/reference/state/#a-branch-whose-state-is-on-its-remote)).
+([state](/reference/state/#a-branch-whose-state-is-on-its-remote)).
 Every host that submits to the branch reads and writes the same queue.
 One host at a time keeps the branch, and another takes it over once the
 queue has stood still for that host's
-[`[peers] lease`](/sluice/reference/configuration/#peers) with work to
+[`[peers] lease`](/reference/configuration/#peers) with work to
 do. Runs are claimed: a host with room takes the earliest open run of a
 system it runs, and a claim lapses once its host has shown no sign of
 life for `[peers] alive`.
@@ -47,7 +47,7 @@ ssh-keygen -t ed25519 -f ~/.config/sluice/signing -N ""
 
 Name it in that host's config, `~/.config/sluice/config.toml`, or where
 the host's configuration is managed
-([who writes it](/sluice/reference/configuration/#who-writes-it)):
+([who writes it](/reference/configuration/#who-writes-it)):
 
 ```toml
 [signing]
@@ -95,11 +95,11 @@ claims only runs of branches that trust its signer.
 A standing executor is a host whose sluice is moving its queues: its own
 process starts when any command of sluice's there finds work, or when
 whatever wakes the host runs one. A box that runs no sluice command of
-its own keeps [`sluice daemon`](/sluice/reference/commands/#sluice-daemon)
+its own keeps [`sluice daemon`](/reference/commands/#sluice-daemon)
 running instead, the same process, which never ends for being idle. On
 nix-darwin and NixOS, sluice's module keeps it running where you set
 `services.sluice.daemon.enable = true`
-([who writes the host's config](/sluice/reference/configuration/#who-writes-it)). Its build cache stays warm between
+([who writes the host's config](/reference/configuration/#who-writes-it)). Its build cache stays warm between
 runs, so it is the cheapest place for a check. Its config says what it
 signs as, how many runs it holds, and which systems it runs:
 
@@ -148,13 +148,13 @@ take it was there to take when the branch's `timeout` passes leaves its
 combination not passed: no one is blamed, nothing counts against a
 host, and the combination is formed again. Name a system only for the checks
 that need it: [Parallel and
-batch](/sluice/guides/parallel-and-batch/#systems-multiply-runs) counts
+batch](/guides/parallel-and-batch/#systems-multiply-runs) counts
 what each costs.
 
 Each name in `[systems]` is one operating system and one architecture.
 To keep a check off your hosts, such as a release build that should
 run only on a pool, list where it may run in
-[`[place]`](/sluice/reference/configuration/#place-where-a-check-may-run),
+[`[place]`](/reference/configuration/#place-where-a-check-may-run),
 never under a second name for one system. A combination then opens one
 run for each system and each list of where its checks may run, so the
 host's checks and the pool's never share a run.
@@ -172,7 +172,7 @@ Hosts that only run the queue sign as a signer with `systems = []`, and
 the fleet takes every run. A host where agents run their checks signs as
 a signer that names its system, or `sluice exec` refuses its checks. The
 fleet then takes only the runs no such host has room for:
-[Running checks on a pool](/sluice/guides/pools/#test-side-by-side).
+[Running checks on a pool](/guides/pools/#test-side-by-side).
 
 ## Watching it
 
