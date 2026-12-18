@@ -2275,8 +2275,8 @@ hold = "5m"
 
     /// sluice's own policy reads: its one signer deneb's key, signing as
     /// `sessions`, never confined; bolt branches and `main` on the tasks
-    /// tagged `check-static` alone (the user, 2026-12-03) from runs that
-    /// signer signed, both kept on `origin`; `main` deepest first, taking
+    /// tagged `check-static` and `check-fast` (the person, 2026-12-03 and
+    /// 2026-12-18) from runs that signer signed, both kept on `origin`; `main` deepest first, taking
     /// its work as pull requests that wait on nothing beyond the gate,
     /// which the host that keeps it takes in. It keeps the old word
     /// `required` until every host that lands here reads `require`, so each
@@ -2346,7 +2346,7 @@ hold = "5m"
         );
         assert!(!pool.runners.contains_key("macos-arm64"), "deneb's system");
         let bolt = p.rules_for("bolt/x").unwrap().unwrap();
-        assert_eq!(bolt.require, ["#check-static"]);
+        assert_eq!(bolt.require, ["#check-static", "#check-fast"]);
         assert!(bolt.signed && !bolt.confined);
         assert_eq!(bolt.trust, ["sessions"]);
         assert!(bolt.trusts_signed("sessions", false, None));
@@ -2362,11 +2362,12 @@ hold = "5m"
             ("cli:dist-x86_64-linux", "linux-x64"),
             ("cli:dist-aarch64-linux", "linux-arm64"),
         ];
-        let mut required = vec!["#check-static"];
+        let mut required = vec!["#check-static", "#check-fast"];
         required.extend(archives.iter().map(|(task, _)| *task));
         assert_eq!(main.require, required);
         assert_eq!(main.systems, ["macos-arm64"]);
         assert_eq!(main.systems_of("#check-static"), ["macos-arm64"]);
+        assert_eq!(main.systems_of("#check-fast"), ["macos-arm64"]);
         for (task, on) in archives {
             assert_eq!(main.systems_of(task), [on], "{task}");
             assert!(pool.runners.contains_key(on), "{task}: no runner of {on}");
