@@ -1,0 +1,911 @@
+opeguard v1.2.0
+                cli:count |    Compiling futures-core v0.3.34
+                cli:count |    Compiling futures-io v0.3.34
+                cli:count |    Compiling parking_lot_core v0.9.12
+                cli:count |    Compiling lock_api v0.4.14
+                cli:count |    Compiling serde v1.0.229
+                cli:count |    Compiling futures-sink v0.3.34
+                cli:count |    Compiling stable_deref_trait v1.2.1
+                cli:count |    Compiling version_check v0.9.5
+                cli:count |    Compiling parking_lot v0.12.5
+                cli:count |    Compiling tokio-macros v2.7.2
+                cli:count |    Compiling signal-hook-registry v1.4.8
+                cli:count |    Compiling mio v1.2.4
+                cli:count |    Compiling socket2 v0.6.5
+                cli:count |    Compiling num-traits v0.2.19
+                cli:count |    Compiling tracing-core v0.1.36
+                cli:count |    Compiling fastrand v2.5.0
+                cli:count |    Compiling tokio v1.53.2
+                cli:count |    Compiling futures-channel v0.3.34
+                cli:count |    Compiling futures-macro v0.3.34
+                cli:count |    Compiling tracing-attributes v0.1.31
+                cli:count |    Compiling futures-task v0.3.34
+                cli:count |    Compiling slab v0.4.12
+                cli:count |    Compiling futures-util v0.3.34
+                cli:count |    Compiling tracing v0.1.44
+                cli:count |    Compiling subtle v2.6.1
+                cli:count |    Compiling rand_core v0.10.1
+                cli:count |    Compiling getrandom v0.4.3
+                cli:count |    Compiling percent-encoding v2.3.2
+                cli:count |    Compiling indexmap v2.14.2
+                cli:count |    Compiling bstr v1.13.1
+                cli:count |    Compiling const-oid v0.9.6
+                cli:count |    Compiling zmij v1.0.23
+                cli:count |    Compiling num-integer v0.1.47
+                cli:count |    Compiling gix-error v0.5.1
+                cli:count |    Compiling http v1.5.0
+                cli:count |    Compiling jobserver v0.1.35
+                cli:count |    Compiling find-msvc-tools v0.1.12
+                cli:count |    Compiling shlex v2.0.1
+                cli:count |    Compiling generic-array v0.14.7
+                cli:count |    Compiling serde_json v1.0.151
+                cli:count |    Compiling cc v1.4.5
+                cli:count |    Compiling jiff-core v0.1.1
+                cli:count |    Compiling num-conv v0.2.2
+                cli:count |    Compiling time-core v0.1.9
+                cli:count |    Compiling jiff v0.2.38
+                cli:count |    Compiling time-macros v0.2.32
+                cli:count |    Compiling tokio-util v0.7.20
+                cli:count |    Compiling powerfmt v0.2.1
+                cli:count |    Compiling deranged v0.5.9
+                cli:count |    Compiling outref v0.5.2
+                cli:count |    Compiling vsimd v0.8.0
+                cli:count |    Compiling http-body v1.1.0
+                cli:count |    Compiling time v0.3.55
+                cli:count |    Compiling fnv v1.0.7
+                cli:count |    Compiling tinyvec v1.13.3
+                cli:count |    Compiling prodash v31.0.1
+                cli:count |    Compiling unicode-normalization v0.1.25
+                cli:count |    Compiling crypto-common v0.1.7
+                cli:count |    Compiling gix-utils v0.5.1
+                cli:count |    Compiling thiserror v2.0.21
+                cli:count |    Compiling block-buffer v0.10.4
+                cli:count |    Compiling thiserror-impl v2.0.21
+                cli:count |    Compiling getrandom v0.2.17
+                cli:count |    Compiling digest v0.10.7
+                cli:count |    Compiling gix-trace v0.3.0
+                cli:count |    Compiling crossbeam-utils v0.8.23
+                cli:count |    Compiling http-body-util v0.1.5
+                cli:count |    Compiling gix-validate v0.13.0
+                cli:count |    Compiling gix-path v0.14.0
+                cli:count |    Compiling hybrid-array v0.4.15
+                cli:count |    Compiling synstructure v0.14.0
+                cli:count |    Compiling cmov v0.5.4
+                cli:count |    Compiling zerocopy v0.8.62
+                cli:count |    Compiling same-file v1.0.6
+                cli:count |    Compiling ctutils v0.4.8
+                cli:count |    Compiling walkdir v2.5.0
+                cli:count |    Compiling zerofrom-derive v0.1.8
+                cli:count |    Compiling crypto-common v0.2.2
+                cli:count |    Compiling block-buffer v0.12.1
+                cli:count |    Compiling zerocopy-derive v0.8.62
+                cli:count |    Compiling rustix v1.1.5
+                cli:count |    Compiling byteorder v1.5.0
+                cli:count |    Compiling heapless v0.8.0
+                cli:count |    Compiling const-oid v0.10.2
+                cli:count |    Compiling digest v0.11.3
+                cli:count |    Compiling hash32 v0.3.1
+                cli:count |    Compiling zerofrom v0.1.8
+                cli:count |    Compiling crossbeam-channel v0.5.17
+                cli:count |    Compiling yoke-derive v0.8.4
+                cli:count |    Compiling rustls-pki-types v1.15.1
+                cli:count |    Compiling faster-hex v0.10.1
+                cli:count |    Compiling gix-parallel v0.50.0
+                cli:count |    Compiling yoke v0.8.3
+                cli:count |    Compiling ryu v1.0.23
+                cli:count |    Compiling tempfile v3.27.0
+                cli:count |    Compiling gix-fs v0.24.0
+                cli:count |    Compiling zerovec-derive v0.11.6
+                cli:count |    Compiling cpufeatures v0.3.1
+                cli:count |    Compiling either v1.19.0
+                cli:count |    Compiling semver v1.0.28
+                cli:count |    Compiling bytes-utils v0.1.4
+                cli:count |    Compiling base64-simd v0.8.0
+                cli:count |    Compiling ring v0.17.14
+                cli:count |    Compiling displaydoc v0.2.7
+                cli:count |    Compiling zerovec v0.11.8
+                cli:count |    Compiling heck v0.5.0
+                cli:count |    Compiling core-foundation-sys v0.8.7
+                cli:count |    Compiling aws-smithy-types v1.9.0
+                cli:count |    Compiling form_urlencoded v1.2.2
+                cli:count |    Compiling getrandom v0.3.4
+                cli:count |    Compiling base64 v0.23.1
+                cli:count |    Compiling sha1dc v0.1.5
+                cli:count |    Compiling gix-hash v0.28.0
+                cli:count |    Compiling gix-quote v0.10.0
+                cli:count |    Compiling aws-smithy-async v1.3.1
+                cli:count |    Compiling aws-smithy-runtime-api-macros v1.1.0
+                cli:count |    Compiling cpufeatures v0.2.17
+                cli:count |    Compiling hashbrown v0.14.5
+                cli:count |    Compiling untrusted v0.9.0
+                cli:count |    Compiling aws-smithy-runtime-api v1.19.1
+                cli:count |    Compiling dashmap v6.2.1
+                cli:count |    Compiling tinystr v0.8.4
+                cli:count |    Compiling num-bigint v0.4.8
+                cli:count |    Compiling litemap v0.8.3
+                cli:count |    Compiling pkg-config v0.3.34
+                cli:count |    Compiling writeable v0.6.4
+                cli:count |    Compiling icu_locale_core v2.3.0
+                cli:count |    Compiling gix-tempfile v26.0.0
+                cli:count |    Compiling potential_utf v0.1.6
+                cli:count |    Compiling zerotrie v0.2.5
+                cli:count |    Compiling sha2 v0.11.1
+                cli:count |    Compiling rustversion v1.0.23
+                cli:count |    Compiling icu_properties_data v2.3.0
+                cli:count |    Compiling base64ct v1.8.3
+                cli:count |    Compiling utf8_iter v1.0.4
+                cli:count |    Compiling icu_normalizer_data v2.3.0
+                cli:count |    Compiling pem-rfc7468 v0.7.0
+                cli:count |    Compiling icu_collections v2.3.0
+                cli:count |    Compiling icu_provider v2.3.1
+                cli:count |    Compiling sha2 v0.10.9
+                cli:count |    Compiling gix-command v0.12.0
+                cli:count |    Compiling rustc_version v0.4.1
+                cli:count |    Compiling gix-date v0.18.0
+                cli:count |    Compiling strsim v0.11.1
+                cli:count |    Compiling hex v0.4.3
+                cli:count |    Compiling crc32fast v1.5.2
+                cli:count |    Compiling log v0.4.34
+                cli:count |    Compiling gix-actor v0.44.0
+                cli:count |    Compiling num-rational v0.4.2
+                cli:count |    Compiling gix-hashtable v0.18.0
+                cli:count |    Compiling data-encoding v2.11.1
+                cli:count |    Compiling httparse v1.10.1
+                cli:count |    Compiling gix-object v0.66.0
+                cli:count |    Compiling icu_properties v2.3.0
+                cli:count |    Compiling icu_normalizer v2.3.0
+                cli:count |    Compiling regex v1.13.1
+                cli:count |    Compiling rustls-webpki v0.103.15
+                cli:count |    Compiling der_derive v0.7.3
+                cli:count |    Compiling memmap2 v0.9.11
+                cli:count |    Compiling minimal-lexical v0.2.1
+                cli:count |    Compiling rustls v0.23.46
+                cli:count |    Compiling flagset v0.4.7
+                cli:count |    Compiling ident_case v1.0.1
+                cli:count |    Compiling idna_adapter v1.2.2
+                cli:count |    Compiling der v0.7.10
+                cli:count |    Compiling darling_core v0.20.11
+                cli:count |    Compiling ahash v0.8.12
+                cli:count |    Compiling ref-cast v1.0.27
+                cli:count |    Compiling base64 v0.22.1
+                cli:count |    Compiling darling_macro v0.20.11
+                cli:count |    Compiling idna v1.1.0
+                cli:count |    Compiling num-iter v0.1.46
+                cli:count |    Compiling num-complex v0.4.6
+                cli:count |    Compiling ref-cast-impl v1.0.27
+                cli:count |    Compiling glob v0.3.4
+                cli:count |    Compiling winnow v0.7.14
+                cli:count |    Compiling clang-sys v1.9.1
+                cli:count |    Compiling num v0.4.3
+                cli:count |    Compiling toml_parser v1.0.9+spec-1.1.0
+                cli:count |    Compiling url v2.5.8
+                cli:count |    Compiling darling v0.20.11
+                cli:count |    Compiling rand_core v0.6.4
+                cli:count |    Compiling serde_spanned v1.0.4
+                cli:count |    Compiling toml_writer v1.0.6+spec-1.1.0
+                cli:count |    Compiling borrow-or-share v0.2.4
+                cli:count |    Compiling bit-vec v0.8.0
+                cli:count |    Compiling unicode-general-category v1.1.0
+                cli:count |    Compiling jsonschema-value v0.60.2
+                cli:count |    Compiling fluent-uri v0.4.1
+                cli:count |    Compiling bit-set v0.8.0
+                cli:count |    Compiling derive_builder_core v0.20.2
+                cli:count |    Compiling fraction v0.17.0
+                cli:count |    Compiling spki v0.7.3
+                cli:count |    Compiling aws-smithy-schema v1.1.0
+                cli:count |    Compiling core-foundation v0.10.1
+                cli:count |    Compiling security-framework-sys v2.17.0
+                cli:count |    Compiling strum_macros v0.28.0
+                cli:count |    Compiling webpki-roots v1.0.9
+                cli:count |    Compiling anyhow v1.0.104
+                cli:count |    Compiling atomic-waker v1.1.2
+                cli:count |    Compiling tower-service v0.3.3
+                cli:count |    Compiling micromap v0.3.0
+                cli:count |    Compiling try-lock v0.2.5
+                cli:count |    Compiling num-cmp v0.1.0
+                cli:count |    Compiling bytecount v0.6.9
+                cli:count |    Compiling referencing v0.60.2
+                cli:count |    Compiling want v0.3.2
+                cli:count |    Compiling strum v0.28.0
+                cli:count |    Compiling h2 v0.4.20
+                cli:count |    Compiling security-framework v3.7.0
+                cli:count |    Compiling derive_builder_macro v0.20.2
+                cli:count |    Compiling fancy-regex v0.19.2
+                cli:count |    Compiling nom v7.1.3
+                cli:count |    Compiling aws-smithy-eventstream v0.61.6
+                cli:count |    Compiling gix-lock v26.0.0
+                cli:count |    Compiling strum_macros v0.27.2
+                cli:count |    Compiling uuid-simd v0.8.0
+                cli:count |    Compiling gix-chunk v0.10.0
+                cli:count |    Compiling email_address v0.2.9
+                cli:count |    Compiling toml_datetime v1.1.3+spec-1.1.0
+                cli:count |    Compiling jsonschema-regex v0.60.2
+                cli:count |    Compiling libloading v0.8.9
+                cli:count |    Compiling bindgen v0.72.1
+                cli:count |    Compiling nonempty v0.12.0
+                cli:count |    Compiling jsonschema v0.60.2
+                cli:count |    Compiling strum v0.27.2
+                cli:count |    Compiling toml v1.0.6+spec-1.1.0
+                cli:count |    Compiling cexpr v0.6.0
+                cli:count |    Compiling aws-smithy-http v0.64.2
+                cli:count |    Compiling derive_builder v0.20.2
+                cli:count |    Compiling hyper v1.12.0
+                cli:count |    Compiling tokio-rustls v0.26.6
+                cli:count |    Compiling itertools v0.13.0
+                cli:count |    Compiling iana-time-zone v0.1.65
+                cli:count |    Compiling gix-glob v0.29.0
+                cli:count |    Compiling cmake v0.1.58
+                cli:count |    Compiling futures-executor v0.3.34
+                cli:count |    Compiling sync_wrapper v1.0.2
+                cli:count |    Compiling uuid v1.29.2
+                cli:count |    Compiling shlex v1.3.0
+                cli:count |    Compiling tower-layer v0.3.3
+                cli:count |    Compiling fs_extra v1.3.0
+                cli:count |    Compiling rustc-hash v2.1.3
+                cli:count |    Compiling dunce v1.0.5
+                cli:count |    Compiling unicode-bom v2.0.3
+                cli:count |    Compiling ipnet v2.12.2
+                cli:count |    Compiling aws-lc-sys v0.47.0
+                cli:count |    Compiling hyper-util v0.1.21
+                cli:count |    Compiling tower v0.5.3
+                cli:count |    Compiling chrono v0.4.45
+                cli:count |    Compiling croner v4.0.3
+                cli:count |    Compiling rustls-native-certs v0.8.5
+                cli:count |    Compiling arc-swap v1.9.2
+                cli:count |    Compiling aws-types v1.7.0
+                cli:count |    Compiling aws-credential-types v1.3.1
+                cli:count |    Compiling cfg_aliases v0.2.2
+                cli:count |    Compiling regex-lite v0.1.9
+                cli:count |    Compiling vcpkg v0.2.15
+                cli:count |    Compiling hyper-rustls v0.27.10
+                cli:count |    Compiling weir-cadence v0.0.0 (https://github.com/boomdrivedev/weir?rev=47487cc3b530ca373cf59ae531976bc45a1774e3#47487cc3)
+                cli:count |    Compiling gix-commitgraph v0.41.0
+                cli:count |    Compiling libsqlite3-sys v0.35.0
+                cli:count |    Compiling aws-smithy-observability v0.3.0
+                cli:count |    Compiling pem v4.0.0
+                cli:count |    Compiling hmac v0.13.0
+                cli:count |    Compiling tls_codec_derive v0.4.2
+                cli:count |    Compiling hashbrown v0.16.1
+                cli:count |    Compiling foldhash v0.1.5
+                cli:count |    Compiling hashbrown v0.15.5
+                cli:count |    Compiling tls_codec v0.4.2
+                cli:count |    Compiling aws-sigv4 v1.6.3
+                cli:count |    Compiling aws-smithy-runtime v1.16.1
+                cli:count |    Compiling gix-revwalk v0.37.0
+                cli:count |    Compiling weir-policy v0.0.0 (https://github.com/boomdrivedev/weir?rev=47487cc3b530ca373cf59ae531976bc45a1774e3#47487cc3)
+                cli:count |    Compiling tower-http v0.6.11
+                cli:count |    Compiling gix-attributes v0.37.0
+                cli:count |    Compiling signature v2.2.0
+                cli:count |    Compiling toml_datetime v0.7.5+spec-1.1.0
+                cli:count |    Compiling gix-sec v0.16.0
+                cli:count |    Compiling aws-lc-rs v1.19.0
+                cli:count |    Compiling xmlparser v0.13.6
+                cli:count |    Compiling aws-runtime v1.10.2
+                cli:count |    Compiling toml v0.9.12+spec-1.1.0
+                cli:count |    Compiling weir-capture v0.0.0 (https://github.com/boomdrivedev/weir?rev=47487cc3b530ca373cf59ae531976bc45a1774e3#47487cc3)
+                cli:count |    Compiling x509-cert v0.2.5
+                cli:count |    Compiling hashlink v0.10.0
+                cli:count |    Compiling sigstore-types v0.15.1
+                cli:count |    Compiling futures v0.3.34
+                cli:count |    Compiling gix-ref v0.69.0
+                cli:count |    Compiling rustls-platform-verifier v0.7.1
+                cli:count |    Compiling aws-smithy-json v0.65.0
+                cli:count |    Compiling encoding_rs v0.8.42
+                cli:count |    Compiling curve25519-dalek v4.1.3
+                cli:count |    Compiling sha1 v0.11.0
+                cli:count |    Compiling gix-config-value v0.21.0
+                cli:count |    Compiling livestore-core v0.0.0 (https://github.com/afterthought/livestore-contrib?rev=fc59ceea48433714d97ba23bd27273d40aac11a2#fc59ceea)
+                cli:count |    Compiling objc2-core-foundation v0.3.2
+                cli:count |    Compiling livestore-macros v0.0.0 (https://github.com/afterthought/livestore-contrib?rev=fc59ceea48433714d97ba23bd27273d40aac11a2#fc59ceea)
+                cli:count |    Compiling fallible-iterator v0.3.0
+                cli:count |    Compiling fallible-streaming-iterator v0.1.9
+                cli:count |    Compiling untrusted v0.7.1
+                cli:count |    Compiling livestore-schema v0.0.0 (https://github.com/afterthought/livestore-contrib?rev=fc59ceea48433714d97ba23bd27273d40aac11a2#fc59ceea)
+                cli:count |    Compiling rusqlite v0.37.0
+                cli:count |    Compiling reqwest v0.13.5
+                cli:count |    Compiling sluice-setup v0.0.0 (/Users/chuck/.local/share/flume/places/2db1db6f889b/fix--the-ready-mark-test-holds-at-any-instant/crates/sluice-setup)
+                cli:count |    Compiling weir-delivery v0.0.0 (https://github.com/boomdrivedev/weir?rev=47487cc3b530ca373cf59ae531976bc45a1774e3#47487cc3)
+                cli:count |    Compiling gix-traverse v0.63.0
+                cli:count |    Compiling sluice-seams v0.0.0 (/Users/chuck/.local/share/flume/places/2db1db6f889b/fix--the-ready-mark-test-holds-at-any-instant/crates/sluice-seams)
+                cli:count |    Compiling gix-packetline v0.24.0
+                cli:count |    Compiling opentelemetry v0.33.1
+                cli:count |    Compiling gix-bitmap v0.6.0
+                cli:count |    Compiling chacha20 v0.10.2
+                cli:count |    Compiling filetime v0.2.29
+                cli:count |    Compiling simdutf8 v0.1.5
+                cli:count |    Compiling crossbeam-epoch v0.9.21
+                cli:count |    Compiling camino v1.2.6
+                cli:count |    Compiling base16ct v0.2.0
+                cli:count |    Compiling zlib-rs v0.6.8
+                cli:count |    Compiling multiversion_no_op v1.0.0
+                cli:count |    Compiling sec1 v0.7.3
+                cli:count |    Compiling sluice-core v0.0.0 (/Users/chuck/.local/share/flume/places/2db1db6f889b/fix--the-ready-mark-test-holds-at-any-instant/crates/sluice-core)
+                cli:count |    Compiling gix-index v0.57.0
+                cli:count |    Compiling rand v0.10.4
+                cli:count |    Compiling livestore-sqlite v0.0.0 (https://github.com/afterthought/livestore-contrib?rev=fc59ceea48433714d97ba23bd27273d40aac11a2#fc59ceea)
+                cli:count |    Compiling gix-pathspec v0.22.0
+                cli:count |    Compiling ed25519 v2.2.3
+                cli:count |    Compiling nix v0.31.3
+                cli:count |    Compiling nix v0.32.0
+                cli:count |    Compiling gix-ignore v0.24.0
+                cli:count |    Compiling ff v0.13.1
+                cli:count |    Compiling rand_core v0.9.5
+                cli:count |    Compiling ppv-lite86 v0.2.21
+                cli:count |    Compiling half v2.7.1
+                cli:count |    Compiling crossbeam-deque v0.8.8
+                cli:count |    Compiling rand_chacha v0.9.0
+                cli:count |    Compiling group v0.13.0
+                cli:count |    Compiling gix-worktree v0.58.0
+                cli:count |    Compiling livestore-sync v0.0.0 (https://github.com/afterthought/livestore-contrib?rev=fc59ceea48433714d97ba23bd27273d40aac11a2#fc59ceea)
+                cli:count |    Compiling ed25519-dalek v2.2.0
+                cli:count |    Compiling tungstenite v0.30.0
+                cli:count |    Compiling aws-smithy-xml v0.64.0
+                cli:count |    Compiling webpki-roots v0.26.11
+                cli:count |    Compiling pkcs8 v0.10.2
+                cli:count |    Compiling crypto-bigint v0.5.5
+                cli:count |    Compiling itertools v0.14.0
+                cli:count |    Compiling cargo-platform v0.3.3
+                cli:count |    Compiling gix-url v0.40.0
+                cli:count |    Compiling hmac v0.12.1
+                cli:count |    Compiling lazy_static v1.5.1
+                cli:count |    Compiling ciborium-io v0.2.2
+                cli:count |    Compiling arrayvec v0.7.8
+                cli:count |    Compiling utf8parse v0.2.2
+                cli:count |    Compiling uluru v3.1.0
+                cli:count |    Compiling anstyle-parse v1.0.0
+                cli:count |    Compiling ciborium-ll v0.2.2
+                cli:count |    Compiling sharded-slab v0.1.7
+                cli:count |    Compiling cargo_metadata v0.23.1
+                cli:count |    Compiling prost-derive v0.14.4
+                cli:count |    Compiling elliptic-curve v0.13.8
+                cli:count |    Compiling tokio-tungstenite v0.30.0
+                cli:count |    Compiling rand v0.9.5
+                cli:count |    Compiling gix-filter v0.36.0
+                cli:count |    Compiling gix-zlib v0.3.0
+                cli:count |    Compiling objc2-io-kit v0.3.2
+                cli:count |    Compiling gix-discover v0.57.0
+                cli:count |    Compiling weir-instance v0.0.0 (https://github.com/boomdrivedev/weir?rev=47487cc3b530ca373cf59ae531976bc45a1774e3#47487cc3)
+                cli:count |    Compiling gix-imara-diff v0.3.1
+                cli:count |    Compiling clru v0.6.3
+                cli:count |    Compiling weir-bounded v0.0.0 (https://github.com/boomdrivedev/weir?rev=47487cc3b530ca373cf59ae531976bc45a1774e3#47487cc3)
+                cli:count |    Compiling backon v1.6.0
+                cli:count |    Compiling inout v0.1.4
+                cli:count |    Compiling thread_local v1.1.10
+                cli:count |    Compiling is_terminal_polyfill v1.70.2
+                cli:count |    Compiling diff v0.1.13
+                cli:count |    Compiling anstyle v1.0.14
+                cli:count |    Compiling anstyle-query v1.1.5
+                cli:count |    Compiling urlencoding v2.1.3
+                cli:count |    Compiling yansi v1.0.1
+                cli:count |    Compiling separator v0.4.1
+                cli:count |    Compiling bs58 v0.5.1
+                cli:count |    Compiling colorchoice v1.0.5
+                cli:count |    Compiling spin v0.10.1
+                cli:count |    Compiling anstream v1.0.0
+                cli:count |    Compiling crc-fast v1.10.0
+                cli:count |    Compiling cbor-diag v0.1.12
+                cli:count |    Compiling pretty_assertions v1.4.1
+                cli:count |    Compiling aws-smithy-query v0.64.0
+                cli:count |    Compiling tracing-subscriber v0.3.23
+                cli:count |    Compiling cipher v0.4.4
+                cli:count |    Compiling weir-attach v0.0.0 (https://github.com/boomdrivedev/weir?rev=47487cc3b530ca373cf59ae531976bc45a1774e3#47487cc3)
+                cli:count |    Compiling gix-pack v0.76.0
+                cli:count |    Compiling gix-diff v0.69.0
+                cli:count |    Compiling gix-dir v0.31.0
+                cli:count |    Compiling sysinfo v0.37.2
+                cli:count |    Compiling opentelemetry_sdk v0.33.1
+                cli:count |    Compiling process-wrap v11.0.0
+                cli:count |    Compiling livestore-sync-cf v0.0.0 (https://github.com/afterthought/livestore-contrib?rev=fc59ceea48433714d97ba23bd27273d40aac11a2#fc59ceea)
+                cli:count |    Compiling octocrab v0.54.9
+                cli:count |    Compiling prost v0.14.4
+                cli:count |    Compiling ciborium v0.2.2
+                cli:count |    Compiling rfc6979 v0.4.0
+                cli:count |    Compiling gix-transport v0.61.0
+                cli:count |    Compiling livestore v0.0.0 (https://github.com/afterthought/livestore-contrib?rev=fc59ceea48433714d97ba23bd27273d40aac11a2#fc59ceea)
+                cli:count |    Compiling objc2-core-services v0.3.2
+                cli:count |    Compiling gix-config v0.62.0
+                cli:count |    Compiling cms v0.2.3
+                cli:count |    Compiling roxmltree v0.14.1
+                cli:count |    Compiling gix-shallow v0.15.0
+                cli:count |    Compiling ssh-encoding v0.2.0
+                cli:count |    Compiling gix-refspec v0.47.0
+                cli:count |    Compiling snafu-derive v0.8.9
+                cli:count |    Compiling md-5 v0.11.0
+                cli:count |    Compiling http v0.2.12
+                cli:count |    Compiling assert-json-diff v2.0.2
+                cli:count |    Compiling notify-types v2.3.1
+                cli:count |    Compiling pin-project-internal v1.2.0
+                cli:count |    Compiling async-trait v0.1.92
+                cli:count |    Compiling gix-macros v0.2.0
+                cli:count |    Compiling ryu-js v1.0.3
+                cli:count |    Compiling rlimit v0.11.0
+                cli:count |    Compiling clap_lex v1.1.0
+                cli:count |    Compiling gix-protocol v0.67.0
+                cli:count |    Compiling clap_builder v4.6.6
+                cli:count |    Compiling weir-resident v0.0.0 (https://github.com/boomdrivedev/weir?rev=47487cc3b530ca373cf59ae531976bc45a1774e3#47487cc3)
+                cli:count |    Compiling serde_json_canonicalizer v0.4.1
+                cli:count |    Compiling opentelemetry-http v0.33.1
+                cli:count |    Compiling pin-project v1.2.0
+                cli:count |    Compiling notify v8.2.2
+                cli:count |    Compiling snafu v0.8.9
+                cli:count |    Compiling aws-smithy-protocol-test v0.64.0
+                cli:count |    Compiling aws-smithy-checksums v0.65.0
+                cli:count |    Compiling gix-submodule v0.36.0
+                cli:count |    Compiling ssh-cipher v0.2.0
+                cli:count |    Compiling ecdsa v0.16.9
+                cli:count |    Compiling opentelemetry-proto v0.33.1
+                cli:count |    Compiling gix-status v0.36.0
+                cli:count |    Compiling gix-odb v0.86.0
+                cli:count |    Compiling aws-sdk-sts v1.122.0
+                cli:count |    Compiling primeorder v0.13.6
+                cli:count |    Compiling sluice-forge v0.0.0 (/Users/chuck/.local/share/flume/places/2db1db6f889b/fix--the-ready-mark-test-holds-at-any-instant/crates/sluice-forge)
+                cli:count |    Compiling sluice-fakes v0.0.0 (/Users/chuck/.local/share/flume/places/2db1db6f889b/fix--the-ready-mark-test-holds-at-any-instant/crates/sluice-fakes)
+                cli:count |    Compiling flate2 v1.1.11
+                cli:count |    Compiling sigstore-bundle v0.15.1
+                cli:count |    Compiling aws-sdk-ssooidc v1.119.0
+                cli:count |    Compiling aws-sdk-sso v1.117.0
+                cli:count |    Compiling gix-revision v0.51.0
+                cli:count |    Compiling hashlink v0.11.1
+                cli:count |    Compiling pem v3.0.6
+                cli:count |    Compiling ureq-proto v0.6.4
+                cli:count |    Compiling simple_asn1 v0.6.4
+                cli:count |    Compiling sha1 v0.10.7
+                cli:count |    Compiling serde_urlencoded v0.7.1
+                cli:count |    Compiling clap_derive v4.6.4
+                cli:count |    Compiling yasna v0.6.0
+                cli:count |    Compiling http-serde v2.1.1
+                cli:count |    Compiling serde_path_to_error v0.1.20
+                cli:count |    Compiling secrecy v0.10.3
+                cli:count |    Compiling lru v0.18.5
+                cli:count |    Compiling utf8-zero v0.8.1
+                cli:count |    Compiling httpdate v1.0.3
+                cli:count |    Compiling web-time v1.1.0
+                cli:count |    Compiling typed-path v0.13.0
+                cli:count |    Compiling file-id v0.2.3
+                cli:count |    Compiling sluice v0.0.0 (/Users/chuck/.local/share/flume/places/2db1db6f889b/fix--the-ready-mark-test-holds-at-any-instant/crates/sluice)
+                cli:count |    Compiling arraydeque v0.5.1
+                cli:count |    Compiling clap v4.6.6
+                cli:count |    Compiling yaml-rust2 v0.11.1
+                cli:count |    Compiling zip v9.2.1
+                cli:count |    Compiling notify-debouncer-full v0.6.0
+                cli:count |    Compiling opentelemetry-otlp v0.33.1
+                cli:count |    Compiling ureq v3.4.2
+                cli:count |    Compiling aws-sdk-s3 v1.155.0
+                cli:count |    Compiling rcgen v0.14.10
+                cli:count |    Compiling aws-config v1.13.0
+                cli:count |    Compiling jsonwebtoken v9.3.1
+                cli:count |    Compiling gix v0.89.0
+                cli:count |    Compiling sluice-conformance v0.0.0 (/Users/chuck/.local/share/flume/places/2db1db6f889b/fix--the-ready-mark-test-holds-at-any-instant/crates/sluice-conformance)
+                cli:count |    Compiling sluice-forge-fake v0.0.0 (/Users/chuck/.local/share/flume/places/2db1db6f889b/fix--the-ready-mark-test-holds-at-any-instant/crates/sluice-forge-fake)
+                cli:count |    Compiling p256 v0.13.2
+                cli:count |    Compiling sluice-store v0.0.0 (/Users/chuck/.local/share/flume/places/2db1db6f889b/fix--the-ready-mark-test-holds-at-any-instant/crates/sluice-store)
+                cli:count |    Compiling ssh-key v0.6.7
+                cli:count |    Compiling aws-smithy-http-client v1.5.1
+                cli:count |    Compiling tracing-opentelemetry v0.34.0
+                cli:count |    Compiling opentelemetry-appender-tracing v0.33.1
+                cli:count |    Compiling aws-sdk-codebuild v1.143.0
+                cli:count |    Compiling aws-sdk-kms v1.126.0
+                cli:count |    Compiling tokio-stream v0.1.19
+                cli:count |    Compiling sigstore-crypto v0.15.1
+                cli:count |    Compiling sigstore-merkle v0.15.1
+                cli:count |    Compiling sigstore-tsa v0.15.1
+                cli:count |    Compiling sigstore-trust-root v0.15.1
+                cli:count |    Compiling sigstore-rekor v0.15.1
+                cli:count |    Compiling sigstore-verify v0.15.1
+                cli:count |     Finished `test` profile [unoptimized + debuginfo] target(s) in 2m 01s
+                cli:count | ────────────
+                cli:count |  Nextest run ID 28b0fbff-861d-48fb-9983-4b45425b93bb with nextest profile: default
+                cli:count |     Starting 31 tests across 1 binary (970 tests skipped)
+                cli:count |         PASS [   0.044s] ( 1/31) sluice profiles::fetches::tests::a_refusals_wait_counts_from_its_end
+                cli:count |         PASS [   0.050s] ( 2/31) sluice profiles::fetches::tests::a_wait_the_remote_names_is_kept_where_it_is_longer
+                cli:count |         PASS [   0.050s] ( 3/31) sluice profiles::fetches::tests::a_hold_is_kept_across_a_restart
+                cli:count |         PASS [   0.050s] ( 4/31) sluice host_process::conflicts::tests::with_the_early_check_off_no_worktree_is_checked
+                cli:count |         PASS [   0.051s] ( 5/31) sluice profiles::fetches::tests::a_refusal_of_sluices_own_keeps_its_words
+                cli:count |         PASS [   0.051s] ( 6/31) sluice profiles::fetches::tests::a_refusals_remote_host_is_read_from_the_address
+                cli:count |         PASS [   0.052s] ( 7/31) sluice host_process::conflicts::tests::the_early_check_left_unset_checks_each_worktree_with_work
+                cli:count |         PASS [   0.052s] ( 8/31) sluice profiles::fetches::tests::a_refusal_of_one_repository_holds_it_alone
+                cli:count |         PASS [   0.054s] ( 9/31) sluice host_process::tasks::tests::a_reads_reading_is_a_look_and_runs_no_round
+                cli:count |         PASS [   0.056s] (10/31) sluice host_process::conflicts::tests::a_worktree_at_a_following_branchs_head_is_passed_over
+                cli:count |         PASS [   0.057s] (11/31) sluice profiles::fetches::tests::a_refused_sign_in_or_rate_holds_every_repository_on_its_host
+                cli:count |         PASS [   0.021s] (12/31) sluice profiles::fetches::tests::acts_within_a_floor_make_one_call
+                cli:count |         PASS [   0.018s] (13/31) sluice profiles::fetches::tests::refusals_in_a_row_double_the_wait_to_a_minute
+                cli:count |         PASS [   0.077s] (14/31) sluice host_process::conflicts::tests::the_early_check_asks_each_branch_once_an_interval
+                cli:count |         PASS [   0.034s] (15/31) sluice profiles::fetches::tests::an_ask_older_than_its_age_makes_no_call
+                cli:count |         PASS [   0.067s] (16/31) sluice profiles::fetches::tests::an_ask_in_flight_joins_the_call
+                cli:count |         PASS [   0.075s] (17/31) sluice profiles::fetches::tests::the_floor_and_the_wait_resume_after_a_restart
+                cli:count |         PASS [   0.163s] (18/31) sluice host_process::index::tests::a_look_pushes_no_held_landing
+                cli:count |         PASS [   0.172s] (19/31) sluice profiles::branches::tests::a_refused_ask_holds_asks_back_for_its_wait
+                cli:count |         PASS [   0.187s] (20/31) sluice host_process::clones::tests::the_refresh_passes_over_a_clone_an_act_fetched_within_the_interval
+                cli:count |         PASS [   0.202s] (21/31) sluice host_process::clones::tests::with_the_refresh_off_no_clone_is_fetched
+                cli:count |         PASS [   0.173s] (22/31) sluice profiles::pushed_refs::tests::a_hold_of_the_remote_host_holds_asks_back
+                cli:count |         PASS [   0.178s] (23/31) sluice profiles::pushed_refs::tests::the_remotes_head_is_read_once_an_hour_where_unset
+                cli:count |         PASS [   0.188s] (24/31) sluice profiles::pushed_refs::tests::a_held_remote_host_is_read_by_no_try
+                cli:count |         PASS [   0.182s] (25/31) sluice refresh::tests::refreshes_within_a_floor_make_one_fetch
+                cli:count |         PASS [   0.202s] (26/31) sluice profiles::pushed_refs::tests::an_ask_fetches_every_branch_and_the_records_in_one_call
+                cli:count |         PASS [   0.248s] (27/31) sluice profiles::fetches::tests::at_most_four_reads_of_a_remote_run_at_one_time_on_a_host
+                cli:count |         PASS [   0.245s] (28/31) sluice profiles::pushed_refs::tests::a_push_waits_for_no_read_of_a_remote
+                cli:count |         PASS [   0.590s] (29/31) sluice host_process::clones::tests::the_refresh_asks_each_clone_once_an_interval_spread_across_it
+                cli:count |         PASS [   1.956s] (30/31) sluice host_process::tasks::tests::under_load_a_repository_asks_its_remote_only_for_an_act
+                cli:count |         PASS [  23.349s] (31/31) sluice profiles::records::tests::reads_call_no_remote
+                cli:count | ────────────
+                cli:count |      Summary [  23.415s] 31 tests run: 31 passed, 970 skipped
+▮▮▮▮ cli:test (cached, 1ms, 2b69ffad)
+▮▮▮▮ cli:count (cached, 867aae8c)
+    plugin-sluice:lay-out | ok    go lays the clone out: bare git directory, main/ on its branch with its changes, nothing prunable
+    plugin-sluice:lay-out | ok    a worktree outside the folder still works
+    plugin-sluice:lay-out | ok    two sessions go to main/'s key, the caller's stays for /cd, memory goes to the git directory's key
+    plugin-sluice:lay-out | ok    a memory file already at the new key is left, with the one it would have replaced, and reported
+    plugin-sluice:lay-out | ok    a path too long for a derived key carries nothing and says to resume by id
+    plugin-sluice:lay-out | ok    kind names a plain clone its repository's only working copy
+    plugin-sluice:lay-out | ok    kind, asked from a clone with a worktree beside it, names the clone one of several
+    plugin-sluice:lay-out | ok    kind, asked from the worktree beside the clone, names the clone's folder
+    plugin-sluice:lay-out | ok    kind counts neither sluice's checkout under .git nor a deleted worktree
+    plugin-sluice:lay-out | ok    kind names a laid-out repository's git directory apart
+    plugin-sluice:lay-out | ok    kind, asked through a symbolic link, names the folder as it is on disk
+    plugin-sluice:lay-out | ok    kind refuses a folder that is no working copy, and changes nothing
+    plugin-sluice:lay-out | 0 failed
+▮▮▮▮ plugin-sluice:lay-out (4s 968ms, a43ae543)
+▮▮▮▮ plugin-herdr:test-sh (running for 30s)
+▮▮▮▮ plugin-herdr:test-dash (running for 30s)
+▮▮▮▮ plugin-herdr:test-sh (running for 60s)
+▮▮▮▮ plugin-herdr:test-dash (running for 60s)
+   plugin-herdr:test-dash | == group 0 of 4
+   plugin-herdr:test-dash | scripts run under /private/tmp/sluice-501/8b9fa53964/28d4288c3b/sluice-herdr.dgC6f2/sh/sh -> /nix/store/l4rpnbmrh0m8nqrh0ra00svl515rzwpc-dash-0.5.13.5/bin/dash
+   plugin-herdr:test-dash | ok   manifest: a broken one refused
+   plugin-herdr:test-dash | ok   watch: watcher gone
+   plugin-herdr:test-dash | skip: watch: a killed watcher's sources are ended: ps can't run here (/private/tmp/sluice-501/8b9fa53964/28d4288c3b/sluice-herdr-group.5TkYPk/run.sh: line 361: /bin/ps: Operation not permitted)
+   plugin-herdr:test-dash | ok   watch: a watcher ends with the herdr server that started it
+   plugin-herdr:test-dash | ok   watch: without ps, an ended watcher's sources are left alone
+   plugin-herdr:test-dash | ok   watch: herdr gone
+   plugin-herdr:test-dash | ok   watch: idle ticks run nothing, and test no head
+   plugin-herdr:test-dash | ok   watch: no configuration
+   plugin-herdr:test-dash | ok   watch: panes of two servers in one repository
+   plugin-herdr:test-dash | ok   watch: ten repositories, four processes
+   plugin-herdr:test-dash | ok   watch: a repository's first submission shows at its next document
+   plugin-herdr:test-dash | ok   watch: the former key runs no source
+   plugin-herdr:test-dash | ok   watch: read by every server
+   plugin-herdr:test-dash | ok   watch: source exits
+   plugin-herdr:test-dash | ok   document: a conflict in the second repository is told from the document
+   plugin-herdr:test-dash | ok   status: a document that names no subjects names numbers
+   plugin-herdr:test-dash | ok   status: rows are links
+   plugin-herdr:test-dash | ok   status: no control characters from a link or a document
+   plugin-herdr:test-dash | ok   status: close
+   plugin-herdr:test-dash | ok   status: a tall frame fits the terminal
+   plugin-herdr:test-dash | ok   status: a pane outside git shows every repository
+   plugin-herdr:test-dash | ok   status: the segment's time moves at each tick
+   plugin-herdr:test-dash | ok   status: the host line under CHECKING is the command line's
+   plugin-herdr:test-dash | ok   status: the focused pane's named branch comes first
+   plugin-herdr:test-dash | ok   status: another host's held checkout
+   plugin-herdr:test-dash | ok   status: the segment counts held places
+   plugin-herdr:test-dash | ok   status: the segment is the same in every server
+   plugin-herdr:test-dash | ok   toasts: watcher restarted
+   plugin-herdr:test-dash | ok   toasts: first sight of a repository
+   plugin-herdr:test-dash | ok   toasts: landed, no pane
+   plugin-herdr:test-dash | ok   jump: jump
+   plugin-herdr:test-dash | ok   sidebar: testing, with tasks
+   plugin-herdr:test-dash | ok   sidebar: a blame comes before a check
+   plugin-herdr:test-dash | ok   sidebar: landed, then gone
+   plugin-herdr:test-dash | ok   sidebar: conflicts
+   plugin-herdr:test-dash | ok   sidebar: a named branch
+   plugin-herdr:test-dash | ok   sidebar: a named branch with no records
+   plugin-herdr:test-dash | ok   sidebar: two servers forecast once, and again after a commit
+   plugin-herdr:test-dash | ok   sidebar: held alone
+   plugin-herdr:test-dash | ok   sidebar: two servers, one worktree
+   plugin-herdr:test-dash | ok   sidebar: tokens fade without the watcher
+   plugin-herdr:test-dash | 
+   plugin-herdr:test-dash | all 40 passed, 1 skipped
+   plugin-herdr:test-dash | == group 1 of 4
+   plugin-herdr:test-dash | scripts run under /private/tmp/sluice-501/8b9fa53964/28d4288c3b/sluice-herdr.HNxeGe/sh/sh -> /nix/store/l4rpnbmrh0m8nqrh0ra00svl515rzwpc-dash-0.5.13.5/bin/dash
+   plugin-herdr:test-dash | ok   stand-ins: herdr answers from its socket, jq and git are logged
+   plugin-herdr:test-dash | ok   watch: a lock left by a watcher that died
+   plugin-herdr:test-dash | skip: watch: a source is known without ps's start times: ps can't run here (/private/tmp/sluice-501/8b9fa53964/28d4288c3b/sluice-herdr-group.Frh1mp/run.sh: line 361: /bin/ps: Operation not permitted)
+   plugin-herdr:test-dash | ok   watch: a forecast is asked on the subscription
+   plugin-herdr:test-dash | ok   watch: a pid used again by another process is left alone
+   plugin-herdr:test-dash | ok   watch: herdr stops
+   plugin-herdr:test-dash | ok   watch: a change wakes it
+   plugin-herdr:test-dash | ok   watch: one source serves three repositories
+   plugin-herdr:test-dash | ok   watch: the last pane leaves
+   plugin-herdr:test-dash | ok   watch: a repository with records is read from its subscription
+   plugin-herdr:test-dash | ok   watch: a source of the user's
+   plugin-herdr:test-dash | ok   watch: configuration it cannot read
+   plugin-herdr:test-dash | ok   watch: a document missing fields
+   plugin-herdr:test-dash | skip: watch: a killed watcher's source ends: ps can't run here (/private/tmp/sluice-501/8b9fa53964/28d4288c3b/sluice-herdr-group.Frh1mp/run.sh: line 361: /bin/ps: Operation not permitted)
+   plugin-herdr:test-dash | ok   status: testing
+   plugin-herdr:test-dash | ok   status: a subject with control characters stays on its line
+   plugin-herdr:test-dash | ok   status: links to paths that are not ASCII
+   plugin-herdr:test-dash | ok   status: a number does what a click does
+   plugin-herdr:test-dash | ok   status: all repositories
+   plugin-herdr:test-dash | ok   status: a tall frame scrolls
+   plugin-herdr:test-dash | ok   status: without sluice
+   plugin-herdr:test-dash | ok   status: the segment names what waits and the last event
+   plugin-herdr:test-dash | ok   status: a finished check says what it is worth
+   plugin-herdr:test-dash | ok   status: a named branch with no records
+   plugin-herdr:test-dash | ok   status: an idle branch with a held place
+   plugin-herdr:test-dash | ok   status: setup shows, never edits
+   plugin-herdr:test-dash | ok   status: fields it does not know change nothing
+   plugin-herdr:test-dash | ok   toasts: what is told is kept only while it is recent
+   plugin-herdr:test-dash | ok   toasts: a conflict
+   plugin-herdr:test-dash | ok   toasts: three servers
+   plugin-herdr:test-dash | ok   jump: a number another branch holds
+   plugin-herdr:test-dash | ok   sidebar: checking
+   plugin-herdr:test-dash | ok   sidebar: blamed
+   plugin-herdr:test-dash | ok   sidebar: nothing to say
+   plugin-herdr:test-dash | ok   sidebar: conflicts with what landed
+   plugin-herdr:test-dash | ok   sidebar: a submission comes before a named branch
+   plugin-herdr:test-dash | ok   sidebar: a named branch counts its checks
+   plugin-herdr:test-dash | ok   sidebar: named in one server, not in another
+   plugin-herdr:test-dash | ok   sidebar: a checkout two hosts list is counted once
+   plugin-herdr:test-dash | ok   sidebar: a server stops
+   plugin-herdr:test-dash | 
+   plugin-herdr:test-dash | all 38 passed, 2 skipped
+   plugin-herdr:test-dash | == group 2 of 4
+   plugin-herdr:test-dash | scripts run under /private/tmp/sluice-501/8b9fa53964/28d4288c3b/sluice-herdr.HFZsTS/sh/sh -> /nix/store/l4rpnbmrh0m8nqrh0ra00svl515rzwpc-dash-0.5.13.5/bin/dash
+   plugin-herdr:test-dash | ok   watch: started twice
+   plugin-herdr:test-dash | ok   watch: a lock with no owner
+   plugin-herdr:test-dash | ok   watch: a watcher stopped as its source starts leaves no process
+   plugin-herdr:test-dash | ok   watch: a pid kept alone and used again is left alone
+   plugin-herdr:test-dash | ok   watch: a reinstalled plugin replaces its watcher
+   plugin-herdr:test-dash | ok   watch: one of two servers stops
+   plugin-herdr:test-dash | ok   watch: a former version's watchers give way
+   plugin-herdr:test-dash | ok   watch: two worktrees of one repository add one folder
+   plugin-herdr:test-dash | ok   watch: a pane closes in one of two repositories
+   plugin-herdr:test-dash | ok   watch: a repository with no sluice has no records
+   plugin-herdr:test-dash | ok   watch: a source of the user's that names its folders
+   plugin-herdr:test-dash | ok   watch: two documents
+   plugin-herdr:test-dash | ok   watch: a document it cannot read
+   plugin-herdr:test-dash | ok   watch: the watcher only reads
+   plugin-herdr:test-dash | ok   status: a combination names its submissions
+   plugin-herdr:test-dash | ok   status: tasks redraw with the version unmoved
+   plugin-herdr:test-dash | ok   status: a link focuses, opens, or is left alone
+   plugin-herdr:test-dash | ok   status: two hosts
+   plugin-herdr:test-dash | ok   status: the focused pane from herdr's context
+   plugin-herdr:test-dash | ok   status: a branch with nothing queued is left out
+   plugin-herdr:test-dash | ok   status: the dashboard
+   plugin-herdr:test-dash | ok   status: another repository's document leaves the segment alone
+   plugin-herdr:test-dash | ok   status: the band says when checks hold the queue back
+   plugin-herdr:test-dash | ok   status: a held checkout
+   plugin-herdr:test-dash | ok   status: a checkout still being tried
+   plugin-herdr:test-dash | ok   status: one tab-bar line for every host
+   plugin-herdr:test-dash | ok   toasts: blamed
+   plugin-herdr:test-dash | ok   toasts: an event on a long branch, or of many submissions
+   plugin-herdr:test-dash | ok   toasts: landed, looking elsewhere
+   plugin-herdr:test-dash | ok   toasts: a repository no pane is in
+   plugin-herdr:test-dash | ok   jump: no pane
+   plugin-herdr:test-dash | ok   sidebar: checking a command
+   plugin-herdr:test-dash | ok   sidebar: blamed, a command runner's task
+   plugin-herdr:test-dash | ok   sidebar: clean
+   plugin-herdr:test-dash | ok   sidebar: nothing changed
+   plugin-herdr:test-dash | ok   sidebar: a blame comes before a named branch
+   plugin-herdr:test-dash | ok   sidebar: a named branch with more than one under test
+   plugin-herdr:test-dash | ok   sidebar: queued
+   plugin-herdr:test-dash | ok   sidebar: a shown token is set again once a minute
+   plugin-herdr:test-dash | ok   sidebar: named just after it opens
+   plugin-herdr:test-dash | 
+   plugin-herdr:test-dash | all 40 passed, 0 skipped
+   plugin-herdr:test-dash | == group 3 of 4
+   plugin-herdr:test-dash | scripts run under /private/tmp/sluice-501/8b9fa53964/28d4288c3b/sluice-herdr.f0sntJ/sh/sh -> /nix/store/l4rpnbmrh0m8nqrh0ra00svl515rzwpc-dash-0.5.13.5/bin/dash
+   plugin-herdr:test-dash | ok   watch: two servers, one watcher
+   plugin-herdr:test-dash | skip: watch: a watcher stops only its own sources: ps can't run here (/private/tmp/sluice-501/8b9fa53964/28d4288c3b/sluice-herdr-group.2S8bDC/run.sh: line 361: /bin/ps: Operation not permitted)
+   plugin-herdr:test-dash | ok   watch: a source's command is left no child of the watcher's
+   plugin-herdr:test-dash | ok   watch: without ps, one source and it is ended
+   plugin-herdr:test-dash | ok   watch: a plugin put back stops the host's watcher
+   plugin-herdr:test-dash | ok   watch: another herdr server in its place
+   plugin-herdr:test-dash | ok   watch: a new pane's token comes of its worktree's line
+   plugin-herdr:test-dash | ok   watch: a pane in a new repository adds it on the same input
+   plugin-herdr:test-dash | ok   watch: three servers, two repositories, four processes
+   plugin-herdr:test-dash | ok   watch: a repository with no sluice is added again five minutes on
+   plugin-herdr:test-dash | ok   watch: a source with no folders has its input closed
+   plugin-herdr:test-dash | ok   watch: a large document costs what a small one does
+   plugin-herdr:test-dash | ok   watch: what a held place failed is kept to its last line
+   plugin-herdr:test-dash | ok   document: a blame the watcher did not see queued is told from the document
+   plugin-herdr:test-dash | ok   status: a landing of two names both
+   plugin-herdr:test-dash | ok   status: a task list it cannot read is left out
+   plugin-herdr:test-dash | ok   status: the log split
+   plugin-herdr:test-dash | ok   status: redraws on change
+   plugin-herdr:test-dash | ok   status: a plain directory
+   plugin-herdr:test-dash | ok   status: an idle branch is shown a quarter of an hour after its last event
+   plugin-herdr:test-dash | ok   status: segment
+   plugin-herdr:test-dash | ok   status: agents' checks are load on the host
+   plugin-herdr:test-dash | ok   status: branches keep the overview's order
+   plugin-herdr:test-dash | ok   status: a held worktree
+   plugin-herdr:test-dash | ok   status: a document from before held places
+   plugin-herdr:test-dash | ok   status: the segment is the server's
+   plugin-herdr:test-dash | ok   toasts: a number another branch holds
+   plugin-herdr:test-dash | ok   toasts: none when what was told cannot be kept
+   plugin-herdr:test-dash | ok   toasts: landed, looking at it
+   plugin-herdr:test-dash | ok   toasts: landed in two servers
+   plugin-herdr:test-dash | ok   sidebar: testing
+   plugin-herdr:test-dash | ok   sidebar: a submission comes before a check
+   plugin-herdr:test-dash | ok   sidebar: a conflict
+   plugin-herdr:test-dash | ok   sidebar: ahead again after a landing
+   plugin-herdr:test-dash | ok   sidebar: forecasts off
+   plugin-herdr:test-dash | ok   sidebar: a named branch with nothing queued
+   plugin-herdr:test-dash | ok   sidebar: no forecast for a named pane
+   plugin-herdr:test-dash | ok   sidebar: queued and held
+   plugin-herdr:test-dash | ok   sidebar: a commit's token within a second of its worktree line
+   plugin-herdr:test-dash | ok   sidebar: named later
+   plugin-herdr:test-dash | 
+   plugin-herdr:test-dash | all 39 passed, 1 skipped
+▮▮▮▮ plugin-herdr:test-dash (1m 18s 424ms, 76902bf6)
+     plugin-herdr:test-sh | == group 0 of 4
+     plugin-herdr:test-sh | scripts run under /nix/store/5xfk6xkjqfn4cfn47ckm383g81lsfhca-bash-interactive-5.3p15/bin/sh -> bash
+     plugin-herdr:test-sh | ok   manifest: a broken one refused
+     plugin-herdr:test-sh | ok   watch: watcher gone
+     plugin-herdr:test-sh | skip: watch: a killed watcher's sources are ended: ps can't run here (/private/tmp/sluice-501/8b9fa53964/28d4288c3b/sluice-herdr-group.gri4ap/run.sh: line 361: /bin/ps: Operation not permitted)
+     plugin-herdr:test-sh | ok   watch: a watcher ends with the herdr server that started it
+     plugin-herdr:test-sh | ok   watch: without ps, an ended watcher's sources are left alone
+     plugin-herdr:test-sh | ok   watch: herdr gone
+     plugin-herdr:test-sh | ok   watch: idle ticks run nothing, and test no head
+     plugin-herdr:test-sh | ok   watch: no configuration
+     plugin-herdr:test-sh | ok   watch: panes of two servers in one repository
+     plugin-herdr:test-sh | ok   watch: ten repositories, four processes
+     plugin-herdr:test-sh | ok   watch: a repository's first submission shows at its next document
+     plugin-herdr:test-sh | ok   watch: the former key runs no source
+     plugin-herdr:test-sh | ok   watch: read by every server
+     plugin-herdr:test-sh | ok   watch: source exits
+     plugin-herdr:test-sh | ok   document: a conflict in the second repository is told from the document
+     plugin-herdr:test-sh | ok   status: a document that names no subjects names numbers
+     plugin-herdr:test-sh | ok   status: rows are links
+     plugin-herdr:test-sh | ok   status: no control characters from a link or a document
+     plugin-herdr:test-sh | ok   status: close
+     plugin-herdr:test-sh | ok   status: a tall frame fits the terminal
+     plugin-herdr:test-sh | ok   status: a pane outside git shows every repository
+     plugin-herdr:test-sh | ok   status: the segment's time moves at each tick
+     plugin-herdr:test-sh | ok   status: the host line under CHECKING is the command line's
+     plugin-herdr:test-sh | ok   status: the focused pane's named branch comes first
+     plugin-herdr:test-sh | ok   status: another host's held checkout
+     plugin-herdr:test-sh | ok   status: the segment counts held places
+     plugin-herdr:test-sh | ok   status: the segment is the same in every server
+     plugin-herdr:test-sh | ok   toasts: watcher restarted
+     plugin-herdr:test-sh | ok   toasts: first sight of a repository
+     plugin-herdr:test-sh | ok   toasts: landed, no pane
+     plugin-herdr:test-sh | ok   jump: jump
+     plugin-herdr:test-sh | ok   sidebar: testing, with tasks
+     plugin-herdr:test-sh | ok   sidebar: a blame comes before a check
+     plugin-herdr:test-sh | ok   sidebar: landed, then gone
+     plugin-herdr:test-sh | ok   sidebar: conflicts
+     plugin-herdr:test-sh | ok   sidebar: a named branch
+     plugin-herdr:test-sh | ok   sidebar: a named branch with no records
+     plugin-herdr:test-sh | ok   sidebar: two servers forecast once, and again after a commit
+     plugin-herdr:test-sh | ok   sidebar: held alone
+     plugin-herdr:test-sh | ok   sidebar: two servers, one worktree
+     plugin-herdr:test-sh | ok   sidebar: tokens fade without the watcher
+     plugin-herdr:test-sh | 
+     plugin-herdr:test-sh | all 40 passed, 1 skipped
+     plugin-herdr:test-sh | == group 1 of 4
+     plugin-herdr:test-sh | scripts run under /nix/store/5xfk6xkjqfn4cfn47ckm383g81lsfhca-bash-interactive-5.3p15/bin/sh -> bash
+     plugin-herdr:test-sh | ok   stand-ins: herdr answers from its socket, jq and git are logged
+     plugin-herdr:test-sh | ok   watch: a lock left by a watcher that died
+     plugin-herdr:test-sh | skip: watch: a source is known without ps's start times: ps can't run here (/private/tmp/sluice-501/8b9fa53964/28d4288c3b/sluice-herdr-group.zNwjWS/run.sh: line 361: /bin/ps: Operation not permitted)
+     plugin-herdr:test-sh | ok   watch: a forecast is asked on the subscription
+     plugin-herdr:test-sh | ok   watch: a pid used again by another process is left alone
+     plugin-herdr:test-sh | ok   watch: herdr stops
+     plugin-herdr:test-sh | ok   watch: a change wakes it
+     plugin-herdr:test-sh | ok   watch: one source serves three repositories
+     plugin-herdr:test-sh | ok   watch: the last pane leaves
+     plugin-herdr:test-sh | ok   watch: a repository with records is read from its subscription
+     plugin-herdr:test-sh | ok   watch: a source of the user's
+     plugin-herdr:test-sh | ok   watch: configuration it cannot read
+     plugin-herdr:test-sh | ok   watch: a document missing fields
+     plugin-herdr:test-sh | skip: watch: a killed watcher's source ends: ps can't run here (/private/tmp/sluice-501/8b9fa53964/28d4288c3b/sluice-herdr-group.zNwjWS/run.sh: line 361: /bin/ps: Operation not permitted)
+     plugin-herdr:test-sh | ok   status: testing
+     plugin-herdr:test-sh | ok   status: a subject with control characters stays on its line
+     plugin-herdr:test-sh | ok   status: links to paths that are not ASCII
+     plugin-herdr:test-sh | ok   status: a number does what a click does
+     plugin-herdr:test-sh | ok   status: all repositories
+     plugin-herdr:test-sh | ok   status: a tall frame scrolls
+     plugin-herdr:test-sh | ok   status: without sluice
+     plugin-herdr:test-sh | ok   status: the segment names what waits and the last event
+     plugin-herdr:test-sh | ok   status: a finished check says what it is worth
+     plugin-herdr:test-sh | ok   status: a named branch with no records
+     plugin-herdr:test-sh | ok   status: an idle branch with a held place
+     plugin-herdr:test-sh | ok   status: setup shows, never edits
+     plugin-herdr:test-sh | ok   status: fields it does not know change nothing
+     plugin-herdr:test-sh | ok   toasts: what is told is kept only while it is recent
+     plugin-herdr:test-sh | ok   toasts: a conflict
+     plugin-herdr:test-sh | ok   toasts: three servers
+     plugin-herdr:test-sh | ok   jump: a number another branch holds
+     plugin-herdr:test-sh | ok   sidebar: checking
+     plugin-herdr:test-sh | ok   sidebar: blamed
+     plugin-herdr:test-sh | ok   sidebar: nothing to say
+     plugin-herdr:test-sh | ok   sidebar: conflicts with what landed
+     plugin-herdr:test-sh | ok   sidebar: a submission comes before a named branch
+     plugin-herdr:test-sh | ok   sidebar: a named branch counts its checks
+     plugin-herdr:test-sh | ok   sidebar: named in one server, not in another
+     plugin-herdr:test-sh | ok   sidebar: a checkout two hosts list is counted once
+     plugin-herdr:test-sh | ok   sidebar: a server stops
+     plugin-herdr:test-sh | 
+     plugin-herdr:test-sh | all 38 passed, 2 skipped
+     plugin-herdr:test-sh | == group 2 of 4
+     plugin-herdr:test-sh | scripts run under /nix/store/5xfk6xkjqfn4cfn47ckm383g81lsfhca-bash-interactive-5.3p15/bin/sh -> bash
+     plugin-herdr:test-sh | ok   watch: started twice
+     plugin-herdr:test-sh | ok   watch: a lock with no owner
+     plugin-herdr:test-sh | ok   watch: a watcher stopped as its source starts leaves no process
+     plugin-herdr:test-sh | ok   watch: a pid kept alone and used again is left alone
+     plugin-herdr:test-sh | ok   watch: a reinstalled plugin replaces its watcher
+     plugin-herdr:test-sh | ok   watch: one of two servers stops
+     plugin-herdr:test-sh | ok   watch: a former version's watchers give way
+     plugin-herdr:test-sh | ok   watch: two worktrees of one repository add one folder
+     plugin-herdr:test-sh | ok   watch: a pane closes in one of two repositories
+     plugin-herdr:test-sh | ok   watch: a repository with no sluice has no records
+     plugin-herdr:test-sh | ok   watch: a source of the user's that names its folders
+     plugin-herdr:test-sh | ok   watch: two documents
+     plugin-herdr:test-sh | ok   watch: a document it cannot read
+     plugin-herdr:test-sh | ok   watch: the watcher only reads
+     plugin-herdr:test-sh | ok   status: a combination names its submissions
+     plugin-herdr:test-sh | ok   status: tasks redraw with the version unmoved
+     plugin-herdr:test-sh | ok   status: a link focuses, opens, or is left alone
+     plugin-herdr:test-sh | ok   status: two hosts
+     plugin-herdr:test-sh | ok   status: the focused pane from herdr's context
+     plugin-herdr:test-sh | ok   status: a branch with nothing queued is left out
+     plugin-herdr:test-sh | ok   status: the dashboard
+     plugin-herdr:test-sh | ok   status: another repository's document leaves the segment alone
+     plugin-herdr:test-sh | ok   status: the band says when checks hold the queue back
+     plugin-herdr:test-sh | ok   status: a held checkout
+     plugin-herdr:test-sh | ok   status: a checkout still being tried
+     plugin-herdr:test-sh | ok   status: one tab-bar line for every host
+     plugin-herdr:test-sh | ok   toasts: blamed
+     plugin-herdr:test-sh | ok   toasts: an event on a long branch, or of many submissions
+     plugin-herdr:test-sh | ok   toasts: landed, looking elsewhere
+     plugin-herdr:test-sh | ok   toasts: a repository no pane is in
+     plugin-herdr:test-sh | ok   jump: no pane
+     plugin-herdr:test-sh | ok   sidebar: checking a command
+     plugin-herdr:test-sh | ok   sidebar: blamed, a command runner's task
+     plugin-herdr:test-sh | ok   sidebar: clean
+     plugin-herdr:test-sh | ok   sidebar: nothing changed
+     plugin-herdr:test-sh | ok   sidebar: a blame comes before a named branch
+     plugin-herdr:test-sh | ok   sidebar: a named branch with more than one under test
+     plugin-herdr:test-sh | ok   sidebar: queued
+     plugin-herdr:test-sh | ok   sidebar: a shown token is set again once a minute
+     plugin-herdr:test-sh | ok   sidebar: named just after it opens
+     plugin-herdr:test-sh | 
+     plugin-herdr:test-sh | all 40 passed, 0 skipped
+     plugin-herdr:test-sh | == group 3 of 4
+     plugin-herdr:test-sh | scripts run under /nix/store/5xfk6xkjqfn4cfn47ckm383g81lsfhca-bash-interactive-5.3p15/bin/sh -> bash
+     plugin-herdr:test-sh | ok   watch: two servers, one watcher
+     plugin-herdr:test-sh | skip: watch: a watcher stops only its own sources: ps can't run here (/private/tmp/sluice-501/8b9fa53964/28d4288c3b/sluice-herdr-group.zT4CE7/run.sh: line 361: /bin/ps: Operation not permitted)
+     plugin-herdr:test-sh | ok   watch: a source's command is left no child of the watcher's
+     plugin-herdr:test-sh | ok   watch: without ps, one source and it is ended
+     plugin-herdr:test-sh | ok   watch: a plugin put back stops the host's watcher
+     plugin-herdr:test-sh | ok   watch: another herdr server in its place
+     plugin-herdr:test-sh | ok   watch: a new pane's token comes of its worktree's line
+     plugin-herdr:test-sh | ok   watch: a pane in a new repository adds it on the same input
+     plugin-herdr:test-sh | ok   watch: three servers, two repositories, four processes
+     plugin-herdr:test-sh | ok   watch: a repository with no sluice is added again five minutes on
+     plugin-herdr:test-sh | ok   watch: a source with no folders has its input closed
+     plugin-herdr:test-sh | ok   watch: a large document costs what a small one does
+     plugin-herdr:test-sh | ok   watch: what a held place failed is kept to its last line
+     plugin-herdr:test-sh | ok   document: a blame the watcher did not see queued is told from the document
+     plugin-herdr:test-sh | ok   status: a landing of two names both
+     plugin-herdr:test-sh | ok   status: a task list it cannot read is left out
+     plugin-herdr:test-sh | ok   status: the log split
+     plugin-herdr:test-sh | ok   status: redraws on change
+     plugin-herdr:test-sh | ok   status: a plain directory
+     plugin-herdr:test-sh | ok   status: an idle branch is shown a quarter of an hour after its last event
+     plugin-herdr:test-sh | ok   status: segment
+     plugin-herdr:test-sh | ok   status: agents' checks are load on the host
+     plugin-herdr:test-sh | ok   status: branches keep the overview's order
+     plugin-herdr:test-sh | ok   status: a held worktree
+     plugin-herdr:test-sh | ok   status: a document from before held places
+     plugin-herdr:test-sh | ok   status: the segment is the server's
+     plugin-herdr:test-sh | ok   toasts: a number another branch holds
+     plugin-herdr:test-sh | ok   toasts: none when what was told cannot be kept
+     plugin-herdr:test-sh | ok   toasts: landed, looking at it
+     plugin-herdr:test-sh | ok   toasts: landed in two servers
+     plugin-herdr:test-sh | ok   sidebar: testing
+     plugin-herdr:test-sh | ok   sidebar: a submission comes before a check
+     plugin-herdr:test-sh | ok   sidebar: a conflict
+     plugin-herdr:test-sh | ok   sidebar: ahead again after a landing
+     plugin-herdr:test-sh | ok   sidebar: forecasts off
+     plugin-herdr:test-sh | ok   sidebar: a named branch with nothing queued
+     plugin-herdr:test-sh | ok   sidebar: no forecast for a named pane
+     plugin-herdr:test-sh | ok   sidebar: queued and held
+     plugin-herdr:test-sh | ok   sidebar: a commit's token within a second of its worktree line
+     plugin-herdr:test-sh | ok   sidebar: named later
+     plugin-herdr:test-sh | 
+     plugin-herdr:test-sh | all 39 passed, 1 skipped
+▮▮▮▮ plugin-herdr:test-sh (1m 20s 830ms, b7f62a00)
+
+Tasks: 42 completed (35 cached)
+ Time: 1m 20s 910ms
+
