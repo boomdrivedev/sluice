@@ -747,7 +747,7 @@ for p in $(watching); do kill "$p" 2>/dev/null; done
 end_copy "$again" || fail "a process of the copy still runs after 20s"
 pass
 
-fresh 'watch: a watcher stopped before its source opens its input leaves no process'
+fresh 'watch: a watcher stopped before it opens its source'"'"'s input leaves no process'
 doc >"$FAKE/watch-work.jsonl"
 touch "$FAKE/hold"
 again=$t/copy

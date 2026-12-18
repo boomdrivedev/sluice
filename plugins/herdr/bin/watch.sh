@@ -483,7 +483,9 @@ take_dirty() {
 # beside its run file, `.in`, which the watcher holds open for writing on
 # the descriptor $4 while the source runs, so its input stays open between
 # looks; any other's input is closed. Neither process holds another
-# source's descriptor.
+# source's descriptor. No open of the watcher's waits for another process:
+# under dash, a wake's signal fails an open that waits, and the watcher
+# ends.
 start() {
   # $1 run file, $2 source name, $3 argv as JSON, $4 descriptor, "" for none
   run=$1
@@ -499,6 +501,10 @@ start() {
       return 1
     fi
     st_in=$run.in
+    # Held for reading and writing as the source starts, an open that
+    # waits for no reader. The command, given it at its fork, finds a
+    # writer as it opens its input, even where the watcher has ended.
+    eval "exec $st_fd<>\"\$run.in\""
   fi
   rm -f "$run.out"
   if ! mkfifo "$run.out"; then
@@ -513,13 +519,15 @@ start() {
     exec "$@"
   ) <"$st_in" >"$run.out" &
   st_cmd=$!
-  sh "$root/bin/document.sh" "$name" "$run" $$ <"$run.out" 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&- &
+  sh "$root/bin/document.sh" "$name" "$run" $$ 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&- <"$run.out" &
   st_rdr=$!
   printf '%s\tpid:%s:%s\n' "$st_cmd" "$st_cmd" $$ >>"$run.pids"
   remember "$st_cmd" "$run.pids"
   remember "$st_rdr" "$run.pids"
   if [ -n "$st_fd" ]; then
-    # Opened once the source's side has: each waits for the other.
+    # Then for writing alone, so a write fails once the command has
+    # ended. This open waits for no reader either: the descriptor it
+    # replaces is one.
     eval "exec $st_fd>\"\$run.in\""
     eval "fd_${run##*/}=$st_fd"
   fi
