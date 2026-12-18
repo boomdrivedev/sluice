@@ -1,0 +1,29 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 160,
+  "branch": "bolt/sluice-holds-only-the-pool-and-timber-workflows",
+  "head": "3696c536b39932d5bffa1d6547e5d84a23c5c823",
+  "from": {
+    "agent": "chore/sluice-holds-only-the-pool-and-timber-workflows",
+    "worktree": "chore/sluice-holds-only-the-pool-and-timber-workflows",
+    "path": "/Users/chuck/.local/share/flume/places/2db1db6f889b/chore--sluice-holds-only-the-pool-and-timber-workflows",
+    "host": "deneb"
+  },
+  "submitted": "2026-12-18T06:33:03Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 1,
+  "state": "landed",
+  "tested": {
+    "combination": "1189925b544d4052acd3f47c56159230bd455ea5",
+    "on": "f7b448d541ca60a4d851e092b479bbd023a089cc",
+    "submissions": [
+      160
+    ]
+  },
+  "result": "passed",
+  "landed_as": "ee7780b27124bbcfc8a85cf1a663880ca7793a82",
+  "drive": "32eaa027-ca86-8bc8-aaa8-f77481c0a7c1",
+  "under_test_ms": 116000,
+  "span": "00-e054db8b8cf606eaf5bebc032703db59-1347cd58e68c7c82-01"
+}
