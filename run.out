@@ -1,0 +1,476 @@
+nds_a_line_every_ten_seconds
+                 cli:test |         PASS [   0.016s] ( 146/1618) sluice host_process::results::tests::a_blob_is_verified_once_for_each_key
+                 cli:test |         PASS [   0.183s] ( 147/1618) sluice host_process::pass::tests::asked::the_release_declines_a_refused_ask
+                 cli:test |         PASS [   0.286s] ( 148/1618) sluice host_process::clones::tests::a_refused_refresh_holds_back_the_clone_as_an_act_does
+                 cli:test |         PASS [   0.020s] ( 149/1618) sluice host_process::results::tests::a_result_appended_is_read_from_the_offset
+                 cli:test |         PASS [   0.018s] ( 150/1618) sluice host_process::room::tests::a_combination_takes_a_free_run_before_a_waiting_session
+                 cli:test |         PASS [   0.024s] ( 151/1618) sluice host_process::results::tests::a_log_replaced_is_read_whole_again
+                 cli:test |         PASS [   0.019s] ( 152/1618) sluice host_process::room::tests::a_combinations_wait_lapses_thirty_seconds_after_its_last_ask
+                 cli:test |         PASS [   0.099s] ( 153/1618) sluice host_process::pass::tests::the_release_drops_the_claim_of_a_gone_worktree
+                 cli:test |         PASS [   0.016s] ( 154/1618) sluice host_process::room::tests::a_run_s_wait_for_room_is_measured_by_branch
+                 cli:test |         PASS [   0.019s] ( 155/1618) sluice host_process::room::tests::a_freed_part_goes_to_the_repository_with_the_fewest_under_test
+                 cli:test |         PASS [   0.019s] ( 156/1618) sluice host_process::room::tests::a_part_dropped_unstarted_frees_its_run_at_once
+                 cli:test |         PASS [   0.018s] ( 157/1618) sluice host_process::room::tests::a_release_build_waiting_first_is_not_passed
+                 cli:test |         PASS [   0.022s] ( 158/1618) sluice host_process::results::tests::a_tasks_last_twenty_results
+                 cli:test |         PASS [   0.025s] ( 159/1618) sluice host_process::room::tests::a_release_build_that_outlived_its_host_process_holds_its_cost
+                 cli:test |         PASS [   0.016s] ( 160/1618) sluice host_process::room::tests::a_waiting_check_says_each_reason_once
+                 cli:test |         PASS [   0.014s] ( 161/1618) sluice host_process::room::tests::among_equals_the_longest_waiting_goes_first
+                 cli:test |         PASS [   0.021s] ( 162/1618) sluice host_process::room::tests::a_sessions_cost_larger_than_its_part_takes_all_of_it
+                 cli:test |         PASS [   0.019s] ( 163/1618) sluice host_process::room::tests::memory_fills_before_the_cores
+                 cli:test |         PASS [   0.014s] ( 164/1618) sluice host_process::room::tests::twelve_static_checks_go_at_once
+                 cli:test |         PASS [   0.015s] ( 165/1618) sluice host_process::room::tests::the_reserve_is_never_a_sessions
+                 cli:test |         PASS [   0.016s] ( 166/1618) sluice host_process::room::tests::s75_turns_on_a_bound_of_two
+                 cli:test |         PASS [   0.017s] ( 167/1618) sluice host_process::room::tests::nothing_under_test_is_stopped_for_the_share
+                 cli:test |         PASS [   0.015s] ( 168/1618) sluice host_process::room::tests::sessions_start_in_the_order_they_came_to_wait
+                 cli:test |         PASS [   0.016s] ( 169/1618) sluice host_process::room::tests::the_next_contested_run_is_a_waiting_sessions_after_a_combination_took_one
+                 cli:test |         PASS [   0.015s] ( 170/1618) sluice host_process::room::tests::three_repositories_share_the_hosts_bound_and_each_combination_is_tested
+                 cli:test |         PASS [   0.015s] ( 171/1618) sluice host_process::subscription::tests::a_cancelled_token_ends_the_connection
+                 cli:test |         PASS [   0.021s] ( 172/1618) sluice host_process::room::tests::the_host_s_running_checks_are_counted_by_branch
+                 cli:test |         PASS [   0.015s] ( 173/1618) sluice host_process::subscription::tests::a_folder_that_ends_leaves_and_the_others_stay
+                 cli:test |         PASS [   0.021s] ( 174/1618) sluice host_process::subscription::tests::a_closed_client_drops_each_follower
+                 cli:test |         PASS [   0.016s] ( 175/1618) sluice host_process::subscription::tests::a_forecast_is_sent_once_it_is_made_and_holds_nothing_back
+                 cli:test |         PASS [   0.016s] ( 176/1618) sluice host_process::subscription::tests::a_removed_folder_leaves_both_maps
+                 cli:test |         PASS [   0.207s] ( 177/1618) sluice host_process::pass::tests::asked::the_release_ends_a_stop_of_a_preview_never_started
+                 cli:test |         PASS [   0.015s] ( 178/1618) sluice host_process::subscription::tests::an_added_folder_gets_its_document_at_once
+                 cli:test |         PASS [   0.016s] ( 179/1618) sluice host_process::subscription::tests::an_add_of_a_held_folder_replaces_its_stream
+                 cli:test |         PASS [   0.017s] ( 180/1618) sluice host_process::subscription::tests::an_add_keeps_the_folders_worktree_followed
+                 cli:test |         PASS [   0.017s] ( 181/1618) sluice host_process::subscription::tests::a_worktree_ask_and_line_read_as_written
+                 cli:test |         PASS [   0.020s] ( 182/1618) sluice host_process::subscription::tests::a_report_goes_before_the_document_read_after_it
+                 cli:test |         PASS [   0.017s] ( 183/1618) sluice host_process::tasks::tests::a_freed_part_wakes_the_repository_it_is_owed_to
+                 cli:test |         PASS [   0.017s] ( 184/1618) sluice host_process::tasks::tests::a_follower_is_told_of_each_pass_begun_after_it_came
+                 cli:test |         PASS [   0.069s] ( 185/1618) sluice host_process::refresh::tests::a_refresh_is_answered_while_a_pass_is_in_flight
+                 cli:test |         PASS [   0.024s] ( 186/1618) sluice host_process::tasks::tests::a_document_that_changed_only_its_time_wakes_no_receiver
+                 cli:test |         PASS [   0.025s] ( 187/1618) sluice host_process::tasks::tests::a_document_read_that_ends_late_is_not_sent_after_a_newer_one
+                 cli:test |         PASS [   0.016s] ( 188/1618) sluice host_process::tasks::tests::a_read_after_a_change_reads_it
+                 cli:test |         PASS [   0.018s] ( 189/1618) sluice host_process::tasks::tests::a_look_that_finds_the_repository_gone_says_so
+                 cli:test |         PASS [   0.025s] ( 190/1618) sluice host_process::tasks::tests::a_held_landing_has_the_backstop_take_a_pass
+                 cli:test |         PASS [   0.021s] ( 191/1618) sluice host_process::tasks::tests::a_kept_reading_waits_for_a_changes_reading
+                 cli:test |         PASS [   0.014s] ( 192/1618) sluice host_process::tasks::tests::a_reading_under_way_when_told_is_read_again
+                 cli:test |         PASS [   0.016s] ( 193/1618) sluice host_process::tasks::tests::a_read_takes_no_room
+                 cli:test |         PASS [   0.018s] ( 194/1618) sluice host_process::tasks::tests::a_read_is_answered_once_a_reading_is_current
+                 cli:test |         PASS [   0.016s] ( 195/1618) sluice host_process::tasks::tests::a_reads_reading_is_a_look_and_runs_no_round
+                 cli:test |         PASS [   0.018s] ( 196/1618) sluice host_process::tasks::tests::a_read_past_its_bound_answers_from_the_held_state
+                 cli:test |         PASS [   0.017s] ( 197/1618) sluice host_process::tasks::tests::a_release_apart_from_the_passes_holds_none_of_them
+                 cli:test |         PASS [   0.018s] ( 198/1618) sluice host_process::tasks::tests::a_refused_policy_in_one_repository_holds_no_others_round
+                 cli:test |         PASS [   0.030s] ( 199/1618) sluice host_process::tasks::tests::a_look_binds_a_worker_only_where_work_is_in_play
+                 cli:test |         PASS [   0.016s] ( 200/1618) sluice host_process::tasks::tests::a_slow_look_holds_no_command_and_no_other_look
+                 cli:test |         PASS [   0.015s] ( 201/1618) sluice host_process::tasks::tests::a_slow_subscriber_gets_the_newest_overview
+                 cli:test |         PASS [   0.016s] ( 202/1618) sluice host_process::tasks::tests::a_worker_that_finds_its_repository_gone_says_so
+                 cli:test |         PASS [   0.017s] ( 203/1618) sluice host_process::tasks::tests::an_event_during_a_binding_starts_no_reading_where_passes_are_asked
+                 cli:test |         PASS [   0.015s] ( 204/1618) sluice host_process::tasks::tests::an_event_has_the_repository_read_for_its_followers
+                 cli:test |         PASS [   0.013s] ( 205/1618) sluice host_process::tests::a_change_that_binds_is_taken_up_between_passes_and_said_once
+                 cli:test |         PASS [   0.016s] ( 206/1618) sluice host_process::tasks::tests::triggers_during_a_reading_make_one_more
+                 cli:test |         PASS [   0.019s] ( 207/1618) sluice host_process::tasks::tests::an_idle_repository_is_looked_at_once_a_minute
+                 cli:test |         PASS [   0.012s] ( 208/1618) sluice host_process::tests::a_daemon_started_in_no_repository_notes_nothing
+                 cli:test |         PASS [   0.019s] ( 209/1618) sluice host_process::tests::a_change_of_telemetry_is_handed_to_an_image_started_afresh
+                 cli:test |         PASS [   0.033s] ( 210/1618) sluice host_process::tasks::tests::a_status_read_is_answered_while_a_withdrawals_places_are_released
+                 cli:test |         PASS [   0.012s] ( 211/1618) sluice host_process::tests::a_daemon_waits_behind_a_daemon_and_has_any_other_holder_end
+                 cli:test |         PASS [   0.013s] ( 212/1618) sluice host_process::tests::a_folder_gone_or_made_again_is_not_the_host_processs
+                 cli:test |         PASS [   0.010s] ( 213/1618) sluice host_process::tests::a_request_of_another_release_is_refused_naming_both_versions
+                 cli:test |         PASS [   0.013s] ( 214/1618) sluice host_process::tests::a_host_process_hands_over_to_no_sluice_older_than_the_newest
+                 cli:test |         PASS [   0.013s] ( 215/1618) sluice host_process::tests::a_follower_over_a_given_client_reads_its_clients_environment
+                 cli:test |         PASS [   0.010s] ( 216/1618) sluice host_process::tests::a_start_afresh_runs_its_role_with_its_descriptors
+                 cli:test |         PASS [   0.013s] ( 217/1618) sluice host_process::tests::a_sluice_older_than_the_newest_starts_no_host_process_and_says_why
+                 cli:test |         PASS [   0.011s] ( 218/1618) sluice host_process::tests::a_start_afresh_waits_for_each_request_it_took_in
+                 cli:test |         PASS [   0.009s] ( 219/1618) sluice host_process::tests::only_a_host_process_that_is_no_daemon_ends_when_idle
+                 cli:test |         PASS [   0.012s] ( 220/1618) sluice host_process::tests::an_idle_host_s_allocation_is_sent
+                 cli:test |         PASS [   0.011s] ( 221/1618) sluice host_process::tests::passes_are_asked_only_as_the_start_environment_says
+                 cli:test |         PASS [   0.011s] ( 222/1618) sluice host_process::tests::the_host_s_room_is_measured_by_branch
+                 cli:test |         PASS [   0.073s] ( 223/1618) sluice host_process::tasks::tests::a_kept_reading_makes_no_reading_and_no_task
+                 cli:test |         PASS [   0.012s] ( 224/1618) sluice host_process::tests::the_host_s_allocation_is_sent_once_for_the_host
+                 cli:test |         PASS [   0.020s] ( 225/1618) sluice host_process::tests::an_attached_host_process_does_not_end_when_idle
+                 cli:test |         PASS [   0.015s] ( 226/1618) sluice host_process::tests::the_execs_passed_on_read_back_with_their_connections
+                 cli:test |         PASS [   0.016s] ( 227/1618) sluice host_process::tests::the_newest_sluice_is_raised_and_never_lowered
+                 cli:test |         PASS [   0.011s] ( 228/1618) sluice host_process::transaction::tests::a_transaction_of_no_branch_is_let_go
+                 cli:test |         PASS [   0.014s] ( 229/1618) sluice host_process::transaction::tests::a_transaction_is_answered_while_a_round_holds_its_repository
+                 cli:test |         PASS [   0.011s] ( 230/1618) sluice host_process::upkeep::tests::steps_asked_together_are_taken_once
+                 cli:test |         PASS [   0.011s] ( 231/1618) sluice host_process::transaction::tests::the_folder_is_the_one_git_names
+                 cli:test |         PASS [   0.012s] ( 232/1618) sluice host_process::watch::tests::a_read_is_no_change
+                 cli:test |         PASS [   0.012s] ( 233/1618) sluice host_process::version::tests::versions_compare_as_release_numbers
+                 cli:test |         PASS [   0.055s] ( 234/1618) sluice host_process::tests::a_connection_that_ends_by_a_panic_is_not_counted
+                 cli:test |         PASS [   0.011s] ( 235/1618) sluice host_process::watch::tests::an_event_tells_of_refs_and_records_alone
+                 cli:test |         PASS [   0.014s] ( 236/1618) sluice host_process::worktrees::tests::the_backstop_reads_each_followed_worktree_once
+                 cli:test |         PASS [   0.013s] ( 237/1618) sluice host_settings::tests::a_file_that_does_not_read_leaves_the_settings_held_and_is_said_once
+                 cli:test |         PASS [   0.014s] ( 238/1618) sluice host_settings::tests::a_changed_file_is_read_once_and_the_same_settings_change_nothing
+                 cli:test |         PASS [   0.016s] ( 239/1618) sluice host_process::worktrees::tests::a_read_error_ends_no_follow
+                 cli:test |         PASS [   0.012s] ( 240/1618) sluice host_settings::tests::a_look_at_a_file_that_stands_reads_nothing
+                 cli:test |         PASS [   0.014s] ( 241/1618) sluice host_settings::tests::a_link_moved_to_a_file_of_the_same_size_and_time_is_a_change
+                 cli:test |         PASS [   0.013s] ( 242/1618) sluice host_settings::tests::the_settings_are_read_from_the_environment_given
+                 cli:test |         PASS [   0.014s] ( 243/1618) sluice identity::tests::a_credential_command_is_asked_as_git_asks_a_helper
+                 cli:test |         PASS [   0.014s] ( 244/1618) sluice host_settings::tests::a_run_handed_over_holds_what_it_was_handed_and_reads_the_file_once
+                 cli:test |         PASS [   0.015s] ( 245/1618) sluice identity::tests::a_credential_command_that_gives_no_token_says_why
+                 cli:test |         PASS [   0.037s] ( 246/1618) sluice host_process::worktrees::tests::a_line_walks_only_when_its_head_or_a_branchs_revision_moves
+                 cli:test |         PASS [   0.014s] ( 247/1618) sluice identity::tests::a_credential_commands_words_cut_at_their_limit_end_at_a_whole_line
+                 cli:test |         PASS [   0.015s] ( 248/1618) sluice identity::tests::a_credential_commands_words_carry_no_token
+                 cli:test |         PASS [   0.096s] ( 249/1618) sluice host_process::tasks::tests::a_worker_that_panics_is_bound_again_at_its_next_tick
+                 cli:test |         PASS [   0.053s] ( 250/1618) sluice host_process::transaction::tests::a_judgment_that_panics_is_said_and_the_next_is_judged
+                 cli:test |         PASS [   0.012s] ( 251/1618) sluice identity::tests::erase_tells_the_command_the_refused_token
+                 cli:test |         PASS [   0.010s] ( 252/1618) sluice instance::tests::a_clone_root_that_is_no_absolute_path_is_refused
+                 cli:test |         PASS [   0.015s] ( 253/1618) sluice instance::tests::a_cache_entry_sluice_cannot_honour_is_refused
+                 cli:test |         PASS [   0.016s] ( 254/1618) sluice instance::tests::a_changed_telemetry_table_is_named_and_taken_up_afresh
+                 cli:test |         PASS [   0.012s] ( 255/1618) sluice instance::tests::a_refresh_with_no_root_is_refused
+                 cli:test |         PASS [   0.014s] ( 256/1618) sluice instance::tests::a_command_reads_daemon_managed_alone
+                 cli:test |         PASS [   0.013s] ( 257/1618) sluice instance::tests::a_telemetry_table_that_sends_names_its_collector
+                 cli:test |         PASS [   0.015s] ( 258/1618) sluice instance::tests::a_hosts_settings_never_name_the_runs_own_machine
+                 cli:test |         PASS [   0.016s] ( 259/1618) sluice instance::tests::a_telemetry_setting_that_does_not_read_is_refused
+                 cli:test |         PASS [   0.013s] ( 260/1618) sluice instance::tests::an_alive_as_long_as_the_lease_is_refused
+                 cli:test |         PASS [   0.013s] ( 261/1618) sluice instance::tests::an_interval_under_a_minute_is_refused
+                 cli:test |         PASS [   0.011s] ( 262/1618) sluice instance::tests::flumes_accounts_folder_follows_xdg_config_home
+                 cli:test |         PASS [   0.014s] ( 263/1618) sluice instance::tests::deliveries_expire_after_168h_where_unset
+                 cli:test |         PASS [   0.014s] ( 264/1618) sluice instance::tests::deliveries_expire_after_that_does_not_read_is_refused
+                 cli:test |         PASS [   0.014s] ( 265/1618) sluice instance::tests::guarding_reads_a_forge_credential
+                 cli:test |         PASS [   0.014s] ( 266/1618) sluice instance::tests::no_host_setting_chooses_how_a_queue_runs
+                 cli:test |         PASS [   0.014s] ( 267/1618) sluice instance::tests::signing_peers_and_systems
+                 cli:test |         PASS [   0.014s] ( 268/1618) sluice instance::tests::stated_cores_sluice_cannot_honour
+                 cli:test |         PASS [   0.013s] ( 269/1618) sluice instance::tests::stated_memory_sluice_cannot_honour
+                 cli:test |         PASS [   0.013s] ( 270/1618) sluice instance::tests::the_clone_root_is_read_at_the_home
+                 cli:test |         PASS [   0.014s] ( 271/1618) sluice instance::tests::the_bound_and_each_runs_share
+                 cli:test |         PASS [   0.015s] ( 272/1618) sluice instance::tests::the_cores_sluice_may_use
+                 cli:test |         PASS [   0.014s] ( 273/1618) sluice instance::tests::the_early_check_is_on_where_unset
+                 cli:test |         PASS [   0.016s] ( 274/1618) sluice instance::tests::the_daemon_table_says_whether_the_service_manager_keeps_it
+                 cli:test |         PASS [   0.014s] ( 275/1618) sluice instance::tests::the_forge_table_and_its_key
+                 cli:test |         PASS [   0.013s] ( 276/1618) sluice instance::tests::the_forge_table_names_a_key_or_a_command
+                 cli:test |         PASS [   0.012s] ( 277/1618) sluice instance::tests::the_host_sets_the_discovery_interval_ten_seconds_at_least
+                 cli:test |         PASS [   0.011s] ( 278/1618) sluice instance::tests::the_hosts_caches_are_read_from_its_config
+                 cli:test |         PASS [   0.015s] ( 279/1618) sluice instance::tests::the_hook_reads_past_settings_it_does_not_know_and_no_other_command_does
+                 cli:test |         PASS [   0.012s] ( 280/1618) sluice instance::tests::the_hosts_memory
+                 cli:test |         PASS [   0.013s] ( 281/1618) sluice instance::tests::the_hosts_cores
+                 cli:test |         PASS [   0.011s] ( 282/1618) sluice instance::tests::the_memory_sluice_may_use
+                 cli:test |         PASS [   0.011s] ( 283/1618) sluice instance::tests::the_modules_credential_file_is_read_as_written
+                 cli:test |         PASS [   0.014s] ( 284/1618) sluice instance::tests::the_modules_file_is_read_as_written
+                 cli:test |         PASS [   0.013s] ( 285/1618) sluice instance::tests::the_tables_a_change_moves_are_named
+                 cli:test |         PASS [   0.013s] ( 286/1618) sluice instance::tests::the_telemetry_table_is_read_as_written
+                 cli:test |         PASS [   0.014s] ( 287/1618) sluice job::tests::only_run_and_release_take_the_runs_own_machine
+                 cli:test |         PASS [   0.012s] ( 288/1618) sluice json::tests::each_objects_keys_are_printed_in_order
+                 cli:test |         PASS [   0.012s] ( 289/1618) sluice overview::tests::a_copys_line_says_when_it_was_fetched_and_a_refusal_that_stands
+                 cli:test |         PASS [   0.018s] ( 290/1618) sluice job::tests::a_job_release_on_its_own_machine_binds_its_instance_so
+                 cli:test |         PASS [   0.016s] ( 291/1618) sluice job::tests::a_job_run_on_its_own_machine_binds_its_instance_so
+                 cli:test |         PASS [   0.013s] ( 292/1618) sluice preview::tests::a_caller_is_given_an_asks_preview_as_it_stands
+                 cli:test |         PASS [   0.016s] ( 293/1618) sluice own_steps::tests::a_line_that_leaves_the_room_is_named
+                 cli:test |         PASS [   0.015s] ( 294/1618) sluice own_steps::tests::a_room_is_read_emptied_and_carried
+                 cli:test |         PASS [   0.012s] ( 295/1618) sluice profiles::branches::tests::a_copy_from_before_the_policy_routes_by_the_remote_copy
+                 cli:test |         PASS [   0.014s] ( 296/1618) sluice preview::tests::an_asks_refusal_is_given_back_with_its_words
+                 cli:test |         PASS [   0.012s] ( 297/1618) sluice profiles::branches::tests::a_copy_naming_a_remote_routes_and_none_keeps_the_branch_local
+                 cli:test |         PASS [   0.013s] ( 298/1618) sluice profiles::branches::tests::a_revision_refused_elsewhere_still_routes
+                 cli:test |         PASS [   0.014s] ( 299/1618) sluice profiles::branches::tests::a_remote_that_cannot_be_read_refuses_naming_the_copy
+                 cli:test |         PASS [   0.013s] ( 300/1618) sluice profiles::branches::tests::two_remotes_named_are_refused_naming_each
+                 cli:test |         PASS [   0.015s] ( 301/1618) sluice profiles::checks::engine::tests::a_container_of_another_place_is_left
+                 cli:test |         PASS [   0.017s] ( 302/1618) sluice profiles::checks::engine::tests::a_container_is_the_places_by_a_mount_a_port_or_its_label
+                 cli:test |         PASS [   0.015s] ( 303/1618) sluice profiles::checks::engine::tests::a_host_with_no_engine_has_no_container_to_end
+                 cli:test |         PASS [   0.013s] ( 304/1618) sluice profiles::checks::engine::tests::an_answer_is_read_to_the_end_it_gives_itself
+                 cli:test |         PASS [   0.017s] ( 305/1618) sluice profiles::checks::engine::tests::a_removal_the_engine_refuses_is_named_and_the_rest_go_on
+                 cli:test |         PASS [   0.043s] ( 306/1618) sluice profiles::branches::tests::a_binding_opens_its_repositorys_object_store_once
+                 cli:test |         PASS [   0.016s] ( 307/1618) sluice profiles::checks::engine::tests::the_places_containers_are_removed_and_no_other
+                 cli:test |         PASS [   0.020s] ( 308/1618) sluice profiles::checks::profile_tests::a_cache_holding_the_checkout_is_refused
+                 cli:test |         PASS [   0.014s] ( 309/1618) sluice profiles::checks::profile_tests::a_run_that_asks_for_no_engine_is_met_with_none
+                 cli:test |         PASS [   0.013s] ( 310/1618) sluice profiles::checks::profile_tests::docker_host_names_a_unix_socket_or_a_tcp_address
+                 cli:test |         PASS [   0.017s] ( 311/1618) sluice profiles::checks::profile_tests::an_unknown_runner_is_refused
+                 cli:test |         PASS [   0.015s] ( 312/1618) sluice profiles::checks::profile_tests::the_bound_is_the_instances
+                 cli:test |         PASS [   0.013s] ( 313/1618) sluice profiles::checks::profile_tests::the_check_seam_counts_the_hosts_running_checks
+                 cli:test |         PASS [   0.056s] ( 314/1618) sluice profiles::branches::tests::a_refused_ask_holds_asks_back_for_its_wait
+                 cli:test |         PASS [   0.013s] ( 315/1618) sluice profiles::checks::tests::a_check_that_could_not_start_judged_nothing
+                 cli:test |         PASS [   0.013s] ( 316/1618) sluice profiles::checks::tests::a_command_run_is_timed_by_its_start_and_end
+                 cli:test |         PASS [   0.013s] ( 317/1618) sluice profiles::checks::tests::a_commands_one_check_keeps_the_runs_figures
+                 cli:test |         PASS [   0.014s] ( 318/1618) sluice profiles::checks::tests::a_failed_connection_is_told_in_words
+                 cli:test |         PASS [   0.076s] ( 319/1618) sluice profiles::branches::tests::a_bolt_only_fetched_here_lands_on_its_remote
+                 cli:test |         PASS [   0.024s] ( 320/1618) sluice profiles::checks::tests::a_command_over_its_limit_times_out
+                 cli:test |         PASS [   0.028s] ( 321/1618) sluice profiles::checks::tests::a_cold_command_gets_no_cache
+                 cli:test |         PASS [   0.019s] ( 322/1618) sluice profiles::checks::tests::a_fetch_reaches_the_network_only_for_what_the_caches_lack
+                 cli:test |         PASS [   0.025s] ( 323/1618) sluice profiles::checks::tests::a_held_command_is_fetched_for_first
+                 cli:test |         PASS [   0.202s] ( 324/1618) sluice host_process::watch::tests::a_streams_start_afresh_is_read_as_missed
+                 cli:test |         PASS [   0.015s] ( 325/1618) sluice profiles::checks::tests::a_host_whose_engine_does_not_answer_does_not_meet_it
+                 cli:test |         PASS [   0.015s] ( 326/1618) sluice profiles::checks::tests::a_limit_the_executor_cannot_hold_leaves_a_run_unmet_before_any_socket
+                 cli:test |         PASS [   0.156s] ( 327/1618) sluice instance::tests::an_aws_profile_in_the_settings_is_the_one_used
+                 cli:test |         PASS [   0.026s] ( 328/1618) sluice profiles::checks::tests::a_held_run_fetches_its_locked_dependencies_last
+                 cli:test |         PASS [   0.014s] ( 329/1618) sluice profiles::checks::tests::a_ping_is_answered_by_its_status
+                 cli:test |         PASS [   0.024s] ( 330/1618) sluice profiles::checks::tests::a_held_run_under_the_command_runner_fetches_after_the_toolchain
+                 cli:test |         PASS [   0.019s] ( 331/1618) sluice profiles::checks::tests::a_lock_its_manifests_outgrew_fails_the_fetch
+                 cli:test |         PASS [   0.014s] ( 332/1618) sluice profiles::checks::tests::a_pool_is_reached_by_its_kind
+                 cli:test |         PASS [   0.014s] ( 333/1618) sluice profiles::checks::tests::a_profile_bound_with_no_room_holds_no_part
+                 cli:test |         PASS [   0.018s] ( 334/1618) sluice profiles::checks::tests::a_refused_fetch_could_not_start
+                 cli:test |         PASS [   0.018s] ( 335/1618) sluice profiles::checks::tests::a_profile_that_reaches_more_gives_another_grant
+                 cli:test |         PASS [   0.014s] ( 336/1618) sluice profiles::checks::tests::a_release_is_built_in_its_place_with_its_environment
+                 cli:test |         PASS [   0.015s] ( 337/1618) sluice profiles::checks::tests::a_release_on_its_own_machine_runs_open
+                 cli:test |         PASS [   0.014s] ( 338/1618) sluice profiles::checks::tests::a_releases_toolchain_is_entered_through_the_hosts_processes
+                 cli:test |         PASS [   0.014s] ( 339/1618) sluice profiles::checks::tests::a_run_held_from_the_network_is_told_it_is_offline
+                 cli:test |         PASS [   0.022s] ( 340/1618) sluice profiles::checks::tests::a_release_build_runs_moon_on_eight_cores
+                 cli:test |         PASS [   0.025s] ( 341/1618) sluice profiles::checks::tests::a_release_build_on_a_small_host_takes_the_whole_allocation
+                 cli:test |         PASS [   0.012s] ( 342/1618) sluice profiles::checks::tests::a_run_its_limit_ended_observed_nothing
+                 cli:test |         PASS [   0.013s] ( 343/1618) sluice profiles::checks::tests::a_run_noted_with_no_system_reads_no_switch
+                 cli:test |         PASS [   0.014s] ( 344/1618) sluice profiles::checks::tests::a_run_on_a_shared_machine_keeps_the_policys_executor
+                 cli:test |         PASS [   0.014s] ( 345/1618) sluice profiles::checks::tests::a_run_on_its_own_machine_refuses_a_memory_limit_and_holds_the_network
+                 cli:test |         PASS [   0.056s] ( 346/1618) sluice profiles::checks::tests::a_held_run_that_runs_nothing_is_never_fetched_for
+                 cli:test |         PASS [   0.024s] ( 347/1618) sluice profiles::checks::tests::a_run_is_given_the_cores_of_its_cost
+                 cli:test |         PASS [   0.015s] ( 348/1618) sluice profiles::checks::tests::a_run_that_may_reach_the_engine_takes_the_callers_docker_settings
+                 cli:test |         PASS [   0.022s] ( 349/1618) sluice profiles::checks::tests::a_run_on_its_own_machine_runs_under_the_open_executor
+                 cli:test |         PASS [   0.016s] ( 350/1618) sluice profiles::checks::tests::a_run_whose_folder_is_gone_reads_as_lost
+                 cli:test |         PASS [   0.013s] ( 351/1618) sluice profiles::checks::tests::a_runs_environment_takes_its_telemetry_and_under_seatbelt_its_scratch
+                 cli:test |         PASS [   0.014s] ( 352/1618) sluice profiles::checks::tests::a_runs_environment_is_its_place_and_nothing_of_the_callers
+                 cli:test |         PASS [   0.022s] ( 353/1618) sluice profiles::checks::tests::a_run_that_runs_a_check_is_set_up
+                 cli:test |         PASS [   0.019s] ( 354/1618) sluice profiles::checks::tests::a_runs_refusals_are_read_from_its_watch
+                 cli:test |         PASS [   0.029s] ( 355/1618) sluice profiles::checks::tests::a_run_that_may_reach_the_network_fetches_nothing
+                 cli:test |         PASS [   0.023s] ( 356/1618) sluice profiles::checks::tests::a_run_with_a_command_is_equipped_by_its_branchs_runner
+                 cli:test |         PASS [   0.013s] ( 357/1618) sluice profiles::checks::tests::a_switch_names_both_systems_and_a_link_that_stood_or_went_none
+                 cli:test |         PASS [   0.013s] ( 358/1618) sluice profiles::checks::tests::an_engine_at_a_tcp_address_is_looked_for_there
+                 cli:test |         PASS [   0.024s] ( 359/1618) sluice profiles::checks::tests::a_start_that_failed_names_its_step
+                 cli:test |         PASS [   0.016s] ( 360/1618) sluice profiles::checks::tests::a_working_copy_that_pins_nothing_installs_nothing
+                 cli:test |         PASS [   0.016s] ( 361/1618) sluice profiles::checks::tests::an_engine_named_by_its_host_is_opened_on_its_port_with_the_resolver
+                 cli:test |         PASS [   0.016s] ( 362/1618) sluice profiles::checks::tests::an_engine_that_answers_meets_a_run_that_asks_for_one
+                 cli:test |         PASS [   0.014s] ( 363/1618) sluice profiles::checks::tests::an_exit_the_policy_names_records_no_fail
+                 cli:test |         PASS [   0.015s] ( 364/1618) sluice profiles::checks::tests::equipping_runs_the_toolchain_then_the_runners_steps_each_to_its_stop
+                 cli:test |         PASS [   0.019s] ( 365/1618) sluice profiles::checks::tests::each_refusal_of_the_profile_carries_the_runs_mark
+                 cli:test |         PASS [   0.019s] ( 366/1618) sluice profiles::checks::tests::equip_keeps_nothing
+                 cli:test |         PASS [   0.014s] ( 367/1618) sluice profiles::checks::tests::no_step_runs_after_one_that_failed
+                 cli:test |         PASS [   0.019s] ( 368/1618) sluice profiles::checks::tests::runs_logs_of_a_gone_run_hold_nothing
+                 cli:test |         PASS [   0.019s] ( 369/1618) sluice profiles::checks::tests::runs_logs_of_a_lost_run_hold_what_it_printed
+                 cli:test |         PASS [   0.022s] ( 370/1618) sluice profiles::checks::tests::runs_logs_hold_its_output_beside_each_tasks_own
+                 cli:test |         PASS [   0.016s] ( 371/1618) sluice profiles::checks::tests::the_command_runner_is_equipped_by_its_toolchain_alone
+                 cli:test |         PASS [   0.055s] ( 372/1618) sluice profiles::checks::tests::a_run_that_runs_nothing_is_never_set_up
+                 cli:test |         PASS [   0.015s] ( 373/1618) sluice profiles::checks::tests::the_command_runner_reads_every_check
+                 cli:test |         PASS [   0.026s] ( 374/1618) sluice profiles::checks::tests::one_profile_gives_one_grant_wherever_it_runs
+                 cli:test |         PASS [   0.020s] ( 375/1618) sluice profiles::checks::tests::the_engines_tls_is_the_clients_certificate_verified_by_its_ca
+                 cli:test |         PASS [   0.019s] ( 376/1618) sluice profiles::checks::tests::the_grant_renders_the_profile_the_run_writes
+                 cli:test |         PASS [   0.013s] ( 377/1618) sluice profiles::checks::tests::the_open_executor_refuses_what_it_cannot_hold
+                 cli:test |         PASS [   0.013s] ( 378/1618) sluice profiles::checks::tests::the_seatbelt_profile_lets_a_command_open_a_pseudo_terminal
+                 cli:test |         PASS [   0.027s] ( 379/1618) sluice profiles::checks::tests::the_fetch_gets_a_runs_environment_and_no_offline_word
+                 cli:test |         PASS [   0.018s] ( 380/1618) sluice profiles::checks::tests::the_profile_opens_moons_archives_where_their_link_leads
+                 cli:test |         PASS [   0.017s] ( 381/1618) sluice profiles::checks::tests::the_profile_opens_the_runners_store_outside_the_place
+                 cli:test |         PASS [   0.021s] ( 382/1618) sluice profiles::checks::tests::the_submitters_read_is_never_set_up
+                 cli:test |         PASS [   0.020s] ( 383/1618) sluice profiles::checks::tests::two_equips_at_once_in_one_process_each_have_their_own_scratch
+                 cli:test |         PASS [   0.019s] ( 384/1618) sluice profiles::checks::tests::two_stacks_side_by_side_reach_the_engine_and_a_browser_from_their_own_places
+                 cli:test |         PASS [   0.018s] ( 385/1618) sluice profiles::codebuild::sdk::tests::a_start_whose_answer_was_lost_is_not_sent_again
+                 cli:test |         PASS [   0.020s] ( 386/1618) sluice profiles::codebuild::sdk::tests::a_read_aws_did_not_judge_is_tried_again_under_the_policy
+                 cli:test |         PASS [   0.018s] ( 387/1618) sluice profiles::codebuild::template::tests::a_run_build_starts_with_nothing_of_an_earlier_build_running
+                 cli:test |         PASS [   0.018s] ( 388/1618) sluice profiles::codebuild::template::tests::each_build_writes_the_version_it_downloaded_beside_sluice
+                 cli:test |         PASS [   0.015s] ( 389/1618) sluice profiles::codebuild::template::tests::each_run_build_leaves_room_for_the_repositorys_own_commands
+                 cli:test |         PASS [   0.014s] ( 390/1618) sluice profiles::codebuild::template::tests::the_run_build_holds_no_key_and_the_sign_build_runs_no_check
+                 cli:test |         PASS [   0.016s] ( 391/1618) sluice profiles::codebuild::template::tests::the_rule_starts_the_sign_build_for_every_end_but_a_stop
+                 cli:test |         PASS [   0.014s] ( 392/1618) sluice profiles::codebuild::template::tests::the_start_role_may_change_nothing_a_run_build_runs
+                 cli:test |         PASS [   0.015s] ( 393/1618) sluice profiles::codebuild::template::tests::the_run_role_takes_the_repositorys_policies_and_its_denies_stand
+                 cli:test |         PASS [   0.014s] ( 394/1618) sluice profiles::codebuild::template::tests::the_template_names_the_start_role_and_no_lead
+                 cli:test |         PASS [   0.013s] ( 395/1618) sluice profiles::codebuild::tests::a_claims_builds_read_as_its_job
+                 cli:test |         PASS [   0.013s] ( 396/1618) sluice profiles::codebuild::tests::a_launch_on_a_host_with_no_app_names_the_host_that_runs_the_queue
+                 cli:test |         PASS [   0.014s] ( 397/1618) sluice profiles::codebuild::tests::a_run_build_found_is_not_started_again
+                 cli:test |         PASS [   0.013s] ( 398/1618) sluice profiles::codebuild::tests::a_run_build_is_started_with_its_claim_and_nothing_else
+                 cli:test |         PASS [   0.014s] ( 399/1618) sluice profiles::codebuild::tests::a_run_build_no_sign_build_took_is_a_job_ended_with_no_record
+                 cli:test |         PASS [   0.014s] ( 400/1618) sluice profiles::codebuild::tests::a_stopped_run_build_is_a_job_ended_with_no_record
+                 cli:test |         PASS [   0.013s] ( 401/1618) sluice profiles::fetches::tests::a_refusal_of_sluices_own_keeps_its_words
+                 cli:test |         PASS [   0.018s] ( 402/1618) sluice profiles::fetches::tests::a_hold_is_kept_across_a_restart
+                 cli:test |         PASS [   0.020s] ( 403/1618) sluice profiles::fetches::tests::a_refusal_of_one_repository_holds_it_alone
+                 cli:test |         PASS [   0.015s] ( 404/1618) sluice profiles::fetches::tests::a_refusals_wait_counts_from_its_end
+                 cli:test |         PASS [   0.401s] ( 405/1618) sluice host_process::tasks::tests::a_watch_of_an_unserved_repository_takes_looks_alone
+                 cli:test |         PASS [   0.014s] ( 406/1618) sluice profiles::fetches::tests::acts_within_a_floor_make_one_call
+                 cli:test |         PASS [   0.019s] ( 407/1618) sluice profiles::fetches::tests::a_refusals_remote_host_is_read_from_the_address
+                 cli:test |         PASS [   0.020s] ( 408/1618) sluice profiles::fetches::tests::a_refused_sign_in_or_rate_holds_every_repository_on_its_host
+                 cli:test |         PASS [   0.020s] ( 409/1618) sluice profiles::fetches::tests::a_wait_the_remote_names_is_kept_where_it_is_longer
+                 cli:test |         PASS [   0.017s] ( 410/1618) sluice profiles::fetches::tests::an_ask_older_than_its_age_makes_no_call
+                 cli:test |         PASS [   0.013s] ( 411/1618) sluice profiles::fetches::tests::refusals_in_a_row_double_the_wait_to_a_minute
+                 cli:test |         PASS [   0.013s] ( 412/1618) sluice profiles::fetches::tests::one_fetcher_for_each_repository_and_remote
+                 cli:test |         PASS [   0.011s] ( 413/1618) sluice profiles::github::actions::tests::a_dispatch_sends_the_inputs_sluice_yml_declares
+                 cli:test |         PASS [   0.745s] ( 414/1618) sluice host_process::clones::tests::the_refresh_asks_each_clone_once_an_interval_spread_across_it
+                 cli:test |         PASS [   0.016s] ( 415/1618) sluice profiles::fetches::tests::the_age_of_the_copy_is_kept_across_a_restart
+                 cli:test |         PASS [   0.011s] ( 416/1618) sluice profiles::github::actions::tests::a_github_table_names_its_workflow_file
+                 cli:test |         PASS [   0.017s] ( 417/1618) sluice profiles::fetches::tests::the_floor_and_the_wait_resume_after_a_restart
+                 cli:test |         PASS [   0.012s] ( 418/1618) sluice profiles::github::app::tests::a_5xx_is_unanswered_and_a_4xx_is_not
+                 cli:test |         PASS [   0.014s] ( 419/1618) sluice profiles::github::app::tests::a_credential_command_buys_no_reading_token
+                 cli:test |         PASS [   0.013s] ( 420/1618) sluice profiles::github::app::tests::a_jwt_verifies_with_the_public_half
+                 cli:test |         PASS [   0.060s] ( 421/1618) sluice profiles::fetches::tests::a_call_that_panics_ends_its_flight
+                 cli:test |         PASS [   0.029s] ( 422/1618) sluice profiles::github::actions::tests::a_run_of_the_workflow_init_actions_writes_reads_back
+                 cli:test |         PASS [   0.025s] ( 423/1618) sluice profiles::github::actions::tests::init_actions_names_the_action_at_the_commit_the_pool_names
+                 cli:test |         PASS [   0.022s] ( 424/1618) sluice profiles::github::app::tests::a_commands_token_honours_the_pause
+                 cli:test |         PASS [   0.027s] ( 425/1618) sluice profiles::github::app::tests::a_429_waits_as_long_as_github_says
+                 cli:test |         PASS [   0.030s] ( 426/1618) sluice profiles::github::actions::tests::the_pools_calls
+                 cli:test |         PASS [   0.385s] ( 427/1618) sluice host_process::watch::tests::a_write_to_a_repositorys_records_is_read_as_its_change
+                 cli:test |         PASS [   0.020s] ( 428/1618) sluice profiles::github::app::tests::a_read_github_could_not_answer_is_made_again
+                 cli:test |         PASS [   0.040s] ( 429/1618) sluice profiles::github::actions::tests::a_run_that_ended_signed_hands_over_its_report_and_its_signed_result
+                 cli:test |         PASS [   0.064s] ( 430/1618) sluice profiles::fetches::tests::an_ask_in_flight_joins_the_call
+                 cli:test |         PASS [   0.021s] ( 431/1618) sluice profiles::github::app::tests::a_redirect_is_githubs_answer_and_says_what_to_do
+                 cli:test |         PASS [   0.025s] ( 432/1618) sluice profiles::github::app::tests::a_reading_token_asks_to_read_one_repository
+                 cli:test |         PASS [   0.021s] ( 433/1618) sluice profiles::github::app::tests::a_spent_allowance_is_waited_out_to_its_reset
+                 cli:test |         PASS [   0.021s] ( 434/1618) sluice profiles::github::app::tests::a_secondary_limit_naming_no_time_doubles
+                 cli:test |         PASS [   0.019s] ( 435/1618) sluice profiles::github::app::tests::apps_holding_one_store_buy_a_repositorys_token_once
+                 cli:test |         PASS [   0.023s] ( 436/1618) sluice profiles::github::app::tests::a_waiting_call_says_once_until_when_the_allowance_is_spent
+                 cli:test |         PASS [   0.020s] ( 437/1618) sluice profiles::github::app::tests::every_process_on_the_host_honours_the_pause
+                 cli:test |         PASS [   0.025s] ( 438/1618) sluice profiles::github::app::tests::every_read_is_conditional
+                 cli:test |         PASS [   0.013s] ( 439/1618) sluice profiles::github::client::tests::six_calls_at_one_time_reach_github_four_at_a_time
+                 cli:test |         PASS [   0.013s] ( 440/1618) sluice profiles::github::client::tests::the_budget_is_read_from_the_headers
+                 cli:test |         PASS [   0.020s] ( 441/1618) sluice profiles::github::app::tests::the_last_call_of_an_allowance_starts_the_pause
+                 cli:test |         PASS [   0.023s] ( 442/1618) sluice profiles::github::app::tests::no_token_is_kept_on_the_host
+                 cli:test |         PASS [   0.048s] ( 443/1618) sluice profiles::github::app::tests::graphqls_allowance_is_its_own
+                 cli:test |         PASS [   0.516s] ( 444/1618) sluice host_process::tasks::tests::a_long_pass_keeps_the_hosts_sign_of_life_on_its_own_clock
+                 cli:test |         PASS [   0.039s] ( 445/1618) sluice profiles::github::cloud::tests::a_repository_no_drive_holds_and_a_removed_host_are_refused_naming_it
+                 cli:test |         PASS [   0.034s] ( 446/1618) sluice profiles::github::kept::tests::a_pause_is_kept_under_the_owner
+                 cli:test |         PASS [   0.032s] ( 447/1618) sluice profiles::github::kept::tests::a_torn_file_reads_as_absent
+                 cli:test |         PASS [   0.032s] ( 448/1618) sluice profiles::github::kept::tests::an_answer_is_kept_and_read_back_by_its_address
+                 cli:test |         PASS [   0.050s] ( 449/1618) sluice profiles::github::app::tests::the_pause_outlives_the_process
+                 cli:test |         PASS [   0.043s] ( 450/1618) sluice profiles::github::kept::tests::a_followed_request_is_kept_and_leaves
+                 cli:test |         PASS [   0.034s] ( 451/1618) sluice profiles::github::kept::tests::a_pause_keeps_the_later_end
+                 cli:test |         PASS [   0.036s] ( 452/1618) sluice profiles::github::kept::tests::a_move_newer_than_the_asking_asks_at_once
+                 cli:test |         PASS [   0.015s] ( 453/1618) sluice profiles::github::kept::tests::an_answer_unused_for_a_day_is_removed_and_a_fresh_one_kept
+                 cli:test |         PASS [   0.053s] ( 454/1618) sluice profiles::github::cloud::tests::a_drive_whose_repositories_were_not_sent_asks_the_cloud
+                 cli:test |         PASS [   0.012s] ( 455/1618) sluice profiles::github::keyless::tests::a_keyless_bundle_holds_the_runs_statement
+                 cli:test |         PASS [   0.015s] ( 456/1618) sluice profiles::github::kept::tests::readings_are_kept_under_their_lock_and_read_back
+                 cli:test |         PASS [   0.011s] ( 457/1618) sluice profiles::github::pulls::tests::a_description_is_measured_in_characters
+                 cli:test |         PASS [   0.012s] ( 458/1618) sluice profiles::github::pulls::tests::a_description_holds_every_message_that_fits
+                 cli:test |         PASS [   0.013s] ( 459/1618) sluice profiles::github::pulls::tests::a_branchs_list_changed_only_where_its_requests_moved
+                 cli:test |         PASS [   0.013s] ( 460/1618) sluice profiles::github::pulls::tests::a_description_too_long_names_the_rest_by_subject
+                 cli:test |         PASS [   0.013s] ( 461/1618) sluice profiles::github::pulls::tests::a_draft_with_no_head_shows_no_forecast
+                 cli:test |         PASS [   0.056s] ( 462/1618) sluice profiles::github::cloud::tests::an_attached_host_asks_the_cloud_for_a_repositorys_token_and_holds_it
+                 cli:test |         PASS [   0.016s] ( 463/1618) sluice profiles::github::pulls::tests::a_follow_let_go_while_it_is_read_stays_let_go
+                 cli:test |         PASS [   0.013s] ( 464/1618) sluice profiles::github::pulls::tests::a_group_mark_reads_back_and_is_dropped
+                 cli:test |         PASS [   0.014s] ( 465/1618) sluice profiles::github::pulls::tests::a_hand_overs_withdrawal_holds_no_request
+                 cli:test |         PASS [   0.012s] ( 466/1618) sluice profiles::github::pulls::tests::a_landing_beside_the_queue_says_no_check_ran
+                 cli:test |         PASS [   0.023s] ( 467/1618) sluice profiles::github::pulls::tests::a_check_per_required_check_per_system
+                 cli:test |         PASS [   0.013s] ( 468/1618) sluice profiles::github::pulls::tests::a_long_branchs_lock_name_is_shortened
+                 cli:test |         PASS [   0.012s] ( 469/1618) sluice profiles::github::pulls::tests::a_queue_block_reads_back_and_a_check_with_none_reads_none
+                 cli:test |         PASS [   0.013s] ( 470/1618) sluice profiles::github::pulls::tests::a_message_longer_than_the_limit_is_named_by_its_subject
+                 cli:test |         PASS [   0.020s] ( 471/1618) sluice profiles::github::pulls::tests::a_landing_beside_edits_the_requests_report
+                 cli:test |         PASS [   0.016s] ( 472/1618) sluice profiles::github::pulls::tests::a_request_across_hosts_reads_as_its_check_says
+                 cli:test |         PASS [   0.016s] ( 473/1618) sluice profiles::github::pulls::tests::a_resubmissions_withdrawal_holds_no_ready_mark_back
+                 cli:test |         PASS [   0.012s] ( 474/1618) sluice profiles::github::pulls::tests::more_subjects_than_the_limit_holds_are_counted
+                 cli:test |         PASS [   0.012s] ( 475/1618) sluice profiles::github::pulls::tests::places_and_markers
+                 cli:test |         PASS [   0.020s] ( 476/1618) sluice profiles::github::pulls::tests::a_refused_policy_is_kept_with_its_words
+                 cli:test |         PASS [   0.013s] ( 477/1618) sluice profiles::github::pulls::tests::the_check_names_whats_ahead_in_queue_order
+                 cli:test |         PASS [   0.013s] ( 478/1618) sluice profiles::github::pulls::tests::the_comment_on_a_pull_request_sent_back
+                 cli:test |         PASS [   0.013s] ( 479/1618) sluice profiles::github::pulls::tests::the_fields_decide_over_the_words
+                 cli:test |         PASS [   0.013s] ( 480/1618) sluice profiles::github::pulls::tests::the_compare_view_of_a_request
+                 cli:test |         PASS [   0.014s] ( 481/1618) sluice profiles::github::pulls::tests::what_a_held_pull_request_shows
+                 cli:test |         PASS [   0.013s] ( 482/1618) sluice profiles::github::pulls::tests::what_a_queued_pull_request_carries_its_queue
+                 cli:test |         PASS [   0.013s] ( 483/1618) sluice profiles::github::pulls::tests::what_a_withdrawn_pull_request_shows
+                 cli:test |         PASS [   0.013s] ( 484/1618) sluice profiles::github::pulls::tests::when_a_submission_left
+                 cli:test |         PASS [   0.014s] ( 485/1618) sluice profiles::github::pulls::tests::what_a_waiting_pull_request_shows
+                 cli:test |         PASS [   0.017s] ( 486/1618) sluice profiles::github::render::tests::a_blamed_pull_request
+                 cli:test |         PASS [   0.015s] ( 487/1618) sluice profiles::github::render::tests::a_check_whose_pass_is_not_signed_says_why
+                 cli:test |         PASS [   0.013s] ( 488/1618) sluice profiles::github::render::tests::a_run_that_saved_nothing_claims_no_saving
+                 cli:test |         PASS [   0.018s] ( 489/1618) sluice profiles::github::render::tests::a_check_failed_by_a_dependency
+                 cli:test |         PASS [   0.017s] ( 490/1618) sluice profiles::github::render::tests::a_check_whose_key_the_tree_does_not_bear_out_says_why
+                 cli:test |         PASS [   0.016s] ( 491/1618) sluice profiles::github::render::tests::a_rows_own_check
+                 cli:test |         PASS [   0.011s] ( 492/1618) sluice profiles::github::render::tests::times
+                 cli:test |         PASS [   0.104s] ( 493/1618) sluice profiles::github::client::tests::a_call_with_no_connection_was_never_judged
+                 cli:test |         PASS [   0.013s] ( 494/1618) sluice profiles::github::render::tests::output_only_as_asked_and_scrubbed
+                 cli:test |         PASS [   0.018s] ( 495/1618) sluice profiles::github::render::tests::landed_testing_and_formed_again
+                 cli:test |         PASS [   0.013s] ( 496/1618) sluice profiles::github::rest::tests::a_posting_reads_back_as_posted
+                 cli:test |         PASS [   0.012s] ( 497/1618) sluice profiles::github::rest::tests::a_refused_query_is_an_error
+                 cli:test |         PASS [   0.012s] ( 498/1618) sluice profiles::github::rest::tests::a_recorded_answer_reads_as_requests
+                 cli:test |         PASS [   0.024s] ( 499/1618) sluice profiles::github::render::tests::many_checks_fold_and_a_huge_report_is_cut
+                 cli:test |         PASS [   0.013s] ( 500/1618) sluice profiles::github::rest::tests::a_pull_request_reads_its_last_change_and_its_merge
+                 cli:test |         PASS [   0.012s] ( 501/1618) sluice profiles::github::rest::tests::editing_the_body_and_the_title
+                 cli:test |         PASS [   0.012s] ( 502/1618) sluice profiles::github::rest::tests::marking_a_draft_or_ready
+                 cli:test |         PASS [   0.013s] ( 503/1618) sluice profiles::github::rest::tests::opening_a_draft_or_ready
+                 cli:test |         PASS [   0.020s] ( 504/1618) sluice profiles::github::rest::tests::a_rate_limited_answer_is_limited
+                 cli:test |         PASS [   0.013s] ( 505/1618) sluice profiles::github::rest::tests::standings
+                 cli:test |         PASS [   0.016s] ( 506/1618) sluice profiles::github::tests::a_bundle_from_a_pull_requests_ref_counts_for_nothing
+                 cli:test |         PASS [   0.016s] ( 507/1618) sluice profiles::github::tests::a_bundle_from_the_signers_workflow_counts
+                 cli:test |         PASS [   0.023s] ( 508/1618) sluice profiles::github::rest::tests::the_list_says_whether_it_changed
+                 cli:test |         PASS [   0.019s] ( 509/1618) sluice profiles::github::tests::a_bundle_no_carried_root_verifies_counts_for_nothing
+                 cli:test |         PASS [   0.020s] ( 510/1618) sluice profiles::github::tests::a_call_refused_a_commands_token_is_made_on_one_got_afresh
+                 cli:test |         PASS [   0.025s] ( 511/1618) sluice profiles::github::tests::a_bundle_of_githubs_own_instance_counts
+                 cli:test |         PASS [   0.020s] ( 512/1618) sluice profiles::github::tests::a_call_refused_its_token_is_made_on_a_fresh_one
+                 cli:test |         PASS [   0.033s] ( 513/1618) sluice profiles::github::rest::tests::the_apps_pull_request_calls_read_and_write_github
+                 cli:test |         PASS [   0.018s] ( 514/1618) sluice profiles::github::tests::a_command_that_gives_the_refused_token_back_gives_none_afresh
+                 cli:test |         PASS [   0.017s] ( 515/1618) sluice profiles::github::tests::a_commands_credentials_say_what_their_token_is
+                 cli:test |         PASS [   0.018s] ( 516/1618) sluice profiles::github::tests::a_commands_token_for_another_repository_is_refused
+                 cli:test |         PASS [   0.020s] ( 517/1618) sluice profiles::github::tests::a_commands_token_is_got_once_before_each_end
+                 cli:test |         PASS [   0.017s] ( 518/1618) sluice profiles::github::tests::a_commands_token_with_no_end_is_held_until_refused
+                 cli:test |         PASS [   0.015s] ( 519/1618) sluice profiles::github::tests::a_refused_token_says_why
+                 cli:test |         PASS [   0.018s] ( 520/1618) sluice profiles::github::tests::a_token_for_another_repository_is_refused
+                 cli:test |         PASS [   0.017s] ( 521/1618) sluice profiles::github::tests::a_token_got_afresh_is_the_one_another_refused_takes
+                 cli:test |         PASS [   0.055s] ( 522/1618) sluice profiles::github::rest::tests::the_query_reads_fifty_to_a_page
+                 cli:test |         PASS [   0.028s] ( 523/1618) sluice profiles::github::tests::a_kept_author_stands_while_github_cannot_be_read
+                 cli:test |         PASS [   0.023s] ( 524/1618) sluice profiles::github::tests::a_token_is_bought_once_an_hour
+                 cli:test |         PASS [   0.018s] ( 525/1618) sluice profiles::github::tests::apps_holding_one_store_get_a_repositorys_token_once
+                 cli:test |         PASS [   0.235s] ( 526/1618) sluice profiles::fetches::tests::at_most_four_reads_of_a_remote_run_at_one_time_on_a_host
+                 cli:test |         PASS [   0.019s] ( 527/1618) sluice profiles::github::tests::forge_check_all_set
+                 cli:test |         PASS [   0.021s] ( 528/1618) sluice profiles::github::tests::credentials_say_what_their_token_is_and_renew_buys_one
+                 cli:test |         PASS [   0.026s] ( 529/1618) sluice profiles::github::tests::an_author_github_did_not_give_is_kept_nowhere
+                 cli:test |         PASS [   0.017s] ( 530/1618) sluice profiles::github::tests::forge_check_names_an_extra_bypass
+                 cli:test |         PASS [   0.026s] ( 531/1618) sluice profiles::github::tests::forge_check_asks_for_no_environment
+                 cli:test |         PASS [   0.017s] ( 532/1618) sluice profiles::github::tests::forge_check_with_a_command_all_set
+                 cli:test |         PASS [   0.013s] ( 533/1618) sluice profiles::github::tests::live_pull_request_calls
+                 cli:test |         PASS [   0.028s] ( 534/1618) sluice profiles::github::tests::forge_check_names_a_pools_missing_workflow
+                 cli:test |         FAIL [   0.124s] ( 535/1618) sluice profiles::github::pulls::tests::a_submits_ready_mark_is_read_back
+                 cli:test |   stdout ───
+                 cli:test | 
+                 cli:test |     running 1 test
+                 cli:test |     test profiles::github::pulls::tests::a_submits_ready_mark_is_read_back ... FAILED
+                 cli:test | 
+                 cli:test |     failures:
+                 cli:test | 
+                 cli:test |     failures:
+                 cli:test |         profiles::github::pulls::tests::a_submits_ready_mark_is_read_back
+                 cli:test | 
+                 cli:test |     test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1001 filtered out; finished in 0.11s
+                 cli:test | 
+                 cli:test |   stderr ───
+                 cli:test | 
+                 cli:test |     thread 'tokio-rt-worker' (78805352) panicked at crates/sluice/src/profiles/github/pulls.rs:5762:13:
+                 cli:test |     [2026-12-18T07:42:14.998707Z, 2026-12-18T07:42:14.999388Z, 2026-12-18T07:42:15.000388Z]
+                 cli:test |     note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+                 cli:test | 
+                 cli:test |   Cancelling due to test failure: 17 tests still running
+                 cli:test |         PASS [   0.018s] ( 536/1618) sluice profiles::github::tests::forge_check_with_a_command_names_each_failure
+                 cli:test |         PASS [   0.015s] ( 537/1618) sluice profiles::github::tests::no_installation_withholds_the_credentials_and_says_what_to_do
+                 cli:test |         PASS [   0.018s] ( 538/1618) sluice profiles::github::tests::the_apps_author_under_a_command_is_the_viewers_bot
+                 cli:test |         PASS [   0.015s] ( 539/1618) sluice profiles::github::tests::the_apps_login_is_read_once
+                 cli:test |         PASS [   0.011s] ( 540/1618) sluice profiles::github::workflows::tests::a_stuck_release_names_the_action_at_its_commit
+                 cli:test |         PASS [   0.011s] ( 541/1618) sluice profiles::github::workflows::tests::each_job_is_one_step_of_sluices_action
+                 cli:test |         PASS [   0.024s] ( 542/1618) sluice profiles::github::tests::the_apps_author_is_its_bot_kept_on_the_host
+                 cli:test |         PASS [   0.015s] ( 543/1618) sluice profiles::github::tests::the_bot_under_a_command_is_the_viewers
+                 cli:test |         PASS [   0.013s] ( 544/1618) sluice profiles::github::workflows::tests::each_run_job_leaves_room_for_the_repositorys_own_steps
+                 cli:test |         PASS [   0.125s] ( 545/1618) sluice profiles::github::rest::tests::a_comment_whose_first_try_cannot_connect_is_posted_once
+                 cli:test |         PASS [   0.048s] ( 546/1618) sluice profiles::github::tests::forge_check_names_each_failure
+                 cli:test |         PASS [   0.124s] ( 547/1618) sluice profiles::github::rest::tests::a_write_that_sets_a_state_is_made_again
+                 cli:test |         PASS [   0.129s] ( 548/1618) sluice profiles::github::rest::tests::a_write_that_makes_something_is_read_back_before_it_is_made_again
+                 cli:test |         PASS [   0.711s] ( 549/1618) sluice host_process::tasks::tests::an_idle_host_process_wakes_only_for_its_timers
+                 cli:test |         PASS [   0.791s] ( 550/1618) sluice host_process::tasks::tests::a_watched_idle_repository_is_read_at_its_opening_and_its_events_alone
+                 cli:test |         PASS [   2.089s] ( 551/1618) sluice host_process::tasks::tests::under_load_a_repository_asks_its_remote_only_for_an_act
+                 cli:test |         PASS [   2.435s] ( 552/1618) sluice host_process::tasks::tests::three_idle_repositories_are_read_once_a_minute
+                 cli:test | ────────────
+                 cli:test |      Summary [   2.917s] 552/1618 tests run: 551 passed, 1 failed, 0 skipped
+                 cli:test |         FAIL [   0.124s] ( 535/1618) sluice profiles::github::pulls::tests::a_submits_ready_mark_is_read_back
+                 cli:test | warning: 1066/1618 tests were not run due to test failure (run with --no-fail-fast to run all tests, or run with --max-fail)
+                 cli:test | error: test run failed
+▮▮▮▮ cli:test (3m 2s 955ms, 1547891b)
+                cli:count |     Finished `test` profile [unoptimized + debuginfo] target(s) in 2m 10s
+                cli:count | ────────────
+                cli:count |  Nextest run ID 6b621c92-ec74-4dad-9f87-176a9109f76c with nextest profile: default
+                cli:count |     Starting 31 tests across 1 binary (971 tests skipped)
+                cli:count |         PASS [   0.044s] ( 1/31) sluice profiles::fetches::tests::a_refusal_of_sluices_own_keeps_its_words
+                cli:count |         PASS [   0.052s] ( 2/31) sluice profiles::fetches::tests::a_refusals_wait_counts_from_its_end
+                cli:count |         PASS [   0.056s] ( 3/31) sluice profiles::fetches::tests::a_hold_is_kept_across_a_restart
+                cli:count |         PASS [   0.056s] ( 4/31) sluice profiles::fetches::tests::a_wait_the_remote_names_is_kept_where_it_is_longer
+                cli:count |         PASS [   0.057s] ( 5/31) sluice profiles::fetches::tests::a_refusal_of_one_repository_holds_it_alone
+                cli:count |         PASS [   0.056s] ( 6/31) sluice host_process::conflicts::tests::with_the_early_check_off_no_worktree_is_checked
+                cli:count |         PASS [   0.057s] ( 7/31) sluice profiles::fetches::tests::a_refusals_remote_host_is_read_from_the_address
+                cli:count |         PASS [   0.060s] ( 8/31) sluice host_process::conflicts::tests::the_early_check_left_unset_checks_each_worktree_with_work
+                cli:count |         PASS [   0.061s] ( 9/31) sluice profiles::fetches::tests::a_refused_sign_in_or_rate_holds_every_repository_on_its_host
+                cli:count |         PASS [   0.059s] (10/31) sluice host_process::tasks::tests::a_reads_reading_is_a_look_and_runs_no_round
+                cli:count |         PASS [   0.068s] (11/31) sluice host_process::conflicts::tests::a_worktree_at_a_following_branchs_head_is_passed_over
+                cli:count |         PASS [   0.029s] (12/31) sluice profiles::fetches::tests::acts_within_a_floor_make_one_call
+                cli:count |         PASS [   0.020s] (13/31) sluice profiles::fetches::tests::refusals_in_a_row_double_the_wait_to_a_minute
+                cli:count |         PASS [   0.077s] (14/31) sluice host_process::conflicts::tests::the_early_check_asks_each_branch_once_an_interval
+                cli:count |         PASS [   0.029s] (15/31) sluice profiles::fetches::tests::an_ask_older_than_its_age_makes_no_call
+                cli:count |         PASS [   0.072s] (16/31) sluice profiles::fetches::tests::an_ask_in_flight_joins_the_call
+                cli:count |         PASS [   0.083s] (17/31) sluice profiles::fetches::tests::the_floor_and_the_wait_resume_after_a_restart
+                cli:count |         PASS [   0.162s] (18/31) sluice host_process::index::tests::a_look_pushes_no_held_landing
+                cli:count |         PASS [   0.175s] (19/31) sluice host_process::clones::tests::the_refresh_passes_over_a_clone_an_act_fetched_within_the_interval
+                cli:count |         PASS [   0.182s] (20/31) sluice profiles::branches::tests::a_refused_ask_holds_asks_back_for_its_wait
+                cli:count |         PASS [   0.193s] (21/31) sluice host_process::clones::tests::with_the_refresh_off_no_clone_is_fetched
+                cli:count |         PASS [   0.157s] (22/31) sluice profiles::pushed_refs::tests::a_held_remote_host_is_read_by_no_try
+                cli:count |         PASS [   0.156s] (23/31) sluice profiles::pushed_refs::tests::a_hold_of_the_remote_host_holds_asks_back
+                cli:count |         PASS [   0.156s] (24/31) sluice profiles::pushed_refs::tests::the_remotes_head_is_read_once_an_hour_where_unset
+                cli:count |         PASS [   0.152s] (25/31) sluice refresh::tests::refreshes_within_a_floor_make_one_fetch
+                cli:count |         PASS [   0.180s] (26/31) sluice profiles::pushed_refs::tests::an_ask_fetches_every_branch_and_the_records_in_one_call
+                cli:count |         PASS [   0.205s] (27/31) sluice profiles::pushed_refs::tests::a_push_waits_for_no_read_of_a_remote
+                cli:count |         PASS [   0.239s] (28/31) sluice profiles::fetches::tests::at_most_four_reads_of_a_remote_run_at_one_time_on_a_host
+                cli:count |         PASS [   0.529s] (29/31) sluice host_process::clones::tests::the_refresh_asks_each_clone_once_an_interval_spread_across_it
+                cli:count |         PASS [   1.733s] (30/31) sluice host_process::tasks::tests::under_load_a_repository_asks_its_remote_only_for_an_act
+▮▮▮▮ cli:count (running for 150s)
+                cli:count |         PASS [  22.884s] (31/31) sluice profiles::records::tests::reads_call_no_remote
+                cli:count | ────────────
+                cli:count |      Summary [  22.958s] 31 tests run: 31 passed, 971 skipped
+▮▮▮▮ cli:count (2m 37s 423ms, c1555190)
+
+Tasks: 40 completed (27 cached), 2 failed
+ Time: 4m 1s 990ms
+

@@ -1,0 +1,6 @@
+--- stderr ---
+error:
+       … while fetching the input 'git+file:///Users/chuck/.local/share/boomdrive/repositories/boomdrivedev/sluice/sluice.git/sluice/.places/sluice%2B2Ftry%2B2Fmain%2B2F349'
+
+       error: executing SQLite statement 'insert or replace into Cache(domain, key, value, timestamp) values ('gitRevCount', '{"rev":"89f6f9310234bad76dcc55298557ef5cb7fd8eac"}', '{"revCount":5309}', 1797579524)': attempt to write a readonly database, attempt to write a readonly database (in '/Users/chuck/.cache/nix/fetcher-cache-v4.sqlite')
+bash: line 2: /bin/sluice: No such file or directory
