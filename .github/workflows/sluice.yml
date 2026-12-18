@@ -60,7 +60,7 @@ jobs:
         with:
           checkout: ${{ steps.sluice.outputs.checkout }}
           registry: ${{ vars.TIMBER_REGISTRY }}
-          # sluice: end of your own steps
+      # sluice: end of your own steps
   sign:
     needs: checks
     if: ${{ !cancelled() }}

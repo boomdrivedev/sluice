@@ -23,5 +23,5 @@ jobs:
         id: sluice
         with:
           system: ${{ matrix.system }}
-    # sluice: your own steps, after the checks, in $SLUICE_CHECKOUT
-    # sluice: end of your own steps
+      # sluice: your own steps, after the checks, in $SLUICE_CHECKOUT
+      # sluice: end of your own steps
