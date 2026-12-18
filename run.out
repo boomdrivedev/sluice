@@ -1,0 +1,901 @@
+.lock and /nix/var/nix/builds/nix-87435-3598274143/cargo-vendor-dir/Cargo.lock
+                nix:build | sluice> Finished cargoSetupPostPatchHook
+                nix:build | sluice> Running phase: updateAutotoolsGnuConfigScriptsPhase
+                nix:build | sluice> Running phase: configurePhase
+                nix:build | sluice> Running phase: buildPhase
+                nix:build | sluice> Executing cargoBuildHook
+                nix:build | sluice> cargoBuildHook flags: -j 4 --target aarch64-apple-darwin --offline --profile release -p sluice
+                nix:build | sluice>    Compiling proc-macro2 v1.0.107
+                nix:build | sluice>    Compiling quote v1.0.47
+                nix:build | sluice>    Compiling unicode-ident v1.0.24
+                nix:build | sluice>    Compiling libc v0.2.189
+                nix:build | sluice>    Compiling cfg-if v1.0.4
+                nix:build | sluice>    Compiling memchr v2.8.3
+                nix:build | sluice>    Compiling itoa v1.0.18
+                nix:build | sluice>    Compiling once_cell v1.21.4
+                nix:build | sluice>    Compiling serde_core v1.0.229
+                nix:build | sluice>    Compiling autocfg v1.5.1
+                nix:build | sluice>    Compiling errno v0.3.14
+                nix:build | sluice>    Compiling smallvec v1.16.3
+                nix:build | sluice>    Compiling syn v2.0.119
+                nix:build | sluice>    Compiling syn v3.0.5
+                nix:build | sluice>    Compiling equivalent v1.0.2
+                nix:build | sluice>    Compiling foldhash v0.2.0
+                nix:build | sluice>    Compiling allocator-api2 v0.2.21
+                nix:build | sluice>    Compiling regex-syntax v0.8.11
+                nix:build | sluice>    Compiling aho-corasick v1.1.5
+                nix:build | sluice>    Compiling zeroize_derive v1.5.0
+                nix:build | sluice>    Compiling pin-project-lite v0.2.17
+                nix:build | sluice>    Compiling regex-automata v0.4.18
+                nix:build | sluice>    Compiling zeroize v1.9.1
+                nix:build | sluice>    Compiling hashbrown v0.17.1
+                nix:build | sluice>    Compiling bitflags v2.13.2
+                nix:build | sluice>    Compiling bytes v1.12.1
+                nix:build | sluice>    Compiling typenum v1.20.1
+                nix:build | sluice>    Compiling futures-core v0.3.34
+                nix:build | sluice>    Compiling futures-io v0.3.34
+                nix:build | sluice>    Compiling scopeguard v1.2.0
+                nix:build | sluice>    Compiling futures-sink v0.3.34
+                nix:build | sluice>    Compiling parking_lot_core v0.9.12
+                nix:build | sluice>    Compiling lock_api v0.4.14
+                nix:build | sluice>    Compiling stable_deref_trait v1.2.1
+                nix:build | sluice>    Compiling fastrand v2.5.0
+                nix:build | sluice>    Compiling futures-channel v0.3.34
+                nix:build | sluice>    Compiling parking_lot v0.12.5
+                nix:build | sluice>    Compiling futures-macro v0.3.34
+                nix:build | sluice>    Compiling serde_derive v1.0.229
+                nix:build | sluice>    Compiling futures-task v0.3.34
+                nix:build | sluice>    Compiling slab v0.4.12
+                nix:build | sluice>    Compiling version_check v0.9.5
+                nix:build | sluice>    Compiling futures-util v0.3.34
+                nix:build | sluice>    Compiling tokio-macros v2.7.2
+                nix:build | sluice>    Compiling signal-hook-registry v1.4.8
+                nix:build | sluice>    Compiling mio v1.2.4
+                nix:build | sluice>    Compiling socket2 v0.6.5
+▮▮▮▮ nix:build (running for 30s)
+▮▮▮▮ plugin-herdr:test-sh (running for 30s)
+▮▮▮▮ plugin-herdr:test-dash (running for 30s)
+                nix:build | sluice>    Compiling rand_core v0.10.1
+                nix:build | sluice>    Compiling getrandom v0.4.3
+                nix:build | sluice>    Compiling tokio v1.53.2
+                nix:build | sluice>    Compiling tracing-core v0.1.36
+                nix:build | sluice>    Compiling bstr v1.13.1
+                nix:build | sluice>    Compiling tracing-attributes v0.1.31
+                nix:build | sluice>    Compiling num-traits v0.2.19
+                nix:build | sluice>    Compiling serde v1.0.229
+                nix:build | sluice>    Compiling subtle v2.6.1
+                nix:build | sluice>    Compiling tracing v0.1.44
+                nix:build | sluice>    Compiling gix-error v0.5.1
+                nix:build | sluice>    Compiling http v1.5.0
+                nix:build | sluice>    Compiling const-oid v0.9.6
+                nix:build | sluice>    Compiling jobserver v0.1.35
+                nix:build | sluice>    Compiling percent-encoding v2.3.2
+                nix:build | sluice>    Compiling zmij v1.0.23
+                nix:build | sluice>    Compiling shlex v2.0.1
+                nix:build | sluice>    Compiling find-msvc-tools v0.1.12
+                nix:build | sluice>    Compiling indexmap v2.14.2
+                nix:build | sluice>    Compiling cc v1.4.5
+                nix:build | sluice>    Compiling num-integer v0.1.47
+                nix:build | sluice>    Compiling tokio-util v0.7.20
+                nix:build | sluice>    Compiling generic-array v0.14.7
+                nix:build | sluice>    Compiling tinyvec v1.13.3
+                nix:build | sluice>    Compiling jiff-core v0.1.1
+                nix:build | sluice>    Compiling unicode-normalization v0.1.25
+                nix:build | sluice>    Compiling http-body v1.1.0
+                nix:build | sluice>    Compiling prodash v31.0.1
+                nix:build | sluice>    Compiling jiff v0.2.38
+                nix:build | sluice>    Compiling gix-utils v0.5.1
+                nix:build | sluice>    Compiling thiserror v2.0.21
+                nix:build | sluice>    Compiling serde_json v1.0.151
+                nix:build | sluice>    Compiling num-conv v0.2.2
+                nix:build | sluice>    Compiling vsimd v0.8.0
+                nix:build | sluice>    Compiling time-core v0.1.9
+                nix:build | sluice>    Compiling outref v0.5.2
+                nix:build | sluice>    Compiling time-macros v0.2.32
+                nix:build | sluice>    Compiling thiserror-impl v2.0.21
+                nix:build | sluice>    Compiling getrandom v0.2.17
+                nix:build | sluice>    Compiling crossbeam-utils v0.8.23
+                nix:build | sluice>    Compiling powerfmt v0.2.1
+                nix:build | sluice>    Compiling deranged v0.5.9
+                nix:build | sluice>    Compiling gix-trace v0.3.0
+                nix:build | sluice>    Compiling crypto-common v0.1.7
+                nix:build | sluice>    Compiling gix-validate v0.13.0
+                nix:build | sluice>    Compiling time v0.3.55
+                nix:build | sluice>    Compiling http-body-util v0.1.5
+                nix:build | sluice>    Compiling block-buffer v0.10.4
+                nix:build | sluice>    Compiling digest v0.10.7
+                nix:build | sluice>    Compiling gix-path v0.14.0
+                nix:build | sluice>    Compiling same-file v1.0.6
+                nix:build | sluice>    Compiling walkdir v2.5.0
+                nix:build | sluice>    Compiling rustix v1.1.5
+                nix:build | sluice>    Compiling heapless v0.8.0
+                nix:build | sluice>    Compiling byteorder v1.5.0
+                nix:build | sluice>    Compiling hash32 v0.3.1
+                nix:build | sluice>    Compiling crossbeam-channel v0.5.17
+                nix:build | sluice>    Compiling hybrid-array v0.4.15
+                nix:build | sluice>    Compiling synstructure v0.14.0
+                nix:build | sluice>    Compiling faster-hex v0.10.1
+                nix:build | sluice>    Compiling gix-parallel v0.50.0
+                nix:build | sluice>    Compiling rustls-pki-types v1.15.1
+                nix:build | sluice>    Compiling cmov v0.5.4
+                nix:build | sluice>    Compiling ctutils v0.4.8
+                nix:build | sluice>    Compiling gix-fs v0.24.0
+                nix:build | sluice>    Compiling zerofrom-derive v0.1.8
+                nix:build | sluice>    Compiling tempfile v3.27.0
+                nix:build | sluice>    Compiling crypto-common v0.2.2
+                nix:build | sluice>    Compiling block-buffer v0.12.1
+                nix:build | sluice>    Compiling ryu v1.0.23
+                nix:build | sluice>    Compiling const-oid v0.10.2
+                nix:build | sluice>    Compiling zerofrom v0.1.8
+                nix:build | sluice>    Compiling digest v0.11.3
+                nix:build | sluice>    Compiling yoke-derive v0.8.4
+                nix:build | sluice>    Compiling semver v1.0.28
+                nix:build | sluice>    Compiling either v1.19.0
+                nix:build | sluice>    Compiling base64-simd v0.8.0
+                nix:build | sluice>    Compiling bytes-utils v0.1.4
+                nix:build | sluice>    Compiling ring v0.17.14
+                nix:build | sluice>    Compiling sha1dc v0.1.5
+                nix:build | sluice>    Compiling aws-smithy-types v1.9.0
+                nix:build | sluice>    Compiling yoke v0.8.3
+                nix:build | sluice>    Compiling gix-hash v0.28.0
+                nix:build | sluice>    Compiling gix-quote v0.10.0
+                nix:build | sluice>    Compiling zerovec-derive v0.11.6
+                nix:build | sluice>    Compiling cpufeatures v0.3.1
+                nix:build | sluice>    Compiling hashbrown v0.14.5
+                nix:build | sluice>    Compiling base64 v0.23.1
+                nix:build | sluice>    Compiling dashmap v6.2.1
+                nix:build | sluice>    Compiling zerovec v0.11.8
+                nix:build | sluice>    Compiling aws-smithy-async v1.3.1
+                nix:build | sluice>    Compiling displaydoc v0.2.7
+                nix:build | sluice>    Compiling aws-smithy-runtime-api-macros v1.1.0
+                nix:build | sluice>    Compiling untrusted v0.9.0
+                nix:build | sluice>    Compiling pkg-config v0.3.34
+                nix:build | sluice>    Compiling heck v0.5.0
+                nix:build | sluice>    Compiling aws-smithy-runtime-api v1.19.1
+                nix:build | sluice>    Compiling gix-tempfile v26.0.0
+                nix:build | sluice>    Compiling form_urlencoded v1.2.2
+                nix:build | sluice>    Compiling rustversion v1.0.23
+                nix:build | sluice>    Compiling getrandom v0.3.4
+                nix:build | sluice>    Compiling base64ct v1.8.3
+                nix:build | sluice>    Compiling zerocopy v0.8.62
+                nix:build | sluice>    Compiling pem-rfc7468 v0.7.0
+                nix:build | sluice>    Compiling gix-command v0.12.0
+                nix:build | sluice>    Compiling rustc_version v0.4.1
+                nix:build | sluice>    Compiling gix-date v0.18.0
+                nix:build | sluice>    Compiling cpufeatures v0.2.17
+                nix:build | sluice>    Compiling log v0.4.34
+                nix:build | sluice>    Compiling core-foundation-sys v0.8.7
+                nix:build | sluice>    Compiling hex v0.4.3
+                nix:build | sluice>    Compiling fnv v1.0.7
+                nix:build | sluice>    Compiling crc32fast v1.5.2
+                nix:build | sluice>    Compiling gix-actor v0.44.0
+                nix:build | sluice>    Compiling tinystr v0.8.4
+                nix:build | sluice>    Compiling gix-hashtable v0.18.0
+                nix:build | sluice>    Compiling writeable v0.6.4
+                nix:build | sluice>    Compiling httparse v1.10.1
+                nix:build | sluice>    Compiling litemap v0.8.3
+                nix:build | sluice>    Compiling icu_locale_core v2.3.0
+                nix:build | sluice>    Compiling gix-object v0.66.0
+                nix:build | sluice>    Compiling potential_utf v0.1.6
+                nix:build | sluice>    Compiling zerotrie v0.2.5
+                nix:build | sluice>    Compiling sha2 v0.11.1
+                nix:build | sluice>    Compiling der_derive v0.7.3
+                nix:build | sluice>    Compiling memmap2 v0.9.11
+▮▮▮▮ nix:build (running for 60s)
+▮▮▮▮ plugin-herdr:test-sh (running for 60s)
+▮▮▮▮ plugin-herdr:test-dash (running for 60s)
+                nix:build | sluice>    Compiling rustls v0.23.46
+                nix:build | sluice>    Compiling flagset v0.4.7
+                nix:build | sluice>    Compiling icu_normalizer_data v2.3.0
+                nix:build | sluice>    Compiling icu_properties_data v2.3.0
+                nix:build | sluice>    Compiling utf8_iter v1.0.4
+                nix:build | sluice>    Compiling icu_collections v2.3.0
+                nix:build | sluice>    Compiling der v0.7.10
+                nix:build | sluice>    Compiling icu_provider v2.3.1
+                nix:build | sluice>    Compiling sha2 v0.10.9
+                nix:build | sluice>    Compiling num-bigint v0.4.8
+                nix:build | sluice>    Compiling glob v0.3.4
+                nix:build | sluice>    Compiling clang-sys v1.9.1
+                nix:build | sluice>    Compiling icu_normalizer v2.3.0
+                nix:build | sluice>    Compiling icu_properties v2.3.0
+                nix:build | sluice>    Compiling rustls-webpki v0.103.15
+                nix:build | sluice>    Compiling rand_core v0.6.4
+                nix:build | sluice>    Compiling regex v1.13.1
+                nix:build | sluice>    Compiling strsim v0.11.1
+                nix:build | sluice>    Compiling ident_case v1.0.1
+                nix:build | sluice>    Compiling idna_adapter v1.2.2
+                nix:build | sluice>    Compiling darling_core v0.20.11
+                nix:build | sluice>    Compiling spki v0.7.3
+                nix:build | sluice>    Compiling core-foundation v0.10.1
+                nix:build | sluice>    Compiling security-framework-sys v2.17.0
+                nix:build | sluice>    Compiling aws-smithy-schema v1.1.0
+                nix:build | sluice>    Compiling webpki-roots v1.0.9
+                nix:build | sluice>    Compiling ahash v0.8.12
+                nix:build | sluice>    Compiling base64 v0.22.1
+                nix:build | sluice>    Compiling minimal-lexical v0.2.1
+                nix:build | sluice>    Compiling tower-service v0.3.3
+                nix:build | sluice>    Compiling try-lock v0.2.5
+                nix:build | sluice>    Compiling ref-cast v1.0.27
+                nix:build | sluice>    Compiling atomic-waker v1.1.2
+                nix:build | sluice>    Compiling h2 v0.4.20
+                nix:build | sluice>    Compiling want v0.3.2
+                nix:build | sluice>    Compiling libloading v0.8.9
+                nix:build | sluice>    Compiling nom v7.1.3
+                nix:build | sluice>    Compiling darling_macro v0.20.11
+                nix:build | sluice>    Compiling security-framework v3.7.0
+                nix:build | sluice>    Compiling idna v1.1.0
+                nix:build | sluice>    Compiling num-rational v0.4.2
+                nix:build | sluice>    Compiling aws-smithy-eventstream v0.61.6
+                nix:build | sluice>    Compiling gix-lock v26.0.0
+                nix:build | sluice>    Compiling num-iter v0.1.46
+                nix:build | sluice>    Compiling gix-chunk v0.10.0
+                nix:build | sluice>    Compiling num-complex v0.4.6
+                nix:build | sluice>    Compiling ref-cast-impl v1.0.27
+                nix:build | sluice>    Compiling anyhow v1.0.104
+                nix:build | sluice>    Compiling bindgen v0.72.1
+                nix:build | sluice>    Compiling nonempty v0.12.0
+                nix:build | sluice>    Compiling data-encoding v2.11.1
+                nix:build | sluice>    Compiling winnow v0.7.14
+                nix:build | sluice>    Compiling num v0.4.3
+                nix:build | sluice>    Compiling aws-smithy-http v0.64.2
+                nix:build | sluice>    Compiling toml_parser v1.0.9+spec-1.1.0
+                nix:build | sluice>    Compiling url v2.5.8
+                nix:build | sluice>    Compiling cexpr v0.6.0
+                nix:build | sluice>    Compiling darling v0.20.11
+                nix:build | sluice>    Compiling hyper v1.12.0
+                nix:build | sluice>    Compiling tokio-rustls v0.26.6
+                nix:build | sluice>    Compiling itertools v0.13.0
+                nix:build | sluice>    Compiling gix-glob v0.29.0
+                nix:build | sluice>    Compiling cmake v0.1.58
+                nix:build | sluice>    Compiling futures-executor v0.3.34
+                nix:build | sluice>    Compiling sync_wrapper v1.0.2
+                nix:build | sluice>    Compiling serde_spanned v1.0.4
+                nix:build | sluice>    Compiling toml_writer v1.0.6+spec-1.1.0
+                nix:build | sluice>    Compiling dunce v1.0.5
+                nix:build | sluice>    Compiling ipnet v2.12.2
+                nix:build | sluice>    Compiling rustc-hash v2.1.3
+                nix:build | sluice>    Compiling borrow-or-share v0.2.4
+                nix:build | sluice>    Compiling unicode-bom v2.0.3
+                nix:build | sluice>    Compiling bit-vec v0.8.0
+                nix:build | sluice>    Compiling fs_extra v1.3.0
+                nix:build | sluice>    Compiling shlex v1.3.0
+                nix:build | sluice>    Compiling tower-layer v0.3.3
+                nix:build | sluice>    Compiling jsonschema-value v0.60.2
+                nix:build | sluice>    Compiling unicode-general-category v1.1.0
+                nix:build | sluice>    Compiling tower v0.5.3
+                nix:build | sluice>    Compiling aws-lc-sys v0.47.0
+                nix:build | sluice>    Compiling bit-set v0.8.0
+                nix:build | sluice>    Compiling hyper-util v0.1.21
+                nix:build | sluice>    Compiling fluent-uri v0.4.1
+                nix:build | sluice>    Compiling derive_builder_core v0.20.2
+                nix:build | sluice>    Compiling fraction v0.17.0
+                nix:build | sluice>    Compiling rustls-native-certs v0.8.5
+                nix:build | sluice>    Compiling arc-swap v1.9.2
+                nix:build | sluice>    Compiling aws-types v1.7.0
+                nix:build | sluice>    Compiling aws-credential-types v1.3.1
+                nix:build | sluice>    Compiling strum_macros v0.28.0
+                nix:build | sluice>    Compiling bytecount v0.6.9
+                nix:build | sluice>    Compiling micromap v0.3.0
+                nix:build | sluice>    Compiling num-cmp v0.1.0
+                nix:build | sluice>    Compiling cfg_aliases v0.2.2
+                nix:build | sluice>    Compiling vcpkg v0.2.15
+   plugin-herdr:test-dash | == group 0 of 4
+   plugin-herdr:test-dash | scripts run under /private/tmp/sluice-501/8b9fa53964/8eda1b5668/sluice-herdr.vRolqE/sh/sh -> /nix/store/l4rpnbmrh0m8nqrh0ra00svl515rzwpc-dash-0.5.13.5/bin/dash
+   plugin-herdr:test-dash | ok   manifest: a broken one refused
+   plugin-herdr:test-dash | ok   watch: watcher gone
+   plugin-herdr:test-dash | skip: watch: a killed watcher's sources are ended: ps can't run here (/private/tmp/sluice-501/8b9fa53964/8eda1b5668/sluice-herdr-group.pprl9j/run.sh: line 361: /bin/ps: Operation not permitted)
+   plugin-herdr:test-dash | ok   watch: a watcher ends with the herdr server that started it
+   plugin-herdr:test-dash | ok   watch: without ps, an ended watcher's sources are left alone
+   plugin-herdr:test-dash | ok   watch: herdr gone
+   plugin-herdr:test-dash | ok   watch: idle ticks run nothing, and test no head
+   plugin-herdr:test-dash | ok   watch: no configuration
+   plugin-herdr:test-dash | ok   watch: panes of two servers in one repository
+   plugin-herdr:test-dash | ok   watch: ten repositories, four processes
+   plugin-herdr:test-dash | ok   watch: a repository's first submission shows at its next document
+   plugin-herdr:test-dash | ok   watch: the former key runs no source
+   plugin-herdr:test-dash | ok   watch: read by every server
+   plugin-herdr:test-dash | ok   watch: source exits
+   plugin-herdr:test-dash | ok   document: a conflict in the second repository is told from the document
+   plugin-herdr:test-dash | ok   status: a document that names no subjects names numbers
+   plugin-herdr:test-dash | ok   status: rows are links
+   plugin-herdr:test-dash | ok   status: no control characters from a link or a document
+   plugin-herdr:test-dash | ok   status: close
+   plugin-herdr:test-dash | ok   status: a tall frame fits the terminal
+   plugin-herdr:test-dash | ok   status: a pane outside git shows every repository
+   plugin-herdr:test-dash | ok   status: the segment's time moves at each tick
+   plugin-herdr:test-dash | ok   status: the host line under CHECKING is the command line's
+   plugin-herdr:test-dash | ok   status: the focused pane's named branch comes first
+   plugin-herdr:test-dash | ok   status: another host's held checkout
+   plugin-herdr:test-dash | ok   status: the segment counts held places
+   plugin-herdr:test-dash | ok   status: the segment is the same in every server
+   plugin-herdr:test-dash | ok   toasts: watcher restarted
+   plugin-herdr:test-dash | ok   toasts: first sight of a repository
+   plugin-herdr:test-dash | ok   toasts: landed, no pane
+   plugin-herdr:test-dash | ok   jump: jump
+   plugin-herdr:test-dash | ok   sidebar: testing, with tasks
+   plugin-herdr:test-dash | ok   sidebar: a blame comes before a check
+   plugin-herdr:test-dash | ok   sidebar: landed, then gone
+   plugin-herdr:test-dash | ok   sidebar: conflicts
+   plugin-herdr:test-dash | ok   sidebar: a named branch
+   plugin-herdr:test-dash | ok   sidebar: a named branch with no records
+   plugin-herdr:test-dash | ok   sidebar: two servers forecast once, and again after a commit
+   plugin-herdr:test-dash | ok   sidebar: held alone
+   plugin-herdr:test-dash | ok   sidebar: two servers, one worktree
+   plugin-herdr:test-dash | ok   sidebar: tokens fade without the watcher
+   plugin-herdr:test-dash | 
+   plugin-herdr:test-dash | all 40 passed, 1 skipped
+   plugin-herdr:test-dash | == group 1 of 4
+   plugin-herdr:test-dash | scripts run under /private/tmp/sluice-501/8b9fa53964/8eda1b5668/sluice-herdr.arTibt/sh/sh -> /nix/store/l4rpnbmrh0m8nqrh0ra00svl515rzwpc-dash-0.5.13.5/bin/dash
+   plugin-herdr:test-dash | ok   stand-ins: herdr answers from its socket, jq and git are logged
+   plugin-herdr:test-dash | ok   watch: a lock left by a watcher that died
+   plugin-herdr:test-dash | skip: watch: a source is known without ps's start times: ps can't run here (/private/tmp/sluice-501/8b9fa53964/8eda1b5668/sluice-herdr-group.YdMEVd/run.sh: line 361: /bin/ps: Operation not permitted)
+   plugin-herdr:test-dash | ok   watch: a forecast is asked on the subscription
+   plugin-herdr:test-dash | ok   watch: a pid used again by another process is left alone
+   plugin-herdr:test-dash | ok   watch: herdr stops
+   plugin-herdr:test-dash | ok   watch: a change wakes it
+   plugin-herdr:test-dash | ok   watch: one source serves three repositories
+   plugin-herdr:test-dash | ok   watch: the last pane leaves
+   plugin-herdr:test-dash | ok   watch: a repository with records is read from its subscription
+   plugin-herdr:test-dash | ok   watch: a source of the user's
+   plugin-herdr:test-dash | ok   watch: configuration it cannot read
+   plugin-herdr:test-dash | ok   watch: a document missing fields
+   plugin-herdr:test-dash | skip: watch: a killed watcher's source ends: ps can't run here (/private/tmp/sluice-501/8b9fa53964/8eda1b5668/sluice-herdr-group.YdMEVd/run.sh: line 361: /bin/ps: Operation not permitted)
+   plugin-herdr:test-dash | ok   status: testing
+   plugin-herdr:test-dash | ok   status: a subject with control characters stays on its line
+   plugin-herdr:test-dash | ok   status: links to paths that are not ASCII
+   plugin-herdr:test-dash | ok   status: a number does what a click does
+   plugin-herdr:test-dash | ok   status: all repositories
+   plugin-herdr:test-dash | ok   status: a tall frame scrolls
+   plugin-herdr:test-dash | ok   status: without sluice
+   plugin-herdr:test-dash | ok   status: the segment names what waits and the last event
+   plugin-herdr:test-dash | ok   status: a finished check says what it is worth
+   plugin-herdr:test-dash | ok   status: a named branch with no records
+   plugin-herdr:test-dash | ok   status: an idle branch with a held place
+   plugin-herdr:test-dash | ok   status: setup shows, never edits
+   plugin-herdr:test-dash | ok   status: fields it does not know change nothing
+   plugin-herdr:test-dash | ok   toasts: what is told is kept only while it is recent
+   plugin-herdr:test-dash | ok   toasts: a conflict
+   plugin-herdr:test-dash | ok   toasts: three servers
+   plugin-herdr:test-dash | ok   jump: a number another branch holds
+   plugin-herdr:test-dash | ok   sidebar: checking
+   plugin-herdr:test-dash | ok   sidebar: blamed
+   plugin-herdr:test-dash | ok   sidebar: nothing to say
+   plugin-herdr:test-dash | ok   sidebar: conflicts with what landed
+   plugin-herdr:test-dash | ok   sidebar: a submission comes before a named branch
+   plugin-herdr:test-dash | ok   sidebar: a named branch counts its checks
+   plugin-herdr:test-dash | ok   sidebar: named in one server, not in another
+   plugin-herdr:test-dash | ok   sidebar: a checkout two hosts list is counted once
+   plugin-herdr:test-dash | ok   sidebar: a server stops
+   plugin-herdr:test-dash | 
+   plugin-herdr:test-dash | all 38 passed, 2 skipped
+   plugin-herdr:test-dash | == group 2 of 4
+   plugin-herdr:test-dash | scripts run under /private/tmp/sluice-501/8b9fa53964/8eda1b5668/sluice-herdr.DFTawa/sh/sh -> /nix/store/l4rpnbmrh0m8nqrh0ra00svl515rzwpc-dash-0.5.13.5/bin/dash
+   plugin-herdr:test-dash | ok   watch: started twice
+   plugin-herdr:test-dash | ok   watch: a lock with no owner
+   plugin-herdr:test-dash | ok   watch: a watcher stopped as its source starts leaves no process
+   plugin-herdr:test-dash | ok   watch: a pid kept alone and used again is left alone
+   plugin-herdr:test-dash | ok   watch: a reinstalled plugin replaces its watcher
+   plugin-herdr:test-dash | ok   watch: one of two servers stops
+   plugin-herdr:test-dash | ok   watch: a former version's watchers give way
+   plugin-herdr:test-dash | ok   watch: two worktrees of one repository add one folder
+   plugin-herdr:test-dash | ok   watch: a pane closes in one of two repositories
+   plugin-herdr:test-dash | ok   watch: a repository with no sluice has no records
+   plugin-herdr:test-dash | ok   watch: a source of the user's that names its folders
+   plugin-herdr:test-dash | ok   watch: two documents
+   plugin-herdr:test-dash | ok   watch: a document it cannot read
+   plugin-herdr:test-dash | ok   watch: the watcher only reads
+   plugin-herdr:test-dash | ok   status: a combination names its submissions
+   plugin-herdr:test-dash | ok   status: tasks redraw with the version unmoved
+   plugin-herdr:test-dash | ok   status: a link focuses, opens, or is left alone
+   plugin-herdr:test-dash | ok   status: two hosts
+   plugin-herdr:test-dash | ok   status: the focused pane from herdr's context
+   plugin-herdr:test-dash | ok   status: a branch with nothing queued is left out
+   plugin-herdr:test-dash | ok   status: the dashboard
+   plugin-herdr:test-dash | ok   status: another repository's document leaves the segment alone
+   plugin-herdr:test-dash | ok   status: the band says when checks hold the queue back
+   plugin-herdr:test-dash | ok   status: a held checkout
+   plugin-herdr:test-dash | ok   status: a checkout still being tried
+   plugin-herdr:test-dash | ok   status: one tab-bar line for every host
+   plugin-herdr:test-dash | ok   toasts: blamed
+   plugin-herdr:test-dash | ok   toasts: an event on a long branch, or of many submissions
+   plugin-herdr:test-dash | ok   toasts: landed, looking elsewhere
+   plugin-herdr:test-dash | ok   toasts: a repository no pane is in
+   plugin-herdr:test-dash | ok   jump: no pane
+   plugin-herdr:test-dash | ok   sidebar: checking a command
+   plugin-herdr:test-dash | ok   sidebar: blamed, a command runner's task
+   plugin-herdr:test-dash | ok   sidebar: clean
+   plugin-herdr:test-dash | ok   sidebar: nothing changed
+   plugin-herdr:test-dash | ok   sidebar: a blame comes before a named branch
+   plugin-herdr:test-dash | ok   sidebar: a named branch with more than one under test
+   plugin-herdr:test-dash | ok   sidebar: queued
+   plugin-herdr:test-dash | ok   sidebar: a shown token is set again once a minute
+   plugin-herdr:test-dash | ok   sidebar: named just after it opens
+   plugin-herdr:test-dash | 
+   plugin-herdr:test-dash | all 40 passed, 0 skipped
+   plugin-herdr:test-dash | == group 3 of 4
+   plugin-herdr:test-dash | scripts run under /private/tmp/sluice-501/8b9fa53964/8eda1b5668/sluice-herdr.XdlsW3/sh/sh -> /nix/store/l4rpnbmrh0m8nqrh0ra00svl515rzwpc-dash-0.5.13.5/bin/dash
+   plugin-herdr:test-dash | ok   watch: two servers, one watcher
+   plugin-herdr:test-dash | skip: watch: a watcher stops only its own sources: ps can't run here (/private/tmp/sluice-501/8b9fa53964/8eda1b5668/sluice-herdr-group.ZJ6Rxx/run.sh: line 361: /bin/ps: Operation not permitted)
+   plugin-herdr:test-dash | ok   watch: a source's command is left no child of the watcher's
+   plugin-herdr:test-dash | ok   watch: without ps, one source and it is ended
+   plugin-herdr:test-dash | ok   watch: a plugin put back stops the host's watcher
+   plugin-herdr:test-dash | ok   watch: another herdr server in its place
+   plugin-herdr:test-dash | ok   watch: a new pane's token comes of its worktree's line
+   plugin-herdr:test-dash | ok   watch: a pane in a new repository adds it on the same input
+   plugin-herdr:test-dash | ok   watch: three servers, two repositories, four processes
+   plugin-herdr:test-dash | ok   watch: a repository with no sluice is added again five minutes on
+   plugin-herdr:test-dash | ok   watch: a source with no folders has its input closed
+   plugin-herdr:test-dash | ok   watch: a large document costs what a small one does
+   plugin-herdr:test-dash | ok   watch: what a held place failed is kept to its last line
+   plugin-herdr:test-dash | ok   document: a blame the watcher did not see queued is told from the document
+   plugin-herdr:test-dash | ok   status: a landing of two names both
+   plugin-herdr:test-dash | ok   status: a task list it cannot read is left out
+   plugin-herdr:test-dash | ok   status: the log split
+   plugin-herdr:test-dash | ok   status: redraws on change
+   plugin-herdr:test-dash | ok   status: a plain directory
+   plugin-herdr:test-dash | ok   status: an idle branch is shown a quarter of an hour after its last event
+   plugin-herdr:test-dash | ok   status: segment
+   plugin-herdr:test-dash | ok   status: agents' checks are load on the host
+   plugin-herdr:test-dash | ok   status: branches keep the overview's order
+   plugin-herdr:test-dash | ok   status: a held worktree
+   plugin-herdr:test-dash | ok   status: a document from before held places
+   plugin-herdr:test-dash | ok   status: the segment is the server's
+   plugin-herdr:test-dash | ok   toasts: a number another branch holds
+   plugin-herdr:test-dash | ok   toasts: none when what was told cannot be kept
+   plugin-herdr:test-dash | ok   toasts: landed, looking at it
+   plugin-herdr:test-dash | ok   toasts: landed in two servers
+   plugin-herdr:test-dash | ok   sidebar: testing
+   plugin-herdr:test-dash | ok   sidebar: a submission comes before a check
+   plugin-herdr:test-dash | ok   sidebar: a conflict
+   plugin-herdr:test-dash | ok   sidebar: ahead again after a landing
+   plugin-herdr:test-dash | ok   sidebar: forecasts off
+   plugin-herdr:test-dash | ok   sidebar: a named branch with nothing queued
+   plugin-herdr:test-dash | ok   sidebar: no forecast for a named pane
+   plugin-herdr:test-dash | ok   sidebar: queued and held
+   plugin-herdr:test-dash | ok   sidebar: a commit's token within a second of its worktree line
+   plugin-herdr:test-dash | ok   sidebar: named later
+   plugin-herdr:test-dash | 
+   plugin-herdr:test-dash | all 39 passed, 1 skipped
+                nix:build | sluice>    Compiling referencing v0.60.2
+   plugin-herdr:test-dash | leaks.sh: the test left these processes running; they are ended now:
+   plugin-herdr:test-dash |   pid 92092 sh /Users/chuck/.local/share/boomdrive/repositories/boomdrivedev/sluice/sluice.git/sluice/.places/sluice+2Ftry+2Fmain+2F364/plugins/herdr/bin/watch.sh --ensure
+                nix:build | sluice>    Compiling libsqlite3-sys v0.35.0
+                nix:build | sluice>    Compiling strum v0.28.0
+                nix:build | sluice>    Compiling hyper-rustls v0.27.10
+                nix:build | sluice>    Compiling derive_builder_macro v0.20.2
+                nix:build | sluice>    Compiling fancy-regex v0.19.2
+                nix:build | sluice>    Compiling gix-commitgraph v0.41.0
+                nix:build | sluice>    Compiling aws-smithy-observability v0.3.0
+▮▮▮▮ plugin-herdr:test-dash (1m 22s 960ms, 079f23a6)
+                nix:build | sluice>    Compiling strum_macros v0.27.2
+     plugin-herdr:test-sh | == group 0 of 4
+     plugin-herdr:test-sh | scripts run under /nix/store/5xfk6xkjqfn4cfn47ckm383g81lsfhca-bash-interactive-5.3p15/bin/sh -> bash
+     plugin-herdr:test-sh | ok   manifest: a broken one refused
+     plugin-herdr:test-sh | ok   watch: watcher gone
+     plugin-herdr:test-sh | skip: watch: a killed watcher's sources are ended: ps can't run here (/private/tmp/sluice-501/8b9fa53964/8eda1b5668/sluice-herdr-group.y5NJBd/run.sh: line 361: /bin/ps: Operation not permitted)
+     plugin-herdr:test-sh | ok   watch: a watcher ends with the herdr server that started it
+     plugin-herdr:test-sh | ok   watch: without ps, an ended watcher's sources are left alone
+     plugin-herdr:test-sh | ok   watch: herdr gone
+     plugin-herdr:test-sh | ok   watch: idle ticks run nothing, and test no head
+     plugin-herdr:test-sh | ok   watch: no configuration
+     plugin-herdr:test-sh | ok   watch: panes of two servers in one repository
+     plugin-herdr:test-sh | ok   watch: ten repositories, four processes
+     plugin-herdr:test-sh | ok   watch: a repository's first submission shows at its next document
+     plugin-herdr:test-sh | ok   watch: the former key runs no source
+     plugin-herdr:test-sh | ok   watch: read by every server
+     plugin-herdr:test-sh | ok   watch: source exits
+     plugin-herdr:test-sh | ok   document: a conflict in the second repository is told from the document
+     plugin-herdr:test-sh | ok   status: a document that names no subjects names numbers
+     plugin-herdr:test-sh | ok   status: rows are links
+     plugin-herdr:test-sh | ok   status: no control characters from a link or a document
+     plugin-herdr:test-sh | ok   status: close
+     plugin-herdr:test-sh | ok   status: a tall frame fits the terminal
+     plugin-herdr:test-sh | ok   status: a pane outside git shows every repository
+     plugin-herdr:test-sh | ok   status: the segment's time moves at each tick
+     plugin-herdr:test-sh | ok   status: the host line under CHECKING is the command line's
+     plugin-herdr:test-sh | ok   status: the focused pane's named branch comes first
+     plugin-herdr:test-sh | ok   status: another host's held checkout
+     plugin-herdr:test-sh | ok   status: the segment counts held places
+     plugin-herdr:test-sh | ok   status: the segment is the same in every server
+     plugin-herdr:test-sh | ok   toasts: watcher restarted
+     plugin-herdr:test-sh | ok   toasts: first sight of a repository
+     plugin-herdr:test-sh | ok   toasts: landed, no pane
+     plugin-herdr:test-sh | ok   jump: jump
+     plugin-herdr:test-sh | ok   sidebar: testing, with tasks
+     plugin-herdr:test-sh | ok   sidebar: a blame comes before a check
+     plugin-herdr:test-sh | ok   sidebar: landed, then gone
+     plugin-herdr:test-sh | ok   sidebar: conflicts
+     plugin-herdr:test-sh | ok   sidebar: a named branch
+     plugin-herdr:test-sh | ok   sidebar: a named branch with no records
+     plugin-herdr:test-sh | ok   sidebar: two servers forecast once, and again after a commit
+     plugin-herdr:test-sh | ok   sidebar: held alone
+     plugin-herdr:test-sh | ok   sidebar: two servers, one worktree
+     plugin-herdr:test-sh | ok   sidebar: tokens fade without the watcher
+     plugin-herdr:test-sh | 
+     plugin-herdr:test-sh | all 40 passed, 1 skipped
+     plugin-herdr:test-sh | == group 1 of 4
+     plugin-herdr:test-sh | scripts run under /nix/store/5xfk6xkjqfn4cfn47ckm383g81lsfhca-bash-interactive-5.3p15/bin/sh -> bash
+     plugin-herdr:test-sh | ok   stand-ins: herdr answers from its socket, jq and git are logged
+     plugin-herdr:test-sh | ok   watch: a lock left by a watcher that died
+     plugin-herdr:test-sh | skip: watch: a source is known without ps's start times: ps can't run here (/private/tmp/sluice-501/8b9fa53964/8eda1b5668/sluice-herdr-group.4uZmMg/run.sh: line 361: /bin/ps: Operation not permitted)
+     plugin-herdr:test-sh | ok   watch: a forecast is asked on the subscription
+     plugin-herdr:test-sh | ok   watch: a pid used again by another process is left alone
+     plugin-herdr:test-sh | ok   watch: herdr stops
+     plugin-herdr:test-sh | ok   watch: a change wakes it
+     plugin-herdr:test-sh | ok   watch: one source serves three repositories
+     plugin-herdr:test-sh | ok   watch: the last pane leaves
+     plugin-herdr:test-sh | ok   watch: a repository with records is read from its subscription
+     plugin-herdr:test-sh | ok   watch: a source of the user's
+     plugin-herdr:test-sh | ok   watch: configuration it cannot read
+     plugin-herdr:test-sh | ok   watch: a document missing fields
+     plugin-herdr:test-sh | skip: watch: a killed watcher's source ends: ps can't run here (/private/tmp/sluice-501/8b9fa53964/8eda1b5668/sluice-herdr-group.4uZmMg/run.sh: line 361: /bin/ps: Operation not permitted)
+     plugin-herdr:test-sh | ok   status: testing
+     plugin-herdr:test-sh | ok   status: a subject with control characters stays on its line
+     plugin-herdr:test-sh | ok   status: links to paths that are not ASCII
+     plugin-herdr:test-sh | ok   status: a number does what a click does
+     plugin-herdr:test-sh | ok   status: all repositories
+     plugin-herdr:test-sh | ok   status: a tall frame scrolls
+     plugin-herdr:test-sh | ok   status: without sluice
+     plugin-herdr:test-sh | ok   status: the segment names what waits and the last event
+     plugin-herdr:test-sh | ok   status: a finished check says what it is worth
+     plugin-herdr:test-sh | ok   status: a named branch with no records
+     plugin-herdr:test-sh | ok   status: an idle branch with a held place
+     plugin-herdr:test-sh | ok   status: setup shows, never edits
+     plugin-herdr:test-sh | ok   status: fields it does not know change nothing
+     plugin-herdr:test-sh | ok   toasts: what is told is kept only while it is recent
+     plugin-herdr:test-sh | ok   toasts: a conflict
+     plugin-herdr:test-sh | ok   toasts: three servers
+     plugin-herdr:test-sh | ok   jump: a number another branch holds
+     plugin-herdr:test-sh | ok   sidebar: checking
+     plugin-herdr:test-sh | ok   sidebar: blamed
+     plugin-herdr:test-sh | ok   sidebar: nothing to say
+     plugin-herdr:test-sh | ok   sidebar: conflicts with what landed
+     plugin-herdr:test-sh | ok   sidebar: a submission comes before a named branch
+     plugin-herdr:test-sh | ok   sidebar: a named branch counts its checks
+     plugin-herdr:test-sh | ok   sidebar: named in one server, not in another
+     plugin-herdr:test-sh | ok   sidebar: a checkout two hosts list is counted once
+     plugin-herdr:test-sh | ok   sidebar: a server stops
+     plugin-herdr:test-sh | 
+     plugin-herdr:test-sh | all 38 passed, 2 skipped
+     plugin-herdr:test-sh | == group 2 of 4
+     plugin-herdr:test-sh | scripts run under /nix/store/5xfk6xkjqfn4cfn47ckm383g81lsfhca-bash-interactive-5.3p15/bin/sh -> bash
+     plugin-herdr:test-sh | ok   watch: started twice
+     plugin-herdr:test-sh | ok   watch: a lock with no owner
+     plugin-herdr:test-sh | ok   watch: a watcher stopped as its source starts leaves no process
+     plugin-herdr:test-sh | ok   watch: a pid kept alone and used again is left alone
+     plugin-herdr:test-sh | ok   watch: a reinstalled plugin replaces its watcher
+     plugin-herdr:test-sh | ok   watch: one of two servers stops
+     plugin-herdr:test-sh | ok   watch: a former version's watchers give way
+     plugin-herdr:test-sh | ok   watch: two worktrees of one repository add one folder
+     plugin-herdr:test-sh | ok   watch: a pane closes in one of two repositories
+     plugin-herdr:test-sh | ok   watch: a repository with no sluice has no records
+     plugin-herdr:test-sh | ok   watch: a source of the user's that names its folders
+     plugin-herdr:test-sh | ok   watch: two documents
+     plugin-herdr:test-sh | ok   watch: a document it cannot read
+     plugin-herdr:test-sh | ok   watch: the watcher only reads
+     plugin-herdr:test-sh | ok   status: a combination names its submissions
+     plugin-herdr:test-sh | ok   status: tasks redraw with the version unmoved
+     plugin-herdr:test-sh | ok   status: a link focuses, opens, or is left alone
+     plugin-herdr:test-sh | ok   status: two hosts
+     plugin-herdr:test-sh | ok   status: the focused pane from herdr's context
+     plugin-herdr:test-sh | ok   status: a branch with nothing queued is left out
+     plugin-herdr:test-sh | ok   status: the dashboard
+     plugin-herdr:test-sh | ok   status: another repository's document leaves the segment alone
+     plugin-herdr:test-sh | ok   status: the band says when checks hold the queue back
+     plugin-herdr:test-sh | ok   status: a held checkout
+     plugin-herdr:test-sh | ok   status: a checkout still being tried
+     plugin-herdr:test-sh | ok   status: one tab-bar line for every host
+     plugin-herdr:test-sh | ok   toasts: blamed
+     plugin-herdr:test-sh | ok   toasts: an event on a long branch, or of many submissions
+     plugin-herdr:test-sh | ok   toasts: landed, looking elsewhere
+     plugin-herdr:test-sh | ok   toasts: a repository no pane is in
+     plugin-herdr:test-sh | ok   jump: no pane
+     plugin-herdr:test-sh | ok   sidebar: checking a command
+     plugin-herdr:test-sh | ok   sidebar: blamed, a command runner's task
+     plugin-herdr:test-sh | ok   sidebar: clean
+     plugin-herdr:test-sh | ok   sidebar: nothing changed
+     plugin-herdr:test-sh | ok   sidebar: a blame comes before a named branch
+     plugin-herdr:test-sh | ok   sidebar: a named branch with more than one under test
+     plugin-herdr:test-sh | ok   sidebar: queued
+     plugin-herdr:test-sh | ok   sidebar: a shown token is set again once a minute
+     plugin-herdr:test-sh | ok   sidebar: named just after it opens
+     plugin-herdr:test-sh | 
+     plugin-herdr:test-sh | all 40 passed, 0 skipped
+     plugin-herdr:test-sh | == group 3 of 4
+     plugin-herdr:test-sh | scripts run under /nix/store/5xfk6xkjqfn4cfn47ckm383g81lsfhca-bash-interactive-5.3p15/bin/sh -> bash
+     plugin-herdr:test-sh | ok   watch: two servers, one watcher
+     plugin-herdr:test-sh | skip: watch: a watcher stops only its own sources: ps can't run here (/private/tmp/sluice-501/8b9fa53964/8eda1b5668/sluice-herdr-group.w6gb4S/run.sh: line 361: /bin/ps: Operation not permitted)
+     plugin-herdr:test-sh | ok   watch: a source's command is left no child of the watcher's
+     plugin-herdr:test-sh | ok   watch: without ps, one source and it is ended
+     plugin-herdr:test-sh | ok   watch: a plugin put back stops the host's watcher
+     plugin-herdr:test-sh | ok   watch: another herdr server in its place
+     plugin-herdr:test-sh | ok   watch: a new pane's token comes of its worktree's line
+     plugin-herdr:test-sh | ok   watch: a pane in a new repository adds it on the same input
+     plugin-herdr:test-sh | ok   watch: three servers, two repositories, four processes
+     plugin-herdr:test-sh | ok   watch: a repository with no sluice is added again five minutes on
+     plugin-herdr:test-sh | ok   watch: a source with no folders has its input closed
+     plugin-herdr:test-sh | ok   watch: a large document costs what a small one does
+     plugin-herdr:test-sh | ok   watch: what a held place failed is kept to its last line
+     plugin-herdr:test-sh | ok   document: a blame the watcher did not see queued is told from the document
+     plugin-herdr:test-sh | ok   status: a landing of two names both
+     plugin-herdr:test-sh | ok   status: a task list it cannot read is left out
+     plugin-herdr:test-sh | ok   status: the log split
+     plugin-herdr:test-sh | ok   status: redraws on change
+     plugin-herdr:test-sh | ok   status: a plain directory
+     plugin-herdr:test-sh | ok   status: an idle branch is shown a quarter of an hour after its last event
+     plugin-herdr:test-sh | ok   status: segment
+     plugin-herdr:test-sh | ok   status: agents' checks are load on the host
+     plugin-herdr:test-sh | ok   status: branches keep the overview's order
+     plugin-herdr:test-sh | ok   status: a held worktree
+     plugin-herdr:test-sh | ok   status: a document from before held places
+     plugin-herdr:test-sh | ok   status: the segment is the server's
+     plugin-herdr:test-sh | ok   toasts: a number another branch holds
+     plugin-herdr:test-sh | ok   toasts: none when what was told cannot be kept
+     plugin-herdr:test-sh | ok   toasts: landed, looking at it
+     plugin-herdr:test-sh | ok   toasts: landed in two servers
+     plugin-herdr:test-sh | ok   sidebar: testing
+     plugin-herdr:test-sh | ok   sidebar: a submission comes before a check
+     plugin-herdr:test-sh | ok   sidebar: a conflict
+     plugin-herdr:test-sh | ok   sidebar: ahead again after a landing
+     plugin-herdr:test-sh | ok   sidebar: forecasts off
+     plugin-herdr:test-sh | ok   sidebar: a named branch with nothing queued
+     plugin-herdr:test-sh | ok   sidebar: no forecast for a named pane
+     plugin-herdr:test-sh | ok   sidebar: queued and held
+     plugin-herdr:test-sh | ok   sidebar: a commit's token within a second of its worktree line
+     plugin-herdr:test-sh | ok   sidebar: named later
+     plugin-herdr:test-sh | 
+     plugin-herdr:test-sh | all 39 passed, 1 skipped
+▮▮▮▮ plugin-herdr:test-sh (1m 23s 671ms, 18e627eb)
+                nix:build | sluice>    Compiling hmac v0.13.0
+                nix:build | sluice>    Compiling uuid-simd v0.8.0
+                nix:build | sluice>    Compiling email_address v0.2.9
+                nix:build | sluice>    Compiling tls_codec_derive v0.4.2
+                nix:build | sluice>    Compiling jsonschema-regex v0.60.2
+                nix:build | sluice>    Compiling toml_datetime v1.1.3+spec-1.1.0
+                nix:build | sluice>    Compiling hashbrown v0.16.1
+                nix:build | sluice>    Compiling foldhash v0.1.5
+                nix:build | sluice>    Compiling toml v1.0.6+spec-1.1.0
+                nix:build | sluice>    Compiling hashbrown v0.15.5
+                nix:build | sluice>    Compiling tls_codec v0.4.2
+                nix:build | sluice>    Compiling jsonschema v0.60.2
+                nix:build | sluice>    Compiling aws-sigv4 v1.6.3
+                nix:build | sluice>    Compiling strum v0.27.2
+                nix:build | sluice>    Compiling aws-smithy-runtime v1.16.1
+                nix:build | sluice>    Compiling gix-revwalk v0.37.0
+                nix:build | sluice>    Compiling derive_builder v0.20.2
+▮▮▮▮ nix:build (running for 90s)
+                nix:build | sluice>    Compiling tower-http v0.6.11
+                nix:build | sluice>    Compiling gix-attributes v0.37.0
+                nix:build | sluice>    Compiling signature v2.2.0
+                nix:build | sluice>    Compiling pem v4.0.0
+                nix:build | sluice>    Compiling gix-sec v0.16.0
+                nix:build | sluice>    Compiling aws-lc-rs v1.19.0
+                nix:build | sluice>    Compiling uuid v1.29.2
+                nix:build | sluice>    Compiling aws-runtime v1.10.2
+                nix:build | sluice>    Compiling sigstore-types v0.15.1
+                nix:build | sluice>    Compiling croner v4.0.3
+                nix:build | sluice>    Compiling x509-cert v0.2.5
+                nix:build | sluice>    Compiling hashlink v0.10.0
+                nix:build | sluice>    Compiling futures v0.3.34
+                nix:build | sluice>    Compiling gix-ref v0.69.0
+                nix:build | sluice>    Compiling rustls-platform-verifier v0.7.1
+                nix:build | sluice>    Compiling aws-smithy-json v0.65.0
+                nix:build | sluice>    Compiling encoding_rs v0.8.42
+                nix:build | sluice>    Compiling curve25519-dalek v4.1.3
+                nix:build | sluice>    Compiling sha1 v0.11.0
+                nix:build | sluice>    Compiling livestore-core v0.0.0 (https://github.com/afterthought/livestore-contrib?rev=fc59ceea48433714d97ba23bd27273d40aac11a2#fc59ceea)
+                nix:build | sluice>    Compiling gix-config-value v0.21.0
+                nix:build | sluice>    Compiling objc2-core-foundation v0.3.2
+                nix:build | sluice>    Compiling livestore-macros v0.0.0 (https://github.com/afterthought/livestore-contrib?rev=fc59ceea48433714d97ba23bd27273d40aac11a2#fc59ceea)
+                nix:build | sluice>    Compiling regex-lite v0.1.9
+                nix:build | sluice>    Compiling fallible-iterator v0.3.0
+                nix:build | sluice>    Compiling untrusted v0.7.1
+                nix:build | sluice>    Compiling fallible-streaming-iterator v0.1.9
+                nix:build | sluice>    Compiling rusqlite v0.37.0
+                nix:build | sluice>    Compiling livestore-schema v0.0.0 (https://github.com/afterthought/livestore-contrib?rev=fc59ceea48433714d97ba23bd27273d40aac11a2#fc59ceea)
+                nix:build | sluice>    Compiling reqwest v0.13.5
+                nix:build | sluice>    Compiling weir-cadence v0.0.0 (https://github.com/boomdrivedev/weir?rev=47487cc3b530ca373cf59ae531976bc45a1774e3#47487cc3)
+                nix:build | sluice>    Compiling gix-traverse v0.63.0
+▮▮▮▮ nix:build (running for 120s)
+                nix:build | sluice>    Compiling gix-packetline v0.24.0
+                nix:build | sluice>    Compiling opentelemetry v0.33.1
+                nix:build | sluice>    Compiling gix-bitmap v0.6.0
+                nix:build | sluice>    Compiling chacha20 v0.10.2
+                nix:build | sluice>    Compiling filetime v0.2.29
+                nix:build | sluice>    Compiling multiversion_no_op v1.0.0
+                nix:build | sluice>    Compiling xmlparser v0.13.6
+                nix:build | sluice>    Compiling zlib-rs v0.6.8
+                nix:build | sluice>    Compiling simdutf8 v0.1.5
+                nix:build | sluice>    Compiling camino v1.2.6
+                nix:build | sluice>    Compiling base16ct v0.2.0
+                nix:build | sluice>    Compiling crossbeam-epoch v0.9.21
+                nix:build | sluice>    Compiling sec1 v0.7.3
+                nix:build | sluice>    Compiling gix-index v0.57.0
+                nix:build | sluice>    Compiling rand v0.10.4
+                nix:build | sluice>    Compiling weir-policy v0.0.0 (https://github.com/boomdrivedev/weir?rev=47487cc3b530ca373cf59ae531976bc45a1774e3#47487cc3)
+                nix:build | sluice>    Compiling livestore-sqlite v0.0.0 (https://github.com/afterthought/livestore-contrib?rev=fc59ceea48433714d97ba23bd27273d40aac11a2#fc59ceea)
+                nix:build | sluice>    Compiling gix-pathspec v0.22.0
+                nix:build | sluice>    Compiling ed25519 v2.2.3
+                nix:build | sluice>    Compiling nix v0.31.3
+                nix:build | sluice>    Compiling nix v0.32.0
+                nix:build | sluice>    Compiling gix-ignore v0.24.0
+                nix:build | sluice>    Compiling ff v0.13.1
+                nix:build | sluice>    Compiling ppv-lite86 v0.2.21
+                nix:build | sluice>    Compiling rand_core v0.9.5
+                nix:build | sluice>    Compiling iana-time-zone v0.1.65
+                nix:build | sluice>    Compiling toml_datetime v0.7.5+spec-1.1.0
+                nix:build | sluice>    Compiling crossbeam-deque v0.8.8
+                nix:build | sluice>    Compiling toml v0.9.12+spec-1.1.0
+                nix:build | sluice>    Compiling chrono v0.4.45
+                nix:build | sluice>    Compiling rand_chacha v0.9.0
+                nix:build | sluice>    Compiling group v0.13.0
+                nix:build | sluice>    Compiling gix-worktree v0.58.0
+                nix:build | sluice>    Compiling ed25519-dalek v2.2.0
+                nix:build | sluice>    Compiling livestore-sync v0.0.0 (https://github.com/afterthought/livestore-contrib?rev=fc59ceea48433714d97ba23bd27273d40aac11a2#fc59ceea)
+                nix:build | sluice>    Compiling weir-capture v0.0.0 (https://github.com/boomdrivedev/weir?rev=47487cc3b530ca373cf59ae531976bc45a1774e3#47487cc3)
+                nix:build | sluice>    Compiling tungstenite v0.30.0
+                nix:build | sluice>    Compiling aws-smithy-xml v0.64.0
+                nix:build | sluice>    Compiling webpki-roots v0.26.11
+                nix:build | sluice>    Compiling pkcs8 v0.10.2
+                nix:build | sluice>    Compiling crypto-bigint v0.5.5
+                nix:build | sluice>    Compiling itertools v0.14.0
+                nix:build | sluice>    Compiling cargo-platform v0.3.3
+                nix:build | sluice>    Compiling gix-url v0.40.0
+                nix:build | sluice>    Compiling hmac v0.12.1
+                nix:build | sluice>    Compiling arrayvec v0.7.8
+                nix:build | sluice>    Compiling lazy_static v1.5.1
+                nix:build | sluice>    Compiling utf8parse v0.2.2
+                nix:build | sluice>    Compiling anstyle-parse v1.0.0
+                nix:build | sluice>    Compiling sharded-slab v0.1.7
+                nix:build | sluice>    Compiling uluru v3.1.0
+                nix:build | sluice>    Compiling cargo_metadata v0.23.1
+                nix:build | sluice>    Compiling prost-derive v0.14.4
+                nix:build | sluice>    Compiling elliptic-curve v0.13.8
+                nix:build | sluice>    Compiling tokio-tungstenite v0.30.0
+                nix:build | sluice>    Compiling weir-delivery v0.0.0 (https://github.com/boomdrivedev/weir?rev=47487cc3b530ca373cf59ae531976bc45a1774e3#47487cc3)
+                nix:build | sluice>    Compiling sluice-seams v0.0.0 (/nix/var/nix/builds/nix-87435-3598274143/source/crates/sluice-seams)
+                nix:build | sluice>    Compiling rand v0.9.5
+                nix:build | sluice>    Compiling sluice-setup v0.0.0 (/nix/var/nix/builds/nix-87435-3598274143/source/crates/sluice-setup)
+                nix:build | sluice>    Compiling gix-filter v0.36.0
+                nix:build | sluice>    Compiling gix-zlib v0.3.0
+                nix:build | sluice>    Compiling objc2-io-kit v0.3.2
+                nix:build | sluice>    Compiling gix-discover v0.57.0
+                nix:build | sluice>    Compiling weir-instance v0.0.0 (https://github.com/boomdrivedev/weir?rev=47487cc3b530ca373cf59ae531976bc45a1774e3#47487cc3)
+                nix:build | sluice>    Compiling gix-imara-diff v0.3.1
+                nix:build | sluice>    Compiling clru v0.6.3
+                nix:build | sluice>    Compiling weir-bounded v0.0.0 (https://github.com/boomdrivedev/weir?rev=47487cc3b530ca373cf59ae531976bc45a1774e3#47487cc3)
+                nix:build | sluice>    Compiling inout v0.1.4
+                nix:build | sluice>    Compiling backon v1.6.0
+                nix:build | sluice>    Compiling thread_local v1.1.10
+                nix:build | sluice>    Compiling is_terminal_polyfill v1.70.2
+                nix:build | sluice>    Compiling anstyle v1.0.14
+                nix:build | sluice>    Compiling anstyle-query v1.1.5
+                nix:build | sluice>    Compiling colorchoice v1.0.5
+                nix:build | sluice>    Compiling spin v0.10.1
+                nix:build | sluice>    Compiling urlencoding v2.1.3
+                nix:build | sluice>    Compiling crc-fast v1.10.0
+                nix:build | sluice>    Compiling aws-smithy-query v0.64.0
+                nix:build | sluice>    Compiling anstream v1.0.0
+                nix:build | sluice>    Compiling tracing-subscriber v0.3.23
+                nix:build | sluice>    Compiling weir-attach v0.0.0 (https://github.com/boomdrivedev/weir?rev=47487cc3b530ca373cf59ae531976bc45a1774e3#47487cc3)
+                nix:build | sluice>    Compiling cipher v0.4.4
+                nix:build | sluice>    Compiling gix-pack v0.76.0
+▮▮▮▮ nix:build (running for 150s)
+                nix:build | sluice>    Compiling gix-diff v0.69.0
+                nix:build | sluice>    Compiling gix-dir v0.31.0
+                nix:build | sluice>    Compiling sysinfo v0.37.2
+                nix:build | sluice>    Compiling sluice-core v0.0.0 (/nix/var/nix/builds/nix-87435-3598274143/source/crates/sluice-core)
+                nix:build | sluice>    Compiling opentelemetry_sdk v0.33.1
+                nix:build | sluice>    Compiling process-wrap v11.0.0
+                nix:build | sluice>    Compiling prost v0.14.4
+                nix:build | sluice>    Compiling livestore-sync-cf v0.0.0 (https://github.com/afterthought/livestore-contrib?rev=fc59ceea48433714d97ba23bd27273d40aac11a2#fc59ceea)
+                nix:build | sluice>    Compiling octocrab v0.54.9
+                nix:build | sluice>    Compiling gix-transport v0.61.0
+                nix:build | sluice>    Compiling rfc6979 v0.4.0
+                nix:build | sluice>    Compiling livestore v0.0.0 (https://github.com/afterthought/livestore-contrib?rev=fc59ceea48433714d97ba23bd27273d40aac11a2#fc59ceea)
+                nix:build | sluice>    Compiling objc2-core-services v0.3.2
+                nix:build | sluice>    Compiling gix-config v0.62.0
+▮▮▮▮ nix:build (running for 180s)
+                nix:build | sluice>    Compiling cms v0.2.3
+                nix:build | sluice>    Compiling gix-shallow v0.15.0
+                nix:build | sluice>    Compiling ssh-encoding v0.2.0
+                nix:build | sluice>    Compiling snafu-derive v0.8.9
+                nix:build | sluice>    Compiling gix-refspec v0.47.0
+                nix:build | sluice>    Compiling md-5 v0.11.0
+                nix:build | sluice>    Compiling notify-types v2.3.1
+                nix:build | sluice>    Compiling async-trait v0.1.92
+                nix:build | sluice>    Compiling pin-project-internal v1.2.0
+                nix:build | sluice>    Compiling gix-macros v0.2.0
+                nix:build | sluice>    Compiling rlimit v0.11.0
+                nix:build | sluice>    Compiling clap_lex v1.1.0
+                nix:build | sluice>    Compiling ryu-js v1.0.3
+                nix:build | sluice>    Compiling serde_json_canonicalizer v0.4.1
+                nix:build | sluice>    Compiling clap_builder v4.6.6
+                nix:build | sluice>    Compiling gix-protocol v0.67.0
+                nix:build | sluice>    Compiling pin-project v1.2.0
+                nix:build | sluice>    Compiling opentelemetry-http v0.33.1
+                nix:build | sluice>    Compiling notify v8.2.2
+                nix:build | sluice>    Compiling aws-smithy-checksums v0.65.0
+                nix:build | sluice>    Compiling snafu v0.8.9
+                nix:build | sluice>    Compiling gix-submodule v0.36.0
+                nix:build | sluice>    Compiling ssh-cipher v0.2.0
+                nix:build | sluice>    Compiling weir-resident v0.0.0 (https://github.com/boomdrivedev/weir?rev=47487cc3b530ca373cf59ae531976bc45a1774e3#47487cc3)
+                nix:build | sluice>    Compiling ecdsa v0.16.9
+                nix:build | sluice>    Compiling opentelemetry-proto v0.33.1
+                nix:build | sluice>    Compiling gix-status v0.36.0
+                nix:build | sluice>    Compiling gix-odb v0.86.0
+                nix:build | sluice>    Compiling aws-sdk-sts v1.122.0
+                nix:build | sluice>    Compiling primeorder v0.13.6
+                nix:build | sluice>    Compiling flate2 v1.1.11
+                nix:build | sluice>    Compiling aws-sdk-sso v1.117.0
+▮▮▮▮ nix:build (running for 210s)
+                nix:build | sluice>    Compiling aws-sdk-ssooidc v1.119.0
+                nix:build | sluice>    Compiling sigstore-bundle v0.15.1
+                nix:build | sluice>    Compiling gix-revision v0.51.0
+                nix:build | sluice>    Compiling hashlink v0.11.1
+                nix:build | sluice>    Compiling pem v3.0.6
+                nix:build | sluice>    Compiling simple_asn1 v0.6.4
+                nix:build | sluice>    Compiling ureq-proto v0.6.4
+                nix:build | sluice>    Compiling sha1 v0.10.7
+                nix:build | sluice>    Compiling serde_urlencoded v0.7.1
+                nix:build | sluice>    Compiling clap_derive v4.6.4
+                nix:build | sluice>    Compiling http-serde v2.1.1
+                nix:build | sluice>    Compiling lru v0.18.5
+                nix:build | sluice>    Compiling secrecy v0.10.3
+                nix:build | sluice>    Compiling serde_path_to_error v0.1.20
+                nix:build | sluice>    Compiling arraydeque v0.5.1
+                nix:build | sluice>    Compiling web-time v1.1.0
+                nix:build | sluice>    Compiling utf8-zero v0.8.1
+                nix:build | sluice>    Compiling typed-path v0.13.0
+                nix:build | sluice>    Compiling sluice v0.0.0 (/nix/var/nix/builds/nix-87435-3598274143/source/crates/sluice)
+                nix:build | sluice>    Compiling file-id v0.2.3
+                nix:build | sluice>    Compiling httpdate v1.0.3
+                nix:build | sluice>    Compiling opentelemetry-otlp v0.33.1
+                nix:build | sluice>    Compiling notify-debouncer-full v0.6.0
+                nix:build | sluice>    Compiling zip v9.2.1
+                nix:build | sluice>    Compiling ureq v3.4.2
+                nix:build | sluice>    Compiling clap v4.6.6
+                nix:build | sluice>    Compiling yaml-rust2 v0.11.1
+                nix:build | sluice>    Compiling aws-sdk-s3 v1.155.0
+                nix:build | sluice>    Compiling aws-config v1.13.0
+▮▮▮▮ nix:build (running for 240s)
+                nix:build | sluice>    Compiling jsonwebtoken v9.3.1
+                nix:build | sluice>    Compiling gix v0.89.0
+                nix:build | sluice>    Compiling sigstore-crypto v0.15.1
+                nix:build | sluice>    Compiling sigstore-merkle v0.15.1
+                nix:build | sluice>    Compiling sigstore-rekor v0.15.1
+                nix:build | sluice>    Compiling sigstore-tsa v0.15.1
+                nix:build | sluice>    Compiling sigstore-trust-root v0.15.1
+                nix:build | sluice>    Compiling sigstore-verify v0.15.1
+                nix:build | sluice>    Compiling p256 v0.13.2
+                nix:build | sluice>    Compiling sluice-store v0.0.0 (/nix/var/nix/builds/nix-87435-3598274143/source/crates/sluice-store)
+                nix:build | sluice>    Compiling ssh-key v0.6.7
+▮▮▮▮ nix:build (running for 270s)
+                nix:build | sluice>    Compiling sluice-forge v0.0.0 (/nix/var/nix/builds/nix-87435-3598274143/source/crates/sluice-forge)
+                nix:build | sluice>    Compiling tracing-opentelemetry v0.34.0
+                nix:build | sluice>    Compiling opentelemetry-appender-tracing v0.33.1
+                nix:build | sluice>    Compiling roxmltree v0.14.1
+                nix:build | sluice>    Compiling aws-sdk-codebuild v1.143.0
+                nix:build | sluice>    Compiling aws-sdk-kms v1.126.0
+                nix:build | sluice>    Compiling aws-smithy-http-client v1.5.1
+▮▮▮▮ nix:build (running for 300s)
+                nix:build | sluice>    Compiling tokio-stream v0.1.19
+▮▮▮▮ nix:build (running for 330s)
+                nix:build | sluice>     Finished `release` profile [optimized] target(s) in 5m 42s
+                nix:build | sluice> Executing cargoInstallPostBuildHook
+                nix:build | sluice> Finished cargoInstallPostBuildHook
+                nix:build | sluice> Finished cargoBuildHook
+                nix:build | sluice> buildPhase completed in 5 minutes 43 seconds
+                nix:build | sluice> Running phase: installPhase
+                nix:build | sluice> Executing cargoInstallHook
+▮▮▮▮ nix:build (running for 360s)
+                nix:build | sluice> Finished cargoInstallHook
+                nix:build | sluice> Running phase: fixupPhase
+                nix:build | sluice> checking for references to /nix/var/nix/builds/nix-87435-3598274143/ in /nix/store/bx69dixd7wbdym85mfn8a1rm3j3pr2nv-sluice...
+                nix:build | sluice> patching script interpreter paths in /nix/store/bx69dixd7wbdym85mfn8a1rm3j3pr2nv-sluice
+                nix:build | sluice> stripping (with command strip and flags -S) in /nix/store/bx69dixd7wbdym85mfn8a1rm3j3pr2nv-sluice/bin
+▮▮▮▮ nix:build (6m 6s 709ms, 130e0b8f)
+
+Tasks: 41 completed (35 cached), 1 failed
+ Time: 6m 6s 750ms
+
