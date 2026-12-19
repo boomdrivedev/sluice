@@ -1,0 +1,28 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 144,
+  "branch": "bolt/a-branchs-submission-waits-for-its-open-take",
+  "head": "d38a011a89606d2d0bfe9490e43bf300ae1aec44",
+  "from": {
+    "agent": "main",
+    "worktree": "main",
+    "head": "main",
+    "host": "deneb"
+  },
+  "submitted": "2026-12-17T23:09:12Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 5,
+  "state": "landed",
+  "tested": {
+    "combination": "15d8db47821638dfa155b85c260c349953f71d09",
+    "on": "cb363df87c302e5d8322156ad1b30d2761be5198",
+    "submissions": [
+      144
+    ]
+  },
+  "result": "passed",
+  "landed_as": "bd13713252db199553e863f229c11161f1793662",
+  "under_test_ms": 182000,
+  "span": "00-6e22a2313359fabb9fc7243fc353c0ea-d4b4072d92a8b195-01"
+}

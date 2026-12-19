@@ -1,0 +1,29 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 109,
+  "branch": "bolt/a-branchs-submission-waits-for-its-open-take",
+  "head": "31c7213f6f2077f73832bcac8c866508fbaa4e15",
+  "from": {
+    "agent": "chore/sluices-license-exception-cites-the-claim-that-stands",
+    "worktree": "chore/sluices-license-exception-cites-the-claim-that-stands",
+    "path": "/Users/chuck/.local/share/flume/places/2db1db6f889b/chore--sluices-license-exception-cites-the-claim-that-stands",
+    "host": "deneb"
+  },
+  "submitted": "2026-12-16T20:55:27Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 1,
+  "state": "landed",
+  "tested": {
+    "combination": "a5f8b468ee77e667cc88a79e9c5ba05f09c8c8d7",
+    "on": "cfd0e10e9fd7202513ae45533ab7ed0a9e65ee27",
+    "submissions": [
+      109
+    ]
+  },
+  "result": "passed",
+  "landed_as": "023f3d336852e8c6df014508a090ac3ca5d90464",
+  "drive": "32eaa027-ca86-8bc8-aaa8-f77481c0a7c1",
+  "under_test_ms": 109000,
+  "span": "00-5cf6dc8fb7a412cbf117d3efc2509c60-ec48dedbc8e41ae5-01"
+}
