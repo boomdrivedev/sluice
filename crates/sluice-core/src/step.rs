@@ -9745,6 +9745,71 @@ mod tests {
         }
 
         /// `sluice-takes-each-landing-into-each-branch-that-follows-its-base@19c074ecf19a`:
+        /// `bolt/x` is made from `main` and nothing lands on it, `main`
+        /// moves on, and `main` is then submitted to `bolt/x` by name: a
+        /// take. `main` holds the revision `bolt/x` was made at, which is no
+        /// landing of `bolt/x`'s, so the take is not withdrawn: it takes its
+        /// turn and lands on `bolt/x`.
+        #[test]
+        fn a_take_into_a_bolt_with_no_landing_waits_for_its_turn() {
+            let (f, main) = world(BOLTS);
+            let s = sluice(&f);
+            assert_eq!(s.make_branch("bolt/x", "main").unwrap(), Ok(main));
+            let id = submit_on(&f, &s, "main", "b");
+            land(&s, "main", id);
+            let req = SubmitRequest {
+                head: SubmitHead::Branch("main".into()),
+                branch: "bolt/x".into(),
+                after: Vec::new(),
+                priority: 0,
+                subject: None,
+                trace: None,
+                drive: None,
+            };
+            let take = s.submit(&req).unwrap().unwrap().id;
+            s.round("bolt/x").unwrap();
+            let after = s.state_on("bolt/x", take).unwrap().unwrap();
+            assert_ne!(after.state, State::Withdrawn, "{:?}", after.withdrawn);
+            land(&s, "bolt/x", take);
+            assert!(f
+                .world
+                .is_ancestor(&f.world.tip("main"), &f.world.tip("bolt/x")));
+        }
+
+        /// `sluice-takes-each-landing-into-each-branch-that-follows-its-base@19c074ecf19a`:
+        /// `bolt/x` lands work of its own, `main` lands 8 and takes it into
+        /// `bolt/x`, and `bolt/x` then lands into `main` by name while
+        /// another step holds `bolt/x`, so that landing withdraws nothing
+        /// there. `main` holds `bolt/x`'s landing, and the next round of
+        /// `bolt/x` withdraws the take still waiting `by` `landing`.
+        #[test]
+        fn a_take_into_a_bolt_its_base_landed_is_withdrawn() {
+            let (f, main) = world(BOLTS);
+            let s = sluice(&f);
+            assert_eq!(s.make_branch("bolt/x", "main").unwrap(), Ok(main));
+            let id = submit_on(&f, &s, "bolt/x", "x");
+            land(&s, "bolt/x", id);
+            let eight = submit_on(&f, &s, "main", "b");
+            land(&s, "main", eight);
+            let takes = takes_on(&s, "bolt/x");
+            assert_eq!(takes.len(), 1, "{takes:?}");
+            let take = takes[0].id;
+            let nine = submit_by_name(&s, "bolt/x");
+            {
+                let _held = s.seams.state.lock("bolt/x").unwrap().expect("its lock");
+                land(&s, "main", nine);
+            }
+            assert_eq!(
+                s.state_on("bolt/x", take).unwrap().unwrap().state,
+                State::Queued
+            );
+            s.round("bolt/x").unwrap();
+            let withdrawn = s.state_on("bolt/x", take).unwrap().unwrap();
+            assert_eq!(withdrawn.state, State::Withdrawn);
+            assert_eq!(withdrawn.withdrawn.unwrap().by, "landing");
+        }
+
+        /// `sluice-takes-each-landing-into-each-branch-that-follows-its-base@19c074ecf19a`:
         /// submission 9, `bolt/x` by name, is blamed on `main` while
         /// `bolt/x`'s take of `main` waits, and the next round of `bolt/x`
         /// forms the take.

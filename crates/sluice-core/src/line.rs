@@ -344,6 +344,27 @@ impl Line {
     /// The revision of the last landing the log records, as read: lines
     /// appended since are not among them.
     pub fn last_landed(&self) -> Result<Option<Rev>> {
+        self.last_logged(|event| match event {
+            Event::Landed { to, .. } => Some(to),
+            _ => None,
+        })
+    }
+
+    /// The revision the log last made the one every read of the branch must
+    /// contain, by a landing or by the operator's acceptance, as read: lines
+    /// appended since are not among them. The revision sluice made the
+    /// branch at is on no line.
+    pub fn last_landed_or_accepted(&self) -> Result<Option<Rev>> {
+        self.last_logged(|event| match event {
+            Event::Landed { to, .. } => Some(to),
+            Event::Accepted { revision, .. } => Some(revision),
+            _ => None,
+        })
+    }
+
+    /// The revision `pick` gives of the log's last line it gives one of, as
+    /// read.
+    fn last_logged(&self, pick: impl Fn(Event) -> Option<Rev>) -> Result<Option<Rev>> {
         let Some(bytes) = self.original.get(LOG_FILE) else {
             return Ok(None);
         };
@@ -351,8 +372,8 @@ impl Line {
         for l in text.lines().rev().filter(|l| !l.trim().is_empty()) {
             let line: LogLine = serde_json::from_str(l)
                 .with_context(|| format!("reading {}'s {LOG_FILE}", self.branch))?;
-            if let Event::Landed { to, .. } = line.event {
-                return Ok(Some(to));
+            if let Some(rev) = pick(line.event) {
+                return Ok(Some(rev));
             }
         }
         Ok(None)

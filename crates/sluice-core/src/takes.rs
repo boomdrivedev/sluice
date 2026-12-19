@@ -271,16 +271,22 @@ impl Sluice<'_> {
     }
 
     /// A round's own withdrawal of the takes its base holds already: where
-    /// `base`'s revision as the host holds it contains the revision every
-    /// read of `line`'s branch must contain, each take of `base` still
-    /// queued or waiting is withdrawn `by` `landing`, as `base`'s landing of
-    /// the branch's work withdraws them ([`Sluice::withdraw_landed_takes`]),
-    /// for a landing that could not.
+    /// `base`'s revision as the host holds it contains a landing of
+    /// `line`'s branch, each take of `base` still queued or waiting is
+    /// withdrawn `by` `landing`, as `base`'s landing of the branch's work
+    /// withdraws them ([`Sluice::withdraw_landed_takes`]), for a landing
+    /// that could not. The branch's landing is the revision every read of
+    /// it must contain where its log's last landing or acceptance made it
+    /// so: the revision sluice made the branch at, which `base` holds from
+    /// the start, is none, and withdraws nothing.
     pub(crate) fn withdraw_held_takes(&self, line: &mut Line, base: &str, now: &str) -> Result<()> {
         let (Some(landed), Some(at)) = (line.doc.landed.clone(), self.seams.branch.held(base)?)
         else {
             return Ok(());
         };
+        if line.last_landed_or_accepted()?.as_ref() != Some(&landed) {
+            return Ok(());
+        }
         if self.seams.branch.contains(&at, &landed)? {
             withdraw_waiting(line, base, "landing", now);
         }
