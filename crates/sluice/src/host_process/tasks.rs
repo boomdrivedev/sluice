@@ -1484,7 +1484,6 @@ impl Scheduler {
                 if self.looking.is_some() {
                     return;
                 }
-                self.reading_due = false;
                 self.pass(None, Vec::new());
             } else if self.worker.is_none()
                 && self.in_play
@@ -1555,7 +1554,10 @@ impl Scheduler {
         });
     }
 
-    /// A pass by the worker, its followers armed.
+    /// A pass by the worker, its followers armed. A pass that begins is
+    /// the reading due, whoever asked it: a command's pass after a binding
+    /// is the binding's reading, and only a trigger that comes while it is
+    /// in flight makes one more due (`one-read-in-flight`).
     fn pass(
         &mut self,
         at: Option<chrono::DateTime<chrono::Utc>>,
@@ -1564,6 +1566,7 @@ impl Scheduler {
         for s in locked(&self.followers).iter_mut() {
             s.armed = true;
         }
+        self.reading_due = false;
         self.begin_reading();
         let (tx, rx) = oneshot::channel();
         let sent = self.worker.as_ref().map(|w| {
@@ -3999,6 +4002,49 @@ mod tests {
             .await;
             tokio::time::sleep(Duration::from_millis(500)).await;
             assert_eq!(fakes.seen.passes(&repo), before + 2, "no third");
+        });
+    }
+
+    /// `one-read-in-flight`: a binding makes a reading due, and a
+    /// command's pass asked while the worker binds is that reading, so no
+    /// second pass follows it. The binding waits at a gate until the
+    /// scheduler took the command's pass, so the pass is queued as the
+    /// binding lands, as a round's command is in
+    /// `a_refresh_is_answered_while_a_pass_is_in_flight`.
+    #[test]
+    fn a_pass_asked_as_its_worker_binds_is_the_bindings_reading() {
+        kit::run(crate::kit_setup(), |kit| async move {
+            let repo = PathBuf::from("/host/bound.git");
+            let fakes = Fakes::default();
+            let gate = Hold::default();
+            gate.shut();
+            let bind: Bind = {
+                let (bind, gate) = (fakes.bind(), gate.clone());
+                Arc::new(move |r: &Path| {
+                    gate.wait();
+                    bind(r)
+                })
+            };
+            let tasks = Tasks::new(bind, fakes.look(None), kit.tasks());
+            let wakes = tasks.wakes();
+            let handle = tasks.handle(&repo);
+            let round = tokio::spawn(async move { handle.pass(None).await });
+            // The scheduler takes the hold and the pass while the binding
+            // waits at its gate.
+            settle().await;
+            assert_eq!(
+                wakes.jobs.load(Ordering::SeqCst),
+                2,
+                "the hold and the pass"
+            );
+            assert_eq!(fakes.seen.binds(&repo), 0, "the binding waits");
+            gate.open();
+            round.await.unwrap().expect("the pass asked");
+            until(&fakes.seen.moved, &[(&tasks, &repo)], || {
+                !tasks.holds(&repo) && !reading(&tasks, &repo)
+            })
+            .await;
+            assert_eq!(fakes.seen.passes(&repo), 1, "the one pass asked");
         });
     }
 
