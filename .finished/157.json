@@ -1,0 +1,29 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 157,
+  "branch": "main",
+  "head": "5c4a39989ee2dd70faf11e643b9c8ffce11d94f1",
+  "from": {
+    "agent": "fix/main--a-breaking-change-keeps-sluices-major-version-at-0",
+    "worktree": "pull/455",
+    "head": "fix/main--a-breaking-change-keeps-sluices-major-version-at-0"
+  },
+  "submitted": "2026-12-18T05:11:42Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 1,
+  "state": "landed",
+  "tested": {
+    "combination": "583eaae9084c560b111d95ebbdb008d75b0a82b7",
+    "on": "1d62c30e7b6eece64e3a3cc0f451cab0ae95c857",
+    "submissions": [
+      157
+    ]
+  },
+  "result": "passed",
+  "landed_as": "34fe0f86cf159e7544217a2cd8c72c156924c9bb",
+  "subject": "fix/main--a-breaking-change-keeps-sluices-major-version-at-0",
+  "under_test_ms": 1040000,
+  "runs_with_no_outcome": 2,
+  "span": "00-389fe0312b38dce95f93e7b4cf18f76c-bcc222cda94ecd85-01"
+}

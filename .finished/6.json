@@ -1,0 +1,27 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 6,
+  "branch": "main",
+  "head": "dfc4a96c17aa0f29d9aaddc39ef5b720e7620b72",
+  "from": {
+    "agent": "bolt/sluices-readers-keep-their-own-positions",
+    "worktree": "pull/400",
+    "head": "bolt/sluices-readers-keep-their-own-positions"
+  },
+  "submitted": "2026-12-06T02:40:22Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 1,
+  "state": "landed",
+  "tested": {
+    "combination": "70a0c826503c4ab38a6e16c9a38e8967e6364bda",
+    "on": "39674a4b677eeea22d293f5e1cfa054b8679acb7",
+    "submissions": [
+      6
+    ]
+  },
+  "result": "passed",
+  "landed_as": "c81acb705a42ecff8f4e66a2dd399ea40575c073",
+  "subject": "bolt/sluices-readers-keep-their-own-positions",
+  "under_test_ms": 87000
+}

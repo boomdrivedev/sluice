@@ -1,0 +1,28 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 84,
+  "branch": "main",
+  "head": "186b81a4ee1662e687daaf4462027c601ff97409",
+  "from": {
+    "agent": "bolt/the-gate-quarantines-flaky-tests",
+    "worktree": "pull/437",
+    "head": "bolt/the-gate-quarantines-flaky-tests"
+  },
+  "submitted": "2026-12-15T06:25:30Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 1,
+  "state": "landed",
+  "tested": {
+    "combination": "0bad2de63169473a728e450b1af284c4a27ba998",
+    "on": "0e5fbd91d852ae951d6acfa0af30c258c8bcf58c",
+    "submissions": [
+      84
+    ]
+  },
+  "result": "passed",
+  "landed_as": "e758494eb7b4238dd55cd8a2b9860256e0843444",
+  "subject": "bolt/the-gate-quarantines-flaky-tests",
+  "under_test_ms": 25000,
+  "span": "00-cddaf8a2c122d8f574f82f6e2dfada75-a1f12d791a75cfbf-01"
+}

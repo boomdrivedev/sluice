@@ -1,0 +1,26 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 178,
+  "branch": "main",
+  "head": "c957765e1ad21d275ba1ad6091f79f876390ebe1",
+  "from": {
+    "agent": "fix/main--a-pools-job-finds-the-run-of-main-it-was-dispatched-for",
+    "worktree": "pull/462",
+    "head": "fix/main--a-pools-job-finds-the-run-of-main-it-was-dispatched-for"
+  },
+  "submitted": "2026-12-19T01:48:23Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 1,
+  "state": "landed",
+  "landed_as": "cac0b907657978b05f297b936c448c536067f079",
+  "subject": "fix/main--a-pools-job-finds-the-run-of-main-it-was-dispatched-for",
+  "beside": true,
+  "covered_by": {
+    "at": "1eb4b9b062ceec6ae07fbb91ca8158e64279f52c",
+    "result": "passed",
+    "ran": 6,
+    "replayed": 12
+  },
+  "span": "00-a6b572a5f9b735f49c09006818927180-427cd3f31ee36ed7-01"
+}

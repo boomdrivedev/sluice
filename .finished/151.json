@@ -1,0 +1,28 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 151,
+  "branch": "main",
+  "head": "293f4872a66f5dde072816fca81d97d8f84095f8",
+  "from": {
+    "agent": "fix/main--builds-under-nixpkgs-2611s-cargo-hook-and-pins-worktrunk-0-85-1",
+    "worktree": "pull/452",
+    "head": "fix/main--builds-under-nixpkgs-2611s-cargo-hook-and-pins-worktrunk-0-85-1"
+  },
+  "submitted": "2026-12-18T03:13:38Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 1,
+  "state": "landed",
+  "tested": {
+    "combination": "04912607f5deed0605192a98f5b224ee43748a10",
+    "on": "e2af45f8015e44a45e61bb7e6c641b5e01f113fc",
+    "submissions": [
+      151
+    ]
+  },
+  "result": "passed",
+  "landed_as": "158e108f2d58b9c5bc9f0a5cbfefea2dac8e3dc0",
+  "subject": "fix/main--builds-under-nixpkgs-2611s-cargo-hook-and-pins-worktrunk-0-85-1",
+  "under_test_ms": 798000,
+  "span": "00-9b0fce6cebf2f839aac3bf61f9c9afb5-40bc950ec7b3c295-01"
+}

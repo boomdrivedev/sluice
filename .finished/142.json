@@ -1,0 +1,28 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 142,
+  "branch": "main",
+  "head": "c7d4d6131313c2f3b0e85102d0aec0da9af99edf",
+  "from": {
+    "agent": "bolt/sluice-runs-a-pools-sandbox-on-githubs-runners",
+    "worktree": "pull/440",
+    "head": "bolt/sluice-runs-a-pools-sandbox-on-githubs-runners"
+  },
+  "submitted": "2026-12-17T22:55:26Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 4,
+  "state": "landed",
+  "tested": {
+    "combination": "db101ed7aaf20696d03aa6440192a473ac391f2f",
+    "on": "df399da31971677ac146adf16f13363bfd44c6b7",
+    "submissions": [
+      142
+    ]
+  },
+  "result": "passed",
+  "landed_as": "d38a011a89606d2d0bfe9490e43bf300ae1aec44",
+  "subject": "bolt/sluice-runs-a-pools-sandbox-on-githubs-runners",
+  "under_test_ms": 794000,
+  "span": "00-785c0204ef95e7a96c265f0362565bf6-a2ad5d087836c8ea-01"
+}

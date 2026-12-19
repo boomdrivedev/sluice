@@ -1,0 +1,28 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 47,
+  "branch": "main",
+  "head": "220c3b14cbf58c1a7928c2e5d79d7a07f9c3fd24",
+  "from": {
+    "agent": "bolt/sluices-overview-counts-a-lead-once",
+    "worktree": "pull/425",
+    "head": "bolt/sluices-overview-counts-a-lead-once"
+  },
+  "submitted": "2026-12-12T19:22:09Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 1,
+  "state": "landed",
+  "tested": {
+    "combination": "31fe3dd4c30d3402d1755a1591dac399c81be5e3",
+    "on": "dcf902d419e3d176d3de1a5c5addb283ef65a7e1",
+    "submissions": [
+      47
+    ]
+  },
+  "result": "passed",
+  "landed_as": "33d3628450f989f84c56dff95c82da272708aae7",
+  "subject": "bolt/sluices-overview-counts-a-lead-once",
+  "under_test_ms": 77000,
+  "span": "00-b87779872a64fc7a39574878caba0ee7-b4c47b906e251cf5-01"
+}

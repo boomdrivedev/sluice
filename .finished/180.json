@@ -1,0 +1,28 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 180,
+  "branch": "main",
+  "head": "3635bf5509afd57c1f01366aab2bffdf8ed90e4a",
+  "from": {
+    "agent": "fix/the-ready-mark-test-holds-at-any-instant",
+    "worktree": "pull/458",
+    "head": "fix/the-ready-mark-test-holds-at-any-instant"
+  },
+  "submitted": "2026-12-19T01:51:51Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 4,
+  "state": "landed",
+  "tested": {
+    "combination": "6b7a89609978e6bc1678096fd06c25688a11db2b",
+    "on": "cac0b907657978b05f297b936c448c536067f079",
+    "submissions": [
+      180
+    ]
+  },
+  "result": "passed",
+  "landed_as": "c9c368c291e018c79f67f6021ccae5b99c008635",
+  "subject": "fix/the-ready-mark-test-holds-at-any-instant",
+  "under_test_ms": 764000,
+  "span": "00-83227f468e6fa8b67e3fc3a35af5da35-67ae7bd70ebe6dcf-01"
+}

@@ -1,0 +1,27 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 13,
+  "branch": "main",
+  "head": "c1250c5fc41f85dfdbdfddb33a1e94b9872b8c1d",
+  "from": {
+    "agent": "bolt/sluice-starts-a-preview-its-store-asks-for",
+    "worktree": "pull/407",
+    "head": "bolt/sluice-starts-a-preview-its-store-asks-for"
+  },
+  "submitted": "2026-12-08T03:50:06Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 1,
+  "state": "landed",
+  "tested": {
+    "combination": "04661eb8fd45d18572d1c73bdc9c3505cd3c442b",
+    "on": "3233ae80ad42ba6d4653886fa22c6818ae87897f",
+    "submissions": [
+      13
+    ]
+  },
+  "result": "passed",
+  "landed_as": "3f837837af3fa9658971027c3abdc3cc8792f842",
+  "subject": "bolt/sluice-starts-a-preview-its-store-asks-for",
+  "under_test_ms": 37000
+}

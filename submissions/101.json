@@ -1,0 +1,44 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 101,
+  "branch": "main",
+  "head": "f879bf75795769735b885b9b40f9c5ba5b2ee4fd",
+  "from": {
+    "agent": "fix/main--a-combination-whose-checks-pass-gets-a-result-its-signer-signed",
+    "worktree": "pull/443",
+    "head": "fix/main--a-combination-whose-checks-pass-gets-a-result-its-signer-signed"
+  },
+  "submitted": "2026-12-16T14:09:53Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 1,
+  "state": "failed",
+  "tested": {
+    "combination": "0bcce24885281f1898de029a13b3725bc2f8c44b",
+    "on": "cfd0e10e9fd7202513ae45533ab7ed0a9e65ee27",
+    "submissions": [
+      101
+    ]
+  },
+  "result": "failed",
+  "failed": [
+    {
+      "task": "cli:dist-aarch64-linux",
+      "system": "linux-arm64",
+      "not_run": "pool/forge/71's job ended with no record of its run; its log is at https://github.com/boomdrivedev/sluice/actions/runs/49818040165"
+    },
+    {
+      "task": "cli:dist-x86_64-linux",
+      "system": "linux-x64",
+      "not_run": "pool/forge/72's job ended with no record of its run; its log is at https://github.com/boomdrivedev/sluice/actions/runs/49818053758"
+    }
+  ],
+  "subject": "fix/main--a-combination-whose-checks-pass-gets-a-result-its-signer-signed",
+  "under_test_ms": 134000,
+  "runs_with_no_outcome": 2,
+  "span": "00-6400977fe0bf5a15652dfd9158206f24-62cab4dd59e2da31-01",
+  "sent_back": {
+    "name": "blamed",
+    "at": "2026-12-16T14:20:06Z"
+  }
+}

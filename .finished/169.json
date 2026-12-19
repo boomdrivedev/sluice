@@ -1,0 +1,81 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 169,
+  "branch": "main",
+  "head": "af3e36674b71959d4b1462907ef0e5d6b021ab48",
+  "from": {
+    "agent": "fix/a-round-judges-a-pool-run-on-runs-as-new-as-its-end",
+    "worktree": "pull/457",
+    "head": "fix/a-round-judges-a-pool-run-on-runs-as-new-as-its-end"
+  },
+  "submitted": "2026-12-18T16:51:08Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 2,
+  "state": "withdrawn",
+  "tested": {
+    "combination": "bef549803088c837b4f8f630720a021793c092e6",
+    "on": "4e7aaeea1772fd8c58e862e3bb99deb8c7589506",
+    "submissions": [
+      169
+    ]
+  },
+  "result": "failed",
+  "failed": [
+    {
+      "task": "cli:test",
+      "hash": "1547891b101b751cf3263388b0dfb03c92d1b309450d1f229d8f235738dedb82",
+      "log": "/Users/chuck/.local/share/boomdrive/repositories/boomdrivedev/sluice/sluice.git/sluice-remote/origin/.logs/main/c89-macos-arm64/cli:test.log",
+      "flaky": {
+        "here": "pass",
+        "at": "2026-12-18T17:24:42Z",
+        "host": "deneb",
+        "other": {
+          "outcome": "fail",
+          "at": "2026-12-18T07:42:49Z",
+          "branch": "main",
+          "combination": "89f6f9310234bad76dcc55298557ef5cb7fd8eac",
+          "host": "deneb",
+          "log": "/Users/chuck/.local/share/boomdrive/repositories/boomdrivedev/sluice/sluice.git/sluice-remote/origin/.logs/main/c85-macos-arm64/cli:test.log"
+        }
+      },
+      "system": "macos-arm64"
+    },
+    {
+      "task": "nix:build",
+      "hash": "20d3f4aae52760dd6a2bc35da84d2ecdec57e20b7e1109e1ecc810e38d77f7f0",
+      "log": "/Users/chuck/.local/share/boomdrive/repositories/boomdrivedev/sluice/sluice.git/sluice-remote/origin/.logs/main/c89-macos-arm64/nix:build.log",
+      "flaky": {
+        "here": "pass",
+        "at": "2026-12-18T17:24:42Z",
+        "host": "deneb",
+        "other": {
+          "outcome": "fail",
+          "at": "2026-12-18T07:42:49Z",
+          "branch": "main",
+          "combination": "89f6f9310234bad76dcc55298557ef5cb7fd8eac",
+          "host": "deneb",
+          "log": "/Users/chuck/.local/share/boomdrive/repositories/boomdrivedev/sluice/sluice.git/sluice-remote/origin/.logs/main/c85-macos-arm64/nix:build.log"
+        }
+      },
+      "system": "macos-arm64"
+    }
+  ],
+  "run_logs": [
+    {
+      "system": "macos-arm64",
+      "log": "/Users/chuck/.local/share/boomdrive/repositories/boomdrivedev/sluice/sluice.git/sluice-remote/origin/.logs/main/c89-macos-arm64/run.out"
+    }
+  ],
+  "withdrawn": {
+    "by": "resubmission",
+    "at": "2026-12-19T03:00:25Z"
+  },
+  "subject": "fix/a-round-judges-a-pool-run-on-runs-as-new-as-its-end",
+  "under_test_ms": 492000,
+  "span": "00-d48894ff8930623037b466c9e8aab373-e364da31abcd57bf-01",
+  "sent_back": {
+    "name": "blamed",
+    "at": "2026-12-18T17:24:42Z"
+  }
+}

@@ -1,0 +1,28 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 63,
+  "branch": "main",
+  "head": "c9038766815644f62a868a772181356276af3630",
+  "from": {
+    "agent": "bolt/sluice-gates-a-branch-by-require-policy-and-approvers",
+    "worktree": "pull/430",
+    "head": "bolt/sluice-gates-a-branch-by-require-policy-and-approvers"
+  },
+  "submitted": "2026-12-13T20:13:49Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 2,
+  "state": "landed",
+  "tested": {
+    "combination": "b3bfb2f0bfabadb171c89baad869b293d0017622",
+    "on": "16ab7bbd13c4fa606d6fd74e4d399e8ce11690a0",
+    "submissions": [
+      63
+    ]
+  },
+  "result": "passed",
+  "landed_as": "29c4d5bea4966845667fde748479fbebb9c42329",
+  "subject": "bolt/sluice-gates-a-branch-by-require-policy-and-approvers",
+  "under_test_ms": 24000,
+  "span": "00-b03a58f7a6e9c92395ccbaa5a193fdef-8df59726bd9b514a-01"
+}

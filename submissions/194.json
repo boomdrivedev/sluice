@@ -1,0 +1,29 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 194,
+  "branch": "main",
+  "head": "54331bae7f15623f890d4cfad2de87c64a1c002c",
+  "from": {
+    "agent": "fix/main--bolt-gates-trust-the-github-pool",
+    "worktree": "pull/466",
+    "head": "fix/main--bolt-gates-trust-the-github-pool"
+  },
+  "submitted": "2026-12-19T19:07:36Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 1,
+  "state": "landed",
+  "tested": {
+    "combination": "cc394fb5e3fa4597a5dc070e152599725ab53309",
+    "on": "12b2b0abf4b47468fa5721d2b7f47a4e5cc61c97",
+    "submissions": [
+      194,
+      195
+    ]
+  },
+  "result": "passed",
+  "landed_as": "e2d0afeff5eaf34bfbefd71297ac02bed97c5b1a",
+  "subject": "fix/main--bolt-gates-trust-the-github-pool",
+  "under_test_ms": 1083000,
+  "span": "00-67742ee9fbe5a49e992fc75028beb8eb-5fc77182e5f84ecc-01"
+}

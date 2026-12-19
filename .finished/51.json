@@ -1,0 +1,28 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 51,
+  "branch": "main",
+  "head": "539761b145cc1b71e93fb41442fa847b20fabba0",
+  "from": {
+    "agent": "bolt/sluice-is-licensed",
+    "worktree": "pull/426",
+    "head": "bolt/sluice-is-licensed"
+  },
+  "submitted": "2026-12-12T20:54:16Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 1,
+  "state": "landed",
+  "tested": {
+    "combination": "8060301e8a659c6df989771be6b40c674e3cf48a",
+    "on": "33d3628450f989f84c56dff95c82da272708aae7",
+    "submissions": [
+      51
+    ]
+  },
+  "result": "passed",
+  "landed_as": "f670dc0442bb9ef2043de8ce90df3e2a075b1640",
+  "subject": "bolt/sluice-is-licensed",
+  "under_test_ms": 126000,
+  "span": "00-5359201114d9298f07bca80712460da7-8cb19d2fec8c430a-01"
+}

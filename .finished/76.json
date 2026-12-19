@@ -1,0 +1,28 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 76,
+  "branch": "main",
+  "head": "2901e3f5cea494ff87504da7099ebca94dba2c0f",
+  "from": {
+    "agent": "bolt/sluice-keeps-the-hosts-claims-apart",
+    "worktree": "pull/432",
+    "head": "bolt/sluice-keeps-the-hosts-claims-apart"
+  },
+  "submitted": "2026-12-14T18:05:04Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 1,
+  "state": "landed",
+  "tested": {
+    "combination": "ad58567b9c2b9a4baacb2a3b8108b0baf4404e42",
+    "on": "eb74446159081d1896a408f1b58d0fa9ecaf8d9d",
+    "submissions": [
+      76
+    ]
+  },
+  "result": "passed",
+  "landed_as": "c7665f32c70ab25a56eed4515089abd78a96a798",
+  "subject": "bolt/sluice-keeps-the-hosts-claims-apart",
+  "under_test_ms": 28000,
+  "span": "00-c72a99ecf112b6579c2779dba9e4b08e-83b655e458f5958d-01"
+}

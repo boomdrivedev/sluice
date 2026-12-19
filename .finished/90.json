@@ -1,0 +1,28 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 90,
+  "branch": "main",
+  "head": "a2d97a44552c4084b88a79a87bb29a80739fc728",
+  "from": {
+    "agent": "bolt/sluice-is-released-by-timbers-publish",
+    "worktree": "pull/439",
+    "head": "bolt/sluice-is-released-by-timbers-publish"
+  },
+  "submitted": "2026-12-15T20:38:33Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 1,
+  "state": "landed",
+  "tested": {
+    "combination": "340adf9a1257fc247835ee4ae59d4adb5143c6db",
+    "on": "0cf9b0d68aa25e5bf5dc851d53a17a09c5034a21",
+    "submissions": [
+      90
+    ]
+  },
+  "result": "passed",
+  "landed_as": "e375c58372ee7400fdf61cc4f30ede5d9fe9291f",
+  "subject": "bolt/sluice-is-released-by-timbers-publish",
+  "under_test_ms": 317000,
+  "span": "00-f50b06df1279ba2057fc59b6bb085b87-a52f4c958ef61fee-01"
+}

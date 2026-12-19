@@ -1,0 +1,28 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 126,
+  "branch": "main",
+  "head": "7218646be04ba4b166699f6d4e340e2dd1f872c9",
+  "from": {
+    "agent": "fix/main--sluice-publishes-its-linux-archives",
+    "worktree": "pull/448",
+    "head": "fix/main--sluice-publishes-its-linux-archives"
+  },
+  "submitted": "2026-12-17T21:52:46Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 1,
+  "state": "landed",
+  "tested": {
+    "combination": "5307e627d375c13ea6f473bd1393a643affd32b2",
+    "on": "c158d1305a6a15e24221dcad57532bcf96f30869",
+    "submissions": [
+      126
+    ]
+  },
+  "result": "passed",
+  "landed_as": "c04db597d1768a1734d2dea10e795c8901835669",
+  "subject": "fix/main--sluice-publishes-its-linux-archives",
+  "under_test_ms": 1252000,
+  "span": "00-9237271cedd49de55cc0ef0a211686d1-3b098ab84f7a2cc3-01"
+}

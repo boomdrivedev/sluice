@@ -1,0 +1,28 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 187,
+  "branch": "main",
+  "head": "fc9ca6302405eabab12bc5fa3766b3335d971208",
+  "from": {
+    "agent": "fix/main--a-take-into-a-fresh-bolt-waits-for-its-turn",
+    "worktree": "pull/461",
+    "head": "fix/main--a-take-into-a-fresh-bolt-waits-for-its-turn"
+  },
+  "submitted": "2026-12-19T03:58:45Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 2,
+  "state": "landed",
+  "tested": {
+    "combination": "cf502e3e3d53391f2faa26d275cab781cd42f5b8",
+    "on": "a228763f8908899daa59f9d6fad74075ac5dfac7",
+    "submissions": [
+      187
+    ]
+  },
+  "result": "passed",
+  "landed_as": "c87e48c5a920b57c997be8213402ff3dd05d9559",
+  "subject": "fix/main--a-take-into-a-fresh-bolt-waits-for-its-turn",
+  "under_test_ms": 827000,
+  "span": "00-f6135b81e6d8a7aa47807ed369d0cc4a-c2044817ed1b69aa-01"
+}

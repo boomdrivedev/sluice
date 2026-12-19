@@ -1,0 +1,29 @@
+{
+  "schema": "sluice/branch@1",
+  "branch": "main",
+  "log": "sluice/log@1",
+  "base": "d21b19fd5fb92ebd44cb416022cf1910797ea172",
+  "verified": false,
+  "window": 4,
+  "next_place": 415,
+  "next_candidate": 107,
+  "candidates": [
+    {
+      "id": "c105",
+      "on": "12b2b0abf4b47468fa5721d2b7f47a4e5cc61c97",
+      "submissions": [
+        194
+      ],
+      "revision": "2577b9601b8b124f701f67b754375be6e7b8330d",
+      "state": "formed",
+      "ran": 0,
+      "replayed": 0
+    }
+  ],
+  "landing": null,
+  "release": [],
+  "outbox": [],
+  "lead": "deneb",
+  "landed": "d21b19fd5fb92ebd44cb416022cf1910797ea172",
+  "kept": "2026-12-19T19:27:14Z"
+}
