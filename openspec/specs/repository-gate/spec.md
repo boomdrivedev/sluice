@@ -69,7 +69,7 @@ actionlint rejects.
 
 #### Scenario: A mistyped key
 
-- **WHEN** a submission writes `runs-on` as `run-on` in `ci.yml`
+- **WHEN** a submission writes `runs-on` as `run-on` in `timber.yml`
 - **THEN** `moon run root:format` fails naming the workflow and the line
 
 ### Requirement: The board is validated, type-checked and tested
@@ -150,9 +150,10 @@ the board in a session leaves the worktree clean.
 Each directory under `plugins/`, and `site/`, SHALL be a moon project
 listed in `.moon/workspace.yml` with its language declared, and each of
 its checks SHALL be a check-fast task of that project, not of the root or
-another part's. The site SHALL hold no check: its pages are Markdown,
-which no task reads (principle 16; core.21), it has no tests, and its
-build is the Pages workflow's.
+another part's. The site SHALL hold no check of its words: its pages
+are Markdown, which no task reads (principle 16; core.21), and it has no
+tests. Its one gate task is its archive, `site:archive`, which main's
+gate runs on the pool as it runs sluice's archives.
 
 #### Scenario: Listing the projects
 
@@ -171,8 +172,9 @@ The flake's `nix/` SHALL be a moon project, `nix`, listed in
 `.moon/workspace.yml` with the language `nix`. Its check-fast tasks SHALL
 be `nix:lint`, statix over `flake.nix` and `nix/`; `nix:typecheck`,
 every system's package and each module in a system of its platform; and
-`nix:test`, the cases under `nix/tests` and the activation's. Its format
-SHALL be `root:format`'s (rule core.21; record 0098).
+`nix:test`, the cases under `nix/tests` and the activation's. Its
+`nix:build` SHALL be main's gate's alone, on its hosts. Its format SHALL
+be `root:format`'s (rule core.21; record 0098).
 
 #### Scenario: Listing the flake's project
 

@@ -2353,18 +2353,25 @@ hold = "5m"
         assert!(bolt.systems.is_empty() && bolt.systems_for.is_empty());
         assert_eq!(bolt.remote.as_deref(), Some("origin"));
         assert_eq!(bolt.pull_requests, None);
-        // main adds the binary tier: each Linux archive on its own system,
-        // which only the pool has a runner for and deneb's signer does not
-        // claim. It builds no macOS archive, which sluice does not publish
-        // (.config/timber.toml).
+        // main adds the binary tier: each Linux archive and the site's on
+        // its own system, which only the pool has a runner for and deneb's
+        // signer does not claim. It builds no macOS archive, which sluice
+        // does not publish (.config/timber.toml). And it builds the flake's
+        // package on its hosts alone, since no pool's setup installs Nix.
         let main = p.rules_for("main").unwrap().unwrap();
         let archives = [
             ("cli:dist-x86_64-linux", "linux-x64"),
             ("cli:dist-aarch64-linux", "linux-arm64"),
+            ("site:archive", "linux-x64"),
         ];
         let mut required = vec!["#check-static", "#check-fast"];
         required.extend(archives.iter().map(|(task, _)| *task));
+        required.push("nix:build");
         assert_eq!(main.require, required);
+        // On deneb alone: the pool has no runner of main's system, and no
+        // [place], which deneb's sluice 0.133.0 refuses, names it.
+        assert_eq!(main.systems_of("nix:build"), ["macos-arm64"]);
+        assert!(p.place.is_empty(), "{:?}", p.place);
         assert_eq!(main.systems, ["macos-arm64"]);
         assert_eq!(main.systems_of("#check-static"), ["macos-arm64"]);
         assert_eq!(main.systems_of("#check-fast"), ["macos-arm64"]);

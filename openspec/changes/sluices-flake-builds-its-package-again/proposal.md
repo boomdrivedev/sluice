@@ -69,16 +69,14 @@ None.
 
 - `repository-gate`: `nix:typecheck` holds each git crate's hash to its
   tree. It reads the trees where the devenv shell fetched them.
-  `nix:build`, in no tier, builds the package.
+  `nix:build` builds the package, in main's gate alone, on its hosts.
 
 ## Out of scope
 
-- **CI's build of a landed push.** `.github/workflows/ci.yml` builds the
-  flake only on a push that no landing made, since a landing's tree
-  passed sluice's gate (`a-landing-commit-holds-the-tested-tree`).
-  Since 2026-12-03 that gate builds nothing. Whether CI builds each
-  landed push is for the design that owns that decision. This change
-  closes the gap of the hashes in the gate.
+- **The build of each landing.** No workflow builds the flake: main's
+  gate requires `nix:build` on its hosts
+  (`.github/workflows` holds the pool's and timber's workflows alone).
+  This change closes the gap of the hashes in the gate.
 - **Boomdrive's and Flume's tests.** Their tests compare each revision
   only, so a hash taken wrongly at the right revision passes there too.
   Holding the hash to its tree there is for their own changes. This

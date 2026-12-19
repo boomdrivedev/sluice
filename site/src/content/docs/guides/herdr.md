@@ -11,8 +11,8 @@ is waiting, and what landed or was blamed. Each submission is tied to the
 pane of the agent that made it. The plugin only reads; it never submits,
 withdraws or lands anything.
 
-<a class="screenshot-light" href="/sluice/screenshots/popup-light.webp"><img src="/sluice/screenshots/popup-light.webp" alt="herdr with the status popup over four Claude Code agents: two combinations under test at 3/5 with their tasks, one submission queued, a landing and a blame; each agent's line and the workspace's queue in the sidebar." width="1408" height="856" /></a>
-<a class="screenshot-dark" href="/sluice/screenshots/popup-dark.webp"><img src="/sluice/screenshots/popup-dark.webp" alt="herdr with the status popup over four Claude Code agents: two combinations under test at 3/5 with their tasks, one submission queued, a landing and a blame; each agent's line and the workspace's queue in the sidebar." width="1408" height="856" /></a>
+<a class="screenshot-light" href="/screenshots/popup-light.webp"><img src="/screenshots/popup-light.webp" alt="herdr with the status popup over four Claude Code agents: two combinations under test at 3/5 with their tasks, one submission queued, a landing and a blame; each agent's line and the workspace's queue in the sidebar." width="1408" height="856" /></a>
+<a class="screenshot-dark" href="/screenshots/popup-dark.webp"><img src="/screenshots/popup-dark.webp" alt="herdr with the status popup over four Claude Code agents: two combinations under test at 3/5 with their tasks, one submission queued, a landing and a blame; each agent's line and the workspace's queue in the sidebar." width="1408" height="856" /></a>
 
 ## Install
 
@@ -23,7 +23,7 @@ herdr plugin install boomdrivedev/sluice/plugins/herdr
 It needs herdr 0.9.3 or later, sluice 0.12 or later and `jq` on `PATH`, on
 Linux or macOS. It reads what it shows from `sluice overview --json
 --watch`, the same document the
-[Claude Code plugin](/sluice/guides/claude-code/) reads, run once in each
+[Claude Code plugin](/guides/claude-code/) reads, run once in each
 repository with sluice's records that a pane of any of your herdr servers
 is in. One watcher does this for all of your herdr servers on a host. The
 first server's startup starts it, and each server's startup and new panes
@@ -107,7 +107,7 @@ The tab bar and the sidebar show the count and its ten-cell bar alone.
 
 When a checkout's release keeps failing, sluice stops trying and holds the
 checkout until you release it
-([held checkouts](/sluice/reference/commands/#checkouts-held-because-their-release-failed)).
+([held checkouts](/reference/commands/#checkouts-held-because-their-release-failed)).
 The popup shows each one first under its branch's heading, under RELEASE
 FAILED, with the worktrees and previews of that branch held the same way:
 
@@ -258,7 +258,7 @@ the plugin's. A token reported as its pane opens shows within 15 seconds.
 One changed later, with no event, shows within a minute, since a named
 pane always shows a row. A Claude Code session reads the same from
 `SLUICE_BRANCH`, as
-[the Claude Code guide](/sluice/guides/claude-code/#naming-a-sessions-branch) says.
+[the Claude Code guide](/guides/claude-code/#naming-a-sessions-branch) says.
 
 ## Other sources
 

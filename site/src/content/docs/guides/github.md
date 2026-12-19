@@ -5,7 +5,7 @@ sidebar:
   order: 4
 ---
 
-[Setting up sluice](/sluice/guides/walkthrough/) lands on a branch in
+[Setting up sluice](/guides/walkthrough/) lands on a branch in
 the repository on your machine. Most teams' `main` lives on GitHub
 instead, and everyone pulls it from there. This guide makes sluice land
 on GitHub's `main`, still running everything on your one machine.
@@ -67,7 +67,7 @@ With `remote` set, GitHub's copy of `main` is the real one:
   each remote, such as `origin/main`, and `main` is on GitHub if any of
   them says `remote = "origin"`. So a machine whose own `main` is old,
   or from before the policy, needs only a
-  [`sluice refresh main`](/sluice/reference/commands/#sluice-refresh),
+  [`sluice refresh main`](/reference/commands/#sluice-refresh),
   which has sluice's host process fetch it. Two copies
   naming different remotes are refused, and the error names both. A
   copy whose policy sluice refuses for anything else, such as a table
@@ -118,11 +118,11 @@ repository's **Settings › Rules › Rulesets › New branch ruleset**:
 Leave GitHub's own merge queue off, and don't require status checks on
 `main`: sluice's gate is the check, and it runs before the push. A team
 that lands through pull requests keeps them, with sluice landing each,
-as [Pull requests](/sluice/guides/pull-requests/) shows, and no setting
+as [Pull requests](/guides/pull-requests/) shows, and no setting
 lets the merge button land on `main` instead.
 
 sluice pushes as its own GitHub App, which [Give sluice its own GitHub
-identity](/sluice/guides/github-app/) sets up. Only sluice's own fetches
+identity](/guides/github-app/) sets up. Only sluice's own fetches
 and pushes carry the app's token, so the ruleset refuses every other
 push to `main`, your agents' included. Until the app is set up, sluice
 pushes with the credentials your `git push` uses, the bypass list has
@@ -130,7 +130,7 @@ to hold your account, and `sluice status` says sluice has no identity of
 its own. Your agents push with those credentials too, so keeping them
 off `main` is then the job of the `reference-transaction` hook that
 `sluice protect` installs, as in [branch
-protection](/sluice/guides/walkthrough/#4-branch-protection).
+protection](/guides/walkthrough/#4-branch-protection).
 
 The hook judges a write by your local `main` as it stands, and fetches
 nothing. A `git reset --hard` to where it stands, and git's packing of
@@ -143,7 +143,7 @@ whose policy doesn't parse, goes through with one warning saying why.
 sluice moves `main` under a worktree that has it checked out, on every
 host whose rounds read a landing. Keep a detached worktree at
 `origin/main` instead, as [worktrees beside
-sluice](/sluice/guides/worktrees/) shows.
+sluice](/guides/worktrees/) shows.
 
 ## Feature branches on GitHub
 
@@ -245,5 +245,5 @@ Pull `main` as usual: `git pull` brings in each landing, one merge
 commit per submission. To land work, submit it to sluice; the ruleset
 refuses a direct push to `main` from anyone but the bypass.
 
-Next: [pull requests](/sluice/guides/pull-requests/), so
+Next: [pull requests](/guides/pull-requests/), so
 each submission has a page on GitHub and people can review it first.

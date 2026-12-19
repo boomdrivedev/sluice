@@ -232,6 +232,22 @@ struct Meta {
     mark: Option<String>,
 }
 
+/// What a pool's job left once its run ended and its sign job signed,
+/// downloaded for the host that leads the branch to record
+/// (`the-leading-host-records-a-pools-signed-result`): the run job's
+/// directory, holding its report and proof or why it holds none, where
+/// the run kept one; the sign job's signed result, a Sigstore bundle
+/// verified against the pool's signer, where it signed any key; why its
+/// signed result counts for nothing, where it does not verify; and where
+/// the pool keeps the run's log.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Handed {
+    pub report: Option<PathBuf>,
+    pub bundle: Option<PathBuf>,
+    pub refused: Option<String>,
+    pub at: Option<String>,
+}
+
 /// A pool the binding hands this profile, to start runs on.
 pub trait Launcher: Send + Sync {
     fn launch(&self, launch: &sluice_seams::Launch) -> Result<()>;
@@ -243,6 +259,22 @@ pub trait Launcher: Send + Sync {
         remote: Option<&str>,
     ) -> Result<sluice_seams::Job>;
     fn wake(&self, kind: &(String, Setting), branch: &str, remote: Option<&str>) -> Result<()>;
+    /// What the job `claim` holds handed over, once its run ended and its
+    /// sign job signed, downloaded into `into` for the host that leads the
+    /// branch to record, its signed result verified against `signer`, the
+    /// pool's signer's identity; `None` while it runs, where its sign job
+    /// did not end done, and for a pool whose own jobs record their runs,
+    /// as a CodeBuild sign build does.
+    fn handed(
+        &self,
+        _kind: &(String, Setting),
+        _signer: &(String, Setting),
+        _claim: &str,
+        _remote: Option<&str>,
+        _into: &Path,
+    ) -> Result<Option<Handed>> {
+        Ok(None)
+    }
 }
 
 /// The check seam's profile, for the repository whose common dir is
@@ -270,6 +302,23 @@ pub struct Checks {
 }
 
 impl Checks {
+    /// What the job `claim` holds of the pool of `kind` handed over, as
+    /// its pool's [`Launcher::handed`] gives it; `None` from a pool this
+    /// host cannot ask.
+    pub fn handed(
+        &self,
+        kind: &(String, Setting),
+        signer: &(String, Setting),
+        claim: &str,
+        remote: Option<&str>,
+        into: &Path,
+    ) -> Result<Option<Handed>> {
+        match self.pools.get(&kind.0) {
+            Some(p) => p.handed(kind, signer, claim, remote, into),
+            None => Ok(None),
+        }
+    }
+
     /// `program` is the `sluice` executable that supervises a run.
     /// The check seam of the repository whose common directory is
     /// `common`, its runs supervised by `program`, under the host's
@@ -529,19 +578,23 @@ fn choose(limits: &Limits, machine: Machine) -> Result<Kind> {
 }
 
 /// What a path is to a sandboxed run's profile. The grant digests the
-/// profile with each path named by its role, so places and hosts given one
-/// profile give one grant.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+/// profile with each path named by its role, and each host cache's by the
+/// cache's name ([`cache_name`]), so places and hosts given one profile
+/// give one grant, and a run given another cache or socket another.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Role {
     /// The place's checkout.
     Place,
     /// The place's scratch directory.
     Scratch,
-    /// A directory every place's runs share: a host cache's, or the
-    /// runner's store outside the place.
-    Cache,
-    /// A host cache's socket.
-    CacheSocket,
+    /// A folder the runner keeps outside the place, its store or its task
+    /// archives: by its role alone, since the run reaches it wherever the
+    /// runner's own settings put it.
+    Runner,
+    /// A host cache's directory, by the cache's name.
+    Cache(String),
+    /// A host cache's socket, by its name.
+    CacheSocket(String),
     /// The container engine's unix socket.
     EngineSocket,
     /// The container engine's TCP address.
@@ -551,16 +604,30 @@ enum Role {
 }
 
 impl Role {
-    fn token(self) -> &'static str {
+    fn token(&self) -> String {
         match self {
-            Role::Place => "<place>",
-            Role::Scratch => "<scratch>",
-            Role::Cache => "<cache>",
-            Role::CacheSocket => "<cache-socket>",
-            Role::EngineSocket => "<engine-socket>",
-            Role::EngineTcp => "<engine-tcp>",
-            Role::UserTmp => "<user-tmp>",
+            Role::Place => "<place>".into(),
+            Role::Scratch => "<scratch>".into(),
+            Role::Runner => "<runner>".into(),
+            Role::Cache(name) => format!("<cache {name}>"),
+            Role::CacheSocket(name) => format!("<cache-socket {name}>"),
+            Role::EngineSocket => "<engine-socket>".into(),
+            Role::EngineTcp => "<engine-tcp>".into(),
+            Role::UserTmp => "<user-tmp>".into(),
         }
+    }
+}
+
+/// What the grant names a host cache's directory or socket by: the path
+/// as the run's tools find it, under `~/` where it lies in `home`, the home
+/// the host's settings expand `~/` in, and whole otherwise. So the same
+/// cache in two hosts' homes has one name, and the Nix daemon's socket,
+/// at one path on every host, is named by that path.
+fn cache_name(path: &Path, home: Option<&Path>) -> String {
+    match home.and_then(|h| path.strip_prefix(h).ok()) {
+        Some(rest) if rest.as_os_str().is_empty() => "~".into(),
+        Some(rest) => format!("~/{}", rest.to_string_lossy()),
+        None => path.to_string_lossy().into_owned(),
     }
 }
 
@@ -569,13 +636,14 @@ impl Role {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct Reach {
     /// What it may write: the place's checkout and scratch, then the
-    /// shared directories, each by its role.
+    /// runner's folders outside them, then each host cache's directory by
+    /// the cache's name.
     writable: Vec<(Role, PathBuf)>,
     /// Names of files the runner's tools stamp wherever they are installed.
     stamps: Vec<String>,
     network: Option<Network>,
     /// The unix sockets it may reach whatever the network: the engine's,
-    /// then the caches'.
+    /// then each cache's by its name.
     sockets: Vec<(Role, PathBuf)>,
     /// The container engine's TCP addresses, by host and port.
     tcp: Vec<(String, u16)>,
@@ -592,8 +660,10 @@ struct Reach {
 struct Profile {
     /// The Seatbelt profile the run is held to.
     text: String,
-    /// `sb1:` and the first 16 bytes of the SHA-256 of the profile with
-    /// every path named by its role, in hex.
+    /// `sb2:` and the first 16 bytes of the SHA-256 of the profile with
+    /// every path named by its role, in hex. `sb2:` names each host cache
+    /// and its socket, which `sb1:` did not, so no grant of a run recorded
+    /// before is the grant of one after.
     grant: String,
 }
 
@@ -605,7 +675,7 @@ impl Reach {
         let hex: String = digest[..16].iter().map(|b| format!("{b:02x}")).collect();
         Profile {
             text: seatbelt(self, false),
-            grant: format!("sb1:{hex}"),
+            grant: format!("sb2:{hex}"),
         }
     }
 }
@@ -624,15 +694,17 @@ impl Reach {
 /// writes, a write to `/dev/dtracehelper`, which every program's loader is
 /// refused and goes on from and no check needs, is refused with no report.
 ///
-/// With `roles`, each path is named by its role and each line is kept once,
-/// in order, so two hosts with two and three caches, or a path given and
-/// resolved, render the same; this is the text the grant digests. Stamps,
-/// literal device paths and the resolver's socket are written as they are
-/// either way, so the profile written and its grant cannot drift.
+/// With `roles`, each path is named by its role, a host cache's directory
+/// and socket by the cache's name, and each line is kept once, in order, so
+/// a path given and resolved, or the same caches in two hosts' homes,
+/// render the same, and one more cache or socket renders another; this is
+/// the text the grant digests. Stamps, literal device paths and the
+/// resolver's socket are written as they are either way, so the profile
+/// written and its grant cannot drift.
 fn seatbelt(reach: &Reach, roles: bool) -> String {
     let quote = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
-    let path = |role: Role, p: &Path| match roles {
-        true => role.token().to_string(),
+    let path = |role: &Role, p: &Path| match roles {
+        true => quote(&role.token()),
         false => quote(&p.to_string_lossy()),
     };
     // Where Chromium keeps the socket that makes it one instance per
@@ -657,7 +729,7 @@ fn seatbelt(reach: &Reach, roles: bool) -> String {
     p.push_str(&deny("file-write*"));
     p.push_str("(allow file-write*\n");
     for (role, w) in &reach.writable {
-        p.push_str(&format!("  (subpath \"{}\")\n", path(*role, w)));
+        p.push_str(&format!("  (subpath \"{}\")\n", path(role, w)));
     }
     if let Some(b) = &browser {
         p.push_str(&format!("  {b}\n"));
@@ -687,7 +759,7 @@ fn seatbelt(reach: &Reach, roles: bool) -> String {
         let mut own: Vec<String> = reach
             .writable
             .iter()
-            .map(|(role, w)| format!("(subpath \"{}\")", path(*role, w)))
+            .map(|(role, w)| format!("(subpath \"{}\")", path(role, w)))
             .collect();
         own.extend(browser);
         // One rule a path: a socket filter takes one path, not a list.
@@ -702,7 +774,7 @@ fn seatbelt(reach: &Reach, roles: bool) -> String {
     for (role, s) in &reach.sockets {
         p.push_str(&format!(
             "(allow network-outbound (remote unix-socket (path-literal \"{}\")))\n",
-            path(*role, s)
+            path(role, s)
         ));
     }
     // The engine's TCP address, whatever the network. Seatbelt names a
@@ -1702,16 +1774,20 @@ fn given_and_resolved(path: &Path) -> Vec<PathBuf> {
 /// moon's store and its task archives, where it lies outside them; the
 /// container engine's `engines`, its sockets and its TCP addresses, reachable
 /// when `limits` allow it, and each `socket` of the caches, whatever the
-/// network. The grant names each shared folder a `<cache>`, as a declared
-/// cache is. Each refusal rule carries `mark`, the run's. `user_tmp` is the
-/// user's own temporary directory, as [`user_tmp`] reads it of the system: the
-/// caller reads it, so the profile renders from what it is given.
+/// network. The grant names each shared folder `<runner>`, and each cache's
+/// directory and socket by its name under `home` ([`cache_name`]), so a run
+/// given another cache or socket has another grant
+/// (`a-keys-results-are-weighed-only-under-one-grant`). Each refusal rule
+/// carries `mark`, the run's. `user_tmp` is the user's own temporary
+/// directory, as [`user_tmp`] reads it of the system: the caller reads it,
+/// so the profile renders from what it is given.
 #[allow(clippy::too_many_arguments)]
 fn sandbox_profile(
     place: &Place,
     limits: &Limits,
     stamps: &[&str],
     caches: &[HostCache],
+    home: Option<&Path>,
     shared: &[&Path],
     engines: Vec<Endpoint>,
     mark: Option<&str>,
@@ -1719,18 +1795,22 @@ fn sandbox_profile(
 ) -> Profile {
     Reach {
         mark: mark.map(str::to_string),
-        ..sandbox_reach(place, limits, stamps, caches, shared, engines, user_tmp)
+        ..sandbox_reach(
+            place, limits, stamps, caches, home, shared, engines, user_tmp,
+        )
     }
     .profile()
 }
 
 /// What [`sandbox_profile`] writes its profile from, with `user_tmp` the
 /// user's own temporary directory.
+#[allow(clippy::too_many_arguments)]
 fn sandbox_reach(
     place: &Place,
     limits: &Limits,
     stamps: &[&str],
     caches: &[HostCache],
+    home: Option<&Path>,
     shared: &[&Path],
     engines: Vec<Endpoint>,
     user_tmp: Option<PathBuf>,
@@ -1749,7 +1829,7 @@ fn sandbox_reach(
             writable.extend(
                 given_and_resolved(folder)
                     .into_iter()
-                    .map(|p| (Role::Cache, p)),
+                    .map(|p| (Role::Runner, p)),
             );
         }
     }
@@ -1762,26 +1842,38 @@ fn sandbox_reach(
             Endpoint::Tcp { host, port, .. } => tcp.push((host, port)),
         }
     }
+    // Each cache by its name, in the order of their names, so two hosts
+    // that list the same caches in another order give one grant.
+    let mut named: Vec<(String, &HostCache)> = caches
+        .iter()
+        .map(|c| (cache_name(&c.dir, home), c))
+        .collect();
+    named.sort_by(|a, b| a.0.cmp(&b.0));
     let mut cache_sockets = Vec::new();
-    for cache in caches {
+    for (name, cache) in named {
         writable.extend(
             given_and_resolved(&cache.dir)
                 .into_iter()
-                .map(|p| (Role::Cache, p)),
+                .map(|p| (Role::Cache(name.clone()), p)),
         );
         if let Some(s) = &cache.socket {
-            cache_sockets.extend(given_and_resolved(s));
+            let name = cache_name(s, home);
+            cache_sockets.extend(given_and_resolved(s).into_iter().map(|p| (name.clone(), p)));
         }
     }
     engine_sockets.sort();
     engine_sockets.dedup();
     cache_sockets.sort();
     cache_sockets.dedup();
-    cache_sockets.retain(|s| !engine_sockets.contains(s));
+    cache_sockets.retain(|(_, s)| !engine_sockets.contains(s));
     let sockets = engine_sockets
         .into_iter()
         .map(|p| (Role::EngineSocket, p))
-        .chain(cache_sockets.into_iter().map(|p| (Role::CacheSocket, p)))
+        .chain(
+            cache_sockets
+                .into_iter()
+                .map(|(name, p)| (Role::CacheSocket(name), p)),
+        )
         .collect();
     Reach {
         writable,
@@ -1952,6 +2044,7 @@ pub fn release_request(
                 limits,
                 &[],
                 caches,
+                crate::instance::home().as_deref(),
                 &[],
                 engines,
                 None,
@@ -2283,6 +2376,9 @@ impl Tests for Checks {
                     &request.limits,
                     &plan.stamps,
                     caches,
+                    // The home the host's settings expand `~/` in, under
+                    // which the grant names each cache.
+                    crate::instance::home().as_deref(),
                     // The store the run's record names, and its
                     // release's, which runs under this profile; and
                     // moon's task archives.
@@ -3715,6 +3811,7 @@ mod tests {
                 &sandbox(Some(Network::Denied), false),
                 &[],
                 &[],
+                None,
                 &[],
                 Vec::new(),
                 None,
@@ -3913,16 +4010,26 @@ mod tests {
             }
         }
 
-        /// `n` caches, each with a socket.
+        /// The host's home, where its settings expand `~/`.
+        fn home(&self) -> PathBuf {
+            self.dir("home")
+        }
+
+        /// A cache at `rel` in the host's home, with `socket`.
+        fn cache(&self, rel: &str, socket: Option<&Path>) -> HostCache {
+            HostCache {
+                dir: self.dir(&format!("home/{rel}")),
+                socket: socket.map(Path::to_path_buf),
+                env: BTreeMap::new(),
+            }
+        }
+
+        /// `n` caches in the host's home, each with a socket.
         fn caches(&self, n: usize) -> Vec<HostCache> {
             (0..n)
                 .map(|i| {
-                    let dir = self.dir(&format!("caches/{i}"));
-                    HostCache {
-                        socket: Some(dir.join("server.sock")),
-                        dir,
-                        env: BTreeMap::new(),
-                    }
+                    let dir = self.dir(&format!("home/caches/{i}"));
+                    self.cache(&format!("caches/{i}"), Some(&dir.join("server.sock")))
                 })
                 .collect()
         }
@@ -3956,6 +4063,7 @@ mod tests {
                     &sandbox(Some(Network::Localhost), true),
                     &[],
                     &[],
+                    None,
                     &[],
                     vec![Endpoint::Unix(engine.clone())],
                     Some(user_tmp.clone()),
@@ -4034,6 +4142,7 @@ mod tests {
                 &sandbox(Some(Network::Localhost), true),
                 &[".last-used"],
                 &caches,
+                Some(&host.home()),
                 &[&store],
                 engines,
                 Some(std::fs::canonicalize(host.dir("user-tmp")).unwrap()),
@@ -4045,8 +4154,15 @@ mod tests {
                 assert!(written.contains(&*real.to_string_lossy()), "{written}");
                 assert!(!roles.contains(&*real.to_string_lossy()), "{roles}");
             }
+            for named in [
+                "(subpath \"<cache ~/caches/0>\")",
+                "(subpath \"<cache ~/caches/1>\")",
+                "(path-literal \"<cache-socket ~/caches/1/server.sock>\")",
+            ] {
+                assert!(roles.contains(named), "{named}: {roles}");
+            }
 
-            let back = |role: Role| -> Vec<String> {
+            let back = |role: &Role| -> Vec<String> {
                 match role {
                     Role::UserTmp => reach
                         .user_tmp
@@ -4058,35 +4174,33 @@ mod tests {
                         .writable
                         .iter()
                         .chain(&reach.sockets)
-                        .filter(|(r, _)| *r == role)
+                        .filter(|(r, _)| r == role)
                         .map(|(_, p)| p.to_string_lossy().into_owned())
                         .collect(),
                 }
             };
-            let all = [
-                Role::Place,
-                Role::Scratch,
-                Role::Cache,
-                Role::CacheSocket,
-                Role::EngineSocket,
-                Role::EngineTcp,
-                Role::UserTmp,
-            ];
+            // Every role the reach names a path by, each cache's by its name.
+            let mut all: Vec<Role> = reach
+                .writable
+                .iter()
+                .chain(&reach.sockets)
+                .map(|(r, _)| r.clone())
+                .chain([Role::EngineTcp, Role::UserTmp])
+                .collect();
+            all.sort();
+            all.dedup();
             let mut put_back = std::collections::BTreeSet::new();
             for line in roles.lines() {
-                let named: Vec<Role> = all
-                    .into_iter()
-                    .filter(|r| line.contains(r.token()))
-                    .collect();
+                let named: Vec<&Role> = all.iter().filter(|r| line.contains(&r.token())).collect();
                 match named.as_slice() {
                     [] => {
                         put_back.insert(line.to_string());
                     }
                     [role] => {
-                        let paths = back(*role);
+                        let paths = back(role);
                         assert!(!paths.is_empty(), "{role:?} names no path");
                         for p in paths {
-                            put_back.insert(line.replace(role.token(), &p));
+                            put_back.insert(line.replace(&role.token(), &p));
                         }
                     }
                     more => panic!("{line} names {more:?}"),
@@ -4103,14 +4217,17 @@ mod tests {
                 .iter()
                 .map(|b| format!("{b:02x}"))
                 .collect();
-            assert_eq!(profile.grant, format!("sb1:{hex}"));
-            assert_eq!(profile.grant.len(), "sb1:".len() + 32);
+            assert_eq!(profile.grant, format!("sb2:{hex}"));
+            assert_eq!(profile.grant.len(), "sb2:".len() + 32);
         })
     }
 
-    /// Two checkouts, two scratch directories, two and three caches, each
-    /// given and resolved, the runner's store under two homes outside the
-    /// checkout, and two temporary directories give one grant; a store in
+    /// Two checkouts, two scratch directories, the same caches in two
+    /// homes, listed in two orders, each given and resolved, with their
+    /// sockets and the Nix daemon's at one path outside both homes, the
+    /// runner's store under two homes outside the checkout, and two
+    /// temporary directories give one grant: two hosts whose cache folders
+    /// differ (`a-keys-results-are-weighed-only-under-one-grant`). A store in
     /// the checkout gives the grant of a run given none.
     #[test]
     fn one_profile_gives_one_grant_wherever_it_runs() {
@@ -4119,29 +4236,96 @@ mod tests {
                 Host::new(kit.state(), "grant-one"),
                 Host::new(kit.state(), "grant-two"),
             );
+            let daemon = kit.state().join("nix/var/nix/daemon-socket/socket");
             let limits = sandbox(Some(Network::Localhost), false);
-            let grant = |host: &Host, at: &str, caches: usize, store: Option<&Path>| {
+            let grant = |host: &Host, at: &str, caches: &[HostCache], store: Option<&Path>| {
                 sandbox_reach(
                     &host.place(at),
                     &limits,
                     &[".last-used"],
-                    &host.caches(caches),
+                    caches,
+                    Some(&host.home()),
                     store.as_slice(),
                     Vec::new(),
                     Some(std::fs::canonicalize(host.dir(&format!("{at}/user-tmp"))).unwrap()),
                 )
                 .profile()
             };
-            let a = grant(&one, "a", 2, Some(&one.dir("home-a/.moon/cache/shared")));
-            let b = grant(&two, "b", 3, Some(&two.dir("b-home/cache/shared")));
+            let caches = |host: &Host| {
+                let mut caches = host.caches(2);
+                caches.push(host.cache(".cache/nix", Some(&daemon)));
+                caches
+            };
+            let mut reversed = caches(&two);
+            reversed.reverse();
+            let a = grant(
+                &one,
+                "a",
+                &caches(&one),
+                Some(&one.dir("home-a/.moon/cache/shared")),
+            );
+            let b = grant(&two, "b", &reversed, Some(&two.dir("b-home/cache/shared")));
             assert_ne!(a.text, b.text);
             assert_eq!(a.grant, b.grant);
-            assert!(a.grant.starts_with("sb1:"), "{}", a.grant);
+            assert!(a.grant.starts_with("sb2:"), "{}", a.grant);
 
-            let none = grant(&one, "c", 0, None);
-            let inside = grant(&two, "d", 0, Some(&two.dir("d/checkout/.moon/cache")));
+            let none = grant(&one, "c", &[], None);
+            let inside = grant(&two, "d", &[], Some(&two.dir("d/checkout/.moon/cache")));
             assert_eq!(inside.grant, none.grant);
             assert_ne!(none.grant, a.grant);
+        })
+    }
+
+    /// A run given one more cache, the same cache at another path in the
+    /// home, or one more socket gives another grant: a run given the Nix
+    /// cache and the Nix daemon's socket, and one given neither, are under
+    /// two grants, so a fail of one is never weighed with a pass of the
+    /// other (`a-keys-results-are-weighed-only-under-one-grant`).
+    #[test]
+    fn a_run_given_one_more_cache_or_socket_gives_another_grant() {
+        crate::in_kit(|kit, _| {
+            let host = Host::new(kit.state(), "grant-cache");
+            let place = host.place("a");
+            let home = host.home();
+            let daemon = kit.state().join("nix/var/nix/daemon-socket/socket");
+            let grant = |caches: &[HostCache]| {
+                sandbox_reach(
+                    &place,
+                    &sandbox(Some(Network::Denied), false),
+                    &[],
+                    caches,
+                    Some(&home),
+                    &[],
+                    Vec::new(),
+                    None,
+                )
+                .profile()
+                .grant
+            };
+            let given = host.caches(2);
+            let with = |more: HostCache| [given.clone(), vec![more]].concat();
+            let mut no_socket = given.clone();
+            no_socket[1].socket = None;
+            let moved = vec![
+                given[0].clone(),
+                host.cache("caches/9", given[1].socket.as_deref()),
+            ];
+            let cases = [
+                ("the caches", grant(&given)),
+                (
+                    "one more cache",
+                    grant(&with(host.cache(".cache/nix", None))),
+                ),
+                (
+                    "one more cache and its socket",
+                    grant(&with(host.cache(".cache/nix", Some(&daemon)))),
+                ),
+                ("one socket fewer", grant(&no_socket)),
+                ("a cache at another path in the home", grant(&moved)),
+            ];
+            let grants: std::collections::BTreeSet<&String> =
+                cases.iter().map(|(_, g)| g).collect();
+            assert_eq!(grants.len(), cases.len(), "{cases:#?}");
         })
     }
 
@@ -4155,9 +4339,18 @@ mod tests {
             let caches = host.caches(1);
             let engines = vec![Endpoint::Unix(host.dir("engine").join("docker.sock"))];
             let grant = |limits: Limits, caches: &[HostCache]| {
-                sandbox_reach(&place, &limits, &[], caches, &[], engines.clone(), None)
-                    .profile()
-                    .grant
+                sandbox_reach(
+                    &place,
+                    &limits,
+                    &[],
+                    caches,
+                    None,
+                    &[],
+                    engines.clone(),
+                    None,
+                )
+                .profile()
+                .grant
             };
             let networks: std::collections::BTreeSet<String> =
                 [Network::Denied, Network::Localhost, Network::Allowed]
@@ -4198,6 +4391,7 @@ mod tests {
                         &sandbox(network, false),
                         &[],
                         &host.caches(1),
+                        None,
                         &[],
                         Vec::new(),
                         None,
@@ -4286,6 +4480,7 @@ mod tests {
                     &Limits::default(),
                     &[],
                     &[],
+                    None,
                     shared,
                     Vec::new(),
                     None,
@@ -4352,6 +4547,7 @@ mod tests {
                     &Limits::default(),
                     &[],
                     &[],
+                    None,
                     store.as_slice(),
                     Vec::new(),
                     None,
@@ -6103,6 +6299,7 @@ mod tests {
                     &sandbox(Some(Network::Denied), true),
                     &[],
                     &[],
+                    None,
                     &[],
                     engines,
                     None,
