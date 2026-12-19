@@ -2276,7 +2276,8 @@ hold = "5m"
     /// sluice's own policy reads: its one signer deneb's key, signing as
     /// `sessions`, never confined; bolt branches and `main` on the tasks
     /// tagged `check-static` and `check-fast` (the person, 2026-12-03 and
-    /// 2026-12-18) from runs that signer signed, both kept on `origin`; `main` deepest first, taking
+    /// 2026-12-18) on deneb's system, from runs that signer or the pool
+    /// signed, both kept on `origin`; `main` deepest first, taking
     /// its work as pull requests that wait on nothing beyond the gate,
     /// which the host that keeps it takes in. It keeps the old word
     /// `required` until every host that lands here reads `require`, so each
@@ -2348,9 +2349,16 @@ hold = "5m"
         let bolt = p.rules_for("bolt/x").unwrap().unwrap();
         assert_eq!(bolt.require, ["#check-static", "#check-fast"]);
         assert!(bolt.signed && !bolt.confined);
-        assert_eq!(bolt.trust, ["sessions"]);
+        // A bolt trusts deneb's runs and the pool's, as main does, and runs
+        // its checks on deneb's system alone, which the pool has no runner
+        // of.
+        assert_eq!(bolt.trust, ["sessions", "forge"]);
         assert!(bolt.trusts_signed("sessions", false, None));
-        assert!(bolt.systems.is_empty() && bolt.systems_for.is_empty());
+        assert!(bolt.trusts_signed("forge", false, None));
+        assert_eq!(bolt.systems, ["macos-arm64"]);
+        assert!(bolt.systems_for.is_empty());
+        assert_eq!(bolt.systems_of("#check-static"), ["macos-arm64"]);
+        assert_eq!(bolt.systems_of("#check-fast"), ["macos-arm64"]);
         assert_eq!(bolt.remote.as_deref(), Some("origin"));
         assert_eq!(bolt.pull_requests, None);
         // main adds the binary tier: each Linux archive and the site's on

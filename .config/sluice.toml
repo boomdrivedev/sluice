@@ -80,11 +80,19 @@ runners = { pool-macos-arm64 = "macos-15", linux-x64 = "ubuntu-24.04", linux-arm
 # stay on their tasks for agents and people to run by hand, and no
 # workflow runs them. A bolt's gate runs no binary tier, and main's gate
 # adds it: the release's archives.
+#
+# A bolt trusts the runs main trusts, deneb's and the pool's: the person,
+# 2026-12-19, "all the open-source and public repo tools have their checks
+# running in Sluice on the GitHub pool". Its checks run on deneb's system
+# alone, as main's do, since the pool's runners carry no lint tools and
+# its Mac is pool-macos-arm64, so no pool's run takes a bolt's check
+# (`a-pass-on-one-system-never-stands-for-another@d3e870c68add`).
 [branches."bolt/*"]
 required = ["#check-static", "#check-fast"]
-# A replay counts when a run deneb signed recorded a pass for its key
-# (`a-replay-counts-only-through-a-trusted-pass-for-its-key`).
-trust = ["sessions"]
+systems = ["macos-arm64"]
+# A replay counts when a run deneb or the pool signed recorded a pass for
+# its key (`a-replay-counts-only-through-a-trusted-pass-for-its-key@36c75975cce1`).
+trust = ["sessions", "forge"]
 # Bolts live on GitHub, as main does: crew pushes each new one there, and
 # sluice lands on it by a leased push, so agents on any host share it.
 remote = "origin"
