@@ -53,6 +53,7 @@ fn request(place: &Path, script: &str, limit: Option<u64>) -> Request {
         release: None,
         watch: None,
         check_variable: None,
+        cgroup: None,
     }
 }
 

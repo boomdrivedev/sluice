@@ -220,9 +220,15 @@ it may reach the network where the caches lack a package. Under the moon runner 
 also lets the run write moon's task archives, the checkout's
 `.moon/cache/outputs`, wherever a link there points.
 
-Some executors cannot hold every limit: the open executor holds no `memory`
-limit and cannot keep a run off the network, and the sandbox on macOS
-holds no `memory` limit. A pool's runner that GitHub makes for one run
+Some executors cannot hold every limit: the open executor cannot keep a
+run off the network, and the sandbox on macOS holds no `memory` limit.
+The open executor holds `memory` only on Linux, in a `sluice daemon` that
+the NixOS module's unit runs: each run gets a cgroup of its own there,
+whose `memory.max` is the stated memory, with no swap beyond it. A run
+that the kernel's memory killer ends there, at that limit or because the
+host ran out of memory, ends alone: the daemon and the other runs go on,
+and each check it did not pass has no outcome, naming the kill, and runs
+again. Elsewhere the open executor holds no `memory` limit. A pool's runner that GitHub makes for one run
 holds `sandbox` and `network` itself, so its run goes ahead under the
 open executor
 ([pools](/guides/pools/#what-a-workflow-run-does)). A host whose

@@ -3,8 +3,10 @@
 //! the supervisor (`crate::runs`), held to the policy's limits, and says
 //! what it enforced (`a-run-is-recorded-with-what-its-executor-enforced`):
 //!
-//! - `"open"`: the process group alone; holds nothing else, confines
-//!   nothing;
+//! - `"open"`: the process group alone, confining nothing; on Linux, in a
+//!   host process whose unit delegates it a cgroup, each run in a cgroup
+//!   of its own, which holds the memory the policy states
+//!   ([`crate::cgroups`]); elsewhere it holds nothing else;
 //! - `"sandbox"`: on macOS, Seatbelt (`sandbox-exec`) with writes allowed
 //!   only to the place, its scratch directory, the host's cache
 //!   directories, the store where moon keeps what it shares for the run, as
@@ -519,13 +521,23 @@ enum Kind {
     Sandbox,
 }
 
+/// The executor the policy names, as [`choose_with`] reads it in this
+/// process: one that gives each run a cgroup of its own where it is a host
+/// process that readied its unit's ([`crate::cgroups::base`]).
+fn choose(limits: &Limits, machine: Machine) -> Result<Kind> {
+    choose_with(limits, machine, crate::cgroups::base().is_some())
+}
+
 /// The executor the policy names (`open` when it names none), or a refusal
 /// naming the limit it cannot hold, before anything runs. On the run's own
 /// machine, which holds a policy's `sandbox` and its network limit by being
 /// made for the one run, `sandbox` is the open executor, which then refuses
 /// a memory limit alone
 /// (`a-pools-runner-holds-the-sandbox-as-the-runs-own-machine@09f8c603e3f9`).
-fn choose(limits: &Limits, machine: Machine) -> Result<Kind> {
+/// Where `cgroups`, the process gives each run a cgroup of its own, and the
+/// open executor holds a stated memory as the cgroup's `memory.max`
+/// (`a-run-is-recorded-with-what-its-executor-enforced@7fb45d1de721`).
+fn choose_with(limits: &Limits, machine: Machine, cgroups: bool) -> Result<Kind> {
     let kind = match limits.executor.as_deref() {
         None | Some("open") => Kind::Open,
         Some("sandbox") if machine == Machine::RunsOwn => Kind::Open,
@@ -548,11 +560,12 @@ fn choose(limits: &Limits, machine: Machine) -> Result<Kind> {
                 }
                 _ => "",
             };
-            if let Some(m) = limits.memory {
-                bail!(
+            match limits.memory {
+                Some(m) if !cgroups => bail!(
                     "[executor] memory = {m} bytes: the open executor cannot hold a memory \
                      limit{held}"
-                );
+                ),
+                _ => {}
             }
             // The run's own machine holds the network limit itself, so only
             // a machine that outlives its run refuses it.
@@ -2071,6 +2084,8 @@ pub fn release_request(
         release: Some(argv),
         watch: None,
         check_variable: None,
+        // Its own cgroup holds the memory its run's did.
+        cgroup: crate::cgroups::Held::here(limits.memory),
     }))
 }
 
@@ -2362,7 +2377,8 @@ impl Tests for Checks {
                 kind: "open".into(),
                 confined: false,
                 processors,
-                memory: None,
+                // Held by the run's cgroup, which [`choose`] has here.
+                memory: request.limits.memory,
                 network: None,
                 docker,
                 // Every open run's.
@@ -2450,6 +2466,7 @@ impl Tests for Checks {
                     release,
                     watch,
                     check_variable,
+                    cgroup: crate::cgroups::Held::here(request.limits.memory),
                 },
             )
             .map_err(|e| StartFailed::at(StartFailed::EXECUTOR, e))?;
@@ -2607,7 +2624,7 @@ impl Tests for Checks {
                 .cloned()
                 .collect()
         };
-        Ok(Progress::Finished(RunReport {
+        let report = RunReport {
             detail,
             kept_out: meta.kept_out,
             tasks,
@@ -2619,6 +2636,10 @@ impl Tests for Checks {
             timed_out: ended.timed_out,
             refusals_unread: None,
             refused: None,
+        };
+        Ok(Progress::Finished(match &ended.memory_kill {
+            Some(kill) if !ended.timed_out => killed_for_memory(report, kill),
+            _ => report,
         }))
     }
 
@@ -3212,6 +3233,43 @@ fn command_timed(meta: &Meta, ended: &Ended) -> Vec<TaskProgress> {
         .collect()
 }
 
+/// A run the kernel's memory killer ended, before its time limit did,
+/// judged nothing it did not pass: each check that failed, was failed by a
+/// task it depends on or was left without a result has no outcome, the
+/// kill its reason, and is held by a follow-up run, as after a switch of
+/// the host's system; a pass stands, and a check the runner keeps out of
+/// its CI mode stays missing
+/// (`a-check-the-run-did-not-judge-has-no-outcome`,
+/// `a-run-whose-executor-stopped-has-no-outcome@3f5937285e61`).
+fn killed_for_memory(mut report: RunReport, kill: &crate::cgroups::MemoryKill) -> RunReport {
+    let reason = kill.words();
+    let (unpassed, passed): (Vec<TaskResult>, Vec<TaskResult>) = std::mem::take(&mut report.tasks)
+        .into_iter()
+        .partition(|t| t.outcome == Outcome::Fail);
+    report.tasks = passed;
+    // A task a check was failed by has no outcome either, and is recorded
+    // nowhere.
+    report.dependencies.clear();
+    let (kept, left): (Vec<String>, Vec<String>) = std::mem::take(&mut report.missing)
+        .into_iter()
+        .partition(|m| report.kept_out.contains(m));
+    report.missing = kept;
+    let failed_by = std::mem::take(&mut report.failed_by);
+    report.not_run.extend(
+        unpassed
+            .into_iter()
+            .map(|t| t.task)
+            .chain(failed_by.into_iter().map(|f| f.task))
+            .chain(left)
+            .map(|task| NotRun {
+                task,
+                reason: reason.clone(),
+                key: None,
+            }),
+    );
+    report
+}
+
 /// The `command` runner's one check: its key is the command and the
 /// candidate, its outcome the exit, and its figures the whole run's; a run
 /// ended by its time limit observed nothing, and an exit `[tests] not_run`
@@ -3318,6 +3376,7 @@ mod tests {
             started: "2026-12-02T10:00:00.000Z".into(),
             ended: "2026-12-02T10:00:00.300Z".into(),
             measured: crate::runs::Measured::default(),
+            memory_kill: None,
         }
     }
 
@@ -3401,6 +3460,102 @@ mod tests {
         let (results, not_run) =
             command_result(&meta(&["sleep 300"], &[]), &ended(None, true, None));
         assert!(results.is_empty() && not_run.is_empty());
+    }
+
+    /// A run the kernel's memory killer ended judged nothing it did not
+    /// pass: its fail, the check a task it depends on failed and the check
+    /// it left without a result have no outcome, naming the kill, and so
+    /// has the task they were failed by; its pass stands, and a check kept
+    /// out of the CI mode stays missing.
+    #[test]
+    fn a_run_the_memory_killer_ended_judged_nothing_it_did_not_pass() {
+        let result = |task: &str, outcome| TaskResult {
+            task: task.into(),
+            hash: "h".into(),
+            outcome,
+            source: Source::Ran {
+                host: "host-a".into(),
+            },
+            took_ms: None,
+            attempts: None,
+            tests: None,
+            figures: Default::default(),
+        };
+        let report = RunReport {
+            tasks: vec![
+                result("a:test", Outcome::Pass),
+                result("b:test", Outcome::Fail),
+            ],
+            executor: Enforced {
+                kind: "open".into(),
+                confined: false,
+                processors: None,
+                memory: Some(64 << 20),
+                network: None,
+                docker: false,
+                grant: Some("open:1".into()),
+            },
+            missing: vec!["c:test".into(), "d:e2e".into()],
+            not_run: vec![],
+            dependencies: vec![result("lib:build", Outcome::Fail)],
+            failed_by: vec![sluice_seams::FailedBy {
+                task: "e:test".into(),
+                by: vec!["lib:build".into()],
+            }],
+            timed_out: false,
+            detail: None,
+            kept_out: vec!["d:e2e".into()],
+            refusals_unread: None,
+            refused: None,
+        };
+        let kill = crate::cgroups::MemoryKill {
+            limit: Some(64 << 20),
+        };
+        let read = killed_for_memory(report, &kill);
+        assert_eq!(read.tasks, vec![result("a:test", Outcome::Pass)]);
+        assert!(read.dependencies.is_empty() && read.failed_by.is_empty());
+        assert_eq!(read.missing, ["d:e2e"]);
+        let not_run: Vec<(&str, &str)> = read
+            .not_run
+            .iter()
+            .map(|n| (n.task.as_str(), n.reason.as_str()))
+            .collect();
+        let why = "the kernel's memory killer ended the run at its [executor] memory of \
+                   67108864 bytes";
+        assert_eq!(not_run, [("b:test", why), ("e:test", why), ("c:test", why)]);
+        assert!(read.not_run.iter().all(|n| n.key.is_none()));
+
+        // A command the host's running out of memory killed has no
+        // outcome either, saying so.
+        let m = meta(&["make test"], &[]);
+        let e = Ended {
+            signal: Some(9),
+            memory_kill: Some(crate::cgroups::MemoryKill { limit: None }),
+            ..ended(None, false, None)
+        };
+        assert!(!e.passed());
+        let (results, not_run) = command_result(&m, &e);
+        let report = RunReport {
+            tasks: results,
+            not_run,
+            missing: vec![],
+            dependencies: vec![],
+            failed_by: vec![],
+            kept_out: vec![],
+            ..read
+        };
+        let read = killed_for_memory(report, e.memory_kill.as_ref().unwrap());
+        assert!(read.tasks.is_empty(), "{read:?}");
+        assert_eq!(
+            (
+                read.not_run[0].task.as_str(),
+                read.not_run[0].reason.as_str()
+            ),
+            (
+                "make test",
+                "the host ran out of memory, and the kernel's memory killer ended the run"
+            )
+        );
     }
 
     /// An exit the policy's `not_run` names says the check could not
@@ -3568,6 +3723,54 @@ mod tests {
         assert_eq!(choose(&open, Machine::Shared).unwrap(), Kind::Open);
     }
 
+    /// In a host process that gives each run a cgroup of its own, the open
+    /// executor holds a stated memory, on a shared machine and on the run's
+    /// own, whichever of `open` and the machine's `sandbox` the policy
+    /// names; the sandbox, which never runs in one, still refuses it, and
+    /// a network the open executor cannot hold is refused as before.
+    #[test]
+    fn the_open_executor_holds_memory_in_a_cgroup_of_the_runs_own() {
+        let memory = |executor: Option<&str>| Limits {
+            executor: executor.map(str::to_string),
+            memory: Some(64 << 20),
+            ..Limits::default()
+        };
+        for executor in [None, Some("open")] {
+            for machine in [Machine::Shared, Machine::RunsOwn] {
+                assert_eq!(
+                    choose_with(&memory(executor), machine, true).unwrap(),
+                    Kind::Open,
+                    "{executor:?} {machine:?}"
+                );
+            }
+        }
+        assert_eq!(
+            choose_with(&memory(Some("sandbox")), Machine::RunsOwn, true).unwrap(),
+            Kind::Open
+        );
+        let e = format!(
+            "{:#}",
+            choose_with(&memory(Some("sandbox")), Machine::Shared, true).unwrap_err()
+        );
+        assert!(
+            e.contains(if cfg!(target_os = "macos") {
+                "memory"
+            } else {
+                "not built"
+            }),
+            "{e}"
+        );
+        let held_off = Limits {
+            network: Some(Network::Denied),
+            ..memory(None)
+        };
+        let e = format!(
+            "{:#}",
+            choose_with(&held_off, Machine::Shared, true).unwrap_err()
+        );
+        assert!(e.contains("network"), "{e}");
+    }
+
     /// A run whose folder is gone, its place released or the folder
     /// removed, has no outcome: its progress reads as lost, so the round
     /// runs its checks again, and never fails for it.
@@ -3628,6 +3831,7 @@ mod tests {
             release: None,
             watch: None,
             check_variable: None,
+            cgroup: None,
         };
         std::fs::write(
             dir.join("request.json"),
@@ -3764,6 +3968,7 @@ mod tests {
                     release: None,
                     watch: None,
                     check_variable: None,
+                    cgroup: None,
                 };
                 std::fs::write(
                     dir.join("request.json"),

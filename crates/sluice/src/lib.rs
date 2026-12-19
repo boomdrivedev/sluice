@@ -12,6 +12,7 @@ pub mod branch;
 #[path = "../build/revision.rs"]
 mod build_revision;
 pub mod caller;
+pub mod cgroups;
 pub mod costs;
 pub mod equip;
 pub mod exec;

@@ -64,6 +64,22 @@ Before: the unit's stop ended the daemon alone. Now: it ends each process of the
 - **WHEN** the NixOS system enables the module and sets `services.sluice.daemon.enable = true`
 - **THEN** `systemd.user.services.sluice` runs `<program> daemon` with `Restart` `always`, `KillMode` `control-group`, `ConditionUser` alice and no start limit, it is wanted by `default.target`, and `users.users.alice.linger` is true
 
+### Requirement: On NixOS a memory kill in the daemon's unit stops nothing
+
+The unit SHALL stop nothing when the kernel's memory killer ends a process in it, and SHALL delegate its cgroup, with the memory controller, to the daemon, which runs in its `host` subgroup and gives each run a cgroup beside it.
+
+Before: one run's memory kill stopped the unit and every run. Now: it ends that run alone.
+
+#### Scenario: The unit's settings
+
+- **WHEN** the NixOS system enables the module and sets `services.sluice.daemon.enable = true`
+- **THEN** the unit has `OOMPolicy` `continue`, `Delegate` `memory` and `DelegateSubgroup` `host` ("The daemon on NixOS" in `nix/tests/nixos.nix`)
+
+#### Scenario: A run's memory kill
+
+- **WHEN** the daemon runs in the unit, and the kernel's memory killer ends a process of one of its runs
+- **THEN** the unit stays active, and the daemon and its other runs go on (`a_memory_kill_in_a_runs_cgroup_ends_that_run_alone` in `crates/sluice/tests/end_to_end/resident.rs`)
+
 ### Requirement: On NixOS the user's activation restarts a changed daemon
 
 The activation of the user who runs sluice SHALL start the service where it does not run. Where the running host process runs another program than the profile's, the activation SHALL ask it to hand over and SHALL NOT restart the unit. It SHALL say a line only where it acted. Another user's activation SHALL do nothing.
