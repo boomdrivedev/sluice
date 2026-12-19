@@ -83,24 +83,24 @@ svg .accf{fill:var(--accent)}
 <span class="chip yours">the person's</span> said in this elaboration or just before it;
 <span class="chip mine">proposed</span> this page's design, for the person to take or change.</p>
 
-<h2 id="decide">What waits on you</h2>
+<h2 id="decide">What the elaboration decided</h2>
 
-<p>Four choices. Each has a recommendation and the reason; the sections below show what each option takes.</p>
+<p>The person decided each of these on 2026-12-19, picking from the researcher's options; the sections below show what each option takes.</p>
 
 <div class="cards">
-  <div class="card rec"><h4>1. How a repository trusts machines that come and go</h4>
-  <p>Recommended: <b>the account's ledger vouches for each machine of the pool</b>. Each repository names the pool once; a machine that joins needs no change to any repository, and a machine that leaves is revoked in one place.</p>
-  <p><a href="#trust">Options and what each takes</a></p></div>
-  <div class="card rec"><h4>2. Who grows and shrinks the pool</h4>
-  <p>Recommended: <b>the pool's own machines</b>. The warm machine sees the waiting checks and asks the provider for more; a machine past the floor that has been idle ends itself. No controller outside the customer's account.</p>
-  <p><a href="#growth">Options and what each takes</a></p></div>
-  <div class="card rec"><h4>3. What becomes of the CodeBuild pool</h4>
-  <p>Recommended: <b>retire it</b>, with <code>sluice init codebuild</code> and its stack. Keep GitHub's machines for overflow past the cap, for a system the pool lacks, and for a drive with no account.</p>
-  <p><a href="#retire">What goes and what stays</a></p></div>
-  <div class="card rec"><h4>4. Its name</h4>
-  <p>Recommended: <b>host pool</b>. sluice's accepted word <code>pool</code> already means a job service that starts a machine for each run, and the lead hands it runs. A host pool's machines are hosts, which take runs themselves.</p>
-  <p><a href="#name">Options</a></p></div>
+  <div class="card rec"><h4>1. The account's ledger vouches for each machine <span class="chip yours">the person's</span></h4>
+  <p>Each repository names the pool once. A machine that joins needs no change to any repository, and a machine that leaves is revoked in one place.</p>
+  <p><a href="#trust">The options</a></p></div>
+  <div class="card rec"><h4>2. The pool's own machines grow and shrink it <span class="chip yours">the person's</span></h4>
+  <p>The warm machine sees the waiting checks and asks the provider for more; a machine past the floor that has been idle ends itself. No controller outside the customer's account.</p>
+  <p><a href="#growth">The options</a></p></div>
+  <div class="card rec"><h4>3. CodeBuild stays, as one stack for the account <span class="chip yours">the person's</span></h4>
+  <p>One stack serves every repository of the account: the lead names the repository at each start. No repository holds a stack, and no GitHub App key is kept in AWS.</p>
+  <p><a href="#codebuild">What the stack becomes</a></p></div>
 </div>
+
+<h3>Still open: the name</h3>
+<p>The person asked why both cannot be pools with different providers. They can. A host pool and a CodeBuild pool are both machines that a drive adds for its checks, and they differ in two things that follow from the provider: how a run reaches a machine, and who signs its result. sluice already ties a pool's signer to its provider (<span class="chip decided">a-pools-type-decides-its-signers-type@054d0c87a031</span>). So <code>pool</code> names both, and the provider is its type <span class="chip mine">recommended</span>. <a href="#name">What each name takes</a></p>
 
 <p>Already settled, and kept: the floor is one warm machine of each system the pool runs, the pool grows with its queue up to a cap, and shrinks back to one <span class="chip yours">the person's, 2026-12-19</span>. A machine that only builds and tests is an ordinary host that holds no agents and signs with its own key <span class="chip decided">a-machine-that-only-builds-is-a-host-with-no-agents@ca1e26ce2f79</span>.</p>
 
@@ -166,7 +166,7 @@ svg .accf{fill:var(--accent)}
   <rect x="10" y="350" width="920" height="108" rx="10" class="f3"/>
   <text x="26" y="376" font-weight="600">What stays outside the pool</text>
   <text x="26" y="400">People's hosts: agents build and test there, and take merge checks while they have room.</text>
-  <text x="26" y="422">GitHub's machines: a check past the cap that has waited, a system the pool lacks (macOS), and every check of a drive with no account.</text>
+  <text x="26" y="422">The account's CodeBuild stack and GitHub's machines: pools that start a job for each run, for what waits past the cap, a system the host pool lacks, a drive with no account.</text>
   <text x="26" y="444" class="m">Order: the lead's own room, then a live host with room, a host pool's machine among them, then GitHub's machines once the check has waited.</text>
 </svg>
 <figcaption>The pool is hosts. sluice hands them nothing: each machine claims runs as a person's host does, and its passes count through the ledger.</figcaption>
@@ -294,18 +294,19 @@ trust = ["host", "pool"]</pre>
 <tr><td><b>Host pool, one warm m8g.2xlarge</b> (8 cores, 32 GiB, Arm), 128 GB disk</td><td>about $272: $262 machine, $10 disk</td><td>$0.36 an hour, by the second; about $0.14 on spot</td><td>warm</td></tr>
 <tr><td>Host pool, one warm c8g.2xlarge (16 GiB)</td><td>about $243</td><td>$0.32 an hour</td><td>warm</td></tr>
 <tr><td>Host pool at zero</td><td>$0, and nothing leads while people's hosts are off</td><td>as above</td><td>cold: minutes</td></tr>
-<tr><td>One CodeBuild fleet for every repository (m7g.2xlarge)</td><td>about $423</td><td>an hour at the least for each machine it adds</td><td>warm</td></tr>
+<tr><td>The account's CodeBuild stack, a reserved fleet of one (m7g.2xlarge)</td><td>about $423</td><td>an hour at the least for each machine it adds</td><td>warm</td></tr>
+<tr><td>The account's CodeBuild stack, on demand, no fleet</td><td>$0</td><td>by the minute of each build</td><td>cold: every build</td></tr>
 <tr><td>One CodeBuild stack for each repository, five repositories</td><td>about $2,100 for one system; the stack makes a fleet for each Linux system, so twice that by default</td><td>as above</td><td>warm</td></tr>
 <tr><td>A Mac in the pool (EC2 mac2-m2.metal)</td><td>about $641</td><td>a whole day at the least for each Mac host</td><td>warm</td></tr>
 </table></div>
 <p>EC2 prices for us-east-1, on demand, from instances.vantage.sh, read 2026-12-19. CodeBuild's from swancloud's reading of AWS's price list on 2026-12-18 ($0.00979 an instance-minute). The machine size is the client's own reading of its heaviest repository: 8 cores, 32 GiB, Arm. A Mac in the pool costs more than the team's own Mac as an ordinary host, so the recommendation is that a Mac stays a person's host, and GitHub's macOS machines take what waits.</p>
 
-<h2 id="trust">Choice 1: how a repository trusts machines that come and go</h2>
+<h2 id="trust">Choice 1, decided: how a repository trusts machines that come and go</h2>
 
 <p>Today a host's pass counts only when the branch's policy lists that host's key for its signer <span class="chip decided">a-run-is-taken-only-by-its-system-and-a-listed-key@0ca4ea25ad0c</span>. The policy lists keys one line each, and sluice ignores a certificate in them <span class="chip built">sluice <code>signing/ssh.rs:96</code>, <code>records.rs:553</code></span>. So a machine that joins with a new key claims nothing until every repository lands its line. That is the per-repository setup in another form.</p>
 
 <div class="wrap"><table>
-<tr><th></th><th>A. The ledger vouches for each machine <span class="chip mine">recommended</span></th><th>B. One key for the whole pool</th><th>C. A certificate authority for the pool</th></tr>
+<tr><th></th><th>A. The ledger vouches for each machine <span class="chip yours">the person's</span></th><th>B. One key for the whole pool</th><th>C. A certificate authority for the pool</th></tr>
 <tr><td>The policy</td><td><pre>[signers.pool]
 domain = "sha256:4c1f…"
 pool   = "linux-arm"</pre></td><td><pre>[signers.pool]
@@ -318,14 +319,14 @@ ssh = "pool cert-authority ssh-ed25519 AAAA…"</pre></td></tr>
 <tr><td>What is built</td><td>host keys in the ledger <span class="chip built">built</span>; timber already trusts "every machine of a domain" for reports <span class="chip decided">a-policy-signer-names-every-machine-of-its-domain-for-reports@899f6acd1d7e</span>; sluice reads no ledger yet</td><td>works today with no code</td><td>sluice parses the line and ignores it</td></tr>
 <tr><td>Fits the family</td><td>yes: who signed is read from the key, through the trust domain's ledger <span class="chip decided">who-signed-is-read-from-the-key@b2256fbe7d64</span></td><td>no: one key held by many machines names no machine</td><td>a second trust system beside the ledger</td></tr>
 </table></div>
-<p><b>Recommendation: A.</b> It is the family's own trust model, it adds no secret, and a machine joins and leaves with no landing anywhere. Its cost is sluice reading the account's ledger, which timber already does.</p>
+<p><b>The person chose A</b>, 2026-12-19. It is the family's own trust model, it adds no secret, and a machine joins and leaves with no landing anywhere. Its cost is sluice reading the account's ledger, which timber already does.</p>
 
 <div class="note"><b>Found on the way, and needed before any pool's pass can count:</b> no executor keeps a check from the key that signs its result <span class="chip bad">a gap</span>. On a Mac host the sandbox denies writes and allows reads, so a check can read <code>~/.config/sluice/signing</code>; on Linux there is no sandbox at all (sluice <code>checks.rs:515-570</code>, <code>:728</code>). The pools never had the problem: their run job holds no key and a second job signs. A host pool signs on the machine that ran the check, so the check must never reach the key. I propose it as an invariant for every host, with the cheap fixes first: on a pool machine the checks run as a user that cannot read the key, and on a Mac the sandbox denies reads of the key's folder.</div>
 
-<h2 id="growth">Choice 2: who grows and shrinks the pool</h2>
+<h2 id="growth">Choice 2, decided: who grows and shrinks the pool</h2>
 
 <div class="wrap"><table>
-<tr><th></th><th>A. The pool's own machines <span class="chip mine">recommended</span></th><th>B. The provider's autoscaler</th><th>C. Boomdrive Cloud</th></tr>
+<tr><th></th><th>A. The pool's own machines <span class="chip yours">the person's</span></th><th>B. The provider's autoscaler</th><th>C. Boomdrive Cloud</th></tr>
 <tr><td>How it grows</td><td>A machine sees checks of its system that waited past the pool's usual start with no machine free, and sets the group's count to the machines it needs, up to the cap. Every machine reads the same records, so they agree; the count only goes up this way.</td><td>Each machine reports how many checks wait; the group's target tracking adds machines.</td><td>The broker sees the waiting checks and sets the group's count, through a role into the customer's account.</td></tr>
 <tr><td>How it shrinks</td><td>A machine past the floor that held no run for its idle time ends itself. The provider refuses to go below the floor.</td><td>The autoscaler ends machines; each machine must protect itself while it holds a run.</td><td>The broker ends idle machines.</td></tr>
 <tr><td>A run cut off</td><td>never: only an idle machine ends</td><td>possible, if a protect call is late</td><td>possible</td></tr>
@@ -348,23 +349,42 @@ report = ["aws", "cloudwatch",
 protect   = [ … ]
 unprotect = [ … ]</pre> and a target-tracking policy on the group</td><td>a role per customer account in the cloud, and the cloud's code per provider</td></tr>
 </table></div>
-<p><b>Recommendation: A.</b> No run is ever cut off, nothing outside the customer's account touches it, and another provider is two commands, so a client's own platform runs the same design. sluice calls the provider's own command and wraps nothing. It is why the floor is one: the warm machine is the one that asks.</p>
+<p><b>The person chose A</b>, 2026-12-19. No run is ever cut off, nothing outside the customer's account touches it, and another provider is two commands, so a client's own platform runs the same design. sluice calls the provider's own command and wraps nothing. It is why the floor is one: the warm machine is the one that asks.</p>
 
-<h2 id="retire">Choice 3: what becomes of the CodeBuild pool</h2>
+<h2 id="codebuild">Choice 3, decided: CodeBuild, one stack for the account</h2>
 <p>sluice's CodeBuild pool is <span class="chip built">built</span>: <code>sluice init codebuild</code> writes a CloudFormation stack for one repository, with a fleet of each Linux system, a run project and a sign project that name the repository, a KMS key, a secret for the GitHub App's key, an S3 bucket and a start role (<code>crates/sluice/src/profiles/codebuild/templates/stack.yml</code>). No one has applied it.</p>
+<p>The person kept it, as one stack for the account <span class="chip yours">the person's, 2026-12-19</span>. Not taken: retiring it, so that a host pool would be the one way a drive adds machines. What the stack becomes <span class="chip mine">proposed</span>:</p>
 <div class="wrap"><table>
-<tr><th></th><th>Retire it <span class="chip mine">recommended</span></th><th>Keep it, one stack for the account</th></tr>
-<tr><td>What it means</td><td>The host pool is the one way a drive adds machines. The CodeBuild profile, <code>sluice init codebuild</code>, its stack, its KMS signer type and its spec go, with the claims that name them.</td><td>The stack takes the repository at each start, so one fleet serves every repository. Its two-job split keeps the key from the check by construction.</td></tr>
-<tr><td>Cost</td><td>The client's checks wait for the host pool, on the sessions box meanwhile, as today.</td><td>Two ways to add machines to keep, test and document; a reserved fleet costs about $423 a month warm against $272.</td></tr>
+<tr><th>Part</th><th>Built today</th><th>One stack for the account</th></tr>
+<tr><td>The repository</td><td>named in the run and sign projects (<code>SLUICE_REPOSITORY</code>, <code>stack.yml:474, 557</code>)</td><td>named by the lead at each start, beside the claim and a short read token for that repository alone</td></tr>
+<tr><td>The start role</td><td>may start a run with its claim and no other change</td><td>may start a run with its claim, its repository and its token, and no other change</td></tr>
+<tr><td>Who records the result</td><td>the sign build, with the GitHub App's key from Secrets Manager</td><td>the leading host, from the signed result the sign build leaves, as on GitHub (<span class="chip decided">the-leading-host-records-a-pools-signed-result@cc2a435fba3b</span>); the stack keeps no secret</td></tr>
+<tr><td>The hand-over</td><td>an S3 bucket</td><td>the drive's registry (<span class="chip decided">a-pools-run-hands-over-through-the-drives-registry@41fe417b4b43</span>)</td></tr>
+<tr><td>The machines' tools</td><td>Nix by its install script, sluice by version</td><td>a setup from sluice's list or the team's own image, by digest (<span class="chip decided">a-pool-names-the-setup-of-its-machines@07e1ef77d719</span>)</td></tr>
+<tr><td>The key that signs</td><td>a KMS key for each repository</td><td>one KMS key for the account; each repository lists its public half once</td></tr>
+<tr><td>Warm or not</td><td>a reserved fleet of each system, at least one machine</td><td>a reserved fleet keeps one warm (about $423 a month); with no fleet, builds run on demand from zero and start cold</td></tr>
+<tr><td>Where it comes from</td><td><code>sluice init codebuild</code> in each repository</td><td>Boomdrive's release, applied once by the customer's own deploy, as the host pool's group is</td></tr>
 </table></div>
-<p>GitHub's machines stay a pool, in sluice's sense: for a check past the cap that has waited, for a system no host and no host pool has, and for every check of a drive with no account, since a host pool joins through an account.</p>
+<p>GitHub's machines stay a pool too: for a check past the caps that has waited, for a system no host and no other pool has, and for every check of a drive with no account, since a host pool joins through an account.</p>
 
-<h2 id="name">Choice 4: its name</h2>
+<h2 id="name">Open: its name</h2>
+<p>With <code>pool</code> for both, a repository's policy names each pool by its provider:</p>
+<pre>[pools.linux-arm]            # the account's host pool: its machines claim runs
+hosts = { domain = "sha256:4c1f…" }
+
+[pools.codebuild]            # the account's CodeBuild stack: the lead starts a build for each run
+codebuild = { region = "us-east-1", stack = "sluice" }
+
+[pools.actions]              # GitHub's machines, as today
+actions = { workflow = "sluice.yml" }
+
+[branches.main]
+trust = ["host", "linux-arm", "codebuild"]</pre>
+<p>The pool is also its signer: a host pool's passes count through the ledger, a CodeBuild pool's through its KMS key, GitHub's through its workflow's identity. And the list that says where a check may run, which already names pools (<span class="chip decided">a-policy-lists-where-a-check-may-run@45e88444965b</span>), can keep a heavy check on the host pool alone, off people's laptops.</p>
 <div class="wrap"><table>
 <tr><th>Option</th><th>Reads</th><th>Cost</th></tr>
-<tr><td><b>host pool</b> <span class="chip mine">recommended</span></td><td>"a host pool keeps one warm machine"; "the lead gives a run to a pool only when no host has room"</td><td>none: <code>pool</code> keeps its accepted meaning, and the compound says the machines are hosts</td></tr>
-<tr><td>pool, for this; "job service" for GitHub's</td><td>"the pool keeps one warm machine"; "the lead gives a run to a job service…"</td><td>a rename of <code>[pools.*]</code> in sluice and in each repository's policy</td></tr>
-<tr><td>build hosts</td><td>"the drive's build hosts keep one warm"</td><td>none, but no word for the group as one thing</td></tr>
+<tr><td><b>pool for both, the provider its type</b> <span class="chip mine">recommended</span></td><td>"the host pool keeps one warm machine"; "the lead starts a job only on a pool that starts one for each run"</td><td>a new version of the term <code>pool@0306d6bbff7c</code>, whose "the word pool for a host's standing executors" breaks it no more; the claims about dispatch say "a pool that starts a job for each run"</td></tr>
+<tr><td>host pool, kept apart from <code>pool</code></td><td>"a host pool keeps one warm machine"; "the lead gives a run to a pool only when no host has room"</td><td>none, but two words for machines a drive adds, and no place to send a check to the host pool alone</td></tr>
 </table></div>
 
 <h2 id="state">What stands and what must be built</h2>
@@ -385,6 +405,7 @@ unprotect = [ … ]</pre> and a target-tracking policy on the group</td><td>a ro
 <tr><td>Grow and leave</td><td>sluice</td><td><span class="chip mine">proposed</span>, choice 2; no count of waiting checks leaves sluice today</td></tr>
 <tr><td>A machine that leaves leaves no record behind</td><td>sluice, boomdrive-cloud</td><td><span class="chip mine">proposed</span>; sluice never prunes a host's signs of life (<code>remote_refs.rs:1023</code>)</td></tr>
 <tr><td>The group's definition in Boomdrive's release</td><td>boomdrive</td><td><span class="chip mine">proposed</span></td></tr>
+<tr><td>The CodeBuild stack for the account: the repository at each start, no secret, the registry's hand-over, setup by digest, one key</td><td>sluice</td><td>stack for one repository <span class="chip built">built</span>; the rest <span class="chip mine">proposed</span>, choice 3</td></tr>
 </table></div>
 
 <h3>What can run first</h3>
