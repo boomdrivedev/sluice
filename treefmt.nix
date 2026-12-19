@@ -34,6 +34,8 @@ _: {
     # The page the social image is rendered from, kept as drawn; Biome's
     # HTML support is experimental.
     "docs/brand/social-preview.html"
+    # Each elaboration's pages, kept as drawn, for the same reason.
+    "design/research/**/*.html"
     # Vale's own configuration and word lists, which no formatter reads.
     ".vale.ini"
     "styles/config/vocabularies/**"
