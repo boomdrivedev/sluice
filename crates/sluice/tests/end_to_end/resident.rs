@@ -2363,3 +2363,159 @@ fn a_claimed_worktree_takes_only_its_submitters_submission() {
         );
     });
 }
+
+/// A transient user unit of the user's systemd manager that runs `sluice
+/// daemon` as the NixOS module's unit does, stopped when dropped.
+#[cfg(target_os = "linux")]
+struct Unit {
+    name: String,
+    programs: sluice::programs::Programs,
+}
+
+#[cfg(target_os = "linux")]
+impl Unit {
+    /// `sluice daemon` in `d`'s repository with the environment a command
+    /// of `d`'s gives the host process it starts, run by the user's
+    /// manager in a unit of the module's settings: its memory kills stop
+    /// nothing, and its cgroup, with the memory controller, is delegated
+    /// to it, the daemon in its `host` subgroup (`nix/modules/nixos.nix`).
+    fn start(d: &OnDisk, name: &str) -> Unit {
+        let env =
+            sluice::host_process::environment::kept(support::env_of(&d.command(d.repo.dir())));
+        let mut c = Command::new("systemd-run");
+        c.args(["--user", "--collect", "--quiet"])
+            .arg(format!("--unit={name}"))
+            .arg(format!("--working-directory={}", d.repo.dir().display()));
+        for property in [
+            "KillMode=control-group",
+            "OOMPolicy=continue",
+            "Delegate=memory",
+            "DelegateSubgroup=host",
+        ] {
+            c.args(["-p", property]);
+        }
+        for (k, v) in &env {
+            let mut set = std::ffi::OsString::from("--setenv=");
+            set.push(k);
+            set.push("=");
+            set.push(v);
+            c.arg(set);
+        }
+        c.args([env!("CARGO_BIN_EXE_sluice"), "daemon"]);
+        let programs = d.repo.programs().clone();
+        let out = programs.output("systemd-run", c).expect("systemd-run runs");
+        assert!(
+            out.status.success(),
+            "this test needs the user's systemd manager, with cgroup v2 and the memory \
+             controller delegated to it: {}",
+            text(&out)
+        );
+        let unit = Unit {
+            name: format!("{name}.service"),
+            programs,
+        };
+        let client = d.client(d.repo.dir());
+        support::Watched::new(d.kit()).until_holds(&client.paths().version(), "\"daemon\":true");
+        unit
+    }
+
+    /// Whether the user's manager says the unit is active.
+    fn active(&self) -> bool {
+        let mut c = Command::new("systemctl");
+        c.args(["--user", "is-active", "--quiet", &self.name]);
+        self.programs
+            .output("systemctl", c)
+            .is_ok_and(|o| o.status.success())
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for Unit {
+    fn drop(&mut self) {
+        let mut c = Command::new("systemctl");
+        c.args(["--user", "stop", &self.name]);
+        let _ = self.programs.output("systemctl", c);
+    }
+}
+
+/// host-requirements' "A memory kill ends that run alone", on Linux with
+/// the user's systemd manager running `sluice daemon` in a unit of the
+/// NixOS module's settings: the daemon is in its unit's `host` subgroup;
+/// of two runs at once under `main`'s stated memory of 64M, the one that
+/// allocates past it ends with its check unjudged, naming the kill at that
+/// limit, and the one that sleeps passes; the daemon still answers, with
+/// the same pid, and the unit is still active
+/// (`a-run-is-recorded-with-what-its-executor-enforced@7fb45d1de721`). The
+/// check-tools tier runs it on a Linux host alone, which macOS has no
+/// cgroups for.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_memory_kill_in_a_runs_cgroup_ends_that_run_alone() {
+    support::in_kit(|kit| {
+        let d = OnDisk::new(
+            &kit,
+            "memory-kill",
+            "[tests]\nrunner = \"command\"\ncommand = \"true\"\n\n\
+             [executor]\nmemory = \"64M\"\n\n[branches.main]\ntimeout = \"2m\"\n",
+        );
+        let name = format!("sluice-memory-kill-{}", std::process::id());
+        let unit = Unit::start(&d, &name);
+        let pid = answering(&d).expect("the daemon answers");
+        let cgroup = std::fs::read_to_string(format!("/proc/{pid}/cgroup")).unwrap();
+        assert!(
+            cgroup
+                .trim_end()
+                .ends_with(&format!("/{name}.service/host")),
+            "the daemon is not in its unit's host subgroup: {cgroup}"
+        );
+
+        let exec = |session: &str, command: &str| {
+            let dir = d.session(session);
+            let mut c = d.command(&dir);
+            c.args(["exec", "main", "--json", "--", "sh", "-c", command]);
+            let programs = d.repo.programs().clone();
+            std::thread::spawn(move || programs.output("sluice", c).unwrap())
+        };
+        // The shell holds what the command substitution reads, 512M of it,
+        // in its memory.
+        let allocates = exec(
+            "allocates",
+            "v=$(head -c 536870912 /dev/zero | tr '\\0' x); echo ${#v}",
+        );
+        let sleeps = exec("sleeps", "sleep 5");
+        let (allocated, slept) = (allocates.join().unwrap(), sleeps.join().unwrap());
+
+        assert!(!allocated.status.success(), "{}", text(&allocated));
+        let doc: serde_json::Value = serde_json::from_slice(&allocated.stdout)
+            .unwrap_or_else(|_| panic!("{}", text(&allocated)));
+        assert_eq!(
+            doc["not_run"][0]["reason"],
+            "the kernel's memory killer ended the run at its [executor] memory of 67108864 bytes",
+            "{doc}"
+        );
+        assert_eq!(doc["timed_out"], false, "{doc}");
+        assert!(slept.status.success(), "{}", text(&slept));
+        // Each run's record names the memory its executor held it to.
+        let runs = d.repo.dir().join(".git/sluice/.runs");
+        let mut held = Vec::new();
+        for place in std::fs::read_dir(&runs).unwrap() {
+            for run in std::fs::read_dir(place.unwrap().path()).unwrap() {
+                let request = run.unwrap().path().join("request.json");
+                if let Ok(bytes) = std::fs::read(&request) {
+                    let r: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+                    held.push(r["meta"]["executor"]["memory"].clone());
+                }
+            }
+        }
+        assert_eq!(
+            held,
+            [serde_json::json!(67108864), serde_json::json!(67108864)],
+            "{}",
+            runs.display()
+        );
+
+        assert_eq!(answering(&d), Some(pid), "the daemon still answers");
+        assert!(unit.active(), "the unit stopped");
+        stopped(&d);
+    });
+}

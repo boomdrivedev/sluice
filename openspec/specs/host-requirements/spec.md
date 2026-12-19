@@ -245,12 +245,64 @@ SHALL stay open for a host that can (84, 87).
   limit, on a macOS host
 - **THEN** the host claims `main`'s runs as before
 
+#### Scenario: A memory limit in a run's own cgroup
+
+- **WHEN** `main`'s policy says `memory = "4G"` and names the open
+  executor or none, and a Linux host's `sluice daemon` runs in the NixOS
+  module's unit
+- **THEN** that host claims `main`'s runs, each in a cgroup of its own
+  whose `memory.max` is 4G, with no swap beyond it, and each run's record
+  names that memory as held
+  (`the_open_executor_holds_memory_in_a_cgroup_of_the_runs_own` in
+  `crates/sluice/src/profiles/checks.rs`)
+
+#### Scenario: A memory limit outside such a unit
+
+- **WHEN** the same policy, and a Linux host process that no such unit
+  runs
+- **THEN** that host claims none of `main`'s runs, the open executor
+  being unable to hold a memory limit there
+
 #### Scenario: The round is not ended
 
 - **WHEN** a host's executor cannot hold `main`'s limits and `release`'s
   can, both served by the host's `sluice run`
 - **THEN** the host goes on claiming and landing `release`'s runs, and
   its round of `main` ends without an error
+
+### Requirement: A memory kill ends that run alone
+
+On Linux, in a host process whose unit delegates it a cgroup, each run
+and release command SHALL run in a cgroup of its own, ended whole by a
+memory kill, holding the memory the policy states as its `memory.max`
+and none where it states none. Each check that a run the memory killer
+ended did not pass SHALL have no outcome, naming the kill; a pass SHALL
+stand (`the-hosts-bound-is-one-count-that-sluice-host-keeps@4502b07d8c28`).
+
+#### Scenario: Past its stated memory
+
+- **WHEN** two runs of `main`, whose policy says `memory = "64M"`, run
+  at once, and one allocates 512M while the other sleeps
+- **THEN** the first's check has no outcome, naming the kill at 67108864
+  bytes, the second passes, and the daemon answers with the same pid
+  (`a_memory_kill_in_a_runs_cgroup_ends_that_run_alone` in
+  `crates/sluice/tests/end_to_end/resident.rs`)
+
+#### Scenario: The host out of memory
+
+- **WHEN** a run of a policy that states no memory is killed because the
+  host ran out of memory
+- **THEN** its checks that did not pass have no outcome, saying the host
+  ran out of memory, and a check it passed keeps its pass
+  (`a_run_the_memory_killer_ended_judged_nothing_it_did_not_pass` in
+  `crates/sluice/src/profiles/checks.rs`)
+
+#### Scenario: No such unit
+
+- **WHEN** the host process runs on macOS, on a pool's runner, or in no
+  unit that delegates it a cgroup
+- **THEN** no run gets a cgroup of its own, and the open executor refuses
+  a stated memory as before
 
 ### Requirement: A run started under a claim taken without the look reads the host first
 

@@ -70,6 +70,14 @@
 //! second, and writes what each check measured, its CPU time and its peak
 //! memory, into `result.json` beside how it ended ([`figures`]).
 //!
+//! A request may name a cgroup: on Linux, under a unit that delegates one
+//! to the host process, the supervisor makes the run a cgroup of its own,
+//! holding the memory the policy states, which the command joins before
+//! its exec. Once the command's group has ended, `result.json` says how
+//! the kernel's memory killer ended any of it, and the cgroup is removed
+//! with whatever is left in it ([`crate::cgroups`]); a release command is
+//! given one of its own the same way.
+//!
 //! This module names no tool: the runners and executors in `profiles`
 //! say what to run, and the place seam's profiles end a place's run
 //! through [`Runs::end`] before they remove the place.
@@ -123,6 +131,11 @@ pub struct Request {
     /// counts toward it with no environment read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub check_variable: Option<String>,
+    /// The cgroup of its own that the command runs in, and its release
+    /// command in another, on Linux under a unit that delegates one to the
+    /// host process ([`crate::cgroups`]); none elsewhere.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cgroup: Option<crate::cgroups::Held>,
 }
 
 /// How long a watch has to write its first line before the run's command
@@ -154,11 +167,18 @@ pub struct Ended {
     /// What its processes measured.
     #[serde(flatten)]
     pub measured: Measured,
+    /// How the kernel's memory killer ended processes of the run, read from
+    /// its cgroup once its group ended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_kill: Option<crate::cgroups::MemoryKill>,
 }
 
 impl Ended {
     pub fn passed(&self) -> bool {
-        self.exit == Some(0) && !self.timed_out && self.error.is_none()
+        self.exit == Some(0)
+            && !self.timed_out
+            && self.error.is_none()
+            && self.memory_kill.is_none()
     }
 }
 
@@ -274,6 +294,7 @@ fn unstarted(dir: &Path, words: &str) -> Result<()> {
         started: at.clone(),
         ended: at,
         measured: Measured::default(),
+        memory_kill: None,
     };
     write_atomic(&dir.join("result.json"), &serde_json::to_vec(&ended)?)
 }
@@ -1101,6 +1122,20 @@ impl Runs {
             .current_dir(cwd)
             .env_clear()
             .envs(&request.env);
+        // A cgroup of its own, holding the run's memory, where this process
+        // gives cgroups; a stated memory it cannot hold runs nothing
+        // (`a-release-command-runs-under-its-checks-executor-and-may-run-again@609ca25759ff`).
+        let memory = request.cgroup.as_ref().and_then(|h| h.memory);
+        let cgroup = crate::cgroups::for_release(memory)?;
+        match &cgroup {
+            Some(c) => c.join(&mut command)?,
+            None if memory.is_some() => bail!(
+                "the release command of {} was not run: its run's [executor] memory is held only \
+                 by a host process that gives each run a cgroup",
+                request.cwd.display()
+            ),
+            None => {}
+        }
         // Through the child call that the runs are given, in a group of its
         // own, to its limit and its grace: what is left of its group once
         // it ends is killed at once, as weir's child call does.
@@ -1122,6 +1157,13 @@ impl Runs {
                 limit.as_secs()
             ),
         };
+        if let Some(kill) = cgroup.as_ref().and_then(|c| c.killed().ok().flatten()) {
+            bail!(
+                "the release command of {} ended {status}: {}",
+                request.cwd.display(),
+                kill.words()
+            );
+        }
         if !status.success() {
             let tail = log_end(&log);
             bail!(
@@ -1409,7 +1451,32 @@ fn run_held(dir: &Path, started: String, system: &mut dyn Supervising) -> Result
             started,
             ended: system.noted(),
             measured: Measured::default(),
+            memory_kill: None,
         });
+    };
+    // The run's own cgroup, where the request names one: a memory kill in
+    // it ends this run alone. A run that cannot have it does not run, so
+    // no stated memory goes unheld.
+    let cgroup = match &request.cgroup {
+        Some(held) => {
+            let name = format!("run-{}", std::process::id());
+            match crate::cgroups::Cgroup::make(held, &name) {
+                Ok(c) => Some(c),
+                Err(e) => {
+                    return finish(Ended {
+                        exit: None,
+                        signal: None,
+                        timed_out: false,
+                        error: Some(format!("making the run's cgroup: {e:#}")),
+                        started,
+                        ended: system.noted(),
+                        measured: Measured::default(),
+                        memory_kill: None,
+                    })
+                }
+            }
+        }
+        None => None,
     };
     // The watch is ready, or said, before the command starts.
     let mut watch = match request.watch.as_deref() {
@@ -1427,6 +1494,9 @@ fn run_held(dir: &Path, started: String, system: &mut dyn Supervising) -> Result
         .stdin(Stdio::null())
         .stdout(out.try_clone()?)
         .stderr(out);
+    if let Some(c) = &cgroup {
+        c.join(&mut command)?;
+    }
     let mut child = match system.start(Call::new("checks", command).with_grace(grace)) {
         Ok(c) => c,
         Err(e) => {
@@ -1441,6 +1511,7 @@ fn run_held(dir: &Path, started: String, system: &mut dyn Supervising) -> Result
                 started,
                 ended: system.noted(),
                 measured: Measured::default(),
+                memory_kill: None,
             });
         }
     };
@@ -1488,6 +1559,10 @@ fn run_held(dir: &Path, started: String, system: &mut dyn Supervising) -> Result
         Some(s) => Some(s),
         None => Some(child.end()?),
     };
+    // What the kernel's memory killer ended of the run, read once its
+    // group has ended; the cgroup, and whatever is left in it, goes as the
+    // supervisor returns. One whose events cannot be read says no kill.
+    let memory_kill = cgroup.as_ref().and_then(|c| c.killed().ok().flatten());
     // A run that ended with its owner has no outcome: its supervisor
     // writes no result (`sluices-runs-end-with-its-host-process@e814b716f3b1`).
     // So too where its owner was killed and the next host's sweep ended
@@ -1516,6 +1591,7 @@ fn run_held(dir: &Path, started: String, system: &mut dyn Supervising) -> Result
         started,
         ended: system.noted(),
         measured: measures.measured(),
+        memory_kill,
     })
 }
 
@@ -2287,6 +2363,7 @@ pub(crate) mod fake {
                     started: String::new(),
                     ended: String::new(),
                     measured: Measured::default(),
+                    memory_kill: None,
                 };
                 write_atomic(
                     &dir.join("result.json"),
@@ -2410,6 +2487,7 @@ mod tests {
             release: None,
             watch: None,
             check_variable: None,
+            cgroup: None,
         }
     }
 
@@ -2487,6 +2565,7 @@ mod tests {
             release: None,
             watch: None,
             check_variable: None,
+            cgroup: None,
         };
         write_atomic(
             &dir.join("request.json"),
@@ -2567,6 +2646,7 @@ mod tests {
             release: Some(vec!["/usr/bin/touch".into(), marker.display().to_string()]),
             watch: None,
             check_variable: None,
+            cgroup: None,
         };
         write_atomic(
             &dir.join("request.json"),
@@ -2713,6 +2793,55 @@ mod tests {
                 .map(|e| e.unwrap().file_name())
                 .collect();
             assert!(left.is_empty(), "the supervisor's record is left: {left:?}");
+        })
+    }
+
+    /// A run given a cgroup is held in one of its own, `run-<supervisor's
+    /// pid>`, holding the stated memory; once its group has ended, its end
+    /// says how the kernel's memory killer ended it, as the cgroup's
+    /// `memory.events` counts it, and is no pass. A run given none says no
+    /// kill.
+    #[test]
+    fn a_runs_end_says_its_memory_kill() {
+        crate::in_kit(|kit, programs| {
+            let root = scratch(kit.state(), "memory-kill");
+            let runs = Runs::new(&root, "sluice".into(), programs.clone());
+            let place = root.join("place");
+            let base = root.join("unit");
+            std::fs::create_dir_all(&base).unwrap();
+            let held = Request {
+                cgroup: Some(crate::cgroups::Held {
+                    base: base.clone(),
+                    memory: Some(64 << 20),
+                }),
+                ..request(&place, "allocate", None)
+            };
+            let dir = laid(&runs, "p1", &held);
+            let cgroup = base.join(format!("run-{}", std::process::id()));
+            let events = cgroup.join("memory.events");
+            let mut supervisor = Supervisor::new([Script::exits(SECOND, 137).doing(
+                SECOND / 2,
+                append(&events, "oom 1\noom_kill 2\noom_group_kill 1\n"),
+            )]);
+            hold(&dir, &mut supervisor).unwrap();
+            assert_eq!(
+                std::fs::read_to_string(cgroup.join("memory.max")).unwrap(),
+                "67108864"
+            );
+            let e = ended(&dir);
+            assert_eq!(
+                e.memory_kill,
+                Some(crate::cgroups::MemoryKill {
+                    limit: Some(64 << 20)
+                })
+            );
+            assert!(!e.passed());
+
+            let dir = laid(&runs, "p2", &request(&place, "true", None));
+            hold(&dir, &mut Supervisor::new([Script::exits(SECOND, 0)])).unwrap();
+            let e = ended(&dir);
+            assert_eq!(e.memory_kill, None);
+            assert!(e.passed());
         })
     }
 

@@ -4354,6 +4354,7 @@ mod tests {
                     release: None,
                     watch: None,
                     check_variable: None,
+                    cgroup: None,
                 };
                 std::fs::write(
                     dir.join("request.json"),
