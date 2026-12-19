@@ -652,6 +652,27 @@ pub fn env_of(c: &Command) -> Vec<(OsString, OsString)> {
 }
 
 #[cfg(feature = "tools")]
+/// sluice's binary copied into `bin`: another sluice, at its own path.
+pub fn copied(bin: &Path) -> PathBuf {
+    let copy = bin.join("sluice");
+    std::fs::copy(env!("CARGO_BIN_EXE_sluice"), &copy).unwrap();
+    std::fs::canonicalize(&copy).unwrap()
+}
+
+#[cfg(feature = "tools")]
+/// A copy of sluice in the kit's folder `name`, with `version` written
+/// beside it in `sluice.version`, as the package that installs it would,
+/// where one is given.
+pub fn packaged(kit: &Kit, name: &str, version: Option<&str>) -> PathBuf {
+    let bin = folder(kit, name);
+    let copy = copied(&bin);
+    if let Some(version) = version {
+        std::fs::write(bin.join(sluice::version::FILE), version).unwrap();
+    }
+    copy
+}
+
+#[cfg(feature = "tools")]
 impl OnDisk {
     /// The way to this setup's host process, as a command run in `dir` with
     /// this setup's environment reaches it.

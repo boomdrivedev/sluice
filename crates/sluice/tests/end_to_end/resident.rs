@@ -37,7 +37,7 @@ use sluice::host_process::protocol::{
 use weir_resident::children::Call;
 use weir_resident::kit::Kit;
 
-use crate::support::{self, OnDisk};
+use crate::support::{self, copied, packaged, OnDisk};
 
 const POLICY: &str =
     "[tests]\nrunner = \"command\"\ncommand = \"true\"\n\n[branches.main]\ntimeout = \"1m\"\n";
@@ -810,13 +810,6 @@ fn the_host_process_starts() {
     });
 }
 
-/// sluice's binary copied into `bin`: another sluice, at its own path.
-fn copied(bin: &Path) -> PathBuf {
-    let copy = bin.join("sluice");
-    std::fs::copy(env!("CARGO_BIN_EXE_sluice"), &copy).unwrap();
-    std::fs::canonicalize(&copy).unwrap()
-}
-
 /// `sluice hand-over` run by the sluice at `copy` in `d`'s repository.
 fn hand_over_from(d: &OnDisk, copy: &Path) -> std::process::Output {
     let mut c = Command::new(copy);
@@ -985,18 +978,6 @@ fn a_hand_over_passes_a_running_exec_on() {
         assert!(said.contains("before\n"), "{all}");
         assert!(said.contains("after\n"), "{all}");
     });
-}
-
-/// A copy of sluice in the kit's folder `name`, with `version` written
-/// beside it in `sluice.version`, as the package that installs it would,
-/// where one is given.
-fn packaged(kit: &Kit, name: &str, version: Option<&str>) -> PathBuf {
-    let bin = support::folder(kit, name);
-    let copy = copied(&bin);
-    if let Some(version) = version {
-        std::fs::write(bin.join(sluice::version::FILE), version).unwrap();
-    }
-    copy
 }
 
 /// The sluice at `copy` run with `args` in `d`'s repository, with `d`'s
