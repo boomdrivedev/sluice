@@ -69,12 +69,27 @@ tasks:
   # tools beyond `sh` (git, moon, wt, a container engine) that its
   # `--features tools` tests need: the check-tools tier
   # (`logic-is-tested-as-units-and-few-tests-run-the-binary@aaa03cb1719c`).
-  # The set's tests that need `sh` alone run in the fast tier too.
+  # The set's tests that need `sh` alone run in the fast tier too, and so
+  # do the AWS seam's, in `aws`.
   tools:
     script: "sh tests/leaks.sh cargo nextest run -p sluice --features tools --test end_to_end -E 'not test(sandbox) and not test(speed)'"
     inputs: ['/tests/leaks.sh', '/tests/git-fence.gitconfig', '/crates/sluice/**/*', '/crates/sluice-seams/**/*', '/crates/sluice-core/**/*', '/crates/sluice-setup/**/*', '/crates/sluice-store/**/*', '/schema/**/*', '/crates/sluice-fakes/**/*', '/crates/sluice-forge/**/*', '/crates/sluice-forge-fake/**/*', '/crates/sluice-conformance/src/**/*', '/crates/sluice-conformance/Cargo.toml', '/Cargo.toml', '/Cargo.lock', '/.config/nextest.toml', '/devenv.nix', '/devenv.lock']
     tags: [check-tools]
     env: {CARGO_TARGET_DIR: 'target/tools'}
+    options: {runFromWorkspaceRoot: true}
+  # The AWS seam's tests of the end-to-end set, `aws::`: the client sluice
+  # builds for the AWS SDK, and `sluice pool check` through a packaged
+  # sluice's host process, each against the fake of AWS on localhost, with
+  # no key and no network, the check on a scratch repository's git. They
+  # take seconds, so they are in the fast tier, which every branch's gate
+  # requires, beside `tools`, which no gate runs: the person, 2026-12-18,
+  # "Agents shouldn't be running by hand. They need to be part of the
+  # merge sluice gate" (.config/sluice.toml).
+  aws:
+    script: "sh tests/leaks.sh cargo nextest run -p sluice --features tools --test end_to_end -E 'test(/^aws::/)'"
+    inputs: ['/tests/leaks.sh', '/tests/git-fence.gitconfig', '/crates/sluice/**/*', '/crates/sluice-seams/**/*', '/crates/sluice-core/**/*', '/crates/sluice-setup/**/*', '/crates/sluice-store/**/*', '/schema/**/*', '/crates/sluice-fakes/**/*', '/crates/sluice-forge/**/*', '/crates/sluice-forge-fake/**/*', '/crates/sluice-conformance/src/**/*', '/crates/sluice-conformance/Cargo.toml', '/Cargo.toml', '/Cargo.lock', '/.config/nextest.toml', '/devenv.nix', '/devenv.lock']
+    tags: [cargo-test, check-fast]
+    env: {CARGO_TARGET_DIR: 'target/aws'}
     options: {runFromWorkspaceRoot: true}
   # The tests of the sandbox executor start a sandbox themselves, which
   # macOS refuses inside another one, so no branch checked under the
