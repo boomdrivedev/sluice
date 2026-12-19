@@ -2260,4 +2260,245 @@ mod tests {
             assert_eq!(signed(&r, "main"), ["a:test"]);
         })
     }
+
+    /// `repo`'s branches and records, as a binding gives them to a round,
+    /// reaching `origin` through the world's way, signing as `signing`
+    /// where it names a signer and the file of its key.
+    fn bound(
+        world: &World,
+        repo: &ScratchRepo,
+        signing: Option<crate::instance::Signing>,
+    ) -> (Branches, Records) {
+        let policy = Arc::new(crate::retry::Policy::command().recording());
+        let branches = Branches::open_as(repo.path(), None, policy, world.programs())
+            .unwrap()
+            .through(world.remotes.clone());
+        let records = Records::new(&repo.git_dir(), branches.again(), signing);
+        (branches, records)
+    }
+
+    /// The CodeBuild pool's signed record of `claim`'s run of
+    /// `combination`: `a:test` passed on `linux-x64`, signed under
+    /// [`KMS_KEY`] by `key`, as the pool's sign build signs it.
+    fn pool_record(key: &p256::ecdsa::SigningKey, claim: &str, combination: &Rev) -> Vec<u8> {
+        use crate::signing::statement::{Claims, Run, RunResult, Statement};
+        use p256::ecdsa::signature::hazmat::PrehashSigner as _;
+        let statement = Statement::of(Run {
+            results: vec![RunResult {
+                check: "a:test".into(),
+                key: "a:test-key".into(),
+                outcome: Outcome::Pass,
+                replayed: false,
+                took_ms: Some(1_000),
+                attempts: Some(1),
+                tests: None,
+                figures: Default::default(),
+            }],
+            claims: Claims {
+                executor: "codebuild".into(),
+                confined: false,
+                system: "linux-x64".into(),
+            },
+            branch: "main".into(),
+            combination: combination.clone(),
+            claim: Some(claim.into()),
+            at: "2026-12-18T07:04:57Z".into(),
+            held: None,
+        });
+        let envelope = crate::signing::kms::envelope_of(&statement, KMS_KEY, |digest| {
+            let sig: p256::ecdsa::Signature = key.sign_prehash(digest).unwrap();
+            Ok(sig.to_der().as_bytes().to_vec())
+        })
+        .unwrap();
+        serde_json::to_vec(&envelope).unwrap()
+    }
+
+    /// satisfies: `a-landing-reads-its-verdict-again-from-the-signed-runs`,
+    /// `sluice-host-alone-fetches-and-only-when-an-act-asks@bc314639bc63`:
+    /// a round that reads a pool run's end reads the runs of the signer
+    /// that signs it as new as that end. `main`'s records are on origin,
+    /// its gate trusting the CodeBuild pool's signer, and its lead, host
+    /// `a`, puts a combination's run on the pool. In this order: the
+    /// pool's sign job adds its signed record of the run's pass, then
+    /// writes the run's end; the lead's next write of `main`'s state,
+    /// leased on the state it last fetched, is refused; and the lead's
+    /// next round reads the run's end. That round counts the signed pass
+    /// and lands the work, and records no unsigned pass. On deneb on
+    /// 2026-12-18 a pool's pass was on origin 13 seconds before the host
+    /// judged it unsigned: its refused write had fetched the state alone.
+    #[test]
+    fn a_round_judges_a_pool_runs_end_on_its_signers_runs_as_new_as_the_end() {
+        use std::time::Duration;
+
+        use sluice_core::line::Line;
+        use sluice_core::records::{Event, State as SubState};
+        use sluice_core::{Peer, Seams, SignedResult, Sluice, Step, SubmitHead, SubmitRequest};
+
+        crate::in_kit(|kit, _| {
+            let pool_key = p256::ecdsa::SigningKey::random(&mut rand_core::OsRng);
+            let lead_key = key();
+            let policy = format!(
+                "[tests]\nrunner = \"fake\"\n\n[checkout]\n\n\
+                 [branches.main]\nrequire = [\"#gate\"]\nparallel = 1\nbatch = false\n\
+                 flaky = \"fail\"\ntimeout = \"20m\"\ntrust = [\"lead\", \"codebuild\"]\n\
+                 remote = \"origin\"\nsystems = [\"linux-x64\"]\n\n\
+                 [signers.lead]\nssh = \"lead {}\"\nsystems = []\n\n\
+                 [signers.codebuild]\nkms = {{ key = \"{KMS_KEY}\", public = \"{}\" }}\n\
+                 systems = [\"linux-x64\"]\n\n\
+                 [pools.codebuild]\ncodebuild = {{ region = \"us-east-1\", sign = \"sluice-sign\" }}\n\
+                 signer = \"codebuild\"\nrunners = {{ linux-x64 = \"sluice-run-linux-x64\" }}\n\n\
+                 [systems]\nlinux-x64 = {{ os = \"linux\", arch = \"x86_64\" }}\n",
+                lead_key.public_key().to_openssh().unwrap(),
+                kms_public(&pool_key),
+            );
+            let world = World::new(
+                &kit,
+                "records-runs-as-new-as-the-end",
+                &[(".config/sluice.toml", &policy), ("a/lib", "a1\n")],
+            );
+            let (a, b) = (world.clone("a"), world.clone("b"));
+            let (a_branches, a_records) = bound(
+                &world,
+                &a,
+                Some(crate::instance::Signing {
+                    signer: "lead".into(),
+                    key: key_file(kit.state(), &lead_key),
+                }),
+            );
+            let (b_branches, b_records) = bound(&world, &b, None);
+            // Everything but the branch and its records, which are the
+            // real profiles', is the fakes': the pool's jobs above all.
+            let f = sluice_fakes::Fakes::new();
+            f.world.platform("linux", "x86_64");
+            let lead = || {
+                Sluice::new(
+                    Seams {
+                        branch: &a_branches,
+                        state: &a_records,
+                        ..f.seams()
+                    },
+                    &f.clock,
+                )
+                .as_peer(Peer {
+                    name: "a".into(),
+                    repository: "this-repository".into(),
+                    lease: Duration::from_secs(300),
+                    alive: Duration::from_secs(120),
+                    signer: Some("lead".into()),
+                    systems: None,
+                    expire_after: sluice_core::EXPIRE_AFTER,
+                })
+            };
+            let main = at(&a, "refs/heads/main");
+            let head = commit_over(&a, &main, &[("a/lib", "a2\n")]);
+            f.world.session("unit/a", "agent-a", &head);
+            // The head merges onto `main` as its own tree, as `git
+            // merge-tree` writes it.
+            let tree = gix::open(a.path())
+                .unwrap()
+                .find_commit(gix::ObjectId::from_hex(head.as_str().as_bytes()).unwrap())
+                .unwrap()
+                .tree_id()
+                .unwrap()
+                .to_string();
+            let git_dir = a.git_dir().display().to_string();
+            kit.scripted().script(
+                "git",
+                &[
+                    "--git-dir",
+                    &git_dir,
+                    "merge-tree",
+                    "--write-tree",
+                    "-z",
+                    "--name-only",
+                    "--no-messages",
+                    main.as_str(),
+                    head.as_str(),
+                ],
+                weir_resident::kit::Answer::code(0).stdout(format!("{tree}\0")),
+            );
+            let id = lead()
+                .submit(&SubmitRequest {
+                    head: SubmitHead::Worktree("unit/a".into()),
+                    branch: "main".into(),
+                    after: Vec::new(),
+                    priority: 0,
+                    subject: None,
+                    trace: None,
+                    drive: None,
+                })
+                .unwrap()
+                .unwrap()
+                .id;
+            for _ in 0..4 {
+                if !f.world.launches().is_empty() {
+                    break;
+                }
+                lead().step("main").unwrap();
+            }
+            let launched = f.world.launches();
+            assert_eq!(launched.len(), 1, "the run is the pool's: {launched:?}");
+            let (claim, combination) = (launched[0].claim.clone(), launched[0].combination.clone());
+
+            // The pool's sign job: it asks origin, adds its record of the
+            // run's pass among its signer's runs, then writes the run's end.
+            let job = Sluice::new(
+                Seams {
+                    branch: &b_branches,
+                    state: &b_records,
+                    ..f.seams()
+                },
+                &f.clock,
+            );
+            b_records.fetch_work("main").unwrap();
+            job.seams()
+                .state
+                .add_signed(
+                    "main",
+                    "codebuild",
+                    &format!("{combination}/linux-x64/record.json"),
+                    &pool_record(&pool_key, &claim, &combination),
+                )
+                .unwrap();
+            let passed = SignedResult {
+                check: "a:test".into(),
+                outcome: Outcome::Pass,
+                replayed: false,
+            };
+            assert!(job
+                .end_claimed("main", &claim, &[passed], &[], "nothing signed")
+                .unwrap());
+            f.world.move_job(
+                &claim,
+                sluice_seams::Job::Ended {
+                    recorded: true,
+                    why: None,
+                },
+            );
+
+            // Half a lease on, the lead keeps its lead with a write leased
+            // on the state it last fetched, which the remote refuses.
+            f.world.advance(chrono::Duration::seconds(200));
+            assert_eq!(lead().round("main").unwrap().step, Step::Contended);
+
+            // The next round reads the run's end, and the runs beside it.
+            let mut landed = false;
+            for _ in 0..4 {
+                lead().round("main").unwrap();
+                if lead().state(id).unwrap().map(|s| s.state) == Some(SubState::Landed) {
+                    landed = true;
+                    break;
+                }
+            }
+            let log = Line::read_log(&a_records.read("main").unwrap()).unwrap();
+            let unsigned: Vec<&Event> = log
+                .iter()
+                .map(|l| &l.event)
+                .filter(|e| matches!(e, Event::Unsigned { .. }))
+                .collect();
+            assert!(unsigned.is_empty(), "no unsigned pass: {unsigned:?}");
+            assert!(landed, "the signed pass lands #{id}");
+            assert_ne!(world.on_origin("refs/heads/main"), Some(main));
+        })
+    }
 }
