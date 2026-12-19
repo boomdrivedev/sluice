@@ -125,7 +125,11 @@ kinds = ["provenance", "promotion"]
 # counted provenance tells each archive's output, so each archive is
 # asked its own task's verdict alone, and tells the notes rendered, so
 # they are asked none
-# (`the-policy-names-the-artifacts-each-claim-is-asked-of`). It asks no
+# (`the-policy-names-the-artifacts-each-claim-is-asked-of`). A verdict of
+# the other component's task is asked of no artifact of a version: a
+# version of sluice is asked no verdict of site:archive, and a version of
+# the site none of the Linux archives' tasks, so a landing that leaves
+# one component unchanged moves the other's beta alone. It asks no
 # verdict of a macOS archive, which sluice does not publish: deneb, the
 # Mac that would build it, has no store to push its cache entry to.
 [acceptance]

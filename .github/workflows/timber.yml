@@ -34,21 +34,11 @@ jobs:
       id-token: write
       packages: write
     steps:
-      # Two lines here are not timber 0.21.1's, which writes
-      # timber-action@v1 and no registry. The stuck release's fix build
-      # (a-tools-workflows-run-its-release-or-a-stuck-releases-fix-build@dead0e25f435):
-      # timber-action's v1, v1.0.2, installs timber 0.18.0, which reads no
-      # run record the pool signs, so this step names timber-action's main
-      # at ac1f566 by its full hash, which installs timber's fix build
-      # timber-2cbefac, checked by digest, as sluice-action's timber.yml
-      # does. No key of the policy names the fix build yet. And
-      # timber-action's current major requires the input registry, which
-      # goes when the registry at sign-in lands
-      # (timber-binds-the-registry-of-the-checkouts-drive). Once a release
-      # of timber-action runs this workflow, `timber init actions --force`
-      # writes the file again.
-      - uses: boomdrivedev/timber-action@ac1f56638787cfcb935fb41984584ae95ca201f5
+      - uses: boomdrivedev/timber-action@v1
         with:
+          # The one line timber does not write: timber-action's current
+          # major requires the input registry, and timber learns no
+          # registry from the cloud at sign-in yet. It goes when that lands.
           registry: ${{ vars.TIMBER_REGISTRY }}
           drive: ${{ vars.TIMBER_DRIVE }}
           credentials: ${{ secrets.TIMBER_CREDENTIALS }}
