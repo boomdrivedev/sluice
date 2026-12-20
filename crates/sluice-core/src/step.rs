@@ -4792,10 +4792,11 @@ impl Sluice<'_> {
         }
     }
 
-    /// How many session runs may start now: the bound less `reserved`, the
-    /// part kept for submissions' runs, less the checks running on the
-    /// host. A session run belongs to the host, not to a branch an instance
-    /// serves, so every repository's runs count against it.
+    /// How many session runs may start now: the bound less the checks
+    /// running on the host, and less the part of `reserved`, the runs kept
+    /// for submissions' runs, that submissions' runs don't hold. A session
+    /// run belongs to the host, not to a branch an instance serves, so
+    /// every repository's runs count against it.
     pub fn session_capacity(&self, reserved: usize) -> Result<usize> {
         Ok(self.room(reserved)?.for_sessions())
     }

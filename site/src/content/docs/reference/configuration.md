@@ -1223,7 +1223,10 @@ processes, never the containers they ask a container engine for.
 
 `reserved` keeps that many even shares of cores for submissions: an
 agent's run in its worktree waits rather than take them, and a
-submission's run starts whenever the rest has room. With the default, 0,
+submission's run starts whenever the rest has room. The reserve is a
+floor: once submissions' runs hold it or more, it keeps nothing more,
+and the room that frees goes by turns between submissions' runs and
+agents'. With the default, 0,
 agents' runs may hold the whole allocation. A `reserved` at or above
 `max` leaves agents nothing, and sluice refuses to start with the
 setting named. `sluice overview --json` shows the allocation, what holds

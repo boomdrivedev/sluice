@@ -246,9 +246,7 @@ Where a combination's run and a run a session or a preview asks for wait
 for room at once, the combination's SHALL start first. Once a
 combination's run has started in room a waiting session's or preview's
 run could have taken, the next such room SHALL go to that waiting run,
-and the turn SHALL then be the combinations' again (150, S75). The room
-the host's config keeps for combinations, `[runs] reserved` even shares
-of cores, SHALL never be a session's or a preview's.
+and the turn SHALL then be the combinations' again (150, S75).
 
 #### Scenario: Turns on a bound of two (S75)
 
@@ -260,12 +258,53 @@ of cores, SHALL never be a session's or a preview's.
   run ends the third agent's check starts, though `main`'s next
   combination waits
 
+### Requirement: The reserve is a floor for combinations' runs
+
+The room the host's config keeps for combinations, `[runs] reserved`
+even shares of cores, SHALL be a floor for their runs, never the last
+free cores: while combinations' runs hold less than it, the part they
+don't hold SHALL never be a session's or a preview's, and once they hold
+it or more, the room that frees SHALL go by the turn (150).
+
 #### Scenario: The reserve
 
 - **WHEN** the allocation is eight cores with `max = 2` and `reserved =
   1`, no cost declared, one agent's check runs, and no combination waits
 - **THEN** a second agent's check waits, and the four free cores are
   left for a combination
+
+#### Scenario: A combination's run holds the reserve
+
+- **WHEN** the allocation is eight cores with `max = 2` and `reserved =
+  1`, no cost declared, a combination's run holds four cores, the
+  branch's next combination can't start while its window is full, and
+  seven agents' checks wait
+- **THEN** once no round has asked room for a combination for thirty
+  seconds, the first agent's check starts in the four free cores and the
+  other six wait
+  (`a_combination_that_cannot_start_keeps_no_room_from_the_sessions` in
+  `crates/sluice/src/host_process/room.rs`)
+
+#### Scenario: The shares beside the reserve take turns
+
+- **WHEN** the allocation is eight cores with `max = 2` and `reserved =
+  1`, no cost declared, two combinations' runs hold all eight, a third
+  combination waits, and seven agents' checks wait
+- **THEN** when the first run ends the waiting combination's run starts,
+  and when the second ends the first agent's check starts, though the
+  next combination waits
+  (`beside_the_reserve_combinations_and_agents_take_turns` in
+  `crates/sluice/src/host_process/room.rs`)
+
+#### Scenario: Combinations' runs hold less than the reserve
+
+- **WHEN** the allocation is eight cores with `max = 2` and `reserved =
+  1`, a combination's run of `#check-static` costing one core runs, and
+  agents' checks costing one core each ask for room
+- **THEN** four of them start, a fifth waits, and a combination's run
+  costing three cores starts in the three cores left
+  (`the_reserve_the_combinations_do_not_hold_is_never_a_sessions` in
+  `crates/sluice/src/host_process/room.rs`)
 
 ### Requirement: Sessions' and previews' runs start in the order they came to wait
 
@@ -437,9 +476,10 @@ preview's.
 - **WHEN** a host's allocation is eight cores with `max = 2` and
   `reserved = 1`, and an agent runs `sluice exec` of checks costing six
   cores, or twelve
-- **THEN** the run counts as four cores, starts once no other run on the
-  host holds a core, and is given four cores, and a combination's run
-  may start in the reserve beside it
+- **THEN** the run counts as four cores, starts once no other session's
+  or preview's run holds a core and combinations' runs hold no more than
+  the reserve, and is given four cores, and a combination's run may
+  start in the reserve beside it
 
 ### Requirement: No run passes the one room is owed to
 
