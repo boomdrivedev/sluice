@@ -63,6 +63,12 @@ github = { workflow = ".github/workflows/sluice.yml", ref = "refs/heads/main" }
 [pools.forge]
 github = { workflow = ".github/workflows/sluice.yml", action = "1d8f0b597d684172bf3a7cf15592889d1210b481" }
 signer = "forge"
+# The pool's machines take their tools from .prototools, installed by
+# proto, which sluice's action installs from its release by its digest.
+# The pool builds no Nix package, so its setup names neither nix nor
+# devenv: nix:build runs on the hosts alone ([place])
+# (`a-pool-names-the-setup-of-its-machines`).
+setup = "proto"
 runners = { pool-macos-arm64 = "macos-15", linux-x64 = "ubuntu-24.04", linux-arm64 = "ubuntu-24.04-arm" }
 
 # Every branch requires the tasks tagged check-static, each project's
@@ -78,17 +84,28 @@ runners = { pool-macos-arm64 = "macos-15", linux-x64 = "ubuntu-24.04", linux-arm
 # want Crew, Flume, and Sluice running but we do not want the slow tests
 # running anywhere." So the slow tiers' tags, check-tools and check-e2e,
 # stay on their tasks for agents and people to run by hand, and no
-# workflow runs them. A bolt's gate runs no binary tier, and main's gate
-# adds it: the release's archives.
+# workflow runs them.
+#
+# A bolt's gate requires each task of main's that builds an output of
+# timber's policy, the two Linux archives and the site's archive, each on
+# its own system on the pool as main's are, so a bolt's merge builds the
+# same files as a merge into main and its version can be installed or
+# deployed (`a-bolts-merge-builds-the-same-files-as-a-merge-into-main`).
+# It requires no nix:build, which builds no output.
 #
 # A bolt trusts the runs main trusts, deneb's and the pool's: the person,
 # 2026-12-19, "all the open-source and public repo tools have their checks
-# running in Sluice on the GitHub pool". Its checks run on deneb's system
-# alone, as main's do, since the pool's runners carry no lint tools and
-# its Mac is pool-macos-arm64, so no pool's run takes a bolt's check
+# running in Sluice on the GitHub pool". Its static and fast checks run on
+# deneb's system, as main's do, and on the hosts alone ([place])
 # (`a-pass-on-one-system-never-stands-for-another@d3e870c68add`).
 [branches."bolt/*"]
-required = ["#check-static", "#check-fast"]
+required = [
+  "#check-static",
+  "#check-fast",
+  "cli:dist-x86_64-linux",
+  "cli:dist-aarch64-linux",
+  "site:archive",
+]
 systems = ["macos-arm64"]
 # A replay counts when a run deneb or the pool signed recorded a pass for
 # its key (`a-replay-counts-only-through-a-trusted-pass-for-its-key@36c75975cce1`).
@@ -96,6 +113,13 @@ trust = ["sessions", "forge"]
 # Bolts live on GitHub, as main does: crew pushes each new one there, and
 # sluice lands on it by a leased push, so agents on any host share it.
 remote = "origin"
+
+# Each Linux archive and the site's archive on the system main builds it
+# on.
+[branches."bolt/*".systems_for]
+"cli:dist-x86_64-linux" = ["linux-x64"]
+"cli:dist-aarch64-linux" = ["linux-arm64"]
+"site:archive" = ["linux-x64"]
 
 # main counts the runs deneb signs, sandboxed until runs are confined, and
 # the pool's. A replay counts only when such a run recorded a pass for its
@@ -135,13 +159,27 @@ reviews = 0
 "cli:dist-aarch64-linux" = ["linux-arm64"]
 "site:archive" = ["linux-x64"]
 
-# The flake's package, nix:build, builds on main's system, macos-arm64,
-# which the pool has no runner for (its Mac is pool-macos-arm64), so it
-# builds on main's hosts alone, deneb, whose host gives every run the nix
-# daemon's socket and Nix's cache: the pool's setup, proto, installs no
-# Nix, and sluice's action installs no other setup
-# (`nix-is-installed-on-a-github-hosted-runner-only-to-build-nix-packages@0d6f717edaec`).
-# The policy names no [place] for it: the sluice that runs deneb's host,
-# 0.133.0, refuses a policy with a [place] table, and that host lands
-# this policy and then the release that reads one
-# (`a-policy-lists-where-a-check-may-run@45e88444965b`).
+# Where each check may run (`a-policy-lists-where-a-check-may-run`): the
+# person, 2026-12-20, through design: "Cheap on the host; Linux and heavy
+# tests on GitHub's pool".
+#
+# The static and fast tiers, cheap, run on the hosts. Each Linux archive
+# and the site's archive, the binary and archive tiers, run on the pool;
+# the pattern names every dist task, the binary tier. The flake's checks,
+# nix:build among them, run on the hosts, where deneb's host gives the
+# build the nix daemon's socket and Nix's cache; the pool's setup names
+# no Nix, which a GitHub-hosted runner gets only in a job that builds Nix
+# packages
+# (`nix-is-installed-on-a-github-hosted-runner-only-to-build-nix-packages`).
+# The end-to-end tiers, check-tools and check-e2e, which no gate
+# requires, run on the hosts: each drives worktrunk, and check-tools a
+# container engine, which devenv.nix gives and .prototools does not, so
+# the pool's machines lack them.
+[place]
+"#check-static" = ["hosts"]
+"#check-fast" = ["hosts"]
+"nix:*" = ["hosts"]
+"cli:dist-*" = ["forge"]
+"site:archive" = ["forge"]
+"#check-tools" = ["hosts"]
+"#check-e2e" = ["hosts"]

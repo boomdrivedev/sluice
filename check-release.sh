@@ -18,12 +18,15 @@
 #   archive, and no other: each output packed as `file`, made by its task,
 #   and each input of that task among its component's paths;
 # - every branch's gate requires #check-static and #check-fast, main's on
-#   macos-arm64, and none requires a slow tier, check-tools or check-e2e;
-#   main's gate requires each archive's task on its own system, which only
-#   the pool has a runner for and deneb's signer does not claim, and no
-#   dist task of cli whose archive the release does not publish; no
-#   bolt's gate requires them
+#   macos-arm64, and none requires a slow tier, check-tools or check-e2e
 #   (`each-gate-requires-the-layers-that-the-changes-risk-tier-asks-for@635eacb32908`);
+#   every branch's gate, main's and each bolt's, requires each archive's
+#   task on its own system, which only the pool has a runner for and
+#   deneb's signer does not claim, and trusts forge, so a bolt's merge
+#   builds the same files as a merge into main
+#   (`a-bolts-merge-builds-the-same-files-as-a-merge-into-main@5ae057099787`);
+#   main's requires no dist task of cli whose archive the release does not
+#   publish;
 #   main's gate requires nix:build, on its hosts alone, on a system the
 #   pool has no runner for;
 # - the pool's run job pushes each build's cache entry as the
@@ -101,9 +104,10 @@ workflows=$root/.github/workflows
 pool=$workflows/sluice.yml
 timber_yml=$workflows/timber.yml
 
-# jq's answer of the JSON $1 to the filter $2, with `$v` the text $3.
+# jq's answer of the JSON $1 to the filter $2, with `$v` the text $3 and
+# `$w` the text $4.
 of() {
-  printf '%s' "$1" | jq -r --arg v "${3:-}" "$2"
+  printf '%s' "$1" | jq -r --arg v "${3:-}" --arg w "${4:-}" "$2"
 }
 
 # Each finding a loop wrote to the file $1, said, failing the check.
@@ -204,8 +208,6 @@ done >"$scratch/tiers"
 said "$scratch/tiers"
 [ "$(of "$sluice" '.branches.main.systems // [] | join(" ")')" = macos-arm64 ] ||
   fail "main: runs #check-static and #check-fast on $(of "$sluice" '.branches.main.systems // [] | join(", ")'), where they run on macos-arm64"
-[ "$(of "$sluice" '.branches.main.trust // [] | index("forge") != null')" = true ] ||
-  fail "main: trusts no forge, whose verdicts of the archives it requires"
 sessions=$(of "$sluice" 'if .signers.sessions.systems == null then "every" else (.signers.sessions.systems | join(" ")) end')
 built=$(printf '%s\n' "$archives" | cut -d ' ' -f 3)
 of "$sluice" '.branches.main.required // [] | .[] | select(startswith("cli:dist-"))' | while read -r task; do
@@ -213,12 +215,23 @@ of "$sluice" '.branches.main.required // [] | .[] | select(startswith("cli:dist-
     echo "release: main: requires $task, whose archive the release does not publish"
 done >"$scratch/unpublished"
 said "$scratch/unpublished"
+# Every branch's gate, a bolt's as main's, requires each archive's task
+# on its own system, and trusts forge, the pool's signer, so a merge into
+# any branch builds the same files.
+branches=$(of "$sluice" '.branches | keys[]')
+printf '%s\n' "$branches" | while read -r branch; do
+  [ "$(of "$sluice" '.branches[$v].trust // [] | index("forge") != null' "$branch")" = true ] ||
+    echo "release: $branch: trusts no forge, whose verdicts of the archives it requires"
+done >"$scratch/trust"
+said "$scratch/trust"
 printf '%s\n' "$archives" | while read -r component output task system; do
-  [ "$(of "$sluice" '.branches.main.required // [] | index($v) != null' "$task")" = true ] ||
-    echo "release: main: requires no $task"
-  on=$(of "$sluice" '.branches.main.systems_for[$v] // [] | join(" ")' "$task")
-  [ "$on" = "$system" ] ||
-    echo "release: main: runs $task on ${on:-no system of its own}, where it runs on $system"
+  printf '%s\n' "$branches" | while read -r branch; do
+    [ "$(of "$sluice" '.branches[$v].required // [] | index($w) != null' "$branch" "$task")" = true ] ||
+      echo "release: $branch: requires no $task, so a merge into $branch builds no $output"
+    on=$(of "$sluice" '.branches[$v].systems_for[$w] // [] | join(" ")' "$branch" "$task")
+    [ "$on" = "$system" ] ||
+      echo "release: $branch: runs $task on ${on:-no system of its own}, where it runs on $system"
+  done
   [ -n "$(of "$sluice" '.pools.forge.runners[$v] // ""' "$system")" ] ||
     echo "release: pools.forge: has no runner for $system, which $task runs on"
   case " $sessions " in
@@ -226,10 +239,6 @@ printf '%s\n' "$archives" | while read -r component output task system; do
     echo "release: sessions claims $system, so deneb could build $task: its signer claims macos-arm64 alone"
     ;;
   esac
-  of "$sluice" '.branches | to_entries[] | select(.key != "main") | select((.value.required // []) | index($v) != null) | .key' "$task" |
-    while read -r branch; do
-      echo "release: $branch: requires $task, which only main's gate runs"
-    done
 done >"$scratch/gates"
 said "$scratch/gates"
 # The flake's package, on main's hosts alone: no pool's setup installs
