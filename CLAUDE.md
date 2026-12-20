@@ -64,9 +64,13 @@ but by hand. With `<base>` that branch:
 - while iterating, a crate's tests or a slow test:
   `sluice exec <base> -- cargo test -p sluice --test moon a_key`.
 
-A quick, narrow call, such as `cargo check` or one unit test, is fine to
-run directly. When `sluice exec` misbehaves, find the cause and fix it
-or report it; don't route around it.
+Every build, check or test you run, a quick, narrow one such as
+`cargo check` or one unit test among them, runs as
+`sluice exec <base> -- <command>`, so sluice counts it in the host's one
+count of cores and memory
+(every-build-and-test-of-an-agent-counts-in-its-hosts-room). When
+`sluice exec` misbehaves, find the cause and fix it or report it; don't
+route around it.
 
 ## Commits
 
