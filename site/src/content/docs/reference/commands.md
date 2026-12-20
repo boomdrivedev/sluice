@@ -326,7 +326,8 @@ cost is the largest
 [`[costs]`](/reference/configuration/#costs-what-a-check-costs-a-host)
 cost of the gate's checks it runs, or the even share where one declares
 none. A cost larger than the allocation less the reserve counts as all
-of that, so the run starts once the host holds no core. It gets the
+of that, so the run starts once no other agent's or preview's run holds
+a core and submissions' runs hold no more than the reserve. It gets the
 worktree's ports, the same on every run, runs under the branch's executor, memory,
 network and time limit, and ends with its process group. The tests are
 the branch's required tests, read from the branch's own policy, never

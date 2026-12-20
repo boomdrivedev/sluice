@@ -19,7 +19,17 @@
 //! only whether the one who is first fits. Where the first does not fit,
 //! no run behind it is held in its room: a waiting combination is owed all
 //! that is left, and a waiting session or preview all that is left beyond
-//! the reserve.
+//! what the reserve keeps.
+//!
+//! The reserve, `reserved` even shares of cores, is a floor for the
+//! combinations, never the last free cores: while their runs and parts
+//! hold less than it, the reserve keeps the rest of it free for them, and
+//! once they hold it or more it keeps nothing. The room beyond what it
+//! keeps is contested, and the turn decides it
+//! (`a-candidates-run-starts-first-and-takes-turns-with-sessions-runs@f306990ab8a3`).
+//! A combination that can't start, its round asking no more, is owed
+//! nothing once its wait lapses, so it keeps no contested room from the
+//! sessions.
 //!
 //! - A combination's part is held where its cost fits the room left, less
 //!   what the sessions waiting are owed while the turn is theirs and what
@@ -32,9 +42,9 @@
 //!   share.
 //! - A session's or a preview's part is held where no session's or
 //!   preview's run waits ahead of it, and its cost fits the room left less
-//!   the reserve, `reserved` even shares of cores, and less what the
-//!   combinations waiting are owed while the turn is theirs, the reserve
-//!   counted toward what they are owed. Held, the turn becomes the queue's.
+//!   what the reserve keeps, and less what the combinations waiting are
+//!   owed while the turn is theirs, what the reserve keeps counted toward
+//!   what they are owed. Held, the turn becomes the queue's.
 //! - A refusal records or renews the run's wait and its cost, and a hold
 //!   removes it. A combination's wait counts within thirty seconds of its
 //!   round's last ask; a session's or a preview's while its asker waits.
@@ -79,8 +89,8 @@ pub enum Turn {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Why {
-    /// The room left, less the reserve, has no room for the run's cost,
-    /// or one that waited longer is owed it.
+    /// The room left, less what the reserve keeps, has no room for the
+    /// run's cost, or one that waited longer is owed it.
     Full,
     /// A free run is owed to a waiting combination.
     CombinationFirst,
@@ -315,6 +325,13 @@ impl Room {
                 .min(self.allocation.cores),
             memory: 0,
         }
+    }
+
+    /// The cores the reserve keeps free for combinations while their runs
+    /// and parts hold `holds`: the part of it they don't hold. The reserve
+    /// is a floor for them, never the last free cores.
+    fn kept(&self, holds: &Holds) -> Cost {
+        self.reserve().less(&holds.queue)
     }
 
     /// The part of the allocation a run of `kind` may take: all of it for
@@ -561,22 +578,18 @@ impl Room {
     }
 
     /// What the sessions and previews waiting are owed of `free`: of the
-    /// room beyond the reserve, each in the order it came to wait.
-    fn owed_to_sessions(&self, free: Cost) -> Cost {
-        Room::owed_of(
-            free.less(&self.reserve()),
-            self.session_waits.iter().map(|w| w.cost),
-        )
+    /// room beyond `kept`, what the reserve keeps, each in the order it
+    /// came to wait.
+    fn owed_to_sessions(&self, free: Cost, kept: Cost) -> Cost {
+        Room::owed_of(free.less(&kept), self.session_waits.iter().map(|w| w.cost))
     }
 
     /// The room a session's or a preview's run may take of `free`, once
-    /// the combinations are owed `owed`: none of the reserve, which counts
-    /// toward what the combinations are owed.
-    fn sessions_room(&self, free: Cost, owed: Cost) -> Cost {
+    /// the combinations are owed `owed`: none of `kept`, what the reserve
+    /// keeps, which counts toward what the combinations are owed.
+    fn sessions_room(free: Cost, kept: Cost, owed: Cost) -> Cost {
         Cost {
-            cores: free
-                .cores
-                .saturating_sub(self.reserve().cores.max(owed.cores)),
+            cores: free.cores.saturating_sub(kept.cores.max(owed.cores)),
             memory: free.memory.saturating_sub(owed.memory),
         }
     }
@@ -607,13 +620,15 @@ impl Room {
         });
         let kind = asker.kind();
         let cost = self.cost_of(kind, declared);
-        let free = self.allocation.less(&self.holds()?.total());
+        let holds = self.holds()?;
+        let free = self.allocation.less(&holds.total());
+        let kept = self.kept(&holds);
         // When a session's or a preview's run came to wait.
         let mut session_since = None;
         let refused = match asker {
             Asker::Queue(repo) => {
                 let sessions = match self.turn {
-                    Turn::Sessions => self.owed_to_sessions(free),
+                    Turn::Sessions => self.owed_to_sessions(free, kept),
                     Turn::Queue => Cost::default(),
                 };
                 let left = free.less(&sessions);
@@ -622,8 +637,8 @@ impl Room {
                     // Room a waiting session could have taken: the next
                     // contested room is the sessions'.
                     if !self.session_waits.is_empty()
-                        && self.sessions_room(free, ahead.plus(&cost))
-                            != self.sessions_room(free, ahead)
+                        && Room::sessions_room(free, kept, ahead.plus(&cost))
+                            != Room::sessions_room(free, kept, ahead)
                     {
                         self.turn = Turn::Sessions;
                     }
@@ -651,9 +666,9 @@ impl Room {
                     Turn::Queue => self.owed_to_combinations(free)?,
                     Turn::Sessions => Cost::default(),
                 };
-                if !first || !cost.fits(&self.sessions_room(free, Cost::default())) {
+                if !first || !cost.fits(&Room::sessions_room(free, kept, Cost::default())) {
                     Some(Why::Full)
-                } else if !cost.fits(&self.sessions_room(free, owed)) {
+                } else if !cost.fits(&Room::sessions_room(free, kept, owed)) {
                     Some(Why::CombinationFirst)
                 } else {
                     session_since = self
@@ -1215,13 +1230,139 @@ mod tests {
         held(&mut room, &queue(), now);
     }
 
+    /// A room of eight cores with `max = 2` and `reserved = 1`: an even
+    /// share of four cores, and a reserve of four.
+    fn eight_cores_one_reserved() -> Room {
+        Room::new(
+            Cost {
+                cores: 8,
+                memory: 64 << 30,
+            },
+            2,
+            1,
+        )
+    }
+
+    /// deneb, 2026-12-20 06:10Z: on eight cores with `max = 2` and
+    /// `reserved = 1`, a combination's run holds the four cores of the
+    /// reserve. The branch's next combination waits and can't start: it
+    /// last asked while another repository's run held the other four, and
+    /// its round asks no more while the branch's window is full. Seven
+    /// agents' checks wait. The four cores beside the reserve are owed to
+    /// the waiting combination while its wait counts; once it lapses, the
+    /// first agent's check starts in them and the other six wait.
+    #[test]
+    fn a_combination_that_cannot_start_keeps_no_room_from_the_sessions() {
+        let now = Instant::now();
+        let mut room = eight_cores_one_reserved();
+        let other = PathBuf::from("/host/other.git");
+        go(&mut room, &queue(), now);
+        let theirs = held_for(&mut room, &Asker::Queue(other.clone()), &other, now);
+        room.started(theirs);
+        assert_eq!(refused(&mut room, &queue(), now), Why::Full);
+        let agents: Vec<u64> = (0..7).map(|_| room.wait(&repo(), None)).collect();
+        room.ended(theirs);
+        let later = now + Duration::from_secs(1);
+        assert_eq!(
+            refused(&mut room, &Asker::Session(agents[0]), later),
+            Why::CombinationFirst,
+            "the four free cores are owed to the waiting combination while its wait counts"
+        );
+        let lapsed = now + QUEUE_WAIT;
+        assert_eq!(
+            room.waiting(lapsed),
+            Waiting {
+                queue: 0,
+                sessions: 7
+            }
+        );
+        held(&mut room, &Asker::Session(agents[0]), lapsed);
+        for agent in &agents[1..] {
+            assert_eq!(
+                refused(&mut room, &Asker::Session(*agent), lapsed),
+                Why::Full
+            );
+        }
+    }
+
+    /// While combinations keep the allocation full, the shares that free
+    /// beside the reserve take turns: on eight cores with `max = 2` and
+    /// `reserved = 1`, two combinations' runs hold all eight, the next
+    /// combination waits, and seven agents' checks wait. The first share
+    /// to free is the waiting combination's, which passes the turn, and the
+    /// second is the first agent's, though the branch's next combination
+    /// waits.
+    #[test]
+    fn beside_the_reserve_combinations_and_agents_take_turns() {
+        let now = Instant::now();
+        let mut room = eight_cores_one_reserved();
+        let first = go(&mut room, &queue(), now);
+        let second = go(&mut room, &queue(), now);
+        assert_eq!(refused(&mut room, &queue(), now), Why::Full);
+        let agents: Vec<u64> = (0..7).map(|_| room.wait(&repo(), None)).collect();
+        room.ended(second);
+        assert_eq!(
+            refused(&mut room, &Asker::Session(agents[0]), now),
+            Why::CombinationFirst
+        );
+        go(&mut room, &queue(), now);
+        assert_eq!(
+            room.turn(),
+            Turn::Sessions,
+            "it took room a waiting agent's check could have taken"
+        );
+        room.ended(first);
+        assert_eq!(
+            refused(&mut room, &queue(), now),
+            Why::Full,
+            "the next combination waits for its turn"
+        );
+        held(&mut room, &Asker::Session(agents[0]), now);
+        assert_eq!(room.turn(), Turn::Queue);
+        for agent in &agents[1..] {
+            assert_eq!(refused(&mut room, &Asker::Session(*agent), now), Why::Full);
+        }
+    }
+
+    /// While the combinations hold less than the reserve, the part of it
+    /// they don't hold is still theirs: on eight cores with `max = 2` and
+    /// `reserved = 1`, a combination's run of `#check-static`, at one core,
+    /// holds one of the reserve's four. Four agents' checks of one core
+    /// start beside the reserve, a fifth waits, and a combination's run of
+    /// three cores starts in the three the reserve keeps, passing no turn.
+    #[test]
+    fn the_reserve_the_combinations_do_not_hold_is_never_a_sessions() {
+        let now = Instant::now();
+        let mut room = eight_cores_one_reserved();
+        let one = costing(1, 0);
+        let static_checks = held_at(&mut room, &queue(), &one, now);
+        room.started(static_checks);
+        for _ in 0..4 {
+            let agent = room.wait(&repo(), None);
+            let id = held_at(&mut room, &Asker::Session(agent), &one, now);
+            room.started(id);
+        }
+        let fifth = room.wait(&repo(), None);
+        assert_eq!(
+            room.ask(&Asker::Session(fifth), &repo(), None, &one, now)
+                .unwrap(),
+            Asked::Refused(Why::Full),
+            "the three free cores are the reserve's"
+        );
+        held_at(&mut room, &queue(), &costing(3, 0), now);
+        assert_eq!(room.holds().unwrap().queue.cores, 4);
+        assert_eq!(room.turn(), Turn::Queue);
+    }
+
     /// A session's or a preview's run costing more than the allocation
-    /// less the reserve counts as all of that part and starts once the host
-    /// holds no core, leaving the reserve: on eight cores with `max = 2`
-    /// and `reserved = 1`, an agent's check of six cores, or of twelve,
-    /// counts as four, waits while a combination holds four, starts once it
-    /// ends, and a combination still starts in the reserve beside it; the
-    /// same through the host's registry.
+    /// less the reserve counts as all of that part, leaving the reserve,
+    /// and starts once no other session's or preview's run holds a core and
+    /// the combinations' runs hold no more than the reserve: on eight cores
+    /// with `max = 2` and `reserved = 1`, an agent's check of six cores, or
+    /// of twelve, counts as four, waits while another agent's check holds a
+    /// core, starts once it ends, and a combination still starts in the
+    /// reserve beside it; beside a combination's run that holds the
+    /// reserve it starts at once; the same through the host's registry.
     #[test]
     fn a_sessions_cost_larger_than_its_part_takes_all_of_it() {
         let eight = Cost {
@@ -1231,7 +1372,9 @@ mod tests {
         for cores in [6, 12] {
             let now = Instant::now();
             let mut room = Room::new(eight, 2, 1);
-            let combination = go(&mut room, &queue(), now);
+            let other = room.wait(&repo(), None);
+            let theirs = held_at(&mut room, &Asker::Session(other), &costing(1, 0), now);
+            room.started(theirs);
             let agent = room.wait(&repo(), None);
             assert_eq!(
                 room.ask(
@@ -1243,13 +1386,19 @@ mod tests {
                 )
                 .unwrap(),
                 Asked::Refused(Why::Full),
-                "{cores} cores wait while a combination holds a core"
+                "{cores} cores wait while another agent's check holds a core"
             );
-            room.ended(combination);
+            room.ended(theirs);
             let id = held_at(&mut room, &Asker::Session(agent), &costing(cores, 0), now);
             assert_eq!(room.held_cost(id).unwrap().cores, 4, "{cores} cores");
             room.started(id);
             held(&mut room, &queue(), now);
+
+            let mut room = Room::new(eight, 2, 1);
+            go(&mut room, &queue(), now);
+            let agent = room.wait(&repo(), None);
+            let id = held_at(&mut room, &Asker::Session(agent), &costing(cores, 0), now);
+            assert_eq!(room.held_cost(id).unwrap().cores, 4, "{cores} cores");
         }
         crate::in_kit(move |kit, _| {
             let registry = HostCount::new(kit.state().join("room-session-cut/running"));

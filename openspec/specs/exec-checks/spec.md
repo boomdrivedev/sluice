@@ -66,8 +66,8 @@ sessions, reserve}`: the host's `[runs] max`, the submissions' runs
 running on the host, every repository's, the session runs on the host,
 and the even shares kept from session runs (session-runs-1 clause 91;
 71). `sluice exec` SHALL start a session run only where its cost fits
-the room's `cores` and `memory` left, less the reserve, so the two read
-the same numbers.
+the room's `cores` and `memory` left, less the part of the reserve the
+submissions' runs don't hold, so the two read the same numbers.
 
 #### Scenario: Room
 

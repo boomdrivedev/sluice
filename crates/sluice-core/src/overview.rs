@@ -867,10 +867,13 @@ pub struct RoomMemory {
 }
 
 impl Room {
-    /// How many more session runs may start now.
+    /// How many more session runs may start now: the bound less the runs
+    /// running, and less the part of the reserve the submissions' runs
+    /// don't hold. The reserve is a floor for submissions' runs, never the
+    /// last free runs.
     pub fn for_sessions(&self) -> usize {
         self.bound
-            .saturating_sub(self.reserve)
+            .saturating_sub(self.reserve.saturating_sub(self.queue))
             .saturating_sub(self.queue + self.sessions)
     }
 
