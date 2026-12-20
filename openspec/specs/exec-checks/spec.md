@@ -360,6 +360,33 @@ not count against the host's room.
 - **THEN** `sluice exec main` says the check is left out, runs no check
   and exits 0
 
+### Requirement: exec runs only the checks of its host's system
+
+`sluice exec <branch>` SHALL leave out each other required check that
+the gate requires only on systems other than the one the policy names
+for this host, and SHALL say so on its own line, `left out: <check>
+runs only on <systems>`, before its checks run. `--json` SHALL give it
+in `left_out` with those `systems`. Such a check SHALL be neither run,
+replayed nor recorded, and the run SHALL exit by the checks it holds
+(`a-branchs-gate-is-its-policys@644db2454dbc`).
+
+#### Scenario: A check kept to another system
+
+- **WHEN** `main` requires `#check-static` on `macos-arm64` and
+  `cli:dist-x86_64-linux` on `linux-x64` alone by `systems_for`, no
+  `[place]` key names either, and `sluice exec main` runs on a
+  `macos-arm64` host whose worktree's own changes affect both
+- **THEN** it says `left out: cli:dist-x86_64-linux runs only on
+  linux-x64`, runs and records `#check-static` alone, and exits by it;
+  `--json` gives `cli:dist-x86_64-linux` with the systems `["linux-x64"]`
+
+#### Scenario: A check on the host's system
+
+- **WHEN** the same `main` requires `cli:dist-x86_64-linux` on
+  `linux-x64` and `macos-arm64`
+- **THEN** `sluice exec main` on the `macos-arm64` host runs it, and
+  leaves out no check
+
 ### Requirement: The overview names each branch that checks hold back
 
 `sluice overview --json` SHALL give each branch whose counts line says

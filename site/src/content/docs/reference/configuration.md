@@ -474,7 +474,8 @@ to the first of them with a runner for its system, with no wait for a
 host. A combination opens one run for each system and each list of
 where its checks may run, so a host's checks and a pool's checks never
 wait on each other. `sluice exec` runs only the checks
-that may run on hosts, and says which it leaves out.
+that may run on hosts, of its host's system, and says which it leaves
+out.
 
 sluice refuses, naming `[place]` and the check:
 
@@ -758,7 +759,9 @@ systems = ["linux-x64"]
 ```
 
 A combination of `main` then passes only when `cli:build` passed on all
-three and every other required test passed on `linux-x64`.
+three and every other required test passed on `linux-x64`. On a
+`macos-arm64` host, `sluice exec main` runs `cli:build` alone, and
+leaves out each other test, which runs only on `linux-x64`.
 [Parallel and batch](/guides/parallel-and-batch/#systems-multiply-runs)
 counts the runs this costs.
 
