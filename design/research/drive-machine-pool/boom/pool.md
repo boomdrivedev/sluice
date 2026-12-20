@@ -1,4 +1,4 @@
-The word "pool" names a named group of machines where a check may run. A pool's type is its provider. A pool of hosts holds machines that run sluice and claim runs themselves, such as a Mac Studio set aside for checks or EC2 machines that grow and shrink. A GitHub pool starts a machine for each run, on GitHub's machines or on CodeBuild machines that run GitHub's jobs.
+The word "pool" names a named group of machines where a check may run. A pool's type is how a run reaches its machines. A pool of hosts holds machines that run sluice and claim runs themselves, such as a Mac Studio set aside for checks or EC2 machines that grow and shrink. A GitHub pool starts a machine for each run, on GitHub's machines or on CodeBuild machines that run GitHub's jobs.
 
 Breaks the rule:
 - the word "pool" for one host's own runs

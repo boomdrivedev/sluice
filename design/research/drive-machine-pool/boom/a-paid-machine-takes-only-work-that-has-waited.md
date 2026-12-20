@@ -17,7 +17,7 @@ Option 1, the person's choice on 2026-12-17.
 3. A host's operator marks the host as paid by use. The usual start time is read from the records of the work that the host took.
 4. The broker offers a launch to a paid host only once the launch has waited that time. sluice host on a paid host claims a check only once the check has waited that time.
 5. GitHub's machines keep their rule (`a-pool-gets-a-run-only-when-no-live-host-has-room`).
-6. A machine that the drive pays for while it stands ready, used or not, is not paid by use. A machine of a pool of hosts at a provider is such a machine while it stands: it takes a check at once, as any host with room does. The pool adds a machine only for a check that waited longer than the pool's usual start time, so the wait comes before the pay (`a-host-pools-own-machines-grow-and-shrink-it`).
+6. A machine that the drive pays for while it stands ready, used or not, is not paid by use. A machine of a pool of hosts at a provider is such a machine while it stands: it takes a check at once, as any host with room does. The pool adds a machine only for a check that waited longer than the pool's usual start time, so the wait comes before the pay (`a-pools-own-machines-grow-and-shrink-it`).
 
 - Not taken: option 2. A price list moves work to the cheapest machine even when the drive's own host frees in a minute.
 - Not taken: option 3. A paid host takes work that the drive's own hosts would take for no cost.

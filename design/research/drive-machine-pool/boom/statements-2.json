@@ -1,0 +1,77 @@
+{
+  "a-run-counts-only-through-a-signer-the-gate-trusts": {
+    "kind": "invariant",
+    "amends": "40b9459a228e",
+    "statement": "On a branch whose records are on its remote, a run counts for the gate only when a trusted signer signed its record. Each host verifies that signature from the records, the policy and its copy of the ledger alone."
+  },
+  "only-an-owner-adds-or-revokes-a-machines-key": {
+    "kind": "invariant",
+    "amends": "fda3597b1d44",
+    "statement": "An owner adds and revokes a machine's key by a ledger entry that the owner's key signs, or by a pool's enrolment that admits each machine that proves the enrolled identity, and a machine's key signs only for its machine."
+  },
+  "a-signers-name-names-one-key-and-never-moves": {
+    "kind": "invariant",
+    "amends": "a5afc9051682",
+    "statement": "A signer's name names one key, one pool of a pinned trust domain, or one workflow of one repository by its identity with no ref, and never moves. No alias, and no name that a provider can point at another key or another workflow, names a signer."
+  },
+  "a-policy-signer-names-every-machine-of-its-domain-for-reports": {
+    "kind": "decision",
+    "amends": "899f6acd1d7e",
+    "statement": "A timber policy's signer may name every machine principal of a pinned trust domain, for reports alone, or the machines of one pool of it, for sluice's verdicts; a report counts through it only for the instance that the roster gives a machine whose key the domain's ledger holds."
+  },
+  "a-bolt-shows-sluices-previews-and-what-flume-made-and-holds-no-packages-pools-or-services": {
+    "kind": "decision",
+    "amends": "ba1a8b8856d9",
+    "statement": "The control plane models no packages or bolt services, and a bolt shows sluice's previews and what Flume made"
+  },
+  "a-hosts-attach-entry-carries-the-hosts-own-signature": {
+    "kind": "decision",
+    "amends": "5f2bd551ad58",
+    "statement": "Each registration of a host's key in the account's ledger is a v3.HostKeyRegistered that carries the host's own signature by that key and names its attach code and the code's member, or its pool's enrolment and the owner who signed it."
+  },
+  "the-leading-host-records-a-pools-signed-result": {
+    "kind": "decision",
+    "amends": "cc2a435fba3b",
+    "statement": "The sign job of a pool that starts a job for each run signs the run's result and leaves it in the drive's registry. The host that leads the branch pulls it, checks the signature, and adds the result to sluice's store. No repository keeps the App's key."
+  },
+  "a-pools-run-hands-over-through-the-drives-registry": {
+    "kind": "decision",
+    "amends": "4a672bff6d84",
+    "statement": "The run of a pool that starts a job for each run leaves its report and its signed result in the drive's registry, beside its files, on every provider and every drive, and the leading host pulls them from there and records the result."
+  },
+  "a-hosts-room-is-the-gates-allocation-less-the-costs-it-holds": {
+    "kind": "decision",
+    "amends": "0ac23e6b7553",
+    "statement": "A host's room is the gate's allocation of cores and memory, set in the host's sluice settings, less the declared costs of the runs that it holds. A full host makes a run wait a pool's usual start time before a pool that starts a job takes it."
+  },
+  "a-workflow-runs-the-repositorys-tasks-with-the-tools-the-tree-pins": {
+    "kind": "invariant",
+    "amends": "81c66926eb46",
+    "statement": "Every job of a family repository's workflow runs family tools' actions alone, or builds Nix packages. sluice's action runs checks in a pool under the pool's setup; timber's action publishes and applies under each component's and installation's setup. No job builds a site or runs a check by steps of its own."
+  },
+  "a-branchs-gate-is-its-policys": {
+    "kind": "invariant",
+    "amends": "644db2454dbc",
+    "statement": "A branch's gate is what its policy states, and sluice gives no gate a meaning of its own. Work with no gate run at its head passes, in its worktree, the gate's checks that may run on hosts before it enters the queue."
+  },
+  "every-policy-table-that-names-checks-matches-its-keys-one-way": {
+    "kind": "invariant",
+    "amends": "b1fa6c4c16d4",
+    "statement": "Every table of sluice's policy that names checks matches its keys to checks by one matcher. No key names a task that a run reaches only through a tag."
+  },
+  "work-with-no-gate-run-at-its-head-runs-the-gate-before-the-queue": {
+    "kind": "decision",
+    "amends": "93a808b0704c",
+    "statement": "Where no gate run is recorded at a worktree's head, handing its work to the queue first checks that it merges onto the branch and runs, in the worktree, the gate's checks that may run on hosts, and a failure there never enters the queue"
+  },
+  "sluices-pages-and-output-name-nothing-of-ours": {
+    "kind": "invariant",
+    "amends": "3edc768090cf",
+    "statement": "sluice's pages, skills and output speak to the operator of any host and name nothing of ours."
+  },
+  "a-run-record-is-an-in-toto-statement-in-a-dsse-envelope": {
+    "kind": "invariant",
+    "amends": "352b3bf1112d",
+    "statement": "A run record is an in-toto statement in a DSSE envelope, whose subjects are the checks' keys and systems and the digest of each file that they made. Each signer computes them from the candidate and the run."
+  }
+}

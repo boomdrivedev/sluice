@@ -1,8 +1,8 @@
-A host pool shrinks when its machines idle. A machine that left while it held a run would lose the run's work, and the run would wait for its claim to lapse. So a machine of a host pool leaves only while it holds no run. It never takes the pool below its minimum, and the pool never grows past its maximum.
+A pool of hosts shrinks when its machines idle. A machine that left while it held a run would lose the run's work, and the run would wait for its claim to lapse. So a machine of a pool of hosts leaves only while it holds no run, and it starts protected from the provider's own scale-in. It never takes the pool below its minimum, and the pool never grows past its maximum.
 
 Breaks the rule:
 - a machine that the pool ends while it holds a claim
-- a provider's own rule that ends a busy machine to shrink the pool
+- a provider's own rule that ends a busy machine to shrink the pool, such as a scale-in of a machine with no protection
 - a pool with fewer machines than its minimum, while the provider can start one
 - a pool with more machines than its maximum
 

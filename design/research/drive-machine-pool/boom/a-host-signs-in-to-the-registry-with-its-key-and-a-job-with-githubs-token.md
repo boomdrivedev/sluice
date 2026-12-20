@@ -67,7 +67,7 @@ The token that app.timber.dev signs:
 - It takes GitHub's token where the token's repository is the drive's.
 - A machine of a pool of hosts signs in as a host, with its own key,
   once its join put the key in the account's ledger
-  (`a-machine-joins-a-host-pool-unattended-only-on-its-providers-proof`).
+  (`a-machine-joins-a-pool-unattended-only-on-its-providers-proof`).
 - It signs a token for one repository, the actions that the drive's
   grants allow, and 5 minutes.
 

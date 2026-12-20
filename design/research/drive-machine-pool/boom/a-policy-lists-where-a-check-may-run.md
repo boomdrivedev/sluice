@@ -16,8 +16,9 @@ Option 1. The person chose it from the researcher's options on 2026-12-15, and t
 
 1. `[runs_on]` maps a check, by its task, its tag or a pattern, to a list of places. A place is the name of a pool of the policy, of any type, or `"hosts"` for every host whose signer the branch trusts.
 2. A check runs only in a place that its list names. A run whose checks name places runs only where every one of its checks may run. A pool of hosts in the list admits only its own machines: no other host claims the run, the lead's own room among them.
-3. A check with no entry runs anywhere: on a host first, then in the pools in the order of the policy.
+3. A check with no entry runs anywhere: on a host first, a machine of a pool of hosts among them, then in the pools that start a job, in the order of the policy.
 4. A check keeps its real system name. A system name made only to steer work is not a system.
+5. The gate counts a pass of a check only from a signer that the check's `[runs_on]` admits. A host that claims a run in breach of the list signs a pass that counts for no gate.
 
 ```toml
 [systems]

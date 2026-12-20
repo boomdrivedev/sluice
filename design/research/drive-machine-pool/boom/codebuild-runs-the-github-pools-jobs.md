@@ -24,9 +24,10 @@ Option 1, the person's choice on 2026-12-20: "Yes to your recommendations."
    ```
 
 2. The run job and the sign job are the GitHub pool's own (`a-launched-run-runs-in-one-job-and-is-signed-in-another`). The sign job runs on GitHub's machine and signs with the workflow's identity, so nothing in AWS holds a key.
-3. One CodeBuild project takes the organisation's GitHub jobs, with AWS's GitHub connection. It names no repository (`a-drives-pools-are-set-up-once-for-the-account`).
+3. One CodeBuild project takes the organisation's GitHub jobs, with AWS's GitHub connection. It names no repository (`a-pool-is-set-up-once-for-the-account`).
 4. The project runs on demand by default, and a job's label may name a reserved fleet. CodeBuild runs only jobs, so a machine that runs sluice all day is a host, never a CodeBuild machine.
-5. sluice keeps no CodeBuild code: its CodeBuild pool, `sluice init codebuild`, its stack, its start call, its sign build and its key-service signer go.
+5. sluice keeps no CodeBuild code: no CodeBuild pool type, no `sluice init codebuild`, no stack, start call or sign build of its own, and no key-service signer.
+6. The CodeBuild project's role may write the job's logs and nothing else, so a check that reaches the role reaches no secret and no other machine.
 
 - Not taken: option 2. sluice keeps a second way to start and sign a job beside the GitHub pool's, with a key in AWS for each account.
 - Not taken: option 3. The person kept CodeBuild for checks that want a clean machine in the customer's own AWS account.

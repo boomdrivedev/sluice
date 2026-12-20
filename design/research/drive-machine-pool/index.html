@@ -189,7 +189,7 @@ max = 4</pre>
 <tr><td><code>[place]</code> named <code>[runs_on]</code></td><td>sluice</td><td><span class="chip mine">proposed</span>; the cloud's policy can use <code>[place]</code> until then</td></tr>
 <tr><td>The cloud's policy, as above</td><td>boomdrive-cloud</td><td>a chore, once the sluice it pins reads it</td></tr>
 </table></div>
-<p>Two cautions. While the Mac Studio is off, the cloud's merges wait and fail at the branch's 20-minute limit, since no other machine may take the shards: the Mac Studio serves best with no agents, or with its checks' share kept. And the cloud's checks run under the open executor, so a check can read the Mac Studio's signing key, as on deneb today; <code>a-check-never-reaches-the-key-that-signs-its-result</code> covers both machines.</p>
+<p>Two cautions. While the Mac Studio is off, the cloud's merges wait and fail at the branch's 20-minute limit, since no other machine may take the shards: the Mac Studio serves best with no agents, or with its checks' share kept. And the cloud's checks run under the open executor, so a check can read the Mac Studio's signing key, as on deneb today; <code>a-check-never-reaches-a-credential-of-its-host</code> covers both machines.</p>
 
 <h2 id="example">An example: your four computers, EC2, CodeBuild and GitHub</h2>
 
@@ -272,16 +272,16 @@ macos-x64   = { os = "macos", arch = "x86_64" }
 linux-arm64 = { os = "linux", arch = "aarch64" }
 linux-x64   = { os = "linux", arch = "x86_64" }
 
-[account]
+[roots.boomdrive]
 domain = "sha256:4c1f…"          # your account's trust domain, by its first entry
 
 # Whose results count: the machines that the account's ledger holds under each
 # pool, each by its own key, and GitHub's workflow identity.
 [signers]
-studio  = { pool = "studio" }    # Mac Studio 1
-desks   = { pool = "desks" }     # Mac Studio 2
-srv     = { pool = "srv" }       # swancloud-srv
-aws-ec2 = { pool = "aws-ec2" }   # EC2 machines, 1 to 10, each with its own name
+studio  = { machines = "boomdrive", pool = "studio" }    # Mac Studio 1
+desks   = { machines = "boomdrive", pool = "desks" }     # Mac Studio 2
+srv     = { machines = "boomdrive", pool = "srv" }       # swancloud-srv
+aws-ec2 = { machines = "boomdrive", pool = "aws-ec2" }   # EC2 machines, 1 to 10, each with its own name
 github  = { github = { workflow = ".github/workflows/sluice.yml", ref = "refs/heads/main" } }
 
 # Where a check may run: pools of hosts, which claim runs themselves, and
@@ -481,7 +481,7 @@ trust = ["release-macs", "aws-ec2"]
 <h2 id="once">What a person does, once</h2>
 
 <h3>1. Enrol the pool on the Machines page</h3>
-<p>A member who reaches the drives enrols the pool and signs it, as they sign a host's assignment today. A sketch:</p>
+<p>An owner enrols the pool and signs it with their key, since an owner answers for each machine's key (<span class="chip decided">only-an-owner-adds-or-revokes-a-machines-key@fda3597b1d44</span>). A sketch:</p>
 <div class="mock">
   <div class="bar"><b>Machines</b><span>Hosts</span><span><b>Host pools</b></span><span style="margin-left:auto" class="btn">Enrol a host pool</span></div>
   <div class="body">
@@ -489,7 +489,7 @@ trust = ["release-macs", "aws-ec2"]
     <div class="field"><span>Machines prove</span><span>AWS · account <code>1234 5678 9012</code> · role <code>boomdrive-pool-aws-ec2</code></span></div>
     <div class="field"><span>Drives</span><span>☑ platform &nbsp; ☑ apps &nbsp; ☐ research</span></div>
     <div class="field"><span>Agents</span><span>none: its machines only build and test</span></div>
-    <div class="field"><span>Signed by</span><span>you, with your key, at Enrol</span></div>
+    <div class="field"><span>Signed by</span><span>you, an owner, with your key, at Enrol</span></div>
   </div>
 </div>
 <div class="mock">
@@ -523,10 +523,11 @@ trust = ["release-macs", "aws-ec2"]
 </ul>
 
 <h3>3. Name the pool once in the policy each repository extends</h3>
-<pre>[account]
+<pre>[roots.boomdrive]
 domain = "sha256:4c1f…"      # the account's trust domain, by its first entry
 
 [signers.aws-ec2]
+machines = "boomdrive"
 pool = "aws-ec2"             # every machine the ledger holds under this pool
 systems = ["linux-arm64"]
 
@@ -612,9 +613,10 @@ trust = ["sessions", "aws-ec2"]</pre>
 
 <div class="wrap"><table>
 <tr><th></th><th>A. The ledger vouches for each machine <span class="chip yours">the person's</span></th><th>B. One key for the whole pool</th><th>C. A certificate authority for the pool</th></tr>
-<tr><td>The policy</td><td><pre>[account]
+<tr><td>The policy</td><td><pre>[roots.boomdrive]
 domain = "sha256:4c1f…"
 [signers.aws-ec2]
+machines = "boomdrive"
 pool = "aws-ec2"</pre></td><td><pre>[signers.pool]
 ssh = "pool ssh-ed25519 AAAA…"</pre></td><td><pre>[signers.pool]
 ssh = "pool cert-authority ssh-ed25519 AAAA…"</pre></td></tr>
@@ -633,7 +635,7 @@ ssh = "pool cert-authority ssh-ed25519 AAAA…"</pre></td></tr>
 <svg viewBox="0 0 940 250" role="img" aria-label="The member enrols the pool with the AWS account and role; each machine joins with AWS's signed proof of that role; the cloud checks it with AWS and writes the machine's key into the ledger under the pool; the policy trusts the pool's keys in the ledger">
   <rect x="10" y="20" width="200" height="92" rx="8" class="f1"/>
   <text x="22" y="44" font-weight="600">1. Enrol, once</text>
-  <text x="22" y="66" class="m">a member names the AWS</text>
+  <text x="22" y="66" class="m">an owner names the AWS</text>
   <text x="22" y="84" class="m">account and the machines'</text>
   <text x="22" y="102" class="m">role, and signs it</text>
   <rect x="246" y="20" width="200" height="92" rx="8" class="f2"/>
@@ -662,7 +664,13 @@ ssh = "pool cert-authority ssh-ed25519 AAAA…"</pre></td></tr>
   <text x="10" y="200" class="m">short-lived credentials itself.</text>
 </svg>
 </figure>
-<p>This is the check HashiCorp Vault makes for AWS machines: the machine signs a request to AWS's identity service with its role's credentials, and the cloud sends that signed request to AWS, which answers with the account and the role. Nothing in it is a secret that a copied image could carry, since the credentials come from the machine's own provider and expire within hours <span class="chip mine">proposed</span>.</p>
+<p>This is the check HashiCorp Vault makes for AWS machines: the machine signs a request to AWS's identity service with its role's credentials, and the cloud sends that signed request to AWS, which answers with the account, the role and the machine's instance id. Nothing in it is a secret that a copied image could carry, since the credentials come from the machine's own provider and expire within hours <span class="chip mine">proposed</span>.</p>
+<p>The review of the drafts found three holes here, and the design closes each <span class="chip mine">proposed</span>:</p>
+<ul>
+<li><b>A check could use the machine's role.</b> AWS hands the role's credentials to any process that asks the metadata service. So the executor keeps every check from it, as it keeps the check from the signing key: a check reaches no credential of its host.</li>
+<li><b>A seen proof could be sent again.</b> The proof's signed headers carry the digest of the machine's new key, the cloud as its audience and a value for this join alone, and the cloud admits one key for each instance id.</li>
+<li><b>An owner answers for each machine.</b> The enrolment, and a machine's place in a pool, are entries that an owner's key signs; a join is a signed call of its own, <code>join</code>, beside <code>attach</code>, <code>connect</code> and <code>sync</code>.</li>
+</ul>
 
 <div class="note"><b>Found on the way, and needed before any pool's pass can count:</b> no executor keeps a check from the key that signs its result <span class="chip bad">a gap</span>. On a Mac host the sandbox denies writes and allows reads, so a check can read <code>~/.config/sluice/signing</code>; on Linux there is no sandbox at all (sluice <code>checks.rs:515-570</code>, <code>:728</code>). The pools never had the problem: their run job holds no key and a second job signs. A host pool signs on the machine that ran the check, so the check must never reach the key. I propose it as an invariant for every host, with the cheap fixes first: on a pool machine the checks run as a user that cannot read the key, and on a Mac the sandbox denies reads of the key's folder.</div>
 
@@ -692,7 +700,8 @@ report = ["aws", "cloudwatch",
 protect   = [ … ]
 unprotect = [ … ]</pre> and a target-tracking policy on the group</td><td>a role per customer account in the cloud, and the cloud's code per provider</td></tr>
 </table></div>
-<p><b>The person chose A</b>, 2026-12-19. No run is ever cut off, nothing outside the customer's account touches it, and another provider is two commands, so a client's own platform runs the same design. sluice calls the provider's own command and wraps nothing. It is why the floor is one: the warm machine is the one that asks.</p>
+<p><b>The person chose A</b>, 2026-12-19. No run is ever cut off, nothing outside the customer's account touches it, and another provider is a few commands, so a client's own platform runs the same design. sluice calls the provider's own command and wraps nothing. It is why the floor is one: the warm machine is the one that asks.</p>
+<p>Three details make it hold on AWS <span class="chip mine">proposed</span>. A machine counts only the runs that a machine of its pool may claim. It reads the group's maximum and sets the count no higher, since AWS refuses a count past the maximum. And every machine starts protected from AWS's own scale-in, so a count set from an old reading ends no busy machine; only a machine's own leave ends it.</p>
 
 <h2 id="codebuild">Choices 3 and 4, decided: CodeBuild, set up once, runs GitHub's jobs</h2>
 <p>The person kept CodeBuild, set up once for the account <span class="chip yours">the person's, 2026-12-19</span>. Not taken: retiring it. Two ways remain to run it, and they differ in how much code sluice keeps.</p>

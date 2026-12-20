@@ -13,7 +13,7 @@ A pool of hosts at a provider is a group of machines of one setup, each an ordin
 Option 1, the person's choice on 2026-12-19.
 
 1. A pool of hosts at a provider has a minimum of one machine of each system that it runs, and its maximum is the operator's. A pool of machines that a team keeps itself, such as one Mac Studio, has no provider and no minimum.
-2. The pool adds a machine for checks that waited, and an idle machine past the minimum leaves (`a-host-pools-own-machines-grow-and-shrink-it`).
+2. The pool adds a machine for checks that waited, and an idle machine past the minimum leaves (`a-pools-own-machines-grow-and-shrink-it`).
 3. The warm machine takes checks at once, keeps its caches, and leads a branch whose lead has gone (`a-taker-measures-the-lease-by-its-own-observation`).
 4. At us-east-1's prices of 2026-12-19, one m8g.2xlarge on demand, 8 cores and 32 GiB on Arm, costs about $262 a month, and its 128 GB disk about $10. Each added machine costs $0.36 an hour, by the second.
 
