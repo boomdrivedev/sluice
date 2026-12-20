@@ -1311,6 +1311,29 @@ pub fn run_to_its_end(
     }
 }
 
+/// A stand-in of macOS's `/bin/bash`, bash 3.2, as `folder/bash`: it
+/// answers its version, 3.2.57, and, run as sluice runs a bash to source a
+/// toolchain, `-c 'source "$0" >&2; exec "$@"' <script> <command>…`, it
+/// reads a script that holds bash 4's `;&` no further than the syntax
+/// error there, as bash 3.2 does, then runs the command.
+pub fn old_bash(folder: &Path) {
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::create_dir_all(folder).unwrap();
+    let bash = folder.join("bash");
+    std::fs::write(
+        &bash,
+        "#!/bin/sh\n\
+         if [ \"$1\" = --version ]; then\n  \
+           echo 'GNU bash, version 3.2.57(1)-release (arm64-apple-darwin25)'\n  exit 0\nfi\n\
+         [ \"$1\" = -c ] || exit 2\nscript=$3\nshift 3\n\
+         if grep -q ';&' \"$script\"; then\n  \
+           echo \"$script: line 1: syntax error near unexpected token \\`;&'\" >&2\n\
+         else\n  . \"$script\" >&2\nfi\nexec \"$@\"\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&bash, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
 /// A fake [`Engine`] over TLS on a local TCP port, taking a connection only
 /// from a client whose certificate its own CA signed. The CA's certificate,
 /// and a client certificate and key it signed, are written to `dir` as

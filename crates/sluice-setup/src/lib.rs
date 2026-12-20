@@ -9,6 +9,9 @@
 //! Systems are named as a policy's `[systems]` names them: `os` `linux` or
 //! `macos`, `arch` `x86_64` or `aarch64`.
 
+use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
+
 use serde::Serialize;
 
 /// A setup sluice knows: a named way to get a repository's tools onto a
@@ -415,19 +418,27 @@ fn install(
 /// the entering commands of its setups that have one, given or installed,
 /// in order, each run with what the ones before it printed in effect, and
 /// printing what each printed, in order. None where no setup has one, and
-/// a setup's own command where one alone has one.
-pub fn entering(chain: &[&Setup]) -> Option<Vec<String>> {
+/// a setup's own command where one alone has one. Several run in the bash
+/// that `bash` names, [`bash`]'s, asked only then, and its refusal is the
+/// one command's.
+pub fn entering<E>(
+    chain: &[&Setup],
+    bash: impl FnOnce() -> Result<PathBuf, E>,
+) -> Result<Option<Vec<String>>, E> {
     let commands: Vec<&[&str]> = chain.iter().filter_map(|s| s.entering).collect();
-    one_command(&commands)
+    one_command(&commands, bash)
 }
 
-/// `commands` as one: none, the one, or several as a bash script that runs
-/// each inside what the ones before it printed, evaluated, and prints it
-/// all. bash, since what a toolchain prints is written for a current bash,
-/// as the check profile sources it. A command that fails fails the script
-/// with its exit code.
-fn one_command(commands: &[&[&str]]) -> Option<Vec<String>> {
-    match commands {
+/// `commands` as one: none, the one, or several as a script of the bash
+/// `bash` names, which runs each inside what the ones before it printed,
+/// evaluated, and prints it all. That bash, since what a toolchain prints
+/// is written for a current bash, as the check profile sources it. A
+/// command that fails fails the script with its exit code.
+fn one_command<E>(
+    commands: &[&[&str]],
+    bash: impl FnOnce() -> Result<PathBuf, E>,
+) -> Result<Option<Vec<String>>, E> {
+    Ok(match commands {
         [] => None,
         [one] => Some(one.iter().map(|w| (*w).to_owned()).collect()),
         several => {
@@ -443,10 +454,119 @@ fn one_command(commands: &[&[&str]]) -> Option<Vec<String>> {
                 script.push_str(&format!("p=$({run}); s=\"$s$p\n\"\n"));
             }
             script.push_str("printf '%s' \"$s\"\n");
-            Some(vec!["bash".into(), "-c".into(), script])
+            let bash = bash()?.to_string_lossy().into_owned();
+            Some(vec![bash, "-c".into(), script])
         }
+    })
+}
+
+/// The oldest bash, by its major version, that sources a toolchain's
+/// script: what a toolchain prints is written for a current bash,
+/// devenv's with bash 4's `;&`, and macOS's `/bin/bash` is 3.2.
+pub const BASH_MAJOR: u32 = 4;
+
+/// What sluice runs each `bash` it finds with, to read its version.
+pub const BASH_VERSION: &[&str] = &["--version"];
+
+/// The bash that sources a toolchain's script, and runs a chain's one
+/// command of several, for a run whose PATH is `path`: the first `bash` on
+/// it whose version is [`BASH_MAJOR`] or later, by its path, so no command
+/// of the run looks a `bash` up for itself
+/// (`tools-at-their-pinned-versions@274efe1244ff`). Each absolute folder of
+/// `path` is looked in, in order, and a `bash` there that may be run is
+/// given to `version`, which runs it with [`BASH_VERSION`] through the
+/// caller's child call and gives what it printed where it exited 0. A
+/// PATH that holds no such bash is refused, naming each `bash` it holds
+/// and its version.
+///
+/// It is read from the run's PATH, not a bash built into sluice's package:
+/// sluice's release archives are cargo builds that run where no Nix store
+/// is (`crates/sluice/dist.sh`), a pool's job among them, and a host's
+/// module puts its profiles first on PATH so that its daemon and a
+/// person's shell run one copy of each tool.
+pub fn bash(
+    path: Option<&OsStr>,
+    mut version: impl FnMut(&Path) -> Option<String>,
+) -> Result<PathBuf, NoBash> {
+    let mut found: Vec<(PathBuf, Option<String>)> = Vec::new();
+    for folder in path.map(std::env::split_paths).into_iter().flatten() {
+        let bash = folder.join("bash");
+        if !folder.is_absolute() || !runnable(&bash) || found.iter().any(|(f, _)| *f == bash) {
+            continue;
+        }
+        let named = version(&bash).as_deref().and_then(version_of);
+        if named.as_deref().and_then(major_of) >= Some(BASH_MAJOR) {
+            return Ok(bash);
+        }
+        found.push((bash, named));
+    }
+    Err(NoBash { found })
+}
+
+/// Whether `path` is a file that may be run, as a lookup on PATH takes it.
+fn runnable(path: &Path) -> bool {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return false;
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        meta.is_file() && meta.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    {
+        meta.is_file()
     }
 }
+
+/// The version that `said`, what a bash printed for [`BASH_VERSION`],
+/// names on its first line: `5.2.37` of `GNU bash, version
+/// 5.2.37(1)-release (aarch64-apple-darwin24)`. None where it names none.
+fn version_of(said: &str) -> Option<String> {
+    let (_, after) = said.lines().next()?.split_once("version ")?;
+    let version: String = after
+        .chars()
+        .take_while(|c| c.is_ascii_digit() || *c == '.')
+        .collect();
+    major_of(&version).map(|_| version)
+}
+
+/// The major number of `version`, `5` of `5.2.37`.
+fn major_of(version: &str) -> Option<u32> {
+    version.split('.').next()?.parse().ok()
+}
+
+/// A run's PATH that holds no bash of version [`BASH_MAJOR`] or later: each
+/// `bash` it holds, in order, with the version it named, or none where it
+/// named none.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NoBash {
+    pub found: Vec<(PathBuf, Option<String>)>,
+}
+
+impl std::fmt::Display for NoBash {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.found.is_empty() {
+            return write!(f, "no bash is on the run's PATH to source its toolchain");
+        }
+        let found: Vec<String> = self
+            .found
+            .iter()
+            .map(|(bash, version)| match version {
+                Some(v) => format!("{} is bash {v}", bash.display()),
+                None => format!("{} names no version", bash.display()),
+            })
+            .collect();
+        write!(
+            f,
+            "no bash of version {BASH_MAJOR} or later is on the run's PATH to source its \
+             toolchain: {}",
+            found.join(", ")
+        )
+    }
+}
+
+impl std::error::Error for NoBash {}
 
 /// `word` in single quotes for a shell, a `'` in it written `'\''`.
 fn quoted(word: &str) -> String {
@@ -781,10 +901,31 @@ mod tests {
         );
     }
 
-    /// The one command `commands` give, run with `PATH` alone in its
-    /// environment: its exit code and what it printed.
+    /// The bash [`bash`] names on the test's own PATH, each `bash` there
+    /// run for its version.
+    fn current_bash() -> Result<PathBuf, NoBash> {
+        let path = std::env::var_os("PATH");
+        bash(path.as_deref(), |bash| {
+            let out = std::process::Command::new(bash)
+                .args(BASH_VERSION)
+                .output()
+                .ok()?;
+            out.status
+                .success()
+                .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+        })
+    }
+
+    /// A bash that is never asked for: the chain has fewer than two
+    /// commands.
+    fn no_bash() -> Result<PathBuf, NoBash> {
+        panic!("a bash was named for fewer than two commands")
+    }
+
+    /// The one command `commands` give, its bash the test's own, run with
+    /// `PATH` alone in its environment: its exit code and what it printed.
     fn run(commands: &[&[&str]]) -> (Option<i32>, String) {
-        let command = one_command(commands).unwrap();
+        let command = one_command(commands, current_bash).unwrap().unwrap();
         let out = std::process::Command::new("env")
             .arg("-i")
             .arg(format!("PATH={}", std::env::var("PATH").unwrap()))
@@ -794,11 +935,140 @@ mod tests {
         (out.status.code(), String::from_utf8(out.stdout).unwrap())
     }
 
+    /// A folder of the system's temporary folder for the test `name`, made
+    /// empty, holding a `bash` for each of `held`, one that may be run
+    /// where it is true, as `<name>/<folder>/bash`; the folder of each.
+    fn bashes(name: &str, held: &[(&str, bool)]) -> Vec<PathBuf> {
+        use std::os::unix::fs::PermissionsExt as _;
+        let top = std::env::temp_dir().join(format!("sluice-setup-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&top);
+        held.iter()
+            .map(|(folder, runnable)| {
+                let folder = top.join(folder);
+                std::fs::create_dir_all(&folder).unwrap();
+                let bash = folder.join("bash");
+                std::fs::write(&bash, "").unwrap();
+                let mode = if *runnable { 0o755 } else { 0o644 };
+                std::fs::set_permissions(&bash, std::fs::Permissions::from_mode(mode)).unwrap();
+                folder
+            })
+            .collect()
+    }
+
+    /// What a bash prints for [`BASH_VERSION`] at `version`.
+    fn said(version: &str) -> String {
+        format!(
+            "GNU bash, version {version}(1)-release (aarch64-apple-darwin25)\n\
+             Copyright (C) 2007 Free Software Foundation, Inc.\n"
+        )
+    }
+
+    /// The bash named is the first on the PATH whose version is 4 or
+    /// later, by its path: a bash 3.2 before it, as macOS's `/bin/bash`
+    /// is where the system's folders come before Nix's, is passed over,
+    /// and each folder of the PATH after the one named is not looked in.
+    /// A folder that is not absolute, a `bash` that may not be run and a
+    /// folder named twice are passed over unasked.
+    #[test]
+    fn the_first_bash_of_version_4_or_later_on_the_path_is_named() {
+        let f = bashes(
+            "first",
+            &[
+                ("old", true),
+                ("unrunnable", false),
+                ("current", true),
+                ("later", true),
+            ],
+        );
+        let (old, unrunnable, current, later) = (&f[0], &f[1], &f[2], &f[3]);
+        let path = std::env::join_paths([
+            Path::new("relative"),
+            old.as_path(),
+            unrunnable.as_path(),
+            old.as_path(),
+            current.as_path(),
+            later.as_path(),
+        ])
+        .unwrap();
+        let mut asked = Vec::new();
+        let named = bash(Some(path.as_os_str()), |bash| {
+            asked.push(bash.to_path_buf());
+            Some(said(match bash.parent() {
+                Some(p) if p == old => "3.2.57",
+                _ => "5.2.37",
+            }))
+        });
+        assert_eq!(named, Ok(current.join("bash")));
+        assert_eq!(asked, [old.join("bash"), current.join("bash")]);
+        std::fs::remove_dir_all(old.parent().unwrap()).unwrap();
+    }
+
+    /// A PATH with no bash of version 4 or later is refused, naming each
+    /// `bash` on it and the version it named, or that it named none; a
+    /// PATH with no `bash`, or no PATH, says there is none.
+    #[test]
+    fn a_path_with_no_current_bash_is_refused_naming_each_bash_and_its_version() {
+        let f = bashes("none", &[("old", true), ("mute", true)]);
+        let (old, mute) = (&f[0], &f[1]);
+        let path = std::env::join_paths([old, mute]).unwrap();
+        let e = bash(Some(path.as_os_str()), |bash| {
+            (bash.parent() == Some(old.as_path())).then(|| said("3.2.57"))
+        })
+        .unwrap_err();
+        assert_eq!(
+            e.found,
+            [
+                (old.join("bash"), Some("3.2.57".to_owned())),
+                (mute.join("bash"), None),
+            ]
+        );
+        assert_eq!(
+            e.to_string(),
+            format!(
+                "no bash of version 4 or later is on the run's PATH to source its toolchain: \
+                 {}/bash is bash 3.2.57, {}/bash names no version",
+                old.display(),
+                mute.display()
+            )
+        );
+
+        let empty = old.parent().unwrap().join("empty");
+        std::fs::create_dir_all(&empty).unwrap();
+        for path in [Some(empty.as_os_str()), None] {
+            let e = bash(path, |_| panic!("no bash to ask")).unwrap_err();
+            assert_eq!(e, NoBash { found: Vec::new() });
+            assert_eq!(
+                e.to_string(),
+                "no bash is on the run's PATH to source its toolchain"
+            );
+        }
+        std::fs::remove_dir_all(old.parent().unwrap()).unwrap();
+    }
+
+    /// A bash's version is read from the first line it printed: macOS's,
+    /// nixpkgs', and words that name none.
+    #[test]
+    fn a_bashs_version_is_read_from_its_first_line() {
+        assert_eq!(version_of(&said("3.2.57")).as_deref(), Some("3.2.57"));
+        assert_eq!(
+            version_of("GNU bash, version 5.3.3(1)-release (aarch64-apple-darwin)\n").as_deref(),
+            Some("5.3.3")
+        );
+        for none in [
+            "",
+            "bash\n",
+            "\nGNU bash, version 5.2.37\n",
+            "version x.1\n",
+        ] {
+            assert_eq!(version_of(none), None, "{none:?}");
+        }
+    }
+
     #[test]
     fn a_chain_is_entered_in_order_each_inside_the_ones_before() {
         let chain = |names: &[&str]| -> Option<Vec<String>> {
             let setups: Vec<&Setup> = names.iter().map(|n| named(n).unwrap()).collect();
-            entering(&setups)
+            entering(&setups, no_bash).unwrap()
         };
         let devenv = Some(vec!["devenv".to_owned(), "print-dev-env".to_owned()]);
         assert_eq!(chain(&["devenv", "proto"]), devenv);
@@ -809,11 +1079,20 @@ mod tests {
 
         // Two commands: the second runs with what the first printed in
         // effect, and the one command prints both, in order. The first's
-        // words hold a `'`, which the crate quotes.
+        // words hold a `'`, which the crate quotes. They run in the bash
+        // named, by its path, and its refusal is the one command's.
         let first: &[&str] = &["sh", "-c", "echo 'export A=1'"];
         let second: &[&str] = &["sh", "-c", "echo \"export B=$A$A\""];
-        let command = one_command(&[first, second]).unwrap();
-        assert_eq!(command[..2], ["bash", "-c"]);
+        let at = PathBuf::from("/named/bin/bash");
+        let command = one_command(&[first, second], || Ok::<_, NoBash>(at.clone()))
+            .unwrap()
+            .unwrap();
+        assert_eq!(command[..2], ["/named/bin/bash", "-c"]);
+        let none = NoBash { found: Vec::new() };
+        assert_eq!(
+            one_command(&[first, second], || Err(none.clone())),
+            Err(none)
+        );
         assert_eq!(
             run(&[first, second]),
             (Some(0), "export A=1\nexport B=11\n".into())
