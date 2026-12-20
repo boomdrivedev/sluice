@@ -207,13 +207,46 @@ named="A bolt's gate without the fast tier"
 fresh
 edit .config/sluice.toml '
   /^\[/ { table = $0 }
-  table == "[branches.\"bolt/*\"]" && /^required = / { $0 = "required = [\"#check-static\"]" }
-  { print }
+  !(table == "[branches.\"bolt/*\"]" && $0 == "  \"#check-fast\",") { print }
 '
 check
 expect "$named" "check-release.sh exits $status" [ "$status" -ne 0 ]
 expect "$named" "it names not bolt/* and #check-fast: $out" \
   says "$out" "release: bolt/*: requires no #check-fast"
+
+named="A bolt's gate without an archive"
+fresh
+edit .config/sluice.toml '
+  /^\[/ { table = $0 }
+  !(table == "[branches.\"bolt/*\"]" && $0 == "  \"site:archive\",") { print }
+'
+check
+expect "$named" "check-release.sh exits $status" [ "$status" -ne 0 ]
+expect "$named" "it names not bolt/* and site:archive: $out" \
+  says "$out" "release: bolt/*: requires no site:archive, so a merge into bolt/* builds no site.tar.gz"
+
+named="A bolt's archive on no system of its own"
+fresh
+edit .config/sluice.toml '
+  /^\[/ { table = $0 }
+  !(table == "[branches.\"bolt/*\".systems_for]" && /^"cli:dist-x86_64-linux" = /) { print }
+'
+check
+expect "$named" "check-release.sh exits $status" [ "$status" -ne 0 ]
+expect "$named" "it names not bolt/*, the task and linux-x64: $out" \
+  says "$out" "release: bolt/*: runs cli:dist-x86_64-linux on no system of its own, where it runs on linux-x64"
+
+named="A bolt's gate that trusts no forge"
+fresh
+edit .config/sluice.toml '
+  /^\[/ { table = $0 }
+  table == "[branches.\"bolt/*\"]" && /^trust = / { $0 = "trust = [\"sessions\"]" }
+  { print }
+'
+check
+expect "$named" "check-release.sh exits $status" [ "$status" -ne 0 ]
+expect "$named" "it names not bolt/* and forge: $out" \
+  says "$out" "release: bolt/*: trusts no forge, whose verdicts of the archives it requires"
 
 named="A slow tier in main's gate"
 fresh

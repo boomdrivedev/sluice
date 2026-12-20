@@ -96,21 +96,40 @@ its revision line.
   --locked -p sluice --target aarch64-apple-darwin`, which asks nothing
   of zig, and each packs `sluice` and `wt-submit`
 
-### Requirement: Main's gate requires the archives, built on the pool
+### Requirement: Every gate requires the archives, built on the pool
 
-`main` SHALL require `#check-static` and `#check-fast` on `macos-arm64`,
-each archive's `cli:dist-<system>` on its own system, `linux-x64` or
-`linux-arm64`, and `site:archive` on `linux-x64`, systems that only the
-pool has runners for and deneb's signer, claiming `macos-arm64` alone,
-does not claim. It SHALL require no dist task whose archive the release
-does not publish. A bolt's gate SHALL require none of them.
+Every branch's gate, `main`'s and each bolt's, SHALL require each
+archive's `cli:dist-<system>` on its own system, `linux-x64` or
+`linux-arm64`, and `site:archive` on `linux-x64`, which only the pool
+has runners for and deneb's signer does not claim, and SHALL trust
+`forge`
+(`a-bolts-merge-builds-the-same-files-as-a-merge-into-main@5ae057099787`).
+`main` SHALL run `#check-static` and `#check-fast` on `macos-arm64`, and
+require no dist task whose archive the release does not publish.
 
 #### Scenario: The policy
 
 - **WHEN** `root:release` reads `.config/sluice.toml`
-- **THEN** `main` requires each output's task, the site's among them, on
-  a system that `[pools.forge]` has a runner for and that
-  `[signers.sessions]` does not claim, and `bolt/*` requires none of them
+- **THEN** `main` and `bolt/*` each require each output's task, the
+  site's among them, on a system that `[pools.forge]` has a runner for
+  and that `[signers.sessions]` does not claim, and each trusts `forge`
+
+#### Scenario: A bolt's gate without an archive
+
+- **WHEN** `bolt/*` requires no `site:archive`
+- **THEN** `root:release` fails, naming `bolt/*`, `site:archive` and
+  `site.tar.gz`
+
+#### Scenario: A bolt's archive on no system of its own
+
+- **WHEN** `bolt/*` sends `cli:dist-x86_64-linux` to no system of its own
+- **THEN** `root:release` fails, naming `bolt/*`,
+  `cli:dist-x86_64-linux` and `linux-x64`
+
+#### Scenario: A bolt's gate that trusts no forge
+
+- **WHEN** `bolt/*` trusts `sessions` alone
+- **THEN** `root:release` fails, naming `bolt/*` and `forge`
 
 #### Scenario: A dist task deneb could take
 
@@ -369,7 +388,7 @@ tier or requires a slow one.
 
 #### Scenario: A bolt's gate without the fast tier
 
-- **WHEN** `bolt/*` requires `#check-static` alone
+- **WHEN** `bolt/*` requires no `#check-fast`
 - **THEN** `root:release` fails, naming `bolt/*` and `#check-fast`
 
 #### Scenario: A slow tier in main's gate
