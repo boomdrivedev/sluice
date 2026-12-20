@@ -99,12 +99,16 @@ svg .accf{fill:var(--accent)}
   <p><a href="#codebuild">How it runs</a></p></div>
 </div>
 
-<h3>Still open</h3>
-<ul>
-<li><b>How CodeBuild runs.</b> Recommended: CodeBuild runs GitHub's own jobs, as GitHub Actions runners, so it is the GitHub pool's code with another runner and sluice keeps no CodeBuild code of its own. <a href="#codebuild">The two ways</a></li>
-<li><b>The name.</b> Recommended: <code>pool</code> for every kind, the provider its type; the argument for two names is <a href="#name">here</a>. A pool of hosts can then be your own machines too, as in <a href="#example">the example</a>.</li>
-<li><b>The name of the list of where a check runs.</b> Recommended: <code>[runs_on]</code>, GitHub's word, in place of sluice's <code>[place]</code>, which clashes with Flume's places. <a href="#runs-on">Why</a></li>
-</ul>
+<p>The person decided three more on 2026-12-20, taking the researcher's recommendations: "Yes to your recommendations. Let's proceed".</p>
+<div class="cards">
+  <div class="card rec"><h4>4. CodeBuild runs GitHub's jobs <span class="chip yours">the person's</span></h4>
+  <p>CodeBuild is a GitHub Actions runner set up once for the account. The GitHub pool's workflow and sign job run as they do on GitHub, and sluice keeps no CodeBuild code of its own. <a href="#codebuild">The two ways</a></p></div>
+  <div class="card rec"><h4>5. <code>pool</code> names every kind <span class="chip yours">the person's</span></h4>
+  <p>A pool of hosts and a pool that starts a GitHub job for each run are both pools; the provider is the pool's type. <a href="#name">The case for two words</a></p></div>
+  <div class="card rec"><h4>6. <code>[runs_on]</code> says where a check runs <span class="chip yours">the person's</span></h4>
+  <p>It takes the place of <code>[place]</code>, whose word Flume's places already hold. <a href="#runs-on">Why</a></p></div>
+</div>
+<p>And the first case: the Mac Studio is the first machine of the drive's pool <code>studio</code>, and the cloud's policy sends the control plane's test shards there alone <span class="chip yours">the person's, 2026-12-20</span>. <a href="#first-case">The cloud's policy</a></p>
 
 <p>Already settled, and kept: the floor is one warm machine of each system the pool runs, the pool grows with its queue up to a cap, and shrinks back to one <span class="chip yours">the person's, 2026-12-19</span>. A machine that only builds and tests is an ordinary host that holds no agents and signs with its own key <span class="chip decided">a-machine-that-only-builds-is-a-host-with-no-agents@ca1e26ce2f79</span>.</p>
 
@@ -117,7 +121,7 @@ svg .accf{fill:var(--accent)}
 
 <h2 id="first-case">The first case: the cloud's fast checks on the Mac Studio, never on deneb</h2>
 <p>The person, 2026-12-20: "The cloud is private. That's why we could do the cloud builds on one of the other machines, like my Mac Studio, or probably the Mac Studio would be best." The cloud's <code>#check-fast</code>, the control plane's eight test shards at about 68 shard-minutes a run, left every gate on 2026-12-20 because it ran on deneb. It comes back only on a machine that is not deneb.</p>
-<p>sluice cannot say that today. Its <code>[place]</code> names a job pool or <code>"hosts"</code>, every host of the branch, and deneb and the Mac Studio are both <code>macos-arm64</code> hosts (sluice <code>crates/sluice-core/src/policy.rs:153-170</code>) <span class="chip built">built</span>. A pool of hosts says it: the Mac Studio is the first machine of the drive's pool <code>studio</code>, and the cloud's policy sends the shards there alone <span class="chip mine">recommended</span>.</p>
+<p>sluice cannot say that today. Its <code>[place]</code> names a job pool or <code>"hosts"</code>, every host of the branch, and deneb and the Mac Studio are both <code>macos-arm64</code> hosts (sluice <code>crates/sluice-core/src/policy.rs:153-170</code>) <span class="chip built">built</span>. A pool of hosts says it: the Mac Studio is the first machine of the drive's pool <code>studio</code>, and the cloud's policy sends the shards there alone <span class="chip yours">the person's, 2026-12-20</span>.</p>
 
 <figure>
 <svg viewBox="0 0 940 210" role="img" aria-label="deneb leads the cloud's main and runs the static and binary checks; the control plane's test shards run only on the Mac Studio, the first machine of pool studio; GitHub's machines take none, since the repository is private">
@@ -142,7 +146,7 @@ svg .accf{fill:var(--accent)}
 </figure>
 
 <h3>The cloud's policy</h3>
-<p>boomdrive-cloud's <code>.config/sluice.toml</code>, the lines that change. The pool's one machine is named by its signer's key, the form that needs no ledger; once sluice reads the account's ledger, <code>hosts = "studio"</code> takes its place and the <code>[signers.studio]</code> line goes.</p>
+<p>boomdrive-cloud's <code>.config/sluice.toml</code>, the lines that change. A policy says two things apart, as it does today: its signers say whose results count, and its pools say where a check may run. The Mac Studio's signer lists its key, as <code>sessions</code> lists deneb's: a machine you keep yourself. A pool whose machines come and go has a signer that names its pool in the account's ledger instead (<a href="#trust">choice 1</a>).</p>
 <pre>[signers.sessions]                      # deneb, as today
 ssh = "deneb ssh-ed25519 AAAAC3Nza… sluice deneb"
 
@@ -151,7 +155,8 @@ ssh = "mac-studio ssh-ed25519 AAAAC3Nza… sluice mac-studio"
 systems = ["macos-arm64"]
 
 [pools.studio]                          # the drive's pool: today one Mac Studio
-hosts = { signer = "studio" }
+hosts = {}                              # its machines are hosts: they claim runs themselves
+signer = "studio"                       # the hosts that sign as studio
 
 [runs_on]
 "control-plane:test-*" = ["studio"]     # the eight shards: the Mac Studio alone
@@ -260,7 +265,7 @@ max = 4</pre>
 </figure>
 
 <h3>The repository's policy</h3>
-<p>One repository's <code>.config/sluice.toml</code>, the part about where its checks run. It names pools; the account knows the machines.</p>
+<p>One repository's <code>.config/sluice.toml</code>, the part about who signs and where its checks run. Its signers name pools of the account's ledger, and its pools name the signers; no line names a machine.</p>
 <pre>[systems]
 macos-arm64 = { os = "macos", arch = "aarch64" }
 macos-x64   = { os = "macos", arch = "x86_64" }
@@ -270,23 +275,26 @@ linux-x64   = { os = "linux", arch = "x86_64" }
 [account]
 domain = "sha256:4c1f…"          # your account's trust domain, by its first entry
 
-# Pools of your account's hosts: the ledger says which machines are in each.
-[pools.studio]
-hosts = "studio"                 # Mac Studio 1
-[pools.desks]
-hosts = "desks"                  # Mac Studio 2
-[pools.srv]
-hosts = "srv"                    # swancloud-srv
-[pools.aws-ec2]
-hosts = "aws-ec2"                # EC2 machines, 1 to 10, each with its own name
+# Whose results count: the machines that the account's ledger holds under each
+# pool, each by its own key, and GitHub's workflow identity.
+[signers]
+studio  = { pool = "studio" }    # Mac Studio 1
+desks   = { pool = "desks" }     # Mac Studio 2
+srv     = { pool = "srv" }       # swancloud-srv
+aws-ec2 = { pool = "aws-ec2" }   # EC2 machines, 1 to 10, each with its own name
+github  = { github = { workflow = ".github/workflows/sluice.yml", ref = "refs/heads/main" } }
 
-# Pools that start a GitHub job for each run, from the same sluice.yml.
-[pools.actions]                  # on GitHub's machines
-actions = { workflow = "sluice.yml" }
-runners = { macos-x64 = "macos-13", linux-x64 = "ubuntu-24.04" }
-[pools.codebuild]                # on CodeBuild's machines, in your AWS account
-actions = { workflow = "sluice.yml" }
-runners = { linux-x64 = { codebuild = "boomdrive-runners" } }
+# Where a check may run: pools of hosts, which claim runs themselves, and
+# pools that start a GitHub job for each run, from the same sluice.yml.
+[pools]
+studio    = { hosts = {}, signer = "studio" }
+desks     = { hosts = {}, signer = "desks" }
+srv       = { hosts = {}, signer = "srv" }
+aws-ec2   = { hosts = {}, signer = "aws-ec2" }
+actions   = { github = { workflow = ".github/workflows/sluice.yml" }, signer = "github",
+              runners = { macos-x64 = "macos-13", linux-x64 = "ubuntu-24.04" } }
+codebuild = { github = { workflow = ".github/workflows/sluice.yml" }, signer = "github",
+              runners = { linux-x64 = { codebuild = "boomdrive-runners" } } }
 
 # Where a check may run, by its task. A check with no entry goes to any trusted pool with room.
 [runs_on]
@@ -296,7 +304,7 @@ runners = { linux-x64 = { codebuild = "boomdrive-runners" } }
 "e2e:installs-system-packages"  = ["codebuild"]        # changes the machine: a clean one each run
 
 [branches.main]
-trust = ["studio", "srv", "aws-ec2", "desks", "codebuild", "actions"]</pre>
+trust = ["studio", "srv", "aws-ec2", "desks", "github"]</pre>
 <p>A pool has one name; its machines have their own. Each EC2 machine takes a name of its pool's and its provider's id, such as <code>aws-ec2-0a91f3</code>, for its whole life, and the Machines page lists each one under the pool.</p>
 
 <h3>Each machine's own settings</h3>
@@ -379,7 +387,7 @@ max = 1</pre> its agents' own checks only</td></tr>
 
 <pre># main: every pool the team trusts
 [branches.main]
-trust = ["release-macs", "aws-ec2", "gpu", "desktops", "actions"]
+trust = ["release-macs", "aws-ec2", "gpu", "desktops", "github"]
 
 # release: only machines that no agent works on
 [branches.release]
@@ -515,13 +523,19 @@ trust = ["release-macs", "aws-ec2"]
 </ul>
 
 <h3>3. Name the pool once in the policy each repository extends</h3>
-<pre>[signers.pool]
-domain  = "sha256:4c1f…"   # the account's trust domain, by its first entry
-pool    = "aws-ec2"      # every machine the ledger holds under this pool
+<pre>[account]
+domain = "sha256:4c1f…"      # the account's trust domain, by its first entry
+
+[signers.aws-ec2]
+pool = "aws-ec2"             # every machine the ledger holds under this pool
 systems = ["linux-arm64"]
 
+[pools.aws-ec2]
+hosts = {}
+signer = "aws-ec2"
+
 [branches.main]
-trust = ["host", "pool"]</pre>
+trust = ["sessions", "aws-ec2"]</pre>
 <p>That is all. A repository that joins a drive later is cloned by every machine at its next connection, and is checked once its policy names the pool.</p>
 
 <h2 id="life">A machine's life</h2>
@@ -598,9 +612,10 @@ trust = ["host", "pool"]</pre>
 
 <div class="wrap"><table>
 <tr><th></th><th>A. The ledger vouches for each machine <span class="chip yours">the person's</span></th><th>B. One key for the whole pool</th><th>C. A certificate authority for the pool</th></tr>
-<tr><td>The policy</td><td><pre>[signers.pool]
+<tr><td>The policy</td><td><pre>[account]
 domain = "sha256:4c1f…"
-pool   = "aws-ec2"</pre></td><td><pre>[signers.pool]
+[signers.aws-ec2]
+pool = "aws-ec2"</pre></td><td><pre>[signers.pool]
 ssh = "pool ssh-ed25519 AAAA…"</pre></td><td><pre>[signers.pool]
 ssh = "pool cert-authority ssh-ed25519 AAAA…"</pre></td></tr>
 <tr><td>A machine that joins</td><td>its own key enters the account's ledger under the pool, on its provider's proof; no landing</td><td>reads the shared private key from the vault, through SecretSpec</td><td>gets its own key signed by the authority for a day</td></tr>
@@ -679,7 +694,7 @@ unprotect = [ … ]</pre> and a target-tracking policy on the group</td><td>a ro
 </table></div>
 <p><b>The person chose A</b>, 2026-12-19. No run is ever cut off, nothing outside the customer's account touches it, and another provider is two commands, so a client's own platform runs the same design. sluice calls the provider's own command and wraps nothing. It is why the floor is one: the warm machine is the one that asks.</p>
 
-<h2 id="codebuild">Choice 3: how CodeBuild runs</h2>
+<h2 id="codebuild">Choices 3 and 4, decided: CodeBuild, set up once, runs GitHub's jobs</h2>
 <p>The person kept CodeBuild, set up once for the account <span class="chip yours">the person's, 2026-12-19</span>. Not taken: retiring it. Two ways remain to run it, and they differ in how much code sluice keeps.</p>
 
 <figure>
@@ -710,30 +725,32 @@ unprotect = [ … ]</pre> and a target-tracking policy on the group</td><td>a ro
 </figure>
 
 <div class="wrap"><table>
-<tr><th></th><th>A. sluice's own stack</th><th>B. CodeBuild runs GitHub's jobs <span class="chip mine">recommended</span></th></tr>
+<tr><th></th><th>A. sluice's own stack</th><th>B. CodeBuild runs GitHub's jobs <span class="chip yours">the person's</span></th></tr>
 <tr><td>Code sluice keeps</td><td>the stack, <code>sluice init codebuild</code>, the start call, the sign build, the KMS signer, their spec and tests</td><td>none of its own: the workflow that sluice writes learns one more kind of runner</td></tr>
 <tr><td>Set up once for the account</td><td>a stack with run and sign projects, a KMS key, a start role</td><td>one CodeBuild project that takes the organisation's GitHub jobs, and AWS's GitHub connection</td></tr>
 <tr><td>What signs</td><td>a KMS key, listed in each repository</td><td>GitHub's workflow identity, as the GitHub pool signs today; no key at all</td></tr>
 <tr><td>The policy</td><td><pre>[pools.codebuild]
 codebuild = { region = "us-east-1",
   stack = "sluice" }</pre></td><td><pre>[pools.codebuild]
-actions = { workflow = "sluice.yml" }
+github = { workflow =
+  ".github/workflows/sluice.yml" }
+signer = "github"
 runners = { linux-x64 =
   { codebuild = "boomdrive-runners" } }</pre></td></tr>
 <tr><td>Warm or not</td><td>a reserved fleet, a setting</td><td>the same: the job's label names a reserved fleet, a setting; on demand by default</td></tr>
 <tr><td>Start</td><td>the lead starts the build at once</td><td>GitHub queues the job and CodeBuild's hook starts a machine: some seconds more</td></tr>
 <tr><td>Forge</td><td>any</td><td>GitHub only</td></tr>
 </table></div>
-<p><b>Recommended: B.</b> The person asked: "if it's on demand, it might as well be an action runner and be compatible, right?" Yes. AWS runs CodeBuild machines as GitHub Actions runners: a CodeBuild project takes the jobs that GitHub queues for it, and a job's label can name a reserved fleet. So CodeBuild becomes a place where the GitHub pool's jobs run, with the same workflow, the same sign job and the same hand-over through the drive's registry. sluice drops its CodeBuild code, and nothing in AWS holds a key. The cost is GitHub: a drive whose forge is not GitHub cannot use it, and that drive has no GitHub pool either.</p>
+<p><b>The person chose B</b> on 2026-12-20. They had asked: "if it's on demand, it might as well be an action runner and be compatible, right?" Yes. AWS runs CodeBuild machines as GitHub Actions runners: a CodeBuild project takes the jobs that GitHub queues for it, and a job's label can name a reserved fleet. So CodeBuild becomes a place where the GitHub pool's jobs run, with the same workflow, the same sign job and the same hand-over through the drive's registry. sluice drops its CodeBuild code, and nothing in AWS holds a key. The cost is GitHub: a drive whose forge is not GitHub cannot use it, and that drive has no GitHub pool either.</p>
 <p><b>A warm CodeBuild that runs the daemons:</b> CodeBuild runs only jobs, each started from outside, each for at most 36 hours, and none outlives its job. A build that ran <code>sluice host</code> until its limit would be an EC2 machine at a higher price, with a new key each restart. A machine that runs the daemons is a host, on EC2 or your own hardware.</p>
 
-<h2 id="runs-on">Open: the name of the list of where a check runs</h2>
-<p>sluice's policy has a table that says, for a check, which pools it may run in (<span class="chip decided">a-policy-lists-where-a-check-may-run@45e88444965b</span>). It is called <code>[place]</code>, and Flume's place is something else: the worktree where one piece of work runs. The person noted on 2026-12-19 that Flume has a thing called places. Recommended: <code>[runs_on]</code>, after GitHub's <code>runs-on</code>, which says the same thing for a job and which every reader of a workflow knows <span class="chip mine">proposed</span>. No repository of the drive has a <code>[place]</code> table on its main, read 2026-12-19, so the rename moves nothing.</p>
+<h2 id="runs-on">Choice 6, decided: the name of the list of where a check runs</h2>
+<p>sluice's policy has a table that says, for a check, which pools it may run in (<span class="chip decided">a-policy-lists-where-a-check-may-run@45e88444965b</span>). It is called <code>[place]</code>, and Flume's place is something else: the worktree where one piece of work runs. The person noted on 2026-12-19 that Flume has a thing called places. The person chose <code>[runs_on]</code> on 2026-12-20, after GitHub's <code>runs-on</code>, which says the same thing for a job and which every reader of a workflow knows <span class="chip yours">the person's</span>. No repository of the drive has a <code>[place]</code> table on its main, read 2026-12-19, so the rename moves nothing.</p>
 <pre>[runs_on]
 "cli:dist-aarch64-apple-darwin" = ["studio"]
 "e2e:installs-system-packages"  = ["codebuild"]</pre>
 
-<h2 id="name">Open: one word, or two</h2>
+<h2 id="name">Choice 5, decided: one word, or two</h2>
 <p>How a run reaches a machine is the one real difference between the kinds:</p>
 <figure>
 <svg viewBox="0 0 940 230" role="img" aria-label="GitHub's pool, on GitHub's or CodeBuild's machines: the lead starts a job for each run. A pool of hosts: the lead starts nothing; each machine already runs sluice, reads the branch's records, and claims an open run">
@@ -758,10 +775,10 @@ runners = { linux-x64 =
 <p>So a <code>hosts</code> pool's entry starts nothing and names no machine. It says two things: whose passes count, the machines that the ledger holds under that pool, and a name that <code>[runs_on]</code> can use.</p>
 <div class="wrap"><table>
 <tr><th>Option</th><th>For it</th><th>Against it</th></tr>
-<tr><td><b>pool for every kind, the provider its type</b> <span class="chip mine">recommended</span></td><td>A repository's author needs two things of each: where a check may run, and whose result counts. A pool's name gives both, whatever the kind. GitHub puts its own machines, larger machines and your machines under one <code>runs-on</code>.</td><td>A new version of the term <code>pool@0306d6bbff7c</code>, whose line "the word pool for a host's standing executors" breaks it no more.</td></tr>
+<tr><td><b>pool for every kind, the provider its type</b> <span class="chip yours">the person's</span></td><td>A repository's author needs two things of each: where a check may run, and whose result counts. A pool's name gives both, whatever the kind. GitHub puts its own machines, larger machines and your machines under one <code>runs-on</code>.</td><td>A new version of the term <code>pool@0306d6bbff7c</code>, whose line "the word pool for a host's standing executors" breaks it no more.</td></tr>
 <tr><td>two words: a <b>group</b> of hosts, and a <b>pool</b> that starts jobs</td><td>A reader of <code>trust = [...]</code> sees which names hold standing machines, which lead and keep caches, and which start a clean machine for each run. The lead treats the two kinds differently, and the policy would say so.</td><td>Two tables in the policy for one question, where may this check run. A check that may run in a group or a pool names a list of both.</td></tr>
 </table></div>
-<p>The argument for two words is real: a standing machine and a fresh one behave differently, and a reader may want to see it in the policy. It does not outweigh one list for one question, since the difference shows on the pool's own line, <code>hosts</code> or <code>actions</code>. So the recommendation stays one word.</p>
+<p>The argument for two words is real: a standing machine and a fresh one behave differently, and a reader may want to see it in the policy. It does not outweigh one list for one question, since the difference shows on the pool's own line, <code>hosts</code> or <code>actions</code>. The person chose one word on 2026-12-20.</p>
 
 <h2 id="state">What stands and what must be built</h2>
 <div class="wrap"><table>
@@ -776,7 +793,9 @@ runners = { linux-x64 =
 <tr><td>A host named once, for life</td><td>weir, boomdrive-cloud</td><td><span class="chip decided">a-host-is-named-once-at-its-first-attach@0ed786214a14</span>; not built: the name is read at each attach</td></tr>
 <tr><td>sluice serves each repository its host's drives register</td><td>sluice</td><td><span class="chip mine">proposed</span>; today a repository is served only once a command runs in it (<code>host_process/index.rs:1-9</code>), so a machine with no agents would take no run</td></tr>
 <tr><td>Enrol a host pool; a machine joins by its provider's proof</td><td>boomdrive-cloud, weir</td><td><span class="chip mine">proposed</span>; attach takes a member's one-time code today (weir <code>calls.rs:119</code>)</td></tr>
-<tr><td>Trust a pool's machines through the ledger</td><td>sluice</td><td><span class="chip mine">proposed</span>, choice 1</td></tr>
+<tr><td>A pool of hosts, <code>hosts = {}</code> with its signer, that <code>[runs_on]</code> names and the lead's choice and each host's claim keep to</td><td>sluice</td><td><span class="chip mine">proposed</span>, choice 5 and the first case</td></tr>
+<tr><td><code>[runs_on]</code> in place of <code>[place]</code></td><td>sluice</td><td><code>[place]</code> <span class="chip built">built</span> (<code>policy.rs:153</code>); the name <span class="chip mine">proposed</span>, choice 6</td></tr>
+<tr><td>A signer whose keys are the machines that the account's ledger holds under a pool</td><td>sluice</td><td><span class="chip mine">proposed</span>, choice 1</td></tr>
 <tr><td>A check never reaches the key that signs it</td><td>sluice</td><td><span class="chip mine">proposed</span>; a gap today on every host</td></tr>
 <tr><td>Grow and leave</td><td>sluice</td><td><span class="chip mine">proposed</span>, choice 2; no count of waiting checks leaves sluice today</td></tr>
 <tr><td>A machine that leaves leaves no record behind</td><td>sluice, boomdrive-cloud</td><td><span class="chip mine">proposed</span>; sluice never prunes a host's signs of life (<code>remote_refs.rs:1023</code>)</td></tr>
