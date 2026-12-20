@@ -91,6 +91,46 @@ given sluice's reason before them (147; record 0081).
   error: flake.lock is not up to date`, and nothing of the runner is run
   (`a_toolchain_that_fails_runs_nothing_after_it`)
 
+### Requirement: The toolchain's script is sourced by a bash sluice names
+
+sluice SHALL source what the toolchain printed, before each later step,
+each command of a run and the release command, with the bash the
+toolchain step names on the run's PATH: the first `bash` there whose
+`--version` names version 4 or later, run by its path, never one a
+command looks up. A pool's chain of several setups SHALL run in it too
+(`known-setups`). devenv's script uses bash 4's `;&`, and macOS's
+`/bin/bash` is 3.2 (`tools-at-their-pinned-versions@274efe1244ff`).
+
+#### Scenario: A bash 3.2 first on the PATH
+
+- **WHEN** the caller's PATH holds a bash that names version 3.2.57 first
+  and a bash 5 after it, and the toolchain prints `;&` before it puts
+  moon on the path
+- **THEN** `sluice exec main -- moon --version` equips the worktree, runs
+  moon and exits 0
+  (`a_toolchain_is_sourced_by_the_first_current_bash_on_the_runs_path` in
+  `crates/sluice/tests/end_to_end/commands.rs`;
+  `the_command_runner_against_real_processes` in
+  `crates/sluice/tests/end_to_end/processes.rs`;
+  `the_toolchain_is_sourced_by_the_first_current_bash_on_the_runs_path` in
+  `crates/sluice/src/profiles/checks.rs`)
+
+### Requirement: A PATH with no current bash fails the toolchain step
+
+A run's PATH that holds no `bash` of version 4 or later SHALL fail the
+toolchain step before the toolchain runs, with words that name each
+`bash` on the PATH and the version it names.
+
+#### Scenario: No current bash on the PATH
+
+- **WHEN** the run's PATH holds only a bash that names version 3.2.57
+- **THEN** the toolchain step fails with words naming that bash and
+  `bash 3.2.57`, and the toolchain is not run
+  (`the_toolchain_is_sourced_by_the_first_current_bash_on_the_runs_path` in
+  `crates/sluice/src/profiles/checks.rs`;
+  `a_path_with_no_current_bash_is_refused_naming_each_bash_and_its_version`
+  in `crates/sluice-setup/src/lib.rs`)
+
 ### Requirement: sluice equip equips the working copy it runs in
 
 `sluice equip <branch>` SHALL equip, through the setup, the top of the

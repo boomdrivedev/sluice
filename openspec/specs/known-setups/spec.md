@@ -177,7 +177,9 @@ sluice SHALL enter a chain of setups by one command that runs the
 command entering each setup of the chain that has one, in the chain's
 order, each with what the commands before it printed in effect, and
 prints what each printed, in that order. A chain with one such command
-SHALL be entered by that command, and one with none by no command.
+SHALL be entered by that command, and one with none by no command. The
+one command of several SHALL run in the bash that sources a run's
+toolchain, by its path, named on the run's PATH only then (`equip`).
 
 #### Scenario: devenv, then proto
 
@@ -198,5 +200,15 @@ SHALL be entered by that command, and one with none by no command.
 - **WHEN** a chain's first command prints `export A=1`, and its second
   prints `export B=` followed by the value of `A` twice
 - **THEN** the one command prints `export A=1` and then `export B=11`
+  (`a_chain_is_entered_in_order_each_inside_the_ones_before` in
+  `crates/sluice-setup/src/lib.rs`)
+
+#### Scenario: Two commands run in the bash named
+
+- **WHEN** a chain has two commands that enter it, and the bash named for
+  the run is `/named/bin/bash`
+- **THEN** the one command is `/named/bin/bash -c` and its script, and a
+  run's PATH with no such bash refuses the one command in the words that
+  name each `bash` there; a chain of one command or none names no bash
   (`a_chain_is_entered_in_order_each_inside_the_ones_before` in
   `crates/sluice-setup/src/lib.rs`)

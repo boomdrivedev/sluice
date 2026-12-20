@@ -87,7 +87,7 @@ pub fn run(
                 clock,
             )
             .as_peer(host.peer());
-            let entering = pool_toolchain(&reading, &branch, claim.as_deref())?
+            let entering = pool_toolchain(&reading, host, &branch, claim.as_deref())?
                 .map(|toolchain| entering::Entering::new(seams.tests, toolchain));
             let seams = Seams {
                 tests: entering
@@ -294,6 +294,7 @@ pub fn run(
 /// enters the setup the action installed.
 fn pool_toolchain(
     s: &Sluice<'_>,
+    host: &dyn crate::exec::Host,
     branch: &str,
     claim: Option<&str>,
 ) -> Result<Option<Option<Vec<String>>>> {
@@ -306,9 +307,15 @@ fn pool_toolchain(
     let Some(policy) = s.policy_at(&at)? else {
         return Ok(None);
     };
-    Ok(pool_on_github(&policy, branch, name)
-        .ok()
-        .map(|pool| pool.entering()))
+    let Ok(pool) = pool_on_github(&policy, branch, name) else {
+        return Ok(None);
+    };
+    // A chain of several commands runs in the bash that sources the run's
+    // toolchain, named on the PATH the run keeps, the job's.
+    let bash = || -> Result<std::path::PathBuf> {
+        Ok(crate::profiles::checks::runs_bash(&host.programs()?)?)
+    };
+    Ok(Some(pool.entering(bash)?))
 }
 
 mod entering {

@@ -221,10 +221,14 @@ pub struct Pool {
 impl Pool {
     /// The command a run on this pool's machine enters its setups by, in
     /// place of `[tests] toolchain`: the setup crate's one command for the
-    /// chain, each setup entered inside the ones before it, or none, where
-    /// the run keeps the job's own environment.
-    pub fn entering(&self) -> Option<Vec<String>> {
-        sluice_setup::entering(&self.setup)
+    /// chain, each setup entered inside the ones before it, several in the
+    /// bash that `bash` names, or none, where the run keeps the job's own
+    /// environment.
+    pub fn entering<E>(
+        &self,
+        bash: impl FnOnce() -> Result<std::path::PathBuf, E>,
+    ) -> Result<Option<Vec<String>>, E> {
+        sluice_setup::entering(&self.setup, bash)
     }
 }
 
@@ -3409,9 +3413,10 @@ checks = ["codeql"]
             for s in &pool.setup {
                 assert!(std::ptr::eq(*s, sluice_setup::named(s.name).unwrap()));
             }
+            let none = || -> Result<std::path::PathBuf, ()> { panic!("no bash is asked for") };
             assert_eq!(
-                pool.entering(),
-                entering.map(|c| c.into_iter().map(String::from).collect()),
+                pool.entering(none),
+                Ok(entering.map(|c| c.into_iter().map(String::from).collect())),
                 "{setup:?}"
             );
         }
