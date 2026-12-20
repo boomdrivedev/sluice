@@ -1,0 +1,16 @@
+{
+  "schema": "sluice/branch@1",
+  "branch": "bolt/sluice-runs-each-plugins-own-checks",
+  "log": "sluice/log@1",
+  "base": null,
+  "verified": false,
+  "window": 0,
+  "next_place": 1,
+  "next_candidate": 1,
+  "candidates": [],
+  "landing": null,
+  "release": [],
+  "outbox": [],
+  "landed": "ea25c304f37bac64787bd8a63c30c4ed330ab1f1",
+  "made_from": "main"
+}
