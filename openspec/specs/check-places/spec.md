@@ -116,6 +116,36 @@ a host as before.
   `[place]` key names it
 - **THEN** the box claims the run of `#check-fast`
 
+### Requirement: A worktree's run holds only the checks that may run on its host
+
+A worktree's run SHALL hold only the gate's required checks that
+`[place]` lets run on the branch's hosts and that the gate requires on
+any system or on the host's own, as the policy names it. It SHALL leave
+out every other required check, name it with where it runs, record
+nothing for it, and exit by the checks it holds
+(`a-branchs-gate-is-its-policys@644db2454dbc`).
+
+#### Scenario: An archive kept to Linux by its systems
+
+- **WHEN** `main` requires `#check-static` on `macos-arm64` and
+  `weir:dist-x86_64-linux` on `linux-x64` alone, by `systems_for`, no
+  `[place]` key names either, and a worktree's run is on a
+  `macos-arm64` host
+- **THEN** the run holds `#check-static` and leaves out
+  `weir:dist-x86_64-linux`, named with `linux-x64`
+
+#### Scenario: A check sent to the pool
+
+- **WHEN** the same `main` requires `site:release`, and `[place]` gives
+  `"site:release" = ["forge"]`
+- **THEN** the run leaves out `site:release`, named with `forge`
+
+#### Scenario: A check on the host's system
+
+- **WHEN** the same `main` requires `cli:build` on `linux-x64` and
+  `macos-arm64`
+- **THEN** the run on the `macos-arm64` host holds `cli:build`
+
 ### Requirement: A pull request's head run holds only the checks its pool may run
 
 A run of a pull request's head on the branch's pool on GitHub SHALL hold
