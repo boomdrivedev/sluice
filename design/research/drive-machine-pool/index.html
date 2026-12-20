@@ -115,6 +115,77 @@ svg .accf{fill:var(--accent)}
   <div class="card rec"><h4>A repository names pools, never machines</h4><p>It says which pools it trusts and where a check may run. The account says which machines are in each pool.</p></div>
 </div>
 
+<h2 id="first-case">The first case: the cloud's fast checks on the Mac Studio, never on deneb</h2>
+<p>The person, 2026-12-20: "The cloud is private. That's why we could do the cloud builds on one of the other machines, like my Mac Studio, or probably the Mac Studio would be best." The cloud's <code>#check-fast</code>, the control plane's eight test shards at about 68 shard-minutes a run, left every gate on 2026-12-20 because it ran on deneb. It comes back only on a machine that is not deneb.</p>
+<p>sluice cannot say that today. Its <code>[place]</code> names a job pool or <code>"hosts"</code>, every host of the branch, and deneb and the Mac Studio are both <code>macos-arm64</code> hosts (sluice <code>crates/sluice-core/src/policy.rs:153-170</code>) <span class="chip built">built</span>. A pool of hosts says it: the Mac Studio is the first machine of the drive's pool <code>studio</code>, and the cloud's policy sends the shards there alone <span class="chip mine">recommended</span>.</p>
+
+<figure>
+<svg viewBox="0 0 940 210" role="img" aria-label="deneb leads the cloud's main and runs the static and binary checks; the control plane's test shards run only on the Mac Studio, the first machine of pool studio; GitHub's machines take none, since the repository is private">
+  <rect x="10" y="20" width="280" height="120" rx="10" class="f1"/>
+  <text x="26" y="46" font-weight="600">deneb · signer sessions</text>
+  <text x="26" y="70" class="m">leads the cloud's main and its bolts</text>
+  <text x="26" y="90" class="m">runs #check-static, #check-binary</text>
+  <text x="26" y="110" class="m">never a control-plane:test shard</text>
+  <rect x="330" y="20" width="280" height="120" rx="10" class="f2"/>
+  <text x="346" y="46" font-weight="600">Mac Studio · pool studio</text>
+  <text x="346" y="70" class="m">claims each control-plane:test run</text>
+  <text x="346" y="90" class="m">signs as studio, with its own key</text>
+  <text x="346" y="110" class="m">the only place those shards may run</text>
+  <rect x="650" y="20" width="280" height="120" rx="10" class="f3" stroke-dasharray="5 4"/>
+  <text x="666" y="46" font-weight="600">GitHub's machines</text>
+  <text x="666" y="70" class="m">none of the cloud's checks:</text>
+  <text x="666" y="90" class="m">the repository is private, and</text>
+  <text x="666" y="110" class="m">its minutes cost money</text>
+  <path d="M290 80 H330" class="acc"/>
+  <text x="10" y="178" class="m">Both machines read the same branch's records; the Mac Studio takes only what [runs_on] gives its pool, and deneb takes none of it.</text>
+</svg>
+</figure>
+
+<h3>The cloud's policy</h3>
+<p>boomdrive-cloud's <code>.config/sluice.toml</code>, the lines that change. The pool's one machine is named by its signer's key, the form that needs no ledger; once sluice reads the account's ledger, <code>hosts = "studio"</code> takes its place and the <code>[signers.studio]</code> line goes.</p>
+<pre>[signers.sessions]                      # deneb, as today
+ssh = "deneb ssh-ed25519 AAAAC3Nza… sluice deneb"
+
+[signers.studio]                        # the Mac Studio, with its own key
+ssh = "mac-studio ssh-ed25519 AAAAC3Nza… sluice mac-studio"
+systems = ["macos-arm64"]
+
+[pools.studio]                          # the drive's pool: today one Mac Studio
+hosts = { signer = "studio" }
+
+[runs_on]
+"control-plane:test-*" = ["studio"]     # the eight shards: the Mac Studio alone
+
+[branches.main]
+required = ["#check-static", "#check-binary", "#check-fast"]
+trust = ["sessions", "studio"]
+
+[branches."bolt/*"]
+required = ["#check-static", "#check-fast"]
+trust = ["sessions", "studio"]</pre>
+<p>The other tasks of <code>#check-fast</code> may run on any trusted host, deneb among them. To keep every one of them off deneb, a key names each project's test tasks by a pattern, such as <code>"*:test*" = ["studio"]</code>. The Mac Studio's own settings:</p>
+<pre># ~/.config/sluice/config.toml on the Mac Studio
+[signing]
+signer = "studio"
+key = "~/.config/sluice/signing"
+
+[runs]
+systems = ["macos-arm64"]
+cores = 16          # room for the shards side by side, inside the branch's 20-minute limit
+max = 4</pre>
+
+<h3>What it takes</h3>
+<div class="wrap"><table>
+<tr><th>Step</th><th>Owner</th><th>State</th></tr>
+<tr><td>The Mac Studio claims runs of a branch that deneb leads, over the branch's records</td><td>sluice</td><td><span class="chip built">built</span> <code>step.rs:5941-6005</code></td></tr>
+<tr><td>The Mac Studio's sluice signs as <code>studio</code> with its own key; today it signs nothing</td><td>swancloud, its host's settings</td><td>a setting <span class="chip built">built</span>; swancloud's change</td></tr>
+<tr><td>A pool of hosts, named by a signer, that <code>[runs_on]</code> can name, and the lead's choice and each host's claim held to it</td><td>sluice</td><td><span class="chip mine">proposed</span>: the one new piece this case needs</td></tr>
+<tr><td>The Mac Studio's sluice serves the cloud's repository though no command runs there</td><td>sluice</td><td><span class="chip mine">proposed</span>, <code>one-sluice-serves-every-repository-on-a-host</code>'s new version</td></tr>
+<tr><td><code>[place]</code> named <code>[runs_on]</code></td><td>sluice</td><td><span class="chip mine">proposed</span>; the cloud's policy can use <code>[place]</code> until then</td></tr>
+<tr><td>The cloud's policy, as above</td><td>boomdrive-cloud</td><td>a chore, once the sluice it pins reads it</td></tr>
+</table></div>
+<p>Two cautions. While the Mac Studio is off, the cloud's merges wait and fail at the branch's 20-minute limit, since no other machine may take the shards: the Mac Studio serves best with no agents, or with its checks' share kept. And the cloud's checks run under the open executor, so a check can read the Mac Studio's signing key, as on deneb today; <code>a-check-never-reaches-the-key-that-signs-its-result</code> covers both machines.</p>
+
 <h2 id="example">An example: your four computers, EC2, CodeBuild and GitHub</h2>
 
 <p>Two Mac Studios, a laptop and <code>swancloud-srv</code>, a Linux server on Intel. One Studio is set aside for sluice and timber. The reasons below for each target are made up, to show what each is good for.</p>
@@ -475,6 +546,8 @@ trust = ["host", "pool"]</pre>
   <text x="10" y="276" class="m">A new version of the set reaches the pool by a new definition: each machine is replaced once it holds no run, the warm one last.</text>
 </svg>
 </figure>
+
+<p>Caches on a machine that comes and goes: a new machine copies the drive's trusted results into its build tools' own caches before its first check, as every new copy of a repository does (<span class="chip decided">a-copy-takes-the-drives-results-before-its-first-build@9808afb2943e</span>), so a check that passed anywhere in the drive runs nowhere again. Its compiler's caches start empty and fill with its own builds; no compiler cache crosses between machines (<span class="chip decided">timber-carries-no-compilation-cache-between-hosts</span>). The warm machine keeps both.</p>
 
 <h2 id="size">Size: one warm, growing with the queue</h2>
 
