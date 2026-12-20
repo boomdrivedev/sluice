@@ -17,4 +17,4 @@ Does not break it:
 - a host that is not connected, keeping the drives of its last connection until it connects
 - a machine that joins a host pool and keeps the pool's drives with no act of a person
 
-Source: `hosts-are-registered-per-account-and-a-drive-is-served-by-any-host-of-its-stream`, `a-member-reaches-a-drive-only-through-a-grant`, `a-machine-joins-a-host-pool-only-on-its-providers-proof`.
+Source: `hosts-are-registered-per-account-and-a-drive-is-served-by-any-host-of-its-stream`, `a-member-reaches-a-drive-only-through-a-grant`, `a-machine-joins-a-host-pool-unattended-only-on-its-providers-proof`.
