@@ -15,9 +15,9 @@ Option 1, the person's choice on 2026-12-19.
 1. A branch's policy names a host pool as a signer, with the digest of the first entry of the account's trust domain:
 
    ```toml
-   [signers.linux-arm]
+   [signers.aws-ec2]
    domain = "sha256:4c1f…"
-   pool = "linux-arm"
+   pool = "aws-ec2"
    systems = ["linux-arm64"]
    ```
 

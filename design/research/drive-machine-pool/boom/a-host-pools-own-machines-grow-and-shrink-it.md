@@ -19,9 +19,9 @@ Option 1, the person's choice on 2026-12-19.
 
    ```toml
    [pool]
-   name = "linux-arm"
+   name = "aws-ec2"
    grow = ["aws", "autoscaling", "set-desired-capacity",
-     "--auto-scaling-group-name", "linux-arm", "--desired-capacity", "{count}"]
+     "--auto-scaling-group-name", "aws-ec2", "--desired-capacity", "{count}"]
    leave = ["aws", "autoscaling", "terminate-instance-in-auto-scaling-group",
      "--instance-id", "{machine}", "--should-decrement-desired-capacity"]
    idle = "10m"
