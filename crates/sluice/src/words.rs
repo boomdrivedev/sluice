@@ -5,6 +5,7 @@
 
 use sluice_core::notice::NO_CHECK_READS;
 use sluice_core::records::{BesideWhy, FlakyKey, Recorded};
+use sluice_core::takes::OpenTake;
 use sluice_core::KeptOut;
 use sluice_seams::{Outcome, Rev, Submitter};
 
@@ -505,6 +506,38 @@ pub fn kept_out_refusal(branch: &str, worktree: &str, kept: &[KeptOut]) -> Strin
         agent_in(worktree)
     ));
     s
+}
+
+/// The takes of a base its branch holds open, each by its number and its
+/// state as `sluice status` says it: `#5, queued`, or
+/// `#5, testing, and #6, waiting`
+/// (`a-branchs-submission-to-its-base-and-a-take-into-it-never-run-at-once@1b6be39ada65`).
+pub fn open_takes(takes: &[OpenTake]) -> String {
+    let each: Vec<String> = takes
+        .iter()
+        .map(|t| format!("#{}, {}", t.id, t.state.word()))
+        .collect();
+    match each.split_last() {
+        None => String::new(),
+        Some((last, [])) => last.clone(),
+        Some((last, rest)) => format!("{}, and {last}", rest.join(", ")),
+    }
+}
+
+/// A submission of `branch`'s own work to `base` refused while `branch`
+/// holds takes of `base` open: each take, and when a submission of it is
+/// taken
+/// (`a-branchs-submission-to-its-base-and-a-take-into-it-never-run-at-once@1b6be39ada65`).
+pub fn take_open_refusal(branch: &str, base: &str, takes: &[OpenTake]) -> String {
+    let once = match takes {
+        [one] => format!("#{}", one.id),
+        _ => "each".into(),
+    };
+    format!(
+        "refused: {branch} takes {base} in as {}: a submission of {branch} to {base} is taken \
+         once {once} is decided",
+        open_takes(takes)
+    )
 }
 
 /// A size in bytes as the overview gives memory: `12G`, `1.5G`, `512M`,

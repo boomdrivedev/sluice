@@ -2114,6 +2114,12 @@ fn refusal_word(r: &SubmitRefusal) -> String {
                 .collect::<Vec<_>>()
                 .join(", ")
         ),
+        // No pull request's work is a branch's, so none is refused so; the
+        // arm keeps the match whole.
+        SubmitRefusal::TakeOpen { base, takes, .. } => format!(
+            "its branch takes {base} in as {}",
+            crate::words::open_takes(takes)
+        ),
     }
 }
 

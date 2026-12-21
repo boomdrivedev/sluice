@@ -176,6 +176,10 @@ runner can't be asked, its toolchain failing for one, the submission is
 taken with a warning saying why, and `--json --no-wait` carries it as
 `warnings`.
 
+A submission of a branch to the base it follows, by name or from a
+worktree on it, is refused while a take of that base into the branch is
+open ([below](#sluice-branch)).
+
 ## A worktree's submitter
 
 A submitter is a program that serves its own socket and submits a
@@ -1374,7 +1378,25 @@ or from a worktree on it, its takes wait, and sluice tests none of them.
 When the base lands that work, sluice withdraws each take still waiting
 `by` `landing`, since the base then holds everything the branch does.
 When the work leaves the base's queue any other way, such as blamed,
-the takes go on. A take's landing asks no remote either: sluice pushes
+the takes go on.
+
+While a take of the base into the branch is open, sluice refuses a
+submission of the branch's own work to its base, by name or from a
+worktree on it. It exits `2` and queues nothing, naming each open take
+by its number and its state:
+
+```console
+$ sluice submit main --head bolt/x
+refused: bolt/x takes main in as #5, queued: a submission of bolt/x to main is taken once #5 is decided
+```
+
+The same submit is taken once the take is decided: landed, conflicting,
+blamed or withdrawn. `sluice wait 5 --branch bolt/x` follows the take
+until then. A submission that replaces the branch's own one already in
+the base's queue is taken, since the take waits behind that one and goes
+on waiting behind the new one.
+
+A take's landing asks no remote either: sluice pushes
 it leased on the revision of the branch it was tested on. Where the
 remote refuses that push because someone moved the branch there, sluice
 asks the remote once, and tests the take again on the revision the ask
