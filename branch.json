@@ -1,0 +1,24 @@
+{
+  "schema": "sluice/branch@1",
+  "branch": "bolt/a-branchs-submission-waits-for-its-open-take",
+  "log": "sluice/log@1",
+  "base": "fb710b7b32a8f1f21fde14ee5a1e189cd3c3d7b3",
+  "verified": true,
+  "covered_by": {
+    "at": "fb710b7b32a8f1f21fde14ee5a1e189cd3c3d7b3",
+    "result": "passed",
+    "ran": 6,
+    "replayed": 36
+  },
+  "window": 4,
+  "next_place": 14,
+  "next_candidate": 11,
+  "candidates": [],
+  "landing": null,
+  "release": [],
+  "outbox": [],
+  "lead": "deneb",
+  "landed": "fb710b7b32a8f1f21fde14ee5a1e189cd3c3d7b3",
+  "made_from": "main",
+  "kept": "2026-12-21T21:40:04Z"
+}

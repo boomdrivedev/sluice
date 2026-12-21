@@ -1,0 +1,29 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 111,
+  "branch": "bolt/a-branchs-submission-waits-for-its-open-take",
+  "head": "a2984ed7c7612cb1ce6b871dd7b46e735b93c0cf",
+  "from": {
+    "agent": "change/a-branchs-submission-to-its-base-waits-for-its-open-take",
+    "worktree": "change/a-branchs-submission-to-its-base-waits-for-its-open-take",
+    "path": "/Users/chuck/.local/share/flume/places/2db1db6f889b/change--a-branchs-submission-to-its-base-waits-for-its-open-take",
+    "host": "deneb"
+  },
+  "submitted": "2026-12-16T22:08:04Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 1,
+  "state": "landed",
+  "tested": {
+    "combination": "31c9e7f49a5290efa37b7717a1b01559cbdb44ca",
+    "on": "73074fe6b09e4bb100eb3b7917cc1ed8e0f6d4f3",
+    "submissions": [
+      111
+    ]
+  },
+  "result": "passed",
+  "landed_as": "d56d59896ced95aa8248b1a1010b21c9fa33b093",
+  "drive": "32eaa027-ca86-8bc8-aaa8-f77481c0a7c1",
+  "under_test_ms": 31000,
+  "span": "00-99a58698c65b39dab8f276fab82f03c4-a20e546de796fe83-01"
+}

@@ -1,0 +1,29 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 110,
+  "branch": "bolt/a-branchs-submission-waits-for-its-open-take",
+  "head": "4b6bcf34d1cc795fc370b9417e83992bafc35056",
+  "from": {
+    "agent": "chore/sluice-proposes-only-claims-that-guide-other-work",
+    "worktree": "chore/sluice-proposes-only-claims-that-guide-other-work",
+    "path": "/Users/chuck/.local/share/flume/places/2db1db6f889b/chore--sluice-proposes-only-claims-that-guide-other-work",
+    "host": "deneb"
+  },
+  "submitted": "2026-12-16T21:06:46Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 1,
+  "state": "landed",
+  "tested": {
+    "combination": "755bd384796afdf349f6dfede9e77e8a054fd4c5",
+    "on": "023f3d336852e8c6df014508a090ac3ca5d90464",
+    "submissions": [
+      110
+    ]
+  },
+  "result": "passed",
+  "landed_as": "73074fe6b09e4bb100eb3b7917cc1ed8e0f6d4f3",
+  "drive": "32eaa027-ca86-8bc8-aaa8-f77481c0a7c1",
+  "under_test_ms": 32000,
+  "span": "00-f4c4d054e9d8e59b897e9850d2df72a3-855f974de394500a-01"
+}

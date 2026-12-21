@@ -1,0 +1,28 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 209,
+  "branch": "bolt/a-branchs-submission-waits-for-its-open-take",
+  "head": "aa6d00dc2acf580ceb667c4f7c94398fcce0fb83",
+  "from": {
+    "agent": "main",
+    "worktree": "main",
+    "head": "main",
+    "host": "deneb"
+  },
+  "submitted": "2026-12-21T17:22:46Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 27,
+  "state": "conflict",
+  "conflict": {
+    "paths": [
+      "crates/sluice/src/words.rs"
+    ],
+    "with": []
+  },
+  "span": "00-077cbb048e39210fa694eec29b2e9689-9b9bc1d6e13ebf82-01",
+  "sent_back": {
+    "name": "conflicting",
+    "at": "2026-12-21T17:22:57Z"
+  }
+}
