@@ -5046,6 +5046,159 @@ fn exec_leaves_out_the_checks_kept_to_pools() {
     assert_eq!(doc["left_out"][0]["check"], "cli:dist-x86_64-linux");
 }
 
+/// The fakes on a macOS host, `bolt/*` requiring `#check-static` on
+/// `macos-arm64`, its `systems`, and `cli:dist-x86_64-linux` as `keep`
+/// says, a table the policy ends in, with a pool `forge` that has a runner
+/// for each system. `cli:lint`, tagged `check-static`, and
+/// `cli:dist-x86_64-linux` each read `cli/`, and the archive fails
+/// wherever it runs here, as weir's `dist.sh` refuses a host of another
+/// system.
+fn kept(keep: &str) -> Fakes {
+    let f = Fakes::new();
+    let policy = format!(
+        "[signers.forge]\ngithub = {{ workflow = \".github/workflows/sluice.yml\", \
+         ref = \"refs/heads/main\" }}\n\n[systems]\n\
+         macos-arm64 = {{ os = \"macos\", arch = \"aarch64\" }}\n\
+         linux-x64 = {{ os = \"linux\", arch = \"x86_64\" }}\n\n\
+         [pools.forge]\ngithub = {{ workflow = \".github/workflows/sluice.yml\" }}\n\
+         signer = \"forge\"\n\
+         runners = {{ macos-arm64 = \"macos-15\", linux-x64 = \"ubuntu-24.04\" }}\n\n\
+         [branches.\"bolt/*\"]\nrequire = [\"#check-static\", \"cli:dist-x86_64-linux\"]\n\
+         systems = [\"macos-arm64\"]\n\n{keep}"
+    );
+    f.world.init(
+        BRANCH,
+        &[
+            (".config/sluice.toml", policy.as_str()),
+            ("cli/main.rs", "1"),
+        ],
+    );
+    f.world.platform("macos", "aarch64");
+    f.world.tagged_task("cli:lint", "cli/", "check-static");
+    f.world.untagged_task("cli:dist-x86_64-linux", "cli/");
+    f.world.fails_when("cli:dist-x86_64-linux", |_| true);
+    f
+}
+
+/// What `sluice exec` of a worktree whose change affects both checks says
+/// and does on [`kept`]'s host under `keep`: `cli:dist-x86_64-linux` is
+/// left out, named by `named`, and given in `--json` as `doc`; neither run
+/// nor recorded, and the run exits by `cli:lint` alone, passed or failed.
+fn left_out_by(keep: &str, named: &str, doc: serde_json::Value) {
+    let f = kept(keep);
+    work(&f, "unit/a", "agent-a", &[("cli/main.rs", Some("2"))]);
+    let (code, out) = exec(&f, &[BRANCH, "--worktree", "unit/a"]);
+    assert_eq!(code, LANDED, "{out}");
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!(lines[0], named, "{out}");
+    assert!(lines[1].starts_with("running the checks"), "{out}");
+    assert_eq!(
+        f.world.requests().pop().unwrap().required,
+        ["#check-static"]
+    );
+    let ran: Vec<String> = f.world.observed().into_iter().map(|(t, _, _)| t).collect();
+    assert_eq!(ran, ["cli:lint"], "no task of the archive ran");
+    let recorded: Vec<String> = result_lines(&f).into_iter().map(|l| l.task).collect();
+    assert_eq!(recorded, ["cli:lint"], "nothing recorded for the archive");
+
+    let f = kept(keep);
+    work(&f, "unit/a", "agent-a", &[("cli/main.rs", Some("2"))]);
+    let (code, out) = exec(&f, &[BRANCH, "--worktree", "unit/a", "--json"]);
+    assert_eq!(code, LANDED, "{out}");
+    let json: serde_json::Value =
+        serde_json::from_str(&out).unwrap_or_else(|e| panic!("{e}: {out}"));
+    assert_eq!(json["left_out"], serde_json::json!([doc]));
+
+    // The held check's fail is the run's.
+    let f = kept(keep);
+    f.world.fails_when("cli:lint", |_| true);
+    work(&f, "unit/a", "agent-a", &[("cli/main.rs", Some("2"))]);
+    let (code, out) = exec(&f, &[BRANCH, "--worktree", "unit/a"]);
+    assert_eq!(code, FAILED, "{out}");
+    assert!(out.starts_with(&format!("{named}\n")), "{out}");
+    let ran: Vec<String> = f.world.observed().into_iter().map(|(t, _, _)| t).collect();
+    assert_eq!(ran, ["cli:lint"], "{out}");
+}
+
+/// `a-branchs-gate-is-its-policys@644db2454dbc`, exec-checks' "A check
+/// kept to another system": a worktree's run on a macOS host leaves out
+/// `cli:dist-x86_64-linux`, which the gate requires on `linux-x64` alone
+/// by `systems_for` and no `[place]` names, as weir's and flume's main
+/// keep their Linux archives and site: it says so with the system it runs
+/// on, runs and records nothing of it, and exits by the checks it held.
+#[test]
+fn exec_leaves_out_a_check_its_gate_requires_only_on_another_system() {
+    left_out_by(
+        "[branches.\"bolt/*\".systems_for]\n\"cli:dist-x86_64-linux\" = [\"linux-x64\"]\n",
+        "left out: cli:dist-x86_64-linux runs only on linux-x64",
+        serde_json::json!({"check": "cli:dist-x86_64-linux", "systems": ["linux-x64"]}),
+    );
+
+    // Every check left out: none runs, and the run exits 0.
+    let f = kept(
+        "[branches.\"bolt/*\".systems_for]\n\"cli:dist-x86_64-linux\" = [\"linux-x64\"]\n\
+         \"#check-static\" = [\"linux-x64\"]\n",
+    );
+    work(&f, "unit/a", "agent-a", &[("cli/main.rs", Some("2"))]);
+    let (code, out) = exec(&f, &[BRANCH, "--worktree", "unit/a"]);
+    assert_eq!(code, LANDED, "{out}");
+    assert_eq!(
+        out.lines().collect::<Vec<_>>(),
+        [
+            "left out: #check-static runs only on linux-x64",
+            "left out: cli:dist-x86_64-linux runs only on linux-x64",
+            "ran nothing: every required check runs only on another system",
+        ],
+        "{out}"
+    );
+    assert!(f.world.requests().is_empty(), "no check ran");
+    assert_eq!(f.world.results_log(), "");
+}
+
+/// exec-checks' "A release build kept off the host" on the same host: a
+/// check `[place]` sends to the pool, as flume's `site:release =
+/// ["forge"]`, reads as one its gate requires on another system, named
+/// with its pool.
+#[test]
+fn exec_leaves_out_a_check_kept_to_a_pool_as_one_kept_to_another_system() {
+    left_out_by(
+        "[place]\n\"cli:dist-x86_64-linux\" = [\"forge\"]\n",
+        "left out: cli:dist-x86_64-linux runs only in forge",
+        serde_json::json!({"check": "cli:dist-x86_64-linux", "places": ["forge"]}),
+    );
+}
+
+/// exec-checks' "A check on the host's system": a check the gate requires
+/// on systems that hold the host's own is held and run as before, its fail
+/// the run's.
+#[test]
+fn exec_runs_a_check_its_gate_requires_on_the_hosts_system() {
+    for keep in [
+        "[branches.\"bolt/*\".systems_for]\n\
+         \"cli:dist-x86_64-linux\" = [\"linux-x64\", \"macos-arm64\"]\n",
+        "[branches.\"bolt/*\".systems_for]\n\"cli:dist-x86_64-linux\" = [\"macos-arm64\"]\n",
+    ] {
+        let f = kept(keep);
+        work(&f, "unit/a", "agent-a", &[("cli/main.rs", Some("2"))]);
+        let (code, out) = exec(&f, &[BRANCH, "--worktree", "unit/a", "--json"]);
+        let json: serde_json::Value =
+            serde_json::from_str(&out).unwrap_or_else(|e| panic!("{e}: {out}"));
+        assert_eq!(
+            code, FAILED,
+            "{keep}: the archive's fail is the run's: {out}"
+        );
+        assert_eq!(json["left_out"], serde_json::json!([]), "{keep}");
+        assert_eq!(
+            f.world.requests().pop().unwrap().required,
+            ["#check-static", "cli:dist-x86_64-linux"],
+            "{keep}"
+        );
+        let mut ran: Vec<String> = f.world.observed().into_iter().map(|(t, _, _)| t).collect();
+        ran.sort();
+        assert_eq!(ran, ["cli:dist-x86_64-linux", "cli:lint"], "{keep}");
+    }
+}
+
 /// A worktree's own changes are read from where its head left the branch,
 /// so what the branch landed since is none of its own, and the run opens
 /// saying where the branch is now; a worktree that holds nothing of its

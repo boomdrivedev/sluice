@@ -12,8 +12,8 @@ use serde::{Deserialize, Serialize};
 use sluice_core::overview::OrderFrom;
 use sluice_core::release::{ReleaseOutcome, Releasing};
 use sluice_core::session::{
-    path_of, Abandoned, Finished, Recorded, SessionPlan, SessionRefusal, SessionStart, SessionWork,
-    Uncounted,
+    path_of, Abandoned, Elsewhere, Finished, Recorded, SessionPlan, SessionRefusal, SessionStart,
+    SessionWork, Uncounted,
 };
 use sluice_core::{Clock, Forecast, Sluice};
 use sluice_seams::{
@@ -362,21 +362,25 @@ pub struct Carried {
     /// The first run, finished, where `work` runs its replays again.
     #[serde(default)]
     pub first: Option<FirstRun>,
-    /// The gate's checks the run leaves out, each with the pools it may run
-    /// in, as the JSON document gives them
-    /// (`a-policy-lists-where-a-check-may-run@45e88444965b`).
+    /// The gate's checks the run leaves out, each with where it runs, as
+    /// the JSON document gives them
+    /// (`a-branchs-gate-is-its-policys@644db2454dbc`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub left_out: Vec<LeftOut>,
     /// Where it is: waiting for room, or following its run.
     pub at: At,
 }
 
-/// A required check a worktree's run leaves out, since the policy's
-/// `[place]` lets it run only in pools, and those places.
+/// A required check a worktree's run leaves out, and where it runs: the
+/// places the policy's `[place]` lets it run in, all of them pools, or
+/// else the systems the gate requires it on, none of them this host's.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LeftOut {
     pub check: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub places: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub systems: Vec<String>,
 }
 
 impl LeftOut {
@@ -384,20 +388,49 @@ impl LeftOut {
     fn of(plan: &SessionPlan) -> Vec<LeftOut> {
         plan.left_out()
             .into_iter()
-            .map(|(check, places)| LeftOut {
-                check,
-                places: places.iter().map(ToString::to_string).collect(),
+            .map(|(check, elsewhere)| match elsewhere {
+                Elsewhere::Places(places) => LeftOut {
+                    check,
+                    places: places.iter().map(ToString::to_string).collect(),
+                    systems: Vec::new(),
+                },
+                Elsewhere::Systems(systems) => LeftOut {
+                    check,
+                    places: Vec::new(),
+                    systems,
+                },
             })
             .collect()
     }
 
-    /// `left out: <check> runs only in <places>`.
+    /// `left out: <check> runs only in <places>`, or `runs only on
+    /// <systems>`.
     fn line(&self) -> String {
-        format!(
-            "left out: {} runs only in {}",
-            self.check,
-            self.places.join(", ")
-        )
+        match self.places.is_empty() {
+            false => format!(
+                "left out: {} runs only in {}",
+                self.check,
+                self.places.join(", ")
+            ),
+            true => format!(
+                "left out: {} runs only on {}",
+                self.check,
+                self.systems.join(", ")
+            ),
+        }
+    }
+
+    /// Why a run that leaves out every one of `left` runs nothing here.
+    fn none_here(left: &[LeftOut]) -> &'static str {
+        let pools = left.iter().any(|l| !l.places.is_empty());
+        let systems = left.iter().any(|l| l.places.is_empty());
+        match (pools, systems) {
+            (true, false) => "ran nothing: every required check runs only in a pool",
+            (false, _) => "ran nothing: every required check runs only on another system",
+            (true, true) => {
+                "ran nothing: every required check runs only in a pool or on another system"
+            }
+        }
     }
 }
 
@@ -531,15 +564,18 @@ impl Exec<'_> {
                 return Ok(CONFLICT);
             }
         };
-        // The gate's checks the policy keeps to pools are left out of the
-        // worktree's run, which is on a host; where it leaves out every
-        // required check, nothing runs here
-        // (`a-policy-lists-where-a-check-may-run@45e88444965b`).
+        // The worktree's run holds the gate's checks that may run on hosts
+        // (`a-branchs-gate-is-its-policys@644db2454dbc`). It is on this
+        // host, of this host's system, so it leaves out each check the
+        // policy keeps to pools
+        // (`a-policy-lists-where-a-check-may-run@45e88444965b`) and each the
+        // gate requires only on other systems; where it leaves out every
+        // required check, nothing runs here.
         let left_out = match self.command.is_empty() {
             true => LeftOut::of(&plan),
             false => Vec::new(),
         };
-        let none_here = !left_out.is_empty() && plan.on_hosts().is_empty();
+        let none_here = !left_out.is_empty() && plan.held().is_empty();
         // The branch's tests on a host that lacks what they ask of it, a
         // container engine, are refused, nothing run or recorded
         // (`a-run-that-needs-an-engine-goes-only-to-a-host-with-one`); a
@@ -615,11 +651,7 @@ impl Exec<'_> {
             },
         };
         if none_here {
-            say(
-                out,
-                json,
-                "ran nothing: every required check runs only in a pool",
-            )?;
+            say(out, json, LeftOut::none_here(&carried.left_out))?;
             self.finish(
                 out,
                 None,

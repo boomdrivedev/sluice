@@ -221,10 +221,14 @@ pub struct Pool {
 impl Pool {
     /// The command a run on this pool's machine enters its setups by, in
     /// place of `[tests] toolchain`: the setup crate's one command for the
-    /// chain, each setup entered inside the ones before it, or none, where
-    /// the run keeps the job's own environment.
-    pub fn entering(&self) -> Option<Vec<String>> {
-        sluice_setup::entering(&self.setup)
+    /// chain, each setup entered inside the ones before it, several in the
+    /// bash that `bash` names, or none, where the run keeps the job's own
+    /// environment.
+    pub fn entering<E>(
+        &self,
+        bash: impl FnOnce() -> Result<std::path::PathBuf, E>,
+    ) -> Result<Option<Vec<String>>, E> {
+        sluice_setup::entering(&self.setup, bash)
     }
 }
 
@@ -2276,8 +2280,10 @@ hold = "5m"
     /// sluice's own policy reads: its one signer deneb's key, signing as
     /// `sessions`, never confined; bolt branches and `main` on the tasks
     /// tagged `check-static` and `check-fast` (the person, 2026-12-03 and
-    /// 2026-12-18) on deneb's system, from runs that signer or the pool
-    /// signed, both kept on `origin`; `main` deepest first, taking
+    /// 2026-12-18) on deneb's system and its hosts alone, and on each task
+    /// that builds an output, each on its own system in the pool, whose
+    /// setup is proto, from runs that signer or the pool signed, both kept
+    /// on `origin`; `main` deepest first, taking
     /// its work as pull requests that wait on nothing beyond the gate,
     /// which the host that keeps it takes in. It keeps the old word
     /// `required` until every host that lands here reads `require`, so each
@@ -2346,47 +2352,55 @@ hold = "5m"
             ])
         );
         assert!(!pool.runners.contains_key("macos-arm64"), "deneb's system");
-        let bolt = p.rules_for("bolt/x").unwrap().unwrap();
-        assert_eq!(bolt.require, ["#check-static", "#check-fast"]);
-        assert!(bolt.signed && !bolt.confined);
-        // A bolt trusts deneb's runs and the pool's, as main does, and runs
-        // its checks on deneb's system alone, which the pool has no runner
-        // of.
-        assert_eq!(bolt.trust, ["sessions", "forge"]);
-        assert!(bolt.trusts_signed("sessions", false, None));
-        assert!(bolt.trusts_signed("forge", false, None));
-        assert_eq!(bolt.systems, ["macos-arm64"]);
-        assert!(bolt.systems_for.is_empty());
-        assert_eq!(bolt.systems_of("#check-static"), ["macos-arm64"]);
-        assert_eq!(bolt.systems_of("#check-fast"), ["macos-arm64"]);
-        assert_eq!(bolt.remote.as_deref(), Some("origin"));
-        assert_eq!(bolt.pull_requests, None);
-        // main adds the binary tier: each Linux archive and the site's on
-        // its own system, which only the pool has a runner for and deneb's
-        // signer does not claim. It builds no macOS archive, which sluice
-        // does not publish (.config/timber.toml). And it builds the flake's
-        // package on its hosts alone, since no pool's setup installs Nix.
-        let main = p.rules_for("main").unwrap().unwrap();
+        // The pool's machines take their tools from .prototools, and no Nix.
+        let setup: Vec<&str> = pool.setup.iter().map(|s| s.name).collect();
+        assert_eq!(setup, ["proto"]);
+        // Each Linux archive and the site's on its own system, which only
+        // the pool has a runner for and deneb's signer does not claim. No
+        // gate builds a macOS archive, which sluice does not publish
+        // (.config/timber.toml).
         let archives = [
             ("cli:dist-x86_64-linux", "linux-x64"),
             ("cli:dist-aarch64-linux", "linux-arm64"),
             ("site:archive", "linux-x64"),
         ];
+        let hosts = places(&[HOSTS]);
+        let forge_only = places(&["forge"]);
+        // A bolt requires each task of main's that builds an output, as
+        // main does, so its merge builds the same files.
+        let bolt = p.rules_for("bolt/x").unwrap().unwrap();
         let mut required = vec!["#check-static", "#check-fast"];
         required.extend(archives.iter().map(|(task, _)| *task));
+        assert_eq!(bolt.require, required);
+        assert!(bolt.signed && !bolt.confined);
+        // A bolt trusts deneb's runs and the pool's, as main does.
+        assert_eq!(bolt.trust, ["sessions", "forge"]);
+        assert!(bolt.trusts_signed("sessions", false, None));
+        assert!(bolt.trusts_signed("forge", false, None));
+        assert_eq!(bolt.systems, ["macos-arm64"]);
+        assert_eq!(bolt.systems_of("#check-static"), ["macos-arm64"]);
+        assert_eq!(bolt.systems_of("#check-fast"), ["macos-arm64"]);
+        assert_eq!(bolt.remote.as_deref(), Some("origin"));
+        assert_eq!(bolt.pull_requests, None);
+        // main requires the same, and the flake's package on its hosts
+        // alone, since the pool's setup installs no Nix.
+        let main = p.rules_for("main").unwrap().unwrap();
         required.push("nix:build");
         assert_eq!(main.require, required);
-        // On deneb alone: the pool has no runner of main's system, and no
-        // [place], which deneb's sluice 0.133.0 refuses, names it.
         assert_eq!(main.systems_of("nix:build"), ["macos-arm64"]);
-        assert!(p.place.is_empty(), "{:?}", p.place);
+        assert_eq!(main.places_of("nix:build"), hosts);
         assert_eq!(main.systems, ["macos-arm64"]);
-        assert_eq!(main.systems_of("#check-static"), ["macos-arm64"]);
-        assert_eq!(main.systems_of("#check-fast"), ["macos-arm64"]);
-        for (task, on) in archives {
-            assert_eq!(main.systems_of(task), [on], "{task}");
-            assert!(pool.runners.contains_key(on), "{task}: no runner of {on}");
-            assert!(!sessions.may_claim(on), "{task}: deneb may claim {on}");
+        for rules in [&bolt, &main] {
+            for tier in ["#check-static", "#check-fast", "#check-tools", "#check-e2e"] {
+                assert_eq!(rules.systems_of(tier), ["macos-arm64"], "{tier}");
+                assert_eq!(rules.places_of(tier), hosts, "{tier}");
+            }
+            for (task, on) in archives {
+                assert_eq!(rules.systems_of(task), [on], "{task}");
+                assert_eq!(rules.places_of(task), forge_only, "{task}");
+                assert!(pool.runners.contains_key(on), "{task}: no runner of {on}");
+                assert!(!sessions.may_claim(on), "{task}: deneb may claim {on}");
+            }
         }
         assert!(main.batch && main.signed && !main.confined && !main.unkept);
         assert_eq!(main.trust, ["sessions", "forge"]);
@@ -3399,9 +3413,10 @@ checks = ["codeql"]
             for s in &pool.setup {
                 assert!(std::ptr::eq(*s, sluice_setup::named(s.name).unwrap()));
             }
+            let none = || -> Result<std::path::PathBuf, ()> { panic!("no bash is asked for") };
             assert_eq!(
-                pool.entering(),
-                entering.map(|c| c.into_iter().map(String::from).collect()),
+                pool.entering(none),
+                Ok(entering.map(|c| c.into_iter().map(String::from).collect())),
                 "{setup:?}"
             );
         }

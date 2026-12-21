@@ -35,7 +35,7 @@ use crate::deliveries::{
 };
 use crate::line::Line;
 use crate::overview::Room;
-use crate::policy::{CheckPlace, Rules, POLICY_PATH};
+use crate::policy::{CheckPlace, Policy, Rules, POLICY_PATH};
 use crate::records::{
     Beside, BesideWhy, BranchHold, Candidate, CandidateState, CheckOutcome, Claim, ConflictRecord,
     CopyBehind, DecidedRecord, Ended, Event, FailedTask, Held, HomeState, KeyHold,
@@ -4792,10 +4792,11 @@ impl Sluice<'_> {
         }
     }
 
-    /// How many session runs may start now: the bound less `reserved`, the
-    /// part kept for submissions' runs, less the checks running on the
-    /// host. A session run belongs to the host, not to a branch an instance
-    /// serves, so every repository's runs count against it.
+    /// How many session runs may start now: the bound less the checks
+    /// running on the host, and less the part of `reserved`, the runs kept
+    /// for submissions' runs, that submissions' runs don't hold. A session
+    /// run belongs to the host, not to a branch an instance serves, so
+    /// every repository's runs count against it.
     pub fn session_capacity(&self, reserved: usize) -> Result<usize> {
         Ok(self.room(reserved)?.for_sessions())
     }
@@ -6244,9 +6245,15 @@ impl Sluice<'_> {
     /// The policy's name for the system this host's executor is, at the
     /// branch's revision `rev`; `None` when the policy names none.
     pub(crate) fn home_system(&self, rev: &Rev) -> Result<Option<String>> {
-        let Some(policy) = self.policy_at(rev)? else {
-            return Ok(None);
-        };
+        match self.policy_at(rev)? {
+            Some(policy) => self.home_in(&policy),
+            None => Ok(None),
+        }
+    }
+
+    /// The name `policy` gives the system this host's executor is; `None`
+    /// when it names none.
+    pub(crate) fn home_in(&self, policy: &Policy) -> Result<Option<String>> {
         if policy.systems.is_empty() {
             return Ok(None);
         }

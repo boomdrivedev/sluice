@@ -526,7 +526,8 @@ fn session_runs_hold_the_bound() {
 
 /// satisfies: `a-session-run-is-recorded-only-when-its-worktree-holds-exactly-its-head`:
 /// session runs never take the reserve, which a submission's run still
-/// starts into, and a candidate under test counts against sessions.
+/// starts into, and a candidate under test counts against sessions; once
+/// submissions' runs hold the reserve, it keeps no more from sessions.
 #[test]
 fn session_runs_never_take_the_reserve() {
     let h = Harness::bolt();
@@ -544,9 +545,10 @@ fn session_runs_never_take_the_reserve() {
     h.submit("unit/a");
     h.step();
     assert_eq!(h.w().live_runs(), 1);
-    // And a candidate under test on any branch counts against sessions.
+    // And a candidate under test on any branch counts against sessions,
+    // and holds the reserve: the run left is a session's.
     h.w().kill_session("/work/0");
-    assert_eq!(s.session_capacity(1).unwrap(), 0);
+    assert_eq!(s.session_capacity(1).unwrap(), 1);
     assert_eq!(s.session_capacity(0).unwrap(), 1);
 }
 

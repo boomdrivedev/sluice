@@ -326,7 +326,8 @@ cost is the largest
 [`[costs]`](/reference/configuration/#costs-what-a-check-costs-a-host)
 cost of the gate's checks it runs, or the even share where one declares
 none. A cost larger than the allocation less the reserve counts as all
-of that, so the run starts once the host holds no core. It gets the
+of that, so the run starts once no other agent's or preview's run holds
+a core and submissions' runs hold no more than the reserve. It gets the
 worktree's ports, the same on every run, runs under the branch's executor, memory,
 network and time limit, and ends with its process group. The tests are
 the branch's required tests, read from the branch's own policy, never
@@ -353,17 +354,22 @@ host's own refs has no copy, and exec says no such line. The round that
 lands the work reads the gate again after its own fetch, so nothing
 lands on a gate exec read before the branch moved on.
 
-exec runs only the required tests that may run on the branch's hosts. It
-leaves out a test the policy's
+exec runs only the required tests that may run on the branch's hosts,
+of this host's system. It leaves out a test the policy's
 [`[place]`](/reference/configuration/#place-where-a-check-may-run)
 lets run only in pools, and says `left out: <test> runs only in <pools>`
-on its own line before the tests run. It runs no task of that test and
-counts no cost of it against the host. The queue runs it there.
+on its own line before the tests run. It leaves out a test the branch
+requires only on other systems, by its
+[`systems` or `systems_for`](/reference/configuration/#branchespatternsystems_for),
+and says `left out: <test> runs only on <systems>`. It runs and records
+no task of a test it leaves out, counts no cost of it against the host,
+and exits by the tests it ran. The queue runs it where it may.
 Where every required test is left out, exec runs none and exits `0`.
 
 ```console
 $ sluice exec main
 left out: cli:dist-x86_64-linux runs only in github
+left out: site:archive runs only on linux-x64
 running the checks the worktree's own changes affect since c41e8f2 on main
 ```
 
@@ -483,7 +489,8 @@ test as `tasks` gives a test, and `failed_by` gives each test a task
 failed, `{task, by}`, `by` naming the tasks. Neither is in `missing`,
 which lists only the required tests the run left without a result.
 `left_out` gives each test the run left out as `{check, places}`,
-`places` the pools it may run in, or `[]` where it left out none.
+`places` the pools it may run in, or as `{check, systems}`, `systems`
+the systems the branch requires it on, or `[]` where it left out none.
 
 `sluice exec <branch> -- <command>` runs any command the same way, with
 `SLUICE_CHECKOUT`, `SLUICE_TMP` and the ports in its environment, and

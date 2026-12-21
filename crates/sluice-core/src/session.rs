@@ -18,13 +18,27 @@ use crate::records::{Event, ResultLine, UnprovenKey};
 use crate::Sluice;
 
 /// What a session run is held to: the branch's revision and the policy
-/// and gate read from it.
+/// and gate read from it, and the system this host is under that policy.
 #[derive(Clone, Debug)]
 pub struct SessionPlan {
     pub branch: String,
     pub base: Rev,
     pub policy: Policy,
     pub rules: Rules,
+    /// The policy's name for this host's system, the one each result of a
+    /// worktree's run here names ([`Sluice::record_session`]); `None` where
+    /// the policy names none for it.
+    pub home: Option<String>,
+}
+
+/// Where a required check a worktree's run leaves out runs instead.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Elsewhere {
+    /// The places `[place]` lets it run in, none of them the branch's
+    /// hosts.
+    Places(Vec<CheckPlace>),
+    /// The systems the gate requires it on, none of them this host's.
+    Systems(Vec<String>),
 }
 
 /// What a session run runs.
@@ -49,42 +63,56 @@ pub enum SessionWork {
 }
 
 impl SessionPlan {
-    /// The gate's required checks that may run on the branch's hosts, which
-    /// a worktree's run holds: a worktree is on a host
-    /// (`a-policy-lists-where-a-check-may-run@45e88444965b`).
-    pub fn on_hosts(&self) -> Vec<String> {
+    /// The gate's required checks a worktree's run on this host holds: those
+    /// that may run on hosts, the gate's checks that a worktree passes
+    /// (`a-branchs-gate-is-its-policys@644db2454dbc`). A worktree is on a
+    /// host, so each is one `[place]` lets run on the branch's hosts
+    /// (`a-policy-lists-where-a-check-may-run@45e88444965b`). Its run is of
+    /// the host's system, which the host's signer claims where the branch
+    /// trusts it, or the run is refused ([`Sluice::session_uncounted`]), so
+    /// each is one the gate requires on any system or on the host's own: a
+    /// run of any other gives a result that no gate counts
+    /// (`a-pass-on-one-system-never-stands-for-another`).
+    pub fn held(&self) -> Vec<String> {
         self.rules
             .require
             .iter()
-            .filter(|c| self.rules.may_run_on_hosts(std::slice::from_ref(*c)))
+            .filter(|c| self.elsewhere(c).is_none())
             .cloned()
             .collect()
     }
 
-    /// The gate's required checks a worktree's run leaves out, each with
-    /// the places `[place]` lets it run in, none of them the branch's
-    /// hosts; the queue runs them there.
-    pub fn left_out(&self) -> Vec<(String, Vec<CheckPlace>)> {
+    /// The gate's required checks a worktree's run on this host leaves out,
+    /// each with where it runs instead; the queue runs them there.
+    pub fn left_out(&self) -> Vec<(String, Elsewhere)> {
         self.rules
             .require
             .iter()
-            .filter_map(|c| match self.rules.places_of(c) {
-                Some(places) if !places.contains(&CheckPlace::Hosts) => {
-                    Some((c.clone(), places.into_iter().collect()))
-                }
-                _ => None,
-            })
+            .filter_map(|c| self.elsewhere(c).map(|e| (c.clone(), e)))
             .collect()
     }
 
+    /// Where `check` runs instead of in a worktree's run on this host, by
+    /// `[place]` first; `None` where the run holds it.
+    fn elsewhere(&self, check: &str) -> Option<Elsewhere> {
+        if let Some(places) = self.rules.places_of(check) {
+            if !places.contains(&CheckPlace::Hosts) {
+                return Some(Elsewhere::Places(places.into_iter().collect()));
+            }
+        }
+        let systems = self.rules.systems_of(check);
+        let here = self.home.as_ref().is_some_and(|h| systems.contains(h));
+        (!systems.is_empty() && !here).then(|| Elsewhere::Systems(systems.to_vec()))
+    }
+
     /// What a session run of `work` declares of its cost, as its checks are
-    /// costed in the policy at the branch's revision: the gate's checks
-    /// that may run on hosts, or the checks run again, as the run holds
-    /// them; a command one check with no declared cost, which takes the
-    /// host's even share (`each-run-gets-the-cores-of-its-cost@8dc90c05b3bb`).
+    /// costed in the policy at the branch's revision: the gate's checks it
+    /// holds, or the checks run again, as the run holds them; a command one
+    /// check with no declared cost, which takes the host's even share
+    /// (`each-run-gets-the-cores-of-its-cost@8dc90c05b3bb`).
     pub fn cost_of(&self, work: &SessionWork) -> sluice_seams::DeclaredCost {
         match work {
-            SessionWork::Checks { .. } => self.rules.cost_of(&self.on_hosts()),
+            SessionWork::Checks { .. } => self.rules.cost_of(&self.held()),
             SessionWork::Again(checks) => self.rules.cost_of(checks),
             SessionWork::Command(_) => sluice_seams::DeclaredCost::EVEN_SHARE,
         }
@@ -260,11 +288,13 @@ impl Sluice<'_> {
         let Some(rules) = policy.rules_for(branch)?.cloned() else {
             return Ok(Err(SessionRefusal::NotManaged));
         };
+        let home = self.home_in(&policy)?;
         Ok(Ok(SessionPlan {
             branch: branch.into(),
             base,
             policy,
             rules,
+            home,
         }))
     }
 
@@ -388,9 +418,7 @@ impl Sluice<'_> {
     ) -> RunRequest {
         let mut tests = plan.policy.tests.clone();
         let (required, since, beyond) = match work {
-            SessionWork::Checks { since, beyond } => {
-                (plan.on_hosts(), since.clone(), beyond.clone())
-            }
+            SessionWork::Checks { since, beyond } => (plan.held(), since.clone(), beyond.clone()),
             SessionWork::Command(_) => {
                 // A not-run exit says a check could not run here; a
                 // command's exit is its own, so none of its exits is read so.
@@ -1249,12 +1277,12 @@ mod tests {
             &Noon,
         );
         let plan = s.session_plan("main").unwrap().unwrap();
-        assert_eq!(plan.on_hosts(), ["#check-static", "cli:build"]);
+        assert_eq!(plan.held(), ["#check-static", "cli:build"]);
         assert_eq!(
             plan.left_out(),
             [(
                 "cli:dist-x86_64-linux".to_string(),
-                vec![crate::policy::CheckPlace::Pool("github".into())]
+                super::Elsewhere::Places(vec![crate::policy::CheckPlace::Pool("github".into())])
             )]
         );
         let session = s.seams.driver.session("/w/a").unwrap();
@@ -1295,8 +1323,86 @@ mod tests {
             &Noon,
         );
         let plan = s.session_plan("main").unwrap().unwrap();
-        assert_eq!(plan.on_hosts(), ["#check-static", "cli:build"]);
+        assert_eq!(plan.held(), ["#check-static", "cli:build"]);
         assert!(plan.left_out().is_empty());
+    }
+
+    /// `a-branchs-gate-is-its-policys@644db2454dbc`: a worktree's run holds
+    /// only the gate's checks that may run on its host's system, those the
+    /// gate requires on it or on any system, and costs theirs; the plan
+    /// gives each other check with the systems the gate requires it on. A
+    /// host the policy names no system for holds only the checks that name
+    /// none.
+    #[test]
+    fn a_worktrees_run_holds_only_the_checks_that_may_run_on_its_hosts_system() {
+        use super::Elsewhere::Systems;
+        let policy = format!(
+            "[tests]\nrunner = \"fake\"\n\n[branches.main]\n\
+             require = [\"#check-static\", \"cli:dist-x86_64-linux\", \"cli:build\", \"site:lint\"]\n\
+             systems = [\"macos-arm64\"]\n\n[branches.main.systems_for]\n\
+             \"cli:dist-x86_64-linux\" = [\"linux-x64\"]\n\
+             \"cli:build\" = [\"linux-x64\", \"macos-arm64\"]\n\"site:lint\" = []\n\n\
+             [costs]\n\"#check-static\" = {{ cores = 1 }}\n\
+             \"cli:dist-*\" = {{ cores = 8, memory = \"12G\" }}\n\n{BOTH}"
+        );
+        let on = |os: &str, arch: &str| {
+            let f = Fakes::new();
+            f.world
+                .init("main", &[(POLICY_PATH, policy.as_str()), ("a/lib", "1")]);
+            f.world.platform(os, arch);
+            let s = Sluice::new(
+                Seams {
+                    checkout: &f.checkout,
+                    tests: &f.tests,
+                    branch: &f.branch,
+                    driver: &f.driver,
+                    state: &f.state,
+                    deliveries: &f.deliveries,
+                    approvals: &f.approvals,
+                    quarantine: &sluice_seams::NoQuarantine,
+                },
+                &Noon,
+            );
+            s.session_plan("main").unwrap().unwrap()
+        };
+        let linux = || Systems(vec!["linux-x64".into()]);
+        let macos = || Systems(vec!["macos-arm64".into()]);
+
+        let plan = on("macos", "aarch64");
+        assert_eq!(plan.home.as_deref(), Some("macos-arm64"));
+        assert_eq!(plan.held(), ["#check-static", "cli:build", "site:lint"]);
+        assert_eq!(
+            plan.left_out(),
+            [("cli:dist-x86_64-linux".to_string(), linux())]
+        );
+        // Its cost is theirs: one core, none of the archive's eight.
+        let checks = super::SessionWork::Checks {
+            since: None,
+            beyond: Vec::new(),
+        };
+        assert_eq!(plan.cost_of(&checks).cores, 1);
+
+        let plan = on("linux", "x86_64");
+        assert_eq!(
+            plan.held(),
+            ["cli:dist-x86_64-linux", "cli:build", "site:lint"]
+        );
+        assert_eq!(plan.left_out(), [("#check-static".to_string(), macos())]);
+
+        let plan = on("linux", "aarch64");
+        assert_eq!(plan.home, None);
+        assert_eq!(plan.held(), ["site:lint"]);
+        assert_eq!(
+            plan.left_out(),
+            [
+                ("#check-static".to_string(), macos()),
+                ("cli:dist-x86_64-linux".to_string(), linux()),
+                (
+                    "cli:build".to_string(),
+                    Systems(vec!["linux-x64".into(), "macos-arm64".into()])
+                ),
+            ]
+        );
     }
 
     /// A session run of the checks in the worktree `worktree`, started and

@@ -159,16 +159,22 @@ the even share beside it. A cost larger than the allocation counts as
 all of it, so such a run starts once it can run alone. An agent's or a
 preview's run never takes the reserve, so for it the allocation is what
 `reserved` leaves: a larger cost counts as all of that, and the run
-starts once the host holds no core. Each run is given the cores of its
-cost as `SLUICE_JOBS`, moon as `--concurrency`, and the nix builds it
-asks for as `NIX_CONFIG`.
+starts once no other agent's or preview's run holds a core and
+submissions' runs hold no more than the reserve. Each run is given the
+cores of its cost as `SLUICE_JOBS`, moon as `--concurrency`, and the nix
+builds it asks for as `NIX_CONFIG`.
 
 The host never lets a cheaper run pass the one that waits first. A
 release build waiting for eight cores starts before an agent's one-core
 check that asks after it, once runs that end leave it room. No run under
 test is stopped to make room. `reserved` keeps that many even shares of
 cores for submissions, so agents' own runs can't take all of them
-([configuration](/reference/configuration/#runs)).
+([configuration](/reference/configuration/#runs)). The reserve is a
+floor, not the last free cores: while submissions' runs hold less than
+it, agents' runs leave the rest of it free, and once they hold it or
+more, the room that frees goes by turns. After a submission's run takes
+room a waiting agent's run could have taken, the next such room is the
+agent's.
 
 sluice reads nothing of how busy the host is. What runs beside it, the
 agents' sessions among it, is yours to leave room for when you set
