@@ -8,11 +8,12 @@ sluice's merge queue beside your agents in [herdr](https://herdr.dev).
 </picture>
 
 ```sh
-herdr plugin install agentplot/sluice/plugins/herdr
+herdr plugin install boomdrivedev/sluice/plugins/herdr --ref v<version>
 ```
 
-Needs herdr 0.9.3 or later, the `sluice` of the same release and `jq` on
-`PATH`, on Linux or macOS. It reads everything from one
+Install it at the tag of the `sluice` you run, so the plugin and the
+binary are of one tree. Needs herdr 0.9.3 or later, that `sluice` and
+`jq` on `PATH`, on Linux or macOS. It reads everything from one
 `sluice overview --json --watch --stdin`, which it tells the folder of
 each repository that a pane of any of your herdr servers is in, and of
 each folder a pane is in, whose worktree it follows; it shows the

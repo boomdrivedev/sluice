@@ -61,6 +61,12 @@ runs an older sluice, it starts afresh as the new one and keeps the tests
 it runs. Where none runs, the command does nothing. Never stop the host
 process to upgrade it: a stop ends the tests it runs.
 
+An upgrade leaves sluice's Claude Code plugins at the tag they were
+installed at. After one, tell the person to add the marketplace at the
+new version's tag and update the plugins, as
+[the plugin's install](https://sluice.boomdrive.dev/guides/claude-code/#install)
+shows, so the plugins and the binary are of one tree again.
+
 ## 2. A working copy per branch
 
 sluice is set up in a repository whose git directory stands apart from its

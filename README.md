@@ -32,11 +32,13 @@ names the one that broke the build, and moves the branch only to code that passe
 **With Claude Code.** At the prompt of a Claude Code session in a terminal:
 
 ```
-/plugin marketplace add boomdrivedev/sluice
+/plugin marketplace add boomdrivedev/sluice#v<version>
 /plugin install sluice@sluice
 ```
 
-Then ask Claude to set sluice up in your repository. It installs the
+Add the marketplace at the tag of the sluice you run, or of the newest
+version where you run none yet, so the plugin and the binary are of one
+tree. Then ask Claude to set sluice up in your repository. It installs the
 `sluice` binary if it is missing, asking first. In a plain clone, your
 repository's one working copy, it first offers to lay the repository out
 with a working copy per branch, so each agent works in one of its own: it
