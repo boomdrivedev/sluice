@@ -433,12 +433,7 @@ pool neither takes a part nor waits for one (record 0119; record 0123).
 Each run SHALL be given the cores of its cost, never fewer than one,
 and its runner SHALL hand them to the tools it runs: the moon runner as
 `--concurrency`, every runner as `SLUICE_JOBS` (71, 83;
-`each-run-gets-the-cores-of-its-cost@8dc90c05b3bb`). Every runner SHALL
-also hand them to the nix builds the run asks the nix daemon for, one
-build at a time with all the run's cores: nix as `NIX_CONFIG` holding
-`cores` and `max-jobs = 1`, which the daemon takes from a client it
-trusts or not, and devenv, which sets both over `NIX_CONFIG`, as
-`DEVENV_CORES`, at most 255, and `DEVENV_MAX_JOBS=1`.
+`each-run-gets-the-cores-of-its-cost@8dc90c05b3bb`).
 
 #### Scenario: Six cores each (S60)
 
@@ -453,7 +448,22 @@ trusts or not, and devenv, which sets both over `NIX_CONFIG`, as
 - **THEN** the run is given eight cores: `SLUICE_JOBS=8` and
   `--concurrency 8`
 
-#### Scenario: A run's nix builds take its cores
+#### Scenario: A max above the cores
+
+- **WHEN** sluice may use sixteen cores, `max = 32`, and no check of a
+  run declares a cost
+- **THEN** the run is given one core
+
+### Requirement: A run's nix builds take its cores
+
+Every runner SHALL hand a run's cores to the nix builds the run asks the
+nix daemon for, one build at a time with all the run's cores: nix as
+`NIX_CONFIG` holding `cores` and `max-jobs = 1`, which the daemon takes
+from a client it trusts or not, and devenv, which sets both over
+`NIX_CONFIG`, as `DEVENV_CORES`, at most 255, and `DEVENV_MAX_JOBS=1`
+(`each-run-gets-the-cores-of-its-cost`).
+
+#### Scenario: Four cores, and eight for a release build
 
 - **WHEN** a run is given four cores, or eight for a release build
 - **THEN** its environment holds `NIX_CONFIG` of `cores = 4` and
@@ -461,11 +471,11 @@ trusts or not, and devenv, which sets both over `NIX_CONFIG`, as
   with eight (`a_run_is_given_the_cores_of_its_cost` in
   `crates/sluice/src/profiles/checks.rs`)
 
-#### Scenario: A max above the cores
+#### Scenario: More cores than devenv reads
 
-- **WHEN** sluice may use sixteen cores, `max = 32`, and no check of a
-  run declares a cost
-- **THEN** the run is given one core
+- **WHEN** a run is given 300 cores
+- **THEN** `NIX_CONFIG` holds `cores = 300` and `DEVENV_CORES` is 255
+  (`devenv_is_given_no_more_cores_than_it_reads`)
 
 ### Requirement: A cost larger than the allocation takes the whole allocation
 
