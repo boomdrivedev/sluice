@@ -1,0 +1,724 @@
+/1639) sluice::equip a_failed_step_is_printed_with_its_words
+              cli:test |         PASS [   0.024s] (1315/1639) sluice::equip a_failed_step_exits_1
+              cli:test |         PASS [   0.017s] (1316/1639) sluice::equip equip_asks_with_the_policys_network
+              cli:test |         PASS [   0.017s] (1317/1639) sluice::equip equip_at_a_revision_equips_whatever_its_branches_name
+              cli:test |         PASS [   0.018s] (1318/1639) sluice::equip equip_reads_the_branchs_policy
+              cli:test |         PASS [   0.018s] (1319/1639) sluice::equip equip_reads_the_branchs_policy_as_last_fetched
+              cli:test |         PASS [   0.489s] (1320/1639) sluice::dist a_cargo_zigbuild_in_cargos_home_other_than_the_one_listed_builds_nothing
+              cli:test |         PASS [   0.017s] (1321/1639) sluice::equip equip_refuses_a_branch_it_cannot_read
+              cli:test |         PASS [   0.018s] (1322/1639) sluice::equip equip_reads_the_policy_at_the_revision_named
+              cli:test |         PASS [   0.018s] (1323/1639) sluice::equip equip_refuses_a_branch_its_policy_does_not_manage
+              cli:test |         PASS [   0.014s] (1324/1639) sluice::equip equip_refuses_a_branch_this_host_never_fetched
+              cli:test |         PASS [   0.016s] (1325/1639) sluice::equip equip_refuses_a_revision_with_no_policy
+              cli:test |         PASS [   0.017s] (1326/1639) sluice::equip equip_takes_no_part_of_the_bound
+              cli:test |         PASS [   0.016s] (1327/1639) sluice::equip every_step_passed_exits_0
+              cli:test |         PASS [   0.020s] (1328/1639) sluice::equip equip_says_how_old_the_copy_is
+              cli:test |         PASS [   0.027s] (1329/1639) sluice::exec a_check_that_fails_while_the_engine_answers_is_recorded_as_failed
+              cli:test |         PASS [   0.027s] (1330/1639) sluice::exec a_check_that_fails_while_the_system_stood_is_recorded_as_failed
+              cli:test |         PASS [   0.025s] (1331/1639) sluice::exec a_hosts_run_keeps_the_toolchain_where_its_pool_names_a_setup
+              cli:test |         PASS [   0.020s] (1332/1639) sluice::exec exec_reads_the_branch_and_its_gate_as_last_fetched
+              cli:test |         PASS [   0.021s] (1333/1639) sluice::exec a_stopped_run_is_ended_and_left_on_the_worktree_as_stopped
+              cli:test |         PASS [   0.023s] (1334/1639) sluice::exec exec_forms_no_forecast_on_work_this_host_lacks
+              cli:test |         PASS [   0.017s] (1335/1639) sluice::exec exec_refuses_the_checks_of_a_host_whose_signer_names_another_system
+              cli:test |         PASS [   0.020s] (1336/1639) sluice::exec exec_refuses_a_branch_this_host_never_fetched
+              cli:test |         PASS [   0.019s] (1337/1639) sluice::exec exec_refuses_the_checks_of_a_host_whose_signer_claims_no_system
+              cli:test |         PASS [   0.020s] (1338/1639) sluice::exec exec_refuses_the_tests_of_a_branch_whose_engine_does_not_answer
+              cli:test |         PASS [   0.020s] (1339/1639) sluice::exec exec_tells_a_conflict_before_it_runs_and_runs_anyway
+              cli:test |         PASS [   0.022s] (1340/1639) sluice::exec exec_says_how_old_the_copy_is
+              cli:test |         PASS [   0.009s] (1341/1639) sluice::gate_targets the_e2e_check_runs_the_sluice_of_its_own_target_folder
+              cli:test |         PASS [   0.010s] (1342/1639) sluice::gate_targets each_task_that_builds_sluice_has_a_target_folder_of_its_own
+              cli:test |         PASS [   0.012s] (1343/1639) sluice::gate_targets the_archives_build_in_their_own_target_folder
+              cli:test |         PASS [   0.039s] (1344/1639) sluice::instance a_reserve_that_leaves_no_run_is_refused
+              cli:test |         PASS [   0.046s] (1345/1639) sluice::instance guarding_reads_only_the_forge
+              cli:test |         PASS [   0.053s] (1346/1639) sluice::instance discovery_is_read_from_the_forge
+              cli:test |         PASS [   0.018s] (1347/1639) sluice::instance the_reserve_is_none_by_default
+              cli:test |         PASS [   0.677s] (1348/1639) sluice::dist a_macos_binary_that_links_a_nix_library_is_refused
+              cli:test |         PASS [   0.033s] (1349/1639) sluice::instance the_reserve_is_read_beside_the_bound
+              cli:test |         PASS [   0.931s] (1350/1639) sluice::dist a_linux_binary_that_asks_for_an_interpreter_is_refused
+              cli:test |         PASS [   0.946s] (1351/1639) sluice::dist a_macos_build_links_with_apples_toolchain_and_not_the_shells
+              cli:test |         PASS [   0.392s] (1352/1639) sluice::local_files a_finished_record_put_again_replaces_it_and_leaves_the_index
+              cli:test |         PASS [   0.523s] (1353/1639) sluice::local_files a_branchs_home_is_read_and_written_with_its_records
+              cli:test |         PASS [   0.513s] (1354/1639) sluice::local_files a_finished_submission_moves_out_of_the_live_records_all_or_nothing
+             nix:build | sluice>    Compiling url v2.5.8
+              cli:test |         PASS [   0.252s] (1355/1639) sluice::local_files a_waiting_lock_is_taken_when_the_holder_lets_go
+             nix:build | sluice>    Compiling darling v0.20.11
+              cli:test |         PASS [   0.406s] (1356/1639) sluice::local_files a_second_read_at_one_version_walks_nothing
+              cli:test |         PASS [   0.027s] (1357/1639) sluice::local_files a_write_without_the_lock_is_an_error
+              cli:test |         PASS [   0.349s] (1358/1639) sluice::local_files a_stopped_writers_pending_write_is_read_whole_over_what_was_kept
+              cli:test |         PASS [   1.748s] (1359/1639) sluice::cli read_once::records_are_read_again_once_they_moved
+             nix:build | sluice>    Compiling cexpr v0.6.0
+              cli:test |         PASS [   0.126s] (1360/1639) sluice::local_files results_append_once_and_whole
+              cli:test |         PASS [   1.021s] (1361/1639) sluice::local_files a_crash_mid_write_reads_whole_and_finishes_once
+              cli:test |         PASS [   0.195s] (1362/1639) sluice::local_files ids_count_across_the_hosts_branches
+              cli:test |         PASS [   5.216s] (1363/1639) sluice host_process::tasks::tests::under_load_a_repository_asks_its_remote_only_for_an_act
+              cli:test |         PASS [   0.064s] (1364/1639) sluice::local_files the_lock_is_one_holder_and_dies_with_it
+              cli:test |         PASS [   0.321s] (1365/1639) sluice::local_files a_write_from_another_process_is_seen_at_the_next_read
+              cli:test |         PASS [   0.031s] (1366/1639) sluice::outcomes a_branch_by_name_is_its_revision_and_no_worktrees
+              cli:test |         PASS [   0.037s] (1367/1639) sluice::outcomes a_confirmation_at_or_before_the_position_says_where_it_stands
+              cli:test |         PASS [   0.045s] (1368/1639) sluice::outcomes a_caller_that_never_waits_collects_a_failure_and_a_landing_by_inbox
+              cli:test |         PASS [   5.316s] (1369/1639) sluice host_process::tasks::tests::three_idle_repositories_are_read_once_a_minute
+              cli:test |         PASS [   0.017s] (1370/1639) sluice::outcomes a_detached_worktree_is_refused
+              cli:test |         PASS [   0.015s] (1371/1639) sluice::outcomes a_drive_with_no_store_here_reads_as_empty
+              cli:test |         PASS [   0.038s] (1372/1639) sluice::outcomes a_conflict_by_name_names_its_way_on
+              cli:test |         PASS [   0.023s] (1373/1639) sluice::outcomes a_failure_by_name_names_its_way_on
+              cli:test |         PASS [   0.027s] (1374/1639) sluice::outcomes a_failure_by_name_is_told_by_status_and_owed_to_no_one
+              cli:test |         PASS [   0.022s] (1375/1639) sluice::outcomes a_hosts_span_of_a_day_owes_a_landing_for_a_day
+              cli:test |         PASS [   2.068s] (1376/1639) sluice::cli read_once::a_submission_written_mid_tick_is_not_lost
+              cli:test |         PASS [   0.023s] (1377/1639) sluice::outcomes a_read_past_a_position_moves_nothing
+              cli:test |         PASS [   0.027s] (1378/1639) sluice::outcomes a_position_that_does_not_read_is_refused
+              cli:test |         PASS [   0.022s] (1379/1639) sluice::outcomes a_subject_names_the_landing_by_name
+              cli:test |         PASS [   0.022s] (1380/1639) sluice::outcomes a_wait_exits_withdrawn_when_what_carried_its_work_failed
+              cli:test |         PASS [   0.024s] (1381/1639) sluice::outcomes a_wait_from_another_worktree_marks_nothing
+              cli:test |         PASS [   0.185s] (1382/1639) sluice::local_files two_writes_from_one_version
+              cli:test |         PASS [   0.038s] (1383/1639) sluice::outcomes a_wait_follows_the_resubmission_that_carries_its_work
+              cli:test |         PASS [   0.024s] (1384/1639) sluice::outcomes a_wait_out_of_time_while_it_follows_prints_its_own_record
+              cli:test |         PASS [   0.031s] (1385/1639) sluice::outcomes a_wait_leaves_the_resubmissions_landing_pending
+              cli:test |         PASS [   0.027s] (1386/1639) sluice::outcomes a_wait_reports_an_outcome_the_pane_took_as_it_stands
+              cli:test |         PASS [   0.030s] (1387/1639) sluice::outcomes a_wait_started_after_the_resubmission_landed_names_it
+              cli:test |         PASS [   0.025s] (1388/1639) sluice::outcomes a_wait_that_confirms_on_receipt_leaves_inbox_nothing
+              cli:test |         PASS [   0.020s] (1389/1639) sluice::outcomes a_waiting_submit_by_name_lands
+              cli:test |         PASS [   0.027s] (1390/1639) sluice::outcomes a_wait_that_runs_out_of_time_marks_nothing
+              cli:test |         PASS [   0.026s] (1391/1639) sluice::outcomes a_waiting_submit_hands_its_landing_over_and_inbox_hands_it_over_again
+              cli:test |         PASS [   0.486s] (1392/1639) sluice::local_files branch_names_round_trip
+              cli:test |         PASS [   0.035s] (1393/1639) sluice::outcomes confirming_a_later_delivery_confirms_the_earlier
+              cli:test |         PASS [   0.041s] (1394/1639) sluice::outcomes an_unreadable_branch_keeps_its_place_in_the_position
+              cli:test |         PASS [   0.038s] (1395/1639) sluice::outcomes confirm_json_gives_a_first_confirmation_and_the_worst_of_its_exits
+              cli:test |         PASS [   0.040s] (1396/1639) sluice::outcomes confirm_confirms_a_landing_by_its_key_and_says_when_again
+              cli:test |         PASS [   0.308s] (1397/1639) sluice::local_files tasks_are_kept_beside_the_records_and_move_no_version
+              cli:test |         PASS [   0.031s] (1398/1639) sluice::outcomes inbox_delivers_a_blame_as_sluice_wait_reports_it
+              cli:test |         PASS [   0.026s] (1399/1639) sluice::outcomes inbox_delivers_nothing_of_another_worktrees_outcome
+              cli:test |         PASS [   0.023s] (1400/1639) sluice::outcomes inbox_in_a_detached_worktree_delivers_nothing
+              cli:test |         PASS [   0.026s] (1401/1639) sluice::outcomes inbox_delivers_what_a_refused_push_left_and_no_round_pushes_it
+              cli:test |         PASS [   0.024s] (1402/1639) sluice::outcomes inbox_json_lists_each_record_until_it_is_confirmed
+              cli:test |         PASS [   0.029s] (1403/1639) sluice::outcomes inbox_says_an_expired_outcome_is_still_owed
+              cli:test |         PASS [   0.044s] (1404/1639) sluice::outcomes inbox_new_hands_over_only_what_no_way_has_handed_over
+              cli:test |         PASS [   0.027s] (1405/1639) sluice::outcomes outcomes_gives_nothing_of_another_repository
+              cli:test |         PASS [   2.048s] (1406/1639) sluice::dist the_cargo_command_of_each_system
+              cli:test |         PASS [   0.061s] (1407/1639) sluice::outcomes inbox_json_holds_the_contracts_fields_for_each_outcome
+              cli:test |         PASS [   0.036s] (1408/1639) sluice::outcomes outcomes_reads_the_store_of_the_drive_it_names
+              cli:test |         PASS [   0.043s] (1409/1639) sluice::outcomes outcomes_gives_every_delivery_past_a_position
+              cli:test |         PASS [   0.037s] (1410/1639) sluice::outcomes outcomes_prints_each_notice_then_the_position
+              cli:test |         PASS [   0.034s] (1411/1639) sluice::outcomes status_json_gives_a_decided_submissions_delivery_and_none_before
+              cli:test |         PASS [   0.025s] (1412/1639) sluice::outcomes the_forecast_names_what_the_submit_sends
+              cli:test |         PASS [   0.024s] (1413/1639) sluice::plugin_docs every_command_is_named_in_the_skills
+              cli:test |         PASS [   0.043s] (1414/1639) sluice::outcomes status_owes_nothing_a_later_confirmation_on_another_branch_passed
+              cli:test |         PASS [   0.031s] (1415/1639) sluice::overview_watch a_watch_of_one_folder_prints_as_before
+              cli:test |         PASS [   0.022s] (1416/1639) sluice::plugin_docs every_policy_key_is_named_in_the_setup_references
+              cli:test |         PASS [   0.033s] (1417/1639) sluice::outcomes two_outcomes_of_two_branches_are_numbered_in_their_stores_order
+              cli:test |         PASS [   0.047s] (1418/1639) sluice::overview_watch a_watch_reads_the_policy_again_once_the_branch_moves
+              cli:test |         PASS [   0.019s] (1419/1639) sluice::previews a_preview_drive_not_of_a_drives_form_is_refused
+              cli:test |         PASS [   0.061s] (1420/1639) sluice::outcomes status_shows_an_expired_blame_with_its_reader_never_confirmed
+              cli:test |         PASS [   0.020s] (1421/1639) sluice::previews a_preview_is_released_after_its_branch_is_gone
+              cli:test |         PASS [   0.027s] (1422/1639) sluice::previews a_failed_preview_is_reported_and_released
+              cli:test |         PASS [   0.019s] (1423/1639) sluice::previews a_preview_keeps_the_drive_it_names
+              cli:test |         PASS [   0.035s] (1424/1639) sluice::previews a_callers_preview_lists_no_lease
+              cli:test |         PASS [   0.022s] (1425/1639) sluice::previews a_preview_is_released_only_when_asked
+              cli:test |         PASS [   0.019s] (1426/1639) sluice::previews a_preview_waits_for_room_and_never_takes_the_reserve
+              cli:test |         PASS [   0.018s] (1427/1639) sluice::previews a_preview_with_no_drive_names_none
+              cli:test |         PASS [   0.021s] (1428/1639) sluice::previews a_preview_waits_on_a_start_refused_at_the_bound
+              cli:test |         PASS [   0.021s] (1429/1639) sluice::previews a_removed_checkout_is_freed_by_the_next_listing
+              cli:test |         PASS [   0.024s] (1430/1639) sluice::previews a_preview_up_is_recorded_by_the_next_listing
+              cli:test |         PASS [   0.396s] (1431/1639) sluice::local_files the_records_are_the_fake_stores_records
+              cli:test |         PASS [   0.027s] (1432/1639) sluice::previews a_preview_returns_its_addresses_once_its_command_starts
+              cli:test |         PASS [   0.020s] (1433/1639) sluice::previews a_waited_preview_is_recorded_up
+              cli:test |         PASS [   0.025s] (1434/1639) sluice::previews a_preview_stopped_while_waiting_is_taken_up_again
+              cli:test |         PASS [   0.018s] (1435/1639) sluice::previews asking_again_keeps_the_first_drive
+              cli:test |         PASS [   0.022s] (1436/1639) sluice::previews an_unlanded_revision_is_refused
+              cli:test |         PASS [   0.023s] (1437/1639) sluice::previews an_asks_preview_lists_its_lease
+              cli:test |         PASS [   0.020s] (1438/1639) sluice::previews the_arguments
+              cli:test |         PASS [   0.022s] (1439/1639) sluice::previews asking_again_gives_the_same_preview
+              cli:test |         PASS [   0.028s] (1440/1639) sluice::reader_tick an_idle_pass_reads_no_branchs_view
+              cli:test |         PASS [   0.033s] (1441/1639) sluice::reader_tick a_branch_whose_records_cannot_be_read_is_refused_alone
+              cli:test |         PASS [   0.043s] (1442/1639) sluice::reader_tick a_held_landing_is_pushed_once_a_minute
+              cli:test |         PASS [   3.125s] (1443/1639) sluice runs::tests::a_runs_processes_are_read_from_the_host
+             nix:build | sluice>    Compiling hyper v1.12.0
+              cli:test |         PASS [   0.166s] (1444/1639) sluice::requests a_bolt_submitted_with_no_subject_is_titled_by_its_branch
+              cli:test |         PASS [   0.159s] (1445/1639) sluice::requests a_bolt_too_long_for_one_description
+              cli:test |         PASS [   0.156s] (1446/1639) sluice::requests a_draft_whose_head_cannot_be_fetched_is_only_a_draft
+              cli:test |         PASS [   0.153s] (1447/1639) sluice::requests a_forks_pull_request_is_never_submitted
+              cli:test |         PASS [   0.176s] (1448/1639) sluice::requests a_conflict_seen_early
+              cli:test |         PASS [   0.186s] (1449/1639) sluice::requests a_draft_is_read_from_the_list_alone
+              cli:test |         PASS [   0.221s] (1450/1639) sluice::requests a_draft_waits
+              cli:test |         PASS [   0.225s] (1451/1639) sluice::requests a_failed_list_ends_intake_and_the_queue_still_lands
+              cli:test |         PASS [   0.036s] (1452/1639) sluice::requests a_group_submit_with_a_dirty_worktree_pushes_nothing
+              cli:test |         PASS [   0.211s] (1453/1639) sluice::requests a_group_act_stopped_names_each_open_pull_requests_wait
+              cli:test |         PASS [   0.182s] (1454/1639) sluice::requests a_group_submit_answers_with_each_submission_in_json
+              cli:test |         PASS [   0.179s] (1455/1639) sluice::requests a_group_submit_leaves_a_forks_pull_request_alone
+              cli:test |         PASS [   0.313s] (1456/1639) sluice::requests a_group_act_names_each_pull_requests_wait
+              cli:test |         PASS [   0.190s] (1457/1639) sluice::requests a_group_submit_opens_every_pull_request_marked
+              cli:test |         PASS [   0.189s] (1458/1639) sluice::requests a_group_submit_refused_then_reviewed_is_taken
+              cli:test |         PASS [   0.252s] (1459/1639) sluice::requests a_group_submit_one_short_of_a_review_is_refused
+              cli:test |         PASS [   0.144s] (1460/1639) sluice::requests a_landing_asks_at_once
+              cli:test |         PASS [   1.632s] (1461/1639) sluice::local_files a_runs_output_is_kept_with_its_tests_for_the_last_ones
+              cli:test |         PASS [   0.096s] (1462/1639) sluice::requests a_new_head_is_read_again
+              cli:test |         PASS [   0.109s] (1463/1639) sluice::requests a_new_commit_submitted_again_is_described
+              cli:test |         PASS [   0.110s] (1464/1639) sluice::requests a_new_commit_while_queued
+              cli:test |         PASS [   0.135s] (1465/1639) sluice::requests a_landing_stands_when_its_release_then_fails
+              cli:test |         PASS [   0.123s] (1466/1639) sluice::requests a_new_head_no_submit_pushed
+              cli:test |         PASS [   0.031s] (1467/1639) sluice::requests a_refused_main_leaves_a_bolt_landing
+              cli:test |         PASS [   0.072s] (1468/1639) sluice::requests a_pull_request_opened_by_hand
+              cli:test |         PASS [   0.331s] (1469/1639) sluice::requests a_group_submit_queues_three_pull_requests_in_order
+              cli:test |         PASS [   0.132s] (1470/1639) sluice::requests a_new_head_submitted_while_queued
+              cli:test |         PASS [   0.103s] (1471/1639) sluice::requests a_new_head_with_no_subject_keeps_the_title
+              cli:test |         PASS [   0.082s] (1472/1639) sluice::requests a_pull_request_waiting_on_a_check_is_read_at_each_asking
+              cli:test |         PASS [   0.115s] (1473/1639) sluice::requests a_new_head_with_a_subject_retitles_it
+              cli:test |         PASS [   0.098s] (1474/1639) sluice::requests a_one_shot_overview_lists_requests_taken_in_elsewhere
+              cli:test |         PASS [   0.317s] (1475/1639) sluice::requests a_group_submit_takes_a_pull_request_held_as_a_draft
+              cli:test |         PASS [   0.119s] (1476/1639) sluice::requests a_queued_pull_request_that_stands_is_read_by_the_list_alone
+              cli:test |         PASS [   0.111s] (1477/1639) sluice::requests a_refused_query_falls_back_to_the_reads_per_pull_request
+              cli:test |         PASS [   0.078s] (1478/1639) sluice::requests a_request_is_taken_in_at_its_apis_head_while_its_pull_ref_lags
+              cli:test |         PASS [   0.069s] (1479/1639) sluice::requests a_request_whose_branch_moved_on_is_taken_in_at_its_apis_head
+              cli:test |         PASS [   0.082s] (1480/1639) sluice::requests a_request_opened_before_titles_changed_is_retitled
+              cli:test |         PASS [   0.101s] (1481/1639) sluice::requests a_request_closed_under_test_drops_its_combination
+              cli:test |         PASS [   0.127s] (1482/1639) sluice::requests a_repositorys_branches_share_one_list_each_interval
+              cli:test |         PASS [   0.123s] (1483/1639) sluice::requests a_request_a_person_opened_lands_named_by_its_title
+              cli:test |         PASS [   0.143s] (1484/1639) sluice::requests a_request_by_name_is_collected_by_no_worktree
+              cli:test |         PASS [   0.144s] (1485/1639) sluice::requests a_request_sluice_opened_with_a_subject_lands_named_by_it
+              cli:test |         PASS [   0.080s] (1486/1639) sluice::requests a_round_lands_through_the_pause_and_says_it_once
+              cli:test |         PASS [   0.082s] (1487/1639) sluice::requests a_session_submitted_with_a_subject_is_titled_by_it
+              cli:test |         PASS [   0.091s] (1488/1639) sluice::requests a_subject_on_a_request_opened_by_hand_leaves_its_title
+              cli:test |         PASS [   0.101s] (1489/1639) sluice::requests a_run_github_keeps_completed_reads_by_its_block
+              cli:test |         PASS [   0.085s] (1490/1639) sluice::requests a_submit_by_name_names_its_pull_requests_wait
+              cli:test |         PASS [   0.198s] (1491/1639) sluice::requests a_request_keeps_one_number_while_other_hosts_pass
+              cli:test |         PASS [   0.135s] (1492/1639) sluice::requests a_status_says_a_merged_request_landed_once
+              cli:test |         PASS [   0.097s] (1493/1639) sluice::requests a_submit_by_name_opens_the_request_from_the_branch
+              cli:test |         PASS [   0.039s] (1494/1639) sluice::requests a_submit_that_does_not_wait_fails_at_once_on_the_pause
+              cli:test |         PASS [   2.916s] (1495/1639) sluice::end_to_end commands::host_stop_with_no_host_exits_at_once
+              cli:test |         PASS [   0.084s] (1496/1639) sluice::requests a_submit_on_the_host_asks_at_once
+              cli:test |         PASS [   0.208s] (1497/1639) sluice::requests a_requests_post_confirms_its_outcome_on_receipt
+              cli:test |         PASS [   0.042s] (1498/1639) sluice::requests a_wait_by_pull_request_into_another_branch_is_not_found
+              cli:test |         PASS [   0.168s] (1499/1639) sluice::requests a_submit_leaves_a_request_queued_on_another_host
+              cli:test |         PASS [   0.125s] (1500/1639) sluice::requests a_wait_across_hosts_reads_at_its_pace
+              cli:test |         PASS [   0.129s] (1501/1639) sluice::requests a_wait_beside_a_driver_reads_a_request_another_queue_landed_from_the_branch
+              cli:test |         PASS [   0.284s] (1502/1639) sluice::requests a_round_between_a_groups_opens_submits_none
+              cli:test |         PASS [   0.090s] (1503/1639) sluice::requests a_wait_on_a_request_taken_in_here_out_of_time_prints_its_record
+              cli:test |         PASS [   0.221s] (1504/1639) sluice::requests a_submit_marks_ready_a_request_another_host_sent_back_not_a_draft
+              cli:test |         PASS [   0.161s] (1505/1639) sluice::requests a_wait_by_pull_request_from_the_main_checkout_follows_it_on_another_host
+              cli:test |         PASS [   0.136s] (1506/1639) sluice::requests a_wait_by_pull_request_taken_in_here_prints_its_record
+              cli:test |         PASS [   0.174s] (1507/1639) sluice::requests a_wait_by_another_worktrees_pull_request_hands_nothing_over
+              cli:test |         PASS [   3.061s] (1508/1639) sluice::end_to_end forge::the_command_line_is_read_before_anything_runs
+              cli:test |         PASS [   0.217s] (1509/1639) sluice::requests a_submits_pull_request_sent_back_says_so
+              cli:test |         PASS [   0.090s] (1510/1639) sluice::requests a_wait_on_a_request_the_operator_withdrew_exits_withdrawn
+              cli:test |         PASS [   0.155s] (1511/1639) sluice::requests a_wait_exits_withdrawn_when_the_request_carrying_its_work_closes
+              cli:test |         PASS [   3.117s] (1512/1639) sluice::end_to_end processes::a_real_supervisor_is_heard_by_its_word_and_a_host_stop_leaves_no_result
+              cli:test |         PASS [   0.061s] (1513/1639) sluice::requests another_host_keeps_main_and_this_hosts_step_takes_nothing_in
+              cli:test |         PASS [   0.132s] (1514/1639) sluice::requests a_wait_reads_its_pull_request_once_in_a_quarter_of_the_interval
+              cli:test |         PASS [   0.211s] (1515/1639) sluice::requests a_wait_follows_the_new_head_its_submit_withdrew_it_for
+              cli:test |         PASS [   0.147s] (1516/1639) sluice::requests a_wait_on_an_older_hand_over_follows_its_pull_request
+              cli:test |         PASS [   0.092s] (1517/1639) sluice::requests a_withdrawn_submission_whose_work_landed_is_reported_landed
+              cli:test |         PASS [   0.108s] (1518/1639) sluice::requests an_older_hand_over_carried_onto_the_remote_is_taken_in_again
+              cli:test |         PASS [   0.093s] (1519/1639) sluice::requests closed_while_queued
+              cli:test |         PASS [   0.224s] (1520/1639) sluice::requests a_waiting_submit_ends_with_its_own_submission_when_the_branch_moves_under_it
+              cli:test |         PASS [   0.193s] (1521/1639) sluice::requests blamed_on_another_host
+              cli:test |         PASS [   0.196s] (1522/1639) sluice::requests blamed_and_left_alone
+              cli:test |         PASS [   0.157s] (1523/1639) sluice::requests blamed_then_retried
+              cli:test |         PASS [   0.138s] (1524/1639) sluice::requests held_when_github_refuses_the_draft
+              cli:test |         PASS [   0.222s] (1525/1639) sluice::requests behind_a_blamed_pull_request_no_failure_is_shown
+              cli:test |         PASS [   0.278s] (1526/1639) sluice::requests a_waiting_group_submit_follows_each_pull_request
+              cli:test |         PASS [   0.175s] (1527/1639) sluice::requests held_then_marked_ready_by_a_person
+              cli:test |         PASS [   0.087s] (1528/1639) sluice::requests landed_by_another_queue_while_queued
+              cli:test |         PASS [   0.137s] (1529/1639) sluice::requests landed_and_merged_by_landing
+              cli:test |         PASS [   0.083s] (1530/1639) sluice::requests no_repeated_posts
+              cli:test |         PASS [   0.327s] (1531/1639) sluice::requests a_waits_words_across_hosts
+              cli:test |         PASS [   0.078s] (1532/1639) sluice::requests no_wait_then_status
+              cli:test |         PASS [   0.127s] (1533/1639) sluice::requests no_check_on_its_head_yet
+              cli:test |         PASS [   0.104s] (1534/1639) sluice::requests no_wait_says_its_submission
+              cli:test |         PASS [   0.276s] (1535/1639) sluice::requests blamed_then_submitted_again_on_the_same_head
+              cli:test |         PASS [   0.096s] (1536/1639) sluice::requests no_wait_waiting_for_a_review_names_its_wait_in_words
+              cli:test |         PASS [   0.094s] (1537/1639) sluice::requests not_yet_taken_in_across_hosts
+              cli:test |         PASS [   0.099s] (1538/1639) sluice::requests no_wait_waiting_for_a_review_answers_with_the_pull_request
+              cli:test |         PASS [   0.295s] (1539/1639) sluice::requests held_then_marked_ready_waits_to_be_taken_in
+              cli:test |         PASS [   0.179s] (1540/1639) sluice::requests landed_on_another_host
+              cli:test |         PASS [   0.148s] (1541/1639) sluice::requests no_wait_answers_with_its_submission
+              cli:test |         PASS [   0.050s] (1542/1639) sluice::requests pull_requests_need_records_on_the_remote
+              cli:test |         PASS [   0.122s] (1543/1639) sluice::requests nothing_moved_asks_once_a_minute
+              cli:test |         PASS [   0.111s] (1544/1639) sluice::requests one_message_longer_than_github_holds
+              cli:test |         PASS [   0.434s] (1545/1639) sluice::requests an_equip_that_fails_blames_no_one_and_posts_nothing
+              cli:test |         PASS [   0.105s] (1546/1639) sluice::requests out_of_time_waiting_for_a_review_names_its_wait
+              cli:test |         PASS [   0.234s] (1547/1639) sluice::requests no_wait_on_a_host_that_does_not_take_it_in_names_its_wait
+              cli:test |         PASS [   0.133s] (1548/1639) sluice::requests out_of_time_queued_on_the_other_host
+              cli:test |         PASS [   0.115s] (1549/1639) sluice::requests records_on_the_remote_only_the_lead_asks
+              cli:test |         PASS [   0.124s] (1550/1639) sluice::requests reviews_on_an_older_head_do_not_count
+              cli:test |         PASS [   0.160s] (1551/1639) sluice::requests queued_on_the_other_host
+              cli:test |         PASS [   0.138s] (1552/1639) sluice::requests reviews_that_cannot_be_read_hold_no_other
+              cli:test |         PASS [   0.196s] (1553/1639) sluice::requests one_report_comment_edited_until_landed
+              cli:test |         PASS [   0.229s] (1554/1639) sluice::requests one_of_a_group_closed_holds_the_rest
+              cli:test |         PASS [   0.025s] (1555/1639) sluice::requests submit_refuses_a_dirty_worktree
+              cli:test |         PASS [   0.084s] (1556/1639) sluice::requests status_names_a_draft
+              cli:test |         PASS [   0.083s] (1557/1639) sluice::requests status_names_the_head_waiting_for_a_review
+              cli:test |         PASS [   0.034s] (1558/1639) sluice::requests submit_refuses_a_gate_requiring_a_task_kept_out_of_ci
+              cli:test |         PASS [   0.096s] (1559/1639) sluice::requests status_shows_this_hosts_standing_intake_refusal
+              cli:test |         PASS [   0.151s] (1560/1639) sluice::requests s56_a_request_the_operator_withdrew_waits_for_a_new_head
+              cli:test |         PASS [   0.207s] (1561/1639) sluice::requests run_again_marks_a_draft_ready
+              cli:test |         PASS [   0.098s] (1562/1639) sluice::requests submit_opens_then_updates_a_pull_request
+              cli:test |         PASS [   0.173s] (1563/1639) sluice::requests s63_a_request_sluice_cannot_fetch_holds_no_other
+              cli:test |         PASS [   0.079s] (1564/1639) sluice::requests submitted_here_taken_in_there
+              cli:test |         PASS [   0.100s] (1565/1639) sluice::requests submitted_again_at_the_same_head_edits_nothing
+              cli:test |         PASS [   0.076s] (1566/1639) sluice::requests the_check_names_what_is_missing
+              cli:test |         PASS [   0.093s] (1567/1639) sluice::requests the_description_still_carries_the_commits
+              cli:test |         PASS [   3.592s] (1568/1639) sluice::end_to_end processes::the_command_runner_against_real_processes
+              cli:test |         PASS [   0.286s] (1569/1639) sluice::requests run_again_marks_ready_a_draft_another_host_sent_back
+              cli:test |         PASS [   0.211s] (1570/1639) sluice::requests status_of_a_request_another_host_sent_back
+              cli:test |         PASS [   0.099s] (1571/1639) sluice::requests the_host_sets_the_interval
+              cli:test |         PASS [   0.128s] (1572/1639) sluice::requests the_check_names_its_host_and_queue
+              cli:test |         PASS [   0.310s] (1573/1639) sluice::requests s56_a_refused_request_opened_by_hand_is_taken_again_once_reviewed
+              cli:test |         PASS [   0.105s] (1574/1639) sluice::requests the_overview_a_watch_gets_carries_a_followed_request_as_kept
+              cli:test |         PASS [   0.123s] (1575/1639) sluice::requests the_keeper_and_the_check_name_different_hosts
+              cli:test |         PASS [   0.129s] (1576/1639) sluice::requests the_querys_reviews_count_as_before
+              cli:test |         PASS [   0.459s] (1577/1639) sluice::requests one_of_a_group_on_a_new_head_is_withdrawn_alone
+              cli:test |         PASS [   0.104s] (1578/1639) sluice::requests the_state_moves_and_is_posted_unread
+              cli:test |         PASS [   0.097s] (1579/1639) sluice::requests three_pull_requests_one_query
+              cli:test |         PASS [   0.114s] (1580/1639) sluice::requests the_status_a_submit_reads_across_hosts
+              cli:test |         PASS [   0.387s] (1581/1639) sluice::requests s56_a_refused_request_waits_for_its_submitter
+              cli:test |         PASS [   0.096s] (1582/1639) sluice::requests two_requests_no_subjects
+              cli:test |         PASS [   0.149s] (1583/1639) sluice::requests the_queue_block_follows_the_queues_order
+              cli:test |         PASS [   0.283s] (1584/1639) sluice::requests submitted_by_the_operators_ops
+              cli:test |         PASS [   0.060s] (1585/1639) sluice::requests wait_follows_a_pull_requests_submission
+              cli:test |         PASS [   0.162s] (1586/1639) sluice::requests the_queue_block_moves_with_the_queue_ahead
+              cli:test |         PASS [   0.042s] (1587/1639) sluice::sessions a_session_run_is_begun_under_the_hosts_lock
+              cli:test |         PASS [   0.097s] (1588/1639) sluice::requests waiting_for_qa
+              cli:test |         PASS [   0.041s] (1589/1639) sluice::sessions a_session_runs_tasks_are_kept_on_its_record
+              cli:test |         PASS [   0.147s] (1590/1639) sluice::requests two_requests_two_subjects
+              cli:test |         PASS [   0.142s] (1591/1639) sluice::requests wait_follows_a_pull_request
+              cli:test |         PASS [   0.054s] (1592/1639) sluice::sessions a_session_run_is_written_read_and_ended
+              cli:test |         PASS [   0.041s] (1593/1639) sluice::telemetry a_conflict_is_counted
+              cli:test |         PASS [   0.062s] (1594/1639) sluice::sessions a_session_run_whose_supervisor_is_gone_is_dropped
+              cli:test |         PASS [   0.126s] (1595/1639) sluice::requests waiting_for_a_review_there
+              cli:test |         PASS [   0.023s] (1596/1639) sluice::telemetry a_refused_landing_is_counted
+              cli:test |         PASS [   0.024s] (1597/1639) sluice::telemetry a_landing_reports_its_round_verdict_and_landing
+              cli:test |         PASS [   0.121s] (1598/1639) sluice::requests withdrawn_by_the_operator
+              cli:test |         PASS [   0.026s] (1599/1639) sluice::telemetry a_failure_reports_its_culprit
+              cli:test |         PASS [   0.041s] (1600/1639) sluice::telemetry a_replay_counts_the_time_it_saved
+              cli:test |         PASS [   0.041s] (1601/1639) sluice::telemetry a_replay_is_counted
+              cli:test |         PASS [   0.036s] (1602/1639) sluice::telemetry a_submission_s_end_is_measured
+              cli:test |         PASS [   0.373s] (1603/1639) sluice::requests taken_in_again_while_github_keeps_the_check_failed
+              cli:test |         PASS [   0.247s] (1604/1639) sluice::requests timed_out_then_submitted_again_on_the_same_head
+              cli:test |         PASS [   0.144s] (1605/1639) sluice::requests withdrawn_by_the_operator_opened_by_hand
+              cli:test |         PASS [   0.044s] (1606/1639) sluice::telemetry_logs a_failed_preview_s_output_is_sent_when_it_is_released
+              cli:test |         PASS [   0.150s] (1607/1639) sluice::requests withdrawn_by_the_operator_then_retried_by_its_author
+              cli:test |         PASS [   0.031s] (1608/1639) sluice::telemetry_logs an_exec_s_command_is_one_check_named_scrubbed
+              cli:test |         PASS [   0.168s] (1609/1639) sluice::requests withdrawn_by_the_operator_then_a_new_commit
+              cli:test |         PASS [   0.028s] (1610/1639) sluice::telemetry_logs an_exec_s_span_holds_each_check_it_ran
+              cli:test |         PASS [   0.014s] (1611/1639) sluice::usage a_command_still_takes_the_telemetry_flags
+              cli:test |         PASS [   0.012s] (1612/1639) sluice::usage a_drive_with_check_or_status_is_refused
+              cli:test |         PASS [   0.028s] (1613/1639) sluice::telemetry_logs with_the_sdk_disabled_nothing_is_sent
+              cli:test |         PASS [   0.280s] (1614/1639) sluice::requests two_of_a_group_ready_submits_none
+              cli:test |         PASS [   0.011s] (1615/1639) sluice::usage a_missing_argument_is_refused
+              cli:test |         PASS [   0.011s] (1616/1639) sluice::usage a_subject_with_check_or_status_is_refused
+              cli:test |         PASS [   0.011s] (1617/1639) sluice::usage an_unknown_command_is_refused
+              cli:test |         PASS [   0.011s] (1618/1639) sluice::usage branch_accept_help_has_an_example
+              cli:test |         PASS [   0.013s] (1619/1639) sluice::usage only_the_root_help_names_the_telemetry_flags
+              cli:test |         PASS [   0.011s] (1620/1639) sluice::usage preview_help_names_its_drive
+              cli:test |         PASS [   0.012s] (1621/1639) sluice::usage submit_help_lists_the_exits_and_not_the_telemetry_flags
+              cli:test |         PASS [   0.013s] (1622/1639) sluice::usage the_root_help_names_the_hosts_telemetry_table
+              cli:test |         PASS [   0.013s] (1623/1639) sluice::usage the_telemetry_flags_and_variables_choose_for_the_command_alone
+              cli:test |         PASS [   0.016s] (1624/1639) sluice::usage the_root_help_names_opentelemetrys_off_switches
+              cli:test |         PASS [   0.012s] (1625/1639) sluice::usage wait_help_lists_the_exits_and_a_bad_timeout_is_refused
+              cli:test |         PASS [   1.588s] (1626/1639) sluice::telemetry_logs a_summary_says_where_the_output_is_kept_and_a_warning_is_sent_whole
+              cli:test |         PASS [   1.634s] (1627/1639) sluice::telemetry_logs a_command_nests_under_its_caller_s_trace
+              cli:test |         PASS [   1.635s] (1628/1639) sluice::telemetry_logs a_round_links_to_the_trace_its_work_was_submitted_under
+             nix:build | sluice>    Compiling tokio-rustls v0.26.6
+              cli:test |         PASS [   1.729s] (1629/1639) sluice::telemetry_logs a_submission_s_steps_are_spans_beneath_its_life
+              cli:test |         PASS [   1.797s] (1630/1639) sluice::telemetry_logs a_round_is_one_trace_rooted_at_sluice_round
+              cli:test |         PASS [   1.819s] (1631/1639) sluice::telemetry_logs a_failure_s_output_is_sent_under_its_verdict_scrubbed
+              cli:test |         PASS [   1.825s] (1632/1639) sluice::telemetry_logs a_submission_s_life_is_a_span_in_the_trace_it_was_submitted_under
+              cli:test |         PASS [   1.798s] (1633/1639) sluice::telemetry_logs at_off_no_log_record_is_sent
+              cli:test |         PASS [   1.809s] (1634/1639) sluice::telemetry_logs with_traces_off_a_failure_s_record_names_no_span
+              cli:test |         PASS [   1.891s] (1635/1639) sluice::telemetry_logs a_round_s_spans_carry_what_they_are_of
+              cli:test |         PASS [   1.943s] (1636/1639) sluice::telemetry_logs a_collector_out_of_reach_fails_nothing
+              cli:test |         PASS [   5.209s] (1637/1639) sluice::local_files a_read_beside_writes_is_one_version_whole
+             nix:build | sluice>    Compiling itertools v0.13.0
+             nix:build | sluice>    Compiling gix-glob v0.29.0
+              cli:test |         PASS [   6.347s] (1638/1639) sluice::end_to_end processes::the_run_supervisor_against_real_processes
+             nix:build | sluice>    Compiling cmake v0.1.58
+             nix:build | sluice>    Compiling futures-executor v0.3.34
+             nix:build | sluice>    Compiling sync_wrapper v1.0.2
+▮▮▮▮ nix:build (running for 180s)
+             nix:build | sluice>    Compiling serde_spanned v1.0.4
+             nix:build | sluice>    Compiling unicode-bom v2.0.3
+             nix:build | sluice>    Compiling shlex v1.3.0
+▮▮▮▮ cli:count (running for 180s)
+             nix:build | sluice>    Compiling unicode-general-category v1.1.0
+             nix:build | sluice>    Compiling fs_extra v1.3.0
+             nix:build | sluice>    Compiling toml_writer v1.0.6+spec-1.1.0
+             nix:build | sluice>    Compiling tower-layer v0.3.3
+             nix:build | sluice>    Compiling ipnet v2.12.2
+             nix:build | sluice>    Compiling borrow-or-share v0.2.4
+             nix:build | sluice>    Compiling bit-vec v0.8.0
+             nix:build | sluice>    Compiling rustc-hash v2.1.3
+             nix:build | sluice>    Compiling dunce v1.0.5
+             nix:build | sluice>    Compiling jsonschema-value v0.60.2
+             nix:build | sluice>    Compiling aws-lc-sys v0.47.0
+             nix:build | sluice>    Compiling bit-set v0.8.0
+             nix:build | sluice>    Compiling hyper-util v0.1.21
+             nix:build | sluice>    Compiling fluent-uri v0.4.1
+             nix:build | sluice>    Compiling tower v0.5.3
+             nix:build | sluice>    Compiling derive_builder_core v0.20.2
+             nix:build | sluice>    Compiling fraction v0.17.0
+             nix:build | sluice>    Compiling rustls-native-certs v0.8.5
+             nix:build | sluice>    Compiling arc-swap v1.9.2
+             nix:build | sluice>    Compiling aws-types v1.7.0
+             nix:build | sluice>    Compiling aws-credential-types v1.3.1
+             nix:build | sluice>    Compiling strum_macros v0.28.0
+             nix:build | sluice>    Compiling cfg_aliases v0.2.2
+             nix:build | sluice>    Compiling bytecount v0.6.9
+             nix:build | sluice>    Compiling micromap v0.3.0
+             nix:build | sluice>    Compiling num-cmp v0.1.0
+             nix:build | sluice>    Compiling vcpkg v0.2.15
+             nix:build | sluice>    Compiling referencing v0.60.2
+             nix:build | sluice>    Compiling libsqlite3-sys v0.35.0
+             nix:build | sluice>    Compiling strum v0.28.0
+             nix:build | sluice>    Compiling hyper-rustls v0.27.10
+             nix:build | sluice>    Compiling derive_builder_macro v0.20.2
+             nix:build | sluice>    Compiling fancy-regex v0.19.2
+▮▮▮▮ cli:test (running for 180s)
+             nix:build | sluice>    Compiling gix-commitgraph v0.41.0
+             nix:build | sluice>    Compiling aws-smithy-observability v0.3.0
+             nix:build | sluice>    Compiling strum_macros v0.27.2
+             nix:build | sluice>    Compiling hmac v0.13.0
+             nix:build | sluice>    Compiling uuid-simd v0.8.0
+             nix:build | sluice>    Compiling email_address v0.2.9
+             nix:build | sluice>    Compiling tls_codec_derive v0.4.2
+             nix:build | sluice>    Compiling jsonschema-regex v0.60.2
+             nix:build | sluice>    Compiling toml_datetime v1.1.3+spec-1.1.0
+             nix:build | sluice>    Compiling hashbrown v0.16.1
+             nix:build | sluice>    Compiling foldhash v0.1.5
+             nix:build | sluice>    Compiling hashbrown v0.15.5
+             nix:build | sluice>    Compiling toml v1.0.6+spec-1.1.0
+             nix:build | sluice>    Compiling tls_codec v0.4.2
+             nix:build | sluice>    Compiling jsonschema v0.60.2
+             nix:build | sluice>    Compiling aws-sigv4 v1.6.3
+             cli:count |         PASS [  37.531s] (31/31) sluice profiles::records::tests::reads_call_no_remote
+             cli:count | ────────────
+             cli:count |      Summary [  37.599s] 31 tests run: 31 passed, 986 skipped
+▮▮▮▮ cli:count (3m 18s 783ms, 3d7bfcb8)
+             nix:build | sluice>    Compiling strum v0.27.2
+             nix:build | sluice>    Compiling aws-smithy-runtime v1.16.1
+             nix:build | sluice>    Compiling gix-revwalk v0.37.0
+             nix:build | sluice>    Compiling derive_builder v0.20.2
+              cli:test |         PASS [  36.960s] (1639/1639) sluice profiles::records::tests::reads_call_no_remote
+              cli:test | ────────────
+              cli:test |      Summary [  39.096s] 1639 tests run: 1639 passed, 0 skipped
+▮▮▮▮ cli:test (3m 19s 565ms, 568da207)
+▮▮▮▮ nix:build (running for 210s)
+             nix:build | sluice>    Compiling tower-http v0.6.11
+             nix:build | sluice>    Compiling gix-attributes v0.37.0
+             nix:build | sluice>    Compiling signature v2.2.0
+             nix:build | sluice>    Compiling pem v4.0.0
+             nix:build | sluice>    Compiling gix-sec v0.16.0
+             nix:build | sluice>    Compiling uuid v1.29.2
+             nix:build | sluice>    Compiling aws-lc-rs v1.19.0
+             nix:build | sluice>    Compiling aws-runtime v1.10.2
+             nix:build | sluice>    Compiling sigstore-types v0.15.1
+             nix:build | sluice>    Compiling croner v4.0.3
+             nix:build | sluice>    Compiling x509-cert v0.2.5
+             nix:build | sluice>    Compiling hashlink v0.10.0
+             nix:build | sluice>    Compiling futures v0.3.34
+             nix:build | sluice>    Compiling gix-ref v0.69.0
+             nix:build | sluice>    Compiling rustls-platform-verifier v0.7.1
+             nix:build | sluice>    Compiling aws-smithy-json v0.65.0
+▮▮▮▮ nix:build (running for 240s)
+             nix:build | sluice>    Compiling encoding_rs v0.8.42
+             nix:build | sluice>    Compiling curve25519-dalek v4.1.3
+             nix:build | sluice>    Compiling sha1 v0.11.0
+             nix:build | sluice>    Compiling livestore-core v0.0.0 (https://github.com/afterthought/livestore-contrib?rev=fc59ceea48433714d97ba23bd27273d40aac11a2#fc59ceea)
+             nix:build | sluice>    Compiling gix-config-value v0.21.0
+             nix:build | sluice>    Compiling objc2-core-foundation v0.3.2
+             nix:build | sluice>    Compiling livestore-macros v0.0.0 (https://github.com/afterthought/livestore-contrib?rev=fc59ceea48433714d97ba23bd27273d40aac11a2#fc59ceea)
+             nix:build | sluice>    Compiling untrusted v0.7.1
+             nix:build | sluice>    Compiling fallible-streaming-iterator v0.1.9
+             nix:build | sluice>    Compiling regex-lite v0.1.9
+             nix:build | sluice>    Compiling fallible-iterator v0.3.0
+             nix:build | sluice>    Compiling rusqlite v0.37.0
+             nix:build | sluice>    Compiling livestore-schema v0.0.0 (https://github.com/afterthought/livestore-contrib?rev=fc59ceea48433714d97ba23bd27273d40aac11a2#fc59ceea)
+             nix:build | sluice>    Compiling reqwest v0.13.5
+             nix:build | sluice>    Compiling weir-cadence v0.0.0 (https://github.com/boomdrivedev/weir?rev=47487cc3b530ca373cf59ae531976bc45a1774e3#47487cc3)
+             nix:build | sluice>    Compiling gix-traverse v0.63.0
+             nix:build | sluice>    Compiling gix-packetline v0.24.0
+             nix:build | sluice>    Compiling opentelemetry v0.33.1
+▮▮▮▮ nix:build (running for 270s)
+             nix:build | sluice>    Compiling gix-bitmap v0.6.0
+             nix:build | sluice>    Compiling chacha20 v0.10.2
+             nix:build | sluice>    Compiling filetime v0.2.29
+             nix:build | sluice>    Compiling multiversion_no_op v1.0.0
+             nix:build | sluice>    Compiling base16ct v0.2.0
+             nix:build | sluice>    Compiling crossbeam-epoch v0.9.21
+             nix:build | sluice>    Compiling simdutf8 v0.1.5
+             nix:build | sluice>    Compiling camino v1.2.6
+             nix:build | sluice>    Compiling xmlparser v0.13.6
+             nix:build | sluice>    Compiling zlib-rs v0.6.8
+             nix:build | sluice>    Compiling sec1 v0.7.3
+             nix:build | sluice>    Compiling gix-index v0.57.0
+             nix:build | sluice>    Compiling rand v0.10.4
+             nix:build | sluice>    Compiling weir-policy v0.0.0 (https://github.com/boomdrivedev/weir?rev=47487cc3b530ca373cf59ae531976bc45a1774e3#47487cc3)
+             nix:build | sluice>    Compiling livestore-sqlite v0.0.0 (https://github.com/afterthought/livestore-contrib?rev=fc59ceea48433714d97ba23bd27273d40aac11a2#fc59ceea)
+             nix:build | sluice>    Compiling gix-pathspec v0.22.0
+             nix:build | sluice>    Compiling ed25519 v2.2.3
+             nix:build | sluice>    Compiling nix v0.31.3
+             nix:build | sluice>    Compiling nix v0.32.0
+             nix:build | sluice>    Compiling gix-ignore v0.24.0
+             nix:build | sluice>    Compiling ff v0.13.1
+             nix:build | sluice>    Compiling ppv-lite86 v0.2.21
+             nix:build | sluice>    Compiling rand_core v0.9.5
+             nix:build | sluice>    Compiling iana-time-zone v0.1.65
+             nix:build | sluice>    Compiling toml_datetime v0.7.5+spec-1.1.0
+             nix:build | sluice>    Compiling crossbeam-deque v0.8.8
+             nix:build | sluice>    Compiling toml v0.9.12+spec-1.1.0
+             nix:build | sluice>    Compiling rand_chacha v0.9.0
+             nix:build | sluice>    Compiling chrono v0.4.45
+             nix:build | sluice>    Compiling group v0.13.0
+             nix:build | sluice>    Compiling gix-worktree v0.58.0
+             nix:build | sluice>    Compiling ed25519-dalek v2.2.0
+             nix:build | sluice>    Compiling livestore-sync v0.0.0 (https://github.com/afterthought/livestore-contrib?rev=fc59ceea48433714d97ba23bd27273d40aac11a2#fc59ceea)
+             nix:build | sluice>    Compiling weir-capture v0.0.0 (https://github.com/boomdrivedev/weir?rev=47487cc3b530ca373cf59ae531976bc45a1774e3#47487cc3)
+             nix:build | sluice>    Compiling tungstenite v0.30.0
+             nix:build | sluice>    Compiling aws-smithy-xml v0.64.0
+             nix:build | sluice>    Compiling webpki-roots v0.26.11
+             nix:build | sluice>    Compiling pkcs8 v0.10.2
+             nix:build | sluice>    Compiling crypto-bigint v0.5.5
+             nix:build | sluice>    Compiling itertools v0.14.0
+             nix:build | sluice>    Compiling cargo-platform v0.3.3
+             nix:build | sluice>    Compiling gix-url v0.40.0
+             nix:build | sluice>    Compiling hmac v0.12.1
+             nix:build | sluice>    Compiling utf8parse v0.2.2
+             nix:build | sluice>    Compiling lazy_static v1.5.1
+             nix:build | sluice>    Compiling arrayvec v0.7.8
+             nix:build | sluice>    Compiling uluru v3.1.0
+             nix:build | sluice>    Compiling sharded-slab v0.1.7
+             nix:build | sluice>    Compiling anstyle-parse v1.0.0
+             nix:build | sluice>    Compiling cargo_metadata v0.23.1
+             nix:build | sluice>    Compiling prost-derive v0.14.4
+             nix:build | sluice>    Compiling elliptic-curve v0.13.8
+             nix:build | sluice>    Compiling tokio-tungstenite v0.30.0
+             nix:build | sluice>    Compiling weir-delivery v0.0.0 (https://github.com/boomdrivedev/weir?rev=47487cc3b530ca373cf59ae531976bc45a1774e3#47487cc3)
+             nix:build | sluice>    Compiling sluice-seams v0.0.0 (/nix/var/nix/builds/nix-34178-460963438/source/crates/sluice-seams)
+             nix:build | sluice>    Compiling sluice-setup v0.0.0 (/nix/var/nix/builds/nix-34178-460963438/source/crates/sluice-setup)
+▮▮▮▮ nix:build (running for 300s)
+             nix:build | sluice>    Compiling rand v0.9.5
+             nix:build | sluice>    Compiling gix-zlib v0.3.0
+             nix:build | sluice>    Compiling gix-filter v0.36.0
+             nix:build | sluice>    Compiling objc2-io-kit v0.3.2
+             nix:build | sluice>    Compiling gix-discover v0.57.0
+             nix:build | sluice>    Compiling weir-instance v0.0.0 (https://github.com/boomdrivedev/weir?rev=47487cc3b530ca373cf59ae531976bc45a1774e3#47487cc3)
+             nix:build | sluice>    Compiling gix-imara-diff v0.3.1
+             nix:build | sluice>    Compiling clru v0.6.3
+             nix:build | sluice>    Compiling weir-bounded v0.0.0 (https://github.com/boomdrivedev/weir?rev=47487cc3b530ca373cf59ae531976bc45a1774e3#47487cc3)
+             nix:build | sluice>    Compiling inout v0.1.4
+             nix:build | sluice>    Compiling backon v1.6.0
+             nix:build | sluice>    Compiling thread_local v1.1.10
+             nix:build | sluice>    Compiling spin v0.10.1
+             nix:build | sluice>    Compiling colorchoice v1.0.5
+             nix:build | sluice>    Compiling urlencoding v2.1.3
+             nix:build | sluice>    Compiling is_terminal_polyfill v1.70.2
+             nix:build | sluice>    Compiling anstyle v1.0.14
+             nix:build | sluice>    Compiling anstyle-query v1.1.5
+             nix:build | sluice>    Compiling aws-smithy-query v0.64.0
+             nix:build | sluice>    Compiling anstream v1.0.0
+             nix:build | sluice>    Compiling crc-fast v1.10.0
+             nix:build | sluice>    Compiling tracing-subscriber v0.3.23
+             nix:build | sluice>    Compiling weir-attach v0.0.0 (https://github.com/boomdrivedev/weir?rev=47487cc3b530ca373cf59ae531976bc45a1774e3#47487cc3)
+             nix:build | sluice>    Compiling cipher v0.4.4
+             nix:build | sluice>    Compiling gix-pack v0.76.0
+             nix:build | sluice>    Compiling gix-diff v0.69.0
+             nix:build | sluice>    Compiling gix-dir v0.31.0
+             nix:build | sluice>    Compiling sysinfo v0.37.2
+             nix:build | sluice>    Compiling opentelemetry_sdk v0.33.1
+             nix:build | sluice>    Compiling sluice-core v0.0.0 (/nix/var/nix/builds/nix-34178-460963438/source/crates/sluice-core)
+▮▮▮▮ nix:build (running for 330s)
+             nix:build | sluice>    Compiling process-wrap v11.0.0
+             nix:build | sluice>    Compiling prost v0.14.4
+             nix:build | sluice>    Compiling livestore-sync-cf v0.0.0 (https://github.com/afterthought/livestore-contrib?rev=fc59ceea48433714d97ba23bd27273d40aac11a2#fc59ceea)
+             nix:build | sluice>    Compiling octocrab v0.54.9
+             nix:build | sluice>    Compiling gix-transport v0.61.0
+             nix:build | sluice>    Compiling rfc6979 v0.4.0
+             nix:build | sluice>    Compiling livestore v0.0.0 (https://github.com/afterthought/livestore-contrib?rev=fc59ceea48433714d97ba23bd27273d40aac11a2#fc59ceea)
+             nix:build | sluice>    Compiling objc2-core-services v0.3.2
+             nix:build | sluice>    Compiling gix-config v0.62.0
+             nix:build | sluice>    Compiling cms v0.2.3
+             nix:build | sluice>    Compiling gix-shallow v0.15.0
+             nix:build | sluice>    Compiling ssh-encoding v0.2.0
+▮▮▮▮ nix:build (running for 360s)
+             nix:build | sluice>    Compiling snafu-derive v0.8.9
+             nix:build | sluice>    Compiling gix-refspec v0.47.0
+             nix:build | sluice>    Compiling md-5 v0.11.0
+             nix:build | sluice>    Compiling notify-types v2.3.1
+             nix:build | sluice>    Compiling async-trait v0.1.92
+             nix:build | sluice>    Compiling pin-project-internal v1.2.0
+             nix:build | sluice>    Compiling gix-macros v0.2.0
+             nix:build | sluice>    Compiling rlimit v0.11.0
+             nix:build | sluice>    Compiling clap_lex v1.1.0
+             nix:build | sluice>    Compiling ryu-js v1.0.3
+             nix:build | sluice>    Compiling serde_json_canonicalizer v0.4.1
+             nix:build | sluice>    Compiling clap_builder v4.6.6
+             nix:build | sluice>    Compiling gix-protocol v0.67.0
+             nix:build | sluice>    Compiling pin-project v1.2.0
+             nix:build | sluice>    Compiling opentelemetry-http v0.33.1
+             nix:build | sluice>    Compiling notify v8.2.2
+             nix:build | sluice>    Compiling aws-smithy-checksums v0.65.0
+             nix:build | sluice>    Compiling snafu v0.8.9
+             nix:build | sluice>    Compiling gix-submodule v0.36.0
+             nix:build | sluice>    Compiling ssh-cipher v0.2.0
+             nix:build | sluice>    Compiling weir-resident v0.0.0 (https://github.com/boomdrivedev/weir?rev=47487cc3b530ca373cf59ae531976bc45a1774e3#47487cc3)
+             nix:build | sluice>    Compiling ecdsa v0.16.9
+             nix:build | sluice>    Compiling opentelemetry-proto v0.33.1
+             nix:build | sluice>    Compiling gix-status v0.36.0
+▮▮▮▮ nix:build (running for 390s)
+             nix:build | sluice>    Compiling gix-odb v0.86.0
+             nix:build | sluice>    Compiling aws-sdk-sts v1.122.0
+             nix:build | sluice>    Compiling primeorder v0.13.6
+             nix:build | sluice>    Compiling flate2 v1.1.11
+             nix:build | sluice>    Compiling aws-sdk-sso v1.117.0
+             nix:build | sluice>    Compiling aws-sdk-ssooidc v1.119.0
+             nix:build | sluice>    Compiling sigstore-bundle v0.15.1
+             nix:build | sluice>    Compiling gix-revision v0.51.0
+             nix:build | sluice>    Compiling hashlink v0.11.1
+             nix:build | sluice>    Compiling pem v3.0.6
+▮▮▮▮ nix:build (running for 420s)
+             nix:build | sluice>    Compiling simple_asn1 v0.6.4
+             nix:build | sluice>    Compiling ureq-proto v0.6.4
+             nix:build | sluice>    Compiling sha1 v0.10.7
+             nix:build | sluice>    Compiling serde_urlencoded v0.7.1
+             nix:build | sluice>    Compiling clap_derive v4.6.4
+             nix:build | sluice>    Compiling http-serde v2.1.1
+             nix:build | sluice>    Compiling lru v0.18.5
+             nix:build | sluice>    Compiling secrecy v0.10.3
+             nix:build | sluice>    Compiling serde_path_to_error v0.1.20
+             nix:build | sluice>    Compiling arraydeque v0.5.1
+             nix:build | sluice>    Compiling web-time v1.1.0
+             nix:build | sluice>    Compiling utf8-zero v0.8.1
+             nix:build | sluice>    Compiling typed-path v0.13.0
+             nix:build | sluice>    Compiling sluice v0.0.0 (/nix/var/nix/builds/nix-34178-460963438/source/crates/sluice)
+             nix:build | sluice>    Compiling sigstore-crypto v0.15.1
+             nix:build | sluice>    Compiling file-id v0.2.3
+             nix:build | sluice>    Compiling httpdate v1.0.3
+             nix:build | sluice>    Compiling opentelemetry-otlp v0.33.1
+             nix:build | sluice>    Compiling sigstore-merkle v0.15.1
+             nix:build | sluice>    Compiling sigstore-rekor v0.15.1
+▮▮▮▮ nix:build (running for 450s)
+             nix:build | sluice>    Compiling sigstore-trust-root v0.15.1
+             nix:build | sluice>    Compiling sigstore-tsa v0.15.1
+             nix:build | sluice>    Compiling sigstore-verify v0.15.1
+             nix:build | sluice>    Compiling notify-debouncer-full v0.6.0
+             nix:build | sluice>    Compiling zip v9.2.1
+             nix:build | sluice>    Compiling clap v4.6.6
+             nix:build | sluice>    Compiling ureq v3.4.2
+             nix:build | sluice>    Compiling yaml-rust2 v0.11.1
+▮▮▮▮ nix:build (running for 480s)
+             nix:build | sluice>    Compiling aws-sdk-s3 v1.155.0
+             nix:build | sluice>    Compiling aws-config v1.13.0
+             nix:build | sluice>    Compiling jsonwebtoken v9.3.1
+             nix:build | sluice>    Compiling gix v0.89.0
+▮▮▮▮ nix:build (running for 510s)
+▮▮▮▮ nix:build (running for 540s)
+             nix:build | sluice>    Compiling p256 v0.13.2
+▮▮▮▮ nix:build (running for 570s)
+             nix:build | sluice>    Compiling sluice-store v0.0.0 (/nix/var/nix/builds/nix-34178-460963438/source/crates/sluice-store)
+             nix:build | sluice>    Compiling ssh-key v0.6.7
+▮▮▮▮ nix:build (running for 600s)
+             nix:build | sluice>    Compiling sluice-forge v0.0.0 (/nix/var/nix/builds/nix-34178-460963438/source/crates/sluice-forge)
+▮▮▮▮ nix:build (running for 630s)
+             nix:build | sluice>    Compiling opentelemetry-appender-tracing v0.33.1
+▮▮▮▮ nix:build (running for 660s)
+▮▮▮▮ nix:build (running for 690s)
+▮▮▮▮ nix:build (running for 720s)
+▮▮▮▮ nix:build (running for 750s)
+▮▮▮▮ nix:build (running for 780s)
+▮▮▮▮ nix:build (running for 810s)
+▮▮▮▮ nix:build (running for 840s)
+▮▮▮▮ nix:build (running for 870s)
+▮▮▮▮ nix:build (running for 900s)
+▮▮▮▮ nix:build (running for 930s)
+▮▮▮▮ nix:build (running for 960s)
+▮▮▮▮ nix:build (running for 990s)
+▮▮▮▮ nix:build (running for 1020s)
+▮▮▮▮ nix:build (running for 1050s)
+▮▮▮▮ nix:build (running for 1080s)
+▮▮▮▮ nix:build (running for 1110s)
+▮▮▮▮ nix:build (running for 1140s)
+▮▮▮▮ nix:build (running for 1170s)
+▮▮▮▮ nix:build (running for 1200s)
+▮▮▮▮ nix:build (running for 1230s)
+▮▮▮▮ nix:build (running for 1260s)
+▮▮▮▮ nix:build (running for 1290s)
+▮▮▮▮ nix:build (running for 1320s)
+▮▮▮▮ nix:build (running for 1350s)
+▮▮▮▮ nix:build (running for 1380s)
+▮▮▮▮ nix:build (running for 1410s)
+▮▮▮▮ nix:build (running for 1440s)
+▮▮▮▮ nix:build (running for 1470s)
+▮▮▮▮ nix:build (running for 1500s)
+▮▮▮▮ nix:build (running for 1530s)
+▮▮▮▮ nix:build (running for 1560s)
+▮▮▮▮ nix:build (running for 1590s)
+▮▮▮▮ nix:build (running for 1620s)
+▮▮▮▮ nix:build (running for 1650s)
+▮▮▮▮ nix:build (running for 1680s)
+▮▮▮▮ nix:build (running for 1710s)
+▮▮▮▮ nix:build (running for 1740s)
+▮▮▮▮ nix:build (running for 1770s)
+▮▮▮▮ nix:build (running for 1800s)
+▮▮▮▮ nix:build (running for 1830s)
+▮▮▮▮ nix:build (running for 1860s)
+▮▮▮▮ nix:build (running for 1890s)
+▮▮▮▮ nix:build (running for 1920s)
+▮▮▮▮ nix:build (running for 1950s)
+▮▮▮▮ nix:build (running for 1980s)
+▮▮▮▮ nix:build (running for 2010s)
+▮▮▮▮ nix:build (running for 2040s)
+▮▮▮▮ nix:build (running for 2070s)
+▮▮▮▮ nix:build (running for 2100s)
+▮▮▮▮ nix:build (running for 2130s)
+▮▮▮▮ nix:build (running for 2160s)
+▮▮▮▮ nix:build (running for 2190s)
+▮▮▮▮ nix:build (running for 2220s)
+▮▮▮▮ nix:build (running for 2250s)
+▮▮▮▮ nix:build (running for 2280s)
+▮▮▮▮ nix:build (running for 2310s)
+▮▮▮▮ nix:build (running for 2340s)
+▮▮▮▮ nix:build (running for 2370s)
+▮▮▮▮ nix:build (running for 2400s)
+▮▮▮▮ nix:build (running for 2430s)
+▮▮▮▮ nix:build (running for 2460s)
+▮▮▮▮ nix:build (running for 2490s)
+▮▮▮▮ nix:build (running for 2520s)
+▮▮▮▮ nix:build (running for 2550s)
+▮▮▮▮ nix:build (running for 2580s)
+▮▮▮▮ nix:build (running for 2610s)
+▮▮▮▮ nix:build (running for 2640s)
+▮▮▮▮ nix:build (running for 2670s)
+▮▮▮▮ nix:build (running for 2700s)
+▮▮▮▮ nix:build (running for 2730s)
+▮▮▮▮ nix:build (running for 2760s)
+▮▮▮▮ nix:build (running for 2790s)
+▮▮▮▮ nix:build (running for 2820s)
+▮▮▮▮ nix:build (running for 2850s)
+▮▮▮▮ nix:build (running for 2880s)
+▮▮▮▮ nix:build (running for 2910s)
+▮▮▮▮ nix:build (running for 2940s)
+▮▮▮▮ nix:build (running for 2970s)
+▮▮▮▮ nix:build (running for 3000s)
+▮▮▮▮ nix:build (running for 3030s)
+▮▮▮▮ nix:build (running for 3060s)
+▮▮▮▮ nix:build (running for 3090s)
+▮▮▮▮ nix:build (running for 3120s)
+▮▮▮▮ nix:build (running for 3150s)
+▮▮▮▮ nix:build (running for 3180s)
+▮▮▮▮ nix:build (running for 3210s)
+▮▮▮▮ nix:build (running for 3240s)
+▮▮▮▮ nix:build (running for 3270s)
+▮▮▮▮ nix:build (running for 3300s)
+▮▮▮▮ nix:build (running for 3330s)
+▮▮▮▮ nix:build (running for 3360s)
+▮▮▮▮ nix:build (running for 3390s)
+▮▮▮▮ nix:build (running for 3420s)
+▮▮▮▮ nix:build (running for 3450s)
+▮▮▮▮ nix:build (running for 3480s)
+▮▮▮▮ nix:build (running for 3510s)
+▮▮▮▮ nix:build (running for 3540s)
+▮▮▮▮ nix:build (running for 3570s)
+             nix:build | error: interrupted by the user
+▮▮▮▮ nix:build (59m 59s 38ms, daaaf354)
+
+Tasks: 7 completed (1 cached), 1 skipped
+ Time: 59m 59s 163ms (interrupted)
+
