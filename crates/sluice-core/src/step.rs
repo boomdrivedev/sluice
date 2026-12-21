@@ -988,10 +988,21 @@ impl Sluice<'_> {
                 );
             }
         }
-        // A landing that changes the gate leaves the branch covered by no
-        // verdict under the gate it now carries.
-        let same_gate = matches!(moved, Moved::Moved)
-            && self.rules_at(branch, &intent.from)? == self.rules_at(branch, &intent.to)?;
+        // The branch is covered by the landing's verdict only where that
+        // verdict was judged under the gate the landed revision carries:
+        // the revision it landed onto carries the same gate, and the
+        // verdict's runs hold a result for every check on every system it
+        // requires. A landing that changes the gate, or whose verdict lacks
+        // one, leaves the branch covered by no verdict under the gate it now
+        // carries (`every-required-check-has-a-verdict-before-the-branch-moves@f2b8c5b43bf7`).
+        // A landing beside keeps the policy and runs nothing: the verdict it
+        // names covered the revision it landed on.
+        let same_gate = matches!(moved, Moved::Moved) && {
+            let from = self.rules_at(branch, &intent.from)?;
+            let landed = self.rules_at(branch, &intent.to)?;
+            from == landed
+                && (intent.beside || judged_under(&line.doc.candidates, &intent, landed.as_ref()))
+        };
         match moved {
             Moved::Moved => {
                 // Each branch that follows this one is owed a take of the
@@ -1059,9 +1070,12 @@ impl Sluice<'_> {
                         }
                     }
                     // The candidates behind what landed hold exactly the tree
-                    // they held: they now extend the new revision. One that
-                    // landed whole while under test, on a deeper candidate's
-                    // verdict, has its place released.
+                    // they held: they now extend the new revision, with their
+                    // runs, and the next round gives each a run of what the
+                    // gate there requires that they lack
+                    // ([`Sluice::open_lacking_runs`]). One that landed whole
+                    // while under test, on a deeper candidate's verdict, has
+                    // its place released.
                     let mut release = Vec::new();
                     l.doc.candidates.retain_mut(|c| {
                         if c.on == intent.from && c.submissions.starts_with(&intent.ids) {
@@ -2929,6 +2943,7 @@ impl Sluice<'_> {
             }
             _ => Vec::new(),
         };
+        self.open_lacking_runs(line, rules, home, now)?;
         let testing: Vec<Candidate> = line
             .doc
             .candidates
@@ -3156,6 +3171,75 @@ impl Sluice<'_> {
                 }
             }
             self.judge(line, &c.id, rules, now)?;
+        }
+        Ok(())
+    }
+
+    /// Each candidate on the branch's revision, under test or passed, whose
+    /// runs hold no result for a check on a system that `rules`, the gate
+    /// in force there, requires, as a landing ahead of it that changed the
+    /// gate leaves it, gets a run of each it lacks, open to the hosts and
+    /// pools that may take it as any run of it is, and its verdict waits
+    /// for them; one that passed is under test again
+    /// (`every-required-check-has-a-verdict-before-the-branch-moves@f2b8c5b43bf7`).
+    /// Each is a run of the gate, so on a revision no verdict covers it
+    /// runs every check it holds, as [`Sluice::start_run`] starts it
+    /// (`an-uncovered-revision-runs-every-required-check@77cc01a1885f`). A
+    /// candidate whose runs hold every one, as the runs opened under that
+    /// gate do, is left as it is, and so is one holding a submission out
+    /// of the queue, which is formed no more.
+    fn open_lacking_runs(
+        &self,
+        line: &mut Line,
+        rules: &Rules,
+        home: Option<&str>,
+        now: &str,
+    ) -> Result<()> {
+        let Some(base) = line.doc.base.clone() else {
+            return Ok(());
+        };
+        let lacking: Vec<(String, Vec<SystemRun>)> = line
+            .doc
+            .candidates
+            .iter()
+            .filter(|c| c.on == base)
+            .filter(|c| c.state.under_test() || c.state == CandidateState::Passed)
+            .filter(|c| {
+                c.submissions
+                    .iter()
+                    .all(|id| line.subs.get(id).is_some_and(|s| !s.state.is_out()))
+            })
+            .map(|c| (c.id.clone(), lacking_runs(c, rules, home)))
+            .filter(|(_, runs)| !runs.is_empty())
+            .collect();
+        for (id, runs) in lacking {
+            let x = line.candidate_mut(&id).expect("a lacking candidate");
+            let passed = x.state == CandidateState::Passed;
+            x.state = CandidateState::Testing;
+            x.passed_at = None;
+            let first = x.runs.len();
+            x.runs.extend(runs.into_iter().map(|r| SystemRun {
+                opened: Some(now.to_string()),
+                ..r
+            }));
+            let x = x.clone();
+            // A candidate with a verdict is open to no claim: under test
+            // again, it is open once more, as every host can fetch it.
+            if passed && rules.signed {
+                self.seams
+                    .state
+                    .publish_candidate(&line.branch, &x.id, &x.revision)?;
+            }
+            for (n, r) in x.runs.iter().enumerate().skip(first) {
+                line.log(
+                    now,
+                    Event::Opened {
+                        combination: x.revision.clone(),
+                        system: r.system.clone(),
+                        run: n,
+                    },
+                );
+            }
         }
         Ok(())
     }
@@ -6838,6 +6922,75 @@ fn runs_by_system(rules: &Rules, home: Option<&str>, checks: Vec<String>) -> Vec
             by.entry(s.clone()).or_default().push(check.clone());
         }
     }
+    system_runs(home, by, any)
+}
+
+/// The runs a candidate `c` lacks under the gate `rules`, the gate in force
+/// on the revision it lands onto: each required check, on each system the
+/// gate names for it or on any one where it names none, that no run of `c`
+/// on that system was given or ended with an outcome for, in runs grouped
+/// as [`open_runs`] groups a combination's
+/// (`every-required-check-has-a-verdict-before-the-branch-moves@f2b8c5b43bf7`,
+/// `a-pass-on-one-system-never-stands-for-another@d3e870c68add`). None
+/// where its runs hold every one, as the runs a combination opens under the
+/// same gate do.
+fn lacking_runs(c: &Candidate, rules: &Rules, home: Option<&str>) -> Vec<SystemRun> {
+    let holds = |check: &str, system: Option<&str>| {
+        c.runs
+            .iter()
+            .filter(|r| system.is_none() || r.system.as_deref() == system)
+            .any(|r| {
+                r.checks.iter().any(|x| x == check)
+                    || r.ended
+                        .as_ref()
+                        .is_some_and(|e| e.outcomes.contains_key(check))
+            })
+    };
+    type Lacking = (BTreeMap<String, Vec<String>>, Vec<String>);
+    let mut groups: BTreeMap<Option<BTreeSet<CheckPlace>>, Lacking> = BTreeMap::new();
+    for check in &rules.require {
+        let (by, any) = groups.entry(rules.places_of(check)).or_default();
+        let systems = rules.systems_of(check);
+        if systems.is_empty() && !holds(check, None) {
+            any.push(check.clone());
+        }
+        for s in systems.iter().filter(|s| !holds(check, Some(s.as_str()))) {
+            by.entry(s.clone()).or_default().push(check.clone());
+        }
+    }
+    groups
+        .into_values()
+        .filter(|(by, any)| !by.is_empty() || !any.is_empty())
+        .flat_map(|(by, any)| system_runs(home, by, any))
+        .collect()
+}
+
+/// Whether the verdict that `intent`'s last commit names, the one its
+/// landing is covered by, was judged under the gate `rules` that the landed
+/// revision carries: its candidate's runs hold a result for every check on
+/// every system that gate requires
+/// (`every-required-check-has-a-verdict-before-the-branch-moves@f2b8c5b43bf7`).
+/// Not where `candidates`, the branch's as the landing found them, hold no
+/// such candidate.
+fn judged_under(candidates: &[Candidate], intent: &LandingIntent, rules: Option<&Rules>) -> bool {
+    let Some(tested) = intent.commits.last().map(|c| &c.tested) else {
+        return false;
+    };
+    let Some(c) = candidates.iter().find(|c| c.revision == *tested) else {
+        return false;
+    };
+    rules.is_none_or(|rules| lacking_runs(c, rules, None).is_empty())
+}
+
+/// One run for each system `by` names, holding its checks, with the checks
+/// of `any`, which need no system, in this host's run where it has one,
+/// else the first; or one run for any system holding `any` where `by`
+/// names none.
+fn system_runs(
+    home: Option<&str>,
+    mut by: BTreeMap<String, Vec<String>>,
+    any: Vec<String>,
+) -> Vec<SystemRun> {
     let run = |system: Option<String>, checks: Vec<String>| SystemRun {
         system,
         checks,
@@ -7354,6 +7507,111 @@ mod tests {
                 ),
             ]
         );
+    }
+
+    /// `every-required-check-has-a-verdict-before-the-branch-moves@f2b8c5b43bf7`:
+    /// under a gate, a combination lacks each required check on each system
+    /// that no run of it on that system holds, in the runs the gate opens
+    /// for them; one opened under that gate lacks none. A landing's verdict
+    /// was judged under the gate its revision carries only where its
+    /// candidate lacks none of it.
+    #[test]
+    fn a_combination_lacks_each_check_on_each_system_its_runs_hold_no_result_for() {
+        let rules_of = |require: &str| {
+            let text = format!(
+                "[systems]\nlinux-x64 = {{ os = \"linux\", arch = \"x86_64\" }}\n\
+                 macos-arm64 = {{ os = \"macos\", arch = \"aarch64\" }}\n\n\
+                 [branches.main]\nrequire = {require}\nsystems = [\"linux-x64\"]\n\n\
+                 [branches.main.systems_for]\n\"cli:build\" = [\"linux-x64\", \"macos-arm64\"]\n"
+            );
+            let policy = crate::policy::Policy::parse(&text).unwrap();
+            policy.rules_for("main").unwrap().unwrap().clone()
+        };
+        let old = rules_of("[\"#check-fast\"]");
+        let new = rules_of("[\"#check-fast\", \"cli:build\"]");
+        let candidate = |runs: Vec<SystemRun>| Candidate {
+            id: "c1".into(),
+            on: Rev::new("base"),
+            submissions: vec![1],
+            revision: Rev::new("combination"),
+            state: CandidateState::Passed,
+            runs,
+            opened: None,
+            failed: Vec::new(),
+            run_logs: Vec::new(),
+            every_check: false,
+            ran: 1,
+            replayed: 0,
+            not_run_runs: 0,
+            passed_at: None,
+            carries: Vec::new(),
+        };
+        let shape = |runs: Vec<SystemRun>| -> Vec<(Option<String>, Vec<String>)> {
+            runs.into_iter().map(|r| (r.system, r.checks)).collect()
+        };
+        let passed = |checks: &[&str]| Ended {
+            at: "t".into(),
+            outcomes: checks
+                .iter()
+                .map(|c| (c.to_string(), CheckOutcome::Passed))
+                .collect(),
+            timed_out: false,
+            why: None,
+            untaken: false,
+        };
+        let on = |system: &str, run: SystemRun| SystemRun {
+            system: Some(system.into()),
+            ..run
+        };
+
+        // Opened under the old gate, it lacks cli:build on both its systems.
+        let c = candidate(open_runs(&old, Some("linux-x64")));
+        assert!(lacking_runs(&c, &old, Some("linux-x64")).is_empty());
+        assert_eq!(
+            shape(lacking_runs(&c, &new, Some("linux-x64"))),
+            [
+                (Some("linux-x64".into()), vec!["cli:build".to_string()]),
+                (Some("macos-arm64".into()), vec!["cli:build".to_string()]),
+            ]
+        );
+        // Opened under the new gate, it lacks nothing of it.
+        let c = candidate(open_runs(&new, Some("linux-x64")));
+        assert!(lacking_runs(&c, &new, Some("linux-x64")).is_empty());
+        // A result a run ended with counts, on its own system alone.
+        let c = candidate(vec![on(
+            "linux-x64",
+            run_ended(
+                &["#check-fast"],
+                passed(&["#check-fast", "cli:build"]),
+                None,
+            ),
+        )]);
+        assert_eq!(
+            shape(lacking_runs(&c, &new, None)),
+            [(Some("macos-arm64".into()), vec!["cli:build".to_string()])]
+        );
+
+        // The landing's verdict is that of the candidate its last commit
+        // names.
+        let intent = LandingIntent {
+            ids: vec![1],
+            from: Rev::new("base"),
+            to: Rev::new("landed"),
+            commits: vec![LandingCommitRecord {
+                id: 1,
+                commit: Rev::new("landed"),
+                tested: Rev::new("combination"),
+            }],
+            beside: false,
+            covering: None,
+            refused: None,
+        };
+        let under_old = [candidate(open_runs(&old, None))];
+        let under_new = [candidate(open_runs(&new, None))];
+        assert!(judged_under(&under_old, &intent, Some(&old)));
+        assert!(!judged_under(&under_old, &intent, Some(&new)));
+        assert!(judged_under(&under_new, &intent, Some(&new)));
+        assert!(!judged_under(&[], &intent, Some(&new)));
     }
 
     /// `a-landing-reads-its-verdict-again-from-the-signed-runs`: a landing

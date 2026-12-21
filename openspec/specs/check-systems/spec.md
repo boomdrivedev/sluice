@@ -64,6 +64,30 @@ or in a run any system may take when there is none (86;
 - **WHEN** `main` requires `#check-static` and `cli:dist-aarch64-darwin`, each on `macos-arm64`, and `[place]` gives `"cli:dist-*" = ["github"]` alone
 - **THEN** two runs of `macos-arm64` are open: one with `#check-static`, which a host or a pool may take, and one with `cli:dist-aarch64-darwin`, which only `github` may take
 
+### Requirement: A combination gets a run of each check the gate in force requires
+A combination under test or passed whose runs hold no result for a check
+on a system that the gate at the branch's revision requires, as a
+landing ahead of it that changed the gate leaves it, SHALL get a run of
+each it lacks, opened as its other runs were, and SHALL land only once
+they pass. A landing ahead that keeps the gate SHALL open no run of it
+(`every-required-check-has-a-verdict-before-the-branch-moves@f2b8c5b43bf7`).
+
+#### Scenario: A landing ahead adds a check
+- **WHEN** `bolt/x` requires `a:test` with a window of two, `#1` adds `b:test` to its `require`, `#2`'s combination is formed on `#1`'s and both are under test, and `#1` passes and lands
+- **THEN** `#2`'s combination gets a run of `b:test` and lands only once it passes
+  (`a_combination_behind_a_landing_that_adds_a_check_runs_it_before_it_lands` in
+  `crates/sluice-conformance/tests/verdicts.rs`)
+
+#### Scenario: It had passed
+- **WHEN** `#3`'s combination passed behind `#2`'s, still under test, as `#1`, ahead of both, lands and adds `b:test`
+- **THEN** `#3`'s combination is under test again with a run of `b:test`, and lands only once it passes
+  (`a_passed_combination_behind_a_landing_that_adds_a_check_runs_it_before_it_lands`)
+
+#### Scenario: A landing ahead keeps the gate
+- **WHEN** `#1` changes only `a/lib` and lands while `#2`'s combination is under test
+- **THEN** `#2`'s combination lands on the runs it was opened with, and no run of it opens again
+  (`a_combination_behind_a_landing_that_keeps_the_gate_lands_on_its_own_runs`)
+
 ### Requirement: A run is taken only on its system
 A run SHALL be claimed only by a host whose system it is and whose
 signer may claim that system, or started on a pool that has a runner for
