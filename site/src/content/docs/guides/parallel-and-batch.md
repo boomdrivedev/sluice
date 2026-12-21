@@ -160,7 +160,8 @@ all of it, so such a run starts once it can run alone. An agent's or a
 preview's run never takes the reserve, so for it the allocation is what
 `reserved` leaves: a larger cost counts as all of that, and the run
 starts once the host holds no core. Each run is given the cores of its
-cost as `SLUICE_JOBS`, and moon as `--concurrency`.
+cost as `SLUICE_JOBS`, moon as `--concurrency`, and the nix builds it
+asks for as `NIX_CONFIG`.
 
 The host never lets a cheaper run pass the one that waits first. A
 release build waiting for eight cores starts before an agent's one-core

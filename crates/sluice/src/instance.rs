@@ -2155,6 +2155,9 @@ mod tests {
                 "HOME",
                 "LC_ALL",
                 "PROTO_HOME",
+                "NIX_CONFIG",
+                "DEVENV_CORES",
+                "DEVENV_MAX_JOBS",
             ] {
                 assert_eq!(
                     err(&format!(

@@ -394,7 +394,12 @@ pool neither takes a part nor waits for one (record 0119; record 0123).
 Each run SHALL be given the cores of its cost, never fewer than one,
 and its runner SHALL hand them to the tools it runs: the moon runner as
 `--concurrency`, every runner as `SLUICE_JOBS` (71, 83;
-`each-run-gets-the-cores-of-its-cost@8dc90c05b3bb`).
+`each-run-gets-the-cores-of-its-cost@8dc90c05b3bb`). Every runner SHALL
+also hand them to the nix builds the run asks the nix daemon for, one
+build at a time with all the run's cores: nix as `NIX_CONFIG` holding
+`cores` and `max-jobs = 1`, which the daemon takes from a client it
+trusts or not, and devenv, which sets both over `NIX_CONFIG`, as
+`DEVENV_CORES`, at most 255, and `DEVENV_MAX_JOBS=1`.
 
 #### Scenario: Six cores each (S60)
 
@@ -408,6 +413,14 @@ and its runner SHALL hand them to the tools it runs: the moon runner as
 - **WHEN** a run's largest declared cost is eight cores
 - **THEN** the run is given eight cores: `SLUICE_JOBS=8` and
   `--concurrency 8`
+
+#### Scenario: A run's nix builds take its cores
+
+- **WHEN** a run is given four cores, or eight for a release build
+- **THEN** its environment holds `NIX_CONFIG` of `cores = 4` and
+  `max-jobs = 1`, `DEVENV_CORES=4` and `DEVENV_MAX_JOBS=1`, or the same
+  with eight (`a_run_is_given_the_cores_of_its_cost` in
+  `crates/sluice/src/profiles/checks.rs`)
 
 #### Scenario: A max above the cores
 
