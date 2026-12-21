@@ -1749,10 +1749,13 @@ pub enum JobCommand {
     },
     /// Add the sign job's bundle to the signer's runs and write the run
     /// ended and closed under its claim in one write; with no bundle, the
-    /// run ended with no outcome. Refused, exit 1 with nothing written,
-    /// where the claim no longer holds the run. With --head, a pull
-    /// request's head run's bundle is added, under no claim, writing no
-    /// state.
+    /// run ended with no outcome. A run whose run job handed over no
+    /// report and no why, or says its run was lost, counts toward the runs
+    /// in a row, naming the workflow run where GitHub keeps its log; one
+    /// whose tests never began counts toward nothing. Refused, exit 1 with
+    /// nothing written, where the claim no longer holds the run. With
+    /// --head, a pull request's head run's bundle is added, under no claim,
+    /// writing no state.
     /// With --build, a CodeBuild pool's run build's claim and branch are
     /// read from CodeBuild again, and --from is the sign build's directory,
     /// whose `record.json`, where it holds one, is added.

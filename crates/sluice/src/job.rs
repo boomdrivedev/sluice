@@ -16,12 +16,13 @@ use std::io::Write;
 use std::path::Path;
 
 use anyhow::{bail, Context, Result};
-use sluice_core::{Clock, Seams, Sluice, Started};
+use sluice_core::{Clock, Seams, Sluice, Started, Unsigned};
 use sluice_seams::{
     Carried, Changes, Guard, Progress, ReadRefused, ResultAsk, Rev, RunHandle, RunLogs, RunReport,
     Snapshot, State, TaskProgress, Written,
 };
 
+use crate::profiles::checks::Handed;
 use crate::{JobCommand, Pause, FAILED, INTERNAL, STOPPED};
 
 pub mod codebuild;
@@ -35,6 +36,28 @@ pub const PROOF: &str = "proof";
 
 /// The file of a run job's directory saying why it holds no report.
 pub const WHY: &str = "why";
+
+/// Why a run job's run that started holds no report: its executor stopped
+/// before it reported, or its job was stopped before the run ended. Each is
+/// a run that was lost, which counts toward the runs in a row
+/// (`a-run-whose-executor-stopped-has-no-outcome`); every other why a run
+/// job gives says its tests never began, which counts toward nothing
+/// (`a-run-whose-gate-never-started-blames-no-one`).
+const EXECUTOR_STOPPED: &str = "the run's executor stopped before it reported";
+const JOB_STOPPED: &str = "the job was stopped before its run ended";
+
+/// Why a run whose job handed over no report and no why has no outcome: a
+/// lapsed claim (`a-pools-job-start-is-its-claim-and-a-lost-job-lapses`).
+const KEPT_NO_REPORT: &str = "the run job kept no report";
+
+/// Whether a run job's `why` says its run started and was lost, by its
+/// first line, below which a release that failed adds its own.
+fn lost(why: &str) -> bool {
+    matches!(
+        why.lines().next().map(str::trim),
+        Some(EXECUTOR_STOPPED | JOB_STOPPED)
+    )
+}
 
 /// The files of a sign job's directory `actions/attest` reads: the
 /// subjects, as `sha256sum` writes them, the predicate, and its type.
@@ -139,17 +162,11 @@ pub fn run(
                     Progress::Running => {
                         if !pause.pause() {
                             stopped.set(true);
-                            no_report(&dir, "the job was stopped before its run ended", out)?;
+                            no_report(&dir, JOB_STOPPED, out)?;
                             return Ok(STOPPED);
                         }
                     }
-                    Progress::Lost => {
-                        return no_report(
-                            &dir,
-                            "the run's executor stopped before it reported",
-                            out,
-                        )
-                    }
+                    Progress::Lost => return no_report(&dir, EXECUTOR_STOPPED, out),
                     Progress::Finished(report) => {
                         return hand_over(&dir, tests, &run, &report, out);
                     }
@@ -266,15 +283,15 @@ pub fn run(
                 bail!("sluice job record: give --branch, or --build");
             };
             match (claim, head, bundle) {
-                (Some(claim), None, bundle) => record(
-                    &s,
-                    &branch,
-                    &claim,
-                    bundle.as_deref(),
-                    from.as_deref(),
-                    None,
-                    out,
-                ),
+                (Some(claim), None, bundle) => {
+                    let handed = Handed {
+                        report: from,
+                        bundle,
+                        refused: None,
+                        at: actions_run(),
+                    };
+                    record(&s, &branch, &claim, &handed, out)
+                }
                 (None, Some(head), Some(bundle)) => {
                     record_head(&s, &branch, &Rev::new(head), &bundle, out)
                 }
@@ -693,24 +710,33 @@ fn record_head(
     Ok(0)
 }
 
-/// The end of the run `claim` holds, as its sign job left it: its bundle,
-/// where it signed one, added to the pool's signer's runs, then the run
-/// written ended, from the bundle's results, and closed in one write; with
-/// no bundle, ended with no outcome, saying `refused` where the signed
-/// result was refused, and else why nothing was signed. Where the claim no
+/// The end of the run `claim` holds, as its sign job left it, `handed`:
+/// its bundle, where it signed one, added to the pool's signer's runs, then
+/// the run written ended, from the bundle's results, and closed in one
+/// write; with no bundle, ended with no outcome, saying why the signed
+/// result was refused where it was, and else why nothing was signed. A run
+/// whose job handed over no report and no why, a lapsed claim, or whose
+/// why says its run started and was lost, counts toward the runs in a row,
+/// its words naming where the pool keeps its log
+/// (`a-pools-job-start-is-its-claim-and-a-lost-job-lapses`); one whose why
+/// says its tests never began counts toward nothing
+/// (`a-run-whose-gate-never-started-blames-no-one`). Where the claim no
 /// longer holds the run, nothing is written and the record is refused
 /// (`a-claim-lapses-only-when-its-holder-shows-no-sign-of-life`); where it
 /// lapses between the two, the bundle stays among the signer's runs, which
 /// a run's keys count by alone (`a-signers-run-records-are-only-added-to`).
+/// The sign job's record and the leading host's end the run through this
+/// one end (`the-leading-host-records-a-pools-signed-result`).
 fn record(
     s: &Sluice<'_>,
     branch: &str,
     claim: &str,
-    bundle: Option<&Path>,
-    from: Option<&Path>,
-    refused: Option<&str>,
+    handed: &Handed,
     out: &mut dyn Write,
 ) -> Result<i32> {
+    let bundle = handed.bundle.as_deref();
+    let from = handed.report.as_deref();
+    let refused = handed.refused.as_deref();
     let snap = s.seams().state.read(branch)?;
     let doc = sluice_core::line::Line::load(branch, snap)?.doc;
     let held = doc.candidates.iter().find_map(|c| {
@@ -735,7 +761,7 @@ fn record(
         Some(dir) => kept(s, branch, &claimed(s, branch, claim)?, dir)?.left,
         None => Vec::new(),
     };
-    let (signed, why) = match bundle {
+    let (signed, why, unsigned) = match bundle {
         Some(path) => {
             let bytes = std::fs::read(path)
                 .with_context(|| format!("reading the bundle {}", path.display()))?;
@@ -765,19 +791,37 @@ fn record(
                     replayed: r.replayed,
                 })
                 .collect();
-            (signed, "the sign job signed no outcome for it".to_string())
+            (
+                signed,
+                "the sign job signed no outcome for it".to_string(),
+                Unsigned::Uncounted,
+            )
         }
-        None if refused.is_some() => (Vec::new(), refused.unwrap_or_default().to_string()),
-        None if ran.is_some() => (Vec::new(), NOTHING_SIGNED.to_string()),
+        None if refused.is_some() => (
+            Vec::new(),
+            refused.unwrap_or_default().to_string(),
+            Unsigned::Uncounted,
+        ),
+        None if ran.is_some() => (Vec::new(), NOTHING_SIGNED.to_string(), Unsigned::Uncounted),
         None => {
             let why = from
                 .map(handed_dir)
                 .and_then(|d| std::fs::read_to_string(d.join(WHY)).ok())
-                .unwrap_or_else(|| "the run job kept no report".into());
-            (Vec::new(), why)
+                .filter(|why| !why.trim().is_empty());
+            let unsigned = match why.as_deref() {
+                None => Unsigned::Lost,
+                Some(why) if lost(why) => Unsigned::Lost,
+                Some(_) => Unsigned::Uncounted,
+            };
+            let why = why.unwrap_or_else(|| KEPT_NO_REPORT.into());
+            let why = match (&handed.at, unsigned) {
+                (Some(at), Unsigned::Lost) => format!("{}; its log is at {at}", why.trim_end()),
+                _ => why,
+            };
+            (Vec::new(), why, unsigned)
         }
     };
-    if !s.end_claimed(branch, claim, &signed, &left, &why)? {
+    if !s.end_claimed(branch, claim, &signed, &left, &why, unsigned)? {
         writeln!(
             out,
             "sluice job record: {claim}'s claim lapsed before its run's end was written"
@@ -872,15 +916,7 @@ pub fn record_ended(
             }
         };
         let mut out: Vec<u8> = Vec::new();
-        let recorded = record(
-            s,
-            branch,
-            &claim,
-            handed.bundle.as_deref(),
-            handed.report.as_deref(),
-            handed.refused.as_deref(),
-            &mut out,
-        );
+        let recorded = record(s, branch, &claim, &handed, &mut out);
         let at = handed
             .at
             .as_deref()
@@ -898,6 +934,19 @@ pub fn record_ended(
         }
     }
     Ok(said)
+}
+
+/// Where GitHub keeps the log of the workflow run this command runs in, as
+/// GitHub Actions names that run to each of its jobs: the run whose run job
+/// the sign job's record ends. `None` outside a workflow run.
+fn actions_run() -> Option<String> {
+    let var = |name| crate::caller::var(name).filter(|v| !v.is_empty());
+    Some(format!(
+        "{}/{}/actions/runs/{}",
+        var("GITHUB_SERVER_URL")?,
+        var("GITHUB_REPOSITORY")?,
+        var("GITHUB_RUN_ID")?
+    ))
 }
 
 /// Why a run whose report the sign job signed nothing of ended so.

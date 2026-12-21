@@ -246,8 +246,9 @@ struct Meta {
     mark: Option<String>,
 }
 
-/// What a pool's job left once its run ended and its sign job signed,
-/// downloaded for the host that leads the branch to record
+/// What a pool's job left once its run ended and its sign job signed, as
+/// the sign job hands it to its own record, or downloaded for the host
+/// that leads the branch to record
 /// (`the-leading-host-records-a-pools-signed-result`): the run job's
 /// directory, holding its report and proof or why it holds none, where
 /// the run kept one; the sign job's signed result, a Sigstore bundle

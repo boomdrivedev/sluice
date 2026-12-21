@@ -209,6 +209,22 @@ pub struct SignedResult {
     pub replayed: bool,
 }
 
+/// What a pool's run that its record ends with nothing signed came to, as
+/// the record reads what its run job handed over.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unsigned {
+    /// The run started and was lost before it reported, or its job handed
+    /// over no report and no why, a lapsed claim: each check it ends with
+    /// no outcome counts toward the runs in a row, as a host's lost run's
+    /// does (`a-pools-job-start-is-its-claim-and-a-lost-job-lapses`,
+    /// `a-run-whose-executor-stopped-has-no-outcome`).
+    Lost,
+    /// Its tests never began, or what it handed over counts for nothing:
+    /// it counts toward nothing
+    /// (`a-run-whose-gate-never-started-blames-no-one`).
+    Uncounted,
+}
+
 /// Whether `run` waits for its holder to start it: claimed, or a pool's run
 /// the lead wrote running from its run job's start, which the job's
 /// `sluice job run` reads after it.
@@ -1653,10 +1669,15 @@ impl Sluice<'_> {
     /// outcome for its own why, so a key the combination's tree does not
     /// bear out is left without a result and its follow-up holds it, as a
     /// host's run reads a key it cannot count; and a check it signed
-    /// nothing of with no outcome, for `why`. The run is written ended and
-    /// closed in one write, its checkout the job's runner's, which went
-    /// with it. `false`, with nothing written, where the claim no longer
-    /// holds the run.
+    /// nothing of with no outcome, for `why`. A run `unsigned` says was
+    /// lost counts those checks toward the runs in a row, as a host's run
+    /// that left its checks not run counts them ([`read_not_run`]): under
+    /// the bound with no outcome, its follow-up holding them, and past it
+    /// each named failed with why, nothing of it recorded under a key
+    /// (`a-candidate-with-no-outcome-in-runs-in-a-row-reads-not-passed`).
+    /// The run is written ended and closed in one write, its checkout the
+    /// job's runner's, which went with it. `false`, with nothing written,
+    /// where the claim no longer holds the run.
     pub fn end_claimed(
         &self,
         branch: &str,
@@ -1664,6 +1685,7 @@ impl Sluice<'_> {
         signed: &[SignedResult],
         left: &[NotRun],
         why: &str,
+        unsigned: Unsigned,
     ) -> Result<bool> {
         let _lock = self.seams.state.wait_lock(branch)?;
         let line = self.read_line(branch)?;
@@ -1706,18 +1728,41 @@ impl Sluice<'_> {
             // report is read (outcomes_of), each check it names that the
             // job left out undecided beside it; a check given that the job
             // signed nothing of has no outcome.
+            let mut none: Vec<NotRun> = Vec::new();
             for check in &given {
                 outcomes.entry(check.clone()).or_insert_with(|| {
                     match check.starts_with('#') && !signed.is_empty() {
                         true => CheckOutcome::Passed,
-                        false => CheckOutcome::None { why: why.into() },
+                        false => {
+                            none.push(NotRun {
+                                task: check.clone(),
+                                reason: why.into(),
+                                key: None,
+                            });
+                            CheckOutcome::None { why: why.into() }
+                        }
                     }
                 });
+            }
+            x.runs[i].place = None;
+            // A lost run's checks count toward the runs in a row, and past
+            // the bound read failed with why, on the run's system.
+            if unsigned == Unsigned::Lost && !none.is_empty() {
+                let c = l.candidate(&cand).cloned().expect("the candidate read");
+                let system = c.runs[i].system.clone();
+                let judged = outcomes.values().any(|o| *o == CheckOutcome::Failed);
+                if let Some(named) =
+                    read_not_run(l, &c, i, &none, judged, system.as_deref(), claim, &now)
+                {
+                    for n in &named {
+                        outcomes.insert(n.task.clone(), CheckOutcome::Failed);
+                    }
+                    add_failed(l, &cand, named);
+                }
             }
             let undecided = outcomes
                 .values()
                 .any(|o| matches!(o, CheckOutcome::None { .. }));
-            x.runs[i].place = None;
             let ended = Ended {
                 at: now.clone(),
                 outcomes,

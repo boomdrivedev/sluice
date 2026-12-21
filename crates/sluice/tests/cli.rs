@@ -12801,6 +12801,158 @@ fn job_record_under_a_lapsed_claim_is_refused() {
     });
 }
 
+/// GitHub's names for the workflow run a job runs in, as each of its jobs
+/// is given them.
+fn in_a_workflow_run(id: &str) -> std::collections::BTreeMap<String, String> {
+    [
+        ("GITHUB_SERVER_URL", "https://github.com"),
+        ("GITHUB_REPOSITORY", "o/r"),
+        ("GITHUB_RUN_ID", id),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.to_string(), v.to_string()))
+    .collect()
+}
+
+/// `rounds` rounds of a pool's run of `main`'s one submission whose sign
+/// job, in the workflow run `<n>` of the `n`th dispatch, records its run
+/// from a run job's directory holding `why`, or nothing; the lead steps
+/// after each record. The claims dispatched, in order.
+fn records_with_no_report(
+    f: &Fakes,
+    kit: &weir_resident::kit::Kit,
+    why: Option<&str>,
+    rounds: usize,
+) -> Vec<String> {
+    pooled(f, &["a"]);
+    for round in 0..rounds {
+        let claim = f.world.launches().last().expect("dispatched").claim.clone();
+        let from = support::folder(kit, &format!("job-record-{round}"));
+        if let Some(why) = why {
+            let ran = from.join("sluice-run");
+            std::fs::create_dir_all(&ran).unwrap();
+            std::fs::write(ran.join("why"), why).unwrap();
+        }
+        let n = f.world.launches().len().to_string();
+        let (code, said) = sluice::caller::as_caller(in_a_workflow_run(&n), || {
+            sluice(
+                f,
+                &[
+                    "job",
+                    "record",
+                    "--claim",
+                    &claim,
+                    "--branch",
+                    "main",
+                    "--from",
+                    from.to_str().unwrap(),
+                ],
+            )
+        });
+        assert_eq!(code, 0, "{said}");
+        f.world.be_host("a");
+        pool_lead(f).step("main").unwrap();
+        f.world.be_host("runner");
+    }
+    f.world.launches().into_iter().map(|l| l.claim).collect()
+}
+
+/// `main`'s submission `id`, as its records hold it.
+fn main_sub(f: &Fakes, id: u64) -> sluice_core::records::Submission {
+    let snap = f.sluice().seams().state.read("main").unwrap();
+    let line = sluice_core::line::Line::load("main", snap).unwrap();
+    line.subs.get(&id).cloned().expect("a live submission")
+}
+
+/// A pool's run that its sign job's record ends after a run job that
+/// handed over no report and no why, three times, reads the combination
+/// failed, and is dispatched no more.
+fn reads_failed_at_the_bound(f: &Fakes, claims: &[String], said: &str) {
+    assert_eq!(claims.len(), 3, "three dispatches: {claims:?}");
+    for _ in 0..2 {
+        f.world.be_host("a");
+        pool_lead(f).step("main").unwrap();
+    }
+    assert_eq!(f.world.launches().len(), 3, "none past the bound");
+    let sub = main_sub(f, 1);
+    assert_eq!(sub.state, sluice_core::records::State::Failed);
+    assert!(!sub.failed.is_empty());
+    for t in &sub.failed {
+        assert!(t.hash.is_empty(), "no key: it has no result: {t:?}");
+        let words = t.not_run.as_deref().expect("named not run");
+        assert!(words.contains(said), "{t:?}");
+        assert!(
+            words.contains("its log is at https://github.com/o/r/actions/runs/3"),
+            "where GitHub keeps the last run's log: {t:?}"
+        );
+    }
+    assert!(f.world.results_log().is_empty(), "nothing under any key");
+    assert!(f.world.signed_adds().is_empty(), "nothing signed");
+}
+
+/// satisfies: `a-pools-job-start-is-its-claim-and-a-lost-job-lapses`,
+/// `a-candidate-with-no-outcome-in-runs-in-a-row-reads-not-passed`: a
+/// pool's run that its sign job's record ends after a run job that handed
+/// over no report and no why is a lapsed claim, and counts toward the runs
+/// in a row: at the bound the combination reads failed, each check named
+/// with the record's words and where GitHub keeps the log, nothing under a
+/// key, and no job dispatched again (timber #257 and #258 on 2026-12-21,
+/// whose macOS run job's `sluice job setup` exited 134, dispatched 330
+/// times).
+#[test]
+fn a_pools_runs_recorded_with_no_report_count_toward_the_runs_in_a_row() {
+    support::in_kit(|kit| {
+        let f = Fakes::new();
+        let claims = records_with_no_report(&f, &kit, None, 3);
+        reads_failed_at_the_bound(&f, &claims, "the run job kept no report");
+    });
+}
+
+/// satisfies: `a-run-whose-executor-stopped-has-no-outcome`,
+/// `a-candidate-with-no-outcome-in-runs-in-a-row-reads-not-passed`: a
+/// pool's run whose run job says its run started and was lost counts
+/// toward the runs in a row as a host's lost run does.
+#[test]
+fn a_pools_runs_recorded_lost_count_toward_the_runs_in_a_row() {
+    support::in_kit(|kit| {
+        let f = Fakes::new();
+        let lost = "the run's executor stopped before it reported";
+        let claims = records_with_no_report(&f, &kit, Some(lost), 3);
+        reads_failed_at_the_bound(&f, &claims, lost);
+    });
+}
+
+/// satisfies: `a-run-whose-gate-never-started-blames-no-one`,
+/// `a-candidate-with-no-outcome-in-runs-in-a-row-reads-not-passed`: a
+/// pool's run whose run job says its tests could not start counts toward
+/// nothing, round after round, and blames no one, as a host's does.
+#[test]
+fn a_pools_runs_that_could_not_start_count_toward_nothing() {
+    support::in_kit(|kit| {
+        let f = Fakes::new();
+        let why = "could not start: equip: the toolchain could not be entered";
+        let claims = records_with_no_report(&f, &kit, Some(why), 5);
+        assert!(claims.len() > 5, "tried past the runs in a row: {claims:?}");
+        let sub = main_sub(&f, 1);
+        assert_ne!(sub.state, sluice_core::records::State::Failed);
+        assert!(sub.failed.is_empty(), "{:?}", sub.failed);
+        assert!(f.world.delivered().is_empty(), "nobody is blamed or told");
+        assert!(f.world.results_log().is_empty(), "nothing under any key");
+        let snap = f.sluice().seams().state.read("main").unwrap();
+        let doc = sluice_core::line::Line::load("main", snap).unwrap().doc;
+        assert!(
+            doc.candidates.iter().all(|c| c.not_run_runs == 0),
+            "none counts toward the runs in a row"
+        );
+        let ended = doc.candidates[0].runs[4].ended.clone().expect("ended");
+        assert_eq!(
+            ended.outcomes["#gate"],
+            sluice_core::records::CheckOutcome::None { why: why.into() },
+            "the record keeps why it had no outcome"
+        );
+    });
+}
+
 /// satisfies: `a-pools-job-start-is-its-claim-and-a-lost-job-lapses`,
 /// `a-launched-run-runs-in-one-job-and-is-signed-in-another`,
 /// `a-head-and-a-candidate-are-fetchable-by-every-host-that-can-act-on-them`:
