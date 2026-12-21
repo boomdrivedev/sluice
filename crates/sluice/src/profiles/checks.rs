@@ -1328,16 +1328,36 @@ fn run_var(name: &str) -> Option<String> {
 pub const SHELL_ONLY: [&str; 5] = ["DEVENV_", "DIRENV_", "IN_NIX_SHELL", "NIX_", "MOON_"];
 
 /// Whether sluice sets `name` for every run itself: what it keeps of its
-/// own environment, the locale's `LC_*` and its own `SLUICE_*`. A host's
-/// cache declares none of them, so none is silently replaced.
+/// own environment, the locale's `LC_*`, its own `SLUICE_*` and the nix
+/// settings of [`nix_bound`]. A host's cache declares none of them, so
+/// none is silently replaced.
 pub fn sets_itself(name: &str) -> bool {
-    KEEP.contains(&name) || name.starts_with("LC_") || name.starts_with("SLUICE_")
+    KEEP.contains(&name)
+        || name.starts_with("LC_")
+        || name.starts_with("SLUICE_")
+        || nix_bound(1).iter().any(|(set, _)| *set == name)
+}
+
+/// The nix settings that hold the builds a run asks the nix daemon for to
+/// the run's cores, `jobs`: one build at a time, given all of them, so
+/// the builds the daemon runs for the run take its cores and no more
+/// (`each-run-gets-the-cores-of-its-cost`). The daemon takes a client's
+/// `cores` and `max-jobs` whether it trusts the client or not, so no
+/// setting of the host's daemon is needed. devenv sets both itself over
+/// `NIX_CONFIG`, from its own variables, which it reads as one byte.
+fn nix_bound(jobs: usize) -> [(&'static str, String); 3] {
+    [
+        ("NIX_CONFIG", format!("cores = {jobs}\nmax-jobs = 1")),
+        ("DEVENV_CORES", jobs.min(usize::from(u8::MAX)).to_string()),
+        ("DEVENV_MAX_JOBS", "1".into()),
+    ]
 }
 
 /// The command's environment: what a check may need of sluice's own
-/// (`KEEP`), the place's paths, the variables the host's `caches` declare,
-/// and nothing else that names another place or tool: no `GIT_*`, other
-/// `MOON_*`, `DEVENV_*` or `DIRENV_*`.
+/// (`KEEP`), the place's paths, its cores as `SLUICE_JOBS` and as the nix
+/// settings that hold its builds to them, the variables the host's
+/// `caches` declare, and nothing else that names another place or tool:
+/// no `GIT_*`, other `MOON_*`, `DEVENV_*` or `DIRENV_*`.
 fn environment(
     request: &RunRequest,
     jobs: usize,
@@ -1356,6 +1376,7 @@ fn environment(
         request.place.tmp.to_string_lossy().into(),
     );
     env.insert("SLUICE_JOBS".into(), jobs.to_string());
+    env.extend(nix_bound(jobs).map(|(name, value)| (name.to_string(), value)));
     // The place's short name and its ports.
     env.extend(request.place.env.clone());
     // The host's caches, as its config declares them; none of them is a
@@ -5130,7 +5151,10 @@ mod tests {
         assert_eq!(
             env,
             [
+                ("DEVENV_CORES", "4"),
+                ("DEVENV_MAX_JOBS", "1"),
                 ("LC_ALL", "C"),
+                ("NIX_CONFIG", "cores = 4\nmax-jobs = 1"),
                 ("PATH", "/usr/bin"),
                 ("SCCACHE_DIR", "/caches/sccache"),
                 ("SLUICE_CHECKOUT", "/w"),
@@ -6462,10 +6486,18 @@ mod tests {
         assert!(!env(false).contains_key("DOCKER_HOST"));
     }
 
+    /// The nix settings of a run's environment, by name: what holds the
+    /// builds it asks the nix daemon for to its cores.
+    fn nix_settings(env: &BTreeMap<String, String>) -> [Option<&str>; 3] {
+        ["NIX_CONFIG", "DEVENV_CORES", "DEVENV_MAX_JOBS"].map(|k| env.get(k).map(String::as_str))
+    }
+
     /// A run is given the cores of the cost its part holds: the even share,
     /// the allocation's cores divided by `[runs] max`, for checks with no
     /// declared cost, and eight cores for a release build that declares
-    /// eight; a command, which holds no share, is recorded so.
+    /// eight; a command, which holds no share, is recorded so. The nix
+    /// builds it asks for take those cores: nix and devenv are each given
+    /// one build at a time, with all the run's cores.
     #[test]
     fn a_run_is_given_the_cores_of_its_cost() {
         crate::in_kit(|kit, _| {
@@ -6477,6 +6509,10 @@ mod tests {
             assert_eq!(
                 request.env.get("SLUICE_JOBS").map(String::as_str),
                 Some("4")
+            );
+            assert_eq!(
+                nix_settings(&request.env),
+                [Some("cores = 4\nmax-jobs = 1"), Some("4"), Some("1")]
             );
             let meta: Meta = serde_json::from_value(request.meta).unwrap();
             assert_eq!(meta.executor.processors, None);
@@ -6498,7 +6534,23 @@ mod tests {
                 request.env.get("SLUICE_JOBS").map(String::as_str),
                 Some("8")
             );
+            assert_eq!(
+                nix_settings(&request.env),
+                [Some("cores = 8\nmax-jobs = 1"), Some("8"), Some("1")]
+            );
         })
+    }
+
+    /// devenv reads the cores it gives each build as one byte, so a run of
+    /// more cores gives it the most one byte holds, and nix the run's own.
+    #[test]
+    fn devenv_is_given_no_more_cores_than_it_reads() {
+        let request = run_request(equipped_by("command", false));
+        let env = with_run_env(BTreeMap::new(), || environment(&request, 300, &[]));
+        assert_eq!(
+            nix_settings(&env),
+            [Some("cores = 300\nmax-jobs = 1"), Some("255"), Some("1")]
+        );
     }
 
     /// A cost of `cores` and `gib` GiB, declared.
