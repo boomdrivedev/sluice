@@ -96,6 +96,46 @@ its revision line.
   --locked -p sluice --target aarch64-apple-darwin`, which asks nothing
   of zig, and each packs `sluice` and `wt-submit`
 
+#### Scenario: A Linux binary that asks for an interpreter
+
+- **WHEN** `readelf -l` names a program interpreter for the `wt-submit`
+  that `dist.sh` built for `x86_64-linux`
+- **THEN** it fails with `wt-submit for x86_64-linux asks for a program
+  interpreter, where a Linux archive's binary is static`, and packs
+  nothing
+
+### Requirement: A macOS archive links only the system's libraries
+
+`cli:dist-aarch64-darwin` SHALL link `sluice` and `wt-submit` by Apple's
+toolchain against the SDK that xcode-select names, never by a shell's
+compiler, SDK or link flags, so that each links no library outside
+`/usr/lib` and `/System` and runs on a Mac with no Nix
+(`every-family-tool-has-a-command-line-for-each-system-and-a-site@1c08e84c50cd`).
+It SHALL fail naming each binary and each library outside them, in the
+words of timber's `dist.sh`, and pack nothing.
+
+#### Scenario: A macOS build in a devenv shell
+
+- **WHEN** `dist.sh` runs for `aarch64-darwin` in a devenv shell, whose
+  `SDKROOT` and `DEVELOPER_DIR` name Nix's SDK, whose `cc` is Nix's
+  clang wrapper and whose `NIX_LDFLAGS` put Nix's libiconv on the link
+  line
+- **THEN** cargo runs with `/usr/bin/cc` as its linker and its C
+  compiler, `/usr/bin/c++` and `/usr/bin/ar`, and with no `SDKROOT`,
+  `DEVELOPER_DIR`, `MACOSX_DEPLOYMENT_TARGET` or `NIX_LDFLAGS`
+  ("a_macos_build_links_with_apples_toolchain_and_not_the_shells" in
+  `crates/sluice/tests/dist.rs`)
+
+#### Scenario: A macOS binary that links a Nix library
+
+- **WHEN** `otool -L` names
+  `/nix/store/…-libiconv-115.100.1/lib/libiconv.2.dylib` for the
+  `sluice` that `dist.sh` built for `aarch64-darwin`
+- **THEN** it fails with `sluice for aarch64-darwin links
+  /nix/store/…/libiconv.2.dylib where a macOS archive's binary links
+  only the system's libraries, under /usr/lib and /System`, and packs
+  nothing
+
 ### Requirement: Every gate requires the archives, built on the pool
 
 Every branch's gate, `main`'s and each bolt's, SHALL require each
