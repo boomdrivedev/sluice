@@ -13,7 +13,8 @@
 //!
 //! The tests that need a real tool beyond `sh` (git, moon, wt, a
 //! container engine) are in the check-tools tier, under `--features
-//! tools`. Each test whose name holds `sandbox` starts a sandbox and runs
+//! tools`; the AWS seam's, in `aws`, run in the fast tier too, in their
+//! own task. Each test whose name holds `sandbox` starts a sandbox and runs
 //! in the `sandbox` task alone; each whose name holds `speed` runs in the
 //! `speed` task alone.
 

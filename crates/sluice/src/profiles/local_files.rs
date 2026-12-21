@@ -760,6 +760,15 @@ impl State for LocalFiles {
         write_atomic(&self.dir(branch)?, HELD_PUSHED, doc.as_bytes())
     }
 
+    /// A branch in this host's own files has no pools to wait for.
+    fn pool_waits(&self, _branch: &str) -> Result<BTreeMap<String, String>> {
+        Ok(BTreeMap::new())
+    }
+
+    fn keep_pool_waits(&self, _branch: &str, _waits: &BTreeMap<String, String>) -> Result<()> {
+        Ok(())
+    }
+
     fn keep_refusal(&self, branch: &str, doc: Option<&[u8]>) -> Result<()> {
         self.keep_kept(REFUSED, branch, doc)
     }

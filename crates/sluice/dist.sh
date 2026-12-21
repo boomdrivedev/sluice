@@ -15,13 +15,19 @@
 # Before it builds, it fails unless the zig and the cargo-zigbuild it would
 # run are those releases (`tools-at-their-pinned-versions`), since a pool
 # runs this task alone and no other check holds its tools there. The macOS
-# binaries build with `cargo build` and Apple's toolchain, and ask nothing
-# of zig. timber's crates/timber/dist.sh is a copy of this script, and
-# builds and checks its archives the same way.
+# binaries build with `cargo build` and Apple's toolchain and SDK, the ones
+# xcode-select names, and ask nothing of zig. A macOS binary cannot be
+# static: it links only the system's own libraries, under /usr/lib and
+# /System, so it runs on any Mac of its processor, with no Nix and no
+# library of a package manager
+# (`every-family-tool-has-a-command-line-for-each-system-and-a-site`).
+# timber's crates/timber/dist.sh is a copy of this script, and checks its
+# archives the same way.
 #
 # It refuses a host of another system, naming both, and packs nothing; and
-# fails unless the binary it built names its revision, and on Linux unless
-# both binaries ask for no program interpreter.
+# fails unless the binary it built names its revision and, on Linux, both
+# binaries ask for no program interpreter, or, on macOS, both link no
+# library outside /usr/lib and /System.
 #
 # Usage: sh crates/sluice/dist.sh aarch64-darwin|x86_64-linux|aarch64-linux
 set -eu
@@ -93,12 +99,31 @@ zig_tools() {
     fail "cargo-zigbuild is ${said#cargo-zigbuild }, where .prototools lists $zigbuild_listed: $zigbuild; it packed nothing"
 }
 
+# The macOS build, linked by Apple's toolchain against Apple's SDK, the
+# ones xcode-select names. A devenv shell names Nix's in their place: its
+# cc is Nix's clang wrapper, whose NIX_LDFLAGS put Nix's libiconv on the
+# link line before the SDK's, and its SDKROOT and DEVELOPER_DIR name Nix's
+# SDK, which holds no libiconv of its own. So the build runs with Apple's
+# cc, c++ and ar, and none of the shell's SDK, deployment target or Nix
+# link flags.
+apple_build() {
+  (
+    unset SDKROOT DEVELOPER_DIR MACOSX_DEPLOYMENT_TARGET NIX_LDFLAGS
+    CC=/usr/bin/cc
+    CXX=/usr/bin/c++
+    AR=/usr/bin/ar
+    CARGO_TARGET_AARCH64_APPLE_DARWIN_LINKER=/usr/bin/cc
+    export CC CXX AR CARGO_TARGET_AARCH64_APPLE_DARWIN_LINKER
+    cargo build --release --locked -p sluice --target "$target"
+  )
+}
+
 case $system in
 *-linux)
   zig_tools
   cargo zigbuild --release --locked -p sluice --target "$target"
   ;;
-*) cargo build --release --locked -p sluice --target "$target" ;;
+*) apple_build ;;
 esac
 built=$CARGO_TARGET_DIR/$target/release
 
@@ -107,15 +132,24 @@ case $line in
 "sluice revision "*) ;;
 *) fail "the sluice it built says $line, where it names its revision" ;;
 esac
-case $system in
-*-linux)
-  for binary in sluice wt-submit; do
+for binary in sluice wt-submit; do
+  case $system in
+  *-linux)
     if readelf -l "$built/$binary" | grep -q 'INTERP'; then
-      fail "$binary for $system is linked dynamically, where a Linux archive's binaries are static"
+      fail "$binary for $system asks for a program interpreter, where a Linux archive's binary is static"
     fi
-  done
-  ;;
-esac
+    ;;
+  *-darwin)
+    # Each library the binary loads, as otool names it on the lines after
+    # the binary's own, each outside /usr/lib and /System refused.
+    said=$(otool -L "$built/$binary") || fail "otool could not read $binary for $system: $said"
+    outside=$(printf '%s\n' "$said" | sed -n '2,$s/^[[:space:]]*\([^[:space:]]*\) (.*$/\1/p' |
+      grep -v -e '^/usr/lib/' -e '^/System/') || true
+    [ -z "$outside" ] ||
+      fail "$binary for $system links $(printf '%s\n' "$outside" | tr '\n' ' ')where a macOS archive's binary links only the system's libraries, under /usr/lib and /System"
+    ;;
+  esac
+done
 
 mkdir -p crates/sluice/dist
 tar -czf "crates/sluice/dist/sluice-$system.tar.gz" -C "$built" sluice wt-submit

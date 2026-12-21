@@ -1,6 +1,6 @@
 ---
 name: setting-up-sluice
-description: Install sluice and set it up in a repository. Use when the user asks to install, set up, configure or adopt sluice, write or change `.config/sluice.toml`, explain or read back `.config/sluice.toml`, gate a branch, move from `wt merge` or direct merges to a merge queue, land on GitHub through sluice, give sluice a GitHub App, or take pull requests through it, or set up sluice's herdr plugin: its keys, sidebar rows, tab bar and toasts in herdr's `config.toml`; also when `sluice` is not installed or is too old. Chooses the runner, executor, worktree driver and forge for the tools the repository already uses (moon, worktrunk, devenv, GitHub) and shows a reference example for each.
+description: "Install sluice and set it up in a repository. Use when the user asks to install, set up, configure or adopt sluice, write or change `.config/sluice.toml`, explain or read back `.config/sluice.toml`, gate a branch, move from `wt merge` or direct merges to a merge queue, land on GitHub through sluice, give sluice a GitHub App, or take pull requests through it, or set up sluice's herdr plugin: its keys, sidebar rows, tab bar and toasts in herdr's `config.toml`; also when `sluice` is not installed or is too old. Chooses the runner, executor, worktree driver and forge for the tools the repository already uses (moon, worktrunk, devenv, GitHub) and shows a reference example for each."
 ---
 
 # Setting up sluice
@@ -26,7 +26,7 @@ or older than 0.12, install or upgrade it. Pick the first that fits:
 | the host has | install | upgrade |
 |---|---|---|
 | sluice from a flake input or home-manager (path under `/nix/store` or `/etc/profiles`) | bump the input in the user's own flake and rebuild; it is their config, so tell them, don't edit it unasked | same |
-| nix | `nix profile install github:agentplot/sluice`, a sluice of no version | `nix profile upgrade --all` (or the entry's name from `nix profile list`) |
+| nix | `nix profile install github:agentplot/sluice`, a sluice of no version | `nix profile upgrade --all` (or its name in `nix profile list`) |
 | neither, Linux x86-64/ARM | the release tarball, below | the same command again |
 | Rust 1.99+ | `cargo install --locked --git https://github.com/agentplot/sluice sluice`, a sluice of no version | the same with `--force` |
 
@@ -51,16 +51,21 @@ Check `~/.local/bin` is on `PATH`, then `sluice --version` again.
 
 A sluice built from source with cargo, or installed from the flake alone,
 has no version: its package writes no `sluice.version`. It runs every
-command but three: `sluice init actions`, `sluice init codebuild` and
-`sluice pool check` write or read what downloads the release of the
-writing sluice's version, and refuse a sluice of no version. For those,
-install from the release tarball on Linux, or a flake input's
-`withVersion`.
+command but two: `sluice init codebuild` and `sluice pool check` write
+or read what downloads the release of the writing sluice's version, and
+refuse a sluice of no version. For those, install from the release
+tarball on Linux, or a flake input's `withVersion`.
 
 After an upgrade, run `sluice hand-over`. Where sluice's host process
 runs an older sluice, it starts afresh as the new one and keeps the tests
 it runs. Where none runs, the command does nothing. Never stop the host
 process to upgrade it: a stop ends the tests it runs.
+
+An upgrade leaves sluice's Claude Code plugins at the tag they were
+installed at. After one, tell the person to add the marketplace at the
+new version's tag and update the plugins, as
+[the plugin's install](https://sluice.boomdrive.dev/guides/claude-code/#install)
+shows, so the plugins and the binary are of one tree again.
 
 ## 2. A working copy per branch
 
@@ -196,6 +201,8 @@ Find out what the repository already uses before writing anything:
 | `.prototools` | moon and tools pinned by proto; sluice runs `proto install` for you |
 | tests that start docker, compose or testcontainers | `[executor] docker = true`, a `[tests] release`, and a test that starts the engine's containers, waits for them, and exits with a `[tests] not_run` code when it cannot ([profiles/checkout.md](references/profiles/checkout.md)) |
 | tests that listen on ports | `[checkout] ports` ([profiles/checkout.md](references/profiles/checkout.md)) |
+| checks far heavier than the rest: release builds, stacks of containers | `[costs]` for them ([Parallel, batch and the host's allocation](#parallel-batch-and-the-hosts-allocation)) |
+| a check the user wants kept off the machines agents work on, such as a release build, with a pool to run it | `[place]` for it ([Where a check may run](#where-a-check-may-run)) |
 | `.config/wt.toml`, `wt` on `PATH`, `wt merge` in scripts | worktrunk driver ([profiles/worktrunk.md](references/profiles/worktrunk.md)) |
 | `git remote get-url origin` on github.com, and the target branch lives there | `remote = "origin"` ([profiles/remote-branches.md](references/profiles/remote-branches.md)) |
 | reviews or other systems' checks must pass before landing | pull requests ([profiles/pull-requests.md](references/profiles/pull-requests.md)) |
@@ -346,6 +353,7 @@ ruleset with the button left on.
 | how work reaches the queue | straight from a worktree, or pull requests | [pull-requests](references/profiles/pull-requests.md) |
 | running copies of landed revisions (`[preview]`) | a command per repository | [previews](references/profiles/previews.md) |
 | more than one host, or more than one system (`[signers]`, `[systems]`) | peers on the git remote, standing hosts signing with SSH keys | [peers](references/profiles/peers.md) |
+| where each check may run (`[place]`) | the branch's hosts, a pool, or both; anywhere where it names none | [where a check may run](#where-a-check-may-run) |
 | runs no standing host takes, a burst or a system none runs (`[pools]`) | a pool on GitHub Actions, set up by `sluice init actions`; or a CodeBuild fleet in the project's own AWS account, set up by `sluice init codebuild`, which takes the runs of a branch whose `trust` names its signer beside the signer the hosts that may run its queue sign as: that signer's `systems` name their system where agents run their checks on them, and are `systems = []` only for hosts that run the queue alone, which leaves the fleet every run | [running checks on a pool](https://agentplot.github.io/sluice/guides/pools/) |
 
 The rules per branch (`require`, `parallel`, `batch`, `hold`, `flaky`,
@@ -358,7 +366,7 @@ made from; set `follow_base = false` only on a branch that must stay at
 the revision it was made at, and only once every host runs a sluice
 that reads the key.
 
-### Parallel, batch and the host's bound
+### Parallel, batch and the host's allocation
 
 Never leave `parallel` and `batch` to their defaults unexamined: they decide
 how long agents wait and how much the host runs. Find out, for each gated
@@ -396,18 +404,74 @@ Then choose, and tell the user why:
 - Leave `release_retries` unset. A checkout whose release command fails is
   tried three more times, one a round, then held for the user to release
   with `sluice release <checkout>`; it never holds the branch.
-- Set the host's `[runs] max` (step 6) to how many runs the host holds at
-  once. It caps every branch of every repository on the host together,
-  agents' `sluice exec` runs and previews too: every sluice on the host
-  reads one count. With no `max`, a quarter of the cores sluice may use is
-  shared by every repository on the host. Leave room in it for what else the
-  host runs, agents' sessions included; sluice reads nothing of how busy the
-  host is. On a Mac, which gives sluice every core, set `[runs] cores` too,
-  to the cores sluice may use, so the runs leave the rest to the sessions.
+- Set the host's `[runs] cores` and `[runs] memory` (step 6), the gate's
+  allocation: the cores and memory every branch of every repository on the
+  host shares, agents' `sluice exec` runs and previews too. Every sluice on
+  the host reads one count of what its runs hold, and a run starts only
+  while its cost fits what is left. Leave room for what else the host runs,
+  agents' sessions included; sluice reads nothing of how busy the host is.
+  On a Mac, which gives sluice every core and all its memory, set both, so
+  the runs leave the rest to the sessions.
 - Every run gets its own checkout and its own ports. Check the tests write
   nothing outside the checkout (a fixed output directory, a lock file, a port
   they choose themselves): two overlapping runs collide there and fail
   unrelated submissions.
+
+Declare in `[costs]` what each heavy check costs a host, so a release build
+and a format check don't count the same against the host's allocation:
+
+```toml
+[costs]
+"#check-static" = { cores = 1 }                 # a tag, as `require` names it
+"cli:dist-*" = { cores = 8, memory = "12G" }    # a pattern of tasks
+```
+
+- A key names a check as `require` names it: a task, a pattern of tasks
+  (`*` matches anything but `/`) or a `#tag`. A value gives `cores`, at least
+  1, and may give `memory`, a size. sluice refuses a cost with no `cores`.
+- A run costs the largest cores and the largest memory of its checks, and is
+  given those cores (`SLUICE_JOBS`, moon's `--concurrency`). A check no key
+  names takes the even share, the host's `cores` divided by `[runs] max`, and
+  no memory. A cost above a host's allocation counts as all of it there.
+- A key never reaches a task the gate requires only through a tag: sluice
+  costs the run before its checkout exists. Require a heavy task by name
+  beside its tag, or cost the tag for its heaviest task.
+- Set memory for checks that hold much of it, such as release builds and
+  stacks of containers, so a host never runs more of them than fit.
+- Set each cost from `sluice costs <branch>`, which shows each check's cost
+  beside the cores, peak memory and wall time its last results on this host
+  used, with a little headroom. A host that hides its processes'
+  environments, as macOS does, measures no check under moon.
+
+### Where a check may run
+
+A check runs on a host first and, when no host of its system has room, in
+the first pool the policy writes. Where the user wants a check kept off
+the machines agents work on, such as a release build, list where it may
+run in `[place]`, beside `[pools]` and `[costs]`:
+
+```toml
+[pools.github]
+github = { workflow = ".github/workflows/sluice.yml" }
+signer = "github"
+runners = { linux-x64 = "ubuntu-24.04", macos-arm64 = "macos-15" }
+
+[place]
+"cli:dist-*" = ["github"]     # the release build, only in the pool
+"#check-static" = ["hosts"]   # the quick checks, only on the hosts
+```
+
+- A key names a check as a `[costs]` key does, and never reaches a task the
+  gate requires only through a tag. A value lists `"hosts"`, the branch's
+  hosts, and pools of `[pools]` by name. sluice refuses an empty list, a
+  name that is neither, and a name twice.
+- Where several keys name one check, it runs only where every one lets it.
+  sluice refuses a branch that requires a check its keys leave nowhere.
+- A check kept to pools goes to its pool at once, with no wait for a host,
+  and `sluice exec` leaves it out and says so. A pull request's run on the
+  pool runs only the checks that may run there.
+- Keep each system's one name in `[systems]`: `[place]`, not a second name
+  for one system, keeps a check off the hosts.
 
 After a failure sluice tests fewer at once, halving the number for each
 blamed submission and adding one back per pass; `sluice status <branch>`
@@ -513,7 +577,7 @@ What the file holds:
 
 | table | sets | the host needs it when |
 |---|---|---|
-| `[runs]` `max`, `cores`, `reserved` | runs at once, the cores they use, runs kept for submissions | always; each has a default |
+| `[runs]` `cores`, `memory`, `max`, `reserved` | the gate's allocation of cores and memory, the even share, the even shares kept for submissions | always; each has a default |
 | `[runs] systems` | the systems the host runs | it runs only some of the policy's systems |
 | `[forge]` | the GitHub App sluice pushes as, by its key or by a command that gives its token | it lands on a branch on GitHub ([github-app](references/profiles/github-app.md)) |
 | `[signing]` | its signer and SSH key | it runs checks for a branch whose state is on its remote ([peers](references/profiles/peers.md)) |
@@ -528,24 +592,27 @@ gets each `env` exactly as written, so the agents' shells need the same
 values; on a managed host, set both from the same configuration. sluice
 starts no cache's server.
 
-Every host has a bound, in `[runs]`:
+Every host has the gate's allocation, in `[runs]`:
 
 ```toml
 [runs]
-max = 2         # runs at once on this host, every repository's; default a quarter of the cores
-cores = 12      # the cores sluice may use; default what the host gives it, every core on a Mac
-reserved = 1    # of those, kept for submissions; agents' `sluice exec` never takes them
+cores = 12       # the cores sluice may use; default what the host gives it, every core on a Mac
+memory = "48G"   # the memory sluice may use; default what the host gives it, all of it on a Mac
+max = 3          # divides the cores into the even share; default a quarter of the cores
+reserved = 1     # even shares of cores kept for submissions; agents' `sluice exec` never takes them
 ```
 
-Each run is given the cores sluice may use divided by `max` (`SLUICE_JOBS`,
-and moon's `--concurrency`), so the runs going at once, whatever their
-repositories, use those cores and no more. Without `cores`, sluice may use
-what the host gives it: its CPU affinity or cgroup quota on Linux, and every
-core where the host sets neither, as on a Mac. sluice refuses a `cores` below
-1, above the host's cores, or on a host that already limits it.
-
-A repository whose tests bring up a stack of containers sets `max` to how
-many stacks fit in memory at once.
+A run starts only while the costs the host holds, with its own, fit the
+allocation in cores and in memory, whatever their repositories. `max`
+divides the allocation's cores into the even share: the cost of a check
+whose repository declares none, `cores` divided by `max`, never less than
+one core, and no memory. Each run is given the cores of its cost
+(`SLUICE_JOBS`, and moon's `--concurrency`). Without `cores` or `memory`,
+sluice may use what the host gives it: its CPU affinity or cgroup quota, and
+its cgroup's memory limit, on Linux, and every core and all the memory where
+the host sets none, as on a Mac. sluice refuses a `cores` below 1, a
+`memory` that is no size or none, either above what the host has, or either
+on a host that already limits it.
 
 ### A branch on GitHub, and several hosts
 
@@ -582,17 +649,21 @@ offer a pool on GitHub Actions, once the app is set up and the policy
 names `[signers]`; each workflow run spends the repository's Actions
 minutes, so the hosts take runs first. In a working copy of the branch
 the workflow runs from, run `sluice init actions`: it writes
-`.github/workflows/sluice.yml` and `sluice-pr.yml` and appends
-`[signers.forge]` and `[pools.forge]` where the policy names no pool on
-GitHub. Add `forge` to each branch's `trust` and name its `systems`. Then
-ask the user to give the app Actions read and write, and to make the
-`sluice` environment it prints, deployable from that branch alone,
-holding `SLUICE_APP_KEY` and `SLUICE_APP_ID`. Land the files, then
-`sluice forge check <branch>` reads all of it back. The run job leaves
-room, between its two `# sluice:` lines, for the project's own steps
-after the checks, such as pushing what they built to a shared cache, run
-in the checkout the checks ran in, `SLUICE_CHECKOUT`, with a secret of
-the repository's; `sluice init actions --force` keeps them. [Your own
+`.github/workflows/sluice.yml` and `sluice-pr.yml`, each job one step of
+sluice's action, `boomdrivedev/sluice-action@v1` or its `sign`, and
+appends `[signers.github]` and `[pools.github]` where the policy names
+no pool on GitHub. The pool names `setup = "proto"` where the
+repository's root holds `.prototools`, and no setup where it doesn't, so
+its checks run in the job's own environment. Add `github` to each
+branch's `trust` and name its `systems`. Then ask the user to give the
+app Actions read and write; there is no `sluice` environment to make,
+since the workflows hold no key of the app's. Land the files, then
+`sluice forge check <branch>` reads all of it back. The `checks` job
+leaves room, between its two `# sluice:` lines after the action's step,
+for the project's own steps after the checks, such as pushing what they
+built to a shared cache, run in the checkout the checks ran in,
+`SLUICE_CHECKOUT`, with a secret of the repository's;
+`sluice init actions --force` keeps them. [Your own
 steps after the checks](https://agentplot.github.io/sluice/guides/pools/#your-own-steps-after-the-checks)
 says how.
 
@@ -645,7 +716,7 @@ branch landed something untested, give the same read-back
 ([read-back](references/read-back.md)), warnings first for their
 branches.
 
-## herdr's plugin
+## The herdr plugin
 
 When the user asks to set up sluice's herdr plugin, its keys, sidebar
 rows, tab bar or toasts, follow [herdr](references/herdr.md). It needs no
@@ -656,4 +727,4 @@ The asking is the user's word to edit herdr's own `config.toml`: the
 opening rule's ask before changing host config is met for that file, so
 ask nothing more before writing it, and say what you added afterwards. The
 rule still holds for the rest: ask before installing the plugin, and
-before changing a line of sluice's the file already holds.
+before changing a setting of sluice's the file already holds.

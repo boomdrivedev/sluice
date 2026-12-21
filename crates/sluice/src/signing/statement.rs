@@ -99,6 +99,12 @@ pub struct RunResult {
     /// signed before tests were.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tests: Option<sluice_core::records::RecordedTests>,
+    /// What the check's processes measured as it ran, its CPU time and its
+    /// peak memory, or why they were not, signed beside its time; none for
+    /// a replay. No verifier or verdict reads them
+    /// (`a-runners-own-figures-are-shown-and-never-read@15463dbdf7a0`).
+    #[serde(flatten)]
+    pub figures: sluice_seams::CheckFigures,
 }
 
 /// What the signer claims of the run; each counts only when the policy
@@ -180,6 +186,7 @@ pub(crate) mod tests {
                     took_ms: Some(2_000),
                     attempts: Some(2),
                     tests: None,
+                    figures: Default::default(),
                 },
                 RunResult {
                     check: "cli:test".into(),
@@ -189,6 +196,7 @@ pub(crate) mod tests {
                     took_ms: None,
                     attempts: None,
                     tests: None,
+                    figures: Default::default(),
                 },
             ],
             claims: Claims {

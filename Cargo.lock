@@ -5552,6 +5552,7 @@ dependencies = [
  "sluice-forge",
  "sluice-forge-fake",
  "sluice-seams",
+ "sluice-setup",
  "sluice-store",
  "ssh-key",
  "sysinfo",
@@ -5598,6 +5599,7 @@ dependencies = [
  "sha2 0.10.9",
  "sluice-fakes",
  "sluice-seams",
+ "sluice-setup",
  "toml 0.9.12+spec-1.1.0",
  "tracing",
  "weir-delivery",
@@ -5643,6 +5645,15 @@ dependencies = [
  "anyhow",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "sluice-setup"
+version = "0.0.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "toml 0.9.12+spec-1.1.0",
 ]
 
 [[package]]

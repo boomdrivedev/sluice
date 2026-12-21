@@ -4332,6 +4332,7 @@ mod tests {
             unsigned_pass: None,
             log: None,
             quarantined: Vec::new(),
+            figures: Default::default(),
         }
     }
 
@@ -5739,7 +5740,8 @@ mod tests {
     /// A submit's ready mark: a draft first unless it is one, read back,
     /// and made again the next second while it reads before the second
     /// it counts from, three times at most, then refused naming both
-    /// times.
+    /// times. GitHub's clock is the test's, a second on with each mark,
+    /// so no case depends on where the host's second ends.
     #[test]
     fn a_submits_ready_mark_is_read_back() {
         crate::in_kit(|kit, _| {
@@ -5750,35 +5752,37 @@ mod tests {
             let n = f
                 .open_by("ann", "main", "unit/a", "aaa", false, None)
                 .unwrap();
-            let now = || Utc::now().trunc_subsecs(0);
+            let t = |s: i64| {
+                "2026-12-18T07:42:14Z".parse::<DateTime<Utc>>().unwrap()
+                    + chrono::TimeDelta::seconds(s)
+            };
+            f.stamp_from(t(0), chrono::TimeDelta::seconds(1));
+            let marks = || f.readied(&repo, n).unwrap();
             // Out of draft and nothing to count from: a draft, then ready.
             mark_ready(&f, &repo, n, false, None).unwrap();
-            assert_eq!(f.readied(&repo, n).unwrap().len(), 1);
+            assert_eq!(marks(), [t(0)]);
             assert!(!f.pull(&repo, n).unwrap().unwrap().draft);
             // A draft already: ready, and read back at the second it counts
             // from.
             f.set_draft(n, true).unwrap();
-            mark_ready(&f, &repo, n, true, Some(now())).unwrap();
-            assert_eq!(f.readied(&repo, n).unwrap().len(), 2);
-            // GitHub a second behind: made again the next second.
-            let next = now() + chrono::TimeDelta::seconds(1);
-            mark_ready(&f, &repo, n, false, Some(next)).unwrap();
-            let marks = f.readied(&repo, n).unwrap();
-            assert!(marks.len() >= 4, "{marks:?}");
-            assert!(marks.last().unwrap().trunc_subsecs(0) >= next, "{marks:?}");
+            mark_ready(&f, &repo, n, true, Some(t(1))).unwrap();
+            assert_eq!(marks(), [t(0), t(1)]);
+            // GitHub a second behind: its mark reads t(2) and the host
+            // counts from t(3), so it is made again the next second.
+            mark_ready(&f, &repo, n, false, Some(t(3))).unwrap();
+            assert_eq!(marks(), [t(0), t(1), t(2), t(3)]);
             // Never at or after it: refused after three tries.
-            let later = now() + chrono::TimeDelta::seconds(60);
-            let before = f.readied(&repo, n).unwrap().len();
-            let e = mark_ready(&f, &repo, n, false, Some(later))
+            let e = mark_ready(&f, &repo, n, false, Some(t(60)))
                 .unwrap_err()
                 .to_string();
-            assert_eq!(f.readied(&repo, n).unwrap().len(), before + 3);
-            let at = |t: DateTime<Utc>| t.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
-            assert!(
-                e.contains(&format!("counts from {}", at(later)))
-                    && e.contains("ready mark reads 20")
-                    && e.contains("after 3 tries"),
-                "{e}"
+            assert_eq!(marks()[4..], [t(4), t(5), t(6)]);
+            assert_eq!(
+                e,
+                format!(
+                    "#{n}'s ready mark reads 2026-12-18T07:42:20Z on GitHub, and a submit's counts \
+                     from 2026-12-18T07:43:14Z, when its submission left the queue, after 3 \
+                     tries: GitHub's clock may be behind this host's; submit again"
+                )
             );
         })
     }

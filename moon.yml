@@ -2,43 +2,66 @@ $schema: 'https://moonrepo.dev/schemas/project.json'
 
 # The workspace as a whole: a candidate is held to what the commit hooks
 # hold a commit to.
+
+# The tree's files, which root:format and root:commits read. They take in
+# no file git ignores (`a-tasks-key-names-only-files-the-commit-holds`): a
+# key that names a file the tree does not hold is one no signer bears out.
+# moon 2.6.1 has no setting for it: a root project's globs walk the disk
+# whatever hasher.walkStrategy says, and it hashes ignored files
+# (task_hasher.rs, aggregate_inputs; app_context.rs, hash_files). So the
+# group leaves out each line of .gitignore, in its order, a line added
+# there added here, and ruff's cache, which ignores itself; the walk drops
+# .DS_Store itself. The rules page, Markdown, is read by no formatter
+# whether the tree holds it or not. A host's own excludes name files no
+# place sluice makes for a run is given.
+fileGroups:
+  tree:
+    - '/**/*'
+    - '!/target/**'
+    - '!/**/.devenv/**'
+    - '!/**/.devenv.flake.nix'
+    - '!/**/devenv.local.nix'
+    - '!/**/.pre-commit-config.yaml'
+    - '!/**/.moon/cache/**'
+    - '!/result'
+    - '!/result/**'
+    - '!/site/node_modules/**'
+    - '!/site/dist/**'
+    - '!/site/.astro/**'
+    - '!/site/src/generated/**'
+    - '!/site/public/screenshots/**'
+    - '!/.mcp.json'
+    - '!/.claude/settings.json'
+    - '!/.ruff_cache/**'
+
 tasks:
   # Every formatter treefmt.nix configures, writing nothing it would change
   # and keeping no cache outside the tree. It reads every tracked file: one
   # that no formatter claims and no exclude names fails it
-  # (`each-tracked-file-has-a-formatter`). Its inputs take in no file git
-  # ignores (`a-tasks-key-names-only-files-the-commit-holds`): a key that
-  # names a file the tree does not hold is one no signer bears out. moon
-  # 2.6.1 has no setting for it: a root project's globs walk the disk
-  # whatever hasher.walkStrategy says, and it hashes ignored files
-  # (task_hasher.rs, aggregate_inputs; app_context.rs, hash_files). So the
-  # inputs leave out each line of .gitignore, in its order, a line added
-  # there added here, and ruff's cache, which ignores itself; the walk drops
-  # .DS_Store itself. The rules page, Markdown, is read by no formatter
-  # whether the tree holds it or not. A host's own excludes name files no
-  # place sluice makes for a run is given.
+  # (`each-tracked-file-has-a-formatter`). Its inputs are the tree's files.
   format:
     command: 'treefmt --ci'
-    inputs:
-      - '/**/*'
-      - '!/target/**'
-      - '!/**/.devenv/**'
-      - '!/**/.devenv.flake.nix'
-      - '!/**/devenv.local.nix'
-      - '!/**/.pre-commit-config.yaml'
-      - '!/**/.moon/cache/**'
-      - '!/result'
-      - '!/result/**'
-      - '!/site/node_modules/**'
-      - '!/site/dist/**'
-      - '!/site/.astro/**'
-      - '!/site/src/generated/**'
-      - '!/site/public/screenshots/**'
-      - '!/.mcp.json'
-      - '!/.claude/settings.json'
-      - '!/.ruff_cache/**'
+    inputs: ['@group(tree)']
     tags: [check-fast, check-static]
     options: {runFromWorkspaceRoot: true}
+  # Each commit since the newest v* tag by version is a Conventional
+  # Commit, as .versionrc says one is, since timber's publish names each
+  # version from them under cliff.toml, and a session can skip the
+  # commit-msg hook. It runs the hook's checker, the shell's convco, with
+  # the hook's configuration, over the range in place of the hook's one
+  # message; with no v* tag, over the whole history. convco checks no
+  # merge commit, and takes a commit `git revert` wrote, whose subject
+  # opens `Revert "`, as the hook does (devenv.nix). Its inputs are the
+  # tree's files, so every candidate runs it, and its cache is off, since
+  # what it reads is the history
+  # (`a-workflow-runs-the-repositorys-tasks-with-the-tools-the-tree-pins@4b443d003ef9`).
+  commits:
+    script: |
+      last="$(git tag --list 'v*' --sort=-v:refname | head -n 1)"
+      convco check --config .versionrc --ignore-reverts ${last:+"$last..HEAD"}
+    inputs: ['@group(tree)']
+    tags: [check-fast, check-static]
+    options: {cache: false, runFromWorkspaceRoot: true}
   lint:
     command: 'cargo clippy --workspace --all-targets -- -D warnings'
     inputs: ['/crates/**/*', '/Cargo.toml', '/Cargo.lock', '/devenv.nix', '/devenv.lock', '/.prototools', '/rust-toolchain.toml']
@@ -150,30 +173,32 @@ tasks:
     inputs: ['/check-versions.sh', '/check-versions-cases.sh', '/devenv.nix', '/devenv.lock']
     tags: [check-fast]
     options: {runFromWorkspaceRoot: true}
-  # How a landing of main becomes a release of sluice, as the releases
-  # spec has it: timber's component and its archives against cli's tasks,
-  # main's gate building them on the pool and no bolt's, the pool's push
-  # of each cache entry, timber's acceptance and signers against sluice's,
-  # main's publish job on each push a landing made, through the queue or
-  # beside it, told by its head's Sluice-Result, the landing job's step run
-  # on each kind of push, its git fenced, and the GitHub release
-  # (check-release.sh;
-  # `a-bolts-gate-runs-the-unit-and-seam-tiers-and-mains-gate-adds-the-binary-tier@fe209f764601`).
-  # It reads cli's tasks by `moon query tasks`, so moon's own
-  # configuration and cli's are inputs too. nix and jq are devenv's.
+  # How a landing of main becomes a release of sluice and of its site, as
+  # the releases spec has it: .github/workflows holding sluice.yml,
+  # sluice-pr.yml and timber.yml and no other file, timber's components
+  # and their archives against the tasks of cli and site, main's gate
+  # building them on the pool and no bolt's, and the flake's package on
+  # its hosts, the pool's push of each cache entry, timber's acceptance
+  # and signers against sluice's, timber.yml's one job of one step, the
+  # GitHub release and the site's Worker (check-release.sh;
+  # `a-bolts-gate-runs-the-unit-and-seam-tiers-and-mains-gate-adds-the-binary-tier@fe209f764601`,
+  # `every-merge-and-each-deploy-runs-one-timber-workflow@9bd399a55c1e`).
+  # It reads the tasks by `moon query tasks`, so moon's own configuration
+  # and the two projects' are inputs too, and every file of
+  # .github/workflows, so a fourth one fails it. nix and jq are devenv's.
   release:
     command: 'sh check-release.sh'
-    inputs: ['/.config/timber.toml', '/.config/sluice.toml', '/.github/workflows/ci.yml', '/.github/workflows/sluice.yml', '/crates/sluice/moon.yml', '/.moon/*.yml', '/check-release.sh', '/tests/git-fence.sh', '/tests/git-fence.gitconfig', '/devenv.nix', '/devenv.lock']
+    inputs: ['/.config/timber.toml', '/.config/sluice.toml', '/.github/workflows/**/*', '/crates/sluice/moon.yml', '/site/moon.yml', '/.moon/*.yml', '/check-release.sh', '/devenv.nix', '/devenv.lock']
     tags: [check-fast]
     options: {runFromWorkspaceRoot: true}
   # check-release.sh fails each break of the releases spec's scenarios:
   # its cases, each a scratch copy of the files it reads with one break
   # planted, check its exit and its words, and the tree's own files pass
-  # (check-release-cases.sh). cli's tasks are this repository's, as moon
-  # gives them.
+  # (check-release-cases.sh). The tasks of cli and site are this
+  # repository's, as moon gives them.
   release-cases:
     command: 'sh check-release-cases.sh'
-    inputs: ['/check-release.sh', '/check-release-cases.sh', '/tests/git-fence.sh', '/tests/git-fence.gitconfig', '/.config/timber.toml', '/.config/sluice.toml', '/.github/workflows/ci.yml', '/.github/workflows/sluice.yml', '/crates/sluice/moon.yml', '/.moon/*.yml', '/devenv.nix', '/devenv.lock']
+    inputs: ['/check-release.sh', '/check-release-cases.sh', '/.config/timber.toml', '/.config/sluice.toml', '/.github/workflows/**/*', '/crates/sluice/moon.yml', '/site/moon.yml', '/.moon/*.yml', '/devenv.nix', '/devenv.lock']
     tags: [check-fast]
     options: {runFromWorkspaceRoot: true}
   # Every spec under openspec/specs passes openspec validate --strict
@@ -228,7 +253,7 @@ tasks:
   screenshots-scene:
     command: 'bash plugins/screenshots-scene.sh --check'
     # The scene and the sluice it builds from this tree.
-    inputs: ['/plugins/screenshots-scene.sh', '/tests/git-fence.sh', '/tests/git-fence.gitconfig', '/crates/sluice/**/*', '/crates/sluice-seams/**/*', '/crates/sluice-core/**/*', '/Cargo.toml', '/Cargo.lock', '/devenv.nix', '/devenv.lock']
+    inputs: ['/plugins/screenshots-scene.sh', '/tests/git-fence.sh', '/tests/git-fence.gitconfig', '/crates/sluice/**/*', '/crates/sluice-seams/**/*', '/crates/sluice-core/**/*', '/crates/sluice-setup/**/*', '/Cargo.toml', '/Cargo.lock', '/devenv.nix', '/devenv.lock']
     tags: [check-e2e]
     options: {runFromWorkspaceRoot: true, cache: false, os: macos}
   # The screenshots themselves (plugins/screenshots-capture.sh), run by hand

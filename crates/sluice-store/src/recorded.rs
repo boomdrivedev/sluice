@@ -324,6 +324,14 @@ impl<R: State> State for Recorded<R> {
         self.records.note_held_pushed(branch, at)
     }
 
+    fn pool_waits(&self, branch: &str) -> Result<BTreeMap<String, String>> {
+        self.records.pool_waits(branch)
+    }
+
+    fn keep_pool_waits(&self, branch: &str, waits: &BTreeMap<String, String>) -> Result<()> {
+        self.records.keep_pool_waits(branch, waits)
+    }
+
     fn publish_head(&self, branch: &str, head: &Rev) -> Result<()> {
         self.records.publish_head(branch, head)
     }

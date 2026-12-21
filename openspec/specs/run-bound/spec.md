@@ -7,38 +7,57 @@ serves, and gives each run its share of the host's cores (71, 83, S60).
 
 ## Requirements
 
-### Requirement: The bound is the host's, across every repository
+### Requirement: The gate's allocation is the host's, across every repository
 
-The host's bound, `[runs] max` in the host's config, SHALL count every
-check running on the host: every repository's submissions' runs, agents'
-runs (`sluice exec`) and previews' runs. A submission's run SHALL start
-only while that count is under the bound, whatever repository, branch or
-window it serves (71).
+The host's room SHALL be the gate's allocation of cores and memory less
+the costs of every check running on the host: every repository's
+submissions' runs, agents' runs (`sluice exec`) and previews' runs. A
+run SHALL start only while the costs the host holds, with its own, fit
+the allocation in cores and in memory, whatever repository, branch or
+window it serves (71;
+`the-hosts-bound-is-one-count-that-sluice-host-keeps@ac1430f89f7b`).
 
 #### Scenario: Three repositories share a bound of three (S60)
 
 - **WHEN** three repositories on one host each have submissions queued,
-  the host's config sets `max = 3`, and four combinations, at least one
-  in each repository, are ready to test at once
-- **THEN** three runs start, and the fourth starts only once one of the
-  three has ended, whichever repository it belongs to
+  the host gives sluice eighteen cores, its settings set `max = 3`, no
+  policy declares a cost, and four combinations, at least one in each
+  repository, are ready to test at once
+- **THEN** three runs start, six cores each, and the fourth starts only
+  once one of the three has ended, whichever repository it belongs to
 
 #### Scenario: Another repository's agent run holds the bound
 
-- **WHEN** the bound is 2, an agent in repository B is running `sluice
-  exec`, repository A's own run is under test, and A has another
-  combination ready
+- **WHEN** the allocation is eight cores with `max = 2` and no cost
+  declared, an agent in repository B is running `sluice exec`,
+  repository A's own run is under test, and A has another combination
+  ready
 - **THEN** A starts no further run until one of the two ends
+
+#### Scenario: Twelve static checks at once
+
+- **WHEN** the allocation is twelve cores with `max = 3`, every
+  repository's policy gives `"#check-static" = { cores = 1 }`, and
+  twelve agents each run `sluice exec` of `#check-static` alone
+- **THEN** all twelve runs go at once, one core each, and a thirteenth
+  waits
+
+#### Scenario: Memory is full before the cores
+
+- **WHEN** the allocation is twelve cores and 16 GiB, a release build
+  costing four cores and 12 GiB runs, and a second one is ready
+- **THEN** the second waits until the first ends, though eight cores are
+  free
 
 ### Requirement: The host's count is kept in the host process
 
-sluice's host process SHALL keep the host's count, each run started, each
-room held and each run waiting, and no other process of this sluice SHALL
-decide whether a run may start (71, 135). A running check SHALL also be
-recorded in the host's state, never in a branch's records, so the next
-host process counts runs that outlived the last. A record whose run
-ended, or whose room was given back unstarted, SHALL count for nothing
-(core.11, core.18).
+sluice's host process SHALL keep the host's count, the cost each run
+started holds, each room held and each run waiting, and no other process
+of this sluice SHALL decide whether a run may start (71, 135). A running
+check SHALL also be recorded in the host's state with its cost, never in
+a branch's records, so the next host process counts the runs that
+outlived the last. A record whose run ended, or whose room was given
+back unstarted, SHALL count for nothing (core.11, core.18).
 
 #### Scenario: A killed run frees its part of the bound
 
@@ -51,14 +70,29 @@ ended, or whose room was given back unstarted, SHALL count for nothing
 
 - **WHEN** a submission's run has ended and its round has not yet read its
   result
-- **THEN** it does not count against the bound
+- **THEN** its cost no longer counts against the allocation
 
 #### Scenario: A run that outlived the host process
 
-- **WHEN** the bound is one, a combination's run is under test, and the
-  host process is killed and then started again by a command
-- **THEN** the new host process counts the run, and starts no other
-  until it ends
+- **WHEN** the allocation holds one run of the even share (`max = 1`), a
+  combination's run is under test, and the host process is killed and
+  then started again by a command
+- **THEN** the new host process counts the run's cost, and starts no
+  other until it ends
+
+#### Scenario: A release build that outlived the host process
+
+- **WHEN** the allocation is twelve cores, a run costing eight cores is
+  under test, and the host process is killed and started again
+- **THEN** the new host process counts eight cores held, and a run
+  costing six waits until the release build ends
+
+#### Scenario: A record that names no cost
+
+- **WHEN** the host's state holds a running check's record that names no
+  cost, as an older sluice wrote it, on an allocation of twelve cores
+  with `max = 3`
+- **THEN** the host process counts it at the even share, four cores
 
 ### Requirement: A run holds its room from the count that chose it to its start
 
@@ -93,76 +127,63 @@ round.
 - **THEN** exactly one of the two runs starts, and the other combination
   waits and is started by a later round once the host has room
 
-### Requirement: Each run is given the cores sluice may use divided by the bound
-
-Each run SHALL be given the cores sluice may use divided by the bound,
-never fewer than one, and its runner SHALL hand that share to the tools
-it runs: the moon runner as `--concurrency`, every runner as
-`SLUICE_JOBS` (71, 83).
-
-#### Scenario: Six cores each (S60)
-
-- **WHEN** sluice may use eighteen cores and the bound is three
-- **THEN** every run is given six cores: `SLUICE_JOBS=6`, and under the
-  moon runner, `moon exec` is given `--concurrency 6`
-
-#### Scenario: A bound above the cores
-
-- **WHEN** sluice may use sixteen cores and the bound is 32
-- **THEN** every run is given one core
-
 ### Requirement: Nothing but the count decides
 
 sluice SHALL read no load average, CPU use or other measure of what the
-host is doing to decide whether a run starts or how many cores it is
-given: the bound is set in advance, and what the host runs beside sluice
-is its keeper's to leave room for (71).
+host is doing, and no check's measured figures, to decide whether a run
+starts or how many cores it is given: the allocation and the costs are
+set in advance, and what the host runs beside sluice is its keeper's to
+leave room for (71;
+`each-run-gets-the-cores-of-its-cost@8dc90c05b3bb`).
 
 #### Scenario: A busy host under its bound
 
-- **WHEN** the host is busy with work outside sluice and the count of
-  running checks is under the bound
-- **THEN** a ready combination's run starts, given the same share of
-  cores as on an idle host
+- **WHEN** the host is busy with work outside sluice and the costs the
+  host holds leave room for a ready combination's run
+- **THEN** the run starts, given the same cores as on an idle host
 
 ### Requirement: What sluice may use is what the host gives it
 
 Where the host limits sluice by its affinity or its cgroup quota, the
 cores sluice may use SHALL be that limit. Where the host gives sluice no
 such limit and the host's settings state none, they SHALL be all the
-host's cores (71).
+host's cores (71). A run whose checks declare no cost SHALL take the
+even share, the cores sluice may use divided by the bound
+(`each-run-gets-the-cores-of-its-cost@8dc90c05b3bb`).
 
 #### Scenario: A Linux host whose quota gives sluice six of its sixteen cores
 
 - **WHEN** sluice runs under a quota of six cores on a host of sixteen,
-  the host's settings set `max = 2` and no `cores`
-- **THEN** every run is given three cores
+  the host's settings set `max = 2` and no `cores`, and no check of a
+  run declares a cost
+- **THEN** the run is given three cores
 
 #### Scenario: A Mac with nothing stated
 
-- **WHEN** a Mac has eighteen cores and its host's settings set
-  `max = 3` and no `cores`
-- **THEN** every run is given six cores, as before
+- **WHEN** a Mac has eighteen cores, its host's settings set `max = 3`
+  and no `cores`, and no check of a run declares a cost
+- **THEN** the run is given six cores
 
 ### Requirement: The keeper states the cores sluice may use where the host gives no limit
 
 Where the host gives sluice no affinity or quota, `[runs] cores` in the
-host's settings SHALL be the cores sluice may use: each run's share is
-`cores` divided by the bound, and with no `max` the bound is a quarter
-of `cores`, never less than one (71).
+host's settings SHALL be the cores sluice may use: the even share, which
+a run whose checks declare no cost takes, is `cores` divided by the
+bound, and with no `max` the bound is a quarter of `cores`, never less
+than one (71; `each-run-gets-the-cores-of-its-cost@8dc90c05b3bb`).
 
 #### Scenario: A Mac keeps six cores for its agents
 
-- **WHEN** a Mac has eighteen cores and its host's settings set
-  `max = 3` and `cores = 12`
-- **THEN** three runs may go at once and every run is given four cores:
+- **WHEN** a Mac has eighteen cores, its host's settings set `max = 3`
+  and `cores = 12`, and no check of any run declares a cost
+- **THEN** three runs may go at once and each is given four cores:
   `SLUICE_JOBS=4`, and under the moon runner `--concurrency 4`
 
 #### Scenario: Stated cores and no bound
 
-- **WHEN** a Mac has eighteen cores and its host's settings set
-  `cores = 8` and no `max`
-- **THEN** the bound is two and every run is given four cores
+- **WHEN** a Mac has eighteen cores, its host's settings set `cores = 8`
+  and no `max`, and no check of a run declares a cost
+- **THEN** the bound is two and the run is given four cores
 
 ### Requirement: Stated cores sluice cannot honour are refused
 
@@ -225,26 +246,65 @@ Where a combination's run and a run a session or a preview asks for wait
 for room at once, the combination's SHALL start first. Once a
 combination's run has started in room a waiting session's or preview's
 run could have taken, the next such room SHALL go to that waiting run,
-and the turn SHALL then be the combinations' again (150, S75). The part
-of the bound the host's config keeps for combinations, `[runs]
-reserved`, SHALL never be a session's or a preview's.
+and the turn SHALL then be the combinations' again (150, S75).
 
 #### Scenario: Turns on a bound of two (S75)
 
-- **WHEN** the bound is two with none reserved, two agents' checks hold
-  both runs, a third agent's check waits, and a combination falls due on
-  `main`
+- **WHEN** the allocation holds two runs of the even share (`max = 2`)
+  with none reserved and no cost declared, two agents' checks hold both,
+  a third agent's check waits, and a combination falls due on `main`
 - **THEN** when the first agent's run ends the combination's run starts
   and the third agent's check still waits, and when the second agent's
   run ends the third agent's check starts, though `main`'s next
   combination waits
 
+### Requirement: The reserve is a floor for combinations' runs
+
+The room the host's config keeps for combinations, `[runs] reserved`
+even shares of cores, SHALL be a floor for their runs, never the last
+free cores: while combinations' runs hold less than it, the part they
+don't hold SHALL never be a session's or a preview's, and once they hold
+it or more, the room that frees SHALL go by the turn (150).
+
 #### Scenario: The reserve
 
-- **WHEN** the bound is two with one reserved, one agent's check runs,
-  and no combination waits
-- **THEN** a second agent's check waits, and the free run is left for a
-  combination
+- **WHEN** the allocation is eight cores with `max = 2` and `reserved =
+  1`, no cost declared, one agent's check runs, and no combination waits
+- **THEN** a second agent's check waits, and the four free cores are
+  left for a combination
+
+#### Scenario: A combination's run holds the reserve
+
+- **WHEN** the allocation is eight cores with `max = 2` and `reserved =
+  1`, no cost declared, a combination's run holds four cores, the
+  branch's next combination can't start while its window is full, and
+  seven agents' checks wait
+- **THEN** once no round has asked room for a combination for thirty
+  seconds, the first agent's check starts in the four free cores and the
+  other six wait
+  (`a_combination_that_cannot_start_keeps_no_room_from_the_sessions` in
+  `crates/sluice/src/host_process/room.rs`)
+
+#### Scenario: The shares beside the reserve take turns
+
+- **WHEN** the allocation is eight cores with `max = 2` and `reserved =
+  1`, no cost declared, two combinations' runs hold all eight, a third
+  combination waits, and seven agents' checks wait
+- **THEN** when the first run ends the waiting combination's run starts,
+  and when the second ends the first agent's check starts, though the
+  next combination waits
+  (`beside_the_reserve_combinations_and_agents_take_turns` in
+  `crates/sluice/src/host_process/room.rs`)
+
+#### Scenario: Combinations' runs hold less than the reserve
+
+- **WHEN** the allocation is eight cores with `max = 2` and `reserved =
+  1`, a combination's run of `#check-static` costing one core runs, and
+  agents' checks costing one core each ask for room
+- **THEN** four of them start, a fifth waits, and a combination's run
+  costing three cores starts in the three cores left
+  (`the_reserve_the_combinations_do_not_hold_is_never_a_sessions` in
+  `crates/sluice/src/host_process/room.rs`)
 
 ### Requirement: Sessions' and previews' runs start in the order they came to wait
 
@@ -284,14 +344,21 @@ core.49).
 ### Requirement: A check waiting for room says why
 
 A `sluice exec` or `sluice preview` waiting for room SHALL say once why
-it waits: `waiting: the host is at its bound`, or `waiting: a
-combination's run starts first` while a free run is owed to a waiting
-combination.
+it waits: `waiting: the host is full`, or `waiting: a combination's run
+starts first` while the room is owed to a waiting combination.
+
+#### Scenario: A full host
+
+- **WHEN** the costs the host holds leave no room for an agent's run of
+  `sluice exec main`
+- **THEN** it prints `waiting: the host is full` once, and starts once
+  room frees
 
 #### Scenario: A free run owed to a combination
 
-- **WHEN** the bound is two, one run is free, a combination waits for it
-  and the turn is the combinations', and an agent runs `sluice exec main`
+- **WHEN** the allocation holds two runs of the even share, one is free,
+  a combination waits for it and the turn is the combinations', and an
+  agent runs `sluice exec main`
 - **THEN** it prints `waiting: a combination's run starts first`
 
 ### Requirement: A freed part goes to the repository with the fewest runs under test
@@ -360,3 +427,144 @@ pool neither takes a part nor waits for one (record 0119; record 0123).
   combination still waits only for A's run to end
   (`a_pools_launch_holds_no_part` in
   `crates/sluice-conformance/tests/peers.rs`)
+
+### Requirement: Each run is given the cores of its cost
+
+Each run SHALL be given the cores of its cost, never fewer than one,
+and its runner SHALL hand them to the tools it runs: the moon runner as
+`--concurrency`, every runner as `SLUICE_JOBS` (71, 83;
+`each-run-gets-the-cores-of-its-cost@8dc90c05b3bb`).
+
+#### Scenario: Six cores each (S60)
+
+- **WHEN** sluice may use eighteen cores, `max = 3`, and no check of a
+  run declares a cost
+- **THEN** the run is given six cores: `SLUICE_JOBS=6`, and under the
+  moon runner, `moon exec` is given `--concurrency 6`
+
+#### Scenario: A release build
+
+- **WHEN** a run's largest declared cost is eight cores
+- **THEN** the run is given eight cores: `SLUICE_JOBS=8` and
+  `--concurrency 8`
+
+#### Scenario: A max above the cores
+
+- **WHEN** sluice may use sixteen cores, `max = 32`, and no check of a
+  run declares a cost
+- **THEN** the run is given one core
+
+### Requirement: A run's nix builds take its cores
+
+Every runner SHALL hand a run's cores to the nix builds the run asks the
+nix daemon for, one build at a time with all the run's cores: nix as
+`NIX_CONFIG` holding `cores` and `max-jobs = 1`, which the daemon takes
+from a client it trusts or not, and devenv, which sets both over
+`NIX_CONFIG`, as `DEVENV_CORES`, at most 255, and `DEVENV_MAX_JOBS=1`
+(`each-run-gets-the-cores-of-its-cost`).
+
+#### Scenario: Four cores, and eight for a release build
+
+- **WHEN** a run is given four cores, or eight for a release build
+- **THEN** its environment holds `NIX_CONFIG` of `cores = 4` and
+  `max-jobs = 1`, `DEVENV_CORES=4` and `DEVENV_MAX_JOBS=1`, or the same
+  with eight (`a_run_is_given_the_cores_of_its_cost` in
+  `crates/sluice/src/profiles/checks.rs`)
+
+#### Scenario: More cores than devenv reads
+
+- **WHEN** a run is given 300 cores
+- **THEN** `NIX_CONFIG` holds `cores = 300` and `DEVENV_CORES` is 255
+  (`devenv_is_given_no_more_cores_than_it_reads`)
+
+### Requirement: A cost larger than the allocation takes the whole allocation
+
+A run whose cost is more cores, or more memory, than the part of the
+host's allocation its kind may take SHALL count as all of that part's
+cores, or all of its memory, so it starts once the host holds none of
+that part, and SHALL be given that part's cores. A combination's run may
+take the whole allocation; a session's or a preview's run the
+allocation less the reserve, which is never a session's or a
+preview's.
+
+#### Scenario: A release build on a small host
+
+- **WHEN** a host's allocation is eight cores and 16 GiB, and a run's
+  cost is twelve cores and 12 GiB
+- **THEN** the run counts as eight cores and 12 GiB, starts once no
+  other run on the host holds a core, and is given eight cores
+
+#### Scenario: An agent's check larger than the room beside the reserve
+
+- **WHEN** a host's allocation is eight cores with `max = 2` and
+  `reserved = 1`, and an agent runs `sluice exec` of checks costing six
+  cores, or twelve
+- **THEN** the run counts as four cores, starts once no other session's
+  or preview's run holds a core and combinations' runs hold no more than
+  the reserve, and is given four cores, and a combination's run may
+  start in the reserve beside it
+
+### Requirement: No run passes the one room is owed to
+
+Where the run that the turn, the share between repositories and the
+order of waiting put first does not fit the room left, no run behind it
+SHALL start in that room. It SHALL start once runs that end leave room
+for its cost, and no run under test SHALL be stopped to make room.
+
+#### Scenario: A release build waits first
+
+- **WHEN** the allocation is twelve cores, runs holding six cores are
+  under test, `main`'s combination costing eight cores waits first, and
+  an agent's check costing one core asks for room
+- **THEN** the agent's check waits, and once runs holding two more cores
+  end, the combination's run starts before it
+
+### Requirement: The memory sluice may use is what the host gives it, else what the keeper states
+
+Where the host limits sluice's memory by its cgroup's limit, the memory
+sluice may use SHALL be that limit. Where the host gives no such limit,
+it SHALL be `[runs] memory` in the host's settings, a size such as
+`"48G"`, and where they state none, all the host's memory.
+
+#### Scenario: A Mac keeps memory for its agents
+
+- **WHEN** a Mac has 64 GiB and its host's settings set `memory = "48G"`
+- **THEN** the gate's allocation holds 48 GiB
+
+#### Scenario: Nothing stated
+
+- **WHEN** a Mac has 64 GiB and its host's settings state no `memory`
+- **THEN** the gate's allocation holds 64 GiB
+
+#### Scenario: A Linux host whose cgroup limits sluice
+
+- **WHEN** sluice runs under a cgroup memory limit of 32 GiB on a host of
+  128 GiB, and its host's settings state no `memory`
+- **THEN** the gate's allocation holds 32 GiB
+
+### Requirement: Stated memory sluice cannot honour is refused
+
+sluice SHALL refuse to start, naming `[runs] memory` and why, when the
+host's settings state memory that is not a size such as `"48G"`, none,
+more than the host has, or any on a host that already limits sluice's
+memory. The refusal SHALL name the host's memory, and in the last case
+the limit the host gives sluice.
+
+#### Scenario: More memory than the host has
+
+- **WHEN** a Mac has 64 GiB and its host's settings set `memory = "96G"`
+- **THEN** sluice refuses, saying `[runs] memory = "96G"` is more than
+  the host's 64G
+
+#### Scenario: Not a size
+
+- **WHEN** the host's settings set `memory = "lots"`
+- **THEN** sluice refuses, saying `[runs] memory` is not a size such as
+  `"48G"`
+
+#### Scenario: Stated memory on a host that already limits sluice
+
+- **WHEN** sluice runs under a cgroup memory limit of 32 GiB and the
+  host's settings set `memory = "16G"`
+- **THEN** sluice refuses, saying the host already gives sluice 32G and
+  that `memory` is for a host that gives none

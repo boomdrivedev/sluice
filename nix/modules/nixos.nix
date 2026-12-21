@@ -121,6 +121,17 @@ in
         # it stops, and systemd ends what is left
         # (`sluices-runs-end-with-its-host-process@e814b716f3b1`).
         KillMode = "control-group";
+        # The kernel's memory killer ending a process of the unit stops
+        # nothing: it ends the run it killed in, alone, and the daemon and
+        # the other runs go on.
+        OOMPolicy = "continue";
+        # The unit's cgroup is the daemon's, with the memory controller,
+        # and the daemon runs in its `host` subgroup: each run it starts
+        # gets a cgroup of its own beside it, which holds the memory the
+        # branch's policy states, so a memory kill there ends that run
+        # alone.
+        Delegate = "memory";
+        DelegateSubgroup = "host";
         # The time its tasks are given to finish their rounds, and a margin.
         TimeoutStopSec = "75s";
       };

@@ -306,6 +306,7 @@ fn rows(sub: &Submission, combination: &Rev, results: &[ResultLine]) -> Vec<Row>
                 unsigned_pass: failed.and_then(|f| f.unsigned_pass.clone()),
                 log: failed.and_then(|f| f.log.clone()),
                 quarantined: Vec::new(),
+                figures: r.figures.clone(),
             }
         })
         .collect();
@@ -348,6 +349,7 @@ fn rows(sub: &Submission, combination: &Rev, results: &[ResultLine]) -> Vec<Row>
             unsigned_pass: f.unsigned_pass.clone(),
             log: f.log.clone(),
             quarantined: Vec::new(),
+            figures: Default::default(),
         });
     }
     rows.sort_by(|a, b| (a.result, &a.task, &a.system).cmp(&(b.result, &b.task, &b.system)));

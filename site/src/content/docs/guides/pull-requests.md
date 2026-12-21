@@ -5,8 +5,8 @@ sidebar:
   order: 6
 ---
 
-This builds on [GitHub integration](/sluice/guides/github/) and on
-[protecting `main` on GitHub](/sluice/guides/github-app/): sluice reads
+This builds on [GitHub integration](/guides/github/) and on
+[protecting `main` on GitHub](/guides/github-app/): sluice reads
 pull requests and posts on them as its GitHub App.
 There, work went straight from an agent's worktree into sluice's queue.
 Here, every piece of work also gets a pull request: a page where people
@@ -107,7 +107,7 @@ request, and scrubbing catches the common shapes of a secret, not every
 one, so turn it on only where the tests' output is safe to show.
 
 A branch that takes pull requests names
-[`[signers]`](/sluice/reference/configuration/#signersname-who-may-sign-results),
+[`[signers]`](/reference/configuration/#signersname-who-may-sign-results),
 so its state is kept on its `remote` and the host that keeps it there
 takes its pull requests in. A policy with no `[signers]` keeps every
 branch's state on each host, where no host takes the pull requests in
@@ -146,7 +146,7 @@ It asks at once when a submit on the host opened or updated a pull
 request, or when the queue changed. A pull request opened by hand, a review, or another
 system's check is seen within that minute of happening; an agent's
 submit sees its own pull request at once. `[forge] discovery` in the
-[host's config](/sluice/reference/configuration/#forge) sets the minute.
+[host's config](/reference/configuration/#forge) sets the minute.
 
 ### One host takes the pull requests in
 
@@ -160,9 +160,9 @@ has watched it, with work queued, as when the host that kept it stopped.
 
 A host that doesn't keep `main` asks GitHub nothing about its pull
 requests and withdraws nothing. A wait on that host follows its pull
-request on GitHub, as [`sluice wait`](/sluice/reference/commands/#sluice-wait)
+request on GitHub, as [`sluice wait`](/reference/commands/#sluice-wait)
 says. `sluice status main` and
-[`sluice overview`](/sluice/reference/commands/#sluice-overview) there
+[`sluice overview`](/reference/commands/#sluice-overview) there
 list each pull request the host submitted or waited on, with the host
 that keeps `main` and where the request stands in that host's queue.
 
@@ -527,7 +527,7 @@ sequenceDiagram
 
 ## GitHub settings
 
-Keep the ruleset from [the previous guide](/sluice/guides/github/). On
+Keep the ruleset from [the previous guide](/guides/github/). On
 top of it:
 
 - Give sluice's app Checks and Pull requests, read and write, beside
@@ -550,6 +550,6 @@ Actions takes the runs none of them takes, and runs each pull request's
 head on each of its systems; a combination that holds the same work
 reads those results by key, so a check that passed on the head runs
 nothing again ([Running checks on a
-pool](/sluice/guides/pools/#pull-requests)). It uses pull requests exactly
+pool](/guides/pools/#pull-requests)). It uses pull requests exactly
 as this guide does, and changes only where the work runs. Running
-sluice's rounds as jobs is [designed, not built](/sluice/roadmap/).
+sluice's rounds as jobs is [designed, not built](/roadmap/).

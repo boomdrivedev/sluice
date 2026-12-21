@@ -1315,6 +1315,7 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
     let settings = tasks::Settings::new(instance.clone());
     let room = Shared::new(Room::over(
         crate::host_count::HostCount::host()?,
+        instance.allocation(),
         instance.bound,
         instance.reserved,
     ));
@@ -1734,7 +1735,8 @@ impl TakeUp {
             }
             Err(why) if afresh => self.not_handed(&tables, "its settings do not bind", &why),
             Ok(()) => {
-                room.lock().bounds(instance.bound, instance.reserved);
+                room.lock()
+                    .allocate(instance.allocation(), instance.bound, instance.reserved);
                 room.changed();
                 settings.take_up(instance.clone());
                 self.settings.accept(instance);
@@ -2484,13 +2486,13 @@ fn send_room(
     sent: &mut std::collections::BTreeSet<(PathBuf, String)>,
     names: &mut std::collections::BTreeMap<PathBuf, Option<String>>,
 ) {
-    let (running, bound, waits) = {
+    let (running, allocation, waits) = {
         let mut room = hosting.room.lock();
         let running = room.running_by_branch().unwrap_or_else(|e| {
             log(&format!("sluice host: counting the room by branch: {e:#}"));
             Default::default()
         });
-        (running, room.bound(), room.waits())
+        (running, room.allocation(), room.waits())
     };
     if !telemetry.is_some_and(|t| t.sends_metrics()) {
         return;
@@ -2508,7 +2510,7 @@ fn send_room(
     }
     measure_room(
         &running,
-        bound,
+        allocation,
         &waits,
         &|r| names.get(r).cloned().flatten(),
         sent,
@@ -2539,20 +2541,27 @@ fn name_of(hosting: &Hosting, repository: &Path) -> Option<String> {
     }
 }
 
-/// For each repository and branch with runs counted now (`running`) or at
-/// the last sending (`sent`), `sluice.host.running`, its runs, and
-/// `sluice.host.bound`, the host's bound, a row whose runs ended reading 0
-/// once; and for each of `waits` that names a branch,
-/// `sluice.run.waited_for_room` in seconds. Each carries the repository as
-/// `name` gives it, and the branch, and nothing else; a repository `name`
-/// gives none is passed by. `sent` becomes the rows with runs now.
+/// `sluice.host.cores.allocation` and `sluice.host.memory.allocation`, the
+/// gate's `allocation`, once, with no attribute: the host's, which the
+/// resource's `host.name` names, sent whether or not a run holds room and
+/// on no branch's row. Then, for each repository and branch with runs
+/// counted now (`running`) or at the last sending (`sent`),
+/// `sluice.host.running`, its runs, and `sluice.host.cores.held` and
+/// `sluice.host.memory.held`, the cores and the bytes of memory they hold,
+/// a row whose runs ended reading 0 once; and for each of `waits` that
+/// names a branch, `sluice.run.waited_for_room` in seconds. Each of those
+/// carries the repository as `name` gives it, and the branch, and nothing
+/// else; a repository `name` gives none is passed by. `sent` becomes the
+/// rows with runs now.
 pub(crate) fn measure_room(
-    running: &std::collections::BTreeMap<(PathBuf, String), usize>,
-    bound: usize,
+    running: &std::collections::BTreeMap<(PathBuf, String), room::BranchRuns>,
+    allocation: sluice_core::costs::Cost,
     waits: &[room::Wait],
     name: &dyn Fn(&Path) -> Option<String>,
     sent: &mut std::collections::BTreeSet<(PathBuf, String)>,
 ) {
+    tracing::info!(gauge.sluice.host.cores.allocation = allocation.cores as u64);
+    tracing::info!(gauge.sluice.host.memory.allocation = allocation.memory);
     let rows: std::collections::BTreeSet<&(PathBuf, String)> =
         running.keys().chain(sent.iter()).collect();
     for row in rows {
@@ -2560,14 +2569,19 @@ pub(crate) fn measure_room(
             continue;
         };
         let (repository, branch) = (repository.as_str(), row.1.as_str());
-        let runs = running.get(row).copied().unwrap_or(0);
+        let now = running.get(row).copied().unwrap_or_default();
         tracing::info!(
-            gauge.sluice.host.running = runs as u64,
+            gauge.sluice.host.running = now.runs as u64,
             sluice.repository = repository,
             sluice.branch = branch,
         );
         tracing::info!(
-            gauge.sluice.host.bound = bound as u64,
+            gauge.sluice.host.cores.held = now.holds.cores as u64,
+            sluice.repository = repository,
+            sluice.branch = branch,
+        );
+        tracing::info!(
+            gauge.sluice.host.memory.held = now.holds.memory,
             sluice.repository = repository,
             sluice.branch = branch,
         );
@@ -2584,7 +2598,7 @@ pub(crate) fn measure_room(
     }
     *sent = running
         .iter()
-        .filter(|(_, n)| **n > 0)
+        .filter(|(_, b)| b.runs > 0)
         .map(|(row, _)| row.clone())
         .collect();
 }
@@ -2864,6 +2878,23 @@ async fn answer(hosting: &Arc<Hosting>, stream: UnixStream, asking: Asking) -> R
             };
             send(&mut writer, &answer).await
         }
+        Request::Measured {
+            repository,
+            branch,
+            tasks,
+        } => {
+            let held = hosting.clone();
+            let measured = hosting
+                .connected
+                .core_caught(move || measured_of(&held, &repository, &branch, &tasks))
+                .await
+                .unwrap_or_else(|panicked| Err(anyhow::anyhow!("reading the results: {panicked}")));
+            let answer = match measured {
+                Ok(m) => Answer::Measured(m),
+                Err(e) => Answer::Error(format!("{e:#}")),
+            };
+            send(&mut writer, &answer).await
+        }
         // The host process starts afresh in place, or ends where the asker
         // takes its place.
         Request::HandOver { program, ends } => {
@@ -3123,6 +3154,34 @@ fn results_of(
     sluice_seams::State::results_for(&state, branch, ask)
 }
 
+/// What each of `tasks` measured in the last results on `branch` that this
+/// host ran in `repository`, from the host process's index of each of its
+/// own logs.
+fn measured_of(
+    hosting: &Hosting,
+    repository: &Path,
+    branch: &str,
+    tasks: &std::collections::BTreeSet<String>,
+) -> Result<std::collections::BTreeMap<String, results::Measured>> {
+    let bound = crate::profiles::Bound::open_holding(
+        &tasks::open_dir(repository),
+        std::env::current_exe()?,
+        hosting.settings.instance(),
+        std::sync::Arc::new(crate::retry::Policy::round().recording_where_set()),
+        &hosting.tokens,
+        Some(&hosting.stores),
+        &hosting.programs,
+    )?;
+    let logs: Vec<_> = bound
+        .state
+        .records()
+        .own_results(branch)?
+        .iter()
+        .map(|log| results::of(log))
+        .collect();
+    results::measured(&logs, branch, tasks)
+}
+
 /// Note `repository` in the index, for a change: the host serves it
 /// from now.
 pub(crate) fn note(hosting: &Hosting, repository: &Path) {
@@ -3325,61 +3384,153 @@ mod tests {
         }
     }
 
-    /// Two runs for `main` under a bound of 4, with a wait of 20 s drained,
-    /// are sent as such; then none, as 0 once; then nothing for it; each
-    /// with the repository and the branch.
-    #[test]
-    fn the_host_s_room_is_measured_by_branch() {
+    /// The room's rows as `measure_room` sends them to a subscriber, from
+    /// `running` and `waits` on an allocation of twelve cores and 48 GiB,
+    /// `sent` as the last sending left it: each event's line.
+    fn sending(
+        running: std::collections::BTreeMap<(PathBuf, String), room::BranchRuns>,
+        waits: Vec<room::Wait>,
+        sent: &mut std::collections::BTreeSet<(PathBuf, String)>,
+    ) -> Vec<String> {
         let seen = Seen::default();
-        let repo = PathBuf::from("/host/repo.git");
         let name = |r: &Path| (r == Path::new("/host/repo.git")).then(|| "acme/app".to_string());
-        let main = (repo.clone(), "main".to_string());
-        let mut sent = std::collections::BTreeSet::new();
-        let sending =
-            |running: std::collections::BTreeMap<(PathBuf, String), usize>,
-             waits: Vec<room::Wait>,
-             sent: &mut std::collections::BTreeSet<(PathBuf, String)>| {
-                let at = seen.0.lock().unwrap().len();
-                let subscriber = tracing_subscriber::registry().with(seen.clone());
-                tracing::subscriber::with_default(subscriber, || {
-                    measure_room(&running, 4, &waits, &name, sent)
-                });
-                seen.0.lock().unwrap()[at..].to_vec()
-            };
-        let named = "sluice.repository=acme/app sluice.branch=main";
-        let first = sending(
-            std::collections::BTreeMap::from([(main.clone(), 2)]),
-            vec![room::Wait {
-                repository: repo.clone(),
-                branch: Some("main".into()),
-                waited: Duration::from_secs(20),
-            }],
-            &mut sent,
-        );
-        assert_eq!(
-            first,
-            [
-                format!("gauge.sluice.host.running 2 {named}"),
-                format!("gauge.sluice.host.bound 4 {named}"),
-                format!("histogram.sluice.run.waited_for_room 20.0 {named}"),
-            ]
-        );
-        let second = sending(Default::default(), Vec::new(), &mut sent);
-        assert_eq!(
-            second,
-            [
-                format!("gauge.sluice.host.running 0 {named}"),
-                format!("gauge.sluice.host.bound 4 {named}"),
-            ]
-        );
-        let third = sending(Default::default(), Vec::new(), &mut sent);
-        assert!(third.is_empty(), "{third:?}");
-        for line in first.iter().chain(&second) {
+        let allocation = sluice_core::costs::Cost {
+            cores: 12,
+            memory: 48 << 30,
+        };
+        let subscriber = tracing_subscriber::registry().with(seen.clone());
+        tracing::subscriber::with_default(subscriber, || {
+            measure_room(&running, allocation, &waits, &name, sent)
+        });
+        let lines = seen.0.lock().unwrap().clone();
+        for line in &lines {
             for field in line.split(' ').skip(2) {
                 let key = field.split_once('=').map_or(field, |(k, _)| k);
                 assert!(sluice_core::METRIC_KEYS.contains(&key), "{key} in {line}");
             }
         }
+        lines
+    }
+
+    /// `runs` runs of a branch holding `cores` cores and `gib` GiB.
+    fn branch_runs(runs: usize, cores: usize, gib: u64) -> room::BranchRuns {
+        room::BranchRuns {
+            runs,
+            holds: sluice_core::costs::Cost {
+                cores,
+                memory: gib << 30,
+            },
+        }
+    }
+
+    /// The allocation's two lines as `measure_room` sends them for an
+    /// allocation of twelve cores and 48 GiB: once, with no attribute.
+    fn allocation_lines() -> [String; 2] {
+        [
+            "gauge.sluice.host.cores.allocation 12".to_string(),
+            format!("gauge.sluice.host.memory.allocation {}", 48_u64 << 30),
+        ]
+    }
+
+    /// telemetry's "The room is sent by branch": two runs for `main`
+    /// holding eight cores and 4 GiB, with a wait of 20 s drained, are sent
+    /// as such; then none, as 0 held once; then nothing for it; each with
+    /// the repository and the branch, and no row with the allocation.
+    #[test]
+    fn the_host_s_room_is_measured_by_branch() {
+        let main = (PathBuf::from("/host/repo.git"), "main".to_string());
+        let mut sent = std::collections::BTreeSet::new();
+        let named = "sluice.repository=acme/app sluice.branch=main";
+        let first = sending(
+            std::collections::BTreeMap::from([(main.clone(), branch_runs(2, 8, 4))]),
+            vec![room::Wait {
+                repository: main.0.clone(),
+                branch: Some("main".into()),
+                waited: Duration::from_secs(20),
+            }],
+            &mut sent,
+        );
+        let rows = |lines: &[String]| -> Vec<String> {
+            lines
+                .iter()
+                .filter(|l| !l.contains(".allocation "))
+                .cloned()
+                .collect()
+        };
+        assert_eq!(
+            rows(&first),
+            [
+                format!("gauge.sluice.host.running 2 {named}"),
+                format!("gauge.sluice.host.cores.held 8 {named}"),
+                format!("gauge.sluice.host.memory.held {} {named}", 4_u64 << 30),
+                format!("histogram.sluice.run.waited_for_room 20.0 {named}"),
+            ]
+        );
+        let second = sending(Default::default(), Vec::new(), &mut sent);
+        assert_eq!(
+            rows(&second),
+            [
+                format!("gauge.sluice.host.running 0 {named}"),
+                format!("gauge.sluice.host.cores.held 0 {named}"),
+                format!("gauge.sluice.host.memory.held 0 {named}"),
+            ]
+        );
+        let third = sending(Default::default(), Vec::new(), &mut sent);
+        assert!(rows(&third).is_empty(), "{third:?}");
+        for lines in [first, second, third] {
+            assert!(
+                lines
+                    .iter()
+                    .filter(|l| l.contains(".allocation "))
+                    .all(|l| !l.contains("sluice.repository") && !l.contains("sluice.branch")),
+                "{lines:?}"
+            );
+        }
+    }
+
+    /// telemetry's "The allocation once for the host": a run for `main`
+    /// and one for `bolt/x` of an allocation of twelve cores and 48 GiB
+    /// send the allocation once each, with no repository and no branch,
+    /// on neither branch's row, and nothing as `sluice.host.bound`.
+    #[test]
+    fn the_host_s_allocation_is_sent_once_for_the_host() {
+        let repo = PathBuf::from("/host/repo.git");
+        let lines = sending(
+            std::collections::BTreeMap::from([
+                ((repo.clone(), "main".to_string()), branch_runs(1, 4, 2)),
+                ((repo.clone(), "bolt/x".to_string()), branch_runs(1, 4, 2)),
+            ]),
+            Vec::new(),
+            &mut std::collections::BTreeSet::new(),
+        );
+        let allocation: Vec<&String> = lines
+            .iter()
+            .filter(|l| l.contains(".allocation "))
+            .collect();
+        assert_eq!(allocation, allocation_lines().iter().collect::<Vec<_>>());
+        for branch in ["main", "bolt/x"] {
+            let named = format!("sluice.branch={branch}");
+            let row: Vec<&String> = lines.iter().filter(|l| l.contains(&named)).collect();
+            assert_eq!(row.len(), 3, "{row:?}");
+            assert!(row.iter().all(|l| !l.contains(".allocation ")), "{row:?}");
+        }
+        assert!(
+            !lines.iter().any(|l| l.contains("sluice.host.bound")),
+            "{lines:?}"
+        );
+    }
+
+    /// telemetry's "An idle host's allocation": a room that counts no run,
+    /// and counted none at its last sending, sends the allocation once and
+    /// no branch's row.
+    #[test]
+    fn an_idle_host_s_allocation_is_sent() {
+        let lines = sending(
+            Default::default(),
+            Vec::new(),
+            &mut std::collections::BTreeSet::new(),
+        );
+        assert_eq!(lines, allocation_lines());
     }
 
     /// A folder of the test's own under the kit's state folder.
@@ -3835,14 +3986,37 @@ mod tests {
             let file = dir.0.join("config.toml");
             std::fs::write(&file, "[runs]\nmax = 1\n").unwrap();
             let (mut take_up, said) = taking_up(&file);
-            let room = Shared::new(Room::new(1, 0));
+            let room = Shared::new(Room::new(
+                sluice_seams::Cost {
+                    cores: 4,
+                    memory: 0,
+                },
+                1,
+                0,
+            ));
             let settings = tasks::Settings::new(take_up.settings.held().clone());
             // A run under test holds the one part of the bound it was started
             // under; a second waits.
             use sluice_seams::RunKind;
             let (a, b) = (Path::new("/host/a.git"), Path::new("/host/b.git"));
-            let first = room.hold(RunKind::Queue, a, "main").unwrap().expect("room");
-            assert!(room.hold(RunKind::Queue, b, "main").unwrap().is_none());
+            let first = room
+                .hold(
+                    RunKind::Queue,
+                    a,
+                    "main",
+                    &sluice_seams::DeclaredCost::EVEN_SHARE,
+                )
+                .unwrap()
+                .expect("room");
+            assert!(room
+                .hold(
+                    RunKind::Queue,
+                    b,
+                    "main",
+                    &sluice_seams::DeclaredCost::EVEN_SHARE
+                )
+                .unwrap()
+                .is_none());
 
             std::fs::write(&file, "[runs]\nmax = 2\n").unwrap();
             let two = Instance::from_host(Some(&file), 8, 8).unwrap();
@@ -3855,7 +4029,14 @@ mod tests {
             assert_eq!(room.lock().bound(), 2);
             // The first run keeps its part, and the next admission is under the
             // bound taken up: the second starts beside it.
-            let second = room.hold(RunKind::Queue, b, "main").unwrap();
+            let second = room
+                .hold(
+                    RunKind::Queue,
+                    b,
+                    "main",
+                    &sluice_seams::DeclaredCost::EVEN_SHARE,
+                )
+                .unwrap();
             assert!(second.is_some(), "the next admission takes the new bound");
             drop((first, second));
             let (taken_up, held) = settings.current();
@@ -3908,7 +4089,14 @@ mod tests {
             let file = dir.0.join("config.toml");
             std::fs::write(&file, "[runs]\nmax = 1\n").unwrap();
             let (mut take_up, said) = taking_up(&file);
-            let room = Shared::new(Room::new(1, 0));
+            let room = Shared::new(Room::new(
+                sluice_seams::Cost {
+                    cores: 4,
+                    memory: 0,
+                },
+                1,
+                0,
+            ));
             let held = take_up.settings.held().clone();
             let settings = tasks::Settings::new(held.clone());
 

@@ -88,9 +88,15 @@ let
     PROTO_HOME="$(${lib.getExe pkgs.git} rev-parse --path-format=absolute --git-common-dir)/proto"
     export PROTO_HOME
   '';
+  # proto's bun puts bun's own folder of global packages, ~/.bun/bin, on
+  # PATH beside the pinned bun, where a user's global packages, an older
+  # moon among them, would shadow the pinned tools and the system tools
+  # above. The shell runs none of them, so it drops that folder again.
   activate = ''
     ${protoHome}
     eval "$(${proto}/bin/proto activate bash --export --no-bin --config-mode upwards 2>/dev/null)"
+    PATH="$(printf '%s' "$PATH" | tr ':' '\n' | grep -Fvx "''${BUN_INSTALL:-$HOME/.bun}/bin" | paste -sd: -)"
+    export PATH
   '';
 
   # The lint gate.

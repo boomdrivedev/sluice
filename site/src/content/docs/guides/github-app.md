@@ -5,7 +5,7 @@ sidebar:
   order: 5
 ---
 
-With [main on GitHub](/sluice/guides/github/), sluice pushes each
+With [main on GitHub](/guides/github/), sluice pushes each
 landing with the credentials your own `git push` uses. Your agents run
 git with those same credentials, so GitHub can't tell an agent's
 `git push origin HEAD:main` from sluice's landing. This guide gives
@@ -38,7 +38,7 @@ Under **Repository permissions**:
 sluice needs contents to land, and workflows to land any change under
 `.github/workflows`, since GitHub refuses an app's push of one without
 it. The statuses, checks and pull requests are for
-[pull requests](/sluice/guides/pull-requests/).
+[pull requests](/guides/pull-requests/).
 Under **Where can this GitHub App be installed?** choose **Only on this
 account**, then **Create GitHub App**. Note the **App ID** at the top
 of the app's page.
@@ -71,7 +71,7 @@ in a repository; anyone who holds it can push as sluice.
 
 In `~/.config/sluice/config.toml`, or where the host's configuration is
 managed when a tool manages it
-([who writes it](/sluice/reference/configuration/#who-writes-it)):
+([who writes it](/reference/configuration/#who-writes-it)):
 
 ```toml
 [forge]
@@ -82,7 +82,7 @@ key = "~/.config/sluice/app.pem"
 A host whose own tool gives the app's token names that command as
 `credential`, in place of `key`, and keeps no key of the app's. Write
 the command as a list of its program and then each argument, as the
-[configuration reference](/sluice/reference/configuration/#forge)
+[configuration reference](/reference/configuration/#forge)
 says:
 
 ```toml
@@ -126,7 +126,7 @@ command to erase the refused one.
 ## 5. Make the app the ruleset's only bypass
 
 In the repository's **Settings › Rules › Rulesets**, open the ruleset on
-`main` from [GitHub integration](/sluice/guides/github/#set-up-github).
+`main` from [GitHub integration](/guides/github/#set-up-github).
 Under **Bypass list**, **Add bypass**, choose the app, and set it to
 **Always allow**. Remove every other entry, your own account and any
 role included.
@@ -135,7 +135,7 @@ From now on a push to `main` from anyone but sluice is refused, yours
 too. To land work, submit it.
 
 Do the same for the ruleset on your feature branches' pattern if they live on GitHub
-([feature branches on GitHub](/sluice/guides/github/#feature-branches-on-github)). That
+([feature branches on GitHub](/guides/github/#feature-branches-on-github)). That
 ruleset also restricts creations and deletions, since `sluice branch`
 makes and deletes them as the app.
 

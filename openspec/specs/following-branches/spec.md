@@ -180,6 +180,25 @@ way, the take SHALL be formed.
 - **WHEN** submission 9, `bolt/x` by name, is blamed on `main` while `bolt/x`'s take of `main` waits
 - **THEN** the next round of `bolt/x` forms the take
 
+### Requirement: A round withdraws the takes its base holds a landing of
+
+A round of a branch that follows a base SHALL withdraw each take of the
+base still queued or waiting `by` `landing` where the base's revision
+holds a landing of the branch: its last landing, or the revision its
+operator last accepted, where that is the revision every read of the
+branch must contain. The revision sluice made the branch at is no
+landing of it, and SHALL withdraw no take, though the base holds it.
+
+#### Scenario: The bolt's landing reached main while another step held the bolt
+
+- **WHEN** `bolt/x` holds a landing of its own and a take of `main` that waits, and submission 9, `bolt/x` by name, lands on `main` while another step holds `bolt/x`
+- **THEN** the next round of `bolt/x` withdraws the take `by` `landing`
+
+#### Scenario: A take into a bolt with no landing of its own
+
+- **WHEN** `bolt/x` was made from `main` and nothing has landed on it, `main` moves on, and `main` is then submitted to `bolt/x` by name
+- **THEN** the take is not withdrawn, and it is formed and lands on `bolt/x`
+
 ### Requirement: A take's outcome is its branch's own work
 
 A take that conflicts, or whose combination is blamed, SHALL stay in

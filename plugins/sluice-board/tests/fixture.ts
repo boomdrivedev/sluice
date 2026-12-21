@@ -190,16 +190,30 @@ function finished(n: number, failed = 0): OverviewTask[] {
   }));
 }
 
+/** `n` GiB in bytes. */
+export const gib = (n: number): number => n * 2 ** 30;
+
 /**
  * The fixture with agents' checks: main tests one combination of a window
- * of 3 with #14 waiting, and the host's last run of 2 goes to an agent's
- * checks, so the queue is held back. Two checks go, three ended this
- * quarter hour, one ended long ago, and one worktree is only warned of.
+ * of 3 with #14 waiting, and an agent's checks hold the last of the host's
+ * eight cores, so sluice says they hold the queue back. Two checks go,
+ * three ended this quarter hour, one ended long ago, and one worktree is
+ * only warned of.
  */
 export function withChecks(): Overview {
   const doc = overview();
   doc.branches[0]!.window = 3;
-  doc.room = { bound: 2, queue: 1, sessions: 1, reserve: 0 };
+  doc.branches[0]!.held_by_checks = 1;
+  doc.room = {
+    bound: 2,
+    queue: 1,
+    sessions: 1,
+    reserve: 0,
+    cores: { allocation: 8, queue: 4, sessions: 4, reserve: 0, share: 4 },
+    memory: { allocation: gib(32), queue: gib(4), sessions: 0 },
+    waiting: { queue: 0, sessions: 0 },
+    turn: "queue",
+  };
   const ports = { web: "4001" };
   const tasks: OverviewTask[] = [
     ...finished(3),

@@ -108,7 +108,7 @@ expect "$named" "it names not cliff.toml and the output: $out" \
 
 named="A workflow that tags"
 fresh
-workflow=.github/workflows/ci.yml
+workflow=.github/workflows/timber.yml
 cat >>"$tree/$workflow" <<'EOF'
 
   tag:

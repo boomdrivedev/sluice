@@ -134,9 +134,7 @@ as none (64, 129).
 
 ### Requirement: A forecast with no current reader has the host process read
 
-`sluice host` SHALL form each forecast of `sluice submit --check` from the branch and the records as it keeps them. It SHALL start no reading for the forecast and SHALL call for no ask of a remote. Where it lacks a revision that the forecast needs, it SHALL say what is missing, and exit 3. The command SHALL fetch nothing, and SHALL start no `sluice host`.
-
-Before: the command formed the forecast. Now: `sluice host` forms it. (`reads-go-through-the-resident@69134e5825d7`, `a-read-of-sluice-changes-nothing`)
+`sluice host` SHALL form each forecast of `sluice submit --check` from the branch and the records as it keeps them. It SHALL start no reading for the forecast and SHALL call for no ask of a remote. Where it lacks a revision that the forecast needs, it SHALL say what is missing, and exit 3. The command SHALL fetch nothing, and SHALL start no `sluice host`. (`reads-go-through-the-resident@69134e5825d7`, `a-read-of-sluice-changes-nothing`)
 
 #### Scenario: No reader on the host
 

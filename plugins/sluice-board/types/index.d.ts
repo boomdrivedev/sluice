@@ -92,6 +92,11 @@ export type OverviewBranch = {
   recent_from?: Record<string, string>;
   /** Its checkouts whose release failed; absent from a sluice older than them. */
   held_checkouts?: HeldCheckout[];
+  /**
+   * How many agents' checks hold its queue back, as sluice decides it;
+   * absent while they hold none back, and from a sluice older than it.
+   */
+  held_by_checks?: number;
 };
 
 /** A place's release that failed (123): what it printed and how often; `stopped` once tried no more. */
@@ -136,15 +141,44 @@ export type OverviewSession = {
   release_failed?: ReleaseFailure;
 };
 
-/** The host's bound and what counts against it (session-runs-1 clauses 89, 91). */
+/** Cores, and memory in bytes: a gate's allocation, or what runs hold of it. */
+export type Cost = { cores: number; memory: number };
+
+/**
+ * The host's cores: the gate's allocation, what the combinations' runs and
+ * agents' checks hold, the cores kept from agents' checks, and the even share.
+ */
+export type RoomCores = {
+  allocation: number;
+  queue: number;
+  sessions: number;
+  reserve: number;
+  share: number;
+};
+
+/** The host's memory in bytes: the gate's allocation, and what the combinations' runs and agents' checks hold. */
+export type RoomMemory = { allocation: number; queue: number; sessions: number };
+
+/**
+ * The host's room: the gate's allocation of cores and memory and what the
+ * runs hold of it, with the runs counted and those waiting for room.
+ */
 export type Room = {
+  /** `[runs] max`; no view of the board reads it. */
   bound: number;
-  /** Combinations under test on the repository's branches. */
+  /** Combinations' runs on the host, every repository's. */
   queue: number;
   /** Agents' checks on the host, every repository's. */
   sessions: number;
-  /** The part of the bound agents' checks never take. */
+  /** The even shares kept from agents' checks. */
   reserve: number;
+  /** Absent from a sluice older than costs, as are `memory`, `waiting` and `turn`. */
+  cores?: RoomCores;
+  memory?: RoomMemory;
+  /** The runs waiting for room, by kind. */
+  waiting?: { queue: number; sessions: number };
+  /** Whose the next run a combination and an agent's check both want is. */
+  turn?: "queue" | "sessions";
 };
 
 export type Overview = {
@@ -208,7 +242,12 @@ export type OverviewHost = {
   signer?: string;
   system?: string;
   held: number;
+  /** The runs of its `[runs] max` it has room for; no view of the board reads it. */
   room: number;
+  /** Its gate's allocation by its last sign of life; absent from an older sluice's. */
+  allocation?: Cost;
+  /** What its runs hold of the allocation by its last sign of life. */
+  holds?: Cost;
   lapsed: boolean;
   at?: string;
 };

@@ -68,7 +68,10 @@ fn the_aws_calls_over_http() {
 /// command's `AWS_PROFILE` names, given to the SDK's loader, though its own
 /// environment keeps no `AWS_PROFILE`. Only that profile names the fake's
 /// address, so the check reaches the fake, reads who the host reaches AWS
-/// as there, and names it.
+/// as there, and names it. The check reads the pools against what its
+/// host process's version writes, and a sluice of no version reads none,
+/// so the command and its host process are a copy of sluice packaged as
+/// 9.8.7 (`a-tool-reads-its-version-from-the-package-that-installed-it`).
 #[cfg(feature = "tools")]
 #[test]
 fn pool_check_reads_aws_as_the_callers_profile() {
@@ -106,19 +109,35 @@ fn pool_check_reads_aws_as_the_callers_profile() {
         );
         let d = OnDisk::new(&kit, "pool-caller", &policy);
         d.repo.bare_origin();
-        let mut c = d.command(d.repo.dir());
-        c.env("HOME", &home)
-            .env("AWS_PROFILE", "caller")
-            .env("AWS_REGION", "us-east-1")
-            .args(["pool", "check", "main"]);
+        let sluice = support::packaged(&kit, "pool-caller-bin", Some("9.8.7\n"));
+        let in_repo = |args: &[&str]| {
+            let mut c = std::process::Command::new(&sluice);
+            c.current_dir(d.repo.dir())
+                .env_clear()
+                .envs(support::env_of(&d.command(d.repo.dir())))
+                .env("HOME", &home)
+                .env("AWS_PROFILE", "caller")
+                .env("AWS_REGION", "us-east-1")
+                .args(args);
+            c
+        };
+        let c = in_repo(&["pool", "check", "main"]);
         // A check is a read, which starts no host process
         // (`a-read-of-sluice-changes-nothing`).
         let _host = crate::support::daemon_like(&kit, &c);
         let out = d.output(c);
+        // A host process of a version ends only for a sluice as new as it,
+        // so the copy stops it before the kit's end.
+        let stop = d.output(in_repo(&["host", "--stop"]));
         let said = format!(
             "{}{}",
             String::from_utf8_lossy(&out.stdout),
             String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(
+            stop.status.success(),
+            "{}",
+            String::from_utf8_lossy(&stop.stderr)
         );
         assert!(
             said.contains(&format!(

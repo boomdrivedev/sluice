@@ -1,6 +1,8 @@
-// The developer documentation, built by Astro with Starlight and published
-// to GitHub Pages at https://boomdrivedev.github.io/sluice by
-// .github/workflows/pages.yml.
+// The developer documentation, built by Astro with Starlight for the root
+// of its own name, https://sluice.boomdrive.dev
+// (`each-tools-site-is-served-at-its-own-name-under-boomdrive-dev@a300671a0927`).
+// site:archive packs the build as timber's component `site`, and timber's
+// apply deploys it to its Worker (.config/timber.toml, wrangler.jsonc).
 
 import starlight from "@astrojs/starlight";
 import { defineConfig } from "astro/config";
@@ -9,7 +11,10 @@ import starlightLinksValidator from "starlight-links-validator";
 
 // ```mermaid blocks are drawn as SVG at build time, a light and a dark one
 // in a <picture>, so a page needs no script to show them. Drawing needs a
-// Chromium: Playwright's (PLAYWRIGHT_BROWSERS_PATH in the devenv shell).
+// Chromium: Playwright's where the devenv shell names its browsers
+// (PLAYWRIGHT_BROWSERS_PATH), and else the machine's own Google Chrome,
+// which each of GitHub's Ubuntu runners carries, so the pool's machine,
+// set up by proto alone, installs no browser.
 // The dark one's arrows and labels are near white on the dark page.
 const dark = {
   theme: "dark",
@@ -24,15 +29,21 @@ const dark = {
 };
 
 export default defineConfig({
-  site: "https://boomdrivedev.github.io",
-  base: "/sluice",
+  site: "https://sluice.boomdrive.dev",
   // A page that moved, from where links to it still point.
   redirects: {
-    "/guides/github-actions": "/sluice/guides/pools/",
+    "/guides/github-actions": "/guides/pools/",
   },
   markdown: {
     rehypePlugins: [
-      [rehypeMermaid, { strategy: "img-svg", dark, launchOptions: { channel: "chromium" } }],
+      [
+        rehypeMermaid,
+        {
+          strategy: "img-svg",
+          dark,
+          launchOptions: { channel: process.env.PLAYWRIGHT_BROWSERS_PATH ? "chromium" : "chrome" },
+        },
+      ],
     ],
   },
   integrations: [
@@ -61,7 +72,7 @@ export default defineConfig({
       head: [
         {
           tag: "meta",
-          attrs: { property: "og:image", content: "https://boomdrivedev.github.io/sluice/og.png" },
+          attrs: { property: "og:image", content: "https://sluice.boomdrive.dev/og.png" },
         },
         { tag: "meta", attrs: { name: "twitter:card", content: "summary_large_image" } },
       ],

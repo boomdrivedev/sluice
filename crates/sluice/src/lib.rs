@@ -12,6 +12,8 @@ pub mod branch;
 #[path = "../build/revision.rs"]
 mod build_revision;
 pub mod caller;
+pub mod cgroups;
+pub mod costs;
 pub mod equip;
 pub mod exec;
 pub mod guard;
@@ -714,6 +716,26 @@ pub enum Command {
         /// command follows on from where it was; never on a command line.
         #[arg(skip)]
         carried: Option<Box<exec::Carried>>,
+    },
+    /// Show what each check of a branch's gate costs this host, beside what
+    /// its last results here measured.
+    #[command(
+        long_about = "Show what each check of a branch's gate costs this host, beside what \
+                      its last results here measured: the cost [costs] declares for it and \
+                      the keys that give it, or this host's even share where none does; and \
+                      for each of its tasks, over its last twenty results on this host, the \
+                      median cores, CPU time over wall time, the largest peak memory and the \
+                      median wall time. A host that hides its processes' environments, as \
+                      macOS does, measures no check under moon, and says so. What it shows \
+                      decides nothing: each run is counted at its declared cost.",
+        after_help = "Examples:\n  $ sluice costs main\n  $ sluice costs main --json"
+    )]
+    Costs {
+        /// The branch whose gate it shows.
+        branch: String,
+        /// One JSON document on stdout.
+        #[arg(long)]
+        json: bool,
     },
     /// Equip this worktree for a branch's runner, as sluice equips every
     /// checkout before it runs anything there; it holds nothing.
@@ -1643,13 +1665,31 @@ pub enum JobCommand {
         /// which `sluice job release --checkout` reads.
         #[arg(long)]
         checkout: PathBuf,
-        /// The machine was made for this one run and is gone after it, as
-        /// a runner GitHub hosts is: it holds the policy's sandbox, so the
-        /// checks and the release command run under the open executor, and
-        /// a memory or network limit is refused. The workflows `sluice init
-        /// actions` writes pass it on GitHub's own runners alone.
+        #[command(flatten)]
+        machine: JobMachine,
+    },
+    /// Print the setup that the claim's pool, or with no claim the
+    /// branch's one pool on GitHub, names for its machines, in the order
+    /// of their install, read from the branch's policy at its current
+    /// revision: one name to a line, none where it names none. Reads no
+    /// record and no combination, and writes nothing. Where the policy
+    /// names no such pool on GitHub it prints nothing, says why and exits
+    /// 1.
+    #[command(
+        after_help = "Examples:\n  $ sluice job setup --claim pool/github/3 --branch main --json\n  {\"pool\":\"github\",\"setup\":[\"proto\"]}\n  $ sluice job setup --branch main\n  proto"
+    )]
+    Setup {
+        /// The branch whose policy names the pool.
         #[arg(long)]
-        own_machine: bool,
+        branch: String,
+        /// The claim the pool's job runs under, `pool/<pool>/<n>`; with
+        /// none, the branch's one pool on GitHub, as for a pull request's
+        /// head.
+        #[arg(long)]
+        claim: Option<String>,
+        /// Print `{"pool":"<name>","setup":[...]}`.
+        #[arg(long)]
+        json: bool,
     },
     /// Release the checkout `sluice job run` kept, named in --checkout's
     /// file, after the job's own steps, whatever they came to: by the
@@ -1659,7 +1699,7 @@ pub enum JobCommand {
     /// exiting 1, deciding nothing of the run's outcome. Where the file
     /// does not exist it releases nothing, says so and exits 0.
     #[command(
-        after_help = "Example:\n  $ sluice job release --checkout \"$RUNNER_TEMP/sluice-checkout\" --out \"$RUNNER_TEMP/sluice-run\""
+        after_help = "Examples:\n  $ sluice job release --checkout \"$RUNNER_TEMP/sluice-checkout\" --out \"$RUNNER_TEMP/sluice-run\"\n  $ sluice job release --checkout \"$RUNNER_TEMP/sluice-checkout\" --out \"$RUNNER_TEMP/sluice-run\" --own-machine"
     )]
     Release {
         /// The file `sluice job run --checkout` named its checkout in.
@@ -1669,6 +1709,8 @@ pub enum JobCommand {
         /// appended to.
         #[arg(long)]
         out: Option<PathBuf>,
+        #[command(flatten)]
+        machine: JobMachine,
     },
     /// Keep of a run job's report only the keys the combination's tree
     /// bears out, running nothing of it, and write the subjects and the
@@ -1746,6 +1788,36 @@ pub enum JobCommand {
         #[arg(long)]
         from: Option<PathBuf>,
     },
+}
+
+/// The machine a pool's job runs on, as its workflow's runner states it:
+/// one flag, taken by each `sluice job` command that runs a check or a
+/// release command, `run` and `release`, with one meaning
+/// (`a-pools-runner-holds-the-sandbox-as-the-runs-own-machine@0ca915b0a864`).
+#[derive(clap::Args, Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct JobMachine {
+    /// The machine was made for this one run and is gone after it, as
+    /// a runner GitHub hosts is: it holds the policy's sandbox, so the
+    /// checks and the release command run under the open executor, and
+    /// a memory or network limit is refused. sluice's action passes it
+    /// to `sluice job run` and `sluice job release` on a runner GitHub
+    /// hosts alone.
+    #[arg(long)]
+    pub own_machine: bool,
+}
+
+impl JobCommand {
+    /// Whether the command states the run's own machine, `--own-machine`.
+    /// `setup`, `sign` and `record` run no check and no release command,
+    /// so they take no machine.
+    pub fn own_machine(&self) -> bool {
+        match self {
+            JobCommand::Run { machine, .. } | JobCommand::Release { machine, .. } => {
+                machine.own_machine
+            }
+            JobCommand::Setup { .. } | JobCommand::Sign { .. } | JobCommand::Record { .. } => false,
+        }
+    }
 }
 
 /// What a waiting command does between rounds.
@@ -1925,6 +1997,7 @@ impl Cli {
                 Command::Withdraw { .. } => "withdraw",
                 Command::Exec { .. } => "exec",
                 Command::Equip { .. } => "equip",
+                Command::Costs { .. } => "costs",
                 Command::Preview { .. } => "preview",
                 Command::Previews { .. } => "previews",
                 Command::Release { .. } => "release",
@@ -1952,6 +2025,7 @@ impl Cli {
                 },
                 Command::Job { command } => match command {
                     JobCommand::Run { .. } => "job run",
+                    JobCommand::Setup { .. } => "job setup",
                     JobCommand::Sign { .. } => "job sign",
                     JobCommand::Record { .. } => "job record",
                     JobCommand::Release { .. } => "job release",
@@ -1978,6 +2052,7 @@ impl Cli {
                 | Command::Refresh { json, .. }
                 | Command::Exec { json, .. }
                 | Command::Equip { json, .. }
+                | Command::Costs { json, .. }
                 | Command::Preview { json, .. }
                 | Command::Previews { json }
                 | Command::Step { json, .. }
@@ -1987,6 +2062,9 @@ impl Cli {
                 | Command::Protect { json, .. }
                 | Command::Forge {
                     command: ForgeCommand::Check { json, .. },
+                }
+                | Command::Job {
+                    command: JobCommand::Setup { json, .. },
                 }
                 | Command::Branch {
                     command:
@@ -2418,7 +2496,7 @@ fn dispatch(
         // (`a-setup-command-runs-in-sluice-host-with-the-callers-token-and-aws-profile`).
         Command::Init {
             command: InitCommand::Actions { worktree, force },
-        } => init::actions(&caller::path(&worktree), host.version(), force, out),
+        } => init::actions(&caller::path(&worktree), force, out),
         Command::Init {
             command:
                 InitCommand::Codebuild {
@@ -2925,6 +3003,13 @@ fn dispatch(
             pushers,
         }
         .run(&s, out),
+        Command::Costs { branch, json } => costs::Costs {
+            branch,
+            json,
+            host,
+            pushers,
+        }
+        .run(&s, &here, out),
         Command::Preview {
             branch,
             revision,
@@ -3092,7 +3177,6 @@ fn dispatch(
             command: ForgeCommand::Check { branch, json },
         } => profiles::forge_check(
             &caller::folder()?,
-            host.version(),
             branch.as_deref(),
             json,
             out,
