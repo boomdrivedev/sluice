@@ -1,18 +1,19 @@
 //! The fakes' check seam with its parts held of the fakes' room, as
 //! sluice's host process holds a repository's checks. The seam counts the
 //! runs going on the fakes' host, its own and those a test gives it; the
-//! room counts the parts it holds. Before each ask, the room's bound is the
-//! seam's less the runs the seam counts, so the room admits as one counting
-//! every run would, and it counts no run it started.
+//! room counts the parts it holds. Before each ask, the room's allocation
+//! is the seam's bound less the runs the seam counts, each of the even
+//! share, so the room admits as one counting every run would, and it
+//! counts no run it started.
 
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 use sluice::host_process::room::{Asked, Asker, Holding, Shared};
 use sluice_seams::{
-    AtBound, Equip, Equipped, HostRun, KeptOutTask, Launch, Limits, Part, Platform, Progress,
-    Proof, Reading, Reads, Refusals, RunHandle, RunKind, RunLogs, RunReport, RunRequest, Running,
-    Setting, Settings, TaskProgress, Tests,
+    AtBound, Cost, DeclaredCost, Equip, Equipped, HostRun, KeptOutTask, Launch, Limits, Part,
+    Platform, Progress, Proof, Reading, Reads, Refusals, RunHandle, RunKind, RunLogs, RunReport,
+    RunRequest, Running, Setting, Settings, TaskProgress, Tests,
 };
 use tokio::time::Instant;
 
@@ -36,22 +37,36 @@ pub struct Roomed<'a> {
     pub reserved: usize,
 }
 
+/// The fakes' host's allocation of `bound` runs of the even share, four
+/// cores each.
+pub fn runs(bound: usize) -> Cost {
+    Cost {
+        cores: bound.saturating_mul(4),
+        memory: 64 << 30,
+    }
+}
+
 impl Roomed<'_> {
-    /// Ask for a part for `asker` now, for `branch` where it names one:
-    /// held, or refused with why.
-    pub fn ask(&self, asker: &Asker, branch: Option<&str>) -> Result<Asked> {
+    /// Ask for a part for `asker` now, for `branch` where it names one,
+    /// its checks declaring `declared`: held, or refused with why.
+    pub fn ask(
+        &self,
+        asker: &Asker,
+        branch: Option<&str>,
+        declared: &DeclaredCost,
+    ) -> Result<Asked> {
         self.sees()?;
         self.room
             .lock()
-            .ask(asker, &self.repository, branch, Instant::now())
+            .ask(asker, &self.repository, branch, declared, Instant::now())
     }
 
-    /// The runs the seam counts now, which the room's bound leaves out.
+    /// The runs the seam counts now, which the room's allocation leaves
+    /// out.
     fn sees(&self) -> Result<Running> {
         let seen = self.inner.running()?;
-        self.room
-            .lock()
-            .bounds(self.bound.saturating_sub(seen.total()), self.reserved);
+        let bound = self.bound.saturating_sub(seen.total());
+        self.room.lock().allocate(runs(bound), bound, self.reserved);
         Ok(seen)
     }
 
@@ -61,31 +76,33 @@ impl Roomed<'_> {
         let Ok(holding) = self.room.part(kind, id).take::<Holding>() else {
             panic!("the room's part holds its holding");
         };
-        Part::new(kind, FakePart { id, holding })
+        Part::new(kind, holding.cost(), FakePart { id, holding })
     }
 }
 
 impl Tests for Roomed<'_> {
     fn start(&self, request: &RunRequest, part: Part) -> Result<RunHandle> {
-        let kind = part.kind();
+        let (kind, cost) = (part.kind(), part.cost());
         let Ok(held) = part.take::<FakePart>() else {
             return Err(AtBound.into());
         };
         // The seam counts the run from its start, and the room no longer:
         // the part is the room's until then, and given back where the start
         // fails.
-        let run = self.inner.start(request, Part::new(kind, ()))?;
+        let run = self.inner.start(request, Part::new(kind, cost, ()))?;
         held.holding.started();
         self.room.lock().ended(held.id);
         Ok(run)
     }
 
-    fn hold(&self, kind: RunKind, branch: &str) -> Result<Option<Part>> {
+    fn hold(&self, kind: RunKind, branch: &str, cost: &DeclaredCost) -> Result<Option<Part>> {
         let asked = match kind {
-            RunKind::Queue => self.ask(&Asker::Queue(self.repository.clone()), Some(branch))?,
+            RunKind::Queue => {
+                self.ask(&Asker::Queue(self.repository.clone()), Some(branch), cost)?
+            }
             RunKind::Session => {
                 let waiter = self.room.lock().wait(&self.repository, Some(branch));
-                let asked = self.ask(&Asker::Session(waiter), Some(branch));
+                let asked = self.ask(&Asker::Session(waiter), Some(branch), cost);
                 self.room.lock().let_go(waiter);
                 asked?
             }
@@ -151,6 +168,18 @@ impl Tests for Roomed<'_> {
         })
     }
 
+    /// The seam's room, the parts the room holds among what it holds.
+    fn host_room(&self) -> Result<sluice_seams::HostRoom> {
+        let seen = self.inner.host_room()?;
+        let held = self.room.lock().holds()?;
+        Ok(sluice_seams::HostRoom {
+            holds: seen.holds.plus(&held.total()),
+            queue: seen.queue.plus(&held.queue),
+            sessions: seen.sessions.plus(&held.sessions),
+            ..seen
+        })
+    }
+
     fn proven(&self, run: &RunHandle, report: &RunReport) -> Result<Proof> {
         self.inner.proven(run, report)
     }
@@ -196,6 +225,13 @@ impl Tests for Roomed<'_> {
 
     fn reads(&self, reading: &Reading) -> Result<Vec<Reads>> {
         self.inner.reads(reading)
+    }
+
+    fn tasks_of(
+        &self,
+        of: &sluice_seams::TasksOf,
+    ) -> Result<std::collections::BTreeMap<String, Vec<String>>> {
+        self.inner.tasks_of(of)
     }
 
     fn equip(&self, equip: &Equip) -> Result<Equipped> {

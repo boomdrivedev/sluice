@@ -18,10 +18,10 @@ main at 9ecc34a · 3 submissions · 1 combination under test (up to 4 at once)
     ✓ 19:41 #11 Fix the forecast's dates landed as 9ecc34a
 
 CHECKING
-    e2e-run → main ./scripts/e2e.sh 30s
+    e2e-run → main passed
     fix-cards → main 3/8 ▓▓▓░░░░░░░ 1m10s
     plugin-board → main 14 passed · reused when submitted
-  host: 3 of 6 runs · 1 queue · 2 agents
+  host: 9 of 12 cores and 12G of 48G held · 3 queue · 1 agent
 
 4 worktrees held · 0 previews
 

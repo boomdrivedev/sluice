@@ -104,10 +104,10 @@ note: |-
   make such a call is added to this rule's `ignores` in
   .config/ast-grep/rules/git-remote-calls.yml, saying what it calls the remote for.
 ignores:
-  # The workflow sluice writes into a repository whose gate runs on
-  # GitHub's runners: the job fetches the head it tests from the
-  # repository it runs for.
-  - crates/sluice/src/profiles/github/workflows/sluice.yml
+  # An earlier sluice's `sluice.yml`, kept as the tests' fixture of what
+  # `sluice init actions --force` carries: its sign job fetched the head
+  # it signed from the repository it ran for. No test runs it.
+  - crates/sluice/tests/profiles/github/earlier-sluice.yml
   # sluice's own pool, the workflow `sluice init actions` wrote from it:
   # its sign job fetches the head it signs from this repository.
   - .github/workflows/sluice.yml

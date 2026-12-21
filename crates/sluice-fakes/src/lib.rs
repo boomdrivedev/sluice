@@ -22,14 +22,15 @@ use sluice_core::records::{HomeDoc, HomeState, HERE, HOME_FILE};
 use sluice_core::{Clock, Seams, Sluice};
 use sluice_seams::NumberedEvent;
 use sluice_seams::{
-    Adopted, Approval, Approvals, AtBound, BaseCheck, Branch, Carried, Changes, CheckedOut,
-    Checkout, ContestingCommit, Deliveries, Delivery, Driver, Enforced, Equip, EquipStep, Equipped,
-    Formed, GoneRelease, Guard, HostCopy, HostRun, KeptOutTask, LandingCommit, LastResult, Merges,
-    Moved, Network, NotRun, Notification, Outcome, Part, Place, PreviewPlace, Progress, Proof,
-    ReadRefused, Reading, Reads, ReleaseFailure, ReleasePolicy, Released, ResultAsk, Rev,
-    RunHandle, RunKind, RunLogs, RunReport, RunRequest, Running, Session, SessionPlace, Settings,
-    Snapshot, Source, StartFailed, State, Stopped, StoreEvent, Submitter, TaskLog, TaskProgress,
-    TaskResult, TaskState, Tests, Unanswered, Written, RUN_LOG,
+    Adopted, Approval, Approvals, AtBound, BaseCheck, Branch, Carried, Changes, CheckFigures,
+    CheckedOut, Checkout, ContestingCommit, Cost, DeclaredCost, Deliveries, Delivery, Driver,
+    Enforced, Equip, EquipStep, Equipped, Formed, GoneRelease, Guard, HostCopy, HostRun,
+    KeptOutTask, LandingCommit, LastResult, Merges, Moved, Network, NotRun, Notification, Outcome,
+    Part, Place, PreviewPlace, Progress, Proof, ReadRefused, Reading, Reads, ReleaseFailure,
+    ReleasePolicy, Released, ResultAsk, Rev, RunHandle, RunKind, RunLogs, RunReport, RunRequest,
+    Running, Session, SessionPlace, Settings, Snapshot, Source, StartFailed, State, Stopped,
+    StoreEvent, Submitter, TaskLog, TaskProgress, TaskResult, TaskState, Tests, Unanswered,
+    Written, RUN_LOG,
 };
 
 /// A lock of the fakes' shared state, which a thread's panic does not
@@ -127,6 +128,8 @@ struct RunState {
     report: Option<RunReport>,
     /// Its own start, by the world's clock.
     started: String,
+    /// The cores and memory its part held, which it holds while it goes.
+    cost: Cost,
 }
 
 impl RunState {
@@ -200,6 +203,9 @@ struct Inner {
     /// by host and branch, once a read fetched it: until then, the value
     /// its copy starts at.
     fetched: BTreeMap<(String, String), Option<Rev>>,
+    /// Each host that is a pool's machine whose checkout holds nothing of
+    /// the remote yet ([`World::holds_nothing_yet`]).
+    holding_nothing: BTreeSet<String>,
     /// How many reads and asks fetched a branch kept on a remote, or the
     /// work submitted to it.
     fetches: usize,
@@ -286,6 +292,8 @@ struct Inner {
     /// fetched it, its branch and its id, in order.
     candidate_fetches: Vec<(String, String, String)>,
     took: BTreeMap<String, (u64, u32)>,
+    /// What each task's processes measure each time it runs.
+    measured: BTreeMap<String, CheckFigures>,
     /// Tasks the runner answers from an earlier run, whatever the request asks.
     replays: BTreeSet<String>,
     /// Checks a run leaves not run, with why.
@@ -350,18 +358,25 @@ struct Inner {
     refuse_hold: bool,
     /// Every part held, by kind, in order.
     holds: Vec<RunKind>,
+    /// The cost each part held, in the same order.
+    hold_costs: Vec<Cost>,
     /// Whether each release of a place and each outcome pushed asks, as an
     /// agent's `sluice exec` asks meanwhile, for a session's room.
     probe_holds: bool,
     /// What each such ask was answered: whether the room was there.
     probed: Vec<bool>,
     host_limit: Option<usize>,
+    /// The host's allocation and its `[runs] max`, where a test gives them;
+    /// otherwise `host_limit` runs of four cores each, or no bound at all.
+    allocation: Option<(Cost, usize)>,
     /// The hosts with no room for a run of their own, whatever the limit.
     full: BTreeSet<String>,
     /// Other repositories' runs going on each host, by host.
     other_runs: BTreeMap<String, usize>,
     /// Parts of each host's bound held and not yet started, by host and kind.
     parts: BTreeMap<(String, RunKind), usize>,
+    /// What the parts of each host held and not yet started hold, by host.
+    part_costs: BTreeMap<String, Cost>,
     /// The system the host's executor is, as `(os, arch)`.
     platform: (String, String),
     /// Tasks whose reported keys the candidate's tree does not bear out.
@@ -384,6 +399,8 @@ struct Inner {
     /// When each host last pushed each branch's held landing, by host and
     /// branch.
     held_pushed: BTreeMap<(String, String), String>,
+    /// Each host's waits before a pool, by host and branch.
+    pool_waits: BTreeMap<(String, String), BTreeMap<String, String>>,
     /// Whether each host reads the hosts' beats as its last ask brought
     /// them, rather than as they stand.
     beats_by_ask: bool,
@@ -411,6 +428,9 @@ struct Inner {
     /// Session runs on the host, by worktree: whether each still runs, and
     /// what its `sluice exec` kept of it.
     sessions: BTreeMap<String, (bool, HostRun)>,
+    /// The cost a session run holds, by its worktree, where a test gave
+    /// one; the even share otherwise.
+    session_costs: BTreeMap<String, Cost>,
     observed: Vec<(String, String, Outcome)>,
     host: String,
     // the place
@@ -977,6 +997,17 @@ impl World {
         inner.remote.insert(branch.into(), at);
     }
 
+    /// From now, `host` is a pool's machine in the checkout it just made,
+    /// as a GitHub runner's of one revision or a CodeBuild sign build's
+    /// empty repository: it reads none of the records a remote keeps, and,
+    /// holding no revision of a branch to read the branch's remote from,
+    /// no ask of one branch or of its work brings them. Its ask of every
+    /// remote ([`Branch::ask_every_remote`]) brings them, and it reads
+    /// them from then on.
+    pub fn holds_nothing_yet(&self, host: &str) {
+        self.0.locked().holding_nothing.insert(host.into());
+    }
+
     /// Whether `branch` is kept on a remote.
     pub fn is_on_remote(&self, branch: &str) -> bool {
         self.0.locked().remote.contains_key(branch)
@@ -1205,6 +1236,12 @@ impl World {
     /// took the sum against an estimate of twice it.
     pub fn takes(&self, task: &str, ms: u64, attempts: u32) {
         self.0.locked().took.insert(task.into(), (ms, attempts));
+    }
+
+    /// Each run of `task` measures `figures`: its CPU time and peak memory,
+    /// or why it has none, as a run's supervisor reads its processes.
+    pub fn measures(&self, task: &str, figures: CheckFigures) {
+        self.0.locked().measured.insert(task.into(), figures);
     }
 
     /// The runner answers `task` from an earlier run, a pass, whatever the
@@ -1475,6 +1512,24 @@ impl World {
 
     pub fn host_limit(&self, limit: usize) {
         self.0.locked().host_limit = Some(limit);
+    }
+
+    /// The host's allocation, `cores` and `memory` in bytes, with
+    /// `[runs] max` of `max`: its even share `cores` divided by `max`.
+    pub fn host_allocation(&self, cores: usize, memory: u64, max: usize) {
+        let mut inner = self.0.locked();
+        inner.allocation = Some((Cost { cores, memory }, max));
+        inner.host_limit = Some(max);
+    }
+
+    /// The cost each part of the host's room held, in order.
+    pub fn held_costs(&self) -> Vec<Cost> {
+        self.0.locked().hold_costs.clone()
+    }
+
+    /// The cost each run started holds, in the order they started.
+    pub fn started_costs(&self) -> Vec<Cost> {
+        self.0.locked().runs.iter().map(|r| r.cost).collect()
     }
 
     /// From now, with `true`, each host reads the hosts' signs of life as
@@ -1903,6 +1958,7 @@ impl World {
                     source: Source::Ran {
                         host: inner.host.clone(),
                     },
+                    figures: Default::default(),
                 }],
                 executor: Enforced {
                     kind: "open".into(),
@@ -1947,6 +2003,7 @@ impl World {
                     source: Source::Ran {
                         host: inner.host.clone(),
                     },
+                    figures: Default::default(),
                 }],
                 executor: Enforced {
                     kind: "open".into(),
@@ -2184,6 +2241,7 @@ impl World {
                 hash,
                 outcome: Outcome::Pass,
                 source: Source::Replayed { from_run_at: None },
+                figures: Default::default(),
             };
         }
         if scripted.is_none() && request.replay {
@@ -2198,6 +2256,7 @@ impl World {
                     source: Source::Replayed {
                         from_run_at: Some(at.clone()),
                     },
+                    figures: Default::default(),
                 };
             }
         }
@@ -2235,6 +2294,7 @@ impl World {
             source: Source::Ran {
                 host: inner.host.clone(),
             },
+            figures: inner.measured.get(&t.name).cloned().unwrap_or_default(),
         }
     }
 
@@ -2828,6 +2888,13 @@ impl World {
         String::from_utf8(self.0.locked().results.clone()).expect("records are text")
     }
 
+    /// A session run on `worktree`, running, that holds `cost` of the
+    /// host's room in place of the even share.
+    pub fn session_run_costing(&self, worktree: &str, cost: Cost) {
+        self.0.locked().session_costs.insert(worktree.into(), cost);
+        self.session_run(worktree, true);
+    }
+
     /// A session run on `worktree`, running or ended with its record
     /// left.
     pub fn session_run(&self, worktree: &str, running: bool) {
@@ -3277,6 +3344,36 @@ impl Branch for FakeBranch {
         self.ask(branch)
     }
 
+    /// The remote asked as a pool's machine asks it, needing no branch to
+    /// route by: one call, counted as a fetch, that brings every branch
+    /// kept on a remote, every candidate and the records kept there, read
+    /// from then on by a host that held nothing of them
+    /// ([`World::holds_nothing_yet`]); a refusal of any such branch's
+    /// reads or records refuses it.
+    fn ask_every_remote(&self) -> Result<()> {
+        let mut inner = self.0 .0.locked();
+        World::fetch(&mut inner);
+        let on: Vec<(String, Option<Rev>)> = inner
+            .remote
+            .keys()
+            .map(|b| (b.clone(), inner.refs.get(b).cloned()))
+            .collect();
+        if let Some(refused) = on.iter().find_map(|(b, _)| World::ask_refused(&inner, b)) {
+            return Err(refused);
+        }
+        let host = inner.host.clone();
+        for (b, at) in on {
+            inner.fetched.insert((host.clone(), b), at);
+        }
+        let candidates: Vec<Rev> = inner.candidates.values().cloned().collect();
+        for rev in candidates {
+            inner.lacking.remove(&rev);
+        }
+        inner.holding_nothing.remove(&host);
+        World::bring_beats(&mut inner);
+        Ok(())
+    }
+
     /// A branch kept on a remote as this host last fetched it, with no
     /// fetch; any other as [`FakeBranch::fetch`] reads it.
     fn held(&self, branch: &str) -> Result<Option<Rev>> {
@@ -3535,6 +3632,82 @@ impl FakeTests {
         self.0 .0.locked().equip_steps = steps.to_vec();
     }
 
+    /// The host's allocation and its even share: as a test gives them, or
+    /// `host_limit` runs of four cores each, or no bound; none on a host
+    /// with no room for a run of its own.
+    fn allocation(inner: &Inner) -> (Cost, usize) {
+        let (allocation, max) = match (inner.allocation, inner.host_limit) {
+            (Some(given), _) => given,
+            (None, Some(n)) => (
+                Cost {
+                    cores: n.saturating_mul(4),
+                    memory: u64::MAX,
+                },
+                n,
+            ),
+            (None, None) => (
+                Cost {
+                    cores: usize::MAX,
+                    memory: u64::MAX,
+                },
+                usize::MAX,
+            ),
+        };
+        let share = sluice_core::costs::even_share(allocation.cores, max);
+        match inner.full.contains(&inner.host) {
+            true => (Cost::default(), share),
+            false => (allocation, share),
+        }
+    }
+
+    /// What the host's runs hold: the submissions' runs it started that
+    /// still go at their costs, the parts held, and other repositories'
+    /// runs and the session runs at the even share, or a session run at
+    /// the cost a test gave it.
+    fn holds(inner: &Inner) -> Cost {
+        let (queue, sessions) = FakeTests::holds_by_kind(inner);
+        queue.plus(&sessions)
+    }
+
+    /// [`FakeTests::holds`] by kind: the submissions' runs, other
+    /// repositories' and the parts held among them; and the session runs.
+    fn holds_by_kind(inner: &Inner) -> (Cost, Cost) {
+        let (_, share) = FakeTests::allocation(inner);
+        let even = |n: usize| Cost {
+            cores: n.saturating_mul(share),
+            memory: 0,
+        };
+        let own = inner
+            .runs
+            .iter()
+            .filter(|r| r.live() && r.queue() && r.host == inner.host)
+            .fold(Cost::default(), |sum, r| sum.plus(&r.cost));
+        let queue = own
+            .plus(&even(
+                inner.other_runs.get(&inner.host).copied().unwrap_or(0),
+            ))
+            .plus(
+                &inner
+                    .part_costs
+                    .get(&inner.host)
+                    .copied()
+                    .unwrap_or_default(),
+            );
+        let sessions = inner.sessions.iter().filter(|(_, (r, _))| *r).fold(
+            Cost::default(),
+            |sum, (worktree, _)| {
+                sum.plus(
+                    &inner
+                        .session_costs
+                        .get(worktree)
+                        .copied()
+                        .unwrap_or_else(|| even(1)),
+                )
+            },
+        );
+        (queue, sessions)
+    }
+
     /// The host's count: the submissions' runs it started that still go,
     /// other repositories' runs on it, and the session runs.
     fn count(inner: &Inner) -> Running {
@@ -3566,14 +3739,18 @@ struct FakePart {
     world: std::sync::Weak<Mutex<Inner>>,
     host: String,
     kind: RunKind,
+    cost: Cost,
     /// Taken by a start, which counted it out itself.
     spent: bool,
 }
 
 impl FakePart {
-    fn give_back(inner: &mut Inner, host: &str, kind: RunKind) {
+    fn give_back(inner: &mut Inner, host: &str, kind: RunKind, cost: Cost) {
         if let Some(n) = inner.parts.get_mut(&(host.to_string(), kind)) {
             *n = n.saturating_sub(1);
+        }
+        if let Some(held) = inner.part_costs.get_mut(host) {
+            *held = held.less(&cost);
         }
     }
 }
@@ -3585,7 +3762,7 @@ impl Drop for FakePart {
         }
         if let Some(world) = self.world.upgrade() {
             if let Ok(mut inner) = world.try_lock() {
-                FakePart::give_back(&mut inner, &self.host, self.kind);
+                FakePart::give_back(&mut inner, &self.host, self.kind, self.cost);
             }
         }
     }
@@ -3595,10 +3772,11 @@ impl Tests for FakeTests {
     fn start(&self, request: &RunRequest, part: Part) -> Result<RunHandle> {
         // The part's room moves to the run, or back to the host where the
         // start fails: either way it is held no longer.
+        let cost = part.cost();
         let mut part = part.take::<FakePart>().ok();
         let mut inner = self.0 .0.locked();
         if let Some(p) = part.as_mut() {
-            FakePart::give_back(&mut inner, &p.host, p.kind);
+            FakePart::give_back(&mut inner, &p.host, p.kind, p.cost);
             p.spent = true;
         }
         let held = inner
@@ -3666,6 +3844,7 @@ impl Tests for FakeTests {
             killed: false,
             report: None,
             started,
+            cost,
         });
         let run = RunHandle(format!("run-{}", inner.runs.len() - 1));
         if inner.crash == Some(Crash::AfterStart) {
@@ -3785,30 +3964,33 @@ impl Tests for FakeTests {
         Ok(inner.host_limit.unwrap_or(usize::MAX))
     }
 
-    /// A part while the parts held and the runs going on the host, other
-    /// repositories' and sessions' among them, are under its bound.
-    fn hold(&self, kind: RunKind, _branch: &str) -> Result<Option<Part>> {
+    /// A part at `cost` on the host's allocation while what the parts held
+    /// and the runs going on the host hold, other repositories' and
+    /// sessions' among them, with it, fit the allocation.
+    fn hold(&self, kind: RunKind, _branch: &str, cost: &DeclaredCost) -> Result<Option<Part>> {
         let mut inner = self.0 .0.locked();
         if std::mem::take(&mut inner.refuse_hold) {
             return Ok(None);
         }
-        let running = FakeTests::count(&inner);
-        let bound = match inner.full.contains(&inner.host) {
-            true => 0,
-            false => inner.host_limit.unwrap_or(usize::MAX),
-        };
-        if running.total() >= bound {
+        let (allocation, share) = FakeTests::allocation(&inner);
+        let cost = sluice_core::costs::resolve(cost, &allocation, share);
+        if !FakeTests::holds(&inner).plus(&cost).fits(&allocation) {
             return Ok(None);
         }
         let host = inner.host.clone();
         *inner.parts.entry((host.clone(), kind)).or_default() += 1;
+        let held = inner.part_costs.entry(host.clone()).or_default();
+        *held = held.plus(&cost);
         inner.holds.push(kind);
+        inner.hold_costs.push(cost);
         Ok(Some(Part::new(
             kind,
+            cost,
             FakePart {
                 world: Arc::downgrade(&self.0 .0),
                 host,
                 kind,
+                cost,
                 spent: false,
             },
         )))
@@ -3887,6 +4069,19 @@ impl Tests for FakeTests {
 
     fn running(&self) -> Result<Running> {
         Ok(FakeTests::count(&self.0 .0.locked()))
+    }
+
+    fn host_room(&self) -> Result<sluice_seams::HostRoom> {
+        let inner = self.0 .0.locked();
+        let (allocation, share) = FakeTests::allocation(&inner);
+        let (queue, sessions) = FakeTests::holds_by_kind(&inner);
+        Ok(sluice_seams::HostRoom {
+            allocation,
+            holds: queue.plus(&sessions),
+            share,
+            queue,
+            sessions,
+        })
     }
 
     fn session_runs(&self) -> Result<Vec<HostRun>> {
@@ -4118,6 +4313,28 @@ impl Tests for FakeTests {
 
     /// Each pair's required checks whose prefix holds a path the
     /// change alters, as a run's narrowing reads them.
+    /// The world's tasks: a task its own one, a tag each task the world
+    /// tags with it, as it defines them now.
+    fn tasks_of(&self, of: &sluice_seams::TasksOf) -> Result<BTreeMap<String, Vec<String>>> {
+        let inner = self.0 .0.locked();
+        Ok(of
+            .required
+            .iter()
+            .map(|check| {
+                let held = match check.strip_prefix('#') {
+                    Some(tag) => inner
+                        .tasks
+                        .iter()
+                        .filter(|t| t.tags.contains(tag))
+                        .map(|t| t.name.clone())
+                        .collect(),
+                    None => vec![check.clone()],
+                };
+                (check.clone(), held)
+            })
+            .collect())
+    }
+
     fn reads(&self, reading: &Reading) -> Result<Vec<Reads>> {
         let mut inner = self.0 .0.locked();
         inner.read_pairs.extend(reading.pairs.iter().cloned());
@@ -4927,6 +5144,20 @@ impl State for FakeState {
         Ok(())
     }
 
+    /// Each host's own, as its files keep them.
+    fn pool_waits(&self, branch: &str) -> Result<BTreeMap<String, String>> {
+        let inner = self.0 .0.locked();
+        let key = (inner.host.clone(), branch.to_string());
+        Ok(inner.pool_waits.get(&key).cloned().unwrap_or_default())
+    }
+
+    fn keep_pool_waits(&self, branch: &str, waits: &BTreeMap<String, String>) -> Result<()> {
+        let mut inner = self.0 .0.locked();
+        let key = (inner.host.clone(), branch.to_string());
+        inner.pool_waits.insert(key, waits.clone());
+        Ok(())
+    }
+
     fn observe_beat(&self, host: &str, marker: &str, at: &str) -> Result<()> {
         let mut inner = self.0 .0.locked();
         let key = (inner.host.clone(), host.to_string());
@@ -4984,6 +5215,11 @@ impl State for FakeState {
             bail!("{said}");
         }
         let key = (World::route(&inner, branch)?, branch.to_string());
+        // A pool's machine that has asked no remote holds none of the
+        // records a remote keeps.
+        if inner.holding_nothing.contains(&inner.host) && !key.0.starts_with("here@") {
+            return Ok(Snapshot::default());
+        }
         if let Some(said) = World::state_refused(&inner, branch) {
             // Answered from what was last read, when there is any.
             if !inner.lines.get(&key).is_some_and(|l| l.version > 0) {
@@ -6380,7 +6616,11 @@ mod tests {
     /// A part of the fakes' host's bound for a combination's run.
     fn queue_part(f: &Fakes) -> Part {
         f.tests
-            .hold(RunKind::Queue, "main")
+            .hold(
+                RunKind::Queue,
+                "main",
+                &sluice_seams::DeclaredCost::EVEN_SHARE,
+            )
             .unwrap()
             .expect("room on the host")
     }
@@ -6411,14 +6651,26 @@ mod tests {
         f.world.host_limit(3);
         f.world.hold_runs(true);
         f.world.other_runs(1);
-        let first = f.tests.hold(RunKind::Queue, "main").unwrap().expect("room");
+        let first = f
+            .tests
+            .hold(
+                RunKind::Queue,
+                "main",
+                &sluice_seams::DeclaredCost::EVEN_SHARE,
+            )
+            .unwrap()
+            .expect("room");
         assert_eq!(first.kind(), RunKind::Queue);
         f.tests
             .start(&a_request(&f, "sluice/try/main/1", &rev), first)
             .unwrap();
         let second = f
             .tests
-            .hold(RunKind::Session, "main")
+            .hold(
+                RunKind::Session,
+                "main",
+                &sluice_seams::DeclaredCost::EVEN_SHARE,
+            )
             .unwrap()
             .expect("room");
         assert_eq!(
@@ -6429,11 +6681,35 @@ mod tests {
             },
             "the part counts while it is held"
         );
-        assert!(f.tests.hold(RunKind::Queue, "main").unwrap().is_none());
-        assert!(f.tests.hold(RunKind::Session, "main").unwrap().is_none());
+        assert!(f
+            .tests
+            .hold(
+                RunKind::Queue,
+                "main",
+                &sluice_seams::DeclaredCost::EVEN_SHARE
+            )
+            .unwrap()
+            .is_none());
+        assert!(f
+            .tests
+            .hold(
+                RunKind::Session,
+                "main",
+                &sluice_seams::DeclaredCost::EVEN_SHARE
+            )
+            .unwrap()
+            .is_none());
         drop(second);
         f.world.complete(&rev);
-        assert!(f.tests.hold(RunKind::Queue, "main").unwrap().is_some());
+        assert!(f
+            .tests
+            .hold(
+                RunKind::Queue,
+                "main",
+                &sluice_seams::DeclaredCost::EVEN_SHARE
+            )
+            .unwrap()
+            .is_some());
     }
 
     /// A part dropped unstarted, or one whose start failed, gives its
@@ -6444,19 +6720,51 @@ mod tests {
         let rev = f.world.init("main", &[("x", "1")]);
         f.world.host_limit(1);
         f.world.hold_runs(true);
-        let part = f.tests.hold(RunKind::Queue, "main").unwrap().expect("room");
+        let part = f
+            .tests
+            .hold(
+                RunKind::Queue,
+                "main",
+                &sluice_seams::DeclaredCost::EVEN_SHARE,
+            )
+            .unwrap()
+            .expect("room");
         assert_eq!(f.world.parts_held(), 1);
-        assert!(f.tests.hold(RunKind::Session, "main").unwrap().is_none());
+        assert!(f
+            .tests
+            .hold(
+                RunKind::Session,
+                "main",
+                &sluice_seams::DeclaredCost::EVEN_SHARE
+            )
+            .unwrap()
+            .is_none());
         drop(part);
         assert_eq!(f.world.parts_held(), 0);
         assert_eq!(f.tests.running().unwrap(), Running::default());
         // A start that fails gives its part back.
-        let part = f.tests.hold(RunKind::Queue, "main").unwrap().expect("room");
+        let part = f
+            .tests
+            .hold(
+                RunKind::Queue,
+                "main",
+                &sluice_seams::DeclaredCost::EVEN_SHARE,
+            )
+            .unwrap()
+            .expect("room");
         f.world.start_fails(Some("the toolchain did not enter"));
         let request = a_request(&f, "sluice/try/main/1", &rev);
         assert!(f.tests.start(&request, part).is_err());
         assert_eq!(f.tests.running().unwrap(), Running::default());
-        assert!(f.tests.hold(RunKind::Queue, "main").unwrap().is_some());
+        assert!(f
+            .tests
+            .hold(
+                RunKind::Queue,
+                "main",
+                &sluice_seams::DeclaredCost::EVEN_SHARE
+            )
+            .unwrap()
+            .is_some());
     }
 
     /// The host's count holds other repositories' runs beside its own, and
@@ -6496,7 +6804,15 @@ mod tests {
             .unwrap();
         assert_eq!(f.tests.running().unwrap().queue, 2);
         let second = request("sluice/try/main/2");
-        assert!(f.tests.hold(RunKind::Queue, "main").unwrap().is_none());
+        assert!(f
+            .tests
+            .hold(
+                RunKind::Queue,
+                "main",
+                &sluice_seams::DeclaredCost::EVEN_SHARE
+            )
+            .unwrap()
+            .is_none());
         assert_eq!(f.world.requests().len(), 1, "nothing of it ran");
         // Another host's count is its own.
         f.world.be_host("other");

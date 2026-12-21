@@ -1,6 +1,7 @@
-//! The host's running checks: one count of the checks running
-//! on the host, read by every sluice on it whatever repository or branch
-//! it serves, and the one count a run is admitted against.
+//! The host's running checks: one count of the checks running on the
+//! host and the cores and memory each holds, read by every sluice on it
+//! whatever repository or branch it serves, and the one count a run is
+//! admitted against.
 //!
 //! A running check is a fact about this host, never about a branch, so it
 //! is kept beside the host's blocks of ports and never in the records,
@@ -13,7 +14,8 @@
 //!                           go of its run directory: the event that tells
 //!                           the host process the run no longer counts
 //!   <name>.json             one admitted run: its kind, repository, place,
-//!                           run directory, starter and when it was admitted
+//!                           run directory, starter, when it was admitted
+//!                           and the cost it holds
 //!   <name>.hold             locked by the process that admitted the run,
 //!                           until its supervisor holds the run directory
 //! ```
@@ -38,8 +40,11 @@
 //! both take the bound's last run.
 //!
 //! Nothing but the entries and the limit decides an admission: no load or
-//! use of the host is read. The limit is the host's bound, less the part
-//! kept for submissions' runs when the run is a session's or a preview's.
+//! use of the host is read. The limit is the gate's allocation, less the
+//! cores kept for submissions' runs when the run is a session's or a
+//! preview's; a run is admitted while the costs the live entries hold,
+//! with its own, fit it. An entry that names no cost, an older sluice's,
+//! holds the even share (`a-hosts-room-is-the-gates-allocation-less-the-costs-it-holds@ac139e14d944`).
 
 use std::fs::File;
 use std::io::ErrorKind;
@@ -47,7 +52,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
-use sluice_seams::Running;
+use sluice_seams::{Cost, Running};
 
 use crate::runs::supervised;
 
@@ -81,6 +86,60 @@ pub struct Entry {
     /// are counted for each branch; `None` for a run held for no branch,
     /// an older sluice's, which counts toward the bound under none.
     pub branch: Option<String>,
+    /// The cores and memory the run holds of the gate's allocation; `None`
+    /// for an older sluice's entry, which holds the even share.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost: Option<Cost>,
+}
+
+impl Entry {
+    /// What the entry holds where the even share is `share` cores.
+    pub fn holds(&self, share: usize) -> Cost {
+        self.cost.unwrap_or(Cost {
+            cores: share,
+            memory: 0,
+        })
+    }
+}
+
+/// A branch's checks running on the host: how many, and the cores and
+/// memory they hold.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BranchRuns {
+    pub runs: usize,
+    pub holds: Cost,
+}
+
+impl BranchRuns {
+    /// One more run, holding `cost`.
+    pub fn add(&mut self, cost: Cost) {
+        self.runs += 1;
+        self.holds = self.holds.plus(&cost);
+    }
+}
+
+/// The cores and memory the host's running checks hold, by kind.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Holds {
+    /// Submissions' runs.
+    pub queue: Cost,
+    /// Session runs and previews' commands.
+    pub sessions: Cost,
+}
+
+impl Holds {
+    /// What every running check holds.
+    pub fn total(&self) -> Cost {
+        self.queue.plus(&self.sessions)
+    }
+
+    /// `cost` held by a run of `kind` too.
+    pub fn add(&mut self, kind: Kind, cost: Cost) {
+        match kind {
+            Kind::Queue => self.queue = self.queue.plus(&cost),
+            Kind::Session => self.sessions = self.sessions.plus(&cost),
+        }
+    }
 }
 
 /// The running checks of the host whose state is under `dir`.
@@ -116,30 +175,32 @@ impl HostCount {
         &self.dir
     }
 
-    /// Admit `entry` while fewer than `limit` checks run on the host, both
-    /// kinds counted, under the host's lock; `None` at the limit. Every
-    /// entry that counts for nothing is removed on the way. An entry given
-    /// no run directory, a run's room held before its run begins, names one
-    /// under the registry that never exists until [`Admission::begin`].
-    pub fn admit(&self, entry: &Entry, limit: usize) -> Result<Option<Admission>> {
+    /// Admit `entry` while the costs the host's running checks hold, both
+    /// kinds counted, with the entry's own, fit `limit`, under the host's
+    /// lock; `None` where they do not. An entry that names no cost holds
+    /// the even share, `share` cores. Every entry that counts for nothing
+    /// is removed on the way. An entry given no run directory, a run's room
+    /// held before its run begins, names one under the registry that never
+    /// exists until [`Admission::begin`].
+    pub fn admit(&self, entry: &Entry, limit: Cost, share: usize) -> Result<Option<Admission>> {
         let _lock = self.lock()?;
         let name = admission_name();
         let mut entry = entry.clone();
         if entry.run_dir.as_os_str().is_empty() {
             entry.run_dir = self.dir.join(format!("{name}.unstarted"));
         }
-        let mut live = 0;
+        let mut live = entry.holds(share);
         for (n, e) in self.recorded()? {
             if self.live(&n, &e)? {
                 if e.run_dir == entry.run_dir {
                     bail!("the run in {} is admitted already", e.run_dir.display());
                 }
-                live += 1;
+                live = live.plus(&e.holds(share));
             } else {
                 self.remove(&n)?;
             }
         }
-        if live >= limit {
+        if !live.fits(&limit) {
             return Ok(None);
         }
         let entry = &entry;
@@ -183,6 +244,18 @@ impl HostCount {
         Ok(out)
     }
 
+    /// The cores and memory the checks running on the host hold, by kind,
+    /// an entry that names no cost holding the even share, `share` cores.
+    pub fn holds(&self, share: usize) -> Result<Holds> {
+        let mut out = Holds::default();
+        for (name, e) in self.recorded()? {
+            if self.live(&name, &e)? {
+                out.add(e.kind, e.holds(share));
+            }
+        }
+        Ok(out)
+    }
+
     /// Each repository's checks running on the host, both kinds counted:
     /// its runs under test, by which the next part of the bound that
     /// frees goes to the repository with the fewest.
@@ -197,15 +270,21 @@ impl HostCount {
     }
 
     /// Each repository's checks running on the host for a branch, by the
-    /// branch its entry names; an entry naming none counts in no row.
-    pub fn by_branch(&self) -> Result<std::collections::BTreeMap<(PathBuf, String), usize>> {
-        let mut out = std::collections::BTreeMap::new();
+    /// branch its entry names, and the cores and memory they hold, an entry
+    /// that names no cost holding the even share, `share` cores; an entry
+    /// naming no branch counts in no row.
+    pub fn by_branch(
+        &self,
+        share: usize,
+    ) -> Result<std::collections::BTreeMap<(PathBuf, String), BranchRuns>> {
+        let mut out = std::collections::BTreeMap::<_, BranchRuns>::new();
         for (name, e) in self.recorded()? {
             let Some(branch) = e.branch.clone() else {
                 continue;
             };
             if self.live(&name, &e)? {
-                *out.entry((e.repository, branch)).or_default() += 1;
+                let holds = e.holds(share);
+                out.entry((e.repository, branch)).or_default().add(holds);
             }
         }
         Ok(out)
@@ -397,6 +476,16 @@ mod tests {
             pid: std::process::id(),
             admitted: "2026-10-23T00:00:00Z".into(),
             branch: None,
+            cost: None,
+        }
+    }
+
+    /// A limit of `n` runs of one core and no memory: each entry here
+    /// names no cost, so holds the even share, one core.
+    fn runs(n: usize) -> Cost {
+        Cost {
+            cores: n,
+            memory: 0,
         }
     }
 
@@ -426,8 +515,14 @@ mod tests {
             let s = Scratch::new(kit.state(), "limit");
             let count = s.count();
             let (a, b, c) = (s.run_dir("a"), s.run_dir("b"), s.run_dir("c"));
-            let first = count.admit(&entry(Kind::Queue, &a), 2).unwrap().unwrap();
-            let second = count.admit(&entry(Kind::Session, &b), 2).unwrap().unwrap();
+            let first = count
+                .admit(&entry(Kind::Queue, &a), runs(2), 1)
+                .unwrap()
+                .unwrap();
+            let second = count
+                .admit(&entry(Kind::Session, &b), runs(2), 1)
+                .unwrap()
+                .unwrap();
             assert_eq!(
                 count.running().unwrap(),
                 Running {
@@ -435,18 +530,92 @@ mod tests {
                     sessions: 1
                 }
             );
-            assert!(count.admit(&entry(Kind::Queue, &c), 2).unwrap().is_none());
+            assert!(count
+                .admit(&entry(Kind::Queue, &c), runs(2), 1)
+                .unwrap()
+                .is_none());
 
             let _supervisor = supervise(&a);
             first.started();
             assert_eq!(count.running().unwrap().queue, 1, "its supervisor holds it");
-            assert!(count.admit(&entry(Kind::Queue, &c), 2).unwrap().is_none());
+            assert!(count
+                .admit(&entry(Kind::Queue, &c), runs(2), 1)
+                .unwrap()
+                .is_none());
 
             drop(second);
             assert_eq!(count.running().unwrap().sessions, 0, "its start failed");
             assert!(!named(&count).contains(&b));
-            let third = count.admit(&entry(Kind::Queue, &c), 2).unwrap();
+            let third = count.admit(&entry(Kind::Queue, &c), runs(2), 1).unwrap();
             assert!(third.is_some());
+        })
+    }
+
+    /// An entry that names no cost, as an older sluice wrote it, holds the
+    /// even share: on an allocation of twelve cores with `max = 3`, four
+    /// cores, beside entries that name their own.
+    #[test]
+    fn an_entry_with_no_cost_counts_as_the_even_share() {
+        crate::in_kit(|kit, _| {
+            let s = Scratch::new(kit.state(), "no-cost");
+            let count = s.count();
+            let (old, build, check, more) = (
+                s.run_dir("old"),
+                s.run_dir("build"),
+                s.run_dir("check"),
+                s.run_dir("more"),
+            );
+            let allocation = Cost {
+                cores: 12,
+                memory: 48 << 30,
+            };
+            let share = sluice_core::costs::even_share(12, 3);
+            let older = count
+                .admit(&entry(Kind::Queue, &old), allocation, share)
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                count.holds(share).unwrap().queue,
+                Cost {
+                    cores: 4,
+                    memory: 0
+                }
+            );
+            let costing = |dir: &Path, cores, memory| Entry {
+                cost: Some(Cost { cores, memory }),
+                ..entry(Kind::Session, dir)
+            };
+            let built = count
+                .admit(&costing(&build, 6, 12 << 30), allocation, share)
+                .unwrap()
+                .unwrap();
+            let checked = count
+                .admit(&costing(&check, 2, 0), allocation, share)
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                count.holds(share).unwrap(),
+                Holds {
+                    queue: Cost {
+                        cores: 4,
+                        memory: 0
+                    },
+                    sessions: Cost {
+                        cores: 8,
+                        memory: 12 << 30
+                    },
+                }
+            );
+            assert!(count
+                .admit(&costing(&more, 1, 0), allocation, share)
+                .unwrap()
+                .is_none());
+            drop(older);
+            assert!(count
+                .admit(&costing(&more, 4, 0), allocation, share)
+                .unwrap()
+                .is_some());
+            drop((built, checked));
         })
     }
 
@@ -464,9 +633,16 @@ mod tests {
             let repository = s.0.join("repo");
             let asker = Asker::Queue(repository.clone());
             let now = tokio::time::Instant::now();
+            // An allocation of one run of the even share.
+            let one = Cost {
+                cores: 4,
+                memory: 0,
+            };
+            let even = sluice_seams::DeclaredCost::EVEN_SHARE;
             let supervisor = {
-                let mut room = Room::over(s.count(), 1, 0);
-                let Asked::Held(id) = room.ask(&asker, &repository, None, now).unwrap() else {
+                let mut room = Room::over(s.count(), one, 1, 0);
+                let Asked::Held(id) = room.ask(&asker, &repository, None, &even, now).unwrap()
+                else {
                     panic!("an empty host has room");
                 };
                 room.begin(id, "sluice/try/main/1", &dir).unwrap();
@@ -476,15 +652,15 @@ mod tests {
                 supervisor
                 // The process that held the room stops.
             };
-            let mut room = Room::over(s.count(), 1, 0);
+            let mut room = Room::over(s.count(), one, 1, 0);
             assert_eq!(room.running().unwrap().queue, 1);
             assert!(matches!(
-                room.ask(&asker, &repository, None, now).unwrap(),
+                room.ask(&asker, &repository, None, &even, now).unwrap(),
                 Asked::Refused(_)
             ));
             drop(supervisor);
             assert!(matches!(
-                room.ask(&asker, &repository, None, now).unwrap(),
+                room.ask(&asker, &repository, None, &even, now).unwrap(),
                 Asked::Held(_)
             ));
         })
@@ -502,7 +678,7 @@ mod tests {
             {
                 let supervisor = supervise(&dead);
                 count
-                    .admit(&entry(Kind::Queue, &dead), 1)
+                    .admit(&entry(Kind::Queue, &dead), runs(1), 1)
                     .unwrap()
                     .unwrap()
                     .started();
@@ -512,7 +688,7 @@ mod tests {
             }
             assert_eq!(named(&count), std::slice::from_ref(&dead));
             assert_eq!(count.running().unwrap(), Running::default());
-            let admitted = count.admit(&entry(Kind::Queue, &next), 1).unwrap();
+            let admitted = count.admit(&entry(Kind::Queue, &next), runs(1), 1).unwrap();
             assert!(
                 admitted.is_some(),
                 "the dead entry holds no part of the bound"
@@ -548,7 +724,7 @@ mod tests {
                             (s.count(), barrier.clone(), entry(Kind::Queue, d));
                         std::thread::spawn(move || {
                             barrier.wait();
-                            count.admit(&e, 1).unwrap()
+                            count.admit(&e, runs(1), 1).unwrap()
                         })
                     })
                     .collect();
@@ -572,10 +748,10 @@ mod tests {
             let count = s.count();
             let decide = |count: &HostCount| {
                 let (a, b, c) = (s.run_dir("a"), s.run_dir("b"), s.run_dir("c"));
-                let first = count.admit(&entry(Kind::Session, &a), 3).unwrap();
-                let second = count.admit(&entry(Kind::Queue, &b), 3).unwrap();
-                let at = count.admit(&entry(Kind::Queue, &c), 2).unwrap();
-                let under = count.admit(&entry(Kind::Queue, &c), 3).unwrap();
+                let first = count.admit(&entry(Kind::Session, &a), runs(3), 1).unwrap();
+                let second = count.admit(&entry(Kind::Queue, &b), runs(3), 1).unwrap();
+                let at = count.admit(&entry(Kind::Queue, &c), runs(2), 1).unwrap();
+                let under = count.admit(&entry(Kind::Queue, &c), runs(3), 1).unwrap();
                 let got = (
                     first.is_some(),
                     second.is_some(),

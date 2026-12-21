@@ -8,8 +8,12 @@
 //! `--stack`, the deployed stack's key read and its signer and pool
 //! appended to the policy where it names neither.
 //!
-//! What each writes downloads the release of the writing sluice's version,
-//! as its package names it, so each needs a sluice installed from a release
+//! The workflows `sluice init actions` writes name sluice's own action, whose
+//! release names the sluice it installs, so a sluice of any version writes
+//! them (`sluice-runs-in-a-workflow-by-its-own-action`). The template
+//! `sluice init codebuild` writes downloads the release of the writing
+//! sluice's version, as its package names it, so it needs a sluice
+//! installed from a release
 //! (`a-tool-reads-its-version-from-the-package-that-installed-it`).
 
 use std::collections::BTreeMap;
@@ -57,10 +61,24 @@ fn hosted_runner(os: &str, arch: &str) -> Option<&'static str> {
     }
 }
 
-/// What a policy read with `toml` says of the pool: the runners of the
-/// pool on GitHub it names, or what to append for one.
+/// The file at a repository's root that pins its tools with proto: where
+/// it stands, the pool `sluice init actions` appends names `setup = "proto"`
+/// (`a-pool-names-the-setup-of-its-machines`).
+const PROTOTOOLS: &str = ".prototools";
+
+/// What a policy read with `toml` says of the pool: the pool on GitHub it
+/// names, or what to append for one.
 enum Pool {
-    Named(BTreeMap<String, String>),
+    Named {
+        name: String,
+        runners: BTreeMap<String, String>,
+        /// Whether the pool names a setup.
+        setup: bool,
+        /// The commit of sluice's action its workflows name, by its full
+        /// hash, where its `github` table names one while sluice's release
+        /// is stuck.
+        action: Option<String>,
+    },
     Appended {
         text: String,
         runners: BTreeMap<String, String>,
@@ -73,22 +91,23 @@ enum Pool {
 }
 
 /// The pool `policy` names on GitHub, or the tables to append for the
-/// `forge` signer and pool: the signer's workflow at `git_ref`, the pool's
+/// `github` signer and pool: the signer's workflow at `git_ref`, the pool's
 /// runners for each system `[systems]` names that GitHub hosts, each it
-/// hosts none for named, and, where it names none, a `linux-x64` system
-/// appended with them, since a run's result is its system's
-/// (`a-result-belongs-to-its-key-and-its-system`).
-fn pool_of(policy: &str, git_ref: &str) -> Result<Pool> {
+/// hosts none for named, `setup = "proto"` where the repository's root
+/// holds `.prototools` (`pinned`), and, where it names no systems, a
+/// `linux-x64` system appended with them, since a run's result is its
+/// system's (`a-result-belongs-to-its-key-and-its-system`).
+fn pool_of(policy: &str, git_ref: &str, pinned: bool) -> Result<Pool> {
     let table: toml::Table = policy
         .parse()
         .with_context(|| format!("reading {POLICY_PATH}"))?;
     let pools = table.get("pools").and_then(|p| p.as_table());
     let github = pools.and_then(|p| {
-        p.values()
-            .filter_map(|v| v.as_table())
-            .find(|t| t.contains_key("github"))
+        p.iter()
+            .filter_map(|(name, v)| Some((name, v.as_table()?)))
+            .find(|(_, t)| t.contains_key("github"))
     });
-    if let Some(pool) = github {
+    if let Some((name, pool)) = github {
         let runners = pool
             .get("runners")
             .and_then(|r| r.as_table())
@@ -98,18 +117,40 @@ fn pool_of(policy: &str, git_ref: &str) -> Result<Pool> {
                     .collect()
             })
             .unwrap_or_default();
-        return Ok(Pool::Named(runners));
+        let setup = match pool.get("setup") {
+            Some(toml::Value::String(s)) => !s.is_empty(),
+            Some(toml::Value::Array(a)) => !a.is_empty(),
+            _ => false,
+        };
+        // While sluice's release is stuck, the pool names the commit of
+        // sluice's action that names its fix build, and both workflows name
+        // the action at it by its full hash
+        // (`a-tools-workflows-run-its-release-or-a-stuck-releases-fix-build`).
+        let action = match pool.get("github").and_then(|g| g.get("action")) {
+            None => None,
+            Some(toml::Value::String(c)) if workflows::is_full_hash(c) => Some(c.clone()),
+            Some(v) => bail!(
+                "{POLICY_PATH}'s [pools.{name}] github.action is {v}, where it names a commit of \
+                 sluice's action by its full hash, forty lowercase hexadecimal digits"
+            ),
+        };
+        return Ok(Pool::Named {
+            name: name.clone(),
+            runners,
+            setup,
+            action,
+        });
     }
     let workflow = format!("{}/{}", workflows::DIR, workflows::SLUICE);
     let mut text = String::new();
     let signers = table.get("signers").and_then(|s| s.as_table());
-    if signers.is_some_and(|s| s.contains_key("forge")) {
+    if signers.is_some_and(|s| s.contains_key("github")) {
         bail!(
-            "{POLICY_PATH} names [signers.forge] and no pool on GitHub; name the pool, or rename the signer"
+            "{POLICY_PATH} names [signers.github] and no pool on GitHub; name the pool, or rename the signer"
         );
     }
-    if pools.is_some_and(|p| p.contains_key("forge")) {
-        bail!("{POLICY_PATH} names [pools.forge], which is no pool on GitHub");
+    if pools.is_some_and(|p| p.contains_key("github")) {
+        bail!("{POLICY_PATH} names [pools.github], which is no pool on GitHub");
     }
     let mut runners = BTreeMap::new();
     let mut unhosted = Vec::new();
@@ -135,35 +176,20 @@ fn pool_of(policy: &str, git_ref: &str) -> Result<Pool> {
         .map(|(s, r)| format!("{s} = \"{r}\""))
         .collect();
     text.push_str(&format!(
-        "\n[signers.forge]\ngithub = {{ workflow = \"{workflow}\", ref = \"{git_ref}\" }}\n\
-         \n[pools.forge]\ngithub = {{ workflow = \"{workflow}\" }}\nsigner = \"forge\"\n\
+        "\n[signers.github]\ngithub = {{ workflow = \"{workflow}\", ref = \"{git_ref}\" }}\n\
+         \n[pools.github]\ngithub = {{ workflow = \"{workflow}\" }}\nsigner = \"github\"\n\
          runners = {{ {} }}\n",
         listed.join(", ")
     ));
+    if pinned {
+        text.push_str("setup = \"proto\"\n");
+    }
     Ok(Pool::Appended {
         text,
         runners,
         systems: systems.is_none(),
         unhosted,
     })
-}
-
-/// The toolchain `policy`'s `[tests]` names, its command first, read with
-/// `toml` as its pool is; `None` where it names none.
-fn toolchain_of(policy: &str) -> Result<Option<Vec<String>>> {
-    let table: toml::Table = policy
-        .parse()
-        .with_context(|| format!("reading {POLICY_PATH}"))?;
-    let argv: Option<Vec<String>> = table
-        .get("tests")
-        .and_then(|t| t.get("toolchain"))
-        .and_then(|t| t.as_array())
-        .map(|a| {
-            a.iter()
-                .filter_map(|v| v.as_str().map(String::from))
-                .collect()
-        });
-    Ok(argv.filter(|a| !a.is_empty()))
 }
 
 /// The ref the signer's workflow runs from: the remote's default branch as
@@ -190,20 +216,10 @@ fn signer_ref(dir: &Path) -> String {
     }
 }
 
-/// `sluice init actions` in the working copy at `dir`, the workflows
-/// downloading the release of `version`, this sluice's; with none, it
-/// writes nothing and says it needs a sluice installed from a release.
-pub fn actions(
-    dir: &Path,
-    version: Option<&Version>,
-    force: bool,
-    out: &mut dyn Write,
-) -> Result<i32> {
-    let Some(version) = version else {
-        writeln!(out, "{}", needs_a_release("init actions"))?;
-        return Ok(NEEDS_A_RELEASE);
-    };
-    let version = &version.to_string();
+/// `sluice init actions` in the working copy at `dir`, from a sluice of
+/// any version: the workflows name sluice's action and no release of
+/// sluice's.
+pub fn actions(dir: &Path, force: bool, out: &mut dyn Write) -> Result<i32> {
     let policy_path = dir.join(POLICY_PATH);
     let policy = std::fs::read_to_string(&policy_path).with_context(|| {
         format!(
@@ -212,21 +228,19 @@ pub fn actions(
         )
     })?;
     let git_ref = signer_ref(dir);
-    let pool = pool_of(&policy, &git_ref)?;
-    let runners = match &pool {
-        Pool::Named(r) | Pool::Appended { runners: r, .. } => r.clone(),
+    let pinned = dir.join(PROTOTOOLS).is_file();
+    let pool = pool_of(&policy, &git_ref, pinned)?;
+    let (runners, action) = match &pool {
+        Pool::Named {
+            runners, action, ..
+        } => (runners.clone(), action.clone()),
+        Pool::Appended { runners, .. } => (runners.clone(), None),
     };
-    // The run jobs equip the toolchain the working copy's policy names.
-    let toolchain = toolchain_of(&policy)?;
-    let toolchain = toolchain.as_deref();
     let files = [
-        (
-            workflows::SLUICE,
-            workflows::sluice(version, &runners, toolchain),
-        ),
+        (workflows::SLUICE, workflows::sluice_at(action.as_deref())),
         (
             workflows::SLUICE_PR,
-            workflows::sluice_pr(version, &runners, toolchain),
+            workflows::sluice_pr_at(&runners, action.as_deref()),
         ),
     ];
     let mut left = false;
@@ -292,7 +306,17 @@ pub fn actions(
         }
     }
     match pool {
-        Pool::Named(_) => writeln!(out, "{POLICY_PATH}: names its pool on GitHub already")?,
+        Pool::Named { name, setup, .. } => {
+            writeln!(out, "{POLICY_PATH}: names its pool on GitHub already")?;
+            if pinned && !setup {
+                writeln!(
+                    out,
+                    "{POLICY_PATH}: [pools.{name}] names no setup, so its checks run in the \
+                     job's own environment until it names setup = \"proto\", for the tools \
+                     {PROTOTOOLS} pins"
+                )?;
+            }
+        }
         Pool::Appended {
             text,
             systems,
@@ -308,44 +332,35 @@ pub fn actions(
             }
             file.write_all(text.as_bytes())?;
             let appended = match systems {
-                true => "[systems], naming linux-x64, [signers.forge] and [pools.forge]",
-                false => "[signers.forge] and [pools.forge]",
+                true => "[systems], naming linux-x64, [signers.github] and [pools.github]",
+                false => "[signers.github] and [pools.github]",
             };
             writeln!(
                 out,
                 "{POLICY_PATH}: {appended} appended; a branch's `systems` names the systems \
-                 its runs need, and `trust` names forge"
+                 its runs need, and `trust` names github"
             )?;
+            if pinned {
+                writeln!(
+                    out,
+                    "{POLICY_PATH}: [pools.github] names setup = \"proto\", for the tools \
+                     {PROTOTOOLS} pins"
+                )?;
+            }
             for system in unhosted {
                 writeln!(
                     out,
                     "{POLICY_PATH}: GitHub hosts no runner for {system}; name one for it in \
-                     [pools.forge] runners to run it on the pool"
+                     [pools.github] runners to run it on the pool"
                 )?;
             }
         }
-    }
-    // The run jobs install Nix, and devenv where the toolchain runs it;
-    // any other program is the runner's to hold.
-    match workflows::toolchain_program(toolchain) {
-        None | Some("devenv" | "nix") => {}
-        Some(program) => writeln!(
-            out,
-            "{POLICY_PATH}: [tests] toolchain runs {program}, which the run jobs do not \
-             install: each runner the pool names must hold it"
-        )?,
     }
     let branch = git_ref.strip_prefix("refs/heads/").unwrap_or(&git_ref);
     writeln!(out, "\nThen, on GitHub:")?;
     writeln!(
         out,
         "  - give sluice's app the permission to run workflows: Actions, read and write"
-    )?;
-    writeln!(
-        out,
-        "  - make an environment named `sluice` that only {branch} may deploy from, \
-         holding the secret SLUICE_APP_KEY, the app's private key, and the variable \
-         SLUICE_APP_ID, its id"
     )?;
     writeln!(
         out,

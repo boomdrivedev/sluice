@@ -11,19 +11,22 @@ is waiting, and what landed or was blamed. Each submission is tied to the
 pane of the agent that made it. The plugin only reads; it never submits,
 withdraws or lands anything.
 
-<a class="screenshot-light" href="/sluice/screenshots/popup-light.webp"><img src="/sluice/screenshots/popup-light.webp" alt="herdr with the status popup over four Claude Code agents: two combinations under test at 3/5 with their tasks, one submission queued, a landing and a blame; each agent's line and the workspace's queue in the sidebar." width="1408" height="856" /></a>
-<a class="screenshot-dark" href="/sluice/screenshots/popup-dark.webp"><img src="/sluice/screenshots/popup-dark.webp" alt="herdr with the status popup over four Claude Code agents: two combinations under test at 3/5 with their tasks, one submission queued, a landing and a blame; each agent's line and the workspace's queue in the sidebar." width="1408" height="856" /></a>
+<a class="screenshot-light" href="/screenshots/popup-light.webp"><img src="/screenshots/popup-light.webp" alt="herdr with the status popup over four Claude Code agents: two combinations under test at 3/5 with their tasks, one submission queued, a landing and a blame; each agent's line and the workspace's queue in the sidebar." width="1408" height="856" /></a>
+<a class="screenshot-dark" href="/screenshots/popup-dark.webp"><img src="/screenshots/popup-dark.webp" alt="herdr with the status popup over four Claude Code agents: two combinations under test at 3/5 with their tasks, one submission queued, a landing and a blame; each agent's line and the workspace's queue in the sidebar." width="1408" height="856" /></a>
 
 ## Install
 
+Install it at the tag of the sluice you run, so the plugin and the binary
+are of one tree:
+
 ```sh
-herdr plugin install boomdrivedev/sluice/plugins/herdr
+herdr plugin install boomdrivedev/sluice/plugins/herdr --ref v<version>
 ```
 
 It needs herdr 0.9.3 or later, sluice 0.12 or later and `jq` on `PATH`, on
 Linux or macOS. It reads what it shows from `sluice overview --json
 --watch`, the same document the
-[Claude Code plugin](/sluice/guides/claude-code/) reads, run once in each
+[Claude Code plugin](/guides/claude-code/) reads, run once in each
 repository with sluice's records that a pane of any of your herdr servers
 is in. One watcher does this for all of your herdr servers on a host. The
 first server's startup starts it, and each server's startup and new panes
@@ -107,7 +110,7 @@ The tab bar and the sidebar show the count and its ten-cell bar alone.
 
 When a checkout's release keeps failing, sluice stops trying and holds the
 checkout until you release it
-([held checkouts](/sluice/reference/commands/#checkouts-held-because-their-release-failed)).
+([held checkouts](/reference/commands/#checkouts-held-because-their-release-failed)).
 The popup shows each one first under its branch's heading, under RELEASE
 FAILED, with the worktrees and previews of that branch held the same way:
 
@@ -135,9 +138,9 @@ shows a branch with nothing queued that has one:
 
 ## Agents' checks
 
-An agent that runs its checks with `sluice exec` takes one of the runs the
-host's bound allows, the same runs the queue's combinations start under.
-The popup shows those checks under CHECKING, after the branches, as load
+An agent that runs its checks with `sluice exec` holds its cost of the
+host's allocation of cores and memory, beside the queue's combinations,
+which hold theirs of the same allocation. The popup shows those checks under CHECKING, after the branches, as load
 on the host rather than as submissions: a check waits in no queue and
 lands nothing.
 
@@ -146,7 +149,7 @@ CHECKING
     e2e-run → main ./scripts/e2e.sh 30s
     fix-cards → main 3/8 ▓▓▓░░░░░░░ 1m10s
     plugin-board → main 14 passed · reused when submitted
-  host: 3 of 6 runs · 1 queue · 2 agents
+  host: 10 of 12 cores and 12G of 48G held · 3 queue · 2 agents
 ```
 
 Each row names the worktree and the branch its checks are held to. A check
@@ -156,13 +159,19 @@ passed · reused when submitted` means the branch's gate takes those passes
 once that head is submitted, so the combination it joins replays them
 rather than running them again. `not kept: uncommitted changes` means the
 worktree held more than its head, so nothing was recorded. The host line
-counts the runs against the bound: the queue's combinations and the
-agents' checks, those of other repositories on the host included.
+is the one `sluice status` prints. It gives the cores and memory the
+host's runs hold of its allocation, then how many runs are the queue's
+combinations and how many agents' checks, those of other repositories on
+the host included. Then it says what waits for room, as in `waiting: 1
+combination`. It counts no runs against `[runs] max`. Where the runs
+hold no memory, since no check of them declares any, it reads `host: 2 of
+12 cores held, memory not declared`, never that the memory is free.
 
-When the host has no run free while a submission is queued, and agents' checks
-hold some of those runs, the tab bar's line ends with
-`· 1 slot to an agent's checks`. That is why a queue tests fewer
-combinations at once than its window allows.
+Agents' checks can hold back a queue: the host has no room left for a
+run of the even share, the checks hold some of the allocation, and a
+submission is queued. sluice says when they do, and the tab bar's line
+then ends with `· held back by 1 agent's checks`. That is why a queue
+tests fewer combinations at once than its window allows.
 
 When the popup is too short for all of it, each combination keeps its
 running and failed tasks and counts the rest, as in
@@ -252,7 +261,7 @@ the plugin's. A token reported as its pane opens shows within 15 seconds.
 One changed later, with no event, shows within a minute, since a named
 pane always shows a row. A Claude Code session reads the same from
 `SLUICE_BRANCH`, as
-[the Claude Code guide](/sluice/guides/claude-code/#naming-a-sessions-branch) says.
+[the Claude Code guide](/guides/claude-code/#naming-a-sessions-branch) says.
 
 ## Other sources
 

@@ -22,6 +22,20 @@ so and propose installing nix first.
   proposes installing nix and then sluice with it, and asks before
   running either
 
+### Requirement: An upgrade moves the plugins to its version's tag
+
+After an upgrade of sluice, the setup skill SHALL tell the user to add
+the marketplace at the new version's tag and update the plugins, so the
+plugins and the binary are of one tree
+(`plugins-come-from-the-tools-flake`).
+
+#### Scenario: The plugins after an upgrade
+
+- **WHEN** the skill has upgraded sluice to a new version
+- **THEN** it tells the person to add the marketplace at that version's
+  tag, `/plugin marketplace add boomdrivedev/sluice#v<version>`, and
+  update the plugins
+
 ### Requirement: The policy matches the repository's tools
 
 The setup skill SHALL survey the repository and propose a
@@ -498,16 +512,29 @@ say what it added (principle 10; core.57; record 0113).
 
 The setup skill SHALL write nothing to herdr's file where herdr is
 missing, older than 0.9.3, or has no plugin `agentplot.sluice`
-installed. It SHALL offer the plugin's install and run it only on the
-person's word.
+installed. It SHALL offer the plugin's install at the tag of the version
+of the sluice on `PATH`, the version that `sluice.version` beside its
+executable names, the path resolved through every link, and run it only
+on the person's word. Where no version is there, it SHALL offer no
+install, since no tag is of that sluice's tree
+(`plugins-come-from-the-tools-flake`).
 
 #### Scenario: The plugin is not installed
 
 - **WHEN** `herdr plugin list --plugin agentplot.sluice --json` lists
-  no plugin
+  no plugin, and `sluice.version` beside the sluice on `PATH` holds
+  `0.138.8`
 - **THEN** the skill offers `herdr plugin install
-  agentplot/sluice/plugins/herdr`, runs it only on the person's word,
-  and writes nothing to herdr's file until the plugin is installed
+  boomdrivedev/sluice/plugins/herdr --ref v0.138.8`, runs it only on the
+  person's word, and writes nothing to herdr's file until the plugin is
+  installed
+
+#### Scenario: A sluice of no version
+
+- **WHEN** `herdr plugin list --plugin agentplot.sluice --json` lists
+  no plugin, and no `sluice.version` is beside the sluice on `PATH`
+- **THEN** the skill says that sluice has no version, offers no install
+  at another tag or at `main`, and writes nothing to herdr's file
 
 ### Requirement: The herdr lines are the plugin's setup's
 
@@ -690,8 +717,8 @@ The skill's install from a release's archive SHALL name the release's
 tag, and SHALL write that tag's version, with no `v`, to `sluice.version`
 beside `sluice` and `wt-submit`, so the sluice it installs has a version.
 It SHALL say that a sluice built from source or installed from the flake
-alone has no version, which `sluice init actions`, `sluice init
-codebuild` and `sluice pool check` need.
+alone has no version, which `sluice init codebuild` and `sluice pool
+check` need.
 
 #### Scenario: A Mac without nix
 

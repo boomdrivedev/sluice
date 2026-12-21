@@ -6,10 +6,10 @@ hero:
   tagline: A merge queue for agents working in parallel worktrees. Agents submit. sluice tests each submission exactly as it would land, names the one that broke the build, and moves the branch only to code that passed.
   actions:
     - text: Install for Claude Code
-      link: /sluice/guides/claude-code/
+      link: /guides/claude-code/
       icon: right-arrow
     - text: Use with herdr
-      link: /sluice/guides/herdr/
+      link: /guides/herdr/
       icon: right-arrow
       variant: secondary
     - text: GitHub
@@ -30,28 +30,31 @@ to set sluice up in your repository. It installs the `sluice` binary too,
 asking first.
 
 ```
-/plugin marketplace add boomdrivedev/sluice
+/plugin marketplace add boomdrivedev/sluice#v<version>
 /plugin install sluice@sluice
 ```
 
-<a class="screenshot-light" href="/sluice/screenshots/board-light.webp"><img src="/sluice/screenshots/board-light.webp" alt="Claude Code with the /sluice pane docked on the right: two combinations under test at 3/5 with their tasks, one submission queued, a landing and a blame; the band above the prompt and the status line below it." width="1248" height="754" /></a>
-<a class="screenshot-dark" href="/sluice/screenshots/board-dark.webp"><img src="/sluice/screenshots/board-dark.webp" alt="Claude Code with the /sluice pane docked on the right: two combinations under test at 3/5 with their tasks, one submission queued, a landing and a blame; the band above the prompt and the status line below it." width="1248" height="754" /></a>
+Add the marketplace at the tag of the sluice you run, or of the newest
+version where you run none yet.
+
+<a class="screenshot-light" href="/screenshots/board-light.webp"><img src="/screenshots/board-light.webp" alt="Claude Code with the /sluice pane docked on the right: two combinations under test at 3/5 with their tasks, one submission queued, a landing and a blame; the band above the prompt and the status line below it." width="1248" height="754" /></a>
+<a class="screenshot-dark" href="/screenshots/board-dark.webp"><img src="/screenshots/board-dark.webp" alt="Claude Code with the /sluice pane docked on the right: two combinations under test at 3/5 with their tasks, one submission queued, a landing and a blame; the band above the prompt and the status line below it." width="1248" height="754" /></a>
 
 <CardGrid>
   <LinkCard
     title="Claude Code"
     description="Install the plugin; Claude installs sluice, writes the policy, and lands its work through the queue."
-    href="/sluice/guides/claude-code/"
+    href="/guides/claude-code/"
   />
   <LinkCard
     title="herdr"
     description="The queue beside your agents' panes, each submission tied to the pane that made it."
-    href="/sluice/guides/herdr/"
+    href="/guides/herdr/"
   />
 </CardGrid>
 
 Neither? [Install by hand](#install-by-hand) and follow the
-[walkthrough](/sluice/guides/walkthrough/).
+[walkthrough](/guides/walkthrough/).
 
 ## Why
 
@@ -94,7 +97,7 @@ combination passes.
     `sluice preview` brings a revision the branch landed up on your
     repository's own stack, at addresses a person opens, and keeps it
     until it is released. One per landing, side by side, nothing kept
-    checked out by hand. [Previews](/sluice/guides/previews/).
+    checked out by hand. [Previews](/guides/previews/).
   </Card>
   <Card title="No daemon needed" icon="setting">
     Nothing needs to be installed or kept running for sluice. The first
@@ -191,5 +194,5 @@ The exit code says the same:
 | `130` | stopped with Ctrl-C; the submission stays queued |
 
 A complete setup, with moon, a sandbox and two tiers of branches, is the
-[walkthrough](/sluice/guides/walkthrough/). The whole
-configuration is in the [reference](/sluice/reference/configuration/).
+[walkthrough](/guides/walkthrough/). The whole
+configuration is in the [reference](/reference/configuration/).

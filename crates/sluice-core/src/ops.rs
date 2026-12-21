@@ -2518,6 +2518,14 @@ mod tests {
             Ok(Some(Box::new(Held)))
         }
 
+        fn pool_waits(&self, _: &str) -> Result<BTreeMap<String, String>> {
+            Ok(BTreeMap::new())
+        }
+
+        fn keep_pool_waits(&self, _: &str, _: &BTreeMap<String, String>) -> Result<()> {
+            Ok(())
+        }
+
         fn wait_lock<'a>(&'a self, _: &str) -> Result<Box<dyn Guard + 'a>> {
             Ok(Box::new(Held))
         }
@@ -2718,7 +2726,16 @@ mod tests {
             unreachable!("a submit runs nothing")
         }
 
-        fn hold(&self, _: sluice_seams::RunKind, _: &str) -> Result<Option<sluice_seams::Part>> {
+        fn hold(
+            &self,
+            _: sluice_seams::RunKind,
+            _: &str,
+            _: &sluice_seams::DeclaredCost,
+        ) -> Result<Option<sluice_seams::Part>> {
+            unreachable!("a submit runs nothing")
+        }
+
+        fn host_room(&self) -> Result<sluice_seams::HostRoom> {
             unreachable!("a submit runs nothing")
         }
 

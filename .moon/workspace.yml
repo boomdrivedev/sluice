@@ -15,9 +15,13 @@
 #                 It holds root:fence too, which fails where a file the
 #                 fence does not list runs git's fetch, ls-remote, pull
 #                 or remote update (`a-host-fetches-only-for-an-act-even-under-load@19964faff924`)
-# Each check is tagged with its tier too, which agents and people run by
-# hand and no gate requires:
-#   check-fast    the cargo tests over the fakes, format and lint: seconds
+# Each check is tagged with its tier too. Every branch's gate requires the
+# fast tier beside check-static, and no gate requires the slow tiers,
+# which agents and people run by hand with `sluice exec`
+# (.config/sluice.toml):
+#   check-fast    the cargo tests over the fakes, format and lint, the
+#                 commits' messages, and the tree's other fast checks:
+#                 seconds
 #   check-tools   the profiles against real git, moon and worktrunk on
 #                 scratch repositories, and the conformance suite over them
 #   check-e2e     e2e.sh, a whole repository driven through wt submit
@@ -44,6 +48,7 @@ $schema: 'https://moonrepo.dev/schemas/workspace.json'
 
 projects:
   seams: 'crates/sluice-seams'
+  setup: 'crates/sluice-setup'
   core: 'crates/sluice-core'
   fakes: 'crates/sluice-fakes'
   forge: 'crates/sluice-forge'

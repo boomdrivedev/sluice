@@ -21,18 +21,34 @@ command as you run it.
 herdr --version
 root=$(herdr plugin list --plugin agentplot.sluice --json | jq -r '.result.plugins[0].plugin_root // empty')
 echo "${root:-not installed}"
+exe=$(command -v sluice) && version=$(cat "$(dirname "$(realpath "$exe")")/sluice.version" 2>/dev/null)
+echo "sluice ${version:-of no version}"
 ```
 
+`version` is the version of the sluice the plugin runs beside, read as
+sluice reads its own: the one line of `sluice.version` in the folder of
+its executable, the path resolved through every link. Whatever installed
+that sluice wrote it there.
+
 - herdr missing, or older than 0.9.3: say so, and write nothing.
-- `root` empty: the plugin is not installed. Offer to install it, run
-  the install only on the person's word, and write nothing to herdr's
-  file until it is installed:
+- `root` empty and `version` set: the plugin is not installed. Offer to
+  install it at the tag of that version, so the plugin and the binary
+  are of one tree, run the install only on the person's word, and write
+  nothing to herdr's file until it is installed:
 
   ```sh
-  herdr plugin install agentplot/sluice/plugins/herdr
+  herdr plugin install boomdrivedev/sluice/plugins/herdr --ref "v$version"
   ```
 
   Then read `root` again.
+- `root` empty and `version` empty: no `sluice.version` is beside the
+  sluice on `PATH`, as none is beside one built from source or installed
+  from the flake alone, so there is no tag to install the plugin at. Say
+  so, offer no install at another tag or at `main`, and write nothing. A
+  sluice of a version, as the release archive's install or a flake
+  input's `withVersion` in `SKILL.md` gives, has one. Where Nix installs
+  sluice through a set of the family's tools, the set gives the plugin
+  too.
 
 ## 2. Read the lines from the plugin's setup
 

@@ -19,7 +19,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::{anyhow, Result};
-use sluice_seams::RunKind;
 
 use super::ask::{Here, Holding, HostProcess};
 use super::joined::Joined;
@@ -669,9 +668,7 @@ impl HostProcess for Answering {
     fn hold<'a>(
         &'a self,
         _: &Here<'a, '_>,
-        _: RunKind,
-        _: &str,
-        _: &str,
+        _: &super::protocol::PartAsk,
     ) -> Result<Box<dyn Holding + 'a>> {
         Err(anyhow!("a read holds no room"))
     }

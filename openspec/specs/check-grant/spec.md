@@ -13,25 +13,27 @@ it (138; record 0072; rule core.34).
 ### Requirement: Every result records its executor's grant
 
 Every run SHALL record, with what its executor enforced, the executor's
-grant: for the sandbox, a digest of the profile sluice writes with every
-path named by its role; for the open executor, one constant. Places and
-hosts given the same profile SHALL record the same grant. sluice's
-version SHALL be no part of it (83, 138; rule core.34).
+grant: for the sandbox, `sb2:` and a digest of the profile sluice writes
+with every path named by its role; for the open executor, one constant.
+Places and hosts given the same profile SHALL record the same grant.
+sluice's version SHALL be no part of it (83, 138; rule core.34).
 
 #### Scenario: The grant is the profile the run writes
 
 - **WHEN** a sandboxed run's profile is written for a checkout, its
   scratch, two caches and the container engine's socket
-- **THEN** the text its grant digests gives the written profile's rules
-  once each path is put back for its role
+- **THEN** the text its grant digests names each cache and its socket by
+  its path under `~/`, and gives the written profile's rules once each
+  path is put back for its role
   (`the_grant_renders_the_profile_the_run_writes` in
   `crates/sluice/src/profiles/checks.rs`)
 
 #### Scenario: Two places, two hosts, one profile
 
 - **WHEN** two runs under the same policy are given two checkouts, two
-  scratch directories, two and three cache directories, the runner's
-  store under two homes and two temporary directories
+  scratch directories, the same caches in two homes, listed in two
+  orders, with their sockets and the Nix daemon's socket at one path,
+  the runner's store under two homes and two temporary directories
 - **THEN** both record the same grant, and a run whose runner's store is
   in its checkout records the grant of one given none
   (`one_profile_gives_one_grant_wherever_it_runs`)
@@ -55,8 +57,33 @@ version SHALL be no part of it (83, 138; rule core.34).
 
 - **WHEN** a sandboxed run finishes
 - **THEN** its report carries the grant of the profile it ran under,
-  beginning `sb1:` (`a_sandbox_run_records_the_grant_of_its_profile` in
+  beginning `sb2:` (`a_sandbox_run_records_the_grant_of_its_profile` in
   `crates/sluice/tests/checks.rs`)
+
+### Requirement: A sandboxed run's grant names each cache it is given
+
+The sandbox's grant SHALL name each of the host's caches a run is given,
+its directory and its socket, by its path under `~/` where it lies in
+the home the host's settings expand `~/` in, and by its whole path
+otherwise. A run given one more cache or one more socket SHALL record
+another grant; the same caches in two hosts' homes SHALL give one. A
+result recorded under an `sb1:` grant, which named no cache, SHALL keep
+it, and is weighed only with others under it (138).
+
+#### Scenario: Another cache or another socket
+
+- **WHEN** two runs differ in one more cache, in a cache at another path
+  in the home, or in one more socket, as a run given the Nix cache and
+  the Nix daemon's socket and one given neither do
+- **THEN** their grants differ
+  (`a_run_given_one_more_cache_or_socket_gives_another_grant`)
+
+#### Scenario: The same caches in two homes
+
+- **WHEN** two hosts give a run the same caches in their two homes,
+  listed in two orders, with the Nix daemon's socket at one path
+- **THEN** both runs record the same grant
+  (`one_profile_gives_one_grant_wherever_it_runs`)
 
 ### Requirement: Results under two grants are never weighed together
 

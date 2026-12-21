@@ -16,3 +16,4 @@ OTLP
 TOML
 Starlight
 Astro
+[\w./-]+\.toml

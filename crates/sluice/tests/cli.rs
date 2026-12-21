@@ -4228,8 +4228,72 @@ fn exec_waits_for_room() {
     });
     let (code, out) = exec_with(&f, 0, &pause, &[BRANCH, "--worktree", "unit/a"]);
     assert_eq!(code, LANDED, "{out}");
-    assert!(out.contains("waiting: the host is at its bound\n"), "{out}");
+    assert!(out.contains("waiting: the host is full\n"), "{out}");
     assert_eq!(f.world.started().len(), 1);
+}
+
+/// exec-checks' "An agent waits on another repository's queue": on an
+/// allocation of two even shares (`max = 2`), none reserved and no cost
+/// declared, while two other repositories each have one combination's run
+/// running, `sluice exec` says `waiting: the host is full` and starts once
+/// one of them ends.
+#[test]
+fn exec_waits_on_another_repositorys_queue() {
+    let f = setup();
+    f.world.host_allocation(8, 16 << 30, 2);
+    f.world.other_runs(2);
+    work(
+        &f,
+        "unit/a",
+        "agent-a",
+        &[("plugin/lib/plan.py", Some("p2"))],
+    );
+    let world = f.world.clone();
+    let pause = Then(Cell::new(0), move |n| {
+        if n == 1 {
+            assert!(world.started().is_empty(), "started into a full host");
+            world.other_runs(1);
+        }
+        true
+    });
+    let (code, out) = exec_with(&f, 0, &pause, &[BRANCH, "--worktree", "unit/a"]);
+    assert_eq!(code, LANDED, "{out}");
+    assert!(out.contains("waiting: the host is full\n"), "{out}");
+    assert_eq!(f.world.started().len(), 1, "{out}");
+}
+
+/// exec-checks' "Another repository's submission": while another
+/// repository on the host has one combination's run running, the
+/// overview's `room.queue` counts it, and no branch of this repository
+/// shows it under test.
+#[test]
+fn overview_counts_another_repositorys_combination_in_the_room_alone() {
+    let f = setup();
+    f.world.host_allocation(12, 48 << 30, 3);
+    f.world.other_runs(1);
+    // This repository's own submission, queued and in no run.
+    work(&f, "unit/a", "a", &[("plugin/a", Some("a"))]);
+    let (code, out) = sluice(&f, &["submit", BRANCH, "--worktree", "unit/a", "--no-wait"]);
+    assert_eq!(code, 0, "{out}");
+    let (code, out) = sluice(&f, &["overview", "--json"]);
+    assert_eq!(code, 0, "{out}");
+    let doc = json(&out);
+    assert_eq!(doc["room"]["queue"], 1, "{doc}");
+    assert_eq!(doc["room"]["cores"]["queue"], 4, "{doc}");
+    let branches = doc["branches"].as_array().unwrap();
+    assert_eq!(branches.len(), 1, "{doc}");
+    for b in branches {
+        assert!(
+            b["candidates"].as_array().is_none_or(|c| c.is_empty()),
+            "{b}"
+        );
+        assert!(
+            b["submissions"]
+                .as_array()
+                .is_none_or(|s| s.iter().all(|s| s["state"] != "testing")),
+            "{b}"
+        );
+    }
 }
 
 /// An agent's check waiting while a combination's run waits too says
@@ -4273,7 +4337,7 @@ fn exec_waits_for_a_combinations_run() {
     });
     let (code, out) = exec_with(&f, 0, &pause, &[BRANCH, "--worktree", "unit/a"]);
     assert_eq!(code, LANDED, "{out}");
-    assert!(out.contains("waiting: the host is at its bound\n"), "{out}");
+    assert!(out.contains("waiting: the host is full\n"), "{out}");
     assert!(
         out.contains("waiting: a combination's run starts first\n"),
         "{out}"
@@ -4332,10 +4396,11 @@ fn the_overview_names_the_runs_waiting_and_the_turn() {
     assert_eq!(doc["host_process"]["revision"], sluice::REVISION, "{doc}");
     assert_eq!(doc["host_process"]["build"], sluice::BUILD, "{doc}");
     let said = said.into_inner();
-    assert!(
-        said.contains("host: 1 of 1 runs · 1 queue · waiting: 1 agent\n"),
-        "{said}"
-    );
+    let line = said
+        .lines()
+        .find(|l| l.starts_with("host: "))
+        .unwrap_or_else(|| panic!("a host line: {said}"));
+    assert!(line.ends_with(" · 1 queue · waiting: 1 agent"), "{line}");
 }
 
 /// A start the check seam refuses at the host's bound, another
@@ -4355,7 +4420,7 @@ fn exec_waits_on_a_start_refused_at_the_bound() {
     let (code, out) = exec(&f, &[BRANCH, "--worktree", "unit/a"]);
     assert_eq!(code, LANDED, "{out}");
     assert_eq!(
-        out.matches("waiting: the host is at its bound\n").count(),
+        out.matches("waiting: the host is full\n").count(),
         1,
         "{out}"
     );
@@ -4379,7 +4444,7 @@ fn exec_never_takes_the_reserve() {
     let (code, out) = exec_with(&f, 1, &pause, &[BRANCH, "--worktree", "unit/a"]);
     assert_eq!(code, sluice::STOPPED);
     assert!(
-        out.ends_with("waiting: the host is at its bound\nstopped: nothing ran\n"),
+        out.ends_with("waiting: the host is full\nstopped: nothing ran\n"),
         "{out}"
     );
     assert!(f.world.started().is_empty());
@@ -4415,13 +4480,17 @@ fn the_counts_say_when_agents_checks_hold_the_queue_back() {
         sluice(&f, &["submit", BRANCH, "--worktree", w, "--no-wait"]);
     }
     sluice(&f, &["run", "--rounds", "2"]);
-    let clause = "testing 1 at once (up to 4) · 1 slot to an agent's checks";
+    let clause = "testing 1 at once (up to 4) · held back by 1 agent's checks";
 
     let (_, text) = sluice(&f, &["overview"]);
     assert!(text.lines().next().unwrap().ends_with(clause), "{text}");
-    assert!(
-        text.contains("\nhost: 2 of 2 runs · 1 queue · 1 agent · waiting: 1 combination\n"),
-        "{text}"
+    let line = text
+        .lines()
+        .find(|l| l.starts_with("host: "))
+        .unwrap_or_else(|| panic!("a host line: {text}"));
+    assert_eq!(
+        line,
+        "host: 8 of 8 cores held, memory not declared · 1 queue · 1 agent · waiting: 1 combination"
     );
     let (_, text) = sluice(&f, &["status", BRANCH]);
     assert!(text.lines().next().unwrap().ends_with(clause), "{text}");
@@ -4436,6 +4505,80 @@ fn the_counts_say_when_agents_checks_hold_the_queue_back() {
         let (_, text) = sluice(&f, args);
         assert!(!text.contains("checks"), "{text}");
     }
+}
+
+/// exec-checks' "The overview names each branch that checks hold back":
+/// with the host full, an agent's check holding a run and a submission of
+/// `main` queued with room in its window, `main`'s entry of `branches[]`
+/// gives `held_by_checks: 1` ("A branch held back"); with room for a run
+/// of the even share beside the agent's check, no entry gives it ("A
+/// branch with room").
+#[test]
+fn the_overview_names_each_branch_checks_hold_back() {
+    let held_by_checks = |doc: &serde_json::Value| -> Vec<(String, serde_json::Value)> {
+        doc["branches"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|b| b.get("held_by_checks").is_some())
+            .map(|b| {
+                (
+                    b["branch"].as_str().unwrap().to_string(),
+                    b["held_by_checks"].clone(),
+                )
+            })
+            .collect()
+    };
+
+    // A branch held back.
+    let f = setup();
+    f.world.host_limit(2);
+    f.world.session_run("/w/agent", true);
+    work(
+        &f,
+        "unit/touches",
+        "crw-1-unit-1",
+        &[("plugin/lib/plan.py", Some("touched"))],
+    );
+    work(
+        &f,
+        "unit/cards",
+        "crw-1-unit-2",
+        &[("tests/t_cards.py", Some("cards 2"))],
+    );
+    f.world.hold_runs(true);
+    for w in ["unit/touches", "unit/cards"] {
+        sluice(&f, &["submit", BRANCH, "--worktree", w, "--no-wait"]);
+    }
+    sluice(&f, &["run", "--rounds", "2"]);
+    let (code, out) = sluice(&f, &["overview", "--json"]);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(
+        held_by_checks(&json(&out)),
+        vec![(BRANCH.to_string(), serde_json::json!(1))],
+        "{out}"
+    );
+
+    // A branch with room: the agent's check holds one run of three, and
+    // the submission queued has room in its window.
+    let f = setup();
+    f.world.host_limit(3);
+    f.world.session_run("/w/agent", true);
+    work(
+        &f,
+        "unit/touches",
+        "crw-1-unit-1",
+        &[("plugin/lib/plan.py", Some("touched"))],
+    );
+    sluice(
+        &f,
+        &["submit", BRANCH, "--worktree", "unit/touches", "--no-wait"],
+    );
+    let (code, out) = sluice(&f, &["overview", "--json"]);
+    assert_eq!(code, 0, "{out}");
+    let doc = json(&out);
+    assert_eq!(doc["room"]["sessions"], 1, "{out}");
+    assert!(held_by_checks(&doc).is_empty(), "{out}");
 }
 
 /// The overview's document, as a fake host with `reserved` reads it.
@@ -4499,8 +4642,14 @@ fn overview_shows_an_agents_check_and_the_hosts_room() {
     assert!(w["run"].get("command").is_none());
     assert_eq!(w["run"]["tasks"][0]["target"], "plugin:test");
     assert_eq!(w["run"]["tasks"][0]["state"], "running");
+    // Its counts of runs; its cores and memory are
+    // `overview_room_gives_the_hosts_cores_and_memory`'s.
+    let mut room = during["room"].clone();
+    for key in ["cores", "memory"] {
+        room.as_object_mut().unwrap().remove(key);
+    }
     assert_eq!(
-        during["room"],
+        room,
         serde_json::json!({
             "bound": 3, "queue": 0, "sessions": 1, "reserve": 1,
             "waiting": {"queue": 0, "sessions": 0}, "turn": "queue",
@@ -4818,6 +4967,238 @@ fn exec_json_is_one_document() {
     assert_eq!(doc["tasks"][0]["recorded"], false);
 }
 
+/// The fakes with a pool `github` and `bolt/*` requiring `require`, its
+/// `[place]` keeping `cli:dist-*` to the pool; `cli:lint`, tagged
+/// `check-static`, and `cli:dist-x86_64-linux` each read `cli/`.
+fn placed(require: &str) -> Fakes {
+    let f = Fakes::new();
+    let policy = format!(
+        "[signers.forge]\ngithub = {{ workflow = \".github/workflows/sluice.yml\", \
+         ref = \"refs/heads/main\" }}\n\n[systems]\nlinux-x64 = {{ os = \"linux\", arch = \"x86_64\" }}\n\n\
+         [pools.github]\ngithub = {{ workflow = \".github/workflows/sluice.yml\" }}\n\
+         signer = \"forge\"\nrunners = {{ linux-x64 = \"ubuntu-24.04\" }}\n\n\
+         [branches.\"bolt/*\"]\nrequire = {require}\n\n[place]\n\"cli:dist-*\" = [\"github\"]\n"
+    );
+    f.world.init(
+        BRANCH,
+        &[
+            (".config/sluice.toml", policy.as_str()),
+            ("cli/main.rs", "1"),
+        ],
+    );
+    f.world.tagged_task("cli:lint", "cli/", "check-static");
+    f.world.untagged_task("cli:dist-x86_64-linux", "cli/");
+    f
+}
+
+/// exec-checks' "A release build kept off the host", "The document for
+/// scripts" and "Every check left out"
+/// (`a-policy-lists-where-a-check-may-run@45e88444965b`): `sluice exec`
+/// leaves out the required checks the policy keeps to pools, saying so
+/// before its checks run, runs the rest, and gives each left out in
+/// `--json`; with every check left out, it runs none and exits 0.
+#[test]
+fn exec_leaves_out_the_checks_kept_to_pools() {
+    // A release build kept off the host.
+    let f = placed("[\"#check-static\", \"cli:dist-x86_64-linux\"]");
+    work(&f, "unit/a", "agent-a", &[("cli/main.rs", Some("2"))]);
+    let (code, out) = exec(&f, &[BRANCH, "--worktree", "unit/a"]);
+    assert_eq!(code, LANDED, "{out}");
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!(
+        lines[0], "left out: cli:dist-x86_64-linux runs only in github",
+        "{out}"
+    );
+    assert!(lines[1].starts_with("running the checks"), "{out}");
+    let req = f.world.requests().pop().unwrap();
+    assert_eq!(req.required, ["#check-static"]);
+    let ran: Vec<String> = f.world.observed().into_iter().map(|(t, _, _)| t).collect();
+    assert_eq!(ran, ["cli:lint"], "no task of the archive ran");
+
+    // The document for scripts.
+    let f = placed("[\"#check-static\", \"cli:dist-x86_64-linux\"]");
+    work(&f, "unit/a", "agent-a", &[("cli/main.rs", Some("2"))]);
+    let (code, out) = exec(&f, &[BRANCH, "--worktree", "unit/a", "--json"]);
+    assert_eq!(code, LANDED, "{out}");
+    let doc: serde_json::Value =
+        serde_json::from_str(&out).unwrap_or_else(|e| panic!("{e}: {out}"));
+    assert_eq!(
+        doc["left_out"],
+        serde_json::json!([{"check": "cli:dist-x86_64-linux", "places": ["github"]}])
+    );
+
+    // Every check left out.
+    let f = placed("[\"cli:dist-x86_64-linux\"]");
+    work(&f, "unit/a", "agent-a", &[("cli/main.rs", Some("2"))]);
+    let (code, out) = exec(&f, &[BRANCH, "--worktree", "unit/a"]);
+    assert_eq!(code, LANDED, "{out}");
+    assert!(
+        out.starts_with("left out: cli:dist-x86_64-linux runs only in github\n"),
+        "{out}"
+    );
+    assert!(f.world.requests().is_empty(), "no check ran");
+    assert!(f.world.observed().is_empty());
+    let (code, out) = exec(&f, &[BRANCH, "--worktree", "unit/a", "--json"]);
+    assert_eq!(code, LANDED, "{out}");
+    let doc: serde_json::Value =
+        serde_json::from_str(&out).unwrap_or_else(|e| panic!("{e}: {out}"));
+    assert_eq!(doc["exit"], 0);
+    assert_eq!(doc["left_out"][0]["check"], "cli:dist-x86_64-linux");
+}
+
+/// The fakes on a macOS host, `bolt/*` requiring `#check-static` on
+/// `macos-arm64`, its `systems`, and `cli:dist-x86_64-linux` as `keep`
+/// says, a table the policy ends in, with a pool `forge` that has a runner
+/// for each system. `cli:lint`, tagged `check-static`, and
+/// `cli:dist-x86_64-linux` each read `cli/`, and the archive fails
+/// wherever it runs here, as weir's `dist.sh` refuses a host of another
+/// system.
+fn kept(keep: &str) -> Fakes {
+    let f = Fakes::new();
+    let policy = format!(
+        "[signers.forge]\ngithub = {{ workflow = \".github/workflows/sluice.yml\", \
+         ref = \"refs/heads/main\" }}\n\n[systems]\n\
+         macos-arm64 = {{ os = \"macos\", arch = \"aarch64\" }}\n\
+         linux-x64 = {{ os = \"linux\", arch = \"x86_64\" }}\n\n\
+         [pools.forge]\ngithub = {{ workflow = \".github/workflows/sluice.yml\" }}\n\
+         signer = \"forge\"\n\
+         runners = {{ macos-arm64 = \"macos-15\", linux-x64 = \"ubuntu-24.04\" }}\n\n\
+         [branches.\"bolt/*\"]\nrequire = [\"#check-static\", \"cli:dist-x86_64-linux\"]\n\
+         systems = [\"macos-arm64\"]\n\n{keep}"
+    );
+    f.world.init(
+        BRANCH,
+        &[
+            (".config/sluice.toml", policy.as_str()),
+            ("cli/main.rs", "1"),
+        ],
+    );
+    f.world.platform("macos", "aarch64");
+    f.world.tagged_task("cli:lint", "cli/", "check-static");
+    f.world.untagged_task("cli:dist-x86_64-linux", "cli/");
+    f.world.fails_when("cli:dist-x86_64-linux", |_| true);
+    f
+}
+
+/// What `sluice exec` of a worktree whose change affects both checks says
+/// and does on [`kept`]'s host under `keep`: `cli:dist-x86_64-linux` is
+/// left out, named by `named`, and given in `--json` as `doc`; neither run
+/// nor recorded, and the run exits by `cli:lint` alone, passed or failed.
+fn left_out_by(keep: &str, named: &str, doc: serde_json::Value) {
+    let f = kept(keep);
+    work(&f, "unit/a", "agent-a", &[("cli/main.rs", Some("2"))]);
+    let (code, out) = exec(&f, &[BRANCH, "--worktree", "unit/a"]);
+    assert_eq!(code, LANDED, "{out}");
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!(lines[0], named, "{out}");
+    assert!(lines[1].starts_with("running the checks"), "{out}");
+    assert_eq!(
+        f.world.requests().pop().unwrap().required,
+        ["#check-static"]
+    );
+    let ran: Vec<String> = f.world.observed().into_iter().map(|(t, _, _)| t).collect();
+    assert_eq!(ran, ["cli:lint"], "no task of the archive ran");
+    let recorded: Vec<String> = result_lines(&f).into_iter().map(|l| l.task).collect();
+    assert_eq!(recorded, ["cli:lint"], "nothing recorded for the archive");
+
+    let f = kept(keep);
+    work(&f, "unit/a", "agent-a", &[("cli/main.rs", Some("2"))]);
+    let (code, out) = exec(&f, &[BRANCH, "--worktree", "unit/a", "--json"]);
+    assert_eq!(code, LANDED, "{out}");
+    let json: serde_json::Value =
+        serde_json::from_str(&out).unwrap_or_else(|e| panic!("{e}: {out}"));
+    assert_eq!(json["left_out"], serde_json::json!([doc]));
+
+    // The held check's fail is the run's.
+    let f = kept(keep);
+    f.world.fails_when("cli:lint", |_| true);
+    work(&f, "unit/a", "agent-a", &[("cli/main.rs", Some("2"))]);
+    let (code, out) = exec(&f, &[BRANCH, "--worktree", "unit/a"]);
+    assert_eq!(code, FAILED, "{out}");
+    assert!(out.starts_with(&format!("{named}\n")), "{out}");
+    let ran: Vec<String> = f.world.observed().into_iter().map(|(t, _, _)| t).collect();
+    assert_eq!(ran, ["cli:lint"], "{out}");
+}
+
+/// `a-branchs-gate-is-its-policys@644db2454dbc`, exec-checks' "A check
+/// kept to another system": a worktree's run on a macOS host leaves out
+/// `cli:dist-x86_64-linux`, which the gate requires on `linux-x64` alone
+/// by `systems_for` and no `[place]` names, as weir's and flume's main
+/// keep their Linux archives and site: it says so with the system it runs
+/// on, runs and records nothing of it, and exits by the checks it held.
+#[test]
+fn exec_leaves_out_a_check_its_gate_requires_only_on_another_system() {
+    left_out_by(
+        "[branches.\"bolt/*\".systems_for]\n\"cli:dist-x86_64-linux\" = [\"linux-x64\"]\n",
+        "left out: cli:dist-x86_64-linux runs only on linux-x64",
+        serde_json::json!({"check": "cli:dist-x86_64-linux", "systems": ["linux-x64"]}),
+    );
+
+    // Every check left out: none runs, and the run exits 0.
+    let f = kept(
+        "[branches.\"bolt/*\".systems_for]\n\"cli:dist-x86_64-linux\" = [\"linux-x64\"]\n\
+         \"#check-static\" = [\"linux-x64\"]\n",
+    );
+    work(&f, "unit/a", "agent-a", &[("cli/main.rs", Some("2"))]);
+    let (code, out) = exec(&f, &[BRANCH, "--worktree", "unit/a"]);
+    assert_eq!(code, LANDED, "{out}");
+    assert_eq!(
+        out.lines().collect::<Vec<_>>(),
+        [
+            "left out: #check-static runs only on linux-x64",
+            "left out: cli:dist-x86_64-linux runs only on linux-x64",
+            "ran nothing: every required check runs only on another system",
+        ],
+        "{out}"
+    );
+    assert!(f.world.requests().is_empty(), "no check ran");
+    assert_eq!(f.world.results_log(), "");
+}
+
+/// exec-checks' "A release build kept off the host" on the same host: a
+/// check `[place]` sends to the pool, as flume's `site:release =
+/// ["forge"]`, reads as one its gate requires on another system, named
+/// with its pool.
+#[test]
+fn exec_leaves_out_a_check_kept_to_a_pool_as_one_kept_to_another_system() {
+    left_out_by(
+        "[place]\n\"cli:dist-x86_64-linux\" = [\"forge\"]\n",
+        "left out: cli:dist-x86_64-linux runs only in forge",
+        serde_json::json!({"check": "cli:dist-x86_64-linux", "places": ["forge"]}),
+    );
+}
+
+/// exec-checks' "A check on the host's system": a check the gate requires
+/// on systems that hold the host's own is held and run as before, its fail
+/// the run's.
+#[test]
+fn exec_runs_a_check_its_gate_requires_on_the_hosts_system() {
+    for keep in [
+        "[branches.\"bolt/*\".systems_for]\n\
+         \"cli:dist-x86_64-linux\" = [\"linux-x64\", \"macos-arm64\"]\n",
+        "[branches.\"bolt/*\".systems_for]\n\"cli:dist-x86_64-linux\" = [\"macos-arm64\"]\n",
+    ] {
+        let f = kept(keep);
+        work(&f, "unit/a", "agent-a", &[("cli/main.rs", Some("2"))]);
+        let (code, out) = exec(&f, &[BRANCH, "--worktree", "unit/a", "--json"]);
+        let json: serde_json::Value =
+            serde_json::from_str(&out).unwrap_or_else(|e| panic!("{e}: {out}"));
+        assert_eq!(
+            code, FAILED,
+            "{keep}: the archive's fail is the run's: {out}"
+        );
+        assert_eq!(json["left_out"], serde_json::json!([]), "{keep}");
+        assert_eq!(
+            f.world.requests().pop().unwrap().required,
+            ["#check-static", "cli:dist-x86_64-linux"],
+            "{keep}"
+        );
+        let mut ran: Vec<String> = f.world.observed().into_iter().map(|(t, _, _)| t).collect();
+        ran.sort();
+        assert_eq!(ran, ["cli:dist-x86_64-linux", "cli:lint"], "{keep}");
+    }
+}
+
 /// A worktree's own changes are read from where its head left the branch,
 /// so what the branch landed since is none of its own, and the run opens
 /// saying where the branch is now; a worktree that holds nothing of its
@@ -4857,6 +5238,605 @@ fn exec_reads_only_the_worktrees_own_changes() {
     let (code, out) = exec(&f, &[BRANCH, "--worktree", "unit/b"]);
     assert_eq!(code, LANDED, "{out}");
     assert_eq!(f.world.observed().len(), ran, "no check ran: {out}");
+}
+
+/// check-costs' "A build's figures" and "A replay": `sluice status <n>
+/// --json` gives a check that ran the CPU time and peak memory its
+/// processes measured, in bytes, beside its time, and a check answered from
+/// an earlier pass neither.
+#[test]
+fn status_gives_each_checks_cpu_time_and_peak_memory() {
+    let f = setup();
+    f.world.takes("plugin:test", 60_000, 1);
+    f.world.measures(
+        "plugin:test",
+        sluice_seams::CheckFigures {
+            cpu_ms: Some(240_000),
+            peak_memory: Some(3 << 30),
+            ..Default::default()
+        },
+    );
+    work(
+        &f,
+        "unit/a",
+        "agent-a",
+        &[("plugin/lib/plan.py", Some("a"))],
+    );
+    let (code, out) = sluice(&f, &["submit", BRANCH, "--worktree", "unit/a"]);
+    assert_eq!(code, LANDED, "{out}");
+    let row = |id: &str, task: &str| {
+        let (_, out) = sluice(&f, &["status", id, "--json"]);
+        let doc = json(&out);
+        doc["checks"]
+            .as_array()
+            .and_then(|rows| rows.iter().find(|r| r["task"] == task))
+            .unwrap_or_else(|| panic!("{task}'s row: {doc}"))
+            .clone()
+    };
+    let built = row("1", "plugin:test");
+    assert_eq!(built["cpu_ms"], 240_000, "{built}");
+    assert_eq!(built["peak_memory"], 3_u64 << 30, "{built}");
+    assert_eq!(built["took_ms"], 60_000, "{built}");
+    assert!(built.get("unmeasured").is_none(), "{built}");
+
+    // #3 takes plugin:test's files back to what #1 passed: its pass is
+    // replayed.
+    for (worktree, agent, plan) in [("unit/b", "agent-b", "b"), ("unit/c", "agent-c", "a")] {
+        work(&f, worktree, agent, &[("plugin/lib/plan.py", Some(plan))]);
+        let (code, out) = sluice(&f, &["submit", BRANCH, "--worktree", worktree]);
+        assert_eq!(code, LANDED, "{out}");
+    }
+    let replayed = row("3", "plugin:test");
+    assert_eq!(replayed["replayed"], true, "{replayed}");
+    assert!(replayed.get("cpu_ms").is_none(), "{replayed}");
+    assert!(replayed.get("peak_memory").is_none(), "{replayed}");
+}
+
+/// check-costs' "A macOS host": where a run's host hid its processes'
+/// environments, `sluice status <n> --json` gives each check's row no
+/// `cpu_ms` or `peak_memory`, the reason it has none, and the run's own
+/// figures as `run_cpu_ms` and `run_peak_memory`.
+#[test]
+fn status_gives_the_reason_a_check_has_no_figures() {
+    let f = setup();
+    let hidden = "this host hides other processes' environments";
+    for task in ["plugin:test", "tests:t-batch-cards"] {
+        f.world.measures(
+            task,
+            sluice_seams::CheckFigures {
+                unmeasured: Some(hidden.into()),
+                run_cpu_ms: Some(300_000),
+                run_peak_memory: Some(5 << 30),
+                ..Default::default()
+            },
+        );
+    }
+    work(
+        &f,
+        "unit/a",
+        "agent-a",
+        &[("plugin/lib/plan.py", Some("a"))],
+    );
+    let (code, out) = sluice(&f, &["submit", BRANCH, "--worktree", "unit/a"]);
+    assert_eq!(code, LANDED, "{out}");
+    let (_, out) = sluice(&f, &["status", "1", "--json"]);
+    let doc = json(&out);
+    let rows = doc["checks"].as_array().unwrap();
+    assert_eq!(rows.len(), 2, "{doc}");
+    for row in rows {
+        assert!(row.get("cpu_ms").is_none(), "{row}");
+        assert!(row.get("peak_memory").is_none(), "{row}");
+        assert_eq!(row["unmeasured"], hidden, "{row}");
+        assert_eq!(row["run_cpu_ms"], 300_000, "{row}");
+        assert_eq!(row["run_peak_memory"], 5u64 << 30, "{row}");
+    }
+}
+
+/// A world whose branch requires `plugin:test` and `tests:t-batch-cards`
+/// by name, `[costs]` giving `plugin:*` eight cores and 12 GiB, on a host
+/// whose allocation is twelve cores with `max = 3`: an even share of four.
+fn costed() -> Fakes {
+    let f = Fakes::new();
+    f.world.init(
+        BRANCH,
+        &[
+            (
+                ".config/sluice.toml",
+                &POLICY
+                    .replace(
+                        "require = [\"#gate\"]",
+                        "require = [\"plugin:test\", \"tests:t-batch-cards\"]",
+                    )
+                    .replace(
+                        "trust = [\"open\", \"sandbox\", \"container\"]\n",
+                        "trust = [\"open\", \"sandbox\", \"container\"]\n\n\
+                     [costs]\n\"plugin:*\" = { cores = 8, memory = \"12G\" }\n",
+                    ),
+            ),
+            ("plugin/lib/plan.py", "plan"),
+            ("tests/t_cards.py", "cards"),
+        ],
+    );
+    f.world.task("tests:t-batch-cards", "tests/");
+    f.world.task("plugin:test", "plugin/");
+    f.world.host_allocation(12, 48 << 30, 3);
+    f
+}
+
+/// `n` submissions, each landing a change to `plugin:test`'s files.
+fn land_plugin_changes(f: &Fakes, n: usize) {
+    for i in 0..n {
+        let worktree = format!("unit/{i}");
+        work(
+            f,
+            &worktree,
+            &format!("agent-{i}"),
+            &[("plugin/lib/plan.py", Some(&format!("p{i}")))],
+        );
+        let (code, out) = sluice(f, &["submit", BRANCH, "--worktree", &worktree]);
+        assert_eq!(code, LANDED, "{out}");
+    }
+}
+
+/// The row of `check` in `sluice costs`' document `doc`.
+fn cost_row<'a>(doc: &'a serde_json::Value, check: &str) -> &'a serde_json::Value {
+    doc["checks"]
+        .as_array()
+        .and_then(|checks| checks.iter().find(|c| c["check"] == check))
+        .unwrap_or_else(|| panic!("{check} in {doc}"))
+}
+
+/// check-costs' "A release build measured": `sluice costs` shows a check
+/// declared at eight cores and 12 GiB by `plugin:*`, beside the 7.5 cores
+/// and 10 GiB its last four results on this host measured.
+#[test]
+fn costs_shows_each_declared_cost_beside_what_it_measured() {
+    let f = costed();
+    f.world.takes("plugin:test", 60_000, 1);
+    f.world.measures(
+        "plugin:test",
+        sluice_seams::CheckFigures {
+            cpu_ms: Some(450_000),
+            peak_memory: Some(10 << 30),
+            ..Default::default()
+        },
+    );
+    land_plugin_changes(&f, 4);
+    let (code, out) = sluice(&f, &["costs", BRANCH]);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.contains("plugin:test: costs 8 cores and 12 GiB by plugin:*\n"),
+        "{out}"
+    );
+    assert!(
+        out.contains("  plugin:test: measured 7.5 cores, 10 GiB at most, 1m, over 4 results\n"),
+        "{out}"
+    );
+    let (code, out) = sluice(&f, &["costs", BRANCH, "--json"]);
+    assert_eq!(code, 0, "{out}");
+    let doc = json(&out);
+    let row = cost_row(&doc, "plugin:test");
+    assert_eq!(
+        row["cost"],
+        serde_json::json!({"cores": 8, "memory": 12_u64 << 30}),
+        "{row}"
+    );
+    assert_eq!(row["keys"], serde_json::json!(["plugin:*"]), "{row}");
+    assert_eq!(
+        row["tasks"],
+        serde_json::json!([{
+            "task": "plugin:test",
+            "measured": {
+                "cores": 7.5,
+                "peak_memory": 10_u64 << 30,
+                "took_ms": 60_000,
+                "results": 4,
+            },
+        }]),
+        "{row}"
+    );
+}
+
+/// check-costs' "sluice costs shows each declared cost beside what it
+/// measured" gives the cost a check takes on this host: on an allocation of
+/// six cores and 8 GiB with `max = 3`, a check `plugin:*` declares at eight
+/// cores and 12 GiB takes the whole allocation, as a submission's run of it
+/// is counted, and says what its key declares; on twelve cores and 48 GiB
+/// it takes what it declares and gives no `declared`.
+#[test]
+fn costs_shows_a_cost_cut_to_this_hosts_allocation() {
+    let f = costed();
+    let (code, out) = sluice(&f, &["costs", BRANCH, "--json"]);
+    assert_eq!(code, 0, "{out}");
+    let doc = json(&out);
+    let row = cost_row(&doc, "plugin:test");
+    assert!(row.get("declared").is_none(), "{row}");
+    f.world.host_allocation(6, 8 << 30, 3);
+    let (code, out) = sluice(&f, &["costs", BRANCH]);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.contains(
+            "plugin:test: costs 6 cores and 8 GiB by plugin:*, which declares \
+             8 cores and 12 GiB, more than this host's allocation\n"
+        ),
+        "{out}"
+    );
+    assert!(
+        out.contains("tests:t-batch-cards: takes the even share, 2 cores\n"),
+        "{out}"
+    );
+    let (code, out) = sluice(&f, &["costs", BRANCH, "--json"]);
+    assert_eq!(code, 0, "{out}");
+    let doc = json(&out);
+    let row = cost_row(&doc, "plugin:test");
+    assert_eq!(
+        (&row["cost"], &row["declared"]),
+        (
+            &serde_json::json!({"cores": 6, "memory": 8_u64 << 30}),
+            &serde_json::json!({"cores": 8, "memory": 12_u64 << 30})
+        ),
+        "{row}"
+    );
+    assert_eq!(row["keys"], serde_json::json!(["plugin:*"]), "{row}");
+    assert_eq!(doc["share"], 2, "{doc}");
+}
+
+/// check-costs' "A check with no cost" and "Never measured": a check no
+/// key of `[costs]` names takes no declared cost and this host's even share
+/// of four cores, and a check with no result on this host shows its cost
+/// and says it has none measured here.
+#[test]
+fn costs_shows_the_even_share_and_a_check_never_measured() {
+    let f = costed();
+    let (code, out) = sluice(&f, &["costs", BRANCH]);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.contains("plugin:test: costs 8 cores and 12 GiB by plugin:*\n  plugin:test: no result measured here\n"),
+        "{out}"
+    );
+    assert!(
+        out.contains("tests:t-batch-cards: takes the even share, 4 cores\n"),
+        "{out}"
+    );
+    let (code, out) = sluice(&f, &["costs", BRANCH, "--json"]);
+    assert_eq!(code, 0, "{out}");
+    let doc = json(&out);
+    let cards = cost_row(&doc, "tests:t-batch-cards");
+    assert!(cards.get("cost").is_none(), "{cards}");
+    assert_eq!(cards["share"], 4, "{cards}");
+    let plugin = cost_row(&doc, "plugin:test");
+    assert!(plugin.get("share").is_none(), "{plugin}");
+    assert_eq!(
+        plugin["tasks"],
+        serde_json::json!([{"task": "plugin:test"}]),
+        "{plugin}"
+    );
+}
+
+/// check-costs' "A host that hides its processes' environments": where
+/// every result this host holds of a task carries no figures, for the
+/// reason that this host hides other processes' environments, `sluice
+/// costs` shows the check's cost and gives that reason in place of what it
+/// measured.
+#[test]
+fn costs_gives_the_reason_a_host_measured_no_check() {
+    let f = costed();
+    let hidden = "this host hides other processes' environments";
+    f.world.measures(
+        "plugin:test",
+        sluice_seams::CheckFigures {
+            unmeasured: Some(hidden.into()),
+            ..Default::default()
+        },
+    );
+    land_plugin_changes(&f, 2);
+    let (code, out) = sluice(&f, &["costs", BRANCH]);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.contains(&format!(
+            "plugin:test: costs 8 cores and 12 GiB by plugin:*\n  plugin:test: no figures: {hidden}\n"
+        )),
+        "{out}"
+    );
+    let (code, out) = sluice(&f, &["costs", BRANCH, "--json"]);
+    assert_eq!(code, 0, "{out}");
+    let doc = json(&out);
+    assert_eq!(
+        cost_row(&doc, "plugin:test")["tasks"],
+        serde_json::json!([{"task": "plugin:test", "unmeasured": hidden}]),
+        "{doc}"
+    );
+}
+
+/// exec-checks' "The overview's room gives the host's cores and memory": on
+/// an allocation of twelve cores and 48 GiB with `max = 3` and none
+/// reserved, a combination's run costing eight cores and 12 GiB under test
+/// and an agent's checks costing one core running, the overview's `room`
+/// gives the cores and memory each holds beside its counts of runs, and the
+/// host line of `sluice status` begins with the 9 of 12 cores and 12G of
+/// 48G held.
+#[test]
+fn overview_room_gives_the_hosts_cores_and_memory() {
+    let f = Fakes::new();
+    f.world.init(
+        BRANCH,
+        &[
+            (
+                ".config/sluice.toml",
+                &format!("{POLICY}\n[costs]\n\"#gate\" = {{ cores = 8, memory = \"12G\" }}\n"),
+            ),
+            ("plugin/lib/plan.py", "plan"),
+            ("tests/t_cards.py", "cards"),
+        ],
+    );
+    f.world.task("tests:t-batch-cards", "tests/");
+    f.world.task("plugin:test", "plugin/");
+    f.world.host_allocation(12, 48 << 30, 3);
+    f.world.hold_runs(true);
+    work(
+        &f,
+        "unit/a",
+        "agent-a",
+        &[("plugin/lib/plan.py", Some("a"))],
+    );
+    sluice(&f, &["submit", BRANCH, "--worktree", "unit/a", "--no-wait"]);
+    sluice(&f, &["step", BRANCH]);
+    f.world.session_run_costing(
+        "unit/agent",
+        sluice_seams::Cost {
+            cores: 1,
+            memory: 0,
+        },
+    );
+    let (code, out) = sluice(&f, &["overview", "--json"]);
+    assert_eq!(code, 0, "{out}");
+    let room = &json(&out)["room"];
+    assert_eq!(
+        (&room["bound"], &room["queue"]),
+        (&3.into(), &1.into()),
+        "{room}"
+    );
+    assert_eq!(
+        room["cores"],
+        serde_json::json!({"allocation": 12, "queue": 8, "sessions": 1, "reserve": 0, "share": 4}),
+        "{room}"
+    );
+    assert_eq!(
+        room["memory"],
+        serde_json::json!({"allocation": 48_u64 << 30, "queue": 12_u64 << 30, "sessions": 0}),
+        "{room}"
+    );
+    let (code, out) = sluice(&f, &["status"]);
+    assert_eq!(code, 0, "{out}");
+    let line = out
+        .lines()
+        .find(|l| l.starts_with("host: "))
+        .unwrap_or_else(|| panic!("a host line: {out}"));
+    assert!(
+        line.starts_with("host: 9 of 12 cores and 12G of 48G held"),
+        "{line}"
+    );
+}
+
+/// exec-checks' "The host line leads with the room": twelve agents' checks
+/// of one core each under a `max` of 3 give `host: 12 of 12 cores held,
+/// memory not declared · 12 agents`, and no count of runs against `max`
+/// ("More runs than max"); a combination's run holding eight cores and 12 GiB of twelve
+/// and 48 GiB, an agent's checks one core and a second combination waiting
+/// give `host: 9 of 12 cores and 12G of 48G held · 1 queue · 1 agent ·
+/// waiting: 1 combination` ("A combination, an agent and a wait").
+#[test]
+fn the_host_line_leads_with_the_room() {
+    let host_line = |f: &Fakes| -> String {
+        let (code, out) = sluice(f, &["status"]);
+        assert_eq!(code, 0, "{out}");
+        out.lines()
+            .find(|l| l.starts_with("host: "))
+            .unwrap_or_else(|| panic!("a host line: {out}"))
+            .to_string()
+    };
+    let one_core = sluice_seams::Cost {
+        cores: 1,
+        memory: 0,
+    };
+
+    // More runs than max, first: the host process's room is the test
+    // thread's, and the wait below stays in it.
+    let f = setup();
+    f.world.host_allocation(12, 48 << 30, 3);
+    for n in 0..12 {
+        f.world
+            .session_run_costing(&format!("unit/agent-{n}"), one_core);
+    }
+    let line = host_line(&f);
+    assert_eq!(
+        line,
+        "host: 12 of 12 cores held, memory not declared · 12 agents"
+    );
+    assert!(!line.contains("of 3 runs"), "{line}");
+
+    // A combination, an agent and a wait.
+    let f = Fakes::new();
+    f.world.init(
+        BRANCH,
+        &[
+            (
+                ".config/sluice.toml",
+                &format!("{POLICY}\n[costs]\n\"#gate\" = {{ cores = 8, memory = \"12G\" }}\n"),
+            ),
+            ("plugin/lib/plan.py", "plan"),
+            ("tests/t_cards.py", "cards"),
+        ],
+    );
+    f.world.task("tests:t-batch-cards", "tests/");
+    f.world.task("plugin:test", "plugin/");
+    f.world.host_allocation(12, 48 << 30, 3);
+    f.world.hold_runs(true);
+    f.world.session_run_costing("unit/agent", one_core);
+    work(
+        &f,
+        "unit/a",
+        "agent-a",
+        &[("plugin/lib/plan.py", Some("a"))],
+    );
+    work(&f, "unit/b", "agent-b", &[("tests/t_cards.py", Some("b"))]);
+    for w in ["unit/a", "unit/b"] {
+        sluice(&f, &["submit", BRANCH, "--worktree", w, "--no-wait"]);
+    }
+    sluice(&f, &["step", BRANCH]);
+    assert_eq!(f.world.live_runs(), 1, "the second combination waits");
+    assert_eq!(
+        host_line(&f),
+        "host: 9 of 12 cores and 12G of 48G held · 1 queue · 1 agent · waiting: 1 combination"
+    );
+}
+
+/// exec-checks' "Checks that declare no memory": an agent's checks costing
+/// one core and declaring no memory, on an allocation of twelve cores and
+/// 48 GiB, give `host: 1 of 12 cores held, memory not declared · 1 agent`,
+/// and never the memory of the allocation as free.
+#[test]
+fn a_room_that_holds_no_memory_says_it_is_not_declared() {
+    let f = setup();
+    f.world.host_allocation(12, 48 << 30, 3);
+    f.world.session_run_costing(
+        "unit/agent",
+        sluice_seams::Cost {
+            cores: 1,
+            memory: 0,
+        },
+    );
+    let (code, out) = sluice(&f, &["status"]);
+    assert_eq!(code, 0, "{out}");
+    let line = out
+        .lines()
+        .find(|l| l.starts_with("host: "))
+        .unwrap_or_else(|| panic!("a host line: {out}"));
+    assert_eq!(
+        line,
+        "host: 1 of 12 cores held, memory not declared · 1 agent"
+    );
+    assert!(!line.contains("of 48G"), "{line}");
+}
+
+/// exec-checks' "Room": on an allocation of twelve cores and 48 GiB with
+/// `max = 3` and none reserved, no cost declared, two combinations of the
+/// branch under test and one agent's checks running, the overview's `room`
+/// is `{bound: 3, queue: 2, sessions: 1, reserve: 0}`, beside the four
+/// cores of the even share each run holds and no memory.
+#[test]
+fn overview_room_counts_two_combinations_and_an_agents_checks() {
+    let f = setup();
+    f.world.host_allocation(12, 48 << 30, 3);
+    f.world.hold_runs(true);
+    for w in ["a", "b"] {
+        let worktree = format!("unit/{w}");
+        work(&f, &worktree, w, &[(&format!("plugin/{w}"), Some(w))]);
+        let (code, out) = sluice(
+            &f,
+            &["submit", BRANCH, "--worktree", &worktree, "--no-wait"],
+        );
+        assert_eq!(code, 0, "{out}");
+    }
+    sluice(&f, &["step", BRANCH]);
+    assert_eq!(f.world.live_runs(), 2, "two combinations under test");
+    f.world.session_run("unit/agent", true);
+    let (code, out) = sluice(&f, &["overview", "--json"]);
+    assert_eq!(code, 0, "{out}");
+    let room = &json(&out)["room"];
+    let counts: serde_json::Map<String, serde_json::Value> =
+        ["bound", "queue", "sessions", "reserve"]
+            .into_iter()
+            .map(|k| (k.to_string(), room[k].clone()))
+            .collect();
+    assert_eq!(
+        serde_json::Value::Object(counts),
+        serde_json::json!({"bound": 3, "queue": 2, "sessions": 1, "reserve": 0}),
+        "{room}"
+    );
+    assert_eq!(
+        room["cores"],
+        serde_json::json!({"allocation": 12, "queue": 8, "sessions": 4, "reserve": 0, "share": 4}),
+        "{room}"
+    );
+    assert_eq!(
+        room["memory"],
+        serde_json::json!({"allocation": 48_u64 << 30, "queue": 0, "sessions": 0}),
+        "{room}"
+    );
+}
+
+/// standing-executor's "A host whose runs declare no memory": where the
+/// box's last sign of life gives an allocation of twelve cores and 48 GiB
+/// and one run holding four cores and no memory, `sluice overview` says its
+/// memory is not declared, never `0B of 48G`.
+#[test]
+fn overview_says_a_hosts_memory_is_not_declared() {
+    let f = setup();
+    let beat = serde_json::json!({
+        "host": "box",
+        "signer": "box",
+        "system": "x86_64-linux",
+        "systems": ["x86_64-linux"],
+        "held": 1,
+        "bound": 3,
+        "allocation": {"cores": 12, "memory": 48_u64 << 30},
+        "holds": {"cores": 4, "memory": 0},
+        "share": 4,
+        "at": "2026-12-16T12:00:00Z",
+    });
+    sluice_seams::State::beat(&f.state, "box", beat.to_string().as_bytes()).unwrap();
+    let (code, out) = sluice(&f, &["overview"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.lines().any(|l| l
+            == "host box  box  x86_64-linux  1 held · 4 of 12 cores held, memory not declared"),
+        "{out}"
+    );
+    assert!(!out.contains("0B of 48G"), "{out}");
+}
+
+/// standing-executor's "A host's cores and memory": where the box's last
+/// sign of life, in the shape its round writes, gives an allocation of twelve
+/// cores and 48 GiB and one run holding eight cores and 12 GiB, `sluice
+/// overview` shows the box with one run held and 8 of 12 cores and 12G of
+/// 48G held, and `--json` gives its `allocation` and `holds`.
+#[test]
+fn overview_shows_a_hosts_cores_and_memory_held() {
+    let f = setup();
+    let beat = serde_json::json!({
+        "host": "box",
+        "signer": "box",
+        "system": "x86_64-linux",
+        "systems": ["x86_64-linux"],
+        "held": 1,
+        "bound": 3,
+        "allocation": {"cores": 12, "memory": 48_u64 << 30},
+        "holds": {"cores": 8, "memory": 12_u64 << 30},
+        "share": 4,
+        "at": "2026-12-16T12:00:00Z",
+    });
+    sluice_seams::State::beat(&f.state, "box", beat.to_string().as_bytes()).unwrap();
+    let (code, out) = sluice(&f, &["overview"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.lines().any(|l| l
+            == "host box  box  x86_64-linux  1 held · 8 of 12 cores and 12G of 48G held"),
+        "{out}"
+    );
+    let (code, out) = sluice(&f, &["overview", "--json"]);
+    assert_eq!(code, 0, "{out}");
+    let host = &json(&out)["hosts"][0];
+    assert_eq!(host["host"], "box", "{host}");
+    assert_eq!(host["held"], 1, "{host}");
+    assert_eq!(
+        (&host["allocation"], &host["holds"]),
+        (
+            &serde_json::json!({"cores": 12, "memory": 48_u64 << 30}),
+            &serde_json::json!({"cores": 8, "memory": 12_u64 << 30})
+        ),
+        "{host}"
+    );
 }
 
 /// `a-replay-counts-only-through-a-trusted-pass-for-its-key`: a clean
@@ -9003,6 +9983,8 @@ mod refused_alone {
 
     /// Status, amend and withdraw answer for a submission on another branch
     /// as when the branch that cannot be read reads, and say nothing of it.
+    /// Each submission's span is a trace id of its own, drawn at its
+    /// submit, so the two worlds' answers are compared with it left out.
     #[test]
     fn status_amend_and_withdraw_answer_as_when_every_branch_reads() {
         let answers = |f: &Fakes| -> Vec<(i32, String)> {
@@ -9014,7 +9996,20 @@ mod refused_alone {
                 &["withdraw", "1"],
             ]
             .iter()
-            .map(|args| sluice(f, args))
+            .map(|args| {
+                let (code, out) = sluice(f, args);
+                let out: Vec<&str> = out
+                    .lines()
+                    .map(|l| {
+                        if l.trim_start().starts_with("\"span\": ") {
+                            "  \"span\": <its own>,"
+                        } else {
+                            l
+                        }
+                    })
+                    .collect();
+                (code, out.join("\n"))
+            })
             .collect()
         };
         let past = answers(&queued(true));
@@ -10581,6 +11576,407 @@ fn job_run_writes_its_report_and_records_nothing() {
     });
 }
 
+/// `POOLED` with its pool on GitHub, naming `setup`, a line of its table.
+fn setup_on_github(setup: &str) -> String {
+    POOLED.replace("[pools.forge]", "[pools.github]").replace(
+        "signer = \"forge\"\n",
+        &format!("signer = \"forge\"\n{setup}"),
+    )
+}
+
+/// satisfies: `a-pool-names-the-setup-of-its-machines@0f8ba9b0548e`:
+/// `sluice job setup` answers each setup the claim's pool, or the branch's
+/// one pool on GitHub, names, from the branch's policy at its current
+/// revision, in order, with each release it installs, its archives and
+/// their SHA-256 as sluice's setup crate holds them, the command that
+/// enters it, or the earlier setup that gives it, and writes nothing; a
+/// pool the policy does not name on GitHub prints nothing on standard
+/// output, says why and exits 1.
+#[test]
+fn job_setup_names_the_pools_setup() {
+    let on_github = setup_on_github;
+    let f = Fakes::new();
+    f.world.init(
+        "main",
+        &[(POLICY_PATH, &on_github("setup = [\"nix\", \"proto\"]\n"))],
+    );
+    let version = f.world.version("main");
+    let results = f.world.results_log();
+    let (code, said) = sluice(
+        &f,
+        &[
+            "job",
+            "setup",
+            "--claim",
+            "pool/github/4",
+            "--branch",
+            "main",
+            "--json",
+        ],
+    );
+    assert_eq!(code, 0, "{said}");
+    assert_eq!(said.lines().count(), 1, "one JSON document: {said}");
+    let answer: serde_json::Value = serde_json::from_str(&said).unwrap();
+    assert_eq!(answer["pool"], "github", "{said}");
+    let systems = [
+        ("linux", "x86_64"),
+        ("linux", "aarch64"),
+        ("macos", "aarch64"),
+    ];
+    let setup = answer["setup"].as_array().unwrap();
+    assert_eq!(setup.len(), 2, "{said}");
+    for (s, (name, version)) in setup.iter().zip([("nix", "2.36.0"), ("proto", "0.64.2")]) {
+        assert_eq!(s["name"], name, "{said}");
+        assert_eq!(
+            s["given_by"],
+            serde_json::Value::Null,
+            "{name} is given by none"
+        );
+        assert_eq!(
+            s["entering"],
+            serde_json::Value::Null,
+            "{name} is entered by none"
+        );
+        let installs = s["installs"].as_array().unwrap();
+        assert_eq!(installs.len(), 1, "{name}: {said}");
+        assert_eq!(installs[0]["name"], name);
+        assert_eq!(installs[0]["version"], version);
+        let archives = installs[0]["archives"].as_array().unwrap();
+        let at: Vec<(&str, &str)> = archives
+            .iter()
+            .map(|a| (a["os"].as_str().unwrap(), a["arch"].as_str().unwrap()))
+            .collect();
+        assert_eq!(at, systems, "{name}");
+        for a in archives {
+            let url = a["url"].as_str().unwrap();
+            assert!(
+                url.starts_with("https://") && url.contains(version),
+                "{url}"
+            );
+            let sha256 = a["sha256"].as_str().unwrap();
+            assert!(
+                sha256.len() == 64
+                    && sha256
+                        .bytes()
+                        .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')),
+                "{sha256}"
+            );
+        }
+    }
+    // Each release as sluice's setup crate holds it.
+    assert_eq!(
+        answer["setup"],
+        serde_json::to_value(sluice_setup::resolve(&["nix", "proto"], |_| None).unwrap()).unwrap()
+    );
+    let (code, said) = sluice(&f, &["job", "setup", "--branch", "main"]);
+    assert_eq!(code, 0, "{said}");
+    assert_eq!(
+        said, "nix 2.36.0\nproto 0.64.2\n",
+        "one setup to a line, in install order"
+    );
+    assert_eq!(f.world.version("main"), version, "no state written");
+    assert_eq!(f.world.results_log(), results, "nothing recorded");
+
+    // A setup that an earlier one gives: devenv installs Nix and itself,
+    // and its shell gives proto.
+    let f = Fakes::new();
+    f.world.init(
+        "main",
+        &[(POLICY_PATH, &on_github("setup = [\"devenv\", \"proto\"]\n"))],
+    );
+    let (code, said) = sluice(&f, &["job", "setup", "--branch", "main", "--json"]);
+    assert_eq!(code, 0, "{said}");
+    let answer: serde_json::Value = serde_json::from_str(&said).unwrap();
+    let setup = answer["setup"].as_array().unwrap();
+    let installs: Vec<(&str, &str)> = setup[0]["installs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| (i["name"].as_str().unwrap(), i["version"].as_str().unwrap()))
+        .collect();
+    assert_eq!(setup[0]["name"], "devenv");
+    assert_eq!(installs, [("nix", "2.36.0"), ("devenv", "2.4.0")]);
+    assert_eq!(
+        setup[0]["entering"],
+        serde_json::json!(["devenv", "print-dev-env"])
+    );
+    assert!(
+        setup[0]["installs"][1]["archives"][0]["store_path"]
+            .as_str()
+            .unwrap()
+            .starts_with("/nix/store/"),
+        "{said}"
+    );
+    assert_eq!(
+        setup[1],
+        serde_json::json!({
+            "name": "proto",
+            "given_by": "devenv",
+            "installs": [],
+            "entering": null,
+        })
+    );
+    let (code, said) = sluice(&f, &["job", "setup", "--branch", "main"]);
+    assert_eq!(code, 0, "{said}");
+    assert_eq!(
+        said,
+        "devenv 2.4.0, with nix 2.36.0\nproto, given by devenv\n"
+    );
+
+    // A pull request's head: the branch's one pool on GitHub, naming none.
+    let f = Fakes::new();
+    f.world.init("main", &[(POLICY_PATH, &on_github(""))]);
+    let (code, said) = sluice(&f, &["job", "setup", "--branch", "main", "--json"]);
+    assert_eq!(code, 0, "{said}");
+    assert_eq!(said, "{\"pool\":\"github\",\"setup\":[]}\n");
+    let (code, said) = sluice(&f, &["job", "setup", "--branch", "main"]);
+    assert_eq!((code, said.as_str()), (0, ""), "no setup, no line");
+
+    // A claim of a pool the policy does not name on GitHub.
+    let ((code, said), lines) = sluice::telemetry::capturing(|| {
+        sluice(
+            &f,
+            &[
+                "job",
+                "setup",
+                "--claim",
+                "pool/other/4",
+                "--branch",
+                "main",
+                "--json",
+            ],
+        )
+    });
+    assert_eq!(code, sluice::FAILED, "{said}");
+    assert_eq!(said, "", "nothing on standard output");
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.contains("main's policy names no pool other on GitHub")),
+        "{lines:?}"
+    );
+}
+
+/// satisfies: `a-pool-names-the-setup-of-its-machines@0f8ba9b0548e`, point
+/// 6: where the branch's tree at its current revision names a version of a
+/// setup the pool installs that sluice's setup crate holds no release of,
+/// `sluice job setup` prints nothing on standard output, says which setup,
+/// version and file, and the version the crate holds, and exits 1, so
+/// sluice's action installs nothing; a setup an earlier one gives reads no
+/// version.
+#[test]
+fn job_setup_refuses_a_version_the_setup_crate_does_not_hold() {
+    let older = (".prototools", "proto = \"0.63.1\"\n");
+    let f = Fakes::new();
+    f.world.init(
+        "main",
+        &[
+            (POLICY_PATH, &setup_on_github("setup = \"proto\"\n")),
+            older,
+        ],
+    );
+    let version = f.world.version("main");
+    let ((code, said), lines) = sluice::telemetry::capturing(|| {
+        sluice(
+            &f,
+            &[
+                "job",
+                "setup",
+                "--claim",
+                "pool/github/4",
+                "--branch",
+                "main",
+                "--json",
+            ],
+        )
+    });
+    assert_eq!(code, sluice::FAILED, "{said}");
+    assert_eq!(said, "", "nothing on standard output");
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.contains(".prototools names proto 0.63.1")
+                && l.contains("sluice holds proto 0.64.2")),
+        "{lines:?}"
+    );
+    assert_eq!(f.world.version("main"), version, "no state written");
+
+    // The same version, of a proto that devenv gives.
+    let f = Fakes::new();
+    f.world.init(
+        "main",
+        &[
+            (
+                POLICY_PATH,
+                &setup_on_github("setup = [\"devenv\", \"proto\"]\n"),
+            ),
+            older,
+        ],
+    );
+    let (code, said) = sluice(
+        &f,
+        &[
+            "job",
+            "setup",
+            "--claim",
+            "pool/github/4",
+            "--branch",
+            "main",
+            "--json",
+        ],
+    );
+    assert_eq!(code, 0, "{said}");
+    let answer: serde_json::Value = serde_json::from_str(&said).unwrap();
+    assert_eq!(answer["setup"][1]["name"], "proto", "{said}");
+    assert_eq!(answer["setup"][1]["given_by"], "devenv", "{said}");
+}
+
+/// satisfies: `a-pool-names-the-setup-of-its-machines@0f8ba9b0548e`: on a
+/// pool on GitHub, `sluice job run` starts its run with the pool's setups
+/// in place of `[tests] toolchain`, the claim's or a head's, each entered
+/// inside the ones before it by the setup crate's one command for the
+/// chain; a pool that names `proto`, or no setup, has no toolchain step,
+/// one that names `devenv`, alone or with `proto` before or after it,
+/// enters by `devenv print-dev-env` alone; a CodeBuild pool's run keeps
+/// `[tests]` as the policy writes it.
+#[test]
+fn job_run_on_a_pool_on_github_enters_its_setup_in_place_of_the_toolchain() {
+    support::in_kit(|kit| {
+        let policy = |toolchain: &str, setup: &str| {
+            POOLED
+                .replace(
+                    "runner = \"fake\"\n",
+                    &format!("runner = \"fake\"\ntoolchain = {toolchain}\n"),
+                )
+                .replace("[pools.forge]", "[pools.github]")
+                .replace(
+                    "signer = \"forge\"\n",
+                    &format!("signer = \"forge\"\n{setup}"),
+                )
+        };
+        let toolchain = |f: &Fakes| -> Option<sluice_seams::Setting> {
+            let requests = f.world.requests();
+            requests
+                .last()
+                .expect("a run started")
+                .tests
+                .get("toolchain")
+                .cloned()
+        };
+        let list = |argv: &[&str]| {
+            Some(sluice_seams::Setting::List(
+                argv.iter().map(|w| w.to_string()).collect(),
+            ))
+        };
+        let devenv = "[\"devenv\", \"print-dev-env\"]";
+        for (n, (toolchain_is, setup, entered)) in [
+            (devenv, "setup = \"proto\"\n", None),
+            (devenv, "", None),
+            (
+                "[\"direnv\", \"export\", \"bash\"]",
+                "setup = \"devenv\"\n",
+                list(&["devenv", "print-dev-env"]),
+            ),
+            (
+                "[\"direnv\", \"export\", \"bash\"]",
+                "setup = [\"devenv\", \"proto\"]\n",
+                list(&["devenv", "print-dev-env"]),
+            ),
+            (
+                "[\"direnv\", \"export\", \"bash\"]",
+                "setup = [\"proto\", \"devenv\"]\n",
+                list(&["devenv", "print-dev-env"]),
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let f = Fakes::new();
+            let claim = pooled_as(&f, &policy(toolchain_is, setup), &["a"]);
+            assert!(claim.starts_with("pool/github/"), "{claim}");
+            let out = support::folder(&kit, &format!("job-run-setup-{n}"));
+            job_run(&f, &claim, out.as_path());
+            assert_eq!(toolchain(&f), entered, "{setup:?}");
+
+            // A pull request's head on the branch's one pool on GitHub.
+            let head = f.world.tip("main");
+            let (code, said) = sluice(
+                &f,
+                &[
+                    "job",
+                    "run",
+                    "--head",
+                    head.as_str(),
+                    "--branch",
+                    "main",
+                    "--system",
+                    "macos-arm64",
+                    "--out",
+                    out.as_path().join("head-run").to_str().unwrap(),
+                    "--checkout",
+                    out.as_path().join("head-checkout").to_str().unwrap(),
+                ],
+            );
+            assert_eq!(code, 0, "{said}");
+            assert_eq!(toolchain(&f), entered, "a head, {setup:?}");
+        }
+
+        // A CodeBuild pool's run keeps `[tests]` as the policy writes it.
+        let aws = support::aws::FakeAws::new();
+        let key = aws.with_key("alias/sluice-sign");
+        let f = Fakes::new();
+        let on_codebuild = on_codebuild(&support::aws::public(&key)).replace(
+            "runner = \"fake\"\n",
+            &format!("runner = \"fake\"\ntoolchain = {devenv}\n"),
+        );
+        let claim = pooled_as(&f, &on_codebuild, &["a"]);
+        let out = support::folder(&kit, "job-run-setup-codebuild");
+        job_run(&f, &claim, out.as_path());
+        assert_eq!(toolchain(&f), list(&["devenv", "print-dev-env"]));
+    });
+}
+
+/// satisfies: `a-policy-lists-where-a-check-may-run@45e88444965b`: `sluice
+/// job run --head` runs a pull request's head in the branch's one pool on
+/// GitHub, `forge`, as `sluice job setup` finds it, holding only the
+/// required checks that may run there: `main` requires `#gate` and
+/// `a:test`, and `[place]` keeps `#gate` to the hosts.
+#[test]
+fn job_run_of_a_head_holds_only_the_checks_its_pool_may_run() {
+    support::in_kit(|kit| {
+        let f = Fakes::new();
+        let policy = POOLED.replace("require = [\"#gate\"]", "require = [\"#gate\", \"a:test\"]")
+            + "\n[place]\n\"#gate\" = [\"hosts\"]\n";
+        f.world
+            .init("main", &[(POLICY_PATH, policy.as_str()), ("a/lib", "a1")]);
+        f.world.task("a:test", "a/");
+        let head = f.world.work(&f.world.tip("main"), &[("a/lib", Some("a2"))]);
+        let out = support::folder(&kit, "job-run-head-place");
+        let (code, said) = sluice(
+            &f,
+            &[
+                "job",
+                "run",
+                "--head",
+                head.as_str(),
+                "--branch",
+                "main",
+                "--system",
+                "macos-arm64",
+                "--out",
+                out.as_path().join("run").to_str().unwrap(),
+                "--checkout",
+                out.as_path().join("checkout").to_str().unwrap(),
+            ],
+        );
+        assert_eq!(code, 0, "{said}");
+        let requests = f.world.requests();
+        let request = requests.last().expect("the head's run");
+        assert_eq!(request.required, ["a:test"]);
+        assert_eq!(request.system.as_deref(), Some("macos-arm64"));
+    });
+}
+
 /// satisfies: `a-pools-job-releases-its-checkout-before-it-ends`: `sluice
 /// job run` keeps the checkout it made for the job's own steps, with its
 /// ports and scratch, its release not run, and names it in `--checkout`'s
@@ -11033,7 +12429,9 @@ fn job_sign_keeps_a_hand_over_only_as_codebuild_recorded_it() {
 /// build's record of both passes, signed by the pool's key, is added among
 /// `codebuild`'s runs, and the run reads ended and closed under its claim
 /// in one write; recorded again under a claim that no longer holds the
-/// run, nothing is written.
+/// run, nothing is written. The sign build's repository is an empty one
+/// naming `origin` alone, as the stack makes it, which holds nothing of
+/// the remote until the sign asks every remote.
 #[test]
 fn job_record_build_ends_the_run_with_what_the_key_signed() {
     support::in_kit(|kit| {
@@ -11046,6 +12444,7 @@ fn job_record_build_ends_the_run_with_what_the_key_signed() {
         let out = support::folder(&kit, "job-record-build");
         let ran = job_run(&f, &claim, out.as_path());
         let arn = run_build(&aws, &claim, &ran);
+        f.world.holds_nothing_yet("runner");
         let sign = out.as_path().join("sign");
         let (code, said) = sluice(
             &f,
@@ -11402,6 +12801,44 @@ fn job_record_under_a_lapsed_claim_is_refused() {
     });
 }
 
+/// satisfies: `a-pools-job-start-is-its-claim-and-a-lost-job-lapses`,
+/// `a-launched-run-runs-in-one-job-and-is-signed-in-another`,
+/// `a-head-and-a-candidate-are-fetchable-by-every-host-that-can-act-on-them`:
+/// the run job, the sign job and its record each run on a pool's machine
+/// whose checkout holds nothing of the remote yet, as a GitHub runner's
+/// does; each asks every remote first, finds the run of `main` that its
+/// claim holds, and the run is ended and closed under it.
+#[test]
+fn a_pools_jobs_find_the_run_of_main_their_claim_holds_on_a_machine_that_holds_nothing() {
+    support::in_kit(|kit| {
+        use sluice_core::records::{CheckOutcome, RunState};
+        let f = Fakes::new();
+        let claim = pooled(&f, &["a"]);
+        let out = support::folder(&kit, "job-holds-nothing");
+        f.world.holds_nothing_yet("runner");
+        let ran = job_run(&f, &claim, out.as_path());
+        let report: sluice_seams::RunReport =
+            serde_json::from_slice(&std::fs::read(ran.join("report.json")).unwrap()).unwrap();
+        assert_eq!(report.tasks.len(), 1);
+        assert_eq!(report.tasks[0].task, "a:test");
+
+        // The sign job's machine is another, holding nothing either.
+        f.world.holds_nothing_yet("runner");
+        let bundle = out.as_path().join("bundle.json");
+        std::fs::write(&bundle, job_sign(&f, &claim, &ran, out.as_path())).unwrap();
+        f.world.holds_nothing_yet("runner");
+        let (code, said) = job_record(&f, &claim, Some(&bundle));
+        assert_eq!(code, 0, "{said}");
+        assert!(said.contains(&format!("ended {claim}'s run")), "{said}");
+        let run = pooled_runs(&f)[0].clone();
+        assert_eq!(run.state, RunState::Closed);
+        assert_eq!(
+            run.ended.expect("ended").outcomes.get("a:test"),
+            Some(&CheckOutcome::Passed)
+        );
+    });
+}
+
 /// satisfies: `a-launched-run-runs-in-one-job-and-is-signed-in-another`,
 /// `a-check-the-run-did-not-judge-has-no-outcome`: on a branch whose gate
 /// is a tag, a check of the run job's report that `sluice job sign` left
@@ -11490,8 +12927,11 @@ const INIT_POLICY: &str = "[tests]\nrunner = \"moon\"\n\n# The queue's gate.\n\
     [branches.main]\nrequire = [\"#gate\"]\nremote = \"origin\"\n";
 
 /// `sluice init actions` sets the pool up: it writes both workflows and
-/// the policy's pool and signer, says what to set on GitHub, and run again
-/// changes nothing.
+/// the policy's pool and signer, both named `github`, says what to set on
+/// GitHub, the app's permission to run workflows and no environment or key
+/// of the app's, and run again changes nothing. Where the repository's
+/// root holds `.prototools`, the pool names `setup = "proto"`
+/// (`a-pool-names-the-setup-of-its-machines`).
 #[test]
 fn init_actions_writes_both_workflows_and_the_pool() {
     support::in_kit(|kit| {
@@ -11507,14 +12947,8 @@ fn init_actions_writes_both_workflows_and_the_pool() {
             "linux-x64".to_string(),
             "ubuntu-24.04".to_string(),
         )]);
-        assert_eq!(
-            read("sluice.yml"),
-            workflows::sluice(&fakes(), &runners, None)
-        );
-        assert_eq!(
-            read("sluice-pr.yml"),
-            workflows::sluice_pr(&fakes(), &runners, None)
-        );
+        assert_eq!(read("sluice.yml"), workflows::sluice());
+        assert_eq!(read("sluice-pr.yml"), workflows::sluice_pr(&runners));
         let policy = std::fs::read_to_string(dir.as_path().join(POLICY_PATH)).unwrap();
         assert!(
             policy.starts_with(INIT_POLICY),
@@ -11522,12 +12956,20 @@ fn init_actions_writes_both_workflows_and_the_pool() {
         );
         let p = sluice_core::policy::Policy::parse(&policy).expect("the policy parses");
         assert_eq!(p.pools.len(), 1);
-        assert_eq!(p.pools[0].name, "forge");
-        assert_eq!(p.pools[0].signer, "forge");
+        assert_eq!(p.pools[0].name, "github");
+        assert_eq!(p.pools[0].signer, "github");
         assert_eq!(p.pools[0].runners, runners);
-        assert!(p.signers.contains_key("forge"));
+        assert!(p.signers.contains_key("github"));
         assert!(said.contains("Actions, read and write"), "{said}");
-        assert!(said.contains("environment named `sluice`"), "{said}");
+        assert!(said.contains("trust` names github"), "{said}");
+        for named in [
+            "environment",
+            "SLUICE_APP_KEY",
+            "SLUICE_APP_ID",
+            "private key",
+        ] {
+            assert!(!said.contains(named), "{named}: {said}");
+        }
 
         assert!(said.contains("[systems], naming linux-x64,"), "{said}");
 
@@ -11542,14 +12984,16 @@ fn init_actions_writes_both_workflows_and_the_pool() {
         );
 
         // A policy naming linux-x64 and macos-arm64, and a system GitHub hosts
-        // no runner for: a runner for each it hosts, the other named, and the
-        // signer's workflow on main, where it runs from.
+        // no runner for, in a repository whose root holds `.prototools`: a
+        // runner for each it hosts, the other named, the signer's workflow
+        // on main, where it runs from, and the pool's setup proto.
         let systems = format!(
             "{INIT_POLICY}\n[systems]\nlinux-x64 = {{ os = \"linux\", arch = \"x86_64\" }}\n\
              macos-arm64 = {{ os = \"macos\", arch = \"aarch64\" }}\n\
              riscv = {{ os = \"linux\", arch = \"riscv64\" }}\n"
         );
         let dir = copy_with(&kit, &systems);
+        std::fs::write(dir.as_path().join(".prototools"), "moon = \"1.41.0\"\n").unwrap();
         let (code, said) = init_actions(&f, dir.as_path(), false);
         assert_eq!(code, 0, "{said}");
         let policy = std::fs::read_to_string(dir.as_path().join(POLICY_PATH)).unwrap();
@@ -11557,12 +13001,13 @@ fn init_actions_writes_both_workflows_and_the_pool() {
         assert_eq!(policy.matches("[systems]").count(), 1, "{policy}");
         assert!(
             policy.contains(
-                "[signers.forge]\ngithub = { workflow = \".github/workflows/sluice.yml\", ref = \
+                "[signers.github]\ngithub = { workflow = \".github/workflows/sluice.yml\", ref = \
                  \"refs/heads/main\" }\n"
             ),
             "{policy}"
         );
         let p = sluice_core::policy::Policy::parse(&policy).expect("the policy parses");
+        assert_eq!(p.pools[0].name, "github");
         assert_eq!(
             p.pools[0].runners,
             std::collections::BTreeMap::from([
@@ -11570,60 +13015,104 @@ fn init_actions_writes_both_workflows_and_the_pool() {
                 ("macos-arm64".to_string(), "macos-15".to_string()),
             ])
         );
+        let setup: Vec<&str> = p.pools[0].setup.iter().map(|s| s.name).collect();
+        assert_eq!(setup, ["proto"]);
+        assert!(
+            said.contains("[pools.github] names setup = \"proto\""),
+            "{said}"
+        );
         assert!(
             said.contains("GitHub hosts no runner for riscv (linux riscv64)"),
             "{said}"
         );
         assert!(!said.contains("[systems], naming"), "{said}");
-    });
-}
 
-/// Both workflows that `sluice init actions` writes download the release
-/// of the version that the writing sluice's package names, and say that
-/// sluice wrote them
-/// (`a-tool-reads-its-version-from-the-package-that-installed-it`).
-#[test]
-fn init_actions_pins_the_version_its_package_names() {
-    support::in_kit(|kit| {
-        let f = setup();
-        let dir = copy_with(&kit, INIT_POLICY);
-        let (code, said) = as_sluice_of(Some("9.8.7"), || init_actions(&f, dir.as_path(), false));
-        assert_eq!(code, 0, "{said}");
-        for name in ["sluice.yml", "sluice-pr.yml"] {
-            let written =
-                std::fs::read_to_string(dir.as_path().join(".github/workflows").join(name))
-                    .unwrap();
-            for words in [
-                "# Written by `sluice init actions`, sluice 9.8.7:",
-                "SLUICE_VERSION: \"9.8.7\"",
-                "/releases/download/v${SLUICE_VERSION}/",
-            ] {
-                assert!(written.contains(words), "{name}: {words:?} in {written}");
-            }
+        // A policy naming `[signers.github]` and no pool on GitHub, or a
+        // `[pools.github]` of another kind, is refused, and nothing written.
+        for (named, why) in [
+            (
+                "\n[signers.github]\ngithub = { workflow = \".github/workflows/sluice.yml\", \
+                 ref = \"refs/heads/main\" }\n",
+                "names [signers.github] and no pool on GitHub",
+            ),
+            (
+                "\n[pools.github]\ncodebuild = { project = \"sluice-run\" }\nsigner = \"aws\"\n",
+                "names [pools.github], which is no pool on GitHub",
+            ),
+        ] {
+            let policy = format!("{INIT_POLICY}{named}");
+            let dir = copy_with(&kit, &policy);
+            let said = sluice_err(
+                &f,
+                &[
+                    "init",
+                    "actions",
+                    "--worktree",
+                    dir.as_path().to_str().unwrap(),
+                ],
+            );
+            assert!(said.contains(why), "{why}: {said}");
+            assert!(!dir.as_path().join(".github").exists(), "{said}");
+            assert_eq!(
+                std::fs::read_to_string(dir.as_path().join(POLICY_PATH)).unwrap(),
+                policy
+            );
         }
     });
 }
 
-/// `sluice init actions` from a sluice whose package names no version
-/// writes no workflow and no policy line, exits 2, and says it needs a
-/// sluice installed from a release, naming its revision.
+/// Where the repository's root holds no `.prototools`, the pool `sluice
+/// init actions` appends names no setup, so its checks run in the job's
+/// own environment (`a-pool-names-the-setup-of-its-machines`).
 #[test]
-fn init_actions_refuses_a_sluice_of_no_version() {
+fn init_actions_names_no_setup_where_nothing_is_pinned() {
     support::in_kit(|kit| {
         let f = setup();
         let dir = copy_with(&kit, INIT_POLICY);
+        assert!(!dir.as_path().join(".prototools").exists());
+        let (code, said) = init_actions(&f, dir.as_path(), false);
+        assert_eq!(code, 0, "{said}");
+        let policy = std::fs::read_to_string(dir.as_path().join(POLICY_PATH)).unwrap();
+        assert!(!policy.contains("setup"), "{policy}");
+        let p = sluice_core::policy::Policy::parse(&policy).expect("the policy parses");
+        assert_eq!(p.pools[0].name, "github");
+        assert!(p.pools[0].setup.is_empty(), "{policy}");
+        assert!(!said.contains("setup"), "{said}");
+    });
+}
+
+/// `sluice init actions` from a sluice whose package names no version
+/// writes both workflows and the pool, as a sluice of a version writes
+/// them, since they name sluice's action and no release of sluice's
+/// (`sluice-runs-in-a-workflow-by-its-own-action`).
+#[test]
+fn init_actions_writes_from_a_sluice_of_no_version() {
+    support::in_kit(|kit| {
+        use sluice::profiles::github::workflows;
+        let f = setup();
+        let dir = copy_with(&kit, INIT_POLICY);
         let (code, said) = as_sluice_of(None, || init_actions(&f, dir.as_path(), false));
-        assert_eq!(code, 2, "{said}");
-        assert!(said.contains(&needs_a_release("init actions")), "{said}");
-        assert!(
-            !dir.as_path().join(".github").exists(),
-            "a workflow written"
-        );
-        assert_eq!(
-            std::fs::read_to_string(dir.as_path().join(POLICY_PATH)).unwrap(),
-            INIT_POLICY,
-            "the policy changed"
-        );
+        assert_eq!(code, 0, "{said}");
+        assert!(!said.contains("needs a sluice installed"), "{said}");
+        let runners = std::collections::BTreeMap::from([(
+            "linux-x64".to_string(),
+            "ubuntu-24.04".to_string(),
+        )]);
+        for (name, wants) in [
+            ("sluice.yml", workflows::sluice()),
+            ("sluice-pr.yml", workflows::sluice_pr(&runners)),
+        ] {
+            let written =
+                std::fs::read_to_string(dir.as_path().join(".github/workflows").join(name))
+                    .unwrap();
+            assert_eq!(written, wants, "{name}");
+            assert!(
+                written.contains("uses: boomdrivedev/sluice-action@v1"),
+                "{written}"
+            );
+        }
+        let policy = std::fs::read_to_string(dir.as_path().join(POLICY_PATH)).unwrap();
+        assert!(policy.contains("\n[pools.github]\n"), "{policy}");
     });
 }
 
@@ -11636,12 +13125,7 @@ fn init_actions_leaves_a_differing_workflow_unless_forced() {
         let dir = copy_with(&kit, INIT_POLICY);
         let at = dir.as_path().join(".github/workflows");
         std::fs::create_dir_all(&at).unwrap();
-        let runners = std::collections::BTreeMap::from([(
-            "linux-x64".to_string(),
-            "ubuntu-24.04".to_string(),
-        )]);
-        let edited =
-            workflows::sluice(&fakes(), &runners, None).replace("name: sluice\n", "name: ours\n");
+        let edited = workflows::sluice().replace("name: sluice\n", "name: ours\n");
         std::fs::write(at.join("sluice.yml"), &edited).unwrap();
         let line = edited.lines().position(|l| l == "name: ours").unwrap() + 1;
         let (code, said) = init_actions(&f, dir.as_path(), false);
@@ -11660,128 +13144,17 @@ fn init_actions_leaves_a_differing_workflow_unless_forced() {
         assert_eq!(code, 0, "{said}");
         assert_eq!(
             std::fs::read_to_string(at.join("sluice.yml")).unwrap(),
-            workflows::sluice(&fakes(), &runners, None)
+            workflows::sluice()
         );
     });
 }
 
-/// `sluice init actions` writes each run job to equip the toolchain the
-/// working copy's policy names: devenv installed after Nix and before the
-/// run where the toolchain runs devenv, and in no sign job; nothing more
-/// for no toolchain or nix's; and, for another program, nothing more and
-/// the word that each runner must hold it. A workflow written for a
-/// toolchain the policy no longer names differs and is left, and
-/// `--force` writes it with the repository's own steps kept
-/// (`every-working-copy-is-equipped-by-one-sequence@690712ac387f`).
-#[test]
-fn init_actions_equips_the_toolchain_the_policy_names() {
-    support::in_kit(|kit| {
-        use sluice::profiles::github::workflows;
-        let f = setup();
-        let runners = std::collections::BTreeMap::from([(
-            "linux-x64".to_string(),
-            "ubuntu-24.04".to_string(),
-        )]);
-        let naming = |toolchain: &str| {
-            INIT_POLICY.replacen(
-                "runner = \"moon\"\n",
-                &format!("runner = \"moon\"\ntoolchain = {toolchain}\n"),
-                1,
-            )
-        };
-        let read = |dir: &std::path::Path, name: &str| {
-            std::fs::read_to_string(dir.join(".github/workflows").join(name)).unwrap()
-        };
-        let install = "run: nix profile add nixpkgs#devenv";
-        let must_hold = "each runner the pool names must hold it";
-
-        // A toolchain that runs devenv: each run job installs it, after
-        // Nix and before the run, and no sign job does.
-        let devenv = ["devenv".to_string(), "print-dev-env".to_string()];
-        let dir = copy_with(&kit, &naming("[\"devenv\", \"print-dev-env\"]"));
-        let (code, said) = init_actions(&f, dir.as_path(), false);
-        assert_eq!(code, 0, "{said}");
-        assert!(!said.contains(must_hold), "{said}");
-        let (w, pr) = (read(&dir, "sluice.yml"), read(&dir, "sluice-pr.yml"));
-        assert_eq!(w, workflows::sluice(&fakes(), &runners, Some(&devenv)));
-        assert_eq!(pr, workflows::sluice_pr(&fakes(), &runners, Some(&devenv)));
-        for (name, text) in [("sluice.yml", &w), ("sluice-pr.yml", &pr)] {
-            assert_eq!(text.matches(install).count(), 1, "{name}: {text}");
-            let nix = text.find("cachix/install-nix-action@").unwrap();
-            let at = text.find(install).unwrap();
-            let run = text.find("run: sluice job run ").unwrap();
-            assert!(nix < at && at < run, "{name}: in order: {text}");
-            let sign = text.find("\n  sign:\n").unwrap_or(text.len());
-            assert!(at < sign, "{name}: the run job installs it: {text}");
-        }
-
-        // No toolchain, or nix's: Nix alone, and nothing said.
-        for policy in [
-            INIT_POLICY.to_string(),
-            naming("[\"nix\", \"print-dev-env\"]"),
-        ] {
-            let dir = copy_with(&kit, &policy);
-            let (code, said) = init_actions(&f, dir.as_path(), false);
-            assert_eq!(code, 0, "{said}");
-            assert!(!said.contains(must_hold), "{said}");
-            for name in ["sluice.yml", "sluice-pr.yml"] {
-                let text = read(&dir, name);
-                assert!(text.contains("cachix/install-nix-action@"), "{name}");
-                assert!(!text.contains("devenv"), "{name}: {text}");
-            }
-        }
-
-        // Another program: Nix alone, and the runner must hold it.
-        let dir = copy_with(&kit, &naming("[\"mise\", \"env\"]"));
-        let (code, said) = init_actions(&f, dir.as_path(), false);
-        assert_eq!(code, 0, "{said}");
-        assert!(
-            said.contains(&format!(
-                "[tests] toolchain runs mise, which the run jobs do not install: {must_hold}"
-            )),
-            "{said}"
-        );
-        assert!(!read(&dir, "sluice.yml").contains("devenv"));
-
-        // Written for devenv, with the repository's own steps; the policy
-        // then names no toolchain: left as differing, and forced, written
-        // with no devenv and the steps kept.
-        let dir = copy_with(&kit, &naming("[\"devenv\", \"print-dev-env\"]"));
-        let (code, said) = init_actions(&f, dir.as_path(), false);
-        assert_eq!(code, 0, "{said}");
-        let at = dir.as_path().join(".github/workflows/sluice.yml");
-        let open = format!("      {}\n", workflows::ROOM_OPEN);
-        let ours = read(&dir, "sluice.yml").replacen(&open, &format!("{open}{OWN_STEPS}"), 1);
-        std::fs::write(&at, &ours).unwrap();
-        let policy = std::fs::read_to_string(dir.as_path().join(POLICY_PATH)).unwrap();
-        let dropped = policy.replacen("toolchain = [\"devenv\", \"print-dev-env\"]\n", "", 1);
-        assert_ne!(dropped, policy);
-        std::fs::write(dir.as_path().join(POLICY_PATH), &dropped).unwrap();
-        let (code, said) = init_actions(&f, dir.as_path(), false);
-        assert_eq!(code, FAILED, "{said}");
-        assert!(said.contains("sluice.yml: left as it is; line "), "{said}");
-        assert_eq!(std::fs::read_to_string(&at).unwrap(), ours, "left");
-        let (code, said) = init_actions(&f, dir.as_path(), true);
-        assert_eq!(code, 0, "{said}");
-        assert!(
-            said.contains("sluice.yml: written, with the repository's own steps"),
-            "{said}"
-        );
-        assert_eq!(
-            std::fs::read_to_string(&at).unwrap(),
-            with_own_steps(OWN_STEPS)
-        );
-    });
-}
-
-/// `sluice.yml` as this sluice writes it for `linux-x64` on
-/// `ubuntu-24.04`, with `lines` between its run job's `# sluice:` lines.
+/// `sluice.yml` as this sluice writes it, with `lines` between its
+/// `checks` job's `# sluice:` lines.
 fn with_own_steps(lines: &str) -> String {
     use sluice::profiles::github::workflows;
-    let runners =
-        std::collections::BTreeMap::from([("linux-x64".to_string(), "ubuntu-24.04".to_string())]);
     let open = format!("      {}\n", workflows::ROOM_OPEN);
-    workflows::sluice(&fakes(), &runners, None).replacen(&open, &format!("{open}{lines}"), 1)
+    workflows::sluice().replacen(&open, &format!("{open}{lines}"), 1)
 }
 
 /// Two steps of the repository's, after the checks, in their checkout.
@@ -11792,18 +13165,29 @@ const OWN_STEPS: &str = "      - name: Push what the checks built\n\
     \x20         STORE: ${{ secrets.STORE_KEY }}\n\
     \x20     - run: echo pushed\n";
 
-/// A workflow as sluice writes it but for steps between its run job's
-/// `# sluice:` lines is said so and left; one an earlier release wrote,
-/// `--force` writes as this release writes it with those steps carried
-/// into its run job's room.
+/// `sluice.yml` and `sluice-pr.yml` as an earlier sluice wrote them, for
+/// `linux-x64` on `ubuntu-24.04`: each with a run job named `run` that
+/// installs Nix and sluice, and `sluice.yml` with `sign` and `sign-head`.
+const EARLIER_SLUICE: &str = include_str!("profiles/github/earlier-sluice.yml");
+const EARLIER_SLUICE_PR: &str = include_str!("profiles/github/earlier-sluice-pr.yml");
+
+/// A workflow as sluice writes it but for steps between its `checks` job's
+/// `# sluice:` lines is said so and left. The workflows an earlier sluice
+/// wrote, each with a run job named `run` holding the same steps,
+/// `sluice.yml`'s with `packages: write`, are left unless forced; forced,
+/// each is written as this sluice writes it, with those steps carried into
+/// its `checks` job's room and `sluice.yml`'s `checks` job keeping
+/// `packages: write`.
 #[test]
 fn init_actions_keeps_the_repositorys_own_steps() {
     support::in_kit(|kit| {
+        use sluice::profiles::github::workflows;
         let f = setup();
         let dir = copy_with(&kit, INIT_POLICY);
         let (code, said) = init_actions(&f, dir.as_path(), false);
         assert_eq!(code, 0, "{said}");
         let at = dir.as_path().join(".github/workflows/sluice.yml");
+        let pr_at = dir.as_path().join(".github/workflows/sluice-pr.yml");
         let ours = with_own_steps(OWN_STEPS);
         std::fs::write(&at, &ours).unwrap();
         let (code, said) = init_actions(&f, dir.as_path(), false);
@@ -11814,31 +13198,72 @@ fn init_actions_keeps_the_repositorys_own_steps() {
         );
         assert_eq!(std::fs::read_to_string(&at).unwrap(), ours, "left");
 
-        // An earlier release's workflow, with the same steps: left unless
-        // forced, and forced, this release's with the steps carried.
-        let earlier = ours.replace(&format!("sluice {}", fakes()), "sluice 0.0.1-earlier");
-        assert_ne!(earlier, ours);
+        let open = format!("      {}\n", workflows::ROOM_OPEN);
+        let with_steps = |w: &str| {
+            assert_eq!(w.matches(&open).count(), 1, "{w}");
+            w.replacen(&open, &format!("{open}{OWN_STEPS}"), 1)
+        };
+        let run = "  run:\n    if: github.event_name == 'workflow_dispatch'\n    \
+                   runs-on: ${{ inputs.runner }}\n    permissions:\n      contents: read\n";
+        assert_eq!(EARLIER_SLUICE.matches(run).count(), 1, "{EARLIER_SLUICE}");
+        let earlier =
+            with_steps(EARLIER_SLUICE).replacen(run, &format!("{run}      packages: write\n"), 1);
+        let earlier_pr = with_steps(EARLIER_SLUICE_PR);
+        for w in [&earlier, &earlier_pr] {
+            assert!(w.contains("\n  run:\n"), "{w}");
+            assert!(w.contains("cachix/install-nix-action@"), "{w}");
+            assert!(w.contains("- name: Install sluice\n"), "{w}");
+        }
         std::fs::write(&at, &earlier).unwrap();
+        std::fs::write(&pr_at, &earlier_pr).unwrap();
         let (code, said) = init_actions(&f, dir.as_path(), false);
         assert_eq!(code, FAILED, "{said}");
-        assert!(
-            said.contains("sluice.yml: left as it is; line 1 holds"),
-            "{said}"
-        );
+        for name in ["sluice.yml", "sluice-pr.yml"] {
+            assert!(
+                said.contains(&format!("{name}: left as it is; line 1 holds")),
+                "{said}"
+            );
+        }
+        assert_eq!(std::fs::read_to_string(&at).unwrap(), earlier, "left");
+        assert_eq!(std::fs::read_to_string(&pr_at).unwrap(), earlier_pr, "left");
+
         let (code, said) = init_actions(&f, dir.as_path(), true);
         assert_eq!(code, 0, "{said}");
         assert!(
-            said.contains("sluice.yml: written, with the repository's own steps"),
+            said.contains(
+                "sluice.yml: written, with the repository's own steps and the run job's \
+                 packages: write"
+            ),
             "{said}"
         );
-        assert_eq!(std::fs::read_to_string(&at).unwrap(), ours);
+        assert!(
+            said.contains("sluice-pr.yml: written, with the repository's own steps\n"),
+            "{said}"
+        );
+        assert!(!said.contains("are not carried"), "{said}");
+        let checks = "  checks:\n    if: github.event_name == 'workflow_dispatch'\n    \
+                      runs-on: ${{ inputs.runner }}\n    permissions:\n      contents: read\n";
+        assert_eq!(ours.matches(checks).count(), 1, "{ours}");
+        assert_eq!(
+            std::fs::read_to_string(&at).unwrap(),
+            ours.replacen(checks, &format!("{checks}      packages: write\n"), 1)
+        );
+        let runners = std::collections::BTreeMap::from([(
+            "linux-x64".to_string(),
+            "ubuntu-24.04".to_string(),
+        )]);
+        assert_eq!(
+            std::fs::read_to_string(&pr_at).unwrap(),
+            with_steps(&workflows::sluice_pr(&runners))
+        );
     });
 }
 
 /// satisfies: `a-launched-run-runs-in-one-job-and-is-signed-in-another`: a
-/// line between the run job's `# sluice:` lines that gives the run job an
-/// environment, a key of the run job, leaves the workflow as it is, named,
-/// exit 1, `--force` or not.
+/// line between the `checks` job's `# sluice:` lines that gives the job an
+/// environment, a key of the job, leaves the workflow as it is, named,
+/// exit 1, `--force` or not, and so does that line in the run job an
+/// earlier sluice named `run`.
 #[test]
 fn init_actions_refuses_own_steps_that_leave_the_run_job() {
     support::in_kit(|kit| {
@@ -11865,13 +13290,26 @@ fn init_actions_refuses_own_steps_that_leave_the_run_job() {
             );
             assert_eq!(std::fs::read_to_string(&at).unwrap(), leaving, "left");
         }
-        // An earlier release's, forced: left all the same.
-        let earlier = leaving.replace(&format!("sluice {}", fakes()), "sluice 0.0.1-earlier");
+        // An earlier sluice's, its run job named `run`, forced: left all
+        // the same, naming its own line.
+        let open = format!("      {}\n", sluice::profiles::github::workflows::ROOM_OPEN);
+        let earlier = EARLIER_SLUICE.replacen(
+            &open,
+            &format!("{open}{OWN_STEPS}    environment: sluice\n"),
+            1,
+        );
+        let line = earlier
+            .lines()
+            .position(|l| l == "    environment: sluice")
+            .unwrap()
+            + 1;
         std::fs::write(&at, &earlier).unwrap();
         let (code, said) = init_actions(&f, dir.as_path(), true);
         assert_eq!(code, FAILED, "{said}");
         assert!(
-            said.contains(&format!("line {line}, \"environment: sluice\" leaves")),
+            said.contains(&format!(
+                "sluice.yml: left as it is; line {line}, \"environment: sluice\" leaves"
+            )),
             "{said}"
         );
         assert_eq!(std::fs::read_to_string(&at).unwrap(), earlier, "left");
@@ -11879,10 +13317,10 @@ fn init_actions_refuses_own_steps_that_leave_the_run_job() {
 }
 
 /// satisfies: `a-launched-run-runs-in-one-job-and-is-signed-in-another`:
-/// `packages: write` after `contents: read` in the run job, its token
+/// `packages: write` after `contents: read` in the `checks` job, its token
 /// writing the repository's packages, reads as sluice writes it and
-/// `--force` keeps it; in the sign job, or `id-token: write` in its place,
-/// the workflow differs.
+/// `--force` keeps it, over an earlier sluice's run job too; in the sign
+/// job, or `id-token: write` in its place, the workflow differs.
 #[test]
 fn init_actions_takes_the_run_jobs_packages_write_alone() {
     support::in_kit(|kit| {
@@ -11892,9 +13330,10 @@ fn init_actions_takes_the_run_jobs_packages_write_alone() {
         assert_eq!(code, 0, "{said}");
         let at = dir.as_path().join(".github/workflows/sluice.yml");
         let written = std::fs::read_to_string(&at).unwrap();
-        let run = "  run:\n    if: github.event_name == 'workflow_dispatch'\n    runs-on: ${{ inputs.runner }}\n    permissions:\n      contents: read\n";
-        assert_eq!(written.matches(run).count(), 1, "{written}");
-        let packages = written.replacen(run, &format!("{run}      packages: write\n"), 1);
+        let checks = "  checks:\n    if: github.event_name == 'workflow_dispatch'\n    \
+                      runs-on: ${{ inputs.runner }}\n    permissions:\n      contents: read\n";
+        assert_eq!(written.matches(checks).count(), 1, "{written}");
+        let packages = written.replacen(checks, &format!("{checks}      packages: write\n"), 1);
         std::fs::write(&at, &packages).unwrap();
         let (code, said) = init_actions(&f, dir.as_path(), false);
         assert_eq!(code, 0, "{said}");
@@ -11902,22 +13341,29 @@ fn init_actions_takes_the_run_jobs_packages_write_alone() {
             said.contains("sluice.yml: as sluice writes it, with the run job's packages: write"),
             "{said}"
         );
-        // Forced over an earlier release's, the line is kept.
-        let earlier = packages.replace(&format!("sluice {}", fakes()), "sluice 0.0.1-earlier");
+        // Forced, the line is kept, and over an earlier sluice's run job,
+        // carried into `checks`.
+        let (code, said) = init_actions(&f, dir.as_path(), true);
+        assert_eq!(code, 0, "{said}");
+        assert_eq!(std::fs::read_to_string(&at).unwrap(), packages);
+        let run = "  run:\n    if: github.event_name == 'workflow_dispatch'\n    \
+                   runs-on: ${{ inputs.runner }}\n    permissions:\n      contents: read\n";
+        let earlier = EARLIER_SLUICE.replacen(run, &format!("{run}      packages: write\n"), 1);
+        assert_ne!(earlier, EARLIER_SLUICE);
         std::fs::write(&at, &earlier).unwrap();
         let (code, said) = init_actions(&f, dir.as_path(), true);
         assert_eq!(code, 0, "{said}");
         assert_eq!(std::fs::read_to_string(&at).unwrap(), packages);
 
         // `id-token: write` there instead differs.
-        let identity = written.replacen(run, &format!("{run}      id-token: write\n"), 1);
+        let identity = written.replacen(checks, &format!("{checks}      id-token: write\n"), 1);
         std::fs::write(&at, &identity).unwrap();
         let (code, said) = init_actions(&f, dir.as_path(), false);
         assert_eq!(code, FAILED, "{said}");
         assert!(said.contains("holds \"id-token: write\""), "{said}");
         // In the sign job, `packages: write` differs too.
-        let sign = "    environment: sluice\n    permissions:\n      contents: read\n";
-        assert_eq!(written.matches(sign).count(), 2, "the sign jobs");
+        let sign = "    runs-on: ubuntu-latest\n    permissions:\n      contents: read\n";
+        assert_eq!(written.matches(sign).count(), 1, "the sign job");
         let signs = written.replacen(sign, &format!("{sign}      packages: write\n"), 1);
         std::fs::write(&at, &signs).unwrap();
         let (code, said) = init_actions(&f, dir.as_path(), false);
@@ -12565,31 +14011,49 @@ fn pool_check_names_own_commands_that_leave_the_buildspec() {
     assert_eq!(said.matches("failed").count(), 1, "{said}");
 }
 
-/// A pool the policy names is kept.
+/// A pool on GitHub the policy names, under any name, is kept, and the
+/// policy left as it is. Where the pool names no setup and the repository's
+/// root holds `.prototools`, `sluice init actions` says that its checks run
+/// in the job's own environment until it names `setup = "proto"`; where it
+/// names one, or nothing is pinned, it says nothing of a setup
+/// (`a-pool-names-the-setup-of-its-machines`).
 #[test]
 fn init_actions_keeps_a_pool_the_policy_names() {
     support::in_kit(|kit| {
         let f = setup();
-        let policy = format!(
+        let named = format!(
             "{INIT_POLICY}\n[systems]\nmacos-arm64 = {{ os = \"macos\", arch = \"aarch64\" }}\n\
              \n[signers.ci]\ngithub = {{ workflow = \".github/workflows/sluice.yml\", ref = \"refs/heads/main\" }}\n\
              \n[pools.ci]\ngithub = {{ workflow = \".github/workflows/sluice.yml\" }}\nsigner = \"ci\"\n\
              runners = {{ macos-arm64 = \"macos-15-large\" }}\n"
         );
-        let dir = copy_with(&kit, &policy);
-        let (code, said) = init_actions(&f, dir.as_path(), false);
-        assert_eq!(code, 0, "{said}");
-        assert_eq!(
-            std::fs::read_to_string(dir.as_path().join(POLICY_PATH)).unwrap(),
-            policy,
-            "the policy as it was"
-        );
-        let pr =
-            std::fs::read_to_string(dir.as_path().join(".github/workflows/sluice-pr.yml")).unwrap();
-        assert!(
-            pr.contains("include: [{system: macos-arm64, runner: macos-15-large}]"),
-            "{pr}"
-        );
+        let notice = "[pools.ci] names no setup, so its checks run in the job's own environment \
+                      until it names setup = \"proto\"";
+        for (policy, pinned, said_so) in [
+            (named.clone(), false, false),
+            (named.clone(), true, true),
+            (format!("{named}setup = \"proto\"\n"), true, false),
+        ] {
+            let dir = copy_with(&kit, &policy);
+            if pinned {
+                std::fs::write(dir.as_path().join(".prototools"), "moon = \"1.41.0\"\n").unwrap();
+            }
+            let (code, said) = init_actions(&f, dir.as_path(), false);
+            assert_eq!(code, 0, "{said}");
+            assert_eq!(
+                std::fs::read_to_string(dir.as_path().join(POLICY_PATH)).unwrap(),
+                policy,
+                "the policy as it was"
+            );
+            assert!(said.contains("names its pool on GitHub already"), "{said}");
+            assert_eq!(said.contains(notice), said_so, "{policy}\n{said}");
+            let pr = std::fs::read_to_string(dir.as_path().join(".github/workflows/sluice-pr.yml"))
+                .unwrap();
+            assert!(
+                pr.contains("include: [{system: macos-arm64, runner: macos-15-large}]"),
+                "{pr}"
+            );
+        }
     });
 }
 

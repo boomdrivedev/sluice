@@ -221,8 +221,9 @@ fn ruleset(app: u64, branch: &str, r: &Value) -> Finding {
 /// `sluice forge check` for a policy naming `pool` on GitHub Actions, its
 /// signer's table `signer`: the pool's workflow on the signer's branch as
 /// `sluice init actions` writes it, `wants`; the app's permission to run
-/// workflows; the `sluice` environment, which only the signer's branch may
-/// deploy from; and the signer verifying the pool's workflow at its ref.
+/// workflows; and the signer verifying the pool's workflow at its ref. It
+/// asks for no environment and no key of the app's, since the pool's sign
+/// job holds none (`sluice-runs-in-a-workflow-by-its-own-action`).
 pub fn pool(
     app: &App,
     repo: &Repo,
@@ -311,7 +312,6 @@ pub fn pool(
         },
         Err(e) => failed(format!("{e:#}")),
     });
-    found.push(environment(app, repo, branch));
     found
 }
 
@@ -323,52 +323,4 @@ fn content_of(v: &Value) -> Option<String> {
         .decode(text)
         .ok()?;
     String::from_utf8(bytes).ok()
-}
-
-/// The `sluice` environment, whose secret the sign job alone reads,
-/// deployable from `branch` alone.
-fn environment(app: &App, repo: &Repo, branch: &str) -> Finding {
-    let at = format!("/repos/{}/{}/environments/sluice", repo.owner, repo.name);
-    let env = match app.get_found(&at, Bearer::Repo(repo)) {
-        Ok(Some(v)) => v,
-        Ok(None) => {
-            return failed(format!(
-                "{repo} has no environment named sluice: make one that only {branch} may deploy \
-                 from, holding SLUICE_APP_KEY and SLUICE_APP_ID"
-            ))
-        }
-        Err(e) => return failed(format!("reading {repo}'s sluice environment: {e:#}")),
-    };
-    let any = || {
-        failed(format!(
-            "any branch may use {repo}'s sluice environment, and so its key: let only {branch} \
-             deploy from it"
-        ))
-    };
-    let policy = &env["deployment_branch_policy"];
-    if policy.is_null() || policy["custom_branch_policies"] != Value::Bool(true) {
-        return any();
-    }
-    let at = format!("{at}/deployment-branch-policies");
-    let names: BTreeSet<String> = match app.get(&at, Bearer::Repo(repo)) {
-        Ok(v) => v["branch_policies"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|p| p["type"].as_str().unwrap_or("branch") == "branch")
-            .filter_map(|p| p["name"].as_str().map(str::to_string))
-            .collect(),
-        Err(e) => return failed(format!("reading the sluice environment's branches: {e:#}")),
-    };
-    if names.len() == 1 && names.contains(branch) {
-        ok(format!("only {branch} may use {repo}'s sluice environment"))
-    } else if names.is_empty() {
-        any()
-    } else {
-        let listed: Vec<&str> = names.iter().map(String::as_str).collect();
-        failed(format!(
-            "{repo}'s sluice environment may be used from {}: let only {branch} deploy from it",
-            listed.join(", ")
-        ))
-    }
 }

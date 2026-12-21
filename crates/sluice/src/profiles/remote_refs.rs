@@ -20,7 +20,11 @@
 //! repository's one fetcher ([`PushedRefs::ask`];
 //! `sluice-host-alone-fetches-and-only-when-an-act-asks@6356e2d574f7`). A
 //! write leased on a ref the remote moved since fetches that ref again, as
-//! a part of the write.
+//! a part of the write; a branch's state is fetched so with every signer's
+//! runs, in one fetch. A signer adds a run's record before the run's end
+//! is written in the state, so the runs read beside a state are never
+//! older than an end it holds, and a round never reads a pass whose
+//! record is on the remote as unsigned.
 //!
 //! What a host keeps of its own, its runs' tasks and the logs it read, is in
 //! `<common>/sluice-remote/<remote>/`, a `local files` of its own. A replay
@@ -321,6 +325,18 @@ impl RemoteRefs {
             .map(|r| r.0))
     }
 
+    /// Fetch the branch state `name` and every signer's runs in one fetch,
+    /// as an ask fetches them: a signer adds a run's record before the
+    /// run's end is written in the state, so the runs fetched with it are
+    /// as new as every end it holds. Where the remote holds no `name`,
+    /// nothing is fetched.
+    fn fetch_state(&self, name: &str) -> Result<()> {
+        let state = format!("+{name}:{}", self.fetched(name));
+        let runs = format!("+refs/sluice/runs/*:{}", self.fetched("refs/sluice/runs/*"));
+        self.pushed.fetch_specs(name, &[&state, &runs], false)?;
+        Ok(())
+    }
+
     /// Every file of a commit's tree, by path, with its blob, read with
     /// no process.
     fn tree(&self, commit: &str) -> Result<BTreeMap<String, (String, Vec<u8>)>> {
@@ -527,7 +543,8 @@ impl RemoteRefs {
 
     /// `branch`'s state as the last ask fetched it, or as this host last
     /// wrote it, kept for a write: nothing is fetched. A write leased on
-    /// it that the remote refuses fetches it again.
+    /// it that the remote refuses fetches it again, with every signer's
+    /// runs.
     fn read_remote(&self, branch: &str) -> Result<Read> {
         self.read_fetched(branch)
     }
@@ -540,9 +557,10 @@ impl RemoteRefs {
         self.state_at(branch, &name, at)
     }
 
-    /// The statements under a signer's ref as the last ask fetched it, or
-    /// as this host last added to it, verified, as result lines; one that
-    /// does not verify is left out and logged.
+    /// The statements under a signer's ref as the last ask or refused
+    /// write of a branch's state fetched it, or as this host last added to
+    /// it, verified, as result lines; one that does not verify is left out
+    /// and logged.
     fn signed(&self, signer: &str, key: &SignerKey) -> Result<Vec<ResultLine>> {
         let name = format!("refs/sluice/runs/{signer}");
         let Some(commit) = self.pushed.read_ref(&self.fetched(&name))?.map(|r| r.0) else {
@@ -824,6 +842,7 @@ fn verify(signer: &str, key: &SignerKey, bytes: &[u8]) -> Result<Vec<ResultLine>
             took_ms: r.took_ms,
             attempts: r.attempts,
             tests: r.tests.clone(),
+            figures: r.figures.clone(),
         })
         .collect())
 }
@@ -909,6 +928,7 @@ fn statements(lines: &[ResultLine]) -> Vec<Statement> {
                             took_ms: l.took_ms,
                             attempts: l.attempts,
                             tests: l.tests.clone(),
+                            figures: l.figures.clone(),
                         })
                         .collect(),
                     claims: Claims {
@@ -1113,6 +1133,22 @@ impl State for RemoteRefs {
         read_pushed(&self.own_file("held", branch)?)
     }
 
+    fn pool_waits(&self, branch: &str) -> Result<BTreeMap<String, String>> {
+        match std::fs::read(self.own_file("pool-waits", branch)?) {
+            Ok(b) => Ok(serde_json::from_slice(&b).unwrap_or_default()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(BTreeMap::new()),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    fn keep_pool_waits(&self, branch: &str, waits: &BTreeMap<String, String>) -> Result<()> {
+        let doc = crate::json::line(&serde_json::to_value(waits)?);
+        keep_file(
+            &self.own_file("pool-waits", branch)?,
+            (!waits.is_empty()).then_some(doc.as_bytes()),
+        )
+    }
+
     fn note_held_pushed(&self, branch: &str, at: &str) -> Result<()> {
         keep_file(
             &self.own_file("held", branch)?,
@@ -1246,10 +1282,11 @@ impl State for RemoteRefs {
         let name = state_ref(branch)?;
         if !self.push_leased(&commit, &name, read.commit.as_deref())? {
             self.read.locked().remove(branch);
-            // The write's own fetch, so the next read reads what the
-            // remote holds; one that fails leaves the next write to fetch
-            // again.
-            if let Err(e) = self.fetch(&name) {
+            // The write's own fetch, of the state with every signer's
+            // runs, so the next read reads what the remote holds and
+            // judges a run's end on its signer's runs as new as it; one
+            // that fails leaves the next write to fetch again.
+            if let Err(e) = self.fetch_state(&name) {
                 tracing::warn!(
                     sluice.branch = branch,
                     "reading {name} again from {} after its write was refused failed: {e:#}",
@@ -1473,6 +1510,7 @@ mod tests {
                 took_ms: Some(1_000),
                 attempts: Some(1),
                 tests: None,
+                figures: Default::default(),
             }],
             claims: Claims {
                 executor: "codebuild".into(),
@@ -1583,6 +1621,7 @@ mod tests {
             took_ms: None,
             attempts: None,
             tests: None,
+            figures: Default::default(),
         }
     }
 
@@ -2144,6 +2183,63 @@ mod tests {
                 .files
                 .keys()
                 .any(|k| k.contains("refused")));
+        })
+    }
+
+    /// run-claims' "A run waits a pool's usual start before the pool takes
+    /// it", as the lead's store keeps its waits: what a lead keeps of when
+    /// it began to wait for each run is in its own files alone, read back
+    /// whole and replaced whole, kept by a host process that starts again,
+    /// and never another host's, so a new lead measures afresh ("A new
+    /// lead"); an empty keep removes it, and a branch in this host's own
+    /// files keeps none, having no pools.
+    #[test]
+    fn a_leads_waits_before_a_pool_are_its_own() {
+        crate::in_kit(|kit, _| {
+            let (world, a, b) = two_hosts(&kit, "rr-pool-waits");
+            let waits = |pairs: &[(&str, &str)]| -> BTreeMap<String, String> {
+                pairs
+                    .iter()
+                    .map(|(k, v)| (k.to_string(), v.to_string()))
+                    .collect()
+            };
+            let lead = host(&world, &a, None);
+            assert!(lead.pool_waits("main").unwrap().is_empty());
+            let first = waits(&[("c1/run-1", "2026-12-16T12:00:00Z")]);
+            lead.keep_pool_waits("main", &first).unwrap();
+            let at = a
+                .git_dir()
+                .join("sluice-remote/origin/pool-waits/main.json");
+            assert!(at.exists());
+            // Its host process starts again and reads what it kept.
+            assert_eq!(host(&world, &a, None).pool_waits("main").unwrap(), first);
+            // Replaced whole.
+            let next = waits(&[
+                ("c1/run-2", "2026-12-16T12:00:40Z"),
+                ("c2/run-1", "2026-12-16T12:01:00Z"),
+            ]);
+            lead.keep_pool_waits("main", &next).unwrap();
+            assert_eq!(lead.pool_waits("main").unwrap(), next);
+            assert!(lead.pool_waits("bolt/x").unwrap().is_empty());
+            // A new lead on another host measures from its own first sight.
+            assert!(host(&world, &b, None)
+                .pool_waits("main")
+                .unwrap()
+                .is_empty());
+            // Never the branch's records.
+            assert!(!lead
+                .read("main")
+                .unwrap()
+                .files
+                .keys()
+                .any(|k| k.contains("wait")));
+            lead.keep_pool_waits("main", &BTreeMap::new()).unwrap();
+            assert!(!at.exists());
+            assert!(lead.pool_waits("main").unwrap().is_empty());
+            // A branch in this host's own files has no pools to wait for.
+            let local = LocalFiles::new(&a.git_dir());
+            local.keep_pool_waits("bolt/x", &first).unwrap();
+            assert!(local.pool_waits("bolt/x").unwrap().is_empty());
         })
     }
 

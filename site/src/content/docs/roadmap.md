@@ -16,13 +16,13 @@ host, gated on every test tier in a sandbox.
 | Sandboxed checks | ✓ Seatbelt | planned: bubblewrap, Landlock |
 | moon as the task runner, or one command | ✓ | ✓ |
 | The host's shared caches, given to every run | ✓ | ✓ |
-| An agent's own test runs, under the host's bound | ✓ | ✓ |
+| An agent's own test runs, under the host's allocation of cores and memory | ✓ | ✓ |
 | Previews of what a branch landed, held until released | ✓ | ✓ |
 | Telemetry over OTLP, opt-in | ✓ | ✓ |
-| Many hosts sharing one queue on the git remote, with signed results: [executors and systems](/sluice/guides/executors-and-systems/) | ✓ | ✓ |
+| Many hosts sharing one queue on the git remote, with signed results: [executors and systems](/guides/executors-and-systems/) | ✓ | ✓ |
 | A check required on several systems | ✓ | ✓ |
-| Runs no host takes, on GitHub Actions, signed by the workflow itself: [pools](/sluice/guides/pools/#github-actions) | ✓ | ✓ |
-| A queue's checks on a CodeBuild fleet of your own, signed by a key in AWS KMS: [pools](/sluice/guides/pools/#a-codebuild-fleet) | ✓ | ✓ |
+| Runs no host takes, on GitHub Actions, signed by the workflow itself: [pools](/guides/pools/#github-actions) | ✓ | ✓ |
+| A queue's checks on a CodeBuild fleet of your own, signed by a key in AWS KMS: [pools](/guides/pools/#a-codebuild-fleet) | ✓ | ✓ |
 
 ## Designed, not built
 

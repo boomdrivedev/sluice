@@ -27,7 +27,8 @@
 //!   pgid           the command's process group, once it is spawned
 //!   out.log        the command's stdout and stderr
 //!   out.times      when out.log grew: `<length> <time>` a line
-//!   result.json    how it ended; written last, by rename
+//!   result.json    how it ended, and what its checks measured; written
+//!                  last, by rename
 //!   release.log    the release command's stdout and stderr
 //!   released       the release command finished; written last
 //!   watch.out      the watch's stdout, where the request names a watch
@@ -65,6 +66,18 @@
 //! [`Runs::discard`] and [`Runs::discard_all`] end and remove a place's
 //! runs, running no release.
 //!
+//! While the command runs, the supervisor reads its processes about once a
+//! second, and writes what each check measured, its CPU time and its peak
+//! memory, into `result.json` beside how it ended ([`figures`]).
+//!
+//! A request may name a cgroup: on Linux, under a unit that delegates one
+//! to the host process, the supervisor makes the run a cgroup of its own,
+//! holding the memory the policy states, which the command joins before
+//! its exec. Once the command's group has ended, `result.json` says how
+//! the kernel's memory killer ended any of it, and the cgroup is removed
+//! with whatever is left in it ([`crate::cgroups`]); a release command is
+//! given one of its own the same way.
+//!
 //! This module names no tool: the runners and executors in `profiles`
 //! say what to run, and the place seam's profiles end a place's run
 //! through [`Runs::end`] before they remove the place.
@@ -81,6 +94,10 @@ use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use weir_bounded::end_group;
 use weir_resident::children::{Call, Direct, DirectChild};
+
+pub(crate) mod figures;
+pub use figures::{Figures, Measured, HIDDEN};
+use figures::{Measures, Seen};
 
 /// What a supervisor runs: `request.json`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -108,6 +125,17 @@ pub struct Request {
     /// before the command starts until a second after its group has ended.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub watch: Option<Vec<String>>,
+    /// The variable in which the run's runner names, in the environment of
+    /// each process it runs for a check, that check (moon's
+    /// `MOON_TARGET`); none for a run of one check, every process of which
+    /// counts toward it with no environment read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check_variable: Option<String>,
+    /// The cgroup of its own that the command runs in, and its release
+    /// command in another, on Linux under a unit that delegates one to the
+    /// host process ([`crate::cgroups`]); none elsewhere.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cgroup: Option<crate::cgroups::Held>,
 }
 
 /// How long a watch has to write its first line before the run's command
@@ -136,11 +164,21 @@ pub struct Ended {
     pub error: Option<String>,
     pub started: String,
     pub ended: String,
+    /// What its processes measured.
+    #[serde(flatten)]
+    pub measured: Measured,
+    /// How the kernel's memory killer ended processes of the run, read from
+    /// its cgroup once its group ended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_kill: Option<crate::cgroups::MemoryKill>,
 }
 
 impl Ended {
     pub fn passed(&self) -> bool {
-        self.exit == Some(0) && !self.timed_out && self.error.is_none()
+        self.exit == Some(0)
+            && !self.timed_out
+            && self.error.is_none()
+            && self.memory_kill.is_none()
     }
 }
 
@@ -255,6 +293,8 @@ fn unstarted(dir: &Path, words: &str) -> Result<()> {
         error: Some(words.to_string()),
         started: at.clone(),
         ended: at,
+        measured: Measured::default(),
+        memory_kill: None,
     };
     write_atomic(&dir.join("result.json"), &serde_json::to_vec(&ended)?)
 }
@@ -1082,6 +1122,20 @@ impl Runs {
             .current_dir(cwd)
             .env_clear()
             .envs(&request.env);
+        // A cgroup of its own, holding the run's memory, where this process
+        // gives cgroups; a stated memory it cannot hold runs nothing
+        // (`a-release-command-runs-under-its-checks-executor-and-may-run-again@609ca25759ff`).
+        let memory = request.cgroup.as_ref().and_then(|h| h.memory);
+        let cgroup = crate::cgroups::for_release(memory)?;
+        match &cgroup {
+            Some(c) => c.join(&mut command)?,
+            None if memory.is_some() => bail!(
+                "the release command of {} was not run: its run's [executor] memory is held only \
+                 by a host process that gives each run a cgroup",
+                request.cwd.display()
+            ),
+            None => {}
+        }
         // Through the child call that the runs are given, in a group of its
         // own, to its limit and its grace: what is left of its group once
         // it ends is killed at once, as weir's child call does.
@@ -1103,6 +1157,13 @@ impl Runs {
                 limit.as_secs()
             ),
         };
+        if let Some(kill) = cgroup.as_ref().and_then(|c| c.killed().ok().flatten()) {
+            bail!(
+                "the release command of {} ended {status}: {}",
+                request.cwd.display(),
+                kill.words()
+            );
+        }
         if !status.success() {
             let tail = log_end(&log);
             bail!(
@@ -1208,6 +1269,10 @@ pub(crate) trait Supervising {
     fn owner_ended(&self) -> bool;
     /// Say to whoever started it that it holds its run, once it does.
     fn held(&mut self);
+    /// The processes descended from `leader`, the run's, the leader among
+    /// them, as they stand now, each with the check its environment names
+    /// in `variable`, where the run names one.
+    fn sample(&mut self, leader: u32, variable: Option<&str>) -> Vec<Seen>;
 }
 
 /// A process a supervisor started: the run's checks or its watch.
@@ -1265,6 +1330,10 @@ impl Supervising for Direct {
                 .ok()
                 .and_then(crate::protect::started)
                 != Some(owner.start)
+    }
+
+    fn sample(&mut self, leader: u32, variable: Option<&str>) -> Vec<Seen> {
+        figures::sample(leader, variable)
     }
 
     /// [`HELD`] on its standard output, where the edge of `sluice host`
@@ -1381,7 +1450,33 @@ fn run_held(dir: &Path, started: String, system: &mut dyn Supervising) -> Result
             error: Some("the run names no command".into()),
             started,
             ended: system.noted(),
+            measured: Measured::default(),
+            memory_kill: None,
         });
+    };
+    // The run's own cgroup, where the request names one: a memory kill in
+    // it ends this run alone. A run that cannot have it does not run, so
+    // no stated memory goes unheld.
+    let cgroup = match &request.cgroup {
+        Some(held) => {
+            let name = format!("run-{}", std::process::id());
+            match crate::cgroups::Cgroup::make(held, &name) {
+                Ok(c) => Some(c),
+                Err(e) => {
+                    return finish(Ended {
+                        exit: None,
+                        signal: None,
+                        timed_out: false,
+                        error: Some(format!("making the run's cgroup: {e:#}")),
+                        started,
+                        ended: system.noted(),
+                        measured: Measured::default(),
+                        memory_kill: None,
+                    })
+                }
+            }
+        }
+        None => None,
     };
     // The watch is ready, or said, before the command starts.
     let mut watch = match request.watch.as_deref() {
@@ -1399,6 +1494,9 @@ fn run_held(dir: &Path, started: String, system: &mut dyn Supervising) -> Result
         .stdin(Stdio::null())
         .stdout(out.try_clone()?)
         .stderr(out);
+    if let Some(c) = &cgroup {
+        c.join(&mut command)?;
+    }
     let mut child = match system.start(Call::new("checks", command).with_grace(grace)) {
         Ok(c) => c,
         Err(e) => {
@@ -1412,6 +1510,8 @@ fn run_held(dir: &Path, started: String, system: &mut dyn Supervising) -> Result
                 error: Some(format!("starting {program}: {e}")),
                 started,
                 ended: system.noted(),
+                measured: Measured::default(),
+                memory_kill: None,
             });
         }
     };
@@ -1422,10 +1522,18 @@ fn run_held(dir: &Path, started: String, system: &mut dyn Supervising) -> Result
     let deadline = request.limit.map(|s| system.now() + Duration::from_secs(s));
     let mut status = None;
     let mut timed_out = false;
+    // Its processes are read once a second while it runs.
+    let variable = request.check_variable.as_deref();
+    let mut measures = Measures::new(variable.is_some());
+    let mut reading = system.now() + figures::READING;
     loop {
         if let Some(s) = child.try_wait()? {
             status = Some(s);
             break;
+        }
+        if system.now() >= reading {
+            measures.read(&system.sample(child.id(), variable));
+            reading = system.now() + figures::READING;
         }
         if deadline.is_some_and(|d| system.now() >= d) {
             timed_out = true;
@@ -1451,6 +1559,10 @@ fn run_held(dir: &Path, started: String, system: &mut dyn Supervising) -> Result
         Some(s) => Some(s),
         None => Some(child.end()?),
     };
+    // What the kernel's memory killer ended of the run, read once its
+    // group has ended; the cgroup, and whatever is left in it, goes as the
+    // supervisor returns. One whose events cannot be read says no kill.
+    let memory_kill = cgroup.as_ref().and_then(|c| c.killed().ok().flatten());
     // A run that ended with its owner has no outcome: its supervisor
     // writes no result (`sluices-runs-end-with-its-host-process@e814b716f3b1`).
     // So too where its owner was killed and the next host's sweep ended
@@ -1478,6 +1590,8 @@ fn run_held(dir: &Path, started: String, system: &mut dyn Supervising) -> Result
         error: None,
         started,
         ended: system.noted(),
+        measured: measures.measured(),
+        memory_kill,
     })
 }
 
@@ -1919,6 +2033,8 @@ pub(crate) mod fake {
     pub(crate) struct Supervisor {
         base: Instant,
         at: Rc<Cell<Duration>>,
+        /// What a reading of the run's processes finds, at each time.
+        readings: Box<dyn FnMut(Duration) -> Vec<Seen>>,
         scripts: VecDeque<Script>,
         procs: Vec<Rc<RefCell<Proc>>>,
         /// What its processes still have to do, each at its time.
@@ -1932,12 +2048,23 @@ pub(crate) mod fake {
             Supervisor {
                 base: crate::kit_instant(),
                 at: Rc::new(Cell::new(Duration::ZERO)),
+                readings: Box::new(|_| Vec::new()),
                 scripts: scripts.into_iter().collect(),
                 procs: Vec::new(),
                 pending: Vec::new(),
                 log: Rc::default(),
                 next: 100,
             }
+        }
+
+        /// The same, its readings of the run's processes finding what
+        /// `readings` gives at each time.
+        pub(crate) fn reading(
+            mut self,
+            readings: impl FnMut(Duration) -> Vec<Seen> + 'static,
+        ) -> Supervisor {
+            self.readings = Box::new(readings);
+            self
         }
 
         /// What it did, in order, each with its time.
@@ -2020,6 +2147,10 @@ pub(crate) mod fake {
         }
 
         fn held(&mut self) {}
+
+        fn sample(&mut self, _leader: u32, _variable: Option<&str>) -> Vec<Seen> {
+            (self.readings)(self.at.get())
+        }
     }
 
     /// The supervisors of a unit that starts no run: a start fails the
@@ -2231,6 +2362,8 @@ pub(crate) mod fake {
                     error: None,
                     started: String::new(),
                     ended: String::new(),
+                    measured: Measured::default(),
+                    memory_kill: None,
                 };
                 write_atomic(
                     &dir.join("result.json"),
@@ -2353,6 +2486,8 @@ mod tests {
             meta: serde_json::Value::Null,
             release: None,
             watch: None,
+            check_variable: None,
+            cgroup: None,
         }
     }
 
@@ -2429,6 +2564,8 @@ mod tests {
             meta: serde_json::Value::Null,
             release: None,
             watch: None,
+            check_variable: None,
+            cgroup: None,
         };
         write_atomic(
             &dir.join("request.json"),
@@ -2508,6 +2645,8 @@ mod tests {
             meta: serde_json::Value::Null,
             release: Some(vec!["/usr/bin/touch".into(), marker.display().to_string()]),
             watch: None,
+            check_variable: None,
+            cgroup: None,
         };
         write_atomic(
             &dir.join("request.json"),
@@ -2657,6 +2796,55 @@ mod tests {
         })
     }
 
+    /// A run given a cgroup is held in one of its own, `run-<supervisor's
+    /// pid>`, holding the stated memory; once its group has ended, its end
+    /// says how the kernel's memory killer ended it, as the cgroup's
+    /// `memory.events` counts it, and is no pass. A run given none says no
+    /// kill.
+    #[test]
+    fn a_runs_end_says_its_memory_kill() {
+        crate::in_kit(|kit, programs| {
+            let root = scratch(kit.state(), "memory-kill");
+            let runs = Runs::new(&root, "sluice".into(), programs.clone());
+            let place = root.join("place");
+            let base = root.join("unit");
+            std::fs::create_dir_all(&base).unwrap();
+            let held = Request {
+                cgroup: Some(crate::cgroups::Held {
+                    base: base.clone(),
+                    memory: Some(64 << 20),
+                }),
+                ..request(&place, "allocate", None)
+            };
+            let dir = laid(&runs, "p1", &held);
+            let cgroup = base.join(format!("run-{}", std::process::id()));
+            let events = cgroup.join("memory.events");
+            let mut supervisor = Supervisor::new([Script::exits(SECOND, 137).doing(
+                SECOND / 2,
+                append(&events, "oom 1\noom_kill 2\noom_group_kill 1\n"),
+            )]);
+            hold(&dir, &mut supervisor).unwrap();
+            assert_eq!(
+                std::fs::read_to_string(cgroup.join("memory.max")).unwrap(),
+                "67108864"
+            );
+            let e = ended(&dir);
+            assert_eq!(
+                e.memory_kill,
+                Some(crate::cgroups::MemoryKill {
+                    limit: Some(64 << 20)
+                })
+            );
+            assert!(!e.passed());
+
+            let dir = laid(&runs, "p2", &request(&place, "true", None));
+            hold(&dir, &mut Supervisor::new([Script::exits(SECOND, 0)])).unwrap();
+            let e = ended(&dir);
+            assert_eq!(e.memory_kill, None);
+            assert!(e.passed());
+        })
+    }
+
     /// The supervisor notes when the output grew, as its length and the
     /// time, at most once a second while the command runs and once more as
     /// it ends; a run whose supervisor noted none has none.
@@ -2682,6 +2870,262 @@ mod tests {
             assert_eq!(apart(&times[0].1, &times[1].1), 1500, "{times:?}");
             assert_eq!(runs.times("none").unwrap(), []);
         })
+    }
+
+    /// A run's processes are read from the host: a leader's busy child and
+    /// a child that holds a hundred megabytes, each found among the
+    /// leader's descendants with its CPU time and its resident memory, so
+    /// the run counts both.
+    #[test]
+    fn a_runs_processes_are_read_from_the_host() {
+        use super::figures::{sample, Measures};
+        use std::os::unix::process::CommandExt as _;
+        let mut leader = std::process::Command::new("/bin/sh")
+            .args([
+                "-c",
+                "/bin/sh -c 'while :; do :; done' & \
+                 /bin/sh -c 'x=$(head -c 100000000 /dev/zero | tr \"\\0\" a); sleep 30' & \
+                 wait",
+            ])
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let mut measures = Measures::new(false);
+        for _ in 0..3 {
+            std::thread::sleep(SECOND);
+            measures.read(&sample(leader.id(), None));
+        }
+        // SAFETY: killpg ends the test's own group of processes.
+        unsafe {
+            libc::killpg(leader.id() as i32, libc::SIGKILL);
+        }
+        let _ = leader.wait();
+        let measured = measures.measured();
+        let run = measured.figures.expect("a reading");
+        assert!(run.cpu_ms >= 1_000, "{measured:?}");
+        assert!(run.peak_memory >= 90_000_000, "{measured:?}");
+    }
+
+    /// What the `result.json` of a run of three and a half seconds keeps,
+    /// `seen` giving its processes at each second's reading: a moon run's,
+    /// its leader moon's own process and its checks named by `MOON_TARGET`.
+    fn measured_by_check(
+        name: &'static str,
+        seen: impl FnMut(Duration) -> Vec<super::figures::Seen> + Send + 'static,
+    ) -> super::Measured {
+        measured_as(name, Some("MOON_TARGET"), seen)
+    }
+
+    /// [`measured_by_check`] of a run whose processes are told apart by
+    /// `variable`, or none, a run of one check.
+    fn measured_as(
+        name: &'static str,
+        variable: Option<&'static str>,
+        seen: impl FnMut(Duration) -> Vec<super::figures::Seen> + Send + 'static,
+    ) -> super::Measured {
+        crate::in_kit(move |kit, programs| {
+            let root = scratch(kit.state(), name);
+            let runs = Runs::new(&root, "sluice".into(), programs.clone());
+            let place = root.join("place");
+            let request = Request {
+                check_variable: variable.map(str::to_string),
+                ..request(&place, "moon run", None)
+            };
+            let dir = laid(&runs, "p1", &request);
+            let mut supervisor = Supervisor::new([Script::exits(SECOND * 7 / 2, 0)]).reading(seen);
+            hold(&dir, &mut supervisor).unwrap();
+            ended(&dir).measured
+        })
+    }
+
+    /// A process as a reading sees it.
+    fn process(
+        pid: u32,
+        parent: Option<u32>,
+        read: super::figures::Read,
+        resident: u64,
+        cpu_ms: u64,
+    ) -> super::figures::Seen {
+        super::figures::Seen {
+            pid,
+            parent,
+            read,
+            resident,
+            cpu_ms,
+        }
+    }
+
+    /// moon runs `a:build`, busy, and `b:test`, holding memory, at once:
+    /// each reading of a second counts a process toward the check its
+    /// nearest ancestor names by `MOON_TARGET`, itself included, and moon's
+    /// own process toward none; the largest sum each check reached, and the
+    /// run's, are written into `result.json`.
+    #[test]
+    fn a_runs_checks_are_measured_by_their_own_processes() {
+        use super::figures::Read::{Check, NoCheck};
+        use super::Figures;
+        let measured = measured_by_check("by-check", |at| {
+            let s = at.as_secs();
+            vec![
+                // moon itself.
+                process(100, None, NoCheck, 50, 10),
+                // `a:build`'s process and a child of it that names no
+                // check of its own, each using two cores.
+                process(101, Some(100), Check("a:build".into()), 1_000, 2_000 * s),
+                process(102, Some(101), NoCheck, 3_000, 2_000 * s),
+                // `b:test`, which holds less memory as it goes.
+                process(103, Some(100), Check("b:test".into()), 9_000 / s, 100 * s),
+            ]
+        });
+        assert_eq!(
+            measured.checks,
+            BTreeMap::from([
+                (
+                    "a:build".to_string(),
+                    Figures {
+                        cpu_ms: 12_000,
+                        peak_memory: 4_000
+                    }
+                ),
+                (
+                    "b:test".to_string(),
+                    Figures {
+                        cpu_ms: 300,
+                        peak_memory: 9_000
+                    }
+                ),
+            ])
+        );
+        assert_eq!(
+            measured.figures,
+            Some(Figures {
+                cpu_ms: 12_310,
+                peak_memory: 13_050
+            })
+        );
+        assert_eq!(measured.unmeasured, None);
+    }
+
+    /// Under moon, a host whose reads of its processes' environments come
+    /// back empty, and one that refuses a single process's read in one
+    /// reading of three, each keep the run's figures, every process
+    /// counted, and no check's: each check's are absent, with the reason
+    /// that the host hides them, never a zero or a share of the run's.
+    #[test]
+    fn a_host_that_hides_environments_keeps_the_runs_figures_alone() {
+        use super::figures::Read::{Check, Hidden, NoCheck};
+        use super::{Figures, HIDDEN};
+        let hiding = measured_by_check("hiding", |at| {
+            let s = at.as_secs();
+            vec![
+                process(100, None, Hidden, 50, 10),
+                process(101, Some(100), Hidden, 1_000, 2_000 * s),
+                process(102, Some(100), Hidden, 2_000, 100 * s),
+            ]
+        });
+        assert_eq!(
+            hiding,
+            super::Measured {
+                figures: Some(Figures {
+                    cpu_ms: 6_310,
+                    peak_memory: 3_050
+                }),
+                checks: BTreeMap::new(),
+                unmeasured: Some(HIDDEN.into()),
+            }
+        );
+        // `b:test`'s read is refused at the second reading alone: what the
+        // first reading told of each check is not kept.
+        let refused = measured_by_check("refused", |at| {
+            let s = at.as_secs();
+            let b = match s {
+                2 => Hidden,
+                _ => Check("b:test".into()),
+            };
+            vec![
+                process(100, None, NoCheck, 50, 10),
+                process(101, Some(100), Check("a:build".into()), 1_000, 2_000 * s),
+                process(102, Some(100), b, 2_000, 100 * s),
+            ]
+        });
+        assert_eq!(
+            refused,
+            super::Measured {
+                figures: Some(Figures {
+                    cpu_ms: 6_310,
+                    peak_memory: 3_050
+                }),
+                checks: BTreeMap::new(),
+                unmeasured: Some(HIDDEN.into()),
+            }
+        );
+    }
+
+    /// A process that ended before its read, or as it was read, decides
+    /// nothing: its parent's check keeps its figures and the host is not
+    /// taken to hide environments. A command run, a run of one check, reads
+    /// no environment, so readings that would come back empty keep every
+    /// process's figures for it.
+    #[test]
+    fn a_process_that_ends_as_it_is_read_decides_nothing() {
+        use super::figures::Read::{Check, Ended, Hidden, NoCheck};
+        use super::Figures;
+        let ending = measured_by_check("ending", |at| {
+            let s = at.as_secs();
+            vec![
+                process(100, None, NoCheck, 50, 10),
+                process(101, Some(100), Check("a:build".into()), 1_000, 2_000 * s),
+                // A child of `a:build` that ended as the second reading
+                // read it, and is gone by the third.
+                process(102, Some(101), NoCheck, 500, 100 * s),
+            ]
+            .into_iter()
+            .filter(|p| !(p.pid == 102 && s == 3))
+            .map(|mut p| {
+                if p.pid == 102 && s == 2 {
+                    p.read = Ended;
+                }
+                p
+            })
+            .collect()
+        });
+        assert_eq!(
+            ending,
+            super::Measured {
+                figures: Some(Figures {
+                    cpu_ms: 6_010,
+                    peak_memory: 1_550
+                }),
+                checks: BTreeMap::from([(
+                    "a:build".to_string(),
+                    Figures {
+                        cpu_ms: 6_000,
+                        peak_memory: 1_500
+                    }
+                )]),
+                unmeasured: None,
+            }
+        );
+        let command = measured_as("command", None, |at| {
+            let s = at.as_secs();
+            vec![
+                process(100, None, Hidden, 50, 10),
+                process(101, Some(100), Hidden, 1_000, 2_000 * s),
+            ]
+        });
+        assert_eq!(
+            command,
+            super::Measured {
+                figures: Some(Figures {
+                    cpu_ms: 6_010,
+                    peak_memory: 1_050
+                }),
+                checks: BTreeMap::new(),
+                unmeasured: None,
+            }
+        );
     }
 
     /// A run over its time limit has its group ended at the limit and is

@@ -8,11 +8,12 @@ sluice's merge queue beside your agents in [herdr](https://herdr.dev).
 </picture>
 
 ```sh
-herdr plugin install agentplot/sluice/plugins/herdr
+herdr plugin install boomdrivedev/sluice/plugins/herdr --ref v<version>
 ```
 
-Needs herdr 0.9.3 or later, the `sluice` of the same release and `jq` on
-`PATH`, on Linux or macOS. It reads everything from one
+Install it at the tag of the `sluice` you run, so the plugin and the
+binary are of one tree. Needs herdr 0.9.3 or later, that `sluice` and
+`jq` on `PATH`, on Linux or macOS. It reads everything from one
 `sluice overview --json --watch --stdin`, which it tells the folder of
 each repository that a pane of any of your herdr servers is in, and of
 each folder a pane is in, whose worktree it follows; it shows the
@@ -55,10 +56,14 @@ submits, withdraws or lands anything.
   last quarter hour with what it is worth: `14 passed · reused when
   submitted` when the branch's gate takes those passes once that head is
   submitted, `not kept: uncommitted changes` when the worktree held more
-  than its head. Under it, the host's runs: `host: 4 of 6 runs · 3 queue
-  · 1 agent`. A check is load on the host, never a submission: it waits
-  in no queue and lands nothing, but it takes one of the runs the queue's
-  combinations are started under.
+  than its head. Under it, the host line as `sluice status` gives it:
+  `host: 9 of 12 cores and 12G of 48G held · 3 queue · 1 agent`, then
+  what waits for room; `host: 2 of 12 cores held, memory not declared`
+  where the runs hold no memory, since no check of them declares any. A
+  check is load on the host, never a submission:
+  it waits in no queue and lands nothing, but it holds its cost of the
+  host's allocation of cores and memory, the allocation the queue's
+  combinations are tested in.
   `q` or Escape closes it, `j` jumps to the blamed submission's pane, `a`
   shows every repository the plugin holds, and the arrow keys and Page Up
   and Down scroll it when it is taller than the popup.
@@ -106,9 +111,9 @@ submits, withdraws or lands anything.
   board's band says it, each submission with its subject or its branch:
   `sluice main · 3 submissions · testing main + #12 Batch review cards +
   #13 forecast 2m10s/15m · #14 Herdr popup waiting · last #9
-  sidebar blamed on 4f1c2aa`. When
-  agents' checks hold the queue back, the host has no run free while a
-  submission is queued, and the line ends `· 1 slot to an agent's checks`.
+  sidebar blamed on 4f1c2aa`. When sluice says agents' checks hold the
+  queue back, as the overview's `held_by_checks` gives it for the branch,
+  the line ends `· held back by 1 agent's checks`.
   A branch with checkouts held because their release failed ends its line
   `· 1 held: release failed`, and gets one with nothing queued:
   `sluice main · 0 submissions · 1 held: release failed`.

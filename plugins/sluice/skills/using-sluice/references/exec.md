@@ -4,7 +4,7 @@
 
 | you want | run | what it does |
 |---|---|---|
-| a fast loop while editing | `sluice exec <branch> -- moon run <project:task>` (or `-- moon run :test --affected`, `-- npm test`) | your command with the worktree's ports, `SLUICE_TMP`, the host's bound and the branch's limits; moon's cache applies; uncommitted edits count; nothing recorded |
+| a fast loop while editing | `sluice exec <branch> -- moon run <project:task>` (or `-- moon run :test --affected`, `-- npm test`) | your command with the worktree's ports, `SLUICE_TMP`, the host's even share of cores and the branch's limits; moon's cache applies; uncommitted edits count; nothing recorded |
 | the gate's verdict before submitting | `sluice exec <branch>`, committed first so it is recorded | the branch's required tasks your own changes affect since your worktree left the branch, your uncommitted and untracked files included, and their dependents (`moon query tasks --affected --downstream deep`, every required task if `.moon/` or a `moon.yml` of yours changed); a task sluice passed on the same files is replayed, and a replay sluice holds no pass for runs again; recorded when the worktree is clean |
 | to know whether that saves the submission work | read the branch's `trust` | reused only on a branch that trusts `"open"` that has not moved since; otherwise feedback only |
 
@@ -41,12 +41,21 @@ recorded 1 result under its key for 8d41b6c
   as one of a run that was not recorded, runs again in the same command:
   `replayed with no result sluice recorded: <task>, …; running them
   again`.
-- Counts against the host's bound (`[runs] max` in
-  `~/.config/sluice/config.toml`) while it runs and waits while it is full,
-  saying `waiting: the host is at its bound`. The bound counts every
-  repository's runs on the host, queues and agents alike, so another
-  repository's runs can make it wait. It never takes the share
-  `[runs] reserved` keeps for submissions.
+- Counts its cost against the host's allocation (`[runs] cores` and
+  `memory` in `~/.config/sluice/config.toml`) while it runs, and waits
+  while the host is full, saying `waiting: the host is full`. Its cost is
+  the largest the branch's `[costs]` gives the checks it runs, or the even
+  share, the allocation's cores divided by `[runs] max`, for a check given
+  none, and for a command after `--`; it is given those cores as
+  `SLUICE_JOBS`. The allocation counts every repository's runs on the
+  host, queues and agents alike, so another repository's runs can make it
+  wait. It never takes the cores `[runs] reserved` keeps for submissions.
+- Leaves out each required test the branch's `[place]` lets run only in
+  pools, saying `left out: <test> runs only in <pools>` before the tests
+  run; the queue runs it there, on your submission's combination. It runs
+  and costs only the tests that may run on the branch's hosts, and where
+  every required test is left out it runs none and exits 0. `--json`
+  gives them as `left_out`, each `{check, places}`.
 - Holds the branch's executor, memory, network and time limit while it
   runs.
 - Gives the worktree the same ports on every run (`SLUICE_PORT_<NAME>`) and
@@ -147,7 +156,7 @@ moon setup: failed
   reads the policy there instead, whether or not that policy names the
   branch, for a worktree made on a base the branch has not landed.
 - It holds nothing: no ports, no record of the worktree, no part of the
-  host's bound, and it never waits for room. Nothing is left for
+  host's allocation, and it never waits for room. Nothing is left for
   `sluice release` after it.
 
 `--json` prints one document on stdout:
