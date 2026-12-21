@@ -10058,24 +10058,19 @@ mod tests {
         }
 
         /// `sluice-takes-each-landing-into-each-branch-that-follows-its-base@19c074ecf19a`:
-        /// `bolt/x` lands work of its own, `main` lands 8 and takes it into
-        /// `bolt/x`, and `bolt/x` then lands into `main` by name while
-        /// another step holds `bolt/x`, so that landing withdraws nothing
-        /// there. `main` holds `bolt/x`'s landing, and the next round of
-        /// `bolt/x` withdraws the take still waiting `by` `landing`.
+        /// `bolt/x` lands work of its own, submission 9, `bolt/x` by name,
+        /// is under test on `main` behind 8, and 8 lands and takes its
+        /// landing into `bolt/x`: a take is open beside its branch's
+        /// submission to its base only behind that submission
+        /// (`a-branchs-submission-to-its-base-and-a-take-into-it-never-run-at-once@1b6be39ada65`).
+        /// 9 lands while another step holds `bolt/x`, so that landing
+        /// withdraws nothing there. `main` holds `bolt/x`'s landing, and the
+        /// next round of `bolt/x` withdraws the take still queued `by`
+        /// `landing`.
         #[test]
         fn a_take_into_a_bolt_its_base_landed_is_withdrawn() {
-            let (f, main) = world(BOLTS);
-            let s = sluice(&f);
-            assert_eq!(s.make_branch("bolt/x", "main").unwrap(), Ok(main));
-            let id = submit_on(&f, &s, "bolt/x", "x");
-            land(&s, "bolt/x", id);
-            let eight = submit_on(&f, &s, "main", "b");
-            land(&s, "main", eight);
-            let takes = takes_on(&s, "bolt/x");
-            assert_eq!(takes.len(), 1, "{takes:?}");
-            let take = takes[0].id;
-            let nine = submit_by_name(&s, "bolt/x");
+            let (f, s, nine, both, take) = submitted_to_its_base();
+            f.world.complete(&both.revision);
             {
                 let _held = s.seams.state.lock("bolt/x").unwrap().expect("its lock");
                 land(&s, "main", nine);
