@@ -91,7 +91,7 @@ Where a folder's repository is gone or has no sluice, `sluice host` SHALL send t
 
 ### Requirement: Many asks of one read make one read in flight
 
-For each repository, `sluice host` SHALL have at most one read in flight of each kind. The kinds are a folder's resolution, a reading of the repository, and each read with the same request. An ask that comes while its read is in flight SHALL join that read. An ask that comes after a command told of a change SHALL make one more read due after it. (`one-read-in-flight@e99acda774d0`)
+For each repository, `sluice host` SHALL have at most one read in flight of each kind. The kinds are a folder's resolution, a reading of the repository, the read of the state that a change wrote, and each read with the same request. An ask that comes while its read is in flight SHALL join that read. An ask that comes after a command told of a change SHALL be answered from a read begun after that change. (`one-read-in-flight@46e5af6765be`)
 
 #### Scenario: Ten statuses at one time
 
@@ -101,12 +101,12 @@ For each repository, `sluice host` SHALL have at most one read in flight of each
 #### Scenario: Twenty statuses during a reading
 
 - **WHEN** a reading of the repository is in flight, a command told of a change, and twenty `sluice status main` run within the reading's time
-- **THEN** one more reading follows the first, and no third reading starts for those statuses
+- **THEN** one read of the state follows the change, the twenty are answered after it and before the reading ends, and no reading starts for those statuses
 
 #### Scenario: A subscription and a status of one repository
 
 - **WHEN** a subscription serves a worktree, and `sluice status main` runs in another worktree of the same repository while a reading is in flight
-- **THEN** the subscription and the status share that reading
+- **THEN** the status is answered without waiting for that reading, and no other reading starts for it
 
 ### Requirement: A pass's report comes before the document read after it
 
