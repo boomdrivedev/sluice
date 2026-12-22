@@ -103,8 +103,8 @@ pub fn said(answer: &Answer, named: &str, json: bool) -> Result<String> {
     }
     let short = answer.revision.short();
     let head = match named.is_empty() || answer.revision.as_str().starts_with(named) {
-        true => format!("{short}, on {}\n", answer.branch),
-        false => format!("{named} is {short}, on {}\n", answer.branch),
+        true => format!("{short}, landed on {}\n", answer.branch),
+        false => format!("{named} is {short}, landed on {}\n", answer.branch),
     };
     let rows: Vec<([String; 5], &RunAnswer)> = answer
         .checks

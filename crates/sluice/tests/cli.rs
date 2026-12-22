@@ -15134,7 +15134,7 @@ fn check_asks_for_named_checks_at_a_landed_revision() {
     // By a tag, on the repository's default branch.
     let (code, out, _) = check(&f, &[&["v0.42.0"], &named[..]].concat(), none);
     assert_eq!(code, 0, "{out}");
-    let head = format!("v0.42.0 is {short}, on main\n");
+    let head = format!("v0.42.0 is {short}, landed on main\n");
     assert_eq!(
         out,
         head + "  #check-tools  linux-x64  pool forge  passed   6m12s\n\
@@ -15156,7 +15156,7 @@ fn check_asks_for_named_checks_at_a_landed_revision() {
     assert_eq!(
         out,
         format!(
-            "{short}, on main\n  #check-e2e  linux-x64  pool forge  waiting\n    \
+            "{short}, landed on main\n  #check-e2e  linux-x64  pool forge  waiting\n    \
              the pool forge has not started its job\n"
         )
     );
@@ -15412,7 +15412,7 @@ fn check_waits_and_exits_by_its_checks() {
         );
         assert_eq!(f.world.launches().len(), 1, "a failure is not run again");
         assert!(
-            out.starts_with(&format!("{}, on main\n", r.short())),
+            out.starts_with(&format!("{}, landed on main\n", r.short())),
             "{out}"
         );
         if !passes {
