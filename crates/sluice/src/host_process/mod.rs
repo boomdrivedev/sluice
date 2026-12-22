@@ -2816,6 +2816,8 @@ async fn answer(hosting: &Arc<Hosting>, stream: UnixStream, asking: Asking) -> R
         | Request::Release { .. }
         | Request::Branch { .. }
         | Request::Protect { .. }
+        | Request::Check { .. }
+        | Request::Checks { .. }
         | Request::Guard { .. }
         | Request::Protected { .. }
         | Request::ForgeCheck { .. }
@@ -3362,6 +3364,138 @@ mod tests {
     use std::sync::Mutex;
     use tracing::field::{Field, Visit};
     use tracing_subscriber::layer::SubscriberExt;
+
+    /// A repository's worker whose passes are the core's rounds of `main`
+    /// over the fakes, as many as they are counted.
+    struct Rounds(Arc<sluice_fakes::Fakes>, Arc<Mutex<usize>>);
+
+    impl Rounds {
+        fn sluice(&self) -> sluice_core::Sluice<'_> {
+            sluice_core::Sluice::new(self.0.seams(), &self.0.clock)
+        }
+    }
+
+    impl tasks::Worker for Rounds {
+        fn in_play(&mut self) -> bool {
+            self.sluice().in_play("main").unwrap()
+        }
+
+        fn pass(
+            &mut self,
+            _: Option<chrono::DateTime<chrono::Utc>>,
+            _: Duration,
+        ) -> Result<pass::Report, String> {
+            let round = self.sluice().round("main").map_err(|e| format!("{e:#}"));
+            *self.1.lock().unwrap() += 1;
+            round?;
+            Ok(pass::Report {
+                in_play: self.in_play(),
+                ..Default::default()
+            })
+        }
+
+        fn step(&mut self, _: &str) -> (Result<serde_json::Value, String>, bool) {
+            (Ok(serde_json::Value::Null), self.in_play())
+        }
+
+        fn gone(&mut self) -> bool {
+            false
+        }
+    }
+
+    /// satisfies: `sluice-runs-named-checks-at-a-landed-revision-when-asked`:
+    /// a check that no gate requires is started by an ask alone. A host
+    /// process passes over a landing, a tag at it and a day of its clock,
+    /// and neither asks for the check nor runs it; asked for, the same
+    /// passes run it once, and a day more runs it no second time.
+    #[test]
+    fn nothing_but_an_ask_starts_an_asked_check() {
+        use sluice_core::ops::{SubmitHead, SubmitRequest};
+        weir_resident::kit::run(crate::kit_setup(), |kit| async move {
+            let f = Arc::new(sluice_fakes::Fakes::new());
+            let policy = "[branches.main]\nrequire = [\"#gate\"]\n";
+            let tip = f.world.init(
+                "main",
+                &[(sluice_core::policy::POLICY_PATH, policy), ("lib", "1")],
+            );
+            f.world.task("cli:test", "lib");
+            f.world.tagged_task("cli:e2e", "lib", "check-e2e");
+
+            let passes = Arc::new(Mutex::new(0));
+            let bind: tasks::Bind = {
+                let (f, passes) = (f.clone(), passes.clone());
+                Arc::new(move |_: &Path| {
+                    let rounds = Rounds(f.clone(), passes.clone());
+                    Ok(Box::new(rounds) as Box<dyn tasks::Worker>)
+                })
+            };
+            let look: tasks::InPlay = {
+                let f = f.clone();
+                Arc::new(move |_: &Path| tasks::Looked {
+                    in_play: sluice_core::Sluice::new(f.seams(), &f.clock)
+                        .in_play("main")
+                        .unwrap(),
+                    ..Default::default()
+                })
+            };
+            let state: tasks::StateRead = Arc::new(|_: &Path| Ok(()));
+            let tasks = tasks::Tasks::new(bind, look, state, kit.tasks());
+            let repo = PathBuf::from("/host/asked.git");
+            let passed_over = || async {
+                for _ in 0..3 {
+                    tasks.told(&repo);
+                    tasks.handle(&repo).pass(None).await.expect("a pass");
+                }
+            };
+            // A day of both clocks: the world's, which the core reads, and
+            // the host process's own timers.
+            let a_day = || async {
+                f.world.advance(chrono::Duration::days(1));
+                tasks.event(&repo);
+                tokio::time::sleep(Duration::from_secs(24 * 60 * 60)).await;
+            };
+            let ran = |check: &str| {
+                let asked = f.world.requests();
+                asked
+                    .iter()
+                    .filter(|r| r.required.iter().any(|c| c == check))
+                    .count()
+            };
+            let sluice = || sluice_core::Sluice::new(f.seams(), &f.clock);
+
+            let head = f.world.work(&tip, &[("lib", Some("2"))]);
+            f.world.session("unit/1", "agent", &head);
+            let submission = SubmitRequest {
+                head: SubmitHead::Worktree("unit/1".into()),
+                branch: "main".into(),
+                after: Vec::new(),
+                priority: 0,
+                subject: None,
+                trace: None,
+                drive: None,
+            };
+            sluice().submit(&submission).unwrap().unwrap();
+            passed_over().await;
+            let landed = f.world.tip("main");
+            assert_ne!(landed, tip, "it landed");
+            f.world.tag("v0.42.0", &landed);
+            a_day().await;
+            passed_over().await;
+            assert!(ran("#gate") > 0, "the gate ran");
+            assert_eq!(ran("#check-e2e"), 0, "nobody asked for it");
+            assert!(!sluice().in_play("main").unwrap());
+
+            let checks = ["#check-e2e".to_string()];
+            let asked = sluice().read_ask("main", "v0.42.0", &checks).unwrap();
+            sluice().ask_checks(&asked.unwrap()).unwrap();
+            passed_over().await;
+            assert_eq!(ran("#check-e2e"), 1, "the ask started it");
+            a_day().await;
+            passed_over().await;
+            assert_eq!(ran("#check-e2e"), 1, "nothing starts it again");
+            assert!(*passes.lock().unwrap() >= 12);
+        });
+    }
 
     /// Each metric event, as `<metric> <value>` and its other fields after
     /// it as `<field>=<value>`.

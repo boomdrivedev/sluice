@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 
 use anyhow::{anyhow, bail, Context, Result};
 use sluice_core::policy::{Policy, POLICY_PATH};
-use sluice_seams::{Branch, Formed, HostCopy, LandingCommit, Merges, Moved, Rev};
+use sluice_seams::{Branch, Formed, HostCopy, LandingCommit, Merges, Moved, Named, Rev};
 
 use super::fetches::UserDir;
 use super::local_refs::LocalRefs;
@@ -441,6 +441,15 @@ impl Branch for Branches {
 
     fn holds(&self, rev: &Rev) -> Result<bool> {
         self.local.holds(rev)
+    }
+
+    /// A tag is the branch's remote's, or the host's own where the branch
+    /// is in the host's refs.
+    fn named(&self, branch: &str, revision: &str) -> Result<Named> {
+        match self.route(branch)? {
+            Some(p) => p.named(branch, revision),
+            None => self.local.named(branch, revision),
+        }
     }
 
     fn copy(&self, branch: &str) -> Result<HostCopy> {

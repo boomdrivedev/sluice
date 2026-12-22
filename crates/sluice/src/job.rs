@@ -187,12 +187,9 @@ pub fn run(
                     .state
                     .read(&branch)
                     .and_then(|snap| sluice_core::line::Line::load(&branch, snap))?
-                    .doc
-                    .candidates
-                    .iter()
-                    .flat_map(|c| &c.runs)
-                    .find(|r| r.holder() == Some(claim.as_str()))
-                    .and_then(|r| r.place.clone()),
+                    .runs()
+                    .find(|(_, _, r)| r.holder() == Some(claim.as_str()))
+                    .and_then(|(_, _, r)| r.place.clone()),
                 (None, Some(head)) => Some(sluice_core::step::head_place(&Rev::new(head))),
                 (None, None) => None,
             };
@@ -738,14 +735,8 @@ fn record(
     let from = handed.report.as_deref();
     let refused = handed.refused.as_deref();
     let snap = s.seams().state.read(branch)?;
-    let doc = sluice_core::line::Line::load(branch, snap)?.doc;
-    let held = doc.candidates.iter().find_map(|c| {
-        c.runs
-            .iter()
-            .find(|r| r.holder() == Some(claim) && r.state.held())
-            .map(|r| (c, r))
-    });
-    let Some((c, r)) = held else {
+    let line = sluice_core::line::Line::load(branch, snap)?;
+    let Some((c, r)) = held_under(&line, claim) else {
         writeln!(
             out,
             "sluice job record: {claim} no longer holds a run of {branch}; nothing is recorded"
@@ -757,10 +748,11 @@ fn record(
     // as it judged it, by the combination's tree alone, so that check is
     // left without a result rather than lost.
     let ran = from.map(handed_dir).filter(|d| d.join(REPORT).exists());
-    let left = match &ran {
-        Some(dir) => kept(s, branch, &claimed(s, branch, claim)?, dir)?.left,
-        None => Vec::new(),
+    let kept = match &ran {
+        Some(dir) => Some(kept(s, branch, &claimed(s, branch, claim)?, dir)?),
+        None => None,
     };
+    let left = kept.as_ref().map(|k| k.left.clone()).unwrap_or_default();
     let (signed, why, unsigned) = match bundle {
         Some(path) => {
             let bytes = std::fs::read(path)
@@ -774,7 +766,8 @@ fn record(
                     c.revision
                 );
             }
-            let base = doc
+            let base = line
+                .doc
                 .base
                 .clone()
                 .ok_or_else(|| anyhow::anyhow!("{branch}'s records hold no revision yet"))?;
@@ -821,7 +814,11 @@ fn record(
             (Vec::new(), why, unsigned)
         }
     };
-    if !s.end_claimed(branch, claim, &signed, &left, &why, unsigned)? {
+    let read = sluice_core::JobRead {
+        report: kept.as_ref().map(|k| &k.report),
+        at: handed.at.as_deref(),
+    };
+    if !s.end_read(branch, claim, &signed, &left, &why, unsigned, read)? {
         writeln!(
             out,
             "sluice job record: {claim}'s claim lapsed before its run's end was written"
@@ -868,17 +865,14 @@ pub fn record_ended(
     let Ok(line) = sluice_core::line::Line::load(branch, snap) else {
         return Ok(Vec::new());
     };
-    let doc = line.doc;
-    let claims: Vec<String> = doc
-        .candidates
-        .iter()
-        .flat_map(|c| c.runs.iter())
-        .filter(|r| r.state.held())
-        .filter_map(|r| r.holder())
+    let claims: Vec<String> = line
+        .runs()
+        .filter(|(_, _, r)| r.state.held())
+        .filter_map(|(_, _, r)| r.holder())
         .filter(|h| h.starts_with("pool/"))
         .map(String::from)
         .collect();
-    let Some(base) = doc.base.clone().filter(|_| !claims.is_empty()) else {
+    let Some(base) = line.doc.base.clone().filter(|_| !claims.is_empty()) else {
         return Ok(Vec::new());
     };
     let Ok(Some(policy)) = s.policy_at(&base) else {
@@ -1067,24 +1061,32 @@ fn base_of(s: &Sluice<'_>, branch: &str) -> Result<Rev> {
         .ok_or_else(|| anyhow::anyhow!("no branch {branch}"))
 }
 
+/// The run `claim` holds in `line`, with what it tests: a combination, or
+/// a landed revision that checks are asked for at.
+fn held_under(
+    line: &sluice_core::line::Line,
+    claim: &str,
+) -> Option<(sluice_core::line::RunOwner, sluice_core::records::SystemRun)> {
+    let (id, i) = line
+        .runs()
+        .find(|(_, _, r)| r.holder() == Some(claim) && r.state.held())
+        .map(|(id, i, _)| (id.to_string(), i))?;
+    let owner = line.owner(&id)?;
+    let run = owner.runs[i].clone();
+    Some((owner, run))
+}
+
 /// The run `claim` holds on `branch`, read from its records, the
 /// combination fetched by its own ref: never what the run job says of it.
 fn claimed(s: &Sluice<'_>, branch: &str, claim: &str) -> Result<Signed> {
     let snap = s.seams().state.read(branch)?;
-    let doc = sluice_core::line::Line::load(branch, snap)?.doc;
-    let base = doc
+    let line = sluice_core::line::Line::load(branch, snap)?;
+    let base = line
+        .doc
         .base
         .clone()
         .ok_or_else(|| anyhow::anyhow!("{branch}'s records hold no revision yet"))?;
-    let (c, r) = doc
-        .candidates
-        .iter()
-        .find_map(|c| {
-            c.runs
-                .iter()
-                .find(|r| r.holder() == Some(claim) && r.state.held())
-                .map(|r| (c, r))
-        })
+    let (c, r) = held_under(&line, claim)
         .ok_or_else(|| anyhow::anyhow!("no run of {branch} is held under {claim}"))?;
     s.seams().state.fetch_candidate(branch, &c.id)?;
     Ok(Signed {

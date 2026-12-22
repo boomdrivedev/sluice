@@ -32,6 +32,9 @@ readable with plain tools whether or not sluice is running.
   .logs/feature/concurrent-units/<candidate>/<task>.log
                        beside it, what each failed test printed of its own; a
                        failed test that printed nothing of its own is named by run.out
+  .logs/feature/concurrent-units/<asked>-<n>/
+                       the same of a run that `sluice check` asked for, by its
+                       ask's id and the run's number, for the last 20 such runs
   .refused/feature/concurrent-units.json
                        while this host's rounds can't read the branch's remote:
                        what they couldn't read, since when, for how many rounds,
@@ -420,7 +423,8 @@ refs/sluice/combinations/<branch>/<id>
                                  a combination open to any host with room
 refs/sluice/logs/<branch>/<id>   what a failed combination's run printed, run.out,
                                  beside what each of its tests printed, <task>.log,
-                                 for the last 20
+                                 for the last 20; an asked run's, by its id
+                                 and its number, a4-0, for the last 20 more
 refs/sluice/hosts/<host>         a host's sign of life and the room it has, rewritten
                                  by that host alone
 refs/sluice/set-aside            results an older sluice set aside, which nothing
@@ -433,8 +437,9 @@ across hosts. A signer's results are added on top of whatever its ref
 holds, so two hosts that sign as one signer never lose each other's.
 What only this host keeps, its locks, its runs' tasks and copies of the
 logs it kept, is in `.git/sluice-remote/<remote>/`. A result moon
-replayed is kept there too: a replay is nobody's observation, so nobody
-signs it. Beside them, `refused/<branch>.json` holds what this host's
+replayed is signed as a replay, with `replayed` set, and counts only
+through a pass that a signer the branch trusts ran for the same key.
+Beside them, `refused/<branch>.json` holds what this host's
 rounds couldn't read of the remote while that lasts, as `.refused/` does
 for a branch whose state is on the host, and `intake/<branch>.json` what
 this host couldn't take in of the branch's pull requests on GitHub, as
@@ -666,6 +671,42 @@ stops at any point leaves the next one what to do:
 A run that ended with checks undecided is followed by a run of those
 checks alone, whose `follows` names the run's number among the
 combination's runs.
+
+## The checks asked for
+
+`asked` in `branch.json` holds what
+[`sluice check`](/reference/commands/#sluice-check) asked for, one ask
+for each revision of the branch. It is left out where nothing was asked.
+Each ask has:
+
+- `id`, `a` and a number, such as `a4`, which names its runs' logs.
+- `revision`, the commit the checks run at. The branch holds it already,
+  and nothing lands from an ask.
+- `checks`, each with `check`, the task or tag asked for, `tasks`, what
+  it stood for at that revision, `at`, when it was asked for, and `by`,
+  the host that asked. `wanted` is `true` until a round opens its runs.
+- `runs`, the runs of those checks, in the form and the states of a
+  combination's runs. The `follows` of a later run names the run it
+  follows up, by its number among the ask's runs.
+- `failed`, what failed in each run by the run's number, and `run_logs`,
+  where what the run printed is kept: a log of sluice's own, or the
+  address of a pool's job.
+- `not_run_runs`, how many runs in a row gave a check no result. At
+  three, the check reads failed, with no result.
+- `published`, `true` once every host can fetch the revision, on a branch
+  whose state is on its remote.
+- `error`, what stopped the last round from going on with the ask.
+
+A run of an ask never holds up a combination or a landing. A host
+starts one only with the room that the queue leaves. The branch keeps
+each ask with a run still to end, and the last 20 whose runs all
+ended. The results stay as every result does, under each check's key.
+
+A queue that moves to another home takes its asks with it, and waits
+for none of their runs. A run that the old home alone could read ends
+with no result, and runs again in the new one.
+
+## A landing the forge refused
 
 A landing the forge refused stays in `landing`, with `refused`:
 `{"words": "remote: error: GH013: Repository rule violations found for

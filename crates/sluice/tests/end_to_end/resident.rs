@@ -2685,3 +2685,39 @@ fn a_memory_kill_in_a_runs_cgroup_ends_that_run_alone() {
         stopped(&d);
     });
 }
+
+/// satisfies: `sluice-runs-named-checks-at-a-landed-revision-when-asked`:
+/// `sluice check` at the branch's revision starts sluice host, which reads
+/// the ask, writes it and runs the check there; the command that waits is
+/// answered with its pass, a second ask from the record, and one that the
+/// branch cannot hold is refused.
+#[test]
+fn sluice_check_runs_a_check_at_a_landed_revision() {
+    crate::support::in_kit(|kit| {
+        let d = OnDisk::new(&kit, "resident-check", POLICY);
+        let tip = d.repo.git(&["rev-parse", "HEAD"]);
+        let dir = d.repo.dir().to_path_buf();
+        let doc = |out: &std::process::Output| -> serde_json::Value {
+            serde_json::from_slice(&out.stdout)
+                .unwrap_or_else(|_| panic!("{}\n{}", text(out), host_logs(&d)))
+        };
+        let asked = ["check", &tip[..10], "--check", "true", "--json"];
+        let out = sluice_in(&d, &dir, &[&asked[..], &["--wait"]].concat());
+        let first = doc(&out);
+        assert!(out.status.success(), "{}\n{}", text(&out), host_logs(&d));
+        assert_eq!(first["branch"], "main", "{first}");
+        assert_eq!(first["revision"], tip.as_str(), "{first}");
+        assert_eq!(first["checks"][0]["state"], "passed", "{first}");
+        let said = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(said.contains("true is passed"), "{said}");
+
+        let out = sluice_in(&d, &dir, &asked);
+        assert!(out.status.success(), "{}", text(&out));
+        assert_eq!(doc(&out), first, "answered from the record");
+
+        let head = d.session("w").join(".");
+        let out = sluice_in(&d, &head, &["check", "unit/w", "--check", "true"]);
+        assert_eq!(out.status.code(), Some(2), "{}", text(&out));
+        assert!(text(&out).starts_with("refused: "), "{}", text(&out));
+    });
+}

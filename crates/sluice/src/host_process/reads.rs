@@ -67,6 +67,7 @@ pub fn is_read(request: &Request) -> bool {
             | Request::Forecast { .. }
             | Request::Inbox { .. }
             | Request::Outcomes { .. }
+            | Request::Checks { .. }
     )
 }
 
@@ -79,6 +80,7 @@ fn folder_of(request: &Request) -> (PathBuf, bool) {
         | Request::Forecast { folder, json, .. }
         | Request::Inbox { folder, json, .. }
         | Request::Outcomes { folder, json, .. } => (folder.clone(), *json),
+        Request::Checks { folder, .. } => (folder.clone(), true),
         _ => (PathBuf::new(), false),
     }
 }
@@ -91,7 +93,8 @@ fn caller_of(request: &Request) -> std::collections::BTreeMap<String, String> {
         | Request::Home { caller, .. }
         | Request::Forecast { caller, .. }
         | Request::Inbox { caller, .. }
-        | Request::Outcomes { caller, .. } => caller.clone(),
+        | Request::Outcomes { caller, .. }
+        | Request::Checks { caller, .. } => caller.clone(),
         _ => Default::default(),
     }
 }
@@ -342,16 +345,27 @@ fn render(
 ) -> Output {
     let json = folder_of(&request).1;
     let caller = caller_of(&request);
-    let Some(cli) = cli_of(request) else {
-        return failed("the request is no read", json);
+    // A step of `sluice check --wait` is no command line's.
+    let asked = match &request {
+        Request::Checks { asked, .. } => Some(asked.clone()),
+        _ => None,
     };
+    let cli = cli_of(request);
+    if asked.is_none() && cli.is_none() {
+        return failed("the request is no read", json);
+    }
     let (ran, mut stderr) = crate::telemetry::capturing(|| -> Result<(i32, Vec<u8>)> {
         let bound = bind_read(hosting, repository, folder, reading, runtime)?;
         let clock = super::clock::TokioClock::new();
         let mut out = Vec::new();
         let code = crate::caller::as_caller(caller, || {
+            if let Some(asked) = &asked {
+                use crate::exec::Host as _;
+                let s = sluice_core::Sluice::new(bound.seams(), &clock).as_peer(bound.peer());
+                return crate::check::stands(&s, asked, &mut out);
+            }
             crate::run(
-                cli,
+                cli.expect("a read's command"),
                 bound.seams(),
                 &bound,
                 &bound.branch,

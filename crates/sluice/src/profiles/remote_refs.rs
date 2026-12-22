@@ -45,8 +45,8 @@ use sluice_core::records::{
     parse_lines, to_line, HomeDoc, ResultKind, ResultLine, HOME_FILE, RESULT_SCHEMA,
 };
 use sluice_seams::{
-    Changes, Enforced, Guard, ReadRefused, ResultAsk, Rev, RunLogs, Snapshot, State, TaskProgress,
-    Written, FINISHED, KEPT_LOGS, RUN_LOG,
+    log_kind, Changes, Enforced, Guard, ReadRefused, ResultAsk, Rev, RunLogs, Snapshot, State,
+    TaskProgress, Written, FINISHED, KEPT_LOGS, RUN_LOG,
 };
 
 use super::local_files::LocalFiles;
@@ -1439,13 +1439,15 @@ impl State for RemoteRefs {
         let mut names: Vec<String> = String::from_utf8_lossy(&listed.stdout)
             .lines()
             .filter_map(|l| l.split('\t').nth(1).map(str::to_string))
+            .filter(|n| log_kind(n.rsplit('/').next().unwrap_or_default()) == log_kind(candidate))
             .collect();
-        // Candidates are numbered in order of forming: the oldest go.
+        // Candidates are numbered in order of forming: the oldest go, of
+        // this one's kind.
         names.sort_by_key(|n| {
             n.rsplit('/')
                 .next()
                 .and_then(|c| {
-                    c.trim_start_matches('c')
+                    c.trim_start_matches(|l: char| l.is_ascii_alphabetic())
                         .split('-')
                         .next()?
                         .parse::<u64>()
@@ -2396,11 +2398,12 @@ mod tests {
         crate::in_kit(|kit, _| {
             let (world, a, _b) = two_hosts(&kit, "rr-logs");
             let h = host(&world, &a, None);
-            for n in 1..=(KEPT_LOGS + 2) {
+            let ids = (1..=(KEPT_LOGS + 2)).map(|n| (n, format!("c{n}")));
+            for (n, id) in [(1, "a1-0".to_string())].into_iter().chain(ids) {
                 let kept = h
                     .keep_logs(
                         "main",
-                        &format!("c{n}"),
+                        &id,
                         &RunLogs {
                             run: Some(format!("run {n}\n")),
                             tasks: vec![TaskLog {
@@ -2424,9 +2427,11 @@ mod tests {
                 .into_iter()
                 .map(|(name, _)| name)
                 .collect();
-            assert_eq!(kept.len(), KEPT_LOGS);
+            assert_eq!(kept.len(), KEPT_LOGS + 1);
             assert!(!kept.contains(&"c1".to_string()));
             assert!(kept.contains(&format!("c{}", KEPT_LOGS + 2)));
+            // An asked run's stands beside them, and drops none.
+            assert!(kept.contains(&"a1-0".to_string()));
         })
     }
 
