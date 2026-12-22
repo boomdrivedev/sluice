@@ -767,6 +767,16 @@ runners = { linux-x64 =
 </ul>
 <p>The person has not answered this one. Boom holds the recommendation as a proposed decision, <code>an-owner-chooses-which-drives-share-a-pools-machines</code>.</p>
 
+<h2 id="drain">Restarting a host without cutting a check: sluice's drain</h2>
+<p>The person, 2026-12-21: "we really just need Sluice to have a drain". A new version of sluice needs none: the old host process hands its runs to the new one <span class="chip built">built</span>. A drain is for what a hand-over cannot cover: a change of the sluice service's own settings, a reboot, a resize or a replacement of the machine <span class="chip proposed">proposed</span>.</p>
+<ol>
+<li>A person or a deploy drains the host. sluice starts no new run there; new asks wait, and agents keep working.</li>
+<li>The runs it holds finish. sluice names each one still held, and says when none is.</li>
+<li>The caller restarts the service or the machine, and the host takes runs again.</li>
+</ol>
+<p>The drain never cuts a run and has no time limit of its own. A caller that has waited long enough either opens the host again or stops sluice on purpose, which ends the runs. Boom holds this as a proposed rule, <code>a-drained-host-starts-no-run-and-cuts-none</code>.</p>
+<p>The drain covers sluice's runs only. A reboot or a replacement also ends the agents on the machine, so whoever asks for one looks at those first. Docker's own restarts are outside this design.</p>
+
 <h2 id="name">Choice 5, decided: one word, or two</h2>
 <p>How a run reaches a machine is the one real difference between the kinds:</p>
 <figure>
@@ -815,6 +825,7 @@ runners = { linux-x64 =
 <tr><td>A signer whose keys are the machines that the account's ledger holds under a pool</td><td>sluice</td><td><span class="chip mine">proposed</span>, choice 1</td></tr>
 <tr><td>A check never reaches the key that signs it</td><td>sluice</td><td><span class="chip mine">proposed</span>; a gap today on every host</td></tr>
 <tr><td>Grow and leave</td><td>sluice</td><td><span class="chip mine">proposed</span>, choice 2; no count of waiting checks leaves sluice today</td></tr>
+<tr><td>A drain: start no run, let the held ones finish, say when none is held</td><td>sluice</td><td><span class="chip mine">proposed</span>; today <code>sluice host --stop</code> ends the runs</td></tr>
 <tr><td>A machine that leaves leaves no record behind</td><td>sluice, boomdrive-cloud</td><td><span class="chip mine">proposed</span>; sluice never prunes a host's signs of life (<code>remote_refs.rs:1023</code>)</td></tr>
 <tr><td>The group's definition in Boomdrive's release</td><td>boomdrive</td><td><span class="chip mine">proposed</span></td></tr>
 <tr><td>CodeBuild runs the GitHub pool's jobs: the workflow that sluice writes takes a CodeBuild runner; sluice's own CodeBuild stack, its start call and its KMS signer go</td><td>sluice</td><td>the GitHub pool <span class="chip built">built</span>; the CodeBuild runner <span class="chip mine">proposed</span>, choice 3</td></tr>
