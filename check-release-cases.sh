@@ -223,7 +223,7 @@ edit .config/sluice.toml '
 check
 expect "$named" "check-release.sh exits $status" [ "$status" -ne 0 ]
 expect "$named" "it names not bolt/* and site:archive: $out" \
-  says "$out" "release: bolt/*: requires no site:archive, so a merge into bolt/* builds no site.tar.gz"
+  says "$out" "release: bolt/*: requires no site:archive, so a merge into bolt/* builds no sluice-site.tar.gz"
 
 named="A bolt's archive on no system of its own"
 fresh

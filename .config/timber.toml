@@ -59,9 +59,12 @@ projections = { "sluice-x86_64-linux.tar.gz" = "file", "sluice-aarch64-linux.tar
 # and the plugins' screenshots it copies in, and the bun and the Node.js
 # that .prototools lists. So a landing that changes only the site makes a
 # site version and no version of sluice. Its tags are site-v<version>.
+# The archive is named for its tool, since every repository of the drive
+# publishes its files under one space of names, `artifact/file/<output>`,
+# and GitHub lets only the first repository to publish a name write it.
 [[component]]
 name = "site"
-outputs = ["site.tar.gz"]
+outputs = ["sluice-site.tar.gz"]
 paths = [
   "site/**",
   "docs/diagrams/sluice.py",
@@ -69,7 +72,7 @@ paths = [
   ".prototools",
 ]
 prefix = "site-v"
-projections = { "site.tar.gz" = "file" }
+projections = { "sluice-site.tar.gz" = "file" }
 
 # sluice's bump: a feature bumps the minor version, timber's given, and
 # while sluice's major version is 0, a breaking change does too, where
@@ -95,7 +98,7 @@ task = "cli:dist-x86_64-linux"
 [build.outputs."sluice-aarch64-linux.tar.gz"]
 task = "cli:dist-aarch64-linux"
 
-[build.outputs."site.tar.gz"]
+[build.outputs."sluice-site.tar.gz"]
 task = "site:archive"
 
 # sluice's Actions pool: the workflow identity of

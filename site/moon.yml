@@ -17,7 +17,7 @@ tasks:
     outputs: ['dist']
     options: {cache: false}
   # The site's one release archive: its packages from bun.lock, the build
-  # with every internal link checked, and dist/ packed as site.tar.gz,
+  # with every internal link checked, and dist/ packed as sluice-site.tar.gz,
   # whose root is the site's root. It reads the bun and the Node.js that
   # .prototools lists, and the animated diagram and the plugins'
   # screenshots that the build copies in. Packages for its build alone,
@@ -28,6 +28,6 @@ tasks:
       bun install --frozen-lockfile --production
       bun run build
       mkdir -p archive
-      tar -czf archive/site.tar.gz -C dist .
+      tar -czf archive/sluice-site.tar.gz -C dist .
     inputs: ['/site/**/*', '!/site/node_modules/**/*', '!/site/dist/**/*', '!/site/.astro/**/*', '!/site/src/generated/**/*', '!/site/public/screenshots/**/*', '!/site/archive/**/*', '/docs/diagrams/sluice.py', '/plugins/*/screenshots/*.png', '/.prototools']
-    outputs: ['archive/site.tar.gz']
+    outputs: ['archive/sluice-site.tar.gz']

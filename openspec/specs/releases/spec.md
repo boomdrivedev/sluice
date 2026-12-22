@@ -16,7 +16,7 @@ and timber's alone.
 `.config/timber.toml` SHALL declare two components: `sluice`, prefix `v`,
 whose outputs are `sluice-x86_64-linux.tar.gz` and
 `sluice-aarch64-linux.tar.gz`, each made by `cli:dist-<system>`; and
-`site`, prefix `site-v`, whose output is `site.tar.gz`, made by
+`site`, prefix `site-v`, whose output is `sluice-site.tar.gz`, made by
 `site:archive`. Each output SHALL be packed as `file`, and each
 component's paths SHALL be its tasks' inputs. `root:release` SHALL fail
 naming each break of these.
@@ -158,7 +158,7 @@ require no dist task whose archive the release does not publish.
 
 - **WHEN** `bolt/*` requires no `site:archive`
 - **THEN** `root:release` fails, naming `bolt/*`, `site:archive` and
-  `site.tar.gz`
+  `sluice-site.tar.gz`
 
 #### Scenario: A bolt's archive on no system of its own
 
