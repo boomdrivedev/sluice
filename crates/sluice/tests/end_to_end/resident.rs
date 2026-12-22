@@ -2195,6 +2195,7 @@ fn a_daemon_takes_the_checks_of_a_repository_its_drive_registers() {
                 drives: vec![weir_attach::Drive {
                     id: "d1".into(),
                     name: None,
+                    stores: vec![sluice_store::drive::STORE.into()],
                 }],
                 tools: Default::default(),
             },
