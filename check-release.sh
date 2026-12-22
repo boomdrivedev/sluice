@@ -141,7 +141,7 @@ said "$scratch/held"
 # store to push its cache entry to (.config/timber.toml).
 archives='sluice sluice-x86_64-linux.tar.gz cli:dist-x86_64-linux linux-x64
 sluice sluice-aarch64-linux.tar.gz cli:dist-aarch64-linux linux-arm64
-site site.tar.gz site:archive linux-x64'
+site sluice-site.tar.gz site:archive linux-x64'
 
 # The components: each `<name> <prefix>`.
 components='sluice v

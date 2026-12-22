@@ -35,4 +35,6 @@ jobs:
           # sign-in.
           registry: ${{ vars.TIMBER_REGISTRY }}
           drive: ${{ vars.TIMBER_DRIVE }}
-          credentials: ${{ secrets.TIMBER_CREDENTIALS }}
+          credentials: |
+            ${{ secrets.TIMBER_CREDENTIALS }}
+            sluice-releases=${{ github.token }}

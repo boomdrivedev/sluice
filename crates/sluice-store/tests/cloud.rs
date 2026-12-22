@@ -23,7 +23,9 @@ use serde_json::{json, Value};
 use sluice_core::records::State;
 use sluice_core::{Seams, Sluice, SubmitHead, SubmitRequest};
 use sluice_fakes::{FakeState, Fakes};
-use sluice_store::drive::{host_calls, Accounts, Drive, Stores, HOST_TOML, SPOKEN, STORE};
+use sluice_store::drive::{
+    host_calls, store_folders, Accounts, Drive, Stores, HOST_TOML, SPOKEN, STORE,
+};
 use sluice_store::{tables, Recorded};
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
@@ -32,7 +34,7 @@ use weir_attach::{
     SyncToken,
 };
 use weir_bounded::Halt;
-use weir_resident::store::{open, OpenStore, Opening};
+use weir_resident::store::{open, Build, OpenStore, Opening};
 use weir_resident::sync::{Attached, AttachedTokens, Backend, Tokens};
 
 const BRANCH: &str = "main";
@@ -270,6 +272,11 @@ fn secret(token: &str) -> &str {
     token.split_once('.').map_or(token, |(_, secret)| secret)
 }
 
+/// The build that opens the stores.
+fn build() -> Build {
+    Build::new("a test", "a test")
+}
+
 #[test]
 #[ignore = "needs the cloud in its local stage: cloud.sh runs it"]
 fn a_landing_reaches_a_second_host() {
@@ -288,7 +295,14 @@ fn a_landing_reaches_a_second_host() {
         given: Mutex::default(),
     });
     let tasks = TaskTracker::new();
-    let mut opening = Opening::new(second.state.path(), STORE, &drive, tables::schema(), SPOKEN);
+    let mut opening = Opening::new(
+        &store_folders(second.state.path()),
+        STORE,
+        &drive,
+        tables::schema(),
+        SPOKEN,
+        build(),
+    );
     opening.attached = Some(Attached {
         host_toml: second.host_toml.clone(),
         tokens: tokens.clone(),
@@ -311,6 +325,7 @@ fn a_landing_reaches_a_second_host() {
                 first.state.path(),
                 &weir_resident::tasks::Tasks::new(),
                 SPOKEN,
+                build(),
             )
         }
         .attached(Accounts {

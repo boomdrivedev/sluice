@@ -107,6 +107,15 @@ pub const REVISION: &str = env!("SLUICE_REVISION");
 /// The build that made these bytes: the compiler and the target.
 pub const BUILD: &str = env!("SLUICE_BUILD");
 
+/// This binary's build, which weir names each store's tables by, so a
+/// store that another build of sluice filled is filled again from its own
+/// log at its opening
+/// (`every-copy-of-a-stores-tables-names-the-build-that-filled-them`): the
+/// revision and the build that `sluice --version` prints.
+pub fn store_build() -> weir_resident::store::Build {
+    weir_resident::store::Build::new(REVISION, BUILD)
+}
+
 /// What `sluice --version` prints after the name: the revision the binary
 /// was built from and the build that made it, and no version
 /// (`a-build-names-its-revision-and-takes-nothing-from-outside-its-tree`).
