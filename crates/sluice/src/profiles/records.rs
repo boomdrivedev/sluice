@@ -2370,6 +2370,7 @@ mod tests {
             // real profiles', is the fakes': the pool's jobs above all.
             let f = sluice_fakes::Fakes::new();
             f.world.platform("linux", "x86_64");
+            f.world.task("a:test", "a/");
             let lead = || {
                 Sluice::new(
                     Seams {
@@ -2471,6 +2472,7 @@ mod tests {
                     &claim,
                     &[passed],
                     &[],
+                    None,
                     "nothing signed",
                     sluice_core::Unsigned::Uncounted
                 )

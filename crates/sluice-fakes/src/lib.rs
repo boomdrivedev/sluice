@@ -256,6 +256,8 @@ struct Inner {
     refusals_of_moves: Vec<String>,
     // the check
     tasks: Vec<TaskDef>,
+    /// Tasks every run reports, whatever checks it was given.
+    reported_too: BTreeSet<String>,
     fail_rules: Vec<(String, Predicate)>,
     flaky: BTreeMap<String, VecDeque<Outcome>>,
     hang: BTreeSet<String>,
@@ -1098,6 +1100,12 @@ impl World {
             prefix: prefix.into(),
             tags: BTreeSet::new(),
         });
+    }
+
+    /// From now, every run reports `task` too, whatever checks it was
+    /// given, as an older run's report read as this one's does.
+    pub fn reports_too(&self, task: &str) {
+        self.0.locked().reported_too.insert(task.into());
     }
 
     /// `task` fails on any revision whose tree satisfies `when`.
@@ -2042,10 +2050,11 @@ impl World {
             .tasks
             .iter()
             .filter(|t| {
-                request.required.iter().any(|q| match q.strip_prefix('#') {
-                    Some(tag) => t.tags.contains(tag),
-                    None => *q == t.name,
-                })
+                inner.reported_too.contains(&t.name)
+                    || request.required.iter().any(|q| match q.strip_prefix('#') {
+                        Some(tag) => t.tags.contains(tag),
+                        None => *q == t.name,
+                    })
             })
             .cloned()
             .collect();
