@@ -1338,7 +1338,7 @@ fn live_results(h: &Harness) -> Vec<(Outcome, sluice_seams::Rev, String)> {
         .collect()
 }
 
-/// satisfies: `a-never-cached-tasks-result-counts-for-the-revision-it-ran-on@600c4f3747d4`,
+/// satisfies: `a-never-cached-tasks-result-counts-for-the-revision-it-ran-on@5ef2c0fd8f59`,
 /// `a-flaky-key-reads-as-the-policy-says-whatever-came-first@7671dffad8d1`: a
 /// never cached check that failed on one combination and passes on another
 /// under the same key lands, with no flake named; the same commit submitted
@@ -1384,7 +1384,7 @@ fn a_never_cached_check_that_failed_on_another_commit_is_not_flaky() {
     assert_eq!((k.here, k.other.outcome), (Outcome::Pass, Outcome::Fail));
 }
 
-/// satisfies: `a-never-cached-tasks-result-counts-for-the-revision-it-ran-on@600c4f3747d4`:
+/// satisfies: `a-never-cached-tasks-result-counts-for-the-revision-it-ran-on@5ef2c0fd8f59`:
 /// under `flaky = "pass"`, a never cached check's fail is blamed though it
 /// passed on another combination under the same key.
 #[test]

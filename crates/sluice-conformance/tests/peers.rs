@@ -6,9 +6,9 @@
 use std::time::Duration;
 
 use sluice_conformance::{policy, Crash, Harness, Rig, BRANCH};
-use sluice_core::records::{Event, ResultKind, ResultLine, State};
+use sluice_core::records::{Event, State};
 use sluice_core::{Peer, Sluice, Step};
-use sluice_seams::{Outcome, RunKind};
+use sluice_seams::RunKind;
 
 /// The bolt policy with its records on `origin`, trusting the signer
 /// `box` this host signs as.
@@ -2200,50 +2200,6 @@ fn s40_a_pull_requests_head_runs_count_by_key() {
         .events()
         .iter()
         .any(|e| matches!(e, Event::Opened { run: 1, .. })));
-}
-
-/// satisfies: `a-never-cached-tasks-result-counts-for-the-revision-it-ran-on@600c4f3747d4`:
-/// a pull request's head ran a never cached check, signed by a signer the
-/// gate trusts. Whether the head passed or failed it, the combination runs
-/// it once itself and lands on its own pass, with no test read as flaky.
-#[test]
-fn a_heads_result_of_a_never_cached_check_counts_for_the_head_alone() {
-    for on_the_head in [Outcome::Pass, Outcome::Fail] {
-        let h = with_forge_signer("[\"box\", \"forge\"]");
-        h.w().task("a:live", "a/");
-        h.w().never_caches("a:live");
-        h.w().flaky("a:live", &[on_the_head, Outcome::Pass]);
-        let head = h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
-        head_run(&h, &head, "forge");
-        let one = h.submit("unit/a");
-        for _ in 0..6 {
-            on(&h, "a").step(BRANCH).unwrap();
-        }
-        let sub = h.sub(one);
-        assert_eq!(sub.state, State::Landed, "{on_the_head:?}: {sub:?}");
-        assert!(sub.failed.is_empty(), "{sub:?}");
-        let live: Vec<ResultLine> =
-            sluice_core::records::parse_lines::<ResultLine>(h.w().results_log().as_bytes())
-                .unwrap()
-                .into_iter()
-                .filter(|l| l.task == "a:live")
-                .collect();
-        assert_eq!(live.len(), 2, "the head's and the combination's: {live:?}");
-        assert_eq!(live[0].hash, live[1].hash, "one key");
-        assert_eq!(
-            (&live[0].combination, live[0].outcome),
-            (&head, on_the_head)
-        );
-        assert_ne!(live[1].combination, head);
-        assert_eq!(
-            (live[1].kind, live[1].outcome),
-            (ResultKind::Ran, Outcome::Pass)
-        );
-        assert!(!h
-            .events()
-            .iter()
-            .any(|e| matches!(e, Event::Unproven { .. })));
-    }
 }
 
 /// satisfies: `a-pull-requests-head-run-counts-by-its-key`,

@@ -8,7 +8,7 @@ A landing SHALL read a test that its runner never caches from signed
 results on the combination's own commit alone. The run's end SHALL keep
 the names of those tests, so a landing reads them after the run's files
 are gone. An end that an older sluice wrote SHALL read with none
-(`a-never-cached-tasks-result-counts-for-the-revision-it-ran-on@600c4f3747d4`).
+(`a-never-cached-tasks-result-counts-for-the-revision-it-ran-on@5ef2c0fd8f59`).
 
 #### Scenario: Only another commit's pass is left
 

@@ -3,7 +3,7 @@
 ## Context
 
 See proposal.md for why. The claims it rests on:
-`a-never-cached-tasks-result-counts-for-the-revision-it-ran-on@600c4f3747d4`
+`a-never-cached-tasks-result-counts-for-the-revision-it-ran-on@5ef2c0fd8f59`
 and
 `a-flaky-key-reads-as-the-policy-says-whatever-came-first@7671dffad8d1`.
 
@@ -20,7 +20,7 @@ Where the code stands:
   the key on any commit, for a replay and for a fail under `flaky =
   "pass"`. It has the branch's state and no report.
 - A `ResultLine` already names the commit it ran on, in `combination`: the
-  combination's, a worktree's head or a pull request's head.
+  combination's or a worktree's head.
 - Nothing tells sluice which tasks are never cached.
 
 ## Goals / Non-Goals
@@ -38,17 +38,13 @@ Where the code stands:
 
 ## Decisions
 
-1. **The report says which tasks are never cached, as the neighbour plans
-   it.** This is decision 8 of the change
-   `sluice-records-the-signed-run-of-a-pull-requests-head`, taken whole:
-   `Task` gains `cached`, false where `moon query tasks` gives
-   `options.cache` as `false`; `Plan`, the run's `Meta` and `RunReport` gain
-   `never_cached`, the targets and their dependencies that are not. It is
-   left out of the JSON where empty and reads as empty where absent. The
-   command runner names its one check, which it never replays
+1. **The report says which tasks are never cached.** `Task` gains
+   `cached`, false where `moon query tasks` gives `options.cache` as
+   `false`; `Plan`, the run's `Meta` and `RunReport` gain `never_cached`,
+   the targets and their dependencies that are not. It is left out of the
+   JSON where empty and reads as empty where absent. The command runner
+   names its one check, which it never replays
    (`the-command-runner-runs-one-command-and-never-replays@ef0f0297f709`).
-   Both changes are built at once with the same names, shape and tests, so
-   the one that merges second takes the first one's lines.
 2. **`verdict::read` is given the run's commit.** It gains `revision:
    &Rev`, the combination's at a run's end and the worktree's head in
    `read_replays`. A ran result of a task in `report.never_cached` is
@@ -85,8 +81,7 @@ Where the code stands:
    neither keeps its pass in the fakes' cache nor answers it from there,
    and the report names it. A world of one command names its command so.
    `World::replays` still makes the runner answer it, which is the runner
-   that breaks its word. The neighbour's tasks need a fake of the same
-   kind; the change that merges second keeps the first one's.
+   that breaks its word.
    - The fakes name a commit by its tree, parents and message. So the same
      head submitted twice gives one commit, and a head that changes a file
      the task does not read gives another commit with the same key.

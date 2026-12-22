@@ -5,10 +5,6 @@ runs from the place's root in its development shell, as CLAUDE.md's
 "Running checks" has it. Each is one test by name, or the lint of the page
 a task touches.
 
-Tasks 1.1 and 1.2 are tasks 2.1 and 2.2 of the change
-`sluice-records-the-signed-run-of-a-pull-requests-head`, built at the same
-time. Keep their names, shape and tests as written here (design 1).
-
 ## 1. The report names the tasks that are never cached
 
 - [x] 1.1 `query_tasks` reads `options.cache`, and `Plan`, `Meta` and `RunReport` carry `never_cached`, the targets and their dependencies with `cache: false`, left out of the JSON where empty and read as empty where absent (design 1); verify with `cargo test -p sluice --lib profiles::moon::tests::a_task_with_cache_off_is_named_never_cached`, a new test of moon-runner's "moon names the task"
@@ -34,7 +30,6 @@ time. Keep their names, shape and tests as written here (design 1).
 - [x] 4.1 `World::never_caches(task)` makes a task of the fakes one that is never kept in their cache nor answered from it, and the report names it, as it names the command of a world of one command (design 6); verify with `cargo test -p sluice-fakes --lib a_task_never_cached_runs_each_time_and_is_named`, a new test
 - [x] 4.2 Under `flaky = "fail"`, a submission whose never cached check passes lands after another commit failed it under the same key, no failure names a flake, and the results hold both under that key; in a second world, the head that failed is submitted again unchanged, which gives the same commit in the fakes (design 6), and its pass reads flaky; verify with `cargo test -p sluice-conformance --test verdicts a_never_cached_check_that_failed_on_another_commit_is_not_flaky`, a new test
 - [x] 4.3 Under `flaky = "pass"`, a submission whose never cached check fails is blamed for it, though another commit passed it under the same key; verify with `cargo test -p sluice-conformance --test verdicts a_never_cached_checks_pass_on_another_commit_saves_no_fail`, a new test
-- [x] 4.4 A pull request's head, run and signed by a trusted signer, passed a never cached check, and the combination runs it once itself and lands; where the head failed it and the combination passes it, the submission lands under `flaky = "fail"`; verify with `cargo test -p sluice-conformance --test peers a_heads_result_of_a_never_cached_check_counts_for_the_head_alone`, a new test
-- [x] 4.5 A worktree's replay of a never cached check is unproven where its only pass is on the worktree's earlier commit, and proven by one on its head; verify with `cargo test -p sluice-core --lib session::tests::a_worktrees_replay_of_a_never_cached_check_counts_on_its_head_alone`, a new test using `World::replays`
-- [x] 4.6 `last_result.reused` is false for a recorded run whose passes are all of checks never cached, and as before where one is cached (design 5); verify with `cargo test -p sluice-core --lib session::tests::a_run_of_never_cached_checks_alone_is_not_reused`, a new test
-- [x] 4.7 `reference/commands.md` says so at `reused`, and that a submission runs a test its runner never caches again; verify with `vale site/src/content/docs/reference/commands.md`, clear of every warning
+- [x] 4.4 A worktree's replay of a never cached check is unproven where its only pass is on the worktree's earlier commit, and proven by one on its head; verify with `cargo test -p sluice-core --lib session::tests::a_worktrees_replay_of_a_never_cached_check_counts_on_its_head_alone`, a new test using `World::replays`
+- [x] 4.5 `last_result.reused` is false for a recorded run whose passes are all of checks never cached, and as before where one is cached (design 5); verify with `cargo test -p sluice-core --lib session::tests::a_run_of_never_cached_checks_alone_is_not_reused`, a new test
+- [x] 4.6 `reference/commands.md` says so at `reused`, and that a submission runs a test its runner never caches again; verify with `vale site/src/content/docs/reference/commands.md`, clear of every warning

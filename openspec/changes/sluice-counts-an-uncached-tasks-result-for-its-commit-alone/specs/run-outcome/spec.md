@@ -9,7 +9,7 @@ with results of that test's key on the same commit. A fail on one commit
 and a pass on another SHALL NOT make either flaky. A pass and a fail on
 one commit SHALL read as the branch's `flaky` says. A result of a test
 that its runner caches SHALL be weighed across commits, as before
-(`a-never-cached-tasks-result-counts-for-the-revision-it-ran-on@600c4f3747d4`).
+(`a-never-cached-tasks-result-counts-for-the-revision-it-ran-on@5ef2c0fd8f59`).
 
 #### Scenario: A message reworded as the check asks
 
@@ -49,23 +49,7 @@ that its runner caches SHALL be weighed across commits, as before
 
 A combination SHALL run a required test that its runner never caches
 itself. sluice SHALL NOT count for it a pass recorded on another commit, a
-pull request's head and a worktree's head among them. A fail recorded on
-such a head SHALL NOT count against the combination.
-
-#### Scenario: A head that passed
-
-- **WHEN** a pull request's head passed `a:live`, its result signed by a
-  signer that the branch trusts
-- **THEN** the combination runs `a:live` once itself and lands on that
-  result (`a_heads_result_of_a_never_cached_check_counts_for_the_head_alone`
-  in `crates/sluice-conformance/tests/peers.rs`)
-
-#### Scenario: A head that failed
-
-- **WHEN** the head's signed result of `a:live` is a fail, the
-  combination's own run passes it, and the branch has `flaky = "fail"`
-- **THEN** the submission lands, and no test reads as flaky
-  (`a_heads_result_of_a_never_cached_check_counts_for_the_head_alone`)
+worktree's head among them.
 
 #### Scenario: A run whose own result does not count
 

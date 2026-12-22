@@ -7,7 +7,7 @@ A task that its runner never caches reads more than its files, as
 commit and pass at the next. sluice weighs both under the key, and a
 submission whose messages were reworded as the check asked reads as flaky
 and is blamed
-(`a-never-cached-tasks-result-counts-for-the-revision-it-ran-on@600c4f3747d4`).
+(`a-never-cached-tasks-result-counts-for-the-revision-it-ran-on@5ef2c0fd8f59`).
 
 ## What Changes
 
@@ -16,8 +16,8 @@ and is blamed
 - A fail at one commit and a pass at another make neither unreliable. A
   pass and a fail at one commit still read as the branch's `flaky` says
   (`a-flaky-key-reads-as-the-policy-says-whatever-came-first@7671dffad8d1`).
-- A pass is never taken for another commit, a pull request's head among
-  them. The combination runs the task itself.
+- A pass is never taken for another commit. The combination runs the task
+  itself.
 - A landing, which reads the results again, keeps to the same rule.
 - A run's report names the tasks that its runner never caches: moon's with
   `cache: false`, and the one check of the command runner.
@@ -30,10 +30,6 @@ and is blamed
 
 - Which checks a combination runs. The runner's own reading of what a
   change affects decides that, as today.
-- What a pull request's head has signed and recorded. The change
-  `sluice-records-the-signed-run-of-a-pull-requests-head` does it, and
-  leaves these tasks out of the signature. Neither change waits on the
-  other. Both add the same `never_cached` to the run's report.
 
 ## Capabilities
 
