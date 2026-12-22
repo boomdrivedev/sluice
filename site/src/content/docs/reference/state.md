@@ -388,8 +388,10 @@ it. It reads the files again when one of them or `[clones]` changes, when
 the cloud asks for a preview, and at each minute. A repository that no
 file registers any more is then served only where `host/repositories`
 lists it. What's in play there goes on to its end, and then the host
-process reads it no more. Its clone stays as it was. Where a `host.toml` stops
-reading, the host process goes on serving what the file last registered,
+process reads it no more. A preview that the cloud asked for there stands
+until its stop or its lease's end, when the host process releases it. A
+new ask there is declined. The clone stays as it was. Where a `host.toml`
+stops reading, the host process goes on serving what the file last registered,
 and `host/log` names the file and why, once. A `host.toml` that's gone
 registers nothing.
 
