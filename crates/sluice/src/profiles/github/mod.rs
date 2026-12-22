@@ -18,6 +18,7 @@ pub mod fake;
 pub mod kept;
 pub mod keyless;
 pub mod pulls;
+pub mod readable;
 pub mod render;
 pub mod request_refs;
 mod rest;

@@ -2793,6 +2793,16 @@ impl Tests for Checks {
         }
     }
 
+    /// Read from the tree's files alone, on any host: one bound to no app of
+    /// GitHub's reads a pool's workflow as one bound to it does.
+    fn workflows(
+        &self,
+        pools: &[sluice_seams::PoolRead],
+        file: &dyn Fn(&str) -> Result<Option<Vec<u8>>>,
+    ) -> Result<Vec<sluice_seams::SettingsRefusal>> {
+        super::github::readable::refusals(pools, file)
+    }
+
     fn platform(&self) -> Result<sluice_seams::Platform> {
         let (os, arch) = crate::instance::this_system();
         Ok(sluice_seams::Platform {
