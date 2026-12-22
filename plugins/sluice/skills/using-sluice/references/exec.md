@@ -50,10 +50,10 @@ recorded 1 result under its key for 8d41b6c
   `SLUICE_JOBS`. The allocation counts every repository's runs on the
   host, queues and agents alike, so another repository's runs can make it
   wait. It never takes the cores `[runs] reserved` keeps for submissions.
-- Leaves out each required test the branch's `[place]` lets run only in
-  pools, saying `left out: <test> runs only in <pools>` before the tests
+- Leaves out each required test the branch's `[runs_on]` does not let run
+  on this host, one kept to a pool this host is no machine of, saying `left out: <test> runs only in <pools>` before the tests
   run; the queue runs it there, on your submission's combination. It runs
-  and costs only the tests that may run on the branch's hosts, and where
+  and costs only the tests that may run on this host, and where
   every required test is left out it runs none and exits 0. `--json`
   gives them as `left_out`, each `{check, places}`.
 - Holds the branch's executor, memory, network and time limit while it
