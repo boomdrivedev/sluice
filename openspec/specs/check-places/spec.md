@@ -3,7 +3,7 @@
 ## Purpose
 Lets a policy say where each check may run, on the branch's hosts or in
 its named pools, and holds every run sluice starts to the checks that may
-run where it runs (`a-policy-lists-where-a-check-may-run@45e88444965b`).
+run where it runs (`a-policy-lists-where-a-check-may-run@840893b4924b`).
 
 ## Requirements
 
