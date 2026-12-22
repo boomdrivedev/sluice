@@ -180,12 +180,15 @@ struct Held {
     branch: Option<String>,
     /// The cores and memory it holds.
     cost: Cost,
+    /// The run it is held for, as the host's registry records it.
+    entry: host_count::Entry,
     /// Its entry in the host's registry, where the room keeps one.
     admission: Option<Admission>,
 }
 
 /// A run started from a part, as a room that keeps its own count holds it.
 struct Going {
+    entry: host_count::Entry,
     kind: RunKind,
     repository: PathBuf,
     branch: Option<String>,
@@ -382,6 +385,21 @@ impl Room {
             }
         }
         Ok(out)
+    }
+
+    /// The runs going on the host and the parts held, each as the host's
+    /// registry records it.
+    pub fn checks(&self) -> Result<Vec<host_count::Entry>> {
+        Ok(match &self.count {
+            // The registry holds the room's own parts among its entries.
+            Count::Registry(r) => return r.checks(),
+            Count::Own(going) => going
+                .values()
+                .map(|g| &g.entry)
+                .chain(self.held.values().map(|h| &h.entry))
+                .cloned()
+                .collect(),
+        })
     }
 
     /// The cores and memory the runs going on the host and the parts held
@@ -705,19 +723,19 @@ impl Room {
         if let Some(why) = refused {
             return Ok(Asked::Refused(why));
         }
+        let entry = host_count::Entry {
+            kind: entry_kind(kind),
+            repository: repository.to_path_buf(),
+            place: String::new(),
+            run_dir: PathBuf::new(),
+            pid: std::process::id(),
+            admitted: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+            branch: branch.clone(),
+            cost: Some(cost),
+        };
         let admission = match &self.count {
             Count::Registry(r) => {
                 let limit = self.allocation_for(kind);
-                let entry = host_count::Entry {
-                    kind: entry_kind(kind),
-                    repository: repository.to_path_buf(),
-                    place: String::new(),
-                    run_dir: PathBuf::new(),
-                    pid: std::process::id(),
-                    admitted: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
-                    branch: branch.clone(),
-                    cost: Some(cost),
-                };
                 match r.admit(&entry, limit, self.share())? {
                     Some(a) => Some(a),
                     // Another room over the host's registry took the room
@@ -755,6 +773,7 @@ impl Room {
                 repository: repository.to_path_buf(),
                 branch,
                 cost,
+                entry,
                 admission,
             },
         );
@@ -815,11 +834,12 @@ impl Room {
     /// The part `id` begins its run in `run_dir`, in the place `place`:
     /// its registry entry names them from now.
     pub fn begin(&mut self, id: u64, place: &str, run_dir: &Path) -> Result<()> {
-        if let Some(Held {
-            admission: Some(a), ..
-        }) = self.held.get_mut(&id)
-        {
-            a.begin(place, run_dir)?;
+        if let Some(held) = self.held.get_mut(&id) {
+            if let Some(a) = &mut held.admission {
+                a.begin(place, run_dir)?;
+            }
+            held.entry.place = place.to_string();
+            held.entry.run_dir = run_dir.to_path_buf();
         }
         Ok(())
     }
@@ -835,6 +855,7 @@ impl Room {
                 going.insert(
                     id,
                     Going {
+                        entry: held.entry,
                         kind: held.kind,
                         repository: held.repository,
                         branch: held.branch,
