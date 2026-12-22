@@ -1,0 +1,30 @@
+{
+  "schema": "sluice/branch@1",
+  "branch": "bolt/sluice-reads-a-run-that-names-its-files",
+  "log": "sluice/log@1",
+  "base": "eaddfd76202e255f3d4a841b9fcb272d515c2419",
+  "verified": true,
+  "covered_by": {
+    "at": "eaddfd76202e255f3d4a841b9fcb272d515c2419",
+    "result": "passed",
+    "ran": 9,
+    "replayed": 29
+  },
+  "window": 4,
+  "next_place": 4,
+  "next_candidate": 2,
+  "candidates": [],
+  "landing": null,
+  "release": [],
+  "outbox": [],
+  "lead": "deneb",
+  "landed": "eaddfd76202e255f3d4a841b9fcb272d515c2419",
+  "made_from": "main",
+  "kept": "2026-12-22T22:18:05Z",
+  "pool_starts": {
+    "forge": [
+      5,
+      4
+    ]
+  }
+}
