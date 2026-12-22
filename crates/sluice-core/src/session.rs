@@ -29,13 +29,15 @@ pub struct SessionPlan {
     /// worktree's run here names ([`Sluice::record_session`]); `None` where
     /// the policy names none for it.
     pub home: Option<String>,
+    /// The signer this host signs as, by which `[runs_on]` says which
+    /// checks may run here; `None` for a host that signs nothing.
+    pub signer: Option<String>,
 }
 
 /// Where a required check a worktree's run leaves out runs instead.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Elsewhere {
-    /// The places `[place]` lets it run in, none of them the branch's
-    /// hosts.
+    /// The places `[runs_on]` lets it run in, none of them this host.
     Places(Vec<CheckPlace>),
     /// The systems the gate requires it on, none of them this host's.
     Systems(Vec<String>),
@@ -64,10 +66,10 @@ pub enum SessionWork {
 
 impl SessionPlan {
     /// The gate's required checks a worktree's run on this host holds: those
-    /// that may run on hosts, the gate's checks that a worktree passes
-    /// (`a-branchs-gate-is-its-policys@644db2454dbc`). A worktree is on a
-    /// host, so each is one `[place]` lets run on the branch's hosts
-    /// (`a-policy-lists-where-a-check-may-run@45e88444965b`). Its run is of
+    /// `[runs_on]` lets run on it by the signer it signs as, the gate's
+    /// checks that a worktree here passes
+    /// (`a-branchs-gate-is-its-policys@c9ed6f99ab85`,
+    /// `a-policy-lists-where-a-check-may-run@840893b4924b`). Its run is of
     /// the host's system, which the host's signer claims where the branch
     /// trusts it, or the run is refused ([`Sluice::session_uncounted`]), so
     /// each is one the gate requires on any system or on the host's own: a
@@ -93,12 +95,15 @@ impl SessionPlan {
     }
 
     /// Where `check` runs instead of in a worktree's run on this host, by
-    /// `[place]` first; `None` where the run holds it.
+    /// `[runs_on]` first; `None` where the run holds it.
     fn elsewhere(&self, check: &str) -> Option<Elsewhere> {
-        if let Some(places) = self.rules.places_of(check) {
-            if !places.contains(&CheckPlace::Hosts) {
-                return Some(Elsewhere::Places(places.into_iter().collect()));
-            }
+        let here = |c: &str| {
+            self.rules
+                .may_run_on(&[c.to_string()], self.signer.as_deref())
+        };
+        if !here(check) {
+            let places = self.rules.places_of(check).unwrap_or_default();
+            return Some(Elsewhere::Places(places.into_iter().collect()));
         }
         let systems = self.rules.systems_of(check);
         let here = self.home.as_ref().is_some_and(|h| systems.contains(h));
@@ -295,6 +300,7 @@ impl Sluice<'_> {
             policy,
             rules,
             home,
+            signer: self.peer.signer.clone(),
         }))
     }
 
@@ -668,6 +674,7 @@ impl Sluice<'_> {
             home.as_deref(),
             None,
             &[],
+            &plan.held(),
             &crate::verdict::List::Off,
         );
         for t in report
@@ -1240,10 +1247,128 @@ mod tests {
         assert_eq!(plan.cost_of(&again).cores, 8);
     }
 
-    /// `a-policy-lists-where-a-check-may-run@45e88444965b`: a worktree's
+    /// check-places' "A check kept to a pool of hosts"
+    /// (`a-policy-lists-where-a-check-may-run@840893b4924b`): the run of a
+    /// worktree on a host that signs as the pool's signer holds a check kept
+    /// to it, and any other host's leaves it out, named with the pool; its
+    /// replays are read with the checks it holds, so a pass from outside the
+    /// pool proves none of them.
+    #[test]
+    fn a_sessions_run_holds_the_checks_its_own_host_may_run() {
+        let f = Fakes::new();
+        let policy = "[tests]\nrunner = \"fake\"\n\n\
+                      [systems]\nmacos-arm64 = { os = \"macos\", arch = \"aarch64\" }\n\n\
+                      [signers.sessions]\nssh = \"deneb ssh-ed25519 AAAA\"\n\n\
+                      [signers.studio]\nssh = \"studio ssh-ed25519 BBBB\"\n\n\
+                      [pools.studio]\nhosts = {}\nsigner = \"studio\"\n\n\
+                      [branches.main]\nrequire = [\"#check-static\", \"a:test\"]\n\
+                      systems = [\"macos-arm64\"]\nremote = \"origin\"\n\
+                      trust = [\"sessions\", \"studio\"]\n\n\
+                      [runs_on]\n\"a:test\" = [\"studio\"]\n";
+        f.world
+            .init("main", &[(POLICY_PATH, policy), ("a/lib", "1")]);
+        f.world.platform("macos", "aarch64");
+        let on = |signer: Option<&str>| {
+            Sluice::new(
+                Seams {
+                    checkout: &f.checkout,
+                    tests: &f.tests,
+                    branch: &f.branch,
+                    driver: &f.driver,
+                    state: &f.state,
+                    deliveries: &f.deliveries,
+                    approvals: &f.approvals,
+                    quarantine: &sluice_seams::NoQuarantine,
+                },
+                &Noon,
+            )
+            .as_peer(crate::Peer {
+                signer: signer.map(str::to_string),
+                ..crate::Peer::default()
+            })
+        };
+        let studio = on(Some("studio"));
+        let plan = studio.session_plan("main").unwrap().unwrap();
+        assert_eq!(plan.held(), ["#check-static", "a:test"]);
+        assert!(plan.left_out().is_empty());
+        for signer in [Some("sessions"), Some("stranger"), None] {
+            let plan = on(signer).session_plan("main").unwrap().unwrap();
+            assert_eq!(plan.held(), ["#check-static"], "{signer:?}");
+            assert_eq!(
+                plan.left_out(),
+                [(
+                    "a:test".to_string(),
+                    super::Elsewhere::Places(vec![crate::policy::CheckPlace::Pool(
+                        "studio".into()
+                    )])
+                )],
+                "{signer:?}"
+            );
+        }
+
+        // a:test's key passed under sessions, then under studio.
+        let executor = sluice_seams::Enforced {
+            kind: "sandbox".into(),
+            confined: false,
+            processors: None,
+            memory: None,
+            network: None,
+            docker: false,
+            grant: None,
+        };
+        let task = |source| sluice_seams::TaskResult {
+            took_ms: None,
+            attempts: None,
+            tests: None,
+            task: "a:test".into(),
+            hash: "a-k".into(),
+            outcome: super::Outcome::Pass,
+            source,
+            figures: Default::default(),
+        };
+        let replay = super::RunReport {
+            detail: None,
+            kept_out: Vec::new(),
+            tasks: vec![task(super::Source::Replayed { from_run_at: None })],
+            executor: executor.clone(),
+            missing: Vec::new(),
+            not_run: Vec::new(),
+            dependencies: Vec::new(),
+            failed_by: Vec::new(),
+            timed_out: false,
+            refusals_unread: None,
+            refused: None,
+        };
+        let passed_as = |signer: &str| {
+            let line = super::ResultLine::of(
+                "2026-10-27T09:00:00Z",
+                &task(super::Source::Ran { host: "h".into() }),
+                &executor,
+                "main",
+                &plan.base,
+                None,
+                Some("macos-arm64"),
+            );
+            f.world.signs_as(signer);
+            studio
+                .seams
+                .state
+                .record_results(&crate::records::to_line(&line))
+                .unwrap();
+            let (_, unproven) = studio.read_replays(&plan, replay.clone()).unwrap();
+            unproven.into_iter().map(|u| u.why).collect::<Vec<_>>()
+        };
+        assert_eq!(
+            passed_as("sessions"),
+            ["no result of its key is signed by a signer its [runs_on] admits"]
+        );
+        assert!(passed_as("studio").is_empty());
+    }
+
+    /// `a-policy-lists-where-a-check-may-run@840893b4924b`: a worktree's
     /// run holds the gate's checks that may run on the branch's hosts, and
     /// costs theirs; the plan gives each check it leaves out with the pools
-    /// it may run in. A policy with no `[place]` leaves out none.
+    /// it may run in. A policy with no `[runs_on]` leaves out none.
     #[test]
     fn a_sessions_run_holds_only_the_checks_that_may_run_on_hosts() {
         let f = Fakes::new();
@@ -1256,7 +1381,7 @@ mod tests {
                       [costs]\n\"#check-static\" = { cores = 1 }\n\
                       \"cli:dist-*\" = { cores = 8, memory = \"12G\" }\n\
                       \"cli:build\" = { cores = 2 }\n\n\
-                      [place]\n\"cli:dist-*\" = [\"github\"]\n\"cli:build\" = [\"hosts\", \"github\"]\n";
+                      [runs_on]\n\"cli:dist-*\" = [\"github\"]\n\"cli:build\" = [\"hosts\", \"github\"]\n";
         let base = f
             .world
             .init("main", &[(POLICY_PATH, policy), ("a/lib", "1")]);
@@ -1303,7 +1428,7 @@ mod tests {
         let request = Sluice::session_request(&plan, place, &head, &work);
         assert_eq!(request.required, ["#check-static", "cli:build"]);
 
-        // No [place]: every required check, nothing left out.
+        // No [runs_on]: every required check, nothing left out.
         let f = Fakes::new();
         let policy = "[tests]\nrunner = \"fake\"\n\n[branches.main]\n\
                       require = [\"#check-static\", \"cli:build\"]\n";

@@ -138,7 +138,7 @@ pub fn run(
                 }
                 // A head's run holds only the checks that may run in the
                 // branch's pool on GitHub, the pool `sluice job setup` finds
-                // for it (`a-policy-lists-where-a-check-may-run@45e88444965b`).
+                // for it (`a-policy-lists-where-a-check-may-run@840893b4924b`).
                 (None, Some(head)) => match head_pool(&s, &branch)? {
                     Ok(pool) => {
                         Ok(s.start_head(&branch, &Rev::new(head), system.as_deref(), &pool)?)

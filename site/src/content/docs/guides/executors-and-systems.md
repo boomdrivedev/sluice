@@ -154,10 +154,12 @@ what each costs.
 Each name in `[systems]` is one operating system and one architecture.
 To keep a check off your hosts, such as a release build that should
 run only on a pool, list where it may run in
-[`[place]`](/reference/configuration/#place-where-a-check-may-run),
+[`[runs_on]`](/reference/configuration/#runs_on-where-a-check-may-run),
 never under a second name for one system. A combination then opens one
 run for each system and each list of where its checks may run, so the
-host's checks and the pool's never share a run.
+host's checks and the pool's never share a run. The same table keeps a
+check to some of your hosts, as [a pool of your own
+hosts](/guides/pools/#a-pool-of-your-own-hosts).
 
 ## When no box has room
 
