@@ -216,6 +216,30 @@ SHALL open one follow-up run of the same system holding only those
 checks, naming the run it follows, with no replay for the checks whose
 replays were unproven (record 0122; S42).
 
+A run's outcomes SHALL be of the checks it was given, of the tasks that a
+tag it was given holds in the combination's own tree, and of the tasks
+that failed one of those. sluice SHALL leave out any other task that the
+run's report names, so no follow-up run holds it.
+
+#### Scenario: A report that names a task the run was not given
+
+- **WHEN** a run of `linux-arm64` given one check reports two tasks, the
+  second a check of another system, and neither has a result that counts
+- **THEN** the run ends with no outcome named for the second, and its
+  follow-up run holds the one check
+  (`a_pools_follow_up_holds_only_the_checks_its_run_was_given` in
+  `crates/sluice/tests/cli.rs`,
+  `a_task_reported_beyond_the_runs_checks_has_no_outcome` in
+  `crates/sluice-conformance/tests/run_life.rs`)
+
+#### Scenario: A task that failed a check of the run
+
+- **WHEN** a check the run was given is skipped for a task it depends on
+  that ran and failed
+- **THEN** that task's fail stays in the run's outcomes
+  (`a_pools_run_keeps_the_fail_of_a_task_its_check_depends_on` in
+  `crates/sluice/tests/cli.rs`)
+
 #### Scenario: An unproven replay
 
 - **WHEN** a run of `main + #1` passes `a:test` by running it and replays

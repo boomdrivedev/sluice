@@ -23,7 +23,7 @@ Each such run SHALL hold no part of any host's bound (71; record 0119).
   the pool `codebuild` signs as `codebuild`, two hosts signing as `lead`
   are live with room on `linux-x64`, and two combinations of `main` open
 - **THEN** one of them leads `main`, each combination's run is claimed by
-  `pool/codebuild/<n>`, none is claimed by either host, and no part of
+  `pool/codebuild/<n>-<revision>`, none is claimed by either host, and no part of
   either host's bound is held for them
   (`a_gate_trusting_only_a_pools_signer_runs_every_run_on_its_pool` in
   `crates/sluice-conformance/tests/run_life.rs`)
@@ -46,6 +46,15 @@ a round that finds one SHALL start nothing more (88; record 0122).
   variables and the claim as its token, and no buildspec, image,
   environment, fleet, role, source or artifacts override
   (`a_run_build_is_started_with_its_claim_and_nothing_else` in
+  `crates/sluice/src/profiles/codebuild/mod.rs`)
+
+#### Scenario: An earlier branch's build of the same number
+
+- **WHEN** the run project holds a build of an earlier branch whose claim
+  had this claim's number
+- **THEN** it is no build of the claim, which names its own combination,
+  and a new build starts under a token of its own
+  (`an_earlier_branchs_build_of_the_same_number_is_not_the_claims` in
   `crates/sluice/src/profiles/codebuild/mod.rs`)
 
 #### Scenario: The start's answer was lost
