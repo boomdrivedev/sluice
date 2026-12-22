@@ -1158,7 +1158,11 @@ once in that log. On NixOS it's a systemd user unit of
 logged in. A switch to a new package doesn't restart it: the daemon
 starts afresh as the new sluice and keeps its tests, as
 [`sluice hand-over`](/reference/commands/#sluice-hand-over) has it
-do. It's off unless you set it, and nothing needs it. A host that moves sluice's state folder with
+do. A switch that changes the service itself, such as its environment,
+does restart it on macOS, and a restart ends the tests it runs. Run
+[`sluice drain`](/reference/commands/#sluice-drain) before such a switch:
+it returns once no test runs, and the restart opens the host again.
+It's off unless you set it, and nothing needs it. A host that moves sluice's state folder with
 `XDG_STATE_HOME` in its users' shells gives the service the same
 variable, in `launchd.user.agents.sluice.serviceConfig.EnvironmentVariables`
 or `systemd.user.services.sluice.environment`, so the daemon and the
@@ -1388,6 +1392,13 @@ process's log. Where it does not, the first command that changes
 something starts the host process. A read, such as `sluice status`,
 starts none in either case: where none answers, it says so and exits
 `3`.
+
+Before you restart the service, run
+[`sluice drain`](/reference/commands/#sluice-drain), so the restart ends no
+test. A `sluice exec` or `sluice preview` that waits for room as the service
+stops says so once, waits up to three minutes for the next host process,
+and asks it the same. Where no service manager keeps the daemon, such a
+command fails as the host process stops, and starts none.
 
 sluice's own nix-darwin and NixOS modules set `managed = true` where
 the host sets `services.sluice.daemon.enable`. A host that keeps
