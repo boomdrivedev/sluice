@@ -179,6 +179,8 @@ struct Inner {
     // the repository
     commits: BTreeMap<Rev, Commit>,
     refs: BTreeMap<String, Rev>,
+    /// The repository's tags, on its remote where it has one.
+    tags: BTreeMap<String, Rev>,
     /// The repository's HEAD: the first branch made, as `git init` names it.
     head: Option<String>,
     moves: Vec<MoveRecord>,
@@ -1076,6 +1078,11 @@ impl World {
             prefix: prefix.into(),
             tags: BTreeSet::from(["gate".to_string()]),
         });
+    }
+
+    /// The tag `name` made, or moved, at `at`.
+    pub fn tag(&self, name: &str, at: &Rev) {
+        self.0.locked().tags.insert(name.into(), at.clone());
     }
 
     /// A check reading the paths under `prefix`, tagged `tag` alone, so
@@ -3398,6 +3405,31 @@ impl Branch for FakeBranch {
     fn holds(&self, rev: &Rev) -> Result<bool> {
         let inner = self.0 .0.locked();
         Ok(inner.commits.contains_key(rev) && !inner.lacking.contains(rev))
+    }
+
+    /// A whole commit, a tag, a branch's name or a shortened commit.
+    fn named(&self, _: &str, revision: &str) -> Result<sluice_seams::Named> {
+        use sluice_seams::Named;
+        let inner = self.0 .0.locked();
+        let whole = Rev::new(revision);
+        if inner.commits.contains_key(&whole) {
+            return Ok(Named::Commit(whole));
+        }
+        if let Some(at) = inner.tags.get(revision) {
+            return Ok(Named::Commit(at.clone()));
+        }
+        if inner.refs.contains_key(revision) {
+            return Ok(Named::Branch);
+        }
+        let mut held = inner
+            .commits
+            .keys()
+            .filter(|c| revision.len() >= 4 && c.as_str().starts_with(revision));
+        Ok(match (held.next(), held.next()) {
+            (Some(one), None) => Named::Commit(one.clone()),
+            (Some(_), Some(_)) => Named::NotUnique,
+            _ => Named::Nothing,
+        })
     }
 
     fn copy(&self, branch: &str) -> Result<HostCopy> {

@@ -1885,6 +1885,19 @@ pub enum Moved {
     Refused(String),
 }
 
+/// What a revision that a person named is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Named {
+    /// A commit, whole or shortened, or the commit of a tag.
+    Commit(Rev),
+    /// A branch, which names another commit tomorrow.
+    Branch,
+    /// A shortened commit that more than one commit begins with.
+    NotUnique,
+    /// No commit this host holds and no tag.
+    Nothing,
+}
+
 /// What this host holds of a branch apart from the branch itself.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HostCopy {
@@ -1947,6 +1960,13 @@ pub trait Branch {
     fn holds(&self, _rev: &Rev) -> Result<bool> {
         Ok(true)
     }
+
+    /// The commit that `revision` names, for an act on `branch`: a whole
+    /// commit; else a tag, asked of the branch's remote by its own ref,
+    /// since a fetch brings none and a host's own may be old, or read from
+    /// the host's refs for a branch kept there; else a shortened commit.
+    /// Commits are read as this host holds them.
+    fn named(&self, branch: &str, revision: &str) -> Result<Named>;
 
     /// What this host holds of the branch apart from it, read on the host
     /// alone, with no fetch.

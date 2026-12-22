@@ -7,6 +7,7 @@
 //! nothing between steps outside the records.
 
 pub mod approvals;
+pub mod asked;
 pub mod branches;
 pub mod costs;
 pub mod deliveries;
@@ -48,6 +49,7 @@ use crate::policy::{Policy, Rules, POLICY_PATH};
 use crate::records::{parse_lines, ResultLine, Submission};
 use crate::refused::Refusal;
 
+pub use asked::{Answer, AskRefusal, Asked, Cause, CheckAnswer, NoTasks, RunAnswer, Stands};
 pub use notice::notice;
 pub use ops::{
     Accepted, AmendRefusal, AwaitingApproval, CopyDiffers, CopyHow, Forecast, Forecasted,

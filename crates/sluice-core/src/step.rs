@@ -780,7 +780,7 @@ impl Sluice<'_> {
     /// remote, accept this instance: it signs as a signer they trust, and
     /// the records say they list the key it signs with
     /// ([`Sluice::key_listed`]).
-    fn accepted(&self, branch: &str, tip: &Rev, rules: Option<&Rules>) -> Result<bool> {
+    pub(crate) fn accepted(&self, branch: &str, tip: &Rev, rules: Option<&Rules>) -> Result<bool> {
         let Some(rules) = rules else {
             return Ok(false);
         };
@@ -6838,6 +6838,12 @@ fn lost(checks: &[String]) -> Vec<NotRun> {
 /// it decided nothing: every check that it runs. A run given every check
 /// decides it again.
 const EVERY_CHECK: &str = "every check of the run";
+
+/// Whether `check`, as a run's end names it, stands for every check of the
+/// run and is no check's name.
+pub(crate) fn stands_for_every(check: &str) -> bool {
+    check == EVERY_CHECK || check == UNNAMED_TESTS
+}
 
 /// The end of run `i` of `c` whose claim lapsed on `host`, each of its
 /// checks in `none` with why: counted toward the runs in a row, with no

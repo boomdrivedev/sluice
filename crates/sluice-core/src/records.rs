@@ -22,7 +22,7 @@
 //! written with none read as the log's; `branch.json` names the log's
 //! too (`log`).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 use sluice_seams::{
@@ -1100,10 +1100,13 @@ pub struct AskedChecks {
     /// The runs opened for them, as a combination's are.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub runs: Vec<SystemRun>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub failed: Vec<FailedTask>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub run_logs: Vec<RunLog>,
+    /// What failed in each run, by its index.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub failed: BTreeMap<usize, Vec<FailedTask>>,
+    /// Where what each failed run printed is kept, by its index: a path on
+    /// the host that read it, or its pool's job's address.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub run_logs: BTreeMap<usize, String>,
     /// Its runs in a row that left a check with no result, as a
     /// combination counts them.
     #[serde(default, skip_serializing_if = "is_zero")]
@@ -1131,6 +1134,33 @@ pub struct AskedCheck {
 }
 
 impl AskedChecks {
+    /// The tasks that `name`, a check as a run of it holds one, stands for:
+    /// those of the check asked for by that name, or itself, a single task
+    /// run again.
+    pub fn tasks_of(&self, name: &str) -> BTreeSet<String> {
+        match self.checks.iter().find(|c| c.check == name) {
+            Some(c) => c.tasks.iter().cloned().collect(),
+            None => BTreeSet::from([name.to_string()]),
+        }
+    }
+
+    /// Every task that `names` stand for.
+    pub fn tasks_of_all<'n>(
+        &self,
+        names: impl IntoIterator<Item = &'n String>,
+    ) -> BTreeSet<String> {
+        names.into_iter().flat_map(|n| self.tasks_of(n)).collect()
+    }
+
+    /// The run that run `i` follows up, first of its chain: the one that
+    /// holds the checks by the names they were asked by.
+    pub fn root_of(&self, mut i: usize) -> usize {
+        while let Some(before) = self.runs[i].follows {
+            i = before;
+        }
+        i
+    }
+
     /// Whether nothing of it is left to run: every run closed and every ask
     /// taken up.
     pub fn ended(&self) -> bool {
@@ -2795,8 +2825,8 @@ mod tests {
                 wanted,
             }],
             runs: Vec::new(),
-            failed: Vec::new(),
-            run_logs: Vec::new(),
+            failed: BTreeMap::new(),
+            run_logs: BTreeMap::new(),
             not_run_runs: 0,
             error: None,
         };

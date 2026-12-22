@@ -2459,6 +2459,10 @@ mod tests {
             Ok((branch == BRANCH).then(|| Rev::new("tip")))
         }
 
+        fn named(&self, _: &str, _: &str) -> Result<sluice_seams::Named> {
+            unreachable!("a submit names no revision")
+        }
+
         fn copy(&self, _: &str) -> Result<HostCopy> {
             Ok(HostCopy::Itself)
         }

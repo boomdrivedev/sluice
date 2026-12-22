@@ -37,15 +37,17 @@ pub struct AskedChecks {
     pub revision: Rev,
     pub checks: Vec<AskedCheck>,
     pub runs: Vec<SystemRun>,
-    pub failed: Vec<FailedTask>,
-    pub run_logs: Vec<RunLog>,
+    pub failed: BTreeMap<usize, Vec<FailedTask>>, // by the run's index
+    pub run_logs: BTreeMap<usize, String>,        // by the run's index
     pub not_run_runs: u32,      // runs in a row with no result
+    pub error: Option<String>,  // what stopped the last round's step of it
 }
 pub struct AskedCheck {
     pub check: String,          // the name or tag, as asked
     pub tasks: Vec<String>,     // what it has at the revision
     pub at: String,
     pub by: String,             // the host that asked
+    pub wanted: bool,           // asked, and no round has opened its runs
 }
 ```
 
