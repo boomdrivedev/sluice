@@ -1992,14 +1992,17 @@ impl Sluice<'_> {
     /// `sluice-pr`'s run job runs it in the pool `pool`, under no claim:
     /// its checkout at the head, the branch's gate, tests and limits read
     /// at the branch's current revision, on `system` where one is named.
-    /// It holds only the gate's required checks that may run in `pool`,
-    /// and costs theirs; the rest run on a combination of the branch, as
-    /// any check does (`a-policy-lists-where-a-check-may-run@45e88444965b`).
+    /// It holds only the gate's required checks that may run in `pool` and
+    /// that the gate asks of `system` ([`Rules::asks_of`]), and costs
+    /// theirs; the rest run on a combination of the branch, as any check
+    /// does (`a-policy-lists-where-a-check-may-run@45e88444965b`,
+    /// `a-pass-on-one-system-never-stands-for-another@d3e870c68add`).
     /// Nothing is written: a head's run is no combination's, and its keys
     /// count by key alone once signed
     /// (`a-pull-requests-head-run-counts-by-its-key`). A checkout that
     /// cannot be made is [`Started::Unmade`], and a start that fails, or
-    /// a gate none of whose checks may run in `pool`, [`Started::NotRun`].
+    /// a gate that has no check for `pool` on `system`,
+    /// [`Started::NotRun`].
     pub fn start_head(
         &self,
         branch: &str,
@@ -2019,12 +2022,15 @@ impl Sluice<'_> {
         let required: Vec<String> = rules
             .require
             .iter()
-            .filter(|c| rules.may_run_in_pool(std::slice::from_ref(*c), pool))
+            .filter(|c| {
+                rules.may_run_in_pool(std::slice::from_ref(*c), pool) && rules.asks_of(c, system)
+            })
             .cloned()
             .collect();
         if required.is_empty() {
+            let on = system.map(|s| format!(" on {s}")).unwrap_or_default();
             return Ok(Started::NotRun(format!(
-                "no required check of {branch} may run in the pool {pool}"
+                "no required check of {branch} may run in the pool {pool}{on}"
             )));
         }
         let cost = rules.cost_of(&required);

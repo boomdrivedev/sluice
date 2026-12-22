@@ -505,6 +505,15 @@ impl Rules {
         self.systems_for.get(check).unwrap_or(&self.systems)
     }
 
+    /// Whether the gate asks `check` of a run on `system`: it names no
+    /// system for it, or names `system` among them. A run on no named
+    /// system is asked only the checks that need none
+    /// (`a-pass-on-one-system-never-stands-for-another@d3e870c68add`).
+    pub fn asks_of(&self, check: &str, system: Option<&str>) -> bool {
+        let systems = self.systems_of(check);
+        systems.is_empty() || system.is_some_and(|on| systems.iter().any(|s| s == on))
+    }
+
     /// The keys of `[place]` that name `check` as a run holds it, each with
     /// its list, by [`names`], as a `[costs]` key names it.
     pub fn place_keys_of(&self, check: &str) -> Vec<(&str, &[CheckPlace])> {
