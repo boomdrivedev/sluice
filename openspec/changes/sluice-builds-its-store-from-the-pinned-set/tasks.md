@@ -26,4 +26,4 @@ below runs against it, from the place's root, as written.
 
 ## 4. The store's narrative
 
-- [ ] 4.1 A new version of the narrative `sluices-store-and-its-events` is proposed to Boom, with `boom propose` and this change as its provenance. It says that sluice builds the store's events from the set that its devenv shell pins, in place of the sentence and the listing that give sluice's repository a folder `schema/`, and changes nothing else. Check: `boom show sluices-store-and-its-events` lists the proposed version.
+- [x] 4.1 A new version of the narrative `sluices-store-and-its-events` is proposed to Boom, with `boom propose` and this change as its provenance. It says that sluice builds the store's events from the set that its devenv shell pins, in place of the sentence and the listing that give sluice's repository a folder `schema/`, and changes nothing else. Check: `boom show sluices-store-and-its-events` lists the proposed version.
