@@ -1,9 +1,14 @@
 #!/bin/sh
-# The fence of sluice's calls to a remote
-# (`a-host-fetches-only-for-an-act-even-under-load@19964faff924`): only the
-# files that .config/ast-grep/rules/git-remote-calls.yml lists run git's
-# `fetch`, `ls-remote`, `pull` or `remote update`, and any other file that
-# runs one fails the scan, naming the file and the line.
+# Two fences, each of which fails the scan, naming the file and the line:
+#
+# - sluice's calls to a remote
+#   (`a-host-fetches-only-for-an-act-even-under-load@19964faff924`): only the
+#   files that .config/ast-grep/rules/git-remote-calls.yml lists run git's
+#   `fetch`, `ls-remote`, `pull` or `remote update`.
+# - a store's schema of sluice's own
+#   (`a-tool-builds-each-schema-only-from-its-pinned-set@1efdfff8b3be`): no
+#   JSON file holds the key `x-permission`, by which
+#   .config/ast-grep/rules/own-store-schema.yml knows an event's file.
 #
 # Each rule is proven first by its cases (.config/ast-grep/tests/): each
 # rule has its cases, and each case names a rule, since ast-grep passes a

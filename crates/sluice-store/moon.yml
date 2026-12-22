@@ -5,10 +5,11 @@ language: 'rust'
 dependsOn: [seams, setup, core]
 
 tasks:
-  # The store's tests read the schema, which the generated Rust is held to.
+  # The store's tests read the published schema, which the generated Rust is
+  # held to, at the commit that devenv.lock pins.
   test:
     script: 'cargo nextest run -p sluice-store'
-    inputs: ['/crates/sluice-store/**/*', '/crates/sluice-seams/**/*', '/crates/sluice-core/**/*', '/crates/sluice-setup/**/*', '/crates/sluice-fakes/**/*', '/schema/**/*', '/Cargo.toml', '/Cargo.lock', '/.config/nextest.toml', '/devenv.nix', '/devenv.lock']
+    inputs: ['/crates/sluice-store/**/*', '/crates/sluice-seams/**/*', '/crates/sluice-core/**/*', '/crates/sluice-setup/**/*', '/crates/sluice-fakes/**/*', '/Cargo.toml', '/Cargo.lock', '/.config/nextest.toml', '/devenv.nix', '/devenv.lock']
     tags: [cargo-test, check-fast]
     options: {runFromWorkspaceRoot: true}
   # `moon run store:test-files -- <filter>`

@@ -8,7 +8,6 @@ name = "sluice"
 outputs = ["sluice-x86_64-linux.tar.gz", "sluice-aarch64-linux.tar.gz"]
 paths = [
   "crates/**",
-  "schema/**",
   "Cargo.toml",
   "Cargo.lock",
   "rust-toolchain.toml",
