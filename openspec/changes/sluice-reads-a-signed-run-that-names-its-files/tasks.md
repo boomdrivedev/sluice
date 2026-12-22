@@ -15,9 +15,9 @@ page a task touches.
 
 ## 2. Its results count as today
 
-- [ ] 2.1 `verify` reads `signed-run.json`, listed under the key that proposal.md gives, as four lines, each equal to the line of the same run signed by a test's own key with no `files` and no `pushed`, and the same with `pushed` false; verify with `cargo test -p sluice --lib profiles::remote_refs::tests::a_run_that_names_its_files_counts_as_one_that_names_none`, a new test of "A run in the new form" and "Files that were not pushed"
-- [ ] 2.2 `sluice job record`, given a pool's bundle whose `a:test` names a file under its key with `pushed` true, ends the run with the outcomes that the bundle holds and adds the bundle to the signer's runs byte for byte; verify with `cargo test -p sluice --test cli job_record_takes_a_run_that_names_its_files`, a new test of "A pool's run in the new form"
-- [ ] 2.3 `reference/state.md` says, where it describes a signed result, that a result may name the files its test made, each by the test's key and its SHA-256, that each is a subject after its test's, that `pushed` says whether the run pushed them, and that sluice counts the result the same either way and signs neither yet; verify with `vale site/src/content/docs/reference/state.md`, clear of every warning
+- [x] 2.1 `verify` reads `signed-run.json`, listed under the key that proposal.md gives, as four lines, each equal to the line of the same run signed by a test's own key with no `files` and no `pushed`, and the same with `pushed` false; verify with `cargo test -p sluice --lib profiles::remote_refs::tests::a_run_that_names_its_files_counts_as_one_that_names_none`, a new test of "A run in the new form" and "Files that were not pushed"
+- [x] 2.2 `sluice job record`, given a pool's bundle whose `a:test` names a file under its key with `pushed` true, ends the run with the outcomes that the bundle holds and adds the bundle to the signer's runs byte for byte; verify with `cargo test -p sluice --test cli job_record_takes_a_run_that_names_its_files`, a new test of "A pool's run in the new form"
+- [x] 2.3 `reference/state.md` says, where it describes a signed result, that a result may name the files its test made, each by the test's key and its SHA-256, that each is a subject after its test's, that `pushed` says whether the run pushed them, and that sluice counts the result the same either way and signs neither yet; verify with `vale site/src/content/docs/reference/state.md`, clear of every warning
 
 ## 3. A policy that names the push
 
