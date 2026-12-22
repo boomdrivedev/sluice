@@ -37,6 +37,11 @@ pub const PROOF: &str = "proof";
 /// The file of a run job's directory saying why it holds no report.
 pub const WHY: &str = "why";
 
+/// The file of a run job's directory holding what its tree's settings check
+/// refused, beside [`WHY`], which says it in words: no signed word, so the
+/// host that leads the branch reads the tree itself before it blames for it.
+pub const SETTINGS: &str = "settings.json";
+
 /// Why a run job's run that started holds no report: its executor stopped
 /// before it reported, or its job was stopped before the run ended. Each is
 /// a run that was lost, which counts toward the runs in a row
@@ -152,6 +157,7 @@ pub fn run(
                 Ok(Started::AtBound) => {
                     return no_report(&dir, "the runner had no room for the run", out)
                 }
+                Ok(Started::Refused(refused)) => return refused_settings(&dir, &refused, out),
                 Ok(Started::NotRun(why) | Started::Unmade(why)) => {
                     return no_report(&dir, &why, out)
                 }
@@ -841,17 +847,20 @@ fn record(
         ),
         None if ran.is_some() => (Vec::new(), NOTHING_SIGNED.to_string(), Unsigned::Uncounted),
         None => {
-            let why = from
-                .map(handed_dir)
+            let dir = from.map(handed_dir);
+            let why = dir
+                .as_deref()
                 .and_then(|d| std::fs::read_to_string(d.join(WHY)).ok())
                 .filter(|why| !why.trim().is_empty());
-            let unsigned = match why.as_deref() {
-                None => Unsigned::Lost,
-                Some(why) if lost(why) => Unsigned::Lost,
-                Some(_) => Unsigned::Uncounted,
+            let refused = dir.as_deref().and_then(handed_settings);
+            let unsigned = match (why.as_deref(), refused) {
+                (Some(_), Some(refused)) => Unsigned::Settings(refused),
+                (None, _) => Unsigned::Lost,
+                (Some(why), None) if lost(why) => Unsigned::Lost,
+                (Some(_), None) => Unsigned::Uncounted,
             };
             let why = why.unwrap_or_else(|| KEPT_NO_REPORT.into());
-            let why = match (&handed.at, unsigned) {
+            let why = match (&handed.at, &unsigned) {
                 (Some(at), Unsigned::Lost) => format!("{}; its log is at {at}", why.trim_end()),
                 _ => why,
             };
@@ -1373,6 +1382,29 @@ fn no_report(dir: &Path, why: &str, out: &mut dyn Write) -> Result<i32> {
     std::fs::write(dir.join(WHY), why)?;
     writeln!(out, "sluice job run: no report: {why}")?;
     Ok(INTERNAL)
+}
+
+/// A run job whose tree fails the settings check hands over what was
+/// `refused` in `dir`, with why, in place of a report: no task of it
+/// started, and nothing of it is signed.
+fn refused_settings(
+    dir: &Path,
+    refused: &[sluice_seams::SettingsRefusal],
+    out: &mut dyn Write,
+) -> Result<i32> {
+    let said: Vec<String> = refused.iter().map(ToString::to_string).collect();
+    let why = format!("the tree fails the settings check: {}", said.join("; "));
+    let status = no_report(dir, &why, out)?;
+    std::fs::write(dir.join(SETTINGS), serde_json::to_vec(refused)?)?;
+    Ok(status)
+}
+
+/// The refusals of the settings check a run job handed over in `dir`; none
+/// where it handed over none, or a file that does not read as them.
+fn handed_settings(dir: &Path) -> Option<Vec<sluice_seams::SettingsRefusal>> {
+    let bytes = std::fs::read(dir.join(SETTINGS)).ok()?;
+    let refused: Vec<sluice_seams::SettingsRefusal> = serde_json::from_slice(&bytes).ok()?;
+    (!refused.is_empty()).then_some(refused)
 }
 
 /// The variables a sign job's record names sluice's app by, from the

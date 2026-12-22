@@ -742,6 +742,7 @@ mod tests {
                 not_run_runs: 0,
                 passed_at: None,
                 carries: Vec::new(),
+                not_asked: Vec::new(),
             })
             .collect();
         let files = std::iter::once((BRANCH_FILE.to_string(), to_document(&doc)))
@@ -942,6 +943,7 @@ mod tests {
             timed_out,
             why: None,
             untaken,
+            settings: Vec::new(),
         };
         let mut line = reading(&[(1, "testing"), (2, "testing")], &[("1", &[1, 2])]);
         let ends = [

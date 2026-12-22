@@ -189,6 +189,25 @@ pub struct SettingsRefusal {
     pub why: String,
 }
 
+/// Where it is, then why: `.config/sluice.toml line 12, the gate of main,
+/// #nope: no task of the tree has the tag nope`.
+impl fmt::Display for SettingsRefusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut at: Vec<String> = Vec::new();
+        match (self.file.is_empty(), self.line) {
+            (true, _) => {}
+            (false, Some(line)) => at.push(format!("{} line {line}", self.file)),
+            (false, None) => at.push(self.file.clone()),
+        }
+        at.extend(self.gate.iter().map(|gate| format!("the gate of {gate}")));
+        at.extend(self.entry.clone());
+        match at.is_empty() {
+            true => f.write_str(&self.why),
+            false => write!(f, "{}: {}", at.join(", "), self.why),
+        }
+    }
+}
+
 /// A run whose tree the settings check refused by the task runner's own
 /// list, before any task of it was planned or started
 /// ([`RunRequest::listing`]).

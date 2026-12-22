@@ -6104,6 +6104,7 @@ fn wait_says_why_a_pass_is_not_signed_and_what_to_do() {
                 timed_out: false,
                 why: None,
                 untaken: false,
+                settings: Vec::new(),
             });
             r.place = None;
             r.run = None;

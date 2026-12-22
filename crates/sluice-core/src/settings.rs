@@ -4,6 +4,7 @@
 //! (`a-candidate-whose-tree-gives-no-readable-gate-fails-the-settings-check`).
 
 use anyhow::Result;
+use serde::{Deserialize, Serialize};
 use sluice_seams::{Listing, PoolRead, SettingsRefusal, SettingsRefused, Tests};
 
 use crate::policy::{Policy, POLICY_PATH};
@@ -24,11 +25,13 @@ pub struct TreeSettings {
 }
 
 /// One check a gate of a policy requires, and where.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GateEntry {
     /// The `[branches]` pattern whose gate requires it.
     pub gate: String,
     pub entry: String,
+    /// Its line in `.config/sluice.toml`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub line: Option<usize>,
 }
 

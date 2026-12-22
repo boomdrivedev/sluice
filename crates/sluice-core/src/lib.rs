@@ -37,11 +37,13 @@ pub mod text;
 pub mod verdict;
 pub mod verdict_view;
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use anyhow::{anyhow, bail, Context, Result};
 use chrono::{DateTime, SecondsFormat, Utc};
 use sluice_seams::{
-    Approvals, Branch, Checkout, Deliveries, Driver, Quarantine, ReadRefused, Rev, State, Tests,
-    Written,
+    Approvals, Branch, Checkout, Deliveries, Driver, Listed, Listing, Quarantine, ReadRefused, Rev,
+    State, Tests, Written,
 };
 
 use crate::line::Line;
@@ -219,8 +221,52 @@ impl SignOfLife {
 /// keeping it holds nothing the core decides between steps.
 #[derive(Default)]
 pub struct Policies {
-    kept: std::sync::Mutex<std::collections::BTreeMap<(Rev, bool), Decided>>,
-    used: std::sync::Mutex<std::collections::BTreeSet<(Rev, bool)>>,
+    policies: Used<(Rev, bool), Decided>,
+    /// What a tree's settings came to, by its revision and the branch its
+    /// work lands on, which they are a function of as a policy is.
+    settings: Used<(Rev, String), settings::SettingsRead>,
+    /// The entries no task of a revision's tree gives, of those asked, by
+    /// the runner's own list there. A list refused, or a runner that could
+    /// not be started, is asked again.
+    missing: Used<(Rev, Vec<String>), Vec<String>>,
+}
+
+/// What a reader keeps, by key, with the keys it used since the last pass.
+struct Used<K, V>(std::sync::Mutex<(BTreeMap<K, V>, BTreeSet<K>)>);
+
+impl<K, V> Default for Used<K, V> {
+    fn default() -> Self {
+        Used(std::sync::Mutex::new((BTreeMap::new(), BTreeSet::new())))
+    }
+}
+
+impl<K: Ord + Clone, V: Clone> Used<K, V> {
+    fn locked(&self) -> std::sync::MutexGuard<'_, (BTreeMap<K, V>, BTreeSet<K>)> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn next_pass(&self) {
+        let mut held = self.locked();
+        let used = std::mem::take(&mut held.1);
+        held.0.retain(|k, _| used.contains(k));
+    }
+
+    fn get(&self, key: &K) -> Option<V> {
+        let mut held = self.locked();
+        let found = held.0.get(key).cloned();
+        if found.is_some() {
+            held.1.insert(key.clone());
+        }
+        found
+    }
+
+    fn keep(&self, key: K, value: V) {
+        let mut held = self.locked();
+        held.1.insert(key.clone());
+        held.0.insert(key, value);
+    }
 }
 
 /// What a policy's bytes decided at a revision.
@@ -233,45 +279,11 @@ enum Decided {
 
 impl Policies {
     /// Start a pass, a tick or a wait's read: forget every policy the last
-    /// did not use.
+    /// did not use, and every reading of a tree's settings.
     pub fn next_pass(&self) {
-        let used = std::mem::take(
-            &mut *self
-                .used
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
-        );
-        self.kept
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .retain(|k, _| used.contains(k));
-    }
-
-    fn get(&self, key: &(Rev, bool)) -> Option<Decided> {
-        let found = self
-            .kept
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(key)
-            .cloned();
-        if found.is_some() {
-            self.used
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .insert(key.clone());
-        }
-        found
-    }
-
-    fn keep(&self, key: (Rev, bool), decided: Decided) {
-        self.used
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(key.clone());
-        self.kept
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(key, decided);
+        self.policies.next_pass();
+        self.settings.next_pass();
+        self.missing.next_pass();
     }
 }
 
@@ -910,7 +922,7 @@ impl<'a> Sluice<'a> {
     /// again.
     pub fn policy_at(&self, rev: &Rev) -> Result<Option<Policy>> {
         let key = (rev.clone(), self.guarding);
-        let decided = match self.policies.get(&key) {
+        let decided = match self.policies.policies.get(&key) {
             Some(d) => d,
             None => {
                 let decided = match self.seams.branch.read_file(rev, POLICY_PATH)? {
@@ -928,7 +940,7 @@ impl<'a> Sluice<'a> {
                         }
                     }
                 };
-                self.policies.keep(key, decided.clone());
+                self.policies.policies.keep(key, decided.clone());
                 decided
             }
         };
@@ -938,6 +950,35 @@ impl<'a> Sluice<'a> {
                 Err(anyhow!(words).context(format!("{POLICY_PATH} at {rev}")))
             }
         }
+    }
+
+    /// What the settings of the tree `rev` holds come to, for work that
+    /// lands on `branch`, read once per revision while the reader keeps it;
+    /// a read that failed is made again.
+    pub(crate) fn settings_at(&self, branch: &str, rev: &Rev) -> Result<settings::SettingsRead> {
+        let key = (rev.clone(), branch.to_string());
+        if let Some(read) = self.policies.settings.get(&key) {
+            return Ok(read);
+        }
+        let file = |path: &str| self.seams.branch.read_file(rev, path);
+        let read = settings::read(branch, &file, self.seams.tests)?;
+        self.policies.settings.keep(key, read.clone());
+        Ok(read)
+    }
+
+    /// What the task runner's own list at `rev` says of `listing`, a list
+    /// it gave read once while the reader keeps it, since an ask equips a
+    /// checkout.
+    pub(crate) fn listed_at(&self, rev: &Rev, listing: &Listing) -> Result<Listed> {
+        let key = (rev.clone(), listing.entries.clone());
+        if let Some(missing) = self.policies.missing.get(&key) {
+            return Ok(Listed::Given { missing });
+        }
+        let listed = self.seams.tests.listed(rev, listing)?;
+        if let Listed::Given { missing } = &listed {
+            self.policies.missing.keep(key, missing.clone());
+        }
+        Ok(listed)
     }
 
     /// The gate of `branch`, read from its revision `rev`
