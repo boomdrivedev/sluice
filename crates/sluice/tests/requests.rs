@@ -1961,6 +1961,26 @@ fn a_request_a_person_opened_lands_named_by_its_title() {
     });
 }
 
+/// A pull request titled by a Conventional Commit lands with its title as
+/// the first line whole, and its number in `Sluice-Submission`.
+#[test]
+fn a_request_titled_by_a_conventional_commit_lands_with_that_line() {
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "");
+        let (n, _) = g.by_hand("unit/hand", &[("h.txt", Some("h\n"))], false);
+        g.gh()
+            .edit(&repo(), n, Some("feat: batch review cards"), "Hand work.")
+            .unwrap();
+        let sub = landed(&g, n);
+        let m = landing_message(&g, &sub);
+        assert_eq!(m.lines().next(), Some("feat: batch review cards"), "{m}");
+        assert!(
+            m.contains(&format!("\n\nSluice-Submission: {}\n", sub["id"])),
+            "{m}"
+        );
+    });
+}
+
 /// A message of `chars` characters: `subject`, a blank line, a body.
 fn long_message(subject: &str, chars: usize) -> String {
     let body = "x".repeat(chars - subject.chars().count() - 2);

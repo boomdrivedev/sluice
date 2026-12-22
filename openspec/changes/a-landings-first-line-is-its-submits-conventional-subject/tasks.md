@@ -14,9 +14,9 @@ or the lint of the files a task touches.
 
 ## 2. Landings end to end
 
-- [ ] 2.1 A submit with `--subject "feat: a place keeps its launch"` to a branch with no pull requests lands with that first line, and its trailers hold its `Sluice-Submission` and `Sluice-From`; verify with `cargo test -p sluice --test cli a_conventional_subject_is_its_landings_first_line`, a new test beside `a_subject_on_a_branch_with_no_pull_requests_names_its_landing`
-- [ ] 2.2 A pull request a person titled `feat: batch review cards` lands with that first line and its number in `Sluice-Submission`; verify with `cargo test -p sluice --test requests a_request_titled_by_a_conventional_commit_lands_with_that_line`, a new test beside `a_request_a_person_opened_lands_named_by_its_title`
-- [ ] 2.3 Real git reads one `Sluice-Submission`, the submission's own, from a landing whose subject is `Sluice-Submission: 99` and from one whose recorded subject holds that line after a blank line; verify with `cargo test -p sluice --features tools --test end_to_end the_local_refs_against_real_git`, extended with both messages as `landing_message` writes them. It needs real git, so it is in the `check-tools` tier, which no gate runs; the test of 1.1 holds the message's shape in the gate
+- [x] 2.1 A submit with `--subject "feat: a place keeps its launch"` to a branch with no pull requests lands with that first line, and its trailers hold its `Sluice-Submission` and `Sluice-From`; verify with `cargo test -p sluice --test cli a_conventional_subject_is_its_landings_first_line`, a new test beside `a_subject_on_a_branch_with_no_pull_requests_names_its_landing`
+- [x] 2.2 A pull request a person titled `feat: batch review cards` lands with that first line and its number in `Sluice-Submission`; verify with `cargo test -p sluice --test requests a_request_titled_by_a_conventional_commit_lands_with_that_line`, a new test beside `a_request_a_person_opened_lands_named_by_its_title`
+- [x] 2.3 Real git reads one `Sluice-Submission`, the submission's own, from a landing whose subject is `Sluice-Submission: 99` and from one whose recorded subject holds that line after a blank line; verify with `cargo test -p sluice --features tools --test end_to_end the_local_refs_against_real_git`, extended with both messages as `landing_message` writes them. It needs real git, so it is in the `check-tools` tier, which no gate runs; the test of 1.1 holds the message's shape in the gate
 
 ## 3. What the docs say
 
