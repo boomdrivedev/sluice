@@ -7293,6 +7293,7 @@ impl sluice::PullRequests for Pull7 {
         _: &sluice_core::SubmitHead,
         _: &str,
         subject: Option<&str>,
+        _: i64,
     ) -> anyhow::Result<Result<sluice::Opened, sluice_core::SubmitRefusal>> {
         self.subjects.borrow_mut().push(subject.map(String::from));
         Ok(Ok(sluice::Opened {
