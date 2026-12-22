@@ -1,0 +1,24 @@
+{
+  "schema": "sluice/branch@1",
+  "branch": "bolt/sluices-pull-requests-check-each-systems-own-work",
+  "log": "sluice/log@1",
+  "base": "b017c6e1a642979cb160793223a771f26cb54be5",
+  "verified": true,
+  "covered_by": {
+    "at": "b017c6e1a642979cb160793223a771f26cb54be5",
+    "result": "passed",
+    "ran": 6,
+    "replayed": 36
+  },
+  "window": 2,
+  "next_place": 31,
+  "next_candidate": 4,
+  "candidates": [],
+  "landing": null,
+  "release": [],
+  "outbox": [],
+  "lead": "deneb",
+  "landed": "b017c6e1a642979cb160793223a771f26cb54be5",
+  "made_from": "main",
+  "kept": "2026-12-22T09:56:48Z"
+}

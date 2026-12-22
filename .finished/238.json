@@ -1,0 +1,29 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 238,
+  "branch": "bolt/sluices-pull-requests-check-each-systems-own-work",
+  "head": "b3779758ce791dc2a72b17c20d8b0c1e890d6d12",
+  "from": {
+    "agent": "chore/a-pull-requests-run-checks-only-its-own-systems-work",
+    "worktree": "chore/a-pull-requests-run-checks-only-its-own-systems-work",
+    "path": "/Users/chuck/.local/share/flume/places/2db1db6f889b/chore--a-pull-requests-run-checks-only-its-own-systems-work",
+    "host": "deneb"
+  },
+  "submitted": "2026-12-22T09:43:16Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 3,
+  "state": "landed",
+  "tested": {
+    "combination": "53ab96f94fe2b058f2455110a8e2578fdbc652fa",
+    "on": "bb95ef9dce675ab698138ed65a92e582d80a0b43",
+    "submissions": [
+      238
+    ]
+  },
+  "result": "passed",
+  "landed_as": "b017c6e1a642979cb160793223a771f26cb54be5",
+  "drive": "32eaa027-ca86-8bc8-aaa8-f77481c0a7c1",
+  "under_test_ms": 799000,
+  "span": "00-2584db4b60ae6d423c12cd87b4fd12ca-997a4c1271a352d0-01"
+}
