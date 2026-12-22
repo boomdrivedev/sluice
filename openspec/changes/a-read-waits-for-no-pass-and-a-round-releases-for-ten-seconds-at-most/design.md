@@ -137,7 +137,10 @@ close. It tries them with one `try_releases(…, RELEASING_FOR)` and
 writes what became of them, with the runs closed, in one
 `write_releases`. It runs once in a round. Asked again in the same
 round, it tries nothing, and only says whether a checkout that no round
-has tried stands.
+has tried stands. A step that found no checkout to try and no run to
+close has used none of the round's time and made no write, so it has not
+run: a start that fails later in that round releases its checkout in the
+round, as decision 7 has it.
 
 `perform_closes`, `perform_releases` and `release_all` become this one
 function. It runs before the landing, which today runs between the two.
