@@ -23,13 +23,25 @@
 //! its index's and those its drives register, read again then, by its
 //! name as sluice names it, without regard to ASCII case, the first in the
 //! list's order where two share it; declines at once an ask whose
-//! repository the host does not serve; keeps each repository's open asks;
+//! repository the host does not serve, but for one whose preview the host
+//! made before the repository left its drive; keeps each repository's open
+//! asks;
 //! marks each such repository's reading due; and sets a timer at the
 //! earliest lease's end of a started ask not yet ended. It acts on nothing
 //! else.
 //!
-//! The repository's scheduler takes the rest, since its remote, its lock
-//! and its binding are its own (`each-repositorys-queues-move-apart`). An
+//! A repository that leaves its drive is served no more, and what stands
+//! there for an ask is ended all the same. An ask whose preview's record
+//! stands in the clone, or whose call runs, is kept and marked so
+//! ([`Open::left`]), found again by a host process that starts after the
+//! repository left, since the record is in the clone. Each wake of such a
+//! repository acts on its asks on a call of its own, never by its
+//! scheduler, so no round runs there and no new work is found
+//! ([`super::commands::release_left`]).
+//!
+//! The scheduler of a repository the host serves takes the rest, since its
+//! remote, its lock and its binding are its own
+//! (`each-repositorys-queues-move-apart`). An
 //! open ask still to be acted on is work in play, read from the rows kept
 //! here and the previews' records, with no process started
 //! (`an-idle-tick-starts-no-process`), so a look becomes a pass, whose
@@ -65,6 +77,7 @@ use weir_resident::tasks::Tasks as Resident;
 
 use super::log;
 use crate::preview::Ran;
+use crate::profiles::places::stands_for_ask;
 use crate::profiles::Stores;
 
 /// An open ask of a preview, as the store of its drive holds it, beside
@@ -73,6 +86,9 @@ use crate::profiles::Stores;
 pub struct Open {
     pub drive: Drive,
     pub ask: PreviewAsk,
+    /// The host serves its repository no longer, and what the host made
+    /// for it stands there.
+    pub left: bool,
 }
 
 impl Open {
@@ -139,10 +155,35 @@ pub fn todo(open: &Open, record: Option<&PreviewPlace>, now: DateTime<Utc>, taki
     }
 }
 
-/// How the host finds the repository an ask names: by its name as sluice
-/// names it, among those the host serves. It runs on the pool for blocking
-/// work.
-pub type Find = Arc<dyn Fn(&str) -> Option<PathBuf> + Send + Sync>;
+/// How the host finds the repositories an ask names, by its name as sluice
+/// names it. Each runs on the pool for blocking work.
+#[derive(Clone)]
+pub struct Find {
+    /// The one among those the host serves.
+    pub served: Arc<dyn Fn(&str) -> Option<PathBuf> + Send + Sync>,
+    /// Each clone of that name under the host's clone root, served or not.
+    pub cloned: Arc<dyn Fn(&str) -> Vec<PathBuf> + Send + Sync>,
+}
+
+impl Find {
+    /// The repository, among `was`, where the ask was kept, and the clones
+    /// of the name it names, where the preview the host made for `ask`
+    /// stands, which the host serves no longer; none where none stands.
+    fn standing(&self, ask: &PreviewAsk, was: Option<PathBuf>) -> anyhow::Result<Option<PathBuf>> {
+        let stands = |r: &PathBuf| stands_for_ask(r, &ask.preview);
+        if let Some(was) = was {
+            if stands(&was)? {
+                return Ok(Some(was));
+            }
+        }
+        for clone in (self.cloned)(&ask.repository) {
+            if stands(&clone)? {
+                return Ok(Some(clone));
+            }
+        }
+        Ok(None)
+    }
+}
 
 /// How the host marks a repository's reading due.
 pub type Wake = Arc<dyn Fn(&Path) + Send + Sync>;
@@ -171,6 +212,9 @@ pub struct Asks {
     taking: Mutex<BTreeSet<String>>,
     /// The ids of the asks whose held release was said.
     said: Mutex<BTreeSet<String>>,
+    /// The repositories whose asks are acted on now on a call of their own,
+    /// each with whether it was woken again since that call began.
+    apart: Mutex<BTreeMap<PathBuf, bool>>,
     /// The stop of each served drive's task.
     following: Mutex<BTreeMap<Drive, CancellationToken>>,
     taker: Mutex<Option<Taker>>,
@@ -193,6 +237,7 @@ impl Asks {
             kept: Mutex::default(),
             taking: Mutex::default(),
             said: Mutex::default(),
+            apart: Mutex::default(),
             following: Mutex::default(),
             taker: Mutex::default(),
             wake: Mutex::default(),
@@ -226,23 +271,39 @@ impl Asks {
 
     /// Reads `rows`, the open asks of `drive` that name this host, as its
     /// watch gave them: finds each one's repository through `find`,
-    /// declines an ask whose repository the host does not hold, and keeps
+    /// declines an ask whose repository the host does not serve, and keeps
     /// the rest by their repositories in place of what it kept of the
-    /// drive. Gives each repository with an open ask of the drive, whose
-    /// reading is due. It blocks the calling thread.
-    pub fn read(
-        &self,
-        drive: &Drive,
-        rows: Vec<PreviewAsk>,
-        find: &dyn Fn(&str) -> Option<PathBuf>,
-    ) -> Vec<PathBuf> {
+    /// drive. An ask whose preview the host made before its repository left
+    /// its drive is kept too, marked [`Open::left`]; where the clone's
+    /// records cannot be read it is neither declined nor let go, and is read
+    /// again at the next minute. Gives each repository with an open ask of
+    /// the drive, whose reading is due. It blocks the calling thread.
+    pub fn read(&self, drive: &Drive, rows: Vec<PreviewAsk>, find: &Find) -> Vec<PathBuf> {
         let mut by: BTreeMap<PathBuf, BTreeMap<String, Open>> = BTreeMap::new();
         for ask in rows {
-            match find(&ask.repository) {
+            let (repository, left) = match (find.served)(&ask.repository) {
+                Some(repository) => (Some(repository), false),
+                None => match self.standing(&ask, find) {
+                    Ok(repository) => (repository, true),
+                    Err(e) => {
+                        log(&format!(
+                            "sluice host: whether the preview asked as {} stands in {} could not \
+                             be read, and is read again within a minute: {e:#}",
+                            ask.preview, ask.repository
+                        ));
+                        match self.kept_in(&ask.preview) {
+                            Some(repository) => (Some(repository), true),
+                            None => continue,
+                        }
+                    }
+                },
+            };
+            match repository {
                 Some(repository) => {
                     let open = Open {
                         drive: drive.clone(),
                         ask,
+                        left,
                     };
                     by.entry(repository)
                         .or_default()
@@ -268,6 +329,62 @@ impl Asks {
         }
         kept.retain(|_, asks| !asks.is_empty());
         woken
+    }
+
+    /// The repository that the ask `preview` is kept by.
+    fn kept_in(&self, preview: &str) -> Option<PathBuf> {
+        locked(&self.kept)
+            .iter()
+            .find(|(_, asks)| asks.contains_key(preview))
+            .map(|(repository, _)| repository.clone())
+    }
+
+    /// The repository, which the host serves no longer, where what the host
+    /// made for `ask` stands: where its call runs, whether or not that made
+    /// its preview's record yet, or where the record is.
+    fn standing(&self, ask: &PreviewAsk, find: &Find) -> anyhow::Result<Option<PathBuf>> {
+        let was = self.kept_in(&ask.preview);
+        // Read before the records: a call lets go of its ask only once it
+        // made what it makes.
+        if was.is_some() && locked(&self.taking).contains(&ask.preview) {
+            return Ok(was);
+        }
+        find.standing(ask, was)
+    }
+
+    /// Whether an open ask of `repository` is of one the host serves no
+    /// longer, so its asks are acted on by a call of their own.
+    pub fn left(&self, repository: &Path) -> bool {
+        locked(&self.kept)
+            .get(repository)
+            .is_some_and(|asks| asks.values().any(|open| open.left))
+    }
+
+    /// Whether a call apart from the passes is to act on the asks of
+    /// `repository` now: not where one runs, which acts once more instead.
+    pub fn begin_apart(&self, repository: &Path) -> bool {
+        let mut apart = locked(&self.apart);
+        match apart.get_mut(repository) {
+            Some(again) => {
+                *again = true;
+                false
+            }
+            None => {
+                apart.insert(repository.to_path_buf(), false);
+                true
+            }
+        }
+    }
+
+    /// The call apart acted on the asks of `repository`: whether it acts
+    /// once more, woken since it began, or is over.
+    pub fn again_apart(&self, repository: &Path) -> bool {
+        let mut apart = locked(&self.apart);
+        if apart.get_mut(repository).is_some_and(std::mem::take) {
+            return true;
+        }
+        apart.remove(repository);
+        false
     }
 
     /// The earliest lease's end yet to come of a started ask of `drive`
@@ -438,6 +555,7 @@ impl Asks {
     /// due.
     pub fn answered(&self, repository: &Path, open: &Open, ran: Result<Ran, String>) {
         let id = &open.ask.preview;
+        let failed = ran.is_err();
         match ran {
             Ok(Ran {
                 refused: Some((_, words)),
@@ -462,6 +580,11 @@ impl Asks {
             )),
         }
         locked(&self.taking).remove(id);
+        // A repository that left its drive has no tick to space its passes,
+        // so one that failed is taken again at the asks' next minute.
+        if failed && self.left(repository) && !self.halts(id) {
+            return;
+        }
         let wake = locked(&self.wake).clone();
         if let Some(wake) = wake {
             wake(repository);
@@ -526,7 +649,7 @@ async fn follow(
             let rows = watch.seen();
             let (reading, drive, finding) = (asks.clone(), served.drive.clone(), find.clone());
             let woken = tasks
-                .core(move || reading.read(&drive, rows, &*finding))
+                .core(move || reading.read(&drive, rows, &finding))
                 .await;
             for repository in &woken {
                 wake(repository);
@@ -549,7 +672,8 @@ async fn follow(
                     None => std::future::pending().await,
                 }
             } => {
-                // The lease's end is acted on by its repository's pass.
+                // The lease's end is acted on by its repository's pass, or
+                // by a call of its own where the repository left its drive.
                 if let Some((_, repository)) = &lease {
                     wake(repository);
                 }
@@ -568,6 +692,7 @@ mod tests {
     use sluice_store::written::Event;
     use weir_resident::kit::Kit;
 
+    use super::super::registered::tests as registered;
     use super::*;
 
     const HOST: &str = "hst-21fe31dfa154a261626bf854046fd227";
@@ -608,7 +733,10 @@ mod tests {
         let held = woken.clone();
         let wake: Wake = Arc::new(move |r: &Path| held.lock().unwrap().push(r.to_path_buf()));
         let named = vec![(PathBuf::from("/r"), "o/r".to_string())];
-        let find: Find = Arc::new(move |name: &str| found(&named, name));
+        let find = Find {
+            served: Arc::new(move |name: &str| found(&named, name)),
+            cloned: Arc::new(|_: &str| Vec::new()),
+        };
         asks.serve(
             vec![Served {
                 drive: Drive::named("d1"),
@@ -716,6 +844,105 @@ mod tests {
             assert!(lacks.contains("o/studio"), "{lacks}");
             f.shut(&kit).await;
         });
+    }
+
+    /// An ask of `atlas`'s `main` as the watch of `d1` reads it, made under
+    /// `preview`, its preview started where `started`.
+    fn row(preview: &str, started: bool) -> PreviewAsk {
+        PreviewAsk {
+            preview: preview.into(),
+            repository: "atlas".into(),
+            branch: "main".into(),
+            revision: "9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a2f1e0d".into(),
+            host: HOST.into(),
+            asked_at: "2026-12-08T10:00:00Z".into(),
+            expires_at: "2099-12-08T12:00:00Z".into(),
+            stop_asked_at: None,
+            started_at: started.then(|| "2026-12-08T10:00:05Z".into()),
+        }
+    }
+
+    /// An ask whose preview this host made is neither declined nor let go
+    /// as its repository leaves the drive: it is kept, marked so, by the
+    /// host process that made it and by one that starts afterwards, which
+    /// finds the preview's record in the clone; and so is one whose call
+    /// runs, its record not made yet. An ask with nothing made for it is
+    /// declined there. Registered again, the repository is served as
+    /// before.
+    #[test]
+    fn an_ask_whose_preview_stands_is_kept_as_its_repository_leaves_the_drive() {
+        crate::in_kit(|kit, _| {
+            let host = registered::Host::new(&kit, "asks-left");
+            let atlas = host.clone_of("acme", "atlas", registered::POLICY);
+            let dir = host.state.join("host");
+            std::fs::create_dir_all(&dir).unwrap();
+            let folder = super::super::folder::Folder::open(&dir).unwrap();
+            let index = super::super::index::Index::held(Arc::new(folder), host.registered.clone());
+            let find = super::super::finding(index, host.registered.clone());
+            let clock = crate::kit_clock(&kit);
+            let stores = Arc::new(
+                Stores::new(&dir, kit.tasks(), sluice_store::drive::SPOKEN).clocked(clock),
+            );
+            let d1 = Drive::named("d1");
+            let of = |asks: &Asks| -> Vec<String> {
+                let kept = asks.of(&atlas);
+                kept.iter().map(|o| o.ask.preview.clone()).collect()
+            };
+            let served = std::slice::from_ref(&atlas);
+
+            host.registers("acct-1", "[\"acme/atlas\"]");
+            let asks = Asks::new(stores.clone(), clock);
+            assert_eq!(asks.read(&d1, vec![row(ASKED, false)], &find), served);
+            assert!(!asks.left(&atlas));
+
+            // Its call runs, and made no record yet.
+            locked(&asks.taking).insert(ASKED.into());
+            host.registers("acct-1", "[]");
+            assert_eq!(asks.read(&d1, vec![row(ASKED, false)], &find), served);
+            assert!(asks.left(&atlas));
+            assert!(!asks.halts(ASKED), "its call goes on");
+
+            // Its preview stands.
+            crate::profiles::places::record_for_ask(&atlas, ASKED, "2099-12-08T12:00:00Z");
+            locked(&asks.taking).clear();
+            assert_eq!(asks.read(&d1, vec![row(ASKED, true)], &find), served);
+            assert!(asks.left(&atlas));
+            assert!(asks.next_lease(&d1).is_some(), "its lease is followed");
+
+            // A host process that starts now, which never served it.
+            let asks = Asks::new(stores.clone(), clock);
+            let new = "0b9a8f7e-6d5c-4b3a-9f1e-0d9e8d7c6b5a";
+            let rows = vec![row(ASKED, true), row(new, false)];
+            assert_eq!(asks.read(&d1, rows, &find), served);
+            assert!(asks.left(&atlas));
+            assert_eq!(of(&asks), [ASKED]);
+            let events = stores.events(&d1).unwrap();
+            assert_eq!(names(&events), ["v3.PreviewDeclined"]);
+            assert_eq!(events[0].1["preview"], new);
+
+            host.registers("acct-1", "[\"acme/atlas\"]");
+            assert_eq!(asks.read(&d1, vec![row(ASKED, true)], &find), served);
+            assert!(!asks.left(&atlas));
+        })
+    }
+
+    /// Of the calls apart for one repository one runs at a time, and it acts
+    /// once more where the repository was woken meanwhile.
+    #[test]
+    fn one_call_apart_acts_on_a_repositorys_asks() {
+        crate::in_kit(|kit, _| {
+            let clock = crate::kit_clock(&kit);
+            let stores = Stores::new(kit.state(), kit.tasks(), sluice_store::drive::SPOKEN);
+            let asks = Asks::new(Arc::new(stores), clock);
+            let r = Path::new("/r");
+            assert!(asks.begin_apart(r));
+            assert!(asks.begin_apart(Path::new("/other")));
+            assert!(!asks.begin_apart(r));
+            assert!(!asks.begin_apart(r));
+            assert!(asks.again_apart(r), "woken meanwhile");
+            assert!(!asks.again_apart(r));
+            assert!(asks.begin_apart(r), "the last one is over");
+        })
     }
 
     /// A repository is found by its name without regard to ASCII case, the

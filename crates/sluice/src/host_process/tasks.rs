@@ -570,7 +570,7 @@ impl Tasks {
     }
 
     /// Whether the host served `repository` and serves it no longer.
-    fn left(&self, repository: &Path) -> bool {
+    pub fn left(&self, repository: &Path) -> bool {
         locked(&self.0.left).contains(repository)
     }
 

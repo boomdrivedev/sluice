@@ -655,7 +655,7 @@ fn recorded_groups(d: &OnDisk) -> Vec<i32> {
 /// environment, passing at its own tick: served through the kit, with
 /// `sluice host --stop` as its stop command, which the kit runs at its end
 /// where it still runs.
-struct Resident {
+pub(crate) struct Resident {
     child: weir_resident::children::Child,
     /// What it says on stderr before it holds the host.
     err: PathBuf,
@@ -663,9 +663,23 @@ struct Resident {
 
 impl Resident {
     fn start(d: &OnDisk, dir: &Path, role: &str) -> Resident {
-        let err = support::folder(d.kit(), &format!("{role}-err")).join("stderr");
+        Resident::start_with(d, dir, role, &[])
+    }
+
+    /// [`Resident::start`], with `env` in its environment.
+    pub(crate) fn start_with(
+        d: &OnDisk,
+        dir: &Path,
+        role: &str,
+        env: &[(&str, &std::ffi::OsStr)],
+    ) -> Resident {
+        // A test may start one after another, each with its own stderr.
+        static STARTED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = STARTED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let err = support::folder(d.kit(), &format!("{role}-err-{n}")).join("stderr");
         let mut c = d.command(dir);
         c.arg(role)
+            .envs(env.iter().copied())
             .stdout(Stdio::null())
             .stderr(std::fs::File::create(&err).unwrap());
         let mut stop = d.command(dir);
@@ -690,7 +704,7 @@ impl Resident {
 
     /// Signal it with `SIGTERM`, as a service manager stops it, and wait
     /// for its exit.
-    fn stop(&mut self) -> std::process::ExitStatus {
+    pub(crate) fn stop(&mut self) -> std::process::ExitStatus {
         signal(self.pid(), nix::sys::signal::Signal::SIGTERM);
         support::ended(&mut self.child)
     }

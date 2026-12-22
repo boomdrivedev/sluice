@@ -92,6 +92,25 @@ impl Registered {
         kept.clones.iter().map(|(_, c)| c.clone()).collect()
     }
 
+    /// The common git directory of each clone under `[clones] root` whose
+    /// repository sluice names `name`, in any case, registered or not: where
+    /// a repository that left its drive is looked for. It reads files, so it
+    /// blocks the calling thread.
+    pub(crate) fn cloned(&self, name: &str) -> Vec<PathBuf> {
+        let Some(root) = self.settings.instance().clones.root else {
+            return Vec::new();
+        };
+        clones(&root)
+            .into_iter()
+            .filter_map(|clone| {
+                let refs = LocalRefs::open(&clone.bare).ok()?;
+                let named = refs.repository_name().ok()?;
+                named.eq_ignore_ascii_case(name).then(|| refs.common_dir())
+            })
+            .flatten()
+            .collect()
+    }
+
     /// Read what the drives register now, find the clone of each, and keep
     /// those that have sluice. It reads files, so it blocks the calling
     /// thread.
