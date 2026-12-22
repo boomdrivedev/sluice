@@ -2092,7 +2092,7 @@ hold = "5m"
             ),
             (
                 "push = \"scripts/push-cache {folder}\"\npull = \"x\"",
-                &["[cache]", "pull"],
+                &["[cache] takes no pull"],
             ),
         ] {
             let said = match Policy::parse(&format!("[branches.main]\n\n[cache]\n{table}\n")) {
