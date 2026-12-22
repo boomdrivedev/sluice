@@ -81,7 +81,7 @@ svg .accf{fill:var(--accent)}
 <span class="chip built">built</span> on main, where it says;
 <span class="chip decided">decided</span> an accepted claim in Boom, by name;
 <span class="chip yours">the person's</span> said in this elaboration or just before it;
-<span class="chip mine">proposed</span> this page's design, for the person to take or change.</p>
+The person accepted this design in Boom on 2026-12-21, as <code>how-a-drive-adds-machines-for-its-checks@2177aa8dc16f</code> and <code>a-drained-host-starts-no-run-and-cuts-none@f8d464d8bf22</code>. What is decided and not marked built is still to build.</p>
 
 <h2 id="decide">What the elaboration decided</h2>
 
@@ -184,9 +184,9 @@ max = 4</pre>
 <tr><th>Step</th><th>Owner</th><th>State</th></tr>
 <tr><td>The Mac Studio claims runs of a branch that deneb leads, over the branch's records</td><td>sluice</td><td><span class="chip built">built</span> <code>step.rs:5941-6005</code></td></tr>
 <tr><td>The Mac Studio's sluice signs as <code>studio</code> with its own key; today it signs nothing</td><td>swancloud, its host's settings</td><td>a setting <span class="chip built">built</span>; swancloud's change</td></tr>
-<tr><td>A pool of hosts, named by a signer, that <code>[runs_on]</code> can name, and the lead's choice and each host's claim held to it</td><td>sluice</td><td><span class="chip mine">proposed</span>: the one new piece this case needs</td></tr>
-<tr><td>The Mac Studio's sluice serves the cloud's repository though no command runs there</td><td>sluice</td><td><span class="chip mine">proposed</span>, <code>one-sluice-serves-every-repository-on-a-host</code>'s new version</td></tr>
-<tr><td><code>[place]</code> named <code>[runs_on]</code></td><td>sluice</td><td><span class="chip mine">proposed</span>; the cloud's policy can use <code>[place]</code> until then</td></tr>
+<tr><td>A pool of hosts, named by a signer, that <code>[runs_on]</code> can name, and the lead's choice and each host's claim held to it</td><td>sluice</td><td><span class="chip decided">decided</span>: the one new piece this case needs</td></tr>
+<tr><td>The Mac Studio's sluice serves the cloud's repository though no command runs there</td><td>sluice</td><td><span class="chip decided">decided</span>, <code>one-sluice-serves-every-repository-on-a-host</code>'s new version</td></tr>
+<tr><td><code>[place]</code> named <code>[runs_on]</code></td><td>sluice</td><td><span class="chip decided">decided</span>; the cloud's policy can use <code>[place]</code> until then</td></tr>
 <tr><td>The cloud's policy, as above</td><td>boomdrive-cloud</td><td>a chore, once the sluice it pins reads it</td></tr>
 </table></div>
 <p>Two cautions. While the Mac Studio is off, the cloud's merges wait and fail at the branch's 20-minute limit, since no other machine may take the shards: the Mac Studio serves best with no agents, or with its checks' share kept. And the cloud's checks run under the open executor, so a check can read the Mac Studio's signing key, as on deneb today; <code>a-check-never-reaches-a-credential-of-its-host</code> covers both machines.</p>
@@ -349,7 +349,7 @@ max = 1</pre> its agents' own checks only</td></tr>
 </table></div>
 
 <h3 id="compat">What breaks for today's repositories</h3>
-<p>Nothing that a repository holds today stops working <span class="chip mine">proposed</span>:</p>
+<p>Nothing that a repository holds today stops working <span class="chip decided">decided</span>:</p>
 <ul>
 <li><b>A signer that lists keys</b> (<code>ssh = "…"</code>) stays. A drive with no account has no ledger, so it lists its hosts' keys as today. A repository moves to pools when its owner wants, by a chore that changes its own policy.</li>
 <li><b><code>[pools.*]</code> for GitHub</b> stays as it is. A pool of hosts is a new kind beside it, and CodeBuild is a runner of the same kind.</li>
@@ -470,12 +470,12 @@ trust = ["release-macs", "aws-ec2"]
 <p>What is the account's and what is the provider's:</p>
 <div class="wrap"><table>
 <tr><th>Part</th><th>Where it lives</th><th>Set up</th><th>State</th></tr>
-<tr><td>The pool's name, its machines' identity, its drives</td><td>the account, on the Machines page, signed by the member who enrols it</td><td>once</td><td><span class="chip mine">proposed</span></td></tr>
-<tr><td>Each machine's key</td><td>made on the machine at its join, kept in its own credential store; its public half in the account's ledger</td><td>by each machine, unattended</td><td>key and store <span class="chip built">built</span> (weir); join by the pool <span class="chip mine">proposed</span></td></tr>
-<tr><td>The group: image, size, floor, cap, the machines' role</td><td>the customer's cloud account, from one definition that Boomdrive's release ships</td><td>once for each system</td><td><span class="chip mine">proposed</span></td></tr>
+<tr><td>The pool's name, its machines' identity, its drives</td><td>the account, on the Machines page, signed by the member who enrols it</td><td>once</td><td><span class="chip decided">decided</span></td></tr>
+<tr><td>Each machine's key</td><td>made on the machine at its join, kept in its own credential store; its public half in the account's ledger</td><td>by each machine, unattended</td><td>key and store <span class="chip built">built</span> (weir); join by the pool <span class="chip decided">decided</span></td></tr>
+<tr><td>The group: image, size, floor, cap, the machines' role</td><td>the customer's cloud account, from one definition that Boomdrive's release ships</td><td>once for each system</td><td><span class="chip decided">decided</span></td></tr>
 <tr><td>What the machines run</td><td>Boomdrive's set, by its NixOS module: <code>flume host</code>, <code>sluice daemon</code>, timber</td><td>in the image</td><td><span class="chip built">built</span> (boomdrive <code>nix/modules</code>)</td></tr>
 <tr><td>The repositories a machine keeps</td><td>the drives the pool is assigned; each repository registered to them</td><td>nothing: a repository that joins a drive reaches every machine</td><td>cloning <span class="chip built">built</span> (boomdrive); assignment <span class="chip decided">a-host-keeps-a-drive-only-through-its-assignment@3d9ccb9d74f3</span>, not built</td></tr>
-<tr><td>A repository's trust in the pool</td><td>its policy, or the shared policy it extends</td><td>one signer, once</td><td><span class="chip mine">proposed</span></td></tr>
+<tr><td>A repository's trust in the pool</td><td>its policy, or the shared policy it extends</td><td>one signer, once</td><td><span class="chip decided">decided</span></td></tr>
 </table></div>
 
 <h2 id="once">What a person does, once</h2>
@@ -503,7 +503,7 @@ trust = ["release-macs", "aws-ec2"]
 </div>
 
 <h3>2. Apply the group's definition, once for each system</h3>
-<p>Boomdrive's release ships the definition; the customer's own deploy applies it, by the version it pins, with no working copy of any repository <span class="chip mine">proposed</span>. For AWS, as an OpenTofu module:</p>
+<p>Boomdrive's release ships the definition; the customer's own deploy applies it, by the version it pins, with no working copy of any repository <span class="chip decided">decided</span>. For AWS, as an OpenTofu module:</p>
 <pre>module "host_pool_linux_arm" {
   source   = "&lt;boomdrive's release, by its version&gt;//pools/aws"
   name     = "aws-ec2"
@@ -664,8 +664,8 @@ ssh = "pool cert-authority ssh-ed25519 AAAA…"</pre></td></tr>
   <text x="10" y="200" class="m">short-lived credentials itself.</text>
 </svg>
 </figure>
-<p>This is the check HashiCorp Vault makes for AWS machines: the machine signs a request to AWS's identity service with its role's credentials, and the cloud sends that signed request to AWS, which answers with the account, the role and the machine's instance id. Nothing in it is a secret that a copied image could carry, since the credentials come from the machine's own provider and expire within hours <span class="chip mine">proposed</span>.</p>
-<p>The review of the drafts found three holes here, and the design closes each <span class="chip mine">proposed</span>:</p>
+<p>This is the check HashiCorp Vault makes for AWS machines: the machine signs a request to AWS's identity service with its role's credentials, and the cloud sends that signed request to AWS, which answers with the account, the role and the machine's instance id. Nothing in it is a secret that a copied image could carry, since the credentials come from the machine's own provider and expire within hours <span class="chip decided">decided</span>.</p>
+<p>The review of the drafts found three holes here, and the design closes each <span class="chip decided">decided</span>:</p>
 <ul>
 <li><b>A check could use the machine's role.</b> AWS hands the role's credentials to any process that asks the metadata service. So the executor keeps every check from it, as it keeps the check from the signing key: a check reaches no credential of its host.</li>
 <li><b>A seen proof could be sent again.</b> The proof's signed headers carry the digest of the machine's new key, the cloud as its audience and a value for this join alone, and the cloud admits one key for each instance id.</li>
@@ -701,7 +701,7 @@ protect   = [ … ]
 unprotect = [ … ]</pre> and a target-tracking policy on the group</td><td>a role per customer account in the cloud, and the cloud's code per provider</td></tr>
 </table></div>
 <p><b>The person chose A</b>, 2026-12-19. No run is ever cut off, nothing outside the customer's account touches it, and another provider is a few commands, so a client's own platform runs the same design. sluice calls the provider's own command and wraps nothing. It is why the floor is one: the warm machine is the one that asks.</p>
-<p>Three details make it hold on AWS <span class="chip mine">proposed</span>. A machine counts only the runs that a machine of its pool may claim. It reads the group's maximum and sets the count no higher, since AWS refuses a count past the maximum. And every machine starts protected from AWS's own scale-in, so a count set from an old reading ends no busy machine; only a machine's own leave ends it.</p>
+<p>Three details make it hold on AWS <span class="chip decided">decided</span>. A machine counts only the runs that a machine of its pool may claim. It reads the group's maximum and sets the count no higher, since AWS refuses a count past the maximum. And every machine starts protected from AWS's own scale-in, so a count set from an old reading ends no busy machine; only a machine's own leave ends it.</p>
 
 <h2 id="codebuild">Choices 3 and 4, decided: CodeBuild, set up once, runs GitHub's jobs</h2>
 <p>The person kept CodeBuild, set up once for the account <span class="chip yours">the person's, 2026-12-19</span>. Not taken: retiring it. Two ways remain to run it, and they differ in how much code sluice keeps.</p>
@@ -759,22 +759,22 @@ runners = { linux-x64 =
 "cli:dist-aarch64-apple-darwin" = ["studio"]
 "e2e:installs-system-packages"  = ["codebuild"]</pre>
 
-<h2 id="shared">Proposed: which drives share a pool's machines</h2>
-<p>A check on a pool's machine is kept from the machine's credentials and from nothing else. So it can read the clones of the other repositories on that machine <span class="chip proposed">proposed</span>.</p>
+<h2 id="shared">Decided: which drives share a pool's machines</h2>
+<p>A check on a pool's machine is kept from the machine's credentials and from nothing else. So it can read the clones of the other repositories on that machine <span class="chip decided">decided</span>.</p>
 <ul>
-<li><b>Recommended: the owner chooses.</b> The owner who enrols a pool puts two drives in it only where the code of each may read the code of the other. A drive that must stay apart gets a pool of its own.</li>
-<li><b>Or: one drive for each pool.</b> Each drive then pays for its own warm machine of each system, about $272 a month.</li>
+<li><b>Chosen: the owner chooses.</b> The owner who enrols a pool puts two drives in it only where the code of each may read the code of the other. A drive that must stay apart gets a pool of its own.</li>
+<li><b>Not chosen: one drive for each pool.</b> Each drive then pays for its own warm machine of each system, about $272 a month.</li>
 </ul>
-<p>The person has not answered this one. Boom holds the recommendation as a proposed decision, <code>an-owner-chooses-which-drives-share-a-pools-machines</code>.</p>
+<p>The person accepted the decision on 2026-12-21: <code>an-owner-chooses-which-drives-share-a-pools-machines@5e11b7770903</code>.</p>
 
 <h2 id="drain">Restarting a host without cutting a check: sluice's drain</h2>
-<p>The person, 2026-12-21: "we really just need Sluice to have a drain". A new version of sluice needs none: the old host process hands its runs to the new one <span class="chip built">built</span>. A drain is for what a hand-over cannot cover: a change of the sluice service's own settings, a reboot, a resize or a replacement of the machine <span class="chip proposed">proposed</span>.</p>
+<p>The person, 2026-12-21: "we really just need Sluice to have a drain". A new version of sluice needs none: the old host process hands its runs to the new one <span class="chip built">built</span>. A drain is for what a hand-over cannot cover: a change of the sluice service's own settings, a reboot, a resize or a replacement of the machine <span class="chip decided">decided</span>.</p>
 <ol>
 <li>A person or a deploy drains the host. sluice starts no new run there; new asks wait, and agents keep working.</li>
 <li>The runs it holds finish. sluice names each one still held, and says when none is.</li>
 <li>The caller restarts the service or the machine, and the host takes runs again.</li>
 </ol>
-<p>The drain never cuts a run and has no time limit of its own. A caller that has waited long enough either opens the host again or stops sluice on purpose, which ends the runs. Boom holds this as a proposed rule, <code>a-drained-host-starts-no-run-and-cuts-none</code>.</p>
+<p>The drain never cuts a run and has no time limit of its own. A caller that has waited long enough either opens the host again or stops sluice on purpose, which ends the runs. The person accepted this rule on 2026-12-21: <code>a-drained-host-starts-no-run-and-cuts-none@f8d464d8bf22</code>.</p>
 <p>The drain covers sluice's runs only. A reboot or a replacement also ends the agents on the machine, so whoever asks for one looks at those first. Docker's own restarts are outside this design.</p>
 
 <h2 id="name">Choice 5, decided: one word, or two</h2>
@@ -818,17 +818,17 @@ runners = { linux-x64 =
 <tr><td>A host that holds no agents</td><td>flume</td><td><span class="chip decided">a-machine-that-only-builds-is-a-host-with-no-agents@ca1e26ce2f79</span>; not built: flume refuses a bound of 0 (<code>host/config.rs:4256</code>)</td></tr>
 <tr><td>A host keeps only its assigned drives</td><td>boomdrive-cloud</td><td><span class="chip decided">a-host-keeps-a-drive-only-through-its-assignment@3d9ccb9d74f3</span>; not built: the cloud tells every host every drive (<code>account/tell-drives.ts</code>)</td></tr>
 <tr><td>A host named once, for life</td><td>weir, boomdrive-cloud</td><td><span class="chip decided">a-host-is-named-once-at-its-first-attach@0ed786214a14</span>; not built: the name is read at each attach</td></tr>
-<tr><td>sluice serves each repository its host's drives register</td><td>sluice</td><td><span class="chip mine">proposed</span>; today a repository is served only once a command runs in it (<code>host_process/index.rs:1-9</code>), so a machine with no agents would take no run</td></tr>
-<tr><td>Enrol a host pool; a machine joins by its provider's proof</td><td>boomdrive-cloud, weir</td><td><span class="chip mine">proposed</span>; attach takes a member's one-time code today (weir <code>calls.rs:119</code>)</td></tr>
-<tr><td>A pool of hosts, <code>hosts = {}</code> with its signer, that <code>[runs_on]</code> names and the lead's choice and each host's claim keep to</td><td>sluice</td><td><span class="chip mine">proposed</span>, choice 5 and the first case</td></tr>
-<tr><td><code>[runs_on]</code> in place of <code>[place]</code></td><td>sluice</td><td><code>[place]</code> <span class="chip built">built</span> (<code>policy.rs:153</code>); the name <span class="chip mine">proposed</span>, choice 6</td></tr>
-<tr><td>A signer whose keys are the machines that the account's ledger holds under a pool</td><td>sluice</td><td><span class="chip mine">proposed</span>, choice 1</td></tr>
-<tr><td>A check never reaches the key that signs it</td><td>sluice</td><td><span class="chip mine">proposed</span>; a gap today on every host</td></tr>
-<tr><td>Grow and leave</td><td>sluice</td><td><span class="chip mine">proposed</span>, choice 2; no count of waiting checks leaves sluice today</td></tr>
-<tr><td>A drain: start no run, let the held ones finish, say when none is held</td><td>sluice</td><td><span class="chip mine">proposed</span>; today <code>sluice host --stop</code> ends the runs</td></tr>
-<tr><td>A machine that leaves leaves no record behind</td><td>sluice, boomdrive-cloud</td><td><span class="chip mine">proposed</span>; sluice never prunes a host's signs of life (<code>remote_refs.rs:1023</code>)</td></tr>
-<tr><td>The group's definition in Boomdrive's release</td><td>boomdrive</td><td><span class="chip mine">proposed</span></td></tr>
-<tr><td>CodeBuild runs the GitHub pool's jobs: the workflow that sluice writes takes a CodeBuild runner; sluice's own CodeBuild stack, its start call and its KMS signer go</td><td>sluice</td><td>the GitHub pool <span class="chip built">built</span>; the CodeBuild runner <span class="chip mine">proposed</span>, choice 3</td></tr>
+<tr><td>sluice serves each repository its host's drives register</td><td>sluice</td><td><span class="chip decided">decided</span>; today a repository is served only once a command runs in it (<code>host_process/index.rs:1-9</code>), so a machine with no agents would take no run</td></tr>
+<tr><td>Enrol a host pool; a machine joins by its provider's proof</td><td>boomdrive-cloud, weir</td><td><span class="chip decided">decided</span>; attach takes a member's one-time code today (weir <code>calls.rs:119</code>)</td></tr>
+<tr><td>A pool of hosts, <code>hosts = {}</code> with its signer, that <code>[runs_on]</code> names and the lead's choice and each host's claim keep to</td><td>sluice</td><td><span class="chip decided">decided</span>, choice 5 and the first case</td></tr>
+<tr><td><code>[runs_on]</code> in place of <code>[place]</code></td><td>sluice</td><td><code>[place]</code> <span class="chip built">built</span> (<code>policy.rs:153</code>); the name <span class="chip decided">decided</span>, choice 6</td></tr>
+<tr><td>A signer whose keys are the machines that the account's ledger holds under a pool</td><td>sluice</td><td><span class="chip decided">decided</span>, choice 1</td></tr>
+<tr><td>A check never reaches the key that signs it</td><td>sluice</td><td><span class="chip decided">decided</span>; a gap today on every host</td></tr>
+<tr><td>Grow and leave</td><td>sluice</td><td><span class="chip decided">decided</span>, choice 2; no count of waiting checks leaves sluice today</td></tr>
+<tr><td>A drain: start no run, let the held ones finish, say when none is held</td><td>sluice</td><td><span class="chip decided">decided</span>; today <code>sluice host --stop</code> ends the runs</td></tr>
+<tr><td>A machine that leaves leaves no record behind</td><td>sluice, boomdrive-cloud</td><td><span class="chip decided">decided</span>; sluice never prunes a host's signs of life (<code>remote_refs.rs:1023</code>)</td></tr>
+<tr><td>The group's definition in Boomdrive's release</td><td>boomdrive</td><td><span class="chip decided">decided</span></td></tr>
+<tr><td>CodeBuild runs the GitHub pool's jobs: the workflow that sluice writes takes a CodeBuild runner; sluice's own CodeBuild stack, its start call and its KMS signer go</td><td>sluice</td><td>the GitHub pool <span class="chip built">built</span>; the CodeBuild runner <span class="chip decided">decided</span>, choice 3</td></tr>
 </table></div>
 
 <h3>What can run first</h3>
