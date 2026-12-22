@@ -101,7 +101,6 @@ impl Index {
     }
 
     /// Every repository the file lists, read in `folder`.
-
     fn list_in(&self, folder: &Folder) -> Result<Vec<PathBuf>> {
         match folder.read(NAME) {
             Ok(bytes) => serde_json::from_slice(&bytes)

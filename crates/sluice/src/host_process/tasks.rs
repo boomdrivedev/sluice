@@ -323,7 +323,7 @@ enum Job {
     Read(oneshot::Sender<bool>),
     /// A file event under the repository's refs or records.
     Event,
-    /// The host process's look at a repository in its index.
+    /// The host process's look at a repository it serves.
     Look,
     /// A follower came.
     Follow(FollowKind),
@@ -580,7 +580,7 @@ impl Tasks {
         }
     }
 
-    /// The host process's look at `repository`, a repository in its index:
+    /// The host process's look at `repository`, a repository it serves:
     /// a reading where no worker holds it and its remote is due to be
     /// asked, so an idle repository costs that one ask a minute alone
     /// (`a-remote-is-asked-once-a-tick-and-an-idle-one-once-a-minute`). A

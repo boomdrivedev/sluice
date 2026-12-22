@@ -439,16 +439,24 @@ pub(crate) mod tests {
             let atlas = host.clone_of("acme", "atlas", &[("README", "scratch\n")]);
             assert!(host.read().is_empty(), "no policy yet");
             host.main_holds("acme", "atlas", POLICY);
-            assert_eq!(host.read(), [atlas.clone()]);
+            assert_eq!(host.read(), std::slice::from_ref(&atlas));
 
             let charts = host.clone_of("acme", "charts", POLICY);
-            assert_eq!(host.read(), [atlas.clone()], "not registered yet");
+            assert_eq!(
+                host.read(),
+                std::slice::from_ref(&atlas),
+                "not registered yet"
+            );
             host.registers("acct-2", "[\"acme/charts\"]");
             assert_eq!(host.read(), [atlas.clone(), charts.clone()]);
 
             let before = (walk(&atlas), walk(&charts));
             host.registers("acct-1", "[]");
-            assert_eq!(host.read(), [charts.clone()], "taken off its drive");
+            assert_eq!(
+                host.read(),
+                std::slice::from_ref(&charts),
+                "taken off its drive"
+            );
             std::fs::remove_file(host.host_toml("acct-2")).unwrap();
             assert!(host.read().is_empty(), "its file is gone");
             assert_eq!((walk(&atlas), walk(&charts)), before);
@@ -509,7 +517,7 @@ pub(crate) mod tests {
             // It reads again, registering nothing; a cause that comes back
             // is said again.
             host.registers("acct-1", "[]");
-            assert_eq!(host.read(), [charts.clone()]);
+            assert_eq!(host.read(), std::slice::from_ref(&charts));
             std::fs::write(&file, "another = \"tool's\"\n").unwrap();
             assert_eq!(host.read(), [charts]);
             assert_eq!(host.said().len(), 4, "{:?}", host.said());
@@ -575,7 +583,7 @@ pub(crate) mod tests {
             };
             let before = held();
             for _ in 0..10 {
-                assert_eq!(host.read(), [atlas.clone()]);
+                assert_eq!(host.read(), std::slice::from_ref(&atlas));
             }
             assert!(held() == before, "a read changed a file");
             assert_eq!(host.started.load(Ordering::SeqCst), 0);
