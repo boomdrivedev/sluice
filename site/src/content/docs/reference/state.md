@@ -495,7 +495,18 @@ whether it was confined, and its system. It also holds what the
 executor held the run to, its memory, network and container engine,
 and its grant, each left out where it held none. A statement signed
 before these has neither, and its results are weighed with no new
-run's. A host names its system the same way on each result it signs,
+run's.
+
+A test's result may also name the files the test made, in `files`: each
+file's name, which starts with the test's key, and the SHA-256 of its
+bytes. Each file is one more subject, right after its test's, with that
+SHA-256 as its digest. `pushed` then says whether the run pushed those
+files to the cache. sluice counts the result the same with files or
+without, pushed or not. This version reads both and signs neither yet.
+Where a file, its subject or `pushed` disagrees with the rest of the
+statement, sluice counts none of the run's results.
+
+A host names its system the same way on each result it signs,
 whether `sluice exec` ran it or a combination's run did. That system is
 the one the branch's policy names for the host, or the one the run was
 opened for. Where the policy names no system for the host, the result
