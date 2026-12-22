@@ -994,6 +994,7 @@ mod tests {
             let tasks = Tasks::new(
                 Arc::new(|_: &Path| Err("no worker".to_string())),
                 Arc::new(|_: &Path| Looked::default()),
+                Arc::new(|_: &Path| Ok(())),
                 kit.tasks(),
             );
             let documented = f.clone();
