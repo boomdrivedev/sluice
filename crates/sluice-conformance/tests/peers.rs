@@ -2076,7 +2076,9 @@ fn a_heads_run_holds_only_the_checks_its_pool_may_run() {
     h.w().be_host("job");
     h.w().host_allocation(12, 48 << 30, 3);
     let s = h.sluice();
-    let started = s.start_head(BRANCH, &head, None, "forge").unwrap();
+    let started = s
+        .start_head(BRANCH, &head, Some("linux-x64"), "forge")
+        .unwrap();
     assert!(
         matches!(started, sluice_core::Started::Running(_)),
         "{started:?}"
@@ -2095,12 +2097,67 @@ fn a_heads_run_holds_only_the_checks_its_pool_may_run() {
     h.w().signs_as("box");
     let head = h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
     h.w().be_host("job");
-    let started = h.sluice().start_head(BRANCH, &head, None, "forge").unwrap();
+    let started = h
+        .sluice()
+        .start_head(BRANCH, &head, Some("linux-x64"), "forge")
+        .unwrap();
     assert!(
         matches!(&started, sluice_core::Started::NotRun(why) if why.contains("forge")),
         "{started:?}"
     );
     assert!(h.w().requests().is_empty());
+}
+
+/// satisfies: `a-pass-on-one-system-never-stands-for-another@d3e870c68add`,
+/// check-places' "Each system's archive on a pull request": the branch
+/// requires one archive on each Linux system by `systems_for`, `#gate` on
+/// both, and `a:test` on no system. A pull request's head run on a system
+/// holds that system's archive and not the other's, one on no named system
+/// only `a:test`, and one on a system the gate asks nothing of starts
+/// nothing.
+#[test]
+fn a_heads_run_holds_only_the_checks_the_gate_asks_of_its_system() {
+    let gate = |require: &str| {
+        pool_policy(
+            "linux-arm64 = { os = \"linux\", arch = \"aarch64\" }\n\
+             \n[branches.\"bolt/*\".systems_for]\n\"a:dist-x64\" = [\"linux-x64\"]\n\
+             \"a:dist-arm64\" = [\"linux-arm64\"]\n\"a:test\" = []\n",
+        )
+        .replace(
+            "systems = [\"linux-x64\", \"macos-arm64\"]\n",
+            "systems = [\"linux-x64\", \"linux-arm64\"]\n",
+        )
+        .replace("require = [\"#gate\"]", &format!("require = {require}"))
+    };
+    let all = "[\"#gate\", \"a:dist-x64\", \"a:dist-arm64\", \"a:test\"]";
+    let archives = "[\"a:dist-x64\", \"a:dist-arm64\"]";
+    let held = |require: &str, system: Option<&str>| {
+        let h = Harness::new(&gate(require));
+        h.w().signs_as("box");
+        let head = h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+        h.w().be_host("job");
+        let started = h.sluice().start_head(BRANCH, &head, system, "forge");
+        (
+            started.unwrap(),
+            h.w().requests().pop().map(|r| (r.required, r.system)),
+        )
+    };
+    for (system, checks) in [
+        (Some("linux-x64"), &["#gate", "a:dist-x64", "a:test"][..]),
+        (Some("linux-arm64"), &["#gate", "a:dist-arm64", "a:test"]),
+        (None, &["a:test"]),
+    ] {
+        let (_, request) = held(all, system);
+        let (required, on) = request.expect("the head's run");
+        assert_eq!(required, checks, "{system:?}");
+        assert_eq!(on.as_deref(), system);
+    }
+    let (started, request) = held(archives, Some("macos-arm64"));
+    assert!(
+        matches!(&started, sluice_core::Started::NotRun(why) if why.contains("macos-arm64")),
+        "{started:?}"
+    );
+    assert!(request.is_none());
 }
 
 /// satisfies: `a-pull-requests-head-run-counts-by-its-key`,
