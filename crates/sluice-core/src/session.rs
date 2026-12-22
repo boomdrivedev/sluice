@@ -564,14 +564,20 @@ impl Sluice<'_> {
         let written = matches!(recorded, Recorded::Written(_));
         // What the run is worth when its head is submitted: its passes,
         // recorded, under an executor the gate trusts, read as a ran result
-        // is read, with the gate read from the branch's current revision.
+        // is read, with the gate read from the branch's current revision. A
+        // submission runs a test never cached again, so a run whose passes
+        // are all of such tests is reused in nothing.
         let worth = (!command).then(|| Worth {
             tasks: ended_tasks(report),
             reused: written
                 && passed(report)
                 && plan
                     .rules
-                    .trusts_run(&report.executor.kind, report.executor.confined),
+                    .trusts_run(&report.executor.kind, report.executor.confined)
+                && report
+                    .tasks
+                    .iter()
+                    .any(|t| t.outcome == Outcome::Pass && !report.never_cached.contains(&t.task)),
         });
         let unkept = self
             .leave_result(
@@ -1188,6 +1194,120 @@ mod tests {
         assert_eq!(freed.len(), 1);
         assert!(freed[0].freed, "{freed:?}");
         assert!(f.checkout.session_places().unwrap().is_empty());
+    }
+
+    /// A world whose `main` requires `#gate` and trusts open runs, holding
+    /// `a:live`, which is never cached, and a worktree `/w/a` that changes
+    /// what it reads; and the worktree's head.
+    fn with_a_live_check() -> (Fakes, sluice_seams::Rev) {
+        let f = Fakes::new();
+        let policy = "[tests]\nrunner = \"fake\"\n\n[branches.main]\n\
+                      require = [\"#gate\"]\ntrust = [\"open\"]\n";
+        let base = f
+            .world
+            .init("main", &[(POLICY_PATH, policy), ("a/lib", "1")]);
+        f.world.task("a:live", "a/");
+        f.world.never_caches("a:live");
+        let head = f.world.work(&base, &[("a/lib", Some("2"))]);
+        f.world.session("/w/a", "agent-a", &head);
+        (f, head)
+    }
+
+    /// The checks of `/w/a` run against `main` to their end, as
+    /// `sluice exec` runs them, and what the run left on its place.
+    fn exec(f: &Fakes) -> (super::Finished, sluice_seams::LastResult) {
+        let s = Sluice::new(
+            Seams {
+                checkout: &f.checkout,
+                tests: &f.tests,
+                branch: &f.branch,
+                driver: &f.driver,
+                state: &f.state,
+                deliveries: &f.deliveries,
+                approvals: &f.approvals,
+                quarantine: &sluice_seams::NoQuarantine,
+            },
+            &Noon,
+        );
+        let plan = s.session_plan("main").unwrap().unwrap();
+        let session = s.seams.driver.session("/w/a").unwrap();
+        let work = s.session_work(&plan, &session, None).unwrap();
+        let part = s
+            .seams
+            .tests
+            .hold(sluice_seams::RunKind::Session, "main", &plan.cost_of(&work))
+            .unwrap()
+            .expect("room");
+        let started = s
+            .start_session(&plan, "/w/a", &session.head, &work, part)
+            .unwrap();
+        let sluice_seams::Progress::Finished(report) =
+            s.seams.tests.progress(&started.run).unwrap()
+        else {
+            panic!("the run finished");
+        };
+        let finished = s
+            .finish_session(&plan, &session, &started, false, &report)
+            .unwrap();
+        let last = s.session_places().unwrap().remove(0).last_result;
+        (finished, last.expect("a result on its place"))
+    }
+
+    /// run-outcome's "A worktree's run": a replay of a test never cached
+    /// is proven by a pass on the worktree's head, and by none on its
+    /// earlier commit (`a-never-cached-tasks-result-counts-for-the-revision-it-ran-on`).
+    #[test]
+    fn a_worktrees_replay_of_a_never_cached_check_counts_on_its_head_alone() {
+        let (f, head) = with_a_live_check();
+        let (ran, _) = exec(&f);
+        assert!(matches!(ran.report.tasks[0].source, Source::Ran { .. }));
+
+        // The runner breaks its word, and answers it from its cache.
+        f.world.replays("a:live");
+        let (on_its_head, _) = exec(&f);
+        assert!(matches!(
+            on_its_head.report.tasks[0].source,
+            Source::Replayed { .. }
+        ));
+        assert!(on_its_head.unproven.is_empty());
+
+        let next = f.world.work(&head, &[("b/lib", Some("1"))]);
+        f.world.session("/w/a", "agent-a", &next);
+        let (moved, _) = exec(&f);
+        assert_eq!(
+            moved.report.tasks[0].hash, ran.report.tasks[0].hash,
+            "one key"
+        );
+        let whys: Vec<(&str, &str)> = moved
+            .unproven
+            .iter()
+            .map(|u| (u.task.as_str(), u.why.as_str()))
+            .collect();
+        assert_eq!(
+            whys,
+            [(
+                "a:live",
+                "its runner never caches it, and no run of it on this commit is recorded"
+            )]
+        );
+    }
+
+    /// worktree-last-result's "A run whose passes are all of tests never
+    /// cached is not reused": a submission runs each of them again; one
+    /// cached test beside them is reused.
+    #[test]
+    fn a_run_of_never_cached_checks_alone_is_not_reused() {
+        let (f, _) = with_a_live_check();
+        let (_, last) = exec(&f);
+        assert!(last.recorded);
+        assert_eq!(last.reused, Some(false));
+
+        let (f, _) = with_a_live_check();
+        f.world.task("a:test", "a/");
+        let (finished, last) = exec(&f);
+        assert_eq!(finished.report.tasks.len(), 2);
+        assert!(last.recorded);
+        assert_eq!(last.reused, Some(true));
     }
 
     /// `each-run-gets-the-cores-of-its-cost@8dc90c05b3bb`: an agent's

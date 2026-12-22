@@ -1318,6 +1318,101 @@ fn a_fail_under_another_grant_is_never_weighed_against_a_pass() {
     );
 }
 
+/// A bolt that reads a key with a pass and a fail as `flaky` says, whose
+/// gate holds `a:live` too, which reads `a/`, is never cached, and ends its
+/// next runs in `outcomes`.
+fn with_a_live_check(flaky: &str, outcomes: &[Outcome]) -> Harness {
+    let h = Harness::new(&policy(false, flaky, 4));
+    h.w().task("a:live", "a/");
+    h.w().never_caches("a:live");
+    h.w().flaky("a:live", outcomes);
+    h
+}
+
+/// Each result of `a:live`: its outcome, its commit and its key.
+fn live_results(h: &Harness) -> Vec<(Outcome, sluice_seams::Rev, String)> {
+    results(h)
+        .into_iter()
+        .filter(|l| l.task == "a:live")
+        .map(|l| (l.outcome, l.combination, l.hash))
+        .collect()
+}
+
+/// satisfies: `a-never-cached-tasks-result-counts-for-the-revision-it-ran-on@600c4f3747d4`,
+/// `a-flaky-key-reads-as-the-policy-says-whatever-came-first@7671dffad8d1`: a
+/// never cached check that failed on one combination and passes on another
+/// under the same key lands, with no flake named; the same commit submitted
+/// again, where it passes, reads flaky.
+#[test]
+fn a_never_cached_check_that_failed_on_another_commit_is_not_flaky() {
+    let h = with_a_live_check("fail", &[Outcome::Fail, Outcome::Pass]);
+    h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+    let first = h.submit("unit/a");
+    h.settle();
+    assert_eq!(h.sub(first).state, State::Failed);
+    h.work(
+        "unit/b",
+        "agent-b",
+        &[("a/lib", Some("a2")), ("b/lib", Some("b2"))],
+    );
+    let second = h.submit("unit/b");
+    h.settle();
+    let sub = h.sub(second);
+    assert_eq!(sub.state, State::Landed, "{sub:?}");
+    for id in [first, second] {
+        assert!(h.sub(id).failed.iter().all(|f| f.flaky.is_none()));
+    }
+    let live = live_results(&h);
+    assert_eq!(live.len(), 2, "{live:?}");
+    assert_eq!((live[0].0, live[1].0), (Outcome::Fail, Outcome::Pass));
+    assert_ne!(live[0].1, live[1].1, "two commits");
+    assert_eq!(live[0].2, live[1].2, "one key");
+
+    let h = with_a_live_check("fail", &[Outcome::Fail, Outcome::Pass]);
+    h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+    h.submit("unit/a");
+    h.settle();
+    let again = h.submit("unit/a");
+    h.settle();
+    let live = live_results(&h);
+    assert_eq!((live[0].0, live[1].0), (Outcome::Fail, Outcome::Pass));
+    assert_eq!(live[0].1, live[1].1, "one commit");
+    let sub = h.sub(again);
+    assert_eq!(sub.state, State::Failed, "{sub:?}");
+    let f = sub.failed.iter().find(|f| f.task == "a:live");
+    let k = f.and_then(|f| f.flaky.as_ref()).expect("read as flaky");
+    assert_eq!((k.here, k.other.outcome), (Outcome::Pass, Outcome::Fail));
+}
+
+/// satisfies: `a-never-cached-tasks-result-counts-for-the-revision-it-ran-on@600c4f3747d4`:
+/// under `flaky = "pass"`, a never cached check's fail is blamed though it
+/// passed on another combination under the same key.
+#[test]
+fn a_never_cached_checks_pass_on_another_commit_saves_no_fail() {
+    let h = with_a_live_check("pass", &[Outcome::Pass, Outcome::Fail]);
+    h.fails_with("b:test", "b/lib", "bad");
+    h.work(
+        "unit/a",
+        "agent-a",
+        &[("a/lib", Some("a2")), ("b/lib", Some("bad"))],
+    );
+    let first = h.submit("unit/a");
+    h.settle();
+    let failed: Vec<String> = h.sub(first).failed.into_iter().map(|f| f.task).collect();
+    assert_eq!(failed, ["b:test"], "its a:live passed");
+
+    h.work("unit/b", "agent-b", &[("a/lib", Some("a2"))]);
+    let second = h.submit("unit/b");
+    h.settle();
+    let sub = h.sub(second);
+    assert_eq!(sub.state, State::Failed, "{sub:?}");
+    let failed: Vec<&str> = sub.failed.iter().map(|f| f.task.as_str()).collect();
+    assert_eq!(failed, ["a:live"]);
+    let live = live_results(&h);
+    assert_eq!((live[0].0, live[1].0), (Outcome::Pass, Outcome::Fail));
+    assert_eq!(live[0].2, live[1].2, "one key");
+}
+
 /// satisfies: `a-result-belongs-to-its-key-and-its-system`,
 /// `a-signers-run-records-are-only-added-to`: a bolt's passes, recorded
 /// under their keys, still count for `main`'s gate once the bolt landed and

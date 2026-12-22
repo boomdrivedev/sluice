@@ -111,6 +111,8 @@ struct TaskDef {
     /// The paths the task reads, by prefix; also its project.
     prefix: String,
     tags: BTreeSet<String>,
+    /// Its pass is neither kept nor answered from the cache.
+    never_cached: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -1121,6 +1123,7 @@ impl World {
             name: name.into(),
             prefix: prefix.into(),
             tags: BTreeSet::from(["gate".to_string()]),
+            never_cached: false,
         });
     }
 
@@ -1131,6 +1134,7 @@ impl World {
             name: name.into(),
             prefix: prefix.into(),
             tags: BTreeSet::from([tag.to_string()]),
+            never_cached: false,
         });
     }
 
@@ -1141,7 +1145,18 @@ impl World {
             name: name.into(),
             prefix: prefix.into(),
             tags: BTreeSet::new(),
+            never_cached: false,
         });
+    }
+
+    /// The runner never caches `task`, one the world defines, as moon never
+    /// does a task with `cache: false`: each run runs it, keeps no pass of
+    /// it, and names it so in its report.
+    pub fn never_caches(&self, task: &str) {
+        let mut inner = self.0.locked();
+        let t = inner.tasks.iter_mut().find(|t| t.name == task);
+        t.unwrap_or_else(|| panic!("{task} is no task the world defines"))
+            .never_cached = true;
     }
 
     /// From now, every run reports `task` too, whatever checks it was
@@ -1266,9 +1281,11 @@ impl World {
 
     /// The suite is one command from now, as `[tests] runner = "command"`
     /// has it: each run, whatever checks it was given, runs the one check
-    /// `command` names and reports it, narrowed by nothing.
+    /// `command` names and reports it, narrowed by nothing and never
+    /// cached.
     pub fn runs_one_command(&self, command: &str) {
         self.untagged_task(command, "");
+        self.never_caches(command);
         let mut inner = self.0.locked();
         inner.reads_every = true;
         inner.one_command = Some(command.into());
@@ -2070,7 +2087,7 @@ impl World {
             return RunReport {
                 detail: None,
                 kept_out: Vec::new(),
-                never_cached: Vec::new(),
+                never_cached: vec![command.clone()],
                 tasks: vec![TaskResult {
                     took_ms: None,
                     attempts: None,
@@ -2163,6 +2180,14 @@ impl World {
                     .any(|p| tree.get(p) != old.get(p));
                 if !changed {
                     continue;
+                }
+            }
+            for name in std::iter::once(t.name.clone()).chain(Self::depends_closure(inner, &t.name))
+            {
+                if inner.tasks.iter().any(|d| d.name == name && d.never_cached)
+                    && !report.never_cached.contains(&name)
+                {
+                    report.never_cached.push(name);
                 }
             }
             if inner.skip.contains(&t.name) {
@@ -2329,7 +2354,7 @@ impl World {
                 figures: Default::default(),
             };
         }
-        if scripted.is_none() && request.replay {
+        if scripted.is_none() && request.replay && !t.never_cached {
             if let Some(at) = inner.cache.get(&key) {
                 return TaskResult {
                     took_ms: None,
@@ -2356,9 +2381,10 @@ impl World {
             }
             None => Outcome::Pass,
         };
-        // Like a content-keyed cache: only a pass is kept, and nothing by
-        // a run that keeps no proof, whose store holds neither.
-        if outcome == Outcome::Pass && inner.no_proof.is_none() {
+        // Like a content-keyed cache: only a pass is kept, none of a task
+        // never cached, and nothing by a run that keeps no proof, whose
+        // store holds neither.
+        if outcome == Outcome::Pass && inner.no_proof.is_none() && !t.never_cached {
             let at = inner.now.to_rfc3339();
             inner.cache.insert(key, at);
         }
@@ -6736,6 +6762,65 @@ mod tests {
             )
             .unwrap()
             .expect("room on the host")
+    }
+
+    /// A task never cached runs in each run that asks for it, though the
+    /// run may replay and its key passed, and the report names it, a check
+    /// or a task a check depends on; the task beside it is replayed and not
+    /// named. A world of one command names its command so.
+    #[test]
+    fn a_task_never_cached_runs_each_time_and_is_named() {
+        let f = Fakes::new();
+        let rev = f.world.init("main", &[("a/lib", "1")]);
+        f.world.task("a:test", "a/");
+        f.world.untagged_task("a:live", "a/");
+        f.world.never_caches("a:live");
+        let ran = |name: &str, required: &[&str]| {
+            let request = RunRequest {
+                required: required.iter().map(|r| r.to_string()).collect(),
+                ..a_request(&f, name, &rev)
+            };
+            let run = f.tests.start(&request, queue_part(&f)).unwrap();
+            match f.tests.progress(&run).unwrap() {
+                Progress::Finished(report) => report,
+                other => panic!("{other:?}"),
+            }
+        };
+        let replayed = |report: &RunReport| -> Vec<(String, bool)> {
+            report
+                .tasks
+                .iter()
+                .map(|t| (t.task.clone(), matches!(t.source, Source::Replayed { .. })))
+                .collect()
+        };
+        let task = |name: &str, replayed| (name.to_string(), replayed);
+
+        let first = ran("sluice/try/main/1", &["a:test", "a:live"]);
+        assert_eq!(
+            replayed(&first),
+            [task("a:test", false), task("a:live", false)]
+        );
+        assert_eq!(first.never_cached, ["a:live"]);
+        let second = ran("sluice/try/main/2", &["a:test", "a:live"]);
+        assert_eq!(
+            replayed(&second),
+            [task("a:test", true), task("a:live", false)]
+        );
+        assert_eq!(second.tasks[1].hash, first.tasks[1].hash, "one key");
+        assert!(ran("sluice/try/main/3", &["a:test"])
+            .never_cached
+            .is_empty());
+
+        f.tests.depends_on("a:test", "a:live");
+        let below = ran("sluice/try/main/4", &["a:test"]);
+        assert_eq!(below.never_cached, ["a:live"]);
+
+        f.world.runs_one_command("make test");
+        for name in ["sluice/try/main/5", "sluice/try/main/6"] {
+            let one = ran(name, &[]);
+            assert_eq!(replayed(&one), [task("make test", false)]);
+            assert_eq!(one.never_cached, ["make test"]);
+        }
     }
 
     fn a_request(f: &Fakes, name: &str, rev: &Rev) -> RunRequest {
