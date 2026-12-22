@@ -925,6 +925,7 @@ fn statements(lines: &[ResultLine]) -> Vec<Statement> {
                             key: l.hash.clone(),
                             outcome: l.outcome,
                             replayed: l.kind == ResultKind::Replayed,
+                            files: BTreeMap::new(),
                             took_ms: l.took_ms,
                             attempts: l.attempts,
                             tests: l.tests.clone(),
@@ -942,6 +943,7 @@ fn statements(lines: &[ResultLine]) -> Vec<Statement> {
                     at: ls.iter().map(|l| l.at.clone()).max().unwrap_or_default(),
                     // One held key, so the first line holds it for all.
                     held: ls[0].executor.as_ref().and_then(held_of),
+                    pushed: None,
                 })
             },
         )
@@ -1507,6 +1509,7 @@ mod tests {
                 key: "cli-build-key".into(),
                 outcome: Outcome::Pass,
                 replayed: false,
+                files: BTreeMap::new(),
                 took_ms: Some(1_000),
                 attempts: Some(1),
                 tests: None,
@@ -1522,6 +1525,7 @@ mod tests {
             claim: Some(claim.into()),
             at: "2026-11-16T12:00:00Z".into(),
             held: None,
+            pushed: None,
         });
         let envelope = crate::signing::kms::envelope_of(&statement, KMS_KEY, |digest| {
             let sig: p256::ecdsa::Signature = key.sign_prehash(digest).unwrap();
