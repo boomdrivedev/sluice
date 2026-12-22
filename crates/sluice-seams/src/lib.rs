@@ -1826,11 +1826,12 @@ pub enum Formed {
 /// them, with no commit made: [`Branch::merges`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Merges {
-    Clean,
-    /// The content contested.
-    Conflict {
-        paths: Vec<String>,
+    Clean {
+        /// Whether the merge changes a file of the revision merged onto.
+        changes: bool,
     },
+    /// The content contested.
+    Conflict { paths: Vec<String> },
 }
 
 /// A commit of a branch that changed a file a worktree's head contests
@@ -1975,6 +1976,10 @@ pub trait Branch {
     /// Whether `rev` is `tip` or in its history: a landing found under a
     /// branch moved again since.
     fn contains(&self, tip: &Rev, rev: &Rev) -> Result<bool>;
+
+    /// The commits of `head`'s history that `onto`'s lacks, as `git rev-list
+    /// <head> ^<onto>` lists them, read on the host alone.
+    fn lacked(&self, onto: &Rev, head: &Rev) -> Result<Vec<Rev>>;
 
     /// Where `a` and `b` part: their best common ancestor, `None` where
     /// they share no commit. A worktree's own changes are read from where

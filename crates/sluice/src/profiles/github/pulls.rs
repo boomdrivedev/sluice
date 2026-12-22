@@ -3048,6 +3048,10 @@ impl Branch for FetchedOnce<'_> {
         self.branch.contains(tip, rev)
     }
 
+    fn lacked(&self, onto: &Rev, head: &Rev) -> Result<Vec<Rev>> {
+        self.branch.lacked(onto, head)
+    }
+
     fn merge_base(&self, a: &Rev, b: &Rev) -> Result<Option<Rev>> {
         self.branch.merge_base(a, b)
     }

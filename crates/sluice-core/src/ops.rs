@@ -2498,6 +2498,10 @@ mod tests {
             unreachable!("a submit reads no history")
         }
 
+        fn lacked(&self, _: &Rev, _: &Rev) -> Result<Vec<Rev>> {
+            unreachable!("a submit reads no history")
+        }
+
         fn merge_base(&self, _: &Rev, _: &Rev) -> Result<Option<Rev>> {
             unreachable!("a submit reads no history")
         }

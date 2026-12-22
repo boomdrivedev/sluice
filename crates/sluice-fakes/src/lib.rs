@@ -861,29 +861,70 @@ impl World {
             .max_by_key(|r| (inner.commits[r].generation, r.clone()))
     }
 
+    /// Every best common ancestor of `a` and `b`: each commit both hold
+    /// that no other commit both hold descends from.
+    fn merge_bases(inner: &Inner, a: &Rev, b: &Rev) -> Vec<Rev> {
+        let ours = Self::ancestors(inner, a);
+        let common: Vec<Rev> = Self::ancestors(inner, b)
+            .into_iter()
+            .filter(|r| ours.contains(r))
+            .collect();
+        let under: BTreeSet<Rev> = common
+            .iter()
+            .flat_map(|r| inner.commits[r].parents.iter())
+            .flat_map(|p| Self::ancestors(inner, p))
+            .collect();
+        common.into_iter().filter(|r| !under.contains(r)).collect()
+    }
+
+    /// The tree `a` and `b` are merged on: their merge base's, or, where
+    /// they have several, those merged with each other, as git's own
+    /// recursive merge does, a path they contest there left as neither has
+    /// it.
+    fn base_tree(inner: &Inner, a: &Rev, b: &Rev) -> Tree {
+        let bases = Self::merge_bases(inner, a, b);
+        let Some((first, rest)) = bases.split_first() else {
+            return Tree::default();
+        };
+        rest.iter()
+            .fold(inner.commits[first].tree.clone(), |tree, next| {
+                let on = Self::base_tree(inner, first, next);
+                let (mut merged, contested) = Self::merge_on(&on, &tree, &inner.commits[next].tree);
+                for path in contested {
+                    merged.insert(path.clone(), format!("<<<<<<< {path}"));
+                }
+                merged
+            })
+    }
+
     /// `head`'s tree merged onto `onto`'s, a three-way merge per path on
-    /// the merge base of the two; the paths in conflict where they do not
+    /// their [`World::base_tree`]; the paths in conflict where they do not
     /// merge.
     fn merge_trees(
         inner: &Inner,
         onto: &Rev,
         head: &Rev,
     ) -> std::result::Result<Tree, Vec<String>> {
-        let base = World::merge_base(inner, onto, head);
-        let b = base
-            .as_ref()
-            .map(|r| inner.commits[r].tree.clone())
-            .unwrap_or_default();
-        let ours = inner.commits[onto].tree.clone();
-        let theirs = inner.commits[head].tree.clone();
+        let base = World::base_tree(inner, onto, head);
+        let (tree, conflicts) =
+            World::merge_on(&base, &inner.commits[onto].tree, &inner.commits[head].tree);
+        match conflicts.is_empty() {
+            true => Ok(tree),
+            false => Err(conflicts),
+        }
+    }
+
+    /// `theirs` merged onto `ours` path by path, from `base`: the tree, and
+    /// the paths in conflict, which it holds as `ours` does.
+    fn merge_on(base: &Tree, ours: &Tree, theirs: &Tree) -> (Tree, Vec<String>) {
         let mut tree = ours.clone();
         let mut conflicts = Vec::new();
-        let paths: BTreeSet<&String> = b.keys().chain(theirs.keys()).collect();
+        let paths: BTreeSet<&String> = base.keys().chain(theirs.keys()).collect();
         for p in paths {
-            if b.get(p) == theirs.get(p) {
+            if base.get(p) == theirs.get(p) {
                 continue;
             }
-            if ours.get(p) == b.get(p) || ours.get(p) == theirs.get(p) {
+            if ours.get(p) == base.get(p) || ours.get(p) == theirs.get(p) {
                 match theirs.get(p) {
                     Some(c) => tree.insert(p.clone(), c.clone()),
                     None => tree.remove(p),
@@ -892,10 +933,7 @@ impl World {
                 conflicts.push(p.clone());
             }
         }
-        match conflicts.is_empty() {
-            true => Ok(tree),
-            false => Err(conflicts),
-        }
+        (tree, conflicts)
     }
 
     pub fn moves(&self) -> Vec<MoveRecord> {
@@ -3485,7 +3523,9 @@ impl Branch for FakeBranch {
             bail!("no revision {onto} or {head}");
         }
         Ok(match World::merge_trees(&inner, onto, head) {
-            Ok(_) => Merges::Clean,
+            Ok(tree) => Merges::Clean {
+                changes: tree != inner.commits[onto].tree,
+            },
             Err(paths) => Merges::Conflict { paths },
         })
     }
@@ -3553,6 +3593,15 @@ impl Branch for FakeBranch {
 
     fn contains(&self, tip: &Rev, rev: &Rev) -> Result<bool> {
         Ok(World::ancestors(&self.0 .0.locked(), tip).contains(rev))
+    }
+
+    fn lacked(&self, onto: &Rev, head: &Rev) -> Result<Vec<Rev>> {
+        let inner = self.0 .0.locked();
+        let held = World::ancestors(&inner, onto);
+        Ok(World::ancestors(&inner, head)
+            .into_iter()
+            .filter(|r| !held.contains(r))
+            .collect())
     }
 
     fn merge_base(&self, a: &Rev, b: &Rev) -> Result<Option<Rev>> {

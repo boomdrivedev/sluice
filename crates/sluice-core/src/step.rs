@@ -2680,7 +2680,7 @@ impl Sluice<'_> {
         // while the branch's own work is in its base's queue.
         let takes_wait = match follows.as_deref() {
             Some(base) => {
-                self.withdraw_held_takes(&mut line, base, &now)?;
+                self.withdraw_held_takes(&mut line, &tip, base, &now)?;
                 self.takes_wait(branch, base)
             }
             None => false,
@@ -10466,7 +10466,10 @@ mod tests {
 
     mod takes {
         use super::*;
+        use crate::branches::RemoveRefusal;
         use crate::takes::{is_take_of, OpenTake};
+        use sluice_seams::{Branch, Formed, Merges};
+
         use crate::{GroupRequest, SubmitRefusal};
 
         /// `main` and every bolt gated by `#gate`, which one check carries.
@@ -10672,6 +10675,165 @@ mod tests {
             assert_eq!(takes.len(), 1, "{takes:?}");
             let take = takes[0].id;
             (f, s, take)
+        }
+
+        /// [`taken`], where `main` took `bolt/x`'s own landing while the take
+        /// was under test, and the take landed on `bolt/x` after it: the
+        /// fakes, a sluice and `bolt/x`'s revision, the take's landing, which
+        /// `main` lacks.
+        fn over() -> (&'static Fakes, Sluice<'static>, Rev) {
+            let (f, s, take) = taken(BOLTS);
+            f.world.hold_runs(true);
+            s.round("bolt/x").unwrap();
+            assert_eq!(
+                s.state_on("bolt/x", take).unwrap().unwrap().state,
+                State::Testing
+            );
+            let (main, bolt) = (f.world.tip("main"), f.world.tip("bolt/x"));
+            let Formed::Revision(landed) = f.branch.form(&main, &bolt).unwrap() else {
+                panic!("bolt/x does not merge onto main");
+            };
+            f.world.set_branch("main", &landed);
+            f.world.on_remote("main");
+            f.world.hold_runs(false);
+            f.world.complete_all();
+            rounds_until_landed(&s, "bolt/x", take);
+            let tip = f.world.tip("bolt/x");
+            assert!(!f.world.is_ancestor(&tip, &landed), "main holds the take");
+            (f, s, tip)
+        }
+
+        /// `sluice-takes-each-landing-into-each-branch-that-follows-its-base@19c074ecf19a`:
+        /// `main` holds `bolt/x`'s own landing, and all `bolt/x` holds beyond
+        /// it is a take of `main` that landed after. Each later landing on
+        /// `main` is taken into it no more, and the listing asks nothing.
+        #[test]
+        fn no_take_is_made_into_a_branch_that_is_over() {
+            let (f, s, tip) = over();
+            for path in ["a", "b"] {
+                let id = submit_on(f, &s, "main", path);
+                land(&s, "main", id);
+                assert!(takes_on(&s, "bolt/x").is_empty(), "took {path}'s landing");
+            }
+            assert!(s.read_line("main").unwrap().doc.owed_takes.is_empty());
+            assert_eq!(f.world.tip("bolt/x"), tip);
+            let (fetches, calls) = (f.world.fetches(), f.world.calls());
+            let main = f.world.tip("main");
+            assert!(s.following("main", &main).unwrap().is_empty());
+            assert_eq!((f.world.fetches(), f.world.calls()), (fetches, calls));
+        }
+
+        /// `sluice-removes-a-branch-only-once-its-work-landed-elsewhere@dd26ebca1034`:
+        /// the branch of `no_take_is_made_into_a_branch_that_is_over` is
+        /// removed into `main`, from the revision read.
+        #[test]
+        fn a_branch_that_is_over_is_removed() {
+            let (f, s, tip) = over();
+            assert_eq!(s.remove_branch("bolt/x", "main").unwrap(), Ok(tip));
+            assert!(!f.world.branches().contains(&"bolt/x".to_string()));
+        }
+
+        /// `sluice-removes-a-branch-only-once-its-work-landed-elsewhere@dd26ebca1034`:
+        /// `main` and `bolt/x` each merged the other's landing, so they have
+        /// two merge bases, and `bolt/x` differs from each of them. `main`
+        /// then moves on over a file the take brought in. Merging `bolt/x`
+        /// into `main` still changes nothing, so it is over.
+        #[test]
+        fn a_branch_with_two_merge_bases_is_over() {
+            let (f, s, tip) = over();
+            let landed = f.world.tip("main");
+            let bases = f.world.parents(&landed);
+            assert_eq!(bases.len(), 2);
+            for base in &bases {
+                assert!(f.world.is_ancestor(base, &tip));
+                assert_ne!(f.world.tree(base), f.world.tree(&tip));
+            }
+            f.world.hand_commit("main", &[("b", Some("later"))]);
+            f.world.on_remote("main");
+            assert_eq!(
+                f.branch.merges(&f.world.tip("main"), &tip).unwrap(),
+                Merges::Clean { changes: false }
+            );
+            assert_eq!(s.remove_branch("bolt/x", "main").unwrap(), Ok(tip));
+        }
+
+        /// `sluice-removes-a-branch-only-once-its-work-landed-elsewhere@dd26ebca1034`:
+        /// one commit of `bolt/x`'s own that `main` lacks, landed there or
+        /// pushed by a person, even one that changes no file: `bolt/x` is
+        /// not removed, and `main`'s next landing is taken into it.
+        #[test]
+        fn a_branch_with_a_commit_of_its_own_is_not_over() {
+            for own in ["landed", "pushed", "empty"] {
+                let (f, s, _) = over();
+                if own == "landed" {
+                    let id = submit_on(f, &s, "bolt/x", "y");
+                    land(&s, "bolt/x", id);
+                } else {
+                    let file = [("y", Some("1"))];
+                    let changes = if own == "pushed" { &file[..] } else { &[] };
+                    f.world.hand_commit("bolt/x", changes);
+                    f.world.on_remote("bolt/x");
+                }
+                let tip = f.world.tip("bolt/x");
+                f.world.advance(sluice_fakes::FLOOR);
+                assert_eq!(
+                    s.remove_branch("bolt/x", "main").unwrap(),
+                    Err(RemoveRefusal::NotLanded(tip)),
+                    "{own}"
+                );
+                let id = submit_on(f, &s, "main", "a");
+                land(&s, "main", id);
+                assert_eq!(takes_on(&s, "bolt/x").len(), 1, "{own}");
+            }
+        }
+
+        /// `sluice-takes-each-landing-into-each-branch-that-follows-its-base@19c074ecf19a`:
+        /// `main` holds all `bolt/x` landed, and a person then pushes a
+        /// commit to `bolt/x`: `main`'s next landing is taken into it, and
+        /// its round forms the take.
+        #[test]
+        fn a_commit_pushed_to_a_landed_branch_is_kept_current() {
+            let (f, main) = world(BOLTS);
+            let s = sluice(&f);
+            assert_eq!(s.make_branch("bolt/x", "main").unwrap(), Ok(main));
+            let id = submit_on(&f, &s, "bolt/x", "x");
+            land(&s, "bolt/x", id);
+            let id = submit_by_name(&s, "bolt/x");
+            land(&s, "main", id);
+            f.world.hand_commit("bolt/x", &[("y", Some("1"))]);
+            let id = submit_on(&f, &s, "main", "b");
+            land(&s, "main", id);
+            let takes = takes_on(&s, "bolt/x");
+            assert_eq!(takes.len(), 1, "{takes:?}");
+            land(&s, "bolt/x", takes[0].id);
+        }
+
+        /// `sluice-removes-a-branch-only-once-its-work-landed-elsewhere@dd26ebca1034`:
+        /// `bolt/x`, removed once over, is made again from `main` and holds
+        /// a take of `main` alone. The removed one's landing, which its log
+        /// and `main` still hold, is none of its own: it is not over, and
+        /// follows `main`.
+        #[test]
+        fn a_branch_made_again_is_not_over_by_the_removed_ones_landing() {
+            let (f, s, tip) = over();
+            assert_eq!(s.remove_branch("bolt/x", "main").unwrap(), Ok(tip));
+            f.world.advance(sluice_fakes::FLOOR);
+            s.make_branch("bolt/x", "main").unwrap().unwrap();
+            f.world.on_remote("bolt/x");
+            let id = submit_on(f, &s, "main", "a");
+            land(&s, "main", id);
+            assert!(takes_on(&s, "bolt/x").is_empty());
+            let take = by_name(&s, "main", "bolt/x").unwrap();
+            land(&s, "bolt/x", take);
+            let tip = f.world.tip("bolt/x");
+            assert_eq!(
+                s.remove_branch("bolt/x", "main").unwrap(),
+                Err(RemoveRefusal::NotLanded(tip))
+            );
+            assert_eq!(s.follows("bolt/x").unwrap().as_deref(), Some("main"));
+            let id = submit_on(f, &s, "main", "b");
+            land(&s, "main", id);
+            assert_eq!(takes_on(&s, "bolt/x").len(), 1);
         }
 
         /// `a-host-fetches-only-for-an-act-even-under-load@19964faff924`:

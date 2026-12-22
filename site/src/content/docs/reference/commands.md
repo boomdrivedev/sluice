@@ -1389,8 +1389,9 @@ agent, its worktree and its head all the base, as `sluice status
 <branch> --json` lists it. sluice asks no remote to make it. It goes through the
 following branch's own queue and checks, and lands there as any
 submission does; no agent is told of it. sluice takes nothing into a
-branch the base already holds, such as a bolt that landed into `main`,
-or a bolt with no landing of its own yet. A branch holds at most one
+branch whose work the base already holds, such as a bolt that landed
+into `main`, whatever takes of `main` landed on it since, or a bolt with
+no landing of its own yet. A branch holds at most one
 take of its base under test and one waiting: a newer landing on the
 base withdraws the waiting take `by` `resubmission`, and its own take
 waits in that one's place.
@@ -1431,8 +1432,10 @@ inbox hands it over.
 
 - no submission on it is still queued or under test;
 - no landing on it is unfinished;
-- its revision is in `main`'s history, or the history of the branch
-  `--into` names.
+- `main`, or the branch `--into` names, holds its work: its revision is
+  in that branch's history, or all it holds beyond that history is
+  sluice's own takes of that branch, and merging it there changes no
+  file.
 
 The deletion is leased on the revision it read, so a landing since,
 from any host, refuses it. Its state stays: `sluice status <branch>`
