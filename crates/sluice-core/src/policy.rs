@@ -1333,15 +1333,11 @@ impl Policy {
                     name.iter().rev().collect::<String>()
                 };
                 if let [i] = closest[..] {
-                    if !found.tables.contains_key(&i) {
-                        found.tables.insert(i, name());
-                    }
+                    found.tables.entry(i).or_insert_with(&name);
                 }
                 for (n, a) in closest.iter().enumerate() {
                     for b in &closest[n + 1..] {
-                        if !found.ties.contains_key(&(*a, *b)) {
-                            found.ties.insert((*a, *b), name());
-                        }
+                        found.ties.entry((*a, *b)).or_insert_with(&name);
                     }
                 }
             }

@@ -4905,6 +4905,12 @@ impl Sluice<'_> {
         if branch.read_file(tip, POLICY_PATH)? != branch.read_file(&on_tip, POLICY_PATH)? {
             return Ok(Read::Chain);
         }
+        // A tree that fails the settings check takes the chain, where its
+        // candidate is refused: here for its settings, and below for its
+        // tasks, listed in the checkout the affected reading makes.
+        let SettingsRead::Read(settings) = self.settings_at(&sub.branch, &on_tip)? else {
+            return Ok(Read::Chain);
+        };
         for a in ahead {
             if let Formed::Revision(alone) = branch.form(tip, &a.head)? {
                 if let Formed::Conflict { .. } = branch.form(&alone, &sub.head)? {
@@ -4932,7 +4938,7 @@ impl Sluice<'_> {
             required: rules.require.clone(),
             tests: tests.clone(),
             pairs,
-            listing: None,
+            listing: settings.listing(),
         }) {
             Ok(r) if r.len() == formed.len() + 1 => r,
             Ok(_) => return Ok(Read::Chain),
@@ -6666,7 +6672,7 @@ fn count_not_run(
 /// An error a start reads nothing of and passes on, ending the round: a
 /// remote that could not answer, a read of it refused, or the process
 /// stopped part way through the act.
-fn passes_through(e: &anyhow::Error) -> bool {
+pub(crate) fn passes_through(e: &anyhow::Error) -> bool {
     sluice_seams::unanswered(e) || read_refused(e).is_some() || sluice_seams::stopped(e)
 }
 

@@ -96,6 +96,20 @@ pub fn gate_entries(policy: &Policy) -> Vec<GateEntry> {
         .collect()
 }
 
+/// That no task of `branch` itself gives `entry`, a check one of its own
+/// gates requires, and where that is written.
+pub fn branch_lacks(branch: &str, entry: &GateEntry) -> String {
+    let at = match entry.line {
+        Some(line) => format!(" ({POLICY_PATH} line {line})"),
+        None => String::new(),
+    };
+    format!(
+        "{}, which the gate of {} requires{at}",
+        no_task_gives(&entry.entry, branch),
+        entry.gate
+    )
+}
+
 /// Why `entry`, a check a gate requires, is refused where no task of `of`
 /// gives it.
 pub fn no_task_gives(entry: &str, of: &str) -> String {

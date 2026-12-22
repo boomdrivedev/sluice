@@ -2155,6 +2155,14 @@ fn refusal_word(r: &SubmitRefusal) -> String {
                 .collect::<Vec<_>>()
                 .join(", ")
         ),
+        SubmitRefusal::Settings { refusals, .. } => format!(
+            "its tree fails the settings check: {}",
+            refusals
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join("; ")
+        ),
         // No pull request's work is a branch's, so none is refused so; the
         // arm keeps the match whole.
         SubmitRefusal::TakeOpen { base, takes, .. } => format!(
@@ -3964,21 +3972,6 @@ impl Pulls {
         let (Some(t), true) = (target, refused.is_empty()) else {
             return Ok(Err(GroupRefused::Worktrees(refused)));
         };
-        // Refused before anything is pushed or opened, each place its
-        // runner keeps a required check out of CI in; a branch named has no
-        // place to ask, and is taken with nothing asked.
-        let mut warnings = Vec::new();
-        for (name, session, _) in &read {
-            match s.check_kept_out(session, branch, &t.tip)? {
-                Ok(w) => warnings.push(w),
-                Err(r) => refused.push((name.to_string(), r)),
-            }
-        }
-        if !refused.is_empty() {
-            return Ok(Err(GroupRefused::Worktrees(refused)));
-        }
-        let forge = self.forge(branch)?;
-        let _lock = self.wait_lock(branch)?;
         // A branch sluice lands on is asked for as its remote holds it, and
         // nothing is pushed; only a branch it lands on nowhere is. A branch
         // named was read so already.
@@ -3989,6 +3982,31 @@ impl Pulls {
                 None => s.submitted_head(session),
             })
             .collect::<Result<Vec<_>>>()?;
+        // Refused before anything is pushed or opened: each head whose tree
+        // fails the settings check, then each place its runner keeps a
+        // required check out of CI in. A branch named has no place to ask,
+        // so its settings alone are read.
+        let mut warnings = Vec::new();
+        for ((name, session, _), at) in read.iter().zip(&submitted) {
+            match s.check_settings(session, &at.head, branch, &t.tip)? {
+                Ok(w) => warnings.push(w),
+                Err(r) => refused.push((name.to_string(), r)),
+            }
+        }
+        if !refused.is_empty() {
+            return Ok(Err(GroupRefused::Worktrees(refused)));
+        }
+        for ((name, session, _), warned) in read.iter().zip(&mut warnings) {
+            match s.check_kept_out(session, branch, &t.tip)? {
+                Ok(w) => warned.extend(w),
+                Err(r) => refused.push((name.to_string(), r)),
+            }
+        }
+        if !refused.is_empty() {
+            return Ok(Err(GroupRefused::Worktrees(refused)));
+        }
+        let forge = self.forge(branch)?;
+        let _lock = self.wait_lock(branch)?;
         let open = forge.pulls(&t.repo, branch)?;
         let n = read.len();
         let token = group_token(clock.now(), &submitted[0].head);

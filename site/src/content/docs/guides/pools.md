@@ -198,10 +198,14 @@ jobs:
 - **checks**, on the system's runner. The action installs sluice, then
   the setup the pool names, which
   [`sluice job setup`](/reference/commands/#sluice-job) reads
-  from the branch's policy. It starts the claimed run as a host would,
-  with the pool's setup in place of `[tests] toolchain`, so the job
-  installs no Nix unless the pool names `nix` or `devenv`, and keeps the
-  run's report. It keeps the checkout the checks ran in for
+  from the branch's policy. Before any check starts, the job asks the
+  task runner for the combination's own list of tasks, and starts none
+  where a gate of its policy requires a check no task gives. It hands
+  over what it read, and the host that runs the queue reads that
+  combination too before it blames a submission. Otherwise it starts the
+  claimed run as a host would, with the pool's setup in place of
+  `[tests] toolchain`, so the job installs no Nix unless the pool names
+  `nix` or `devenv`, and keeps the run's report. It keeps the checkout the checks ran in for
   [your own steps](#your-own-steps-after-the-checks); the action's last
   step releases it after them, whatever they came to, and hands the
   report over. The job reads the repository and nothing else: it holds
@@ -245,6 +249,22 @@ after job, and a [CodeBuild fleet](#a-codebuild-fleet)'s instance runs
 build after build, so a run on either keeps the executor the policy
 names. The action saves no cache, so no run restores what an earlier
 one saved.
+
+### What sluice needs of the workflow
+
+Each submission can change the workflow file, so sluice reads it in
+every combination before it starts a run, and refuses the submission
+that leaves a file it can't start a run in. The workflow each pool names
+must:
+
+- be in the tree, and be YAML;
+- take the inputs sluice sends, and require no other;
+- name the claim in its `run-name`, by which sluice finds the run;
+- run `boomdrivedev/sluice-action` as a step of a job;
+- keep the sign job's name.
+
+You can change your own steps between the two `# sluice:` lines, and
+the version that names the action.
 
 ### Your own steps after the checks
 

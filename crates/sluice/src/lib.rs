@@ -3646,6 +3646,9 @@ fn refusal(
             format!("refused: {worktree} is {earlier}'s worktree, named twice")
         }
         SubmitRefusal::KeptOut(kept) => words::kept_out_refusal(branch, named, kept),
+        SubmitRefusal::Settings { refusals, behind } => {
+            words::settings_refusal(branch, named, refusals, *behind)
+        }
         SubmitRefusal::TakeOpen {
             branch: work,
             base,
@@ -3654,10 +3657,32 @@ fn refusal(
     })
 }
 
+/// Say a refused submit's `text`, or with `json` its document, which holds
+/// each thing the settings check refused under `settings`.
+fn tell_refusal(
+    out: &mut dyn Write,
+    json: bool,
+    r: &SubmitRefusal,
+    text: &str,
+    branch: &str,
+) -> Result<()> {
+    let next = refusal_next(r, branch);
+    match r {
+        SubmitRefusal::Settings { refusals, .. } if json => {
+            let mut doc = told::document(Kind::Refused, text, &next);
+            doc["error"]["settings"] = serde_json::json!(refusals);
+            Ok(writeln!(out, "{}", crate::json::line(&doc))?)
+        }
+        _ => told::tell(out, json, Kind::Refused, text, &next),
+    }
+}
+
 /// The commands that move a refused submit on.
 fn refusal_next(r: &SubmitRefusal, branch: &str) -> Vec<String> {
     match r {
-        SubmitRefusal::Dirty(_) => vec![format!("sluice submit {branch}")],
+        SubmitRefusal::Dirty(_) | SubmitRefusal::Settings { .. } => {
+            vec![format!("sluice submit {branch}")]
+        }
         SubmitRefusal::Detached => vec![],
         SubmitRefusal::NoBranch => vec![
             format!("sluice branch create {branch} --from main"),
@@ -3816,8 +3841,7 @@ fn submit(
         Err(r) => {
             let named = head_name(s, &req.head);
             let text = refusal(&r, req.head.name(), &named, &req.branch, pushers)?;
-            let next = refusal_next(&r, &req.branch);
-            told::tell(out, json, Kind::Refused, &text, &next)?;
+            tell_refusal(out, json, &r, &text, &req.branch)?;
             return Ok(Submitted::Done(CONFLICT));
         }
     };
@@ -4112,6 +4136,8 @@ fn refused_group(
     let branch = &req.branch;
     let again = group_again(req);
     let (mut texts, mut next, mut worktrees) = (Vec::new(), Vec::new(), Vec::new());
+    // What the settings check refused, each with its worktree.
+    let mut settings = Vec::new();
     for (w, r) in refused {
         let named = match req.heads.iter().find(|h| h.name() == w) {
             Some(h) => head_name(s, h),
@@ -4134,6 +4160,13 @@ fn refused_group(
         if !worktrees.contains(w) {
             worktrees.push(w.clone());
         }
+        if let SubmitRefusal::Settings { refusals, .. } = r {
+            for refusal in refusals {
+                let mut one = serde_json::to_value(refusal)?;
+                one["worktree"] = serde_json::json!(w);
+                settings.push(one);
+            }
+        }
     }
     if json {
         let message: Vec<&str> = texts
@@ -4142,6 +4175,9 @@ fn refused_group(
             .collect();
         let mut doc = told::document(Kind::Refused, &message.join("\n"), &next);
         doc["error"]["worktrees"] = serde_json::json!(worktrees);
+        if !settings.is_empty() {
+            doc["error"]["settings"] = settings.into();
+        }
         writeln!(out, "{}", crate::json::line(&doc))?;
     } else {
         for t in &texts {
@@ -6876,7 +6912,7 @@ fn submit_pull(
             Err(r) => {
                 let named = head_name(s, head);
                 let text = refusal(&r, worktree, &named, branch, &())?;
-                told::tell(out, json, Kind::Refused, &text, &refusal_next(&r, branch))?;
+                tell_refusal(out, json, &r, &text, branch)?;
                 return Ok(Submitted::Done(CONFLICT));
             }
         },
@@ -8098,6 +8134,9 @@ fn write_status(
     if let Some(hold) = &status.key_held {
         writeln!(out, "{}", words::key_held(&status.branch, hold))?;
     }
+    if let Some(hold) = &status.gate_held {
+        writeln!(out, "{}", words::gate_held(&status.branch, hold))?;
+    }
     // The queue's own fault: runs that could not start, each host's.
     for failure in &status.start_failures {
         writeln!(out, "{}", words::start_failed(&status.branch, failure))?;
@@ -8330,6 +8369,7 @@ fn status_json(
         "stale": status.stale,
         "held": status.held.as_ref().map(held_json),
         "key_held": status.key_held,
+        "gate_held": status.gate_held,
         "start_failures": status.start_failures,
         "held_checkouts": held_checkouts,
         "copy": status.copy,

@@ -122,6 +122,7 @@ fn forge_passed(h: &Harness) {
                 timed_out: false,
                 why: None,
                 untaken: false,
+                settings: Vec::new(),
             });
             r.place = None;
             r.run = None;

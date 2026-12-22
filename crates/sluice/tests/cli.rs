@@ -1143,6 +1143,86 @@ fn a_submission_whose_gate_requires_a_check_kept_out_of_ci_is_refused_with_exit_
     );
 }
 
+/// satisfies: settings-check, "Refused in the worktree": a submit whose tree
+/// requires checks no task gives exits 2 with the file and line, the gate,
+/// the entry and why of each, and says to take the branch in once the head
+/// lacks its revision; `--json` holds each refusal, and a group's names its
+/// worktree. The branch's status lists no submission.
+#[test]
+fn a_submit_refused_by_the_settings_check_names_the_entry() {
+    let f = setup();
+    let wants = POLICY.replace("[\"#gate\"]", "[\"#gate\", \"#nope\", \"gone:test\"]");
+    work(&f, "unit/a", "agent", &[(POLICY_PATH, Some(&wants))]);
+    f.world.at_path("unit/a", "/work/unit-a");
+    let head = f.seams().driver.session("unit/a").unwrap().head;
+    f.world.worktree_at("/work/unit-a", &head);
+    let faults = "refused: unit/a fails the settings check:\n  \
+                  .config/sluice.toml line 2, the gate of bolt/*, #nope: \
+                  no task of the tree has the tag nope\n  \
+                  .config/sluice.toml line 2, the gate of bolt/*, gone:test: \
+                  the tree has no task gone:test\n";
+    let mends = "the agent working in unit/a adds the task or stops requiring it, in the same \
+                 work, and submits again\n";
+    let (code, out) = sluice(&f, &["submit", BRANCH, "--worktree", "unit/a"]);
+    assert_eq!(code, CONFLICT);
+    assert_eq!(out, format!("{faults}{mends}"));
+    let (_, status) = sluice(&f, &["status", BRANCH, "--json"]);
+    assert_eq!(json(&status)["submissions"], serde_json::json!([]));
+
+    f.world.hand_commit(BRANCH, &[("later", Some("x"))]);
+    let (code, out) = sluice(&f, &["submit", BRANCH, "--worktree", "unit/a"]);
+    assert_eq!(code, CONFLICT);
+    assert_eq!(
+        out,
+        format!(
+            "{faults}unit/a lacks the latest of {BRANCH}: take {BRANCH} in first, which may be \
+             all it needs\n{mends}"
+        )
+    );
+
+    let (code, out) = sluice(&f, &["submit", BRANCH, "--worktree", "unit/a", "--json"]);
+    assert_eq!(code, CONFLICT);
+    let error = &json(&out)["error"];
+    assert_eq!(error["kind"], "refused");
+    assert_eq!(
+        error["next"],
+        serde_json::json!([format!("sluice submit {BRANCH}")])
+    );
+    let refusal = |entry: &str, why: &str| {
+        serde_json::json!({
+            "file": ".config/sluice.toml",
+            "line": 2,
+            "gate": "bolt/*",
+            "entry": entry,
+            "why": why,
+        })
+    };
+    let mut each = vec![
+        refusal("#nope", "no task of the tree has the tag nope"),
+        refusal("gone:test", "the tree has no task gone:test"),
+    ];
+    assert_eq!(error["settings"], serde_json::json!(each));
+
+    work(&f, "unit/b", "agent-b", &[("plugin/b", Some("b"))]);
+    let both = [
+        "submit",
+        BRANCH,
+        "--worktree",
+        "unit/b",
+        "--worktree",
+        "unit/a",
+        "--json",
+    ];
+    let (code, out) = sluice(&f, &both);
+    assert_eq!(code, CONFLICT);
+    let error = &json(&out)["error"];
+    assert_eq!(error["worktrees"], serde_json::json!(["unit/a"]));
+    for one in &mut each {
+        one["worktree"] = "unit/a".into();
+    }
+    assert_eq!(error["settings"], serde_json::json!(each));
+}
+
 /// When the task runner cannot be asked, the submission is taken, with a
 /// warning saying why it was not checked; under `--json --no-wait`, the
 /// warning is the document's.
@@ -8366,6 +8446,50 @@ fn status_and_overview_show_a_hold_while_it_lasts() {
     assert!(v["branches"][0].get("held").is_none(), "{v}");
 }
 
+/// satisfies: settings-check, "Status": a branch that waits on a check
+/// nothing gives says the gate, the entry, the submissions that wait and
+/// what lets them land, in one line and under `gate_held` in JSON, for as
+/// long as it waits.
+#[test]
+fn status_names_the_gate_and_the_entry_a_branch_waits_on() {
+    let f = setup();
+    let wants = POLICY.replace("[\"#gate\"]", "[\"#gate\", \"#gone\"]");
+    f.world.hand_commit(BRANCH, &[(POLICY_PATH, Some(&wants))]);
+    work(&f, "unit/a", "agent-a", &[("plugin/a", Some("a"))]);
+    work(&f, "unit/b", "agent-b", &[("plugin/b", Some("b"))]);
+    for unit in ["unit/a", "unit/b"] {
+        sluice(&f, &["submit", BRANCH, "--worktree", unit, "--no-wait"]);
+    }
+    for _ in 0..4 {
+        sluice(&f, &["step", BRANCH]);
+    }
+    let (code, out) = sluice(&f, &["status", BRANCH]);
+    assert_eq!(code, 0, "{out}");
+    let held: Vec<&str> = out.lines().filter(|l| l.starts_with("held: ")).collect();
+    let says = format!(
+        "held: no task of {BRANCH} has the tag gone, which the gate of bolt/* requires \
+         (.config/sluice.toml line 2); nobody is blamed and #1 and #2 wait, and work that \
+         adds the task or stops requiring it lands"
+    );
+    assert_eq!(held, [says], "{out}");
+    let v = json(&sluice(&f, &["status", BRANCH, "--json"]).1);
+    let held = &v["gate_held"];
+    assert_eq!(
+        held["entries"],
+        serde_json::json!([{"gate": "bolt/*", "entry": "#gone", "line": 2}])
+    );
+    assert_eq!(held["ids"], serde_json::json!([1, 2]));
+    assert_eq!(held["at"], serde_json::json!(f.world.tip(BRANCH)));
+
+    // A push that drops the entry ends it.
+    f.world.hand_commit(BRANCH, &[(POLICY_PATH, Some(POLICY))]);
+    sluice(&f, &["step", BRANCH]);
+    let (_, out) = sluice(&f, &["status", BRANCH]);
+    assert!(!out.contains("held: "), "{out}");
+    let v = json(&sluice(&f, &["status", BRANCH, "--json"]).1);
+    assert!(v["gate_held"].is_null(), "{v}");
+}
+
 /// A waiting `sluice wait` and `sluice submit` say a hold once in their
 /// text; their `--json` record is the submission's, as before.
 #[test]
@@ -12554,6 +12678,151 @@ fn job_run(f: &Fakes, claim: &str, out: &std::path::Path) -> std::path::PathBuf 
     );
     assert_eq!(code, 0, "{said}");
     dir
+}
+
+/// `sluice job run` of `claim`, where no task of its combination's tree
+/// gives `#gate`: its directory, holding the refusal in place of a report.
+fn job_run_refused(f: &Fakes, claim: &str, out: &std::path::Path) -> std::path::PathBuf {
+    f.world.drops_when("a:test", |_| true);
+    let dir = out.join("sluice-run");
+    let checkout = out.join("sluice-checkout");
+    let (code, said) = sluice(
+        f,
+        &[
+            "job",
+            "run",
+            "--claim",
+            claim,
+            "--branch",
+            "main",
+            "--out",
+            dir.to_str().unwrap(),
+            "--checkout",
+            checkout.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(code, sluice::INTERNAL, "{said}");
+    assert!(
+        said.contains("no report: the tree fails the settings check"),
+        "{said}"
+    );
+    assert!(f.world.started().is_empty(), "no task started");
+    assert!(!dir.join("report.json").exists());
+    assert!(!checkout.exists(), "no checkout kept for the job's steps");
+    assert!(f.world.live_places().is_empty(), "its checkout released");
+    let why = std::fs::read_to_string(dir.join("why")).unwrap();
+    assert!(
+        why.contains("no task of the tree has the tag gate"),
+        "{why}"
+    );
+    assert_eq!(settings_of(&dir), ["#gate"]);
+    dir
+}
+
+/// The checks the refusals `dir` hands over name.
+fn settings_of(dir: &std::path::Path) -> Vec<String> {
+    let bytes = std::fs::read(dir.join("settings.json")).unwrap();
+    let refused: Vec<sluice_seams::SettingsRefusal> = serde_json::from_slice(&bytes).unwrap();
+    refused.into_iter().filter_map(|r| r.entry).collect()
+}
+
+/// `main`'s one pooled run, ended by its record for a settings refusal the
+/// job handed over: it keeps the refusal, and no check of it is decided.
+fn ended_with_settings(f: &Fakes) {
+    use sluice_core::records::{CheckOutcome, RunState};
+    let run = pooled_runs(f)[0].clone();
+    assert_eq!(run.state, RunState::Closed);
+    let ended = run.ended.expect("ended");
+    let entries: Vec<_> = ended
+        .settings
+        .iter()
+        .map(|r| (r.gate.as_deref(), r.entry.as_deref()))
+        .collect();
+    assert_eq!(entries, [(Some("main"), Some("#gate"))]);
+    assert_eq!(ended.outcomes.len(), 1, "{ended:?}");
+    assert!(
+        matches!(ended.outcomes["#gate"], CheckOutcome::None { .. }),
+        "{ended:?}"
+    );
+    assert!(f.world.signed_adds().is_empty(), "nothing signed is kept");
+}
+
+/// satisfies: settings-check, "In a pool": a pool's job whose tree requires
+/// a check no task gives starts no task and hands the refusal over in place
+/// of a report; its sign job signs nothing for it, and its record ends the
+/// run with the refusal and no outcome of a check.
+#[test]
+fn job_run_hands_over_a_settings_refusal() {
+    support::in_kit(|kit| {
+        let f = Fakes::new();
+        let claim = pooled(&f, &["a"]);
+        let out = support::folder(&kit, "job-run-settings");
+        let ran = job_run_refused(&f, &claim, out.as_path());
+        let sign = out.as_path().join("sluice-sign");
+        let (code, said) = sluice(
+            &f,
+            &[
+                "job",
+                "sign",
+                "--claim",
+                &claim,
+                "--branch",
+                "main",
+                "--from",
+                ran.to_str().unwrap(),
+                "--out",
+                sign.to_str().unwrap(),
+            ],
+        );
+        assert_eq!(code, 0, "{said}");
+        assert!(said.contains("nothing to sign: the tree fails"), "{said}");
+        assert!(!sign.join("subjects").exists());
+        let (code, said) = sluice(
+            &f,
+            &[
+                "job",
+                "record",
+                "--claim",
+                &claim,
+                "--branch",
+                "main",
+                "--from",
+                out.as_path().to_str().unwrap(),
+            ],
+        );
+        assert_eq!(code, 0, "{said}");
+        ended_with_settings(&f);
+    });
+}
+
+/// satisfies: settings-check, "In a pool": a CodeBuild run build hands the
+/// refusal over as a job on GitHub does, its sign build signs nothing with
+/// the pool's key, and its record ends the run with it.
+#[test]
+fn a_codebuild_job_hands_over_a_settings_refusal() {
+    support::in_kit(|kit| {
+        let aws = support::aws::FakeAws::new();
+        let key = aws.with_key("alias/sluice-sign");
+        aws.point_here();
+        let f = Fakes::new();
+        let claim = pooled_as(&f, &on_codebuild(&support::aws::public(&key)), &["a"]);
+        let out = support::folder(&kit, "job-build-settings");
+        let ran = job_run_refused(&f, &claim, out.as_path());
+        let arn = run_build(&aws, &claim, &ran);
+        let sign = out.as_path().join("sign");
+        let sign = sign.to_str().unwrap();
+        let (code, said) = sluice(&f, &["job", "sign", "--build", &arn, "--out", sign]);
+        assert_eq!(code, 0, "{said}");
+        assert!(said.contains("nothing to sign: the tree fails"), "{said}");
+        let from = std::path::Path::new(sign);
+        assert!(!from.join("record.json").exists());
+        assert_eq!(settings_of(&from.join("run")), ["#gate"]);
+        let signs = aws.operations().iter().filter(|o| *o == "Sign").count();
+        assert_eq!(signs, 0, "the key is not used");
+        let (code, said) = sluice(&f, &["job", "record", "--build", &arn, "--from", sign]);
+        assert_eq!(code, 0, "{said}");
+        ended_with_settings(&f);
+    });
 }
 
 /// satisfies: `a-launched-run-runs-in-one-job-and-is-signed-in-another`:
