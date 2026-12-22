@@ -75,9 +75,11 @@ new is written or read to know a machine of the pool.
 
 ### 2. One question: do a check's places admit a signer
 
-`Rules` gains, beside `claims`, what each trusted signer stands for: an
-`ssh` signer `Hosts` and each pool of hosts that names it, any other
-signer the pools that name it. From it:
+`Rules` gains, beside `claims`, what each signer of the policy stands
+for: an `ssh` signer `Hosts` and each pool of hosts that names it, any
+other signer the pools that name it. Whether the branch trusts a signer
+is asked beside it, as it is today. A host whose signer the policy does
+not name stands for `Hosts` alone. From it:
 
 - `Rules::admits(places, signer)`: true where `places` is `None`, else
   where the signer stands for one of them.
@@ -116,6 +118,13 @@ checks of several; a task it reached through a tag then counts only under
 a signer that every check it holds admits, which can run a check again
 and never counts one wrongly. `read` takes the held checks as an argument
 of its own, since a worktree's reading passes an empty `given`.
+
+A follow-up run holds the tasks its first run left undecided, by their
+own names, so a task of a tag kept to a pool would lose the tag's places
+there. A follow-up's places are therefore read from its own checks only
+where the run it first follows was given each of them, else from that
+run's checks. The claim, the lead's count, a run's end and the landing all
+read them so.
 
 A pass by a signer not admitted is missing, as one by an unlisted key is:
 the run ends with no outcome for it and its follow-up is open to the

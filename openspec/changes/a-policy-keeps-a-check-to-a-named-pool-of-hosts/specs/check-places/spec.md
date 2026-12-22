@@ -229,6 +229,19 @@ tables SHALL be refused, naming both.
 - **WHEN** a policy writes `[place]` and `[runs_on]`
 - **THEN** the policy is refused, and the message names both tables
 
+### Requirement: A follow-up run keeps the places of the run it follows
+
+A run that follows another SHALL be held to the places of the run it
+follows where it holds a task that run was not given by name, since that
+task was reached through a tag.
+
+#### Scenario: A tag's task run again
+
+- **WHEN** `[runs_on]` gives `"#gate" = ["studio"]` alone, and a run of
+  `#gate` on `studio` ends with `a:test`, a task of the tag, undecided
+- **THEN** the follow-up run, which holds `a:test` alone, is claimed by
+  `studio` and never by `deneb`, and the gate counts `studio`'s pass of it
+
 ### Requirement: A pass counts only from a signer its check's places admit
 
 On a branch whose state is on its remote, the gate SHALL count a result
