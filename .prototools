@@ -1,32 +1,11 @@
-# The application tools, installed by proto and activated by the devenv
-# shell: moon itself, the toolchain moon runs tasks with
-# (.moon/toolchains.yml reads the rust pin), and the zig and
-# cargo-zigbuild that build the Linux archives. A pool set up by proto
-# alone installs the same pins. The system tools, proto among them, are
-# devenv.nix's.
+# The system tools are devenv.nix's.
 moon = "2.6.1"
-# Rust 1.99.1, the least release that builds LiveStore's Rust client, which
-# the drive's store takes. The targets are rust-toolchain.toml's: proto's
-# Rust plugin names none, and rustup adds each one the file lists at the
-# first cargo in the tree.
+# The least release that builds LiveStore's Rust client.
 rust = "1.99.1"
-# The one C compiler and linker of the Linux archives, on a host and on a
-# pool set up by proto alike
-# (`the-linux-archives-build-with-zig-from-the-trees-pins@abbffdfad5ef`):
-# crates/sluice/dist.sh builds each with `cargo zigbuild`, which compiles
-# the C code of sluice's crates and links the static binaries with this
-# zig. The releases are timber's, so every family archive links with one
-# zig. proto's own Zig plugin takes the release from ziglang.org's index
-# and checks it against the index's SHA-256. cargo-zigbuild comes by
-# proto's cargo backend, `cargo install` of this release from crates.io.
-# Both are built into proto, so a pool's proto installs them from this
-# file with no trust given to it. dist.sh and check-toolchain.sh hold each
-# to its pin.
+# zig compiles and links the Linux archives, on a host and on the pool alike
+# (crates/sluice/dist.sh, which holds both to these).
 zig = "0.17.1"
 "cargo:cargo-zigbuild" = "0.24.1"
-# The site's build (site:archive): bun, which installs its packages from
-# site/bun.lock and runs its scripts, and the Node.js that Astro and the
-# scripts run under, the releases the devenv shell gives, so a host and a
-# pool set up by proto alone build the site with the same tools.
+# The site's build.
 bun = "1.4.2"
 node = "22.23.2"
