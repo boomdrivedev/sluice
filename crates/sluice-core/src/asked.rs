@@ -12,8 +12,8 @@ use sluice_seams::{Named, Outcome, ResultAsk, Rev, TasksOf};
 use crate::line::Line;
 use crate::policy::{CheckPlace, Flaky, Pool, Rules};
 use crate::records::{
-    AskedCheck, AskedChecks, CheckOutcome, FailedTask, ResultKind, ResultLine, RunState, SystemRun,
-    HERE,
+    AskedCheck, AskedChecks, CheckOutcome, Ended, FailedTask, ResultKind, ResultLine, RunState,
+    SystemRun, HERE,
 };
 use crate::Sluice;
 
@@ -321,7 +321,13 @@ impl AskedChecks {
             return last.checks.clone();
         }
         let mut outcomes: BTreeMap<&String, &CheckOutcome> = BTreeMap::new();
-        for ended in chain.iter().filter_map(|n| self.runs[*n].ended.as_ref()) {
+        for run in chain.iter().map(|n| &self.runs[*n]) {
+            // What a run held again is read from it alone: a job that was
+            // lost ends a tag as one, and the next each task of it.
+            outcomes.retain(|k, _| !run.checks.contains(k) && !crate::step::stands_for_every(k));
+            let Some(ended) = &run.ended else {
+                continue;
+            };
             if ended.timed_out {
                 return Vec::new();
             }
@@ -547,29 +553,73 @@ impl ReadFrom<'_> {
     /// How a chain that holds nothing of `tasks` more ended for them, where
     /// it failed one.
     fn ended(&self, e: &AskedChecks, chain: &[usize], tasks: &[String]) -> Option<RunAnswer> {
-        // The run of the chain that failed one of them, or ran out of time.
+        // The tasks a name of a run's end stands for: a run that was lost
+        // names its checks as they were asked.
+        let root = &e.runs[chain[0]].checks;
+        let named = |name: &String| match crate::step::stands_for_every(name) {
+            true => e.tasks_of_all(root),
+            false => e.tasks_of(name),
+        };
         let of = |f: &FailedTask| tasks.contains(&f.task);
+        let failed_in = |n: &usize| -> Vec<FailedTask> {
+            let failed = e.failed.get(n).map(Vec::as_slice).unwrap_or_default();
+            let each = |f: &FailedTask| {
+                let f = f.clone();
+                move |task| FailedTask { task, ..f.clone() }
+            };
+            failed
+                .iter()
+                .flat_map(|f| named(&f.task).into_iter().map(each(f)))
+                .collect()
+        };
+        // What a pool's job signed failed is in the run's end alone.
+        let signed = |end: &Ended| -> BTreeSet<String> {
+            let failed = |o: &CheckOutcome| *o == CheckOutcome::Failed;
+            let names = end.outcomes.iter().filter(|(_, o)| failed(o));
+            names
+                .flat_map(|(name, _)| named(name))
+                .filter(|t| tasks.contains(t))
+                .collect()
+        };
+        // The run of the chain that failed one of them, or ran out of time.
         let (n, end) = chain.iter().rev().find_map(|n| {
             let end = e.runs[*n].ended.as_ref()?;
-            let failed = e.failed.get(n).is_some_and(|f| f.iter().any(of));
+            let failed = failed_in(n).iter().any(of) || !signed(end).is_empty();
             (failed || end.timed_out).then_some((*n, end))
         })?;
         let run = &e.runs[n];
-        let all = e.failed.get(&n).map(Vec::as_slice).unwrap_or_default();
+        let all = failed_in(&n);
         // A task that failed a check it depends on is named with it.
         let by: BTreeSet<&String> = all
             .iter()
             .filter(|f| of(f))
             .flat_map(|f| &f.failed_by)
             .collect();
-        let failed: Vec<&FailedTask> = all
+        let read: Vec<&FailedTask> = all
             .iter()
             .filter(|f| of(f) || by.contains(&f.task))
             .collect();
+        let mut failed: Vec<FailedAnswer> = read
+            .iter()
+            .map(|f| FailedAnswer {
+                log: f.log.clone(),
+                task: f.task.clone(),
+            })
+            .collect();
+        for task in signed(end) {
+            if !failed.iter().any(|f| f.task == task) {
+                failed.push(FailedAnswer { log: None, task });
+            }
+        }
+        let unjudged = |task: &str| {
+            read.iter()
+                .find(|f| f.task == task)
+                .and_then(|f| f.not_run.as_deref())
+        };
         let judged: Vec<&str> = failed
             .iter()
-            .filter(|f| f.not_run.is_none())
             .map(|f| f.task.as_str())
+            .filter(|t| unjudged(t).is_none())
             .collect();
         let (cause, why) = if end.timed_out {
             let limit = match self.rules.timeout {
@@ -578,9 +628,9 @@ impl ReadFrom<'_> {
             };
             (Cause::TimeLimit, format!("its run went past {limit}"))
         } else if judged.is_empty() {
-            let f = failed.first()?;
-            let why = f.not_run.as_deref().unwrap_or_default();
-            (Cause::NoResult, format!("{} gave no result: {why}", f.task))
+            let task = &failed.first()?.task;
+            let why = unjudged(task).unwrap_or_default();
+            (Cause::NoResult, format!("{task} gave no result: {why}"))
         } else {
             (Cause::Failed, format!("{} failed", judged.join(" and ")))
         };
@@ -606,13 +656,7 @@ impl ReadFrom<'_> {
                 ended_at: Some(end.at.clone()),
                 took_ms: (!took.is_empty()).then(|| took.iter().sum()),
                 signer: last.and_then(|l| l.signer.clone()),
-                failed: failed
-                    .iter()
-                    .map(|f| FailedAnswer {
-                        log: f.log.clone(),
-                        task: f.task.clone(),
-                    })
-                    .collect(),
+                failed,
                 log: e.run_logs.get(&n).cloned(),
                 ..RunAnswer::of(Stands::Failed, run.system.as_deref())
             }
@@ -792,6 +836,7 @@ impl Sluice<'_> {
                         failed: BTreeMap::new(),
                         run_logs: BTreeMap::new(),
                         not_run_runs: 0,
+                        published: false,
                         error: None,
                     }
                 }

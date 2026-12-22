@@ -181,6 +181,10 @@ struct Inner {
     refs: BTreeMap<String, Rev>,
     /// The repository's tags, on its remote where it has one.
     tags: BTreeMap<String, Rev>,
+    /// The hosts where a combination's run was last refused room.
+    queue_waits: BTreeSet<String>,
+    /// Why no revision that checks are asked for at can be published.
+    asked_unpublished: Option<String>,
     /// The repository's HEAD: the first branch made, as `git init` names it.
     head: Option<String>,
     moves: Vec<MoveRecord>,
@@ -1599,6 +1603,12 @@ impl World {
     /// From now, this world's host is `host`: what it observes is its own.
     pub fn be_host(&self, host: &str) {
         self.0.locked().host = host.into();
+    }
+
+    /// From now, a push of a revision that checks are asked for at fails
+    /// with `why`; with `None`, it is taken again.
+    pub fn asked_unpublished(&self, why: Option<&str>) {
+        self.0.locked().asked_unpublished = why.map(str::to_string);
     }
 
     /// From now, the host lacks `rev`'s objects, or, with `false`, holds
@@ -4014,10 +4024,22 @@ impl Tests for FakeTests {
         }
         let (allocation, share) = FakeTests::allocation(&inner);
         let cost = sluice_core::costs::resolve(cost, &allocation, share);
-        if !FakeTests::holds(&inner).plus(&cost).fits(&allocation) {
+        let host = inner.host.clone();
+        // A combination's run refused is owed the next room, which an asked
+        // run never takes.
+        if kind == RunKind::Asked && inner.queue_waits.contains(&host) {
             return Ok(None);
         }
-        let host = inner.host.clone();
+        let fits = FakeTests::holds(&inner).plus(&cost).fits(&allocation);
+        if kind == RunKind::Queue {
+            match fits {
+                true => inner.queue_waits.remove(&host),
+                false => inner.queue_waits.insert(host.clone()),
+            };
+        }
+        if !fits {
+            return Ok(None);
+        }
         *inner.parts.entry((host.clone(), kind)).or_default() += 1;
         let held = inner.part_costs.entry(host.clone()).or_default();
         *held = held.plus(&cost);
@@ -5419,9 +5441,15 @@ impl State for FakeState {
     }
 
     fn publish_candidate(&self, branch: &str, id: &str, rev: &Rev) -> Result<()> {
-        self.0
-             .0
-            .locked()
+        let mut inner = self.0 .0.locked();
+        if let Some(why) = inner
+            .asked_unpublished
+            .as_ref()
+            .filter(|_| id.starts_with('a'))
+        {
+            bail!("pushing refs/sluice/combinations/{branch}/{id}: {why}");
+        }
+        inner
             .candidates
             .insert((branch.into(), id.into()), rev.clone());
         Ok(())

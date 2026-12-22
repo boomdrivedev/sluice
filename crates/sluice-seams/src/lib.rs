@@ -1574,7 +1574,8 @@ impl Reads {
 pub struct Running {
     /// Submissions' runs: combinations under test.
     pub queue: usize,
-    /// Session runs (`sluice exec`) and previews' commands.
+    /// Session runs (`sluice exec`), previews' commands and checks asked
+    /// for at a landed revision: every run but a combination's.
     pub sessions: usize,
 }
 
@@ -1630,7 +1631,8 @@ pub struct HostRoom {
     /// Of `holds`, what the submissions' runs hold, every repository's.
     #[serde(default)]
     pub queue: Cost,
-    /// Of `holds`, what the session runs and previews' commands hold.
+    /// Of `holds`, what the session runs, previews' commands and checks
+    /// asked for at a landed revision hold.
     #[serde(default)]
     pub sessions: Cost,
 }
@@ -1683,6 +1685,10 @@ pub enum RunKind {
     Queue,
     /// A session's run (`sluice exec`) or a preview's command.
     Session,
+    /// A check asked for at a landed revision, which takes only the room
+    /// that the queue and the sessions leave
+    /// (`sluice-runs-named-checks-at-a-landed-revision-when-asked@b46bad36b85c`).
+    Asked,
 }
 
 /// A run's room in the host's bound, held from the count that chose it to
@@ -1813,6 +1819,14 @@ pub struct RunLogs {
 
 /// How many failed candidates of a branch keep their logs.
 pub const KEPT_LOGS: usize = 20;
+
+/// What kind of run the name `under`, by which its output is kept, is of:
+/// the letter before its number, `c` for a combination and `a` for a check
+/// asked for at a landed revision. Each kind keeps its own [`KEPT_LOGS`],
+/// so no ask drops a combination's.
+pub fn log_kind(under: &str) -> Option<char> {
+    under.chars().next().filter(char::is_ascii_alphabetic)
+}
 
 /// The file a failed run's own output is kept as, beside each task's
 /// `<task>.log`, a name no task's can take.
@@ -3082,7 +3096,8 @@ pub trait State {
     /// task's, readable with no sluice running; the answer says where each
     /// is, in the same shape, and keeps no `run` where `logs` had none. A
     /// failed task with nothing of its own is named by the run's output.
-    /// Only the last `KEPT_LOGS` candidates of a branch keep theirs
+    /// Only the last `KEPT_LOGS` candidates of a branch, and as many
+    /// asked runs of it ([`log_kind`]), keep theirs
     /// (`a-failed-checks-output-is-kept-for-the-last-twenty-failed-combinations`).
     fn keep_logs(&self, branch: &str, candidate: &str, logs: &RunLogs) -> Result<RunLogs>;
 

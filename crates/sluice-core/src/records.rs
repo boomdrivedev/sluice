@@ -1111,6 +1111,9 @@ pub struct AskedChecks {
     /// combination counts them.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub not_run_runs: u32,
+    /// Its revision is published for every host that may take a run of it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub published: bool,
     /// What stopped the last round's step of it, until a round takes the
     /// step whole.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1161,11 +1164,29 @@ impl AskedChecks {
         i
     }
 
-    /// Whether nothing of it is left to run: every run closed and every ask
-    /// taken up.
+    /// Whether nothing of it is left to run: every run closed, with nothing
+    /// of it to run again, and every ask taken up.
     pub fn ended(&self) -> bool {
         self.runs.iter().all(|r| r.state == RunState::Closed)
             && !self.checks.iter().any(|c| c.wanted)
+            && crate::asked::chains(&self.runs)
+                .iter()
+                .all(|chain| self.left(chain).is_empty())
+    }
+
+    /// Whether a round has something to do for it, or waits on a run of it:
+    /// not where every run left is one that no machine may take.
+    pub fn at_work(&self) -> bool {
+        let idle = |chain: &Vec<usize>| {
+            let last = &self.runs[*chain.last().expect("a chain holds a run")];
+            last.state == RunState::Open && last.no_executor
+        };
+        let every = |r: &SystemRun| r.state == RunState::Closed || r.state == RunState::Open;
+        self.checks.iter().any(|c| c.wanted)
+            || !self.runs.iter().all(every)
+            || crate::asked::chains(&self.runs)
+                .iter()
+                .any(|chain| !idle(chain) && !self.left(chain).is_empty())
     }
 }
 
@@ -2828,6 +2849,7 @@ mod tests {
             failed: BTreeMap::new(),
             run_logs: BTreeMap::new(),
             not_run_runs: 0,
+            published: false,
             error: None,
         };
         doc.asked.push(entry(0, true));

@@ -40,6 +40,7 @@ pub struct AskedChecks {
     pub failed: BTreeMap<usize, Vec<FailedTask>>, // by the run's index
     pub run_logs: BTreeMap<usize, String>,        // by the run's index
     pub not_run_runs: u32,      // runs in a row with no result
+    pub published: bool,        // its revision is fetchable by its id
     pub error: Option<String>,  // what stopped the last round's step of it
 }
 pub struct AskedCheck {
@@ -139,7 +140,9 @@ for room that this host may take. Its part of the host's room is of a new kind,
 keeps and what each waiting combination and session is owed, of any repository.
 Refused, it is owed nothing. The share, which puts first the repository with the
 fewest runs, does not count it, so an asked run moves no other run of its
-repository back. It does not read `window`.
+repository back. It does not read `window`. The host's registry writes it as a
+session's entry marked `asked`, which an older sluice on the host reads as a
+session's, and the overview counts its room there.
 
 A run that has started is not stopped for a merge, so on a host it occupies its
 cost until it ends, as a session's does. Keeping heavy checks on a pool is what
@@ -158,7 +161,8 @@ not do these:
 - *read `parallel`, blame, or count on a submission*.
 
 A failure's output is kept as a combination's is, by path on the host that read
-it, and beside it on the remote. A pool's job hands over none for a check that
+it, and beside it on the remote. The last twenty of each are kept, so an ask
+drops no combination's. A pool's job hands over none for a check that
 failed, so its entry keeps the address of the job, which the host that records
 it already reads.
 
