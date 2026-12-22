@@ -338,8 +338,8 @@ on Linux.
 
 `.config/timber.toml` SHALL declare the installation `live` of `site`.
 It SHALL follow `beta`, be applied by GitHub Actions with the setup
-`proto`, and deploy through timber's `cloudflare_workers`, with the
-credential `cloudflare-sites`, to the Worker that `site/wrangler.jsonc`
+`proto`, and deploy the archive `sluice-site.tar.gz` through timber's
+`cloudflare_workers`, with the credential `cloudflare-sites`, to the Worker that `site/wrangler.jsonc`
 names, `sluice-site`, whose custom domain is `sluice.boomdrive.dev`
 (`boomdrives-own-sites-deploy-to-cloudflare-workers-through-timber@239a34727949`).
 
@@ -347,7 +347,8 @@ names, `sluice-site`, whose custom domain is `sluice.boomdrive.dev`
 
 - **WHEN** `root:release` reads `.config/timber.toml`
 - **THEN** `live` names `channel = "beta"`, `runs = { ci =
-  "github-actions" }`, and `target.cloudflare_workers` alone
+  "github-actions" }`, and `target.cloudflare_workers` alone, with
+  `archive = "sluice-site.tar.gz"`
 
 ### Requirement: The Linux archives link with the zig that .prototools lists
 

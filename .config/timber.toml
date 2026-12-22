@@ -175,9 +175,10 @@ target.github_release = { credential = "sluice-releases", assets = [
 # (`boomdrives-own-sites-deploy-to-cloudflare-workers-through-timber@239a34727949`).
 # The credential is the deploy token by its name, a line of the
 # installation's TIMBER_CREDENTIALS. It names no account: the token
-# reaches the one that holds boomdrive.dev.
+# reaches the one that holds boomdrive.dev. It names its archive, since
+# cloudflare_workers looks for `<component>.tar.gz` unless told otherwise.
 [installations.site.live]
 channel = "beta"
 runs = { ci = "github-actions" }
 setup = "proto"
-target.cloudflare_workers = { credentials = { CLOUDFLARE_API_TOKEN = "cloudflare-sites" } }
+target.cloudflare_workers = { archive = "sluice-site.tar.gz", credentials = { CLOUDFLARE_API_TOKEN = "cloudflare-sites" } }
