@@ -1,0 +1,29 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 245,
+  "branch": "bolt/a-check-runs-only-on-the-machines-set-aside-for-it",
+  "head": "da3b225fe00bc85124fc9ecc0d64b265a6c38c14",
+  "from": {
+    "agent": "fix/a-check-runs-only-on-the-machines-set-aside-for-it-1",
+    "worktree": "fix/a-check-runs-only-on-the-machines-set-aside-for-it-1",
+    "path": "/Users/chuck/.local/share/flume/places/2db1db6f889b/fix--a-check-runs-only-on-the-machines-set-aside-for-it-1",
+    "host": "deneb"
+  },
+  "submitted": "2026-12-22T11:49:11Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 1,
+  "state": "landed",
+  "tested": {
+    "combination": "bad576c132cbe67ed4db97b1c2677ed120da8f42",
+    "on": "65f85c784c3dfb74153e4336689b0e0534a45d90",
+    "submissions": [
+      245
+    ]
+  },
+  "result": "passed",
+  "landed_as": "e5fc0c14362a301bd32be0ad7cbd190a623760de",
+  "drive": "local",
+  "under_test_ms": 619000,
+  "span": "00-c49d42a57ed491622250e97754c0dfc9-6df3a535f65dae98-01"
+}

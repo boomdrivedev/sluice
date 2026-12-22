@@ -1,0 +1,24 @@
+{
+  "schema": "sluice/branch@1",
+  "branch": "bolt/a-check-runs-only-on-the-machines-set-aside-for-it",
+  "log": "sluice/log@1",
+  "base": "556df3ef238989c3deb1fd142a1d6abe6dbeb055",
+  "verified": true,
+  "covered_by": {
+    "at": "556df3ef238989c3deb1fd142a1d6abe6dbeb055",
+    "result": "passed",
+    "ran": 5,
+    "replayed": 33
+  },
+  "window": 4,
+  "next_place": 44,
+  "next_candidate": 7,
+  "candidates": [],
+  "landing": null,
+  "release": [],
+  "outbox": [],
+  "lead": "deneb",
+  "landed": "556df3ef238989c3deb1fd142a1d6abe6dbeb055",
+  "made_from": "main",
+  "kept": "2026-12-22T14:37:07Z"
+}

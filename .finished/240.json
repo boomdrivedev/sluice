@@ -1,0 +1,54 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 240,
+  "branch": "bolt/a-check-runs-only-on-the-machines-set-aside-for-it",
+  "head": "e3705debae2f1e713e23c1423e93458921567254",
+  "from": {
+    "agent": "change/a-policy-keeps-a-check-to-a-named-pool-of-hosts",
+    "worktree": "change/a-policy-keeps-a-check-to-a-named-pool-of-hosts",
+    "path": "/Users/chuck/.local/share/flume/places/2db1db6f889b/change--a-policy-keeps-a-check-to-a-named-pool-of-hosts",
+    "host": "deneb"
+  },
+  "submitted": "2026-12-22T10:01:36Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 1,
+  "state": "withdrawn",
+  "tested": {
+    "combination": "d5ed9797d59deb5ccbe9cb40a663c90dc0a768dd",
+    "on": "114cd934584e1d4f96074da0bf4e2969d1888a8d",
+    "submissions": [
+      240
+    ]
+  },
+  "result": "failed",
+  "failed": [
+    {
+      "task": "cli:dist-aarch64-linux",
+      "system": "linux-arm64",
+      "not_run": "pool/forge/21's job ended with no record of its run; its log is at https://github.com/boomdrivedev/sluice/actions/runs/51015441878"
+    },
+    {
+      "task": "cli:dist-x86_64-linux",
+      "system": "linux-arm64",
+      "not_run": "pool/forge/21's job ended with no record of its run; its log is at https://github.com/boomdrivedev/sluice/actions/runs/51015441878"
+    },
+    {
+      "task": "site:archive",
+      "system": "linux-arm64",
+      "not_run": "pool/forge/21's job ended with no record of its run; its log is at https://github.com/boomdrivedev/sluice/actions/runs/51015441878"
+    }
+  ],
+  "withdrawn": {
+    "by": "resubmission",
+    "at": "2026-12-22T10:11:33Z"
+  },
+  "drive": "32eaa027-ca86-8bc8-aaa8-f77481c0a7c1",
+  "under_test_ms": 399000,
+  "runs_with_no_outcome": 21,
+  "span": "00-7aecc89e549c31b078ee73a663fbbf85-0e8dad057c8ccfac-01",
+  "sent_back": {
+    "name": "blamed",
+    "at": "2026-12-22T10:08:19Z"
+  }
+}

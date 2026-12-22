@@ -1,0 +1,28 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 247,
+  "branch": "bolt/a-check-runs-only-on-the-machines-set-aside-for-it",
+  "head": "5f7bdc74e8cf0dcad9462eeb62b2202ee95202b1",
+  "from": {
+    "agent": "main",
+    "worktree": "main",
+    "head": "main",
+    "host": "deneb"
+  },
+  "submitted": "2026-12-22T14:09:17Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 1,
+  "state": "conflict",
+  "conflict": {
+    "paths": [
+      "crates/sluice/tests/end_to_end/resident.rs"
+    ],
+    "with": []
+  },
+  "span": "00-4480a4ace4d2bcfee5bb0e10ea78bdca-03c6713c466c42ad-01",
+  "sent_back": {
+    "name": "conflicting",
+    "at": "2026-12-22T14:09:38Z"
+  }
+}
