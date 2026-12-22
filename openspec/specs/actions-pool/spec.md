@@ -86,9 +86,7 @@ The lead SHALL start a run no live standing host may take on the first
 pool the policy lists for its system (107) by writing the run `claimed`
 under `pool/<pool>/<n>-<revision>`, and only then dispatching
 `sluice.yml` for that claim on the runner the pool names for the system.
-`<n>` counts within the branch, and `<revision>` is the first 12
-characters of the combination's revision, so the claim's name is of one
-run of one combination in the whole repository. The workflow run,
+The workflow run,
 titled `sluice <claim>`, SHALL be the dispatch's proof: a round that
 finds one SHALL dispatch nothing more (88; run-life).
 
@@ -100,6 +98,23 @@ finds one SHALL dispatch nothing more (88; run-life).
   before one dispatch of `sluice.yml` with that claim and `macos-15`
   (`a_pools_run_is_claimed_before_its_job_is_dispatched` in
   `crates/sluice-conformance/tests/run_life.rs`)
+
+#### Scenario: The dispatch's answer was lost
+
+- **WHEN** the lead wrote the claim and its dispatch went unanswered, and
+  the next round finds a workflow run titled
+  `sluice pool/forge/<n>-<revision>`
+- **THEN** nothing is dispatched again
+  (`a_pools_dispatch_found_done_is_not_made_again` in
+  `crates/sluice-conformance/tests/run_life.rs`)
+
+### Requirement: A pool's claim names one run of one combination
+
+A pool's claim SHALL be named `pool/<pool>/<n>-<revision>`: `<n>` counts
+within the branch, and `<revision>` is the first 12 characters of the
+combination's revision. A job of another combination SHALL NOT be read as
+the claim's, and a claim SHALL be asked of its pool by its name as the
+records hold it.
 
 #### Scenario: An earlier branch's job of the same number
 
@@ -117,15 +132,6 @@ finds one SHALL dispatch nothing more (88; run-life).
 - **THEN** the round finds that job by the claim as it is written, and
   dispatches nothing
   (`a_claim_an_older_sluice_wrote_finds_its_job` in
-  `crates/sluice-conformance/tests/run_life.rs`)
-
-#### Scenario: The dispatch's answer was lost
-
-- **WHEN** the lead wrote the claim and its dispatch went unanswered, and
-  the next round finds a workflow run titled
-  `sluice pool/forge/<n>-<revision>`
-- **THEN** nothing is dispatched again
-  (`a_pools_dispatch_found_done_is_not_made_again` in
   `crates/sluice-conformance/tests/run_life.rs`)
 
 ### Requirement: A pool's run is running from its run job's start
