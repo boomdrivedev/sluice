@@ -190,7 +190,8 @@ Exit codes:
   2    refused: the revision, a check or the branch; nothing was asked for
   3    sluice itself failed
   5    --timeout ran out; the checks go on
-  64   a command line sluice cannot read";
+  64   a command line sluice cannot read
+  130  the wait was stopped; the checks go on";
 
 const WAIT_AFTER_HELP: &str = "\
 Examples:
