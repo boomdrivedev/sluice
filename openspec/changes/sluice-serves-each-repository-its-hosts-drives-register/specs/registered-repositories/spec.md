@@ -79,7 +79,7 @@ Where a `host.toml` registers a repository and the host's settings name no `[clo
 
 ### Requirement: A repository no drive registers any more is no longer served for its drive
 
-Once no `host.toml` registers a repository, `sluice host` SHALL serve it only where its index lists it. What is in play there then SHALL go on to its end, and once nothing is, the host SHALL look at it no more. It SHALL remove nothing of the clone.
+Once no `host.toml` registers a repository, `sluice host` SHALL serve it only where its index lists it. What is in play there then SHALL go on to its end, and once nothing is, the host SHALL look at it no more. A preview that the cloud asked for there SHALL stand until its stop or its lease's end. The host SHALL remove nothing else of the clone.
 
 #### Scenario: A repository taken off its drive
 
@@ -101,6 +101,26 @@ Once no `host.toml` registers a repository, `sluice host` SHALL serve it only wh
 
 - **WHEN** the index lists `acme/atlas`, and `host.toml` is changed to register it no longer
 - **THEN** the host serves it still
+
+### Requirement: A preview the cloud asked for outlives its repository's drive
+
+Where a repository served for its drive alone leaves it while a preview that the host made for the cloud's ask stands there, `sluice host` SHALL release that preview at its stop or its lease's end, though the host process started again since. Until then it SHALL NOT decline the ask, and SHALL start no other work there for the preview's sake. It SHALL decline an ask there for which it made nothing. (`sluice-starts-a-preview-only-at-the-clouds-asking`)
+
+#### Scenario: An asked preview that is up as its drive drops the repository
+
+- **WHEN** a preview the cloud asked for in `acme/atlas` is up, served for its drive alone, and `host.toml` is changed to register `acme/atlas` no longer
+- **THEN** the preview stands, and the drive's store holds no `v3.PreviewDeclined` of its ask
+- **AND** within a minute of its lease's end its release command has run, and the store holds its `v2.PreviewEnded` naming `released`
+
+#### Scenario: A stop that reaches a host started after the repository left
+
+- **WHEN** a preview the cloud asked for in `acme/atlas` is up, `acme/atlas` is taken off its drive, `sluice host` is stopped and started again, and the store comes to hold a `v3.PreviewStopAsked` naming the preview
+- **THEN** the host releases the preview, and the store holds its `v2.PreviewEnded` naming `released`
+
+#### Scenario: A new ask of a repository its drive dropped
+
+- **WHEN** a preview the cloud asked for in `acme/atlas` is up, `host.toml` registers `acme/atlas` no longer, and the store comes to hold another ask of `acme/atlas`
+- **THEN** the store holds one `v3.PreviewDeclined` of the new ask, and the preview that is up stands
 
 ### Requirement: A host.toml that does not read takes no repository away
 

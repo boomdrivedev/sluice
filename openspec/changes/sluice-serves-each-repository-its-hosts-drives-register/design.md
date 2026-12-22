@@ -129,8 +129,31 @@ An index that does not read takes no repository away. `Tasks::forget` is
 not called: it tells followers that the repository is gone, which it is
 not.
 
+A preview that the host made for the cloud's ask outlives the scheduler:
+it stands until its stop or its lease's end, and is no work in play until
+then. So the ask is kept while what the host made for it stands. The
+asks' reading looks for a repository that the host does not serve where
+the ask was kept, then among the clones of its name under `[clones]
+root`. It keeps the ask where a preview's record there holds the ask's id
+and a lease, or where the ask's call still runs. The record is in the
+clone, so a host process that starts after the repository left finds the
+ask the same way. An ask with neither is declined.
+
+A kept ask of a repository that left is marked so. Each wake of it, a
+commit, the lease's timer or the minute, acts on the asks by a call of its
+own, bound as the call that takes an ask is, one at a time for each
+repository. The call releases the previews nobody can use, records those
+that came up, and acts on the asks as the release beside a pass does. It
+runs no round and reads no queue.
+
 - Not taken: ending the scheduler as the scan drops the repository. A run
   under test would be left with no host that ends it.
+- Not taken: serving the repository until its previews are released. A
+  lease lasts hours, and the host would take every run submitted there
+  meanwhile, for a drive that no longer registers it.
+- Not taken: releasing the previews as the repository leaves. The cloud
+  gave each one its lease, and only a stop or the lease's end ends it
+  (`sluice-starts-a-preview-only-at-the-clouds-asking`).
 
 ### 8. How other machines' work reaches the host
 

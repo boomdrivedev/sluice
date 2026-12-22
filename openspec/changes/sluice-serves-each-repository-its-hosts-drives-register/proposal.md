@@ -22,7 +22,9 @@ register.
   sluice makes none.
 - A repository registered while `sluice host` runs is served with no
   restart and no command. One that no drive registers any more is served
-  only where the host's index lists it.
+  only where the host's index lists it. A preview the cloud asked for
+  there stands until its stop or its lease's end, when the host releases
+  it.
 - A host with no `[clones] root` whose drives register repositories says
   so once in its log, naming the key.
 - `sluice previews` and `sluice wait` in a registered repository are
