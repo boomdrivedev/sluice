@@ -2052,6 +2052,7 @@ impl Sluice<'_> {
             tests: policy.tests.clone(),
             command: None,
             replay: true,
+            listing: None,
             system: system.map(str::to_string),
         };
         match self.seams.tests.start(&request, part) {
@@ -2191,6 +2192,7 @@ impl Sluice<'_> {
                 // trusted pass recorded for its key
                 // (`a-replay-counts-only-through-a-trusted-pass-for-its-key`).
                 replay: !r.no_replay,
+                listing: None,
                 system: r.system.clone(),
             },
             part,
@@ -2880,6 +2882,7 @@ impl Sluice<'_> {
                     required: rules.require.clone(),
                     tests: policy.tests,
                     pairs: vec![(h.at.clone(), tip.clone())],
+                    listing: None,
                 }),
                 None => Err(anyhow!("{tip} holds no policy")),
             };
@@ -4780,6 +4783,7 @@ impl Sluice<'_> {
             required: rules.require.clone(),
             tests: tests.clone(),
             pairs: vec![(base.clone(), c.revision.clone())],
+            listing: None,
         }) {
             Ok(reads) => matches!(reads.as_slice(), [r] if r.none()),
             Err(e) => {
@@ -4843,6 +4847,7 @@ impl Sluice<'_> {
             required: rules.require.clone(),
             tests: tests.clone(),
             pairs,
+            listing: None,
         }) {
             Ok(r) if r.len() == formed.len() + 1 => r,
             Ok(_) => return Ok(Read::Chain),

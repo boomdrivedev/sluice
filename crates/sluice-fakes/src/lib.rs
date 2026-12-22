@@ -6268,6 +6268,7 @@ mod tests {
                 tests: Settings::new(),
                 command: command.map(str::to_string),
                 replay: false,
+                listing: None,
                 system: None,
             };
             let h = f.tests.start(&request, queue_part(&f)).unwrap();
@@ -6382,6 +6383,7 @@ mod tests {
                 tests: Settings::new(),
                 command: None,
                 replay: true,
+                listing: None,
                 system: None,
             };
             let h = f.tests.start(&request, queue_part(&f)).unwrap();
@@ -6455,6 +6457,7 @@ mod tests {
             tests: Settings::new(),
             command: None,
             replay: true,
+            listing: None,
             system: None,
         };
         let h = f.tests.start(&request, queue_part(&f)).unwrap();
@@ -6497,6 +6500,7 @@ mod tests {
                 tests: Settings::new(),
                 command: None,
                 replay: false,
+                listing: None,
                 system: None,
             };
             let h = f.tests.start(&request, queue_part(&f)).unwrap();
@@ -6557,6 +6561,7 @@ mod tests {
             tests: Settings::new(),
             command: None,
             replay: false,
+            listing: None,
             system: None,
         };
         let h = f.tests.start(&request, queue_part(&f)).unwrap();
@@ -6603,6 +6608,7 @@ mod tests {
                 tests: Settings::new(),
                 command: None,
                 replay: false,
+                listing: None,
                 system: None,
             };
             let h = f.tests.start(&request, queue_part(&f)).unwrap();
@@ -6649,6 +6655,7 @@ mod tests {
             tests: Settings::new(),
             command: None,
             replay: true,
+            listing: None,
             system: None,
         }
     }
@@ -6809,6 +6816,7 @@ mod tests {
             tests: Settings::new(),
             command: None,
             replay: true,
+            listing: None,
             system: None,
         };
         f.tests

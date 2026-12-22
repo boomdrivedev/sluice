@@ -3696,6 +3696,7 @@ mod tests {
                 tests: sluice_seams::Settings::new(),
                 command: None,
                 replay: false,
+                listing: None,
                 system: None,
             };
             let env = BTreeMap::from([("PATH".to_string(), "/usr/bin:/bin".to_string())]);
@@ -3991,6 +3992,7 @@ mod tests {
                 tests: Settings::from([("runner".into(), Setting::Text("moon".into()))]),
                 command: None,
                 replay: true,
+                listing: None,
                 system: None,
             }
         }

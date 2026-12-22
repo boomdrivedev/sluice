@@ -29,6 +29,7 @@ pub mod refused;
 pub mod refused_writes;
 pub mod release;
 pub mod session;
+pub mod settings;
 pub mod start_failures;
 pub mod step;
 pub mod takes;
@@ -915,14 +916,13 @@ impl<'a> Sluice<'a> {
                 let decided = match self.seams.branch.read_file(rev, POLICY_PATH)? {
                     None => Decided::Read(None),
                     Some(bytes) => {
-                        let read = || -> Result<Policy> {
-                            let text = std::str::from_utf8(&bytes)?;
-                            match self.guarding {
-                                true => Policy::guarding(text),
-                                false => Policy::parse(text),
-                            }
+                        let read = match self.guarding {
+                            true => std::str::from_utf8(&bytes)
+                                .map_err(Into::into)
+                                .and_then(Policy::guarding),
+                            false => Policy::read(&bytes),
                         };
-                        match read() {
+                        match read {
                             Ok(p) => Decided::Read(Some(p)),
                             Err(e) => Decided::Refused(format!("{e:#}")),
                         }

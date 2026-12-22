@@ -1,5 +1,11 @@
 // Written by `weir schema gen` from versions 1, 2, 3, 4, 5 and 7 of the store's schema. Do not edit it by hand.
-#![allow(dead_code, missing_docs, clippy::all, clippy::pedantic, clippy::nursery)]
+#![allow(
+    dead_code,
+    missing_docs,
+    clippy::all,
+    clippy::pedantic,
+    clippy::nursery
+)]
 pub mod v1;
 pub mod v2;
 pub mod v3;
@@ -292,187 +298,106 @@ impl Event {
             name: name.to_string(),
         };
         match name {
-            "v1.Blamed" => {
-                ::serde_json::from_value(args).map(Event::Blamed).map_err(|_| unread())
-            }
-            "v1.Combined" => {
-                ::serde_json::from_value(args).map(Event::Combined).map_err(|_| unread())
-            }
-            "v1.Judged" => {
-                ::serde_json::from_value(args).map(Event::Judged).map_err(|_| unread())
-            }
-            "v1.Landed" => {
-                ::serde_json::from_value(args).map(Event::Landed).map_err(|_| unread())
-            }
-            "v1.Submitted" => {
-                ::serde_json::from_value(args)
-                    .map(Event::Submitted)
-                    .map_err(|_| unread())
-            }
-            "v2.PreviewEnded" => {
-                ::serde_json::from_value(args)
-                    .map(Event::PreviewEnded)
-                    .map_err(|_| unread())
-            }
-            "v2.PreviewStarted" => {
-                ::serde_json::from_value(args)
-                    .map(Event::PreviewStarted)
-                    .map_err(|_| unread())
-            }
-            "v2.PreviewUp" => {
-                ::serde_json::from_value(args)
-                    .map(Event::PreviewUp)
-                    .map_err(|_| unread())
-            }
-            "v3.PreviewAsked" => {
-                ::serde_json::from_value(args)
-                    .map(Event::PreviewAsked)
-                    .map_err(|_| unread())
-            }
-            "v3.PreviewDeclined" => {
-                ::serde_json::from_value(args)
-                    .map(Event::PreviewDeclined)
-                    .map_err(|_| unread())
-            }
-            "v3.PreviewStopAsked" => {
-                ::serde_json::from_value(args)
-                    .map(Event::PreviewStopAsked)
-                    .map_err(|_| unread())
-            }
-            "v4.Confirmation" => {
-                ::serde_json::from_value(args)
-                    .map(Event::Confirmation)
-                    .map_err(|_| unread())
-            }
-            "v4.Delivery" => {
-                ::serde_json::from_value(args).map(Event::Delivery).map_err(|_| unread())
-            }
-            "v4.Handover" => {
-                ::serde_json::from_value(args).map(Event::Handover).map_err(|_| unread())
-            }
-            "v4.Known" => {
-                ::serde_json::from_value(args).map(Event::Known).map_err(|_| unread())
-            }
-            "v5.WorktreeClaimed" => {
-                ::serde_json::from_value(args)
-                    .map(Event::WorktreeClaimed)
-                    .map_err(|_| unread())
-            }
-            "v5.WorktreeReleased" => {
-                ::serde_json::from_value(args)
-                    .map(Event::WorktreeReleased)
-                    .map_err(|_| unread())
-            }
-            "v7.GatesRecorded" => {
-                ::serde_json::from_value(args)
-                    .map(Event::GatesRecorded)
-                    .map_err(|_| unread())
-            }
-            "v7.QuarantinedTestRan" => {
-                ::serde_json::from_value(args)
-                    .map(Event::QuarantinedTestRan)
-                    .map_err(|_| unread())
-            }
-            "v7.TestFlaky" => {
-                ::serde_json::from_value(args)
-                    .map(Event::TestFlaky)
-                    .map_err(|_| unread())
-            }
-            "v7.TestQuarantined" => {
-                ::serde_json::from_value(args)
-                    .map(Event::TestQuarantined)
-                    .map_err(|_| unread())
-            }
-            "v7.TestReleased" => {
-                ::serde_json::from_value(args)
-                    .map(Event::TestReleased)
-                    .map_err(|_| unread())
-            }
-            _ => {
-                Err(::weir_instance::Refused::Unknown {
-                    name: name.to_string(),
-                })
-            }
+            "v1.Blamed" => ::serde_json::from_value(args)
+                .map(Event::Blamed)
+                .map_err(|_| unread()),
+            "v1.Combined" => ::serde_json::from_value(args)
+                .map(Event::Combined)
+                .map_err(|_| unread()),
+            "v1.Judged" => ::serde_json::from_value(args)
+                .map(Event::Judged)
+                .map_err(|_| unread()),
+            "v1.Landed" => ::serde_json::from_value(args)
+                .map(Event::Landed)
+                .map_err(|_| unread()),
+            "v1.Submitted" => ::serde_json::from_value(args)
+                .map(Event::Submitted)
+                .map_err(|_| unread()),
+            "v2.PreviewEnded" => ::serde_json::from_value(args)
+                .map(Event::PreviewEnded)
+                .map_err(|_| unread()),
+            "v2.PreviewStarted" => ::serde_json::from_value(args)
+                .map(Event::PreviewStarted)
+                .map_err(|_| unread()),
+            "v2.PreviewUp" => ::serde_json::from_value(args)
+                .map(Event::PreviewUp)
+                .map_err(|_| unread()),
+            "v3.PreviewAsked" => ::serde_json::from_value(args)
+                .map(Event::PreviewAsked)
+                .map_err(|_| unread()),
+            "v3.PreviewDeclined" => ::serde_json::from_value(args)
+                .map(Event::PreviewDeclined)
+                .map_err(|_| unread()),
+            "v3.PreviewStopAsked" => ::serde_json::from_value(args)
+                .map(Event::PreviewStopAsked)
+                .map_err(|_| unread()),
+            "v4.Confirmation" => ::serde_json::from_value(args)
+                .map(Event::Confirmation)
+                .map_err(|_| unread()),
+            "v4.Delivery" => ::serde_json::from_value(args)
+                .map(Event::Delivery)
+                .map_err(|_| unread()),
+            "v4.Handover" => ::serde_json::from_value(args)
+                .map(Event::Handover)
+                .map_err(|_| unread()),
+            "v4.Known" => ::serde_json::from_value(args)
+                .map(Event::Known)
+                .map_err(|_| unread()),
+            "v5.WorktreeClaimed" => ::serde_json::from_value(args)
+                .map(Event::WorktreeClaimed)
+                .map_err(|_| unread()),
+            "v5.WorktreeReleased" => ::serde_json::from_value(args)
+                .map(Event::WorktreeReleased)
+                .map_err(|_| unread()),
+            "v7.GatesRecorded" => ::serde_json::from_value(args)
+                .map(Event::GatesRecorded)
+                .map_err(|_| unread()),
+            "v7.QuarantinedTestRan" => ::serde_json::from_value(args)
+                .map(Event::QuarantinedTestRan)
+                .map_err(|_| unread()),
+            "v7.TestFlaky" => ::serde_json::from_value(args)
+                .map(Event::TestFlaky)
+                .map_err(|_| unread()),
+            "v7.TestQuarantined" => ::serde_json::from_value(args)
+                .map(Event::TestQuarantined)
+                .map_err(|_| unread()),
+            "v7.TestReleased" => ::serde_json::from_value(args)
+                .map(Event::TestReleased)
+                .map_err(|_| unread()),
+            _ => Err(::weir_instance::Refused::Unknown {
+                name: name.to_string(),
+            }),
         }
     }
     /// LiveStore's input of the event, only once it passes its check.
     pub fn input(
         &self,
-    ) -> ::std::result::Result<
-        ::livestore_schema::EventInput,
-        ::weir_instance::Refused,
-    > {
+    ) -> ::std::result::Result<::livestore_schema::EventInput, ::weir_instance::Refused> {
         self.check()?;
-        Ok(
-            match self {
-                Event::Blamed(event) => {
-                    ::livestore_schema::EventInput::from(event.clone())
-                }
-                Event::Combined(event) => {
-                    ::livestore_schema::EventInput::from(event.clone())
-                }
-                Event::Judged(event) => {
-                    ::livestore_schema::EventInput::from(event.clone())
-                }
-                Event::Landed(event) => {
-                    ::livestore_schema::EventInput::from(event.clone())
-                }
-                Event::Submitted(event) => {
-                    ::livestore_schema::EventInput::from(event.clone())
-                }
-                Event::PreviewEnded(event) => {
-                    ::livestore_schema::EventInput::from(event.clone())
-                }
-                Event::PreviewStarted(event) => {
-                    ::livestore_schema::EventInput::from(event.clone())
-                }
-                Event::PreviewUp(event) => {
-                    ::livestore_schema::EventInput::from(event.clone())
-                }
-                Event::PreviewAsked(event) => {
-                    ::livestore_schema::EventInput::from(event.clone())
-                }
-                Event::PreviewDeclined(event) => {
-                    ::livestore_schema::EventInput::from(event.clone())
-                }
-                Event::PreviewStopAsked(event) => {
-                    ::livestore_schema::EventInput::from(event.clone())
-                }
-                Event::Confirmation(event) => {
-                    ::livestore_schema::EventInput::from(event.clone())
-                }
-                Event::Delivery(event) => {
-                    ::livestore_schema::EventInput::from(event.clone())
-                }
-                Event::Handover(event) => {
-                    ::livestore_schema::EventInput::from(event.clone())
-                }
-                Event::Known(event) => {
-                    ::livestore_schema::EventInput::from(event.clone())
-                }
-                Event::WorktreeClaimed(event) => {
-                    ::livestore_schema::EventInput::from(event.clone())
-                }
-                Event::WorktreeReleased(event) => {
-                    ::livestore_schema::EventInput::from(event.clone())
-                }
-                Event::GatesRecorded(event) => {
-                    ::livestore_schema::EventInput::from(event.clone())
-                }
-                Event::QuarantinedTestRan(event) => {
-                    ::livestore_schema::EventInput::from(event.clone())
-                }
-                Event::TestFlaky(event) => {
-                    ::livestore_schema::EventInput::from(event.clone())
-                }
-                Event::TestQuarantined(event) => {
-                    ::livestore_schema::EventInput::from(event.clone())
-                }
-                Event::TestReleased(event) => {
-                    ::livestore_schema::EventInput::from(event.clone())
-                }
-            },
-        )
+        Ok(match self {
+            Event::Blamed(event) => ::livestore_schema::EventInput::from(event.clone()),
+            Event::Combined(event) => ::livestore_schema::EventInput::from(event.clone()),
+            Event::Judged(event) => ::livestore_schema::EventInput::from(event.clone()),
+            Event::Landed(event) => ::livestore_schema::EventInput::from(event.clone()),
+            Event::Submitted(event) => ::livestore_schema::EventInput::from(event.clone()),
+            Event::PreviewEnded(event) => ::livestore_schema::EventInput::from(event.clone()),
+            Event::PreviewStarted(event) => ::livestore_schema::EventInput::from(event.clone()),
+            Event::PreviewUp(event) => ::livestore_schema::EventInput::from(event.clone()),
+            Event::PreviewAsked(event) => ::livestore_schema::EventInput::from(event.clone()),
+            Event::PreviewDeclined(event) => ::livestore_schema::EventInput::from(event.clone()),
+            Event::PreviewStopAsked(event) => ::livestore_schema::EventInput::from(event.clone()),
+            Event::Confirmation(event) => ::livestore_schema::EventInput::from(event.clone()),
+            Event::Delivery(event) => ::livestore_schema::EventInput::from(event.clone()),
+            Event::Handover(event) => ::livestore_schema::EventInput::from(event.clone()),
+            Event::Known(event) => ::livestore_schema::EventInput::from(event.clone()),
+            Event::WorktreeClaimed(event) => ::livestore_schema::EventInput::from(event.clone()),
+            Event::WorktreeReleased(event) => ::livestore_schema::EventInput::from(event.clone()),
+            Event::GatesRecorded(event) => ::livestore_schema::EventInput::from(event.clone()),
+            Event::QuarantinedTestRan(event) => ::livestore_schema::EventInput::from(event.clone()),
+            Event::TestFlaky(event) => ::livestore_schema::EventInput::from(event.clone()),
+            Event::TestQuarantined(event) => ::livestore_schema::EventInput::from(event.clone()),
+            Event::TestReleased(event) => ::livestore_schema::EventInput::from(event.clone()),
+        })
     }
 }
 impl ::std::cmp::PartialEq for Event {

@@ -2103,6 +2103,7 @@ pub fn release_request(
         tests: tests.clone(),
         command: None,
         replay: false,
+        listing: None,
         system: None,
     };
     let mut env = environment(&request, jobs, caches);
@@ -3117,6 +3118,7 @@ impl Tests for Checks {
             tests: tests.clone(),
             command: None,
             replay: false,
+            listing: None,
             system: None,
         };
         let jobs = self.instance.jobs();
@@ -3163,6 +3165,7 @@ impl Tests for Checks {
             tests: reading.tests.clone(),
             command: None,
             replay: false,
+            listing: None,
             system: None,
         };
         let jobs = self.instance.jobs();
@@ -3208,6 +3211,7 @@ impl Tests for Checks {
             tests: of.tests.clone(),
             command: None,
             replay: false,
+            listing: None,
             system: None,
         };
         let jobs = self.instance.jobs();
@@ -3245,6 +3249,7 @@ impl Tests for Checks {
             tests: equip.tests.clone(),
             command: None,
             replay: false,
+            listing: None,
             system: None,
         };
         let jobs = self.instance.jobs();
@@ -4178,6 +4183,7 @@ mod tests {
                     required: vec!["true".into()],
                     tests,
                     pairs: vec![(Rev::new("a"), Rev::new("b"))],
+                    listing: None,
                 })
                 .unwrap();
             assert_eq!(reads, [Reads::Every]);
@@ -4922,6 +4928,7 @@ mod tests {
             tests,
             command: None,
             replay: false,
+            listing: None,
             system: None,
         }
     }

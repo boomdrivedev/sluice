@@ -264,6 +264,7 @@ fn run_request(
         tests,
         required: Vec::new(),
         replay: false,
+        listing: None,
         ..crate::support::moon_request(repo, name, &[], None)
     }
 }

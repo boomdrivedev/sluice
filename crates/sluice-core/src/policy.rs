@@ -699,7 +699,22 @@ struct PullRequestsForm {
 }
 
 impl Policy {
+    /// The policy its file's `bytes` hold: what a round reads of a revision
+    /// and what the settings check reads of a tree.
+    pub fn read(bytes: &[u8]) -> Result<Policy> {
+        Policy::parse(std::str::from_utf8(bytes)?)
+    }
+
     pub fn parse(text: &str) -> Result<Policy> {
+        let read = Policy::parse_whole(text);
+        #[cfg(test)]
+        if read.is_err() {
+            tests::REFUSED.with(|r| r.borrow_mut().push(text.to_string()));
+        }
+        read
+    }
+
+    fn parse_whole(text: &str) -> Result<Policy> {
         let form: FileForm = toml::from_str(text).context("reading .config/sluice.toml")?;
         let tests = settings(form.tests, "[tests]")?;
         // The checkout cache was once sluice's own, not a profile's, and
@@ -1236,32 +1251,258 @@ impl Policy {
     /// Which of the `[branches]` tables, in the order written, gives
     /// `branch` its gate, as `rules_for` chooses it.
     pub fn table_for(&self, branch: &str) -> Result<Option<usize>> {
-        if let Some(i) = self.branches.iter().position(|(p, _)| p == branch) {
-            return Ok(Some(i));
+        let closest = self.tables_for(branch);
+        if closest.len() > 1 {
+            let patterns: Vec<String> = closest
+                .iter()
+                .map(|i| format!("{:?}", self.branches[*i].0))
+                .collect();
+            bail!(
+                "{branch} matches more than one [branches] pattern equally closely: {}",
+                patterns.join(", ")
+            );
         }
-        let mut best: Option<(usize, usize)> = None;
-        let mut tied = false;
-        for (i, (p, _)) in self.branches.iter().enumerate() {
-            if !p.contains('*') || !glob(p, branch) {
-                continue;
+        Ok(closest.first().copied())
+    }
+
+    /// The tables whose patterns match `branch` most closely: none, the one
+    /// that gives it its gate, or more than one where they tie.
+    pub(crate) fn tables_for(&self, branch: &str) -> Vec<usize> {
+        if let Some(i) = self.branches.iter().position(|(p, _)| p == branch) {
+            return vec![i];
+        }
+        self.closest((0..self.branches.len()).filter(|i| {
+            let p = &self.branches[*i].0;
+            p.contains('*') && glob(p, branch)
+        }))
+    }
+
+    /// Of `matching`, the tables whose patterns match one branch, those with
+    /// the most literal characters: one, or more than one where they tie.
+    fn closest(&self, matching: impl Iterator<Item = usize>) -> Vec<usize> {
+        let mut best: Vec<usize> = Vec::new();
+        let mut most = 0;
+        for i in matching {
+            let weight = self.branches[i].0.chars().filter(|c| *c != '*').count();
+            if best.is_empty() || weight > most {
+                best = vec![i];
+                most = weight;
+            } else if weight == most {
+                best.push(i);
             }
-            let weight = p.chars().filter(|c| *c != '*').count();
-            match best {
-                Some((w, _)) if w > weight => {}
-                Some((w, _)) if w == weight => tied = true,
-                _ => {
-                    best = Some((weight, i));
-                    tied = false;
+        }
+        best
+    }
+
+    /// A shortest branch for each `[branches]` table that gives one its
+    /// gate, and each two patterns that tie as the closest of some branch,
+    /// with a shortest such branch: what [`Policy::table_for`] answers over
+    /// every branch there could be, found by one walk of every pattern at
+    /// once. A policy whose patterns take more than [`WALK_STATES`] states to
+    /// compare is refused, so none can hang a host.
+    pub fn governed(&self) -> Result<Governed> {
+        let walk = Walk::of(self.branches.iter().map(|(p, _)| p.as_str()));
+        let mut found = Governed::default();
+        // Each state reached, with the one it was reached from and by which
+        // character. The walk is breadth first, so the first name that
+        // reaches a state is a shortest one.
+        let mut names: Vec<(usize, char)> = vec![(0, '/')];
+        let mut seen: BTreeSet<(Vec<u64>, bool)> = BTreeSet::new();
+        // No branch starts or ends with a `/`, or holds two in a row.
+        let start = (walk.start(), true);
+        seen.insert(start.clone());
+        let mut queue = std::collections::VecDeque::from([(0, start)]);
+        while let Some((at, (places, after_slash))) = queue.pop_front() {
+            if !after_slash {
+                let matching = walk.matching(&places);
+                let exact = matching
+                    .iter()
+                    .copied()
+                    .find(|i| !self.branches[*i].0.contains('*'));
+                let closest = match exact {
+                    Some(i) => vec![i],
+                    None => self.closest(matching.into_iter()),
+                };
+                let name = || {
+                    let mut name = Vec::new();
+                    let mut n = at;
+                    while n != 0 {
+                        name.push(names[n].1);
+                        n = names[n].0;
+                    }
+                    name.iter().rev().collect::<String>()
+                };
+                if let [i] = closest[..] {
+                    if !found.tables.contains_key(&i) {
+                        found.tables.insert(i, name());
+                    }
+                }
+                for (n, a) in closest.iter().enumerate() {
+                    for b in &closest[n + 1..] {
+                        if !found.ties.contains_key(&(*a, *b)) {
+                            found.ties.insert((*a, *b), name());
+                        }
+                    }
                 }
             }
+            for c in walk.letters.iter().copied() {
+                if c == '/' && after_slash {
+                    continue;
+                }
+                let next = walk.step(&places, c);
+                // No pattern matches a name that begins so.
+                if next.iter().all(|w| *w == 0) {
+                    continue;
+                }
+                let next = (next, c == '/');
+                if !seen.insert(next.clone()) {
+                    continue;
+                }
+                if seen.len() > WALK_STATES {
+                    bail!(
+                        "its {} [branches] patterns are too many to compare: whether two of \
+                         them match one branch as closely could not be read",
+                        self.branches.len()
+                    );
+                }
+                names.push((at, c));
+                queue.push_back((names.len() - 1, next));
+            }
         }
-        if tied {
-            let (_, i) = best.expect("a tie has a best");
-            let p = &self.branches[i].0;
-            bail!("{branch} matches more than one [branches] pattern as closely as {p:?}");
-        }
-        Ok(best.map(|(_, i)| i))
+        Ok(found)
     }
+}
+
+/// How many states [`Policy::governed`] walks before it refuses the policy.
+const WALK_STATES: usize = 100_000;
+
+/// What [`Policy::governed`] found, each table by its place in
+/// [`Policy::branches`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Governed {
+    /// Each table that gives some branch its gate, with a shortest such
+    /// branch.
+    pub tables: BTreeMap<usize, String>,
+    /// Each two tables whose patterns match some branch equally closely, and
+    /// none more closely, with a shortest such branch.
+    pub ties: BTreeMap<(usize, usize), String>,
+}
+
+/// Every pattern walked at once, one character of a name at a time: each
+/// place of each pattern is a bit, the places of the patterns one after
+/// another, the last of each the pattern matched whole.
+struct Walk {
+    /// The characters a name is walked by: one that no pattern writes,
+    /// standing for every such character, `/`, and each a pattern writes.
+    letters: Vec<char>,
+    /// For each literal character, the places it is written at.
+    literals: BTreeMap<char, Vec<u64>>,
+    /// The places of each `*`.
+    stars: Vec<u64>,
+    /// Each pattern's first and last place.
+    ends: Vec<(usize, usize)>,
+}
+
+impl Walk {
+    fn of<'p>(patterns: impl Iterator<Item = &'p str>) -> Walk {
+        let patterns: Vec<Vec<char>> = patterns.map(|p| p.chars().collect()).collect();
+        let places: usize = patterns.iter().map(|p| p.len() + 1).sum();
+        let none = vec![0u64; places.div_ceil(64)];
+        let mut walk = Walk {
+            letters: Vec::new(),
+            literals: BTreeMap::new(),
+            stars: none.clone(),
+            ends: Vec::new(),
+        };
+        let mut at = 0;
+        for p in &patterns {
+            for (n, c) in p.iter().enumerate() {
+                let on = match c {
+                    '*' => &mut walk.stars,
+                    c => walk.literals.entry(*c).or_insert_with(|| none.clone()),
+                };
+                on[(at + n) / 64] |= 1 << ((at + n) % 64);
+            }
+            walk.ends.push((at, at + p.len()));
+            at += p.len() + 1;
+        }
+        let other = ('a'..='z')
+            .rev()
+            .chain('0'..='9')
+            .chain('\u{e000}'..)
+            .find(|c| !walk.literals.contains_key(c))
+            .expect("a character no pattern writes");
+        walk.letters = [other, '/']
+            .into_iter()
+            .chain(walk.literals.keys().copied().filter(|c| *c != '/'))
+            .collect();
+        walk
+    }
+
+    /// Where every pattern stands before a name's first character.
+    fn start(&self) -> Vec<u64> {
+        let mut places = vec![0; self.stars.len()];
+        for (first, _) in &self.ends {
+            places[first / 64] |= 1 << (first % 64);
+        }
+        self.past_stars(places)
+    }
+
+    /// Where the patterns stand after `c`, from `places`: past each literal
+    /// `c`, and still at each `*`, which never takes a `/`.
+    fn step(&self, places: &[u64], c: char) -> Vec<u64> {
+        let mut next = match self.literals.get(&c) {
+            Some(on) => up(places, on),
+            None => vec![0; places.len()],
+        };
+        if c != '/' {
+            for (n, w) in next.iter_mut().enumerate() {
+                *w |= places[n] & self.stars[n];
+            }
+        }
+        self.past_stars(next)
+    }
+
+    /// `places`, with those past each `*` they stand at, which may take
+    /// nothing.
+    fn past_stars(&self, mut places: Vec<u64>) -> Vec<u64> {
+        loop {
+            let past = up(&places, &self.stars);
+            let mut more = false;
+            for (w, p) in places.iter_mut().zip(past) {
+                more |= p & !*w != 0;
+                *w |= p;
+            }
+            if !more {
+                return places;
+            }
+        }
+    }
+
+    /// The patterns that `places` matches whole.
+    fn matching(&self, places: &[u64]) -> Vec<usize> {
+        (0..self.ends.len())
+            .filter(|i| {
+                let last = self.ends[*i].1;
+                places[last / 64] & (1 << (last % 64)) != 0
+            })
+            .collect()
+    }
+}
+
+/// The places after each of `places` that is `on`.
+fn up(places: &[u64], on: &[u64]) -> Vec<u64> {
+    let mut carry = 0;
+    places
+        .iter()
+        .zip(on)
+        .map(|(p, o)| {
+            let at = p & o;
+            let next = at << 1 | carry;
+            carry = at >> 63;
+            next
+        })
+        .collect()
 }
 
 /// `[preview]`, its command and the shape of its addresses checked.
@@ -1523,7 +1764,7 @@ fn listed<'a>(names: impl Iterator<Item = &'a String>) -> String {
 }
 
 /// The line, counted from one, that byte `at` of `text` is on.
-fn line_at(text: &str, at: usize) -> usize {
+pub(crate) fn line_at(text: &str, at: usize) -> usize {
     text[..at.min(text.len())].matches('\n').count() + 1
 }
 
@@ -1758,8 +1999,59 @@ pub fn parse_duration(text: &str) -> Result<Duration> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    thread_local! {
+        /// Each policy a test on this thread parsed and was refused.
+        pub(super) static REFUSED: std::cell::RefCell<Vec<String>> =
+            const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    /// Every policy text a test below refuses, taken as the tests run.
+    pub(crate) fn refused_texts() -> Vec<String> {
+        let refusing: &[fn()] = &[
+            no_policy_key_chooses_how_a_queue_runs,
+            reads_and_refuses_the_costs_table,
+            reads_and_refuses_the_place_table,
+            a_branchs_gate_reads_its_policy_and_approvers,
+            a_quarantine_table_refuses_require,
+            a_quarantine_table_refuses_a_policy_it_does_not_take,
+            a_quarantine_table_refuses_no_passes_to_release,
+            a_branchs_gate_reads_its_number_of_approvals,
+            the_old_word_required_reads_as_require_with_a_warning,
+            a_pull_request_table_naming_sluices_own_check_is_refused,
+            a_pull_request_table_on_records_each_host_keeps_refuses_its_branch_alone,
+            reads_the_landing_subject,
+            reads_what_a_gate_trusts,
+            reads_an_array_of_tables_for_a_profile,
+            reads_a_branchs_remote,
+            reads_a_branchs_pull_requests,
+            refuses_what_it_does_not_know,
+            reads_and_refuses_release_retries,
+            reads_the_executor_and_the_shell,
+            refuses_a_checkout_cache,
+            reads_the_preview_table,
+            sizes,
+            durations,
+            a_signer_has_exactly_one_identity,
+            an_unknown_system_is_refused_by_name,
+            a_pool_runner_its_signer_may_not_claim_is_refused,
+            a_kms_signer_needs_a_key_arn_and_a_p256_public_half,
+            a_codebuild_pool_names_its_region_sign_project_and_runners,
+            a_pool_signs_as_its_kinds_signer,
+            a_setup_sluice_does_not_know_is_refused,
+            a_remote_branch_with_signers_trusts_signers_by_name,
+            without_signers_a_remote_branch_keeps_its_kinds,
+            the_lease_is_never_a_branchs,
+            guarding_passes_over_what_it_does_not_need,
+            guarding_refuses_what_it_needs_of_the_wrong_kind,
+        ];
+        for test in refusing {
+            test();
+        }
+        REFUSED.with(|r| r.take())
+    }
 
     const POLICY: &str = r##"
 [tests]
@@ -3566,5 +3858,65 @@ checks = ["codeql"]
                 full.signers.keys()
             );
         }
+    }
+
+    /// One walk of every pattern gives each table a branch it governs and
+    /// each tie a branch, both shortest, as `rules_for` reads them.
+    #[test]
+    fn governed_names_a_branch_for_each_table_and_each_tie() {
+        let of = |patterns: &[&str]| {
+            let text: String = patterns
+                .iter()
+                .map(|p| format!("[branches.\"{p}\"]\n"))
+                .collect();
+            let p = Policy::parse(&text).unwrap();
+            let found = p.governed().unwrap();
+            // Each branch is governed, or tied, as `table_for` reads it.
+            for (i, branch) in &found.tables {
+                assert_eq!(p.table_for(branch).unwrap(), Some(*i), "{branch}");
+            }
+            for branch in found.ties.values() {
+                assert!(p.table_for(branch).is_err(), "{branch}");
+            }
+            found
+        };
+        let tie = |a, b, branch: &str| BTreeMap::from([((a, b), branch.to_string())]);
+
+        let two = of(&["release/a*", "release/*b"]);
+        assert_eq!(two.ties, tie(0, 1, "release/ab"));
+        assert_eq!(two.tables.len(), 2);
+        assert_eq!(two.tables[&0], "release/a");
+
+        let settled = of(&["release/a*", "release/*b", "release/a*b"]);
+        assert_eq!(settled.ties, BTreeMap::new());
+        assert_eq!(settled.tables[&2], "release/ab");
+
+        let apart = of(&["bolt/*", "fix/*"]);
+        assert_eq!(apart.ties, BTreeMap::new());
+        // A `*` may take nothing, but no branch ends with a `/`.
+        assert_eq!(apart.tables[&0].len(), "bolt/x".len());
+        assert!(apart.tables[&0].starts_with("bolt/"));
+
+        // An exact name wins over the patterns that tie at it.
+        let exact = of(&["a*", "*b", "ab"]);
+        assert_eq!(exact.tables[&2], "ab");
+        assert_eq!(exact.ties[&(0, 1)].len(), 3);
+
+        // `*` never crosses `/`, so these share no branch.
+        let slash = of(&["*", "*/*"]);
+        assert_eq!(slash.ties, BTreeMap::new());
+        assert_eq!(slash.tables[&0].len(), 1);
+        assert_eq!(slash.tables[&1].len(), 3);
+        assert_eq!(of(&["a*c", "a/c"]).tables[&1], "a/c");
+
+        // A table whose every branch another names more closely has none.
+        let hidden = of(&["a/*", "a//b"]);
+        assert_eq!(hidden.tables.keys().collect::<Vec<_>>(), [&0]);
+
+        let many: String = ('a'..='z')
+            .map(|c| format!("[branches.\"*{c}*\"]\n"))
+            .collect();
+        let e = Policy::parse(&many).unwrap().governed().unwrap_err();
+        assert!(e.to_string().contains("too many to compare"), "{e}");
     }
 }

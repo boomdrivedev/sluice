@@ -135,6 +135,7 @@ mod moon {
                         (Rev::new(linked), Rev::new(input.clone())),
                         (Rev::new(input), Rev::new(project)),
                     ],
+                    listing: None,
                 })
                 .unwrap();
             assert_eq!(
