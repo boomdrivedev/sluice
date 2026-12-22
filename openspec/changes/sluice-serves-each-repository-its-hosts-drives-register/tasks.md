@@ -7,8 +7,8 @@ runs the gate once every task is done.
 
 ## 1. What the drives register
 
-- [ ] 1.1 `Accounts::registrations()` in `crates/sluice-store/src/drive.rs` gives each repository that a `host.toml` registers to a drive its `drives` names, with that file's path, its name and its earlier names, from both forms of `registered_repositories`, beside the refusals of each file that does not read; a drive whose repositories the cloud has not sent, or that `drives` does not name, registers none; `registered`, which `holding` uses, reads through the same code (design 3); verify with `cargo test -p sluice-store --lib drive::tests::each_registration_of_the_hosts_drives_is_given`, a new test of both forms, an unnamed drive, an unsent drive and a file that does not read
-- [ ] 1.2 `Accounts::holding` answers as it did over the shared reading; verify with `cargo test -p sluice --lib profiles::github::cloud::tests`, unchanged
+- [x] 1.1 `Accounts::registrations()` in `crates/sluice-store/src/drive.rs` gives each repository that a `host.toml` registers to a drive its `drives` names, with that file's path, its name and its earlier names, from both forms of `registered_repositories`, beside the refusals of each file that does not read; a drive whose repositories the cloud has not sent, or that `drives` does not name, registers none; `registered`, which `holding` uses, reads through the same code (design 3); verify with `cargo test -p sluice-store --lib drive::tests::each_registration_of_the_hosts_drives_is_given`, a new test of both forms, an unnamed drive, an unsent drive and a file that does not read
+- [x] 1.2 `Accounts::holding` answers as it did over the shared reading; verify with `cargo test -p sluice --lib profiles::github::cloud::tests`, unchanged
 
 ## 2. The clone of each
 
