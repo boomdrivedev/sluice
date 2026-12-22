@@ -169,6 +169,18 @@ log, and counts toward the runs in a row (88, 77, 115; run-life).
   `a_pools_runs_that_could_not_start_count_toward_nothing` in
   `crates/sluice/tests/cli.rs`)
 
+#### Scenario: A job that signed nothing where the gate names no check
+
+- **WHEN** the gate requires no check by name, and the sign job of
+  `main + #1`'s run signs nothing, the run job having kept no report,
+  handed over one that names a task, or, for a suite of one command, one
+  that names none, three times in a row
+- **THEN** each run ends with no outcome for every check of it and counts
+  toward the runs in a row; at the third the combination reads failed,
+  and no job of it is dispatched again
+  (`a_pools_job_that_signed_nothing_for_an_empty_gate_is_sent_again_up_to_the_bound`
+  in `crates/sluice/tests/cli.rs`)
+
 #### Scenario: A cancelled workflow run
 
 - **WHEN** someone cancels the workflow run while its run job runs, the

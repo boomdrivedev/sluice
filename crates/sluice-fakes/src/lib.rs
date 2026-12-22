@@ -277,6 +277,9 @@ struct Inner {
     /// The runner reads every check as affected, as the command
     /// runner does.
     reads_every: bool,
+    /// The suite's one command, as the command runner's: every run is of
+    /// this task alone, whatever checks it was given.
+    one_command: Option<String>,
     /// Asking the runner's affected reading fails, with why.
     reads_fail: Option<String>,
     /// Every change the runner's affected reading was asked of.
@@ -1261,6 +1264,16 @@ impl World {
         self.0.locked().reads_every = every;
     }
 
+    /// The suite is one command from now, as `[tests] runner = "command"`
+    /// has it: each run, whatever checks it was given, runs the one check
+    /// `command` names and reports it, narrowed by nothing.
+    pub fn runs_one_command(&self, command: &str) {
+        self.untagged_task(command, "");
+        let mut inner = self.0.locked();
+        inner.reads_every = true;
+        inner.one_command = Some(command.into());
+    }
+
     /// Asking the runner's affected reading fails from now, for
     /// `why`; `None` lets it answer again.
     pub fn reads_fail(&self, why: Option<&str>) {
@@ -2086,19 +2099,24 @@ impl World {
                 refused: None,
             };
         }
+        let one_command = inner.one_command.clone();
         let since = request
             .since
             .as_ref()
+            .filter(|_| one_command.is_none())
             .map(|r| inner.commits[r].tree.clone());
         let wanted: Vec<TaskDef> = inner
             .tasks
             .iter()
-            .filter(|t| {
-                inner.reported_too.contains(&t.name)
-                    || request.required.iter().any(|q| match q.strip_prefix('#') {
-                        Some(tag) => t.tags.contains(tag),
-                        None => *q == t.name,
-                    })
+            .filter(|t| match &one_command {
+                Some(command) => t.name == *command,
+                None => {
+                    inner.reported_too.contains(&t.name)
+                        || request.required.iter().any(|q| match q.strip_prefix('#') {
+                            Some(tag) => t.tags.contains(tag),
+                            None => *q == t.name,
+                        })
+                }
             })
             .cloned()
             .collect();
@@ -4393,6 +4411,10 @@ impl Tests for FakeTests {
         Ok(Equipped {
             steps: inner.equip_steps.clone(),
         })
+    }
+
+    fn one_command(&self, _tests: &Settings) -> Result<bool> {
+        Ok(self.0 .0.locked().one_command.is_some())
     }
 
     /// Each pair's required checks whose prefix holds a path the

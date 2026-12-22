@@ -1424,6 +1424,13 @@ pub trait Tests {
         Ok(vec![Reads::Every; reading.pairs.len()])
     }
 
+    /// Whether the suite `tests`, the policy's `[tests]` table, names is one
+    /// command, its one check whatever a gate requires, so a run of it that
+    /// passed names that check. A runner with tasks answers `false`: a run
+    /// of it may plan none. Read from the table alone, asking nothing of a
+    /// tree or the host.
+    fn one_command(&self, tests: &Settings) -> Result<bool>;
+
     /// The tasks each of `of.required` holds at `of.at`, by the runner's
     /// names, asked outside any run: a task is its own one task, and a tag
     /// holds each task the runner tags with it. A query, as

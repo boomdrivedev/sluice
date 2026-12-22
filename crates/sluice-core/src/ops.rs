@@ -2781,6 +2781,9 @@ mod tests {
             unreachable!("a submit runs nothing")
         }
 
+        fn one_command(&self, _: &sluice_seams::Settings) -> Result<bool> {
+            unimplemented!()
+        }
         fn session_runs(&self) -> Result<Vec<HostRun>> {
             unreachable!("a submit runs nothing")
         }

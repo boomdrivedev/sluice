@@ -13056,6 +13056,109 @@ fn a_pools_runs_that_could_not_start_count_toward_nothing() {
     });
 }
 
+/// [`POOLED`] requiring no check by name, its runs the pool's alone.
+fn pooled_requiring_none() -> String {
+    let policy = POOLED
+        .replace("require = [\"#gate\"]\n", "")
+        .replace("ed25519 AAAA\"\n", "ed25519 AAAA\"\nsystems = []\n");
+    assert!(!policy.contains("#gate") && policy.contains("systems = []"));
+    policy
+}
+
+/// What a pool's run job hands over to a sign job that signs nothing.
+#[derive(Clone, Copy, Debug)]
+enum HandedOver {
+    Nothing,
+    /// The report of its run.
+    Report,
+    /// A report that passed and names no task, whatever its run did.
+    NoTask,
+}
+
+/// The newest pool's job of `main` run and recorded, handing over `what`
+/// with nothing signed, in the folder `name`; and the lead's round after.
+fn records_signing_nothing(f: &Fakes, kit: &weir_resident::kit::Kit, name: &str, what: HandedOver) {
+    let claim = f.world.launches().last().expect("dispatched").claim.clone();
+    let out = support::folder(kit, name);
+    if !matches!(what, HandedOver::Nothing) {
+        let report = job_run(f, &claim, out.as_path()).join("report.json");
+        if matches!(what, HandedOver::NoTask) {
+            let mut ran: sluice_seams::RunReport =
+                serde_json::from_slice(&std::fs::read(&report).unwrap()).unwrap();
+            ran.tasks.clear();
+            std::fs::write(&report, serde_json::to_vec(&ran).unwrap()).unwrap();
+        }
+    }
+    let from = out.as_path().to_str().unwrap();
+    let args = [
+        "job", "record", "--claim", &claim, "--branch", "main", "--from", from,
+    ];
+    let (code, said) = sluice(f, &args);
+    assert_eq!(code, 0, "{said}");
+    f.world.be_host("a");
+    pool_lead(f).step("main").unwrap();
+    f.world.be_host("runner");
+}
+
+/// Where `main`'s one submission stands, landed or live.
+fn first_state(f: &Fakes) -> sluice_core::records::State {
+    pool_lead(f).state(1).unwrap().expect("submitted").state
+}
+
+/// satisfies: `a-run-whose-executor-stopped-has-no-outcome@3f5937285e61`,
+/// `a-candidate-with-no-outcome-in-runs-in-a-row-reads-not-passed@639a26718cf8`:
+/// on a gate that requires no check by name, a pool's job that signed
+/// nothing is no pass where it kept no report, where nothing of its report
+/// is signed, or where a command suite's report names no command: it is
+/// sent again up to the bound, and then the combination reads failed.
+#[test]
+fn a_pools_job_that_signed_nothing_for_an_empty_gate_is_sent_again_up_to_the_bound() {
+    support::in_kit(|kit| {
+        use sluice_core::records::State;
+        for (n, (command, what)) in [
+            (true, HandedOver::Nothing),
+            (true, HandedOver::Report),
+            (true, HandedOver::NoTask),
+            (false, HandedOver::Nothing),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let f = Fakes::new();
+            if command {
+                f.world.runs_one_command("true");
+            }
+            pooled_as(&f, &pooled_requiring_none(), &["a"]);
+            for round in 0..3 {
+                let sent = f.world.launches().len();
+                assert_eq!(sent, round + 1, "{command} {what:?}: one job a run");
+                records_signing_nothing(&f, &kit, &format!("signed-nothing-{n}-{round}"), what);
+                assert_ne!(first_state(&f), State::Landed, "{command} {what:?}");
+            }
+            f.world.be_host("a");
+            pool_lead(&f).step("main").unwrap();
+            assert_eq!(f.world.launches().len(), 3, "{command} {what:?}: no more");
+            assert_eq!(first_state(&f), State::Failed, "{command} {what:?}");
+        }
+    });
+}
+
+/// satisfies: `a-verdict-is-the-gate-read-over-the-checks-the-candidate-affects@aff5c2b77526`:
+/// on a gate that requires nothing, a pool's run whose runner planned no
+/// task has nothing to sign, and its work lands after that one run.
+#[test]
+fn a_pools_run_that_plans_no_task_lands_after_one_run() {
+    support::in_kit(|kit| {
+        let f = Fakes::new();
+        pooled_as(&f, &pooled_requiring_none(), &["a"]);
+        records_signing_nothing(&f, &kit, "planned-none", HandedOver::Report);
+        f.world.be_host("a");
+        pool_lead(&f).step("main").unwrap();
+        assert_eq!(first_state(&f), sluice_core::records::State::Landed);
+        assert_eq!(f.world.launches().len(), 1, "one job");
+    });
+}
+
 /// satisfies: `a-pools-job-start-is-its-claim-and-a-lost-job-lapses`,
 /// `a-launched-run-runs-in-one-job-and-is-signed-in-another`,
 /// `a-head-and-a-candidate-are-fetchable-by-every-host-that-can-act-on-them`:

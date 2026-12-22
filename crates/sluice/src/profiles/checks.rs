@@ -3179,6 +3179,10 @@ impl Tests for Checks {
         Moon.reads(&equipping.context(), &reading.pairs)
     }
 
+    fn one_command(&self, tests: &Settings) -> Result<bool> {
+        Ok(text(tests, "runner")? == Some("command"))
+    }
+
     /// moon's tasks of each required check, read in a tree of `of.at`
     /// equipped through `Reading`, as the affected reading reads them; each
     /// check its own one task under another runner.
