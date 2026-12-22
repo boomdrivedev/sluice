@@ -2,182 +2,210 @@
 
 ## Context
 
-See proposal.md for why, and `specs/version-checks` for what. What shapes the
-approach, read on 2026-12-22:
+See proposal.md for why and for the `--json` form, and `specs/asked-checks` for
+what. What shapes the approach:
 
-- **timber already names the checks.** `[channels.stable] require` in
-  `.config/timber.toml` lists claims, a verdict naming its `check`. `timber
-  policy --json` answers it at
-  `value.channels.value.in_force[]`: `channel` (`component`, `name`),
-  `bound_to`, and `required.value.claims[]` (`kind`, `check`), as timber main
-  07e8f5594 has it in `crates/timber-core/src/in_force.rs` and
-  `crates/timber-seams/src/policy.rs`.
-- **timber already knows the versions.** `timber status --json` answers each
-  channel's head at `value.channels.value.channels[].at.value.head.to`
-  (`version`, `index`) and each publish at
-  `value.published.value.components[].versions[]` (`version`, `tag`,
-  `revision`, `index`). Its fixtures are under `plugins/herdr/tests/docs`.
-- Both are answers in timber's one form: `answer` is `ok`, `absent`,
-  `refused` or `unreadable`, with the words in `said`, at every level.
 - **A run belongs to a combination today.** Claims, polling, dispatch, release
   and `sluice job` all walk `BranchDoc.candidates[].runs`. A combination holds
-  submissions and lands; a version does neither.
+  submissions and lands. An asked check does neither.
+- **A change holds its repository's passes.** `host_process/changes.rs` makes a
+  change under the repository's lock, so no round runs while one is made.
+- **A fetch brings no tags.** `sluice host` fetches the branches and sluice's
+  own refs with `--no-tags`, so a host can lack a tag that the remote holds.
+- **`tasks_of` answers a name that no task has as its own one task**, and lists
+  under a tag the tasks that moon keeps out of its CI mode, which no run runs.
 - Commands start no tool and fetch nothing
-  (`clients-never-fetch-or-start-a-tool@8aa9c57f19b2`), so `sluice host` asks
-  timber.
+  (`clients-never-fetch-or-start-a-tool@8aa9c57f19b2`), so `sluice host` does
+  both.
 
 ## Goals / Non-Goals
 
-**Goals:** one reading of stable's gate, timber's; the run machinery reused
-whole; the merge path unchanged where no version is under test.
+**Goals:** the run machinery reused whole; the merge path unchanged where no
+check is asked for; one answer form for people's tools.
 
-**Non-Goals:** other channels than `stable`; checks that need a running
-installation, which are timber's `test` claims; choosing the night's hour in a
-setting; a delivery to an agent's inbox.
+**Non-Goals:** a clock, a list of revisions to test, or any reading of another
+tool; a delivery to an agent's inbox; stopping a run to make room for a merge.
 
 ## Decisions
 
-**1. One new seam, `Versions`, with one real profile, `timber`.** It answers
-two questions of a branch: the gate of each component's `stable` (the checks,
-and the channel it is bound to), and the versions (each component's published
-versions with revision and index, and each channel's head). The profile runs
-`timber policy --json --branch <branch>` and `timber status --json --branch
-<branch>` through the host's child call, in the repository's folder, with
-`TIMBER_DRIVE` in their environment naming the drive that registers the
-repository, else `local`, as the quarantine's events choose theirs. The
-variable is used and not `--drive`, which an older `timber policy` refuses. It starts nothing where the branch's
-revision has no `.config/timber.toml`. The core names no outside tool.
-
-A version is matched to its revision by its component and its index, never by
-parsing a tag, since each component sets its own prefix.
-
-*Not taken:* reading `.config/timber.toml` in sluice. timber lays its givens
-beneath that file, so sluice would read the gate differently from the move.
-*Not taken:* a list of the checks in `.config/sluice.toml`. The same gate would
-be written twice, and the two would drift.
-
-This departs from words of two claims that bind timber:
-`timber-reads-sluice-and-moon-and-neither-knows-timber@2fee66bb54b3` and point
-4 of `timber-carries-sluices-signed-results-into-its-store@cd5f2140e0a6`,
-"sluice knows nothing of timber". What they protect stands: sluice publishes
-nothing, has no hook after a landing, writes nothing of timber's, and timber
-works with no sluice. But one profile of sluice now reads two of timber's
-answers, because stable's gate is timber's and the checks are sluice's to run.
-Task 6.1 proposes new versions of both that say so.
-
-**2. A version's test is a record of its own in the branch's records.**
-`BranchDoc` gains `versions: Vec<VersionTest>`, absent where empty:
+**1. An ask is a record of its own in the branch's records.** `BranchDoc` gains
+`asked: Vec<AskedChecks>`, one entry for each revision, absent where empty:
 
 ```rust
-pub struct VersionTest {
-    pub id: String,            // "v<n>", from the branch's place counter
-    pub component: String,
-    pub version: String,
+pub struct AskedChecks {
+    pub id: String,             // "a<n>", from the branch's place counter
     pub revision: Rev,
-    pub by: AskedBy,           // Person | Night
+    pub checks: Vec<AskedCheck>,
+    pub runs: Vec<SystemRun>,
+    pub failed: Vec<FailedTask>,
+    pub run_logs: Vec<RunLog>,
+    pub not_run_runs: u32,      // runs in a row with no result
+}
+pub struct AskedCheck {
+    pub check: String,          // the name or tag, as asked
+    pub tasks: Vec<String>,     // what it has at the revision
     pub at: String,
-    pub checks: Vec<String>,   // every check stable's gate named
-    pub runs: Vec<SystemRun>,  // the ones not passed yet
-    pub logs: Vec<RunLog>,
-    pub no_outcome: u32,       // runs in a row with no result
+    pub by: String,             // the host that asked
 }
 ```
 
-`BranchDoc.night` holds the last night's time and timber's words where it could
-not answer. The runs are `SystemRun`s, so their states, claims, follow-ups and
-ends are the ones `run-life` and `run-claims` state. The record names its
-revision as a combination does, so a signed record's form does not change.
+The runs are `SystemRun`s, so their states, claims, follow-ups and ends are
+those of `run-life` and `run-claims`. The record names its revision as a
+combination does, so a signed record's form does not change. An ask at a
+revision that has an entry adds to it. An entry whose every run closed is ended;
+the last 20 ended ones are kept, for a wait that reads its end and for the logs
+they name. The passes need no entry: they stay in the signed records.
+
+The branch's log gains no new kind of line, which an older sluice could not
+read. The runs log the lines any run does, under the revision.
 
 *Not taken:* a `Candidate` with no submissions. `newest()`, blame, the chain,
 landing, `parallel` and the overview each assume at least one, and each would
 need a guard that a later change could forget.
 
-**3. Whoever looks for a run finds a version's too.** `Line` gains one way to
+**2. Whoever looks for a run finds an asked one too.** `Line` gains one way to
 walk every run with its owner (the id, the revision, the runs) and one to reach
 a run by owner id and index. The walks that are about runs and not about the
-queue move to it: a claim's holder in `job.rs`, `perform_dispatches`,
-`execute`, `perform_starts`, `release_round`, `untried`, `left_in_play`,
-`left_places`, `waits_on`, and the places profile's reading of which checkouts
-are claimed. Missing `left_places` would release a version's checkout under its
-run, so a test holds each one. Forming, blaming, judging and landing keep
-walking `candidates`.
+queue move to it: a claim's holder in `job.rs`, `start_claimed`, `end_claimed`,
+`perform_dispatches`, `execute`, `perform_starts`, `release_round`, `untried`,
+`left_in_play`, `left_places`, `waits_on`, `has_work`, `in_play`, `keep_lead`,
+`note_declined`, and the fetch of the revisions a host lacks in `decide` and
+`execute`. Two show what a miss costs: without `left_places` a checkout is
+released under its run, and without `keep_lead` another host takes the branch
+during a long asked run. So each walk has a test of its own. Forming, blaming,
+judging and landing keep walking `candidates`.
 
-**4. The version step comes last in a round, and its failure is its own.**
-After the queue's decide and perform, the lead's round reads the ended runs of
-`versions`, opens what is missing, and claims or dispatches. It also runs on a
-round the queue ends early (a branch held, a landing the forge refused, an
-approval not readable). Its error is logged and kept with the test, never
-returned. It takes room only after the queue has taken its own, by the same
-`hold`, and does not read `window`.
+A queue that changes its home takes `asked` with it, runs and claims as they
+stand. The move waits for no asked run, since nothing is formed while a move is
+written, and a merge would wait too. A run with no claim to carry, one of a
+branch kept in the host's own files, ends with no result, is opened again in the
+new home and counts toward nothing.
 
-A version's run on a host does occupy that host while it runs, as a session's
-does. Keeping heavy checks on a pool is what `[place]` is for.
+**3. The ask is made in two parts.** First, outside the repository's lock,
+`sluice host` asks the branch's remote, reads the revision, and asks the runner
+which tasks each name has there. That can take a runner minutes on a cold
+checkout, and a round must not wait for it. Then, as a change, it writes the
+entry. The write is what `sluice submit` makes: the lead's round finds it, on
+this host or another.
 
-**5. Which checks to run.** At an ask, the core takes stable's checks less those
-with a counted pass at the revision. A pass is read from the branch's log: each
-run of a version that ends logs `version_checked` with the component, version,
-revision, check, outcome, system and signer, written only from results that
-count. The log outlives the record, so `versions` needs to keep only live tests
-and each component's last ended one. For a tag, the outcome is the tag's as a
-combination's run reads it, except that a tag no task carries is no result:
-nothing was tested, and stable must not move on it.
+**4. The revision.** A tag is asked of the branch's remote by its own ref, since
+the copy may lack it or hold an old one; a branch kept in the host's own files
+reads the host's tags. Anything else is read as a commit, whole or shortened to
+what is unique. A branch's name is refused, since it names another commit
+tomorrow. The commit must be one the branch's revision contains, by the seam's
+`contains`; a refusal names the branches of the policy that do hold it.
+`--branch` names the branch, and left out it is the repository's
+default branch. A version made on a bolt needs it named.
 
-**6. Waiting is a state, not an end.** `poll` ends a combination's run that no
-machine may take at the branch's time limit. A version's stays `open` with
-`no_executor` set, and the reason is worked out when it is shown: the system
-and places, the pools with no runner or no trusted signer, the hosts that
-turned it down, or the `[place]` keys that leave none. A started run keeps the
-branch's `timeout`.
+**5. A name's tasks.** The ask of `tasks_of` says whether it wants only what a
+run runs: then a name that no task has, and one whose every task the runner
+keeps out of its CI mode, answer no tasks, and each is refused with its own
+words. `sluice costs` asks as it does today. A runner that cannot say which
+tasks it has, as the command runner, answers each name as its own one task, and
+nothing is refused there.
 
-**7. The night.** Due when the last 02:00 of the leading host's clock is later
-than `night.at`, on a branch whose revision has `.config/timber.toml` and that
-this host leads. A due night counts as work in play, so the host process's look
-at an idle repository, once a minute, becomes a pass. The worker asks timber
-off the round's lock, then a round writes `night` and the tests in one write, so
-a stop between the two asks again and never doubles a test. The night reads the
-host's copy. Opening a test is an act and asks the remote as a round that opens
-a run does; a night that opens none asks nothing. Where timber cannot answer,
-the words are kept and the next night asks again.
+**6. What an ask opens.** For each check, on each system the policy asks it on,
+in this order:
 
-A host that never kept a night (`night` absent) waits for its first 02:00, so
-turning this on does not start every tool's heavy tests at once.
+- a live run of the entry holds each of its tasks there: joined;
+- each of its tasks holds a trusted pass at the revision, on that system, that
+  is no worktree's: answered from the record;
+- otherwise a run is opened.
 
-The night leaves a failed check alone: the version has not changed, and the
-page of 2026-12-22 bounds the heavy tests to once a night at most. A fix lands
-as a new version, and a person can ask again.
+The passes are read from the results of the revision, by the reading a
+combination's verdict uses, so a replay counts through a trusted pass for its
+key, and no list of the ask's own is kept. A key with a pass and a fail there
+reads as `flaky` says. Where that is failed, it is answered from the record as
+failed and `flaky`: no further run can change it. Two names that share only
+some tasks can run those tasks twice; the two are two checks.
 
-**8. The command.** `sluice versions check` and `sluice versions` are requests
-to `sluice host`, as `sluice refresh` is. `--wait` follows the branch's records
-as `sluice wait` does, and starts no round of its own.
+The lead's round opens the runs, by the grouping by system and place that
+`open_runs` makes, over the asked checks. A follow-up run holds single tasks,
+and keeps the places, systems and cost of the name each was asked by, so a task
+under a tag kept to a pool never starts on a host.
 
-**9. What timber finds.** Under every signer's `refs/sluice/runs/<signer>`, the
-records at `<revision>/…`, the revision being the commit the version's tag
-names. It is not the combination that the landing commit's `Sluice-Tested`
-names, which is where timber's landing seam looks today: work landed beside it
-can make its files differ from the version's.
+**7. The step comes last in a round, and its failure is its own.** After the
+queue's decide and perform, the lead's round reads the ended runs of `asked`,
+opens what is missing, and claims or dispatches. It also runs on a round the
+queue ends early: a branch held, a landing the forge refused, approvals not
+readable. Another host's `execute` claims the queue's runs first, then asked
+ones. The step's error is logged and kept with the entry, never returned.
+
+An asked run is claimed only where the round left no combination's run waiting
+for room that this host may take. Its part of the host's room is of a new kind,
+`RunKind::Asked`: held where its cost fits what is left after what the reserve
+keeps and what each waiting combination and session is owed, of any repository.
+Refused, it is owed nothing. The share, which puts first the repository with the
+fewest runs, does not count it, so an asked run moves no other run of its
+repository back. It does not read `window`.
+
+A run that has started is not stopped for a merge, so on a host it occupies its
+cost until it ends, as a session's does. Keeping heavy checks on a pool is what
+`[place]` is for.
+
+**8. A run at a landed revision judges that revision alone.** It runs every
+check it holds, with no affected reading. Of what a combination's end does, an
+asked run's does these: it records and signs the results, keeps the output of a
+failure, and follows up a check with no result, within the same bound. It does
+not do these:
+
+- *hold the branch on a key that the tree does not bear out*, which would stop
+  merges: the check has no result, saying so;
+- *read or add to the list of quarantined tests*, which is a gate's: a fail is a
+  fail, so the answer agrees with the signed record that a reader finds;
+- *read `parallel`, blame, or count on a submission*.
+
+A failure's output is kept as a combination's is, by path on the host that read
+it, and beside it on the remote. A pool's job hands over none for a check that
+failed, so its entry keeps the address of the job, which the host that records
+it already reads.
+
+**9. Waiting is a state, not an end.** `poll` ends a combination's run that no
+machine may take at the branch's time limit. An asked one stays open with
+`no_executor` set. The reason is worked out when it is shown, the first that
+holds: no host leads the branch; the `[place]` keys leave no place; no machine
+may take it, naming the system and places, a pool with no runner or no trusted
+signer, and each host that turned it down; its pool has not started the job; or
+there is no room. A run is `running` only once it started. A started run keeps
+the branch's `timeout`. An entry whose every open run has no machine is not work
+in play: the look at an idle repository, once a minute, reads it.
+
+"No host leads the branch" is read from the records: no lead is written, or the
+lead has shown no sign of life for the lease by this host's own observation and
+this host may not take the branch.
+
+**10. The command.** `sluice check` is a change that `sluice host` makes, and
+starts a host where none answers, as `sluice submit` does. `--wait` then follows
+the entry by a read that asks for nothing, so a check that fails while it waits
+ends the wait and does not run again. The words of each change of state go to
+standard error; standard output holds the answer. `--timeout` without `--wait`
+is a usage error.
+
+The pages of `examples/` become the fixtures that the command's test compares
+its output with, so the form cannot move without them.
+
+**11. What a reader finds.** Under every signer's `refs/sluice/runs/<signer>`,
+the records at `<revision>/…`, the revision being the landed commit. It is not
+the combination that the landing commit's `Sluice-Tested` names: work landed
+beside it can make its files differ.
 
 ## Risks / Trade-offs
 
-- [timber counts no verdict signed after the publish] → proposal.md names the
-  timber change. No tool's stable gate names a heavy check before it lands, so
-  nothing is refused meanwhile, and nothing runs either.
+- [A failed check asked for again runs again, and a pass then makes it flaky]
+  → the rule's own words. The answer says `flaky`, so a caller that takes the
+  careful reading can.
 - [A pool runs the sluice its action installs, and one from before this change
-  finds no version's run under its claim] → the job fails naming the claim, and
-  the run ends with no result. A tool names its heavy checks only once its
-  action installs a sluice with this change.
-- [An older sluice that leads the branch drops `versions` when it writes] → the
-  test is asked for again; its results are in the log and the signed records.
-- [The installed timber is older than a policy file, as on this host on
-  2026-12-22] → its words are shown and nothing is read as passed.
-- [timber changes its JSON] → the profile's tests read documents copied from
-  timber, naming their commit, and an answer without the fields it needs is
-  unreadable, never empty.
-- [Two hosts change lead across time zones in one night] → at most one more
-  night's test, which opens nothing where the version was tested.
+  finds no asked run under its claim] → the job fails naming the claim, and the
+  run ends with no result, said with why. A tool places its heavy checks on a
+  pool only once its action installs a sluice with this change.
+- [An older sluice that leads the branch drops `asked` when it writes] → the
+  check is asked for again; its results are in the signed records.
+- [An ask that no machine will ever take stays] → it costs a look a minute,
+  bars nothing, and every ask of it says why it waits.
+- [Asked logs beside the logs of failed combinations] → each kind keeps its own
+  last 20, so asked checks put out no combination's log.
 
 ## Migration Plan
 
-Nothing changes in a repository until its stable gate names a check. The order
-for each tool: this change on the hosts and in the pool's action, timber's
-change, then the tool's own configuration chore. To go back, take the checks
-out of stable's gate; live tests then end as they are and no new one starts.
+Nothing changes in a repository until someone asks. To go back to an older
+sluice, let the asks under way end; their signed results stay readable.
