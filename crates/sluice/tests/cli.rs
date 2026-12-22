@@ -12698,6 +12698,155 @@ fn job_record(f: &Fakes, claim: &str, bundle: Option<&std::path::Path>) -> (i32,
     sluice(f, &args)
 }
 
+/// A pool on GitHub whose job left its run's report and its bundle in the
+/// folder given, as the host that leads the branch downloads them.
+struct LeftBy(std::path::PathBuf);
+
+impl sluice::profiles::checks::Launcher for LeftBy {
+    fn launch(&self, _: &sluice_seams::Launch) -> anyhow::Result<()> {
+        Ok(())
+    }
+
+    fn job(
+        &self,
+        _: &(String, sluice_seams::Setting),
+        _: &std::collections::BTreeMap<String, String>,
+        _: &str,
+        _: Option<&str>,
+    ) -> anyhow::Result<sluice_seams::Job> {
+        Ok(sluice_seams::Job::None)
+    }
+
+    fn wake(
+        &self,
+        _: &(String, sluice_seams::Setting),
+        _: &str,
+        _: Option<&str>,
+    ) -> anyhow::Result<()> {
+        Ok(())
+    }
+
+    fn handed(
+        &self,
+        _: &(String, sluice_seams::Setting),
+        _: &(String, sluice_seams::Setting),
+        _: &str,
+        _: Option<&str>,
+        _: &std::path::Path,
+    ) -> anyhow::Result<Option<sluice::profiles::checks::Handed>> {
+        Ok(Some(sluice::profiles::checks::Handed {
+            report: Some(self.0.join("sluice-run")),
+            bundle: Some(self.0.join("bundle.json")),
+            refused: None,
+            at: Some("https://github.com/o/r/actions/runs/7".into()),
+        }))
+    }
+}
+
+/// satisfies: `sluice-runs-named-checks-at-a-landed-revision-when-asked`,
+/// `the-leading-host-records-a-pools-signed-result`: a pool's job runs an
+/// asked check at the revision it was asked at, and signs it under that
+/// revision where a combination's would be; its record, or the leading
+/// host's, ends the run, and keeps the job's address where a check failed.
+#[test]
+fn a_pools_job_signs_an_asked_check_under_its_revision() {
+    support::in_kit(|kit| {
+        use sluice_core::records::{CheckOutcome, RunState};
+        let entry = |f: &Fakes| {
+            let snap = f.sluice().seams().state.read("main").unwrap();
+            let doc = sluice_core::line::Line::load("main", snap).unwrap().doc;
+            assert!(doc.candidates.is_empty(), "no combination");
+            doc.asked[0].clone()
+        };
+        for (name, fails, by_lead) in [
+            ("asked-passed", false, false),
+            ("asked-failed", true, false),
+            ("asked-by-lead", true, true),
+        ] {
+            let f = Fakes::new();
+            let files = [(POLICY_PATH, POOLED), ("a/lib", "a1"), ("b/lib", "b1")];
+            f.world.init("main", &files);
+            f.world.task("a:test", "a/");
+            f.world.task("b:test", "b/");
+            if fails {
+                f.world.fails_with("b:test", "b/lib", "b1");
+            }
+            f.world.be_host("a");
+            f.world.signs_as("box");
+            f.world.no_room();
+            let lead = pool_lead(&f);
+            let revision = f.world.tip("main");
+            let checks = ["#gate".to_string()];
+            let asked = lead
+                .read_ask("main", revision.as_str(), &checks)
+                .unwrap()
+                .expect("the ask is taken");
+            lead.ask_checks(&asked).unwrap();
+            lead.step("main").unwrap();
+            let launches = f.world.launches();
+            assert_eq!(launches.len(), 1, "the pool's job dispatched");
+            assert_eq!(launches[0].combination, revision);
+            let claim = launches[0].claim.clone();
+            f.world.be_host("runner");
+
+            let out = support::folder(&kit, name);
+            let ran = job_run(&f, &claim, out.as_path());
+            let kept = std::fs::read_to_string(out.as_path().join("sluice-checkout")).unwrap();
+            let place = f.world.made_places().last().cloned().unwrap();
+            assert!(kept.ends_with(&format!("\n{place}\n")), "{kept}");
+            let bundle = out.as_path().join("bundle.json");
+            std::fs::write(&bundle, job_sign(&f, &claim, &ran, out.as_path())).unwrap();
+            let signed: sluice::signing::statement::Run = serde_json::from_slice(
+                &std::fs::read(out.as_path().join("sluice-sign/predicate.json")).unwrap(),
+            )
+            .unwrap();
+            assert_eq!(signed.combination, revision);
+            assert_eq!(signed.results.len(), 2);
+
+            match by_lead {
+                true => {
+                    let checks = sluice::profiles::checks::Checks::new(
+                        std::path::Path::new("/nonexistent/repo.git"),
+                        "sluice".into(),
+                        sluice::instance::Instance::from_file(None, 4).unwrap(),
+                        sluice::programs::Programs::of_command().unwrap(),
+                    )
+                    .with_pool("github", Box::new(LeftBy(out.as_path().to_path_buf())));
+                    f.world.be_host("a");
+                    let said = sluice::job::record_ended(&pool_lead(&f), &checks, "main").unwrap();
+                    assert!(said[0].starts_with("ended pool/forge/"), "{said:?}");
+                }
+                false => {
+                    let (code, said) = sluice::caller::as_caller(in_a_workflow_run("7"), || {
+                        let from = ran.to_str().unwrap();
+                        let bundle = bundle.to_str().unwrap();
+                        let job = ["job", "record", "--claim", &claim, "--branch", "main"];
+                        let left = ["--bundle", bundle, "--from", from];
+                        sluice(&f, &[&job[..], &left[..]].concat())
+                    });
+                    assert_eq!(code, 0, "{said}");
+                }
+            }
+            let adds = f.world.signed_adds();
+            assert_eq!(adds.len(), 1);
+            assert_eq!(adds[0].0, "forge");
+            let at = format!("{revision}/macos-arm64/");
+            assert!(adds[0].1.starts_with(&at), "{}", adds[0].1);
+
+            let e = entry(&f);
+            assert_eq!(e.runs[0].state, RunState::Closed);
+            let ended = e.runs[0].ended.clone().expect("ended");
+            assert_eq!(ended.outcomes["a:test"], CheckOutcome::Passed);
+            let failed = ended.outcomes["b:test"] == CheckOutcome::Failed;
+            assert_eq!(failed, fails, "{ended:?}");
+            assert!(e.ended(), "nothing of it is left to run");
+            let log = e.run_logs.get(&0).map(String::as_str);
+            let address = "https://github.com/o/r/actions/runs/7";
+            assert_eq!(log, fails.then_some(address));
+        }
+    });
+}
+
 /// satisfies: `a-claim-lapses-only-when-its-holder-shows-no-sign-of-life`:
 /// a record under a lapsed claim is refused.
 #[test]

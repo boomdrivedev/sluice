@@ -227,6 +227,50 @@ pub enum Unsigned {
     Uncounted,
 }
 
+/// What a pool's run job handed over beside what its sign job signed, read
+/// of an asked run alone: a combination is read by what was signed.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct JobRead<'a> {
+    /// The run's report, where it kept one.
+    pub report: Option<&'a RunReport>,
+    /// Where the pool keeps the job's log.
+    pub at: Option<&'a str>,
+}
+
+impl JobRead<'_> {
+    /// `outcomes`, what an asked run's job signed or left out of the checks
+    /// `given`, with what its report says of the rest: a check failed by a
+    /// task that failed, those a time limit cut off, and each task of
+    /// `asked` a name stands for that has no result, for `why`. Whether the
+    /// time limit ended the run.
+    fn fill(
+        &self,
+        asked: &crate::records::AskedChecks,
+        given: &[String],
+        outcomes: &mut BTreeMap<String, CheckOutcome>,
+        why: &str,
+    ) -> bool {
+        let Some(report) = self.report else {
+            return false;
+        };
+        let failed = |o: Option<&CheckOutcome>| o == Some(&CheckOutcome::Failed);
+        for f in &report.failed_by {
+            if f.by.iter().any(|by| failed(outcomes.get(by))) {
+                outcomes.insert(f.task.clone(), CheckOutcome::Failed);
+            }
+        }
+        for task in asked.tasks_of_all(given) {
+            outcomes
+                .entry(task)
+                .or_insert_with(|| match report.timed_out {
+                    true => CheckOutcome::Failed,
+                    false => CheckOutcome::None { why: why.into() },
+                });
+        }
+        report.timed_out
+    }
+}
+
 /// Each run of `c` that is open and unclaimed, by its index.
 fn unclaimed(c: RunOwner) -> Vec<(RunOwner, usize)> {
     (0..c.runs.len())
@@ -1890,6 +1934,27 @@ impl Sluice<'_> {
         why: &str,
         unsigned: Unsigned,
     ) -> Result<bool> {
+        let read = JobRead::default();
+        self.end_read(branch, claim, signed, left, why, unsigned, read)
+    }
+
+    /// [`Sluice::end_claimed`], with what else its job handed over, `read`,
+    /// by which the end of an asked run is told: the time limit that ended
+    /// it, a check failed by a task it depends on, and the job's address
+    /// where a check failed. Nothing of the revision changes between two of
+    /// its runs, so each check a reported one leaves with no outcome counts
+    /// toward the runs in a row, whatever it was left out for.
+    #[allow(clippy::too_many_arguments)]
+    pub fn end_read(
+        &self,
+        branch: &str,
+        claim: &str,
+        signed: &[SignedResult],
+        left: &[NotRun],
+        why: &str,
+        unsigned: Unsigned,
+        read: JobRead<'_>,
+    ) -> Result<bool> {
         let _lock = self.seams.state.wait_lock(branch)?;
         let line = self.read_line(branch)?;
         let Some(base) = line.doc.base.clone() else {
@@ -1905,8 +1970,8 @@ impl Sluice<'_> {
             let Some((cand, i)) = held else {
                 return Ok(false);
             };
-            let x = l.owner_mut(&cand).expect("the run's owner");
-            let given = given_checks(&x.runs[i], &rules);
+            let owner = l.owner(&cand).expect("the run's owner");
+            let given = given_checks(&owner.runs[i], &rules);
             let mut outcomes: BTreeMap<String, CheckOutcome> = signed
                 .iter()
                 .map(|s| {
@@ -1925,6 +1990,8 @@ impl Sluice<'_> {
                         why: n.reason.clone(),
                     });
             }
+            let asked = l.doc.asked.iter().find(|a| a.id == cand);
+            let timed_out = asked.is_some_and(|a| read.fill(a, &given, &mut outcomes, why));
             // A tag given is read by the checks it names, as a run's own
             // report is read (outcomes_of), each check it names that the
             // job left out undecided beside it; a check given that the job
@@ -1945,11 +2012,17 @@ impl Sluice<'_> {
                     }
                 });
             }
+            let x = l.owner_mut(&cand).expect("the run's owner");
             x.runs[i].place = None;
             // A lost run's checks count toward the runs in a row, and past
             // the bound read failed with why, on the run's system.
-            if unsigned == Unsigned::Lost && !none.is_empty() {
-                let c = l.owner(&cand).expect("the run's owner");
+            let asked_run = owner.asked();
+            let reported = asked_run && read.report.is_some();
+            if reported {
+                none = unjudged_in(&outcomes);
+            }
+            if (unsigned == Unsigned::Lost || reported) && !none.is_empty() {
+                let c = owner;
                 let system = c.runs[i].system.clone();
                 // An asked run's checks are each read alone.
                 let judged = !c.asked() && outcomes.values().any(|o| *o == CheckOutcome::Failed);
@@ -1965,10 +2038,39 @@ impl Sluice<'_> {
             let undecided = outcomes
                 .values()
                 .any(|o| matches!(o, CheckOutcome::None { .. }));
+            // A check failed by a task it depends on is named with that task.
+            let by = read.report.filter(|_| asked_run).map(|r| &r.failed_by);
+            for f in by.into_iter().flatten() {
+                let failed = |t: &&String| outcomes.get(*t) == Some(&CheckOutcome::Failed);
+                let by: Vec<String> = f.by.iter().filter(failed).cloned().collect();
+                let system = l.owner(&cand).and_then(|c| c.runs[i].system.clone());
+                let named = |task: &String, failed_by| FailedTask {
+                    task: task.clone(),
+                    hash: String::new(),
+                    log: None,
+                    flaky: None,
+                    system: system.clone(),
+                    not_run: None,
+                    failed_by,
+                    unsigned: None,
+                    unsigned_pass: None,
+                };
+                let mut all: Vec<FailedTask> = by.iter().map(|t| named(t, Vec::new())).collect();
+                if !by.is_empty() {
+                    all.push(named(&f.task, by));
+                    add_failed(l, &cand, i, all);
+                }
+            }
+            let failed = outcomes.values().any(|o| *o == CheckOutcome::Failed);
+            if let Some(at) = read.at.filter(|_| asked_run && failed) {
+                let system = l.owner(&cand).and_then(|c| c.runs[i].system.clone());
+                let log = Some(at.to_string());
+                l.add_run_log(&cand, i, RunLog { system, log });
+            }
             let ended = Ended {
                 at: now.clone(),
                 outcomes,
-                timed_out: false,
+                timed_out,
                 why: undecided.then(|| why.to_string()),
                 untaken: false,
             };
@@ -6551,6 +6653,19 @@ impl Sluice<'_> {
             .find(|(_, s)| s.os == p.os && s.arch == p.arch)
             .map(|(n, _)| n.clone()))
     }
+}
+
+/// Each check of `outcomes` that has none, with why.
+fn unjudged_in(outcomes: &BTreeMap<String, CheckOutcome>) -> Vec<NotRun> {
+    let none = |(task, o): (&String, &CheckOutcome)| match o {
+        CheckOutcome::None { why } => Some(NotRun {
+            task: task.clone(),
+            reason: why.clone(),
+            key: None,
+        }),
+        _ => None,
+    };
+    outcomes.iter().filter_map(none).collect()
 }
 
 /// The checks run `i` of `c` left not run, `not_run`, read from its report

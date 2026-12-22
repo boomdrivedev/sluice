@@ -10,11 +10,12 @@ use sluice_core::records::{
 };
 use sluice_core::step::Wait;
 use sluice_core::{
-    Answer, AskRefusal, Asked, Cause, Peer, RunAnswer, SignedResult, Sluice, Stands, Started, Step,
-    Unsigned,
+    Answer, AskRefusal, Asked, Cause, JobRead, Peer, RunAnswer, SignedResult, Sluice, Stands,
+    Started, Step, Unsigned,
 };
 use sluice_seams::{
-    Enforced, Job, NotRun, Outcome, QuarantineRow, QuarantineState, Rev, TaskTests,
+    Enforced, FailedBy, Job, NotRun, Outcome, QuarantineRow, QuarantineState, Rev, RunReport,
+    TaskTests,
 };
 
 /// The rig with checks no branch requires: `a:tools`, and `a:e2e` and
@@ -711,6 +712,102 @@ fn a_tag_whose_pool_jobs_are_lost_is_read_by_its_tasks() {
     }
     assert!(asked(&h)[0].ended());
     assert_eq!(h.w().launches().len(), 2, "nothing of it is left to run");
+}
+
+/// satisfies: `sluice-runs-named-checks-at-a-landed-revision-when-asked`:
+/// what a pool's job reports of the checks it signed nothing of tells how
+/// its run ended: a check failed by a task it depends on failed, the time
+/// limit ended those it cut off, and one that never has a result is tried
+/// as often as a lost job is.
+#[test]
+fn a_pools_report_tells_how_its_asked_run_ended() {
+    let report = || RunReport {
+        tasks: Vec::new(),
+        executor: Enforced {
+            kind: "open".into(),
+            confined: false,
+            processors: None,
+            memory: None,
+            network: None,
+            docker: false,
+            grant: None,
+        },
+        missing: Vec::new(),
+        not_run: Vec::new(),
+        dependencies: Vec::new(),
+        failed_by: Vec::new(),
+        timed_out: false,
+        detail: None,
+        kept_out: Vec::new(),
+        refusals_unread: None,
+        refused: None,
+    };
+    let signed = |check: &str, outcome| SignedResult {
+        check: check.into(),
+        outcome,
+        replayed: false,
+    };
+    let end = |h: &Harness, signed: &[SignedResult], report: &RunReport| {
+        let claim = h.w().launches().last().unwrap().claim.clone();
+        let read = JobRead {
+            report: Some(report),
+            at: Some("https://example.com/runs/7"),
+        };
+        let why = "the sign job signed no outcome for it";
+        let uncounted = Unsigned::Uncounted;
+        assert!(on(h, "a")
+            .end_read(BRANCH, &claim, signed, &[], why, uncounted, read)
+            .unwrap());
+        for _ in 0..2 {
+            on(h, "a").step(BRANCH).unwrap();
+        }
+    };
+    let start = || {
+        let h = placed(E2E_ON_FORGE);
+        let tip = h.tip();
+        ask(&h, &tip, &["#e2e"]);
+        on(&h, "a").step(BRANCH).unwrap();
+        (h, tip)
+    };
+    let tasks =
+        |run: &RunAnswer| -> Vec<String> { run.failed.iter().map(|f| f.task.clone()).collect() };
+
+    let (h, tip) = start();
+    let mut by = report();
+    by.failed_by = vec![FailedBy {
+        task: "b:e2e".into(),
+        by: vec!["b:build".into()],
+    }];
+    let results = [
+        signed("a:e2e", Outcome::Pass),
+        signed("b:build", Outcome::Fail),
+    ];
+    end(&h, &results, &by);
+    let run = run_answer(&h, &tip, "#e2e");
+    assert_eq!(run.cause, Some(Cause::Failed));
+    assert_eq!(tasks(&run), ["b:build", "b:e2e"]);
+    assert_eq!(run.log.as_deref(), Some("https://example.com/runs/7"));
+    assert_eq!(h.w().launches().len(), 1);
+
+    let (h, tip) = start();
+    let mut late = report();
+    late.timed_out = true;
+    end(&h, &[signed("a:e2e", Outcome::Pass)], &late);
+    let run = run_answer(&h, &tip, "#e2e");
+    assert_eq!(run.cause, Some(Cause::TimeLimit));
+    assert_eq!(tasks(&run), ["b:e2e"]);
+    assert_eq!(run.log.as_deref(), Some("https://example.com/runs/7"));
+    assert_eq!(h.w().launches().len(), 1, "it is not tried again");
+
+    let (h, tip) = start();
+    end(&h, &[signed("a:e2e", Outcome::Pass)], &report());
+    assert_eq!(run_of(&h, "b:e2e").checks, ["b:e2e"], "tried again alone");
+    end(&h, &[], &report());
+    end(&h, &[], &report());
+    let run = run_answer(&h, &tip, "#e2e");
+    assert_eq!(run.cause, Some(Cause::NoResult));
+    assert_eq!(tasks(&run), ["b:e2e"]);
+    assert_eq!(h.w().launches().len(), 3, "no job past the bound");
 }
 
 /// satisfies: `sluice-runs-named-checks-at-a-landed-revision-when-asked`,
