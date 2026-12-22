@@ -1328,6 +1328,7 @@ mod tests {
         let replay = super::RunReport {
             detail: None,
             kept_out: Vec::new(),
+            never_cached: Vec::new(),
             tasks: vec![task(super::Source::Replayed { from_run_at: None })],
             executor: executor.clone(),
             missing: Vec::new(),

@@ -756,6 +756,7 @@ fn a_session_run_records_what_it_ran_and_never_a_replay() {
     let report = RunReport {
         detail: None,
         kept_out: Vec::new(),
+        never_cached: Vec::new(),
         tasks: vec![
             task(
                 "a:test",

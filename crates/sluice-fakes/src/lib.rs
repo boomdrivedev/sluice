@@ -2020,6 +2020,7 @@ impl World {
             return RunReport {
                 detail: None,
                 kept_out: Vec::new(),
+                never_cached: Vec::new(),
                 tasks: vec![TaskResult {
                     took_ms: None,
                     attempts: None,
@@ -2069,6 +2070,7 @@ impl World {
             return RunReport {
                 detail: None,
                 kept_out: Vec::new(),
+                never_cached: Vec::new(),
                 tasks: vec![TaskResult {
                     took_ms: None,
                     attempts: None,
@@ -2123,6 +2125,7 @@ impl World {
         let mut report = RunReport {
             detail: None,
             kept_out: Vec::new(),
+            never_cached: Vec::new(),
             tasks: Vec::new(),
             // What the run was held to: the request's container engine, as
             // an executor that holds it reports it.

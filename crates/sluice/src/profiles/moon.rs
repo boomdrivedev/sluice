@@ -75,6 +75,8 @@ struct Task {
     tags: Vec<String>,
     /// Whether moon runs it in its CI mode (`runInCI`).
     in_ci: bool,
+    /// Whether moon caches it at all: false where its `cache` is `false`.
+    cached: bool,
     /// The tasks it depends on directly, every one of its `deps` but a
     /// `cleanup` one, which moon runs after it and never skips it for.
     deps: Vec<String>,
@@ -200,6 +202,7 @@ impl Moon {
             .map(|k| k.task)
             .filter(|t| targets.contains(t))
             .collect();
+        let never_cached = never_cached(&tasks, &targets, &deps);
         // A report left in the place is not this run's.
         match std::fs::remove_file(place.join(REPORT)) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
@@ -212,6 +215,7 @@ impl Moon {
                 holds_processors: true,
                 stamps: Vec::new(),
                 kept_out,
+                never_cached,
                 cold: false,
                 deps,
                 reports,
@@ -227,6 +231,7 @@ impl Moon {
             // proto stamps each toolchain it runs as used.
             stamps: vec![".last-used"],
             kept_out,
+            never_cached,
             cold,
             deps,
             reports,
@@ -807,6 +812,7 @@ fn query_tasks(json: &Value) -> BTreeMap<String, Task> {
                 Task {
                     tags,
                     in_ci,
+                    cached: task["options"]["cache"] != Value::Bool(false),
                     deps,
                     reports,
                 },
@@ -853,6 +859,21 @@ fn dependencies(
             (!seen.is_empty()).then(|| (target.clone(), seen.into_iter().collect()))
         })
         .collect()
+}
+
+/// The `targets`, and the tasks of `deps` they depend on, that moon never
+/// caches, each once, sorted. A task that only depends on one is not named.
+fn never_cached(
+    tasks: &BTreeMap<String, Task>,
+    targets: &[String],
+    deps: &BTreeMap<String, Vec<String>>,
+) -> Vec<String> {
+    let named: BTreeSet<&String> = targets
+        .iter()
+        .chain(deps.values().flatten())
+        .filter(|t| tasks.get(*t).is_some_and(|task| !task.cached))
+        .collect();
+    named.into_iter().cloned().collect()
 }
 
 /// Every task of `projects`, by the project its target names before its last
@@ -1922,6 +1943,7 @@ mod tests {
         let task = |tags: &[&str], in_ci| Task {
             tags: tags.iter().map(|t| t.to_string()).collect(),
             in_ci,
+            cached: true,
             deps: Vec::new(),
             reports: Vec::new(),
         };
@@ -1955,6 +1977,7 @@ mod tests {
         let task = |tags: &[&str]| Task {
             tags: tags.iter().map(|t| t.to_string()).collect(),
             in_ci: true,
+            cached: true,
             deps: Vec::new(),
             reports: Vec::new(),
         };
@@ -3065,6 +3088,107 @@ mod tests {
         assert_eq!(tasks["app:test"].reports, ["app/target/junit/app.xml"]);
         assert!(tasks["app:lint"].reports.is_empty());
         assert!(query()["root:all"].reports.is_empty());
+    }
+
+    /// A plan names the targets, and the tasks they depend on at any depth,
+    /// that moon never caches, each once: not a task that only depends on
+    /// one, nor one no target depends on. A report that names none is
+    /// written without the key, and one written without it names none.
+    #[test]
+    fn a_task_with_cache_off_is_named_never_cached() {
+        /// moon's answer to `query tasks`, whatever is asked.
+        struct Tasks(&'static str);
+        impl Asks for Tasks {
+            fn moon(
+                &self,
+                _: &[&str],
+                _: &[(&str, &str)],
+                _: Option<&[u8]>,
+            ) -> Result<Vec<u8>> {
+                Ok(self.0.as_bytes().to_vec())
+            }
+
+            fn changed(&self, _: &str, _: &str) -> Result<Vec<String>> {
+                bail!("a run of every check asks for no change")
+            }
+        }
+        let asks = Tasks(
+            r#"{"tasks":{
+              "alpha":{
+                "live":{"target":"alpha:live","tags":[],"options":{"cache":false}},
+                "build":{"target":"alpha:build","tags":[],"options":{"cache":true},
+                  "deps":[{"target":"alpha:live"}]},
+                "test":{"target":"alpha:test","tags":["check"],"options":{"cache":"local"},
+                  "deps":[{"target":"alpha:build"}]},
+                "idle":{"target":"alpha:idle","tags":[],"options":{"cache":false}}},
+              "root":{
+                "commits":{"target":"root:commits","tags":["check"],"options":{"cache":false},
+                  "deps":[{"target":"alpha:live"}]},
+                "lint":{"target":"root:lint","tags":["lint"],"options":{}}}}}"#,
+        );
+        let planned = move |state: &Path, programs: &crate::programs::Programs, required: &str| {
+            let request = sluice_seams::RunRequest {
+                place: sluice_seams::Place {
+                    name: "p1".into(),
+                    path: state.to_path_buf(),
+                    tmp: state.join("tmp"),
+                    env: Default::default(),
+                },
+                revision: Rev::new("head"),
+                required: vec![required.to_string()],
+                since: None,
+                beyond: Vec::new(),
+                limit: None,
+                limits: Default::default(),
+                tests: sluice_seams::Settings::new(),
+                command: None,
+                replay: true,
+                system: None,
+            };
+            let cx = Context {
+                request: &request,
+                env: &BTreeMap::new(),
+                toolchain: None,
+                jobs: 4,
+                programs,
+            };
+            Moon.plan_by(&cx, &asks).unwrap().never_cached
+        };
+        crate::in_kit(move |kit, programs| {
+            assert_eq!(
+                planned(kit.state(), &programs, "#check"),
+                ["alpha:live", "root:commits"]
+            );
+            assert_eq!(
+                planned(kit.state(), &programs, "alpha:test"),
+                ["alpha:live"]
+            );
+            assert!(planned(kit.state(), &programs, "#lint").is_empty());
+        });
+
+        let mut report: sluice_seams::RunReport = serde_json::from_value(serde_json::json!({
+            "tasks": [],
+            "executor": {"kind": "open", "confined": false},
+            "missing": [],
+            "not_run": [],
+            "dependencies": [],
+            "failed_by": [],
+            "timed_out": false,
+            "detail": null,
+            "kept_out": [],
+            "refusals_unread": null,
+        }))
+        .unwrap();
+        assert!(report.never_cached.is_empty());
+        let written = serde_json::to_value(&report).unwrap();
+        assert!(written.get("never_cached").is_none(), "{written}");
+        report.never_cached = vec!["alpha:live".into()];
+        let written = serde_json::to_value(&report).unwrap();
+        assert_eq!(written["never_cached"], serde_json::json!(["alpha:live"]));
+        assert_eq!(
+            serde_json::from_value::<sluice_seams::RunReport>(written).unwrap(),
+            report
+        );
     }
 
     /// Each target's dependencies at any depth, each once and sorted; a
@@ -4452,6 +4576,7 @@ mod tests {
                 timed_out: false,
                 detail: None,
                 kept_out: Vec::new(),
+                never_cached: Vec::new(),
                 refusals_unread: None,
                 refused: None,
             }

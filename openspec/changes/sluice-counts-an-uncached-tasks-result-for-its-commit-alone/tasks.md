@@ -11,8 +11,8 @@ time. Keep their names, shape and tests as written here (design 1).
 
 ## 1. The report names the tasks that are never cached
 
-- [ ] 1.1 `query_tasks` reads `options.cache`, and `Plan`, `Meta` and `RunReport` carry `never_cached`, the targets and their dependencies with `cache: false`, left out of the JSON where empty and read as empty where absent (design 1); verify with `cargo test -p sluice --lib profiles::moon::tests::a_task_with_cache_off_is_named_never_cached`, a new test of moon-runner's "moon names the task"
-- [ ] 1.2 The command runner's report names its one check as never cached; verify with `cargo test -p sluice --lib profiles::checks::tests::a_command_runners_check_is_never_cached`, a new test
+- [x] 1.1 `query_tasks` reads `options.cache`, and `Plan`, `Meta` and `RunReport` carry `never_cached`, the targets and their dependencies with `cache: false`, left out of the JSON where empty and read as empty where absent (design 1); verify with `cargo test -p sluice --lib profiles::moon::tests::a_task_with_cache_off_is_named_never_cached`, a new test of moon-runner's "moon names the task"
+- [x] 1.2 The command runner's report names its one check as never cached; verify with `cargo test -p sluice --lib profiles::checks::tests::a_command_runners_check_is_never_cached`, a new test
 
 ## 2. A result is weighed within its commit
 

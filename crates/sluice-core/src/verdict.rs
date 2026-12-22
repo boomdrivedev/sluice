@@ -558,6 +558,7 @@ mod tests {
         let run = RunReport {
             missing: vec!["b:test".into(), "k:test".into()],
             kept_out: vec!["k:test".into()],
+            never_cached: Vec::new(),
             ..pass
         };
         let given: Vec<String> = ["a:test", "b:test", "c:test", "k:test", "#gate"]
@@ -684,6 +685,7 @@ mod tests {
         RunReport {
             detail: None,
             kept_out: Vec::new(),
+            never_cached: Vec::new(),
             tasks: vec![TaskResult {
                 took_ms: None,
                 attempts: None,

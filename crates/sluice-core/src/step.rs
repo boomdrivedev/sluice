@@ -6882,6 +6882,7 @@ fn unstarted(checks: &[String], kind: &str, reason: String) -> RunReport {
         timed_out: false,
         detail: None,
         kept_out: Vec::new(),
+        never_cached: Vec::new(),
         refusals_unread: None,
         refused: None,
     }
@@ -8495,6 +8496,7 @@ mod tests {
         let report = RunReport {
             detail: None,
             kept_out: Vec::new(),
+            never_cached: Vec::new(),
             tasks: vec![sluice_seams::TaskResult {
                 took_ms: None,
                 attempts: None,
