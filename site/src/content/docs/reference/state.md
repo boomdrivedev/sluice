@@ -1240,7 +1240,14 @@ Author: sluice <sluice@localhost>
     Sluice-From: agent-1 (touches)
     Sluice-Tested: 9ab3d07c11
     Sluice-Result: passed (2 run, 31 replayed)
+    Sluice-Judged-At: c41e8f2d907a3b5e1c6f84d2a0b9e7c3f5182d6a
 ```
+
+`Sluice-Judged-At` names, in full, the revision of the branch whose
+checks and policy judged the submission, which is the revision the
+landing moved the branch from. Submissions that landed together name
+the same one. For all but the first of them, the commit's first parent
+is another commit: the landing before it.
 
 On a branch sluice pushes to GitHub as
 [its app](/guides/github-app/), the landing and the commits that
@@ -1258,6 +1265,7 @@ chore(land): #15 guide
 Sluice-Submission: 15
 Sluice-From: agent-4 (guide)
 Sluice-Result: passed (0 run, 0 replayed) beside the queue: no required check reads its changes; covered by the result at b7d2e94f031c5a8e6d2f40b9a7c3e1d58f6a2b47, passed (2 run, 31 replayed)
+Sluice-Judged-At: b7d2e94f031c5a8e6d2f40b9a7c3e1d58f6a2b47
 ```
 
 The first word of `Sluice-Result` is the landing's own result. It is
