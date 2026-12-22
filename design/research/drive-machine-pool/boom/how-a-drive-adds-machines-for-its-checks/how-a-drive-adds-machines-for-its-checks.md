@@ -68,7 +68,9 @@ hosts = {}
 signer = "aws-ec2"
 ```
 
-A pool of hosts signs on the machine that ran the check, so the check must never reach the key. The executor keeps every check from each credential of the host: the key, the provider's identity that the metadata service hands out, the tools' tokens and their sockets. A GitHub pool keeps the key in a second job, which runs none of the combination's code. (`a-check-never-reaches-a-credential-of-its-host`, `a-launched-run-runs-in-one-job-and-is-signed-in-another`)
+A pool of hosts signs on the machine that ran the check, so the check must never reach the key. The executor keeps every check from each credential of the host: the key, the provider's identity that the metadata service hands out, the tools' tokens and their sockets. It confines the check in no other way, and every open run has the same grant. A GitHub pool keeps the key in a second job, which runs none of the combination's code. (`a-check-never-reaches-a-credential-of-its-host`, `an-open-run-is-never-confined-and-every-open-run-has-one-grant`, `a-launched-run-runs-in-one-job-and-is-signed-in-another`)
+
+A check can still read the other files of its machine, the clones of other repositories among them. So a pool is one boundary for reads. The owner who enrols a pool puts two drives in it only where the code of each may read the code of the other, and gives a drive that must stay apart a pool of its own. (`an-owner-chooses-which-drives-share-a-pools-machines`)
 
 ## How a machine joins
 

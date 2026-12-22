@@ -1,7 +1,7 @@
 {
   "a-pool-gets-a-run-only-when-no-live-host-has-room": "8e41ba8cf1f1",
   "a-paid-machine-takes-only-work-that-has-waited": "e8f8c4029458",
-  "a-pool-names-the-setup-of-its-machines": "07e1ef77d719",
+  "a-pool-names-the-setup-of-its-machines": "eaac37f12b0f",
   "a-launched-run-runs-in-one-job-and-is-signed-in-another": "17b57f2e0425",
   "only-a-drives-machines-upload-to-its-registry": "045051e3c834",
   "a-pools-runner-holds-the-sandbox-as-the-runs-own-machine": "72b99086817a",

@@ -7,7 +7,7 @@ Each tool runs as one step of its own action (`a-tool-runs-in-a-workflow-only-as
 - **The tree's tools.** Each tool of a check, of a publish's build or of an apply is the version that the tree pins. The named setup installs it, such as proto from `.prototools` (`tools-at-their-pinned-versions`). A plugin's own program is the one that the plugin's version gives, at the version that the repository names.
 - **The commit check.** A task tagged `check-static` checks commit messages. It runs the commit hook's checker, with the hook's version, configuration and flags. So a commit that passes the hook passes the gate.
 - **Actions by their versions.** A job names a family tool's action by its major version. In a workflow that a stuck version stops, it names the action's commit by its full hash (`a-tools-workflows-run-its-release-or-a-stuck-releases-fix-build`). A job names each action from outside the family by the full hash of a commit, with its version in a comment.
-- **Nix.** Only a job that builds a flake's packages installs Nix (`nix-is-installed-on-a-github-hosted-runner-only-to-build-nix-packages`).
+- **Nix.** A job gets Nix only from a setup that its policy names, which the family tool's action installs (`a-github-hosted-job-gets-nix-only-from-a-setup-its-policy-names`).
 
 Breaks it:
 
@@ -20,7 +20,7 @@ Breaks it:
 - a job that checks commit messages
 - a commit task whose checker, version, configuration or flags differ from the commit hook's
 - an action from outside the family named by a tag
-- Nix in any job but a build of Nix packages
+- Nix that a job installs by a step of its own, or from a setup that its policy does not name
 
 Does not break it:
 

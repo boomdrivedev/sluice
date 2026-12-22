@@ -1,6 +1,6 @@
 ## Context and problem statement
 
-sluice equips each checkout by one sequence: the toolchain that `[tests] toolchain` names, then the runner's install of the pinned tools, its version check and its setup (`every-working-copy-is-equipped-by-one-sequence`). The toolchain is a command that prints the shell's variables, such as `devenv print-dev-env`. A host has the toolchain's program. A pool's machine is fresh and has none. The family's toolchain is devenv, and devenv installs only with Nix, which no GitHub-hosted runner gets for a job that builds no Nix package (`nix-is-installed-on-a-github-hosted-runner-only-to-build-nix-packages`). The pool's run job installed Nix in a step of the workflow.
+sluice equips each checkout by one sequence: the toolchain that `[tests] toolchain` names, then the runner's install of the pinned tools, its version check and its setup (`every-working-copy-is-equipped-by-one-sequence`). The toolchain is a command that prints the shell's variables, such as `devenv print-dev-env`. A host has the toolchain's program. A pool's machine is fresh and has none. The family's toolchain is devenv with proto, and devenv installs only with Nix, which a GitHub-hosted runner gets only from a setup that the policy names (`a-github-hosted-job-gets-nix-only-from-a-setup-its-policy-names`). The pool's run job installed Nix in a step of the workflow.
 
 A CodeBuild fleet's machine runs build after build and keeps its disk. Its build steps installed Nix by Nix's install script and sluice by its version, neither by digest. A team's tools can come from any manager, or from a container image that the team builds.
 
@@ -22,7 +22,7 @@ Option 1. The person chose a setup named by the pool on 2026-12-15, and then tha
 2. sluice knows each setup by name: the release that installs it and the command that enters it. `proto` installs proto's release, and sluice runs nothing to enter it. sluice keeps `PATH` and `PROTO_HOME` for each run, and the moon runner's install puts `.prototools`' pins in place. `nix` installs Nix. `devenv` installs Nix and devenv, and enters by `devenv print-dev-env`. In a chain, a setup that an earlier one already gives is entered, not installed again: in `["devenv", "proto"]`, proto's activation uses the devenv shell's proto, so the pool has one proto, as a host does.
 3. sluice's action asks sluice for the pool's setups, with the release and the digests that sluice's setup crate holds for each (point 7). It installs each setup from its own release and checks its digest. It saves no cache that a later run restores.
 4. On a pool's machine, the setup takes the place of `[tests] toolchain`. A pool that names no setup takes the job's own environment.
-5. A pool whose checks build no Nix package names neither `nix` nor `devenv`.
+5. A pool names `proto` alone where `.prototools` pins every tool and library that its checks need. It names `nix` or `devenv` only where its checks build Nix packages, or need what `.prototools` cannot pin (`a-github-hosted-job-gets-nix-only-from-a-setup-its-policy-names`).
 6. A setup takes no options. Where the toolchain's own file names the manager's version, the action reads it there, such as `proto = "…"` in `.prototools`. It installs that version only where sluice's setup crate holds the version's digest, and otherwise refuses, naming the version. Every other choice lives in the toolchain's own files: its pins, plugins and variables.
 7. sluice's setup crate holds each setup that the family knows: its name, its release, the digest of each archive, and the command that enters it. The crate is the one owner of that list (`a-rule-two-tools-apply-has-one-owner`). timber compiles it in at a named revision of sluice, and installs a setup from the same list.
 
@@ -34,6 +34,8 @@ On 2026-12-18 the person chose option 7 for every provider, in place of option 6
 11. A provider's machine image, such as the image of a CodeBuild runner's reserved fleet, only makes a start faster. The pool's setup or image still names the team's tools, and sluice checks their digests.
 
 The person, 2026-12-16, on the research of each toolchain's setup action: "I do think we should support chaining the toolchain setup"; and of the versions read from the tree, "I think this sounds fine."
+
+The person, 2026-12-21, on point 5: "My guess is that a lot of times it could be just `proto` and then it would be the exception when we use `devenv`, like if we had more substantial system requirements."
 
 ```toml
 [tests]
@@ -49,7 +51,7 @@ setup = "proto"
 
 - Not taken: option 2. The workflow holds a step that the policy already says, and an outside setup action restores a cache of an earlier run by default.
 - Not taken: option 3. proto gives no linter or C compiler that a host's devenv gives the checks.
-- Not taken: option 4. It puts Nix on each pool's machine.
+- Not taken: option 4. It puts Nix on every pool's machine, also where `.prototools` pins all that the checks need.
 - Not taken: option 6. A team whose tools are outside the set, or are in a container image of its own, is shut out, and GitHub's machines take no provider's image.
 - Not taken: option 5. sluice clears every variable of a run but `PATH`, the tools' homes and a few more, so a toolchain that sets other variables does not reach the checks.
 

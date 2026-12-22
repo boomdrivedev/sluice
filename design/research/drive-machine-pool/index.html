@@ -759,6 +759,14 @@ runners = { linux-x64 =
 "cli:dist-aarch64-apple-darwin" = ["studio"]
 "e2e:installs-system-packages"  = ["codebuild"]</pre>
 
+<h2 id="shared">Proposed: which drives share a pool's machines</h2>
+<p>A check on a pool's machine is kept from the machine's credentials and from nothing else. So it can read the clones of the other repositories on that machine <span class="chip proposed">proposed</span>.</p>
+<ul>
+<li><b>Recommended: the owner chooses.</b> The owner who enrols a pool puts two drives in it only where the code of each may read the code of the other. A drive that must stay apart gets a pool of its own.</li>
+<li><b>Or: one drive for each pool.</b> Each drive then pays for its own warm machine of each system, about $272 a month.</li>
+</ul>
+<p>The person has not answered this one. Boom holds the recommendation as a proposed decision, <code>an-owner-chooses-which-drives-share-a-pools-machines</code>.</p>
+
 <h2 id="name">Choice 5, decided: one word, or two</h2>
 <p>How a run reaches a machine is the one real difference between the kinds:</p>
 <figure>

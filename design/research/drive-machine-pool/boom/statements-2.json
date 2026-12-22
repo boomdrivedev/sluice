@@ -46,7 +46,7 @@
   },
   "a-workflow-runs-the-repositorys-tasks-with-the-tools-the-tree-pins": {
     "kind": "invariant",
-    "amends": "81c66926eb46",
+    "amends": "d0b779b571d6",
     "statement": "Every job of a family repository's workflow runs family tools' actions alone, or builds Nix packages. sluice's action runs checks in a pool under the pool's setup; timber's action publishes and applies under each component's and installation's setup. No job builds a site or runs a check by steps of its own."
   },
   "a-branchs-gate-is-its-policys": {
@@ -73,5 +73,10 @@
     "kind": "invariant",
     "amends": "352b3bf1112d",
     "statement": "A run record is an in-toto statement in a DSSE envelope, whose subjects are the checks' keys and systems and the digest of each file that they made. Each signer computes them from the candidate and the run."
+  },
+  "an-open-run-is-never-confined-and-every-open-run-has-one-grant": {
+    "kind": "invariant",
+    "amends": "f42426555fd9",
+    "statement": "The open executor runs a check as one process group, keeps it from the host's credentials, confines nothing else, refuses nothing, and gives every open run one grant."
   }
 }
