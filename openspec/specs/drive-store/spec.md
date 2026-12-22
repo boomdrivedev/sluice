@@ -216,22 +216,12 @@ An event of sluice's store SHALL hold only the fields that its schema names. It 
 
 ### Requirement: A drive's store syncs while an account's host.toml names its drive and lists the store
 
-A drive's store SHALL sync with its object in the cloud while a `host.toml` in flume's accounts folder, `$XDG_CONFIG_HOME/flume/accounts/<account>/host.toml`, names the drive and lists `sluice` among the drive's `stores`. It SHALL have no backend while no `host.toml` names the drive, and while the `host.toml` that names it lists no store of sluice's or gives the drive no `stores`; such a store SHALL open and take each commit on the host alone. The drive `local` SHALL never sync. `sluice host` SHALL take a change of `host.toml` once the file changes and at the drive's next commit, with no restart.
+A drive's store SHALL sync with its object in the cloud while a `host.toml` in flume's accounts folder, `$XDG_CONFIG_HOME/flume/accounts/<account>/host.toml`, names the drive and lists `sluice` among the drive's `stores`. The drive `local` SHALL never sync. `sluice host` SHALL take a change of `host.toml` once the file changes and at the drive's next commit, with no restart.
 
 #### Scenario: A landing reaches the cloud
 
 - **WHEN** a host whose `host.toml` names the drive `d1` and lists `sluice` among its stores lands a submission that names `d1`, with the cloud's Worker in its local stage
 - **THEN** a second host attached to `d1` reads the submission's `v1.Submitted`, `v1.Combined`, `v1.Judged` and `v1.Landed` from its own copy of `sluice_d1`, and neither host's store folder holds a sync token
-
-#### Scenario: A drive that no host.toml names
-
-- **WHEN** a submission that names `d1` lands on a host with no `host.toml`
-- **THEN** `sluice_d1` holds its events and has no backend, and nothing of it leaves the host
-
-#### Scenario: A drive whose host.toml does not list the store
-
-- **WHEN** an account's `host.toml` names one drive whose `stores` lists `sluice`, one whose `stores` lists `flume` alone, one whose `stores` is empty and one with no `stores`
-- **THEN** sluice serves the store of each, the first with the cloud's object as its backend and the other three with none, and each takes its commits (`a_host_toml_is_read_with_its_drives_stores_and_without` in `crates/sluice-store/src/drive.rs`)
 
 #### Scenario: The host attaches while sluice host runs
 
@@ -242,6 +232,20 @@ A drive's store SHALL sync with its object in the cloud while a `host.toml` in f
 
 - **WHEN** `sluice_d1` is open with no backend, and an account's `host.toml` that names `d1` and lists `sluice` among its stores is then written, with no write after it
 - **THEN** within two seconds `sluice_d1` holds the cloud's object as its backend
+
+### Requirement: A store that no host.toml lists stays on the host alone
+
+A drive's store SHALL have no backend while no `host.toml` names the drive, and while the `host.toml` that names it does not list `sluice` among the drive's `stores` or gives the drive no `stores`. Such a store SHALL open, and take each commit, on the host alone.
+
+#### Scenario: A drive that no host.toml names
+
+- **WHEN** a submission that names `d1` lands on a host with no `host.toml`
+- **THEN** `sluice_d1` holds its events and has no backend, and nothing of it leaves the host
+
+#### Scenario: A drive whose host.toml does not list the store
+
+- **WHEN** an account's `host.toml` names one drive whose `stores` lists `sluice`, one whose `stores` lists `flume` alone, one whose `stores` is empty and one with no `stores`
+- **THEN** sluice serves the store of each, the first with the cloud's object as its backend and the other three with none, and each takes its commits (`a_host_toml_is_read_with_its_drives_stores_and_without` in `crates/sluice-store/src/drive.rs`)
 
 ### Requirement: A host.toml that does not read holds a drive's store closed
 
