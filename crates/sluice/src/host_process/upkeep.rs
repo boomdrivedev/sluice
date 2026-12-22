@@ -288,9 +288,8 @@ impl Keeper {
         for r in &taken.gone {
             self.hosting.tasks.forget(r);
         }
-        for r in &taken.listed {
-            self.hosting.tasks.served(r);
-            self.hosting.tasks.look(r);
+        if let Some(listed) = &taken.listed {
+            self.hosting.tasks.serve(listed);
         }
         *locked(&self.seeing) = taken.seeing;
         self.tell(taken.seen);
@@ -308,8 +307,10 @@ impl Keeper {
 struct Taken {
     /// Each repository that left the index, its directory gone.
     gone: Vec<PathBuf>,
-    /// Each repository the host serves, to be looked at.
-    listed: Vec<PathBuf>,
+    /// Each repository the host serves, to be looked at; none where no
+    /// scan was taken, or the index did not read, which takes no repository
+    /// away.
+    listed: Option<Vec<PathBuf>>,
     /// What the watch may have missed, and each repository it took in
     /// afresh.
     seen: Seen,
@@ -338,13 +339,15 @@ impl Taken {
                     Err(e) => log(&format!("sluice host: reading the index: {e:#}")),
                 }
                 // One its drive registers no more is listed no longer: it is
-                // not gone, so its followers are told nothing.
+                // not gone, so its followers are told nothing, and what is in
+                // play there goes on to its end.
                 index.renew();
-                let listed = index.list().unwrap_or_default();
+                self.listed = index.list().ok();
+                let listed = self.listed.clone().unwrap_or_default();
                 // The files of each repository something follows stay
                 // watched beside those it serves.
                 if let Some(w) = watch {
-                    let mut watched = listed.clone();
+                    let mut watched = listed;
                     for f in followed {
                         if !watched.contains(f) {
                             watched.push(f.clone());
@@ -353,7 +356,6 @@ impl Taken {
                     let afresh = w.repositories(&watched);
                     self.afresh(afresh);
                 }
-                self.listed = listed;
             }
             Step::Runs => {
                 if let Some(w) = watch {
@@ -446,7 +448,7 @@ mod tests {
                 let mut taken = Taken::default();
                 taken.take(Step::Scan, None, &index, &[], &registry);
                 assert!(taken.gone.is_empty(), "{:?}", taken.gone);
-                taken.listed
+                taken.listed.expect("the index reads")
             };
             host.registers("acct-1", "[]");
             assert!(scan().is_empty());
