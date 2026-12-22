@@ -10469,7 +10469,8 @@ mod tests {
         /// `a-host-fetches-only-for-an-act-even-under-load@19964faff924`:
         /// the take of `a_round_forms_a_take_with_no_ask` passes its checks
         /// and lands on `bolt/x` with one push, from the revision it was
-        /// formed on, and asks the remote nothing.
+        /// formed on, which its landing commit names as the one whose gate
+        /// judged it, and asks the remote nothing.
         #[test]
         fn a_take_lands_with_one_push_and_no_ask() {
             let (f, s, take) = taken(BOLTS);
@@ -10484,6 +10485,12 @@ mod tests {
             assert_eq!(pushed.from, from);
             assert_eq!(f.world.tip("bolt/x"), pushed.to);
             assert!(f.world.is_ancestor(&f.world.tip("main"), &pushed.to));
+            let message = f.world.message(&pushed.to);
+            let judged: Vec<&str> = message
+                .lines()
+                .filter_map(|l| l.strip_prefix("Sluice-Judged-At: "))
+                .collect();
+            assert_eq!(judged, [from.as_str()], "{message}");
         }
 
         /// `sluice-takes-each-landing-into-each-branch-that-follows-its-base@19c074ecf19a`,
