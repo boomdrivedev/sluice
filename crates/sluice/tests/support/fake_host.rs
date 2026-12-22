@@ -289,6 +289,7 @@ impl sluice::host_process::HostProcess for FakeProcess {
             sessions: running.sessions,
             waiting: room.waiting(now),
             turn: room.turn(),
+            drained: room.drained().map(str::to_string),
             repositories: room.repositories(now)?,
         };
         let named = sluice::host_process::protocol::Named {

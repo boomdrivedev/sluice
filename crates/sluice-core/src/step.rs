@@ -6338,19 +6338,29 @@ impl Sluice<'_> {
         // cores and memory its runs hold, and its even share; `held` and
         // `bound` stay for the leads of older sluices (design 8 of
         // `a-hosts-room-is-counted-in-cores-and-memory-against-declared-costs`).
+        // A drained host starts no run, so it shows no room: no allocation,
+        // which a lead of any version counts as none, and a bound that its
+        // runs fill
+        // (`a-pool-gets-a-run-only-when-no-live-host-has-room@2ae0b07cff0f`).
         let room = self.seams.tests.host_room()?;
-        let beat = serde_json::json!({
+        let held = self.seams.tests.running()?.total();
+        let mut beat = serde_json::json!({
             "host": self.peer.name,
             "signer": self.peer.signer,
             "system": home,
             "systems": self.peer.systems,
-            "held": self.seams.tests.running()?.total(),
-            "bound": self.seams.tests.bound()?,
-            "allocation": room.allocation,
-            "holds": room.holds,
-            "share": room.share,
+            "held": held,
             "at": self.now(),
         });
+        if room.drained {
+            beat["drained"] = true.into();
+            beat["bound"] = held.into();
+        } else {
+            beat["bound"] = self.seams.tests.bound()?.into();
+            beat["allocation"] = serde_json::to_value(room.allocation)?;
+            beat["holds"] = serde_json::to_value(room.holds)?;
+            beat["share"] = room.share.into();
+        }
         self.seams
             .state
             .beat(&self.peer.name, beat.to_string().as_bytes())
@@ -8562,6 +8572,106 @@ mod tests {
         };
         assert_eq!(f.world.started_costs(), [two, two]);
         assert_eq!(f.world.held_costs(), [two, two], "no third was held");
+    }
+
+    /// `main` on `origin`, its runs for `linux-x64`, which this world's
+    /// hosts are, taken by them or by the `forge` pool.
+    const POOLED: &str = "[branches.main]\nrequire = [\"#gate\"]\nparallel = 4\n\
+        trust = [\"box\", \"forge\"]\nremote = \"origin\"\nsystems = [\"linux-x64\"]\n\
+        \n[signers.box]\nssh = \"box ssh-ed25519 AAAA\"\n\
+        \n[signers.forge]\ngithub = { workflow = \".github/workflows/sluice.yml\", ref = \"refs/heads/main\" }\n\
+        \n[pools.forge]\ngithub = { workflow = \".github/workflows/sluice.yml\" }\nsigner = \"forge\"\n\
+        runners = { linux-x64 = \"ubuntu-24.04\" }\n\
+        \n[systems]\nlinux-x64 = { os = \"linux\", arch = \"x86_64\" }\n";
+
+    /// `a-pool-gets-a-run-only-when-no-live-host-has-room@2ae0b07cff0f`: the
+    /// sign of life of a drained host says so and shows no room: no
+    /// allocation, which the lead of any version counts as none, and a
+    /// bound that its runs fill. Another host reads it as drained, with
+    /// room for nothing. Before the drain it showed its room.
+    #[test]
+    fn a_drained_hosts_sign_of_life_shows_no_room() {
+        let (f, tip) = on_origin(SIGNED);
+        f.world.signs_as("box");
+        f.world.host_allocation(12, 48 << 30, 3);
+        let shown = || -> serde_json::Value {
+            let beat = sluice_seams::State::beats(&f.state)
+                .unwrap()
+                .remove("b")
+                .expect("its sign of life");
+            serde_json::from_slice(&beat.1).unwrap()
+        };
+        let b = as_host(&f, "b");
+        submitted(&f, &b, &tip, "a/lib");
+        b.step("main").unwrap();
+        let open = shown();
+        assert_eq!(open["allocation"]["cores"], 12, "{open}");
+        assert!(open.get("drained").is_none(), "{open}");
+
+        f.world.drain();
+        b.step("main").unwrap();
+        let drained = shown();
+        assert_eq!(drained["drained"], true, "{drained}");
+        for key in ["allocation", "holds", "share"] {
+            assert!(drained.get(key).is_none(), "{key}: {drained}");
+        }
+        assert_eq!(drained["bound"], drained["held"], "{drained}");
+        let read = as_host(&f, "lead").hosts().unwrap();
+        let b = read.iter().find(|h| h.host == "b").expect("b");
+        assert!(b.drained && b.room == 0, "{b:?}");
+    }
+
+    /// The host that runs `main`'s queue is its one live host, with room
+    /// for the run, and drained: it claims no run, and asks the pool for
+    /// it. Open, the same host runs it itself, and asks no pool.
+    #[test]
+    fn a_drained_lead_asks_a_pool_for_its_run() {
+        for drained in [false, true] {
+            let (f, tip) = on_origin(POOLED);
+            f.world.signs_as("box");
+            if drained {
+                f.world.be_host("lead");
+                f.world.drain();
+            }
+            let lead = as_host(&f, "lead");
+            submitted(&f, &lead, &tip, "a/lib");
+            lead.step("main").unwrap();
+            lead.step("main").unwrap();
+            let pools: Vec<String> = f.world.launches().into_iter().map(|l| l.pool).collect();
+            match drained {
+                true => assert_eq!(pools, ["forge"]),
+                false => assert!(pools.is_empty(), "{pools:?}"),
+            }
+            assert_eq!(f.world.held_costs().is_empty(), drained);
+        }
+    }
+
+    /// `a-drained-host-starts-no-run-and-cuts-none@f8d464d8bf22`: a host
+    /// drained while a combination is under test starts no other's run,
+    /// and once the run passes it lands the submission.
+    #[test]
+    fn a_drained_host_still_lands_what_passed() {
+        let f = Fakes::new();
+        let tip = f.world.init(
+            "main",
+            &[(POLICY_PATH, POLICY), ("a/lib", "1"), ("b/lib", "1")],
+        );
+        f.world.task("a:test", "a/");
+        f.world.task("b:test", "b/");
+        f.world.hold_runs(true);
+        let s = sluice(&f);
+        let first = submitted(&f, &s, &tip, "a/lib");
+        s.step("main").unwrap();
+        let line = s.read_line("main").unwrap();
+        let under_test = holding(&line, &[first]).expect("its combination").revision;
+        f.world.drain();
+        let second = submitted(&f, &s, &tip, "b/lib");
+        s.step("main").unwrap();
+        assert_eq!(f.world.held_costs().len(), 1, "it starts no other run");
+        f.world.complete(&under_test);
+        assert_eq!(settle(&s, first), State::Landed);
+        assert_ne!(s.state(second).unwrap().unwrap().state, State::Landed);
+        assert_eq!(f.world.held_costs().len(), 1, "it starts no other run");
     }
 
     /// run-claims' "A pool's usual start is the median of its last twenty
