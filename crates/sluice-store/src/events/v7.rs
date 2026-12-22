@@ -93,7 +93,13 @@ pub enum GatePolicy {
     Manual,
 }
 ///sluice recorded each branch's gate that a repository's policy file states at a commit of its main: at the landing that changed the file, or at the repository's first landing through sluice. It holds the gate of each `[branches]` table, in the order written, which is the order sluice matches a branch against them, so the newest record of a repository is its gates whole. sluice still gates each landing by the file at the revision it gates, so the record sets nothing.
-#[derive(::livestore_schema::Event, ::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+#[derive(
+    ::livestore_schema::Event,
+    ::serde::Deserialize,
+    ::serde::Serialize,
+    Clone,
+    Debug
+)]
 #[event(name = "v7.GatesRecorded")]
 #[serde(deny_unknown_fields)]
 pub struct GatesRecorded {
@@ -146,7 +152,13 @@ impl ::std::convert::From<::std::string::String> for Pattern {
     }
 }
 ///A counted run of one of a branch's combinations ran the task of a quarantined test, and the test's result in it is kept: passed, failed or flaky as the task's report gave it, or absent where the report did not hold it. A run of the repository's default branch counts toward the test's release: a pass adds one to its passes in a row, a failure or a flake sets them to 0, and an absence leaves them.
-#[derive(::livestore_schema::Event, ::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+#[derive(
+    ::livestore_schema::Event,
+    ::serde::Deserialize,
+    ::serde::Serialize,
+    Clone,
+    Debug
+)]
 #[event(name = "v7.QuarantinedTestRan")]
 #[serde(deny_unknown_fields)]
 pub struct QuarantinedTestRan {
@@ -300,7 +312,13 @@ impl ::std::convert::From<::std::string::String> for Test {
     }
 }
 ///A counted run of one of a branch's combinations gave a test as flaky, failed and then passed on a retry, and the repository's list, which held it neither found flaky nor quarantined, now holds it found flaky. A test released earlier is found flaky again, with no passes toward its release.
-#[derive(::livestore_schema::Event, ::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+#[derive(
+    ::livestore_schema::Event,
+    ::serde::Deserialize,
+    ::serde::Serialize,
+    Clone,
+    Debug
+)]
 #[event(name = "v7.TestFlaky")]
 #[serde(deny_unknown_fields)]
 pub struct TestFlaky {
@@ -318,7 +336,13 @@ pub struct TestFlaky {
     pub test: Test,
 }
 ///A test the repository's list held found flaky is quarantined: it keeps running in every run of its task, and a failed result whose report names only quarantined tests among its failures fails no required check. Under the list's auto gate it is quarantined by itself, on no approval; under its manual gate, on the approvals of its entry that the gate counted.
-#[derive(::livestore_schema::Event, ::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+#[derive(
+    ::livestore_schema::Event,
+    ::serde::Deserialize,
+    ::serde::Serialize,
+    Clone,
+    Debug
+)]
 #[event(name = "v7.TestQuarantined")]
 #[serde(deny_unknown_fields)]
 pub struct TestQuarantined {
@@ -334,7 +358,13 @@ pub struct TestQuarantined {
     pub test: Test,
 }
 ///A quarantined test passed in as many runs of the repository's default branch in a row as the list's gate asks for, and its entry closes: its failure counts again. Found flaky again, it is put on the list again.
-#[derive(::livestore_schema::Event, ::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+#[derive(
+    ::livestore_schema::Event,
+    ::serde::Deserialize,
+    ::serde::Serialize,
+    Clone,
+    Debug
+)]
 #[event(name = "v7.TestReleased")]
 #[serde(deny_unknown_fields)]
 pub struct TestReleased {
@@ -372,19 +402,10 @@ impl ::std::convert::From<::std::string::String> for Time {
 impl ::livestore_schema::SchemaType for Approval {
     fn schema() -> ::livestore_schema::ValueSchema {
         ::livestore_schema::value_schema::struct_([
-            (
-                "approver",
-                <Member as ::livestore_schema::SchemaType>::schema(),
-            ),
-            (
-                "artifact",
-                <Entry as ::livestore_schema::SchemaType>::schema(),
-            ),
+            ("approver", <Member as ::livestore_schema::SchemaType>::schema()),
+            ("artifact", <Entry as ::livestore_schema::SchemaType>::schema()),
             ("at", <Time as ::livestore_schema::SchemaType>::schema()),
-            (
-                "signature",
-                <Signature as ::livestore_schema::SchemaType>::schema(),
-            ),
+            ("signature", <Signature as ::livestore_schema::SchemaType>::schema()),
         ])
     }
 }
@@ -410,14 +431,8 @@ impl ::livestore_schema::SchemaType for Gate {
                 "approvers",
                 <::std::vec::Vec<Team> as ::livestore_schema::SchemaType>::schema(),
             ),
-            (
-                "branch",
-                <Pattern as ::livestore_schema::SchemaType>::schema(),
-            ),
-            (
-                "policy",
-                <GatePolicy as ::livestore_schema::SchemaType>::schema(),
-            ),
+            ("branch", <Pattern as ::livestore_schema::SchemaType>::schema()),
+            ("policy", <GatePolicy as ::livestore_schema::SchemaType>::schema()),
             (
                 "require",
                 <::std::vec::Vec<Check> as ::livestore_schema::SchemaType>::schema(),
@@ -442,7 +457,12 @@ impl ::livestore_schema::SchemaType for Pattern {
 }
 impl ::livestore_schema::SchemaType for QuarantinedTestRanResult {
     fn schema() -> ::livestore_schema::ValueSchema {
-        ::livestore_schema::value_schema::literals(["passed", "failed", "flaky", "absent"])
+        ::livestore_schema::value_schema::literals([
+            "passed",
+            "failed",
+            "flaky",
+            "absent",
+        ])
     }
 }
 impl ::livestore_schema::SchemaType for Repository {

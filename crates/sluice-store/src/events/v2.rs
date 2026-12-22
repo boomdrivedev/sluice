@@ -41,7 +41,13 @@ impl ::std::convert::From<::std::string::String> for Preview {
     }
 }
 ///sluice let a preview go: its checkout removed, its ports and names let go, and nothing left to open.
-#[derive(::livestore_schema::Event, ::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+#[derive(
+    ::livestore_schema::Event,
+    ::serde::Deserialize,
+    ::serde::Serialize,
+    Clone,
+    Debug
+)]
 #[event(name = "v2.PreviewEnded")]
 #[serde(deny_unknown_fields)]
 pub struct PreviewEnded {
@@ -67,12 +73,21 @@ pub enum PreviewEndedHow {
     Accepted,
 }
 ///sluice started the command of a preview of a revision that a branch has landed, at addresses a person opens.
-#[derive(::livestore_schema::Event, ::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+#[derive(
+    ::livestore_schema::Event,
+    ::serde::Deserialize,
+    ::serde::Serialize,
+    Clone,
+    Debug
+)]
 #[event(name = "v2.PreviewStarted")]
 #[serde(deny_unknown_fields)]
 pub struct PreviewStarted {
     ///Each address a person opens, by the label the branch's policy gives it, filled in as sluice preview prints it.
-    pub addresses: ::std::collections::BTreeMap<::std::string::String, ::std::string::String>,
+    pub addresses: ::std::collections::BTreeMap<
+        ::std::string::String,
+        ::std::string::String,
+    >,
     ///The branch the preview was asked through.
     pub branch: Branch,
     ///The preview's id.
@@ -85,7 +100,13 @@ pub struct PreviewStarted {
     pub started_at: ::std::string::String,
 }
 ///sluice read that a preview's command ended well, so the preview is up at its addresses.
-#[derive(::livestore_schema::Event, ::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+#[derive(
+    ::livestore_schema::Event,
+    ::serde::Deserialize,
+    ::serde::Serialize,
+    Clone,
+    Debug
+)]
 #[event(name = "v2.PreviewUp")]
 #[serde(deny_unknown_fields)]
 pub struct PreviewUp {
@@ -148,7 +169,12 @@ impl ::livestore_schema::SchemaType for Preview {
 }
 impl ::livestore_schema::SchemaType for PreviewEndedHow {
     fn schema() -> ::livestore_schema::ValueSchema {
-        ::livestore_schema::value_schema::literals(["released", "failed", "gone", "accepted"])
+        ::livestore_schema::value_schema::literals([
+            "released",
+            "failed",
+            "gone",
+            "accepted",
+        ])
     }
 }
 impl ::livestore_schema::SchemaType for Repository {
