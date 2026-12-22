@@ -1,0 +1,24 @@
+{
+  "schema": "sluice/branch@1",
+  "branch": "bolt/sluice-host-answers-each-read-without-waiting-for-a-pass",
+  "log": "sluice/log@1",
+  "base": "12e9bfc0f41c6a4bf55ad4311b2d082cb7838dd6",
+  "verified": true,
+  "covered_by": {
+    "at": "12e9bfc0f41c6a4bf55ad4311b2d082cb7838dd6",
+    "result": "passed",
+    "ran": 3,
+    "replayed": 0
+  },
+  "window": 4,
+  "next_place": 9,
+  "next_candidate": 3,
+  "candidates": [],
+  "landing": null,
+  "release": [],
+  "outbox": [],
+  "lead": "deneb",
+  "landed": "12e9bfc0f41c6a4bf55ad4311b2d082cb7838dd6",
+  "made_from": "main",
+  "kept": "2026-12-22T04:49:50Z"
+}

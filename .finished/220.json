@@ -1,0 +1,29 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 220,
+  "branch": "bolt/sluice-host-answers-each-read-without-waiting-for-a-pass",
+  "head": "c5bf57602729a5f2a3f4846a9f6809b940e98547",
+  "from": {
+    "agent": "change/a-read-waits-for-no-pass-and-a-round-releases-for-ten-seconds-at-most",
+    "worktree": "change/a-read-waits-for-no-pass-and-a-round-releases-for-ten-seconds-at-most",
+    "path": "/Users/chuck/.local/share/flume/places/2db1db6f889b/change--a-read-waits-for-no-pass-and-a-round-releases-for-ten-seconds-at-most",
+    "host": "deneb"
+  },
+  "submitted": "2026-12-22T03:50:44Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 1,
+  "state": "landed",
+  "tested": {
+    "combination": "26d65e4f8f36f0e006808a6a873887f0d8670d6d",
+    "on": "114cd934584e1d4f96074da0bf4e2969d1888a8d",
+    "submissions": [
+      220
+    ]
+  },
+  "result": "passed",
+  "landed_as": "e8c6aac30b18b61084c0697057532a96d3c5122c",
+  "drive": "32eaa027-ca86-8bc8-aaa8-f77481c0a7c1",
+  "under_test_ms": 626000,
+  "span": "00-c5929b39224406b0c4a630e2f70f3365-19d760ed00d93843-01"
+}
