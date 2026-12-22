@@ -24,10 +24,12 @@ paths = [
 prefix = "v"
 projections = { "sluice-x86_64-linux.tar.gz" = "file", "sluice-aarch64-linux.tar.gz" = "file" }
 
-# The paths are site:archive's inputs.
+# The paths are site:archive's inputs. The archive is named for its tool: the drive's
+# repositories publish files under one space of names, and GitHub lets only the first
+# to publish a name write it.
 [[component]]
 name = "site"
-outputs = ["site.tar.gz"]
+outputs = ["sluice-site.tar.gz"]
 paths = [
   "site/**",
   "docs/diagrams/sluice.py",
@@ -35,7 +37,7 @@ paths = [
   ".prototools",
 ]
 prefix = "site-v"
-projections = { "site.tar.gz" = "file" }
+projections = { "sluice-site.tar.gz" = "file" }
 
 # While sluice's major version is 0, a breaking change bumps the minor version.
 [version]
@@ -47,7 +49,7 @@ task = "cli:dist-x86_64-linux"
 [build.outputs."sluice-aarch64-linux.tar.gz"]
 task = "cli:dist-aarch64-linux"
 
-[build.outputs."site.tar.gz"]
+[build.outputs."sluice-site.tar.gz"]
 task = "site:archive"
 
 # The pool's workflow, as .config/sluice.toml's [signers.forge] names it.
@@ -78,7 +80,8 @@ require = [
   ] },
 ]
 
-# The credential is named in the applying host's bindings.
+# The credential is the job's own token, which .github/workflows/timber.yml passes by
+# this name.
 [installations.sluice.github]
 channel = "beta"
 runs = { ci = "github-actions" }
@@ -88,9 +91,9 @@ target.github_release = { credential = "sluice-releases", assets = [
 ] }
 
 # A token that deploys Workers in the account of boomdrive.dev, a line of the secret
-# TIMBER_CREDENTIALS.
+# TIMBER_CREDENTIALS. Without `archive`, cloudflare_workers looks for site.tar.gz.
 [installations.site.live]
 channel = "beta"
 runs = { ci = "github-actions" }
 setup = "proto"
-target.cloudflare_workers = { credentials = { CLOUDFLARE_API_TOKEN = "cloudflare-sites" } }
+target.cloudflare_workers = { archive = "sluice-site.tar.gz", credentials = { CLOUDFLARE_API_TOKEN = "cloudflare-sites" } }

@@ -194,7 +194,7 @@ pub(crate) mod tests {
     type Refusal = (u16, &'static str, String);
 
     /// The cloud's stand-in over HTTP on a port of this machine, answering
-    /// `POST /host/v1/forge-token` as the cloud does: a token for a
+    /// `POST /host/v3/forge-token` as the cloud does: a token for a
     /// repository it mints for, ending when it was told; a refusal in the
     /// cloud's words otherwise.
     pub(crate) struct StandIn {
@@ -240,7 +240,7 @@ pub(crate) mod tests {
                     });
                     let refused = refusing.lock().unwrap().clone();
                     let (status, answer) = match refused {
-                        _ if path != "/host/v1/forge-token" => {
+                        _ if path != "/host/v3/forge-token" => {
                             (404, json!({ "refused": "body", "words": "no such call" }))
                         }
                         Some((status, refused, words)) => {
@@ -367,6 +367,7 @@ pub(crate) mod tests {
                 .map(|id| weir_attach::Drive {
                     id: id.to_string(),
                     name: None,
+                    stores: vec![sluice_store::drive::STORE.into()],
                 })
                 .collect(),
             tools: Default::default(),

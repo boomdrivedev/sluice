@@ -654,8 +654,13 @@ mod tests {
                 ));
                 let at = now.clone();
                 let stores = Arc::new(
-                    Stores::new(&host, kit.tasks(), sluice_store::drive::SPOKEN)
-                        .clocked(move || *at.lock().unwrap()),
+                    Stores::new(
+                        &host,
+                        kit.tasks(),
+                        sluice_store::drive::SPOKEN,
+                        crate::store_build(),
+                    )
+                    .clocked(move || *at.lock().unwrap()),
                 );
                 let at = now.clone();
                 let asks = Asks::new(stores.clone(), move || *at.lock().unwrap());

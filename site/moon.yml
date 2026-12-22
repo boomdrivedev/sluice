@@ -16,6 +16,6 @@ tasks:
       bun install --frozen-lockfile --production
       bun run build
       mkdir -p archive
-      tar -czf archive/site.tar.gz -C dist .
+      tar -czf archive/sluice-site.tar.gz -C dist .
     inputs: ['/site/**/*', '!/site/node_modules/**/*', '!/site/dist/**/*', '!/site/.astro/**/*', '!/site/src/generated/**/*', '!/site/public/screenshots/**/*', '!/site/archive/**/*', '/docs/diagrams/sluice.py', '/plugins/*/screenshots/*.png', '/.prototools']
-    outputs: ['archive/site.tar.gz']
+    outputs: ['archive/sluice-site.tar.gz']

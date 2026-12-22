@@ -49,8 +49,13 @@ fn in_life_with(
         let said = Arc::new(Mutex::new(Vec::new()));
         let saying = said.clone();
         let stores = Arc::new(
-            Stores::new(&folder, kit.tasks(), sluice_store::drive::SPOKEN)
-                .saying(move |line| saying.lock().unwrap().push(line.to_owned())),
+            Stores::new(
+                &folder,
+                kit.tasks(),
+                sluice_store::drive::SPOKEN,
+                weir_resident::store::Build::new("a test", "a test"),
+            )
+            .saying(move |line| saying.lock().unwrap().push(line.to_owned())),
         );
         let fakes = Fakes::new();
         fakes
