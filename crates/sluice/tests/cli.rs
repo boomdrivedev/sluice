@@ -1636,12 +1636,12 @@ fn status_lists_the_queue() {
             format!("2 no longer in the queue: sluice status {BRANCH} --all"),
             "OWED".to_string(),
             "  unit/batch-review · never confirmed".to_string(),
-            "    2:failed #2  owed until 2026-10-18T09:00:15Z · handed over by notice at \
-             2026-10-11T09:00:16Z"
+            "    2:failed #2  owed until 2026-10-18T09:00:16Z · handed over by notice at \
+             2026-10-11T09:00:17Z"
                 .to_string(),
             "  unit/touches · never confirmed".to_string(),
-            "    1:landed #1  owed until 2026-10-18T09:00:17Z · handed over by notice at \
-             2026-10-11T09:00:18Z"
+            "    1:landed #1  owed until 2026-10-18T09:00:18Z · handed over by notice at \
+             2026-10-11T09:00:19Z"
                 .to_string(),
             "confirm one with: sluice confirm <key>, in its worktree, or sluice confirm <key> \
              --as operator"

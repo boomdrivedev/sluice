@@ -431,7 +431,9 @@ fn an_equip_that_fails_run_after_run_blames_no_one_and_names_equip() {
     h.work("unit/b", "agent-b", &[("b/lib", Some("b2"))]);
     let one = h.submit("unit/a");
     let two = h.submit("unit/b");
-    for _ in 0..5 {
+    // A round starts nothing after a start that failed, so each round makes
+    // one checkout.
+    for _ in 0..=2 * sluice_core::step::NOT_RUN_BOUND {
         h.step();
     }
     for id in [one, two] {
@@ -449,7 +451,14 @@ fn an_equip_that_fails_run_after_run_blames_no_one_and_names_equip() {
         h.w().made_places().len() > 2 * sluice_core::step::NOT_RUN_BOUND as usize,
         "tried past the runs in a row"
     );
-    assert!(h.w().live_places().is_empty(), "each checkout released");
+    // Each round releases the checkout that the round before it left, so
+    // only the last round's stands, for the next to release.
+    let made = h.w().made_places();
+    assert_eq!(
+        h.w().live_places(),
+        made[made.len() - 1..],
+        "each checkout but the last released"
+    );
     // The queue's own fault, its step and words.
     let failures = h.doc().start_failures;
     assert_eq!(failures.len(), 1, "{failures:?}");
@@ -468,6 +477,7 @@ fn an_equip_that_fails_run_after_run_blames_no_one_and_names_equip() {
     assert_eq!(h.sub(one).state, State::Landed);
     assert_eq!(h.sub(two).state, State::Landed);
     assert!(h.doc().start_failures.is_empty(), "the fault ended");
+    assert!(h.w().live_places().is_empty(), "each checkout released");
     let ended = h.events().into_iter().any(|e| {
         matches!(e, Event::StartedAgain { step, runs, .. }
             if step == "equip" && runs == failures[0].runs)
