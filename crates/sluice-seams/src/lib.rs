@@ -2395,9 +2395,13 @@ pub trait Deliveries {
     fn add(&self, drive: &str, events: &[StoreEvent]) -> Result<()>;
 
     /// `drive`'s deliveries, held for one act until the guard drops: no
-    /// other read, call and add on that drive's deliveries runs under it,
-    /// so the round and a command never both hand over one outcome
-    /// (`the-round-pushes-an-outcome-at-most-once`).
+    /// other read and add of an act on that drive's deliveries runs under
+    /// it, so each act decides on the store as it writes to it. A round
+    /// holds it to decide a push and again to record what became of it, and
+    /// never while its carrier pushes: no command waits for a push, and an
+    /// inbox that runs during one hands the outcome over too
+    /// (`the-round-pushes-an-outcome-at-most-once`,
+    /// `a-read-holds-each-change-before-its-ask-and-waits-for-no-pass@02f08bc0be1a`).
     fn hold<'a>(&'a self, drive: &str) -> Box<dyn Guard + 'a>;
 
     /// Say `line` on the host's log: where a hand-over reached, who
