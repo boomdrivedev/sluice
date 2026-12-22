@@ -2800,6 +2800,8 @@ impl Sluice<'_> {
         // the next forms on the revision it made.
         // Nothing lands beside a queue whose move is written, which waits
         // for no landing but its chain's.
+        // What the host's log says of a hold this round first tells of.
+        let mut hold_said = None;
         let beside = !moving
             && info_span!("sluice.beside")
                 .in_scope(|| self.choose_beside(&mut line, &rules, &tip, &awaiting, &now))?;
@@ -2844,6 +2846,7 @@ impl Sluice<'_> {
                 self.note_declined(&mut line, &rules, home.as_deref(), listed, &unmet, &now);
             }
             derive_states(&mut line, &chain, moving);
+            hold_said = tell_of_hold(&mut line, &self.peer.repository);
         }
         self.keep_tasks(&line)?;
         self.keep_lead(&mut line, &now);
@@ -2882,6 +2885,9 @@ impl Sluice<'_> {
         }
         let queued = line.subs.values().filter(|s| !s.state.is_out()).count() as u64;
         let written = matches!(self.write(&line)?, Written::Written(_));
+        if let Some(said) = hold_said.filter(|_| written) {
+            self.seams.deliveries.say(&said);
+        }
         if written {
             info!(
                 gauge.sluice.queue.depth = queued,
@@ -4439,12 +4445,7 @@ impl Sluice<'_> {
         // with each entry after one of them; every other entry is formed,
         // and tested once, as any is, so work that changes the check's
         // inputs can land and end the hold.
-        let mut left_out: BTreeSet<u64> = line
-            .doc
-            .key_held
-            .as_ref()
-            .map(|h| h.ids.iter().copied().collect())
-            .unwrap_or_default();
+        let mut left_out = line.kept_by_hold();
         // A branch holds one take of its base under test and one waiting:
         // a take behind another take of the base is formed into no
         // combination, and waits; so does every take while the branch's
@@ -7316,7 +7317,46 @@ fn hold_on_key(line: &mut Line, c: &Candidate, r: &sluice_seams::Refused, now: &
         at: c.on.clone(),
         ids: c.submissions.clone(),
         since: now.into(),
+        told: Vec::new(),
     });
+}
+
+/// The decision `a-key-the-tree-does-not-bear-out-holds-the-branch@96f536086318`:
+/// each entry the branch's hold on a key keeps waiting and that was not told
+/// of it is told once: its notice queued for the round's outbox, and the
+/// entry kept with the hold as told, in one write. Where they are the first
+/// told of it, the line the host's log says of the hold once that write
+/// stands, for the branch's operator.
+fn tell_of_hold(line: &mut Line, repository: &str) -> Option<String> {
+    let kept = line.kept_by_hold();
+    let hold = line.doc.key_held.as_mut()?;
+    let first = hold.told.is_empty();
+    let untold: Vec<u64> = kept
+        .into_iter()
+        .filter(|id| !hold.told.contains(id))
+        .collect();
+    if untold.is_empty() {
+        return None;
+    }
+    hold.told.extend(&untold);
+    let hold = hold.clone();
+    for id in untold {
+        line.push_outcome(OutboxItem {
+            id: hold.notice_key(id),
+            submission: id,
+            outcome: hold.told_as(),
+        });
+    }
+    first.then(|| {
+        format!(
+            "{repository}: {branch} holds on {check}, which read {file}, and its combination \
+             does not have {file} as {check} read it: nobody is blamed, and sluice status \
+             {branch} shows what waits",
+            branch = line.branch,
+            check = hold.check,
+            file = hold.file,
+        )
+    })
 }
 
 /// Why a run whose results count for nothing for the branch's gate ended

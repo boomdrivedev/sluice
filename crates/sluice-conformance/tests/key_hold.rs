@@ -8,8 +8,10 @@
 use std::time::Duration;
 
 use sluice_conformance::{policy, Harness, Rig, BRANCH};
+use sluice_core::deliveries::StoreKey;
 use sluice_core::records::{CheckOutcome, Event, KeyHold, State};
-use sluice_core::{Peer, Requester, Sluice};
+use sluice_core::{Collect, ConfirmAs, Peer, Requester, Sluice};
+use sluice_seams::Decided;
 
 /// The file `a:test`'s key names, which the branch's tree does not hold.
 const FILE: &str = "a/settings";
@@ -451,4 +453,266 @@ fn a_forged_key_beside_one_the_tree_lacks_holds() {
     settle(&h);
     assert_eq!(h.sub(one).state, State::Failed);
     assert_eq!(blamed_for(&h, one), ["b:test"]);
+}
+
+/// Each submission's three facts of a held one: waiting, blamed for
+/// nothing.
+fn waits_unblamed(h: &Harness, id: u64) {
+    let sub = h.sub(id);
+    assert_eq!(sub.state, State::Waiting, "{sub:?}");
+    assert!(sub.failed.is_empty(), "{sub:?}");
+}
+
+/// The key of the standing hold's notice to submission `id`.
+fn hold_key(h: &Harness, id: u64) -> String {
+    h.doc().key_held.expect("the branch holds").notice_key(id)
+}
+
+/// The messages of every delivery `local`'s store holds for submission
+/// `id`'s hold notices, by key.
+fn hold_messages(h: &Harness, id: u64) -> Vec<(String, String)> {
+    h.deliveries()
+        .into_iter()
+        .filter_map(|n| match n.event {
+            weir_delivery::Event::Delivery(d) => {
+                let key = StoreKey::read(d.key().as_str())?;
+                (key.id == id && KeyHold::is_notice_key(&key.printed()))
+                    .then(|| (key.printed(), d.message().to_string()))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// What `sluice inbox` in place `worktree` gives, by key, with what each
+/// decided.
+fn inbox(h: &Harness, worktree: &str) -> Vec<(String, Decided)> {
+    let s = signer(h);
+    let me = s.seams().driver.session(&h.place(worktree)).unwrap().from;
+    let owed = s.owed(&me, Collect::All).unwrap();
+    owed.outcomes
+        .iter()
+        .map(|o| (o.key.clone(), o.decided.clone()))
+        .collect()
+}
+
+/// The hold's notice, as what it decided.
+fn a_test_held() -> Decided {
+    Decided::Held {
+        check: "a:test".into(),
+        file: FILE.into(),
+    }
+}
+
+/// Five more rounds of the lead.
+fn five_rounds(h: &Harness) {
+    for _ in 0..5 {
+        signer(h).step(BRANCH).unwrap();
+    }
+}
+
+/// satisfies: `a-key-the-tree-does-not-bear-out-holds-the-branch@96f536086318`:
+/// each session whose submission a hold keeps waiting is told of it once,
+/// its notice naming its own submission, the check and the file, and nobody
+/// is blamed.
+#[test]
+fn a_hold_is_told_once_to_each_waiting_session() {
+    let h = rig();
+    let works = [
+        ("unit/a", "agent-a", "a/lib"),
+        ("unit/b", "agent-b", "b/lib"),
+        ("unit/c", "agent-c", "c/lib"),
+    ];
+    let ids = works.map(|(worktree, agent, file)| {
+        h.work(worktree, agent, &[(file, Some("2"))]);
+        h.submit(worktree)
+    });
+    settle(&h);
+    five_rounds(&h);
+    for (id, (_, agent, _)) in ids.into_iter().zip(works) {
+        waits_unblamed(&h, id);
+        let key = hold_key(&h, id);
+        assert_eq!(told(&h, agent), [key.as_str()]);
+        assert_eq!(h.delivered_to(agent)[0].decided, a_test_held());
+        let messages = hold_messages(&h, id);
+        let [(under, message)] = &messages[..] else {
+            panic!("one delivery: {messages:?}");
+        };
+        assert_eq!(*under, key);
+        assert!(
+            message.starts_with(&format!(
+                "[sluice] #{id} waits on {BRANCH}, and nobody is blamed"
+            )) && message.contains("a:test")
+                && message.contains(FILE),
+            "{message}"
+        );
+    }
+    let mut told = h.doc().key_held.expect("the branch holds").told;
+    told.sort();
+    assert_eq!(told, ids);
+    assert!(h.doc().outbox.is_empty());
+}
+
+/// satisfies: `a-key-the-tree-does-not-bear-out-holds-the-branch@96f536086318`:
+/// a submission that joins a hold is told of it, and those told before are
+/// told nothing more.
+#[test]
+fn an_entry_that_joins_a_hold_is_told_alone() {
+    let h = rig();
+    let one = held(&h);
+    assert_eq!(told(&h, "agent-a"), [hold_key(&h, one)]);
+    h.work("unit/b", "agent-b", &[("b/lib", Some("b2"))]);
+    let two = h.submit("unit/b");
+    settle(&h);
+    five_rounds(&h);
+    waits_unblamed(&h, two);
+    assert_eq!(told(&h, "agent-b"), [hold_key(&h, two)]);
+    assert_eq!(told(&h, "agent-a"), [hold_key(&h, one)]);
+}
+
+/// satisfies: `a-key-the-tree-does-not-bear-out-holds-the-branch@96f536086318`:
+/// a submission queued after a held one waits on the hold too: it is told,
+/// and not tested.
+#[test]
+fn an_entry_queued_after_a_held_one_is_told() {
+    let h = rig();
+    let one = held(&h);
+    let runs = h.requests().len();
+    h.work("unit/b", "agent-b", &[("b/lib", Some("b2"))]);
+    let two = h.try_submit("unit/b", &[one], 0).expect("accepted").id;
+    settle(&h);
+    five_rounds(&h);
+    assert_eq!(h.requests().len(), runs, "it is not tested");
+    waits_unblamed(&h, two);
+    assert_eq!(told(&h, "agent-b"), [hold_key(&h, two)]);
+    assert_eq!(h.doc().key_held.map(|k| k.ids), Some(vec![one]));
+}
+
+/// satisfies: `a-key-the-tree-does-not-bear-out-holds-the-branch@96f536086318`:
+/// a second hold of one submission, started later, is told once under its
+/// own key.
+#[test]
+fn a_second_hold_is_told_again() {
+    let h = rig();
+    let one = held(&h);
+    let first = hold_key(&h, one);
+    // Another file of its inputs is lacking now, so the revision that ends
+    // the first hold brings a second.
+    h.w().lacks("a:test", Some("a/more"));
+    h.w().advance(chrono::Duration::minutes(10));
+    h.elsewhere(&[(FILE, Some("1"))]);
+    settle(&h);
+    five_rounds(&h);
+    waits_unblamed(&h, one);
+    assert_eq!(held_lines(&h).len(), 2);
+    let second = hold_key(&h, one);
+    assert_ne!(first, second);
+    assert_eq!(told(&h, "agent-a"), [first, second]);
+}
+
+/// satisfies: `a-key-the-tree-does-not-bear-out-holds-the-branch@96f536086318`,
+/// `a-submission-by-name-is-the-branchs-own-work`: a submission by name that
+/// a hold keeps has no session, so no delivery is recorded and nobody is
+/// told.
+#[test]
+fn a_held_submission_by_name_is_told_to_no_one() {
+    let h = rig();
+    let at = h.w().work(&h.tip(), &[("a/lib", Some("a2"))]);
+    h.branch_at("bolt/w", &at);
+    let one = h.submit_by_name("bolt/w");
+    settle(&h);
+    five_rounds(&h);
+    waits_unblamed(&h, one);
+    assert_eq!(h.doc().key_held.map(|k| k.ids), Some(vec![one]));
+    assert!(h.w().delivered().is_empty());
+    assert!(h.w().undelivered().is_empty());
+    assert!(h.deliveries().is_empty());
+}
+
+/// satisfies: `a-key-the-tree-does-not-bear-out-holds-the-branch@96f536086318`,
+/// `an-outcome-is-owed-to-the-entrys-work-until-its-reader-confirms`: a hold's
+/// notice whose push was refused is collected by the inbox while the hold
+/// stands, until its reader confirms it.
+#[test]
+fn a_holds_notice_is_collected_while_it_stands() {
+    let h = rig();
+    h.w().not_delivering("agent-a");
+    let one = held(&h);
+    let key = hold_key(&h, one);
+    assert_eq!(h.w().undelivered().len(), 1, "pushed once, and refused");
+    assert_eq!(inbox(&h, "unit/a"), [(key.clone(), a_test_held())]);
+    five_rounds(&h);
+    assert_eq!(h.w().undelivered().len(), 1);
+    assert_eq!(inbox(&h, "unit/a"), [(key.clone(), a_test_held())]);
+    let s = signer(&h);
+    let me = s.seams().driver.session("unit/a").unwrap().from;
+    s.confirm(&[key], &ConfirmAs::Folder(me)).unwrap();
+    assert!(inbox(&h, "unit/a").is_empty());
+    waits_unblamed(&h, one);
+}
+
+/// satisfies: `a-key-the-tree-does-not-bear-out-holds-the-branch@96f536086318`:
+/// once the hold has ended its notice is handed over no more, and the inbox
+/// gives the submission's landing under its own key.
+#[test]
+fn an_ended_holds_notice_is_handed_over_no_more() {
+    let h = rig();
+    h.w().not_delivering("agent-a");
+    let one = held(&h);
+    assert_eq!(inbox(&h, "unit/a").len(), 1);
+    h.elsewhere(&[(FILE, Some("1"))]);
+    settle(&h);
+    assert_eq!(h.sub(one).state, State::Landed);
+    let given = inbox(&h, "unit/a");
+    let [(key, Decided::Landed { .. })] = &given[..] else {
+        panic!("its landing alone: {given:?}");
+    };
+    assert_eq!(*key, format!("{one}:landed"));
+}
+
+/// satisfies: `a-key-the-tree-does-not-bear-out-holds-the-branch@96f536086318`:
+/// the host's log says a hold once, naming the repository, the branch, the
+/// check and the file, whatever joins it and however many rounds run.
+#[test]
+fn a_hold_is_said_once_on_the_hosts_log() {
+    let said = |h: &Harness| -> Vec<String> {
+        h.said()
+            .into_iter()
+            .filter(|l| l.contains(" holds on "))
+            .collect()
+    };
+    let h = rig();
+    held(&h);
+    assert_eq!(said(&h).len(), 1);
+    h.work("unit/b", "agent-b", &[("b/lib", Some("b2"))]);
+    h.submit("unit/b");
+    settle(&h);
+    five_rounds(&h);
+    let lines = said(&h);
+    let [line] = &lines[..] else {
+        panic!("one line: {lines:?}");
+    };
+    for named in [
+        "this-repository",
+        BRANCH,
+        "a:test",
+        FILE,
+        "nobody is blamed",
+    ] {
+        assert!(line.contains(named), "{named}: {line}");
+    }
+
+    // A round whose write is refused says nothing, and the next says it.
+    let h = rig();
+    h.w().hold_runs(true);
+    h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+    h.submit("unit/a");
+    signer(&h).step(BRANCH).unwrap();
+    h.w().complete_all();
+    h.w().interfere_next_write();
+    signer(&h).step(BRANCH).unwrap();
+    assert_eq!(h.doc().key_held, None, "its write was refused");
+    assert!(said(&h).is_empty(), "{:?}", said(&h));
+    settle(&h);
+    assert_eq!(said(&h).len(), 1);
 }

@@ -415,6 +415,18 @@ impl Line {
         }
     }
 
+    /// The entries the branch's hold on a key keeps waiting, those it holds
+    /// and each queued after one of them ([`KeyHold::keeps`]); none where
+    /// no hold stands.
+    ///
+    /// [`KeyHold::keeps`]: crate::records::KeyHold::keeps
+    pub fn kept_by_hold(&self) -> std::collections::BTreeSet<u64> {
+        match &self.doc.key_held {
+            Some(h) => h.keeps(self.subs.values()),
+            None => Default::default(),
+        }
+    }
+
     pub fn sub(&self, id: u64) -> Result<&Submission> {
         self.subs
             .get(&id)
@@ -1093,6 +1105,43 @@ mod tests {
                     by: "confirm".into(),
                 },
             ]
+        );
+    }
+
+    /// satisfies: `a-key-the-tree-does-not-bear-out-holds-the-branch@96f536086318`:
+    /// a hold keeps the entries it holds and each queued after one of them,
+    /// directly or through another; one out of the queue and one that waits
+    /// on neither are not kept.
+    #[test]
+    fn a_hold_keeps_what_is_queued_after_its_entries() {
+        let mut line = reading(
+            &[
+                (1, "waiting"),
+                (2, "queued"),
+                (3, "queued"),
+                (4, "queued"),
+                (5, "withdrawn"),
+                (6, "queued"),
+            ],
+            &[],
+        );
+        assert!(line.kept_by_hold().is_empty(), "no hold stands");
+        line.sub_mut(2).after = vec![1];
+        line.sub_mut(3).after = vec![2];
+        line.sub_mut(5).after = vec![1];
+        line.sub_mut(6).after = vec![4];
+        line.doc.key_held = Some(crate::records::KeyHold {
+            check: "a:test".into(),
+            file: "a/settings".into(),
+            why: "a:test: a/settings is not in the tree".into(),
+            at: Rev::new("b"),
+            ids: vec![1],
+            since: "2026-12-22T10:15:00Z".into(),
+            told: Vec::new(),
+        });
+        assert_eq!(
+            line.kept_by_hold().into_iter().collect::<Vec<_>>(),
+            [1, 2, 3]
         );
     }
 }

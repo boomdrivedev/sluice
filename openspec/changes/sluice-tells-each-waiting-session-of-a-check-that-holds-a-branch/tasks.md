@@ -20,29 +20,29 @@ and `settle`, with a task `a:format` tagged `gate` where one is named.
 
 ## 2. The notice
 
-- [ ] 2.1 `Decided` and `DecidedRecord` gain `Held { check, file }` with the word `held`, each `match` on them takes it, and `notice` gives the delta spec's words for it; verify with `cargo test -p sluice-core --lib notice::tests::a_holds_notice_is_one_line`
-- [ ] 2.2 `KeyHold` gains `told`, left out where empty and read as empty from a record without it, and `KeyHold` gives an entry's key `<id>:held-<start>` (design D3, D4), which `StoreKey` reads back; verify with `cargo test -p sluice-core --lib records::tests::a_hold_keeps_who_was_told_and_keys_its_notices`
-- [ ] 2.3 `Line` gives the entries a hold keeps waiting, those it holds and each entry `after` one of them, and `arrange` leaves out by that reading (design D2); verify with `cargo test -p sluice-core --lib line::tests::a_hold_keeps_what_is_queued_after_its_entries`
+- [x] 2.1 `Decided` and `DecidedRecord` gain `Held { check, file }` with the word `held`, each `match` on them takes it, and `notice` gives the delta spec's words for it; verify with `cargo test -p sluice-core --lib notice::tests::a_holds_notice_is_one_line`
+- [x] 2.2 `KeyHold` gains `told`, left out where empty and read as empty from a record without it, and `KeyHold` gives an entry's key `<id>:held-<start>` (design D3, D4), which `StoreKey` reads back; verify with `cargo test -p sluice-core --lib records::tests::a_hold_keeps_who_was_told_and_keys_its_notices`
+- [x] 2.3 `Line` gives the entries a hold keeps waiting, those it holds and each entry `after` one of them, and `arrange` leaves out by that reading (design D2); verify with `cargo test -p sluice-core --lib line::tests::a_hold_keeps_what_is_queued_after_its_entries`
 
 ## 3. Each waiting session is told once
 
-- [ ] 3.1 After the chain is arranged, a round queues one outbox item for each kept entry not in `told` and writes it there (design D3). Three submissions held from three sessions are each told once over five more rounds, each notice naming its own submission, the check and the file; verify with `cargo test -p sluice-conformance --test key_hold a_hold_is_told_once_to_each_waiting_session`
-- [ ] 3.2 A submission that joins a hold is told, and those told before are told nothing more; verify with `cargo test -p sluice-conformance --test key_hold an_entry_that_joins_a_hold_is_told_alone`
-- [ ] 3.3 A submission queued after a held one is told and not tested; verify with `cargo test -p sluice-conformance --test key_hold an_entry_queued_after_a_held_one_is_told`
-- [ ] 3.4 A second hold of the same submission, started at a later time, is told once under its own key; verify with `cargo test -p sluice-conformance --test key_hold a_second_hold_is_told_again`
-- [ ] 3.5 A submission by name that a hold keeps records no delivery and is told to nobody; verify with `cargo test -p sluice-conformance --test key_hold a_held_submission_by_name_is_told_to_no_one`
+- [x] 3.1 After the chain is arranged, a round queues one outbox item for each kept entry not in `told` and writes it there (design D3). Three submissions held from three sessions are each told once over five more rounds, each notice naming its own submission, the check and the file; verify with `cargo test -p sluice-conformance --test key_hold a_hold_is_told_once_to_each_waiting_session`
+- [x] 3.2 A submission that joins a hold is told, and those told before are told nothing more; verify with `cargo test -p sluice-conformance --test key_hold an_entry_that_joins_a_hold_is_told_alone`
+- [x] 3.3 A submission queued after a held one is told and not tested; verify with `cargo test -p sluice-conformance --test key_hold an_entry_queued_after_a_held_one_is_told`
+- [x] 3.4 A second hold of the same submission, started at a later time, is told once under its own key; verify with `cargo test -p sluice-conformance --test key_hold a_second_hold_is_told_again`
+- [x] 3.5 A submission by name that a hold keeps records no delivery and is told to nobody; verify with `cargo test -p sluice-conformance --test key_hold a_held_submission_by_name_is_told_to_no_one`
 
 ## 4. The inbox and the operator
 
-- [ ] 4.1 `owed_in` takes a waiting submission under the standing hold's key, and `decided_of` reads a `held-` key from its outbox item or that hold alone (design D5), so a notice whose push was refused is collected while the hold stands; verify with `cargo test -p sluice-conformance --test key_hold a_holds_notice_is_collected_while_it_stands`
-- [ ] 4.2 Once the hold ends and its submission lands, the inbox gives the landing and nothing under the hold's key; verify with `cargo test -p sluice-conformance --test key_hold an_ended_holds_notice_is_handed_over_no_more`
-- [ ] 4.3 `sluice inbox --json` gives the held submission with `state` `waiting`, the notice, and its `delivery` under the hold's key; verify with `cargo test -p sluice --test cli a_hold_on_a_key_is_given_by_the_inbox`
-- [ ] 4.4 The round whose write first tells an entry of a hold says the hold once on the host's log, after the write stands (design D6), and no join and no later round says it again; verify with `cargo test -p sluice-conformance --test key_hold a_hold_is_said_once_on_the_hosts_log`
+- [x] 4.1 `owed_in` takes a waiting submission under the standing hold's key, and `decided_of` reads a `held-` key from its outbox item or that hold alone (design D5), so a notice whose push was refused is collected while the hold stands; verify with `cargo test -p sluice-conformance --test key_hold a_holds_notice_is_collected_while_it_stands`
+- [x] 4.2 Once the hold ends and its submission lands, the inbox gives the landing and nothing under the hold's key; verify with `cargo test -p sluice-conformance --test key_hold an_ended_holds_notice_is_handed_over_no_more`
+- [x] 4.3 `sluice inbox --json` gives the held submission with `state` `waiting`, the notice, and its `delivery` under the hold's key; verify with `cargo test -p sluice --test cli a_hold_on_a_key_is_given_by_the_inbox`
+- [x] 4.4 The round whose write first tells an entry of a hold says the hold once on the host's log, after the write stands (design D6), and no join and no later round says it again; verify with `cargo test -p sluice-conformance --test key_hold a_hold_is_said_once_on_the_hosts_log`
 - [ ] 4.5 `reference/commands.md` gains a section on a check that holds a branch, beside "A landing the forge refused": a failure is reported first, who is told and once, what the inbox gives, and what ends the hold; verify with `vale site/src/content/docs/reference/commands.md`, clear of every warning
 - [ ] 4.6 `reference/state.md` describes `key_held` with `told`, the `key_held` and `key_hold_ended` lines, the outbox's `held` item and the `<id>:held-<start>` key, and says that a held submission is `waiting`; verify with `vale site/src/content/docs/reference/state.md`, clear of every warning
 - [ ] 4.7 The `using-sluice` skill's `references/verdicts.md` says that `waiting` is also a submission a hold keeps, that its notice asks no change of the agent's work, and what ends the hold; verify with `cargo test -p sluice --test plugin_docs every_command_is_named_in_the_skills`, an existing test of the skills' pages, and by reading the page
 
 ## 5. A pull request
 
-- [ ] 5.1 `queue_shown` and `notify` show a held request's `sluice` check as queued, naming the check and the file and that nobody is blamed, with no comment and no draft mark (design D7); verify with `cargo test -p sluice --lib profiles::github::pulls::tests::a_hold_shows_a_request_waiting`
+- [x] 5.1 `queue_shown` and `notify` show a held request's `sluice` check as queued, naming the check and the file and that nobody is blamed, with no comment and no draft mark (design D7); verify with `cargo test -p sluice --lib profiles::github::pulls::tests::a_hold_shows_a_request_waiting`
 - [ ] 5.2 `guides/pull-requests.md` lists the check's title for a held request among those it lists; verify with `vale site/src/content/docs/guides/pull-requests.md`, clear of every warning
