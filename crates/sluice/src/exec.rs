@@ -372,7 +372,7 @@ pub struct Carried {
 }
 
 /// A required check a worktree's run leaves out, and where it runs: the
-/// places the policy's `[place]` lets it run in, all of them pools, or
+/// places the policy's `[runs_on]` lets it run in, none of them this host, or
 /// else the systems the gate requires it on, none of them this host's.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LeftOut {
@@ -564,11 +564,12 @@ impl Exec<'_> {
                 return Ok(CONFLICT);
             }
         };
-        // The worktree's run holds the gate's checks that may run on hosts
-        // (`a-branchs-gate-is-its-policys@644db2454dbc`). It is on this
+        // The worktree's run holds the gate's checks that may run on this
+        // host by the signer it signs as
+        // (`a-branchs-gate-is-its-policys@c9ed6f99ab85`). It is on this
         // host, of this host's system, so it leaves out each check the
-        // policy keeps to pools
-        // (`a-policy-lists-where-a-check-may-run@45e88444965b`) and each the
+        // policy keeps to places this host is none of
+        // (`a-policy-lists-where-a-check-may-run@840893b4924b`) and each the
         // gate requires only on other systems; where it leaves out every
         // required check, nothing runs here.
         let left_out = match self.command.is_empty() {

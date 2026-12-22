@@ -420,6 +420,7 @@ struct Inner {
     jobs: BTreeMap<String, sluice_seams::Job>,
     /// Every branch a pool was woken for, in order.
     wakes: Vec<String>,
+    woken_kinds: Vec<String>,
     /// The signer the host's results are recorded as signed by.
     signer: Option<String>,
     /// The hosts whose signing key no branch's policy lists for the signer
@@ -1828,6 +1829,11 @@ impl World {
     /// Every branch a pool was woken for.
     pub fn wakes(&self) -> Vec<String> {
         self.0.locked().wakes.clone()
+    }
+
+    /// The kind of the pool each of [`World::wakes`] asked, in order.
+    pub fn woken_kinds(&self) -> Vec<String> {
+        self.0.locked().woken_kinds.clone()
     }
 
     /// From now, `task`'s reported key is one the candidate's tree does
@@ -4051,11 +4057,13 @@ impl Tests for FakeTests {
 
     fn wake(
         &self,
-        _kind: &(String, sluice_seams::Setting),
+        kind: &(String, sluice_seams::Setting),
         branch: &str,
         _remote: Option<&str>,
     ) -> Result<()> {
-        self.0 .0.locked().wakes.push(branch.into());
+        let mut inner = self.0 .0.locked();
+        inner.wakes.push(branch.into());
+        inner.woken_kinds.push(kind.0.clone());
         Ok(())
     }
 

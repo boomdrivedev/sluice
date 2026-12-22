@@ -1043,9 +1043,9 @@ fn pool_policy(more: &str) -> String {
 }
 
 /// [`with_pool`], `bolt/*` requiring `a:test` beside `#gate`, on
-/// `linux-x64` alone, and `place` as its `[place]` table.
+/// `linux-x64` alone, and `place` as its `[runs_on]` table.
 fn with_pool_placing(place: &str) -> Harness {
-    let p = pool_policy(&format!("\n[place]\n{place}\n"))
+    let p = pool_policy(&format!("\n[runs_on]\n{place}\n"))
         .replace("require = [\"#gate\"]", "require = [\"#gate\", \"a:test\"]")
         .replace(
             "systems = [\"linux-x64\", \"macos-arm64\"]\n",
@@ -1070,13 +1070,18 @@ fn held_runs(h: &Harness) -> Vec<(Vec<String>, Option<String>)> {
 
 /// The box's sign of life, as it last wrote it, rewritten by `change`.
 fn box_shows(h: &Harness, change: impl FnOnce(&mut serde_json::Value)) {
+    shows(h, "box", change);
+}
+
+/// `host`'s sign of life, as it last wrote it, rewritten by `change`.
+fn shows(h: &Harness, host: &str, change: impl FnOnce(&mut serde_json::Value)) {
     let state = h.sluice().seams().state;
     let mut beat: serde_json::Value = {
         let beats = state.beats().unwrap();
-        serde_json::from_slice(&beats.get("box").expect("the box's sign of life").1).unwrap()
+        serde_json::from_slice(&beats.get(host).expect("the host's sign of life").1).unwrap()
     };
     change(&mut beat);
-    state.beat("box", beat.to_string().as_bytes()).unwrap();
+    state.beat(host, beat.to_string().as_bytes()).unwrap();
 }
 
 /// The systems of the runs started on the pool.
@@ -1084,7 +1089,7 @@ fn pooled(h: &Harness) -> Vec<Option<String>> {
     h.w().launches().iter().map(|l| l.system.clone()).collect()
 }
 
-/// satisfies: `a-pool-gets-a-run-only-when-no-live-host-has-room@1ae7e9f4251b`,
+/// satisfies: `a-pool-gets-a-run-only-when-no-live-host-has-room@2ae0b07cff0f`,
 /// run-claims' "Room for the cores but not the build" and "Room for the
 /// build": the lead reads the box's room from its last sign of life
 /// against the run's cost of eight cores: holding six of its twelve cores,
@@ -1114,7 +1119,7 @@ fn a_host_with_room_for_cores_but_not_the_build_has_no_room() {
     }
 }
 
-/// satisfies: `a-pool-gets-a-run-only-when-no-live-host-has-room@1ae7e9f4251b`,
+/// satisfies: `a-pool-gets-a-run-only-when-no-live-host-has-room@2ae0b07cff0f`,
 /// run-claims' "An older host's sign of life": a live box whose sign of
 /// life gives no allocation, as an older sluice's gives none, has no room
 /// for the lead, which gives the run to the pool.
@@ -1156,6 +1161,14 @@ fn pool_starting_in_90(h: Harness) -> Harness {
     h.submit("unit/first");
     keeper(&h).step(BRANCH).unwrap();
     assert_eq!(h.w().launches().len(), 2, "both runs to the pool at once");
+    jobs_start_in_90(&h);
+    keeper(&h).step(BRANCH).unwrap();
+    assert_eq!(h.doc().usual_start("forge"), Some(90));
+    h
+}
+
+/// Each run the pool was given, started 90 seconds after its dispatch.
+fn jobs_start_in_90(h: &Harness) {
     for c in h.doc().candidates {
         for r in c.runs {
             let k = r.claim.expect("the pool's claim");
@@ -1170,14 +1183,16 @@ fn pool_starting_in_90(h: Harness) -> Harness {
             );
         }
     }
-    keeper(&h).step(BRANCH).unwrap();
-    assert_eq!(h.doc().usual_start("forge"), Some(90));
-    h
 }
 
 /// The box, alive, and by its sign of life holding `cores` of its twelve.
 fn box_holding(h: &Harness, cores: usize) {
-    box_shows(h, |beat| {
+    holding(h, "box", cores);
+}
+
+/// `host`, alive, and by its sign of life holding `cores` of its twelve.
+fn holding(h: &Harness, host: &str, cores: usize) {
+    shows(h, host, |beat| {
         beat["allocation"] = serde_json::json!({"cores": 12, "memory": 48_u64 << 30});
         beat["holds"] = serde_json::json!({"cores": cores, "memory": 0});
         beat["share"] = 4.into();
@@ -1192,7 +1207,7 @@ fn pooled_on(h: &Harness, system: &str) -> usize {
         .count()
 }
 
-/// satisfies: `a-pool-gets-a-run-only-when-no-live-host-has-room@1ae7e9f4251b`,
+/// satisfies: `a-pool-gets-a-run-only-when-no-live-host-has-room@2ae0b07cff0f`,
 /// run-claims' "The box frees within the pool's start" and "The box stays
 /// full", on the fakes' clock, which moves only as the test moves it: while
 /// the box, which can take a run, is full, the run waits the pool's usual
@@ -1247,7 +1262,7 @@ fn a_run_waits_the_pools_usual_start_while_the_box_is_full() {
     );
 }
 
-/// satisfies: `a-pool-gets-a-run-only-when-no-live-host-has-room@1ae7e9f4251b`,
+/// satisfies: `a-pool-gets-a-run-only-when-no-live-host-has-room@2ae0b07cff0f`,
 /// run-claims' "A pool with no recorded start" and "No host of the run's
 /// system": with the box full and the branch's records holding no start
 /// of the pool, the run goes to the pool at once; and with a usual start of
@@ -1277,7 +1292,7 @@ fn a_run_goes_to_the_pool_at_once_with_no_host_or_no_start() {
     assert_eq!(pooled_on(&h, "linux-x64"), 2, "at once, whatever its start");
 }
 
-/// satisfies: `a-pool-gets-a-run-only-when-no-live-host-has-room@1ae7e9f4251b`,
+/// satisfies: `a-pool-gets-a-run-only-when-no-live-host-has-room@2ae0b07cff0f`,
 /// `a-taker-measures-the-lease-by-its-own-observation@03b43dc96d51`,
 /// run-claims' "A new lead": host `b` takes the branch from the lead while
 /// a run waits for the pool's usual start of 90 seconds, its box full, and
@@ -1322,9 +1337,9 @@ fn a_new_lead_measures_the_pools_wait_afresh() {
     assert_eq!(pooled_on(&h, "linux-x64"), 2, "past 90 seconds of b's own");
 }
 
-/// satisfies: `a-policy-lists-where-a-check-may-run@45e88444965b`,
+/// satisfies: `a-policy-lists-where-a-check-may-run@840893b4924b`,
 /// check-places' "A build kept off an idle box" and "A check with no
-/// entry": `[place]` keeps `a:test` to the pool `forge`, and no key names
+/// entry": `[runs_on]` keeps `a:test` to the pool `forge`, and no key names
 /// `#gate`. The box, of `linux-x64`, trusted and idle, claims the run of
 /// `#gate` and no run of `a:test`, which the lead gives to `forge`, whether
 /// the box leads the branch or another host does.
@@ -1367,15 +1382,15 @@ fn a_host_claims_no_run_its_checks_keep_off_hosts() {
     assert_eq!(pooled(&h), [Some("linux-x64".to_string())]);
 }
 
-/// satisfies: `a-pool-gets-a-run-only-when-no-live-host-has-room@1ae7e9f4251b`,
-/// run-claims' "Checks that may run only in pools": `[place]` keeps
+/// satisfies: `a-pool-gets-a-run-only-when-no-live-host-has-room@2ae0b07cff0f`,
+/// run-claims' "Checks that may run only in pools": `[runs_on]` keeps
 /// `#gate` to `forge`, whose usual start is 90 seconds, and the box, of
 /// `linux-x64`, trusted, alive and holding nothing, has room. The lead
 /// counts no host's room for the run, and starts it on `forge` at its first
 /// round, with no wait; the box claims nothing.
 #[test]
 fn a_run_kept_to_pools_goes_to_its_pool_at_once() {
-    let h = pool_starting_in_90(with_pool_and("\n[place]\n\"#gate\" = [\"forge\"]\n"));
+    let h = pool_starting_in_90(with_pool_and("\n[runs_on]\n\"#gate\" = [\"forge\"]\n"));
     signer(&h, "box", "box").step(BRANCH).unwrap();
     box_holding(&h, 0);
     h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
@@ -1387,17 +1402,17 @@ fn a_run_kept_to_pools_goes_to_its_pool_at_once() {
     assert!(!claims(&h).contains(&"box".to_string()), "{:?}", claims(&h));
 }
 
-/// satisfies: `a-pool-gets-a-run-only-when-no-live-host-has-room@1ae7e9f4251b`,
+/// satisfies: `a-pool-gets-a-run-only-when-no-live-host-has-room@2ae0b07cff0f`,
 /// run-claims' "A pool the run's checks may not use": the policy lists
 /// `[pools.forge]` before `[pools.github]`, each with a runner for each
-/// system, and `[place]` keeps `#gate` to `github`. The lead starts each
+/// system, and `[runs_on]` keeps `#gate` to `github`. The lead starts each
 /// run on `github`, and no job on `forge`.
 #[test]
 fn a_run_goes_only_to_a_pool_its_checks_may_use() {
     let h = with_pool_and(
         "\n[pools.github]\ngithub = { workflow = \".github/workflows/sluice.yml\" }\n\
          signer = \"forge\"\nrunners = { linux-x64 = \"ubuntu-24.04\", macos-arm64 = \"macos-15\" }\n\
-         \n[place]\n\"#gate\" = [\"github\"]\n",
+         \n[runs_on]\n\"#gate\" = [\"github\"]\n",
     );
     h.w().hold_runs(true);
     h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
@@ -1417,7 +1432,7 @@ fn a_run_goes_only_to_a_pool_its_checks_may_use() {
         ]
     );
 
-    // With no [place], the first pool the policy lists takes them.
+    // With no [runs_on], the first pool the policy lists takes them.
     let h = with_pool_and(
         "\n[pools.github]\ngithub = { workflow = \".github/workflows/sluice.yml\" }\n\
          signer = \"forge\"\nrunners = { linux-x64 = \"ubuntu-24.04\", macos-arm64 = \"macos-15\" }\n",
@@ -1981,9 +1996,9 @@ fn head_run(h: &Harness, head: &sluice_seams::Rev, signer: &str) {
     h.w().signs_as("box");
 }
 
-/// satisfies: `a-policy-lists-where-a-check-may-run@45e88444965b`,
+/// satisfies: `a-policy-lists-where-a-check-may-run@840893b4924b`,
 /// check-places' "A host's check on a pull request": the policy names
-/// `[pools.forge]`, the branch requires `#gate` and `a:test`, and `[place]`
+/// `[pools.forge]`, the branch requires `#gate` and `a:test`, and `[runs_on]`
 /// keeps `#gate` to the hosts. A pull request's head run on `forge` holds
 /// `a:test` and not `#gate`, and costs `a:test`'s cost, not `#gate`'s; a
 /// head run in a pool none of the gate's checks may run in starts nothing.
@@ -1991,7 +2006,7 @@ fn head_run(h: &Harness, head: &sluice_seams::Rev, signer: &str) {
 fn a_heads_run_holds_only_the_checks_its_pool_may_run() {
     let p = pool_policy(
         "\n[costs]\n\"#gate\" = { cores = 8 }\n\"a:test\" = { cores = 2 }\n\
-         \n[place]\n\"#gate\" = [\"hosts\"]\n",
+         \n[runs_on]\n\"#gate\" = [\"hosts\"]\n",
     )
     .replace("require = [\"#gate\"]", "require = [\"#gate\", \"a:test\"]");
     let h = Harness::new(&p);
@@ -2014,7 +2029,7 @@ fn a_heads_run_holds_only_the_checks_its_pool_may_run() {
     );
 
     // Every check kept to the hosts: the run starts nothing.
-    let p = pool_policy("\n[place]\n\"#gate\" = [\"hosts\"]\n");
+    let p = pool_policy("\n[runs_on]\n\"#gate\" = [\"hosts\"]\n");
     let h = Harness::new(&p);
     h.w().signs_as("box");
     let head = h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
@@ -2213,4 +2228,324 @@ fn a_branch_read_stale_is_shown_as_last_fetched_naming_no_revision() {
     let view = h.sluice().branch_view_of(BRANCH).unwrap();
     assert_eq!(view.stale, None);
     assert!(view.revision.is_some());
+}
+
+/// A branch on its remote that requires `require` on `macos-arm64`, trusts
+/// the signers `sessions`, `studio` and `forge`, and names `[pools.studio]`,
+/// the hosts that sign as `studio`, before `[pools.forge]`, on GitHub, which
+/// has a runner for `macos-arm64`; with `runs_on` as its `[runs_on]` table.
+/// `deneb` signs as `sessions` and `studio` as `studio`, both on macOS.
+fn studio_policy(require: &str, runs_on: &str) -> String {
+    let require = format!("require = [\"{require}\"]");
+    policy(false, "fail", 4)
+        .replace("require = [\"#gate\"]", &require)
+        .replace(
+            "trust = [\"open\", \"sandbox\", \"container\"]\n",
+            "trust = [\"sessions\", \"studio\", \"forge\"]\nremote = \"origin\"\n\
+             systems = [\"macos-arm64\"]\n",
+        )
+        + "\n[signers.sessions]\nssh = \"deneb ssh-ed25519 AAAA\"\nsystems = [\"macos-arm64\"]\n\
+           \n[signers.studio]\nssh = \"studio ssh-ed25519 BBBB\"\nsystems = [\"macos-arm64\"]\n\
+           \n[signers.forge]\ngithub = { workflow = \".github/workflows/sluice.yml\", ref = \"refs/heads/main\" }\n\
+           \n[pools.studio]\nhosts = {}\nsigner = \"studio\"\n\
+           \n[pools.forge]\ngithub = { workflow = \".github/workflows/sluice.yml\" }\nsigner = \"forge\"\n\
+           runners = { macos-arm64 = \"macos-15\" }\n\
+           \n[systems]\nmacos-arm64 = { os = \"macos\", arch = \"aarch64\" }\n\
+           \n[runs_on]\n"
+        + runs_on
+}
+
+/// A branch under [`studio_policy`].
+fn with_studio(require: &str, runs_on: &str) -> Harness {
+    let h = Harness::new(&studio_policy(require, runs_on));
+    h.w().platform("macos", "aarch64");
+    h
+}
+
+/// `deneb`, outside the pool `studio`, which leads the branch by stepping
+/// it first.
+fn deneb(h: &Harness) -> Sluice<'_> {
+    signer(h, "deneb", "sessions")
+}
+
+/// The one machine of the pool `studio`.
+fn studio(h: &Harness) -> Sluice<'_> {
+    signer(h, "studio", "studio")
+}
+
+/// Both hosts alive, `deneb` leading, and one submission, of `a/`.
+fn led_by_deneb(h: &Harness) -> u64 {
+    deneb(h).step(BRANCH).unwrap();
+    studio(h).step(BRANCH).unwrap();
+    h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+    h.submit("unit/a")
+}
+
+const KEPT: &str = "\"a:test\" = [\"studio\"]\n";
+
+/// check-places' "Two hosts of one system, one in the pool" and "A check
+/// with no entry" (`a-policy-lists-where-a-check-may-run@840893b4924b`):
+/// `deneb`, idle and leading, claims no run of a check kept to `studio`,
+/// `studio` claims it, and the submission lands on its pass; either host
+/// claims a check with no entry.
+#[test]
+fn a_check_kept_to_a_pool_of_hosts_runs_on_its_machine_alone() {
+    let h = with_studio("a:test", KEPT);
+    let one = led_by_deneb(&h);
+    for _ in 0..3 {
+        deneb(&h).step(BRANCH).unwrap();
+    }
+    assert_eq!(h.doc().lead.as_deref(), Some("deneb"));
+    assert_eq!(runs(&h), [(None, sluice_core::records::RunState::Open)]);
+    assert!(claims(&h).is_empty(), "{:?}", claims(&h));
+    for _ in 0..4 {
+        studio(&h).step(BRANCH).unwrap();
+        deneb(&h).step(BRANCH).unwrap();
+    }
+    assert_eq!(claims(&h), ["studio"]);
+    assert_eq!(h.sub(one).state, State::Landed, "{:?}", h.events());
+    assert!(h.w().launches().is_empty(), "{:?}", h.w().launches());
+
+    // A check with no entry: the lead claims it, and where the lead has no
+    // room, studio does.
+    for (full, by) in [(false, "deneb"), (true, "studio")] {
+        let h = with_studio("a:test", "");
+        if full {
+            h.w().be_host("deneb");
+            h.w().no_room();
+        }
+        let one = led_by_deneb(&h);
+        for _ in 0..4 {
+            deneb(&h).step(BRANCH).unwrap();
+            studio(&h).step(BRANCH).unwrap();
+        }
+        assert_eq!(claims(&h), [by]);
+        assert_eq!(h.sub(one).state, State::Landed, "{by}: {:?}", h.events());
+    }
+}
+
+/// run-claims' "A pool of hosts, then a pool that starts a job"
+/// (`a-pool-gets-a-run-only-when-no-live-host-has-room@2ae0b07cff0f`): a run
+/// that may go to `studio` and to `forge`, whose usual start is 90 seconds.
+/// With `studio`'s machine full, the lead counts neither its own room nor
+/// that of another idle host outside the pool, and starts the run on `forge`
+/// once 90 seconds have passed; with room on `studio`, it starts none.
+#[test]
+fn a_run_waits_for_a_pool_of_hosts_then_goes_to_the_pool_that_starts_jobs() {
+    for room in [false, true] {
+        let h = with_studio("#gate", "\"#gate\" = [\"studio\", \"forge\"]\n");
+        h.w().hold_runs(true);
+        // With no machine of studio live, the first goes to forge at once,
+        // whatever room deneb has, and starts in 90 seconds.
+        h.work("unit/first", "agent-f", &[("b/lib", Some("b2"))]);
+        h.submit("unit/first");
+        deneb(&h).step(BRANCH).unwrap();
+        assert_eq!(h.w().launches().len(), 1, "at once, past deneb's room");
+        jobs_start_in_90(&h);
+        deneb(&h).step(BRANCH).unwrap();
+        assert_eq!(h.doc().usual_start("forge"), Some(90));
+
+        let alive = || {
+            holding(&h, "studio", if room { 0 } else { 12 });
+            holding(&h, "other", 0);
+        };
+        signer(&h, "other", "sessions").step(BRANCH).unwrap();
+        studio(&h).step(BRANCH).unwrap();
+        alive();
+        h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+        h.submit("unit/a");
+        deneb(&h).step(BRANCH).unwrap();
+        assert_eq!(h.w().launches().len(), 1, "the run waits for studio");
+        h.w().advance(chrono::Duration::seconds(60));
+        alive();
+        deneb(&h).step(BRANCH).unwrap();
+        assert_eq!(h.w().launches().len(), 1, "60 seconds in, it waits");
+        h.w().advance(chrono::Duration::seconds(31));
+        alive();
+        deneb(&h).step(BRANCH).unwrap();
+        let pools: Vec<String> = h.w().launches().iter().map(|l| l.pool.clone()).collect();
+        let to_forge = if room { 1 } else { 2 };
+        assert_eq!(pools, vec!["forge"; to_forge], "studio has room: {room}");
+        let on_hosts: Vec<String> = claims(&h)
+            .into_iter()
+            .filter(|by| !by.starts_with("pool/"))
+            .collect();
+        assert!(on_hosts.is_empty(), "{on_hosts:?}");
+    }
+}
+
+/// run-claims' "The pool's machine is full": a run kept to `studio`, whose
+/// one machine is full, stays open while `deneb`, which leads, is idle, past
+/// the branch's `timeout` too, and `studio` claims it once it has room.
+#[test]
+fn a_run_kept_to_a_full_pool_of_hosts_waits_for_its_machine() {
+    let h = with_studio("a:test", KEPT);
+    h.w().be_host("studio");
+    h.w().no_room();
+    let one = led_by_deneb(&h);
+    for _ in 0..25 {
+        deneb(&h).step(BRANCH).unwrap();
+        studio(&h).step(BRANCH).unwrap();
+        // Alive, with a sign of life that moves.
+        let at = h.w().version(BRANCH);
+        shows(&h, "studio", |beat| beat["seen"] = format!("{at:?}").into());
+        h.w().advance(chrono::Duration::minutes(1));
+    }
+    assert_eq!(runs(&h), [(None, sluice_core::records::RunState::Open)]);
+    assert!(claims(&h).is_empty(), "{:?}", claims(&h));
+    assert!(h.w().launches().is_empty(), "{:?}", h.w().launches());
+    h.w().be_host("studio");
+    h.w().has_room();
+    for _ in 0..4 {
+        studio(&h).step(BRANCH).unwrap();
+        deneb(&h).step(BRANCH).unwrap();
+    }
+    assert_eq!(claims(&h), ["studio"]);
+    assert_eq!(h.sub(one).state, State::Landed, "{:?}", h.events());
+}
+
+/// run-claims' "The pool's machine is off": with no machine of `studio` live
+/// and `deneb` live, a run kept to `studio` ends at the branch's `timeout`
+/// with no outcome, the combination not passed and nobody blamed.
+#[test]
+fn a_run_kept_to_a_pool_with_no_live_machine_is_not_passed_at_the_time_limit() {
+    let h = with_studio("a:test", KEPT);
+    let one = led_by_deneb(&h);
+    deneb(&h).step(BRANCH).unwrap();
+    h.w().advance(chrono::Duration::minutes(19));
+    deneb(&h).step(BRANCH).unwrap();
+    assert_eq!(runs(&h), [(None, sluice_core::records::RunState::Open)]);
+    h.w().advance(chrono::Duration::minutes(2));
+    deneb(&h).step(BRANCH).unwrap();
+    let sub = h.sub(one);
+    assert_ne!(sub.state, State::Failed);
+    assert!(sub.failed.is_empty(), "{:?}", sub.failed);
+    let events = h.events();
+    assert!(!events.iter().any(|e| matches!(e, Event::Blamed { .. })));
+    assert!(
+        events.iter().any(|e| matches!(
+            e,
+            Event::Ended { why: Some(w), .. } if w == "no host that may take it was live"
+        )),
+        "{events:?}"
+    );
+    assert!(events
+        .iter()
+        .any(|e| matches!(e, Event::Result { result, .. } if result == "not passed")));
+    assert!(claims(&h).is_empty(), "{:?}", claims(&h));
+    assert!(h.w().requests().is_empty());
+    assert!(h.w().launches().is_empty(), "{:?}", h.w().launches());
+}
+
+/// run-claims' "A pool of hosts listed first": the policy lists `studio`
+/// before `forge`. A submission wakes `forge`, no job is started for
+/// `studio`, whose machine claims the run, and with no host of the branch
+/// free the run's job is `forge`'s.
+#[test]
+fn a_pool_of_hosts_listed_first_is_sent_no_job() {
+    let h = with_studio("a:test", "");
+    h.w().be_host("deneb");
+    h.w().no_room();
+    let one = led_by_deneb(&h);
+    assert_eq!(h.w().wakes(), [BRANCH]);
+    assert_eq!(h.w().woken_kinds(), ["github"], "forge's, never studio's");
+    for _ in 0..4 {
+        deneb(&h).step(BRANCH).unwrap();
+        studio(&h).step(BRANCH).unwrap();
+    }
+    assert_eq!(claims(&h), ["studio"]);
+    assert!(h.w().launches().is_empty(), "{:?}", h.w().launches());
+    assert_eq!(h.sub(one).state, State::Landed, "{:?}", h.events());
+
+    let h = with_studio("a:test", "");
+    h.w().hold_runs(true);
+    h.w().be_host("deneb");
+    h.w().no_room();
+    h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+    h.submit("unit/a");
+    deneb(&h).step(BRANCH).unwrap();
+    let pools: Vec<String> = h.w().launches().iter().map(|l| l.pool.clone()).collect();
+    assert_eq!(pools, ["forge"]);
+}
+
+/// A key of `a:test` that `sessions` passed on `bolt/y`, whose policy keeps
+/// nothing, then replayed on `studio` for `bolt/x`, whose policy requires
+/// `check` and keeps it to `studio`: each replay of `tasks`, those of the
+/// check, is unproven, saying why, and runs again on `studio` with no replay, `deneb` claims nothing of
+/// it, idle and leading, and the submission lands.
+fn runs_again_in_the_pool(check: &str, tasks: &[&str]) {
+    let h = with_studio(check, &format!("\"{check}\" = [\"studio\"]\n"));
+    let other = "bolt/y";
+    h.w().init(
+        other,
+        &[
+            (".config/sluice.toml", &studio_policy(check, "")),
+            ("a/lib", "a1"),
+            ("b/lib", "b1"),
+            ("c/lib", "c1"),
+        ],
+    );
+    let head = h.w().work(&h.w().tip(other), &[("a/lib", Some("a2"))]);
+    h.w().session("unit/y", "agent-y", &head);
+    let y = deneb(&h)
+        .submit(&sluice_core::SubmitRequest {
+            head: sluice_core::SubmitHead::Worktree("unit/y".into()),
+            branch: other.into(),
+            after: vec![],
+            priority: 0,
+            subject: None,
+            trace: None,
+            drive: None,
+        })
+        .unwrap()
+        .unwrap()
+        .id;
+    for _ in 0..6 {
+        deneb(&h).step(other).unwrap();
+    }
+    assert_eq!(deneb(&h).state(y).unwrap().unwrap().state, State::Landed);
+    let ran = h.w().observed().len();
+
+    let one = led_by_deneb(&h);
+    for _ in 0..8 {
+        deneb(&h).step(BRANCH).unwrap();
+        studio(&h).step(BRANCH).unwrap();
+    }
+    let events = h.events();
+    assert_eq!(h.sub(one).state, State::Landed, "{check}: {events:?}");
+    let whys: Vec<(&str, &str)> = events
+        .iter()
+        .filter_map(|e| match e {
+            Event::Unproven { keys, .. } => Some(keys),
+            _ => None,
+        })
+        .flatten()
+        .map(|u| (u.task.as_str(), u.why.as_str()))
+        .collect();
+    let outside = "no result of its key is signed by a signer its [runs_on] admits";
+    let each: Vec<(&str, &str)> = tasks.iter().map(|t| (*t, outside)).collect();
+    assert_eq!(whys, each, "{check}");
+    assert_eq!(claims(&h), ["studio", "studio"], "{check}");
+    assert!(h.w().requests().last().is_some_and(|r| !r.replay));
+    assert_eq!(
+        h.w().observed().len(),
+        ran + tasks.len(),
+        "{check}: each ran again"
+    );
+    assert!(!events.iter().any(|e| matches!(e, Event::Unsigned { .. })));
+}
+
+/// check-places' "Another host's pass of the same key"
+/// (`a-run-counts-only-through-a-signer-the-gate-trusts@0c24660ec0e1`).
+#[test]
+fn a_pass_from_outside_the_pool_proves_no_replay() {
+    runs_again_in_the_pool("a:test", &["a:test"]);
+}
+
+/// check-places' "A tag's task run again": the follow-up of a run of the tag
+/// `#gate`, kept to `studio`, holds its tasks by name, which no `[runs_on]`
+/// key names, and is `studio`'s to claim as the run it follows was.
+#[test]
+fn a_follow_up_is_held_to_the_places_of_the_run_it_follows() {
+    runs_again_in_the_pool("#gate", &["a:test", "b:test", "c:test"]);
 }
