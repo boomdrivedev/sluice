@@ -89,7 +89,7 @@ to take it, the combination is not passed: no one is blamed, and the
 combination is formed again.
 
 sluice claims the run, writes the claim in the branch's state, and then
-starts the pool's job, under the claim, `pool/github/12`. The next round
+starts the pool's job, under the claim, `pool/github/12-4f2c9e1b7a30`. The next round
 starts a claim written and not started, and never starts one twice.
 The host that runs the queue reads the run as running from the job's
 own start, and its time limit counts from there.

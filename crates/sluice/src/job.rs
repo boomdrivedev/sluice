@@ -538,7 +538,7 @@ fn pool_signer(s: &Sluice<'_>, branch: &str, at: &Rev, pool: Option<&str>) -> Re
     }
 }
 
-/// The pool a claim names: `<pool>` of `pool/<pool>/<n>`.
+/// The pool a claim names: `<pool>` of `pool/<pool>/<n>-<revision>`.
 fn pool_of_claim(claim: &str) -> Result<&str> {
     claim
         .strip_prefix("pool/")
@@ -757,9 +757,12 @@ fn record(
     // as it judged it, by the combination's tree alone, so that check is
     // left without a result rather than lost.
     let ran = from.map(handed_dir).filter(|d| d.join(REPORT).exists());
-    let left = match &ran {
-        Some(dir) => kept(s, branch, &claimed(s, branch, claim)?, dir)?.left,
-        None => Vec::new(),
+    let (left, failed_by) = match &ran {
+        Some(dir) => {
+            let kept = kept(s, branch, &claimed(s, branch, claim)?, dir)?;
+            (kept.left, Some(kept.report.failed_by))
+        }
+        None => (Vec::new(), None),
     };
     let (signed, why, unsigned) = match bundle {
         Some(path) => {
@@ -821,7 +824,15 @@ fn record(
             (Vec::new(), why, unsigned)
         }
     };
-    if !s.end_claimed(branch, claim, &signed, &left, &why, unsigned)? {
+    if !s.end_claimed(
+        branch,
+        claim,
+        &signed,
+        &left,
+        failed_by.as_deref(),
+        &why,
+        unsigned,
+    )? {
         writeln!(
             out,
             "sluice job record: {claim}'s claim lapsed before its run's end was written"
@@ -1584,6 +1595,17 @@ mod tests {
     /// The command `words` parse to after `sluice`.
     fn parsed(words: &[&str]) -> crate::Cli {
         crate::Cli::try_parse_from(std::iter::once("sluice").chain(words.iter().copied())).unwrap()
+    }
+
+    /// A claim's pool is all that stands before its last `/`, whether its
+    /// last segment is a number, as an older sluice wrote it, or a number
+    /// and its combination's revision.
+    #[test]
+    fn a_claims_name_gives_its_pool() {
+        for claim in ["pool/forge/8", "pool/forge/8-54675ae01234"] {
+            assert_eq!(pool_of_claim(claim).unwrap(), "forge", "{claim}");
+        }
+        assert!(pool_of_claim("build-1").is_err());
     }
 
     /// `sluice job run --own-machine` binds its instance on the run's own

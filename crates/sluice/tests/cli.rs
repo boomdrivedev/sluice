@@ -13156,6 +13156,118 @@ fn job_record_leaves_a_key_the_tree_does_not_bear_out_without_a_result() {
     });
 }
 
+/// satisfies: `a-run-whose-executor-stopped-has-no-outcome@3f5937285e61`,
+/// `a-run-is-taken-only-by-its-system-and-a-listed-key@56bd1a310bb0`: a
+/// pool's run whose report names a task the run was not given ends with no
+/// outcome for it, whether the run was given its check by name or by a tag,
+/// whose tasks are read from the combination's tree. Its follow-up holds
+/// the check it was given alone (weir's #138 on 2026-12-22, whose
+/// linux-arm64 follow-ups held linux-x64's archive).
+#[test]
+fn a_pools_follow_up_holds_only_the_checks_its_run_was_given() {
+    support::in_kit(|kit| {
+        use sluice_core::records::CheckOutcome;
+        for (n, require) in ["a:test", "#gate"].into_iter().enumerate() {
+            let f = Fakes::new();
+            f.world.tagged_task("a:dist-x86_64-linux", "a/", "dist");
+            f.world.reports_too("a:dist-x86_64-linux");
+            let policy = POOLED.replace("\"#gate\"", &format!("\"{require}\""));
+            let claim = pooled_as(&f, &policy, &["a"]);
+            let out = support::folder(&kit, &format!("job-record-beyond-{n}"));
+            let ran = job_run(&f, &claim, out.as_path());
+            let report: sluice_seams::RunReport =
+                serde_json::from_slice(&std::fs::read(ran.join("report.json")).unwrap()).unwrap();
+            assert_eq!(report.tasks.len(), 2, "the report names both");
+            // The combination's tree bears out neither key, so the sign job
+            // signs nothing.
+            f.world.forges("a:test");
+            f.world.forges("a:dist-x86_64-linux");
+            let (code, said) = sluice(
+                &f,
+                &[
+                    "job",
+                    "record",
+                    "--claim",
+                    &claim,
+                    "--branch",
+                    "main",
+                    "--from",
+                    ran.to_str().unwrap(),
+                ],
+            );
+            assert_eq!(code, 0, "{said}");
+            let ended = pooled_runs(&f)[0].ended.clone().expect("ended");
+            assert!(
+                matches!(ended.outcomes["a:test"], CheckOutcome::None { .. }),
+                "{ended:?}"
+            );
+            assert!(
+                !ended.outcomes.contains_key("a:dist-x86_64-linux"),
+                "{require}: {ended:?}"
+            );
+
+            f.world.be_host("a");
+            pool_lead(&f).step("main").unwrap();
+            let runs = pooled_runs(&f);
+            let follow = runs
+                .iter()
+                .find(|r| r.follows == Some(0))
+                .expect("a follow-up of the run");
+            assert!(follow.checks.contains(&"a:test".to_string()));
+            assert!(
+                follow.checks.iter().all(|c| c == "a:test" || c == require),
+                "{require}: {:?}",
+                follow.checks
+            );
+        }
+    });
+}
+
+/// satisfies: `a-task-that-failed-a-check-fails-it-under-its-own-key`: a
+/// task that a pool's run reports as having failed a check it was given
+/// stays in the run's outcomes, whether the check was given by name or by a
+/// tag, so the submission is told what failed.
+#[test]
+fn a_pools_run_keeps_the_fail_of_a_task_its_check_depends_on() {
+    support::in_kit(|kit| {
+        use sluice_core::records::CheckOutcome;
+        for (n, require) in ["a:test", "#gate"].into_iter().enumerate() {
+            let f = Fakes::new();
+            f.world.untagged_task("a:install", "a/");
+            f.tests.depends_on("a:test", "a:install");
+            f.world.fails_when("a:install", |_| true);
+            let policy = POOLED.replace("\"#gate\"", &format!("\"{require}\""));
+            let claim = pooled_as(&f, &policy, &["a"]);
+            let out = support::folder(&kit, &format!("job-record-failed-by-{n}"));
+            let ran = job_run(&f, &claim, out.as_path());
+            let bundle = out.as_path().join("bundle.json");
+            std::fs::write(&bundle, job_sign(&f, &claim, &ran, out.as_path())).unwrap();
+            let (code, said) = sluice(
+                &f,
+                &[
+                    "job",
+                    "record",
+                    "--claim",
+                    &claim,
+                    "--branch",
+                    "main",
+                    "--bundle",
+                    bundle.to_str().unwrap(),
+                    "--from",
+                    ran.to_str().unwrap(),
+                ],
+            );
+            assert_eq!(code, 0, "{said}");
+            let ended = pooled_runs(&f)[0].ended.clone().expect("ended");
+            assert_eq!(
+                ended.outcomes.get("a:install"),
+                Some(&CheckOutcome::Failed),
+                "{require}: {ended:?}"
+            );
+        }
+    });
+}
+
 /// A working copy holding `policy` as its policy, for `sluice init`: a
 /// folder of the kit's of its own.
 fn copy_with(kit: &weir_resident::kit::Kit, policy: &str) -> std::path::PathBuf {
