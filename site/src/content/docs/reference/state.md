@@ -653,8 +653,9 @@ stops at any point leaves the next one what to do:
   it as waiting for a host of its system rather than for room.
 - `claimed`, with `claim`: `{"by": "build-1", "at":
   "2026-11-16T09:16:40Z"}`, the host or pool's claim that holds it, and
-  `place`, the checkout it runs in. A pool's claim is `pool/<pool>/<n>`,
-  and it has `dispatched` once its job was asked for.
+  `place`, the checkout it runs in. A pool's claim is
+  `pool/<pool>/<n>-<revision>`, the revision the first 12 characters of
+  the combination's, and it has `dispatched` once its job was asked for.
 - `running`, with `running`, when its tests started, read from the
   run's own start, or, for a pool's run, from its run job's.
 - `ended`, with `ended`: when, and each check's `outcomes`, `passed`,

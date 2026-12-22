@@ -12,6 +12,7 @@ use std::time::Duration;
 use sluice_conformance::{policy, Crash, Harness, Rig, BRANCH};
 use sluice_core::records::{Candidate, CheckOutcome, Event, RunState, State, SystemRun};
 use sluice_core::{Peer, Sluice};
+use sluice_seams::{Changes, Written};
 
 /// A branch whose records are on its remote, trusting the signer `box`.
 #[allow(dead_code)]
@@ -644,6 +645,57 @@ fn a_check_the_report_holds_no_outcome_for_is_never_failed() {
     assert_eq!(h.sub(one).state, State::Landed);
 }
 
+/// satisfies: `a-run-whose-executor-stopped-has-no-outcome@3f5937285e61`: a
+/// task that a host's run reports beyond the checks its tag holds in the
+/// combination's tree has no outcome in the run's end, and no follow-up
+/// holds it; a task that failed a check of the tag, which no tag holds,
+/// keeps its fail, and the submission is told of it.
+#[test]
+fn a_task_reported_beyond_the_runs_checks_has_no_outcome() {
+    for cannot_run in [false, true] {
+        let h = local();
+        h.w().tagged_task("z:dist", "z/", "dist");
+        h.w().reports_too("z:dist");
+        // A check of the tag with no outcome keeps the combination under
+        // test, so its follow-up is read.
+        h.w().skips("b:test");
+        if cannot_run {
+            h.w().cannot_run("z:dist", Some("no such machine"));
+        } else {
+            h.w().fails_when("z:dist", |_| true);
+        }
+        h.work(
+            "unit/a",
+            "agent-a",
+            &[("a/lib", Some("a2")), ("z/lib", Some("z2"))],
+        );
+        let one = h.submit("unit/a");
+        h.step();
+        h.step();
+        let runs = runs_of(&h, &[one]);
+        let ended = runs[0].ended.as_ref().expect("the run ended");
+        assert_eq!(ended.outcomes.get("a:test"), Some(&CheckOutcome::Passed));
+        assert!(!ended.outcomes.contains_key("z:dist"), "{ended:?}");
+        assert_eq!(runs[1].checks, ["b:test"], "the follow-up: {runs:?}");
+        h.w().stops_skipping("b:test");
+        h.settle();
+        assert_eq!(h.sub(one).state, State::Landed);
+    }
+
+    let h = local();
+    h.w().untagged_task("a:install", "a/");
+    h.f.tests.depends_on("a:test", "a:install");
+    h.w().fails_when("a:install", |_| true);
+    h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+    let one = h.submit("unit/a");
+    h.settle();
+    let sub = h.sub(one);
+    assert_eq!(sub.state, State::Failed);
+    let failed: Vec<&str> = sub.failed.iter().map(|f| f.task.as_str()).collect();
+    assert!(failed.contains(&"a:install"), "{failed:?}");
+    assert!(failed.contains(&"a:test"), "{failed:?}");
+}
+
 /// satisfies: `a-check-the-run-did-not-judge-has-no-outcome`,
 /// `a-candidate-with-no-outcome-in-runs-in-a-row-reads-not-passed`: a check
 /// that no report holds an outcome for, three runs in a row, is blamed
@@ -1181,6 +1233,93 @@ fn a_pools_run_is_claimed_before_its_job_is_dispatched() {
     assert_eq!(launches[0].claim, claim.by);
     let run = pool_run(&h);
     assert!(run.claim.as_ref().unwrap().dispatched.is_some());
+}
+
+/// satisfies: `a-run-is-taken-only-by-a-written-claim@678ec5ad62ac`: a
+/// pool still holds the ended job of an earlier branch whose claim had this
+/// claim's number, one that left no signed result, or one whose sign job
+/// signed a result of that branch's combination. The claim names its own
+/// combination, so the round starts a new job on either pool, and the run
+/// waits for that job.
+#[test]
+fn an_earlier_branchs_job_of_the_same_number_is_not_this_claims() {
+    for (pool, rig) in [
+        ("forge", with_pool as fn() -> Harness),
+        ("codebuild", on_a_fleet),
+    ] {
+        for recorded in [false, true] {
+            let h = rig();
+            for older in [
+                format!("pool/{pool}/1"),
+                format!("pool/{pool}/1-0123456789ab"),
+            ] {
+                h.w().move_job(
+                    &older,
+                    sluice_seams::Job::Ended {
+                        recorded,
+                        why: None,
+                    },
+                );
+            }
+            h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+            h.submit("unit/a");
+            let lead = || match pool {
+                "forge" => lead(&h),
+                _ => leading(&h, "a"),
+            };
+            lead().step(BRANCH).unwrap();
+            let launches = h.w().launches();
+            assert_eq!(launches.len(), 1, "{pool}: a job of its own: {launches:?}");
+            let combination = candidates(&h)[0].revision.clone();
+            let short: String = combination.as_str().chars().take(12).collect();
+            assert_eq!(launches[0].claim, format!("pool/{pool}/1-{short}"));
+            assert_eq!(launches[0].combination, combination);
+            lead().step(BRANCH).unwrap();
+            let runs = candidates(&h)[0].runs.clone();
+            assert_eq!(runs.len(), 1, "no follow-up: {runs:?}");
+            assert_eq!(runs[0].holder(), Some(launches[0].claim.as_str()));
+            assert_eq!(runs[0].state, RunState::Claimed, "its job is queued");
+        }
+    }
+}
+
+/// satisfies: `a-pools-job-start-is-its-claim-and-a-lost-job-lapses`: a
+/// claim an older sluice wrote, its name with no revision, is asked of its
+/// pool as it is written, so its job is found and none is started again.
+#[test]
+fn a_claim_an_older_sluice_wrote_finds_its_job() {
+    let h = with_pool();
+    h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+    h.submit("unit/a");
+    lead(&h).step(BRANCH).unwrap();
+    let old = "pool/forge/1";
+    {
+        let s = h.sluice();
+        let _lock = s.seams().state.wait_lock(BRANCH).unwrap();
+        let snap = s.seams().state.read(BRANCH).unwrap();
+        let text = String::from_utf8(snap.files["branch.json"].clone()).unwrap();
+        let written = text.replace(&pool_run(&h).claim.unwrap().by, old);
+        assert_ne!(written, text);
+        let mut changes = Changes::default();
+        changes
+            .put
+            .insert("branch.json".into(), written.into_bytes());
+        let answer = s.seams().state.write(BRANCH, snap.version, changes);
+        assert!(matches!(answer, Ok(Written::Written(_))), "{answer:?}");
+    }
+    let since = "2026-10-11T09:03:00Z";
+    h.w().move_job(
+        old,
+        sluice_seams::Job::Running {
+            since: since.into(),
+        },
+    );
+    lead(&h).step(BRANCH).unwrap();
+    let run = pool_run(&h);
+    assert_eq!(run.holder(), Some(old));
+    assert_eq!(run.state, RunState::Running);
+    assert_eq!(run.running.as_deref(), Some(since));
+    assert_eq!(h.w().launches().len(), 1, "none started again");
 }
 
 /// satisfies: `a-pools-job-start-is-its-claim-and-a-lost-job-lapses`,
