@@ -230,7 +230,7 @@ impl Tests for Roomed<'_> {
     fn tasks_of(
         &self,
         of: &sluice_seams::TasksOf,
-    ) -> Result<std::collections::BTreeMap<String, Vec<String>>> {
+    ) -> Result<std::collections::BTreeMap<String, sluice_seams::TasksHeld>> {
         self.inner.tasks_of(of)
     }
 

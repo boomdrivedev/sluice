@@ -1429,12 +1429,13 @@ pub trait Tests {
     /// holds each task the runner tags with it. A query, as
     /// [`Tests::reads`] is: it takes no place, runs no check and counts
     /// nothing against the host's bound. A runner that cannot say gives
-    /// each check as its own one task.
-    fn tasks_of(&self, of: &TasksOf) -> Result<BTreeMap<String, Vec<String>>> {
+    /// each check as its own one task. An ask for what a run runs
+    /// ([`TasksOf::run_alone`]) reads a name no task has as none.
+    fn tasks_of(&self, of: &TasksOf) -> Result<BTreeMap<String, TasksHeld>> {
         Ok(of
             .required
             .iter()
-            .map(|c| (c.clone(), vec![c.clone()]))
+            .map(|c| (c.clone(), TasksHeld::itself(c)))
             .collect())
     }
 
@@ -1518,14 +1519,38 @@ pub struct Reading {
     pub pairs: Vec<(Rev, Rev)>,
 }
 
-/// What [`Tests::tasks_of`] is asked: the checks a branch's gate requires,
-/// as the policy names them, and the policy's `[tests]` table, both read at
-/// the branch's revision `at`, where the runner reads its tasks.
+/// What [`Tests::tasks_of`] is asked: checks, as a policy names them, and
+/// the policy's `[tests]` table, at the revision `at`, where the runner
+/// reads its tasks.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TasksOf {
     pub required: Vec<String>,
     pub tests: Settings,
     pub at: Rev,
+    /// Only what a run of the checks would run is wanted: a name that no
+    /// task has holds none, and a task the runner keeps out of its CI mode
+    /// is told apart. Where it is not set, a plain name is its own one task
+    /// and a tag holds every task tagged with it.
+    pub run_alone: bool,
+}
+
+/// The tasks a check holds at a revision ([`Tests::tasks_of`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TasksHeld {
+    pub tasks: Vec<String>,
+    /// The tasks it names that the runner keeps out of its CI mode, which
+    /// no run runs; empty unless the ask was for what a run runs alone.
+    pub kept_out: Vec<String>,
+}
+
+impl TasksHeld {
+    /// `check` as its own one task.
+    pub fn itself(check: &str) -> TasksHeld {
+        TasksHeld {
+            tasks: vec![check.to_string()],
+            kept_out: Vec::new(),
+        }
+    }
 }
 
 /// Which required checks one change reads.

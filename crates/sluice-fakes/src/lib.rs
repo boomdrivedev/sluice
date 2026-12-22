@@ -4319,30 +4319,44 @@ impl Tests for FakeTests {
         })
     }
 
-    /// Each pair's required checks whose prefix holds a path the
-    /// change alters, as a run's narrowing reads them.
     /// The world's tasks: a task its own one, a tag each task the world
-    /// tags with it, as it defines them now.
-    fn tasks_of(&self, of: &sluice_seams::TasksOf) -> Result<BTreeMap<String, Vec<String>>> {
+    /// tags with it, as it defines them now; of what a run runs alone, a
+    /// name no task of the world has holds none, and one kept out of CI is
+    /// told apart.
+    fn tasks_of(
+        &self,
+        of: &sluice_seams::TasksOf,
+    ) -> Result<BTreeMap<String, sluice_seams::TasksHeld>> {
         let inner = self.0 .0.locked();
         Ok(of
             .required
             .iter()
             .map(|check| {
-                let held = match check.strip_prefix('#') {
+                let named: Vec<String> = match check.strip_prefix('#') {
                     Some(tag) => inner
                         .tasks
                         .iter()
                         .filter(|t| t.tags.contains(tag))
                         .map(|t| t.name.clone())
                         .collect(),
+                    None if of.run_alone => inner
+                        .tasks
+                        .iter()
+                        .filter(|t| t.name == *check)
+                        .map(|t| t.name.clone())
+                        .collect(),
                     None => vec![check.clone()],
                 };
-                (check.clone(), held)
+                let (kept_out, tasks) = named
+                    .into_iter()
+                    .partition(|t| of.run_alone && inner.kept_out.contains(t));
+                (check.clone(), sluice_seams::TasksHeld { tasks, kept_out })
             })
             .collect())
     }
 
+    /// Each pair's required checks whose prefix holds a path the
+    /// change alters, as a run's narrowing reads them.
     fn reads(&self, reading: &Reading) -> Result<Vec<Reads>> {
         let mut inner = self.0 .0.locked();
         inner.read_pairs.extend(reading.pairs.iter().cloned());
