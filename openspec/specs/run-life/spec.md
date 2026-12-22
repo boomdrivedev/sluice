@@ -216,6 +216,17 @@ SHALL open one follow-up run of the same system holding only those
 checks, naming the run it follows, with no replay for the checks whose
 replays were unproven (record 0122; S42).
 
+#### Scenario: An unproven replay
+
+- **WHEN** a run of `main + #1` passes `a:test` by running it and replays
+  `b:test`, whose key no counted pass proves
+- **THEN** the run ends with `a:test` passed and `b:test` unproven, a
+  follow-up run holds `b:test` alone with no replay, and once it passes
+  `main + #1` passes (`an_unproven_replay_runs_again_alone` in
+  `crates/sluice-conformance/tests/run_life.rs`)
+
+### Requirement: A run's outcomes are of the checks it was given
+
 A run's outcomes SHALL be of the checks it was given, of the tasks that a
 tag it was given holds in the combination's own tree, and of the tasks
 that failed one of those. sluice SHALL leave out any other task that the
@@ -239,15 +250,6 @@ run's report names, so no follow-up run holds it.
 - **THEN** that task's fail stays in the run's outcomes
   (`a_pools_run_keeps_the_fail_of_a_task_its_check_depends_on` in
   `crates/sluice/tests/cli.rs`)
-
-#### Scenario: An unproven replay
-
-- **WHEN** a run of `main + #1` passes `a:test` by running it and replays
-  `b:test`, whose key no counted pass proves
-- **THEN** the run ends with `a:test` passed and `b:test` unproven, a
-  follow-up run holds `b:test` alone with no replay, and once it passes
-  `main + #1` passes (`an_unproven_replay_runs_again_alone` in
-  `crates/sluice-conformance/tests/run_life.rs`)
 
 ### Requirement: A combination's verdict is read over a run and its follow-ups
 
