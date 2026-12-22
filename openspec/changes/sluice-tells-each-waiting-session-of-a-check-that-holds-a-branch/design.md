@@ -58,6 +58,12 @@ The combination then reads failed with its entries in the chain, so
 The rest are formed again without the culprit. If the check still lacks
 its file, that run opens the hold.
 
+A combination holds the entries ahead of it too. Where one ahead failed
+and its entry is still to be blamed, as where later work mends what that
+entry broke, a hold would take the entry out of the chain unblamed. The
+later combination opens no hold then. The entry is blamed, the rest are
+formed again without it, and their own run opens the hold.
+
 A lacking check in a run that failed has no outcome, and its why is the
 profile's words alone. `key_held_why`'s "so the branch holds" is said
 only where it does.

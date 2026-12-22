@@ -3179,6 +3179,8 @@ impl Sluice<'_> {
             .cloned()
             .collect();
         for c in testing {
+            // The checks each run read below lacks a file for.
+            let mut lacking = Vec::new();
             for (i, r) in c.runs.iter().enumerate() {
                 if !self.mine(r) {
                     // Another instance's claim lapses only once its own
@@ -3299,10 +3301,12 @@ impl Sluice<'_> {
                         let report = self.after_run(&run, limits, report)?;
                         let base = line.doc.base.as_ref();
                         let report = self.of_given(base, &c, i, rules, report)?;
-                        self.finish_run(line, &c, i, &run, report, rules, home, now)?;
+                        let lacks = self.finish_run(line, &c, i, &run, report, rules, home, now)?;
+                        lacking.push((i, lacks));
                     }
                 }
             }
+            hold_on_lacking(line, &c.id, &lacking, now);
             // An open run no live executor may take, by its system, by the
             // branch's signers or because each live host of it turned it
             // down for what it lacks, is read as not passed once the time
@@ -3786,7 +3790,9 @@ impl Sluice<'_> {
 
     /// One run's report, of the checks the run was given alone
     /// ([`Sluice::of_given`]): its results recorded, then its own verdict
-    /// read.
+    /// read. Returns each check it lacks an outcome for because its key
+    /// names a file the combination's tree does not hold, first the one the
+    /// branch would hold on, for [`hold_on_lacking`].
     #[allow(clippy::too_many_arguments)]
     fn finish_run(
         &self,
@@ -3798,7 +3804,7 @@ impl Sluice<'_> {
         rules: &Rules,
         home: Option<&str>,
         now: &str,
-    ) -> Result<()> {
+    ) -> Result<Vec<sluice_seams::Refused>> {
         let r = &c.runs[i];
         // Why its last run had no outcome goes once its next report is
         // read, whatever that says.
@@ -3868,9 +3874,10 @@ impl Sluice<'_> {
         // The decision `a-key-the-tree-does-not-bear-out-holds-the-branch`:
         // a key naming a file the combination's tree does not hold is no
         // work of any entry's. It is recorded under no key and blames no
-        // one: the check is left without an outcome, and the branch holds
-        // on it, holding this combination's entries.
-        let (lacking, refused): (Vec<sluice_seams::Refused>, Vec<sluice_seams::Refused>) =
+        // one: the check is left without an outcome. The caller holds the
+        // branch on it, once it has read whether a run of the combination
+        // failed ([`hold_on_lacking`]).
+        let (mut lacking, refused): (Vec<sluice_seams::Refused>, Vec<sluice_seams::Refused>) =
             refused.into_iter().partition(|r| r.file.is_some());
         if !lacking.is_empty() {
             // The check it holds on is a check of the run's where one is,
@@ -3879,7 +3886,8 @@ impl Sluice<'_> {
                 .iter()
                 .find(|r| report.tasks.iter().any(|t| t.task == r.task))
                 .unwrap_or(&lacking[0]);
-            hold_on_key(line, c, held, now);
+            let held = held.task.clone();
+            lacking.sort_by_key(|r| r.task != held);
             let lacks = |task: &str| lacking.iter().any(|r| r.task == task);
             report.tasks.retain(|t| !lacks(&t.task));
             report.dependencies.retain(|t| !lacks(&t.task));
@@ -4073,14 +4081,14 @@ impl Sluice<'_> {
         }
         // The decision `a-key-the-tree-does-not-bear-out-holds-the-branch`:
         // a check whose key names a file the tree does not hold has no
-        // outcome, saying so; the hold, not a run again, decides when it is
-        // formed again.
+        // outcome, in the profile's words; those of a hold are added where
+        // the branch holds ([`hold_on_lacking`]).
         let mut none: Vec<NotRun> = Vec::new();
         for r in &lacking {
             v.none.retain(|n| n.task != r.task);
             none.push(NotRun {
                 task: r.task.clone(),
-                reason: key_held_why(&r.why),
+                reason: r.why.clone(),
                 key: Some(r.key.clone()),
             });
             v.passed = false;
@@ -4223,7 +4231,7 @@ impl Sluice<'_> {
                 why: ended_why,
             },
         );
-        Ok(())
+        Ok(lacking)
     }
 
     /// A candidate's verdict, once every run of it has its own: passed
@@ -6294,83 +6302,99 @@ impl Sluice<'_> {
         }
 
         // This host's runs that ended, reported while its claim holds.
-        let mine: Vec<(Candidate, usize)> = line
+        let mine: Vec<(Candidate, Vec<usize>)> = line
             .doc
             .candidates
             .iter()
             .filter(|c| c.state.under_test())
-            .flat_map(|c| {
-                c.runs
+            .map(|c| {
+                let running = c
+                    .runs
                     .iter()
                     .enumerate()
                     .filter(|(_, r)| {
                         r.state == RunState::Running && r.holder() == Some(me.as_str())
                     })
-                    .map(|(i, _)| (c.clone(), i))
-                    .collect::<Vec<_>>()
+                    .map(|(i, _)| i)
+                    .collect();
+                (c.clone(), running)
             })
             .collect();
-        for (c, i) in mine {
-            // Through the handle its running wrote, and only that.
-            let Some(handle) = c.runs[i].run.clone() else {
-                continue;
-            };
-            match self.seams.tests.progress(&handle)? {
-                Progress::Running => {}
-                Progress::Lost => {
-                    // Ended with no outcome under this host's own claim,
-                    // its checkout released and the run closed below.
-                    self.update(branch, |l| {
-                        let now = self.now();
-                        let Some(r) = l.candidate(&c.id).map(|x| x.runs[i].clone()) else {
-                            return Ok(());
-                        };
-                        if r.holder() != Some(me.as_str()) || r.state != RunState::Running {
-                            return Ok(());
-                        }
-                        l.log(
-                            &now,
-                            Event::Lost {
-                                combination: c.revision.clone(),
-                                not_run: Vec::new(),
-                            },
-                        );
-                        let ended = with_none(&lost(&given_checks(&r, &rules), LOST), &now);
-                        end_run(l, &c.id, i, ended, &now);
-                        Ok(())
-                    })?;
-                }
-                Progress::Finished(report) => {
-                    let report = self.after_run(&handle, &unmet.limits, report)?;
-                    let report = self.of_given(Some(&tip), &c, i, &rules, report)?;
-                    self.update(branch, |l| {
-                        let now = self.now();
-                        let Some(x) = l.candidate(&c.id).cloned() else {
-                            return Ok(());
-                        };
-                        let r = &x.runs[i];
-                        // A report under a claim this host no longer
-                        // holds is never written.
-                        if r.holder() != Some(me.as_str()) || r.state != RunState::Running {
-                            return Ok(());
-                        }
-                        self.finish_run(
-                            l,
-                            &x,
-                            i,
-                            &handle,
-                            report.clone(),
-                            &rules,
-                            home.as_deref(),
-                            &now,
-                        )?;
-                        // An ended run's checkout is released below, and
-                        // the run then closed; one opened again leaves its
-                        // checkout, which no claim holds, to the same step.
-                        Ok(())
-                    })?;
+        for (c, running) in mine {
+            // The combination's runs that ended with a report, written
+            // together, so the hold is decided once each is read.
+            let mut finished = Vec::new();
+            for i in running {
+                // Through the handle its running wrote, and only that.
+                let Some(handle) = c.runs[i].run.clone() else {
+                    continue;
+                };
+                match self.seams.tests.progress(&handle)? {
+                    Progress::Running => {}
+                    Progress::Lost => {
+                        // Ended with no outcome under this host's own claim,
+                        // its checkout released and the run closed below.
+                        self.update(branch, |l| {
+                            let now = self.now();
+                            let Some(r) = l.candidate(&c.id).map(|x| x.runs[i].clone()) else {
+                                return Ok(());
+                            };
+                            if r.holder() != Some(me.as_str()) || r.state != RunState::Running {
+                                return Ok(());
+                            }
+                            l.log(
+                                &now,
+                                Event::Lost {
+                                    combination: c.revision.clone(),
+                                    not_run: Vec::new(),
+                                },
+                            );
+                            let ended = with_none(&lost(&given_checks(&r, &rules), LOST), &now);
+                            end_run(l, &c.id, i, ended, &now);
+                            Ok(())
+                        })?;
+                    }
+                    Progress::Finished(report) => {
+                        let report = self.after_run(&handle, &unmet.limits, report)?;
+                        let report = self.of_given(Some(&tip), &c, i, &rules, report)?;
+                        finished.push((i, handle, report));
+                    }
                 }
             }
+            if finished.is_empty() {
+                continue;
+            }
+            self.update(branch, |l| {
+                let now = self.now();
+                let Some(x) = l.candidate(&c.id).cloned() else {
+                    return Ok(());
+                };
+                let mut lacking = Vec::new();
+                for (i, handle, report) in &finished {
+                    let r = &x.runs[*i];
+                    // A report under a claim this host no longer
+                    // holds is never written.
+                    if r.holder() != Some(me.as_str()) || r.state != RunState::Running {
+                        continue;
+                    }
+                    let lacks = self.finish_run(
+                        l,
+                        &x,
+                        *i,
+                        handle,
+                        report.clone(),
+                        &rules,
+                        home.as_deref(),
+                        &now,
+                    )?;
+                    lacking.push((*i, lacks));
+                }
+                hold_on_lacking(l, &c.id, &lacking, &now);
+                // An ended run's checkout is released below, and the run
+                // then closed; one opened again leaves its checkout, which
+                // no claim holds, to the same step.
+                Ok(())
+            })?;
         }
         // This host's checkouts released, and its ended runs closed, in the
         // round's one step. While one that no round has tried stands, it
@@ -7195,6 +7219,71 @@ const UNPROVEN: &str = "a replay no counted pass proved";
 /// outcome, after the check profile's words `why`.
 pub fn key_held_why(why: &str) -> String {
     format!("{why}, so the branch holds until a revision of it changes the check's inputs")
+}
+
+/// Whether a run of `c` failed on files its combination has: a check read
+/// failed on a key its tree bears out, or by a task that did, or the time
+/// limit ended the run. A forged key's failure, and a check the bound on
+/// runs in a row reads failed, which carries no key, are none.
+fn failed_on_its_files(c: &Candidate) -> bool {
+    let on_key = |f: &FailedTask| !f.hash.is_empty() && f.not_run.is_none() && f.unsigned.is_none();
+    let by = |task: &String| c.failed.iter().any(|f| f.task == *task && on_key(f));
+    c.runs
+        .iter()
+        .any(|r| r.ended.as_ref().is_some_and(|e| e.timed_out))
+        || c.failed
+            .iter()
+            .any(|f| on_key(f) || f.failed_by.iter().any(by))
+}
+
+/// Whether a combination ahead of `c`, of fewer of the same entries, failed
+/// and its entry is still to be blamed: `c`'s entries hold that one, which
+/// a hold would take out of the chain unblamed.
+fn failure_ahead(line: &Line, c: &Candidate) -> bool {
+    let held = line.doc.key_held.as_ref().map_or(&[][..], |h| &h.ids);
+    line.doc.candidates.iter().any(|x| {
+        x.on == c.on
+            && x.submissions.len() < c.submissions.len()
+            && c.submissions.starts_with(&x.submissions)
+            && (x.state.failed() || failed_on_its_files(x))
+            && !x.submissions.iter().all(|id| held.contains(id))
+    })
+}
+
+/// The decision `a-key-the-tree-does-not-bear-out-holds-the-branch`: the
+/// branch holds on what `lacking` gives, each run of candidate `id` just
+/// read with its checks whose keys name a file the tree does not hold. A
+/// failure is reported before a hold: where a run of the candidate failed
+/// on files it has, or one ahead of it failed and is still to be blamed,
+/// nothing is held. Where the branch holds, each such check's end says so.
+fn hold_on_lacking(
+    line: &mut Line,
+    id: &str,
+    lacking: &[(usize, Vec<sluice_seams::Refused>)],
+    now: &str,
+) {
+    let Some(on) = lacking.iter().find_map(|(_, l)| l.first()) else {
+        return;
+    };
+    let c = line.candidate(id).expect("a read candidate").clone();
+    if failed_on_its_files(&c) || failure_ahead(line, &c) {
+        return;
+    }
+    let x = line.candidate_mut(id).expect("a read candidate");
+    for (i, refused) in lacking {
+        let Some(ended) = x.runs[*i].ended.as_mut() else {
+            continue;
+        };
+        for r in refused {
+            if let Some(CheckOutcome::None { why }) = ended.outcomes.get_mut(&r.task) {
+                *why = key_held_why(&r.why);
+            }
+            if ended.why.as_ref() == Some(&r.why) {
+                ended.why = Some(key_held_why(&r.why));
+            }
+        }
+    }
+    hold_on_key(line, &c, on, now);
 }
 
 /// The decision `a-key-the-tree-does-not-bear-out-holds-the-branch`: the

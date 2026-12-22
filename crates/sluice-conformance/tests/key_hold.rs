@@ -8,7 +8,7 @@
 use std::time::Duration;
 
 use sluice_conformance::{policy, Harness, Rig, BRANCH};
-use sluice_core::records::{Event, KeyHold, State};
+use sluice_core::records::{CheckOutcome, Event, KeyHold, State};
 use sluice_core::{Peer, Requester, Sluice};
 
 /// The file `a:test`'s key names, which the branch's tree does not hold.
@@ -34,8 +34,14 @@ fn rig() -> Harness {
 
 /// This host, `fake-host`, as the signer `box`.
 fn signer(h: &Harness) -> Sluice<'_> {
+    host(h, "fake-host")
+}
+
+/// The host `name`, as the signer `box`.
+fn host<'a>(h: &'a Harness, name: &str) -> Sluice<'a> {
+    h.w().be_host(name);
     h.sluice().as_peer(Peer {
-        name: "fake-host".into(),
+        name: name.into(),
         repository: "this-repository".into(),
         lease: Duration::from_secs(300),
         alive: Duration::from_secs(120),
@@ -243,4 +249,206 @@ fn a_forged_key_holds_nothing() {
     assert_eq!(h.sub(one).state, State::Failed);
     assert_eq!(h.doc().key_held, None);
     assert!(held_lines(&h).is_empty());
+}
+
+/// [`rig`], with a task `a:format` tagged `gate` that fails where `a/lib`
+/// holds `unformatted`.
+fn formatted() -> Harness {
+    let h = rig();
+    h.w().task("a:format", "a/");
+    h.fails_with("a:format", "a/lib", "unformatted");
+    h
+}
+
+/// The tasks submission `id` is blamed for.
+fn blamed_for(h: &Harness, id: u64) -> Vec<String> {
+    h.sub(id).failed.into_iter().map(|f| f.task).collect()
+}
+
+/// The keys `agent`'s sessions were told under, in order.
+fn told(h: &Harness, agent: &str) -> Vec<String> {
+    h.delivered_to(agent).into_iter().map(|n| n.id).collect()
+}
+
+/// satisfies: `a-key-the-tree-does-not-bear-out-holds-the-branch@96f536086318`:
+/// a check that failed on files the combination has is reported, whatever
+/// check beside it has a key naming a file the tree does not hold, and the
+/// branch does not hold.
+#[test]
+fn a_failure_beside_a_key_the_tree_lacks_is_told_and_holds_nothing() {
+    let h = formatted();
+    h.work("unit/a", "agent-a", &[("a/lib", Some("unformatted"))]);
+    let one = h.submit("unit/a");
+    settle(&h);
+    assert_eq!(h.sub(one).state, State::Failed);
+    assert_eq!(blamed_for(&h, one), ["a:format"]);
+    assert_eq!(told(&h, "agent-a"), [format!("{one}:failed")]);
+    assert!(h.results().iter().all(|r| r.task != "a:test"));
+    assert!(held_lines(&h).is_empty());
+    assert_eq!(h.doc().key_held, None);
+    let log = String::from_utf8(h.files()["log.jsonl"].clone()).unwrap();
+    assert!(!log.contains("the branch holds"), "{log}");
+}
+
+/// satisfies: `a-key-the-tree-does-not-bear-out-holds-the-branch@96f536086318`,
+/// `a-failed-candidate-blames-the-newest-entry-of-the-first-failed-candidate`:
+/// the work behind the one blamed is tested again without it, and the branch
+/// then holds with that work alone.
+#[test]
+fn the_work_behind_a_failure_holds_alone() {
+    let h = formatted();
+    h.work("unit/a", "agent-a", &[("a/lib", Some("unformatted"))]);
+    let one = h.submit("unit/a");
+    h.work("unit/b", "agent-b", &[("b/lib", Some("b2"))]);
+    let two = h.submit("unit/b");
+    settle(&h);
+    assert_eq!(h.tested(), [vec![one], vec![one, two], vec![two]]);
+    assert_eq!(blamed_for(&h, one), ["a:format"]);
+    assert_eq!(h.sub(two).state, State::Waiting);
+    assert!(blamed_for(&h, two).is_empty());
+    assert_eq!(
+        held_lines(&h),
+        [("a:test".to_string(), FILE.to_string(), vec![two])]
+    );
+    assert_eq!(h.doc().key_held.map(|k| k.ids), Some(vec![two]));
+}
+
+/// satisfies: `a-key-the-tree-does-not-bear-out-holds-the-branch@96f536086318`:
+/// a combination whose later work mends what an entry ahead broke does not
+/// take that entry into a hold before it is blamed.
+#[test]
+fn a_failure_ahead_is_blamed_before_the_work_that_mends_it_holds() {
+    let h = rig();
+    h.w().task("x:format", "");
+    h.w().fails_when("x:format", |t| {
+        t.get("a/lib").is_some_and(|l| l == "unformatted")
+            && t.get("b/lib").is_none_or(|l| l != "mends")
+    });
+    h.work("unit/a", "agent-a", &[("a/lib", Some("unformatted"))]);
+    let one = h.submit("unit/a");
+    h.work("unit/b", "agent-b", &[("b/lib", Some("mends"))]);
+    let two = h.submit("unit/b");
+    settle(&h);
+    assert_eq!(blamed_for(&h, one), ["x:format"]);
+    assert_eq!(told(&h, "agent-a"), [format!("{one}:failed")]);
+    assert_eq!(h.sub(two).state, State::Waiting);
+    assert_eq!(h.doc().key_held.map(|k| k.ids), Some(vec![two]));
+}
+
+/// satisfies: `a-key-the-tree-does-not-bear-out-holds-the-branch@96f536086318`,
+/// `work-submitted-while-a-branch-holds-on-a-key-is-tested-once`: work that
+/// fails its own check while the branch holds is blamed for it, and does not
+/// join the hold.
+#[test]
+fn an_entry_that_fails_while_the_branch_holds_is_blamed() {
+    let h = rig();
+    h.fails_with("b:test", "b/lib", "broken");
+    let one = held(&h);
+    h.work("unit/b", "agent-b", &[("b/lib", Some("broken"))]);
+    let two = h.submit("unit/b");
+    settle(&h);
+    assert_eq!(h.sub(two).state, State::Failed);
+    assert_eq!(blamed_for(&h, two), ["b:test"]);
+    assert_eq!(h.sub(one).state, State::Waiting);
+    assert_eq!(h.doc().key_held.map(|k| k.ids), Some(vec![one]));
+    assert_eq!(held_lines(&h).len(), 1);
+}
+
+/// satisfies: `a-key-the-tree-does-not-bear-out-holds-the-branch@96f536086318`,
+/// `a-run-past-its-time-limit-ends-and-reads-as-failed`: a run its time limit
+/// ended is a failure, so its submission is blamed and the branch does not
+/// hold.
+#[test]
+fn a_run_past_its_time_limit_holds_nothing() {
+    let h = rig();
+    h.w().hangs("b:test");
+    let one = held(&h);
+    let sub = h.sub(one);
+    assert_eq!(sub.state, State::Failed);
+    assert_eq!(sub.result.as_deref(), Some("timed out"));
+    assert_eq!(told(&h, "agent-a"), [format!("{one}:failed")]);
+    assert_eq!(h.doc().key_held, None);
+    assert!(held_lines(&h).is_empty());
+}
+
+/// #1, changing `a/lib` to `content`, tested by the host `other`, which
+/// reports it, while the host `lead`, with no room of its own, leads.
+fn reported_elsewhere(h: &Harness, content: &str) -> u64 {
+    h.w().hold_runs(true);
+    h.work("unit/a", "agent-a", &[("a/lib", Some(content))]);
+    let one = h.submit("unit/a");
+    lead(h).step(BRANCH).unwrap();
+    host(h, "other").step(BRANCH).unwrap();
+    h.w().complete_all();
+    host(h, "other").step(BRANCH).unwrap();
+    one
+}
+
+/// The host that leads the branch, with no room of its own.
+fn lead(h: &Harness) -> Sluice<'_> {
+    let s = host(h, "lead");
+    h.w().no_room();
+    s
+}
+
+/// The why of `task`'s end in each run of the branch's candidates.
+fn whys_of(h: &Harness, task: &str) -> Vec<String> {
+    let doc = h.doc();
+    doc.candidates
+        .iter()
+        .flat_map(|c| &c.runs)
+        .filter_map(|r| r.ended.as_ref()?.outcomes.get(task))
+        .filter_map(|o| match o {
+            CheckOutcome::None { why } => Some(why.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// satisfies: `a-key-the-tree-does-not-bear-out-holds-the-branch@96f536086318`:
+/// the report of a host that does not lead the branch opens no hold beside a
+/// failure, and the lead blames its submission; one with no failure opens it,
+/// its check's end saying so.
+#[test]
+fn a_failure_another_host_reports_is_told_before_a_hold() {
+    let h = formatted();
+    let one = reported_elsewhere(&h, "unformatted");
+    assert_eq!(h.doc().key_held, None, "its report holds nothing");
+    assert_eq!(
+        whys_of(&h, "a:test"),
+        [format!("a:test: {FILE} is not in the tree")]
+    );
+    lead(&h).step(BRANCH).unwrap();
+    assert_eq!(h.sub(one).state, State::Failed);
+    assert_eq!(blamed_for(&h, one), ["a:format"]);
+    assert_eq!(told(&h, "agent-a"), [format!("{one}:failed")]);
+    assert!(held_lines(&h).is_empty());
+
+    let h = formatted();
+    let one = reported_elsewhere(&h, "a2");
+    assert_eq!(h.doc().key_held.map(|k| k.ids), Some(vec![one]));
+    let whys = whys_of(&h, "a:test");
+    assert!(
+        matches!(&whys[..], [why] if why.contains("so the branch holds")),
+        "{whys:?}"
+    );
+}
+
+/// satisfies: `a-key-the-tree-does-not-bear-out-holds-the-branch@96f536086318`:
+/// a forged key is no failure on files the combination has, so beside a key
+/// naming a file the tree does not hold the branch holds, and nobody is
+/// blamed while it does.
+#[test]
+fn a_forged_key_beside_one_the_tree_lacks_holds() {
+    let h = rig();
+    h.w().forges("b:test");
+    let one = held(&h);
+    assert_eq!(h.sub(one).state, State::Waiting);
+    assert!(blamed_for(&h, one).is_empty());
+    assert_eq!(h.doc().key_held.map(|k| k.ids), Some(vec![one]));
+    // Formed again once the hold ends, it is blamed for the forged key.
+    h.elsewhere(&[(FILE, Some("1"))]);
+    settle(&h);
+    assert_eq!(h.sub(one).state, State::Failed);
+    assert_eq!(blamed_for(&h, one), ["b:test"]);
 }
