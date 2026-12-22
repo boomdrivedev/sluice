@@ -107,6 +107,15 @@ pub const REVISION: &str = env!("SLUICE_REVISION");
 /// The build that made these bytes: the compiler and the target.
 pub const BUILD: &str = env!("SLUICE_BUILD");
 
+/// This binary's build, which weir names each store's tables by, so a
+/// store that another build of sluice filled is filled again from its own
+/// log at its opening
+/// (`every-copy-of-a-stores-tables-names-the-build-that-filled-them`): the
+/// revision and the build that `sluice --version` prints.
+pub fn store_build() -> weir_resident::store::Build {
+    weir_resident::store::Build::new(REVISION, BUILD)
+}
+
 /// What `sluice --version` prints after the name: the revision the binary
 /// was built from and the build that made it, and no version
 /// (`a-build-names-its-revision-and-takes-nothing-from-outside-its-tree`).
@@ -1234,7 +1243,10 @@ pub trait PullRequests {
     /// branch sluice lands on, a worktree's or one named, is asked for as
     /// its remote holds it, and nothing is pushed
     /// (`a-submit-pushes-nothing-to-a-branch-sluice-lands-on`). A branch
-    /// named is read through the core's session, never the driver's.
+    /// named is read through the core's session, never the driver's. The
+    /// pull request carries `priority`, so whichever host takes it in
+    /// queues it at the priority its submit named.
+    #[allow(clippy::too_many_arguments)]
     fn open(
         &self,
         seams: Seams<'_>,
@@ -1242,6 +1254,7 @@ pub trait PullRequests {
         head: &SubmitHead,
         branch: &str,
         subject: Option<&str>,
+        priority: i64,
     ) -> Result<Result<Opened, SubmitRefusal>>;
 
     /// Push each of `worktrees`' branches and open or update its
@@ -1250,7 +1263,8 @@ pub trait PullRequests {
     /// worktree, or none of them when any worktree is refused; then, for
     /// more than one, mark each ready and queue them all in one write, or,
     /// when any falls short of its conditions, leave each a draft and
-    /// queue none.
+    /// queue none. Each carries `priority`, as in [`PullRequests::open`].
+    #[allow(clippy::too_many_arguments)]
     fn open_group(
         &self,
         _seams: Seams<'_>,
@@ -1258,6 +1272,7 @@ pub trait PullRequests {
         _worktrees: &[String],
         _subjects: &[String],
         branch: &str,
+        _priority: i64,
     ) -> Result<Result<Vec<Opened>, GroupRefused>> {
         anyhow::bail!("{branch} takes no pull requests")
     }
@@ -1343,6 +1358,7 @@ impl PullRequests for () {
         _: &SubmitHead,
         branch: &str,
         _: Option<&str>,
+        _: i64,
     ) -> Result<Result<Opened, SubmitRefusal>> {
         anyhow::bail!("{branch} takes no pull requests")
     }
@@ -3357,6 +3373,7 @@ pub fn submit_command(
             let mode = PullMode::Open {
                 no_wait,
                 subject: subject.as_deref(),
+                priority,
             };
             let named = SubmitHead::Branch(named);
             return submit_pull(
@@ -3391,6 +3408,7 @@ pub fn submit_command(
             PullMode::Open {
                 no_wait,
                 subject: subject.as_deref(),
+                priority,
             }
         };
         let worktree = SubmitHead::Worktree(worktree);
@@ -6780,6 +6798,7 @@ enum PullMode<'a> {
     Open {
         no_wait: bool,
         subject: Option<&'a str>,
+        priority: i64,
     },
     /// Only say where it stands.
     Status,
@@ -6853,7 +6872,9 @@ fn submit_pull(
                 return Ok(Submitted::Done(1));
             }
         },
-        PullMode::Open { subject, .. } => match pulls.open(seams, clock, head, branch, subject)? {
+        PullMode::Open {
+            subject, priority, ..
+        } => match pulls.open(seams, clock, head, branch, subject, priority)? {
             Ok(o) => {
                 if !json {
                     writeln!(out, "{}", o.said)?;
@@ -7368,24 +7389,25 @@ fn submit_pull_group(
     let seams = s.seams();
     let branch = &req.branch;
     let names = req.names();
-    let opened = match pulls.open_group(seams, clock, &names, &req.subjects, branch)? {
-        Ok(o) => o,
-        Err(GroupRefused::Worktrees(refused)) => {
-            return Ok(Submitted::Done(refused_group(
-                s,
-                &req,
-                &refused,
-                &(),
-                json,
-                out,
-            )?))
-        }
-        Err(GroupRefused::Short { opened, short }) => {
-            return Ok(Submitted::Done(short_group(
-                &req, &opened, &short, json, out,
-            )?))
-        }
-    };
+    let opened =
+        match pulls.open_group(seams, clock, &names, &req.subjects, branch, req.priority)? {
+            Ok(o) => o,
+            Err(GroupRefused::Worktrees(refused)) => {
+                return Ok(Submitted::Done(refused_group(
+                    s,
+                    &req,
+                    &refused,
+                    &(),
+                    json,
+                    out,
+                )?))
+            }
+            Err(GroupRefused::Short { opened, short }) => {
+                return Ok(Submitted::Done(short_group(
+                    &req, &opened, &short, json, out,
+                )?))
+            }
+        };
     if !json {
         // What is queued ahead is named as on a pull request: the act's
         // own by their pull requests, the rest as intake last read them.

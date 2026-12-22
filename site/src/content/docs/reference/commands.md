@@ -49,7 +49,7 @@ left out, as submitting it again would withdraw them:
 
 ```console
 $ sluice submit main --check --head feature/runner
-would conflict: docs/architecture/builds.md with #217 (wldn-design, design/runner-credential)
+would conflict: docs/architecture/builds.md with #217 (client-design, design/runner-credential)
 ```
 
 It exits `0` with no conflict, `2` with one or on a refusal. `--json`
@@ -73,7 +73,7 @@ could not ask the branch's remote, it says so on stderr in the remote's
 words and forms on what was last fetched.
 
 ```json
-{"conflict":{"paths":["docs/architecture/builds.md"],"with":[{"id":217,"from":{"agent":"wldn-design","worktree":"design/runner-credential"}}]},"head":"4f0c2a1…","onto":"9b7e3d0…","ahead":[217]}
+{"conflict":{"paths":["docs/architecture/builds.md"],"with":[{"id":217,"from":{"agent":"client-design","worktree":"design/runner-credential"}}]},"head":"4f0c2a1…","onto":"9b7e3d0…","ahead":[217]}
 ```
 
 ## Submitting a branch by name
@@ -2831,19 +2831,25 @@ when one failed, and `2` on a refusal.
 process. The command sends
 its folder and its arguments to the host process, and prints what the
 host process answers, with its exit code. It runs no git, and reads no
-record and no result. The host process answers from the reading of the
-repository that it keeps. Where a command of sluice's changed the
-repository and the reading that change started is under way, it waits
-for that reading and answers when it ends. It reads every branch, its
-state, the pull requests it follows and the results it needs as it
-holds them. A status during a long round or a long step is answered at
-once. Many reads of one thing that come while one is in flight share it.
+record and no result. The answer holds every change that a command of
+sluice's made before the read was asked. The host process reads what a
+change wrote at once, beside the round in flight, and asks no remote for
+it. A read waits for that alone: for no round, no pass over the
+repository's branches, no remote and no change made after it was asked.
+So a status during a long round, a long release or a long step is
+answered at once. A command that changes something still waits for the
+round in flight, and says every ten seconds until then where it stands.
+The host process reads every branch, its state, the pull requests it
+follows and the results it needs as it holds them. Many reads of one
+thing that come while one is in flight share it.
 
 A read changes nothing. It starts no host process, and the host process
 puts back no branch protection hook for it, notes nothing in its index,
 starts no reading and asks no remote for it. `sluice inbox` records
 only that it handed each outcome over, so the round pushes no notice of
-an outcome its reader already got. `sluice overview --watch`, `sluice
+an outcome its reader already got. It waits for no notice being pushed:
+an outcome whose notice is on its way to the session is handed over by
+both, under the same key. `sluice overview --watch`, `sluice
 protect --list`, `sluice forge check` and `sluice pool check` are reads
 too.
 
@@ -2885,11 +2891,12 @@ its end, is a look, which runs no round. A repository that only a watch
 follows, and that no command of sluice's has changed on this host, is
 read by looks alone.
 
-The host process waits for the reading a change started for the bound a
-round's calls to a remote are tried for and a tick, about half a minute.
-Past that, or where the reading it keeps ended more than a minute ago,
-it answers from the repository as it holds it all the same, and says on
-stderr when it last read it:
+The host process waits for the read of a change for about half a minute
+at most. Only a host whose own files are not read in that time meets the
+bound. Past it, where that read failed, or where the host process last
+read the repository more than a minute ago, it answers from the
+repository as it holds it all the same, and says on stderr when it last
+read it:
 
 ```console
 sluice: warning: sluice's host process last read it at 2026-11-13T09:14:02Z; this reads the repository as the host holds it

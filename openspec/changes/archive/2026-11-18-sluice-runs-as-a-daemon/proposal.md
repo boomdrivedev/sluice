@@ -3,7 +3,7 @@
 A machine that runs queues for other machines, and runs no sluice
 command itself, has nothing to start sluice's host process: since sluice
 0.97 the host process starts only from a command, and it ends once no
-queue has work in play and nothing follows it (135). wldn's gate box
+queue has work in play and nothing follows it (135). A client's gate box
 keeps a standing `sluice run` under a unit of its own for that.
 
 Record 0093 as amended 2026-11-08, accepted by the user that day, names

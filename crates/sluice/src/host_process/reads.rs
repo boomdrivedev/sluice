@@ -4,9 +4,11 @@
 //!
 //! A read names its client's folder and its command's arguments. The
 //! connection's task resolves the folder to its repository, joined by the
-//! host's map of folders, and takes the reading the host keeps of the
-//! repository, waiting within the read's bound only for one that a
-//! command's change started. A read notes no repository, makes no task and
+//! host's map of folders, and takes the state the host keeps of the
+//! repository, waiting within the read's bound only for the state reads of
+//! the changes made before its ask, never for a round, a pass or a remote
+//! (`a-read-holds-each-change-before-its-ask-and-waits-for-no-pass@02f08bc0be1a`).
+//! A read notes no repository, makes no task and
 //! no reading, and calls for no ask of a remote
 //! (`a-read-of-sluice-changes-nothing`). Then the read is one call on the
 //! pool for blocking work, joined by the repository's map of reads: the

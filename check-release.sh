@@ -141,7 +141,7 @@ said "$scratch/held"
 # store to push its cache entry to (.config/timber.toml).
 archives='sluice sluice-x86_64-linux.tar.gz cli:dist-x86_64-linux linux-x64
 sluice sluice-aarch64-linux.tar.gz cli:dist-aarch64-linux linux-arm64
-site site.tar.gz site:archive linux-x64'
+site sluice-site.tar.gz site:archive linux-x64'
 
 # The components: each `<name> <prefix>`.
 components='sluice v
@@ -197,11 +197,11 @@ said "$scratch/component"
 # fast tiers, and none a slow tier.
 of "$sluice" '.branches | keys[]' | while read -r branch; do
   for tier in '#check-static' '#check-fast'; do
-    [ "$(of "$sluice" '.branches[$v].required // [] | index("'"$tier"'") != null' "$branch")" = true ] ||
+    [ "$(of "$sluice" '.branches[$v].require // [] | index("'"$tier"'") != null' "$branch")" = true ] ||
       echo "release: $branch: requires no $tier"
   done
   for tier in '#check-tools' '#check-e2e'; do
-    [ "$(of "$sluice" '.branches[$v].required // [] | index("'"$tier"'") != null' "$branch")" != true ] ||
+    [ "$(of "$sluice" '.branches[$v].require // [] | index("'"$tier"'") != null' "$branch")" != true ] ||
       echo "release: $branch: requires $tier, a slow tier, which no gate runs"
   done
 done >"$scratch/tiers"
@@ -210,7 +210,7 @@ said "$scratch/tiers"
   fail "main: runs #check-static and #check-fast on $(of "$sluice" '.branches.main.systems // [] | join(", ")'), where they run on macos-arm64"
 sessions=$(of "$sluice" 'if .signers.sessions.systems == null then "every" else (.signers.sessions.systems | join(" ")) end')
 built=$(printf '%s\n' "$archives" | cut -d ' ' -f 3)
-of "$sluice" '.branches.main.required // [] | .[] | select(startswith("cli:dist-"))' | while read -r task; do
+of "$sluice" '.branches.main.require // [] | .[] | select(startswith("cli:dist-"))' | while read -r task; do
   printf '%s\n' "$built" | grep -Fqx -- "$task" ||
     echo "release: main: requires $task, whose archive the release does not publish"
 done >"$scratch/unpublished"
@@ -226,7 +226,7 @@ done >"$scratch/trust"
 said "$scratch/trust"
 printf '%s\n' "$archives" | while read -r component output task system; do
   printf '%s\n' "$branches" | while read -r branch; do
-    [ "$(of "$sluice" '.branches[$v].required // [] | index($w) != null' "$branch" "$task")" = true ] ||
+    [ "$(of "$sluice" '.branches[$v].require // [] | index($w) != null' "$branch" "$task")" = true ] ||
       echo "release: $branch: requires no $task, so a merge into $branch builds no $output"
     on=$(of "$sluice" '.branches[$v].systems_for[$w] // [] | join(" ")' "$branch" "$task")
     [ "$on" = "$system" ] ||
@@ -244,7 +244,7 @@ said "$scratch/gates"
 # The flake's package, on main's hosts alone: no pool's setup installs
 # Nix, so main runs nix:build on its own systems, none of which the pool
 # has a runner for.
-[ "$(of "$sluice" '.branches.main.required // [] | index("nix:build") != null')" = true ] ||
+[ "$(of "$sluice" '.branches.main.require // [] | index("nix:build") != null')" = true ] ||
   fail "main: requires no nix:build, the flake's package"
 on=$(of "$sluice" '.branches.main.systems_for["nix:build"] // .branches.main.systems // [] | join(" ")')
 for system in $on; do

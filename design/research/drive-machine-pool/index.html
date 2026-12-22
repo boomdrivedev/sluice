@@ -1,0 +1,842 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>A drive's host pool</title>
+<style>
+:root{
+  --bg:#fbfaf7;--fg:#1d1d1b;--muted:#5f5d57;--line:#dedad1;--card:#ffffff;--code:#f3f1ec;
+  --accent:#2f5d8a;--built:#2e7d4f;--decided:#2f5d8a;--yours:#8a4f9e;--mine:#b5651d;--bad:#a33a2f;
+  --fill1:#e7eef6;--fill2:#eef5ea;--fill3:#f6ede4;--fill4:#f1eaf5;
+}
+@media (prefers-color-scheme: dark){:root:not([data-theme="light"]){
+  --bg:#161614;--fg:#e9e6df;--muted:#a7a399;--line:#3a3833;--card:#1f1e1b;--code:#262521;
+  --accent:#8db6e0;--built:#7cc59a;--decided:#8db6e0;--yours:#cf9fe0;--mine:#e8a96b;--bad:#e8857a;
+  --fill1:#1f2a35;--fill2:#1f2c22;--fill3:#33271c;--fill4:#2c2233;
+}}
+:root[data-theme="dark"]{
+  --bg:#161614;--fg:#e9e6df;--muted:#a7a399;--line:#3a3833;--card:#1f1e1b;--code:#262521;
+  --accent:#8db6e0;--built:#7cc59a;--decided:#8db6e0;--yours:#cf9fe0;--mine:#e8a96b;--bad:#e8857a;
+  --fill1:#1f2a35;--fill2:#1f2c22;--fill3:#33271c;--fill4:#2c2233;
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.55 ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif}
+main{max-width:980px;margin:0 auto;padding:32px 16px 80px}
+h1{font-size:1.9rem;line-height:1.2;margin:.2em 0 .3em}
+h2{font-size:1.35rem;margin:2.2em 0 .5em;padding-top:.6em;border-top:1px solid var(--line)}
+h3{font-size:1.08rem;margin:1.6em 0 .4em}
+p,li{max-width:72ch}
+.lead{font-size:1.08rem;color:var(--muted)}
+code,pre{font:13.5px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace}
+code{background:var(--code);padding:.05em .3em;border-radius:4px}
+pre{background:var(--code);padding:12px 14px;border-radius:8px;overflow-x:auto;border:1px solid var(--line)}
+table{border-collapse:collapse;width:100%;margin:.6em 0 1em;font-size:.94rem}
+th,td{border-bottom:1px solid var(--line);padding:7px 8px;text-align:left;vertical-align:top}
+th{font-weight:600;color:var(--muted)}
+.wrap{overflow-x:auto}
+.chip{display:inline-block;font-size:.72rem;font-weight:600;letter-spacing:.02em;padding:.1em .5em;border-radius:99px;border:1px solid currentColor;white-space:nowrap}
+.built{color:var(--built)}.decided{color:var(--decided)}.yours{color:var(--yours)}.mine{color:var(--mine)}.bad{color:var(--bad)}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px;margin:1em 0}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px 16px}
+.card h4{margin:0 0 .35em;font-size:1rem}
+.card p{margin:.3em 0;font-size:.95rem}
+.rec{border-left:4px solid var(--accent)}
+.note{background:var(--fill3);border-radius:8px;padding:10px 14px;margin:1em 0}
+figure{margin:1.2em 0}
+figcaption{font-size:.88rem;color:var(--muted);margin-top:.4em}
+svg{max-width:100%;height:auto;display:block}
+svg text{fill:var(--fg);font:13px ui-sans-serif,system-ui,sans-serif}
+svg .m{fill:var(--muted)}
+svg .box{fill:var(--card);stroke:var(--line);stroke-width:1.5}
+svg .f1{fill:var(--fill1);stroke:var(--line)}
+svg .f2{fill:var(--fill2);stroke:var(--line)}
+svg .f3{fill:var(--fill3);stroke:var(--line)}
+svg .f4{fill:var(--fill4);stroke:var(--line)}
+svg .ln{stroke:var(--muted);stroke-width:1.5;fill:none}
+svg .acc{stroke:var(--accent);stroke-width:2.5;fill:none}
+svg .accf{fill:var(--accent)}
+.mock{background:var(--card);border:1px solid var(--line);border-radius:12px;overflow:hidden;margin:1em 0}
+.mock .bar{display:flex;gap:16px;align-items:center;padding:10px 16px;border-bottom:1px solid var(--line);font-size:.9rem;color:var(--muted)}
+.mock .bar b{color:var(--fg)}
+.mock .body{padding:14px 16px}
+.mock .row{display:grid;grid-template-columns:1.4fr 1fr 1fr 1.2fr;gap:8px;padding:8px 0;border-bottom:1px solid var(--line);font-size:.92rem}
+.mock .row.h{color:var(--muted);font-size:.8rem;text-transform:uppercase;letter-spacing:.04em}
+.dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:6px;vertical-align:middle}
+.btn{display:inline-block;border:1px solid var(--line);border-radius:6px;padding:4px 10px;font-size:.85rem}
+.field{display:grid;grid-template-columns:160px 1fr;gap:8px;padding:6px 0;font-size:.92rem}
+.field span:first-child{color:var(--muted)}
+@media (max-width:640px){.mock .row{grid-template-columns:1fr 1fr}.field{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<main>
+
+<p class="lead">An elaboration in sluice, 2026-12-19, held with the person by the design agent's researcher.</p>
+<h1>A drive's host pool: machines that run sluice like any host</h1>
+
+<p>The person, 2026-12-19: one pool of machines that can run sluice, each set up the way sluice is set up on a person's host, working with the drive and many repositories, set up once and not once for each repository; built later into a client's delivery platform, so the design must stay one that others can run. This page is the reference design.</p>
+
+<p>Each step carries a mark:
+<span class="chip built">built</span> on main, where it says;
+<span class="chip decided">decided</span> an accepted claim in Boom, by name;
+<span class="chip yours">the person's</span> said in this elaboration or just before it;
+The person accepted this design in Boom on 2026-12-21, as <code>how-a-drive-adds-machines-for-its-checks@2177aa8dc16f</code> and <code>a-drained-host-starts-no-run-and-cuts-none@f8d464d8bf22</code>. What is decided and not marked built is still to build.</p>
+
+<h2 id="decide">What the elaboration decided</h2>
+
+<p>The person decided each of these on 2026-12-19, picking from the researcher's options; the sections below show what each option takes.</p>
+
+<div class="cards">
+  <div class="card rec"><h4>1. The account's ledger vouches for each machine <span class="chip yours">the person's</span></h4>
+  <p>Each repository names the pool once. A machine that joins needs no change to any repository, and a machine that leaves is revoked in one place.</p>
+  <p><a href="#trust">The options</a></p></div>
+  <div class="card rec"><h4>2. The pool's own machines grow and shrink it <span class="chip yours">the person's</span></h4>
+  <p>The warm machine sees the waiting checks and asks the provider for more; a machine past the floor that has been idle ends itself. No controller outside the customer's account.</p>
+  <p><a href="#growth">The options</a></p></div>
+  <div class="card rec"><h4>3. CodeBuild stays, set up once for the account <span class="chip yours">the person's</span></h4>
+  <p>One CodeBuild setup serves every repository of the account. No repository holds a stack, and no GitHub App key is kept in AWS.</p>
+  <p><a href="#codebuild">How it runs</a></p></div>
+</div>
+
+<p>The person decided three more on 2026-12-20, taking the researcher's recommendations: "Yes to your recommendations. Let's proceed".</p>
+<div class="cards">
+  <div class="card rec"><h4>4. CodeBuild runs GitHub's jobs <span class="chip yours">the person's</span></h4>
+  <p>CodeBuild is a GitHub Actions runner set up once for the account. The GitHub pool's workflow and sign job run as they do on GitHub, and sluice keeps no CodeBuild code of its own. <a href="#codebuild">The two ways</a></p></div>
+  <div class="card rec"><h4>5. <code>pool</code> names every kind <span class="chip yours">the person's</span></h4>
+  <p>A pool of hosts and a pool that starts a GitHub job for each run are both pools; the provider is the pool's type. <a href="#name">The case for two words</a></p></div>
+  <div class="card rec"><h4>6. <code>[runs_on]</code> says where a check runs <span class="chip yours">the person's</span></h4>
+  <p>It takes the place of <code>[place]</code>, whose word Flume's places already hold. <a href="#runs-on">Why</a></p></div>
+</div>
+<p>And the first case: the Mac Studio is the first machine of the drive's pool <code>studio</code>, and the cloud's policy sends the control plane's test shards there alone <span class="chip yours">the person's, 2026-12-20</span>. <a href="#first-case">The cloud's policy</a></p>
+
+<p>Already settled, and kept: the floor is one warm machine of each system the pool runs, the pool grows with its queue up to a cap, and shrinks back to one <span class="chip yours">the person's, 2026-12-19</span>. A machine that only builds and tests is an ordinary host that holds no agents and signs with its own key <span class="chip decided">a-machine-that-only-builds-is-a-host-with-no-agents@ca1e26ce2f79</span>.</p>
+
+<h2 id="recommend">The recommendation, in one line each</h2>
+<div class="cards">
+  <div class="card rec"><h4>A machine that stays running is a host</h4><p>Yours, or an EC2 machine. It runs sluice all day, takes checks itself, leads the queue and signs with its own key. EC2 machines that grow and shrink are a host pool.</p></div>
+  <div class="card rec"><h4>CodeBuild runs GitHub's jobs</h4><p>GitHub's pool starts a job for each run. CodeBuild is one more kind of machine for those jobs, set up once for the account: the same workflow, the same signing, no CodeBuild code in sluice. It never stays running; on demand by default, a warm fleet a setting.</p></div>
+  <div class="card rec"><h4>A repository names pools, never machines</h4><p>It says which pools it trusts and where a check may run. The account says which machines are in each pool.</p></div>
+</div>
+
+<h2 id="first-case">The first case: the cloud's fast checks on the Mac Studio, never on deneb</h2>
+<p>The person, 2026-12-20: "The cloud is private. That's why we could do the cloud builds on one of the other machines, like my Mac Studio, or probably the Mac Studio would be best." The cloud's <code>#check-fast</code>, the control plane's eight test shards at about 68 shard-minutes a run, left every gate on 2026-12-20 because it ran on deneb. It comes back only on a machine that is not deneb.</p>
+<p>sluice cannot say that today. Its <code>[place]</code> names a job pool or <code>"hosts"</code>, every host of the branch, and deneb and the Mac Studio are both <code>macos-arm64</code> hosts (sluice <code>crates/sluice-core/src/policy.rs:153-170</code>) <span class="chip built">built</span>. A pool of hosts says it: the Mac Studio is the first machine of the drive's pool <code>studio</code>, and the cloud's policy sends the shards there alone <span class="chip yours">the person's, 2026-12-20</span>.</p>
+
+<figure>
+<svg viewBox="0 0 940 210" role="img" aria-label="deneb leads the cloud's main and runs the static and binary checks; the control plane's test shards run only on the Mac Studio, the first machine of pool studio; GitHub's machines take none, since the repository is private">
+  <rect x="10" y="20" width="280" height="120" rx="10" class="f1"/>
+  <text x="26" y="46" font-weight="600">deneb · signer sessions</text>
+  <text x="26" y="70" class="m">leads the cloud's main and its bolts</text>
+  <text x="26" y="90" class="m">runs #check-static, #check-binary</text>
+  <text x="26" y="110" class="m">never a control-plane:test shard</text>
+  <rect x="330" y="20" width="280" height="120" rx="10" class="f2"/>
+  <text x="346" y="46" font-weight="600">Mac Studio · pool studio</text>
+  <text x="346" y="70" class="m">claims each control-plane:test run</text>
+  <text x="346" y="90" class="m">signs as studio, with its own key</text>
+  <text x="346" y="110" class="m">the only place those shards may run</text>
+  <rect x="650" y="20" width="280" height="120" rx="10" class="f3" stroke-dasharray="5 4"/>
+  <text x="666" y="46" font-weight="600">GitHub's machines</text>
+  <text x="666" y="70" class="m">none of the cloud's checks:</text>
+  <text x="666" y="90" class="m">the repository is private, and</text>
+  <text x="666" y="110" class="m">its minutes cost money</text>
+  <path d="M290 80 H330" class="acc"/>
+  <text x="10" y="178" class="m">Both machines read the same branch's records; the Mac Studio takes only what [runs_on] gives its pool, and deneb takes none of it.</text>
+</svg>
+</figure>
+
+<h3>The cloud's policy</h3>
+<p>boomdrive-cloud's <code>.config/sluice.toml</code>, the lines that change. A policy says two things apart, as it does today: its signers say whose results count, and its pools say where a check may run. The Mac Studio's signer lists its key, as <code>sessions</code> lists deneb's: a machine you keep yourself. A pool whose machines come and go has a signer that names its pool in the account's ledger instead (<a href="#trust">choice 1</a>).</p>
+<pre>[signers.sessions]                      # deneb, as today
+ssh = "deneb ssh-ed25519 AAAAC3Nza… sluice deneb"
+
+[signers.studio]                        # the Mac Studio, with its own key
+ssh = "mac-studio ssh-ed25519 AAAAC3Nza… sluice mac-studio"
+systems = ["macos-arm64"]
+
+[pools.studio]                          # the drive's pool: today one Mac Studio
+hosts = {}                              # its machines are hosts: they claim runs themselves
+signer = "studio"                       # the hosts that sign as studio
+
+[runs_on]
+"control-plane:test-*" = ["studio"]     # the eight shards: the Mac Studio alone
+
+[branches.main]
+required = ["#check-static", "#check-binary", "#check-fast"]
+trust = ["sessions", "studio"]
+
+[branches."bolt/*"]
+required = ["#check-static", "#check-fast"]
+trust = ["sessions", "studio"]</pre>
+<p>The other tasks of <code>#check-fast</code> may run on any trusted host, deneb among them. To keep every one of them off deneb, a key names each project's test tasks by a pattern, such as <code>"*:test*" = ["studio"]</code>. The Mac Studio's own settings:</p>
+<pre># ~/.config/sluice/config.toml on the Mac Studio
+[signing]
+signer = "studio"
+key = "~/.config/sluice/signing"
+
+[runs]
+systems = ["macos-arm64"]
+cores = 16          # room for the shards side by side, inside the branch's 20-minute limit
+max = 4</pre>
+
+<h3>What it takes</h3>
+<div class="wrap"><table>
+<tr><th>Step</th><th>Owner</th><th>State</th></tr>
+<tr><td>The Mac Studio claims runs of a branch that deneb leads, over the branch's records</td><td>sluice</td><td><span class="chip built">built</span> <code>step.rs:5941-6005</code></td></tr>
+<tr><td>The Mac Studio's sluice signs as <code>studio</code> with its own key; today it signs nothing</td><td>swancloud, its host's settings</td><td>a setting <span class="chip built">built</span>; swancloud's change</td></tr>
+<tr><td>A pool of hosts, named by a signer, that <code>[runs_on]</code> can name, and the lead's choice and each host's claim held to it</td><td>sluice</td><td><span class="chip decided">decided</span>: the one new piece this case needs</td></tr>
+<tr><td>The Mac Studio's sluice serves the cloud's repository though no command runs there</td><td>sluice</td><td><span class="chip decided">decided</span>, <code>one-sluice-serves-every-repository-on-a-host</code>'s new version</td></tr>
+<tr><td><code>[place]</code> named <code>[runs_on]</code></td><td>sluice</td><td><span class="chip decided">decided</span>; the cloud's policy can use <code>[place]</code> until then</td></tr>
+<tr><td>The cloud's policy, as above</td><td>boomdrive-cloud</td><td>a chore, once the sluice it pins reads it</td></tr>
+</table></div>
+<p>Two cautions. While the Mac Studio is off, the cloud's merges wait and fail at the branch's 20-minute limit, since no other machine may take the shards: the Mac Studio serves best with no agents, or with its checks' share kept. And the cloud's checks run under the open executor, so a check can read the Mac Studio's signing key, as on deneb today; <code>a-check-never-reaches-a-credential-of-its-host</code> covers both machines.</p>
+
+<h2 id="example">An example: your four computers, EC2, CodeBuild and GitHub</h2>
+
+<p>Two Mac Studios, a laptop and <code>swancloud-srv</code>, a Linux server on Intel. One Studio is set aside for sluice and timber. The reasons below for each target are made up, to show what each is good for.</p>
+
+<figure>
+<svg viewBox="0 0 940 560" role="img" aria-label="The account groups its machines into pools: studio holds one Mac Studio with no agents, desks holds the other Mac Studio, srv holds the Linux server, aws-ec2 holds EC2 machines that grow from 1 to 10; the laptop is in no pool. The repository's policy trusts pools and says where some checks run. CodeBuild and GitHub get a job for each run from the lead">
+  <rect x="10" y="10" width="600" height="400" rx="10" class="f1"/>
+  <text x="26" y="36" font-weight="600">Your Boomdrive account: its machines, in pools</text>
+
+  <rect x="26" y="52" width="280" height="110" rx="8" class="box"/>
+  <text x="38" y="74" font-weight="600">pool studio</text>
+  <text x="38" y="96">Mac Studio 1 · macOS Arm</text>
+  <text x="38" y="116" class="m">no agents; all its room to checks;</text>
+  <text x="38" y="134" class="m">leads every queue; runs timber's</text>
+  <text x="38" y="152" class="m">publishes of Mac files</text>
+
+  <rect x="316" y="52" width="280" height="110" rx="8" class="box"/>
+  <text x="328" y="74" font-weight="600">pool desks</text>
+  <text x="328" y="96">Mac Studio 2 · macOS Arm</text>
+  <text x="328" y="116" class="m">your agents work here; it takes</text>
+  <text x="328" y="134" class="m">merge checks only when its agents</text>
+  <text x="328" y="152" class="m">leave it room</text>
+
+  <rect x="26" y="174" width="280" height="96" rx="8" class="box"/>
+  <text x="38" y="196" font-weight="600">pool srv</text>
+  <text x="38" y="218">swancloud-srv · Linux Intel</text>
+  <text x="38" y="238" class="m">the only Linux x86 machine you own;</text>
+  <text x="38" y="256" class="m">Docker tests of x86 images</text>
+
+  <rect x="316" y="174" width="280" height="96" rx="8" class="box"/>
+  <text x="328" y="196" font-weight="600">pool aws-ec2 · AWS</text>
+  <text x="328" y="218">EC2 machines, 1 warm, up to 10</text>
+  <text x="328" y="238" class="m">most checks: Linux Arm is cheap,</text>
+  <text x="328" y="256" class="m">and it grows for a morning's rush</text>
+
+  <rect x="26" y="282" width="570" height="54" rx="8" class="box" stroke-dasharray="5 4"/>
+  <text x="38" y="304" font-weight="600">in no pool: the laptop</text>
+  <text x="38" y="324" class="m">agents run here and test their own work; it is shut half the day, so it takes no merge check</text>
+
+  <text x="26" y="364" class="m">You put a machine in a pool when you attach it, on the Machines page. EC2 machines join</text>
+  <text x="26" y="382" class="m">their pool by themselves, on AWS's proof. The ledger holds each machine's key under its pool.</text>
+
+  <rect x="630" y="10" width="300" height="190" rx="10" class="f3"/>
+  <text x="646" y="36" font-weight="600">Pools that start a job</text>
+  <rect x="646" y="52" width="268" height="66" rx="8" class="box"/>
+  <text x="658" y="74" font-weight="600">codebuild · AWS, on demand</text>
+  <text x="658" y="94" class="m">a clean machine for each run;</text>
+  <text x="658" y="110" class="m">nothing kept warm</text>
+  <rect x="646" y="126" width="268" height="66" rx="8" class="box"/>
+  <text x="658" y="148" font-weight="600">actions · GitHub</text>
+  <text x="658" y="168" class="m">Intel Macs, which you don't own;</text>
+  <text x="658" y="184" class="m">pull requests from strangers</text>
+
+  <rect x="630" y="220" width="300" height="190" rx="10" class="f4"/>
+  <text x="646" y="246" font-weight="600">A repository's policy</text>
+  <text x="646" y="270" class="m">trusts the pools by name;</text>
+  <text x="646" y="290" class="m">says where some checks run;</text>
+  <text x="646" y="310" class="m">lists no machine and no key</text>
+  <text x="646" y="346" class="m">the branch's records: each open</text>
+  <text x="646" y="366" class="m">run, each claim, each signed</text>
+  <text x="646" y="386" class="m">result</text>
+
+  <path d="M610 360 H630" class="acc"/>
+  <path d="M624 354 L632 360 L624 366" class="accf"/>
+  <text x="26" y="436" class="m">Every host in a trusted pool claims runs from the branch's records; the lead starts the jobs of the pools on the right.</text>
+
+  <rect x="10" y="460" width="920" height="90" rx="10" class="f2"/>
+  <text x="26" y="486" font-weight="600">Where a check goes, in order</text>
+  <text x="26" y="510">1. the place its policy names, if any · 2. a host of its system in a trusted pool, with room · 3. a pool that starts a job,</text>
+  <text x="26" y="530">once the check waited that pool's usual start time · the lead, on Mac Studio 1, starts the CodeBuild and GitHub jobs</text>
+</svg>
+</figure>
+
+<h3>The repository's policy</h3>
+<p>One repository's <code>.config/sluice.toml</code>, the part about who signs and where its checks run. Its signers name pools of the account's ledger, and its pools name the signers; no line names a machine.</p>
+<pre>[systems]
+macos-arm64 = { os = "macos", arch = "aarch64" }
+macos-x64   = { os = "macos", arch = "x86_64" }
+linux-arm64 = { os = "linux", arch = "aarch64" }
+linux-x64   = { os = "linux", arch = "x86_64" }
+
+[roots.boomdrive]
+domain = "sha256:4c1f…"          # your account's trust domain, by its first entry
+
+# Whose results count: the machines that the account's ledger holds under each
+# pool, each by its own key, and GitHub's workflow identity.
+[signers]
+studio  = { machines = "boomdrive", pool = "studio" }    # Mac Studio 1
+desks   = { machines = "boomdrive", pool = "desks" }     # Mac Studio 2
+srv     = { machines = "boomdrive", pool = "srv" }       # swancloud-srv
+aws-ec2 = { machines = "boomdrive", pool = "aws-ec2" }   # EC2 machines, 1 to 10, each with its own name
+github  = { github = { workflow = ".github/workflows/sluice.yml", ref = "refs/heads/main" } }
+
+# Where a check may run: pools of hosts, which claim runs themselves, and
+# pools that start a GitHub job for each run, from the same sluice.yml.
+[pools]
+studio    = { hosts = {}, signer = "studio" }
+desks     = { hosts = {}, signer = "desks" }
+srv       = { hosts = {}, signer = "srv" }
+aws-ec2   = { hosts = {}, signer = "aws-ec2" }
+actions   = { github = { workflow = ".github/workflows/sluice.yml" }, signer = "github",
+              runners = { macos-x64 = "macos-13", linux-x64 = "ubuntu-24.04" } }
+codebuild = { github = { workflow = ".github/workflows/sluice.yml" }, signer = "github",
+              runners = { linux-x64 = { codebuild = "boomdrive-runners" } } }
+
+# Where a check may run, by its task. A check with no entry goes to any trusted pool with room.
+[runs_on]
+"cli:dist-aarch64-apple-darwin" = ["studio"]           # the Mac archive: built and signed on your Studio alone
+"cli:dist-x86_64-apple-darwin"  = ["actions"]          # no Intel Mac of yours
+"e2e:docker-x64"                = ["srv", "codebuild"] # x86 images: your server, CodeBuild when it is busy
+"e2e:installs-system-packages"  = ["codebuild"]        # changes the machine: a clean one each run
+
+[branches.main]
+trust = ["studio", "srv", "aws-ec2", "desks", "github"]</pre>
+<p>A pool has one name; its machines have their own. Each EC2 machine takes a name of its pool's and its provider's id, such as <code>aws-ec2-0a91f3</code>, for its whole life, and the Machines page lists each one under the pool.</p>
+
+<h3>Each machine's own settings</h3>
+<p>A machine says what it is in its own settings, and no repository repeats it (<span class="chip decided">what-is-the-hosts-is-set-in-the-hosts-own-settings@51bcf1bcc3e8</span>). Two tools hold them. flume's settings say whether agents work there: <code>[host] agents</code> is how many at once, and <code>0</code> makes a machine that only builds and tests (<span class="chip decided">a-machine-that-only-builds-is-a-host-with-no-agents@ca1e26ce2f79</span>; flume refuses <code>0</code> today). sluice's settings say which systems it runs and how much of the machine its checks get; a machine with agents gives its checks only part of itself. The pool says neither: a pool is only what a repository trusts and names.</p>
+<div class="wrap"><table>
+<tr><th>Machine</th><th>Its pool</th><th>flume: agents</th><th>sluice: its checks</th></tr>
+<tr><td>Mac Studio 1</td><td>studio</td><td><pre>[host]
+agents = 0</pre></td><td><pre>[runs]
+systems = ["macos-arm64"]
+cores = 24
+memory = "96GiB"
+max = 6</pre> the whole machine</td></tr>
+<tr><td>Mac Studio 2</td><td>desks</td><td><pre>[host]
+agents = 12</pre></td><td><pre>[runs]
+systems = ["macos-arm64"]
+cores = 8
+memory = "32GiB"
+max = 2</pre> a third; the agents keep the rest</td></tr>
+<tr><td>swancloud-srv</td><td>srv</td><td><pre>[host]
+agents = 0</pre></td><td><pre>[runs]
+systems = ["linux-x64"]
+cores = 16
+memory = "64GiB"
+max = 4</pre></td></tr>
+<tr><td>each EC2 machine</td><td>aws-ec2</td><td><pre>[host]
+agents = 0</pre></td><td><pre>[runs]
+systems = ["linux-arm64"]
+cores = 8
+memory = "30GiB"
+max = 2
+
+[pool]
+name  = "aws-ec2"
+grow  = [ … ]
+leave = [ … ]
+idle  = "10m"</pre> written by the machine image</td></tr>
+<tr><td>the laptop</td><td>none</td><td><pre>[host]
+agents = 6</pre></td><td><pre>[runs]
+systems = ["macos-arm64"]
+cores = 6
+max = 1</pre> its agents' own checks only</td></tr>
+</table></div>
+
+<h3 id="compat">What breaks for today's repositories</h3>
+<p>Nothing that a repository holds today stops working <span class="chip decided">decided</span>:</p>
+<ul>
+<li><b>A signer that lists keys</b> (<code>ssh = "…"</code>) stays. A drive with no account has no ledger, so it lists its hosts' keys as today. A repository moves to pools when its owner wants, by a chore that changes its own policy.</li>
+<li><b><code>[pools.*]</code> for GitHub</b> stays as it is. A pool of hosts is a new kind beside it, and CodeBuild is a runner of the same kind.</li>
+<li><b>The CodeBuild stack for one repository</b> was never applied, so it goes with no one to move.</li>
+<li><b><code>[place]</code> becomes <code>[runs_on]</code></b>, if the person takes the new name. No repository of the drive has a <code>[place]</code> table on its main (read 2026-12-19), so the rename moves nothing, and sluice reads only the new name.</li>
+</ul>
+
+<h3>Why the policy lists no machine</h3>
+<p>Today a policy lists a key for each signer, and each host signs as one of them. That is a list of machines in another form: a new machine is a landing in every repository. Here a repository trusts a pool, and the account's ledger holds which machines are in it, each by its own key. Attach a new Mac to the pool <code>desks</code>, and every repository that trusts <code>desks</code> counts its passes at once. Remove it, and they stop. GitHub's own runners work the same way: a workflow asks for a label, never a machine.</p>
+
+<h2 id="team">A team of five: how to cut pools</h2>
+<p>A made-up team: Ana, Ben, Chloe, Dev and Eli, twelve computers between them, one account, one drive. A pool answers one question that a check asks: where may I run, and whose result counts? So a team cuts a pool for a reason a check would choose it, never for a person and never for "builds" against "tests". A build is a check that makes files; what it needs decides where it runs.</p>
+
+<div class="mock">
+  <div class="bar"><b>Machines</b><span>Hosts</span><span><b>Pools</b></span><span style="margin-left:auto" class="btn">New pool</span></div>
+  <div class="body">
+    <div class="row h"><span>Pool · why it exists</span><span>Machines</span><span>Systems</span><span>Trusted on</span></div>
+    <div class="row"><span><b>release-macs</b><br><span style="color:var(--muted)">always on, no agents, in a locked room: builds and signs what ships, leads every queue</span></span><span>2 Mac minis (Chloe's, Eli's)</span><span>macOS Arm</span><span>main, release</span></div>
+    <div class="row"><span><b>aws-ec2</b><br><span style="color:var(--muted)">grows for the morning rush; most Linux checks</span></span><span>1 warm, up to 20</span><span>Linux Arm</span><span>main, release</span></div>
+    <div class="row"><span><b>gpu</b><br><span style="color:var(--muted)">the only machine with GPUs: CUDA tests, model checks</span></span><span>1 DGX (Dev's)</span><span>Linux x86</span><span>main</span></div>
+    <div class="row"><span><b>desktops</b><br><span style="color:var(--muted)">agents work here; spare room takes merge checks, mostly at night</span></span><span>Ana's and Chloe's Mac Studios, Ben's and Dev's Linux desktops</span><span>macOS Arm, Linux x86</span><span>main</span></div>
+    <div class="row"><span><b>actions</b><br><span style="color:var(--muted)">GitHub's machines: Windows, which no one owns; a clean machine for checks that change the machine</span></span><span>a fresh one each run</span><span>Windows, Linux x86</span><span>main</span></div>
+    <div class="row"><span style="color:var(--muted)">in no pool</span><span>5 laptops</span><span>macOS Arm</span><span>none: shut half the day</span></div>
+  </div>
+</div>
+
+<div class="wrap"><table>
+<tr><th>A reason to cut a pool</th><th>The team's pool</th><th>What a check gets</th></tr>
+<tr><td>Hardware a check needs</td><td><code>gpu</code></td><td><code>[runs_on] "ml:cuda-tests" = ["gpu"]</code>: the check waits for the DGX rather than fail elsewhere</td></tr>
+<tr><td>A promise about the machine: always on, no agents, guarded</td><td><code>release-macs</code></td><td>the release branch trusts only machines that no agent and no laptop touches</td></tr>
+<tr><td>Capacity that grows and costs by the hour</td><td><code>aws-ec2</code></td><td>a check runs at once at a peak; the drive's own machines fill first</td></tr>
+<tr><td>Spare room on people's machines</td><td><code>desktops</code></td><td>free checks at night; agents' own builds keep first claim on the machine</td></tr>
+<tr><td>A system no one owns, or a machine to throw away</td><td><code>actions</code></td><td>the Windows build, and checks that install system packages, each on a machine discarded after it</td></tr>
+</table></div>
+
+<pre># main: every pool the team trusts
+[branches.main]
+trust = ["release-macs", "aws-ec2", "gpu", "desktops", "github"]
+
+# release: only machines that no agent works on
+[branches.release]
+trust = ["release-macs", "aws-ec2"]
+
+[runs_on]
+"ml:cuda-tests"           = ["gpu"]
+"cli:dist-windows-x64"    = ["actions"]
+"cli:dist-macos-arm64"    = ["release-macs"]</pre>
+<p>Each member attaches their own machines and puts each in a pool they reach; an owner makes the pools. A sixth developer's desktop joins <code>desktops</code> at its attach, and every repository that trusts <code>desktops</code> counts it, with no landing.</p>
+
+<h2 id="picture">The design in one picture</h2>
+
+<figure>
+<svg viewBox="0 0 940 470" role="img" aria-label="An account enrols a host pool once; the provider's group keeps one to N machines; each machine is a host assigned the pool's drives, clones their repositories and claims runs; GitHub's machines take overflow">
+  <rect x="10" y="10" width="300" height="200" rx="10" class="f1"/>
+  <text x="26" y="36" font-weight="600">The account, in Boomdrive Cloud</text>
+  <rect x="26" y="50" width="268" height="58" rx="8" class="box"/>
+  <text x="38" y="72">Host pool <tspan font-weight="600">aws-ec2</tspan></text>
+  <text x="38" y="92" class="m">its machines' identity, its drives</text>
+  <rect x="26" y="118" width="268" height="40" rx="8" class="box"/>
+  <text x="38" y="143">ledger: each machine's key, under the pool</text>
+  <rect x="26" y="166" width="268" height="34" rx="8" class="box"/>
+  <text x="38" y="188">short GitHub tokens, for each fetch and land</text>
+
+  <rect x="350" y="10" width="580" height="310" rx="10" class="f2"/>
+  <text x="366" y="36" font-weight="600">The customer's cloud account: one group of each system</text>
+  <text x="366" y="56" class="m">floor 1 · cap 10 · one machine image · nothing names a repository</text>
+  <g>
+    <rect x="366" y="70" width="170" height="232" rx="8" class="box"/>
+    <text x="378" y="92" font-weight="600">machine 1 (warm)</text>
+    <text x="378" y="114" class="m">flume host: 0 agents</text>
+    <text x="378" y="134" class="m">sluice host</text>
+    <text x="378" y="154" class="m">timber</text>
+    <text x="378" y="182">clones of every</text>
+    <text x="378" y="200">repository of its drives</text>
+    <text x="378" y="228">claims runs, signs</text>
+    <text x="378" y="246">with its own key</text>
+    <text x="378" y="278" class="m">leads a branch whose</text>
+    <text x="378" y="294" class="m">lead has gone</text>
+  </g>
+  <g>
+    <rect x="552" y="70" width="170" height="232" rx="8" class="box"/>
+    <text x="564" y="92" font-weight="600">machine 2</text>
+    <text x="564" y="114" class="m">the same image</text>
+    <text x="564" y="134" class="m">and settings</text>
+    <text x="564" y="182">started when checks</text>
+    <text x="564" y="200">waited past the</text>
+    <text x="564" y="218">usual start time</text>
+    <text x="564" y="262" class="m">ends itself after</text>
+    <text x="564" y="278" class="m">idling</text>
+  </g>
+  <g>
+    <rect x="738" y="70" width="176" height="232" rx="8" class="box" stroke-dasharray="5 4"/>
+    <text x="750" y="92" font-weight="600">… up to the cap</text>
+    <text x="750" y="182" class="m">the provider refuses</text>
+    <text x="750" y="200" class="m">a count past the cap</text>
+    <text x="750" y="218" class="m">or below the floor</text>
+  </g>
+
+  <path d="M310 80 H350" class="acc"/>
+  <path d="M344 74 L352 80 L344 86" class="accf"/>
+  <text x="314" y="70" class="m">join</text>
+
+  <rect x="10" y="240" width="300" height="80" rx="10" class="f4"/>
+  <text x="26" y="266" font-weight="600">Each repository on GitHub</text>
+  <text x="26" y="288" class="m">its policy names the pool once;</text>
+  <text x="26" y="306" class="m">its branch's records hold each claim</text>
+  <path d="M366 270 H310" class="ln"/>
+
+  <rect x="10" y="350" width="920" height="108" rx="10" class="f3"/>
+  <text x="26" y="376" font-weight="600">What stays outside the pool</text>
+  <text x="26" y="400">People's hosts: agents build and test there, and take merge checks while they have room.</text>
+  <text x="26" y="422">The account's CodeBuild stack and GitHub's machines: pools that start a job for each run, for what waits past the cap, a system the host pool lacks, a drive with no account.</text>
+  <text x="26" y="444" class="m">Order: the lead's own room, then a live host with room, a host pool's machine among them, then GitHub's machines once the check has waited.</text>
+</svg>
+<figcaption>The pool is hosts. sluice hands them nothing: each machine claims runs as a person's host does, and its passes count through the ledger.</figcaption>
+</figure>
+
+<p>What is the account's and what is the provider's:</p>
+<div class="wrap"><table>
+<tr><th>Part</th><th>Where it lives</th><th>Set up</th><th>State</th></tr>
+<tr><td>The pool's name, its machines' identity, its drives</td><td>the account, on the Machines page, signed by the member who enrols it</td><td>once</td><td><span class="chip decided">decided</span></td></tr>
+<tr><td>Each machine's key</td><td>made on the machine at its join, kept in its own credential store; its public half in the account's ledger</td><td>by each machine, unattended</td><td>key and store <span class="chip built">built</span> (weir); join by the pool <span class="chip decided">decided</span></td></tr>
+<tr><td>The group: image, size, floor, cap, the machines' role</td><td>the customer's cloud account, from one definition that Boomdrive's release ships</td><td>once for each system</td><td><span class="chip decided">decided</span></td></tr>
+<tr><td>What the machines run</td><td>Boomdrive's set, by its NixOS module: <code>flume host</code>, <code>sluice daemon</code>, timber</td><td>in the image</td><td><span class="chip built">built</span> (boomdrive <code>nix/modules</code>)</td></tr>
+<tr><td>The repositories a machine keeps</td><td>the drives the pool is assigned; each repository registered to them</td><td>nothing: a repository that joins a drive reaches every machine</td><td>cloning <span class="chip built">built</span> (boomdrive); assignment <span class="chip decided">a-host-keeps-a-drive-only-through-its-assignment@3d9ccb9d74f3</span>, not built</td></tr>
+<tr><td>A repository's trust in the pool</td><td>its policy, or the shared policy it extends</td><td>one signer, once</td><td><span class="chip decided">decided</span></td></tr>
+</table></div>
+
+<h2 id="once">What a person does, once</h2>
+
+<h3>1. Enrol the pool on the Machines page</h3>
+<p>An owner enrols the pool and signs it with their key, since an owner answers for each machine's key (<span class="chip decided">only-an-owner-adds-or-revokes-a-machines-key@fda3597b1d44</span>). A sketch:</p>
+<div class="mock">
+  <div class="bar"><b>Machines</b><span>Hosts</span><span><b>Host pools</b></span><span style="margin-left:auto" class="btn">Enrol a host pool</span></div>
+  <div class="body">
+    <div class="field"><span>Name</span><span><code>aws-ec2</code></span></div>
+    <div class="field"><span>Machines prove</span><span>AWS · account <code>1234 5678 9012</code> · role <code>boomdrive-pool-aws-ec2</code></span></div>
+    <div class="field"><span>Drives</span><span>☑ platform &nbsp; ☑ apps &nbsp; ☐ research</span></div>
+    <div class="field"><span>Agents</span><span>none: its machines only build and test</span></div>
+    <div class="field"><span>Signed by</span><span>you, an owner, with your key, at Enrol</span></div>
+  </div>
+</div>
+<div class="mock">
+  <div class="bar"><b>aws-ec2</b><span>AWS · 3 machines of 1–10</span><span>2 checks waiting</span><span style="margin-left:auto" class="btn">Remove pool</span></div>
+  <div class="body">
+    <div class="row h"><span>Machine</span><span>Since</span><span>Doing</span><span>Room</span></div>
+    <div class="row"><span><span class="dot" style="background:var(--built)"></span>aws-ec2-0a91f3</span><span>12 days</span><span>leads 4 branches; 2 runs</span><span>2 of 8 cores free</span></div>
+    <div class="row"><span><span class="dot" style="background:var(--built)"></span>aws-ec2-77c0d2</span><span>18 min</span><span>3 runs</span><span>full</span></div>
+    <div class="row"><span><span class="dot" style="background:var(--mine)"></span>aws-ec2-e15b88</span><span>1 min</span><span>cloning 6 repositories</span><span>starting</span></div>
+  </div>
+</div>
+
+<h3>2. Apply the group's definition, once for each system</h3>
+<p>Boomdrive's release ships the definition; the customer's own deploy applies it, by the version it pins, with no working copy of any repository <span class="chip decided">decided</span>. For AWS, as an OpenTofu module:</p>
+<pre>module "host_pool_linux_arm" {
+  source   = "&lt;boomdrive's release, by its version&gt;//pools/aws"
+  name     = "aws-ec2"
+  system   = "linux-arm64"
+  instance = "m8g.2xlarge"   # 8 cores, 32 GiB
+  disk_gb  = 128
+  floor    = 1
+  cap      = 10
+  account  = "&lt;the Boomdrive account's address&gt;"
+}</pre>
+<p>It makes four things, none of which names a repository and none of which holds a secret:</p>
+<ul>
+<li><b>a launch template</b>: the NixOS image with Boomdrive's set at the release's digest; its first boot attaches the machine to the pool and starts the set;</li>
+<li><b>an Auto Scaling group</b>: <code>min_size = floor</code>, <code>max_size = cap</code>, and no scaling policy of its own;</li>
+<li><b>the machines' role</b>: it may change its own group's count and end its own group's machines, and nothing else; the machine proves this role to the account at its join;</li>
+<li><b>a security group</b> with no inbound rule: every connection is the machine's own, out to the account and to GitHub.</li>
+</ul>
+
+<h3>3. Name the pool once in the policy each repository extends</h3>
+<pre>[roots.boomdrive]
+domain = "sha256:4c1f…"      # the account's trust domain, by its first entry
+
+[signers.aws-ec2]
+machines = "boomdrive"
+pool = "aws-ec2"             # every machine the ledger holds under this pool
+systems = ["linux-arm64"]
+
+[pools.aws-ec2]
+hosts = {}
+signer = "aws-ec2"
+
+[branches.main]
+trust = ["sessions", "aws-ec2"]</pre>
+<p>That is all. A repository that joins a drive later is cloned by every machine at its next connection, and is checked once its policy names the pool.</p>
+
+<h2 id="life">A machine's life</h2>
+
+<figure>
+<svg viewBox="0 0 940 300" role="img" aria-label="A machine starts from the image, joins with its provider's identity, is named and assigned the pool's drives, clones, claims runs, idles and leaves">
+  <g font-size="13">
+  <rect x="10" y="20" width="140" height="70" rx="8" class="f2"/><text x="22" y="46" font-weight="600">starts</text><text x="22" y="66" class="m">from the image</text>
+  <rect x="166" y="20" width="140" height="70" rx="8" class="f1"/><text x="178" y="46" font-weight="600">joins</text><text x="178" y="66" class="m">proves its role;</text><text x="178" y="82" class="m">its key to the ledger</text>
+  <rect x="322" y="20" width="140" height="70" rx="8" class="f1"/><text x="334" y="46" font-weight="600">is named</text><text x="334" y="66" class="m">pool + machine id,</text><text x="334" y="82" class="m">for its whole life</text>
+  <rect x="478" y="20" width="140" height="70" rx="8" class="f2"/><text x="490" y="46" font-weight="600">clones</text><text x="490" y="66" class="m">each repository of</text><text x="490" y="82" class="m">the pool's drives</text>
+  <rect x="634" y="20" width="140" height="70" rx="8" class="f2"/><text x="646" y="46" font-weight="600">works</text><text x="646" y="66" class="m">claims runs, signs,</text><text x="646" y="82" class="m">leads lapsed branches</text>
+  <rect x="790" y="20" width="140" height="70" rx="8" class="f3"/><text x="802" y="46" font-weight="600">leaves</text><text x="802" y="66" class="m">idle past the floor:</text><text x="802" y="82" class="m">holds no run</text>
+  <path d="M150 55 H166 M306 55 H322 M462 55 H478 M618 55 H634 M774 55 H790" class="acc"/>
+  </g>
+  <text x="10" y="130" font-weight="600">On leaving</text>
+  <text x="10" y="152">· the machine ends its signs of life, its host's record and its key in the ledger, then asks the provider to end it and lower the count;</text>
+  <text x="10" y="174">· the provider refuses the count below the floor, so the last warm machine never leaves this way;</text>
+  <text x="10" y="196">· its passes signed before the revocation still count (<tspan font-family="ui-monospace,monospace">an-act-counts-for-good-once-its-head-is-in-the-ledger-before-any-revocation</tspan>);</text>
+  <text x="10" y="218">· a machine the provider takes back (a spot reclaim, a fault) stops its signs of life; its claims lapse, another machine takes the runs,</text>
+  <text x="10" y="240">  and the account removes a machine the provider no longer has.</text>
+  <text x="10" y="276" class="m">A new version of the set reaches the pool by a new definition: each machine is replaced once it holds no run, the warm one last.</text>
+</svg>
+</figure>
+
+<p>Caches on a machine that comes and goes: a new machine copies the drive's trusted results into its build tools' own caches before its first check, as every new copy of a repository does (<span class="chip decided">a-copy-takes-the-drives-results-before-its-first-build@9808afb2943e</span>), so a check that passed anywhere in the drive runs nowhere again. Its compiler's caches start empty and fill with its own builds; no compiler cache crosses between machines (<span class="chip decided">timber-carries-no-compilation-cache-between-hosts</span>). The warm machine keeps both.</p>
+
+<h2 id="size">Size: one warm, growing with the queue</h2>
+
+<figure>
+<svg viewBox="0 0 940 260" role="img" aria-label="Machines over one working day: one all night, rising to four in a morning burst and two in the afternoon, back to one">
+  <line x1="60" y1="210" x2="920" y2="210" class="ln"/>
+  <line x1="60" y1="30" x2="60" y2="210" class="ln"/>
+  <text x="30" y="214" class="m">0</text><text x="30" y="169" class="m">1</text><text x="30" y="124" class="m">2</text><text x="30" y="79" class="m">3</text><text x="30" y="34" class="m">4</text>
+  <line x1="60" y1="165" x2="920" y2="165" stroke="var(--line)" stroke-dasharray="3 4"/>
+  <text x="66" y="160" class="m">floor: 1</text>
+  <path d="M60 165 H360 V120 H400 V75 H440 V30 H520 V75 H560 V120 H600 V165 H700 V120 H780 V165 H920" class="acc"/>
+  <g class="m"><text x="56" y="232">0:00</text><text x="270" y="232">6:00</text><text x="485" y="232">12:00</text><text x="700" y="232">18:00</text><text x="890" y="232">24:00</text></g>
+  <text x="372" y="56">a morning of submissions: checks wait,</text>
+  <text x="372" y="72">and each wait past the usual start adds one</text>
+  <text x="606" y="190" class="m">idle 10 min past the floor: it leaves</text>
+</svg>
+<figcaption>An illustration, not a reading. One machine all day costs the floor; the burst costs only the hours its extra machines run, by the second on EC2.</figcaption>
+</figure>
+
+<h3>Your premise, checked: can it scale to zero?</h3>
+<p>You said one is as far down as it goes. That is right for this design, for a different reason than the provider's:</p>
+<ul>
+<li><b>A CodeBuild reserved fleet</b> keeps at least one machine: you cannot go below one.</li>
+<li><b>CodeBuild on demand</b> starts at zero, but every build starts cold, and a build is a job, never a host that stays.</li>
+<li><b>An EC2 Auto Scaling group</b>, the group this design uses, can sit at zero and grow again. But the machines are what see the waiting checks. At zero nothing in the pool is awake to ask for the first machine: a person's host would have to ask, with a permission into the customer's cloud account, and while every person's host is off, nothing leads a branch and nothing asks.</li>
+<li><b>A first check on a fresh machine</b> pays its boot, its join, its clones and a build with empty compile caches. That is minutes for a Rust workspace, more for a repository whose checks pull container images; on the client's largest repository a cold run built its toolchain's shell and took the cache-miss path. A warm machine keeps all of it.</li>
+</ul>
+<p>So the floor of one buys three things: the pool can grow by itself, the merge queue keeps moving with every laptop shut, and the common check finds warm caches.</p>
+
+<h3>What it costs</h3>
+<p>Every row with a warm machine keeps the same size of machine warm: 8 cores, 32 GiB, Arm. What differs is whose machine it is and what it may do.</p>
+<div class="wrap"><table>
+<tr><th>Shape</th><th>The warm machine</th><th>Idle, a month</th><th>Each extra machine</th><th>First check after quiet</th></tr>
+<tr><td><b>Host pool, one warm EC2 m8g.2xlarge</b>, 128 GB disk</td><td>an EC2 machine in the customer's account: a host that runs sluice all day, takes checks itself, leads the queue, keeps its caches and signs with its own key</td><td>about $272: $262 machine, $10 disk</td><td>$0.36 an hour, by the second; about $0.14 on spot</td><td>warm</td></tr>
+<tr><td>Host pool, one warm EC2 c8g.2xlarge (16 GiB)</td><td>the same, with half the memory</td><td>about $243</td><td>$0.32 an hour</td><td>warm</td></tr>
+<tr><td>Host pool at zero</td><td>none</td><td>$0, and nothing leads while people's hosts are off</td><td>as above</td><td>cold: minutes</td></tr>
+<tr><td>CodeBuild as GitHub's runner, a reserved fleet of one</td><td>AWS's machine, of the m7g.2xlarge's size: it runs only the jobs that GitHub queues for it, one at a time, runs no sluice of its own, leads nothing, and the sign job signs on GitHub</td><td>about $423: CodeBuild bills $0.00979 a minute for it, against EC2's $0.006 for the same size</td><td>an hour at the least for each machine it adds</td><td>warm</td></tr>
+<tr><td>CodeBuild as GitHub's runner, on demand, no fleet</td><td>none</td><td>$0</td><td>by the minute of each build</td><td>cold: every build</td></tr>
+<tr><td>One CodeBuild stack for each repository, five repositories</td><td>five of AWS's machines, one for each repository</td><td>about $2,100 for one system; the stack makes a fleet for each Linux system, so twice that by default</td><td>as above</td><td>warm</td></tr>
+<tr><td>A Mac in the pool (EC2 mac2-m2.metal)</td><td>an EC2 Mac host</td><td>about $641</td><td>a whole day at the least for each Mac host</td><td>warm</td></tr>
+</table></div>
+<p>So a CodeBuild machine kept warm costs more than an EC2 machine of the same size, and does less: it cannot be a host. Kept warm, it only shortens a build's start. On demand, it costs nothing while idle and starts each build cold.</p>
+<p>EC2 prices for us-east-1, on demand, from instances.vantage.sh, read 2026-12-19. CodeBuild's from swancloud's reading of AWS's price list on 2026-12-18 ($0.00979 an instance-minute). The machine size is the client's own reading of its heaviest repository: 8 cores, 32 GiB, Arm. A Mac in the pool costs more than the team's own Mac as an ordinary host, so the recommendation is that a Mac stays a person's host, and GitHub's macOS machines take what waits.</p>
+
+<h2 id="trust">Choice 1, decided: how a repository trusts machines that come and go</h2>
+
+<p>Today a host's pass counts only when the branch's policy lists that host's key for its signer <span class="chip decided">a-run-is-taken-only-by-its-system-and-a-listed-key@0ca4ea25ad0c</span>. The policy lists keys one line each, and sluice ignores a certificate in them <span class="chip built">sluice <code>signing/ssh.rs:96</code>, <code>records.rs:553</code></span>. So a machine that joins with a new key claims nothing until every repository lands its line. That is the per-repository setup in another form.</p>
+
+<div class="wrap"><table>
+<tr><th></th><th>A. The ledger vouches for each machine <span class="chip yours">the person's</span></th><th>B. One key for the whole pool</th><th>C. A certificate authority for the pool</th></tr>
+<tr><td>The policy</td><td><pre>[roots.boomdrive]
+domain = "sha256:4c1f…"
+[signers.aws-ec2]
+machines = "boomdrive"
+pool = "aws-ec2"</pre></td><td><pre>[signers.pool]
+ssh = "pool ssh-ed25519 AAAA…"</pre></td><td><pre>[signers.pool]
+ssh = "pool cert-authority ssh-ed25519 AAAA…"</pre></td></tr>
+<tr><td>A machine that joins</td><td>its own key enters the account's ledger under the pool, on its provider's proof; no landing</td><td>reads the shared private key from the vault, through SecretSpec</td><td>gets its own key signed by the authority for a day</td></tr>
+<tr><td>A machine that leaves</td><td>its key is revoked in the ledger</td><td>nothing: the key lives on in every other machine</td><td>its certificate runs out</td></tr>
+<tr><td>A key that leaks</td><td>one machine's, revoked once</td><td>every machine's: every repository lands a new key</td><td>one machine's, for a day; the authority's would be everyone's</td></tr>
+<tr><td>A new secret</td><td>none</td><td>the pool's key, in a vault</td><td>the authority's key</td></tr>
+<tr><td>What is built</td><td>host keys in the ledger <span class="chip built">built</span>; timber already trusts "every machine of a domain" for reports <span class="chip decided">a-policy-signer-names-every-machine-of-its-domain-for-reports@899f6acd1d7e</span>; sluice reads no ledger yet</td><td>works today with no code</td><td>sluice parses the line and ignores it</td></tr>
+<tr><td>Fits the family</td><td>yes: who signed is read from the key, through the trust domain's ledger <span class="chip decided">who-signed-is-read-from-the-key@b2256fbe7d64</span></td><td>no: one key held by many machines names no machine</td><td>a second trust system beside the ledger</td></tr>
+</table></div>
+<p><b>The person chose A</b>, 2026-12-19. It is the family's own trust model, it adds no secret, and a machine joins and leaves with no landing anywhere. Its cost is sluice reading the account's ledger, which timber already does.</p>
+
+<h3>Where the AWS identity comes in</h3>
+<p>The AWS side does identify itself to Boomdrive Cloud, at two moments. The repository's policy names only the pool, because the ledger holds a machine's key only after AWS's proof checked out.</p>
+<figure>
+<svg viewBox="0 0 940 250" role="img" aria-label="The member enrols the pool with the AWS account and role; each machine joins with AWS's signed proof of that role; the cloud checks it with AWS and writes the machine's key into the ledger under the pool; the policy trusts the pool's keys in the ledger">
+  <rect x="10" y="20" width="200" height="92" rx="8" class="f1"/>
+  <text x="22" y="44" font-weight="600">1. Enrol, once</text>
+  <text x="22" y="66" class="m">an owner names the AWS</text>
+  <text x="22" y="84" class="m">account and the machines'</text>
+  <text x="22" y="102" class="m">role, and signs it</text>
+  <rect x="246" y="20" width="200" height="92" rx="8" class="f2"/>
+  <text x="258" y="44" font-weight="600">2. Join, each machine</text>
+  <text x="258" y="66" class="m">sends its new key and</text>
+  <text x="258" y="84" class="m">a request that AWS signed</text>
+  <text x="258" y="102" class="m">with the machine's role</text>
+  <rect x="482" y="20" width="200" height="92" rx="8" class="f1"/>
+  <text x="494" y="44" font-weight="600">3. The cloud checks</text>
+  <text x="494" y="66" class="m">asks AWS who signed:</text>
+  <text x="494" y="84" class="m">the enrolled role in the</text>
+  <text x="494" y="102" class="m">enrolled account, or refuse</text>
+  <rect x="718" y="20" width="212" height="92" rx="8" class="f4"/>
+  <text x="730" y="44" font-weight="600">4. The ledger</text>
+  <text x="730" y="66" class="m">the machine's key, under</text>
+  <text x="730" y="84" class="m">pool aws-ec2, by the</text>
+  <text x="730" y="102" class="m">member who enrolled it</text>
+  <path d="M210 66 H246 M446 66 H482 M682 66 H718" class="acc"/>
+  <rect x="482" y="150" width="448" height="80" rx="8" class="f3"/>
+  <text x="494" y="174" font-weight="600">Each repository's policy</text>
+  <text x="494" y="196" class="m">trusts the keys that the ledger holds under</text>
+  <text x="494" y="214" class="m">pool aws-ec2: no AWS name, no machine's key</text>
+  <path d="M824 112 V150" class="acc"/>
+  <text x="10" y="160" class="m">The machine holds no secret before step 2:</text>
+  <text x="10" y="180" class="m">AWS gives each machine its role's</text>
+  <text x="10" y="200" class="m">short-lived credentials itself.</text>
+</svg>
+</figure>
+<p>This is the check HashiCorp Vault makes for AWS machines: the machine signs a request to AWS's identity service with its role's credentials, and the cloud sends that signed request to AWS, which answers with the account, the role and the machine's instance id. Nothing in it is a secret that a copied image could carry, since the credentials come from the machine's own provider and expire within hours <span class="chip decided">decided</span>.</p>
+<p>The review of the drafts found three holes here, and the design closes each <span class="chip decided">decided</span>:</p>
+<ul>
+<li><b>A check could use the machine's role.</b> AWS hands the role's credentials to any process that asks the metadata service. So the executor keeps every check from it, as it keeps the check from the signing key: a check reaches no credential of its host.</li>
+<li><b>A seen proof could be sent again.</b> The proof's signed headers carry the digest of the machine's new key, the cloud as its audience and a value for this join alone, and the cloud admits one key for each instance id.</li>
+<li><b>An owner answers for each machine.</b> The enrolment, and a machine's place in a pool, are entries that an owner's key signs; a join is a signed call of its own, <code>join</code>, beside <code>attach</code>, <code>connect</code> and <code>sync</code>.</li>
+</ul>
+
+<div class="note"><b>Found on the way, and needed before any pool's pass can count:</b> no executor keeps a check from the key that signs its result <span class="chip bad">a gap</span>. On a Mac host the sandbox denies writes and allows reads, so a check can read <code>~/.config/sluice/signing</code>; on Linux there is no sandbox at all (sluice <code>checks.rs:515-570</code>, <code>:728</code>). The pools never had the problem: their run job holds no key and a second job signs. A host pool signs on the machine that ran the check, so the check must never reach the key. I propose it as an invariant for every host, with the cheap fixes first: on a pool machine the checks run as a user that cannot read the key, and on a Mac the sandbox denies reads of the key's folder.</div>
+
+<h2 id="growth">Choice 2, decided: who grows and shrinks the pool</h2>
+
+<div class="wrap"><table>
+<tr><th></th><th>A. The pool's own machines <span class="chip yours">the person's</span></th><th>B. The provider's autoscaler</th><th>C. Boomdrive Cloud</th></tr>
+<tr><td>How it grows</td><td>A machine sees checks of its system that waited past the pool's usual start with no machine free, and sets the group's count to the machines it needs, up to the cap. Every machine reads the same records, so they agree; the count only goes up this way.</td><td>Each machine reports how many checks wait; the group's target tracking adds machines.</td><td>The broker sees the waiting checks and sets the group's count, through a role into the customer's account.</td></tr>
+<tr><td>How it shrinks</td><td>A machine past the floor that held no run for its idle time ends itself. The provider refuses to go below the floor.</td><td>The autoscaler ends machines; each machine must protect itself while it holds a run.</td><td>The broker ends idle machines.</td></tr>
+<tr><td>A run cut off</td><td>never: only an idle machine ends</td><td>possible, if a protect call is late</td><td>possible</td></tr>
+<tr><td>Outside the customer's account</td><td>nothing</td><td>nothing</td><td>the account holds a role into it</td></tr>
+<tr><td>On another provider</td><td>two commands in the host's settings</td><td>its own autoscaler and metric, if it has them</td><td>the cloud learns each provider</td></tr>
+<tr><td>What it takes</td><td><pre>[pool]
+name  = "aws-ec2"
+grow  = ["aws", "autoscaling",
+  "set-desired-capacity",
+  "--auto-scaling-group-name", "aws-ec2",
+  "--desired-capacity", "{count}"]
+leave = ["aws", "autoscaling",
+  "terminate-instance-in-auto-scaling-group",
+  "--instance-id", "{machine}",
+  "--should-decrement-desired-capacity"]
+idle  = "10m"</pre></td><td><pre>[pool]
+report = ["aws", "cloudwatch",
+  "put-metric-data", "--metric-name",
+  "WaitingChecks", "--value", "{waiting}"]
+protect   = [ … ]
+unprotect = [ … ]</pre> and a target-tracking policy on the group</td><td>a role per customer account in the cloud, and the cloud's code per provider</td></tr>
+</table></div>
+<p><b>The person chose A</b>, 2026-12-19. No run is ever cut off, nothing outside the customer's account touches it, and another provider is a few commands, so a client's own platform runs the same design. sluice calls the provider's own command and wraps nothing. It is why the floor is one: the warm machine is the one that asks.</p>
+<p>Three details make it hold on AWS <span class="chip decided">decided</span>. A machine counts only the runs that a machine of its pool may claim. It reads the group's maximum and sets the count no higher, since AWS refuses a count past the maximum. And every machine starts protected from AWS's own scale-in, so a count set from an old reading ends no busy machine; only a machine's own leave ends it.</p>
+
+<h2 id="codebuild">Choices 3 and 4, decided: CodeBuild, set up once, runs GitHub's jobs</h2>
+<p>The person kept CodeBuild, set up once for the account <span class="chip yours">the person's, 2026-12-19</span>. Not taken: retiring it. Two ways remain to run it, and they differ in how much code sluice keeps.</p>
+
+<figure>
+<svg viewBox="0 0 940 300" role="img" aria-label="Left: sluice's own CodeBuild stack, where the lead starts a CodeBuild run project and a sign project signs with a KMS key, all sluice's code. Right: GitHub's pool, where the lead starts the workflow and its run job lands on a CodeBuild machine through CodeBuild's GitHub runner, and the sign job signs with GitHub's identity as today">
+  <rect x="10" y="10" width="450" height="280" rx="10" class="f3"/>
+  <text x="26" y="36" font-weight="600">A. sluice's own CodeBuild stack</text>
+  <rect x="26" y="52" width="110" height="44" rx="8" class="box"/><text x="40" y="79">the lead</text>
+  <rect x="190" y="52" width="250" height="44" rx="8" class="box"/><text x="204" y="79">CodeBuild run project</text>
+  <path d="M136 74 H190" class="acc"/>
+  <rect x="190" y="116" width="250" height="44" rx="8" class="box"/><text x="204" y="143">CodeBuild sign project + KMS key</text>
+  <path d="M315 96 V116" class="ln"/>
+  <text x="26" y="196" class="m">sluice keeps: the stack, its start call,</text>
+  <text x="26" y="216" class="m">a KMS signer, the sign build, their tests</text>
+  <text x="26" y="236" class="m">beside the GitHub pool's workflow and action:</text>
+  <text x="26" y="256" class="m">two ways of starting and signing a job</text>
+
+  <rect x="480" y="10" width="450" height="280" rx="10" class="f2"/>
+  <text x="496" y="36" font-weight="600">B. CodeBuild runs GitHub's jobs</text>
+  <rect x="496" y="52" width="110" height="44" rx="8" class="box"/><text x="510" y="79">the lead</text>
+  <rect x="660" y="52" width="254" height="44" rx="8" class="box"/><text x="674" y="79">sluice.yml, on GitHub</text>
+  <path d="M606 74 H660" class="acc"/>
+  <rect x="660" y="116" width="254" height="44" rx="8" class="box"/><text x="674" y="137">run job</text><text x="674" y="153" class="m">on a CodeBuild machine</text>
+  <rect x="660" y="180" width="254" height="44" rx="8" class="box"/><text x="674" y="201">sign job</text><text x="674" y="217" class="m">on GitHub's machine, as today</text>
+  <path d="M787 96 V116 M787 160 V180" class="ln"/>
+  <text x="496" y="250" class="m">sluice keeps: the GitHub pool alone; CodeBuild</text>
+  <text x="496" y="270" class="m">is a runner that AWS hosts for GitHub</text>
+</svg>
+</figure>
+
+<div class="wrap"><table>
+<tr><th></th><th>A. sluice's own stack</th><th>B. CodeBuild runs GitHub's jobs <span class="chip yours">the person's</span></th></tr>
+<tr><td>Code sluice keeps</td><td>the stack, <code>sluice init codebuild</code>, the start call, the sign build, the KMS signer, their spec and tests</td><td>none of its own: the workflow that sluice writes learns one more kind of runner</td></tr>
+<tr><td>Set up once for the account</td><td>a stack with run and sign projects, a KMS key, a start role</td><td>one CodeBuild project that takes the organisation's GitHub jobs, and AWS's GitHub connection</td></tr>
+<tr><td>What signs</td><td>a KMS key, listed in each repository</td><td>GitHub's workflow identity, as the GitHub pool signs today; no key at all</td></tr>
+<tr><td>The policy</td><td><pre>[pools.codebuild]
+codebuild = { region = "us-east-1",
+  stack = "sluice" }</pre></td><td><pre>[pools.codebuild]
+github = { workflow =
+  ".github/workflows/sluice.yml" }
+signer = "github"
+runners = { linux-x64 =
+  { codebuild = "boomdrive-runners" } }</pre></td></tr>
+<tr><td>Warm or not</td><td>a reserved fleet, a setting</td><td>the same: the job's label names a reserved fleet, a setting; on demand by default</td></tr>
+<tr><td>Start</td><td>the lead starts the build at once</td><td>GitHub queues the job and CodeBuild's hook starts a machine: some seconds more</td></tr>
+<tr><td>Forge</td><td>any</td><td>GitHub only</td></tr>
+</table></div>
+<p><b>The person chose B</b> on 2026-12-20. They had asked: "if it's on demand, it might as well be an action runner and be compatible, right?" Yes. AWS runs CodeBuild machines as GitHub Actions runners: a CodeBuild project takes the jobs that GitHub queues for it, and a job's label can name a reserved fleet. So CodeBuild becomes a place where the GitHub pool's jobs run, with the same workflow, the same sign job and the same hand-over through the drive's registry. sluice drops its CodeBuild code, and nothing in AWS holds a key. The cost is GitHub: a drive whose forge is not GitHub cannot use it, and that drive has no GitHub pool either.</p>
+<p><b>A warm CodeBuild that runs the daemons:</b> CodeBuild runs only jobs, each started from outside, each for at most 36 hours, and none outlives its job. A build that ran <code>sluice host</code> until its limit would be an EC2 machine at a higher price, with a new key each restart. A machine that runs the daemons is a host, on EC2 or your own hardware.</p>
+
+<h2 id="runs-on">Choice 6, decided: the name of the list of where a check runs</h2>
+<p>sluice's policy has a table that says, for a check, which pools it may run in (<span class="chip decided">a-policy-lists-where-a-check-may-run@45e88444965b</span>). It is called <code>[place]</code>, and Flume's place is something else: the worktree where one piece of work runs. The person noted on 2026-12-19 that Flume has a thing called places. The person chose <code>[runs_on]</code> on 2026-12-20, after GitHub's <code>runs-on</code>, which says the same thing for a job and which every reader of a workflow knows <span class="chip yours">the person's</span>. No repository of the drive has a <code>[place]</code> table on its main, read 2026-12-19, so the rename moves nothing.</p>
+<pre>[runs_on]
+"cli:dist-aarch64-apple-darwin" = ["studio"]
+"e2e:installs-system-packages"  = ["codebuild"]</pre>
+
+<h2 id="shared">Decided: which drives share a pool's machines</h2>
+<p>A check on a pool's machine is kept from the machine's credentials and from nothing else. So it can read the clones of the other repositories on that machine <span class="chip decided">decided</span>.</p>
+<ul>
+<li><b>Chosen: the owner chooses.</b> The owner who enrols a pool puts two drives in it only where the code of each may read the code of the other. A drive that must stay apart gets a pool of its own.</li>
+<li><b>Not chosen: one drive for each pool.</b> Each drive then pays for its own warm machine of each system, about $272 a month.</li>
+</ul>
+<p>The person accepted the decision on 2026-12-21: <code>an-owner-chooses-which-drives-share-a-pools-machines@5e11b7770903</code>.</p>
+
+<h2 id="drain">Restarting a host without cutting a check: sluice's drain</h2>
+<p>The person, 2026-12-21: "we really just need Sluice to have a drain". A new version of sluice needs none: the old host process hands its runs to the new one <span class="chip built">built</span>. A drain is for what a hand-over cannot cover: a change of the sluice service's own settings, a reboot, a resize or a replacement of the machine <span class="chip decided">decided</span>.</p>
+<ol>
+<li>A person or a deploy drains the host. sluice starts no new run there; new asks wait, and agents keep working.</li>
+<li>The runs it holds finish. sluice names each one still held, and says when none is.</li>
+<li>The caller restarts the service or the machine, and the host takes runs again.</li>
+</ol>
+<p>The drain never cuts a run and has no time limit of its own. A caller that has waited long enough either opens the host again or stops sluice on purpose, which ends the runs. The person accepted this rule on 2026-12-21: <code>a-drained-host-starts-no-run-and-cuts-none@f8d464d8bf22</code>.</p>
+<p>The drain covers sluice's runs only. A reboot or a replacement also ends the agents on the machine, so whoever asks for one looks at those first. Docker's own restarts are outside this design.</p>
+
+<h2 id="name">Choice 5, decided: one word, or two</h2>
+<p>How a run reaches a machine is the one real difference between the kinds:</p>
+<figure>
+<svg viewBox="0 0 940 230" role="img" aria-label="GitHub's pool, on GitHub's or CodeBuild's machines: the lead starts a job for each run. A pool of hosts: the lead starts nothing; each machine already runs sluice, reads the branch's records, and claims an open run">
+  <rect x="10" y="10" width="450" height="210" rx="10" class="f1"/>
+  <text x="26" y="36" font-weight="600">actions: the lead starts a job</text>
+  <rect x="26" y="56" width="120" height="46" rx="8" class="box"/><text x="40" y="84">the lead</text>
+  <rect x="300" y="56" width="140" height="46" rx="8" class="box"/><text x="314" y="84">a run job</text>
+  <path d="M146 79 H300" class="acc"/><text x="160" y="70" class="m">start, for one run</text>
+  <rect x="300" y="140" width="140" height="46" rx="8" class="box"/><text x="314" y="168">a sign job</text>
+  <path d="M370 102 V140" class="ln"/>
+  <path d="M300 163 H146 V102" class="ln"/><text x="160" y="156" class="m">signed result</text>
+  <rect x="480" y="10" width="450" height="210" rx="10" class="f2"/>
+  <text x="496" y="36" font-weight="600">hosts: the machines take runs themselves</text>
+  <rect x="496" y="56" width="150" height="46" rx="8" class="box"/><text x="510" y="84">branch's records</text>
+  <rect x="764" y="56" width="150" height="46" rx="8" class="box"/><text x="778" y="78">a pool machine,</text><text x="778" y="94" class="m">running sluice</text>
+  <path d="M764 72 H646" class="ln"/><text x="660" y="66" class="m">reads open runs</text>
+  <path d="M646 88 H764" class="acc"/><text x="660" y="116" class="m">writes its claim, then</text><text x="660" y="132" class="m">its signed result</text>
+  <text x="496" y="176" class="m">The lead starts nothing. It is how a person's host</text>
+  <text x="496" y="196" class="m">takes a run today, with nothing new in the lead.</text>
+</svg>
+</figure>
+<p>So a <code>hosts</code> pool's entry starts nothing and names no machine. It says two things: whose passes count, the machines that the ledger holds under that pool, and a name that <code>[runs_on]</code> can use.</p>
+<div class="wrap"><table>
+<tr><th>Option</th><th>For it</th><th>Against it</th></tr>
+<tr><td><b>pool for every kind, the provider its type</b> <span class="chip yours">the person's</span></td><td>A repository's author needs two things of each: where a check may run, and whose result counts. A pool's name gives both, whatever the kind. GitHub puts its own machines, larger machines and your machines under one <code>runs-on</code>.</td><td>A new version of the term <code>pool@0306d6bbff7c</code>, whose line "the word pool for a host's standing executors" breaks it no more.</td></tr>
+<tr><td>two words: a <b>group</b> of hosts, and a <b>pool</b> that starts jobs</td><td>A reader of <code>trust = [...]</code> sees which names hold standing machines, which lead and keep caches, and which start a clean machine for each run. The lead treats the two kinds differently, and the policy would say so.</td><td>Two tables in the policy for one question, where may this check run. A check that may run in a group or a pool names a list of both.</td></tr>
+</table></div>
+<p>The argument for two words is real: a standing machine and a fresh one behave differently, and a reader may want to see it in the policy. It does not outweigh one list for one question, since the difference shows on the pool's own line, <code>hosts</code> or <code>actions</code>. The person chose one word on 2026-12-20.</p>
+
+<h2 id="state">What stands and what must be built</h2>
+<div class="wrap"><table>
+<tr><th>Step</th><th>Owner</th><th>State, and where it was read</th></tr>
+<tr><td>Any host claims a branch's run by a write to its records; signs of life; room; the lead's order of hosts then pools</td><td>sluice</td><td><span class="chip built">built</span> <code>sluice-core/src/step.rs:5257-5435, 5941-6005</code>, over the branch's records on its remote; the records move to the drive's store <span class="chip decided">a-branchs-records-are-in-the-store-of-the-drive-that-registers-its-repository@ab8835e41c66</span></td></tr>
+<tr><td>The set on a headless Linux machine</td><td>boomdrive, sluice</td><td><span class="chip built">built</span> boomdrive <code>nix/modules</code> (<code>services.boomdrive.enable</code>), sluice <code>nix/modules/nixos.nix</code></td></tr>
+<tr><td>GitHub tokens from the account, for each call a host signs</td><td>boomdrive-cloud</td><td><span class="chip built">built</span> <code>/host/vN/forge-token</code>, used by sluice; boomdrive's clone does not use it yet</td></tr>
+<tr><td>A host's key in its own credential store, its public half in the ledger</td><td>weir, boomdrive-cloud</td><td><span class="chip built">built</span> weir <code>systemd.rs</code>; <span class="chip decided">a-hosts-attach-entry-carries-the-hosts-own-signature@5f2bd551ad58</span></td></tr>
+<tr><td>Clones of each repository registered to the host's drives</td><td>boomdrive, flume</td><td><span class="chip built">built</span> boomdrive <code>clone.rs</code>, flume <code>host/socket.rs:375</code></td></tr>
+<tr><td>A host that holds no agents</td><td>flume</td><td><span class="chip decided">a-machine-that-only-builds-is-a-host-with-no-agents@ca1e26ce2f79</span>; not built: flume refuses a bound of 0 (<code>host/config.rs:4256</code>)</td></tr>
+<tr><td>A host keeps only its assigned drives</td><td>boomdrive-cloud</td><td><span class="chip decided">a-host-keeps-a-drive-only-through-its-assignment@3d9ccb9d74f3</span>; not built: the cloud tells every host every drive (<code>account/tell-drives.ts</code>)</td></tr>
+<tr><td>A host named once, for life</td><td>weir, boomdrive-cloud</td><td><span class="chip decided">a-host-is-named-once-at-its-first-attach@0ed786214a14</span>; not built: the name is read at each attach</td></tr>
+<tr><td>sluice serves each repository its host's drives register</td><td>sluice</td><td><span class="chip decided">decided</span>; today a repository is served only once a command runs in it (<code>host_process/index.rs:1-9</code>), so a machine with no agents would take no run</td></tr>
+<tr><td>Enrol a host pool; a machine joins by its provider's proof</td><td>boomdrive-cloud, weir</td><td><span class="chip decided">decided</span>; attach takes a member's one-time code today (weir <code>calls.rs:119</code>)</td></tr>
+<tr><td>A pool of hosts, <code>hosts = {}</code> with its signer, that <code>[runs_on]</code> names and the lead's choice and each host's claim keep to</td><td>sluice</td><td><span class="chip decided">decided</span>, choice 5 and the first case</td></tr>
+<tr><td><code>[runs_on]</code> in place of <code>[place]</code></td><td>sluice</td><td><code>[place]</code> <span class="chip built">built</span> (<code>policy.rs:153</code>); the name <span class="chip decided">decided</span>, choice 6</td></tr>
+<tr><td>A signer whose keys are the machines that the account's ledger holds under a pool</td><td>sluice</td><td><span class="chip decided">decided</span>, choice 1</td></tr>
+<tr><td>A check never reaches the key that signs it</td><td>sluice</td><td><span class="chip decided">decided</span>; a gap today on every host</td></tr>
+<tr><td>Grow and leave</td><td>sluice</td><td><span class="chip decided">decided</span>, choice 2; no count of waiting checks leaves sluice today</td></tr>
+<tr><td>A drain: start no run, let the held ones finish, say when none is held</td><td>sluice</td><td><span class="chip decided">decided</span>; today <code>sluice host --stop</code> ends the runs</td></tr>
+<tr><td>A machine that leaves leaves no record behind</td><td>sluice, boomdrive-cloud</td><td><span class="chip decided">decided</span>; sluice never prunes a host's signs of life (<code>remote_refs.rs:1023</code>)</td></tr>
+<tr><td>The group's definition in Boomdrive's release</td><td>boomdrive</td><td><span class="chip decided">decided</span></td></tr>
+<tr><td>CodeBuild runs the GitHub pool's jobs: the workflow that sluice writes takes a CodeBuild runner; sluice's own CodeBuild stack, its start call and its KMS signer go</td><td>sluice</td><td>the GitHub pool <span class="chip built">built</span>; the CodeBuild runner <span class="chip decided">decided</span>, choice 3</td></tr>
+</table></div>
+
+<h3>What can run first</h3>
+<p>The floor alone needs no growth: one machine, attached by a person with today's code, holding no agents, whose key each repository lists. It takes the checks off the sessions box and keeps the queue moving at night. It needs three of the steps above: a host with no agents, sluice serving the registered repositories, and the check kept from the key. Growth, the join by the pool and the ledger's trust follow, and the person's one attach becomes the pool's first machine.</p>
+
+<h2 id="sources">Where each fact was read</h2>
+<p>On 2026-12-19: sluice main b77225d0e; weir cbf97491; boomdrive-cloud c1143d977; flume d1ed230d4; boomdrive c352d081; timber 0643f301a; swancloud main (its record of the CodeBuild pool, 2026-12-18, and its secrets and box rules); Boom's claims in the boomdrive drive at entry 7206; the elaboration of 2026-12-17 and 2026-12-18 on a drive's machines; instances.vantage.sh for EC2 prices. The client's machine size is its own reading of 2026-11-14.</p>
+
+</main>
+</body>
+</html>

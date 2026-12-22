@@ -171,7 +171,7 @@ fn an_idle_pass_reads_no_branchs_view() {
 
 /// `a-branch-that-cannot-be-read-is-refused-alone@c8d236d40181`: a branch
 /// whose records this release cannot read is refused
-/// alone. On deneb on 2026-12-03, WilldanGroup/switchboard-kit's `main`
+/// alone. On deneb on 2026-12-03, client/switchboard-kit's `main`
 /// held a run `testing`, as sluice 0.93.2 wrote it, and the host
 /// process's log named the branch at each pass, 2,073 lines that day.
 /// Each pass passes the branch by in the words it was refused with, the

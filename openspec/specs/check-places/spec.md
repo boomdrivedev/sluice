@@ -183,9 +183,12 @@ for it, and exit by the checks it holds
 ### Requirement: A pull request's head run holds only the checks its pool may run
 
 A run of a pull request's head on the branch's pool on GitHub SHALL hold
-only the gate's required checks that may run in that pool. A required
-check that may not run there SHALL be left out of the run, and run on a
-combination of the branch as any other check.
+only the gate's required checks that may run in that pool and that the
+gate requires on any system or on the run's own, as the policy names it
+(`a-pass-on-one-system-never-stands-for-another@d3e870c68add`). Every
+other required check SHALL be left out of the run, and run on a
+combination of the branch as any other check. A run that would hold no
+check SHALL start nothing, and say so with its pool and its system.
 
 #### Scenario: A host's check on a pull request
 
@@ -194,6 +197,16 @@ combination of the branch as any other check.
   `"#check-static" = ["hosts"]`, and `sluice-pr`'s run job runs a pull
   request's head
 - **THEN** its run holds `cli:dist-x86_64-linux` and not `#check-static`
+
+#### Scenario: Each system's archive on a pull request
+
+- **WHEN** `main` requires `cli:dist-x86_64-linux` on `linux-x64` alone
+  and `cli:dist-aarch64-linux` on `linux-arm64` alone, by `systems_for`,
+  and `sluice-pr`'s run job runs a pull request's head on each system
+- **THEN** the run on `linux-x64` holds `cli:dist-x86_64-linux` and not
+  `cli:dist-aarch64-linux`, and the run on `linux-arm64` the reverse
+  (`a_heads_run_holds_only_the_checks_the_gate_asks_of_its_system` in
+  `crates/sluice-conformance/tests/peers.rs`)
 
 ### Requirement: A policy that writes [place] is read as [runs_on]
 

@@ -12,8 +12,8 @@ it. On 2026-10-21 and 2026-10-22 switchboard-kit's `main` required
 bolts could land. The one warning sluice gives, in `sluice status` and a
 waiting submit, comes only after a run has been tried and failed, and a
 submit with `--no-wait` never shows it (madswan-design's signal
-2026-10-23-madswan-design-8330b5b3/02, from wldn-ops's
-2026-10-22-wldn-ops-68499b75/01).
+2026-10-23-madswan-design-8330b5b3/02, from client-ops's
+2026-10-22-client-ops-68499b75/01).
 
 ## What Changes
 

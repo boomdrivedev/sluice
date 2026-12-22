@@ -838,7 +838,7 @@ what of them stands is this change's `request-intake-host` delta.
   its block until released, so the release notes say to release
   worktrees' places with `sluice release` before installing, and the
   check that each port is free catches a stack still listening.
-- **sluice's own `main` and WilldanGroup/switchboard-kit's take pull
+- **sluice's own `main` and client/switchboard-kit's take pull
   requests and name no `[signers]`** (D22): each is refused on the
   release that carries this until its policy names signers whose keys
   its hosts hold. The release notes say so first, the orchestrator is

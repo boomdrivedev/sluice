@@ -16,7 +16,4 @@ devenv.local.nix
 /site/public/screenshots/
 /site/archive/
 
-# Claude Code's project files, which devenv writes from devenv.nix at each
-# entry to the shell (`sluices-devenv-declares-its-mcp-servers`)
-/.mcp.json
-/.claude/settings.json
+/.claude/settings.local.json

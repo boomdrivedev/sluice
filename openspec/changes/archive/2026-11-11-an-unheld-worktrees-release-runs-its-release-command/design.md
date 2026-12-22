@@ -10,16 +10,16 @@ the answer only where the policy names no release command.
 
 **Sources.**
 - Signal 2026-11-11-agentplot-planner-b1e1f248/01 (afterthought/crew-state,
-  `agentplot/main`), agentplot-operator quoting wldn-ops: "`sluice
+  `agentplot/main`), agentplot-operator quoting client-ops: "`sluice
   release --worktree <w>` on a worktree sluice holds nothing for runs no
-  release command and answers 'nothing to release' with exit 0 (wldn-ops's
+  release command and answers 'nothing to release' with exit 0 (client-ops's
   probe on a throwaway switchboard-kit worktree, sluice 0.78.1), though
   sluice's help says 'Release this worktree: run the policy's release
   command, end what its runs left running, free its ports'. crew's tidy
   trusts that answer and removes the place, so a unit's emulator started
   from the worktree's own lease outlives it: four Floci containers on the
   box, places removed 2026-11-07 to -09."
-- wldn-design's ruling, switchboard-kit PR 522, commit d53448f57
+- client-design's ruling, switchboard-kit PR 522, commit d53448f57
   (`docs/architecture/testing.md`): "the fix is sluice's, and it is
   passed to sluice's owners: `sluice release --worktree` runs the
   policy's release command in any worktree of the repository, held or
@@ -272,7 +272,7 @@ Flume's teardown and `wt submit` each call `sluice release` before
 removing a worktree, and none starts or ends a place's services
 itself. The cause is that sluice's release did nothing for a worktree
 it never adopted. So the fix is sluice's alone, and no other tool
-changes (wldn-design's ruling). No statement clause changes: 95 and
+changes (client-design's ruling). No statement clause changes: 95 and
 C.1's session worktree row already say this release runs the policy's
 release command in a session's place. Reading C.7's "branch it was
 taken off" as the default branch, where sluice holds nothing that names
@@ -282,7 +282,7 @@ it, is this change's own reading (D2), recorded in record 0120.
 
 The decision is recorded as record 0120, "A worktree sluice holds
 nothing for is released by its policy's release command". It is
-accepted under clause 95, rule core.10 and wldn-design's ruling, and
+accepted under clause 95, rule core.10 and client-design's ruling, and
 its choices, D2 to D6, are the construct's own and cheap to change.
 Records 0018 and 0081 gain an "Amended in part by record 0120" line.
 Rule core.10's details cite the incident and record 0120. Rule core.46's
@@ -334,7 +334,7 @@ behaviour with the sluice that carries it.
 next free one where 120 is taken on main or this bolt. Title "A
 worktree sluice holds nothing for is released by its policy's release
 command". Status accepted, dated 2026-11-11. Decision-makers:
-wldn-design's ruling (switchboard-kit PR 522, d53448f57) relayed by
+client-design's ruling (switchboard-kit PR 522, d53448f57) relayed by
 agentplot-operator, the planner's brief of 2026-11-11, and the
 construct of `an-unheld-worktrees-release-runs-its-release-command`.
 The status line says clause 95, rule core.10 and the ruling decide it,
