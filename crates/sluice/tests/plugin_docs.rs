@@ -103,7 +103,7 @@ fn every_policy_key_is_named_in_the_setup_references() {
     assert!(keys.len() > 20, "too few keys read: {keys:?}");
     // The tables a policy writes beside its branches', each named as the
     // policy writes it.
-    let tables: Vec<&str> = ["[pools]", "[costs]", "[place]"]
+    let tables: Vec<&str> = ["[pools]", "[costs]", "[runs_on]"]
         .into_iter()
         .filter(|t| !refs.contains(t))
         .collect();

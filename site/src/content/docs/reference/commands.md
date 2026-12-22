@@ -38,7 +38,7 @@ sidebar:
 | `sluice init actions` | Set up a pool on GitHub Actions in this working copy: write its two workflows and append its signer and pool to the policy where it names none ([below](#sluice-init-actions)). `--force` writes a workflow that differs. |
 | `sluice init codebuild` | Write the CloudFormation template of a pool on a CodeBuild fleet and say how to deploy it; `--stack <name>` reads the deployed stack's key and appends its signer and pool to the policy ([below](#sluice-init-codebuild)). |
 | `sluice job setup`, `run`, `release`, `sign`, `record` | A pool's job, as sluice's action in the workflows `sluice init actions` writes, or the builds of `sluice init codebuild`'s stack, run it; you don't run them yourself ([below](#sluice-job)). |
-| `sluice pool check <branch>` | Read each CodeBuild pool the branch's policy names back from AWS: its projects, fleets, buildspecs, timeout and key, and whether the branch tests side by side at the fleet's size ([below](#sluice-pool-check)). |
+| `sluice pool check <branch>` | Read each CodeBuild pool the branch's policy names back from AWS: its projects, fleets, buildspecs, timeout and key, and whether the branch tests side by side at the fleet's size. Say who the machines of each pool of hosts are and whether the branch trusts them ([below](#sluice-pool-check)). |
 
 ## Forecasting a conflict
 
@@ -360,10 +360,11 @@ host's own refs has no copy, and exec says no such line. The round that
 lands the work reads the gate again after its own fetch, so nothing
 lands on a gate exec read before the branch moved on.
 
-exec runs only the required tests that may run on the branch's hosts,
-of this host's system. It leaves out a test the policy's
-[`[place]`](/reference/configuration/#place-where-a-check-may-run)
-lets run only in pools, and says `left out: <test> runs only in <pools>`
+exec runs only the required tests that may run on this host, of this
+host's system. It leaves out a test the policy's
+[`[runs_on]`](/reference/configuration/#runs_on-where-a-check-may-run)
+does not let run here, one kept to a pool that this host is no machine of,
+and says `left out: <test> runs only in <pools>`
 on its own line before the tests run. It leaves out a test the branch
 requires only on other systems, by its
 [`systems` or `systems_for`](/reference/configuration/#branchespatternsystems_for),
@@ -1821,9 +1822,17 @@ The sign project's buildspec must be the one this release writes. The
 key must be `ECC_NIST_P256` for signing, with the public half the policy
 lists. It says each thing it read and exits `1` when any fails, naming
 which. Where the branch tests with `batch = true` or a `parallel` other
-than the fleet's maximum, it says so, failing nothing. A pool on GitHub
-Actions is `sluice forge check`'s. It reads the buildspecs against what
-this sluice's version writes, so it needs a sluice installed from a
+than the fleet's maximum, it says so, failing nothing.
+
+It asks no service about a
+[pool of hosts](/reference/configuration/#hosts-a-pool-of-your-own-hosts).
+It names the signer its machines sign as, and says whether the branch's
+`trust` lists it. It fails where the branch requires a test that may run
+only in pools of hosts the branch does not trust, since no result of the
+test would count. It names the test, the pool and its signer.
+
+A pool on GitHub Actions is `sluice forge check`'s. The check compares
+buildspecs with what this sluice's version writes, so it needs a sluice installed from a
 release. A sluice of no version reads no pool and exits `2`, saying that
 `sluice pool check` needs a sluice installed from a release.
 
@@ -1834,6 +1843,15 @@ ok      [pools.codebuild] is reached in us-east-1 as arn:aws:sts::111122223333:a
 ok      sluice-run-linux-x64 runs linux-x64 on the reserved-capacity fleet sluice-linux-x64, LINUX_EC2
 ...
 note    a branch on a fleet tests side by side: batch = false, with parallel = 10, the fleets' maximum, where it tests with batch = true and parallel = 3
+```
+
+For a pool of hosts the branch trusts, one it doesn't, and a test kept to
+the second:
+
+```console
+ok      [pools.studio] is the hosts that sign as studio, which claim runs themselves; main's trust lists studio
+note    [pools.lab] is the hosts that sign as lab, which claim runs themselves; main's trust does not list lab, so they claim no run of it
+failed  a:test runs only in [pools.lab], and main's trust does not list lab, so no pass of it counts
 ```
 
 ## `sluice job`
@@ -1899,7 +1917,7 @@ the fetch fails the command, with exit `3`.
   --system <system>` runs a pull request's head with no claim, in the
   branch's one pool on GitHub, as `sluice job setup` finds it. A head's
   run holds only the required tests that may run in that pool. A test
-  the policy's `[place]` keeps elsewhere runs on a combination of the
+  the policy's `[runs_on]` keeps elsewhere runs on a combination of the
   branch, as any test does. Whatever
   its run came to, it keeps the checkout it made, with its ports and
   scratch, for the job's own steps after it, and names it in `<file>`:
@@ -2518,8 +2536,11 @@ once nothing is in play, so nothing needs `sluice daemon`. A machine
 that runs queues for other hosts, and runs no sluice command itself,
 may keep it running instead. `sluice daemon` is that host process, in
 the foreground, and it never ends for being idle. It moves every
-repository in the host's index, the work other hosts write to a
-branch's state on its remote among them. Started in a repository that
+repository in the host's index, and every one that the host's drives
+register and the host keeps a clone of under
+[`[clones] root`](/reference/configuration/#clones), though no command
+ran there. The work other hosts write to a branch's state on its remote
+is among what it moves. Started in a repository that
 has sluice, it adds that repository to the index, as every command
 does.
 

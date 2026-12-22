@@ -4968,7 +4968,7 @@ fn exec_json_is_one_document() {
 }
 
 /// The fakes with a pool `github` and `bolt/*` requiring `require`, its
-/// `[place]` keeping `cli:dist-*` to the pool; `cli:lint`, tagged
+/// `[runs_on]` keeping `cli:dist-*` to the pool; `cli:lint`, tagged
 /// `check-static`, and `cli:dist-x86_64-linux` each read `cli/`.
 fn placed(require: &str) -> Fakes {
     let f = Fakes::new();
@@ -4977,7 +4977,7 @@ fn placed(require: &str) -> Fakes {
          ref = \"refs/heads/main\" }}\n\n[systems]\nlinux-x64 = {{ os = \"linux\", arch = \"x86_64\" }}\n\n\
          [pools.github]\ngithub = {{ workflow = \".github/workflows/sluice.yml\" }}\n\
          signer = \"forge\"\nrunners = {{ linux-x64 = \"ubuntu-24.04\" }}\n\n\
-         [branches.\"bolt/*\"]\nrequire = {require}\n\n[place]\n\"cli:dist-*\" = [\"github\"]\n"
+         [branches.\"bolt/*\"]\nrequire = {require}\n\n[runs_on]\n\"cli:dist-*\" = [\"github\"]\n"
     );
     f.world.init(
         BRANCH,
@@ -4993,7 +4993,7 @@ fn placed(require: &str) -> Fakes {
 
 /// exec-checks' "A release build kept off the host", "The document for
 /// scripts" and "Every check left out"
-/// (`a-policy-lists-where-a-check-may-run@45e88444965b`): `sluice exec`
+/// (`a-policy-lists-where-a-check-may-run@840893b4924b`): `sluice exec`
 /// leaves out the required checks the policy keeps to pools, saying so
 /// before its checks run, runs the rest, and gives each left out in
 /// `--json`; with every check left out, it runs none and exits 0.
@@ -5044,6 +5044,108 @@ fn exec_leaves_out_the_checks_kept_to_pools() {
         serde_json::from_str(&out).unwrap_or_else(|e| panic!("{e}: {out}"));
     assert_eq!(doc["exit"], 0);
     assert_eq!(doc["left_out"][0]["check"], "cli:dist-x86_64-linux");
+}
+
+/// The fakes on a macOS host, `branch` on its remote requiring `require`
+/// and trusting the signers `trust`, with `[pools.studio]` the hosts that
+/// sign as `studio` and `[runs_on]` keeping `a:test` to them. `a:test`
+/// reads `a/`.
+fn studio(branch: &str, require: &str, trust: &str) -> Fakes {
+    let f = Fakes::new();
+    let policy = format!(
+        "[tests]\nrunner = \"fake\"\n\n\
+         [systems]\nmacos-arm64 = {{ os = \"macos\", arch = \"aarch64\" }}\n\n\
+         [signers.sessions]\nssh = \"deneb ssh-ed25519 AAAA\"\n\n\
+         [signers.studio]\nssh = \"studio ssh-ed25519 BBBB\"\n\n\
+         [pools.studio]\nhosts = {{}}\nsigner = \"studio\"\n\n\
+         [branches.\"{branch}\"]\nrequire = {require}\nsystems = [\"macos-arm64\"]\n\
+         remote = \"origin\"\ntrust = {trust}\n\n[runs_on]\n\"a:test\" = [\"studio\"]\n"
+    );
+    f.world.init(
+        branch,
+        &[(".config/sluice.toml", policy.as_str()), ("a/lib", "1")],
+    );
+    f.world.platform("macos", "aarch64");
+    f.world.untagged_task("a:test", "a/");
+    f
+}
+
+/// exec-checks' "A check kept to a pool of hosts"
+/// (`a-policy-lists-where-a-check-may-run@840893b4924b`): `sluice exec` on a
+/// host that signs as another signer says the check runs only in the pool
+/// and runs no task of it, and on a machine of the pool runs it.
+#[test]
+fn exec_leaves_out_a_check_kept_to_a_pool_of_other_hosts() {
+    let exec_as = |signer: &str| {
+        let f = studio(BRANCH, "[\"a:test\"]", "[\"sessions\", \"studio\"]");
+        f.world.signs_as(signer);
+        work(&f, "unit/a", "agent-a", &[("a/lib", Some("2"))]);
+        let host = support::FakeHost {
+            peer: sluice_core::Peer {
+                signer: Some(signer.into()),
+                ..sluice_core::Peer::default()
+            },
+            ..support::FakeHost::new(f.world.clone(), 0)
+        };
+        let cli = Cli::try_parse_from(["sluice", "exec", BRANCH, "--worktree", "unit/a"]).unwrap();
+        let mut out = Vec::new();
+        let pause = Rounds(Cell::new(0));
+        let code = run(cli, f.seams(), &host, &(), &(), &f.clock, &pause, &mut out).unwrap();
+        let ran: Vec<String> = f.world.observed().into_iter().map(|(t, _, _)| t).collect();
+        (code, String::from_utf8(out).unwrap(), ran)
+    };
+    let (code, out, ran) = exec_as("sessions");
+    assert_eq!(code, LANDED, "{out}");
+    assert!(
+        out.starts_with("left out: a:test runs only in studio\n"),
+        "{out}"
+    );
+    assert!(ran.is_empty(), "{ran:?}");
+
+    let (code, out, ran) = exec_as("studio");
+    assert_eq!(code, LANDED, "{out}");
+    assert!(!out.contains("left out"), "{out}");
+    assert_eq!(ran, ["a:test"]);
+}
+
+/// codebuild-pool's "sluice pool check names a pool of hosts": the pool is
+/// named by its signer, with whether the branch trusts it, and the check
+/// fails only where the branch requires one kept to pools of hosts it does
+/// not trust. No service is asked: the fakes' host reaches none.
+#[test]
+fn pool_check_names_a_pool_of_hosts() {
+    let check = |require: &str, trust: &str| {
+        let f = studio("main", require, trust);
+        sluice(&f, &["pool", "check", "main"])
+    };
+    let is = "[pools.studio] is the hosts that sign as studio, which claim runs themselves";
+
+    // A pool the branch trusts.
+    let (code, said) = check("[\"a:test\"]", "[\"sessions\", \"studio\"]");
+    assert_eq!(code, 0, "{said}");
+    assert!(
+        said.contains(&format!("ok      {is}; main's trust lists studio")),
+        "{said}"
+    );
+
+    // A check kept to a pool the branch does not trust.
+    let (code, said) = check("[\"a:test\"]", "[\"sessions\"]");
+    assert_eq!(code, FAILED, "{said}");
+    assert!(
+        said.contains(
+            "failed  a:test runs only in [pools.studio], and main's trust does not list studio, \
+             so no pass of it counts"
+        ),
+        "{said}"
+    );
+
+    // A pool only another branch uses.
+    let (code, said) = check("[\"b:test\"]", "[\"sessions\"]");
+    assert_eq!(code, 0, "{said}");
+    assert!(
+        said.contains(&format!("note    {is}; main's trust does not list studio")),
+        "{said}"
+    );
 }
 
 /// The fakes on a macOS host, `bolt/*` requiring `#check-static` on
@@ -5123,7 +5225,7 @@ fn left_out_by(keep: &str, named: &str, doc: serde_json::Value) {
 /// `a-branchs-gate-is-its-policys@644db2454dbc`, exec-checks' "A check
 /// kept to another system": a worktree's run on a macOS host leaves out
 /// `cli:dist-x86_64-linux`, which the gate requires on `linux-x64` alone
-/// by `systems_for` and no `[place]` names, as weir's and flume's main
+/// by `systems_for` and no `[runs_on]` names, as weir's and flume's main
 /// keep their Linux archives and site: it says so with the system it runs
 /// on, runs and records nothing of it, and exits by the checks it held.
 #[test]
@@ -5156,13 +5258,13 @@ fn exec_leaves_out_a_check_its_gate_requires_only_on_another_system() {
 }
 
 /// exec-checks' "A release build kept off the host" on the same host: a
-/// check `[place]` sends to the pool, as flume's `site:release =
+/// check `[runs_on]` sends to the pool, as flume's `site:release =
 /// ["forge"]`, reads as one its gate requires on another system, named
 /// with its pool.
 #[test]
 fn exec_leaves_out_a_check_kept_to_a_pool_as_one_kept_to_another_system() {
     left_out_by(
-        "[place]\n\"cli:dist-x86_64-linux\" = [\"forge\"]\n",
+        "[runs_on]\n\"cli:dist-x86_64-linux\" = [\"forge\"]\n",
         "left out: cli:dist-x86_64-linux runs only in forge",
         serde_json::json!({"check": "cli:dist-x86_64-linux", "places": ["forge"]}),
     );
@@ -11937,17 +12039,17 @@ fn job_run_on_a_pool_on_github_enters_its_setup_in_place_of_the_toolchain() {
     });
 }
 
-/// satisfies: `a-policy-lists-where-a-check-may-run@45e88444965b`: `sluice
+/// satisfies: `a-policy-lists-where-a-check-may-run@840893b4924b`: `sluice
 /// job run --head` runs a pull request's head in the branch's one pool on
 /// GitHub, `forge`, as `sluice job setup` finds it, holding only the
 /// required checks that may run there: `main` requires `#gate` and
-/// `a:test`, and `[place]` keeps `#gate` to the hosts.
+/// `a:test`, and `[runs_on]` keeps `#gate` to the hosts.
 #[test]
 fn job_run_of_a_head_holds_only_the_checks_its_pool_may_run() {
     support::in_kit(|kit| {
         let f = Fakes::new();
         let policy = POOLED.replace("require = [\"#gate\"]", "require = [\"#gate\", \"a:test\"]")
-            + "\n[place]\n\"#gate\" = [\"hosts\"]\n";
+            + "\n[runs_on]\n\"#gate\" = [\"hosts\"]\n";
         f.world
             .init("main", &[(POLICY_PATH, policy.as_str()), ("a/lib", "a1")]);
         f.world.task("a:test", "a/");

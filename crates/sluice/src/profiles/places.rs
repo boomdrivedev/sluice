@@ -916,34 +916,7 @@ impl Places {
 
     /// Every record in `.previews/`, by name.
     fn preview_records(&self) -> Result<Vec<(String, Made)>> {
-        let dir = self.root().join(".previews");
-        let entries = match std::fs::read_dir(&dir) {
-            Ok(e) => e,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-            Err(e) => return Err(e).with_context(|| format!("listing {}", dir.display())),
-        };
-        let mut out = Vec::new();
-        for e in entries {
-            let path = e?.path();
-            if path.extension().and_then(|x| x.to_str()) != Some("json") {
-                continue;
-            }
-            let made: Made = match std::fs::read(&path) {
-                Ok(b) => serde_json::from_slice(&b)
-                    .with_context(|| format!("reading {}", path.display()))?,
-                // Released meanwhile.
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-                Err(e) => return Err(e.into()),
-            };
-            if made.kind != Kind::Preview {
-                continue;
-            }
-            let Some(rev) = &made.revision else { continue };
-            let name = format!("{PREVIEW}{}", &rev.as_str()[..rev.as_str().len().min(12)]);
-            out.push((name, made));
-        }
-        out.sort_by(|a, b| a.0.cmp(&b.0));
-        Ok(out)
+        previews_under(&self.root())
     }
 
     /// A name for each of `ports` of a preview of `rev` on `branch`, none
@@ -1592,6 +1565,69 @@ fn places_dir(name: &str) -> &'static str {
     } else {
         ".places"
     }
+}
+
+/// Every record in `.previews/` under `root`, a repository's `sluice`
+/// folder, by name.
+fn previews_under(root: &Path) -> Result<Vec<(String, Made)>> {
+    let dir = root.join(".previews");
+    let entries = match std::fs::read_dir(&dir) {
+        Ok(e) => e,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e).with_context(|| format!("listing {}", dir.display())),
+    };
+    let mut out = Vec::new();
+    for e in entries {
+        let path = e?.path();
+        if path.extension().and_then(|x| x.to_str()) != Some("json") {
+            continue;
+        }
+        let made: Made = match std::fs::read(&path) {
+            Ok(b) => {
+                serde_json::from_slice(&b).with_context(|| format!("reading {}", path.display()))?
+            }
+            // Released meanwhile.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e.into()),
+        };
+        if made.kind != Kind::Preview {
+            continue;
+        }
+        let Some(rev) = &made.revision else { continue };
+        let name = format!("{PREVIEW}{}", &rev.as_str()[..rev.as_str().len().min(12)]);
+        out.push((name, made));
+    }
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(out)
+}
+
+/// Whether a preview that this host made for the cloud's ask `asked` stands
+/// in the repository whose common directory is `common`: one of its records
+/// holds the ask's id and a lease, which a caller's preview has none of and
+/// one whose command failed keeps none of. Read from the records alone, with
+/// the repository bound to nothing and no process started.
+pub(crate) fn stands_for_ask(common: &Path, asked: &str) -> Result<bool> {
+    let made = previews_under(&common.join("sluice"))?;
+    Ok(made
+        .iter()
+        .any(|(_, m)| m.id.as_deref() == Some(asked) && m.lease.is_some()))
+}
+
+/// The record of a preview made for the cloud's ask `asked` in the
+/// repository whose common directory is `common`, as a test of what reads
+/// it needs one.
+#[cfg(test)]
+pub(crate) fn record_for_ask(common: &Path, asked: &str, lease: &str) {
+    let dir = common.join("sluice/.previews");
+    std::fs::create_dir_all(&dir).unwrap();
+    let made = Made {
+        revision: Some(Rev::new("9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a2f1e0d")),
+        id: Some(asked.into()),
+        lease: Some(lease.into()),
+        ..Made::new(Kind::Preview, METHOD, PathBuf::from("/nowhere"))
+    };
+    let bytes = serde_json::to_vec(&made).unwrap();
+    std::fs::write(dir.join("preview%2F9e8d7c6b5a4f.json"), bytes).unwrap();
 }
 
 impl Checkout for Places {

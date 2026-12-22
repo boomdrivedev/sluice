@@ -1995,7 +1995,7 @@ impl Sluice<'_> {
     /// It holds only the gate's required checks that may run in `pool` and
     /// that the gate asks of `system` ([`Rules::asks_of`]), and costs
     /// theirs; the rest run on a combination of the branch, as any check
-    /// does (`a-policy-lists-where-a-check-may-run@45e88444965b`,
+    /// does (`a-policy-lists-where-a-check-may-run@840893b4924b`,
     /// `a-pass-on-one-system-never-stands-for-another@d3e870c68add`).
     /// Nothing is written: a head's run is no combination's, and its keys
     /// count by key alone once signed
@@ -3285,7 +3285,8 @@ impl Sluice<'_> {
                 if r.state != RunState::Open {
                     continue;
                 }
-                let takeable = self.takeable(r, home, rules, listed, unmet, &pools, now)?;
+                let takeable =
+                    self.takeable(&x.runs, r, home, rules, listed, unmet, &pools, now)?;
                 if r.no_executor == takeable {
                     marked.push((n, !takeable));
                 }
@@ -3862,6 +3863,7 @@ impl Sluice<'_> {
             home,
             proven.as_deref(),
             checks,
+            &placed_checks(&c.runs, r, rules),
             &list,
         );
         // Each check passed over names its quarantined tests, and a list not
@@ -5129,7 +5131,7 @@ impl Sluice<'_> {
                 c.runs
                     .iter()
                     .enumerate()
-                    .filter(|(_, r)| self.claimable(r, home, rules, listed, unmet))
+                    .filter(|(_, r)| self.claimable(&c.runs, r, home, rules, listed, unmet))
                     .map(|(i, _)| (c.id.clone(), i))
                     .collect::<Vec<_>>()
             })
@@ -5230,7 +5232,7 @@ impl Sluice<'_> {
             let mut runs = open_runs(rules, home);
             let mine = runs
                 .iter()
-                .position(|r| self.claimable(r, home, rules, listed, unmet));
+                .position(|r| self.claimable(&runs, r, home, rules, listed, unmet));
             // A candidate this host would run starts only with room held
             // for it. On a branch whose records are on its remote, a lead
             // with no room opens it all the same, its runs open to every
@@ -5347,13 +5349,14 @@ impl Sluice<'_> {
     /// here, once a round.
     fn claimable(
         &self,
+        runs: &[SystemRun],
         run: &SystemRun,
         home: Option<&str>,
         rules: &Rules,
         listed: bool,
         unmet: &Unmet,
     ) -> bool {
-        self.may_claim(run, home, rules, listed) && self.meets(unmet)
+        self.may_claim(runs, run, home, rules, listed) && self.meets(unmet)
     }
 
     /// Whether this host meets what `unmet`'s limits ask of it, what its
@@ -5397,8 +5400,9 @@ impl Sluice<'_> {
             .iter_mut()
             .filter(|c| c.state.under_test())
         {
+            let runs = c.runs.clone();
             for r in &mut c.runs {
-                if !self.may_claim(r, home, rules, true)
+                if !self.may_claim(&runs, r, home, rules, true)
                     || r.declined.get(me).is_some_and(|w| w == why)
                 {
                     continue;
@@ -5431,16 +5435,27 @@ impl Sluice<'_> {
         })
     }
 
-    /// Whether this instance may take `run`: open and unclaimed, of the
-    /// system it is, one every check of which may run on the branch's
-    /// hosts, whatever room this host has
-    /// (`a-policy-lists-where-a-check-may-run@45e88444965b`), and one whose
+    /// Whether this instance may take `run`, one of a candidate's `runs`:
+    /// open and unclaimed, of the system it is, one every check of which
+    /// may run on this host by the signer it signs as, whatever room it has
+    /// and whether or not it leads the branch
+    /// (`a-policy-lists-where-a-check-may-run@840893b4924b`), and one whose
     /// result signed here the gate would count ([`Sluice::counts_here`]).
-    fn may_claim(&self, run: &SystemRun, home: Option<&str>, rules: &Rules, listed: bool) -> bool {
+    fn may_claim(
+        &self,
+        runs: &[SystemRun],
+        run: &SystemRun,
+        home: Option<&str>,
+        rules: &Rules,
+        listed: bool,
+    ) -> bool {
         run.state == RunState::Open
             && run.claim.is_none()
             && self.runs_system(run, home)
-            && rules.may_run_on_hosts(&given_checks(run, rules))
+            && rules.may_run_on(
+                &placed_checks(runs, run, rules),
+                self.peer.signer.as_deref(),
+            )
             && self.counts_here(run, home, rules, listed)
     }
 
@@ -5556,7 +5571,9 @@ impl Sluice<'_> {
         let Some(policy) = self.policy_at(&base)? else {
             return Ok(());
         };
-        if policy.pools.is_empty() {
+        // A pool of hosts is sent nothing: its machines claim runs
+        // themselves.
+        if !policy.pools.iter().any(|p| p.starts_jobs()) {
             return Ok(());
         }
         // Each live host's room by its last sign of life: its allocation
@@ -5617,18 +5634,23 @@ impl Sluice<'_> {
         let kept = waits.clone();
         let mut seen = BTreeSet::new();
         for (id, i) in open {
-            let run = line.candidate(&id).expect("a chain's candidate").runs[i].clone();
+            let runs = line
+                .candidate(&id)
+                .expect("a chain's candidate")
+                .runs
+                .clone();
+            let run = &runs[i];
             let key = format!("{id}/{i}");
             seen.insert(key.clone());
             // A live instance that may take it, with room for its cost,
-            // comes first, where every check of it may run on the branch's
-            // hosts; a run kept to pools counts no host's room, and goes to
-            // its pool at once
-            // (`a-pool-gets-a-run-only-when-no-live-host-has-room@1ae7e9f4251b`).
-            let checks = given_checks(&run, rules);
-            let cost = rules.cost_of(&checks);
-            let on_hosts = rules.may_run_on_hosts(&checks);
-            let mut could = self.claimable(&run, home, rules, listed, unmet);
+            // comes first, where every check of it may run on that host by
+            // the signer it signs as; a run counts no room of a host outside
+            // its places, and one kept to pools that start jobs goes to its
+            // pool at once
+            // (`a-pool-gets-a-run-only-when-no-live-host-has-room@2ae0b07cff0f`).
+            let checks = placed_checks(&runs, run, rules);
+            let cost = rules.cost_of(&given_checks(run, rules));
+            let mut could = self.claimable(&runs, run, home, rules, listed, unmet);
             if could {
                 if let Some(held) = crate::costs::fits(&lead_room, &cost) {
                     lead_room.holds = lead_room.holds.plus(&held);
@@ -5640,11 +5662,9 @@ impl Sluice<'_> {
             // the even share of that host where a check declares none.
             let mut taker = None;
             for (signer, system, room) in rooms.iter_mut() {
-                let may = on_hosts
-                    && signer
-                        .as_deref()
-                        .is_some_and(|s| trusted(s, run.system.as_deref()))
-                    && (run.system.is_none() || *system == run.system);
+                let may = signer.as_deref().is_some_and(|s| {
+                    trusted(s, run.system.as_deref()) && rules.may_run_on(&checks, Some(s))
+                }) && (run.system.is_none() || *system == run.system);
                 if !may {
                     continue;
                 }
@@ -5662,10 +5682,12 @@ impl Sluice<'_> {
                 waits.insert(key, now.to_string());
                 continue;
             }
-            // The first pool with a runner of the run's system, whose
-            // signer the gate trusts, where every check of it may run.
+            // The first pool that starts jobs with a runner of the run's
+            // system, whose signer the gate trusts, where every check of it
+            // may run.
             let pool = policy.pools.iter().find(|p| {
-                trusted(&p.signer, run.system.as_deref())
+                p.starts_jobs()
+                    && trusted(&p.signer, run.system.as_deref())
                     && match &run.system {
                         Some(s) => p.runners.contains_key(s),
                         None => !p.runners.is_empty(),
@@ -5753,7 +5775,7 @@ impl Sluice<'_> {
             let run = &c.runs[i];
             let claim = run.holder().expect("a pool's claim").to_string();
             let name = claim.split('/').nth(1).unwrap_or_default();
-            let Some(pool) = policy.pools.iter().find(|p| p.name == name) else {
+            let Some(pool) = job_pool(&policy.pools, name) else {
                 continue;
             };
             // A job the pool could not be asked of is read as it stood:
@@ -5874,7 +5896,7 @@ impl Sluice<'_> {
             return Ok(None);
         };
         let name = rest.split('/').next().unwrap_or_default();
-        let Some(p) = pools.iter().find(|p| p.name == name) else {
+        let Some(p) = job_pool(pools, name) else {
             return Ok(None);
         };
         // A job the pool could not be asked of is read as it stood,
@@ -5897,15 +5919,17 @@ impl Sluice<'_> {
         )
     }
 
-    /// Whether a live executor may take `run`: this host, where it may
-    /// claim it and meets what the branch's runs ask of it; a host whose
-    /// sign of life has not lapsed by this host's own observation, that
-    /// takes the run's system, signs as a signer the gate trusts and has
-    /// not turned the run down; or a pool the policy lists for the run's
-    /// system, `pools`, whose signer the gate trusts.
+    /// Whether a live executor may take `run`, one of a candidate's `runs`:
+    /// this host, where it may claim it and meets what the branch's runs
+    /// ask of it; a host whose sign of life has not lapsed by this host's
+    /// own observation, that takes the run's system, signs as a signer the
+    /// gate trusts on whose hosts every check of the run may run, and has
+    /// not turned the run down; or a pool that starts jobs the policy lists
+    /// for the run's system, `pools`, whose signer the gate trusts.
     #[allow(clippy::too_many_arguments)]
     fn takeable(
         &self,
+        runs: &[SystemRun],
         run: &SystemRun,
         home: Option<&str>,
         rules: &Rules,
@@ -5914,7 +5938,7 @@ impl Sluice<'_> {
         pools: &[crate::policy::Pool],
         now: &str,
     ) -> Result<bool> {
-        if self.may_claim(run, home, rules, listed) && self.meets(unmet) {
+        if self.may_claim(runs, run, home, rules, listed) && self.meets(unmet) {
             return Ok(true);
         }
         // A signer that may claim no run of the system takes none
@@ -5931,10 +5955,11 @@ impl Sluice<'_> {
             return Ok(false);
         }
         // Only a pool, or a live host, where every check of the run may run
-        // (`a-policy-lists-where-a-check-may-run@45e88444965b`).
-        let checks = given_checks(run, rules);
+        // (`a-policy-lists-where-a-check-may-run@840893b4924b`).
+        let checks = placed_checks(runs, run, rules);
         if pools.iter().any(|p| {
-            trusted(&p.signer)
+            p.starts_jobs()
+                && trusted(&p.signer)
                 && match &run.system {
                     Some(s) => p.runners.contains_key(s),
                     None => !p.runners.is_empty(),
@@ -5942,9 +5967,6 @@ impl Sluice<'_> {
                 && rules.may_run_in_pool(&checks, &p.name)
         }) {
             return Ok(true);
-        }
-        if !rules.may_run_on_hosts(&checks) {
-            return Ok(false);
         }
         for (host, (_, beat)) in self.seams.state.beats()? {
             if host == self.peer.name
@@ -5954,7 +5976,10 @@ impl Sluice<'_> {
                 continue;
             }
             let v: serde_json::Value = serde_json::from_slice(&beat).unwrap_or_default();
-            if !v["signer"].as_str().is_some_and(trusted) {
+            if !v["signer"]
+                .as_str()
+                .is_some_and(|s| trusted(s) && rules.may_run_on(&checks, Some(s)))
+            {
                 continue;
             }
             let takes = match &run.system {
@@ -6006,8 +6031,9 @@ impl Sluice<'_> {
         let lapsed = || format!("{host}'s claim lapsed");
         if let Some(rest) = host.strip_prefix("pool/") {
             let name = rest.split('/').next().unwrap_or_default();
-            let Some(p) = pools.iter().find(|p| p.name == name) else {
-                // A pool the policy no longer names runs nothing for it.
+            let Some(p) = job_pool(pools, name) else {
+                // A pool the policy no longer names, or one it now names as
+                // a pool of hosts, runs no job for it.
                 return Ok(Some(lapsed()));
             };
             // A job that ended with no record, or none of the claim's title
@@ -6222,7 +6248,9 @@ impl Sluice<'_> {
                     c.runs
                         .iter()
                         .enumerate()
-                        .find(|(_, r)| self.claimable(r, home.as_deref(), &rules, listed, &unmet))
+                        .find(|(_, r)| {
+                            self.claimable(&c.runs, r, home.as_deref(), &rules, listed, &unmet)
+                        })
                         .map(|(i, r)| (c.id.clone(), i, rules.cost_of(&given_checks(r, &rules))))
                 })
                 .next()
@@ -6708,6 +6736,30 @@ fn given_checks(r: &SystemRun, rules: &Rules) -> Vec<String> {
     }
 }
 
+/// The checks whose places `r`, one of a candidate's `runs`, is held to:
+/// those it was given, where the run it first follows was given each of
+/// them, else that run's. A follow-up names the tasks left undecided, which
+/// a run may have reached through a tag of its own, and such a task's name
+/// alone would say nothing of where its tag may run
+/// (`a-policy-lists-where-a-check-may-run@840893b4924b`).
+fn placed_checks(runs: &[SystemRun], r: &SystemRun, rules: &Rules) -> Vec<String> {
+    let given = given_checks(r, rules);
+    let mut first = r;
+    while let Some(before) = first.follows.and_then(|n| runs.get(n)) {
+        first = before;
+    }
+    let first = given_checks(first, rules);
+    match given.iter().all(|c| first.contains(c)) {
+        true => given,
+        false => first,
+    }
+}
+
+/// The pool `name` of `pools`, where sluice starts jobs for it.
+fn job_pool<'p>(pools: &'p [crate::policy::Pool], name: &str) -> Option<&'p crate::policy::Pool> {
+    pools.iter().find(|p| p.name == name && p.starts_jobs())
+}
+
 /// A candidate's runs read together, each run and its follow-ups as one,
 /// each check by its last outcome.
 #[derive(Default)]
@@ -7063,11 +7115,11 @@ fn ours(run: &SystemRun, home: Option<&str>) -> bool {
 /// check and per list of places its checks may run in, each holding the
 /// checks that need that system and may run in those places
 /// (`a-pass-on-one-system-never-stands-for-another`,
-/// `a-policy-lists-where-a-check-may-run@45e88444965b`). The checks are
-/// grouped by [`Rules::places_of`] first, those no `[place]` key names a
+/// `a-policy-lists-where-a-check-may-run@840893b4924b`). The checks are
+/// grouped by [`Rules::places_of`] first, those no `[runs_on]` key names a
 /// group of their own, and the groups go in one order, that group first,
 /// so a combination's runs are numbered the same on every host and a
-/// policy with no `[place]` opens the runs it did. Within a group, the
+/// policy with no `[runs_on]` opens the runs it did. Within a group, the
 /// checks that need no system ride in this host's run where it has one,
 /// else the first, or make a run of their own for any system when no
 /// check of the group names one.
@@ -7277,7 +7329,9 @@ impl Sluice<'_> {
 /// result a signer the gate trusts signed for this very combination, read
 /// as passing, a replay only through a trusted pass signed for its key on
 /// its system (`a-replay-counts-only-through-a-trusted-pass-for-its-key`),
-/// each result on the system [`ResultLine::system_as_read`] reads for
+/// and either only where the places of its task admit the signer
+/// (`a-run-counts-only-through-a-signer-the-gate-trusts@0c24660ec0e1`), each
+/// result on the system [`ResultLine::system_as_read`] reads for
 /// `home`, the host's own, as a run's end reads it.
 /// A tag passes through each task its own runs named, as such a check, of
 /// which there is one at least: a result of a task they never named, from
@@ -7299,13 +7353,18 @@ fn unsigned_checks(
     reads_nothing: &dyn Fn() -> bool,
 ) -> Vec<FailedTask> {
     use crate::records::ResultKind;
+    type Places<'p> = Option<&'p BTreeSet<CheckPlace>>;
+    // Whether the places of a result's task admit its signer.
+    let admitted = |r: &ResultLine, places: Places| {
+        r.signer.as_deref().is_some_and(|s| rules.admits(places, s))
+    };
     let trusted = |r: &ResultLine| {
         r.signer.as_deref().is_some_and(|s| {
             let confined = r.executor.as_ref().is_some_and(|e| e.confined);
             rules.trusts_signed(s, confined, r.system_as_read(home))
         })
     };
-    let proven = |task: &str, hash: &str, system: Option<&str>| {
+    let proven = |task: &str, hash: &str, system: Option<&str>, places: Places| {
         results.iter().any(|p| {
             p.kind == ResultKind::Ran
                 && p.outcome == sluice_seams::Outcome::Pass
@@ -7313,17 +7372,18 @@ fn unsigned_checks(
                 && p.hash == hash
                 && p.system_as_read(home) == system
                 && trusted(p)
+                && admitted(p, places)
         })
     };
-    let counted = |r: &ResultLine| match (r.kind, r.outcome) {
-        (ResultKind::Replayed, _) => proven(&r.task, &r.hash, r.system_as_read(home)),
+    let counted = |r: &ResultLine, places: Places| match (r.kind, r.outcome) {
+        (ResultKind::Replayed, _) => proven(&r.task, &r.hash, r.system_as_read(home), places),
         (ResultKind::Ran, sluice_seams::Outcome::Pass) => true,
         // A fail whose report names quarantined tests alone counts as a
         // pass, as the run's end read it.
         (ResultKind::Ran, sluice_seams::Outcome::Fail) => {
             list.excuses(&r.task, r.tests.as_ref()).is_some()
                 || (rules.flaky == crate::policy::Flaky::Pass
-                    && proven(&r.task, &r.hash, r.system_as_read(home)))
+                    && proven(&r.task, &r.hash, r.system_as_read(home), places))
         }
     };
     let trust = rules.trust.join(", ");
@@ -7348,26 +7408,49 @@ fn unsigned_checks(
             .filter(|r| system.is_none() || r.system_as_read(home) == system.as_deref())
             .collect();
         // Why no signed result the gate counts bears out a task's pass;
-        // `None` where one does.
+        // `None` where one does. Its places are read from the checks the
+        // run was given, as at the run's end.
+        let held = given_checks(&c.runs[root], rules);
         let task_why = |task: &str| -> Option<String> {
+            let places = rules.places_of_task(task, &held);
+            let places = places.as_ref();
             let of: Vec<&&ResultLine> = on.iter().filter(|r| r.task == task).collect();
-            let mine: Vec<&&ResultLine> = of.iter().copied().filter(|r| trusted(r)).collect();
-            if mine.iter().any(|r| counted(r)) {
+            let signed: Vec<&&ResultLine> = of.iter().copied().filter(|r| trusted(r)).collect();
+            let mine: Vec<&&ResultLine> = signed
+                .iter()
+                .copied()
+                .filter(|r| admitted(r, places))
+                .collect();
+            if mine.iter().any(|r| counted(r, places)) {
                 return None;
             }
+            let signers = |of: &[&&ResultLine]| {
+                let by: BTreeSet<&str> = of.iter().filter_map(|r| r.signer.as_deref()).collect();
+                by.into_iter().collect::<Vec<_>>().join(", ")
+            };
             Some(if mine.iter().any(|r| r.kind == ResultKind::Replayed) {
                 "its signed result on this combination is a replay that no pass a signer \
                  it trusts signed for its key proves"
                     .to_string()
             } else if !mine.is_empty() {
                 "its signed result on this combination failed".to_string()
+            } else if !signed.is_empty() {
+                let runs_in: Vec<String> = places
+                    .into_iter()
+                    .flatten()
+                    .map(|p| p.to_string())
+                    .collect();
+                format!(
+                    "its results on this combination are signed by {}, which its [runs_on] \
+                     does not admit: it runs only in {}",
+                    signers(&signed),
+                    runs_in.join(", ")
+                )
             } else if !of.is_empty() {
-                let by: BTreeSet<&str> = of.iter().filter_map(|r| r.signer.as_deref()).collect();
-                let by: Vec<&str> = by.into_iter().collect();
                 format!(
                     "its results on this combination are signed by {}, which {policy} \
                      does not trust: it trusts {trust}",
-                    by.join(", ")
+                    signers(&of)
                 )
             } else {
                 format!(
@@ -7602,11 +7685,11 @@ mod tests {
         }
     }
 
-    /// check-systems' "Runs of one combination" and "Two places on one
-    /// system": a combination opens one run per system and per list of
-    /// places its checks may run in, the checks no `[place]` key names
-    /// first, so a policy with no `[place]` opens the runs it did
-    /// (`a-policy-lists-where-a-check-may-run@45e88444965b`).
+    /// check-systems' "Runs of one combination", "Two places on one system"
+    /// and "A pool of hosts on one system": a combination opens one run per system and per list of
+    /// places its checks may run in, the checks no `[runs_on]` key names
+    /// first, so a policy with no `[runs_on]` opens the runs it did
+    /// (`a-policy-lists-where-a-check-may-run@840893b4924b`).
     #[test]
     fn a_combination_opens_one_run_per_system_and_place() {
         let systems = "[systems]\nlinux-x64 = { os = \"linux\", arch = \"x86_64\" }\n\
@@ -7627,7 +7710,7 @@ mod tests {
                 checks.iter().map(|c| c.to_string()).collect::<Vec<_>>(),
             )
         };
-        // Runs of one combination: no [place], the runs it opened before.
+        // Runs of one combination: no [runs_on], the runs it opened before.
         let (_, runs) = opened(
             &format!(
                 "{systems}[branches.main]\nrequire = [\"#check-fast\", \"cli:build\"]\n\
@@ -7660,7 +7743,7 @@ mod tests {
             &format!(
                 "{systems}{pool}[branches.main]\n\
                  require = [\"cli:dist-aarch64-darwin\", \"#check-static\"]\n\
-                 systems = [\"macos-arm64\"]\n\n[place]\n\"cli:dist-*\" = [\"github\"]\n"
+                 systems = [\"macos-arm64\"]\n\n[runs_on]\n\"cli:dist-*\" = [\"github\"]\n"
             ),
             Some("macos-arm64"),
         );
@@ -7672,8 +7755,8 @@ mod tests {
             ]
         );
         // The first a host or a pool may take, the second only github.
-        assert!(rules.may_run_on_hosts(&runs[0].1) && rules.may_run_in_pool(&runs[0].1, "github"));
-        assert!(!rules.may_run_on_hosts(&runs[1].1) && rules.may_run_in_pool(&runs[1].1, "github"));
+        assert!(rules.may_run_on(&runs[0].1, None) && rules.may_run_in_pool(&runs[0].1, "github"));
+        assert!(!rules.may_run_on(&runs[1].1, None) && rules.may_run_in_pool(&runs[1].1, "github"));
         // A check of no system rides in a run of its own places.
         let (_, runs) = opened(
             &format!(
@@ -7681,7 +7764,7 @@ mod tests {
                  require = [\"cli:dist-aarch64-darwin\", \"#check-static\", \"cli:docs\"]\n\n\
                  [branches.main.systems_for]\n\"cli:dist-aarch64-darwin\" = [\"macos-arm64\"]\n\
                  \"#check-static\" = [\"macos-arm64\"]\n\n\
-                 [place]\n\"cli:d*\" = [\"github\"]\n"
+                 [runs_on]\n\"cli:d*\" = [\"github\"]\n"
             ),
             None,
         );
@@ -7694,6 +7777,168 @@ mod tests {
                     &["cli:dist-aarch64-darwin", "cli:docs"]
                 ),
             ]
+        );
+
+        // A pool of hosts on one system.
+        let rules = studio_rules(
+            "[\"a:test\", \"#check-static\"]",
+            "\"a:test\" = [\"studio\"]",
+        );
+        let runs: Vec<(Option<String>, Vec<String>)> = open_runs(&rules, Some("macos-arm64"))
+            .into_iter()
+            .map(|r| (r.system, r.checks))
+            .collect();
+        assert_eq!(
+            runs,
+            [
+                run(Some("macos-arm64"), &["#check-static"]),
+                run(Some("macos-arm64"), &["a:test"]),
+            ]
+        );
+        // The first any trusted host may take, the second only studio's.
+        for (host, both) in [("sessions", false), ("studio", true)] {
+            assert!(rules.may_run_on(&runs[0].1, Some(host)));
+            assert_eq!(rules.may_run_on(&runs[1].1, Some(host)), both, "{host}");
+        }
+    }
+
+    /// A policy whose `bolt/*` keeps its records on its remote, requires
+    /// `require` on `macos-arm64` and trusts `sessions` and `studio`, the
+    /// pool `studio` holding the hosts that sign as the second, with
+    /// `runs_on` as its `[runs_on]` table; and the gate of `bolt/x`.
+    fn studio_rules(require: &str, runs_on: &str) -> Rules {
+        let text = format!(
+            "[systems]\nmacos-arm64 = {{ os = \"macos\", arch = \"aarch64\" }}\n\n\
+             [signers.sessions]\nssh = \"deneb ssh-ed25519 AAAA\"\n\n\
+             [signers.studio]\nssh = \"studio ssh-ed25519 BBBB\"\n\n\
+             [pools.studio]\nhosts = {{}}\nsigner = \"studio\"\n\n\
+             [branches.\"bolt/*\"]\nrequire = {require}\nsystems = [\"macos-arm64\"]\n\
+             trust = [\"sessions\", \"studio\"]\nremote = \"origin\"\n\n[runs_on]\n{runs_on}\n"
+        );
+        let policy = crate::policy::Policy::parse(&text).unwrap();
+        policy.rules_for("bolt/x").unwrap().unwrap().clone()
+    }
+
+    /// check-places' "A landing reads the results again"
+    /// (`a-run-counts-only-through-a-signer-the-gate-trusts@0c24660ec0e1`): a
+    /// landing counts a result only where the places of its task admit its
+    /// signer, a task under a tag by the tag's own places, and names the
+    /// signer and `[runs_on]` for one it does not.
+    #[test]
+    fn a_landing_counts_no_pass_from_outside_a_checks_places() {
+        let rules = studio_rules(
+            "[\"a:test\", \"#gate\", \"c:test\"]",
+            "\"a:test\" = [\"studio\"]\n\"#gate\" = [\"studio\"]",
+        );
+        let home = Some("macos-arm64");
+        let run = |given: &[&str], passed: &[&str]| SystemRun {
+            system: home.map(str::to_string),
+            ..run_ended(
+                given,
+                Ended {
+                    at: "t".into(),
+                    outcomes: passed
+                        .iter()
+                        .map(|c| (c.to_string(), CheckOutcome::Passed))
+                        .collect(),
+                    timed_out: false,
+                    why: None,
+                    untaken: false,
+                },
+                None,
+            )
+        };
+        let c = Candidate {
+            id: "c1".into(),
+            on: Rev::new("base"),
+            submissions: vec![1],
+            revision: Rev::new("combination"),
+            state: CandidateState::Passed,
+            runs: vec![
+                run(&["c:test"], &["c:test"]),
+                run(&["a:test", "#gate"], &["a:test", "#gate", "b:test"]),
+            ],
+            opened: None,
+            failed: Vec::new(),
+            run_logs: Vec::new(),
+            every_check: false,
+            ran: 3,
+            replayed: 0,
+            not_run_runs: 0,
+            passed_at: None,
+            carries: Vec::new(),
+        };
+        let line = |kind, combination: &str, task: &str, signer: &str| ResultLine {
+            schema: crate::records::RESULT_SCHEMA.into(),
+            at: "t".into(),
+            kind,
+            task: task.into(),
+            hash: format!("{task}-k"),
+            outcome: Outcome::Pass,
+            host: Some("h".into()),
+            executor: None,
+            branch: "bolt/x".into(),
+            combination: Rev::new(combination),
+            worktree: None,
+            system: home.map(str::to_string),
+            signer: Some(signer.into()),
+            took_ms: None,
+            attempts: None,
+            tests: None,
+            figures: Default::default(),
+        };
+        let whys = |results: &[ResultLine]| -> BTreeMap<String, String> {
+            unsigned_checks(
+                &c,
+                results,
+                &rules,
+                "bolt/x's policy at base",
+                home,
+                &verdict::List::Off,
+                &|| panic!("asked of a candidate whose runs named tasks"),
+            )
+            .into_iter()
+            .map(|f| (f.task, f.unsigned_pass.unwrap()))
+            .collect()
+        };
+        let ran = |task: &str, signer: &str| line(ResultKind::Ran, "combination", task, signer);
+
+        // Every pass is by sessions: only c:test, which no key names, may
+        // have run there.
+        let outside = "its results on this combination are signed by sessions, which its \
+                       [runs_on] does not admit: it runs only in studio";
+        assert_eq!(
+            whys(&["a:test", "b:test", "c:test"].map(|t| ran(t, "sessions"))),
+            BTreeMap::from([
+                (
+                    "#gate".to_string(),
+                    format!("a:test: {outside}; b:test: {outside}")
+                ),
+                ("a:test".to_string(), outside.to_string()),
+                ("b:test".to_string(), outside.to_string()),
+            ])
+        );
+        // Each kept check's by studio.
+        let inside = [
+            ran("a:test", "studio"),
+            ran("b:test", "studio"),
+            ran("c:test", "sessions"),
+        ];
+        assert_eq!(whys(&inside), BTreeMap::new());
+
+        // A replay on studio of a key that only sessions passed.
+        let replay = line(ResultKind::Replayed, "combination", "a:test", "studio");
+        let [_, b, c_test] = inside;
+        let results = [
+            replay,
+            line(ResultKind::Ran, "other", "a:test", "sessions"),
+            b,
+            c_test,
+        ];
+        let why = whys(&results);
+        assert!(
+            why["a:test"].contains("a replay that no pass a signer it trusts signed"),
+            "{why:?}"
         );
     }
 
@@ -8085,6 +8330,7 @@ mod tests {
                 home,
                 home,
                 None,
+                &[],
                 &[],
                 &crate::verdict::List::Off,
             );
