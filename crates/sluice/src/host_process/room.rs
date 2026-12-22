@@ -51,6 +51,10 @@
 //! - The allocation changes from the next ask; a part held or a run going
 //!   keeps the cost it was held at
 //!   (`host-settings-apply-from-the-next-round@a3d1a59d18de`).
+//! - While the host is drained, every ask is refused with its wait recorded,
+//!   the turn stays as it is, and no part that frees is owed to anyone. A
+//!   part held before is still taken by its run
+//!   (`a-drained-host-starts-no-run-and-cuts-none@f8d464d8bf22`).
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -94,6 +98,8 @@ pub enum Why {
     Full,
     /// A free run is owed to a waiting combination.
     CombinationFirst,
+    /// The host is drained: it starts no run until it is opened.
+    Drained,
 }
 
 impl Why {
@@ -102,6 +108,7 @@ impl Why {
         match self {
             Why::Full => "waiting: the host is full",
             Why::CombinationFirst => "waiting: a combination's run starts first",
+            Why::Drained => "waiting: the host is drained; sluice undrain opens it",
         }
     }
 }
@@ -254,6 +261,8 @@ pub struct Room {
     next: u64,
     /// The runs counted at the last look, so a run that ended is found.
     last: Option<usize>,
+    /// When the host was drained, RFC 3339, while it is.
+    drained: Option<String>,
 }
 
 impl Room {
@@ -274,6 +283,7 @@ impl Room {
             turn: Turn::Queue,
             next: 1,
             last: None,
+            drained: None,
         }
     }
 
@@ -308,6 +318,11 @@ impl Room {
         self.allocation = allocation;
         self.bound = bound;
         self.reserved = reserved;
+    }
+
+    /// When the host was drained, RFC 3339, while it is.
+    pub fn drained(&self) -> Option<&str> {
+        self.drained.as_deref()
     }
 
     /// The even shares kept for combinations.
@@ -547,9 +562,13 @@ impl Room {
     }
 
     /// The repository whose combination the next free room is owed to at
-    /// `now`, where one waits: the one the share puts first.
+    /// `now`, where one waits: the one the share puts first. None while the
+    /// host is drained.
     pub fn owed(&mut self, now: Instant) -> Result<Option<PathBuf>> {
         self.lapse(now);
+        if self.drained.is_some() {
+            return Ok(None);
+        }
         Ok(self.line()?.into_iter().next().map(|(r, _)| r))
     }
 
@@ -620,6 +639,16 @@ impl Room {
         });
         let kind = asker.kind();
         let cost = self.cost_of(kind, declared);
+        if self.drained.is_some() {
+            match asker {
+                Asker::Queue(repo) => {
+                    self.queue_wait(repo, cost, now);
+                    self.branch_wait(repo, branch.as_deref(), now);
+                }
+                Asker::Session(id) => self.session_wait(*id, repository, branch, cost, now),
+            }
+            return Ok(Asked::Refused(Why::Drained));
+        }
         let holds = self.holds()?;
         let free = self.allocation.less(&holds.total());
         let kept = self.kept(&holds);
@@ -651,16 +680,7 @@ impl Room {
                 }
             }
             Asker::Session(id) => {
-                match self.session_waits.iter_mut().find(|w| w.id == *id) {
-                    Some(w) => w.cost = cost,
-                    None => self.session_waits.push(SessionWait {
-                        id: *id,
-                        repository: repository.to_path_buf(),
-                        branch: branch.clone(),
-                        since: now,
-                        cost,
-                    }),
-                }
+                self.session_wait(*id, repository, branch.clone(), cost, now);
                 let first = self.session_waits.first().map(|w| w.id) == Some(*id);
                 let owed = match self.turn {
                     Turn::Queue => self.owed_to_combinations(free)?,
@@ -739,6 +759,28 @@ impl Room {
             },
         );
         Ok(Asked::Held(id))
+    }
+
+    /// The session's or preview's run `id` waits from `now`, or still
+    /// waits, owed `cost`, the cost of its last ask.
+    fn session_wait(
+        &mut self,
+        id: u64,
+        repository: &Path,
+        branch: Option<String>,
+        cost: Cost,
+        now: Instant,
+    ) {
+        match self.session_waits.iter_mut().find(|w| w.id == id) {
+            Some(w) => w.cost = cost,
+            None => self.session_waits.push(SessionWait {
+                id,
+                repository: repository.to_path_buf(),
+                branch,
+                since: now,
+                cost,
+            }),
+        }
     }
 
     /// `repository`'s combination of `branch` waits from `now`, or
@@ -922,6 +964,27 @@ impl Shared {
         let owed = self.owed.lock().unwrap_or_else(|e| e.into_inner()).clone();
         if let Some(owed) = owed {
             owed(repository);
+        }
+    }
+
+    /// The host is drained since `since`: the room starts no run from here.
+    pub fn drain(&self, since: String) {
+        self.lock().drained = Some(since);
+        self.changed();
+    }
+
+    /// The host is open: each run that waits asks again at once, the
+    /// repository of each combination that waits told among them.
+    pub fn open(&self) {
+        let waiting = {
+            let mut room = self.lock();
+            room.drained = None;
+            room.lapse(Instant::now());
+            room.line().unwrap_or_default()
+        };
+        self.changed();
+        for (repository, _) in waiting {
+            self.tell(&repository);
         }
     }
 
@@ -1203,6 +1266,127 @@ mod tests {
             [
                 "waiting: the host is full",
                 "waiting: a combination's run starts first"
+            ]
+        );
+    }
+
+    fn at() -> String {
+        "2026-12-20T09:00:00Z".into()
+    }
+
+    /// `a-drained-host-starts-no-run-and-cuts-none@f8d464d8bf22`: a drained
+    /// room with nothing in it refuses a combination, an agent's check and a
+    /// preview's command, records each one's wait, moves no turn and owes a
+    /// part that frees to nobody.
+    #[test]
+    fn a_drained_room_starts_no_run_of_any_kind() {
+        let now = Instant::now();
+        let mut one = Room::new(runs(2), 2, 0);
+        let going = go(&mut one, &queue(), now);
+        let _ = one.freed(now).unwrap();
+        let room = Shared::new(one);
+        let told: Arc<Mutex<Vec<PathBuf>>> = Arc::default();
+        let telling = told.clone();
+        room.on_free(move |r| telling.lock().unwrap().push(r.to_path_buf()));
+        let mut changed = room.subscribe();
+        room.drain(at());
+        assert!(changed.has_changed().unwrap(), "it says the room changed");
+        changed.borrow_and_update();
+        {
+            let mut room = room.lock();
+            assert_eq!(room.drained(), Some(at().as_str()));
+            let other = PathBuf::from("/host/other.git");
+            let (agent, preview) = (room.wait(&repo(), None), room.wait(&other, None));
+            assert_eq!(refused(&mut room, &queue(), now), Why::Drained);
+            assert_eq!(
+                refused(&mut room, &Asker::Session(agent), now),
+                Why::Drained
+            );
+            assert_eq!(
+                refused_for(&mut room, &Asker::Session(preview), &other, now),
+                Why::Drained
+            );
+            assert_eq!(
+                room.waiting(now),
+                Waiting {
+                    queue: 1,
+                    sessions: 2
+                }
+            );
+            assert_eq!(room.turn(), Turn::Queue);
+            room.ended(going);
+            assert_eq!(room.freed(now).unwrap(), None, "a freed part is owed none");
+            assert_eq!(room.owed(now).unwrap(), None);
+        }
+        for kind in [RunKind::Queue, RunKind::Session] {
+            assert!(room.hold(kind, &repo(), "main", &EVEN).unwrap().is_none());
+        }
+        assert!(told.lock().unwrap().is_empty());
+    }
+
+    /// A part held before the drain is still counted, and its run starts.
+    #[test]
+    fn a_part_held_before_the_drain_starts() {
+        let room = Shared::new(Room::new(runs(1), 1, 0));
+        let id = held(&mut room.lock(), &queue(), Instant::now());
+        let holding = room.holding(id);
+        room.drain(at());
+        assert_eq!(room.lock().running().unwrap().total(), 1);
+        holding.begin("sluice/try/main/1", Path::new("/r")).unwrap();
+        holding.started();
+        let room = room.lock();
+        assert!(room.held.is_empty());
+        assert_eq!(room.running().unwrap().total(), 1, "its run goes on");
+    }
+
+    /// An opened room says that it changed, tells the repository of each
+    /// combination that waits, and starts what waited.
+    #[test]
+    fn an_opened_room_starts_what_waited() {
+        let now = Instant::now();
+        let room = Shared::new(Room::new(runs(3), 3, 0));
+        let told: Arc<Mutex<Vec<PathBuf>>> = Arc::default();
+        let telling = told.clone();
+        room.on_free(move |r| telling.lock().unwrap().push(r.to_path_buf()));
+        room.drain(at());
+        let other = PathBuf::from("/host/other.git");
+        let theirs = Asker::Queue(other.clone());
+        let agent = {
+            let mut room = room.lock();
+            let agent = room.wait(&repo(), None);
+            refused(&mut room, &queue(), now);
+            refused_for(&mut room, &theirs, &other, now);
+            refused(&mut room, &Asker::Session(agent), now);
+            agent
+        };
+        let mut changed = room.subscribe();
+        changed.borrow_and_update();
+        room.open();
+        assert!(changed.has_changed().unwrap(), "it says the room changed");
+        let mut told = told.lock().unwrap().clone();
+        told.sort();
+        assert_eq!(told, [other.clone(), repo()]);
+        let mut room = room.lock();
+        assert_eq!(room.drained(), None);
+        held(&mut room, &queue(), now);
+        held_for(&mut room, &theirs, &other, now);
+        held(&mut room, &Asker::Session(agent), now);
+        assert_eq!(room.waiting(now), Waiting::default());
+    }
+
+    /// A check that waited for a full host says the drain too, once.
+    #[test]
+    fn a_waiting_check_says_the_drain_once() {
+        let mut told = Told::default();
+        let said: Vec<&str> = [Why::Full, Why::Drained, Why::Full, Why::Drained]
+            .into_iter()
+            .filter_map(|why| told.first(why))
+            .collect();
+        assert_eq!(
+            said,
+            [
+                "waiting: the host is full",
+                "waiting: the host is drained; sluice undrain opens it"
             ]
         );
     }
