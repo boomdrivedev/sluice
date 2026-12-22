@@ -1,16 +1,7 @@
-# The Rust that rustup runs anywhere in this tree: the version .prototools
-# pins, with the tools the gate runs. Without it a tool the pinned
-# toolchain lacks is found further along PATH, in rustup's default
-# toolchain, at whatever version that host has
-# (`tools-at-their-pinned-versions`). check-toolchain.sh holds the channel
-# to .prototools. 1.99.1 is the least release that builds LiveStore's Rust
-# client, which the drive's store takes. The two musl targets are the Linux
-# archives', static, which main's gate builds with zig on sluice's pool
-# (crates/sluice/dist.sh;
-# `the-linux-archives-build-with-zig-from-the-trees-pins@abbffdfad5ef`).
-# proto's Rust plugin adds no target: rustup adds each one listed here at
-# the first cargo in the tree, on a host and on a pool alike.
-# check-toolchain.sh holds the list.
+# The version .prototools pins. Without this file, a tool the pinned toolchain
+# lacks is found in rustup's default toolchain, at whatever version the host has.
+# The musl targets are the Linux archives' (crates/sluice/dist.sh); proto's Rust
+# plugin adds none, so rustup adds each one listed here.
 [toolchain]
 channel = "1.99.1"
 components = ["clippy", "rustfmt"]

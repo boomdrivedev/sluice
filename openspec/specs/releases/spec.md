@@ -375,13 +375,6 @@ another release
 - **THEN** `dist.sh` exits non-zero, naming both releases, runs no
   cargo, and packs nothing
 
-#### Scenario: The tools of a host that runs the gate
-
-- **WHEN** `moon run root:toolchain` runs in the devenv shell
-- **THEN** it says zig and cargo-zigbuild are the releases
-  `.prototools` lists, and fails naming the tool where either is
-  another release
-
 ### Requirement: The devenv shell gives no musl C compiler
 
 The devenv shell SHALL give no C compiler, archiver or linker for a musl

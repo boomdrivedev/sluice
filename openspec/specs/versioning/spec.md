@@ -15,31 +15,13 @@ crate's `[package]`. `plugins/sluice/.claude-plugin/plugin.json`,
 `plugins/sluice-board/.claude-plugin/plugin.json` and each entry of
 `.claude-plugin/marketplace.json` SHALL give no `version`.
 `plugins/herdr/herdr-plugin.toml`, whose `version` herdr requires, SHALL
-give `unversioned`. `root:versions` SHALL fail naming each file that
-gives a version.
-
-#### Scenario: The tree as it lands
-
-- **WHEN** `root:versions` reads the tree
-- **THEN** it passes: no manifest gives a version, and the herdr manifest
-  gives `unversioned`
-
-#### Scenario: A plugin manifest that gives a version
-
-- **WHEN** `plugins/sluice-board/.claude-plugin/plugin.json` gives
-  `"version": "0.1.0"`
-- **THEN** `root:versions` fails, naming the file and `0.1.0`
-
-#### Scenario: A crate that gives a version
-
-- **WHEN** `crates/sluice-core/Cargo.toml` gives `version = "0.0.0"`
-- **THEN** `root:versions` fails, naming the file
+give `unversioned` (`no-file-of-a-tree-carries-a-version`).
 
 #### Scenario: Cargo's own lock
 
-- **WHEN** `Cargo.lock` gives `0.0.0` for each of sluice's crates, as
-  cargo writes it for a crate whose manifest gives no version
-- **THEN** `root:versions` passes
+- **WHEN** cargo builds the workspace, whose manifests give no version
+- **THEN** `Cargo.lock` holds the `0.0.0` that cargo writes for each of
+  sluice's crates, which names no version of sluice
 
 ### Requirement: Only timber names, tags and releases a version
 
@@ -47,25 +29,14 @@ No script or workflow of the tree SHALL itself write a version, commit
 one, make a tag or make a GitHub release. timber's publish names each
 version under `cliff.toml` and tags the commit that `main` landed.
 `cliff.toml` SHALL name no file for git-cliff to write, so sluice takes
-no release commit. `root:versions` SHALL fail naming a workflow line
-that makes a tag or a GitHub release, and a `cliff.toml` that names an
-output.
+no release commit.
 
-#### Scenario: The workflow
+#### Scenario: A landing of main
 
-- **WHEN** `root:versions` reads each workflow of `.github/workflows`
-- **THEN** no line runs `git tag`, pushes a `refs/tags/` ref, runs
-  `gh release` or runs `set-version.sh`
-
-#### Scenario: A workflow that tags
-
-- **WHEN** a job of `.github/workflows/timber.yml` runs `git tag "$TAG"`
-- **THEN** `root:versions` fails, naming the workflow and the line
-
-#### Scenario: A changelog for git-cliff to write
-
-- **WHEN** `cliff.toml`'s `[changelog]` names `output = "CHANGELOG.md"`
-- **THEN** `root:versions` fails, naming `cliff.toml` and the output
+- **WHEN** a change lands on `main`
+- **THEN** timber's publish, in `.github/workflows/timber.yml`, names and
+  tags the version, and no other line of a workflow makes a tag or a
+  release
 
 ### Requirement: sluice --version names its revision and its build
 

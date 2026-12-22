@@ -1,11 +1,6 @@
-# git-cliff: the next version and the release notes, from the
-# conventional commits since the last v* tag. timber's publish reads it to
-# name each version of sluice and write its notes, and tags the commit
-# main landed (`a-versions-tag-names-the-commit-that-main-landed`);
-# `devenv shell -- release-preview` shows what it would name. [changelog]
-# names no output, a file for git-cliff to write, so sluice takes no
-# release commit
-# (`a-release-commit-is-an-option-that-writes-only-git-cliffs-outputs`).
+# timber's publish names each version of sluice and writes its notes under this
+# file, and root:commits checks each commit's message.
+# [changelog] names no output, so git-cliff writes no file of the tree.
 
 [changelog]
 header = ""
@@ -32,8 +27,9 @@ postprocessors = [
 
 [git]
 conventional_commits = true
-# A commit that is not conventional, a `Revert "..."` that git revert
-# wrote among them, is in no release's notes and bumps no version.
+# With require_conventional, a commit that is not conventional and that no
+# parser below skips fails git-cliff.
+require_conventional = true
 filter_unconventional = true
 split_commits = false
 protect_breaking_commits = true
@@ -51,8 +47,11 @@ commit_parsers = [
   { message = "^perf", group = "<!-- 3 -->Performance" },
   { message = "^refactor", group = "<!-- 4 -->Refactors" },
   { message = "^docs", group = "<!-- 5 -->Documentation" },
-  { message = "^chore", skip = true },
-  { message = ".*", skip = true },
+  # The commit in which sluice joins a base and a submission for a merge test.
+  { message = "^sluice candidate$", skip = true },
+  { message = "^(Merge |Revert \")", skip = true },
+  # Not ".*", which would skip an unconventional commit before its check.
+  { message = "^[a-z]+(\\(.+\\))?: ", skip = true },
 ]
 
 [bump]

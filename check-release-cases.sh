@@ -128,7 +128,7 @@ named="A macOS archive in main's gate"
 fresh
 edit .config/sluice.toml '
   /^\[/ { table = $0 }
-  table == "[branches.main]" && /^required = \[/ { sub(/^required = \[/, "required = [\"cli:dist-aarch64-darwin\", ") }
+  table == "[branches.main]" && /^require = \[/ { sub(/^require = \[/, "require = [\"cli:dist-aarch64-darwin\", ") }
   { print }
 '
 check
@@ -252,7 +252,7 @@ named="A slow tier in main's gate"
 fresh
 edit .config/sluice.toml '
   /^\[/ { table = $0 }
-  table == "[branches.main]" && /^required = \[/ { sub(/^required = \[/, "required = [\"#check-e2e\", ") }
+  table == "[branches.main]" && /^require = \[/ { sub(/^require = \[/, "require = [\"#check-e2e\", ") }
   { print }
 '
 check
