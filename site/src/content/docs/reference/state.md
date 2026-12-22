@@ -167,7 +167,8 @@ every repository on the host and never pushed:
                        as host/log.1
   host/repositories    the repositories the host process finds again when it
                        starts: each repository's git directory, listed by the
-                       first command of sluice's that found it has sluice
+                       first command of sluice's that found it has sluice,
+                       and never because a drive registers it
   host/stores/sluice_<drive>/
                        each drive's store: what the host process wrote to
                        each branch's log for the submissions of that drive,
@@ -377,6 +378,19 @@ it runs serves the drive with no restart. While a `host.toml` attaches it
 to a drive, a host process that is no daemon doesn't end when idle. So
 the cloud's ask of a preview reaches it, and a lease ends on time. It
 ends idle again once no `host.toml` attaches it.
+
+The host process also serves each repository that a `host.toml` registers
+to a drive it names, where the host's clone of it under
+[`[clones] root`](/reference/configuration/#clones) has sluice, though no
+command ran in it. It reads which ones from the files alone:
+`host/repositories` never lists a repository because a drive registers
+it. It reads the files again when one of them or `[clones]` changes, when
+the cloud asks for a preview, and at each minute. A repository that no
+file registers any more is then served only where `host/repositories`
+lists it, and its clone stays as it was. Where a `host.toml` stops
+reading, the host process goes on serving what the file last registered,
+and `host/log` names the file and why, once. A `host.toml` that's gone
+registers nothing.
 
 The cloud asks a host for a preview through that store. The schema's
 version 3 holds three events. The drive writes the cloud's ask of a
