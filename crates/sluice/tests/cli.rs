@@ -14948,3 +14948,502 @@ fn a_wait_follows_its_submission_to_its_queues_new_home() {
     assert_ne!(doc["id"], 1, "never origin's own #1: {doc}");
     assert_eq!(doc["from"]["worktree"], "unit/y", "{doc}");
 }
+
+/// `main` on `origin`, its heavy checks in no gate: `#check-tools` and
+/// `#check-e2e` run in the pool `forge` alone, whose runners `RUNNERS` and
+/// systems `SYSTEMS` name.
+const CHECKED: &str = "[tests]\nrunner = \"fake\"\n\n[checkout]\n\n\
+    [branches.main]\nrequire = [\"#gate\"]\nparallel = 4\ntimeout = \"20m\"\n\
+    trust = [\"box\", \"forge\"]\nremote = \"origin\"\nsystems = [\"linux-x64\"]\n\
+    \n[branches.main.systems_for]\n\"#check-e2e\" = SYSTEMS\n\
+    \n[signers.box]\nssh = \"box ssh-ed25519 AAAA\"\nsystems = [\"linux-x64\"]\n\
+    \n[signers.forge]\ngithub = { workflow = \".github/workflows/sluice.yml\", ref = \"refs/heads/main\" }\n\
+    \n[pools.forge]\ngithub = { workflow = \".github/workflows/sluice.yml\" }\nsigner = \"forge\"\n\
+    runners = { RUNNERS }\n\
+    \n[place]\n\"#check-tools\" = [\"forge\"]\n\"#check-e2e\" = [\"forge\"]\n\
+    \n[systems]\nlinux-x64 = { os = \"linux\", arch = \"x86_64\" }\n\
+    linux-arm64 = { os = \"linux\", arch = \"aarch64\" }\n";
+
+/// When the ask of each example is made.
+const ASKED_AT: &str = "2026-12-22T21:04:11Z";
+
+/// The world of [`CHECKED`] at [`ASKED_AT`], led by host `a`, and `main`'s
+/// revision in it.
+fn checked(systems: &str) -> (Fakes, Rev) {
+    let f = Fakes::new();
+    let policy = CHECKED
+        .replace("SYSTEMS", systems)
+        .replace("RUNNERS", "linux-x64 = \"ubuntu-24.04\"");
+    f.world
+        .init("main", &[(POLICY_PATH, &policy), ("lib", "1")]);
+    f.world.task("cli:test", "lib");
+    f.world.tagged_task("cli:tools", "lib", "check-tools");
+    f.world.tagged_task("cli:e2e", "lib", "check-e2e");
+    f.world.tagged_task("site:e2e", "lib", "check-e2e");
+    f.world.be_host("a");
+    f.world.signs_as("box");
+    f.world.no_room();
+    pool_lead(&f).step("main").unwrap();
+    at(&f, ASKED_AT);
+    let revision = f.world.tip("main");
+    (f, revision)
+}
+
+/// The world's clock moved on to `when`.
+fn at(f: &Fakes, when: &str) {
+    let when: chrono::DateTime<chrono::Utc> = when.parse().unwrap();
+    f.world.advance(when - f.world.now());
+}
+
+/// A result of `task` at `revision` that the pool's job signed.
+fn from_the_pool(f: &Fakes, revision: &Rev, task: &str, passed: bool, when: &str, took_ms: u64) {
+    use sluice_core::records::{to_line, ResultKind, ResultLine, RESULT_SCHEMA};
+    let line = ResultLine {
+        schema: RESULT_SCHEMA.into(),
+        at: when.into(),
+        kind: ResultKind::Ran,
+        task: task.into(),
+        hash: format!("{task}-key"),
+        outcome: match passed {
+            true => Outcome::Pass,
+            false => Outcome::Fail,
+        },
+        host: Some("pool/forge/1".into()),
+        executor: Some(sluice_seams::Enforced {
+            kind: "open".into(),
+            confined: false,
+            processors: None,
+            memory: None,
+            network: None,
+            docker: false,
+            grant: None,
+        }),
+        branch: "main".into(),
+        combination: revision.clone(),
+        worktree: None,
+        system: Some("linux-x64".into()),
+        signer: Some("forge".into()),
+        took_ms: Some(took_ms),
+        attempts: None,
+        tests: None,
+        figures: Default::default(),
+    };
+    // The fakes sign a line as the host that records it does.
+    f.world.signs_as("forge");
+    let s = f.sluice();
+    let recorded = s.seams().state.record_results(&to_line(&line));
+    recorded.expect("the result records");
+    f.world.signs_as("box");
+}
+
+/// The pool's job that holds the last run dispatched ended: what it signed
+/// of `results`, and why a check of it has none, with whatever else its
+/// report says.
+fn job_ends(f: &Fakes, results: &[(&str, bool)], why: &str, timed_out: bool) {
+    let claim = f.world.launches().last().expect("dispatched").claim.clone();
+    let signed: Vec<sluice_core::SignedResult> = results
+        .iter()
+        .map(|(check, passed)| sluice_core::SignedResult {
+            check: check.to_string(),
+            outcome: match passed {
+                true => Outcome::Pass,
+                false => Outcome::Fail,
+            },
+            replayed: false,
+        })
+        .collect();
+    let report: sluice_seams::RunReport = serde_json::from_value(serde_json::json!({
+        "tasks": [], "missing": [], "not_run": [], "dependencies": [], "failed_by": [],
+        "timed_out": timed_out, "detail": null, "kept_out": [], "refusals_unread": null,
+        "executor": {
+            "kind": "open", "confined": false, "processors": null, "memory": null,
+            "network": null, "docker": false, "grant": null,
+        },
+    }))
+    .unwrap();
+    let read = sluice_core::JobRead {
+        report: Some(&report),
+        at: Some("https://github.com/acme/widget/actions/runs/18234567890"),
+    };
+    let uncounted = sluice_core::Unsigned::Uncounted;
+    assert!(pool_lead(f)
+        .end_read("main", &claim, &signed, &[], why, uncounted, read)
+        .unwrap());
+}
+
+/// The pauses of a waiting command, each doing what `each` does for its
+/// number, from 1; the command is stopped where it answers `false`.
+struct Meanwhile<F>(Cell<usize>, F);
+
+impl<F: Fn(usize) -> bool> Pause for Meanwhile<F> {
+    fn pause(&self) -> bool {
+        self.0.set(self.0.get() + 1);
+        assert!(self.0.get() < 50, "waited too long");
+        (self.1)(self.0.get())
+    }
+}
+
+/// The world's clock, which no read moves on.
+struct Stopped<'a>(&'a Fakes);
+
+impl sluice_core::Clock for Stopped<'_> {
+    fn now(&self) -> chrono::DateTime<chrono::Utc> {
+        self.0.world.now()
+    }
+}
+
+/// `sluice check <args>` over the fakes, `each` done at each pause of its
+/// wait: its exit, what it printed, and each line it said beside it.
+fn check(f: &Fakes, args: &[&str], each: impl Fn(usize) -> bool) -> (i32, String, Vec<String>) {
+    let args = ["sluice", "check"].iter().chain(args).copied();
+    let cli = Cli::try_parse_from(args).unwrap();
+    let mut out = Vec::new();
+    let (code, said) = sluice::telemetry::capturing(|| {
+        run(
+            cli,
+            f.seams(),
+            &support::FakeHost::new(f.world.clone(), 0),
+            &(),
+            &(),
+            &Stopped(f),
+            &Meanwhile(Cell::new(0), each),
+            &mut out,
+        )
+    });
+    (code.unwrap(), String::from_utf8(out).unwrap(), said)
+}
+
+/// satisfies: `sluice-runs-named-checks-at-a-landed-revision-when-asked`:
+/// `sluice check` asks for the checks it names at the revision it names,
+/// by a commit or a tag, and prints where each stands; and it refuses,
+/// asking for nothing, what the branch does not hold or no task has.
+#[test]
+fn check_asks_for_named_checks_at_a_landed_revision() {
+    let none = |_| -> bool { panic!("it does not wait") };
+    let entries = |f: &Fakes| {
+        let snap = f.sluice().seams().state.read("main").unwrap();
+        let doc = sluice_core::line::Line::load("main", snap).unwrap().doc;
+        doc.asked
+    };
+    let (f, revision) = checked("[\"linux-x64\"]");
+    f.world.tag("v0.42.0", &revision);
+    let short = revision.short();
+    from_the_pool(&f, &revision, "cli:tools", true, ASKED_AT, 372_000);
+    let named = ["--check", "#check-tools", "--check", "#check-e2e"];
+
+    // By a tag, on the repository's default branch.
+    let (code, out, _) = check(&f, &[&["v0.42.0"], &named[..]].concat(), none);
+    assert_eq!(code, 0, "{out}");
+    let head = format!("v0.42.0 is {short}, on main\n");
+    assert_eq!(
+        out,
+        head + "  #check-tools  linux-x64  pool forge  passed   6m12s\n\
+                \x20 #check-e2e    linux-x64              waiting\n\
+                \x20   the next round of main opens its run\n"
+    );
+    let asked = entries(&f);
+    assert_eq!(asked.len(), 1);
+    assert_eq!(asked[0].revision, revision);
+    let of: Vec<&str> = asked[0].checks.iter().map(|c| c.check.as_str()).collect();
+    assert_eq!(of, ["#check-e2e"], "one that passed is asked of no machine");
+
+    // Once the lead took it, by a commit cut short: its pool, and why it
+    // does not run yet. A second ask of it starts nothing.
+    pool_lead(&f).step("main").unwrap();
+    let args = [short, "--branch", "main", "--check", "#check-e2e"];
+    let (code, out, _) = check(&f, &args, none);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(
+        out,
+        format!(
+            "{short}, on main\n  #check-e2e  linux-x64  pool forge  waiting\n    \
+             the pool forge has not started its job\n"
+        )
+    );
+    pool_lead(&f).step("main").unwrap();
+    assert_eq!(f.world.launches().len(), 1);
+
+    // What it refuses: nothing is written, and what would ask is named.
+    let version = f.world.version("main");
+    let other = f.world.work(&revision, &[("lib", Some("2"))]);
+    f.world.init("bolt/x", &[(POLICY_PATH, POLICY)]);
+    for (args, words) in [
+        (
+            [other.as_str(), "--check", "cli:e2e"],
+            "main does not hold ",
+        ),
+        (
+            ["v9", "--check", "cli:e2e"],
+            "v9 names no commit that main holds",
+        ),
+        (["main", "--check", "cli:e2e"], "main is a branch"),
+        ([revision.as_str(), "--check", "#soak"], "has #soak"),
+    ] {
+        let (code, out, _) = check(&f, &args, none);
+        assert_eq!(code, CONFLICT, "{out}");
+        assert!(out.starts_with("refused: ") && out.contains(words), "{out}");
+    }
+    let (code, out, _) = check(
+        &f,
+        &[revision.as_str(), "--branch", "gone", "--check", "cli:e2e"],
+        none,
+    );
+    assert_eq!(
+        (code, out.as_str()),
+        (CONFLICT, "refused: there is no branch gone\n")
+    );
+    assert_eq!(f.world.version("main"), version, "nothing was asked for");
+
+    // A line it cannot read: no check, or a time to wait and no wait.
+    for args in [
+        &["check", "v0.42.0"][..],
+        &["check", "--check", "#check-e2e"],
+        &[
+            "check",
+            "v0.42.0",
+            "--check",
+            "#check-e2e",
+            "--timeout",
+            "9m",
+        ],
+    ] {
+        let args = std::iter::once(&"sluice").chain(args);
+        let e = Cli::try_parse_from(args).expect_err("no line it can read");
+        assert_ne!(e.exit_code(), 0, "the binary exits 64 for it: {e}");
+    }
+}
+
+/// The example of `state`, its revision `revision`, which the fakes name as
+/// they do.
+fn example(state: &str, revision: &Rev) -> serde_json::Value {
+    let path = format!(
+        "{}/tests/docs/check/{state}.json",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let text = std::fs::read_to_string(path).unwrap();
+    let mut doc: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(doc["revision"].as_str().unwrap().len(), 40);
+    doc["revision"] = revision.as_str().into();
+    doc
+}
+
+/// satisfies: `sluice-runs-named-checks-at-a-landed-revision-when-asked`:
+/// `sluice check --json` prints, for each state, the document that the site
+/// shows for it, value for value: the form that other tools read.
+#[test]
+fn check_prints_the_example_of_each_state() {
+    let doc = |out: &str| -> serde_json::Value {
+        assert_eq!(out.lines().count(), 1, "one line: {out}");
+        serde_json::from_str(out).unwrap()
+    };
+    let none = |_| -> bool { panic!("it does not wait") };
+    let e2e = |r: &Rev| {
+        [
+            r.to_string(),
+            "--check".into(),
+            "#check-e2e".into(),
+            "--json".into(),
+        ]
+    };
+    let args = |a: &'_ [String; 4]| -> Vec<String> { a.to_vec() };
+    let ask = |f: &Fakes, r: &Rev| {
+        let given = args(&e2e(r));
+        let given: Vec<&str> = given.iter().map(String::as_str).collect();
+        let (code, out, _) = check(f, &given, none);
+        assert_eq!(code, 0, "{out}");
+        doc(&out)
+    };
+    let waited = |f: &Fakes, r: &Rev, each: &dyn Fn(usize) -> bool| {
+        let given = args(&e2e(r));
+        let mut given: Vec<&str> = given.iter().map(String::as_str).collect();
+        given.push("--wait");
+        let (code, out, _) = check(f, &given, each);
+        assert_eq!(code, FAILED, "{out}");
+        doc(&out)
+    };
+
+    let (f, r) = checked("[\"linux-x64\"]");
+    from_the_pool(&f, &r, "cli:tools", true, "2026-12-22T21:10:23Z", 372_000);
+    let given = [r.as_str(), "--check", "#check-tools", "--json"];
+    let (code, out, _) = check(&f, &given, none);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(doc(&out), example("passed", &r));
+
+    // Running, by the pool's own word of when it started.
+    let (f, r) = checked("[\"linux-x64\"]");
+    ask(&f, &r);
+    pool_lead(&f).step("main").unwrap();
+    let running = sluice_seams::Job::Running {
+        since: "2026-12-22T21:04:49Z".into(),
+    };
+    f.world.move_job(&f.world.launches()[0].claim, running);
+    at(&f, "2026-12-22T21:04:50Z");
+    pool_lead(&f).step("main").unwrap();
+    assert_eq!(ask(&f, &r), example("running", &r));
+
+    // Waiting, on a system the pool has no runner for.
+    let (f, r) = checked("[\"linux-arm64\"]");
+    ask(&f, &r);
+    pool_lead(&f).step("main").unwrap();
+    assert_eq!(ask(&f, &r), example("waiting", &r));
+
+    // Failed, as a wait reads it.
+    let (f, r) = checked("[\"linux-x64\"]");
+    let ended = "2026-12-22T21:15:51Z";
+    let shown = waited(&f, &r, &|n| {
+        if n == 2 {
+            // Each read of the clock moves it on by a second.
+            at(&f, "2026-12-22T21:15:50Z");
+            from_the_pool(&f, &r, "cli:e2e", false, ended, 700_000);
+            from_the_pool(&f, &r, "site:e2e", true, ended, 90_000);
+            job_ends(&f, &[("cli:e2e", false), ("site:e2e", true)], "", false);
+        }
+        pool_lead(&f).step("main").unwrap();
+        true
+    });
+    assert_eq!(shown, example("failed", &r));
+
+    // One system passed and the other waits: the check waits, for the
+    // first of its runs in that state.
+    let (f, r) = checked("[\"linux-x64\", \"linux-arm64\"]");
+    from_the_pool(&f, &r, "cli:e2e", true, ended, 700_000);
+    from_the_pool(&f, &r, "site:e2e", true, ended, 90_000);
+    ask(&f, &r);
+    pool_lead(&f).step("main").unwrap();
+    let shown = ask(&f, &r);
+    let one = &shown["checks"][0];
+    assert_eq!(one["state"], "waiting");
+    assert_eq!(one["runs"][0]["state"], "passed");
+    assert_eq!(one["runs"][0]["took_ms"], 790_000);
+    assert_eq!(one["runs"][1]["system"], "linux-arm64");
+    assert_eq!(one["why"], one["runs"][1]["why"]);
+
+    // The time limit, and no result as often as sluice tries one again:
+    // each a failure that no signed record tells of.
+    let (f, r) = checked("[\"linux-x64\"]");
+    let shown = waited(&f, &r, &|n| {
+        if n == 2 {
+            job_ends(&f, &[("cli:e2e", true)], "", true);
+        }
+        pool_lead(&f).step("main").unwrap();
+        true
+    });
+    let one = &shown["checks"][0];
+    assert_eq!(
+        (&one["state"], &one["cause"]),
+        (&"failed".into(), &"time_limit".into())
+    );
+    assert_eq!(one["why"], "its run went past main's time limit of 20m");
+
+    let (f, r) = checked("[\"linux-x64\"]");
+    let shown = waited(&f, &r, &|_| {
+        let held = f.world.launches().len();
+        if held > 0 {
+            let snap = f.sluice().seams().state.read("main").unwrap();
+            let line = sluice_core::line::Line::load("main", snap).unwrap();
+            let open = line.runs().any(|(_, _, r)| r.state.held());
+            if open {
+                job_ends(&f, &[], "its machine stopped", false);
+            }
+        }
+        pool_lead(&f).step("main").unwrap();
+        true
+    });
+    assert_eq!(f.world.launches().len(), 3);
+    let one = &shown["checks"][0];
+    assert_eq!(
+        (&one["state"], &one["cause"]),
+        (&"failed".into(), &"no_result".into())
+    );
+    assert_eq!(one["runs"][0]["failed"][0]["task"], "cli:e2e");
+    let why = one["why"].as_str().unwrap();
+    assert!(why.ends_with("its machine stopped"), "{why}");
+
+    // A refusal is sluice's error document.
+    let given = [r.as_str(), "--check", "#soak", "--json"];
+    let (code, out, _) = check(&f, &given, none);
+    assert_eq!(code, CONFLICT);
+    let refused = doc(&out);
+    assert_eq!(refused["error"]["kind"], "refused");
+    let message = refused["error"]["message"].as_str().unwrap();
+    assert!(message.ends_with("has #soak"), "{message}");
+}
+
+/// satisfies: `sluice-runs-named-checks-at-a-landed-revision-when-asked`:
+/// `sluice check --wait` follows its checks to their end and exits by them,
+/// asking for none of them again; `--timeout` stops the wait and not the
+/// checks; and it says each change, and why a check waits.
+#[test]
+fn check_waits_and_exits_by_its_checks() {
+    for (passes, exit) in [(true, LANDED), (false, FAILED)] {
+        let (f, r) = checked("[\"linux-x64\"]");
+        let given = [r.as_str(), "--check", "#check-tools", "--wait"];
+        let (code, out, said) = check(&f, &given, |n| {
+            match n {
+                2 => {
+                    let running = sluice_seams::Job::Running {
+                        since: ASKED_AT.into(),
+                    };
+                    f.world.move_job(&f.world.launches()[0].claim, running);
+                }
+                3 => {
+                    from_the_pool(&f, &r, "cli:tools", passes, ASKED_AT, 372_000);
+                    job_ends(&f, &[("cli:tools", passes)], "", false);
+                }
+                _ => {}
+            }
+            pool_lead(&f).step("main").unwrap();
+            true
+        });
+        assert_eq!(code, exit, "{out}");
+        let on = "#check-tools on linux-x64 is";
+        let end = match passes {
+            true => format!("{on} passed, pool forge"),
+            false => format!("{on} failed, pool forge: cli:tools failed"),
+        };
+        assert_eq!(
+            said,
+            [
+                format!("{on} waiting: the next round of main opens its run"),
+                format!("{on} waiting, pool forge: the pool forge has not started its job"),
+                format!("{on} running, pool forge"),
+                end,
+            ]
+        );
+        assert_eq!(f.world.launches().len(), 1, "a failure is not run again");
+        assert!(
+            out.starts_with(&format!("{}, on main\n", r.short())),
+            "{out}"
+        );
+        if !passes {
+            let log = "its log: https://github.com/acme/widget/actions/runs/18234567890";
+            assert!(out.contains(log), "{out}");
+        }
+    }
+
+    // Out of time, with a machine for none of it: the check goes on, and
+    // the wait says why it waits.
+    let (f, r) = checked("[\"linux-arm64\"]");
+    let given = [
+        r.as_str(),
+        "--check",
+        "#check-e2e",
+        "--wait",
+        "--timeout",
+        "9m",
+    ];
+    let (code, out, said) = check(&f, &given, |_| {
+        f.world.advance(chrono::Duration::minutes(4));
+        pool_lead(&f).step("main").unwrap();
+        true
+    });
+    assert_eq!(code, sluice::WAITING, "{out}");
+    let why = "no machine may run it now: it may run only in the pool forge, which has no \
+               runner for linux-arm64";
+    assert!(said.last().unwrap().ends_with(why), "{said:?}");
+    assert!(out.contains(why), "{out}");
+
+    // Stopped, it says where they stand and asks for nothing more.
+    let (code, _, _) = check(&f, &given, |_| false);
+    assert_eq!(code, sluice::STOPPED);
+}

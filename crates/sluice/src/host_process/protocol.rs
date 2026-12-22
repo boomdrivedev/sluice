@@ -355,6 +355,22 @@ pub struct SubmitAsk {
     pub confirm_landing: bool,
 }
 
+/// What `sluice check` asks of `sluice host`: its command's arguments.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CheckAsk {
+    pub revision: String,
+    pub checks: Vec<String>,
+    /// The branch, the repository's default where the command names none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    /// The command waits: it is answered with the document its wait
+    /// follows on from, whatever it prints at its end.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub wait: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub json: bool,
+}
+
 fn is_zero(n: &i64) -> bool {
     *n == 0
 }
@@ -715,6 +731,22 @@ pub enum Request {
         remove: bool,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         json: bool,
+    },
+    /// `sluice check`: checks asked for at a landed revision. Answered with
+    /// `output`.
+    Check {
+        folder: PathBuf,
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        caller: BTreeMap<String, String>,
+        check: CheckAsk,
+    },
+    /// A step of `sluice check --wait`: where what it asked for stands, a
+    /// read that asks for nothing. Answered with `output`, a document.
+    Checks {
+        folder: PathBuf,
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        caller: BTreeMap<String, String>,
+        asked: sluice_core::Asked,
     },
     /// `sluice refresh`: each remote's copy, or `remote`'s, brought up
     /// through the repository's one fetcher; with `branch`, the head of the

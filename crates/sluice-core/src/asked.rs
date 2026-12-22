@@ -251,6 +251,21 @@ impl RunAnswer {
     }
 }
 
+impl Answer {
+    /// The ask it answers, which a wait reads again.
+    pub fn asked(&self) -> Asked {
+        let of = |c: &CheckAnswer| AskedFor {
+            check: c.check.clone(),
+            tasks: c.tasks.clone(),
+        };
+        Asked {
+            branch: self.branch.clone(),
+            revision: self.revision.clone(),
+            checks: self.checks.iter().map(of).collect(),
+        }
+    }
+}
+
 impl CheckAnswer {
     fn of(asked: &AskedFor, runs: Vec<RunAnswer>) -> CheckAnswer {
         // Failed where any run failed, else running, else waiting.
