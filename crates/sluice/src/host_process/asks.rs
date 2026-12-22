@@ -19,10 +19,11 @@
 //! commit, local or synced, and each minute
 //! (`residents-learn-of-change-from-events-and-poll-once-a-minute-as-a-backstop`,
 //! `a-wait-follows-one-things-rows-and-wakes-on-its-commits-and-each-minute`).
-//! At each wake it finds each ask's repository in the host's index by its
+//! At each wake it finds each ask's repository among those the host serves,
+//! its index's and those its drives register, read again then, by its
 //! name as sluice names it, without regard to ASCII case, the first in the
-//! index's order where two share it; declines at once an ask whose
-//! repository the index does not hold; keeps each repository's open asks;
+//! list's order where two share it; declines at once an ask whose
+//! repository the host does not serve; keeps each repository's open asks;
 //! marks each such repository's reading due; and sets a timer at the
 //! earliest lease's end of a started ask not yet ended. It acts on nothing
 //! else.
@@ -139,7 +140,8 @@ pub fn todo(open: &Open, record: Option<&PreviewPlace>, now: DateTime<Utc>, taki
 }
 
 /// How the host finds the repository an ask names: by its name as sluice
-/// names it, in the host's index. It runs on the pool for blocking work.
+/// names it, among those the host serves. It runs on the pool for blocking
+/// work.
 pub type Find = Arc<dyn Fn(&str) -> Option<PathBuf> + Send + Sync>;
 
 /// How the host marks a repository's reading due.
@@ -149,7 +151,7 @@ pub type Wake = Arc<dyn Fn(&Path) + Send + Sync>;
 /// passes, which answers it through [`Asks::answered`].
 pub type Taker = Arc<dyn Fn(PathBuf, Open) + Send + Sync>;
 
-/// The repository named `name` among `named`, the host's index in its
+/// The repository named `name` among `named`, those the host serves in its
 /// order with each repository's name: the first whose name is `name`
 /// without regard to ASCII case.
 pub fn found(named: &[(PathBuf, String)], name: &str) -> Option<PathBuf> {

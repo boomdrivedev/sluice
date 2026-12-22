@@ -1931,6 +1931,92 @@ fn a_daemon_keeps_running_and_lands_what_it_is_given() {
     });
 }
 
+/// A machine set aside for checks, where no command of sluice's runs
+/// (`one-sluice-serves-every-repository-on-a-host@c122dfd48228`): `sluice
+/// daemon`, started in no repository, with `[clones] root` and the refresh
+/// on, takes up a `host.toml` written while it runs that registers a
+/// repository cloned under the root, runs the checks of what another host
+/// submitted to it, and lands it. The other host passes only when asked and
+/// holds no key the policy trusts, so the checks and the landing are the
+/// daemon's. It is one process throughout, and its index lists no
+/// repository at the end.
+#[test]
+fn a_daemon_takes_the_checks_of_a_repository_its_drive_registers() {
+    support::in_kit(|kit| {
+        let (origin, d) = on_origin(&kit, "registered-elsewhere");
+        let gate = OnDisk::with_repo(
+            &kit,
+            "registered-box",
+            support::Repo::new(&kit, "registered-box"),
+        );
+        // The box's clone, made before the submission: its refresh brings
+        // what the other host submits.
+        let root = support::folder(&kit, "registered-box-clones");
+        support::Repo::bare_clone_of(&kit, &origin, &root.join("acme/atlas/atlas.git"));
+        // The key the policy trusts is the box's alone.
+        let theirs = d.config.join("sluice/config.toml");
+        let signing = std::fs::read_to_string(&theirs).unwrap();
+        std::fs::remove_file(&theirs).unwrap();
+        std::fs::create_dir_all(gate.config.join("sluice")).unwrap();
+        std::fs::write(
+            gate.config.join("sluice/config.toml"),
+            format!(
+                "{signing}\n[clones]\nroot = {:?}\nrefresh = true\nrefresh_interval = \"1m\"\n",
+                root.display().to_string()
+            ),
+        )
+        .unwrap();
+        queued(&d, "a");
+
+        let nowhere = support::folder(&kit, "registered-box-nowhere");
+        let paths = gate.client(&nowhere).paths().clone();
+        let main = origin.join("refs/heads/main");
+        let before = std::fs::read_to_string(&main).unwrap_or_default();
+        let watched = support::Watched::new(&kit);
+        let daemon = Resident::start(&gate, &nowhere, "daemon");
+        watched.until_holds(&paths.log(), " started, pid ");
+        assert_eq!(answering(&gate), Some(daemon.pid()), "{}", daemon.said());
+        assert_eq!(
+            std::fs::read_to_string(&main).unwrap_or_default(),
+            before,
+            "landed before a drive registered it"
+        );
+
+        // Written whole beside its place, then moved there.
+        let written = support::folder(&kit, "registered-box-written").join("host.toml");
+        weir_attach::write_attachment(
+            &written,
+            &weir_attach::Attachment {
+                host_id: "hst-21fe31dfa154a261626bf854046fd227".into(),
+                account_id: "acct-1".into(),
+                cloud_origin: weir_attach::Origin::of_address("http://127.0.0.1:9").unwrap(),
+                drives: vec![weir_attach::Drive {
+                    id: "d1".into(),
+                    name: None,
+                }],
+                tools: Default::default(),
+            },
+        )
+        .unwrap();
+        let mut text = std::fs::read_to_string(&written).unwrap();
+        text.push_str("\n[registered_repositories]\nd1 = [\"acme/atlas\"]\n");
+        std::fs::write(&written, text).unwrap();
+        let file = gate.config.join("flume/accounts/acct-1/host.toml");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::rename(&written, &file).unwrap();
+
+        watched.until_other(&main, &before);
+        d.repo.git(&["fetch", "-q", "origin"]);
+        let landed = d.repo.git(&["ls-tree", "--name-only", "origin/main"]);
+        assert!(landed.lines().any(|f| f == "a.txt"), "{landed}");
+        assert!(alive(daemon.pid()), "{}", daemon.said());
+        assert_eq!(answering(&gate), Some(daemon.pid()));
+        let log = std::fs::read_to_string(paths.log()).unwrap();
+        assert_eq!(log.matches(" started, pid ").count(), 1, "{log}");
+        assert_eq!(paths.index().list().unwrap(), Vec::<PathBuf>::new());
+    });
+}
+
 /// What a round of a combination's runs git for: its checkout, its
 /// landing's commit and the branch's move.
 fn a_rounds(args: &str) -> bool {

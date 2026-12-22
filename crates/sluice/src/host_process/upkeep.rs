@@ -1,11 +1,12 @@
-//! The host process's upkeep of what it watches: its index's repositories,
-//! each one's refs and records, the folders of the runs, and its own
+//! The host process's upkeep of what it watches: the repositories it
+//! serves, its index's and those its drives register
+//! ([`super::registered`]), each one's refs and records, the folders of the runs, and its own
 //! folders, kept by a task of the edge of its own
 //! (`a-residents-core-stays-synchronous-behind-a-tokio-edge@914dd32ed8dd`).
 //!
 //! Each step of the upkeep reads files or changes the paths of the watch,
-//! and waits for the system: the index's read, a lock the index is written
-//! under, and, on macOS, each start afresh of an FSEvents stream, which
+//! and waits for the system: the index's read, the read of what the drives
+//! register, a lock the index is written under, and, on macOS, each start afresh of an FSEvents stream, which
 //! under load takes seconds. Each step runs as a core call on the blocking
 //! pool. The host process's loop, which accepts each connection and
 //! answers its hello, asks a step and goes on: it never waits on one, so a
@@ -43,9 +44,9 @@ enum Step {
     Settings(PathBuf),
     /// flume's accounts folder.
     Accounts(PathBuf),
-    /// The index: each repository whose directory is gone out of it, each
-    /// it lists and each something follows watched, and each it lists
-    /// looked at.
+    /// What the host serves: each repository whose directory is gone out of
+    /// the index, what the drives register read again, each it serves and
+    /// each something follows watched, and each it serves looked at.
     Scan,
     /// The registry of running checks, and the folder of each run it
     /// counts now.
@@ -138,8 +139,9 @@ impl Upkeep {
     }
 
     /// Each repository in the index whose directory is gone leaves it, and
-    /// is watched no longer; each other is watched, and looked at, so work
-    /// another host wrote to its records is found.
+    /// is watched no longer, as is one its drive registers no more; each
+    /// other the host serves is watched, and looked at, so work another host
+    /// wrote to its records is found.
     pub(crate) fn scan(&self) {
         self.ask(Step::Scan);
     }
@@ -248,8 +250,8 @@ impl Keeper {
     }
 
     /// Take `steps`, a stalled stream started again first where `revive`
-    /// asks, as one core call; then look at each repository the index
-    /// lists, and tell the loop what the watch may have missed.
+    /// asks, as one core call; then look at each repository the host
+    /// serves, and tell the loop what the watch may have missed.
     async fn take(&self, steps: Vec<Step>, revive: bool) {
         let index = self.hosting.index();
         let followed = self.hosting.tasks.followed();
@@ -306,7 +308,7 @@ impl Keeper {
 struct Taken {
     /// Each repository that left the index, its directory gone.
     gone: Vec<PathBuf>,
-    /// Each repository the index lists, to be looked at.
+    /// Each repository the host serves, to be looked at.
     listed: Vec<PathBuf>,
     /// What the watch may have missed, and each repository it took in
     /// afresh.
@@ -335,9 +337,12 @@ impl Taken {
                     }
                     Err(e) => log(&format!("sluice host: reading the index: {e:#}")),
                 }
+                // One its drive registers no more is listed no longer: it is
+                // not gone, so its followers are told nothing.
+                index.renew();
                 let listed = index.list().unwrap_or_default();
                 // The files of each repository something follows stay
-                // watched beside the index's.
+                // watched beside those it serves.
                 if let Some(w) = watch {
                     let mut watched = listed.clone();
                     for f in followed {
@@ -399,6 +404,7 @@ fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::registered::tests as registered;
     use super::*;
 
     /// The steps asked while one runs are taken each once, in the order of
@@ -420,5 +426,34 @@ mod tests {
             vec![Step::Scan, r("/b.git"), r("/a.git"), Step::Runs]
         );
         assert_eq!(once(Vec::new()), Vec::new());
+    }
+
+    /// A scan lists what the drives register now: a repository that
+    /// `host.toml` came to register after the scan before it is listed, and
+    /// once it is taken off its drive the next lists it no more, and does
+    /// not call it gone.
+    #[test]
+    fn a_scan_lists_what_the_drives_register_now() {
+        crate::in_kit(|kit, _| {
+            let host = registered::Host::new(&kit, "scanned");
+            let atlas = host.clone_of("acme", "atlas", registered::POLICY);
+            let dir = host.state.join("host");
+            std::fs::create_dir_all(&dir).unwrap();
+            let folder = super::super::folder::Folder::open(&dir).unwrap();
+            let index = Index::held(Arc::new(folder), host.registered.clone());
+            let registry = HostCount::new(host.state.join("runs"));
+            let scan = || {
+                let mut taken = Taken::default();
+                taken.take(Step::Scan, None, &index, &[], &registry);
+                assert!(taken.gone.is_empty(), "{:?}", taken.gone);
+                taken.listed
+            };
+            host.registers("acct-1", "[]");
+            assert!(scan().is_empty());
+            host.registers("acct-1", "[\"acme/atlas\"]");
+            assert_eq!(scan(), [atlas]);
+            host.registers("acct-1", "[]");
+            assert!(scan().is_empty());
+        })
     }
 }

@@ -6,9 +6,10 @@
 //! one only reads, so neither starts the queue of a repository. A
 //! repository has a queue on this host once a command that changes it
 //! has noted it in the host's index
-//! (`the-host-process-keeps-nothing-the-records-do-not-hold`). Where the
-//! repository a listing or a wait names is in no index of this host's,
-//! `sluice host` says that it has no queue here, and changes nothing: it
+//! (`the-host-process-keeps-nothing-the-records-do-not-hold`), or while a
+//! drive of the host registers it and the host's clone of it has sluice
+//! ([`super::registered`]). Where the host serves the repository that a
+//! listing or a wait names by neither, `sluice host` says that it has no queue here, and changes nothing: it
 //! notes no repository, puts back no hook, binds no repository, makes no
 //! record and takes no pass.
 
@@ -53,9 +54,9 @@ fn folder_of(request: &Request) -> Option<&Path> {
     }
 }
 
-/// What `request` is answered where the host's index lists `listed`, or
-/// could not be read for the words given: `None` where `repository` is
-/// listed, so it has a queue, and the request is answered as before.
+/// What `request` is answered where the host serves `listed`, its index's
+/// repositories and its drives', or its index could not be read for the
+/// words given: `None` where `repository` is among them, so it has a queue, and the request is answered as before.
 fn unqueued(
     request: &Request,
     repository: &Path,
@@ -136,6 +137,8 @@ fn nothing_to_wait_for(wait: &WaitAsk) -> Output {
 
 #[cfg(test)]
 mod tests {
+    use super::super::index::Index;
+    use super::super::registered::tests as registered;
     use super::*;
 
     fn previews(json: bool) -> Request {
@@ -170,7 +173,8 @@ mod tests {
     /// nothing and exits 0, its reader of JSON getting the empty list; the
     /// wait ends as not found, exit 1, naming the submit that starts one
     /// where it names a branch. A repository the index lists is answered
-    /// as before, and so is any other request.
+    /// as before, and so are one the host serves for a drive that registers
+    /// it, though the index does not list it, and any other request.
     #[test]
     fn a_listing_or_a_wait_of_a_repository_with_no_queue_says_so() {
         let repo = Path::new("/r/.git");
@@ -213,6 +217,26 @@ mod tests {
         let queued = [repo.to_path_buf()];
         assert!(unqueued(&previews(true), repo, Ok(&queued)).is_none());
         assert!(unqueued(&wait("main", true), repo, Ok(&queued)).is_none());
+
+        // One held by its registration alone, and one no drive registers.
+        let (atlas, other, listed) = crate::in_kit(|kit, _| {
+            let host = registered::Host::new(&kit, "no-queue");
+            let atlas = host.clone_of("acme", "atlas", registered::POLICY);
+            let other = host.clone_of("acme", "other", registered::POLICY);
+            host.registers("acct-1", "[\"acme/atlas\"]");
+            let dir = host.state.join("host");
+            std::fs::create_dir_all(&dir).unwrap();
+            let folder = super::super::folder::Folder::open(&dir).unwrap();
+            let index = Index::held(Arc::new(folder), host.registered.clone());
+            index.renew();
+            assert!(Index::at(&dir).list().unwrap().is_empty());
+            (atlas, other, index.list().unwrap())
+        });
+        for request in [previews(true), wait("main", true)] {
+            assert!(unqueued(&request, &atlas, Ok(&listed)).is_none());
+            let said = output(unqueued(&request, &other, Ok(&listed)));
+            assert!(!said.stdout.is_empty(), "{said:?}");
+        }
         let protect = Request::Protect {
             folder: "/w/feat".into(),
             caller: Default::default(),

@@ -8,6 +8,12 @@
 //! sluice, read as an idle tick reads it. The host process's index is of
 //! the folder it holds ([`super::folder`]), a command's of the folder its
 //! path names when it asks.
+//!
+//! The host process serves more than the file lists: its [`Index::list`]
+//! gives the file's repositories, then each that the host's drives register
+//! ([`super::registered`]) and the file does not list. Those are never
+//! written to the file, so one that its drive registers no more is served
+//! only where a command noted it.
 
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -16,18 +22,22 @@ use std::sync::Arc;
 use anyhow::{Context, Result};
 
 use super::folder::Folder;
+use super::registered::Registered;
 use crate::exec::Host;
 use crate::profiles::Bound;
 
 const NAME: &str = "repositories";
 
 /// The index under the host process's folder `dir`.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Index {
     dir: PathBuf,
     /// The host process's own folder, wherever it is now; a command's
     /// index has none and opens the folder at `dir` for each call.
     held: Option<Arc<Folder>>,
+    /// What the host's drives register, which the host process serves
+    /// beside the file's; a command's index has none.
+    registered: Option<Arc<Registered>>,
 }
 
 impl Index {
@@ -36,14 +46,25 @@ impl Index {
         Index {
             dir: dir.to_path_buf(),
             held: None,
+            registered: None,
         }
     }
 
-    /// The host process's: the folder it holds, written there alone.
-    pub fn held(folder: Arc<Folder>) -> Index {
+    /// The host process's: the folder it holds, written there alone, and
+    /// what its drives register, `registered`.
+    pub(crate) fn held(folder: Arc<Folder>, registered: Arc<Registered>) -> Index {
         Index {
             dir: folder.path().to_path_buf(),
             held: Some(folder),
+            registered: Some(registered),
+        }
+    }
+
+    /// Read again what the host's drives register, which the next
+    /// [`Index::list`] gives. It blocks the calling thread.
+    pub(crate) fn renew(&self) {
+        if let Some(registered) = &self.registered {
+            registered.read();
         }
     }
 
@@ -61,14 +82,25 @@ impl Index {
         }
     }
 
-    /// Every repository listed, in order; none where nothing was noted.
+    /// Every repository the file lists, in order, then, in the host
+    /// process's index, each registered one as last read that the file does
+    /// not list: what the host serves. None where nothing was noted and
+    /// nothing is registered.
     pub fn list(&self) -> Result<Vec<PathBuf>> {
-        match self.folder() {
-            Ok(folder) => self.list_in(&folder),
-            Err(e) if e.kind() == ErrorKind::NotFound => Ok(Vec::new()),
-            Err(e) => Err(e).with_context(|| format!("reading {}", self.dir.display())),
+        let mut listed = match self.folder() {
+            Ok(folder) => self.list_in(&folder)?,
+            Err(e) if e.kind() == ErrorKind::NotFound => Vec::new(),
+            Err(e) => return Err(e).with_context(|| format!("reading {}", self.dir.display())),
+        };
+        for repository in self.registered.iter().flat_map(|r| r.served()) {
+            if !listed.contains(&repository) {
+                listed.push(repository);
+            }
         }
+        Ok(listed)
     }
+
+    /// Every repository the file lists, read in `folder`.
 
     fn list_in(&self, folder: &Folder) -> Result<Vec<PathBuf>> {
         match folder.read(NAME) {
@@ -79,8 +111,8 @@ impl Index {
         }
     }
 
-    /// List `repository`, a common git directory, where it is not listed:
-    /// whether it was written.
+    /// List `repository`, a common git directory, in the file where it is
+    /// not listed there: whether it was written.
     pub fn note(&self, repository: &Path) -> Result<bool> {
         let folder = self
             .folder()
@@ -98,7 +130,7 @@ impl Index {
         Ok(true)
     }
 
-    /// Take each repository `drops` says goes out of the index: those it
+    /// Take each repository `drops` says goes out of the file: those it
     /// took out.
     pub fn prune(&self, drops: impl Fn(&Path) -> bool) -> Result<Vec<PathBuf>> {
         let folder = match self.folder() {
@@ -201,6 +233,7 @@ pub fn in_play(
 
 #[cfg(test)]
 mod tests {
+    use super::super::registered::tests as registered;
     use super::*;
 
     /// A scratch folder under the kit's state folder.
@@ -325,10 +358,11 @@ mod tests {
     #[test]
     fn a_held_index_writes_nothing_into_a_folder_made_again() {
         crate::in_kit(|kit, _| {
+            let host = registered::Host::new(&kit, "held-host");
             let s = Scratch::new(kit.state(), "held");
             s.host();
             let (dir, aside) = (s.0.join("host"), s.0.join("aside"));
-            let index = Index::held(Arc::new(Folder::open(&dir).unwrap()));
+            let index = Index::held(Arc::new(Folder::open(&dir).unwrap()), host.registered);
             index.note(Path::new("/x/a.git")).unwrap();
             std::fs::rename(&dir, &aside).unwrap();
             std::fs::create_dir(&dir).unwrap();
@@ -336,6 +370,52 @@ mod tests {
             assert_eq!(index.prune(|r| r.ends_with("a.git")).unwrap().len(), 1);
             assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
             assert_eq!(Index::at(&aside).list().unwrap(), [Path::new("/x/b.git")]);
+        })
+    }
+
+    /// The host process lists its index, then each repository its drives
+    /// register that the index does not list, one in both once, and writes
+    /// nothing: a command's index of the same file lists the file alone. One
+    /// its drive registers no more stays where a command noted it; and what
+    /// is noted and pruned is the file's alone.
+    #[test]
+    fn the_host_lists_its_index_and_what_its_drives_register() {
+        crate::in_kit(|kit, _| {
+            let host = registered::Host::new(&kit, "listed");
+            let atlas = host.clone_of("acme", "atlas", registered::POLICY);
+            let charts = host.clone_of("acme", "charts", registered::POLICY);
+            host.registers("acct-1", "[\"acme/charts\", \"acme/atlas\"]");
+            let dir = host.state.join("host");
+            std::fs::create_dir_all(&dir).unwrap();
+            let index = Index::held(
+                Arc::new(Folder::open(&dir).unwrap()),
+                host.registered.clone(),
+            );
+            let command = Index::at(&dir);
+            index.renew();
+            assert_eq!(index.list().unwrap(), [charts.clone(), atlas.clone()]);
+            assert!(!index.path().exists(), "a list wrote the file");
+
+            // A command ran in one of them, and in one no drive registers.
+            let noted = PathBuf::from("/x/a.git");
+            assert!(command.note(&noted).unwrap());
+            assert!(index.note(&atlas).unwrap(), "registered, not noted");
+            let bytes = std::fs::read(index.path()).unwrap();
+            let served = [noted.clone(), atlas.clone(), charts.clone()];
+            assert_eq!(index.list().unwrap(), served);
+            assert_eq!(command.list().unwrap(), [noted.clone(), atlas.clone()]);
+
+            host.registers("acct-1", "[]");
+            index.renew();
+            assert_eq!(index.list().unwrap(), [noted.clone(), atlas.clone()]);
+            assert_eq!(std::fs::read(index.path()).unwrap(), bytes);
+
+            host.registers("acct-1", "[\"acme/charts\"]");
+            index.renew();
+            assert_eq!(index.list().unwrap(), served);
+            assert_eq!(index.prune(|r| r != atlas).unwrap(), [noted]);
+            assert_eq!(index.list().unwrap(), [atlas.clone(), charts]);
+            assert_eq!(command.list().unwrap(), [atlas]);
         })
     }
 
