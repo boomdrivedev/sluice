@@ -54,6 +54,24 @@ wait, and no check of sluice's SHALL run for it (136, 137).
 - **WHEN** a pull request's only approving review was given on a commit before its current head
 - **THEN** it does not meet `reviews = 1`
 
+### Requirement: A pull request is queued at the priority its submit named
+Intake SHALL submit a pull request at the priority its description
+names, whichever host the submit ran on, and at 0 where it names none.
+A group's pull requests SHALL be submitted at the one priority their
+submit named; where a person's edit makes them differ, at the highest.
+
+#### Scenario: An urgent fix after a bolt
+- **WHEN** a bolt is submitted to `main` by a pull request with no priority, then a fix by another with `--priority 5`, before either is under test
+- **THEN** the fix is tested first
+
+#### Scenario: Opened by hand
+- **WHEN** a person opens a pull request whose description names no priority
+- **THEN** its submission has priority 0
+
+#### Scenario: A group taken in later
+- **WHEN** a group submit with `--priority 5` was refused for want of reviews, and its pull requests are then approved and marked ready for review
+- **THEN** the next round submits them all at priority 5
+
 ### Requirement: Pull requests from forks are never submitted
 A pull request whose head is in another repository SHALL never be
 submitted, whatever its conditions.

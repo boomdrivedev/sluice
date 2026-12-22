@@ -177,7 +177,12 @@ fn s17_a_landing_left_by_a_quiet_lead_lands_once_by_the_next() {
 /// Instance `name`, signing as `signer` or as no one.
 fn as_signer<'a>(h: &'a Harness, name: &str, signer: Option<&str>) -> Sluice<'a> {
     h.w().be_host(name);
-    h.sluice().as_peer(Peer {
+    h.sluice().as_peer(signing(name, signer))
+}
+
+/// The peer `name`, signing as `signer` or as no one.
+fn signing(name: &str, signer: Option<&str>) -> Peer {
+    Peer {
         name: name.into(),
         repository: "this-repository".into(),
         lease: Duration::from_secs(300),
@@ -185,7 +190,17 @@ fn as_signer<'a>(h: &'a Harness, name: &str, signer: Option<&str>) -> Sluice<'a>
         signer: signer.map(str::to_string),
         systems: None,
         expire_after: sluice_core::EXPIRE_AFTER,
-    })
+    }
+}
+
+/// The world's clock, which moves only as the world moves it: a release
+/// takes the time the world gives it and no more.
+struct WorldClock(sluice_fakes::World);
+
+impl sluice_core::Clock for WorldClock {
+    fn now(&self) -> chrono::DateTime<chrono::Utc> {
+        self.0.now()
+    }
 }
 
 /// The runs of the branch's first candidate: `(host, state)`.
@@ -428,6 +443,67 @@ fn a_place_left_by_a_lapsed_claim_is_released_by_its_host_as_the_lead() {
             (Some("b".into()), RunState::Running)
         ]
     );
+}
+
+/// satisfies: `a-long-release-keeps-no-ask-waiting-past-one-round`,
+/// `a-host-claims-no-run-while-a-place-it-left-stands`: an instance that
+/// does not lead the branch has one time for its ended runs' checkouts and
+/// those it left. With six of them and each release taking four seconds,
+/// one round tries three, writes once for them and claims no run; the next
+/// tries the rest, and the instance then claims.
+#[test]
+fn an_instance_that_does_not_lead_has_one_time_for_every_release() {
+    let h = Harness::new(
+        &(policy(false, "fail", 6).replace(
+            "trust = [\"open\", \"sandbox\", \"container\"]\n",
+            "trust = [\"box\"]\nremote = \"origin\"\n",
+        ) + "\n[signers.box]\nssh = \"box ssh-ed25519 AAAA\"\n"),
+    );
+    h.w().signs_as("box");
+    h.w().hold_runs(true);
+    let ids: Vec<u64> = (0..6)
+        .map(|n| {
+            let unit = format!("unit/{n}");
+            h.work(&unit, "agent", &[(&format!("a/{n}"), Some("1"))]);
+            h.submit(&unit)
+        })
+        .collect();
+    keeper(&h).step(BRANCH).unwrap();
+    let clock = WorldClock(h.w().clone());
+    let b = || {
+        h.w().be_host("b");
+        Sluice::new(h.sluice().seams(), &clock).as_peer(signing("b", Some("box")))
+    };
+    b().step(BRANCH).unwrap();
+    let made = h.w().live_places();
+    assert_eq!(made.len(), 6, "{made:?}");
+    // The lead drops the last three combinations, whose checkouts b left,
+    // and opens the two formed again; the runs of the first three end.
+    keeper(&h)
+        .withdraw(ids[3], &sluice_core::Requester::Operator)
+        .unwrap()
+        .unwrap();
+    keeper(&h).step(BRANCH).unwrap();
+    for r in &h.w().requests()[..3] {
+        h.w().complete(&r.revision);
+    }
+    h.w().release_takes(chrono::Duration::seconds(4));
+
+    let (before, claimed) = (h.version(), claims(&h).len());
+    b().step(BRANCH).unwrap();
+    assert_eq!(h.w().released_places().len(), 3);
+    assert_eq!(
+        h.version() - before,
+        3 + 1,
+        "each run's end, then one write of the releases"
+    );
+    assert_eq!(claims(&h).len(), claimed, "b claimed a run");
+
+    b().step(BRANCH).unwrap();
+    let released: std::collections::BTreeSet<_> = h.w().released_places().into_iter().collect();
+    assert_eq!(released, made.into_iter().collect());
+    assert_eq!(h.w().released_places().len(), 6, "each once");
+    assert_eq!(claims(&h).len(), claimed + 2, "b claims once each is tried");
 }
 
 /// satisfies: `a-claim-lapses-only-when-its-holder-shows-no-sign-of-life`: a

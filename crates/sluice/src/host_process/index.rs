@@ -199,6 +199,44 @@ pub fn in_play(
     })
 }
 
+/// The state read of a change to the repository at the common git directory
+/// `repository`: each branch's records, what is in play and what is held,
+/// read as the host holds them, beside whatever pass is in flight. It asks
+/// no remote and no forge: its binding is the look's, which reads each
+/// remote's records as the last ask of it fetched them, and it is given no
+/// way to the forge's pull requests. It takes no branch's lock and writes
+/// nothing. A repository it cannot open, or whose branches it cannot list,
+/// fails it with the words; a branch whose records cannot be read is that
+/// branch's alone, as a read of it says
+/// (`a-read-holds-each-change-before-its-ask-and-waits-for-no-pass@02f08bc0be1a`,
+/// `a-branch-that-cannot-be-read-is-refused-alone@c8d236d40181`).
+pub fn state(
+    repository: &Path,
+    instance: crate::instance::Instance,
+    tokens: &crate::profiles::Tokens,
+    stores: &std::sync::Arc<crate::profiles::Stores>,
+    programs: &crate::programs::Programs,
+) -> Result<()> {
+    let bound = Bound::open_holding(
+        repository,
+        std::env::current_exe()?,
+        instance,
+        Arc::new(crate::retry::Policy::round().recording_where_set()),
+        tokens,
+        Some(stores),
+        programs,
+    )?;
+    let s = sluice_core::Sluice::new(bound.seams(), &sluice_core::SystemClock)
+        .as_peer(crate::exec::Host::peer(&bound));
+    s.seams()
+        .state
+        .branches()
+        .context("listing the branches with records")?;
+    super::pass::in_play(&s, None);
+    super::pass::held(&s);
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -337,6 +375,117 @@ mod tests {
             assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
             assert_eq!(Index::at(&aside).list().unwrap(), [Path::new("/x/b.git")]);
         })
+    }
+
+    /// `a-read-holds-each-change-before-its-ask-and-waits-for-no-pass@02f08bc0be1a`:
+    /// a change's state read of a repository whose `main` takes pull
+    /// requests and is on a remote whose folder does not exist, with a
+    /// submission in its records as last fetched, reads it on the host
+    /// alone: no git process names the remote, and nothing asks for the
+    /// token that each call to GitHub needs first.
+    #[test]
+    fn a_changes_state_read_asks_no_remote_and_no_forge() {
+        use crate::instance::{Command, Forge, Instance, Source, DISCOVERY};
+        use sluice_core::ops::{SubmitHead, SubmitRequest};
+        crate::in_kit(|kit, programs| {
+            let s = Scratch::new(kit.state(), "state-read");
+            let policy = "[signers.a]\nssh = \"a ssh-ed25519 AAAA\"\n\n\
+                          [branches.main]\nrequired = [\"#gate\"]\ntrust = [\"a\"]\n\
+                          remote = \"origin\"\n\n\
+                          [branches.main.pull_requests]\nreviews = 0\n";
+            // `main`'s records with a submission in them, as another host
+            // wrote them to the remote.
+            let f = sluice_fakes::Fakes::new();
+            let tip = f
+                .world
+                .init("main", &[(sluice_core::policy::POLICY_PATH, policy)]);
+            f.world.on_remote("main");
+            let head = f.world.work(&tip, &[("a", Some("1"))]);
+            f.world.session("unit/a", "agent", &head);
+            sluice_core::Sluice::new(f.seams(), &f.clock)
+                .submit(&SubmitRequest {
+                    head: SubmitHead::Worktree("unit/a".into()),
+                    branch: "main".into(),
+                    after: Vec::new(),
+                    priority: 0,
+                    subject: None,
+                    trace: None,
+                    drive: None,
+                })
+                .unwrap()
+                .unwrap();
+            let files: Vec<(String, String)> = f
+                .world
+                .files("main")
+                .into_iter()
+                .map(|(path, bytes)| (path, String::from_utf8(bytes).unwrap()))
+                .collect();
+            let files: Vec<(&str, &str)> = files
+                .iter()
+                .map(|(p, c)| (p.as_str(), c.as_str()))
+                .collect();
+
+            // This host's clone, both as last fetched, its remote a GitHub
+            // repository git reaches at a folder that is not there.
+            let repo = crate::scratch_repo::ScratchRepo::at(&s.0.join("repo"));
+            repo.config(&format!(
+                "[remote \"origin\"]\n\turl = https://github.com/o/r.git\n\
+                 \tfetch = +refs/heads/*:refs/remotes/origin/*\n\
+                 [url \"{}/\"]\n\tinsteadOf = https://github.com/o/\n",
+                s.0.join("not-there").display()
+            ));
+            let main = repo.commit(&[], &[(sluice_core::policy::POLICY_PATH, policy)]);
+            repo.set_ref("refs/heads/main", &main);
+            repo.set_ref("refs/remotes/origin/main", &main);
+            repo.set_ref(
+                "refs/sluice-fetched/origin/state/main",
+                &repo.commit(&[], &files),
+            );
+            let common = std::fs::canonicalize(repo.git_dir()).unwrap();
+
+            let instance = || Instance {
+                forge: Some(Forge {
+                    app_id: 4242,
+                    source: Source::Credential(Command {
+                        program: "github-token".into(),
+                        args: Vec::new(),
+                    }),
+                    discovery: DISCOVERY,
+                }),
+                ..Instance::from_file(None, 1).unwrap()
+            };
+            let host = kit.state().join("host");
+            std::fs::create_dir_all(&host).unwrap();
+            let stores = Arc::new(crate::profiles::Stores::new(
+                &host,
+                kit.tasks(),
+                sluice_store::drive::SPOKEN,
+                crate::store_build(),
+            ));
+            let tokens = crate::profiles::Tokens::default();
+            let before = programs_called(&kit);
+            state(&common, instance(), &tokens, &stores, &programs).unwrap();
+            let called = programs_called(&kit)[before.len()..].to_vec();
+            assert!(
+                !called.iter().any(|c| c.contains("origin")
+                    || c.contains("github")
+                    || c.contains("not-there")),
+                "{called:?}"
+            );
+            // The submission is in the records that it read.
+            let looked = in_play(&common, instance(), &tokens, &stores, &programs, None).unwrap();
+            assert!(looked.in_play, "{looked:?}");
+        })
+    }
+
+    /// Each program the kit's scripted child call was asked for so far,
+    /// with its arguments.
+    fn programs_called(kit: &weir_resident::kit::Kit) -> Vec<String> {
+        kit.scripted()
+            .calls()
+            .into_iter()
+            .map(|c| format!("{} {}", c.program, c.arguments.join(" ")))
+            .collect()
     }
 
     /// `a-read-of-sluice-changes-nothing@0da3064ddbf7`: a look at a

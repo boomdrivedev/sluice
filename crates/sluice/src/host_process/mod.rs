@@ -154,8 +154,9 @@ pub const IDLE_READ: Duration = weir_resident::wait::BACKSTOP;
 /// The tick a reading is current within for a one-shot read.
 pub const READ_TICK: Duration = Duration::from_secs(3);
 
-/// How long a one-shot read waits for a current reading: the round's retry
-/// bound and a tick.
+/// How long a one-shot read waits for the state read of a change before
+/// its ask, at most: the round's retry bound and a tick, a backstop for a
+/// host whose own files are not read in time.
 pub fn read_for() -> Duration {
     crate::retry::COMMAND_FOR + READ_TICK
 }
@@ -1417,6 +1418,10 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
         let looked_storing = stores.clone();
         let looked_running = programs.clone();
         let looked_asking = asks.clone();
+        let stated_with = settings.clone();
+        let stated_holding = tokens.clone();
+        let stated_storing = stores.clone();
+        let stated_running = programs.clone();
         // Each worktree's claim by its submitter, in sluice's store of the
         // host, which belongs to no drive, and which every binding's release
         // drops once its worktree is gone
@@ -1448,6 +1453,16 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
                     refused: None,
                     ..Default::default()
                 })
+            }),
+            Arc::new(move |r: &Path| {
+                index::state(
+                    r,
+                    stated_with.instance(),
+                    &stated_holding,
+                    &stated_storing,
+                    &stated_running,
+                )
+                .map_err(|e| format!("{e:#}"))
             }),
             &resident,
         );
@@ -2829,7 +2844,7 @@ async fn answer(hosting: &Arc<Hosting>, stream: UnixStream, asking: Asking) -> R
         }
         Request::Serve { repository } => {
             note(hosting, &repository);
-            // No reading begun before the change is current.
+            // The change's own state read begins at once.
             hosting.tasks.told(&repository);
             // Where passes are taken only when asked, the repository is
             // held for the next ask; otherwise it is passed at once.

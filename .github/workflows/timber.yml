@@ -6,6 +6,8 @@
 # each credential from the secret TIMBER_CREDENTIALS that GitHub gives
 # the dispatch's installation, as `timber init actions` names them, and
 # `timber init actions --force` writes this file again.
+# Each credential of a GitHub release is the job's own token, which
+# contents: write lets make the release in this repository.
 name: timber
 on:
   push:
@@ -51,4 +53,6 @@ jobs:
           # registry from the cloud at sign-in yet. It goes when that lands.
           registry: ${{ vars.TIMBER_REGISTRY }}
           drive: ${{ vars.TIMBER_DRIVE }}
-          credentials: ${{ secrets.TIMBER_CREDENTIALS }}
+          credentials: |
+            ${{ secrets.TIMBER_CREDENTIALS }}
+            sluice-releases=${{ github.token }}

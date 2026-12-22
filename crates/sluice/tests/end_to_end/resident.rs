@@ -1855,6 +1855,191 @@ fn a_submit_slower_than_its_clients_wait_for_a_line_is_answered() {
     });
 }
 
+/// A pass held by the release of one checkout: a submission under test in
+/// a repository whose `[tests] release` runs a script that waits 25 seconds
+/// while a file of the test's stands, and notes its start and its end;
+/// withdrawn, so the pass after it releases its checkout.
+struct HeldPass {
+    d: OnDisk,
+    check: Held,
+    /// The withdrawn submission, and the worktree it was submitted from.
+    id: u64,
+    from: PathBuf,
+    /// Stands while a release waits.
+    holds: PathBuf,
+    /// `started` and `ended`, a line each, as each release runs.
+    releases: PathBuf,
+}
+
+impl HeldPass {
+    /// The pass under way, its release's script started.
+    fn begin(kit: &Kit, name: &str) -> HeldPass {
+        let marks = support::folder(kit, &format!("{name}-release"));
+        let (holds, releases) = (marks.join("holds"), marks.join("releases"));
+        let script = marks.join("release.sh");
+        std::fs::write(
+            &script,
+            format!(
+                "echo started >> '{releases}'\nn=0\n\
+                 while [ -e '{holds}' ] && [ $n -lt 25 ]; do sleep 1; n=$((n + 1)); done\n\
+                 echo ended >> '{releases}'\n",
+                releases = releases.display(),
+                holds = holds.display(),
+            ),
+        )
+        .unwrap();
+        let check = Held::new(kit, &format!("{name}-check"));
+        let d = OnDisk::new(
+            kit,
+            name,
+            &check.policy().replace(
+                "[tests]\n",
+                &format!("[tests]\nrelease = [\"sh\", \"{}\"]\n", script.display()),
+            ),
+        );
+        let from = d.session("held");
+        let id = queued_live(&d, &from);
+        check.began();
+        std::fs::write(&holds, "").unwrap();
+        let watched = support::Watched::new(kit);
+        let out = sluice_in(&d, &from, &["withdraw", &id.to_string()]);
+        assert!(out.status.success(), "{}", text(&out));
+        watched.until_holds(&releases, "started");
+        HeldPass {
+            d,
+            check,
+            id,
+            from,
+            holds,
+            releases,
+        }
+    }
+
+    /// Whether the release that holds the pass has ended.
+    fn ended(&self) -> bool {
+        std::fs::read_to_string(&self.releases)
+            .unwrap()
+            .contains("ended")
+    }
+
+    /// Let the release end now.
+    fn let_go(&self) {
+        std::fs::remove_file(&self.holds).unwrap();
+    }
+
+    /// The read `args` in `dir`, answered while the pass is held, with no
+    /// word of when the repository was last read.
+    fn read(&self, dir: &Path, args: &[&str]) -> std::process::Output {
+        let out = sluice_in(&self.d, dir, args);
+        assert!(!self.ended(), "{args:?} waited for the pass");
+        assert!(out.status.success(), "{args:?}: {}", text(&out));
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(!said.contains("last read it at"), "{args:?}: {said}");
+        out
+    }
+}
+
+/// `a-read-holds-each-change-before-its-ask-and-waits-for-no-pass@02f08bc0be1a`:
+/// a submission under test is withdrawn, and the pass after it is held by
+/// its checkout's release. A status, an overview, a forecast and an inbox
+/// asked then are each answered before the release ends, as current, and
+/// the status and the overview show the submission withdrawn.
+#[test]
+fn reads_during_a_held_pass_hold_the_change_before_them() {
+    support::in_kit(|kit| {
+        let held = HeldPass::begin(&kit, "reads-in-a-held-pass");
+        let main = held.d.repo.dir();
+        let json = |out: std::process::Output| -> serde_json::Value {
+            serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{}", text(&out)))
+        };
+        let status = json(held.read(main, &["status", "main", "--json"]));
+        let one = json(held.read(main, &["status", &held.id.to_string(), "--json"]));
+        let overview = json(held.read(main, &["overview", "--json"]));
+        held.read(&held.from, &["submit", "main", "--check"]);
+        held.read(&held.from, &["inbox"]);
+        held.let_go();
+
+        // Withdrawn, it is out of the branch's queue and says so by its
+        // number.
+        assert_eq!(status["depth"], 0, "{status}");
+        assert_eq!(status["testing"], 0, "{status}");
+        assert_eq!(status["submissions"], serde_json::json!([]), "{status}");
+        assert_eq!(one["state"], "withdrawn", "{one}");
+        let branch = overview["branches"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{overview}"))
+            .iter()
+            .find(|b| b["branch"] == "main")
+            .unwrap_or_else(|| panic!("{overview}"));
+        assert_eq!(branch["depth"], 0, "{branch}");
+        assert_eq!(branch["submissions"], serde_json::json!([]), "{branch}");
+    });
+}
+
+/// `sluice-host-sends-a-line-every-ten-seconds-while-it-makes-a-change@82eea48f0777`:
+/// on the same held pass, a submit asked on the socket gets a line within
+/// 15 seconds that says it waits for the pass in flight, a status asked
+/// after it is answered before it is, and the submit is answered with its
+/// number once the release ends.
+#[test]
+fn a_change_waits_with_lines_while_a_read_beside_it_is_answered() {
+    support::in_kit(|kit| {
+        let held = HeldPass::begin(&kit, "a-change-in-a-held-pass");
+        let d = &held.d;
+        let w = std::fs::canonicalize(d.session("beside")).unwrap();
+        let socket = d.client(d.repo.dir()).paths().socket.clone();
+        let stream = UnixStream::connect(&socket).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(15)))
+            .unwrap();
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        let mut writer = stream;
+        let mut line = String::new();
+        writeln!(writer, "{{\"hello\":\"flume/0.51.1\"}}").unwrap();
+        reader.read_line(&mut line).unwrap();
+        assert!(line.contains("\"version\""), "{line}");
+        let ask = serde_json::json!({
+            "ask": "submit", "folder": w, "branch": "main", "no_wait": true, "json": true,
+        });
+        writeln!(writer, "{ask}").unwrap();
+        let mut next = || -> serde_json::Value {
+            let mut line = String::new();
+            match reader.read_line(&mut line) {
+                Ok(n) if n > 0 => serde_json::from_str(&line).unwrap(),
+                read => panic!("no line within 15 seconds: {read:?}\n{}", host_logs(d)),
+            }
+        };
+        let first = next();
+        let said = first["stderr"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{first}"));
+        assert!(
+            said.starts_with("waiting: sluice host makes the submit once the pass in flight"),
+            "{said}"
+        );
+        // Answered with the release still under way, which the submit waits
+        // out.
+        held.read(d.repo.dir(), &["status", "main", "--json"]);
+        held.let_go();
+        let answer = loop {
+            let line = next();
+            if line.get("stderr").is_none() {
+                break line;
+            }
+        };
+        assert!(held.ended(), "the submit was made during the pass");
+        let output = &answer["submitted"]["output"];
+        assert_eq!(output["code"], 0, "{answer}");
+        let doc: serde_json::Value =
+            serde_json::from_str(output["stdout"].as_str().unwrap()).unwrap();
+        let id = doc["id"].as_u64().expect("its number");
+        assert_ne!(id, held.id, "{doc}");
+        held.check.began();
+        held.check.go();
+        lands(d, d.repo.dir(), id);
+    });
+}
+
 /// Whether `start`, a git command's arguments, asks a remote.
 fn asks_a_remote(start: &str) -> bool {
     [" fetch ", " ls-remote ", " push "]

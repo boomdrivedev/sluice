@@ -156,8 +156,8 @@ require = [
 # a host runs, every stable one a beta one first, has the archives that
 # the pools' workflows download on Linux. It holds no macOS archive, which sluice
 # does not publish: deneb, the Mac that would build it, has no store to
-# push its cache entry to. The credential is the operator's, by its
-# name in the applying host's bindings
+# push its cache entry to. The credential is the job's own token, which
+# .github/workflows/timber.yml gives timber's action by this name
 # (`a-github-release-target-runs-gh-with-a-token-read-at-use`).
 [installations.sluice.github]
 channel = "beta"
