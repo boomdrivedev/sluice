@@ -162,6 +162,14 @@ every repository on the host and never pushed:
                        host process. A host process raises it and never
                        lowers it; one of no version writes it, naming no
                        version, only where it is absent or does not read
+  host/drained         there only while the host is drained: when that was,
+                       and, as the host process starts afresh or ends for
+                       being idle or for a daemon, which boot of the machine
+                       it was in. sluice drain writes it and sluice undrain
+                       removes it. A host process that starts keeps the host
+                       drained only where the file names this boot, and
+                       removes it otherwise, as after a stop, a kill or a
+                       restart of the machine
   host/log             what the host process says: its passes, the branches
                        it passed by, its warnings; the process before's kept
                        as host/log.1
