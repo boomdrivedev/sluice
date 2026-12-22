@@ -1608,11 +1608,18 @@ pub struct HostRoom {
     /// Of `holds`, what the session runs and previews' commands hold.
     #[serde(default)]
     pub sessions: Cost,
+    /// Whether the host is drained: it starts no run
+    /// (`a-drained-host-starts-no-run-and-cuts-none@f8d464d8bf22`).
+    #[serde(default)]
+    pub drained: bool,
 }
 
 impl HostRoom {
-    /// What the allocation leaves free.
+    /// What the allocation leaves free: nothing while the host is drained.
     pub fn free(&self) -> Cost {
+        if self.drained {
+            return Cost::default();
+        }
         self.allocation.less(&self.holds)
     }
 }

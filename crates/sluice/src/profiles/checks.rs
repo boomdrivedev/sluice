@@ -2811,12 +2811,18 @@ impl Tests for Checks {
         let allocation = self.instance.allocation();
         let share = sluice_core::costs::even_share(allocation.cores, self.instance.bound);
         let holds = self.host_count()?.holds(share)?;
+        // The host process's own room says so; no other reader starts runs.
+        let drained = match self.room.get() {
+            Some(RoomHandle::Here(room)) => room.lock().drained().is_some(),
+            _ => false,
+        };
         Ok(sluice_seams::HostRoom {
             allocation,
             holds: holds.total(),
             share,
             queue: holds.queue,
             sessions: holds.sessions,
+            drained,
         })
     }
 

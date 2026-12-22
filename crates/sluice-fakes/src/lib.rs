@@ -371,6 +371,8 @@ struct Inner {
     allocation: Option<(Cost, usize)>,
     /// The hosts with no room for a run of their own, whatever the limit.
     full: BTreeSet<String>,
+    /// The hosts that are drained: each starts no run.
+    drained: BTreeSet<String>,
     /// Other repositories' runs going on each host, by host.
     other_runs: BTreeMap<String, usize>,
     /// Parts of each host's bound held and not yet started, by host and kind.
@@ -1557,6 +1559,13 @@ impl World {
         let mut inner = self.0.locked();
         let host = inner.host.clone();
         inner.full.remove(&host);
+    }
+
+    /// From now, this world's host is drained, and starts no run.
+    pub fn drain(&self) {
+        let mut inner = self.0.locked();
+        let host = inner.host.clone();
+        inner.drained.insert(host);
     }
 
     /// From now, `n` runs of other repositories go on this world's host,
@@ -3969,7 +3978,7 @@ impl Tests for FakeTests {
     /// sessions' among them, with it, fit the allocation.
     fn hold(&self, kind: RunKind, _branch: &str, cost: &DeclaredCost) -> Result<Option<Part>> {
         let mut inner = self.0 .0.locked();
-        if std::mem::take(&mut inner.refuse_hold) {
+        if std::mem::take(&mut inner.refuse_hold) || inner.drained.contains(&inner.host) {
             return Ok(None);
         }
         let (allocation, share) = FakeTests::allocation(&inner);
@@ -4081,6 +4090,7 @@ impl Tests for FakeTests {
             share,
             queue,
             sessions,
+            drained: inner.drained.contains(&inner.host),
         })
     }
 
