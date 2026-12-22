@@ -523,6 +523,15 @@ impl Rules {
         self.systems_for.get(check).unwrap_or(&self.systems)
     }
 
+    /// Whether the gate asks `check` of a run on `system`: it names no
+    /// system for it, or names `system` among them. A run on no named
+    /// system is asked only the checks that need none
+    /// (`a-pass-on-one-system-never-stands-for-another@d3e870c68add`).
+    pub fn asks_of(&self, check: &str, system: Option<&str>) -> bool {
+        let systems = self.systems_of(check);
+        systems.is_empty() || system.is_some_and(|on| systems.iter().any(|s| s == on))
+    }
+
     /// The keys of `[runs_on]` that name `check` as a run holds it, each with
     /// its list as written, by [`names`], as a `[costs]` key names it.
     pub fn place_keys_of(&self, check: &str) -> Vec<(&str, &[CheckPlace])> {
@@ -2599,9 +2608,7 @@ hold = "5m"
     /// setup is proto, from runs that signer or the pool signed, both kept
     /// on `origin`; `main` deepest first, taking
     /// its work as pull requests that wait on nothing beyond the gate,
-    /// which the host that keeps it takes in. It keeps the old word
-    /// `required` until every host that lands here reads `require`, so each
-    /// of its tables reads with the old word's warning and no other.
+    /// which the host that keeps it takes in. It reads with no warning.
     #[test]
     fn sluices_own_policy_reads() {
         let p = Policy::parse(include_str!("../../../.config/sluice.toml")).unwrap();
@@ -2725,16 +2732,7 @@ hold = "5m"
         assert_eq!(main.pull_requests, Some(PullRequests::default()));
         assert_eq!(p.remote_of("main").unwrap().as_deref(), Some("origin"));
         assert!(p.rules_for("unit/x").unwrap().is_none());
-        let mut warnings = ["bolt/*", "main"]
-            .map(|b| {
-                format!(
-                    "[branches.\"{b}\"] spells its required checks required; the gate's word is \
-                     require"
-                )
-            })
-            .to_vec();
-        warnings.push("[place] is named [runs_on]; rename the table".into());
-        assert_eq!(p.warnings, warnings);
+        assert_eq!(p.warnings, ["[place] is named [runs_on]; rename the table"]);
     }
 
     /// A branch's table reads its promotion policy, `"auto"` where it writes

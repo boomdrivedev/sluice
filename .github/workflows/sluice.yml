@@ -1,15 +1,5 @@
-# Written by `sluice init actions`: one run of a combination that no
-# standing host takes, on the runner its system names, then its
-# signature. The run job is one step of sluice's own action, as sluice
-# a70d071 writes it, and holds no key, no identity token and no secret of
-# sluice's; after the checks it leaves room, between its two `# sluice:`
-# lines, for your own steps, which run in the checkout the checks ran in,
-# $SLUICE_CHECKOUT, before the action's post step releases it. The sign
-# job, as sluice 0.126.0 wrote it, runs none of the combination's code,
-# signs only the keys its tree bears out with the job's own identity, and
-# records the run's end. A run of `sluice-pr` on a pull request's head is
-# signed here too. `sluice init actions --force` writes it again, keeping
-# your own steps.
+# Written by `sluice init actions`; `--force` writes it again and keeps your
+# own steps. The run job and the sign job's record step are by hand.
 name: sluice
 run-name: sluice ${{ inputs.claim || github.event.workflow_run.head_sha }}
 on:
@@ -36,13 +26,7 @@ on:
     types: [completed]
 permissions: {}
 jobs:
-  # The run job keeps the name run: deneb's sluice, 0.133.0, reads a
-  # pool's job's start from its job of that name (RUN_JOB in
-  # crates/sluice/src/profiles/github/actions.rs at v0.133.0), and the
-  # sign job needs it. This tree's `sluice init actions` names it checks
-  # and writes a sign job that records nothing, so this file is main's,
-  # written by hand, until deneb runs a sluice whose leading host records
-  # the run.
+  # sluice finds a pool's job by this name.
   run:
     if: github.event_name == 'workflow_dispatch'
     runs-on: ${{ inputs.runner }}
@@ -50,33 +34,12 @@ jobs:
       contents: read
       packages: write
     steps:
-      # sluice's action at 1d8f0b5, its v1.0.0, by its full hash, the
-      # commit [pools.forge] names, whose action is ae218a1's: it installs
-      # sluice-a70d071, checked by its digest, and proto, since the pool
-      # names no setup, and runs the claimed run on the run's own machine
-      # (`a-pools-runner-holds-the-sandbox-as-the-runs-own-machine`). Its
-      # post step releases the checkout and keeps the run's report as the
-      # artifact sluice-run, which the sign job signs.
+      # sluice-action's v1.0.0, the commit [pools.forge] of .config/sluice.toml names.
       - uses: boomdrivedev/sluice-action@1d8f0b597d684172bf3a7cf15592889d1210b481
         id: sluice
       # sluice: your own steps, after the checks, in $SLUICE_CHECKOUT
-      # Each build that the checks ran left with a pass, an archive among
-      # them, pushed to timber's store from the checkout they ran in, so a
-      # publish after the landing takes its cache entry and builds nothing
-      # (`a-publish-with-verdicts-asks-the-build-seam-for-nothing`), by
-      # timber's own action, which installs the timber release its v1 names
-      # on each of the pool's runners, the macOS one among them
-      # (`timbers-action-pushes-a-checks-jobs-cache-entries`). Its bindings
-      # name the store, the registry the repository's variable
-      # TIMBER_REGISTRY names, which the job's own token, given packages:
-      # write, reaches through a Docker configuration of the step's own.
-      # timber-action's v1 is stuck at timber-9b50b2c, whose release file
-      # names no SHA-256 of its macOS archive, so the push fails on the
-      # pool's macOS runner. So the step names timber-action's commit
-      # 80a7b3a by its full hash, its v1.1.0, whose release file names
-      # timber's fix build timber-e6edd1c and each archive by its SHA-256
-      # (`a-tools-workflows-run-its-release-or-a-stuck-releases-fix-build@d0b19605ecdb`).
-      # The line goes back to `@v1` once v1 moves.
+      # Pushes the builds' cache entries to timber's store, so a publish builds
+      # nothing. timber-action's v1.1.0, by its hash while v1 is stuck; then `@v1`.
       - uses: boomdrivedev/timber-action/push@80a7b3ab2dbf9746b7fea6bd0ac36c1e24b8348b
         if: ${{ !cancelled() && steps.sluice.outputs.checkout != '' }}
         with:
@@ -95,22 +58,8 @@ jobs:
       attestations: write
     steps:
       - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
-      # This step installs a build of a70d071, a commit of sluice that has
-      # not landed, published as the prerelease sluice-a70d071 and given no
-      # version (`a-versions-tag-names-the-commit-that-main-landed`), the
-      # build sluice's action at 1d8f0b5 installs in the run job. sluice's
-      # release is stuck, and its fix lands only through this pool, so this
-      # workflow runs the fix build, its SHA-256 checked before it is
-      # extracted
-      # (`a-tools-workflows-run-its-release-or-a-stuck-releases-fix-build`).
-      # The job installs it itself, not by sluice-action/sign, since it
-      # keeps its record step, with the app's id and key from the sluice
-      # environment, which sluice-action/sign leaves to the leading host:
-      # the person, 2026-12-17, "the sign job keeps today's record step".
-      # deneb's sluice, 0.133.0, has no leading host's record, so the step,
-      # the key and the environment stay until deneb runs a sluice that
-      # records the run itself; then `sluice init actions --force` writes
-      # the checks job and `sluice-action/sign`.
+      # sluice's fix build a70d071, while its release is stuck. Installed here, not
+      # by sluice-action/sign, which would leave out the record step below.
       - name: Install sluice
         run: |
           archive="$RUNNER_TEMP/sluice-x86_64-linux.tar.gz"
@@ -177,22 +126,7 @@ jobs:
       attestations: write
     steps:
       - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
-      # This step installs a build of a70d071, a commit of sluice that has
-      # not landed, published as the prerelease sluice-a70d071 and given no
-      # version (`a-versions-tag-names-the-commit-that-main-landed`), the
-      # build sluice's action at 1d8f0b5 installs in the run job. sluice's
-      # release is stuck, and its fix lands only through this pool, so this
-      # workflow runs the fix build, its SHA-256 checked before it is
-      # extracted
-      # (`a-tools-workflows-run-its-release-or-a-stuck-releases-fix-build`).
-      # The job installs it itself, not by sluice-action/sign, since it
-      # keeps its record step, with the app's id and key from the sluice
-      # environment, which sluice-action/sign leaves to the leading host:
-      # the person, 2026-12-17, "the sign job keeps today's record step".
-      # deneb's sluice, 0.133.0, has no leading host's record, so the step,
-      # the key and the environment stay until deneb runs a sluice that
-      # records the run itself; then `sluice init actions --force` writes
-      # the checks job and `sluice-action/sign`.
+      # The same build as the sign job's.
       - name: Install sluice
         run: |
           archive="$RUNNER_TEMP/sluice-x86_64-linux.tar.gz"

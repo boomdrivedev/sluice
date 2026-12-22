@@ -16,7 +16,7 @@ with its TLS mounted from a preview's checkout
 (`sluice/.previews/preview+2F2ec200ef1be6`), had run since 2026-11-09
 while `sluice previews` answered that there were none (signal
 2026-11-11-agentplot-operator-6799f524/01, from
-2026-11-11-wldn-ops-d900f68d/01). The repository's release command,
+2026-11-11-client-ops-d900f68d/01). The repository's release command,
 `infra/ministack/release.sh`, is a path in the checkout.
 
 A preview's release owes the end of everything started in it, what its

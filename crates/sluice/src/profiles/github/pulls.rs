@@ -93,23 +93,49 @@ fn marked_agent(body: &str) -> Option<String> {
     })
 }
 
-/// `text` without any line that names an agent or a group.
+const PRIORITY_MARK: &str = "<!-- sluice: priority=";
+
+/// The line `submit` writes in the body of a pull request, naming the
+/// priority the submit named: none at 0, the priority of a submit that
+/// names none.
+fn priority_marker(priority: i64) -> Option<String> {
+    (priority != 0).then(|| format!("{PRIORITY_MARK}{priority} -->"))
+}
+
+/// The priority a pull request's body names, which its submission takes in
+/// the queue; 0 where it names none, as one a person opened by hand.
+fn marked_priority(body: &str) -> i64 {
+    body.lines()
+        .find_map(|l| {
+            let named = l.trim().strip_prefix(PRIORITY_MARK)?.strip_suffix("-->")?;
+            named.trim().parse().ok()
+        })
+        .unwrap_or(0)
+}
+
+/// `text` without any line that names an agent, a priority or a group.
 fn unmarked(text: &str) -> String {
     let kept: Vec<&str> = text
         .lines()
         .filter(|l| {
             let l = l.trim();
-            !l.starts_with("<!-- sluice: agent=") && !l.starts_with(GROUP_MARK)
+            !l.starts_with("<!-- sluice: agent=")
+                && !l.starts_with(PRIORITY_MARK)
+                && !l.starts_with(GROUP_MARK)
         })
         .collect();
     kept.join("\n").trim_end().to_string()
 }
 
-/// `body` naming `agent` and, with `group`, marked one of that group, in
-/// place of any agent and group it named.
-fn with_marks(body: &str, agent: &str, group: Option<&Group>) -> String {
+/// `body` naming `agent` and `priority` and, with `group`, marked one of
+/// that group, in place of any agent, priority and group it named.
+fn with_marks(body: &str, agent: &str, priority: i64, group: Option<&Group>) -> String {
     let kept = unmarked(body);
     let mut marks = marker(agent);
+    if let Some(p) = priority_marker(priority) {
+        marks.push('\n');
+        marks.push_str(&p);
+    }
     if let Some(g) = group {
         marks.push('\n');
         marks.push_str(&g.marker());
@@ -141,14 +167,20 @@ fn compare_address(repo: &Repo, branch: &str, head_ref: &str) -> String {
 /// `compare`, and each one's subject; then the marks. When even every
 /// subject cannot be named, no message is whole, and the subjects are named
 /// in order as many as fit, the others counted.
-fn description(messages: &[String], agent: &str, group: Option<&Group>, compare: &str) -> String {
+fn description(
+    messages: &[String],
+    agent: &str,
+    priority: i64,
+    group: Option<&Group>,
+    compare: &str,
+) -> String {
     let len = |s: &str| s.chars().count();
     let messages: Vec<String> = messages
         .iter()
         .map(|m| unmarked(m).trim().to_string())
         .filter(|m| !m.is_empty())
         .collect();
-    let all = with_marks(&messages.join("\n\n"), agent, group);
+    let all = with_marks(&messages.join("\n\n"), agent, priority, group);
     if len(&all) <= DESCRIPTION_LIMIT {
         return all;
     }
@@ -164,7 +196,7 @@ fn description(messages: &[String], agent: &str, group: Option<&Group>, compare:
     let others = |r: usize| format!("and {r} more, in the compare view");
     // Each length counts the line breaks before its part: the marks follow
     // a blank line, a named subject is `- <subject>` and its line break.
-    let marks = 2 + len(&with_marks("", agent, group));
+    let marks = 2 + len(&with_marks("", agent, priority, group));
     let named = |s: &str| len(s) + 3;
     // The first `k` messages, each with the blank line after it, then the
     // count line, a blank line and the other subjects.
@@ -178,7 +210,7 @@ fn description(messages: &[String], agent: &str, group: Option<&Group>, compare:
             let mut parts = messages[..k].to_vec();
             parts.push(count(n - k));
             parts.push(list.join("\n"));
-            return with_marks(&parts.join("\n\n"), agent, group);
+            return with_marks(&parts.join("\n\n"), agent, priority, group);
         }
     }
     let mut room = len(&count(n)) + 2;
@@ -193,6 +225,7 @@ fn description(messages: &[String], agent: &str, group: Option<&Group>, compare:
     with_marks(
         &format!("{}\n\n{}", count(n), list.join("\n")),
         agent,
+        priority,
         group,
     )
 }
@@ -1394,12 +1427,13 @@ impl Pulls {
             });
         }
         if missing.is_empty() && group.is_none() {
-            // Its landing names the request's work by its title.
+            // Its landing names the request's work by its title, and its
+            // place in the queue is by the priority its submit named.
             let accepted = s.submit(&SubmitRequest {
                 head: SubmitHead::Worktree(place(p.number)),
                 branch: branch.into(),
                 after: Vec::new(),
-                priority: 0,
+                priority: marked_priority(&p.body),
                 subject: Some(p.title.clone()),
                 trace: None,
                 // A pull request's submission carries no drive, as it carries no
@@ -1635,7 +1669,13 @@ impl Pulls {
                         .map(|p| SubmitHead::Worktree(place(p.number)))
                         .collect(),
                     after: Vec::new(),
-                    priority: 0,
+                    // One submit marks each of its group alike; where a
+                    // person edited one, the group goes by its highest.
+                    priority: by_k
+                        .values()
+                        .map(|p| marked_priority(&p.body))
+                        .max()
+                        .unwrap_or(0),
                     subjects: by_k.values().map(|p| p.title.clone()).collect(),
                     trace: None,
                     // A pull request's submission carries no drive, as it carries no
@@ -1726,6 +1766,7 @@ impl Pulls {
         t: &Target,
         branch: &str,
         worktrees: &[String],
+        priority: i64,
         acted: &[(Pull, Option<DateTime<Utc>>)],
         mut opened: Vec<Opened>,
     ) -> Result<Result<Vec<Opened>, GroupRefused>> {
@@ -1779,7 +1820,7 @@ impl Pulls {
                 .map(|(p, _)| SubmitHead::Worktree(place(p.number)))
                 .collect(),
             after: Vec::new(),
-            priority: 0,
+            priority,
             subjects: acted.iter().map(|(p, _)| p.title.clone()).collect(),
             trace: None,
             // A pull request's submission carries no drive, as it carries no
@@ -3248,9 +3289,17 @@ impl crate::PullRequests for Pulls {
         head: &SubmitHead,
         branch: &str,
         subject: Option<&str>,
+        priority: i64,
     ) -> Result<Result<Opened, SubmitRefusal>> {
         Ok(
-            match self.opening(seams, clock, std::slice::from_ref(head), branch, &[subject])? {
+            match self.opening(
+                seams,
+                clock,
+                std::slice::from_ref(head),
+                branch,
+                &[subject],
+                priority,
+            )? {
                 Ok(mut opened) => Ok(opened.remove(0)),
                 Err(GroupRefused::Worktrees(mut refused)) => Err(refused.remove(0).1),
                 Err(GroupRefused::Short { .. }) => {
@@ -3267,6 +3316,7 @@ impl crate::PullRequests for Pulls {
         worktrees: &[String],
         subjects: &[String],
         branch: &str,
+        priority: i64,
     ) -> Result<Result<Vec<Opened>, GroupRefused>> {
         // One subject per worktree, in their order, or none.
         let subjects: Vec<Option<&str>> = if subjects.is_empty() {
@@ -3285,7 +3335,7 @@ impl crate::PullRequests for Pulls {
             .cloned()
             .map(SubmitHead::Worktree)
             .collect();
-        self.opening(seams, clock, &heads, branch, &subjects)
+        self.opening(seams, clock, &heads, branch, &subjects, priority)
     }
 
     fn find(
@@ -3860,6 +3910,7 @@ impl Pulls {
     /// is read through the driver's session; a branch named, through the
     /// core's, the branch as its remote holds it, so nothing of the folder
     /// the command runs in is read and nothing is pushed.
+    #[allow(clippy::too_many_arguments)]
     fn opening(
         &self,
         seams: Seams<'_>,
@@ -3867,6 +3918,7 @@ impl Pulls {
         heads: &[SubmitHead],
         branch: &str,
         subjects: &[Option<&str>],
+        priority: i64,
     ) -> Result<Result<Vec<Opened>, GroupRefused>> {
         let s = Sluice::new(seams, clock);
         let mut refused = Vec::new();
@@ -3970,7 +4022,7 @@ impl Pulls {
             // objects before it is pushed.
             let messages = self.refs.messages(&t.tip, head)?;
             let compare = compare_address(&t.repo, branch, &head_ref);
-            let body = description(&messages, agent, group.as_ref(), &compare);
+            let body = description(&messages, agent, priority, group.as_ref(), &compare);
             let (pull, word) = match existing {
                 Some(p) => {
                     // A subject retitles a request sluice opened, never one
@@ -4011,14 +4063,17 @@ impl Pulls {
                 said = format!("pushed {head_ref} · {said}");
             }
             // The submit is its submitter's act. The submission on an older
-            // head leaves the queue, withdrawn by the submit itself, and a
+            // head, or at another priority than the one named now, leaves
+            // the queue, withdrawn by the submit itself, and a
             // ready mark follows the latest leaving, so intake reads the
             // act as given.
             let here = place(number);
             let latest = s.latest_of(branch, std::slice::from_ref(&here))?;
             if let Some(e) = latest
                 .get(&here)
-                .filter(|e| !e.state.is_out() && e.state != State::Landing && e.head != *head)
+                .filter(|e| !e.state.is_out() && e.state != State::Landing)
+                // A group's own write replaces one at another priority.
+                .filter(|e| e.head != *head || (n == 1 && e.priority != priority))
             {
                 // Landing since it was read: it lands, and the new head waits.
                 if let Ok(Withdrew::Now) =
@@ -4090,7 +4145,7 @@ impl Pulls {
         }
         let taken = if n > 1 {
             let names: Vec<String> = heads.iter().map(|h| h.name().to_string()).collect();
-            self.take_act(&s, forge, &t, branch, &names, &acted, opened)?
+            self.take_act(&s, forge, &t, branch, &names, priority, &acted, opened)?
         } else {
             Ok(opened)
         };
@@ -4790,13 +4845,29 @@ mod tests {
         assert_eq!(number("pull/7"), Some(7));
         assert_eq!(number("unit/x"), None);
         assert_eq!(number("pull/x"), None);
-        let body = with_marks("Adds review cards.", "crw-1", None);
+        let body = with_marks("Adds review cards.", "crw-1", 0, None);
         assert_eq!(marked_agent(&body).as_deref(), Some("crw-1"));
-        let again = with_marks(&body, "crw-2", None);
+        let again = with_marks(&body, "crw-2", 0, None);
         assert_eq!(marked_agent(&again).as_deref(), Some("crw-2"));
         assert_eq!(again.matches("sluice: agent=").count(), 1);
         assert!(again.starts_with("Adds review cards."));
         assert_eq!(marked_agent("by hand"), None);
+    }
+
+    /// A priority mark reads back as written, below 0 too; a body written
+    /// at 0 drops it, and one that names none, or no number, reads 0.
+    #[test]
+    fn a_priority_mark_reads_back_and_is_dropped() {
+        let body = with_marks("Adds review cards.", "crw-1", 5, None);
+        assert_eq!(marked_priority(&body), 5);
+        let again = with_marks(&body, "crw-1", -1, None);
+        assert_eq!(marked_priority(&again), -1);
+        assert_eq!(again.matches(PRIORITY_MARK).count(), 1);
+        let none = with_marks(&body, "crw-1", 0, None);
+        assert_eq!(none, with_marks("Adds review cards.", "crw-1", 0, None));
+        assert_eq!(marked_priority(&none), 0);
+        assert_eq!(marked_priority("by hand"), 0);
+        assert_eq!(marked_priority("<!-- sluice: priority=high -->"), 0);
     }
 
     /// A group mark sits beside the agent mark, reads back as written, and
@@ -4818,12 +4889,12 @@ mod tests {
             g.marker(),
             "<!-- sluice: group=20261023T120000Z-0123456 2/3 head=0123456789abcdef -->"
         );
-        let body = with_marks("Adds review cards.", "crw-1", Some(&g));
+        let body = with_marks("Adds review cards.", "crw-1", 0, Some(&g));
         assert_eq!(Group::of(&body), Some(g.clone()));
         assert_eq!(marked_agent(&body).as_deref(), Some("crw-1"));
-        let again = with_marks(&body, "crw-1", Some(&g));
+        let again = with_marks(&body, "crw-1", 0, Some(&g));
         assert_eq!(again.matches("sluice: group=").count(), 1);
-        let single = with_marks(&body, "crw-1", None);
+        let single = with_marks(&body, "crw-1", 0, None);
         assert_eq!(Group::of(&single), None);
         assert!(single.starts_with("Adds review cards."));
         assert_eq!(Group::of("<!-- sluice: group=t 4/3 head=x -->"), None);
@@ -4873,8 +4944,8 @@ mod tests {
             "Add the second file\n\nIts body.".to_string(),
         ];
         for g in groups() {
-            let body = description(&ms, "crw-1", g.as_ref(), COMPARE);
-            assert_eq!(body, with_marks(&ms.join("\n\n"), "crw-1", g.as_ref()));
+            let body = description(&ms, "crw-1", 0, g.as_ref(), COMPARE);
+            assert_eq!(body, with_marks(&ms.join("\n\n"), "crw-1", 0, g.as_ref()));
             assert!(!body.contains("more commit"), "{body}");
             reads_back(&body, g.as_ref());
         }
@@ -4888,13 +4959,13 @@ mod tests {
             .map(|k| message(&format!("Commit {k}"), 30_000))
             .collect();
         for g in groups() {
-            let body = description(&ms, "crw-1", g.as_ref(), COMPARE);
+            let body = description(&ms, "crw-1", 0, g.as_ref(), COMPARE);
             let text = format!(
                 "{}\n\n{}\n\n1 more commit, each by its subject; all of them in full: \
                  {COMPARE}\n\n- Commit 3",
                 ms[0], ms[1]
             );
-            assert_eq!(body, with_marks(&text, "crw-1", g.as_ref()));
+            assert_eq!(body, with_marks(&text, "crw-1", 0, g.as_ref()));
             reads_back(&body, g.as_ref());
         }
     }
@@ -4905,12 +4976,12 @@ mod tests {
     fn a_message_longer_than_the_limit_is_named_by_its_subject() {
         let ms = vec![message("One long commit", 70_000)];
         for g in groups() {
-            let body = description(&ms, "crw-1", g.as_ref(), COMPARE);
+            let body = description(&ms, "crw-1", 0, g.as_ref(), COMPARE);
             let text = format!(
                 "1 more commit, each by its subject; all of them in full: \
                  {COMPARE}\n\n- One long commit"
             );
-            assert_eq!(body, with_marks(&text, "crw-1", g.as_ref()));
+            assert_eq!(body, with_marks(&text, "crw-1", 0, g.as_ref()));
             assert!(!body.contains("xx"), "{body}");
             reads_back(&body, g.as_ref());
         }
@@ -4925,7 +4996,7 @@ mod tests {
             .map(|k| format!("{k:02}{}", "s".repeat(998)))
             .collect();
         for g in groups() {
-            let body = description(&ms, "crw-1", g.as_ref(), COMPARE);
+            let body = description(&ms, "crw-1", 0, g.as_ref(), COMPARE);
             let head =
                 format!("70 more commits, each by its subject; all of them in full: {COMPARE}\n\n");
             assert!(body.starts_with(&head), "{}", &body[..200]);
@@ -4953,17 +5024,17 @@ mod tests {
     fn a_description_is_measured_in_characters() {
         let long = |k: usize| format!("Écrit le fichier {k}\n\n{}", "é".repeat(39_000));
         for g in groups() {
-            let one = description(&[long(1)], "crw-1", g.as_ref(), COMPARE);
+            let one = description(&[long(1)], "crw-1", 0, g.as_ref(), COMPARE);
             assert!(one.len() > DESCRIPTION_LIMIT, "{} bytes", one.len());
-            assert_eq!(one, with_marks(&long(1), "crw-1", g.as_ref()));
+            assert_eq!(one, with_marks(&long(1), "crw-1", 0, g.as_ref()));
             reads_back(&one, g.as_ref());
-            let two = description(&[long(1), long(2)], "crw-1", g.as_ref(), COMPARE);
+            let two = description(&[long(1), long(2)], "crw-1", 0, g.as_ref(), COMPARE);
             let text = format!(
                 "{}\n\n1 more commit, each by its subject; all of them in full: \
                  {COMPARE}\n\n- Écrit le fichier 2",
                 long(1)
             );
-            assert_eq!(two, with_marks(&text, "crw-1", g.as_ref()));
+            assert_eq!(two, with_marks(&text, "crw-1", 0, g.as_ref()));
             reads_back(&two, g.as_ref());
         }
     }
@@ -5867,7 +5938,7 @@ mod tests {
         assert!(handed_over(&e));
         assert!(!left_unlanded(&e));
         assert_eq!(withdrawn_by_another(&e), None);
-        let body = description(&[], "unit/a", None, "");
+        let body = description(&[], "unit/a", 0, None, "");
         let p = Pull {
             number: 4,
             node_id: "PR_4".into(),
@@ -5930,7 +6001,7 @@ mod tests {
             std::fs::create_dir_all(&dir).unwrap();
             let repo = Repo::from_url("https://github.com/o/r.git").unwrap();
             let f = FileForge::new(&dir.join("github.json"), &repo);
-            let body = description(&[], "unit/a", None, "");
+            let body = description(&[], "unit/a", 0, None, "");
             let n = f
                 .open(&repo, "main", "unit/a", "A", &body, false)
                 .unwrap()

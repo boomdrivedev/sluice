@@ -1003,6 +1003,7 @@ mod previews {
                 drives: vec![weir_attach::Drive {
                     id: "d1".into(),
                     name: None,
+                    stores: vec![sluice_store::drive::STORE.into()],
                 }],
                 tools: Default::default(),
             },
@@ -1025,6 +1026,7 @@ mod previews {
             &d.state.join("sluice/host"),
             d.kit().tasks(),
             sluice_store::drive::SPOKEN,
+            sluice::store_build(),
         );
         stores.commit(&Drive::named("d1"), events).unwrap();
         tokio::runtime::Handle::current().block_on(stores.shut());

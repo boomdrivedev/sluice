@@ -2,140 +2,70 @@ $schema: 'https://moonrepo.dev/schemas/project.json'
 
 dependsOn: [seams, setup, core, fakes, store, forge, forge-fake]
 
-# Each task that builds sluice's binary builds it in a target folder of its
-# own: cargo writes `target/debug/sluice` again at each build, one with
-# nothing to do among them, and a gate runs its tasks at once in one
-# checkout, so a test that runs the binary while another task's cargo
-# writes it finds no file there (#183, 2026-11-27). sccache, which a run's
-# environment names, keeps each folder's build cheap. `test` keeps cargo's
-# `target`; `tests/gate_targets.rs` holds the tasks to this.
+# Each task that builds sluice's binary has a target folder of its own: cargo
+# writes `target/debug/sluice` again at each build, and a test that runs the binary
+# meanwhile finds no file there. tests/gate_targets.rs holds the tasks to this.
 #
-# Each task that runs a set of the crate's tests whole is a script, so it
-# takes no argument after `--` and always runs its whole set; `test-files`
-# runs the tests named after `--` (.moon/workspace.yml).
-#
-# Each task that runs the crate's tests runs them under tests/leaks.sh, as
-# `e2e` does: a test process that a signal ended ran no drop, and a host
-# process it started runs on in a session of its own. The script stops it
-# and fails the task (`a-leaked-child-fails-its-test`).
+# tests/leaks.sh stops a process that a test left, and fails the task.
 tasks:
-  # Everything but the tests that start a sandbox (`sandbox` task) and the
-  # bounds on speed (`speed` task).
+  # The tests that start a sandbox are `sandbox`'s, and the bounds on speed `speed`'s.
   test:
     script: "sh tests/leaks.sh cargo nextest run -p sluice -E 'not test(sandbox) and not test(speed)'"
-    # The flake module's rendered files, which a unit test reads as sluice
-    # reads the host's settings, and the module's options, whose `prefixes`
-    # a unit test holds to the scrub's GitHub token prefixes, among them.
+    # Unit tests read the flake module's rendered files and its options.
     inputs: ['/tests/leaks.sh', '/tests/git-fence.gitconfig', '/crates/sluice/**/*', '/crates/sluice-seams/**/*', '/crates/sluice-core/**/*', '/crates/sluice-setup/**/*', '/crates/sluice-store/**/*', '/schema/**/*', '/crates/sluice-fakes/**/*', '/crates/sluice-forge/**/*', '/crates/sluice-forge-fake/**/*', '/plugins/sluice/skills/**/*', '/e2e/check.sh', '/nix/tests/files/**/*', '/nix/modules/options.nix', '/Cargo.toml', '/Cargo.lock', '/.config/nextest.toml', '/devenv.nix', '/devenv.lock']
     tags: [cargo-test, check-fast]
     options: {runFromWorkspaceRoot: true}
-  # The count of a repository's calls to its remote, on tokio's paused
-  # clock: none in ten minutes under load with no act, sluice host's own
-  # scheduler, pass, look, wait and intake driving it and each call made
-  # through its own fetcher, the load holding a branch that follows `main`,
-  # whose take of the landing that ends the count calls nothing beyond the
-  # landing's
-  # (`sluice-takes-each-landing-into-each-branch-that-follows-its-base@19c074ecf19a`);
-  # one for the acts within a floor, refreshes and
-  # a submit among them; the waits after refusals in a row, of the remote's
-  # or of sluice's own, with the wait counted from a refusal's end; the hold
-  # of a remote host that refused the sign-in or the rate; the wait the
-  # remote's words name; the bound of 4 reads of a remote at one time on
-  # the host; the floor and the wait kept across a restart
-  # (`a-host-fetches-only-for-an-act-even-under-load@19964faff924`); the
-  # minute's ask that makes no call within its age; the looks that run no
-  # round and push no held landing
-  # (`a-read-of-sluice-changes-nothing@0da3064ddbf7`); the scheduled
-  # refresh's asks of the clones, where the host turns it on, and the early
-  # check's, unless the host turns it off, each once an interval, and none
-  # for a worktree at a following branch's head
-  # (`sluice-host-alone-fetches-and-only-when-an-act-asks@bc314639bc63`).
-  # Every branch's gate runs it, tagged check-static, so each landing does,
-  # beside core:count. Its filter names each of its tests.
+  # The count of a repository's calls to its remote. Its filter names each of its
+  # tests.
   count:
     script: "sh tests/leaks.sh cargo nextest run -p sluice --lib -E 'test(/::(under_load_a_repository_asks_its_remote_only_for_an_act|reads_call_no_remote|acts_within_a_floor_make_one_call|refusals_in_a_row_double_the_wait_to_a_minute|a_refusal_of_sluices_own_keeps_its_words|a_refused_ask_holds_asks_back_for_its_wait|a_hold_of_the_remote_host_holds_asks_back|an_ask_in_flight_joins_the_call|an_ask_fetches_every_branch_and_the_records_in_one_call|the_remotes_head_is_read_once_an_hour_where_unset|the_floor_and_the_wait_resume_after_a_restart|a_wait_the_remote_names_is_kept_where_it_is_longer|a_refusals_remote_host_is_read_from_the_address|a_refused_sign_in_or_rate_holds_every_repository_on_its_host|a_refusal_of_one_repository_holds_it_alone|a_hold_is_kept_across_a_restart|a_held_remote_host_is_read_by_no_try|at_most_four_reads_of_a_remote_run_at_one_time_on_a_host|a_push_waits_for_no_read_of_a_remote|a_refusals_wait_counts_from_its_end|an_ask_older_than_its_age_makes_no_call|a_look_pushes_no_held_landing|a_reads_reading_is_a_look_and_runs_no_round|refreshes_within_a_floor_make_one_fetch|the_refresh_asks_each_clone_once_an_interval_spread_across_it|the_refresh_passes_over_a_clone_an_act_fetched_within_the_interval|with_the_refresh_off_no_clone_is_fetched|the_early_check_asks_each_branch_once_an_interval|with_the_early_check_off_no_worktree_is_checked|the_early_check_left_unset_checks_each_worktree_with_work|a_worktree_at_a_following_branchs_head_is_passed_over)$/)'"
     inputs: ['/tests/leaks.sh', '/crates/sluice/**/*', '/crates/sluice-seams/**/*', '/crates/sluice-core/**/*', '/crates/sluice-setup/**/*', '/crates/sluice-store/**/*', '/schema/**/*', '/crates/sluice-fakes/**/*', '/crates/sluice-forge/**/*', '/crates/sluice-forge-fake/**/*', '/plugins/sluice/skills/**/*', '/e2e/check.sh', '/nix/tests/files/**/*', '/nix/modules/options.nix', '/Cargo.toml', '/Cargo.lock', '/.config/nextest.toml', '/devenv.nix', '/devenv.lock']
     tags: [check-static]
     env: {CARGO_TARGET_DIR: 'target/count'}
     options: {runFromWorkspaceRoot: true}
-  # Never cached, in no tier and never run in CI: `test` narrowed to the
-  # tests named after `--`, `moon run cli:test-files -- --test moon a_key`,
-  # for a place at work, and is no check (.moon/workspace.yml).
+  # `moon run cli:test-files -- --test moon a_key`
   test-files:
     command: "sh tests/leaks.sh cargo nextest run -p sluice -E 'not test(sandbox) and not test(speed)'"
     env: {CARGO_TARGET_DIR: 'target/test-files'}
     options: {cache: false, runInCI: false, runFromWorkspaceRoot: true}
-  # The end-to-end set, every test that starts a process, with the real
-  # tools beyond `sh` (git, moon, wt, a container engine) that its
-  # `--features tools` tests need: the check-tools tier
-  # (`logic-is-tested-as-units-and-few-tests-run-the-binary@aaa03cb1719c`).
-  # The set's tests that need `sh` alone run in the fast tier too, and so
-  # do the AWS seam's, in `aws`.
+  # The end-to-end tests with real tools: git, moon, wt, a container engine.
   tools:
     script: "sh tests/leaks.sh cargo nextest run -p sluice --features tools --test end_to_end -E 'not test(sandbox) and not test(speed)'"
     inputs: ['/tests/leaks.sh', '/tests/git-fence.gitconfig', '/crates/sluice/**/*', '/crates/sluice-seams/**/*', '/crates/sluice-core/**/*', '/crates/sluice-setup/**/*', '/crates/sluice-store/**/*', '/schema/**/*', '/crates/sluice-fakes/**/*', '/crates/sluice-forge/**/*', '/crates/sluice-forge-fake/**/*', '/crates/sluice-conformance/src/**/*', '/crates/sluice-conformance/Cargo.toml', '/Cargo.toml', '/Cargo.lock', '/.config/nextest.toml', '/devenv.nix', '/devenv.lock']
     tags: [check-tools]
     env: {CARGO_TARGET_DIR: 'target/tools'}
     options: {runFromWorkspaceRoot: true}
-  # The AWS seam's tests of the end-to-end set, `aws::`: the client sluice
-  # builds for the AWS SDK, and `sluice pool check` through a packaged
-  # sluice's host process, each against the fake of AWS on localhost, with
-  # no key and no network, the check on a scratch repository's git. They
-  # take seconds, so they are in the fast tier, which every branch's gate
-  # requires, beside `tools`, which no gate runs: the person, 2026-12-18,
-  # "Agents shouldn't be running by hand. They need to be part of the
-  # merge sluice gate" (.config/sluice.toml).
+  # The end-to-end tests of the AWS seam, against a fake of AWS on localhost.
   aws:
     script: "sh tests/leaks.sh cargo nextest run -p sluice --features tools --test end_to_end -E 'test(/^aws::/)'"
     inputs: ['/tests/leaks.sh', '/tests/git-fence.gitconfig', '/crates/sluice/**/*', '/crates/sluice-seams/**/*', '/crates/sluice-core/**/*', '/crates/sluice-setup/**/*', '/crates/sluice-store/**/*', '/schema/**/*', '/crates/sluice-fakes/**/*', '/crates/sluice-forge/**/*', '/crates/sluice-forge-fake/**/*', '/crates/sluice-conformance/src/**/*', '/crates/sluice-conformance/Cargo.toml', '/Cargo.toml', '/Cargo.lock', '/.config/nextest.toml', '/devenv.nix', '/devenv.lock']
     tags: [cargo-test, check-fast]
     env: {CARGO_TARGET_DIR: 'target/aws'}
     options: {runFromWorkspaceRoot: true}
-  # The tests of the sandbox executor start a sandbox themselves, which
-  # macOS refuses inside another one, so no branch checked under the
-  # sandbox requires them; the pre-merge hook runs them, outside any.
-  # Every test whose name holds `sandbox` is here and nowhere else: the
-  # sandbox's contract test in the end-to-end set.
+  # macOS refuses a sandbox inside another, so no gate runs these: by hand, outside
+  # one.
   sandbox:
     script: "sh tests/leaks.sh cargo nextest run -p sluice --features tools --test end_to_end -E 'test(sandbox)'"
     inputs: ['/tests/leaks.sh', '/tests/git-fence.gitconfig', '/crates/sluice/**/*', '/crates/sluice-seams/**/*', '/crates/sluice-core/**/*', '/crates/sluice-setup/**/*', '/crates/sluice-store/**/*', '/schema/**/*', '/crates/sluice-fakes/**/*', '/crates/sluice-forge/**/*', '/crates/sluice-forge-fake/**/*', '/Cargo.toml', '/Cargo.lock', '/.config/nextest.toml', '/devenv.nix', '/devenv.lock']
     tags: [cargo-test, starts-a-sandbox, needs-localhost]
     env: {CARGO_TARGET_DIR: 'target/sandbox'}
     options: {runFromWorkspaceRoot: true}
-  # The bounds on speed of the host process, every test whose name holds
-  # `speed`, here and nowhere else. A gate runs beside the host's other
-  # work, under which no bound on milliseconds holds, so no tier and no
-  # tag runs them: `moon run cli:speed` runs them on a quiet host, before a
-  # change to the host process's edge lands.
+  # By hand, on a quiet host: no bound on milliseconds holds beside a gate's work.
   speed:
     script: "sh tests/leaks.sh cargo nextest run -p sluice --features tools --test end_to_end -E 'test(speed)'"
     inputs: ['/tests/leaks.sh', '/tests/git-fence.gitconfig', '/crates/sluice/**/*', '/crates/sluice-seams/**/*', '/crates/sluice-core/**/*', '/crates/sluice-setup/**/*', '/crates/sluice-store/**/*', '/schema/**/*', '/crates/sluice-fakes/**/*', '/crates/sluice-forge/**/*', '/crates/sluice-forge-fake/**/*', '/Cargo.toml', '/Cargo.lock', '/.config/nextest.toml', '/devenv.nix', '/devenv.lock']
     env: {CARGO_TARGET_DIR: 'target/speed'}
     options: {runFromWorkspaceRoot: true}
-  # Heads that land in order, conflict, fail, and land once formed again
-  # without a failed one, through wt submit on scratch repositories, as
-  # e2e/e2e.sh drives them: the check-e2e tier.
   # It reads the tools it drives from outside the tree, so it never replays.
   e2e:
     command: 'sh tests/leaks.sh bash e2e/check.sh'
-    # What check.sh builds and drives: without them, a change to e2e/ would
-    # keep a key that passed before it.
     inputs: ['/e2e/**/*', '/tests/leaks.sh', '/tests/git-fence.sh', '/tests/git-fence.gitconfig', '/crates/sluice/**/*', '/crates/sluice-seams/**/*', '/crates/sluice-core/**/*', '/crates/sluice-setup/**/*', '/crates/sluice-store/**/*', '/crates/sluice-forge/**/*', '/schema/**/*', '/Cargo.toml', '/Cargo.lock', '/devenv.nix', '/devenv.lock']
     tags: [check-e2e]
     env: {CARGO_TARGET_DIR: 'target/e2e'}
     options: {runFromWorkspaceRoot: true, cache: false}
-  # The release's archives, one for each system, `sluice` and `wt-submit`
-  # packed as dist/sluice-<system>.tar.gz by dist.sh: the binary tier,
-  # which main's gate requires, each on its own system on sluice's pool,
-  # and no bolt's gate does
-  # (`a-bolts-gate-runs-the-unit-and-seam-tiers-and-mains-gate-adds-the-binary-tier@fe209f764601`).
-  # Each refuses a host of another system. Their inputs are everything a
-  # version of sluice is made from: the crates, the toolchain, the plugins
-  # and the flake, which the Boomdrive set takes at a version's tag
-  # (`plugins-come-from-the-tools-flake`). timber's policy names them as the
-  # component's paths (.config/timber.toml), so each landing that changes
-  # a version builds the archives again. They build in one target folder,
-  # since no two of them ever run on one host.
+  # The release's archives. Each refuses a host of another system. Their inputs are
+  # everything a version of sluice is made from, the paths of timber's component
+  # (.config/timber.toml). They share a target folder, since no two run on one host.
   dist-aarch64-darwin:
     command: 'sh crates/sluice/dist.sh aarch64-darwin'
     inputs: ['/crates/**/*', '!/crates/sluice/dist/**/*', '/schema/**/*', '/Cargo.toml', '/Cargo.lock', '/rust-toolchain.toml', '/.prototools', '/devenv.nix', '/devenv.lock', '/plugins/**/*', '/.claude-plugin/**/*', '/flake.nix', '/flake.lock', '/nix/**/*']

@@ -810,7 +810,7 @@ fn a_landing_on_an_attached_host_pushes_with_the_clouds_token() {
         let cloud = Fake::start(move |r| {
             let body: serde_json::Value = serde_json::from_str(&r.body).unwrap_or_default();
             match (r.path.as_str(), body["repository"].as_str()) {
-                ("/host/v1/forge-token", Some("o/r")) => json(
+                ("/host/v3/forge-token", Some("o/r")) => json(
                     200,
                     serde_json::json!({
                         "repository": "o/r", "token": minted, "expires_at": ends.to_rfc3339(),
@@ -842,6 +842,7 @@ fn a_landing_on_an_attached_host_pushes_with_the_clouds_token() {
                 drives: vec![weir_attach::Drive {
                     id: "d1".into(),
                     name: None,
+                    stores: vec![sluice_store::drive::STORE.into()],
                 }],
                 tools: Default::default(),
             },
@@ -901,7 +902,7 @@ fn a_landing_on_an_attached_host_pushes_with_the_clouds_token() {
 
         let asked: Vec<_> = cloud.requests();
         assert_eq!(asked.len(), 1, "{asked:?}");
-        assert_eq!(asked[0].path, "/host/v1/forge-token");
+        assert_eq!(asked[0].path, "/host/v3/forge-token");
         assert!(asked[0]
             .header("Authorization")
             .is_some_and(|a| a.starts_with("BoomdriveHost ")));

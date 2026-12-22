@@ -105,9 +105,8 @@ impl SessionPlan {
             let places = self.rules.places_of(check).unwrap_or_default();
             return Some(Elsewhere::Places(places.into_iter().collect()));
         }
-        let systems = self.rules.systems_of(check);
-        let here = self.home.as_ref().is_some_and(|h| systems.contains(h));
-        (!systems.is_empty() && !here).then(|| Elsewhere::Systems(systems.to_vec()))
+        (!self.rules.asks_of(check, self.home.as_deref()))
+            .then(|| Elsewhere::Systems(self.rules.systems_of(check).to_vec()))
     }
 
     /// What a session run of `work` declares of its cost, as its checks are

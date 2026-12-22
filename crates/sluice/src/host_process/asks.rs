@@ -726,8 +726,15 @@ mod tests {
         let host = kit.state().join("host");
         std::fs::create_dir_all(&host).unwrap();
         let clock = crate::kit_clock(kit);
-        let stores =
-            Arc::new(Stores::new(&host, kit.tasks(), sluice_store::drive::SPOKEN).clocked(clock));
+        let stores = Arc::new(
+            Stores::new(
+                &host,
+                kit.tasks(),
+                sluice_store::drive::SPOKEN,
+                crate::store_build(),
+            )
+            .clocked(clock),
+        );
         let asks = Asks::new(stores.clone(), clock);
         let woken: Arc<Mutex<Vec<PathBuf>>> = Arc::default();
         let held = woken.clone();
@@ -881,7 +888,13 @@ mod tests {
             let find = super::super::finding(index, host.registered.clone());
             let clock = crate::kit_clock(&kit);
             let stores = Arc::new(
-                Stores::new(&dir, kit.tasks(), sluice_store::drive::SPOKEN).clocked(clock),
+                Stores::new(
+                    &dir,
+                    kit.tasks(),
+                    sluice_store::drive::SPOKEN,
+                    crate::store_build(),
+                )
+                .clocked(clock),
             );
             let d1 = Drive::named("d1");
             let of = |asks: &Asks| -> Vec<String> {
@@ -932,7 +945,12 @@ mod tests {
     fn one_call_apart_acts_on_a_repositorys_asks() {
         crate::in_kit(|kit, _| {
             let clock = crate::kit_clock(&kit);
-            let stores = Stores::new(kit.state(), kit.tasks(), sluice_store::drive::SPOKEN);
+            let stores = Stores::new(
+                kit.state(),
+                kit.tasks(),
+                sluice_store::drive::SPOKEN,
+                crate::store_build(),
+            );
             let asks = Asks::new(Arc::new(stores), clock);
             let r = Path::new("/r");
             assert!(asks.begin_apart(r));

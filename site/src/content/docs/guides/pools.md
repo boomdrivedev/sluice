@@ -369,6 +369,10 @@ system:
           system: ${{ matrix.system }}
 ```
 
+Each run holds only the required checks that may run in the pool and
+that the gate asks of its system: one that `systems_for` keeps to
+`linux-arm64` is not in the run on `linux-x64`.
+
 When the `sluice-pr` run ends, `sluice.yml`'s sign job signs what each
 system's run bears out, as it signs a claimed run. A combination that
 holds the same work reads them by key: a check whose key passed on the

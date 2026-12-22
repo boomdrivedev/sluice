@@ -472,6 +472,8 @@ struct Inner {
     /// How long each release of a candidate's place takes, on the world's
     /// clock.
     release_takes: Span,
+    /// What each release of a candidate's place does first.
+    before_release: Option<Arc<dyn Fn() + Send + Sync>>,
     /// The release of these places fails, each with what it says.
     place_release_fails: BTreeMap<String, String>,
     /// Every release asked of the place seam, by place, in order: what
@@ -2388,6 +2390,12 @@ impl World {
     /// started takes its time.
     pub fn release_takes(&self, takes: Span) {
         self.0.locked().release_takes = takes;
+    }
+
+    /// Each release of a candidate's place from now calls `first` before
+    /// it, with the world free, so a test can hold a release under way.
+    pub fn before_each_release(&self, first: Arc<dyn Fn() + Send + Sync>) {
+        self.0.locked().before_release = Some(first);
     }
 
     /// Every removal of scratch no record names fails from now, saying
@@ -4713,6 +4721,10 @@ impl Checkout for FakeCheckout {
             "sluice released a session's place {name}"
         );
         World::probe(&mut self.0 .0.locked());
+        let first = self.0 .0.locked().before_release.clone();
+        if let Some(first) = first {
+            first();
+        }
         {
             let mut inner = self.0 .0.locked();
             let takes = inner.release_takes;

@@ -1795,8 +1795,8 @@ impl Sluice<'_> {
     }
 
     /// Whether `branch`'s records hold a submission not out, a combination
-    /// under test, a checkout to release, or a take owed to a branch that
-    /// follows it, the question `sluice run` asks
+    /// under test, a checkout to release, one a round left untried among
+    /// them, or a take owed to a branch that follows it, the question `sluice run` asks
     /// of each branch on every pass, read from the records alone: no
     /// revision of the branch and no policy, so a branch with nothing in
     /// play costs its pass the records' read. A run goes on after its queue
@@ -1820,11 +1820,12 @@ impl Sluice<'_> {
             .as_ref()
             .is_some_and(|l| l.refused.is_some())
         {
-            return Ok(!line.doc.release.is_empty());
+            return Ok(!line.doc.release.is_empty() || self.left_in_play(&line)?);
         }
         Ok(line.subs.values().any(|s| !s.state.is_out())
             || line.doc.candidates.iter().any(|c| c.state.under_test())
-            || !line.doc.release.is_empty())
+            || !line.doc.release.is_empty()
+            || self.left_in_play(&line)?)
     }
 
     /// Whether `branch` holds a landing the forge refused, read from the
