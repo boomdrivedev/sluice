@@ -669,7 +669,9 @@ stops at any point leaves the next one what to do:
 - `ended`, with `ended`: when, and each check's `outcomes`, `passed`,
   `failed`, `unproven` or `{"none": {"why": "..."}}`, with `why` where
   it ended with checks undecided, `timed_out` where its time limit
-  ended it, and `untaken` where nothing could take it.
+  ended it, and `untaken` where nothing could take it. An end with
+  no `outcomes` is a pass only under a runner with tasks, on a branch
+  that requires none; anywhere else its checks are run again.
 - `closed`, with `closed`, once its checkout was released.
 
 A run that ended with checks undecided is followed by a run of those

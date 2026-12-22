@@ -228,6 +228,10 @@ impl Tests for Roomed<'_> {
         self.inner.reads(reading)
     }
 
+    fn one_command(&self, tests: &Settings) -> Result<bool> {
+        self.inner.one_command(tests)
+    }
+
     fn tasks_of(
         &self,
         of: &sluice_seams::TasksOf,

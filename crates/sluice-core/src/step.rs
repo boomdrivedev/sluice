@@ -223,6 +223,11 @@ pub enum Unsigned {
     /// it counts toward nothing
     /// (`a-run-whose-gate-never-started-blames-no-one`).
     Uncounted,
+    /// Its report passed and its runner planned no task, so there was
+    /// nothing to sign: where the run was given no check by name, it ends
+    /// with no outcome and none named, as a host's such run does, and its
+    /// reader says what that comes to ([`read_runs`]).
+    PlannedNone,
 }
 
 /// Whether `run` waits for its holder to start it: claimed, or a pool's run
@@ -1890,8 +1895,9 @@ impl Sluice<'_> {
     /// no report, `None`, a signed fail stands, since nothing says which
     /// check it failed. A run `unsigned` says was
     /// lost counts those checks toward the runs in a row, as a host's run
-    /// that left its checks not run counts them ([`read_not_run`]): under
-    /// the bound with no outcome, its follow-up holding them, and past it
+    /// that left its checks not run counts them ([`read_not_run`]), as does
+    /// one that was given no check by name and handed over a report that
+    /// names a task, of which nothing is signed: under the bound with no outcome, its follow-up holding them, and past it
     /// each named failed with why, nothing of it recorded under a key
     /// (`a-candidate-with-no-outcome-in-runs-in-a-row-reads-not-passed`).
     /// The run is written ended and closed in one write, its checkout the
@@ -1988,10 +1994,21 @@ impl Sluice<'_> {
                     }
                 });
             }
+            // Where nothing says what a run given no check by name came to,
+            // it is every check of the run that has no outcome, but for one
+            // whose report passed with no task planned.
+            let nothing = outcomes.is_empty() && unsigned != Unsigned::PlannedNone;
+            if nothing {
+                none = lost(&given, why);
+                outcomes = with_none(&none, &now).outcomes;
+            }
             x.runs[i].place = None;
             // A lost run's checks count toward the runs in a row, and past
-            // the bound read failed with why, on the run's system.
-            if unsigned == Unsigned::Lost && !none.is_empty() {
+            // the bound read failed with why, on the run's system. So does
+            // such a run that handed over its report: it started, and left
+            // no outcome.
+            let counts = unsigned == Unsigned::Lost || (nothing && failed_by.is_some());
+            if counts && !none.is_empty() {
                 let c = l.candidate(&cand).cloned().expect("the candidate read");
                 let system = c.runs[i].system.clone();
                 let judged = outcomes.values().any(|o| *o == CheckOutcome::Failed);
@@ -2537,15 +2554,7 @@ impl Sluice<'_> {
             if !made {
                 r.place = None;
             }
-            let none: Vec<NotRun> = checks
-                .iter()
-                .map(|task| NotRun {
-                    task: task.clone(),
-                    reason: AT_BOUND.into(),
-                    key: None,
-                })
-                .collect();
-            end_run(l, cand, i, with_none(&none, &now), &now);
+            end_run(l, cand, i, with_none(&lost(checks, AT_BOUND), &now), &now);
             Ok(())
         })
     }
@@ -3236,14 +3245,7 @@ impl Sluice<'_> {
                                 host: host.clone(),
                             },
                         );
-                        let none: Vec<NotRun> = given_checks(r, rules)
-                            .into_iter()
-                            .map(|task| NotRun {
-                                task,
-                                reason: why.clone(),
-                                key: None,
-                            })
-                            .collect();
+                        let none = lost(&given_checks(r, rules), &why);
                         line.candidate_mut(&c.id).expect("polled candidate").runs[i].place = None;
                         // The lapse counts toward the runs in a row, its
                         // follow-up holding its checks under the bound and
@@ -3281,7 +3283,7 @@ impl Sluice<'_> {
                             },
                         );
                         let system = r.system.as_deref().or(home);
-                        let none = lost(&given_checks(r, rules));
+                        let none = lost(&given_checks(r, rules), LOST);
                         let host = self.peer.name.clone();
                         let (ended, named) = lapsed_end(line, &c, i, &none, system, &host, now);
                         // Read failed past the bound, it keeps what it
@@ -3351,14 +3353,8 @@ impl Sluice<'_> {
                             };
                             r.state = RunState::Closed;
                             r.ended = Some(Ended {
-                                at: now.to_string(),
-                                outcomes: checks
-                                    .iter()
-                                    .map(|c| (c.clone(), CheckOutcome::None { why: why.clone() }))
-                                    .collect(),
-                                timed_out: false,
-                                why: Some(why.clone()),
                                 untaken: true,
+                                ..with_none(&lost(&checks, &why), now)
                             });
                             r.closed = Some(now.to_string());
                             closing.push((r.system.clone(), n, why, r.ended.clone()));
@@ -4236,8 +4232,18 @@ impl Sluice<'_> {
         if c.runs.is_empty() {
             return Ok(());
         }
-        let read = read_runs(&c.runs);
-        let state = if read.failed {
+        // Asked only where an end holds no outcome and nothing names a
+        // check for the run.
+        let may_plan_none = rules.require.is_empty()
+            && c.runs.iter().any(|r| r.ended.as_ref().is_some_and(empty))
+            && match self.policy_at(line.doc.base.as_ref().unwrap_or(&c.on))? {
+                Some(policy) => !self.seams.tests.one_command(&policy.tests)?,
+                None => false,
+            };
+        let read = read_runs(&c.runs, may_plan_none);
+        let bounded =
+            !read.failed && !read.timed_out && self.count_empty_ends(line, &c, &read, rules, now);
+        let state = if read.failed || bounded {
             CandidateState::Failed
         } else if read.timed_out {
             CandidateState::TimedOut
@@ -4301,6 +4307,49 @@ impl Sluice<'_> {
             line.doc.window = (line.doc.window + 1).min(rules.parallel);
         }
         Ok(())
+    }
+
+    /// Each run of `c` that `read` follows up for an end that holds no
+    /// outcome at all, whoever wrote it, counted once toward the runs in a
+    /// row, since each is followed up once
+    /// (`a-candidate-with-no-outcome-in-runs-in-a-row-reads-not-passed@639a26718cf8`).
+    /// One counted as it was written, a lapse that a sluice before this
+    /// reading wrote with no check named, is not counted again. Whether the
+    /// bound is reached, the candidate then holding its checks failed with
+    /// why; the ends stand as written.
+    fn count_empty_ends(
+        &self,
+        line: &mut Line,
+        c: &Candidate,
+        read: &RunsRead,
+        rules: &Rules,
+        now: &str,
+    ) -> bool {
+        let mut bounded = false;
+        for (i, ..) in &read.follow {
+            let r = &c.runs[*i];
+            if !r.ended.as_ref().is_some_and(empty) {
+                continue;
+            }
+            let none = lost(&given_checks(r, rules), NO_END);
+            if let Some(counted) = r.lost.as_ref().filter(|l| l.not_run.is_empty()) {
+                // Named now, so the follow-up that takes it over is not
+                // read as counted for it.
+                let x = line.candidate_mut(&c.id).expect("judged candidate");
+                x.runs[*i].lost = Some(LostRun {
+                    not_run: none,
+                    ..counted.clone()
+                });
+                continue;
+            }
+            let host = r.holder().unwrap_or(&self.peer.name).to_string();
+            let system = r.system.as_deref();
+            if let Some(named) = read_not_run(line, c, *i, &none, false, system, &host, now) {
+                add_failed(line, &c.id, named);
+                bounded = true;
+            }
+        }
+        bounded
     }
 
     /// For each run of candidate `id` in `follow`, by its index, ended with
@@ -5931,14 +5980,7 @@ impl Sluice<'_> {
                                     return Ok(());
                                 }
                                 xr.place = None;
-                                let none: Vec<NotRun> = given_checks(xr, &rules)
-                                    .into_iter()
-                                    .map(|task| NotRun {
-                                        task,
-                                        reason: why.clone(),
-                                        key: None,
-                                    })
-                                    .collect();
+                                let none = lost(&given_checks(xr, &rules), &why);
                                 end_run(l, &c.id, i, with_none(&none, &now), &now);
                                 Ok(())
                             })?;
@@ -6267,7 +6309,7 @@ impl Sluice<'_> {
                                 not_run: Vec::new(),
                             },
                         );
-                        let ended = with_none(&lost(&given_checks(&r, &rules)), &now);
+                        let ended = with_none(&lost(&given_checks(&r, &rules), LOST), &now);
                         end_run(l, &c.id, i, ended, &now);
                         Ok(())
                     })?;
@@ -6871,9 +6913,23 @@ struct RunsRead {
     follow: Vec<(usize, Vec<String>, bool)>,
 }
 
-/// `runs` read over each run and its follow-ups.
-fn read_runs(runs: &[SystemRun]) -> RunsRead {
+/// Whether `ended` holds no outcome at all and says neither that its time
+/// limit ended it nor that nothing took it.
+fn empty(ended: &Ended) -> bool {
+    ended.outcomes.is_empty() && !ended.timed_out && !ended.untaken
+}
+
+/// `runs` read over each run and its follow-ups. An end that holds no
+/// outcome at all is undecided, whichever path wrote it: each check the run
+/// was given has none, or, where it was given none by name, every check of
+/// it (`a-run-whose-executor-stopped-has-no-outcome@3f5937285e61`). It is a
+/// pass only for a run given no check by name where `may_plan_none`: the
+/// gate names no check either, and the suite is no one command, so a run
+/// that passed may have planned no task.
+fn read_runs(runs: &[SystemRun], may_plan_none: bool) -> RunsRead {
     let mut read = RunsRead::default();
+    let every = EVERY_CHECK.to_string();
+    let nothing = CheckOutcome::None { why: NO_END.into() };
     for root in (0..runs.len()).filter(|n| runs[*n].follows.is_none()) {
         let mut chain = vec![root];
         let mut cur = root;
@@ -6884,9 +6940,10 @@ fn read_runs(runs: &[SystemRun]) -> RunsRead {
         let mut last: BTreeMap<&String, &CheckOutcome> = BTreeMap::new();
         let mut done = true;
         for &n in &chain {
-            // A run given every check decides [`EVERY_CHECK`] again.
+            // A run given every check decides again what stands for every
+            // check of the run before it.
             if runs[n].checks.is_empty() {
-                last.retain(|c, _| c.as_str() != EVERY_CHECK);
+                last.retain(|c, _| ![EVERY_CHECK, UNNAMED_TESTS].contains(&c.as_str()));
             }
             match &runs[n].ended {
                 Some(e) if runs[n].state.done() => {
@@ -6897,6 +6954,13 @@ fn read_runs(runs: &[SystemRun]) -> RunsRead {
                     for (check, outcome) in &e.outcomes {
                         read.failed |= *outcome == CheckOutcome::Failed && !e.timed_out;
                         last.insert(check, outcome);
+                    }
+                    if e.outcomes.is_empty() {
+                        match runs[n].checks.is_empty() {
+                            true if may_plan_none => {}
+                            true => last.extend([(&every, &nothing)]),
+                            false => last.extend(runs[n].checks.iter().map(|c| (c, &nothing))),
+                        }
                     }
                 }
                 _ => done = false,
@@ -6913,11 +6977,15 @@ fn read_runs(runs: &[SystemRun]) -> RunsRead {
         if !undecided.is_empty() {
             read.waiting = true;
             let unproven = undecided.iter().any(|(_, o)| **o == CheckOutcome::Unproven);
-            // A follow-up of [`EVERY_CHECK`] is given every check.
+            // A follow-up of [`EVERY_CHECK`] is given every check, and so is
+            // one of a run given none by name whose tests never started.
+            let whole = |c: &String| {
+                c == EVERY_CHECK || (c == UNNAMED_TESTS && runs[cur].checks.is_empty())
+            };
             let checks = undecided
                 .into_iter()
                 .map(|(c, _)| c.clone())
-                .filter(|c| c != EVERY_CHECK)
+                .filter(|c| !whole(c))
                 .collect();
             read.follow.push((cur, checks, unproven));
         }
@@ -6973,13 +7041,13 @@ fn end_run(l: &mut Line, cand: &str, i: usize, ended: Ended, now: &str) {
     }
 }
 
-/// Each of `checks` with no outcome, the run's executor having stopped
-/// before it reported (`a-run-whose-executor-stopped-has-no-outcome`). A
-/// run that was given no check by name, on a branch that names no
-/// required check, has [`EVERY_CHECK`] with no outcome, so its follow-up
+/// Each of `checks` with no outcome for `why`, the run having ended before
+/// it reported (`a-run-whose-executor-stopped-has-no-outcome`). A run that
+/// was given no check by name, on a branch that names no required check,
+/// has [`EVERY_CHECK`] with no outcome, so its follow-up
 /// runs every check again and a lost run is never read as passed
 /// (`sluices-runs-end-with-its-host-process@e814b716f3b1`).
-fn lost(checks: &[String]) -> Vec<NotRun> {
+fn lost(checks: &[String], why: &str) -> Vec<NotRun> {
     let every = [EVERY_CHECK.to_string()];
     let checks = match checks.is_empty() {
         true => &every[..],
@@ -6989,7 +7057,7 @@ fn lost(checks: &[String]) -> Vec<NotRun> {
         .iter()
         .map(|task| NotRun {
             task: task.clone(),
-            reason: LOST.into(),
+            reason: why.into(),
             key: None,
         })
         .collect()
@@ -7118,13 +7186,19 @@ const UNCOUNTED: &str = "no result of it counts for the branch's gate";
 /// no outcome.
 const LOST: &str = "its executor stopped before it reported";
 
+/// Why a run whose end holds no outcome, where a pass would name one, has
+/// none.
+const NO_END: &str = "its run ended with no outcome for any check";
+
 /// Each check of a run by its outcome in its end: every task its report
 /// names, which are of the checks it was given alone
 /// ([`Sluice::of_given`]), passed unless `v` read it failed or unproven;
 /// each check with none, `none`, with why; a task whose results count for
 /// nothing here with none; and each check the run was given, `given`, a
 /// tag among them, passed where the run passed or its report named a task
-/// of it, and otherwise none, its report holding nothing for it.
+/// of it, and otherwise none, its report holding nothing for it. Empty
+/// only for a run its time limit ended, and for one that passed having
+/// been given no check and planned no task.
 fn outcomes_of(
     given: &[String],
     v: &verdict::Verdict,
@@ -8280,8 +8354,8 @@ mod tests {
     /// follow-up is given every check, and its pass decides the run.
     #[test]
     fn a_lost_run_with_no_named_check_is_tested_again() {
-        let lost_run = run_ended(&[], with_none(&lost(&[]), "t"), None);
-        let read = read_runs(std::slice::from_ref(&lost_run));
+        let lost_run = run_ended(&[], with_none(&lost(&[], LOST), "t"), None);
+        let read = read_runs(std::slice::from_ref(&lost_run), true);
         assert!(read.waiting && !read.failed);
         assert_eq!(read.follow, vec![(0, Vec::<String>::new(), false)]);
 
@@ -8292,8 +8366,35 @@ mod tests {
             why: None,
             untaken: false,
         };
-        let read = read_runs(&[lost_run, run_ended(&[], passed, Some(0))]);
+        let read = read_runs(&[lost_run, run_ended(&[], passed, Some(0))], true);
         assert!(!read.waiting && !read.failed && read.follow.is_empty());
+    }
+
+    /// `a-run-whose-executor-stopped-has-no-outcome@3f5937285e61`,
+    /// `a-verdict-is-the-gate-read-over-the-checks-the-candidate-affects@aff5c2b77526`:
+    /// an end that holds no outcome is undecided, whoever wrote it, and its
+    /// follow-up holds what the run was given; it is a pass only where
+    /// nothing names a check for the run.
+    #[test]
+    fn an_end_with_no_outcome_is_a_pass_only_where_nothing_names_a_check() {
+        let empty: Ended = serde_json::from_str(r#"{"at":"t"}"#).unwrap();
+        for (given, may_plan_none, passes) in [
+            (&[][..], true, true),
+            (&[][..], false, false),
+            (&["#gate", "a:test"][..], true, false),
+            (&["#gate", "a:test"][..], false, false),
+        ] {
+            let run = run_ended(given, empty.clone(), None);
+            let read = read_runs(std::slice::from_ref(&run), may_plan_none);
+            assert_eq!(!read.waiting, passes, "{given:?} {may_plan_none}");
+            assert!(!read.failed);
+            let follow: Vec<String> = given.iter().map(|c| c.to_string()).collect();
+            let follows = match passes {
+                true => Vec::new(),
+                false => vec![(0, follow, false)],
+            };
+            assert_eq!(read.follow, follows);
+        }
     }
 
     const POLICY: &str = "[branches.main]\nrequire = [\"#gate\"]\nparallel = 4\n";
@@ -9744,6 +9845,57 @@ mod tests {
         assert_eq!(released_in_log(&s).len(), 6);
     }
 
+    /// `a-candidate-with-no-outcome-in-runs-in-a-row-reads-not-passed@639a26718cf8`:
+    /// an end that holds no outcome counts once, whoever wrote it. A lapse
+    /// that an older sluice wrote and counted, its run saying it was lost
+    /// with no check named, is not counted again, and its follow-up's own
+    /// such end is.
+    #[test]
+    fn an_end_with_no_outcome_counts_once_whoever_wrote_it() {
+        let f = Fakes::new();
+        f.world.init(
+            "main",
+            &[(POLICY_PATH, "[branches.main]\n"), ("a/lib", "a1")],
+        );
+        f.world.runs_one_command("true");
+        f.world.hold_runs(true);
+        let head = f.world.work(&f.world.tip("main"), &[("a/lib", Some("a2"))]);
+        f.world.session("unit/a", "agent-a", &head);
+        let s = sluice(&f);
+        submit(&s, "unit/a");
+        s.step("main").unwrap();
+        let base = f.world.tip("main");
+        let rules = s.gate("main", &base).unwrap();
+        // Each end as the records hold it, whether it was counted as it was
+        // written, and the count and the runs the judging leaves.
+        for (written_counted, count, runs) in [(true, 1, 2), (false, 2, 3), (false, 3, 3)] {
+            let _lock = s.seams.state.lock("main").unwrap().expect("the lock");
+            s.update("main", |l| {
+                let c = &mut l.doc.candidates[0];
+                let id = c.id.clone();
+                if written_counted {
+                    c.not_run_runs += 1;
+                }
+                let r = c.runs.last_mut().unwrap();
+                r.state = RunState::Closed;
+                r.ended = Some(serde_json::from_str(r#"{"at":"t"}"#).unwrap());
+                if written_counted {
+                    r.lost = Some(LostRun {
+                        host: "older".into(),
+                        system: None,
+                        not_run: Vec::new(),
+                    });
+                }
+                s.judge(l, &id, &rules, "t")?;
+                let c = &l.doc.candidates[0];
+                assert_eq!((c.not_run_runs, c.runs.len()), (count, runs));
+                assert_eq!(c.state == CandidateState::Failed, count == 3);
+                Ok(())
+            })
+            .unwrap();
+        }
+    }
+
     /// The records a stopped round left with `six_under_test` under test:
     /// the runs of the first `ended` combinations ended, their checkouts
     /// still made, and the last `listed` combinations dropped, their
@@ -9755,7 +9907,13 @@ mod tests {
             let of = |c: &Candidate| (c.id.clone(), c.runs[0].place.clone().expect("a place"));
             let first: Vec<_> = l.doc.candidates[..ended].iter().map(of).collect();
             for (id, _) in &first {
-                end_run(l, id, 0, with_none(&lost(&["#gate".into()]), &now), &now);
+                end_run(
+                    l,
+                    id,
+                    0,
+                    with_none(&lost(&["#gate".into()], LOST), &now),
+                    &now,
+                );
             }
             let from = l.doc.candidates.len() - listed;
             let last: Vec<String> = l

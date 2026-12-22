@@ -493,6 +493,10 @@ mod entering {
         fn reads(&self, reading: &Reading) -> Result<Vec<Reads>> {
             self.inner.reads(reading)
         }
+
+        fn one_command(&self, tests: &Settings) -> Result<bool> {
+            self.inner.one_command(tests)
+        }
     }
 }
 
@@ -757,12 +761,13 @@ fn record(
     // as it judged it, by the combination's tree alone, so that check is
     // left without a result rather than lost.
     let ran = from.map(handed_dir).filter(|d| d.join(REPORT).exists());
-    let (left, failed_by) = match &ran {
+    let (left, failed_by, planned_none) = match &ran {
         Some(dir) => {
-            let kept = kept(s, branch, &claimed(s, branch, claim)?, dir)?;
-            (kept.left, Some(kept.report.failed_by))
+            let Kept { left, report, .. } = kept(s, branch, &claimed(s, branch, claim)?, dir)?;
+            let none = passed_with_no_task(&report);
+            (left, Some(report.failed_by), none)
         }
-        None => (Vec::new(), None),
+        None => (Vec::new(), None, false),
     };
     let (signed, why, unsigned) = match bundle {
         Some(path) => {
@@ -804,6 +809,11 @@ fn record(
             Vec::new(),
             refused.unwrap_or_default().to_string(),
             Unsigned::Uncounted,
+        ),
+        None if planned_none => (
+            Vec::new(),
+            NOTHING_SIGNED.to_string(),
+            Unsigned::PlannedNone,
         ),
         None if ran.is_some() => (Vec::new(), NOTHING_SIGNED.to_string(), Unsigned::Uncounted),
         None => {
@@ -962,6 +972,17 @@ fn actions_run() -> Option<String> {
 
 /// Why a run whose report the sign job signed nothing of ended so.
 const NOTHING_SIGNED: &str = "the sign job signed no key the combination's tree bears out";
+
+/// Whether `report` passed and names no task at all, its runner having
+/// planned none, so there is nothing of it to sign.
+fn passed_with_no_task(report: &RunReport) -> bool {
+    !report.timed_out
+        && report.tasks.is_empty()
+        && report.dependencies.is_empty()
+        && report.missing.is_empty()
+        && report.not_run.is_empty()
+        && report.failed_by.is_empty()
+}
 
 /// Why a check of the run job's report that nothing it handed over proves
 /// was left out, where the check profile gave no why of its own.
