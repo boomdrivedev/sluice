@@ -729,6 +729,15 @@ sluice recorded grants is weighed only with others recorded before it,
 so each test runs once more under its first grant before a replay of it
 counts.
 
+A test that its runner never caches, a moon task with `cache: false` or
+the one test of a `[tests] command`, can read more than its files, as a
+check of commit messages reads the history. The same files can then
+rightly fail on one commit and pass on the next. So its results are
+weighed only with others on the commit they ran on: a fail on one commit
+and a pass on another don't make it flaky, and a pass on another commit
+never stands for it. A pass and a fail on one commit still read as
+`flaky` says.
+
 ### `timeout`
 
 How long one combination's tests may run, for example `"20m"`; an hour

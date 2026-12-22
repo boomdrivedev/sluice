@@ -686,7 +686,11 @@ stops at any point leaves the next one what to do:
 - `ended`, with `ended`: when, and each check's `outcomes`, `passed`,
   `failed`, `unproven` or `{"none": {"why": "..."}}`, with `why` where
   it ended with checks undecided, `timed_out` where its time limit
-  ended it, and `untaken` where nothing could take it. An end with
+  ended it, and `untaken` where nothing could take it. `never_cached`
+  lists the tests the run reported that their runner never caches, such
+  as `["root:commits"]`. A landing takes a result of one only from this
+  combination. It is left out when there are none, and an end written by
+  an older sluice has none. An end with
   no `outcomes` is a pass only under a runner with tasks, on a branch
   that requires none; anywhere else its checks are run again.
 - `closed`, with `closed`, once its checkout was released.
@@ -1125,6 +1129,10 @@ them. `keys` names each with its `task`, its `key` and `why`, the first
 of these that holds:
 
 - `no run of its key is recorded`;
+- `its runner never caches it, and no run of it on this commit is
+  recorded`, for a test whose results count
+  [only on the commit they ran on](/reference/configuration/#flaky). The
+  reasons after this one read its results on this commit alone;
 - `its key ran only on another system`;
 - `no result of its key is signed by a signer the branch counts`, on a
   branch whose state is on its remote, or `no result of its key is by a

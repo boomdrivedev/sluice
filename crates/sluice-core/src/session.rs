@@ -529,7 +529,7 @@ impl Sluice<'_> {
         let recorded = self.record_finished(plan, session, started, command, report)?;
         let (report, unproven) = &match command {
             true => (report.clone(), Vec::new()),
-            false => self.read_replays(plan, report.clone())?,
+            false => self.read_replays(plan, &session.head, report.clone())?,
         };
         // The list, read as the round reads it, so `sluice exec` and the
         // gate agree; a command's exit is its own.
@@ -639,7 +639,8 @@ impl Sluice<'_> {
 
     /// A worktree's replays read as a combination's, through
     /// [`crate::verdict::read`] against the branch's results for the keys
-    /// the run replayed, under its rules, on the host's own system, with
+    /// the run replayed, under its rules, on its `head`, the one commit a
+    /// test never cached is read on, and on the host's own system, with
     /// nothing given to prove. A replay no counted pass proves is returned
     /// with why (`a-replay-counts-only-through-a-trusted-pass-for-its-key`);
     /// a proven one whose key holds a counted fail too reads as `flaky`
@@ -649,6 +650,7 @@ impl Sluice<'_> {
     fn read_replays(
         &self,
         plan: &SessionPlan,
+        head: &Rev,
         mut report: RunReport,
     ) -> Result<(RunReport, Vec<UnprovenKey>)> {
         let replayed = |t: &sluice_seams::TaskResult| matches!(t.source, Source::Replayed { .. });
@@ -667,6 +669,7 @@ impl Sluice<'_> {
         let home = self.home_system(&plan.base)?;
         let v = crate::verdict::read(
             &report,
+            head,
             &results,
             &plan.rules,
             home.as_deref(),
@@ -851,6 +854,11 @@ fn joined(first: &RunReport, again: &RunReport) -> RunReport {
     report.missing.extend(again.missing.iter().cloned());
     report.not_run.extend(again.not_run.iter().cloned());
     report.kept_out.extend(again.kept_out.iter().cloned());
+    for task in &again.never_cached {
+        if !report.never_cached.contains(task) {
+            report.never_cached.push(task.clone());
+        }
+    }
     report.timed_out |= again.timed_out;
     if report.refusals_unread.is_none() {
         report.refusals_unread = again.refusals_unread.clone();
@@ -1355,7 +1363,9 @@ mod tests {
                 .state
                 .record_results(&crate::records::to_line(&line))
                 .unwrap();
-            let (_, unproven) = studio.read_replays(&plan, replay.clone()).unwrap();
+            let (_, unproven) = studio
+                .read_replays(&plan, &plan.base, replay.clone())
+                .unwrap();
             unproven.into_iter().map(|u| u.why).collect::<Vec<_>>()
         };
         assert_eq!(

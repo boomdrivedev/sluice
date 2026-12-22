@@ -3099,12 +3099,7 @@ mod tests {
         /// moon's answer to `query tasks`, whatever is asked.
         struct Tasks(&'static str);
         impl Asks for Tasks {
-            fn moon(
-                &self,
-                _: &[&str],
-                _: &[(&str, &str)],
-                _: Option<&[u8]>,
-            ) -> Result<Vec<u8>> {
+            fn moon(&self, _: &[&str], _: &[(&str, &str)], _: Option<&[u8]>) -> Result<Vec<u8>> {
                 Ok(self.0.as_bytes().to_vec())
             }
 
