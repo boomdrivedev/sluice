@@ -1101,6 +1101,10 @@ of these that holds:
 - `no result of its key is signed by a signer the branch counts`, on a
   branch whose state is on its remote, or `no result of its key is by a
   run the branch trusts`, on a branch in a host's own files;
+- `no result of its key is signed by a signer its [runs_on] admits`, on a
+  branch whose state is on its remote, where the policy's
+  [`[runs_on]`](/reference/configuration/#runs_on-where-a-check-may-run)
+  keeps the test elsewhere than where its key ran;
 - `no result of its key was held to this run's limits`;
 - `no result of its key was run under this run's grant`;
 - `no result the branch counts for its key is a pass`.

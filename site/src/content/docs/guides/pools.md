@@ -55,16 +55,16 @@ A run that no host of its system could take, or bound for a pool with
 no usual start yet, goes to the pool at once.
 
 A pool takes only a run whose checks may run in it. A policy's
-[`[place]`](/reference/configuration/#place-where-a-check-may-run)
+[`[runs_on]`](/reference/configuration/#runs_on-where-a-check-may-run)
 lists where a check may run: the branch's hosts, some of its pools, or
 both. A check it doesn't name runs on a host first, then in the first
 pool the policy writes with a runner for its system. A run whose
-checks may run only in pools goes at once to the first of them with a
+checks may run only in pools that start jobs goes at once to the first of them with a
 runner for its system, and no host takes it, whatever room it has. That
 keeps a release build off the machines your agents work on:
 
 ```toml
-[place]
+[runs_on]
 "cli:dist-*" = ["github"]
 ```
 
@@ -95,6 +95,47 @@ The host that runs the queue reads the run as running from the job's
 own start, and its time limit counts from there.
 A job that ends with nothing recorded is a claim that lapsed: its checks
 run again in a run of their own.
+
+## A pool of your own hosts
+
+A pool can also be some of your own hosts, such as a Mac set aside for
+checks beside the Mac your agents work on. Both run the same system, so
+any run of it could go to either. Name the one as a pool, by the signer it
+signs as, and keep the checks you choose to it:
+
+```toml
+[signers.studio]
+ssh = "studio ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA..."
+systems = ["macos-arm64"]
+
+[pools.studio]
+hosts = {}
+signer = "studio"
+
+[runs_on]
+"control-plane:test-*" = ["studio"]
+```
+
+Name `studio` in the branch's `trust` too, or no result of the pool
+counts. Give the pool a signer of its own: every host that signs as it is
+one of the pool's machines.
+
+sluice starts no job for a pool of hosts. The Mac runs `sluice host` as
+any host does and takes the runs itself. A check kept to the pool waits
+for a machine of it with room, even while another host is idle, the one
+that runs the branch's queue among them. When the branch's `timeout`
+passes with no machine of the pool there, the combination is not passed:
+no one is blamed, and the combination is formed again.
+
+A check may also list a pool that starts jobs, as
+`["studio", "github"]` does. It goes to `github` once `studio` has been
+full for `github`'s usual start, or at once where no machine of `studio`
+is there.
+
+Checks you keep nowhere still run on either Mac. `sluice exec` on the
+agents' Mac leaves out what is kept to the other, and says so.
+[`hosts`](/reference/configuration/#hosts-a-pool-of-your-own-hosts) gives
+every key.
 
 ## GitHub Actions
 
@@ -213,7 +254,7 @@ jobs:
   identity through GitHub's attestations, and leaves them on the
   workflow run. It holds no key of the app's and names no environment.
 
-The host that leads the branch records the run. Once the workflow run
+The host that runs the branch's queue records the run. Once the workflow run
 has completed and its sign job is done, the host downloads what the two
 jobs left on it, checks the signed result against the pool's signer,
 and writes the run's end, before the branch's next round reads it. A
