@@ -1,0 +1,37 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 229,
+  "branch": "bolt/sluices-tree-holds-no-dead-tooling",
+  "head": "f4a0d364199eb58da3dca74865578a707670d271",
+  "from": {
+    "agent": "chore/sluice-drops-hooks-config-scripts-and-copied-skills",
+    "worktree": "chore/sluice-drops-hooks-config-scripts-and-copied-skills",
+    "path": "/Users/chuck/.local/share/flume/places/2db1db6f889b/chore--sluice-drops-hooks-config-scripts-and-copied-skills",
+    "host": "deneb"
+  },
+  "submitted": "2026-12-22T07:46:14Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 1,
+  "state": "withdrawn",
+  "tested": {
+    "combination": "bbb220bd44149e098ba21752c20e0eb1ba8d22ce",
+    "on": "bb95ef9dce675ab698138ed65a92e582d80a0b43",
+    "submissions": [
+      229
+    ]
+  },
+  "result": "failed",
+  "withdrawn": {
+    "by": "resubmission",
+    "at": "2026-12-22T08:06:19Z"
+  },
+  "drive": "32eaa027-ca86-8bc8-aaa8-f77481c0a7c1",
+  "under_test_ms": 734000,
+  "runs_with_no_outcome": 12,
+  "span": "00-9cc31f0b386f54ea84284efca156adb1-629588838b454186-01",
+  "sent_back": {
+    "name": "blamed",
+    "at": "2026-12-22T07:58:31Z"
+  }
+}

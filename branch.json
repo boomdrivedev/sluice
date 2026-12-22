@@ -1,0 +1,24 @@
+{
+  "schema": "sluice/branch@1",
+  "branch": "bolt/sluices-tree-holds-no-dead-tooling",
+  "log": "sluice/log@1",
+  "base": "1ec027578a60a11aeb08eebab6e26761e0e0e42c",
+  "verified": true,
+  "covered_by": {
+    "at": "1ec027578a60a11aeb08eebab6e26761e0e0e42c",
+    "result": "passed",
+    "ran": 5,
+    "replayed": 33
+  },
+  "window": 4,
+  "next_place": 22,
+  "next_candidate": 4,
+  "candidates": [],
+  "landing": null,
+  "release": [],
+  "outbox": [],
+  "lead": "deneb",
+  "landed": "1ec027578a60a11aeb08eebab6e26761e0e0e42c",
+  "made_from": "main",
+  "kept": "2026-12-22T08:51:59Z"
+}

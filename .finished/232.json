@@ -1,0 +1,29 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 232,
+  "branch": "bolt/sluices-tree-holds-no-dead-tooling",
+  "head": "0576aad69544bf15325d8cff06342bb3568cfc77",
+  "from": {
+    "agent": "fix/sluices-tree-holds-no-dead-tooling-1",
+    "worktree": "fix/sluices-tree-holds-no-dead-tooling-1",
+    "path": "/Users/chuck/.local/share/flume/places/2db1db6f889b/fix--sluices-tree-holds-no-dead-tooling-1",
+    "host": "deneb"
+  },
+  "submitted": "2026-12-22T08:41:48Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 1,
+  "state": "landed",
+  "tested": {
+    "combination": "8ca04354bd7349f9826ef3d4ba3b8760ba2705aa",
+    "on": "4855e4961a13c479c32dfcbe4447bb6cb844d4ab",
+    "submissions": [
+      232
+    ]
+  },
+  "result": "passed",
+  "landed_as": "1ec027578a60a11aeb08eebab6e26761e0e0e42c",
+  "drive": "local",
+  "under_test_ms": 598000,
+  "span": "00-6d55524a95e1f5d839a0da75bfab9a29-817e1958f002c1be-01"
+}
