@@ -63,8 +63,13 @@ By OpenSpec 1.14.3, the release `devenv.nix` pins:
 
 ## Requirements
 
-Read against the code and its tests, with no scenario found unmet. This is
-a reading: the gate gave no result for the tests that hold most of them.
+Read against the code and its tests, with no scenario found unmet. Most of
+this is a reading alone. Of the tests tasks.md names, 13 passed in the
+gate: the unit tests of tasks 1.1 to 4.1, but for 3.4 and 3.5, and in
+`cli.rs` `a_codebuild_job_hands_over_a_settings_refusal` and
+`a_submit_refused_by_the_settings_check_names_the_entry`. The gate did not
+reach the others of `cli.rs`, nor those of `settings_check.rs`,
+`outcomes.rs` and `requests.rs`.
 
 - settings-check: `crates/sluice-core/src/settings.rs`,
   `crates/sluice-core/src/step/settings_check.rs`, `check_settings` in
