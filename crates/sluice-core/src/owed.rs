@@ -1,7 +1,9 @@
 //! What a folder's readers are owed, read from the stores of the drives
 //! the host keeps with weir's `pending`, and each hand-over and
 //! confirmation of it committed to its delivery's store, under the hold of
-//! that store's deliveries
+//! that store's deliveries. A round pushes a notice outside that hold, so
+//! no read here waits for a push: one that runs during a push hands the
+//! outcome over beside it
 //! (`an-outcome-is-owed-to-the-entrys-work-until-its-reader-confirms`,
 //! `sluices-outcomes-are-events-of-its-store`). A reader's position is one
 //! number of each store's order, whatever the branch of the delivery its
@@ -84,7 +86,8 @@ pub enum Collect {
 }
 
 /// A folder's owed outcomes, with the hold of each store that holds one,
-/// so no round pushes one of them while they are handed over.
+/// so no round decides or records a push of one of them while they are
+/// handed over; a push already with its carrier runs on beside it.
 /// [`Owed::hand`] records the hand-over; dropped without it, it records
 /// nothing and lets the holds go, and each stays owed with no hand-over by
 /// it, to be handed over again under the same key.
