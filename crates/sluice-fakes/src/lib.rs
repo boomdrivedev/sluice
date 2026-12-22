@@ -25,12 +25,12 @@ use sluice_seams::{
     Adopted, Approval, Approvals, AtBound, BaseCheck, Branch, Carried, Changes, CheckFigures,
     CheckedOut, Checkout, ContestingCommit, Cost, DeclaredCost, Deliveries, Delivery, Driver,
     Enforced, Equip, EquipStep, Equipped, Formed, GoneRelease, Guard, HostCopy, HostRun,
-    KeptOutTask, LandingCommit, LastResult, Merges, Moved, Network, NotRun, Notification, Outcome,
-    Part, Place, PreviewPlace, Progress, Proof, ReadRefused, Reading, Reads, ReleaseFailure,
-    ReleasePolicy, Released, ResultAsk, Rev, RunHandle, RunKind, RunLogs, RunReport, RunRequest,
-    Running, Session, SessionPlace, Settings, Snapshot, Source, StartFailed, State, Stopped,
-    StoreEvent, Submitter, TaskLog, TaskProgress, TaskResult, TaskState, Tests, Unanswered,
-    Written, RUN_LOG,
+    KeptOutTask, LandingCommit, LastResult, Listed, Listing, Merges, Moved, Network, NotRun,
+    Notification, Outcome, Part, Place, PoolRead, PreviewPlace, Progress, Proof, ReadRefused,
+    Reading, Reads, ReleaseFailure, ReleasePolicy, Released, ResultAsk, Rev, RunHandle, RunKind,
+    RunLogs, RunReport, RunRequest, Running, Session, SessionPlace, Setting, Settings,
+    SettingsRefusal, Snapshot, Source, StartFailed, State, Stopped, StoreEvent, Submitter, TaskLog,
+    TaskProgress, TaskResult, TaskState, Tests, Unanswered, Written, RUN_LOG,
 };
 
 /// A lock of the fakes' shared state, which a thread's panic does not
@@ -272,6 +272,24 @@ struct Inner {
     kept_out_fails: Option<String>,
     /// Every worktree the runner was asked in, in order.
     asked_kept_out: Vec<PathBuf>,
+    /// The tasks a revision's tree does not give, by name, each where its
+    /// tree satisfies the rule.
+    drops: Vec<(String, Predicate)>,
+    /// The words the runner refuses to list a tree's tasks in, each where
+    /// the tree satisfies the rule.
+    refuses_list: Vec<(String, Predicate)>,
+    /// The runner cannot be started to list a tree's tasks, with why.
+    list_fails: Option<String>,
+    /// What the check seam's reading of a tree's workflows refuses, each
+    /// where the file it names holds this text.
+    refused_workflows: Vec<(SettingsRefusal, String)>,
+    /// How often the check seam read a tree's workflows.
+    workflow_reads: usize,
+    /// Every tree the runner was asked to list the tasks of, in order: a
+    /// revision, or a worktree's path, with what was asked of it.
+    asked_lists: Vec<(String, Listing)>,
+    /// The revision each worktree a list was asked in stands at.
+    worktree_heads: BTreeMap<PathBuf, Rev>,
     /// The runner reads every check as affected, as the command
     /// runner does.
     reads_every: bool,
@@ -1206,6 +1224,58 @@ impl World {
         self.0.locked().asked_kept_out.clone()
     }
 
+    /// `task` is not among the tasks of a revision whose tree satisfies
+    /// `when`, as where that revision removes it: its list does not give it,
+    /// and no run there runs it.
+    pub fn drops_when(&self, task: &str, when: impl Fn(&Tree) -> bool + Send + Sync + 'static) {
+        let rule: Predicate = Arc::new(when);
+        self.0.locked().drops.push((task.into(), rule));
+    }
+
+    /// The runner refuses, in `words`, to list the tasks of a revision whose
+    /// tree satisfies `when`.
+    pub fn refuses_list_when(
+        &self,
+        words: &str,
+        when: impl Fn(&Tree) -> bool + Send + Sync + 'static,
+    ) {
+        let rule: Predicate = Arc::new(when);
+        self.0.locked().refuses_list.push((words.into(), rule));
+    }
+
+    /// The runner cannot be started to list a tree's tasks from now, for
+    /// `why`; `None` lets it start again.
+    pub fn list_fails(&self, why: Option<&str>) {
+        self.0.locked().list_fails = why.map(String::from);
+    }
+
+    /// The check seam refuses, with `refusal`, the workflows of a tree whose
+    /// file `refusal.file` holds `content`.
+    pub fn refuses_workflow(&self, refusal: SettingsRefusal, content: &str) {
+        let mut inner = self.0.locked();
+        inner.refused_workflows.push((refusal, content.into()));
+    }
+
+    /// How often the check seam was asked of a tree's workflows.
+    pub fn workflow_reads(&self) -> usize {
+        self.0.locked().workflow_reads
+    }
+
+    /// Every tree the runner was asked to list the tasks of, in order: a
+    /// revision, or a worktree's path, with what was asked of it.
+    pub fn asked_lists(&self) -> Vec<(String, Listing)> {
+        self.0.locked().asked_lists.clone()
+    }
+
+    /// The worktree at `path` stands at `head`, whose tree a list asked in it
+    /// reads; one never set reads every task of the world.
+    pub fn worktree_at(&self, path: impl Into<PathBuf>, head: &Rev) {
+        self.0
+            .locked()
+            .worktree_heads
+            .insert(path.into(), head.clone());
+    }
+
     /// The runner reads every check as affected from now, as the
     /// command runner does; `false` lets it narrow again.
     pub fn reads_every(&self, every: bool) {
@@ -2029,15 +2099,8 @@ impl World {
             .since
             .as_ref()
             .map(|r| inner.commits[r].tree.clone());
-        let wanted: Vec<TaskDef> = inner
-            .tasks
-            .iter()
-            .filter(|t| {
-                request.required.iter().any(|q| match q.strip_prefix('#') {
-                    Some(tag) => t.tags.contains(tag),
-                    None => *q == t.name,
-                })
-            })
+        let wanted: Vec<TaskDef> = Self::given(inner, Some(&tree))
+            .filter(|t| request.required.iter().any(|q| Self::names(q, t)))
             .cloned()
             .collect();
         let mut report = RunReport {
@@ -2171,6 +2234,74 @@ impl World {
             }
         }
         out.into_iter().collect()
+    }
+
+    /// The tasks the revision whose tree is `tree` gives, and those of the
+    /// whole world where it has none.
+    fn given<'a>(inner: &'a Inner, tree: Option<&'a Tree>) -> impl Iterator<Item = &'a TaskDef> {
+        inner.tasks.iter().filter(move |t| {
+            !inner
+                .drops
+                .iter()
+                .any(|(name, when)| *name == t.name && tree.is_some_and(|tree| when(tree)))
+        })
+    }
+
+    /// Whether `task` is what the policy's `entry` names: itself, or one of
+    /// the tasks its tag carries.
+    fn names(entry: &str, task: &TaskDef) -> bool {
+        match entry.strip_prefix('#') {
+            Some(tag) => task.tags.contains(tag),
+            None => entry == task.name,
+        }
+    }
+
+    /// What the runner lists of `tree` for `listing`, asked of `whose` tree;
+    /// one command is asked for no list.
+    fn list(
+        inner: &mut Inner,
+        whose: String,
+        tree: Option<&Tree>,
+        listing: &Listing,
+    ) -> Result<Listed> {
+        let command = Setting::Text("command".into());
+        if listing.tests.get("runner") == Some(&command) {
+            return Ok(Listed::NotAsked);
+        }
+        inner.asked_lists.push((whose, listing.clone()));
+        if let Some(why) = &inner.list_fails {
+            return Err(StartFailed {
+                step: StartFailed::RUNNER.into(),
+                words: why.clone(),
+            }
+            .into());
+        }
+        let refused = inner
+            .refuses_list
+            .iter()
+            .find(|(_, when)| tree.is_some_and(|tree| when(tree)));
+        if let Some((words, _)) = refused {
+            return Ok(Listed::Refused(words.clone()));
+        }
+        let given: Vec<&TaskDef> = Self::given(inner, tree).collect();
+        let missing = listing.entries.iter();
+        Ok(Listed::Given {
+            missing: missing
+                .filter(|entry| !given.iter().any(|t| Self::names(entry, t)))
+                .cloned()
+                .collect(),
+        })
+    }
+
+    /// [`World::list`] of the revision `at`, which the runner reads in a
+    /// checkout of it.
+    fn list_at(inner: &mut Inner, at: &Rev, listing: &Listing) -> Result<Listed> {
+        let tree = inner
+            .commits
+            .get(at)
+            .map(|c| c.tree.clone())
+            .ok_or_else(|| anyhow!("no commit {at}"))?;
+        Self::list(inner, at.to_string(), Some(&tree), listing)
     }
 
     /// The paths a check reads: its own and those of every task it
@@ -3828,6 +3959,13 @@ impl Tests for FakeTests {
             }
             .into());
         }
+        // The tree's own list, read once its checkout is equipped.
+        if let Some(listing) = &request.listing {
+            let listed = World::list_at(&mut inner, &request.revision, listing)?;
+            if let Some(refused) = listed.refused() {
+                return Err(refused.into());
+            }
+        }
         if inner.unanswered_starts > 0 {
             inner.unanswered_starts -= 1;
             return Err(Unanswered(format!(
@@ -4319,21 +4457,18 @@ impl Tests for FakeTests {
         })
     }
 
-    /// Each pair's required checks whose prefix holds a path the
-    /// change alters, as a run's narrowing reads them.
     /// The world's tasks: a task its own one, a tag each task the world
     /// tags with it, as it defines them now.
     fn tasks_of(&self, of: &sluice_seams::TasksOf) -> Result<BTreeMap<String, Vec<String>>> {
         let inner = self.0 .0.locked();
+        let tree = inner.commits.get(&of.at).map(|c| &c.tree);
         Ok(of
             .required
             .iter()
             .map(|check| {
                 let held = match check.strip_prefix('#') {
-                    Some(tag) => inner
-                        .tasks
-                        .iter()
-                        .filter(|t| t.tags.contains(tag))
+                    Some(_) => World::given(&inner, tree)
+                        .filter(|t| World::names(check, t))
                         .map(|t| t.name.clone())
                         .collect(),
                     None => vec![check.clone()],
@@ -4343,11 +4478,52 @@ impl Tests for FakeTests {
             .collect())
     }
 
+    fn workflows(
+        &self,
+        _pools: &[PoolRead],
+        file: &dyn Fn(&str) -> Result<Option<Vec<u8>>>,
+    ) -> Result<Vec<SettingsRefusal>> {
+        let rules = {
+            let mut inner = self.0 .0.locked();
+            inner.workflow_reads += 1;
+            inner.refused_workflows.clone()
+        };
+        let mut refusals = Vec::new();
+        for (refusal, content) in rules {
+            if file(&refusal.file)?.as_deref() == Some(content.as_bytes()) {
+                refusals.push(refusal);
+            }
+        }
+        Ok(refusals)
+    }
+
+    fn listed(&self, at: &Rev, listing: &Listing) -> Result<Listed> {
+        World::list_at(&mut self.0 .0.locked(), at, listing)
+    }
+
+    fn listed_in(&self, worktree: &Path, listing: &Listing) -> Result<Listed> {
+        let mut inner = self.0 .0.locked();
+        let head = inner.worktree_heads.get(worktree);
+        let tree = head
+            .and_then(|head| inner.commits.get(head))
+            .map(|c| c.tree.clone());
+        let whose = worktree.display().to_string();
+        World::list(&mut inner, whose, tree.as_ref(), listing)
+    }
+
+    /// Each pair's required checks whose prefix holds a path the
+    /// change alters, as a run's narrowing reads them.
     fn reads(&self, reading: &Reading) -> Result<Vec<Reads>> {
         let mut inner = self.0 .0.locked();
         inner.read_pairs.extend(reading.pairs.iter().cloned());
         if let Some(why) = &inner.reads_fail {
             bail!("{why}");
+        }
+        if let (Some(listing), Some((_, at))) = (&reading.listing, reading.pairs.first()) {
+            let listed = World::list_at(&mut inner, at, listing)?;
+            if let Some(refused) = listed.refused() {
+                return Err(refused.into());
+            }
         }
         if inner.reads_every {
             return Ok(vec![Reads::Every; reading.pairs.len()]);
@@ -5703,6 +5879,72 @@ impl Clock for FakeClock {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The fake runner lists a tree's own tasks: every one of the world's
+    /// but those the tree drops. It refuses in the words a test gives, it
+    /// cannot be started where a test says so, a start is refused as the
+    /// list is, one command is asked nothing, and each ask is counted.
+    #[test]
+    fn the_fakes_list_the_tasks_a_tree_gives() {
+        let f = Fakes::new();
+        let w = &f.world;
+        w.task("a:test", "a/");
+        w.tagged_task("b:test", "b/", "fast");
+        let tip = w.init("main", &[("a/x", "1")]);
+        let less = w.work(&tip, &[("b/gone", Some("yes"))]);
+        let broken = w.work(&tip, &[("moon.yml", Some("tasks: ["))]);
+        w.drops_when("b:test", |t| t.contains_key("b/gone"));
+        w.refuses_list_when("moon.yml: not YAML", |t| t.contains_key("moon.yml"));
+        let listing = |runner: &str| Listing {
+            entries: ["#gate", "a:test", "#fast", "b:test", "#nope"]
+                .map(String::from)
+                .to_vec(),
+            tests: Settings::from([("runner".into(), Setting::Text(runner.into()))]),
+        };
+        let moon = listing("moon");
+        let given = |missing: &[&str]| Listed::Given {
+            missing: missing.iter().map(|m| m.to_string()).collect(),
+        };
+        assert_eq!(f.tests.listed(&tip, &moon).unwrap(), given(&["#nope"]));
+        let lost = given(&["#fast", "b:test", "#nope"]);
+        assert_eq!(f.tests.listed(&less, &moon).unwrap(), lost);
+        let refused = Listed::Refused("moon.yml: not YAML".into());
+        assert_eq!(f.tests.listed(&broken, &moon).unwrap(), refused);
+        let here = Path::new("/w");
+        assert_eq!(f.tests.listed_in(here, &moon).unwrap(), given(&["#nope"]));
+        w.worktree_at(here, &less);
+        assert_eq!(f.tests.listed_in(here, &moon).unwrap(), lost);
+        let reading = Reading {
+            required: vec!["a:test".into()],
+            tests: moon.tests.clone(),
+            pairs: vec![(tip.clone(), less.clone())],
+            listing: Some(moon.clone()),
+        };
+        let e = f.tests.reads(&reading).unwrap_err();
+        assert!(sluice_seams::settings_refused(&e).is_some(), "{e:#}");
+        assert_eq!(w.asked_lists().len(), 6);
+        assert_eq!(w.asked_lists()[4].0, "/w");
+        w.list_fails(Some("no moon"));
+        let e = f.tests.listed(&tip, &moon).unwrap_err();
+        assert!(sluice_seams::start_failed(&e).is_some(), "{e:#}");
+        let command = f.tests.listed(&tip, &listing("command")).unwrap();
+        assert_eq!(command, Listed::NotAsked);
+        assert_eq!(w.asked_lists().len(), 7);
+
+        let refusal = SettingsRefusal {
+            file: "ci.yml".into(),
+            why: "not YAML".into(),
+            ..SettingsRefusal::default()
+        };
+        w.refuses_workflow(refusal.clone(), "jobs: [");
+        let read = |text: &str| {
+            let file = |_: &str| Ok(Some(text.as_bytes().to_vec()));
+            f.tests.workflows(&[], &file).unwrap()
+        };
+        assert_eq!(read("jobs: ["), [refusal]);
+        assert_eq!(read("jobs: {}"), []);
+        assert_eq!(w.workflow_reads(), 2);
+    }
 
     /// Of three commits on `main` past a head, two that change
     /// `src/lib.rs` and one that changes only `README.md`, the fakes name
