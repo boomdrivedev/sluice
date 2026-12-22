@@ -1,0 +1,30 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 224,
+  "branch": "bolt/sluice-keeps-the-priority-a-pull-request-was-sent-with",
+  "head": "3d46aec69ed688a58a96614599a5fcbf10d03c51",
+  "from": {
+    "agent": "chore/a-pull-requests-work-keeps-its-priority",
+    "worktree": "chore/a-pull-requests-work-keeps-its-priority",
+    "path": "/Users/chuck/.local/share/flume/places/2db1db6f889b/chore--a-pull-requests-work-keeps-its-priority",
+    "host": "deneb"
+  },
+  "submitted": "2026-12-22T05:24:10Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 1,
+  "state": "landed",
+  "tested": {
+    "combination": "fc9a8f365353cb56b6ae08d421a2858f6ff3c5bb",
+    "on": "408b0b081af6ccc1efbe8a56ea11f561cfb377b9",
+    "submissions": [
+      224
+    ]
+  },
+  "result": "passed",
+  "landed_as": "997b791379d58860276a978cc84e5227f6ddf83a",
+  "drive": "32eaa027-ca86-8bc8-aaa8-f77481c0a7c1",
+  "under_test_ms": 683000,
+  "runs_with_no_outcome": 4,
+  "span": "00-8d9cb70d830c01c82814f21f686316df-d5aa35ca2032bf35-01"
+}

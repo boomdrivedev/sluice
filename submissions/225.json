@@ -1,0 +1,32 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 225,
+  "branch": "bolt/sluice-keeps-the-priority-a-pull-request-was-sent-with",
+  "head": "4cb00d96f4855781b811a509fbf32cb196e750a1",
+  "from": {
+    "agent": "main",
+    "worktree": "main",
+    "head": "main",
+    "host": "deneb"
+  },
+  "submitted": "2026-12-22T05:37:43Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 1,
+  "state": "failed",
+  "tested": {
+    "combination": "fe58c702582ca37153260035a64983b6653297bc",
+    "on": "997b791379d58860276a978cc84e5227f6ddf83a",
+    "submissions": [
+      225
+    ]
+  },
+  "result": "failed",
+  "under_test_ms": 597000,
+  "runs_with_no_outcome": 1,
+  "span": "00-bb5e3389c979b724f7a5ea9ad0f1c74a-015cff3881f09f4c-01",
+  "sent_back": {
+    "name": "blamed",
+    "at": "2026-12-22T05:48:17Z"
+  }
+}

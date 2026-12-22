@@ -1,0 +1,24 @@
+{
+  "schema": "sluice/branch@1",
+  "branch": "bolt/sluice-keeps-the-priority-a-pull-request-was-sent-with",
+  "log": "sluice/log@1",
+  "base": "997b791379d58860276a978cc84e5227f6ddf83a",
+  "verified": true,
+  "covered_by": {
+    "at": "997b791379d58860276a978cc84e5227f6ddf83a",
+    "result": "passed",
+    "ran": 6,
+    "replayed": 36
+  },
+  "window": 2,
+  "next_place": 12,
+  "next_candidate": 3,
+  "candidates": [],
+  "landing": null,
+  "release": [],
+  "outbox": [],
+  "lead": "deneb",
+  "landed": "997b791379d58860276a978cc84e5227f6ddf83a",
+  "made_from": "main",
+  "kept": "2026-12-22T05:48:19Z"
+}
