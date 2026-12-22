@@ -1,44 +1,22 @@
 # Verify
 
 The work on `change/sluice-reads-a-signed-run-that-names-its-files` at
-806f0d2, cut from `bolt/sluice-reads-a-run-that-names-its-files` at
+e8c0003, cut from `bolt/sluice-reads-a-run-that-names-its-files` at
 b45b4b8, checked on 2026-12-22 against this change's proposal, design,
 tasks and two delta specs.
 
-**The gate fails, so the change is not archived.** One check,
-`root:fence`, refuses a line of a test that this change adds. Every
-requirement and scenario is met by the code.
-
-## What fails
-
-`root:fence`, in its own words:
-
-```
-error[git-remote-calls-rust]: git's fetch, ls-remote, pull or remote update runs outside the files the fence lists
-     ┌─ crates/sluice-core/src/policy.rs:2095:30
-2095 │                 &["[cache]", "pull"],
-     │                  ------------^^^^^^-
-```
-
-The line is in `reads_and_refuses_the_cache_table` (task 3.1). It holds
-the words that the refusal of `pull = "x"` must say, and calls no remote.
-The rule reads a list with `"pull"` in it as a git command's arguments.
-The test has to say it another way. The file has no place in the rule's
-ignores, since it makes no such call.
+**The checks pass and the work holds.** Every task is done, and the code
+meets every requirement and scenario.
 
 ## Checks
 
 | Check | Result |
 |---|---|
-| `sluice exec bolt/sluice-reads-a-run-that-names-its-files`, on 806f0d2 | exit 1: 15 tasks completed, `root:fence` failed, 16 results recorded. cli:test 1710 tests, conformance:test 519, core:test 349, store:test 110, cli:count 31, fakes:test 27, core:count 12, forge-fake:test 9, cli:aws 2 and forge:test 2, none failed, with root:lint, root:format, root:changes, root:commits and nix:typecheck |
+| `sluice exec bolt/sluice-reads-a-run-that-names-its-files`, on e8c0003 | exit 0: 16 tasks passed, 16 results recorded. cli:test 1710 tests, conformance:test 519, core:test 349, store:test 110, cli:count 31, fakes:test 27, core:count 12, forge-fake:test 9, cli:aws 2 and forge:test 2, none failed; `root:fence` passed |
 | Left out of that run | `cli:dist-x86_64-linux`, `cli:dist-aarch64-linux` and `site:archive`, which the policy runs only in `forge` |
-| `openspec instructions apply --change sluice-reads-a-signed-run-that-names-its-files --json` | `all_done`, 11 of 11 tasks |
+| `openspec instructions apply --change sluice-reads-a-signed-run-that-names-its-files --json` | `all_done`, 12 of 12 tasks |
 | `openspec validate sluice-reads-a-signed-run-that-names-its-files --strict` | valid, by the 1.14.3 that `devenv.nix` pins |
 | `vale` on `reference/state.md` and `reference/configuration.md` | 0 errors, 0 warnings, 27 suggestions |
-
-The gate's command was first started in this change's folder, where
-sluice exited 3, unable to open a repository there, and ran no check. The
-run above, from the place's root, is the only one that ran checks.
 
 Each test a task names is in the gate's log as passed.
 
@@ -63,7 +41,7 @@ it refuses, with the refusal's words in its warning.
 
 | Requirement | Where it is met | Tests |
 |---|---|---|
-| The policy names the push to the cache in [cache] | `cache` in `policy.rs`, `Policy::cache` | `reads_and_refuses_the_cache_table`, all five scenarios: it passes, and holds the line that `root:fence` refuses |
+| The policy names the push to the cache in [cache] | `cache` in `policy.rs`, `Policy::cache` | `reads_and_refuses_the_cache_table`, all five scenarios |
 | A policy that names a push gates as one that names none | `Policy::cache` is on no branch's `Rules`, and nothing runs it | `a_policy_that_names_a_push_gates_as_one_that_names_none` |
 
 ## Design
