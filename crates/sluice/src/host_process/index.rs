@@ -460,6 +460,7 @@ mod tests {
                 &host,
                 kit.tasks(),
                 sluice_store::drive::SPOKEN,
+                crate::store_build(),
             ));
             let tokens = crate::profiles::Tokens::default();
             let before = programs_called(&kit);
@@ -543,6 +544,7 @@ mod tests {
                 &host,
                 kit.tasks(),
                 sluice_store::drive::SPOKEN,
+                crate::store_build(),
             ));
             let tokens = crate::profiles::Tokens::default();
             let looked = in_play(&common, instance(), &tokens, &stores, &programs, None).unwrap();
