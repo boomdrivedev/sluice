@@ -1,12 +1,12 @@
 ## Why
 
 On 2026-11-06 at 22:31:11Z, `wt submit` refused to submit
-WilldanGroup/switchboard-kit's pull request #268 again after sluice sent
+client/switchboard-kit's pull request #268 again after sluice sent
 it back for a failed check: "wt submit: could not read whether a
 submission stands, so nothing was submitted" (sluice 0.68.1). Signals:
 `signals/2026-11-06-agentplot-planner-944513a6/01-wt-submit-refuses-a-failed-entry`,
-from WilldanGroup/crew-state `wldn/main`
-`signals/2026-11-06-wldn-ops-ea539623/01-crew-reads-a-pull-request-sluice-sent-back-as-a-stop.md`.
+from client/crew-state `client/main`
+`signals/2026-11-06-client-ops-ea539623/01-crew-reads-a-pull-request-sluice-sent-back-as-a-stop.md`.
 A new submit takes a blamed entry again (120), and a failed submission
 stands at no revision (record 0065), so `wt submit` should have
 submitted.

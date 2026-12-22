@@ -13,6 +13,9 @@ _: {
     "*.mdx"
     # Written by cargo, devenv and bun in their own layouts.
     "*.lock"
+    # Claude Code's project files, as devenv writes them from devenv.nix.
+    ".mcp.json"
+    ".claude/settings.json"
     # Records as sluice writes them, kept byte for byte.
     "*.jsonl"
     "docs/examples/**"
@@ -102,12 +105,10 @@ _: {
     "plugins/herdr/tests/fake-*/*"
   ];
 
-  # .prototools is TOML and .versionrc convco's YAML, under names with no
-  # extension.
+  # .prototools is TOML, under a name with no extension.
   programs.taplo.enable = true;
   settings.formatter.taplo.includes = [ ".prototools" ];
   programs.yamlfmt.enable = true;
-  settings.formatter.yamlfmt.includes = [ ".versionrc" ];
   # The workflows `sluice init actions` writes, its templates and this
   # repository's own two, kept as sluice writes them: each run job ends
   # with the room for the repository's own steps, two comments at the

@@ -24,9 +24,9 @@ worktrunk removes the worktree. Each removes the worktree once sluice
 answers 0. A unit's tests in switchboard-kit started Floci from the
 worktree's own lease, not under `sluice exec`, so sluice held nothing
 for those places. Four Floci containers outlived places removed from
-2026-11-07 to 2026-11-09 on one host. wldn-ops reproduced it on a
+2026-11-07 to 2026-11-09 on one host. client-ops reproduced it on a
 throwaway worktree with sluice 0.78.1 (signal
-2026-11-11-agentplot-planner-b1e1f248/01). wldn-design ruled that the
+2026-11-11-agentplot-planner-b1e1f248/01). client-design ruled that the
 fix is sluice's, and that the kit adds no second caller (switchboard-kit
 PR 522, d53448f57). agentplot-operator relayed the ruling's form on
 2026-11-11: one path in sluice's release, and one test. In that test, a
@@ -118,4 +118,4 @@ None.
 - **`sluice release --accept-failure` in an unheld worktree.** sluice
   holds nothing there to free, and the answer stays as it is today.
 - **What the switchboard-kit leftovers on the host need now.** They are
-  the kit's operators' to remove once, as wldn-design's ruling has it.
+  the kit's operators' to remove once, as client-design's ruling has it.

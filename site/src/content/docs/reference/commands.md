@@ -49,7 +49,7 @@ left out, as submitting it again would withdraw them:
 
 ```console
 $ sluice submit main --check --head feature/runner
-would conflict: docs/architecture/builds.md with #217 (wldn-design, design/runner-credential)
+would conflict: docs/architecture/builds.md with #217 (client-design, design/runner-credential)
 ```
 
 It exits `0` with no conflict, `2` with one or on a refusal. `--json`
@@ -73,7 +73,7 @@ could not ask the branch's remote, it says so on stderr in the remote's
 words and forms on what was last fetched.
 
 ```json
-{"conflict":{"paths":["docs/architecture/builds.md"],"with":[{"id":217,"from":{"agent":"wldn-design","worktree":"design/runner-credential"}}]},"head":"4f0c2a1…","onto":"9b7e3d0…","ahead":[217]}
+{"conflict":{"paths":["docs/architecture/builds.md"],"with":[{"id":217,"from":{"agent":"client-design","worktree":"design/runner-credential"}}]},"head":"4f0c2a1…","onto":"9b7e3d0…","ahead":[217]}
 ```
 
 ## Submitting a branch by name

@@ -1,12 +1,5 @@
 $schema: 'https://moonrepo.dev/schemas/project.json'
 
-# The documentation site, timber's component `site` (.config/timber.toml).
-# It holds no check of its words: its pages are Markdown, which no task
-# reads (`no-task-reads-markdown`), and it has no tests. Its archive is
-# main's gate's, on the pool, so each landing that changes the site has
-# a verdict of its archive, whose cache entry the pool pushes, and
-# timber's publish takes it from there
-# (`a-site-is-a-component-that-timber-publishes-and-applies@745e48ce99fd`).
 language: 'typescript'
 layer: 'application'
 
@@ -16,13 +9,8 @@ tasks:
     inputs: ['**/*', '/docs/diagrams/sluice.py', '/plugins/*/screenshots/*.png']
     outputs: ['dist']
     options: {cache: false}
-  # The site's one release archive: its packages from bun.lock, the build
-  # with every internal link checked, and dist/ packed as site.tar.gz,
-  # whose root is the site's root. It reads the bun and the Node.js that
-  # .prototools lists, and the animated diagram and the plugins'
-  # screenshots that the build copies in. Packages for its build alone,
-  # never Wrangler, which timber's apply installs from the same lockfile.
-  # main's gate runs it on linux-x64 on the pool (.config/sluice.toml).
+  # The archive's root is the site's root. --production leaves out Wrangler, which
+  # timber's apply installs from the same lockfile.
   archive:
     script: |
       bun install --frozen-lockfile --production

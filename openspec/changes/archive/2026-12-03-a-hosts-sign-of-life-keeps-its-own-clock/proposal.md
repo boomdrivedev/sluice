@@ -4,7 +4,7 @@ A host's live claims lapse while it is alive. A host's sign of life is
 written only inside its rounds, and `sluice host`'s pass releases the
 abandoned checkouts and then runs one branch's round at a time. A long
 release or a long round leaves the sign of life standing, and another
-host's lead lapses this host's claims. afterthought found it on wldn,
+host's lead lapses this host's claims. afterthought found it on a client's machine,
 and boomdrive-design confirmed it on sluice main 730b7e1a: on
 chuck-sluice-alpha, on 2026-12-02, a pass of 13 s was thrown away. That
 breaks `a-claim-lapses-only-when-its-holder-shows-no-sign-of-life`.

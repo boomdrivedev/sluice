@@ -8,7 +8,7 @@ the memory of one process. So a remote host that refuses sluice's
 sign-in or rate is still asked by every other repository on it, a burst
 of acts across many repositories starts as many fetches at once as there
 are repositories, and a restart forgets the floor and the wait and asks
-the remote at once. On 2026-12-12 sluice host on the Willdan host
+the remote at once. On 2026-12-12 sluice host on a client's host
 started about 70 git processes in 20 seconds. The decision
 `sluice-host-alone-fetches-and-only-when-an-act-asks@34b95f7bcec1`,
 item 4, bounds the whole host, and
