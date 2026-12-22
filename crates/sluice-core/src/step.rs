@@ -4704,6 +4704,7 @@ impl Sluice<'_> {
                                 &line.branch,
                                 sub,
                                 &covering,
+                                base,
                             ),
                         },
                     )?;
@@ -5013,7 +5014,7 @@ impl Sluice<'_> {
                         tree_of,
                         parent: parent.clone(),
                         head: sub.head.clone(),
-                        message: landing_message(&subject, &line.branch, &sub, verdict),
+                        message: landing_message(&subject, &line.branch, &sub, verdict, &base),
                     },
                 )?;
                 let s = line.sub_mut(sub.id);

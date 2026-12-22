@@ -1851,8 +1851,8 @@ pub struct LandingCommit {
     pub tree_of: Rev,
     pub parent: Rev,
     pub head: Rev,
-    /// The subject and the `Sluice-*` trailers naming the entry's work
-    /// and its verdict.
+    /// The subject and the `Sluice-*` trailers naming the entry's work,
+    /// its verdict and the revision whose gate judged it.
     pub message: String,
 }
 
