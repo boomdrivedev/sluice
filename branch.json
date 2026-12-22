@@ -1,0 +1,24 @@
+{
+  "schema": "sluice/branch@1",
+  "branch": "bolt/sluices-runs-are-signed-by-its-own-action",
+  "log": "sluice/log@1",
+  "base": "963a21fc04dcf6ad49ae3155729b4b8453cad6c6",
+  "verified": true,
+  "covered_by": {
+    "at": "963a21fc04dcf6ad49ae3155729b4b8453cad6c6",
+    "result": "passed",
+    "ran": 5,
+    "replayed": 33
+  },
+  "window": 4,
+  "next_place": 4,
+  "next_candidate": 2,
+  "candidates": [],
+  "landing": null,
+  "release": [],
+  "outbox": [],
+  "lead": "deneb",
+  "landed": "963a21fc04dcf6ad49ae3155729b4b8453cad6c6",
+  "made_from": "main",
+  "kept": "2026-12-22T21:29:00Z"
+}

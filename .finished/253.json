@@ -1,0 +1,29 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 253,
+  "branch": "bolt/sluices-runs-are-signed-by-its-own-action",
+  "head": "3627bfb7b4617d6c2d42987771cfeb0548a569ec",
+  "from": {
+    "agent": "chore/sluices-own-runs-are-signed-by-its-action",
+    "worktree": "chore/sluices-own-runs-are-signed-by-its-action",
+    "path": "/Users/chuck/.local/share/flume/places/2db1db6f889b/chore--sluices-own-runs-are-signed-by-its-action",
+    "host": "deneb"
+  },
+  "submitted": "2026-12-22T21:17:51Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 1,
+  "state": "landed",
+  "tested": {
+    "combination": "17dc984767a3fd86fd66e381ddb06001aadbd764",
+    "on": "a24a54e9581bafba96b3ae3702fb97ba060cabe2",
+    "submissions": [
+      253
+    ]
+  },
+  "result": "passed",
+  "landed_as": "963a21fc04dcf6ad49ae3155729b4b8453cad6c6",
+  "drive": "32eaa027-ca86-8bc8-aaa8-f77481c0a7c1",
+  "under_test_ms": 652000,
+  "span": "00-082507e5026318c622dc2b535f1a73c6-127118902e93957d-01"
+}
