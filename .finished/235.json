@@ -1,0 +1,29 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 235,
+  "branch": "bolt/sluice-finishes-a-hosts-checks-before-a-restart",
+  "head": "1466437bd4a1f5bc53d97f318d0ebdc7c6c9ec43",
+  "from": {
+    "agent": "change/a-host-drains-before-a-restart-and-cuts-no-check",
+    "worktree": "change/a-host-drains-before-a-restart-and-cuts-no-check",
+    "path": "/Users/chuck/.local/share/flume/places/2db1db6f889b/change--a-host-drains-before-a-restart-and-cuts-no-check",
+    "host": "deneb"
+  },
+  "submitted": "2026-12-22T09:05:40Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 3,
+  "state": "landed",
+  "tested": {
+    "combination": "e47563a10e6bc0e50e74a2440000d0d0937597ef",
+    "on": "114cd934584e1d4f96074da0bf4e2969d1888a8d",
+    "submissions": [
+      235
+    ]
+  },
+  "result": "passed",
+  "landed_as": "046796628df3d23a5873e2c574b662a46fcca5c3",
+  "drive": "32eaa027-ca86-8bc8-aaa8-f77481c0a7c1",
+  "under_test_ms": 652000,
+  "span": "00-4620ff9dc73847177e2bb3f78d998f92-bbd6344fa420f7f0-01"
+}

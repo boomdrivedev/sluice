@@ -1,0 +1,32 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 242,
+  "branch": "bolt/sluice-finishes-a-hosts-checks-before-a-restart",
+  "head": "9804b334d12d52f03af71b92ecd9860b799c2f42",
+  "from": {
+    "agent": "main",
+    "worktree": "main",
+    "head": "main",
+    "host": "deneb"
+  },
+  "submitted": "2026-12-22T10:12:27Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 1,
+  "state": "failed",
+  "tested": {
+    "combination": "c85bc3e756ae9b9d39b4a884600040ac64e8cc55",
+    "on": "046796628df3d23a5873e2c574b662a46fcca5c3",
+    "submissions": [
+      242
+    ]
+  },
+  "result": "failed",
+  "under_test_ms": 2313000,
+  "runs_with_no_outcome": 4,
+  "span": "00-8e790a1418652ac028d0fdf85a4bae17-0de20f8aa12a6e2e-01",
+  "sent_back": {
+    "name": "blamed",
+    "at": "2026-12-22T10:51:36Z"
+  }
+}
