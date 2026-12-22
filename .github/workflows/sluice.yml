@@ -70,7 +70,14 @@ jobs:
       # name the store, the registry the repository's variable
       # TIMBER_REGISTRY names, which the job's own token, given packages:
       # write, reaches through a Docker configuration of the step's own.
-      - uses: boomdrivedev/timber-action/push@v1
+      # timber-action's v1 is stuck at timber-9b50b2c, whose release file
+      # names no SHA-256 of its macOS archive, so the push fails on the
+      # pool's macOS runner. So the step names timber-action's commit
+      # 80a7b3a by its full hash, its v1.1.0, whose release file names
+      # timber's fix build timber-e6edd1c and each archive by its SHA-256
+      # (`a-tools-workflows-run-its-release-or-a-stuck-releases-fix-build@d0b19605ecdb`).
+      # The line goes back to `@v1` once v1 moves.
+      - uses: boomdrivedev/timber-action/push@80a7b3ab2dbf9746b7fea6bd0ac36c1e24b8348b
         if: ${{ !cancelled() && steps.sluice.outputs.checkout != '' }}
         with:
           checkout: ${{ steps.sluice.outputs.checkout }}

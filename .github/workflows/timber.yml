@@ -34,7 +34,17 @@ jobs:
       id-token: write
       packages: write
     steps:
-      - uses: boomdrivedev/timber-action@v1
+      # timber-action's v1 is stuck at its commit aeea3b8, which installs
+      # timber-9b50b2c, a timber that reads a new runner's empty copy of
+      # the store before its first pull, so every publish of main fails
+      # with the head of its chain absent. So the step names timber-action's
+      # commit 80a7b3a by its full hash, its v1.1.0, whose release file
+      # names timber's fix build timber-e6edd1c, with an archive for each
+      # system, each checked by its digest
+      # (`a-tools-workflows-run-its-release-or-a-stuck-releases-fix-build@d0b19605ecdb`).
+      # Once v1 moves, the next `timber init actions --force` writes `@v1`
+      # again.
+      - uses: boomdrivedev/timber-action@80a7b3ab2dbf9746b7fea6bd0ac36c1e24b8348b
         with:
           # The one line timber does not write: timber-action's current
           # major requires the input registry, and timber learns no
