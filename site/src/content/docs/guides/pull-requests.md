@@ -195,10 +195,13 @@ updates the same pull request and marks it ready for review.
 A later submit with a subject retitles a pull request sluice opened,
 and one with none leaves its title as it stands. A pull request a
 person opened keeps the title they gave it, whatever the subject. When
-a pull request lands, its landing commit names it by its title,
-`chore(land): #12 Batch review cards` under the default landing
-subject, and its `Sluice-From` trailer names the agent and the pull
-request.
+a pull request lands, its landing commit names it by its title. Under
+the default [landing subject](/reference/configuration/#landing), a title
+that is a Conventional Commit, such as `feat: batch review cards`, is the
+commit's first line whole. Any other title follows `chore(land)` and the
+submission's number, as in `chore(land): #12 Batch review cards`. Either
+way, the `Sluice-Submission` trailer holds the number, and the
+`Sluice-From` trailer names the agent and the pull request.
 
 GitHub holds 65,536 characters in a description. When a branch's
 messages pass that, as a long-lived feature branch's can, the description holds as many
