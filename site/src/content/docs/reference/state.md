@@ -1084,6 +1084,14 @@ or with no revision when no submission is left to wait:
 {"schema":"sluice/log@1","event":"gate_hold_ended","entries":[{"gate":"main","entry":"#gone","line":12}],"revision":"8079db3c55"}
 ```
 
+`not_asked` names the required checks that a combination's own policy
+drops with their tasks, and so asks for no result of. It's logged when a
+round reads them, and again when it reads others:
+
+```json
+{"schema":"sluice/log@1","event":"not_asked","combination":"9ab3d07c11","checks":["old:test"]}
+```
+
 `copy-behind` is logged when a round can't set this host's own branch
 of a branch kept on a remote to its landing. It's logged once for each
 revision that branch holds, landing and reason. `copy-levelled` is

@@ -130,7 +130,7 @@ Why not take the pool's word: the run job holds no key, so its word is unsigned,
 
 ### D8. The leading host reads which dropped checks to leave out
 
-Before it opens a combination's runs, or the runs it lacks after a landing changed the gate, the leading host compares the branch's `require` with the one the combination's own policy gives the branch. For entries the tree drops, and only then, it asks `Tests::listed` at the combination's revision. Those that nothing gives go on the candidate as `not_asked`.
+Before it opens a combination's runs, or the runs it lacks after a landing changed the gate, the leading host compares the branch's `require` with the one the combination's own policy gives the branch. For entries the tree drops, and only then, it asks `Tests::listed` at the combination's revision. Those that nothing gives go on the candidate as `not_asked`, and in the branch's log as a `not_asked` line, which the report reads once the candidate is gone.
 
 Every reader of what a combination needs reads the gate less `not_asked`: `open_runs`, `lacking_runs`, `given_checks`, the report's NO_OUTCOME rows in `finish_run`, and `unsigned_checks` at the landing. One function gives that list, so none can differ. A run that holds no checks of its own means the whole gate today; it must mean the gate less `not_asked`.
 
@@ -155,9 +155,9 @@ Alternative: hold as soon as the branch's own revision is so, with nothing queue
 
 ### D10. A submit checks the head it submits
 
-`check_settings(session, branch, tip)` stands beside `check_kept_out` and is called where that is: `submit_group`, and `submit_pull` and `submit_pull_group` through `pulls.rs`, before anything is pushed. It makes the settings reading at the head, then `listed_in` in the worktree. A submit refuses a worktree with uncommitted work before this, so the two read one tree.
+`check_settings(session, head, branch, tip)` stands beside `check_kept_out` and is called where that is: `submit_group`, and `submit_pull` and `submit_pull_group` through `pulls.rs`, before anything is pushed. It makes the settings reading at the head, then `listed_in` in the worktree. A submit refuses a worktree with uncommitted work before this, so the two read one tree.
 
-It returns `SubmitRefusal::Settings(Vec<SettingsRefusal>)`, exit 2. Missing entries that the branch's own revision lacks too are D9's: the submission is taken with a warning. `Tests::listed` at the tip is asked only then. A session with no worktree gets the settings reading alone. The check runs before `check_kept_out`, whose reading needs a policy.
+It returns `SubmitRefusal::Settings`, exit 2, with each refusal and whether the head lacks the branch's revision. Missing entries that the branch's own revision lacks too are D9's: the submission is taken with a warning. `Tests::listed` at the tip is asked only then. A session with no worktree, or whose worktree is not at the head it submits, as one on a branch sluice lands on that is behind its remote, gets the settings reading alone. The check runs before `check_kept_out`, whose reading needs a policy.
 
 The worktree's head may be older than the branch, so a tree can fail for a table or a task that has landed since. The words then say to take the branch in.
 

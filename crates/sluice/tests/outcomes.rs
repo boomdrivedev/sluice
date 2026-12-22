@@ -18,6 +18,8 @@ use std::time::Duration;
 
 use clap::Parser;
 use serde_json::Value;
+use sluice::profiles::github::forge::Status;
+use sluice::profiles::github::render;
 use sluice::{run, Cli, Pause, CONFLICT, FAILED, INTERNAL, LANDED, WAITING};
 use sluice_core::policy::POLICY_PATH;
 use sluice_fakes::Fakes;
@@ -1999,4 +2001,163 @@ fn an_unreadable_branch_keeps_its_place_in_the_position() {
             ..
         }
     ));
+}
+
+/// What a pull request shows of submission `id`: its comment, and each of
+/// its checks with where it stands.
+fn pull_report(f: &Fakes, id: u64) -> (String, Vec<(String, Status)>) {
+    let s = sluice_core::Sluice::new(f.seams(), &f.clock);
+    let view = s.verdict_of(BRANCH, id).unwrap().expect("a report");
+    let names = std::collections::BTreeMap::new();
+    let scrub = sluice::scrub::Scrub::new(std::iter::empty());
+    let cx = render::Context {
+        names: &names,
+        repo_url: "https://github.com/o/r".into(),
+        log_lines: None,
+        read_log: &|_| None,
+        scrub: &scrub,
+    };
+    let checks = view.rows.iter().map(|row| {
+        let (name, posting) = render::row_check(row, &cx);
+        (name, posting.status)
+    });
+    (render::report(&view, &cx), checks.collect())
+}
+
+/// satisfies: settings-check, "What its sender reads", and verdict-report,
+/// "A gate that names nothing": a submission blamed for the settings check
+/// is reported with its file and line, its gate, its entry and why by a
+/// waiting submit, `sluice status <id>`, the pull request's report and
+/// their JSON; none names a required check as failed, or offers a run again
+/// of unchanged work.
+#[test]
+fn a_blamed_settings_check_is_reported_with_its_entries() {
+    let f = setup();
+    let wants = POLICY.replace("[\"#gate\"]", "[\"#gate\", \"#nope\"]");
+    let head = f
+        .world
+        .work(&f.world.tip(BRANCH), &[(POLICY_PATH, Some(&wants))]);
+    f.world.session("unit/a", "unit/a", &head);
+    let fault = ".config/sluice.toml line 2, the gate of bolt/*, #nope: \
+                 no task of the tree has the tag nope";
+
+    let (code, waited) = sluice(&f, &["submit", BRANCH, "--worktree", "unit/a"]);
+    assert_eq!(code, FAILED, "{waited}");
+    let at = status(&f, 1)["tested"]["combination"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(
+        waited.ends_with(&format!(
+            "failed: settings check\n  {fault}\n  on {BRANCH} + #1 ({})\n\
+             the agent working in unit/a adds the task or stops requiring it, in the same work, \
+             and submits again\n",
+            &at[..7]
+        )),
+        "{waited}"
+    );
+    let (code, told) = sluice(&f, &["status", "1"]);
+    assert_eq!(code, 0, "{told}");
+    assert!(
+        told.contains(&format!("failed: settings check\n  {fault}\n")),
+        "{told}"
+    );
+    let (shown, posted) = pull_report(&f, 1);
+    assert_eq!(
+        posted,
+        [("sluice / settings check".to_string(), Status::Failure)]
+    );
+    let rows: Vec<&str> = shown.lines().filter(|l| l.starts_with("| 🟥")).collect();
+    assert_eq!(
+        rows,
+        [format!("| 🟥 | `settings check` |  | Failed | {fault} |")],
+        "{shown}"
+    );
+    for text in [&waited, &told, &shown] {
+        for not in [
+            "src:test",
+            "failed: #",
+            "not run",
+            "same head",
+            "log of",
+            "0 ran",
+        ] {
+            assert!(!text.contains(not), "{not} in {text}");
+        }
+    }
+
+    let refusal = serde_json::json!([{
+        "file": ".config/sluice.toml",
+        "line": 2,
+        "gate": "bolt/*",
+        "entry": "#nope",
+        "why": "no task of the tree has the tag nope",
+    }]);
+    let (code, waited) = sluice(&f, &["wait", "1", "--json"]);
+    assert_eq!(code, FAILED, "{waited}");
+    let record = status(&f, 1);
+    for doc in [&json(&waited), &record] {
+        let failed = doc["failed"].as_array().unwrap();
+        assert_eq!(failed.len(), 1, "{doc}");
+        assert_eq!(failed[0]["task"], "settings check", "{doc}");
+        assert_eq!(failed[0]["settings"], refusal, "{doc}");
+    }
+    let checks = record["checks"].as_array().unwrap();
+    assert_eq!(checks.len(), 1, "{record}");
+    assert_eq!(checks[0]["result"], "failed", "{record}");
+    assert_eq!(checks[0]["settings"], refusal, "{record}");
+}
+
+/// satisfies: verdict-report, "A check removed with its task": a landed
+/// submission that removes a required check with its task lists it as not
+/// asked for, neither passed nor failed, in the wait's words, the status and
+/// the pull request's report, whose own check of it is neutral.
+#[test]
+fn a_dropped_check_is_reported_as_not_asked_for() {
+    let f = Fakes::new();
+    let had = POLICY.replace("[\"#gate\"]", "[\"#gate\", \"old:test\"]");
+    f.world
+        .init(BRANCH, &[(POLICY_PATH, &had), ("src/lib", "lib")]);
+    f.world.task("src:test", "src/");
+    f.world.tagged_task("old:test", "old/", "old");
+    f.world
+        .drops_when("old:test", |tree| tree.contains_key("src/gone"));
+    let head = f.world.work(
+        &f.world.tip(BRANCH),
+        &[(POLICY_PATH, Some(POLICY)), ("src/gone", Some("1"))],
+    );
+    f.world.session("unit/a", "unit/a", &head);
+
+    let (code, waited) = sluice(&f, &["submit", BRANCH, "--worktree", "unit/a"]);
+    assert_eq!(code, LANDED, "{waited}");
+    let says =
+        "not asked for: old:test: the tree's policy drops it and no task gives it".to_string();
+    let (_, told) = sluice(&f, &["status", "1"]);
+    for text in [&waited, &told] {
+        let of: Vec<&str> = text.lines().filter(|l| l.contains("old:test")).collect();
+        assert_eq!(of, [&says], "{text}");
+    }
+    let (shown, posted) = pull_report(&f, 1);
+    assert_eq!(
+        posted,
+        [
+            ("sluice / src:test".to_string(), Status::Success),
+            ("sluice / old:test".to_string(), Status::Neutral),
+        ]
+    );
+    let of: Vec<&str> = shown.lines().filter(|l| l.contains("old:test")).collect();
+    assert_eq!(
+        of,
+        ["| ⬜ | `old:test` |  | Not asked for | the tree's policy drops it and no task gives it |"],
+        "{shown}"
+    );
+    let record = status(&f, 1);
+    let results: Vec<(&str, &str)> = record["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| (c["task"].as_str().unwrap(), c["result"].as_str().unwrap()))
+        .collect();
+    assert_eq!(results, [("src:test", "passed"), ("old:test", "not-asked")]);
+    assert!(record["failed"].as_array().is_none_or(Vec::is_empty));
 }

@@ -568,6 +568,7 @@ fn pull_json(p: &Pull) -> Value {
 fn posting(body: &Value) -> Posting {
     let status = match (body["status"].as_str(), body["conclusion"].as_str()) {
         (Some("completed"), Some("success")) => Status::Success,
+        (Some("completed"), Some("neutral")) => Status::Neutral,
         (Some("completed"), _) => Status::Failure,
         (Some("in_progress"), _) => Status::InProgress,
         _ => Status::Queued,
@@ -598,6 +599,7 @@ fn run_json(id: u64, name: &str, p: &Posting) -> Value {
         Status::InProgress => ("in_progress", Value::Null),
         Status::Failure => ("completed", json!("failure")),
         Status::Success => ("completed", json!("success")),
+        Status::Neutral => ("completed", json!("neutral")),
     };
     let summary = if p.summary.is_empty() {
         &p.title

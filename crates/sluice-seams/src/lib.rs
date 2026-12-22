@@ -2409,6 +2409,10 @@ pub struct Row {
     /// other row.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unsigned_pass: Option<String>,
+    /// For the settings check, each thing it refused of the combination's
+    /// tree, as its record keeps them; empty for any other row.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub settings: Vec<SettingsRefusal>,
     /// Where what it printed is kept.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub log: Option<String>,
@@ -2423,6 +2427,33 @@ pub struct Row {
     pub figures: CheckFigures,
 }
 
+impl Row {
+    /// The row of `task`, of which no result was asked for.
+    pub fn not_asked(task: &str) -> Row {
+        Row {
+            task: task.into(),
+            system: None,
+            key: None,
+            result: RowResult::NotAsked,
+            replayed: false,
+            host: None,
+            signer: None,
+            executor: None,
+            took_ms: None,
+            attempts: None,
+            flaky: None,
+            not_run: None,
+            failed_by: Vec::new(),
+            unsigned: None,
+            unsigned_pass: None,
+            settings: Vec::new(),
+            log: None,
+            quarantined: Vec::new(),
+            figures: CheckFigures::default(),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum RowResult {
@@ -2432,6 +2463,9 @@ pub enum RowResult {
     Missing,
     TimedOut,
     Passed,
+    /// Required by the branch's gate, and dropped by the combination's own
+    /// policy with its task: no result of it was asked for.
+    NotAsked,
 }
 
 /// The recorded result a flaky reading contradicts.

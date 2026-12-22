@@ -136,6 +136,36 @@ pub fn fix_way_on(mover: Mover<'_>) -> String {
     }
 }
 
+/// What mends a tree the settings check refused for `refusals`.
+fn settings_mend(refusals: &[SettingsRefusal]) -> &'static str {
+    match refusals.iter().any(|r| r.entry.is_some()) {
+        true => "adds the task or stops requiring it, in the same work,",
+        false => "mends the settings",
+    }
+}
+
+/// The way on after a submission's combination failed the settings check for
+/// `refusals`, for `mover`: never a run again of unchanged work, which is
+/// refused for the same.
+pub fn settings_way_on(mover: Mover<'_>, refusals: &[SettingsRefusal]) -> String {
+    match mover {
+        Mover::Agent(worktree) => format!(
+            "{} {} and submits again",
+            agent_in(worktree),
+            settings_mend(refusals)
+        ),
+        Mover::ByName { .. } => fix_way_on(mover),
+    }
+}
+
+/// Why no result of a required check was asked for.
+pub const NOT_ASKED: &str = "the tree's policy drops it and no task gives it";
+
+/// A required check of which no result was asked for, and why.
+pub fn not_asked(task: &str) -> String {
+    format!("not asked for: {task}: {NOT_ASKED}")
+}
+
 /// The way on after the host could not run `tasks`, for `mover`.
 pub fn could_not_run_way_on(mover: Mover<'_>, tasks: &[&str]) -> String {
     let again = match mover {
@@ -554,15 +584,8 @@ pub fn settings_refusal(
              all it needs"
         ));
     }
-    let mends = if refusals.iter().any(|r| r.entry.is_some()) {
-        "adds the task or stops requiring it, in the same work,"
-    } else {
-        "mends the settings"
-    };
-    s.push_str(&format!(
-        "\n{} {mends} and submits again",
-        agent_in(worktree)
-    ));
+    let way_on = settings_way_on(Mover::Agent(worktree), refusals);
+    s.push_str(&format!("\n{way_on}"));
     s
 }
 

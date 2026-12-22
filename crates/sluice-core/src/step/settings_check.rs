@@ -46,6 +46,24 @@ pub(super) enum Judged {
     Waits,
 }
 
+/// Candidate `id` asks for no result of `checks`, those of the gate it
+/// drops with their tasks, said in the log where they were others before.
+fn leave_out(line: &mut Line, id: &str, checks: Vec<String>, now: &str) {
+    let c = line.candidate_mut(id).expect("a read candidate");
+    if c.not_asked == checks {
+        return;
+    }
+    c.not_asked = checks.clone();
+    let combination = c.revision.clone();
+    line.log(
+        now,
+        Event::NotAsked {
+            combination,
+            checks,
+        },
+    );
+}
+
 impl Sluice<'_> {
     /// The settings of a candidate's tree, at `rev`, before runs of it open
     /// under the gate `rules`. The task runner is asked only for the checks of the gate
@@ -141,11 +159,7 @@ impl Sluice<'_> {
                 .revision
                 .clone();
             match self.read_gate(line, &rev, rules, now)? {
-                GateRead::Asked(none) => {
-                    line.candidate_mut(id)
-                        .expect("a chain's candidate")
-                        .not_asked = none;
-                }
+                GateRead::Asked(none) => leave_out(line, id, none, now),
                 GateRead::Refused(why) => {
                     self.fail_settings(line, id, why, now)?;
                     refused = true;
@@ -205,8 +219,8 @@ impl Sluice<'_> {
         let c = line.candidate(id).expect("a lacking candidate").clone();
         match self.read_gate(line, &c.revision, rules, now)? {
             GateRead::Asked(none) => {
-                let x = line.candidate_mut(id).expect("a lacking candidate");
-                x.not_asked = none;
+                leave_out(line, id, none, now);
+                let x = line.candidate(id).expect("a lacking candidate");
                 Ok(Some(!lacking_runs(x, rules, home).is_empty()))
             }
             GateRead::Refused(why) => {

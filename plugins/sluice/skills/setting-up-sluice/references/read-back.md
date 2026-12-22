@@ -169,13 +169,8 @@ from a worktree.
 
 ## When a branch runs no check
 
-Under `runner = "moon"`, no test runs on a branch when:
-
-- it has no `require`, or `require = []`;
-- every tag it requires is one no task carries (`moon query tasks --tags
-  <tag>` lists none), and it requires no `project:task`.
-
-Lead that branch's block with these words, the branch's pattern in place of
+Under `runner = "moon"`, no test runs on a branch that has no `require`, or
+`require = []`. Lead that branch's block with these words, the branch's pattern in place of
 `dev/*`, before anything else about it:
 
 ```text
@@ -184,15 +179,17 @@ Lead that branch's block with these words, the branch's pattern in place of
   what you want.
 ```
 
-When it is the tags that match nothing, say why in the second sentence:
-"No task carries the tag `suite` it requires, so every submission to it
-lands untested."
+A required tag that no task carries (`moon query tasks --tags <tag>` lists
+none), or a `project:task` that moon doesn't have, is a fault to mend. Every
+combination fails the settings check for it, on every branch of the policy,
+so nothing lands but the work that mends it. Before you commit, add the task
+or take the check out of `require`. Ask the user which when you can't tell.
+Where one is still there at the read-back, say so in its branch's block:
+"`#suite` matches no task. Nothing else can land until a task carries it or
+main stops requiring it."
 
-A tag no task carries on a branch that still runs other checks gets a line
-of its own in that block: "`#suite` matches no task, so nothing runs for it
-on main."
-
-Then stop, and commit nothing until the user answers:
+For a branch on which no test runs, stop, and commit nothing until the user
+answers:
 
 - They name a check: add it to the branch's `require`, and read the
   policy back again.

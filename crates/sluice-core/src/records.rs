@@ -1974,6 +1974,13 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         revision: Option<Rev>,
     },
+    /// The checks of the branch's gate that `combination`'s own policy drops
+    /// with their tasks, of which no result is asked for; one line each time
+    /// they are read other than before, with none where it drops none now.
+    NotAsked {
+        combination: Rev,
+        checks: Vec<String>,
+    },
     /// The operator accepted the revision a held branch was read at, which
     /// lacked the landing named.
     Accepted {
