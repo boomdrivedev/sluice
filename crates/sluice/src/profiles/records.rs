@@ -2466,7 +2466,14 @@ mod tests {
                 replayed: false,
             };
             assert!(job
-                .end_claimed("main", &claim, &[passed], &[], "nothing signed")
+                .end_claimed(
+                    "main",
+                    &claim,
+                    &[passed],
+                    &[],
+                    "nothing signed",
+                    sluice_core::Unsigned::Uncounted
+                )
                 .unwrap());
             f.world.move_job(
                 &claim,

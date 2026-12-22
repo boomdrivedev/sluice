@@ -2875,16 +2875,20 @@ mod tests {
     /// A run's processes are read from the host: a leader's busy child and
     /// a child that holds a hundred megabytes, each found among the
     /// leader's descendants with its CPU time and its resident memory, so
-    /// the run counts both.
+    /// the run counts both. The child holds its megabytes until the group
+    /// is ended, and the run is read once a second until it counts both,
+    /// which the host's load only delays: the test fails at its limit
+    /// alone (`a-gate-test-asserts-no-real-time-bound`).
     #[test]
     fn a_runs_processes_are_read_from_the_host() {
         use super::figures::{sample, Measures};
         use std::os::unix::process::CommandExt as _;
+        const READINGS: usize = 300;
         let mut leader = std::process::Command::new("/bin/sh")
             .args([
                 "-c",
                 "/bin/sh -c 'while :; do :; done' & \
-                 /bin/sh -c 'x=$(head -c 100000000 /dev/zero | tr \"\\0\" a); sleep 30' & \
+                 /bin/sh -c 'x=$(head -c 100000000 /dev/zero | tr \"\\0\" a); sleep 600' & \
                  wait",
             ])
             .env_clear()
@@ -2892,10 +2896,19 @@ mod tests {
             .process_group(0)
             .spawn()
             .unwrap();
+        let counts_both = |m: &Measures| {
+            m.clone()
+                .measured()
+                .figures
+                .is_some_and(|f| f.cpu_ms >= 1_000 && f.peak_memory >= 90_000_000)
+        };
         let mut measures = Measures::new(false);
-        for _ in 0..3 {
+        for _ in 0..READINGS {
             std::thread::sleep(SECOND);
             measures.read(&sample(leader.id(), None));
+            if counts_both(&measures) {
+                break;
+            }
         }
         // SAFETY: killpg ends the test's own group of processes.
         unsafe {

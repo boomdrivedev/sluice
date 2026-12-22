@@ -278,14 +278,11 @@ pub(super) fn record(
     let aws = reach(chain, &region_of(arn)?);
     let (_, claim, branch) = run_build(aws.as_ref(), arn)?;
     let signed = from.join(RECORD);
-    let signed = signed.exists().then_some(signed);
-    super::record(
-        s,
-        &branch,
-        &claim,
-        signed.as_deref(),
-        Some(&from.join(RUN)),
-        None,
-        out,
-    )
+    let handed = crate::profiles::checks::Handed {
+        report: Some(from.join(RUN)),
+        bundle: signed.exists().then_some(signed),
+        refused: None,
+        at: None,
+    };
+    super::record(s, &branch, &claim, &handed, out)
 }
