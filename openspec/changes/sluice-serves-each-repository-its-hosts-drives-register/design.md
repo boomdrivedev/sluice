@@ -116,10 +116,21 @@ root would wake at every fetch and place under it.
 
 ### 7. A repository that leaves
 
-The scan no longer lists it, so it is watched and looked at no more. Its
-scheduler, where busy, goes on to the end of what is in play, as after a
-queue empties. `Tasks::forget` is not called: it tells followers that the
-repository is gone, which it is not.
+The scan no longer lists it. `Tasks::serve` takes each scan's list, and
+keeps the repositories that the scan before listed and this one does not,
+until a scan or a command has the host serve them again. The scheduler of
+each goes on while work is in play or a landing is held. Once nothing is,
+it is marked unserved, the mark of a repository only a watch follows: its
+worker is let go, and no work found there binds one. With no follower it
+then ends, and no file event or freed part starts another. A watch of it
+goes on by looks alone, and the scheduler ends once the watch does.
+
+An index that does not read takes no repository away. `Tasks::forget` is
+not called: it tells followers that the repository is gone, which it is
+not.
+
+- Not taken: ending the scheduler as the scan drops the repository. A run
+  under test would be left with no host that ends it.
 
 ### 8. How other machines' work reaches the host
 

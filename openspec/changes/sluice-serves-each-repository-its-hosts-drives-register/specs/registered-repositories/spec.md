@@ -86,6 +86,17 @@ Once no `host.toml` registers a repository, `sluice host` SHALL serve it only wh
 - **WHEN** the host serves `acme/atlas` for its drive alone, and `host.toml` is changed to register it no longer
 - **THEN** the host's next scan does not list it, and its clone stands as it was
 
+#### Scenario: A run in play as its drive drops it
+
+- **WHEN** a submission to `acme/atlas` is under test, served for its drive alone, and `host.toml` is changed to register `acme/atlas` no longer
+- **THEN** the host takes the submission to its end
+- **AND** where another host then submits to `acme/atlas`, the host neither looks at it nor runs its checks, at the minute's backstop or at a change of the clone's files
+
+#### Scenario: A watch of one its drive dropped
+
+- **WHEN** `sluice watch` follows `acme/atlas`, and `host.toml` is changed to register it no longer
+- **THEN** the watch goes on, told nothing of a repository gone, and the host starts no new work there for it
+
 #### Scenario: One a command ran in
 
 - **WHEN** the index lists `acme/atlas`, and `host.toml` is changed to register it no longer
