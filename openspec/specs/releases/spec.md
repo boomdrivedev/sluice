@@ -37,9 +37,9 @@ naming each break of these.
 
 #### Scenario: An input outside the component
 
-- **WHEN** a dist task reads `schema/**` and the component's paths leave
+- **WHEN** a dist task reads `plugins/**` and the component's paths leave
   it out
-- **THEN** `root:release` fails, naming the task and `schema/**`
+- **THEN** `root:release` fails, naming the task and `plugins/**`
 
 #### Scenario: An input outside the site
 
