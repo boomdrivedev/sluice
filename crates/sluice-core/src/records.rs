@@ -1087,6 +1087,62 @@ impl Candidate {
     }
 }
 
+/// The checks asked for at one landed revision of the branch, apart from
+/// its queue: no combination, no verdict and no landing reads it
+/// (`sluice-runs-named-checks-at-a-landed-revision-when-asked@b46bad36b85c`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AskedChecks {
+    /// `a<n>`, from the branch's count of places.
+    pub id: String,
+    pub revision: Rev,
+    /// Each check asked for, in the order it was first asked.
+    pub checks: Vec<AskedCheck>,
+    /// The runs opened for them, as a combination's are.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub runs: Vec<SystemRun>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub failed: Vec<FailedTask>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub run_logs: Vec<RunLog>,
+    /// Its runs in a row that left a check with no result, as a
+    /// combination counts them.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub not_run_runs: u32,
+    /// What stopped the last round's step of it, until a round takes the
+    /// step whole.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// One check asked for at a revision.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AskedCheck {
+    /// The task or the `#tag`, as asked.
+    pub check: String,
+    /// The tasks it has at the revision.
+    pub tasks: Vec<String>,
+    /// When it was last asked for with something to run.
+    pub at: String,
+    /// The host that asked.
+    pub by: String,
+    /// Asked, and no round of the lead has opened its runs since.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub wanted: bool,
+}
+
+impl AskedChecks {
+    /// Whether nothing of it is left to run: every run closed and every ask
+    /// taken up.
+    pub fn ended(&self) -> bool {
+        self.runs.iter().all(|r| r.state == RunState::Closed)
+            && !self.checks.iter().any(|c| c.wanted)
+    }
+}
+
+/// How many ended [`AskedChecks`] a branch's records keep, for a wait that
+/// reads its end and for the logs they name.
+pub const KEPT_ASKED: usize = 20;
+
 /// One landing commit of a landing, for the submission it lands.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LandingCommitRecord {
@@ -1314,6 +1370,11 @@ pub struct BranchDoc {
     /// `a-hosts-room-is-counted-in-cores-and-memory-against-declared-costs`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub pool_starts: BTreeMap<String, Vec<u64>>,
+    /// The checks asked for at landed revisions, one entry for each
+    /// revision, the last asked last
+    /// (`sluice-runs-named-checks-at-a-landed-revision-when-asked@b46bad36b85c`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub asked: Vec<AskedChecks>,
 }
 
 /// How many of a pool's starts a branch's records keep.
@@ -1442,7 +1503,20 @@ impl BranchDoc {
             start_failures: Vec::new(),
             kept: None,
             pool_starts: BTreeMap::new(),
+            asked: Vec::new(),
         }
+    }
+
+    /// Let go of the ended asks before the last [`KEPT_ASKED`]; one with
+    /// anything left to run stays however old it is.
+    pub fn prune_asked(&mut self) {
+        let ended = self.asked.iter().filter(|a| a.ended()).count();
+        let mut over = ended.saturating_sub(KEPT_ASKED);
+        self.asked.retain(|a| {
+            let go = over > 0 && a.ended();
+            over -= usize::from(go);
+            !go
+        });
     }
 
     /// The pool `pool` started a run `seconds` after its dispatch: kept
@@ -2684,6 +2758,58 @@ mod tests {
         assert_eq!(doc.held, None);
         assert!(doc.copies.is_empty());
         assert_eq!(String::from_utf8(to_document(&doc)).unwrap(), old);
+    }
+
+    /// The asked checks read back as written; records written before them
+    /// read as before, and a branch with none writes the same bytes. Only
+    /// the last ended entries are kept, and one still running however old.
+    #[test]
+    fn asked_checks_read_back_and_are_left_out_where_none_are() {
+        let old = r#"{
+  "schema": "sluice/branch@1",
+  "branch": "bolt/x",
+  "log": "sluice/log@1",
+  "base": "c43609b",
+  "verified": true,
+  "window": 4,
+  "next_place": 3,
+  "next_candidate": 5,
+  "candidates": [],
+  "landing": null,
+  "release": [],
+  "outbox": []
+}
+"#;
+        let mut doc: BranchDoc = serde_json::from_str(old).unwrap();
+        assert!(doc.asked.is_empty());
+        assert_eq!(String::from_utf8(to_document(&doc)).unwrap(), old);
+
+        let entry = |n: usize, wanted: bool| AskedChecks {
+            id: format!("a{n}"),
+            revision: Rev::new(format!("r{n}")),
+            checks: vec![AskedCheck {
+                check: "#tools".into(),
+                tasks: vec!["cli:tools".into()],
+                at: "2026-12-22T21:04:11Z".into(),
+                by: "deneb".into(),
+                wanted,
+            }],
+            runs: Vec::new(),
+            failed: Vec::new(),
+            run_logs: Vec::new(),
+            not_run_runs: 0,
+            error: None,
+        };
+        doc.asked.push(entry(0, true));
+        doc.asked
+            .extend((1..=KEPT_ASKED + 2).map(|n| entry(n, false)));
+        let read: BranchDoc = serde_json::from_slice(&to_document(&doc)).unwrap();
+        assert_eq!(read, doc);
+
+        doc.prune_asked();
+        let ids: Vec<&str> = doc.asked.iter().map(|a| a.id.as_str()).collect();
+        assert_eq!(ids.len(), KEPT_ASKED + 1);
+        assert_eq!(ids[..2], ["a0", "a3"], "the oldest ended go first");
     }
 
     /// A document an earlier sluice wrote with the places whose candidate
