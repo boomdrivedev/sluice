@@ -782,6 +782,9 @@ pub struct HostView {
     /// The cores and memory its runs hold of it by its last sign of life.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub holds: Option<sluice_seams::Cost>,
+    /// Its sign of life says that it is drained: it starts no run.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub drained: bool,
     /// Its sign of life has stood still for the bound, by this host's observation
     /// (`a-claim-lapses-only-when-its-holder-shows-no-sign-of-life`).
     pub lapsed: bool,
@@ -816,6 +819,7 @@ impl Sluice<'_> {
                 },
                 allocation: serde_json::from_value(v["allocation"].clone()).ok(),
                 holds: serde_json::from_value(v["holds"].clone()).ok(),
+                drained: v["drained"].as_bool() == Some(true),
                 lapsed,
                 at: v["at"].as_str().map(str::to_string),
                 host,

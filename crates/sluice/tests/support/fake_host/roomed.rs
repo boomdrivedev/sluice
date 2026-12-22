@@ -176,6 +176,7 @@ impl Tests for Roomed<'_> {
             holds: seen.holds.plus(&held.total()),
             queue: seen.queue.plus(&held.queue),
             sessions: seen.sessions.plus(&held.sessions),
+            drained: self.room.lock().drained().is_some(),
             ..seen
         })
     }

@@ -25,7 +25,7 @@
 #![cfg(feature = "tools")]
 
 use std::collections::BTreeSet;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -2116,6 +2116,167 @@ fn a_daemon_keeps_running_and_lands_what_it_is_given() {
         let status = daemon.stop();
         assert!(status.success(), "{status:?}: {}", host_logs(&d));
         assert!(!paths.socket.exists());
+    });
+}
+
+/// A `sluice` left running, what it prints on both its outputs read from
+/// one pipe as it comes: a file that it keeps open tells the system's file
+/// events nothing on macOS.
+struct Left {
+    child: weir_resident::children::Child,
+    output: BufReader<std::io::PipeReader>,
+    said: String,
+}
+
+impl Left {
+    /// `sluice` with `args`, started in `dir`.
+    fn start(d: &OnDisk, dir: &Path, args: &[&str]) -> Left {
+        let (output, given) = std::io::pipe().unwrap();
+        let mut c = d.command(dir);
+        c.args(args)
+            .stdout(given.try_clone().unwrap())
+            .stderr(given);
+        Left {
+            child: support::started(d.kit(), "sluice", c),
+            output: BufReader::new(output),
+            said: String::new(),
+        }
+    }
+
+    /// Wait until a line it prints from here holds `words`.
+    fn says(&mut self, words: &str) {
+        loop {
+            let mut line = String::new();
+            let read = self.output.read_line(&mut line).unwrap();
+            self.said.push_str(&line);
+            assert!(read > 0, "it never said {words:?}: {}", self.said);
+            if line.contains(words) {
+                return;
+            }
+        }
+    }
+
+    /// Its exit code and all that it printed, once it ended.
+    fn ends(&mut self) -> (Option<i32>, String) {
+        self.output.read_to_string(&mut self.said).unwrap();
+        let status = support::ended(&mut self.child);
+        (status.code(), self.said.clone())
+    }
+}
+
+/// The case of 2026-12-20, against the real `sluice daemon` under a service
+/// manager (`a-drained-host-starts-no-run-and-cuts-none@f8d464d8bf22`): a
+/// submission's check runs, and `sluice drain` names it and waits. A second
+/// submission and a `sluice exec` made meanwhile start nothing. The check
+/// goes to its pass; the drain says that none is left; and the service is
+/// stopped and started. The check ran once and its submission landed; on
+/// the next host process the second lands, and the `sluice exec`, which
+/// waited all through, exits 0.
+#[test]
+fn a_drain_before_the_services_restart_cuts_no_check() {
+    support::in_kit(|kit| {
+        let held = Held::new(&kit, "drained-restart-marks");
+        let d = OnDisk::new(&kit, "drained-restart", &held.policy());
+        let settings = d.config.join("sluice");
+        std::fs::create_dir_all(&settings).unwrap();
+        std::fs::write(
+            settings.join("config.toml"),
+            "[runs]\nmax = 4\ncores = 4\n\n[daemon]\nmanaged = true\n",
+        )
+        .unwrap();
+        let paths = d.client(d.repo.dir()).paths().clone();
+        let mut daemon = Resident::start(&d, d.repo.dir(), "daemon");
+        support::until_path(&kit, &paths.socket, true);
+
+        let first = queued_live(&d, &d.session("a"));
+        held.began();
+        let mut drain = Left::start(&d, d.repo.dir(), &["drain"]);
+        drain.says("sluice/try/main/");
+        let said = &drain.said;
+        assert!(said.contains("waiting for 1 check:"), "{said}");
+        assert!(said.contains("a combination's checks"), "{said}");
+
+        let second = queued_live(&d, &d.session("b"));
+        let c = d.session("c");
+        let mark = held.path("exec-ran");
+        let touch = format!("echo ran > {}", mark.display());
+        let mut exec = Left::start(&d, &c, &["exec", "main", "--", "sh", "-c", &touch]);
+        exec.says("waiting: the host is drained");
+        assert!(overview_of(&d)["room"]["drained"].is_string());
+
+        held.go();
+        lands(&d, d.repo.dir(), first);
+        let (code, said) = drain.ends();
+        assert_eq!(code, Some(0), "{said}{}", host_logs(&d));
+        assert!(said.contains("no check is left on this host"), "{said}");
+        assert_eq!(held.runs(), 1, "the drained host started no check");
+        assert!(!mark.exists(), "the drained host started the exec");
+
+        let status = daemon.stop();
+        assert!(status.success(), "{status:?}: {}", host_logs(&d));
+        exec.says("this check waits for the next one");
+        let _next = d.daemon(d.repo.dir());
+        held.began();
+        assert!(overview_of(&d)["room"].get("drained").is_none());
+        held.go();
+        lands(&d, d.repo.dir(), second);
+        let (code, said) = exec.ends();
+        assert_eq!(code, Some(0), "{said}{}", host_logs(&d));
+        assert!(mark.exists(), "{said}");
+        assert_eq!(held.runs(), 2, "each check ran once");
+    });
+}
+
+/// A hand-over keeps a drained host drained
+/// (`a-newer-command-replaces-an-older-host-process@5e573174d214`): another
+/// sluice hands over while a check runs on a drained host and `sluice
+/// drain` waits. The pid stays and the check runs on; the drain goes on
+/// with the new image, and says that none is left once the check passed;
+/// and a `sluice exec` asked after the hand-over waits until `sluice
+/// undrain`.
+#[test]
+fn a_hand_over_keeps_a_drained_host_drained() {
+    support::in_kit(|kit| {
+        let held = Held::new(&kit, "drained-over-marks");
+        let d = OnDisk::new(&kit, "drained-over", &held.policy());
+        let copy = copied(&support::folder(&kit, "drained-over-bin"));
+        let id = queued_live(&d, &d.session("a"));
+        held.began();
+        let check = held.check().expect("the check runs");
+        let mut drain = Left::start(&d, d.repo.dir(), &["drain"]);
+        drain.says("sluice/try/main/");
+
+        let first = named(&d).expect("the host process answers");
+        let out = hand_over_from(&d, &copy);
+        assert!(out.status.success(), "{}", text(&out));
+        let now = named(&d).expect("it answers");
+        assert_eq!(now.pid, first.pid);
+        assert_ne!(now.since, first.since, "it started afresh");
+        assert!(alive(check), "the check runs on");
+
+        let mark = held.path("exec-ran");
+        let touch = format!("echo ran > {}", mark.display());
+        let mut exec = Left::start(
+            &d,
+            &d.session("b"),
+            &["exec", "main", "--", "sh", "-c", &touch],
+        );
+        exec.says("waiting: the host is drained");
+
+        held.go();
+        lands(&d, d.repo.dir(), id);
+        let (code, said) = drain.ends();
+        assert_eq!(code, Some(0), "{said}{}", host_logs(&d));
+        assert!(said.contains("no check is left on this host"), "{said}");
+        assert_eq!(held.runs(), 1, "the check ran once");
+        assert!(!mark.exists(), "the drained host started the exec");
+
+        let out = d.sluice(&["undrain"]);
+        assert!(out.status.success(), "{}", text(&out));
+        assert!(text(&out).contains("takes checks again"), "{}", text(&out));
+        let (code, said) = exec.ends();
+        assert_eq!(code, Some(0), "{said}{}", host_logs(&d));
+        assert!(mark.exists(), "{said}");
     });
 }
 
