@@ -2006,8 +2006,9 @@ fn a_daemon_takes_the_checks_of_a_repository_its_drive_registers() {
         std::fs::rename(&written, &file).unwrap();
 
         watched.until_other(&main, &before);
-        d.repo.git(&["fetch", "-q", "origin"]);
-        let landed = d.repo.git(&["ls-tree", "--name-only", "origin/main"]);
+        // Read in the origin itself, so the test calls no remote.
+        let git_dir = format!("--git-dir={}", origin.display());
+        let landed = d.repo.git(&[&git_dir, "ls-tree", "--name-only", "main"]);
         assert!(landed.lines().any(|f| f == "a.txt"), "{landed}");
         assert!(alive(daemon.pid()), "{}", daemon.said());
         assert_eq!(answering(&gate), Some(daemon.pid()));
