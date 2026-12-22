@@ -9817,6 +9817,13 @@ fn neither_status_nor_the_overview_shows_a_cause_a_day_after_its_last() {
     );
 }
 
+/// `POLICY` with its bolts kept on `origin`, and a table for `main`, which
+/// a tree submitted to `main` holds, or the settings check refuses it.
+fn bolt_and_main_on_origin() -> String {
+    POLICY.replace("parallel = 4\n", "parallel = 4\nremote = \"origin\"\n")
+        + "\n[branches.main]\nrequire = [\"#gate\"]\nremote = \"origin\"\n"
+}
+
 /// `a-submit-pushes-nothing-to-a-branch-sluice-lands-on`: a submit from a
 /// worktree that has checked out a bolt kept on a remote submits the
 /// remote's revision and says how this host's copy stands to it, in text
@@ -9826,7 +9833,7 @@ fn neither_status_nor_the_overview_shows_a_cause_a_day_after_its_last() {
 #[test]
 fn submit_from_a_bolt_says_how_its_copy_stands() {
     let f = Fakes::new();
-    let on_origin = POLICY.replace("parallel = 4\n", "parallel = 4\nremote = \"origin\"\n");
+    let on_origin = bolt_and_main_on_origin();
     f.world.init(
         BRANCH,
         &[
@@ -9836,13 +9843,8 @@ fn submit_from_a_bolt_says_how_its_copy_stands() {
     );
     f.world.task("plugin:test", "plugin/");
     f.world.on_remote(BRANCH);
-    f.world.init(
-        "main",
-        &[(
-            ".config/sluice.toml",
-            "[branches.main]\nrequire = [\"#gate\"]\nremote = \"origin\"\n",
-        )],
-    );
+    f.world
+        .init("main", &[(".config/sluice.toml", on_origin.as_str())]);
     let made = f.world.tip(BRANCH);
     work(&f, "unit/a", "agent-a", &[("plugin/a", Some("a"))]);
     let (code, out) = sluice(&f, &["submit", BRANCH, "--worktree", "unit/a"]);
@@ -9911,7 +9913,7 @@ fn submit_from_a_bolt_says_how_its_copy_stands() {
 #[test]
 fn a_waiting_submit_from_a_bolt_carries_its_copy_under_json() {
     let f = Fakes::new();
-    let on_origin = POLICY.replace("parallel = 4\n", "parallel = 4\nremote = \"origin\"\n");
+    let on_origin = bolt_and_main_on_origin();
     f.world.init(
         BRANCH,
         &[
@@ -9921,13 +9923,8 @@ fn a_waiting_submit_from_a_bolt_carries_its_copy_under_json() {
     );
     f.world.task("plugin:test", "plugin/");
     f.world.on_remote(BRANCH);
-    f.world.init(
-        "main",
-        &[(
-            ".config/sluice.toml",
-            "[branches.main]\nrequire = [\"#gate\"]\nremote = \"origin\"\n",
-        )],
-    );
+    f.world
+        .init("main", &[(".config/sluice.toml", on_origin.as_str())]);
     let made = f.world.tip(BRANCH);
     work(&f, "unit/a", "agent-a", &[("plugin/a", Some("a"))]);
     let (code, out) = sluice(&f, &["submit", BRANCH, "--worktree", "unit/a"]);
@@ -10018,7 +10015,7 @@ fn status_sends_the_worktrees_head_from_its_own_branch() {
 #[test]
 fn status_sends_the_remotes_revision_from_a_bolt() {
     let f = Fakes::new();
-    let on_origin = POLICY.replace("parallel = 4\n", "parallel = 4\nremote = \"origin\"\n");
+    let on_origin = bolt_and_main_on_origin();
     f.world.init(
         BRANCH,
         &[
@@ -10028,13 +10025,8 @@ fn status_sends_the_remotes_revision_from_a_bolt() {
     );
     f.world.task("plugin:test", "plugin/");
     f.world.on_remote(BRANCH);
-    f.world.init(
-        "main",
-        &[(
-            ".config/sluice.toml",
-            "[branches.main]\nrequire = [\"#gate\"]\nremote = \"origin\"\n",
-        )],
-    );
+    f.world
+        .init("main", &[(".config/sluice.toml", on_origin.as_str())]);
     let made = f.world.tip(BRANCH);
     work(&f, "unit/a", "agent-a", &[("plugin/a", Some("a"))]);
     let (code, out) = sluice(&f, &["submit", BRANCH, "--worktree", "unit/a"]);

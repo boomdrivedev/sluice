@@ -6548,15 +6548,22 @@ fn pull_requests_need_records_on_the_remote() {
 }
 
 /// A refused main: main is refused for taking pull requests on records each
-/// host keeps, and a worktree's submission to `bolt/x`, which takes none,
-/// lands as before (`a-branch-that-cannot-be-read-is-refused-alone`).
+/// host keeps, and a worktree's submission to `bolt/x`, whose own tree gives
+/// each branch it names a gate, lands as before
+/// (`a-branch-that-cannot-be-read-is-refused-alone`).
 #[test]
 fn a_refused_main_leaves_a_bolt_landing() {
     support::in_kit(|kit| {
-        let g = OnGitHub::unkept(&kit,
-            "\n[branches.\"bolt/*\"]\nrequire = [\"#gate\"]\nremote = \"origin\"\ntimeout = \"1h\"\n",
-        );
-        g.f.world.set_branch("bolt/x", &g.f.world.tip("main"));
+        let g = OnGitHub::unkept(&kit, "");
+        // The bolt's own policy, whose `main` takes no pull requests: a tree
+        // that held main's faulty table would fail the settings check.
+        let own = "[tests]\nrunner = \"fake\"\n\n\
+             [branches.main]\nrequire = [\"#gate\"]\nremote = \"origin\"\ntimeout = \"1h\"\n\n\
+             [branches.\"bolt/*\"]\nrequire = [\"#gate\"]\nremote = \"origin\"\ntimeout = \"1h\"\n";
+        let bolt =
+            g.f.world
+                .work(&g.f.world.tip("main"), &[(POLICY_PATH, Some(own))]);
+        g.f.world.set_branch("bolt/x", &bolt);
         g.f.world.on_remote("bolt/x");
         let w =
             g.f.world
@@ -6571,6 +6578,8 @@ fn a_refused_main_leaves_a_bolt_landing() {
             let (_, out) = g.sluice(&["status", "bolt/x", "--json", "--all"]);
             let v: Value = serde_json::from_str(&out).unwrap();
             if v["submissions"][0]["state"] == "landed" {
+                let (_, said) = g.sluice(&["step", "main"]);
+                assert!(said.contains(UNKEPT), "{said}");
                 return;
             }
         }
