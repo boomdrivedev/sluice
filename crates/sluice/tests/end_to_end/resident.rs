@@ -1177,6 +1177,7 @@ fn an_attached_host_process_outlives_its_queue() {
                 drives: vec![weir_attach::Drive {
                     id: "d1".into(),
                     name: None,
+                    stores: vec![sluice_store::drive::STORE.into()],
                 }],
                 tools: Default::default(),
             },
@@ -1333,6 +1334,7 @@ pub(crate) fn drive_store_events(d: &OnDisk, drive: &str) -> Vec<(String, serde_
         &d.state.join("sluice/host"),
         d.kit().tasks(),
         sluice_store::drive::SPOKEN,
+        sluice::store_build(),
     );
     let events = stores
         .events(&sluice_store::drive::Drive::named(drive))
@@ -1356,6 +1358,7 @@ pub(crate) fn host_store_events(d: &OnDisk) -> Vec<(String, serde_json::Value)> 
         &d.state.join("sluice/host"),
         d.kit().tasks(),
         sluice_store::drive::SPOKEN,
+        sluice::store_build(),
     );
     let events = stores
         .host_store()
