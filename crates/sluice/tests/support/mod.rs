@@ -787,6 +787,19 @@ impl Repo {
     }
 
     #[cfg(feature = "tools")]
+    /// A bare clone of `remote` made at `bare`, a path under `kit`'s state
+    /// folder, with a tracking branch for each of its branches and no
+    /// branch of its own, as a runner makes the host's one clone.
+    pub fn bare_clone_of(kit: &Kit, remote: &Path, bare: &Path) {
+        std::fs::create_dir_all(bare).unwrap();
+        let repo = Repo::at(kit, bare.to_path_buf());
+        repo.git(&["init", "-q", "--bare", "-b", "main"]);
+        no_credentials(bare, kit, &repo.programs);
+        repo.git(&["remote", "add", "origin", remote.to_str().unwrap()]);
+        repo.git(&["fetch", "-q", "origin"]);
+    }
+
+    #[cfg(feature = "tools")]
     /// Commit `changes` on the branch checked out and push it to `origin`;
     /// returns the new head.
     pub fn push_change(&self, path: &str, content: &str) -> String {

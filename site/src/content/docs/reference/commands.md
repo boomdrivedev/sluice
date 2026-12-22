@@ -2515,8 +2515,11 @@ once nothing is in play, so nothing needs `sluice daemon`. A machine
 that runs queues for other hosts, and runs no sluice command itself,
 may keep it running instead. `sluice daemon` is that host process, in
 the foreground, and it never ends for being idle. It moves every
-repository in the host's index, the work other hosts write to a
-branch's state on its remote among them. Started in a repository that
+repository in the host's index, and every one that the host's drives
+register and the host keeps a clone of under
+[`[clones] root`](/reference/configuration/#clones), though no command
+ran there. The work other hosts write to a branch's state on its remote
+is among what it moves. Started in a repository that
 has sluice, it adds that repository to the index, as every command
 does.
 

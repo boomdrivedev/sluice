@@ -1615,6 +1615,18 @@ refresh_interval = "5m"
 | `refresh` | `true` to fetch each clone under `root` once in each `refresh_interval`. The default is `false`: sluice fetches no clone on a schedule. `true` with no `root` is refused, naming both keys. |
 | `refresh_interval` | How often the refresh fetches each clone, a duration such as `"5m"` or `"10m"`, a minute at least. The default is `"5m"`. A shorter one, or one that is no duration, is refused, naming `[clones] refresh_interval` and `1m`. |
 
+`root` is also where sluice finds each repository that the host's drives
+register. On a host attached to a drive, an account's `host.toml` lists
+the drive's repositories. sluice's host process serves each one whose
+clone under `root` has sluice, as it serves a repository you ran a
+command in. It finds the clone by the repository's name in any case, or
+by an earlier name where the repository was renamed and no clone has the
+new one. No setting lists the repositories to serve. The host process
+looks again when a `host.toml` or `[clones]` changes, and each minute,
+so a clone made later is served with nothing to restart. Where the
+drives register a repository and `root` isn't set, the host process
+serves none of them, and its log says so once, naming `[clones] root`.
+
 At the start of each interval, the refresh lists the clones under the
 root and spreads its fetches across the interval, so no two start
 together. With four clones and an interval of four minutes, it fetches

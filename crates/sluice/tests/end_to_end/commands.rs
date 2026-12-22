@@ -983,10 +983,19 @@ mod previews {
     /// attaching the host to `d1` at an origin that refuses every
     /// connection.
     fn attach(d: &OnDisk) {
+        registers(d, None);
+    }
+
+    /// [`attach`], the file registering `repositories`, a list in TOML, to
+    /// `d1` where it is given. It is written whole beside its place, then
+    /// moved there.
+    fn registers(d: &OnDisk, repositories: Option<&str>) {
         let path = d.config.join("flume/accounts/acct-1/host.toml");
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let written = d.config.join("host.toml.written");
+        let _ = std::fs::remove_file(&written);
         weir_attach::write_attachment(
-            &path,
+            &written,
             &weir_attach::Attachment {
                 host_id: HOST.into(),
                 account_id: "acct-1".into(),
@@ -999,6 +1008,14 @@ mod previews {
             },
         )
         .unwrap();
+        if let Some(repositories) = repositories {
+            let mut text = std::fs::read_to_string(&written).unwrap();
+            text.push_str(&format!(
+                "\n[registered_repositories]\nd1 = {repositories}\n"
+            ));
+            std::fs::write(&written, text).unwrap();
+        }
+        std::fs::rename(&written, &path).unwrap();
     }
 
     /// Commits `events` to `d`'s store of `d1`, which no host process
@@ -1178,6 +1195,92 @@ mod previews {
             assert_eq!(events[4].1["how"], "released");
             assert_eq!(events[4].1["preview"], ASKED);
         });
+    }
+
+    /// A preview the cloud asked for in a repository that only the host's
+    /// drive registers is up as the drive registers the repository no more
+    /// (`one-sluice-serves-every-repository-on-a-host@c122dfd48228`): the
+    /// daemon neither declines its ask nor lets it go. At its lease's end,
+    /// or at a stop that reaches a daemon started after the repository left,
+    /// the daemon releases it, and the store holds its end, `released`. No
+    /// command ran in the repository, so the index never lists it.
+    fn ends_after_its_drive(name: &str, lease: chrono::TimeDelta, stopped: bool) {
+        let name = name.to_string();
+        crate::support::in_kit(move |kit| {
+            let d = OnDisk::new(&kit, &name, &policy("true"));
+            let engine_dir = support::folder(&kit, "e");
+            let engine = support::containers_engine(&engine_dir);
+            let root = support::folder(&kit, "clones");
+            let clone = root.join("acme/atlas/atlas.git");
+            support::Repo::bare_clone_of(&kit, &d.repo.dir().join(".git"), &clone);
+            let rev = d.repo.rev("main");
+            let heads = clone.join("refs/heads");
+            std::fs::create_dir_all(&heads).unwrap();
+            std::fs::write(heads.join("main"), format!("{rev}\n")).unwrap();
+            std::fs::create_dir_all(d.config.join("sluice")).unwrap();
+            std::fs::write(
+                d.config.join("sluice/config.toml"),
+                format!("[clones]\nroot = {:?}\n", root.display().to_string()),
+            )
+            .unwrap();
+            registers(&d, Some("[\"acme/atlas\"]"));
+            let ends =
+                (chrono::Utc::now() + lease).to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+            let atlas = |event: Event| match event {
+                Event::PreviewAsked(ask) => Event::PreviewAsked(v3::PreviewAsked {
+                    repository: v3::Repository("atlas".into()),
+                    ..ask
+                }),
+                Event::PreviewStopAsked(stop) => Event::PreviewStopAsked(v3::PreviewStopAsked {
+                    repository: v3::Repository("atlas".into()),
+                    ..stop
+                }),
+                event => event,
+            };
+            commit(&d, vec![atlas(asked(&d, &rev, &ends))]);
+
+            let nowhere = support::folder(&kit, "nowhere");
+            let socket = engine.socket();
+            let env = [(
+                sluice::profiles::checks::ENGINE_SOCKETS_VAR,
+                socket.as_ref(),
+            )];
+            let start = || crate::resident::Resident::start_with(&d, &nowhere, "daemon", &env);
+            let watched = support::Watched::new(&kit);
+            let mut daemon = start();
+            let record = clone.join(format!("sluice/.previews/preview%2F{}.json", &rev[..12]));
+            watched.until_holds(&record, "\"up\":");
+            registers(&d, Some("[]"));
+            if stopped {
+                assert!(daemon.stop().success());
+                commit(&d, vec![atlas(stop(&d))]);
+                daemon = start();
+            }
+            watched.until(&record, false);
+            assert!(daemon.stop().success());
+
+            let events = crate::resident::drive_store_events(&d, "d1");
+            let mut expected = vec!["v3.PreviewAsked", "v2.PreviewStarted", "v2.PreviewUp"];
+            expected.extend(stopped.then_some("v3.PreviewStopAsked"));
+            expected.push("v2.PreviewEnded");
+            assert_eq!(names(&events), expected, "{events:?}\n{}", log(&d));
+            let ended = &events.last().unwrap().1;
+            assert_eq!(ended["how"], "released");
+            assert_eq!(ended["preview"], ASKED);
+            assert!(!d.state.join("sluice/host/repositories").exists());
+        });
+    }
+
+    /// At its lease's end, in the daemon that made it.
+    #[test]
+    fn an_asked_preview_ends_at_its_lease_though_its_repository_left_the_drive() {
+        ends_after_its_drive("e2e-left-lease", chrono::TimeDelta::seconds(60), false);
+    }
+
+    /// At its stop, in a daemon started after the repository left.
+    #[test]
+    fn an_asked_preview_ends_at_its_stop_though_its_repository_left_the_drive() {
+        ends_after_its_drive("e2e-left-stop", chrono::TimeDelta::hours(2), true);
     }
 
     /// An ask of a revision `main` has not landed is declined once, its

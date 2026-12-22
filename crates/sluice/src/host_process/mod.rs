@@ -75,6 +75,7 @@ pub mod protection;
 pub mod protocol;
 pub mod reads;
 pub mod refresh;
+mod registered;
 pub mod results;
 pub mod room;
 pub mod subscription;
@@ -461,6 +462,9 @@ pub(crate) struct Hosting {
     /// The cloud's asks of its previews, read from the store of each drive
     /// a `host.toml` names, which it serves from its start ([`asks`]).
     pub asks: Arc<asks::Asks>,
+    /// The repositories the host's drives register, which it serves beside
+    /// its index's.
+    pub registered: Arc<registered::Registered>,
     /// flume's accounts folder, whose `host.toml` attach the host to its
     /// drives; none where the host has no home to name it.
     pub accounts: Option<PathBuf>,
@@ -620,9 +624,10 @@ impl Hosting {
         folder_gone(&self.paths.dir, &self.folder)
     }
 
-    /// Its index, of the folder it holds.
+    /// Its index, of the folder it holds, whose list is what it serves:
+    /// the repositories a command noted, and those its drives register.
     fn index(&self) -> index::Index {
-        index::Index::held(self.folder.clone())
+        index::Index::held(self.folder.clone(), self.registered.clone())
     }
 }
 
@@ -1456,7 +1461,14 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
         room.on_free(move |r| told.owed(r));
         let (control, controls) = mpsc::unbounded_channel();
         let connected = resident.scope();
+        let registered = registered::Registered::new(
+            stores.accounts().cloned(),
+            settings.clone(),
+            programs.clone(),
+            Arc::new(log),
+        );
         let hosting = Arc::new(Hosting {
+            registered,
             reads: reads::Reads::new(connected.clone()),
             followed: Default::default(),
             hooks: Default::default(),
@@ -1485,14 +1497,18 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
         // An ask is taken on a call of its own, as `sluice host` runs a
         // change, and its repository's reading is due once the call answers.
         let taking = Arc::downgrade(&hosting);
-        let waking = hosting.tasks.clone();
+        let waking = Arc::downgrade(&hosting);
         asks.taking_with(
             Arc::new(move |repository, open| {
                 if let Some(hosting) = taking.upgrade() {
                     commands::take_ask(&hosting, repository, open);
                 }
             }),
-            Arc::new(move |repository: &Path| waking.event(repository)),
+            Arc::new(move |repository: &Path| {
+                if let Some(hosting) = waking.upgrade() {
+                    wake_asks(&hosting, repository);
+                }
+            }),
         );
         // Each repository's document is the one-shot overview's read,
         // joined with it.
@@ -1540,6 +1556,8 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
             }
             Err(e) => log(&format!("sluice host: reading the index: {e:#}")),
         }
+        // And those its drives register, though no command ran in them here.
+        index.renew();
         // Each `sluice exec` its last image passed on is followed on from
         // where it had got.
         for (connection, doc) in passed {
@@ -2028,7 +2046,8 @@ async fn serve(
     if let Some(accounts) = &hosting.accounts {
         upkeep.accounts(accounts);
     }
-    // Each repository in its index is watched and looked at as it starts.
+    // Each repository it serves, its index's and its drives', is watched
+    // and looked at as it starts.
     upkeep.scan();
     upkeep.runs();
     // The store of each drive a `host.toml` names is open from its start,
@@ -2050,15 +2069,11 @@ async fn serve(
     // the host's settings turn it off, and checks nothing while they do.
     // A finding that changed wakes the repository's readers as a file
     // event does.
-    let folder = hosting.folder.clone();
+    let index = hosting.index();
     let tasks = hosting.tasks.clone();
     conflicts::Check {
         settings: hosting.settings.clone(),
-        repositories: Arc::new(move || {
-            index::Index::held(folder.clone())
-                .list()
-                .unwrap_or_default()
-        }),
+        repositories: Arc::new(move || index.list().unwrap_or_default()),
         bind: conflicts::binder(
             hosting.tokens.clone(),
             hosting.stores.clone(),
@@ -2344,6 +2359,8 @@ async fn act(
         if let Some(accounts) = &hosting.accounts {
             upkeep.accounts(accounts);
         }
+        // What the drives register may have changed.
+        upkeep.scan();
         serve_asks(hosting);
     }
     for repository in &seen.repositories {
@@ -2369,7 +2386,12 @@ async fn taken(
     telemetry: Option<&crate::telemetry::Telemetry>,
     bound: Result<(), String>,
 ) -> Option<Ending> {
+    let clones = hosting.settings.instance().clones;
     let Taken::HandOver(tables) = take_up.landed(&hosting.room, &hosting.settings, bound) else {
+        // The registered repositories are found under another root.
+        if hosting.settings.instance().clones != clones {
+            upkeep.scan();
+        }
         return None;
     };
     // A host process starts afresh in place as the executable it started
@@ -2428,25 +2450,52 @@ fn serve_asks(hosting: &Arc<Hosting>) {
         if served.is_empty() {
             return;
         }
-        let index = held.index();
-        let find: asks::Find = Arc::new(move |name: &str| {
-            let named: Vec<(PathBuf, String)> = index
-                .list()
-                .unwrap_or_default()
-                .into_iter()
-                .filter_map(|r| {
-                    let named = crate::profiles::local_refs::LocalRefs::open(&r)
-                        .and_then(|refs| refs.repository_name())
-                        .ok()?;
-                    Some((r, named))
-                })
-                .collect();
-            asks::found(&named, name)
+        let find = finding(held.index(), held.registered.clone());
+        let waking = Arc::downgrade(&held);
+        let wake: asks::Wake = Arc::new(move |repository: &Path| {
+            if let Some(hosting) = waking.upgrade() {
+                wake_asks(&hosting, repository);
+            }
         });
-        let tasks = held.tasks.clone();
-        let wake: asks::Wake = Arc::new(move |repository: &Path| tasks.event(repository));
         held.asks.serve(served, find, wake, &held.resident);
     });
+}
+
+/// How the host finds the repository an ask names: among those that
+/// `index` lists, what the drives register read again first, and among the
+/// clones that `registered` finds them in.
+fn finding(index: index::Index, registered: Arc<registered::Registered>) -> asks::Find {
+    let served = move |name: &str| {
+        // An ask can come with the registration of its repository.
+        index.renew();
+        let named: Vec<(PathBuf, String)> = index
+            .list()
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|r| {
+                let named = crate::profiles::local_refs::LocalRefs::open(&r)
+                    .and_then(|refs| refs.repository_name())
+                    .ok()?;
+                Some((r, named))
+            })
+            .collect();
+        asks::found(&named, name)
+    };
+    asks::Find {
+        served: Arc::new(served),
+        cloned: Arc::new(move |name: &str| registered.cloned(name)),
+    }
+}
+
+/// The asks of `repository` are due: its reading is, by its scheduler, whose
+/// pass acts on them. One the host serves no longer has no pass, so its
+/// asks are acted on by a call of their own.
+fn wake_asks(hosting: &Arc<Hosting>, repository: &Path) {
+    if hosting.asks.left(repository) || hosting.tasks.left(repository) {
+        commands::release_left(hosting, repository.to_path_buf());
+    } else {
+        hosting.tasks.event(repository);
+    }
 }
 
 /// Take every connection queued now, each answered on a task of its own:

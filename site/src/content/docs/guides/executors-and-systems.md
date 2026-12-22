@@ -113,6 +113,24 @@ max = 4
 systems = ["linux-x64"]
 ```
 
+A box attached to a drive takes the checks of every repository that the
+drive registers, with no command run in any of them. No setting lists
+those repositories: the box keeps the daemon running, and its config says
+where its clones are and how often to fetch them:
+
+```toml
+[clones]
+root = "~/.local/share/boomdrive/repositories"
+refresh = true
+refresh_interval = "1m"
+```
+
+sluice finds each repository's clone under `root`, and makes none
+itself. No command on the box fetches, so `refresh = true` is how it
+learns what other machines submit to a branch whose state is on its
+remote, within one `refresh_interval`, a minute at least
+([`[clones]`](/reference/configuration/#clones)).
+
 sluice's process on the box serves every branch with records in the
 repositories it holds, those on the remote included. On a branch another
 host keeps, it claims open runs it may take, runs them, signs what they

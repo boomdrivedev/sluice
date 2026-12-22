@@ -690,6 +690,80 @@ pub(crate) fn take_ask(hosting: &Arc<Hosting>, repository: PathBuf, open: super:
     });
 }
 
+/// Acts on the asks of `repository`, which left its drive while a preview
+/// the host made for one stands there: on a call on the pool for blocking
+/// work, bound as an ask's call is, since the repository has no pass any
+/// more ([`super::pass::release_left`]). One call runs at a time for the
+/// repository, which acts once more where it was woken meanwhile; what one
+/// leaves, its branch's lock held or a release refused, the next minute's
+/// reading of the asks wakes again.
+pub(crate) fn release_left(hosting: &Arc<Hosting>, repository: PathBuf) {
+    if !hosting.asks.begin_apart(&repository) {
+        return;
+    }
+    let held = hosting.clone();
+    let tasks = hosting.connected.clone();
+    let stopped = hosting.connected.token().child_token();
+    let runtime = tokio::runtime::Handle::current();
+    hosting.connected.spawn(move |_| async move {
+        loop {
+            let (calling, at) = (held.clone(), repository.clone());
+            let (stopped, runtime) = (stopped.clone(), runtime.clone());
+            let said = tasks
+                .core_caught(move || left(&calling, &at, stopped, runtime))
+                .await
+                .unwrap_or_else(|panicked| Err(format!("the call ended: {panicked}")))
+                .unwrap_or_else(|words| {
+                    vec![format!(
+                        "the previews asked for there could not be acted on, and are again \
+                         within a minute: {words}"
+                    )]
+                });
+            for line in said {
+                super::log(&format!("sluice host: {}: {line}", repository.display()));
+            }
+            if !held.asks.again_apart(&repository) {
+                break;
+            }
+        }
+    });
+}
+
+/// The one call of [`release_left`]: what it says. The binding is dropped
+/// before it returns.
+fn left(
+    hosting: &Arc<Hosting>,
+    repository: &Path,
+    stopped: CancellationToken,
+    runtime: tokio::runtime::Handle,
+) -> std::result::Result<Vec<String>, String> {
+    let dir = super::tasks::open_dir(repository);
+    crate::caller::in_folder(BTreeMap::new(), Some(dir.clone()), || {
+        let bound =
+            bind(hosting, repository, &dir, runtime, stopped).map_err(|e| format!("{e:#}"))?;
+        let clock = sluice_core::SystemClock;
+        let s = sluice_core::Sluice::new(bound.seams(), &clock)
+            .as_peer(crate::exec::Host::peer(&bound));
+        let released = super::pass::release_left(
+            &s,
+            super::pass::Answered {
+                asks: &hosting.asks,
+                repository,
+                answered: bound.branch.holds_back().is_none(),
+            },
+        );
+        let mut said: Vec<u8> = Vec::new();
+        crate::preview::tell_dropped(&mut said, false, &released.previews)
+            .map_err(|e| format!("{e:#}"))?;
+        let said = String::from_utf8_lossy(&said);
+        Ok(said
+            .lines()
+            .map(str::to_owned)
+            .chain(released.refused)
+            .collect())
+    })
+}
+
 /// The ask's one call: bind the repository as the host holds it, from its
 /// own folder, and run `sluice preview`'s code for the ask, its words kept
 /// in a buffer. The binding is dropped before it returns.

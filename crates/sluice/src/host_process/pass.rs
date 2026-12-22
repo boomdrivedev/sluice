@@ -349,6 +349,28 @@ pub fn release(
             )),
         }
     }
+    release_previews(s, &mut released);
+    if let Some(asks) = asks {
+        release_asks(s, asks);
+    }
+    released
+}
+
+/// What the host still does in a repository that left its drive while a
+/// preview it made for the cloud's ask stands there: each preview nobody can
+/// use released, each read up recorded so, and each open ask acted on, as
+/// [`release`] does them. It runs no round, reads no queue and asks no
+/// remote, so it finds no new work there.
+pub fn release_left(s: &Sluice<'_>, asks: Answered<'_>) -> Released {
+    let mut released = Released::default();
+    release_previews(s, &mut released);
+    release_asks(s, asks);
+    released
+}
+
+/// Releases each preview nobody can use and records up each read up, into
+/// `released`, a listing it could not make among it.
+fn release_previews(s: &Sluice<'_>, released: &mut Released) {
     match s.release_unusable_previews() {
         Ok(previews) => released.previews = previews,
         Err(e) => released.refused.push(format!(
@@ -360,10 +382,6 @@ pub fn release(
             .refused
             .push(format!("recording the previews that are up failed: {e:#}"));
     }
-    if let Some(asks) = asks {
-        release_asks(s, asks);
-    }
-    released
 }
 
 /// Acts on each open ask of the repository `asks` names, where no refusal
@@ -613,6 +631,7 @@ mod tests {
         use std::sync::{Arc, Mutex};
 
         use chrono::{DateTime, TimeDelta, Utc};
+        use sluice_core::ops::{SubmitHead, SubmitRequest};
         use sluice_core::preview::PreviewRefusal;
         use sluice_core::Sluice;
         use sluice_fakes::Fakes;
@@ -620,7 +639,7 @@ mod tests {
         use sluice_store::drive::{Drive, PreviewAsk};
 
         use super::POLICY;
-        use crate::host_process::asks::{Asks, Open};
+        use crate::host_process::asks::{Asks, Find, Open};
         use crate::host_process::pass::{self, Answered};
         use crate::preview::Ran;
         use crate::profiles::Stores;
@@ -629,6 +648,14 @@ mod tests {
 
         fn repository() -> PathBuf {
             PathBuf::from("/r")
+        }
+
+        /// Every ask's repository is `/r`, served.
+        fn serving() -> Find {
+            Find {
+                served: Arc::new(|_: &str| Some(repository())),
+                cloned: Arc::new(|_: &str| Vec::new()),
+            }
         }
 
         /// The fakes of `main` landed with a preview table, the store of
@@ -692,8 +719,7 @@ mod tests {
                     stop_asked_at: stop.map(str::to_owned),
                     started_at: started.then(|| "2026-12-08T10:00:05Z".to_owned()),
                 };
-                self.asks
-                    .read(&Drive::named("d1"), vec![row], &|_| Some(repository()));
+                self.asks.read(&Drive::named("d1"), vec![row], &serving());
                 self.asks.of(&repository())[0].clone()
             }
 
@@ -930,6 +956,60 @@ mod tests {
             })
         }
 
+        /// What the host still does in a repository that left its drive:
+        /// it records the ask's preview up, leaves it standing within its
+        /// lease, and releases it at the lease's end or at its stop, while
+        /// a submission queued there gets no round.
+        #[test]
+        fn the_release_of_a_repository_that_left_ends_its_asked_preview_alone() {
+            for stop in [None, Some("2026-12-08T10:30:00Z")] {
+                in_kit(move |a| {
+                    let tip = a.f.world.tip("main");
+                    let head = a.f.world.work(&tip, &[("a.txt", Some("a"))]);
+                    a.f.world.session("feat", "agent", &head);
+                    let asked = SubmitRequest {
+                        head: SubmitHead::Worktree("feat".into()),
+                        branch: "main".into(),
+                        after: Vec::new(),
+                        priority: 0,
+                        subject: None,
+                        trace: None,
+                        drive: None,
+                    };
+                    a.s().submit(&asked).unwrap().unwrap();
+                    a.made(true);
+                    a.f.world.complete_all();
+                    a.asked(None, true);
+                    let left = || {
+                        let released = pass::release_left(
+                            &a.s(),
+                            Answered {
+                                asks: &a.asks,
+                                repository: &repository(),
+                                answered: true,
+                            },
+                        );
+                        assert!(released.is_empty(), "{released:?}");
+                    };
+                    left();
+                    let standing = a.f.checkout.previews().unwrap();
+                    assert_eq!(standing.len(), 1);
+                    assert!(standing[0].up.is_some(), "{standing:?}");
+
+                    match stop {
+                        Some(_) => drop(a.asked(stop, true)),
+                        None => a.at(2),
+                    }
+                    left();
+                    assert_eq!(a.previews(), 0);
+                    assert!(a.asks.of(&repository()).is_empty());
+                    assert_eq!(a.taken(), 0);
+                    assert!(a.s().in_play("main").unwrap(), "its submission waits");
+                    assert!(a.f.checkout.made().unwrap().is_empty(), "a round ran");
+                })
+            }
+        }
+
         /// An ask whose lease ended before it was taken makes nothing and
         /// has no event.
         #[test]
@@ -975,8 +1055,7 @@ mod tests {
                     stop_asked_at: Some("2026-12-08T10:30:00Z".into()),
                     started_at: None,
                 };
-                a.asks
-                    .read(&Drive::named("d1"), vec![row], &|_| Some(repository()));
+                a.asks.read(&Drive::named("d1"), vec![row], &serving());
                 assert!(!a.ask_in_play());
                 a.release(true);
                 assert_eq!(a.previews(), 1, "the caller's preview stands");
