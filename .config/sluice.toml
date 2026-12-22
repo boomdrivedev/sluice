@@ -26,11 +26,11 @@ systems = ["macos-arm64"]
 [signers.forge]
 github = { workflow = ".github/workflows/sluice.yml", ref = "refs/heads/main" }
 
-# `action` is sluice-action's v1.0.0, which installs sluice's fix build a70d071.
-# Once its v1 names a release of sluice, the key goes and
-# `sluice init actions --force` writes the workflows again.
+# `action` is the commit each step of sluice's action names in both workflows;
+# `sluice init actions --force` writes it there. sluice refuses a comment at a
+# step, so the version stands here alone.
 [pools.forge]
-github = { workflow = ".github/workflows/sluice.yml", action = "1d8f0b597d684172bf3a7cf15592889d1210b481" }
+github = { workflow = ".github/workflows/sluice.yml", action = "75d2ebbfb17e05ddce3367d74c13dc93c9114bbe" } # v2.0.0
 signer = "forge"
 # proto installs no Nix, so nix:build runs on the hosts alone.
 setup = "proto"

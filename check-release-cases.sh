@@ -201,7 +201,7 @@ edit .github/workflows/sluice.yml '{ sub(/checkout: \$\{\{ steps\.sluice\.output
 check
 expect "$named" "check-release.sh exits $status" [ "$status" -ne 0 ]
 expect "$named" "it names not the push's checkout: $out" \
-  says "$out" "release: sluice.yml: the run job's push is given no checkout of sluice's action"
+  says "$out" "release: sluice.yml: the checks job's push is given no checkout of sluice's action"
 
 named="A bolt's gate without the fast tier"
 fresh
