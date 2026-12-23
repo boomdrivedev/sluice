@@ -96,8 +96,9 @@ pub struct Context<'a> {
     pub request: &'a RunRequest,
     /// The command's whole environment.
     pub env: &'a BTreeMap<String, String>,
-    /// What `[tests] toolchain` printed, sourced before every command.
-    pub toolchain: Option<&'a Path>,
+    /// What `[tests] toolchain` printed, sourced before every command,
+    /// and the bash that sources it.
+    pub toolchain: Option<Sourced<'a>>,
     /// The cores the run is given.
     pub jobs: usize,
     /// The child call that runs each command to its end, as what builds
@@ -105,21 +106,32 @@ pub struct Context<'a> {
     pub programs: &'a crate::programs::Programs,
 }
 
+/// A toolchain's script, as the run's toolchain step printed it, and the
+/// bash that sources it, which that step named on the run's PATH
+/// ([`bash`]).
+#[derive(Clone, Debug)]
+pub struct Sourced<'a> {
+    pub script: &'a Path,
+    pub bash: PathBuf,
+}
+
 impl Context<'_> {
     /// `argv` with the repository's toolchain set up: its script sourced,
     /// with anything it prints sent to stderr, so a command's stdout is
-    /// the command's alone. The script is sourced by the `bash` on the
-    /// run's PATH: what toolchains print is written for a current bash
-    /// (devenv's uses bash 4's `;&`), and macOS's `/bin/bash` is 3.2.
+    /// the command's alone. The script is sourced by the bash the
+    /// toolchain step named, by its path, never a `bash` the command looks
+    /// up on PATH: what toolchains print is written for a current bash
+    /// (devenv's uses bash 4's `;&`), and macOS's `/bin/bash`, first on a
+    /// PATH that puts the system's folders before Nix's, is 3.2.
     pub fn argv(&self, argv: &[&str]) -> Vec<String> {
         let argv = argv.iter().map(|s| s.to_string());
-        match self.toolchain {
+        match &self.toolchain {
             None => argv.collect(),
-            Some(script) => [
-                "bash".to_string(),
+            Some(sourced) => [
+                sourced.bash.to_string_lossy().into_owned(),
                 "-c".into(),
                 r#"source "$0" >&2; exec "$@""#.into(),
-                script.to_string_lossy().into_owned(),
+                sourced.script.to_string_lossy().into_owned(),
             ]
             .into_iter()
             .chain(argv)
@@ -234,8 +246,9 @@ struct Meta {
     mark: Option<String>,
 }
 
-/// What a pool's job left once its run ended and its sign job signed,
-/// downloaded for the host that leads the branch to record
+/// What a pool's job left once its run ended and its sign job signed, as
+/// the sign job hands it to its own record, or downloaded for the host
+/// that leads the branch to record
 /// (`the-leading-host-records-a-pools-signed-result`): the run job's
 /// directory, holding its report and proof or why it holds none, where
 /// the run kept one; the sign job's signed result, a Sigstore bundle
@@ -885,19 +898,57 @@ fn toolchain_argv(tests: &Settings) -> Result<Option<Vec<String>>> {
 /// The toolchain step's name.
 const TOOLCHAIN: &str = "toolchain";
 
-/// The toolchain step: `[tests] toolchain` run in the place, outside the
-/// executor, and what it prints kept in `script`. Its words are its error
-/// stream alone, since its output is the script.
+/// The bash that sources a run's toolchain, and runs a pool's chain of
+/// several setups' one command, for a run whose PATH is `path`: the setup
+/// crate's ([`sluice_setup::bash`]), the first `bash` there of version 4
+/// or later, each `bash` it finds asked its version through `programs`,
+/// outside the executor.
+pub fn bash(
+    path: Option<&str>,
+    programs: &crate::programs::Programs,
+) -> std::result::Result<PathBuf, sluice_setup::NoBash> {
+    sluice_setup::bash(path.map(std::ffi::OsStr::new), |bash| {
+        let mut command = programs.command(bash);
+        command
+            .args(sluice_setup::BASH_VERSION)
+            .env_clear()
+            .stdin(std::process::Stdio::null());
+        let out = programs.output("equip", command).ok()?;
+        out.status
+            .success()
+            .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+    })
+}
+
+/// [`bash`] on the PATH that a run started on this thread takes, as
+/// [`environment`] gives it: a pool's job names its chain's bash by it.
+pub fn runs_bash(
+    programs: &crate::programs::Programs,
+) -> std::result::Result<PathBuf, sluice_setup::NoBash> {
+    bash(run_var("PATH").as_deref(), programs)
+}
+
+/// The toolchain step: the bash that sources what it prints named on the
+/// PATH of `env` ([`bash`]), then `[tests] toolchain` run in the place,
+/// outside the executor, and what it prints kept in `script`; that bash,
+/// where the step passed. Its words are its error stream alone, since its
+/// output is the script. A PATH with no bash to source the script fails
+/// the step, in the words that name each `bash` it holds, before the
+/// toolchain runs.
 fn toolchain(
     argv: &[String],
     place: &Path,
     env: &BTreeMap<String, String>,
     script: &Path,
     programs: &crate::programs::Programs,
-) -> Result<EquipStep> {
+) -> Result<(EquipStep, Option<PathBuf>)> {
     let (program, args) = argv
         .split_first()
         .ok_or_else(|| anyhow!("[tests] toolchain names no command"))?;
+    let bash = match bash(env.get("PATH").map(String::as_str), programs) {
+        Ok(bash) => bash,
+        Err(none) => return Ok((failed(TOOLCHAIN, &none.to_string(), ""), None)),
+    };
     let mut command = programs.command(program);
     command
         .args(args)
@@ -907,15 +958,18 @@ fn toolchain(
         .stdin(std::process::Stdio::null());
     let out = match programs.output("equip", command) {
         Ok(out) => out,
-        Err(e) => return Ok(failed(TOOLCHAIN, &format!("could not be run: {e}"), "")),
+        Err(e) => {
+            let step = failed(TOOLCHAIN, &format!("could not be run: {e}"), "");
+            return Ok((step, None));
+        }
     };
     let said = printed(&[&out.stderr]);
     match why(out.status) {
-        Some(reason) => Ok(failed(TOOLCHAIN, &reason, &said)),
+        Some(reason) => Ok((failed(TOOLCHAIN, &reason, &said), None)),
         None => {
             std::fs::write(script, out.stdout)
                 .with_context(|| format!("writing {}", script.display()))?;
-            Ok(passed(TOOLCHAIN, said))
+            Ok((passed(TOOLCHAIN, said), Some(bash)))
         }
     }
 }
@@ -1007,6 +1061,9 @@ pub struct Equipping<'a> {
     toolchain: Option<Vec<String>>,
     /// Where what the toolchain prints is kept.
     script: &'a Path,
+    /// The bash that sources what the toolchain printed, once its step
+    /// passed.
+    bash: Option<PathBuf>,
     /// The runner's steps, in order.
     runner: Vec<moon::Step>,
     /// Whether the fetch ends the sequence: the run is held from the
@@ -1048,6 +1105,7 @@ impl<'a> Equipping<'a> {
             jobs,
             toolchain,
             script,
+            bash: None,
             runner,
             fetch,
             steps: Vec::new(),
@@ -1059,17 +1117,25 @@ impl<'a> Equipping<'a> {
     /// first that fails. `Err` is sluice's own failure, never a step's.
     pub fn through(&mut self, stop: Through) -> Result<()> {
         while let Some(next) = self.next(stop) {
+            let mut sourced = None;
             let step = match next {
-                Next::Toolchain(argv) => toolchain(
-                    argv,
-                    &self.request.place.path,
-                    self.env,
-                    self.script,
-                    self.programs,
-                )?,
+                Next::Toolchain(argv) => {
+                    let (step, bash) = toolchain(
+                        argv,
+                        &self.request.place.path,
+                        self.env,
+                        self.script,
+                        self.programs,
+                    )?;
+                    sourced = bash;
+                    step
+                }
                 Next::Runner(step) => (step.run)(&Moon, &self.context(), step.name),
                 Next::Fetch => fetch(&self.context()),
             };
+            if sourced.is_some() {
+                self.bash = sourced;
+            }
             self.steps.push(step);
         }
         Ok(())
@@ -1112,18 +1178,16 @@ impl<'a> Equipping<'a> {
     }
 
     /// The `Context` the runner's queries, plan and run use: the place and
-    /// environment the steps had, with the toolchain's script sourced
-    /// where the toolchain ran.
+    /// environment the steps had, with the toolchain's script sourced, by
+    /// the bash its step named, where the toolchain ran and passed.
     pub fn context(&self) -> Context<'a> {
-        let sourced = self.toolchain.is_some()
-            && self
-                .steps
-                .first()
-                .is_some_and(|s| s.step == TOOLCHAIN && s.passed);
         Context {
             request: self.request,
             env: self.env,
-            toolchain: sourced.then_some(self.script),
+            toolchain: self.bash.clone().map(|bash| Sourced {
+                script: self.script,
+                bash,
+            }),
             jobs: self.jobs,
             programs: self.programs,
         }
@@ -1265,16 +1329,36 @@ fn run_var(name: &str) -> Option<String> {
 pub const SHELL_ONLY: [&str; 5] = ["DEVENV_", "DIRENV_", "IN_NIX_SHELL", "NIX_", "MOON_"];
 
 /// Whether sluice sets `name` for every run itself: what it keeps of its
-/// own environment, the locale's `LC_*` and its own `SLUICE_*`. A host's
-/// cache declares none of them, so none is silently replaced.
+/// own environment, the locale's `LC_*`, its own `SLUICE_*` and the nix
+/// settings of [`nix_bound`]. A host's cache declares none of them, so
+/// none is silently replaced.
 pub fn sets_itself(name: &str) -> bool {
-    KEEP.contains(&name) || name.starts_with("LC_") || name.starts_with("SLUICE_")
+    KEEP.contains(&name)
+        || name.starts_with("LC_")
+        || name.starts_with("SLUICE_")
+        || nix_bound(1).iter().any(|(set, _)| *set == name)
+}
+
+/// The nix settings that hold the builds a run asks the nix daemon for to
+/// the run's cores, `jobs`: one build at a time, given all of them, so
+/// the builds the daemon runs for the run take its cores and no more
+/// (`each-run-gets-the-cores-of-its-cost`). The daemon takes a client's
+/// `cores` and `max-jobs` whether it trusts the client or not, so no
+/// setting of the host's daemon is needed. devenv sets both itself over
+/// `NIX_CONFIG`, from its own variables, which it reads as one byte.
+fn nix_bound(jobs: usize) -> [(&'static str, String); 3] {
+    [
+        ("NIX_CONFIG", format!("cores = {jobs}\nmax-jobs = 1")),
+        ("DEVENV_CORES", jobs.min(usize::from(u8::MAX)).to_string()),
+        ("DEVENV_MAX_JOBS", "1".into()),
+    ]
 }
 
 /// The command's environment: what a check may need of sluice's own
-/// (`KEEP`), the place's paths, the variables the host's `caches` declare,
-/// and nothing else that names another place or tool: no `GIT_*`, other
-/// `MOON_*`, `DEVENV_*` or `DIRENV_*`.
+/// (`KEEP`), the place's paths, its cores as `SLUICE_JOBS` and as the nix
+/// settings that hold its builds to them, the variables the host's
+/// `caches` declare, and nothing else that names another place or tool:
+/// no `GIT_*`, other `MOON_*`, `DEVENV_*` or `DIRENV_*`.
 fn environment(
     request: &RunRequest,
     jobs: usize,
@@ -1293,6 +1377,7 @@ fn environment(
         request.place.tmp.to_string_lossy().into(),
     );
     env.insert("SLUICE_JOBS".into(), jobs.to_string());
+    env.extend(nix_bound(jobs).map(|(name, value)| (name.to_string(), value)));
     // The place's short name and its ports.
     env.extend(request.place.env.clone());
     // The host's caches, as its config declares them; none of them is a
@@ -2028,16 +2113,21 @@ pub fn release_request(
     let script = dir.join("toolchain.sh");
     // The working copy was equipped by the run it releases; the release
     // enters its toolchain alone.
+    let mut sourced = None;
     if let Some(argv) = &tool_argv {
-        let step = toolchain(argv, &place.path, &env, &script, programs)?;
+        let (step, bash) = toolchain(argv, &place.path, &env, &script, programs)?;
         if !step.passed {
             bail!("{}: {}", step.step, step.words);
         }
+        sourced = bash;
     }
     let cx = Context {
         request: &request,
         env: &env,
-        toolchain: tool_argv.is_some().then_some(script.as_path()),
+        toolchain: sourced.map(|bash| Sourced {
+            script: &script,
+            bash,
+        }),
         jobs,
         programs,
     };
@@ -2257,7 +2347,6 @@ impl Tests for Checks {
             .ready(Through::Reading)
             .map_err(|e| StartFailed::at(StartFailed::EQUIP, e))?;
         let cx = equipping.context();
-        let sourced = cx.toolchain.is_some();
         let not_run = not_run_exits(&request.tests)?;
         // A request's command runs in place of the runner's checks, in a
         // working copy equipped by the runner `[tests]` names, and plans as
@@ -2322,6 +2411,9 @@ impl Tests for Checks {
         } else {
             &self.instance.caches
         };
+        // The bash the toolchain's step named, which sources its script for
+        // the store's reading too.
+        let bash = cx.toolchain.as_ref().map(|t| t.bash.clone());
         let env = if plan.cold { run_env(caches) } else { env };
         // Where moon keeps this run's manifests, as moon finds it when it
         // starts, from the environment its command starts in: the run's,
@@ -2331,7 +2423,10 @@ impl Tests for Checks {
                 let command = Context {
                     request,
                     env: &env,
-                    toolchain: sourced.then_some(script.as_path()),
+                    toolchain: bash.map(|bash| Sourced {
+                        script: &script,
+                        bash,
+                    }),
                     jobs,
                     programs: self.runs.programs(),
                 };
@@ -2716,12 +2811,18 @@ impl Tests for Checks {
         let allocation = self.instance.allocation();
         let share = sluice_core::costs::even_share(allocation.cores, self.instance.bound);
         let holds = self.host_count()?.holds(share)?;
+        // The host process's own room says so; no other reader starts runs.
+        let drained = match self.room.get() {
+            Some(RoomHandle::Here(room)) => room.lock().drained().is_some(),
+            _ => false,
+        };
         Ok(sluice_seams::HostRoom {
             allocation,
             holds: holds.total(),
             share,
             queue: holds.queue,
             sessions: holds.sessions,
+            drained,
         })
     }
 
@@ -4918,6 +5019,91 @@ mod tests {
         })
     }
 
+    /// The toolchain's script is sourced by the bash its step names on the
+    /// run's PATH, the first there of version 4 or later, by its path,
+    /// each `bash` before it asked its version and passed over where it is
+    /// older (`tools-at-their-pinned-versions@274efe1244ff`); a PATH with
+    /// none fails the step in words that name each `bash` there and its
+    /// version, and the toolchain is not run.
+    #[test]
+    fn the_toolchain_is_sourced_by_the_first_current_bash_on_the_runs_path() {
+        crate::in_kit(|kit, _| {
+            use std::os::unix::fs::PermissionsExt as _;
+            use std::os::unix::process::ExitStatusExt as _;
+            let folder = |name: &str| {
+                let folder = kit.state().join(name);
+                std::fs::create_dir_all(&folder).unwrap();
+                let bash = folder.join("bash");
+                std::fs::write(&bash, "").unwrap();
+                std::fs::set_permissions(&bash, std::fs::Permissions::from_mode(0o755)).unwrap();
+                folder
+            };
+            let (old, current) = (folder("old-bash"), folder("current-bash"));
+            let host = crate::runs::fake::Host::new();
+            let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+            let seen = asked.clone();
+            let older = old.join("bash");
+            host.running(move |c, _| {
+                seen.lock().unwrap().push(said(c));
+                let version = match c.get_program() == older.as_os_str() {
+                    true => "3.2.57(1)-release (arm64-apple-darwin25)",
+                    false => "5.2.37(1)-release (aarch64-apple-darwin25)",
+                };
+                let stdout = match c.get_args().next().is_some_and(|a| a == "--version") {
+                    true => format!("GNU bash, version {version}\n"),
+                    false => "export ENTERED=yes\n".into(),
+                };
+                Ok(std::process::Output {
+                    status: std::process::ExitStatus::from_raw(0),
+                    stdout: stdout.into_bytes(),
+                    stderr: Vec::new(),
+                })
+            });
+            let programs = host.programs();
+            let request = run_request(equipped_by("command", true));
+            let script = kit.state().join("toolchain.sh");
+            let equipped = |path: String| {
+                asked.lock().unwrap().clear();
+                let env = BTreeMap::from([("PATH".to_string(), path)]);
+                let mut e = Equipping::new(&request, &env, 1, &script, &programs).unwrap();
+                e.through(Through::Running).unwrap();
+                let argv = e.context().argv(&["true"]);
+                (e.equipped().steps, argv, asked.lock().unwrap().clone())
+            };
+            let version = |folder: &Path| format!("{} --version", folder.join("bash").display());
+
+            let (steps, argv, asked_of) =
+                equipped(format!("{}:{}", old.display(), current.display()));
+            assert!(steps[0].passed, "{steps:?}");
+            assert_eq!(argv[0], current.join("bash").to_string_lossy(), "{argv:?}");
+            assert_eq!(argv[3], script.to_string_lossy(), "{argv:?}");
+            assert_eq!(
+                asked_of,
+                [
+                    version(&old),
+                    version(&current),
+                    "devenv print-dev-env".into()
+                ]
+            );
+
+            std::fs::remove_file(&script).unwrap();
+            let (steps, argv, asked_of) = equipped(old.display().to_string());
+            assert_eq!(steps.len(), 1, "{steps:?}");
+            assert!(!steps[0].passed, "{steps:?}");
+            assert_eq!(
+                steps[0].words,
+                format!(
+                    "no bash of version 4 or later is on the run's PATH to source its \
+                     toolchain: {}/bash is bash 3.2.57",
+                    old.display()
+                )
+            );
+            assert_eq!(argv, ["true"], "nothing is sourced");
+            assert_eq!(asked_of, [version(&old)], "the toolchain ran");
+            assert!(!script.exists());
+        })
+    }
+
     /// No step runs after one that failed, a toolchain's or the runner's,
     /// and a run's working copy that could not be equipped fails its start
     /// with the step's name and words.
@@ -4972,7 +5158,10 @@ mod tests {
         assert_eq!(
             env,
             [
+                ("DEVENV_CORES", "4"),
+                ("DEVENV_MAX_JOBS", "1"),
                 ("LC_ALL", "C"),
+                ("NIX_CONFIG", "cores = 4\nmax-jobs = 1"),
                 ("PATH", "/usr/bin"),
                 ("SCCACHE_DIR", "/caches/sccache"),
                 ("SLUICE_CHECKOUT", "/w"),
@@ -5154,6 +5343,9 @@ mod tests {
             let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
             let seen = asked.clone();
             host.running(move |c, _| {
+                if let Some(version) = bash_version(c) {
+                    return Ok(version);
+                }
                 let args: Vec<String> = c.get_args().map(|a| a.to_string_lossy().into()).collect();
                 seen.lock().unwrap().push(args);
                 Ok(std::process::Output {
@@ -5185,7 +5377,10 @@ mod tests {
             let release = built.release.expect("a release command").join(" ");
             assert!(release.contains(&*script.to_string_lossy()), "{release}");
 
-            host.running(|_, _| {
+            host.running(|c, _| {
+                if let Some(version) = bash_version(c) {
+                    return Ok(version);
+                }
                 Ok(std::process::Output {
                     status: std::process::ExitStatus::from_raw(1 << 8),
                     stdout: Vec::new(),
@@ -5349,16 +5544,39 @@ mod tests {
         r#"{"tasks":{"app":{"test":{"target":"app:test","tags":[],"options":{}}}}}"#;
 
     /// What a command a unit answers ran: its program and arguments, past
-    /// the toolchain's `bash -c 'source …'` before them.
+    /// the toolchain's `<bash> -c 'source …'` before them.
     fn said(command: &std::process::Command) -> String {
         let mut argv: Vec<String> = std::iter::once(command.get_program())
             .chain(command.get_args())
             .map(|a| a.to_string_lossy().into_owned())
             .collect();
-        if argv.len() > 4 && argv[0] == "bash" && argv[1] == "-c" {
+        if argv.len() > 4 && is_bash(&argv[0]) && argv[1] == "-c" {
             argv.drain(..4);
         }
         argv.join(" ")
+    }
+
+    /// Whether `program` is a bash, by its file's name.
+    fn is_bash(program: &str) -> bool {
+        Path::new(program).file_name() == Some(std::ffi::OsStr::new("bash"))
+    }
+
+    /// What a bash 5 says to [`sluice_setup::BASH_VERSION`], where
+    /// `command` asks a bash its version: the toolchain step's ask of each
+    /// `bash` on the run's PATH, which a unit answers apart from the
+    /// commands it counts.
+    fn bash_version(command: &std::process::Command) -> Option<std::process::Output> {
+        use std::os::unix::process::ExitStatusExt as _;
+        let args: Vec<String> = command
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        (is_bash(&command.get_program().to_string_lossy()) && args == sluice_setup::BASH_VERSION)
+            .then(|| std::process::Output {
+                status: std::process::ExitStatus::from_raw(0),
+                stdout: b"GNU bash, version 5.2.37(1)-release\n".to_vec(),
+                stderr: Vec::new(),
+            })
     }
 
     /// The toolchain, proto, moon, cargo and git as a unit answers them,
@@ -5374,6 +5592,9 @@ mod tests {
            + 'static {
         use std::os::unix::process::ExitStatusExt as _;
         move |command, _input| {
+            if let Some(version) = bash_version(command) {
+                return Ok(version);
+            }
             let line = said(command);
             asked.lock().unwrap().push(line.clone());
             let stdout = match line.as_str() {
@@ -6272,10 +6493,18 @@ mod tests {
         assert!(!env(false).contains_key("DOCKER_HOST"));
     }
 
+    /// The nix settings of a run's environment, by name: what holds the
+    /// builds it asks the nix daemon for to its cores.
+    fn nix_settings(env: &BTreeMap<String, String>) -> [Option<&str>; 3] {
+        ["NIX_CONFIG", "DEVENV_CORES", "DEVENV_MAX_JOBS"].map(|k| env.get(k).map(String::as_str))
+    }
+
     /// A run is given the cores of the cost its part holds: the even share,
     /// the allocation's cores divided by `[runs] max`, for checks with no
     /// declared cost, and eight cores for a release build that declares
-    /// eight; a command, which holds no share, is recorded so.
+    /// eight; a command, which holds no share, is recorded so. The nix
+    /// builds it asks for take those cores: nix and devenv are each given
+    /// one build at a time, with all the run's cores.
     #[test]
     fn a_run_is_given_the_cores_of_its_cost() {
         crate::in_kit(|kit, _| {
@@ -6287,6 +6516,10 @@ mod tests {
             assert_eq!(
                 request.env.get("SLUICE_JOBS").map(String::as_str),
                 Some("4")
+            );
+            assert_eq!(
+                nix_settings(&request.env),
+                [Some("cores = 4\nmax-jobs = 1"), Some("4"), Some("1")]
             );
             let meta: Meta = serde_json::from_value(request.meta).unwrap();
             assert_eq!(meta.executor.processors, None);
@@ -6308,7 +6541,23 @@ mod tests {
                 request.env.get("SLUICE_JOBS").map(String::as_str),
                 Some("8")
             );
+            assert_eq!(
+                nix_settings(&request.env),
+                [Some("cores = 8\nmax-jobs = 1"), Some("8"), Some("1")]
+            );
         })
+    }
+
+    /// devenv reads the cores it gives each build as one byte, so a run of
+    /// more cores gives it the most one byte holds, and nix the run's own.
+    #[test]
+    fn devenv_is_given_no_more_cores_than_it_reads() {
+        let request = run_request(equipped_by("command", false));
+        let env = with_run_env(BTreeMap::new(), || environment(&request, 300, &[]));
+        assert_eq!(
+            nix_settings(&env),
+            [Some("cores = 300\nmax-jobs = 1"), Some("255"), Some("1")]
+        );
     }
 
     /// A cost of `cores` and `gib` GiB, declared.

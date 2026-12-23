@@ -125,6 +125,22 @@ log, and counts toward the runs in a row (88, 77, 115; run-life).
   (`a_pools_run_is_running_from_its_run_jobs_start` in
   `crates/sluice-conformance/tests/run_life.rs`)
 
+#### Scenario: A run job that handed over nothing, run after run
+
+- **WHEN** `pool/forge/<n>`'s run job exits before sluice starts, so it
+  hands over no report and no why, and its sign job's `sluice job record`
+  ends the run, three times in a row
+- **THEN** each run counts toward the runs in a row; at the third the
+  combination reads failed, each check named not run with "the run job
+  kept no report" and where GitHub keeps the workflow run's log, nothing
+  is recorded under a key, and no job of the combination is dispatched
+  again; a run job whose why says it could not start counts toward
+  nothing, run after run
+  (`a_pools_runs_recorded_with_no_report_count_toward_the_runs_in_a_row`,
+  `a_pools_runs_recorded_lost_count_toward_the_runs_in_a_row` and
+  `a_pools_runs_that_could_not_start_count_toward_nothing` in
+  `crates/sluice/tests/cli.rs`)
+
 #### Scenario: A cancelled workflow run
 
 - **WHEN** someone cancels the workflow run while its run job runs, the

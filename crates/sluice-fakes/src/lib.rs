@@ -371,6 +371,8 @@ struct Inner {
     allocation: Option<(Cost, usize)>,
     /// The hosts with no room for a run of their own, whatever the limit.
     full: BTreeSet<String>,
+    /// The hosts that are drained: each starts no run.
+    drained: BTreeSet<String>,
     /// Other repositories' runs going on each host, by host.
     other_runs: BTreeMap<String, usize>,
     /// Parts of each host's bound held and not yet started, by host and kind.
@@ -471,6 +473,8 @@ struct Inner {
     /// How long each release of a candidate's place takes, on the world's
     /// clock.
     release_takes: Span,
+    /// What each release of a candidate's place does first.
+    before_release: Option<Arc<dyn Fn() + Send + Sync>>,
     /// The release of these places fails, each with what it says.
     place_release_fails: BTreeMap<String, String>,
     /// Every release asked of the place seam, by place, in order: what
@@ -1559,6 +1563,13 @@ impl World {
         inner.full.remove(&host);
     }
 
+    /// From now, this world's host is drained, and starts no run.
+    pub fn drain(&self) {
+        let mut inner = self.0.locked();
+        let host = inner.host.clone();
+        inner.drained.insert(host);
+    }
+
     /// From now, `n` runs of other repositories go on this world's host,
     /// counted with its own against its bound.
     pub fn other_runs(&self, n: usize) {
@@ -2382,6 +2393,12 @@ impl World {
     /// started takes its time.
     pub fn release_takes(&self, takes: Span) {
         self.0.locked().release_takes = takes;
+    }
+
+    /// Each release of a candidate's place from now calls `first` before
+    /// it, with the world free, so a test can hold a release under way.
+    pub fn before_each_release(&self, first: Arc<dyn Fn() + Send + Sync>) {
+        self.0.locked().before_release = Some(first);
     }
 
     /// Every removal of scratch no record names fails from now, saying
@@ -3969,7 +3986,7 @@ impl Tests for FakeTests {
     /// sessions' among them, with it, fit the allocation.
     fn hold(&self, kind: RunKind, _branch: &str, cost: &DeclaredCost) -> Result<Option<Part>> {
         let mut inner = self.0 .0.locked();
-        if std::mem::take(&mut inner.refuse_hold) {
+        if std::mem::take(&mut inner.refuse_hold) || inner.drained.contains(&inner.host) {
             return Ok(None);
         }
         let (allocation, share) = FakeTests::allocation(&inner);
@@ -4081,6 +4098,7 @@ impl Tests for FakeTests {
             share,
             queue,
             sessions,
+            drained: inner.drained.contains(&inner.host),
         })
     }
 
@@ -4705,6 +4723,10 @@ impl Checkout for FakeCheckout {
             "sluice released a session's place {name}"
         );
         World::probe(&mut self.0 .0.locked());
+        let first = self.0 .0.locked().before_release.clone();
+        if let Some(first) = first {
+            first();
+        }
         {
             let mut inner = self.0 .0.locked();
             let takes = inner.release_takes;

@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 
 use sluice_conformance::{policy, shared, Harness, Rig, BRANCH};
-use sluice_core::records::{Event, ResultKind, ResultLine, State};
+use sluice_core::records::{Beside, Event, ResultKind, ResultLine, State};
 use sluice_core::{KeptOut, SubmitRefusal};
 use sluice_seams::{Decided, Outcome};
 
@@ -413,6 +413,220 @@ fn a_landed_change_to_the_gate_runs_every_check_it_now_requires() {
     shared::a_landed_change_to_the_gate_runs_every_check_it_now_requires(&Harness::new(
         &policy(false, "fail", 4).replace("[\"#gate\"]", "[\"a:test\"]"),
     ));
+}
+
+/// `bolt/*` requiring `a:test` alone, every candidate tested, a window of
+/// `parallel`.
+fn requiring_a(parallel: usize) -> String {
+    policy(false, "fail", parallel).replace("[\"#gate\"]", "[\"a:test\"]")
+}
+
+/// What each run on `combination` was asked to run, in the order they
+/// started.
+fn asked_on(h: &Harness, combination: &sluice_seams::Rev) -> Vec<Vec<String>> {
+    h.w()
+        .requests()
+        .into_iter()
+        .filter(|r| r.revision == *combination)
+        .map(|r| r.required)
+        .collect()
+}
+
+/// Whether a result of `task` on `combination` was recorded, ran or
+/// replayed.
+fn result_on(h: &Harness, combination: &sluice_seams::Rev, task: &str) -> bool {
+    h.events().iter().any(|e| match e {
+        Event::Ran {
+            combination: c,
+            task: t,
+            ..
+        }
+        | Event::Replayed {
+            combination: c,
+            task: t,
+            ..
+        } => c == combination && t == task,
+        _ => false,
+    })
+}
+
+/// satisfies: `every-required-check-has-a-verdict-before-the-branch-moves@f2b8c5b43bf7`,
+/// `a-branchs-gate-is-read-from-its-current-revision@a4c8620bb4da`: a
+/// combination formed and tested before a landing ahead of it adds a
+/// required check gets a run of that check before it lands, and the branch
+/// reads covered only by a result whose runs hold it. The landing that adds
+/// the check names the revision before it as the one whose gate judged it,
+/// and the combination behind it names that landing.
+#[test]
+fn a_combination_behind_a_landing_that_adds_a_check_runs_it_before_it_lands() {
+    let h = Harness::new(&requiring_a(2));
+    let wide = requiring_a(2).replace("[\"a:test\"]", "[\"a:test\", \"b:test\"]");
+    let before = h.tip();
+    h.w().hold_runs(true);
+    h.work(
+        "unit/gate",
+        "agent-g",
+        &[(".config/sluice.toml", Some(&h.policy_text(&wide)))],
+    );
+    h.work("unit/c", "agent-c", &[("c/lib", Some("c2"))]);
+    let (one, two) = (h.submit("unit/gate"), h.submit("unit/c"));
+    h.step();
+    let c1 = h.sub(one).tested.unwrap().combination;
+    let c2 = h.sub(two).tested.unwrap().combination;
+    // Both are under test at once, under the gate as it was.
+    assert_eq!(asked_on(&h, &c1), [["a:test"]]);
+    assert_eq!(asked_on(&h, &c2), [["a:test"]]);
+
+    // #1 passes and lands alone: the branch now requires b:test.
+    h.w().complete(&c1);
+    h.step();
+    assert_eq!(h.sub(one).state, State::Landed);
+    assert!(
+        !h.doc().verified,
+        "a landing that changes the gate covers nothing"
+    );
+
+    // #2's run of a:test passes, and #2 does not land with no result for
+    // b:test: it gets a run of it, and its verdict waits for that run.
+    h.w().complete(&c2);
+    h.step();
+    let doc = h.doc();
+    assert_ne!(
+        h.sub(two).state,
+        State::Landed,
+        "#2 landed with no result for b:test, which the gate in force requires; \
+         the branch reads verified: {}, covered by {:?}",
+        doc.verified,
+        doc.covered_by
+    );
+    assert_eq!(h.sub(two).state, State::Testing);
+    assert_eq!(asked_on(&h, &c2), [["a:test"], ["b:test"]]);
+
+    h.w().hold_runs(false);
+    h.w().complete_all();
+    h.settle();
+    let s = h.sub(two);
+    assert_eq!(s.state, State::Landed);
+    let gate = h.sub(one).landed_as.unwrap();
+    assert_eq!(h.judged_at(&gate), before);
+    assert_eq!(h.judged_at(s.landed_as.as_ref().unwrap()), gate);
+    // The result that covers the revision it landed as holds b:test.
+    assert!(result_on(&h, &c2, "b:test"));
+    let doc = h.doc();
+    assert!(doc.verified);
+    assert_eq!(doc.covered_by.map(|c| c.at), s.landed_as);
+    // So work no required check reads lands beside, covered by #2's result.
+    h.work("unit/d", "agent-d", &[("docs/guide.md", Some("guide"))]);
+    let d = h.submit("unit/d");
+    h.settle();
+    let sd = h.sub(d);
+    assert_eq!(sd.beside, Some(Beside::Landed));
+    assert_eq!(sd.covered_by.map(|c| c.at), s.landed_as);
+}
+
+/// satisfies: `a-landing-writes-one-commit-per-entry-naming-its-work-and-its-verdict@c52b8da997cc`,
+/// `every-required-check-has-a-verdict-before-the-branch-moves@f2b8c5b43bf7`:
+/// on a branch that tests deepest first, a submission that adds a required
+/// check and one after it land in one push, and both name the revision
+/// before the push, whose gate judged both.
+#[test]
+fn submissions_landed_with_a_gate_change_name_the_revision_before_the_push() {
+    let gate = policy(true, "fail", 4).replace("[\"#gate\"]", "[\"a:test\"]");
+    let wide = gate.replace("[\"a:test\"]", "[\"a:test\", \"b:test\"]");
+    let h = Harness::new(&gate);
+    let before = h.tip();
+    h.work(
+        "unit/gate",
+        "agent-g",
+        &[(".config/sluice.toml", Some(&h.policy_text(&wide)))],
+    );
+    h.work("unit/c", "agent-c", &[("c/lib", Some("c2"))]);
+    let (one, two) = (h.submit("unit/gate"), h.submit("unit/c"));
+    h.settle();
+    assert_eq!(h.tested(), [[one, two]]);
+    assert_eq!(h.moves(), 1, "landed in one push");
+    let (l1, l2) = (h.sub(one).landed_as.unwrap(), h.sub(two).landed_as.unwrap());
+    assert_eq!(h.parents(&l2)[0], l1);
+    assert_eq!(h.judged_at(&l1), before);
+    assert_eq!(h.judged_at(&l2), before);
+}
+
+/// satisfies: `every-required-check-has-a-verdict-before-the-branch-moves@f2b8c5b43bf7`:
+/// a combination that passed behind one under test, when the one ahead of
+/// both lands and adds a required check, is under test again with a run
+/// of that check, and lands only once it passed.
+#[test]
+fn a_passed_combination_behind_a_landing_that_adds_a_check_runs_it_before_it_lands() {
+    let h = Harness::new(&requiring_a(3));
+    let wide = requiring_a(3).replace("[\"a:test\"]", "[\"a:test\", \"b:test\"]");
+    h.w().hold_runs(true);
+    h.work(
+        "unit/gate",
+        "agent-g",
+        &[(".config/sluice.toml", Some(&h.policy_text(&wide)))],
+    );
+    h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+    h.work("unit/c", "agent-c", &[("c/lib", Some("c2"))]);
+    let (one, two, three) = (
+        h.submit("unit/gate"),
+        h.submit("unit/a"),
+        h.submit("unit/c"),
+    );
+    h.step();
+    let c1 = h.sub(one).tested.unwrap().combination;
+    let c3 = h.sub(three).tested.unwrap().combination;
+    // #1 and #3 pass while #2 is under test: #1 lands alone, #3 passed
+    // behind it.
+    h.w().complete(&c1);
+    h.w().complete(&c3);
+    h.step();
+    assert_eq!(h.sub(one).state, State::Landed);
+    assert_eq!(h.sub(two).state, State::Testing);
+    h.step();
+    // #3 holds no result for b:test: it is under test again, with a run
+    // of it.
+    assert_eq!(h.sub(three).state, State::Testing);
+    assert_eq!(asked_on(&h, &c3), [["a:test"], ["b:test"]]);
+
+    h.w().hold_runs(false);
+    h.w().complete_all();
+    h.settle();
+    let s = h.sub(three);
+    assert_eq!(h.sub(two).state, State::Landed);
+    assert_eq!(s.state, State::Landed);
+    assert!(result_on(&h, &c3, "b:test"));
+    let doc = h.doc();
+    assert!(doc.verified);
+    assert_eq!(doc.covered_by.map(|c| c.at), s.landed_as);
+}
+
+/// satisfies: `every-required-check-has-a-verdict-before-the-branch-moves@f2b8c5b43bf7`,
+/// `a-run-runs-the-checks-its-candidate-affects`: a combination behind a
+/// landing that keeps the gate lands on its own runs, none opened again.
+#[test]
+fn a_combination_behind_a_landing_that_keeps_the_gate_lands_on_its_own_runs() {
+    let h = Harness::new(&requiring_a(2));
+    h.w().hold_runs(true);
+    h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+    h.work("unit/c", "agent-c", &[("c/lib", Some("c2"))]);
+    let (one, two) = (h.submit("unit/a"), h.submit("unit/c"));
+    h.step();
+    let c1 = h.sub(one).tested.unwrap().combination;
+    let c2 = h.sub(two).tested.unwrap().combination;
+    h.w().complete(&c1);
+    h.step();
+    assert_eq!(h.sub(one).state, State::Landed);
+    assert!(h.doc().verified);
+
+    h.w().complete(&c2);
+    h.step();
+    let s = h.sub(two);
+    assert_eq!(s.state, State::Landed);
+    assert_eq!(asked_on(&h, &c2), [["a:test"]]);
+    assert_eq!(h.w().requests().len(), 2);
+    let doc = h.doc();
+    assert!(doc.verified);
+    assert_eq!(doc.covered_by.map(|c| c.at), s.landed_as);
 }
 
 /// satisfies: `a-check-the-run-did-not-judge-has-no-outcome`,

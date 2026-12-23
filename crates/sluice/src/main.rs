@@ -133,6 +133,11 @@ fn main() {
         }
         return;
     }
+    // `sluice drain` and `sluice undrain` need no repository either: they
+    // are of the host.
+    if let Some(code) = sluice::asks::host(&cli, &mut std::io::stdout(), &mut std::io::stderr()) {
+        std::process::exit(code);
+    }
     // git's credential helper needs no repository: what it gives is in
     // its environment.
     if let Some(Command::Credential { operation }) = &cli.command {

@@ -73,6 +73,30 @@ command runner does.
 - **WHEN** the task runner cannot answer its affected reading
 - **THEN** the submission takes the queue and the round goes on
 
+### Requirement: A landing covers its revision only under the gate its result was judged by
+
+A landing through the queue SHALL leave the branch's revision covered by
+its result only where the revision it landed onto carries the same gate,
+and the result's runs hold a result for every check on every system that
+gate requires. Any other such landing SHALL leave the revision covered
+by no result
+(`every-required-check-has-a-verdict-before-the-branch-moves@f2b8c5b43bf7`).
+
+#### Scenario: A landing that changes the gate
+
+- **WHEN** a submission that adds a check to the branch's `require`
+  lands, and a session then submits a change only to docs
+- **THEN** the docs take the queue, the revision covered by no result
+
+#### Scenario: The combination behind a landing that changed the gate
+
+- **WHEN** the combination formed behind that landing, before it
+  landed, lands in turn with its run of the added check, and a session
+  then submits a change only to docs
+- **THEN** the docs land beside, covered by that combination's result
+  (`a_combination_behind_a_landing_that_adds_a_check_runs_it_before_it_lands`
+  in `crates/sluice-conformance/tests/verdicts.rs`)
+
 ### Requirement: A combination under test keeps its result and lands with the work
 
 A combination formed before a landing beside SHALL keep its runs, keys
@@ -181,11 +205,11 @@ changes", and their JSON SHALL carry `beside: true`. A pull request's
 
 ### Requirement: A landing beside's result reads as passed with nothing run
 
-A landing beside's commit SHALL carry `Sluice-Submission` and
-`Sluice-From` as any landing's does and no `Sluice-Tested`, and its
-`Sluice-Result` SHALL open with `passed (0 run, 0 replayed) beside the
-queue: no required check reads its changes`. A landing through the
-queue SHALL write its trailers as before (23, 140; record 0083).
+A landing beside's commit SHALL carry `Sluice-Submission`,
+`Sluice-From` and `Sluice-Judged-At` as any landing's does and no
+`Sluice-Tested`, and its `Sluice-Result` SHALL open with `passed (0 run,
+0 replayed) beside the queue: no required check reads its changes`. A
+landing through the queue SHALL carry `Sluice-Tested` too (23, 140; record 0083).
 
 #### Scenario: A reader of the head reads it as passed
 
@@ -226,7 +250,8 @@ result (23, 70, 140; record 0083).
 - **WHEN** two docs submissions land beside the queue one after the
   other on a branch whose last landing through the queue is `L`
 - **THEN** both landing commits are covered by the result at `L`, and
-  the second names no revision of the first
+  the second's `Sluice-Result` names no revision of the first, which its
+  `Sluice-Judged-At` names where they landed in two pushes
 
 #### Scenario: Covered by a combination that landed after a landing beside
 

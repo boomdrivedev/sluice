@@ -35,6 +35,22 @@ runner can't be asked (its toolchain fails), the submission is taken with a
 `warning:` line, `warnings` under `--json --no-wait`, and the run reads the
 task missing as before.
 
+## Refused: a take of the base is open
+
+```
+refused: bolt/x takes main in as #5, queued: a submission of bolt/x to main is taken once #5 is decided
+```
+
+The branch follows the branch you submitted it to, its base, and a take of
+the base into it is open: the submission sluice made to carry the base's
+last landing into the branch, which goes through the branch's own queue.
+The submission of the branch to its base, by name (`--head bolt/x`) or from
+a worktree on it, waits for that take to be decided, so the base never tests
+a head of the branch the take is about to move. Nothing was queued. The way
+on is `sluice wait <id> --branch <branch>` (`sluice wait 5 --branch bolt/x`),
+then the same submit again. A submission that replaces the branch's own one
+already in the base's queue is taken: the take waits behind it.
+
 ## What a waiting submit prints
 
 ```
@@ -204,15 +220,21 @@ passed · landed as b7d2e94
 One merge commit per submission: first parent the branch, second parent your
 head. Its first line names the work, `chore(land): #12 Batch review cards` by
 default: the submit's `--subject`, the title of the pull request it was taken
-from, or your branch with neither. Trailers record who submitted it and what
-was tested:
+from, or your branch with neither. Trailers record who submitted it, what
+was tested and the revision whose gate judged it:
 
 ```
 Sluice-Submission: 12
 Sluice-From: agent-1 (touches)
 Sluice-Tested: 9ab3d07c11
 Sluice-Result: passed (2 run, 31 replayed)
+Sluice-Judged-At: c41e8f2d907a3b5e1c6f84d2a0b9e7c3f5182d6a
 ```
+
+`Sluice-Judged-At` is, in full, the revision of the branch whose checks and
+policy your work was judged by: the one the landing moved the branch from.
+Submissions that landed together name the same one, so read it there and
+never from the commit's first parent.
 
 A change that landed beside the queue names no combination, since none
 was run. Its result is its own, passed with nothing run, followed by the
@@ -223,6 +245,7 @@ branch that result landed as and its own words:
 Sluice-Submission: 15
 Sluice-From: agent-4 (guide)
 Sluice-Result: passed (0 run, 0 replayed) beside the queue: no required check reads its changes; covered by the result at b7d2e94f031c5a8e6d2f40b9a7c3e1d58f6a2b47, passed (2 run, 31 replayed)
+Sluice-Judged-At: b7d2e94f031c5a8e6d2f40b9a7c3e1d58f6a2b47
 ```
 
 A tool that reads a branch's head as passed reads the first word of

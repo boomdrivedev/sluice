@@ -803,6 +803,24 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         ends: bool,
     },
+    /// `sluice drain`: with `close`, close the host to new checks; then,
+    /// with `wait`, wait until no check runs on it, the checks named as
+    /// they change, and answer with `output`. A client whose host process
+    /// started afresh meanwhile asks again without `close`, so it closes no
+    /// host that was opened since.
+    Drain {
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        close: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        wait: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        json: bool,
+    },
+    /// `sluice undrain`: open the host again, answered with `output`.
+    Undrain {
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        json: bool,
+    },
 }
 
 /// A repository's reading, as the host process holds it for a read: whether
@@ -852,6 +870,9 @@ pub struct RoomView {
     pub sessions: usize,
     pub waiting: Waiting,
     pub turn: Turn,
+    /// When the host was drained, RFC 3339, while it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drained: Option<String>,
     /// Each repository's runs under test and runs waiting, by its common
     /// git directory.
     #[serde(default)]
@@ -901,6 +922,10 @@ pub enum Answer {
     Results(String),
     /// What each task asked for measured, by task.
     Measured(BTreeMap<String, super::results::Measured>),
+    /// The host process stops, and the `sluice exec` or `sluice preview`
+    /// asked for waited for room: no run of it started, so its client may
+    /// ask the next host process.
+    NotStarted,
     /// The request could not be answered, in these words.
     Error(String),
 }
@@ -1573,6 +1598,35 @@ mod tests {
         };
         assert_eq!(serde_json::from_str::<Request>(line).unwrap(), release);
         assert_eq!(serde_json::to_string(&release).unwrap(), line);
+    }
+
+    /// A drain and an undrain read as their lines, and write back as the
+    /// same lines; so does the answer to a check that never started.
+    #[test]
+    fn a_drain_reads_as_its_line() {
+        for (line, request) in [
+            (
+                r#"{"ask":"drain","close":true,"wait":true}"#,
+                Request::Drain {
+                    close: true,
+                    wait: true,
+                    json: false,
+                },
+            ),
+            (
+                r#"{"ask":"undrain","json":true}"#,
+                Request::Undrain { json: true },
+            ),
+        ] {
+            assert_eq!(serde_json::from_str::<Request>(line).unwrap(), request);
+            assert_eq!(serde_json::to_string(&request).unwrap(), line);
+        }
+        let answer = serde_json::to_string(&Answer::NotStarted).unwrap();
+        assert_eq!(answer, r#""not-started""#);
+        assert_eq!(
+            serde_json::from_str::<Answer>(&answer).unwrap(),
+            Answer::NotStarted
+        );
     }
 
     /// `hold` is no request of this release.

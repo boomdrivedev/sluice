@@ -1,14 +1,16 @@
 //! crates/sluice/dist.sh, the script of each archive's task, run from a
 //! scratch copy of it in a tree with a `.prototools` of its own, with
 //! stand-ins first on `PATH` for the tools it calls (`uname`, `zig`,
-//! `cargo`, `cargo-zigbuild` and `readelf`), and with cargo's home and the
-//! target folder in the scratch folder (the change
+//! `cargo`, `cargo-zigbuild`, `readelf` and `otool`), and with cargo's home
+//! and the target folder in the scratch folder (the change
 //! `sluices-linux-archives-build-with-zig-from-its-pins`, design D7;
 //! `the-linux-archives-build-with-zig-from-the-trees-pins@abbffdfad5ef`).
-//! The stand-in cargo records the command it was given and the zig that
-//! cargo-zigbuild was given, and writes the two binaries the script packs;
-//! the stand-in sluice prints a revision line. No test runs git or reaches
-//! the network.
+//! The stand-in cargo records the command it was given, the zig that
+//! cargo-zigbuild was given and the toolchain and SDK a macOS build is
+//! linked with, and writes the two binaries the script packs; the stand-in
+//! sluice prints a revision line. The stand-in readelf and otool answer
+//! what the test gives each binary. No test runs git or reaches the
+//! network.
 
 /// The parts of the tests' support that these tests take.
 mod support {
@@ -33,6 +35,40 @@ const ZIGBUILD: &str = "0.24.1";
 fn script() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("dist.sh")
 }
+
+/// The libraries a macOS binary links where a test names none: the
+/// system's own, under /usr/lib and /System, as `otool -L` lists them.
+const SYSTEMS_LIBRARIES: [&str; 3] = [
+    "/usr/lib/libiconv.2.dylib",
+    "/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation",
+    "/usr/lib/libSystem.B.dylib",
+];
+
+/// The libiconv of Nix's that sluice-a70d071's macOS archive linked.
+const NIXS_LIBICONV: &str =
+    "/nix/store/ls125wfdax9gk2ryq7fgzrncpi6x5v2s-libiconv-115.100.1/lib/libiconv.2.dylib";
+
+/// What a devenv shell on a Mac gives a build: Nix's SDK, its deployment
+/// target, its clang wrapper as cc, and the link flags that put Nix's
+/// libiconv on the link line.
+const DEVENVS_SHELL: [(&str, &str); 7] = [
+    (
+        "SDKROOT",
+        "/nix/store/rq88pmfxfl98jhzfhb46jvl0rl8nyd6g-apple-sdk-14.4/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk",
+    ),
+    (
+        "DEVELOPER_DIR",
+        "/nix/store/rq88pmfxfl98jhzfhb46jvl0rl8nyd6g-apple-sdk-14.4",
+    ),
+    ("MACOSX_DEPLOYMENT_TARGET", "14.0"),
+    (
+        "NIX_LDFLAGS",
+        " -L/nix/store/ls125wfdax9gk2ryq7fgzrncpi6x5v2s-libiconv-115.100.1/lib",
+    ),
+    ("CC", "clang"),
+    ("CXX", "clang++"),
+    ("AR", "ar"),
+];
 
 /// A host as `uname -s` and `uname -m` name it.
 #[derive(Clone, Copy)]
@@ -125,19 +161,56 @@ impl Scratch {
                  mkdir -p \"$out\"\n\
                  printf '#!/bin/sh\\necho \"sluice revision 0123456789ab\"\\n' > \"$out/sluice\"\n\
                  printf '#!/bin/sh\\nexit 0\\n' > \"$out/wt-submit\"\n\
-                 chmod 755 \"$out/sluice\" \"$out/wt-submit\"\n"
+                 chmod 755 \"$out/sluice\" \"$out/wt-submit\"\n\
+                 for v in {LINKED_BY}; do echo \"env $v=$(printenv $v)\" >> '{log}'; done\n"
             ),
         );
+        let root = s.root.display().to_string();
         s.stand_in(
             &s.bin(),
             "readelf",
             &format!(
                 "echo \"readelf $*\" >> '{log}'\n\
+                 name=${{2##*/}}\n\
                  echo 'Program Headers:'\n\
-                 echo '  LOAD           0x0000000000000000 0x0000000000000000'\n"
+                 echo '  LOAD           0x0000000000000000 0x0000000000000000'\n\
+                 [ ! -e '{root}/interp-'\"$name\" ] ||\n\
+                 \x20 echo '  INTERP         0x0000000000000238 0x0000000000400238'\n"
             ),
         );
+        s.stand_in(
+            &s.bin(),
+            "otool",
+            &format!(
+                "echo \"otool $*\" >> '{log}'\n\
+                 name=${{2##*/}}\n\
+                 echo \"$2:\"\n\
+                 cat '{root}/links-'\"$name\" 2>/dev/null || cat '{root}/links'\n"
+            ),
+        );
+        s.write_links("", &SYSTEMS_LIBRARIES);
         s
+    }
+
+    /// Has the stand-in otool list `libraries` for the binary `name`, or
+    /// for every binary given no list of its own where `name` is empty.
+    fn write_links(&self, name: &str, libraries: &[&str]) {
+        let file = if name.is_empty() {
+            "links".to_string()
+        } else {
+            format!("links-{name}")
+        };
+        let lines: String = libraries
+            .iter()
+            .map(|l| format!("\t{l} (compatibility version 1.0.0, current version 1.0.0)\n"))
+            .collect();
+        std::fs::write(self.root.join(file), lines).unwrap();
+    }
+
+    /// Has the stand-in readelf list a program interpreter for the binary
+    /// `name`.
+    fn write_interpreter(&self, name: &str) {
+        std::fs::write(self.root.join(format!("interp-{name}")), "").unwrap();
     }
 
     fn tree(&self) -> PathBuf {
@@ -195,6 +268,11 @@ impl Scratch {
     /// kit's children, with the stand-ins first on `PATH` and cargo's
     /// home, the home and the target folder in the scratch folder.
     fn run(&self, kit: &Kit, system: &str) -> Ended {
+        self.run_in(kit, system, &[])
+    }
+
+    /// [`Scratch::run`], with `shell` in the script's environment as well.
+    fn run_in(&self, kit: &Kit, system: &str, shell: &[(&str, &str)]) -> Ended {
         let mut path = OsString::from(self.bin());
         if let Some(rest) = std::env::var_os("PATH") {
             path.push(":");
@@ -208,7 +286,8 @@ impl Scratch {
             .env("PATH", path)
             .env("HOME", self.home())
             .env("CARGO_HOME", self.cargo_home())
-            .env("CARGO_TARGET_DIR", self.target());
+            .env("CARGO_TARGET_DIR", self.target())
+            .envs(shell.iter().copied());
         let children = tokio::runtime::Handle::current().block_on(kit.children());
         Run::output(&children, Call::new("dist.sh", command))
             .unwrap_or_else(|e| panic!("dist.sh did not run: {e}"))
@@ -252,6 +331,9 @@ impl Scratch {
     }
 }
 
+/// The variables the stand-in cargo records: what links a macOS build.
+const LINKED_BY: &str = "SDKROOT DEVELOPER_DIR MACOSX_DEPLOYMENT_TARGET NIX_LDFLAGS CC CXX AR CARGO_TARGET_AARCH64_APPLE_DARWIN_LINKER";
+
 /// What a run printed, its output and its errors, for a failed assert.
 fn said(ended: &Ended) -> String {
     format!(
@@ -291,6 +373,7 @@ fn the_cargo_command_of_each_system() {
             linux.calls()
         );
         assert_eq!(linux.calls_of("readelf").len(), 2, "{:?}", linux.calls());
+        assert!(linux.calls_of("otool").is_empty(), "{:?}", linux.calls());
         assert_eq!(linux.packed(&kit, "aarch64-linux"), ["sluice", "wt-submit"]);
         std::fs::remove_dir_all(&linux.root).unwrap();
 
@@ -312,7 +395,100 @@ fn the_cargo_command_of_each_system() {
         for asked in ["zig", "cargo-zigbuild", "readelf"] {
             assert!(mac.calls_of(asked).is_empty(), "{:?}", mac.calls());
         }
+        assert_eq!(mac.calls_of("otool").len(), 2, "{:?}", mac.calls());
         assert_eq!(mac.packed(&kit, "aarch64-darwin"), ["sluice", "wt-submit"]);
+    });
+}
+
+/// In a devenv shell, which names Nix's SDK, Nix's clang wrapper as cc and
+/// link flags that put Nix's libiconv first, the macOS build runs with
+/// Apple's cc, c++ and ar, Apple's cc as its linker, and none of the
+/// shell's SDK, deployment target or link flags, so it links the SDK's
+/// libraries that xcode-select names.
+#[test]
+fn a_macos_build_links_with_apples_toolchain_and_not_the_shells() {
+    support::in_kit(|kit| {
+        let s = Scratch::new(&kit, APPLE_SILICON, ZIG, ZIGBUILD);
+        let ended = s.run_in(&kit, "aarch64-darwin", &DEVENVS_SHELL);
+        assert!(passed(&ended), "{}", said(&ended));
+        let linked: Vec<String> = s
+            .calls()
+            .into_iter()
+            .filter(|c| {
+                LINKED_BY
+                    .split(' ')
+                    .any(|v| c.starts_with(&format!("env {v}=")))
+            })
+            .collect();
+        assert_eq!(
+            linked,
+            [
+                "env SDKROOT=",
+                "env DEVELOPER_DIR=",
+                "env MACOSX_DEPLOYMENT_TARGET=",
+                "env NIX_LDFLAGS=",
+                "env CC=/usr/bin/cc",
+                "env CXX=/usr/bin/c++",
+                "env AR=/usr/bin/ar",
+                "env CARGO_TARGET_AARCH64_APPLE_DARWIN_LINKER=/usr/bin/cc",
+            ],
+            "{:?}",
+            s.calls()
+        );
+        assert_eq!(s.packed(&kit, "aarch64-darwin"), ["sluice", "wt-submit"]);
+    });
+}
+
+/// Where `otool -L` names a library under /nix/store for a macOS binary,
+/// as it did for sluice-a70d071's, dist.sh fails naming the binary and
+/// the library, in timber's dist.sh's words, and packs nothing
+/// (`every-family-tool-has-a-command-line-for-each-system-and-a-site@1c08e84c50cd`).
+#[test]
+fn a_macos_binary_that_links_a_nix_library_is_refused() {
+    support::in_kit(|kit| {
+        let s = Scratch::new(&kit, APPLE_SILICON, ZIG, ZIGBUILD);
+        s.write_links(
+            "sluice",
+            &[
+                NIXS_LIBICONV,
+                "/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation",
+                "/usr/lib/libSystem.B.dylib",
+            ],
+        );
+        let ended = s.run(&kit, "aarch64-darwin");
+        assert!(!passed(&ended), "{}", said(&ended));
+        assert_eq!(
+            String::from_utf8_lossy(&ended.stderr),
+            format!(
+                "dist: sluice for aarch64-darwin links {NIXS_LIBICONV} where a macOS archive's \
+                 binary links only the system's libraries, under /usr/lib and /System\n"
+            ),
+            "{}",
+            said(&ended)
+        );
+        assert!(!s.archive("aarch64-darwin").exists());
+    });
+}
+
+/// Where readelf names a program interpreter for a Linux binary, dist.sh
+/// fails naming the binary, in timber's dist.sh's words, and packs
+/// nothing.
+#[test]
+fn a_linux_binary_that_asks_for_an_interpreter_is_refused() {
+    support::in_kit(|kit| {
+        let s = Scratch::new(&kit, X86_64_LINUX, ZIG, ZIGBUILD);
+        s.write_interpreter("wt-submit");
+        let ended = s.run(&kit, "x86_64-linux");
+        assert!(!passed(&ended), "{}", said(&ended));
+        assert_eq!(
+            String::from_utf8_lossy(&ended.stderr),
+            "dist: wt-submit for x86_64-linux asks for a program interpreter, where a Linux \
+             archive's binary is static\n",
+            "{}",
+            said(&ended)
+        );
+        assert!(s.calls_of("otool").is_empty(), "{:?}", s.calls());
+        assert!(!s.archive("x86_64-linux").exists());
     });
 }
 

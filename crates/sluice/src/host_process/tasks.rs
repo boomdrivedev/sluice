@@ -16,6 +16,17 @@
 //! values that stay on one thread, so the worker keeps it, and the
 //! scheduler asks the worker for each pass.
 //!
+//! Each change that a command told of has a read of its own, a state read,
+//! which reads the state that the change wrote. It begins at once, in a
+//! lane of its own beside the pass or the look in flight, and asks no
+//! remote and no forge. It is no reading: it sets no tick and no backstop,
+//! and says nothing of the work in play. One runs at a time for a
+//! repository, and the changes told of during it make one more after it. A
+//! one-shot read waits for the state reads of the changes before its ask
+//! alone, and starts nothing
+//! (`a-read-holds-each-change-before-its-ask-and-waits-for-no-pass@02f08bc0be1a`,
+//! `one-read-in-flight@46e5af6765be`).
+//!
 //! These start a reading of a repository: a file event, a command, a
 //! follower's opening, the end of a part of the host's bound that the
 //! repository is owed, and the minute's backstop. While work is in play,
@@ -86,6 +97,11 @@ pub struct Looked {
 /// (`a-remote-is-asked-once-a-tick-and-an-idle-one-once-a-minute@9a7d29380509`).
 /// It runs on tokio's pool for blocking work.
 pub type InPlay = Arc<dyn Fn(&Path) -> Looked + Send + Sync>;
+
+/// How the host process reads the state that a change to a repository
+/// wrote, on the host alone, asking no remote and no forge, with its words
+/// where it could not. It runs on tokio's pool for blocking work.
+pub type StateRead = Arc<dyn Fn(&Path) -> Result<(), String> + Send + Sync>;
 
 /// A repository's binding, as its worker holds it on one thread.
 pub trait Worker: Send {
@@ -209,6 +225,12 @@ pub struct Marks {
     stale: BTreeMap<String, sluice_seams::ReadRefused>,
     /// When a command last told of a change, its `serve`.
     told: Option<Stamp>,
+    /// When the last state read of a change began.
+    state_began: Option<Stamp>,
+    /// The last state read that ended well: when it began and ended.
+    state: Option<StateMark>,
+    /// When the last state read that failed began.
+    state_failed: Option<Stamp>,
     /// Whether the last reading to end found work in play.
     in_play: bool,
     /// Work is in flight, or a worker holds the repository: what keeps the
@@ -226,6 +248,15 @@ pub struct Marks {
     /// counted from one for each repository: a wait's step that ends the
     /// wait names it, so the wait says that report first.
     passes: u64,
+}
+
+/// A change's state read that ended well: when it began, when it ended, and
+/// when it ended as an answer names it.
+#[derive(Clone, Debug)]
+struct StateMark {
+    began: Stamp,
+    ended: Stamp,
+    ended_at: String,
 }
 
 impl Marks {
@@ -262,21 +293,41 @@ impl Marks {
         }
     }
 
-    /// Whether the reading that last ended began after a command last told
-    /// of a change: no reading is owed to a read
-    /// (`a-read-of-sluice-changes-nothing`).
-    fn covers_told(&self) -> bool {
-        self.told
-            .is_none_or(|t| self.ended_began.is_some_and(|b| b.n > t.n))
+    /// Whether the change told of at `told` was read: the reading or the
+    /// state read that last ended began after it. A read asked after it
+    /// waits for nothing more
+    /// (`a-read-holds-each-change-before-its-ask-and-waits-for-no-pass@02f08bc0be1a`).
+    fn covers(&self, told: Option<Stamp>) -> bool {
+        told.is_none_or(|t| {
+            self.ended_began.is_some_and(|b| b.n > t.n)
+                || self.state.as_ref().is_some_and(|s| s.began.n > t.n)
+        })
     }
 
-    /// Whether the kept reading is current at `now` for a read that makes
-    /// none: it covers the last change, and ended `within` ago or later.
-    fn kept_current(&self, now: Instant, within: Duration) -> bool {
-        self.covers_told()
-            && self
-                .ended
-                .is_some_and(|e| now.saturating_duration_since(e.at) < within)
+    /// Whether the state read that would cover the change told of at `told`
+    /// failed.
+    fn failed(&self, told: Option<Stamp>) -> bool {
+        told.is_some_and(|t| self.state_failed.is_some_and(|b| b.n > t.n))
+    }
+
+    /// Whether the state kept is current at `now` for a read asked once a
+    /// command had told of a change at `told`: it covers that change, and
+    /// the later of the last reading and the last state read ended `within`
+    /// ago or later.
+    fn kept_current(&self, told: Option<Stamp>, now: Instant, within: Duration) -> bool {
+        let ended = self.ended.map(|e| e.at);
+        let state_ended = self.state.as_ref().map(|s| s.ended.at);
+        self.covers(told)
+            && ended
+                .max(state_ended)
+                .is_some_and(|at| now.saturating_duration_since(at) < within)
+    }
+
+    /// Whether a state read is due: a command told of a change since the
+    /// last one began.
+    fn state_due(&self) -> bool {
+        self.told
+            .is_some_and(|t| self.state_began.is_none_or(|b| b.n < t.n))
     }
 
     /// What the minute's backstop of a repository with nothing in play
@@ -293,10 +344,18 @@ impl Marks {
                 .is_none_or(|t| self.ended_began.is_some_and(|b| b.n > t.n))
     }
 
+    /// This as an answer, its end the later of the last reading's and the
+    /// last state read's.
     fn answer(&self, current: bool) -> Reading {
+        let state = self
+            .state
+            .as_ref()
+            .filter(|s| self.ended.is_none_or(|e| s.ended.n > e.n));
         Reading {
             current,
-            ended: self.ended_at.clone(),
+            ended: state
+                .map(|s| s.ended_at.clone())
+                .or_else(|| self.ended_at.clone()),
             refused: self.refused.clone(),
             looked: self.looked,
             stale: self.stale.clone(),
@@ -319,6 +378,9 @@ enum Job {
     /// A command told of a change, or a freed part is owed to the
     /// repository: a worker binds it, and passes at once.
     Wake,
+    /// A command told of a change, marked `told`: its state read begins at
+    /// once.
+    Told,
     /// A one-shot read: a reading, answered with whether one is made.
     Read(oneshot::Sender<bool>),
     /// A file event under the repository's refs or records.
@@ -380,6 +442,7 @@ struct Inner {
     said: Mutex<BTreeMap<PathBuf, String>>,
     bind: Bind,
     look: InPlay,
+    state: StateRead,
     /// Passes are taken only when asked: a freed part wakes nothing.
     asked_only: AtomicBool,
     /// How often a repository with nothing in play is read, at most: the
@@ -407,6 +470,11 @@ struct Inner {
 /// steps: a change holds it whole, and a pass or a step shares it.
 pub type Changing = Arc<std::sync::RwLock<()>>;
 
+/// Now, as an answer names when the repository was last read.
+fn now_said() -> String {
+    chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+}
+
 fn locked<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -418,13 +486,14 @@ pub struct Tasks(Arc<Inner>);
 impl Tasks {
     /// The tasks, their schedulers on the runtime that this is called in,
     /// each a scope of `host`, the host process's tasks.
-    pub fn new(bind: Bind, look: InPlay, host: &Resident) -> Tasks {
+    pub fn new(bind: Bind, look: InPlay, state: StateRead, host: &Resident) -> Tasks {
         Tasks(Arc::new(Inner {
             repos: Mutex::new(BTreeMap::new()),
             refused: Mutex::new(BTreeMap::new()),
             said: Mutex::new(BTreeMap::new()),
             bind,
             look,
+            state,
             asked_only: AtomicBool::new(false),
             idle_read: super::IDLE_READ,
             next: AtomicU64::new(1),
@@ -534,6 +603,7 @@ impl Tasks {
             ended: false,
             flight: None,
             looking: None,
+            reading_state: None,
             commands: VecDeque::new(),
             wants_worker: false,
             reading_due: false,
@@ -601,14 +671,16 @@ impl Tasks {
     }
 
     /// A command told of a change to `repository`, its `serve`: no reading
-    /// begun before now is current, so the next one-shot read waits for one
-    /// that reads the change.
+    /// and no state read begun before now covers it, and the change's own
+    /// state read begins at once, beside the pass in flight, which a
+    /// one-shot read asked after this waits for.
     pub fn told(&self, repository: &Path) {
         if let Some(r) = self.repo(repository) {
             r.marks.send_modify(|m| {
                 m.told = Some(Stamp::now());
                 m.unserved = false;
             });
+            let _ = r.send(Job::Told);
         }
     }
 
@@ -640,14 +712,18 @@ impl Tasks {
             .collect()
     }
 
-    /// `repository`'s reading as a one-shot read takes it
+    /// `repository`'s state as a one-shot read takes it
     /// (`a-read-of-sluice-changes-nothing`): it makes no task and sends no
-    /// job, so no reading begins for it. Where a command's change waits to
-    /// be read, it waits, up to `within`, for a reading that began after
-    /// the change;
-    /// otherwise it answers the kept reading at once, current where it
-    /// ended within the minute's backstop and `tick`. Where the repository
-    /// has no task, it answers that the host has not read it.
+    /// job, so no reading and no state read begins for it. Where a change a
+    /// command told of before this ask waits to be read, it waits, up to
+    /// `within`, for the state read of that change, or a reading that began
+    /// after it, and for no change told of later
+    /// (`a-read-holds-each-change-before-its-ask-and-waits-for-no-pass@02f08bc0be1a`).
+    /// Otherwise it answers what is kept at once, current where it ended
+    /// within the minute's backstop and `tick`. Where that state read
+    /// failed, or none ended within the bound, it answers what is kept as
+    /// not current. Where the repository has no task, it answers that the
+    /// host has not read it.
     pub async fn kept(&self, repository: &Path, tick: Duration, within: Duration) -> Reading {
         let repo = locked(&self.0.repos).get(repository).cloned();
         let Some(repo) = repo else {
@@ -655,12 +731,16 @@ impl Tasks {
         };
         let fresh = self.0.idle_read + tick;
         let mut marks = repo.marks.subscribe();
+        let told = marks.borrow().told;
         let until = Instant::now() + within;
         loop {
             {
                 let m = marks.borrow_and_update();
-                if m.covers_told() {
-                    return m.answer(m.kept_current(Instant::now(), fresh));
+                if m.covers(told) {
+                    return m.answer(m.kept_current(told, Instant::now(), fresh));
+                }
+                if m.failed(told) {
+                    return m.answer(false);
                 }
             }
             match tokio::time::timeout_at(until, marks.changed()).await {
@@ -1084,6 +1164,10 @@ struct Scheduler {
     /// it, so a one-shot read during a long step is answered at once. A
     /// pass and a look never run at once: one reading is in flight.
     looking: Option<JoinHandle<Looked>>,
+    /// The state read's lane: the read of the state that a change wrote,
+    /// beside whatever the other two hold, which waits for neither and
+    /// holds back neither, nor any timer.
+    reading_state: Option<JoinHandle<Result<(), String>>>,
     commands: VecDeque<Command>,
     wants_worker: bool,
     reading_due: bool,
@@ -1110,12 +1194,13 @@ impl Scheduler {
                 self.start_next();
             }
             self.look_beside();
+            self.read_state();
             self.publish();
             let idle = self.flight.is_none() && self.looking.is_none();
-            if idle && (self.stopping || self.ended) {
+            if idle && self.reading_state.is_none() && (self.stopping || self.ended) {
                 break;
             }
-            let ready = idle && !self.stopping;
+            let ready = idle && !self.stopping && !self.ended;
             let tick = self.tick_at().filter(|_| ready);
             let backstop = self.backstop_at().filter(|_| ready);
             let far = Instant::now() + Duration::from_secs(86_400);
@@ -1139,6 +1224,16 @@ impl Scheduler {
                         ..Looked::default()
                     });
                     self.landed(Landed::Looked(looked));
+                }
+                read = async {
+                    match self.reading_state.as_mut() {
+                        Some(join) => join.await,
+                        None => std::future::pending().await,
+                    }
+                }, if self.reading_state.is_some() => {
+                    wakes.landed.fetch_add(1, Ordering::SeqCst);
+                    self.reading_state = None;
+                    self.state_ended(read.unwrap_or_else(|e| Err(format!("it ended: {e}"))));
                 }
                 () = self.token.cancelled(), if !self.stopping => {
                     self.stopping = true;
@@ -1261,6 +1356,7 @@ impl Scheduler {
         let busy = self.worker.is_some()
             || self.flight.is_some()
             || self.looking.is_some()
+            || self.reading_state.is_some()
             || self.held
             || !self.jobs.is_empty();
         let held = self.worker.is_some()
@@ -1320,6 +1416,8 @@ impl Scheduler {
                     self.reading_due = true;
                 }
             }
+            // The marks say the change's state read is due.
+            Job::Told => {}
             Job::Read(reply) => {
                 // A reading in flight that began after a command last told
                 // of a change answers the read as it ends.
@@ -1545,8 +1643,7 @@ impl Scheduler {
         self.marks.send_modify(|m| {
             m.ended = Some(Stamp::now());
             m.ended_began = m.began;
-            m.ended_at =
-                Some(chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true));
+            m.ended_at = Some(now_said());
             m.refused = refused;
             m.stale = stale;
             m.in_play = in_play;
@@ -1620,6 +1717,57 @@ impl Scheduler {
             .scope
             .spawn(move |_| async move { scope.core(move || look(&repository)).await });
         self.looking = Some(join);
+    }
+
+    /// Begin the state read of the changes a command told of since the last
+    /// one began, a core call on the host's pool for blocking work, as a
+    /// task of the repository's scope: at once, whatever the other lanes
+    /// hold, with one in flight, so the changes told of during one make one
+    /// more after it (`one-read-in-flight@46e5af6765be`).
+    fn read_state(&mut self) {
+        if self.reading_state.is_some()
+            || self.stopping
+            || self.ended
+            || !self.marks.borrow().state_due()
+        {
+            return;
+        }
+        self.marks
+            .send_modify(|m| m.state_began = Some(Stamp::now()));
+        let state = self.tasks.0.state.clone();
+        let repository = self.repository.clone();
+        let scope = self.scope.clone();
+        self.reading_state = Some(
+            self.scope
+                .spawn(move |_| async move { scope.core(move || state(&repository)).await }),
+        );
+    }
+
+    /// The state read in flight ended as `read` says. One that failed is
+    /// logged, and ends the wait of each read it would have answered; the
+    /// next change, look or pass covers the change.
+    fn state_ended(&self, read: Result<(), String>) {
+        if let Err(words) = &read {
+            log(&format!(
+                "sluice host: {}: reading its state after a change failed: {words}",
+                self.repository.display()
+            ));
+        }
+        self.marks.send_modify(|m| {
+            let Some(began) = m.state_began else {
+                return;
+            };
+            match read {
+                Ok(()) => {
+                    m.state = Some(StateMark {
+                        began,
+                        ended: Stamp::now(),
+                        ended_at: now_said(),
+                    })
+                }
+                Err(_) => m.state_failed = Some(began),
+            }
+        });
     }
 
     /// Take in work that ended.
@@ -2531,13 +2679,14 @@ mod tests {
     use weir_resident::kit::{self, Kit};
 
     /// What the fakes saw: each binding, each pass with whether it asked
-    /// the remote, and each look with whether it asked; `moved` moves at
-    /// each of them.
+    /// the remote, each look with whether it asked, and each read of a
+    /// change's state as it begins; `moved` moves at each of them.
     #[derive(Clone, Default)]
     struct Seen {
         binds: Arc<Mutex<Vec<PathBuf>>>,
         passes: Arc<Mutex<Vec<PathBuf>>>,
         looks: Arc<Mutex<Vec<PathBuf>>>,
+        states: Arc<Mutex<Vec<PathBuf>>>,
         moved: Moved,
     }
 
@@ -2621,6 +2770,10 @@ mod tests {
 
         fn looks(&self, r: &Path) -> usize {
             locked(&self.looks).iter().filter(|p| *p == r).count()
+        }
+
+        fn states(&self, r: &Path) -> usize {
+            locked(&self.states).iter().filter(|p| *p == r).count()
         }
     }
 
@@ -2784,6 +2937,10 @@ mod tests {
         gone: Arc<AtomicBool>,
         /// What each binding does beside its passes.
         apart: Option<Apart>,
+        /// Where each read of a change's state waits.
+        state_held: Hold,
+        /// Each read of a change's state fails.
+        state_fails: Arc<AtomicBool>,
     }
 
     impl Fakes {
@@ -2835,10 +2992,26 @@ mod tests {
             })
         }
 
-        /// The scheduler of the fakes' binding and look, on the kit's
-        /// tasks.
+        /// The read of a change's state, recorded as it begins, waiting at
+        /// `state_held`, failing where `state_fails` says.
+        fn state(&self) -> StateRead {
+            let (seen, held) = (self.seen.clone(), self.state_held.clone());
+            let fails = self.state_fails.clone();
+            Arc::new(move |r: &Path| {
+                locked(&seen.states).push(r.to_path_buf());
+                seen.moved.mark();
+                held.wait();
+                match fails.load(Ordering::SeqCst) {
+                    true => Err("the records could not be read".to_string()),
+                    false => Ok(()),
+                }
+            })
+        }
+
+        /// The scheduler of the fakes' binding, look and state read, on the
+        /// kit's tasks.
         fn tasks(&self, kit: &Kit) -> Tasks {
-            Tasks::new(self.bind(), self.look(None), kit.tasks())
+            Tasks::new(self.bind(), self.look(None), self.state(), kit.tasks())
         }
     }
 
@@ -3181,7 +3354,7 @@ mod tests {
                 in_play: true,
                 ..Looked::default()
             });
-            let tasks = Tasks::new(bind, look, kit.tasks());
+            let tasks = Tasks::new(bind, look, Arc::new(|_: &Path| Ok(())), kit.tasks());
             let told = tasks.clone();
             room.on_free(move |r| told.owed(r));
             tasks
@@ -3295,6 +3468,7 @@ mod tests {
             let tasks = Tasks::new(
                 fakes.bind(),
                 fakes.look(Some("origin: 503 Service Unavailable")),
+                fakes.state(),
                 kit.tasks(),
             );
             let (tick, within) = (Duration::from_millis(500), Duration::from_secs(5));
@@ -3342,7 +3516,8 @@ mod tests {
 
             // Under passes when asked, a look reads, running no pass, though a
             // worker holds the repository.
-            let asked = Tasks::new(fakes.bind(), fakes.look(None), kit.tasks()).passes_when_asked();
+            let asked = Tasks::new(fakes.bind(), fakes.look(None), fakes.state(), kit.tasks())
+                .passes_when_asked();
             let _task = asked.handle(&repo).follow(FollowKind::Wait);
             let read = asked.read(&repo, tick, within, false).await;
             assert!(read.current && read.ended.is_some(), "{read:?}");
@@ -3394,7 +3569,7 @@ mod tests {
                 wait(&gate);
                 look(r)
             });
-            let tasks = Tasks::new(bind, look, kit.tasks()).passes_when_asked();
+            let tasks = Tasks::new(bind, look, fakes.state(), kit.tasks()).passes_when_asked();
             let (tick, within) = (Duration::from_millis(300), Duration::from_secs(1));
             let _follow = tasks.handle(&repo).follow(FollowKind::Wait);
             let first = tasks.read(&repo, tick, within, false).await;
@@ -3517,7 +3692,7 @@ mod tests {
                     ..looked
                 }
             });
-            let tasks = Tasks::new(fakes.bind(), looks, kit.tasks());
+            let tasks = Tasks::new(fakes.bind(), looks, fakes.state(), kit.tasks());
 
             tasks.look(&idle);
             until(&fakes.seen.moved, &[], || fakes.seen.looks(&idle) == 1).await;
@@ -3652,6 +3827,7 @@ mod tests {
                     gone: true,
                     ..Looked::default()
                 }),
+                fakes.state(),
                 kit.tasks(),
             );
             let mut documents = tasks.documents(&repo).expect("its channel");
@@ -3777,8 +3953,9 @@ mod tests {
     /// A read past its bound is answered from the last state: a read whose
     /// reading does not end within `read_for()` is answered as not current,
     /// with when the last reading ended, so `sluice host` answers from the
-    /// state it last kept. The look holds the paused clock while it runs;
-    /// the test moves the clock past the bound.
+    /// state it last kept. So is a kept read after a change whose state
+    /// read does not end. The look and the state read hold the paused clock
+    /// while they run; the test moves the clock past the bound.
     #[test]
     fn a_read_past_its_bound_answers_from_the_held_state() {
         kit::run(crate::kit_setup(), |kit| async move {
@@ -3793,7 +3970,9 @@ mod tests {
                 }
                 Looked::default()
             });
-            let tasks = Tasks::new(Fakes::default().bind(), look, kit.tasks()).passes_when_asked();
+            let fakes = Fakes::default();
+            let tasks =
+                Tasks::new(fakes.bind(), look, fakes.state(), kit.tasks()).passes_when_asked();
             let tick = super::super::READ_TICK;
             let first = tasks
                 .read(&repo, tick, super::super::read_for(), false)
@@ -3820,6 +3999,34 @@ mod tests {
             assert_eq!(answered.ended, first.ended, "the state last kept");
             *locked(&held.0) = false;
             held.1.notify_all();
+            // That look ended, read afresh, so that the minute's backstop
+            // falls past the bound.
+            until(&fakes.seen.moved, &[(&tasks, &repo)], || {
+                !reading(&tasks, &repo)
+            })
+            .await;
+            let fresh = tasks
+                .read(&repo, tick, super::super::read_for(), true)
+                .await;
+            assert!(fresh.current, "{fresh:?}");
+
+            // A change whose state read does not end.
+            fakes.state_held.shut();
+            tasks.told(&repo);
+            let asked = {
+                let (tasks, repo) = (tasks.clone(), repo.clone());
+                tokio::spawn(async move { tasks.kept(&repo, tick, super::super::read_for()).await })
+            };
+            until(&fakes.seen.moved, &[], || fakes.seen.states(&repo) == 1).await;
+            settle().await;
+            tokio::time::advance(super::super::read_for() - Duration::from_secs(1)).await;
+            settle().await;
+            assert!(!asked.is_finished(), "answered within its bound");
+            tokio::time::advance(Duration::from_secs(2)).await;
+            let answered = asked.await.unwrap();
+            assert!(!answered.current, "{answered:?}");
+            assert_eq!(answered.ended, fresh.ended, "when it was last read");
+            fakes.state_held.open();
         });
     }
 
@@ -3838,6 +4045,7 @@ mod tests {
             let tasks = Tasks::new(
                 fakes.bind(),
                 fakes.look(Some("origin: 503 Service Unavailable")),
+                fakes.state(),
                 kit.tasks(),
             );
             let (tick, within) = (Duration::from_millis(50), Duration::from_secs(5));
@@ -3876,8 +4084,8 @@ mod tests {
 
             // Under passes when asked, every look is taken.
             let repo = PathBuf::from("/host/idle-looks-asked.git");
-            let asked_only =
-                Tasks::new(fakes.bind(), fakes.look(None), kit.tasks()).passes_when_asked();
+            let asked_only = Tasks::new(fakes.bind(), fakes.look(None), fakes.state(), kit.tasks())
+                .passes_when_asked();
             asked_only.look(&repo);
             until(&fakes.seen.moved, &[], || fakes.seen.looks(&repo) == 1).await;
             asked_only.look(&repo);
@@ -3903,7 +4111,7 @@ mod tests {
                     ..Looked::default()
                 }
             });
-            let tasks = Tasks::new(fakes.bind(), look, kit.tasks());
+            let tasks = Tasks::new(fakes.bind(), look, fakes.state(), kit.tasks());
             tasks.look(&repo);
             until(&fakes.seen.moved, &[], || fakes.seen.looks(&repo) == 1).await;
             settle().await;
@@ -3952,6 +4160,7 @@ mod tests {
                         ..Looked::default()
                     }
                 }),
+                fakes.state(),
                 kit.tasks(),
             );
             tasks.look(&slow);
@@ -4025,7 +4234,7 @@ mod tests {
                     bind(r)
                 })
             };
-            let tasks = Tasks::new(bind, fakes.look(None), kit.tasks());
+            let tasks = Tasks::new(bind, fakes.look(None), fakes.state(), kit.tasks());
             let wakes = tasks.wakes();
             let handle = tasks.handle(&repo);
             let round = tokio::spawn(async move { handle.pass(None).await });
@@ -4193,43 +4402,187 @@ mod tests {
         });
     }
 
-    /// `a-read-of-sluice-changes-nothing`: a read that comes after a command
-    /// told of a change waits for a reading that began after the change,
-    /// which the read does not start, and is answered from it; with none
-    /// within its bound, it is answered as not current.
+    /// `repo` looked at once, with nothing in play, and that look ended.
+    async fn looked_at(fakes: &Fakes, tasks: &Tasks, repo: &Path) {
+        tasks.look(repo);
+        until(&fakes.seen.moved, &[(tasks, repo)], || {
+            fakes.seen.looks(repo) == 1 && !reading(tasks, repo)
+        })
+        .await;
+    }
+
+    /// A one-shot read of `repo` asked now, within `read_for()`, asked by
+    /// the time this returns.
+    async fn asked(tasks: &Tasks, repo: &Path) -> JoinHandle<Reading> {
+        let (tasks, repo) = (tasks.clone(), repo.to_path_buf());
+        let read = tokio::spawn(async move {
+            tasks
+                .kept(&repo, super::super::READ_TICK, super::super::read_for())
+                .await
+        });
+        settle().await;
+        read
+    }
+
+    /// A state read that records each of its reads as it begins and ends
+    /// each at one permit sent on the channel.
+    fn permitted(seen: &Seen) -> (std::sync::mpsc::Sender<()>, StateRead) {
+        let (permit, permits) = std::sync::mpsc::channel::<()>();
+        let (seen, permits) = (seen.clone(), Mutex::new(permits));
+        let state: StateRead = Arc::new(move |r: &Path| {
+            locked(&seen.states).push(r.to_path_buf());
+            seen.moved.mark();
+            let _ = locked(&permits).recv();
+            Ok(())
+        });
+        (permit, state)
+    }
+
+    /// `a-read-holds-each-change-before-its-ask-and-waits-for-no-pass@02f08bc0be1a`:
+    /// a read that comes after a command told of a change waits for the
+    /// state read of that change, starts no look, and is answered as
+    /// current once the state read ends.
     #[test]
-    fn a_kept_reading_waits_for_a_changes_reading() {
+    fn a_kept_reading_waits_for_a_changes_state_read() {
         kit::run(crate::kit_setup(), |kit| async move {
             let fakes = Fakes::default();
             let tasks = fakes.tasks(&kit);
-            let (tick, within) = (Duration::from_millis(300), Duration::from_secs(1));
             let repo = PathBuf::from("/host/changed.git");
-            tasks.look(&repo);
+            looked_at(&fakes, &tasks, &repo).await;
+            fakes.state_held.shut();
+            tasks.told(&repo);
+            until(&fakes.seen.moved, &[], || fakes.seen.states(&repo) == 1).await;
+            let waiting = asked(&tasks, &repo).await;
+            assert!(!waiting.is_finished(), "the read did not wait");
+            fakes.state_held.open();
+            let read = waiting.await.unwrap();
+            assert!(read.current && read.ended.is_some(), "{read:?}");
+            settled().await;
+            assert_eq!(fakes.seen.looks(&repo), 1, "a look for the read");
+            assert_eq!(fakes.seen.states(&repo), 1, "a state read for the read");
+        });
+    }
+
+    /// `a-read-holds-each-change-before-its-ask-and-waits-for-no-pass@02f08bc0be1a`:
+    /// a read asked after one change, with a second told of before the
+    /// first's state read ends, is answered when that state read ends, and
+    /// before the second one does.
+    #[test]
+    fn a_read_waits_for_no_change_after_its_ask() {
+        kit::run(crate::kit_setup(), |kit| async move {
+            let fakes = Fakes::default();
+            let (permit, state) = permitted(&fakes.seen);
+            let tasks = Tasks::new(fakes.bind(), fakes.look(None), state, kit.tasks());
+            let repo = PathBuf::from("/host/changing.git");
+            looked_at(&fakes, &tasks, &repo).await;
+            tasks.told(&repo);
+            until(&fakes.seen.moved, &[], || fakes.seen.states(&repo) == 1).await;
+            let first = asked(&tasks, &repo).await;
+            tasks.told(&repo);
+            let second = asked(&tasks, &repo).await;
+            assert!(!first.is_finished() && !second.is_finished());
+
+            permit.send(()).unwrap();
+            let read = first.await.unwrap();
+            assert!(read.current, "{read:?}");
+            until(&fakes.seen.moved, &[], || fakes.seen.states(&repo) == 2).await;
+            settle().await;
+            assert!(!second.is_finished(), "it waits for its own change");
+            permit.send(()).unwrap();
+            assert!(second.await.unwrap().current);
+        });
+    }
+
+    /// `a-read-holds-each-change-before-its-ask-and-waits-for-no-pass@02f08bc0be1a`:
+    /// with a pass in flight that does not end, a change told of has its
+    /// state read once, beside the pass, and a read after it is answered as
+    /// current while the pass is still in flight.
+    #[test]
+    fn a_changes_state_is_read_beside_the_pass_in_flight() {
+        kit::run(crate::kit_setup(), |kit| async move {
+            let fakes = Fakes::default();
+            fakes.held.shut();
+            let tasks = fakes.tasks(&kit);
+            let repo = PathBuf::from("/host/passing.git");
+            tasks.handle(&repo).wake();
             until(&fakes.seen.moved, &[(&tasks, &repo)], || {
-                fakes.seen.looks(&repo) == 1 && !reading(&tasks, &repo)
+                tasks.holds(&repo) && reading(&tasks, &repo)
             })
             .await;
             tasks.told(&repo);
-            let late = {
-                let (tasks, repo) = (tasks.clone(), repo.clone());
-                tokio::spawn(async move { tasks.kept(&repo, tick, within).await })
-            };
-            settle().await;
-            assert_eq!(fakes.seen.looks(&repo), 1, "the read began a look");
-            tokio::time::advance(within).await;
-            let late = late.await.unwrap();
-            assert!(!late.current, "{late:?}");
+            let read = tasks
+                .kept(&repo, super::super::READ_TICK, super::super::read_for())
+                .await;
+            assert!(read.current && read.ended.is_some(), "{read:?}");
+            assert_eq!(fakes.seen.states(&repo), 1);
+            assert!(reading(&tasks, &repo), "the pass is still in flight");
+            assert_eq!(fakes.seen.passes(&repo), 0);
+            assert_eq!(fakes.seen.looks(&repo), 0);
+            fakes.held.open();
+        });
+    }
 
-            let waiting = {
-                let (tasks, repo) = (tasks.clone(), repo.clone());
-                tokio::spawn(async move { tasks.kept(&repo, tick, within).await })
-            };
+    /// `one-read-in-flight@46e5af6765be`: with the read of one change's
+    /// state in flight, five more changes told of make one more state read
+    /// after it, and no third; a read asked after the last is answered once
+    /// the second ends.
+    #[test]
+    fn changes_during_a_state_read_make_one_more() {
+        kit::run(crate::kit_setup(), |kit| async move {
+            let fakes = Fakes::default();
+            let (permit, state) = permitted(&fakes.seen);
+            let tasks = Tasks::new(fakes.bind(), fakes.look(None), state, kit.tasks());
+            let repo = PathBuf::from("/host/changes.git");
+            looked_at(&fakes, &tasks, &repo).await;
+            tasks.told(&repo);
+            until(&fakes.seen.moved, &[], || fakes.seen.states(&repo) == 1).await;
+            for _ in 0..5 {
+                tasks.told(&repo);
+            }
+            let read = asked(&tasks, &repo).await;
+            assert_eq!(fakes.seen.states(&repo), 1, "one in flight");
+            permit.send(()).unwrap();
+            until(&fakes.seen.moved, &[], || fakes.seen.states(&repo) == 2).await;
             settle().await;
+            assert!(!read.is_finished(), "answered from the first");
+            permit.send(()).unwrap();
+            assert!(read.await.unwrap().current);
+            settled().await;
+            assert_eq!(fakes.seen.states(&repo), 2, "no third");
+        });
+    }
+
+    /// A state read that fails ends the wait of the read it would have
+    /// answered at once, not at its bound, as not current and with when the
+    /// repository was last read; the next change's state read answers as
+    /// current again.
+    #[test]
+    fn a_failed_state_read_ends_the_reads_wait() {
+        kit::run(crate::kit_setup(), |kit| async move {
+            let fakes = Fakes::default();
+            let tasks = fakes.tasks(&kit);
+            let repo = PathBuf::from("/host/unread.git");
+            looked_at(&fakes, &tasks, &repo).await;
+            let last = tasks.last_reading(&repo).ended;
+            fakes.state_fails.store(true, Ordering::SeqCst);
+            fakes.state_held.shut();
+            tasks.told(&repo);
+            let began = Instant::now();
+            let waiting = asked(&tasks, &repo).await;
             assert!(!waiting.is_finished(), "the read did not wait");
-            tasks.event(&repo);
+            fakes.state_held.open();
             let read = waiting.await.unwrap();
-            assert!(read.current, "{read:?}");
-            assert_eq!(fakes.seen.looks(&repo), 2, "the change's look");
+            assert!(!read.current, "{read:?}");
+            assert_eq!(read.ended, last, "when it was last read");
+            assert!(
+                began.elapsed() < super::super::read_for(),
+                "answered at its bound"
+            );
+
+            fakes.state_fails.store(false, Ordering::SeqCst);
+            tasks.told(&repo);
+            assert!(asked(&tasks, &repo).await.await.unwrap().current);
+            assert_eq!(fakes.seen.states(&repo), 2);
         });
     }
 
@@ -4956,7 +5309,7 @@ mod tests {
                 let load = load.clone();
                 Arc::new(move |_: &Path| load.look())
             };
-            let tasks = Tasks::new(bind, look, kit.tasks());
+            let tasks = Tasks::new(bind, look, Arc::new(|_: &Path| Ok(())), kit.tasks());
             let repo = PathBuf::from(UNDER_LOAD);
             let watch = tasks.handle(&repo).follow(FollowKind::Watch);
             let wait = tasks.handle(&repo).follow(FollowKind::Wait);
@@ -5118,13 +5471,13 @@ mod tests {
     }
 
     /// A status read after a withdrawal that left many places is answered
-    /// while their release runs: each release takes four seconds, and the
-    /// round that takes the withdrawal in releases for its time and ends,
-    /// so the read waits for that round alone and is answered with the
-    /// release still under way; the repository's next passes release the
-    /// rest. A round that released every place before it ended kept each
-    /// read waiting for the whole release (atlas-kit's host, 2026-12-11:
-    /// 605 places, reads unanswered for half a minute, submits lost).
+    /// while the round that releases them is under way, held in its first
+    /// release: as current, from the change's own state read, and with the
+    /// withdrawn submission out of the chain; each release takes four
+    /// seconds, and the repository's next passes release the rest. A read
+    /// that waited for the round waited for the release (atlas-kit's host,
+    /// 2026-12-11: 605 places, reads unanswered for half a minute, submits
+    /// lost).
     #[test]
     fn a_status_read_is_answered_while_a_withdrawals_places_are_released() {
         kit::run(crate::kit_setup(), |kit| async move {
@@ -5150,26 +5503,43 @@ mod tests {
                 in_play: true,
                 ..Looked::default()
             });
-            let tasks = Tasks::new(bind, look, kit.tasks());
+            let state: StateRead = {
+                let f = f.clone();
+                Arc::new(move |_: &Path| {
+                    let s = Sluice::new(f.seams(), &f.clock);
+                    s.status("main").map(|_| ()).map_err(|e| format!("{e:#}"))
+                })
+            };
+            let tasks = Tasks::new(bind, look, state, kit.tasks());
             let repo = PathBuf::from("/host/withdrawn.git");
             // The withdrawal as `sluice host` makes a change: the repository
             // told of it, and passed at once.
+            // Its round waits in its first release until the read is answered.
+            let (releasing, held) = (Arc::new(AtomicBool::new(false)), Hold::default());
+            held.shut();
+            f.world.before_each_release({
+                let (releasing, held, moved) = (releasing.clone(), held.clone(), moved.clone());
+                Arc::new(move || {
+                    releasing.store(true, Ordering::SeqCst);
+                    moved.mark();
+                    held.wait();
+                })
+            });
             let task = tasks.handle(&repo);
             tasks.told(&repo);
             task.wake();
+            until(&moved, &[], || releasing.load(Ordering::SeqCst)).await;
             let read = tasks
                 .kept(&repo, super::super::READ_TICK, super::super::read_for())
                 .await;
             assert!(read.current, "{read:?}");
-            let released = f.world.released_places().len();
-            assert!(
-                (1..6).contains(&released),
-                "{released} of the six places released when the read was answered"
-            );
+            assert!(reading(&tasks, &repo), "the round is still under way");
+            assert!(f.world.released_places().is_empty());
             // What the read answers from: the round took the withdrawal in,
-            // and tests the five behind it with no combination holding it.
+            // and the chain is the five behind it.
             let status = Sluice::new(f.seams(), &f.clock).status("main").unwrap();
             assert_eq!(status.chain, ids[1..], "{status:?}");
+            held.open();
             let mut passes = 0;
             while f.world.released_places().len() < 6 {
                 task.pass(None).await.expect("a pass");

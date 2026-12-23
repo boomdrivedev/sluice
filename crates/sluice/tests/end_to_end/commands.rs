@@ -994,6 +994,7 @@ mod previews {
                 drives: vec![weir_attach::Drive {
                     id: "d1".into(),
                     name: None,
+                    stores: vec![sluice_store::drive::STORE.into()],
                 }],
                 tools: Default::default(),
             },
@@ -1008,6 +1009,7 @@ mod previews {
             &d.state.join("sluice/host"),
             d.kit().tasks(),
             sluice_store::drive::SPOKEN,
+            sluice::store_build(),
         );
         stores.commit(&Drive::named("d1"), events).unwrap();
         tokio::runtime::Handle::current().block_on(stores.shut());
@@ -1376,7 +1378,8 @@ mod equip {
     }
 
     /// `sluice equip main` run in `from`, a folder of the worktree `w`,
-    /// with no tools on its own PATH, against `sluice host` held with the
+    /// with no tools on its own PATH but the system's and a current bash,
+    /// which sources the toolchain, against `sluice host` held with the
     /// test's own PATH: its exit, what it printed and what it said on its
     /// errors, kept in `tools`.
     fn equip_main(
@@ -1387,8 +1390,11 @@ mod equip {
         tools: &Path,
     ) -> (Option<i32>, String, String) {
         let _held = d.client(w).reach().expect("the host process starts");
+        let bash = tools.join("current");
+        current_bash(&bash);
         let mut c = d.command(from);
-        c.args(["equip", "main"]).env("PATH", "/usr/bin:/bin");
+        c.args(["equip", "main"])
+            .env("PATH", format!("{}:/usr/bin:/bin", bash.display()));
         d.git.on(&mut c);
         let (said, errors) = (tools.join("stdout"), tools.join("stderr"));
         c.stdout(File::create(&said).unwrap())
@@ -1474,6 +1480,81 @@ mod equip {
             let top = w.display().to_string();
             let at = lines(&tools.join("where"));
             assert!(at.iter().all(|d| *d == top), "{at:?}");
+        });
+    }
+
+    /// The first `bash` on the test's own PATH, the development shell's
+    /// bash 5, linked as `folder/bash` alone.
+    fn current_bash(folder: &Path) {
+        std::fs::create_dir_all(folder).unwrap();
+        let path = std::env::var_os("PATH").unwrap();
+        let bash = std::env::split_paths(&path)
+            .map(|d| d.join("bash"))
+            .find(|b| b.is_file())
+            .expect("a bash on the test's PATH");
+        std::os::unix::fs::symlink(bash, folder.join("bash")).unwrap();
+    }
+
+    /// A toolchain is sourced by a bash that sluice names on the run's
+    /// PATH, the first of version 4 or later, never the first `bash` there
+    /// (`tools-at-their-pinned-versions@274efe1244ff`): with a bash 3.2
+    /// first on the caller's PATH, as macOS's `/bin/bash` is where the
+    /// system's folders come before Nix's, and a current bash after it,
+    /// `sluice exec main -- moon --version` in a worktree whose toolchain
+    /// prints bash 4's `;&` before it puts moon on the path equips the
+    /// worktree, runs the command and exits 0.
+    #[test]
+    fn a_toolchain_is_sourced_by_the_first_current_bash_on_the_runs_path() {
+        crate::support::in_kit(|kit| {
+            let tools = support::folder(&kit, "e2e-old-bash-tools");
+            let bin = tools.join("bin");
+            std::fs::create_dir_all(&bin).unwrap();
+            script(
+                &bin.join("moon"),
+                "if [ \"$1\" = --version ]; then echo 'moon 2.6.1'; fi\n".into(),
+            );
+            script(
+                &tools.join("toolchain"),
+                format!(
+                    "echo 'case x in x) true ;& y) true ;; esac'\n\
+                     echo 'export PATH=\"{}:$PATH\"'\n",
+                    bin.display()
+                ),
+            );
+            support::old_bash(&tools.join("old"));
+            current_bash(&tools.join("current"));
+            let d = OnDisk::new(
+                &kit,
+                "e2e-old-bash",
+                &format!(
+                    "[tests]\nrunner = \"moon\"\ntoolchain = [\"/bin/sh\", \"{}\"]\n\n\
+                     [branches.main]\ntimeout = \"1m\"\n",
+                    tools.join("toolchain").display()
+                ),
+            );
+            let w = std::fs::canonicalize(d.session("a")).unwrap();
+            let _held = d.client(&w).reach().expect("the host process starts");
+            let mut c = d.command(&w);
+            c.args(["exec", "main", "--", "moon", "--version"]).env(
+                "PATH",
+                format!(
+                    "{}:{}:/usr/bin:/bin",
+                    tools.join("old").display(),
+                    tools.join("current").display()
+                ),
+            );
+            d.git.on(&mut c);
+            let (said, errors) = (tools.join("stdout"), tools.join("stderr"));
+            c.stdout(File::create(&said).unwrap())
+                .stderr(File::create(&errors).unwrap());
+            let mut client = support::started(&kit, "sluice", c);
+            let status = support::ended(&mut client);
+            let (said, errors) = (
+                std::fs::read_to_string(&said).unwrap(),
+                std::fs::read_to_string(&errors).unwrap(),
+            );
+            assert_eq!(status.code(), Some(0), "{said}{errors}");
+            assert!(said.contains("moon 2.6.1"), "{said}{errors}");
         });
     }
 }

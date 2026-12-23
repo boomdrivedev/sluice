@@ -944,8 +944,9 @@ or memory than a host's allocation counts there as the whole of it: the
 run starts once the host holds none of that part, and gets all its
 cores. For an agent's or a preview's run, which never takes the
 reserve, the allocation is what `[runs] reserved` leaves. sluice hands
-each run the cores of its cost as `SLUICE_JOBS`, and to moon as
-`--concurrency`.
+each run the cores of its cost as `SLUICE_JOBS`, to moon as
+`--concurrency`, and to the nix builds the run asks for as
+[`NIX_CONFIG`](#environment).
 
 A key names a check only as the run holds it. sluice costs a run before
 its checkout exists, so it can't see the tasks a tag holds. A key that
@@ -955,8 +956,8 @@ tag, or cost the tag for its heaviest task.
 
 A repository whose tests bring up a stack of containers declares the
 stack's memory as its check's cost, so a host holds no more stacks at
-once than fit its memory. Nothing but moon keeps a run to its cores, and
-nothing keeps it to its memory: the cost only counts.
+once than fit its memory. Nothing but moon and nix keeps a run to its
+cores, and nothing keeps it to its memory: the cost only counts.
 
 To set a cost, read
 [`sluice costs <branch>`](/reference/commands/#sluice-costs) on a
@@ -1157,7 +1158,11 @@ once in that log. On NixOS it's a systemd user unit of
 logged in. A switch to a new package doesn't restart it: the daemon
 starts afresh as the new sluice and keeps its tests, as
 [`sluice hand-over`](/reference/commands/#sluice-hand-over) has it
-do. It's off unless you set it, and nothing needs it. A host that moves sluice's state folder with
+do. A switch that changes the service itself, such as its environment,
+does restart it on macOS, and a restart ends the tests it runs. Run
+[`sluice drain`](/reference/commands/#sluice-drain) before such a switch:
+it returns once no test runs, and the restart opens the host again.
+It's off unless you set it, and nothing needs it. A host that moves sluice's state folder with
 `XDG_STATE_HOME` in its users' shells gives the service the same
 variable, in `launchd.user.agents.sluice.serviceConfig.EnvironmentVariables`
 or `systemd.user.services.sluice.environment`, so the daemon and the
@@ -1218,10 +1223,11 @@ never less than one core, and no memory. With `cores = 12` and
 the host. With no `max`, it's a quarter of the cores, never less than
 one, so a lower `cores` lowers the default too; set `max` to keep the
 even share where you want it. sluice hands each run the cores of its
-cost as `SLUICE_JOBS`, and to moon as `--concurrency`.
+cost as `SLUICE_JOBS`, to moon as `--concurrency`, and to the nix builds
+the run asks for as [`NIX_CONFIG`](#environment).
 
-A check with no declared cost counts no memory. Nothing but moon keeps
-to a run's cores, and an executor's `memory` limit holds the run's own
+A check with no declared cost counts no memory. Nothing but moon and nix
+keeps to a run's cores, and an executor's `memory` limit holds the run's own
 processes, never the containers they ask a container engine for.
 
 `reserved` keeps that many even shares of cores for submissions: an
@@ -1387,6 +1393,13 @@ something starts the host process. A read, such as `sluice status`,
 starts none in either case: where none answers, it says so and exits
 `3`.
 
+Before you restart the service, run
+[`sluice drain`](/reference/commands/#sluice-drain), so the restart ends no
+test. A `sluice exec` or `sluice preview` that waits for room as the service
+stops says so once, waits up to three minutes for the next host process,
+and asks it the same. Where no service manager keeps the daemon, such a
+command fails as the host process stops, and starts none.
+
 sluice's own nix-darwin and NixOS modules set `managed = true` where
 the host sets `services.sluice.daemon.enable`. A host that keeps
 `sluice daemon` running under a service of its own sets it here.
@@ -1508,7 +1521,8 @@ know, a `dir` or `socket` that is neither absolute nor under `~/`, or an
 `env` value that is not a string. It names the cache by its place among
 the `[[caches]]`, and the key. It refuses a variable it sets for every
 run itself: `PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `TMPDIR`,
-`LANG`, `TERM`, `PROTO_HOME`, `MOON_HOME`, `LC_*` and `SLUICE_*`. It
+`LANG`, `TERM`, `PROTO_HOME`, `MOON_HOME`, `NIX_CONFIG`, `DEVENV_CORES`,
+`DEVENV_MAX_JOBS`, `LC_*` and `SLUICE_*`. It
 refuses one variable set by two caches.
 
 A shared cache lies outside every checkout, so one checkout never
@@ -1653,6 +1667,8 @@ it.
 | `SLUICE_BRANCH` | sluice, for a preview | The branch the preview was asked for through. |
 | `SLUICE_REVISION` | sluice, for a preview | The full revision the preview holds. |
 | `SLUICE_JOBS` | sluice, for a run | The cores the run may use: the cores sluice may use, `[runs] cores` where set and else what the host gives it, divided by `[runs] max`, the bound every repository on the host shares, and never less than one. |
+| `NIX_CONFIG` | sluice, for a run | `cores` of the run's cores and `max-jobs = 1`, so the builds the run asks the nix daemon for run one at a time on the run's cores. The daemon takes both from any client, trusted or not, so the host's daemon needs no setting for them. A task that passes `--cores` or `--max-jobs` to nix sets its own. |
+| `DEVENV_CORES`, `DEVENV_MAX_JOBS` | sluice, for a run | The same for devenv, which sets nix's `cores` and `max-jobs` itself over `NIX_CONFIG`: the run's cores, at most 255, and `1`. |
 | each `[[caches]]` `env` | the host's config, for every run | The variables a cache's clients read, exactly as the host's [`[[caches]]`](#caches) declares them: for a submission's run, an agent's `sluice exec` and a preview's command, under any executor. Nothing else of sluice's own environment reaches a run. |
 | `SLUICE_OTEL` | the caller, for one command | `1`, `true`, `yes` or `on` turns telemetry on for the command, and `0`, `false`, `no` or `off` turns it off, over the host's [`[telemetry] send`](#telemetry); see [telemetry](/reference/telemetry/). |
 | `SLUICE_FORGE_API` | tests | Where the `[forge]` app's API calls go instead of `https://api.github.com`: a fake one. |

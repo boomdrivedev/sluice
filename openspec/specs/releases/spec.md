@@ -16,7 +16,7 @@ and timber's alone.
 `.config/timber.toml` SHALL declare two components: `sluice`, prefix `v`,
 whose outputs are `sluice-x86_64-linux.tar.gz` and
 `sluice-aarch64-linux.tar.gz`, each made by `cli:dist-<system>`; and
-`site`, prefix `site-v`, whose output is `site.tar.gz`, made by
+`site`, prefix `site-v`, whose output is `sluice-site.tar.gz`, made by
 `site:archive`. Each output SHALL be packed as `file`, and each
 component's paths SHALL be its tasks' inputs. `root:release` SHALL fail
 naming each break of these.
@@ -96,6 +96,46 @@ its revision line.
   --locked -p sluice --target aarch64-apple-darwin`, which asks nothing
   of zig, and each packs `sluice` and `wt-submit`
 
+#### Scenario: A Linux binary that asks for an interpreter
+
+- **WHEN** `readelf -l` names a program interpreter for the `wt-submit`
+  that `dist.sh` built for `x86_64-linux`
+- **THEN** it fails with `wt-submit for x86_64-linux asks for a program
+  interpreter, where a Linux archive's binary is static`, and packs
+  nothing
+
+### Requirement: A macOS archive links only the system's libraries
+
+`cli:dist-aarch64-darwin` SHALL link `sluice` and `wt-submit` by Apple's
+toolchain against the SDK that xcode-select names, never by a shell's
+compiler, SDK or link flags, so that each links no library outside
+`/usr/lib` and `/System` and runs on a Mac with no Nix
+(`every-family-tool-has-a-command-line-for-each-system-and-a-site@1c08e84c50cd`).
+It SHALL fail naming each binary and each library outside them, in the
+words of timber's `dist.sh`, and pack nothing.
+
+#### Scenario: A macOS build in a devenv shell
+
+- **WHEN** `dist.sh` runs for `aarch64-darwin` in a devenv shell, whose
+  `SDKROOT` and `DEVELOPER_DIR` name Nix's SDK, whose `cc` is Nix's
+  clang wrapper and whose `NIX_LDFLAGS` put Nix's libiconv on the link
+  line
+- **THEN** cargo runs with `/usr/bin/cc` as its linker and its C
+  compiler, `/usr/bin/c++` and `/usr/bin/ar`, and with no `SDKROOT`,
+  `DEVELOPER_DIR`, `MACOSX_DEPLOYMENT_TARGET` or `NIX_LDFLAGS`
+  ("a_macos_build_links_with_apples_toolchain_and_not_the_shells" in
+  `crates/sluice/tests/dist.rs`)
+
+#### Scenario: A macOS binary that links a Nix library
+
+- **WHEN** `otool -L` names
+  `/nix/store/…-libiconv-115.100.1/lib/libiconv.2.dylib` for the
+  `sluice` that `dist.sh` built for `aarch64-darwin`
+- **THEN** it fails with `sluice for aarch64-darwin links
+  /nix/store/…/libiconv.2.dylib where a macOS archive's binary links
+  only the system's libraries, under /usr/lib and /System`, and packs
+  nothing
+
 ### Requirement: Every gate requires the archives, built on the pool
 
 Every branch's gate, `main`'s and each bolt's, SHALL require each
@@ -118,7 +158,7 @@ require no dist task whose archive the release does not publish.
 
 - **WHEN** `bolt/*` requires no `site:archive`
 - **THEN** `root:release` fails, naming `bolt/*`, `site:archive` and
-  `site.tar.gz`
+  `sluice-site.tar.gz`
 
 #### Scenario: A bolt's archive on no system of its own
 
@@ -298,8 +338,8 @@ on Linux.
 
 `.config/timber.toml` SHALL declare the installation `live` of `site`.
 It SHALL follow `beta`, be applied by GitHub Actions with the setup
-`proto`, and deploy through timber's `cloudflare_workers`, with the
-credential `cloudflare-sites`, to the Worker that `site/wrangler.jsonc`
+`proto`, and deploy the archive `sluice-site.tar.gz` through timber's
+`cloudflare_workers`, with the credential `cloudflare-sites`, to the Worker that `site/wrangler.jsonc`
 names, `sluice-site`, whose custom domain is `sluice.boomdrive.dev`
 (`boomdrives-own-sites-deploy-to-cloudflare-workers-through-timber@239a34727949`).
 
@@ -307,7 +347,8 @@ names, `sluice-site`, whose custom domain is `sluice.boomdrive.dev`
 
 - **WHEN** `root:release` reads `.config/timber.toml`
 - **THEN** `live` names `channel = "beta"`, `runs = { ci =
-  "github-actions" }`, and `target.cloudflare_workers` alone
+  "github-actions" }`, and `target.cloudflare_workers` alone, with
+  `archive = "sluice-site.tar.gz"`
 
 ### Requirement: The Linux archives link with the zig that .prototools lists
 
@@ -333,13 +374,6 @@ another release
   would run first
 - **THEN** `dist.sh` exits non-zero, naming both releases, runs no
   cargo, and packs nothing
-
-#### Scenario: The tools of a host that runs the gate
-
-- **WHEN** `moon run root:toolchain` runs in the devenv shell
-- **THEN** it says zig and cargo-zigbuild are the releases
-  `.prototools` lists, and fails naming the tool where either is
-  another release
 
 ### Requirement: The devenv shell gives no musl C compiler
 

@@ -1,15 +1,8 @@
-# The fence of sluice's calls to a remote
-# (`a-host-fetches-only-for-an-act-even-under-load@19964faff924`): only the
-# files each rule's `ignores` lists run git's `fetch`, `ls-remote`, `pull`
-# or `remote update`, and a scan fails where any other file runs one. A
-# rule for each language the tree holds code in: an argument list that
-# names the call as one argument, or a command line that names it after
-# `git` and git's own options. An argument list whose first word is
-# `cargo` is cargo's, so its `fetch` is cargo's fetch of the crates a lock
-# names, which runs no git (`every-working-copy-is-equipped-by-one-sequence@690712ac387f`).
-# A file that needs such a call is added to its rule's list, with what it
-# calls the remote for, so that a review sees the fence move. The rules'
-# cases are under tests/.
+# Only the files each rule's `ignores` lists run git's `fetch`, `ls-remote`, `pull`
+# or `remote update`, one rule for each language the tree holds code in. An argument
+# list whose first word is `cargo` is cargo's own `fetch`. A file that needs such a
+# call is added to its rule's list, with what it calls the remote for. The cases are
+# under tests/.
 
 # Rust builds git's arguments as an array, `vec!` or `.arg`/`.args`
 # arguments, so a string there that is the call, or a command line that

@@ -177,7 +177,12 @@ fn s17_a_landing_left_by_a_quiet_lead_lands_once_by_the_next() {
 /// Instance `name`, signing as `signer` or as no one.
 fn as_signer<'a>(h: &'a Harness, name: &str, signer: Option<&str>) -> Sluice<'a> {
     h.w().be_host(name);
-    h.sluice().as_peer(Peer {
+    h.sluice().as_peer(signing(name, signer))
+}
+
+/// The peer `name`, signing as `signer` or as no one.
+fn signing(name: &str, signer: Option<&str>) -> Peer {
+    Peer {
         name: name.into(),
         repository: "this-repository".into(),
         lease: Duration::from_secs(300),
@@ -185,7 +190,17 @@ fn as_signer<'a>(h: &'a Harness, name: &str, signer: Option<&str>) -> Sluice<'a>
         signer: signer.map(str::to_string),
         systems: None,
         expire_after: sluice_core::EXPIRE_AFTER,
-    })
+    }
+}
+
+/// The world's clock, which moves only as the world moves it: a release
+/// takes the time the world gives it and no more.
+struct WorldClock(sluice_fakes::World);
+
+impl sluice_core::Clock for WorldClock {
+    fn now(&self) -> chrono::DateTime<chrono::Utc> {
+        self.0.now()
+    }
 }
 
 /// The runs of the branch's first candidate: `(host, state)`.
@@ -428,6 +443,67 @@ fn a_place_left_by_a_lapsed_claim_is_released_by_its_host_as_the_lead() {
             (Some("b".into()), RunState::Running)
         ]
     );
+}
+
+/// satisfies: `a-long-release-keeps-no-ask-waiting-past-one-round`,
+/// `a-host-claims-no-run-while-a-place-it-left-stands`: an instance that
+/// does not lead the branch has one time for its ended runs' checkouts and
+/// those it left. With six of them and each release taking four seconds,
+/// one round tries three, writes once for them and claims no run; the next
+/// tries the rest, and the instance then claims.
+#[test]
+fn an_instance_that_does_not_lead_has_one_time_for_every_release() {
+    let h = Harness::new(
+        &(policy(false, "fail", 6).replace(
+            "trust = [\"open\", \"sandbox\", \"container\"]\n",
+            "trust = [\"box\"]\nremote = \"origin\"\n",
+        ) + "\n[signers.box]\nssh = \"box ssh-ed25519 AAAA\"\n"),
+    );
+    h.w().signs_as("box");
+    h.w().hold_runs(true);
+    let ids: Vec<u64> = (0..6)
+        .map(|n| {
+            let unit = format!("unit/{n}");
+            h.work(&unit, "agent", &[(&format!("a/{n}"), Some("1"))]);
+            h.submit(&unit)
+        })
+        .collect();
+    keeper(&h).step(BRANCH).unwrap();
+    let clock = WorldClock(h.w().clone());
+    let b = || {
+        h.w().be_host("b");
+        Sluice::new(h.sluice().seams(), &clock).as_peer(signing("b", Some("box")))
+    };
+    b().step(BRANCH).unwrap();
+    let made = h.w().live_places();
+    assert_eq!(made.len(), 6, "{made:?}");
+    // The lead drops the last three combinations, whose checkouts b left,
+    // and opens the two formed again; the runs of the first three end.
+    keeper(&h)
+        .withdraw(ids[3], &sluice_core::Requester::Operator)
+        .unwrap()
+        .unwrap();
+    keeper(&h).step(BRANCH).unwrap();
+    for r in &h.w().requests()[..3] {
+        h.w().complete(&r.revision);
+    }
+    h.w().release_takes(chrono::Duration::seconds(4));
+
+    let (before, claimed) = (h.version(), claims(&h).len());
+    b().step(BRANCH).unwrap();
+    assert_eq!(h.w().released_places().len(), 3);
+    assert_eq!(
+        h.version() - before,
+        3 + 1,
+        "each run's end, then one write of the releases"
+    );
+    assert_eq!(claims(&h).len(), claimed, "b claimed a run");
+
+    b().step(BRANCH).unwrap();
+    let released: std::collections::BTreeSet<_> = h.w().released_places().into_iter().collect();
+    assert_eq!(released, made.into_iter().collect());
+    assert_eq!(h.w().released_places().len(), 6, "each once");
+    assert_eq!(claims(&h).len(), claimed + 2, "b claims once each is tried");
 }
 
 /// satisfies: `a-claim-lapses-only-when-its-holder-shows-no-sign-of-life`: a
@@ -2000,7 +2076,9 @@ fn a_heads_run_holds_only_the_checks_its_pool_may_run() {
     h.w().be_host("job");
     h.w().host_allocation(12, 48 << 30, 3);
     let s = h.sluice();
-    let started = s.start_head(BRANCH, &head, None, "forge").unwrap();
+    let started = s
+        .start_head(BRANCH, &head, Some("linux-x64"), "forge")
+        .unwrap();
     assert!(
         matches!(started, sluice_core::Started::Running(_)),
         "{started:?}"
@@ -2019,12 +2097,67 @@ fn a_heads_run_holds_only_the_checks_its_pool_may_run() {
     h.w().signs_as("box");
     let head = h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
     h.w().be_host("job");
-    let started = h.sluice().start_head(BRANCH, &head, None, "forge").unwrap();
+    let started = h
+        .sluice()
+        .start_head(BRANCH, &head, Some("linux-x64"), "forge")
+        .unwrap();
     assert!(
         matches!(&started, sluice_core::Started::NotRun(why) if why.contains("forge")),
         "{started:?}"
     );
     assert!(h.w().requests().is_empty());
+}
+
+/// satisfies: `a-pass-on-one-system-never-stands-for-another@d3e870c68add`,
+/// check-places' "Each system's archive on a pull request": the branch
+/// requires one archive on each Linux system by `systems_for`, `#gate` on
+/// both, and `a:test` on no system. A pull request's head run on a system
+/// holds that system's archive and not the other's, one on no named system
+/// only `a:test`, and one on a system the gate asks nothing of starts
+/// nothing.
+#[test]
+fn a_heads_run_holds_only_the_checks_the_gate_asks_of_its_system() {
+    let gate = |require: &str| {
+        pool_policy(
+            "linux-arm64 = { os = \"linux\", arch = \"aarch64\" }\n\
+             \n[branches.\"bolt/*\".systems_for]\n\"a:dist-x64\" = [\"linux-x64\"]\n\
+             \"a:dist-arm64\" = [\"linux-arm64\"]\n\"a:test\" = []\n",
+        )
+        .replace(
+            "systems = [\"linux-x64\", \"macos-arm64\"]\n",
+            "systems = [\"linux-x64\", \"linux-arm64\"]\n",
+        )
+        .replace("require = [\"#gate\"]", &format!("require = {require}"))
+    };
+    let all = "[\"#gate\", \"a:dist-x64\", \"a:dist-arm64\", \"a:test\"]";
+    let archives = "[\"a:dist-x64\", \"a:dist-arm64\"]";
+    let held = |require: &str, system: Option<&str>| {
+        let h = Harness::new(&gate(require));
+        h.w().signs_as("box");
+        let head = h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+        h.w().be_host("job");
+        let started = h.sluice().start_head(BRANCH, &head, system, "forge");
+        (
+            started.unwrap(),
+            h.w().requests().pop().map(|r| (r.required, r.system)),
+        )
+    };
+    for (system, checks) in [
+        (Some("linux-x64"), &["#gate", "a:dist-x64", "a:test"][..]),
+        (Some("linux-arm64"), &["#gate", "a:dist-arm64", "a:test"]),
+        (None, &["a:test"]),
+    ] {
+        let (_, request) = held(all, system);
+        let (required, on) = request.expect("the head's run");
+        assert_eq!(required, checks, "{system:?}");
+        assert_eq!(on.as_deref(), system);
+    }
+    let (started, request) = held(archives, Some("macos-arm64"));
+    assert!(
+        matches!(&started, sluice_core::Started::NotRun(why) if why.contains("macos-arm64")),
+        "{started:?}"
+    );
+    assert!(request.is_none());
 }
 
 /// satisfies: `a-pull-requests-head-run-counts-by-its-key`,

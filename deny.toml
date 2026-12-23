@@ -44,7 +44,7 @@ confidence-threshold = 0.93
 # own license (its section 3.3), so it leaves sluice free. It is allowed
 # for this crate alone, so a second crate under it fails until a change
 # names it here
-# (`sluices-license-check-allows-mpl-2-0-only-for-a-crate-it-names`).
+# (`a-license-check-passes-a-license-off-its-list-only-for-a-dependency-it-names@71353cc748f5`).
 [[licenses.exceptions]]
 crate = "uluru"
 allow = ["MPL-2.0"]

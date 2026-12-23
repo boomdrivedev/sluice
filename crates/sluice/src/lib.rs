@@ -107,6 +107,15 @@ pub const REVISION: &str = env!("SLUICE_REVISION");
 /// The build that made these bytes: the compiler and the target.
 pub const BUILD: &str = env!("SLUICE_BUILD");
 
+/// This binary's build, which weir names each store's tables by, so a
+/// store that another build of sluice filled is filled again from its own
+/// log at its opening
+/// (`every-copy-of-a-stores-tables-names-the-build-that-filled-them`): the
+/// revision and the build that `sluice --version` prints.
+pub fn store_build() -> weir_resident::store::Build {
+    weir_resident::store::Build::new(REVISION, BUILD)
+}
+
 /// What `sluice --version` prints after the name: the revision the binary
 /// was built from and the build that made it, and no version
 /// (`a-build-names-its-revision-and-takes-nothing-from-outside-its-tree`).
@@ -844,6 +853,37 @@ pub enum Command {
     /// sluice, in place of a restart, which would end the runs.
     #[command(after_help = "Example:\n  $ sluice hand-over")]
     HandOver,
+    /// Close this host to new checks before a restart, and wait until each
+    /// check that runs has ended.
+    ///
+    /// Run it before you restart the machine or the service that keeps
+    /// `sluice daemon`; a new sluice needs none, since `sluice hand-over`
+    /// keeps the checks that run. A drain ends no check and has no time
+    /// limit: it names each check it waits for, of every repository on the
+    /// host, and exits 0 once none is left. What is submitted or asked for
+    /// meanwhile waits. Ctrl-C ends the wait alone, and the host stays
+    /// drained. The restart opens the host again; so does `sluice
+    /// undrain`.
+    #[command(after_help = "Examples:\n  $ sluice drain\n  $ sluice drain --no-wait --json")]
+    Drain {
+        /// Close the host, name the checks that run, and exit at once.
+        #[arg(long)]
+        no_wait: bool,
+        /// One JSON document on stdout, once the wait ends.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Open a drained host again: the checks that wait start as room
+    /// allows.
+    ///
+    /// Run it where no restart follows a `sluice drain`; a restart opens
+    /// the host by itself.
+    #[command(after_help = "Example:\n  $ sluice undrain")]
+    Undrain {
+        /// One JSON document on stdout.
+        #[arg(long)]
+        json: bool,
+    },
     /// Install the hook that refuses updates to protected branches by
     /// anything but sluice; `submit`, `step` and `run` install it too.
     #[command(
@@ -1234,7 +1274,10 @@ pub trait PullRequests {
     /// branch sluice lands on, a worktree's or one named, is asked for as
     /// its remote holds it, and nothing is pushed
     /// (`a-submit-pushes-nothing-to-a-branch-sluice-lands-on`). A branch
-    /// named is read through the core's session, never the driver's.
+    /// named is read through the core's session, never the driver's. The
+    /// pull request carries `priority`, so whichever host takes it in
+    /// queues it at the priority its submit named.
+    #[allow(clippy::too_many_arguments)]
     fn open(
         &self,
         seams: Seams<'_>,
@@ -1242,6 +1285,7 @@ pub trait PullRequests {
         head: &SubmitHead,
         branch: &str,
         subject: Option<&str>,
+        priority: i64,
     ) -> Result<Result<Opened, SubmitRefusal>>;
 
     /// Push each of `worktrees`' branches and open or update its
@@ -1250,7 +1294,8 @@ pub trait PullRequests {
     /// worktree, or none of them when any worktree is refused; then, for
     /// more than one, mark each ready and queue them all in one write, or,
     /// when any falls short of its conditions, leave each a draft and
-    /// queue none.
+    /// queue none. Each carries `priority`, as in [`PullRequests::open`].
+    #[allow(clippy::too_many_arguments)]
     fn open_group(
         &self,
         _seams: Seams<'_>,
@@ -1258,6 +1303,7 @@ pub trait PullRequests {
         _worktrees: &[String],
         _subjects: &[String],
         branch: &str,
+        _priority: i64,
     ) -> Result<Result<Vec<Opened>, GroupRefused>> {
         anyhow::bail!("{branch} takes no pull requests")
     }
@@ -1343,6 +1389,7 @@ impl PullRequests for () {
         _: &SubmitHead,
         branch: &str,
         _: Option<&str>,
+        _: i64,
     ) -> Result<Result<Opened, SubmitRefusal>> {
         anyhow::bail!("{branch} takes no pull requests")
     }
@@ -1749,10 +1796,13 @@ pub enum JobCommand {
     },
     /// Add the sign job's bundle to the signer's runs and write the run
     /// ended and closed under its claim in one write; with no bundle, the
-    /// run ended with no outcome. Refused, exit 1 with nothing written,
-    /// where the claim no longer holds the run. With --head, a pull
-    /// request's head run's bundle is added, under no claim, writing no
-    /// state.
+    /// run ended with no outcome. A run whose run job handed over no
+    /// report and no why, or says its run was lost, counts toward the runs
+    /// in a row, naming the workflow run where GitHub keeps its log; one
+    /// whose tests never began counts toward nothing. Refused, exit 1 with
+    /// nothing written, where the claim no longer holds the run. With
+    /// --head, a pull request's head run's bundle is added, under no claim,
+    /// writing no state.
     /// With --build, a CodeBuild pool's run build's claim and branch are
     /// read from CodeBuild again, and --from is the sign build's directory,
     /// whose `record.json`, where it holds one, is added.
@@ -2005,6 +2055,8 @@ impl Cli {
                 Command::Host { .. } => "host",
                 Command::Daemon => "daemon",
                 Command::HandOver => "hand-over",
+                Command::Drain { .. } => "drain",
+                Command::Undrain { .. } => "undrain",
                 Command::Protect { .. } => "protect",
                 Command::Hook { .. } => "hook",
                 Command::Guard => "guard",
@@ -2060,6 +2112,8 @@ impl Cli {
                 | Command::Withdraw { json, .. }
                 | Command::Release { json, .. }
                 | Command::Protect { json, .. }
+                | Command::Drain { json, .. }
+                | Command::Undrain { json }
                 | Command::Forge {
                     command: ForgeCommand::Check { json, .. },
                 }
@@ -3094,8 +3148,8 @@ fn dispatch(
             host_process::run(telemetry::Choices::default(), Default::default())
         }
         Command::Daemon => host_process::daemon(telemetry::Choices::default(), Default::default()),
-        // main answers it before any repository is read.
-        Command::HandOver => Ok(0),
+        // main answers each before any repository is read.
+        Command::HandOver | Command::Drain { .. } | Command::Undrain { .. } => Ok(0),
         Command::Protect { remove, json, .. } => {
             let dir = caller::folder()?;
             if remove {
@@ -3354,6 +3408,7 @@ pub fn submit_command(
             let mode = PullMode::Open {
                 no_wait,
                 subject: subject.as_deref(),
+                priority,
             };
             let named = SubmitHead::Branch(named);
             return submit_pull(
@@ -3388,6 +3443,7 @@ pub fn submit_command(
             PullMode::Open {
                 no_wait,
                 subject: subject.as_deref(),
+                priority,
             }
         };
         let worktree = SubmitHead::Worktree(worktree);
@@ -3634,6 +3690,11 @@ fn refusal(
             format!("refused: {worktree} is {earlier}'s worktree, named twice")
         }
         SubmitRefusal::KeptOut(kept) => words::kept_out_refusal(branch, named, kept),
+        SubmitRefusal::TakeOpen {
+            branch: work,
+            base,
+            takes,
+        } => words::take_open_refusal(work, base, takes),
     })
 }
 
@@ -3653,6 +3714,18 @@ fn refusal_next(r: &SubmitRefusal, branch: &str) -> Vec<String> {
         SubmitRefusal::NotLandedOn => vec!["sluice overview".into()],
         SubmitRefusal::NamedTwice(_) => vec![],
         SubmitRefusal::KeptOut(_) => vec![format!("sluice status {branch}")],
+        // The newest take is decided last, and a wait on it follows any
+        // take that replaces it.
+        SubmitRefusal::TakeOpen {
+            branch: work,
+            takes,
+            ..
+        } => takes
+            .last()
+            .map(|t| format!("sluice wait {} --branch {work}", t.id))
+            .into_iter()
+            .chain([format!("sluice status {work}")])
+            .collect(),
     }
 }
 
@@ -6760,6 +6833,7 @@ enum PullMode<'a> {
     Open {
         no_wait: bool,
         subject: Option<&'a str>,
+        priority: i64,
     },
     /// Only say where it stands.
     Status,
@@ -6833,7 +6907,9 @@ fn submit_pull(
                 return Ok(Submitted::Done(1));
             }
         },
-        PullMode::Open { subject, .. } => match pulls.open(seams, clock, head, branch, subject)? {
+        PullMode::Open {
+            subject, priority, ..
+        } => match pulls.open(seams, clock, head, branch, subject, priority)? {
             Ok(o) => {
                 if !json {
                     writeln!(out, "{}", o.said)?;
@@ -7348,24 +7424,25 @@ fn submit_pull_group(
     let seams = s.seams();
     let branch = &req.branch;
     let names = req.names();
-    let opened = match pulls.open_group(seams, clock, &names, &req.subjects, branch)? {
-        Ok(o) => o,
-        Err(GroupRefused::Worktrees(refused)) => {
-            return Ok(Submitted::Done(refused_group(
-                s,
-                &req,
-                &refused,
-                &(),
-                json,
-                out,
-            )?))
-        }
-        Err(GroupRefused::Short { opened, short }) => {
-            return Ok(Submitted::Done(short_group(
-                &req, &opened, &short, json, out,
-            )?))
-        }
-    };
+    let opened =
+        match pulls.open_group(seams, clock, &names, &req.subjects, branch, req.priority)? {
+            Ok(o) => o,
+            Err(GroupRefused::Worktrees(refused)) => {
+                return Ok(Submitted::Done(refused_group(
+                    s,
+                    &req,
+                    &refused,
+                    &(),
+                    json,
+                    out,
+                )?))
+            }
+            Err(GroupRefused::Short { opened, short }) => {
+                return Ok(Submitted::Done(short_group(
+                    &req, &opened, &short, json, out,
+                )?))
+            }
+        };
     if !json {
         // What is queued ahead is named as on a pull request: the act's
         // own by their pull requests, the rest as intake last read them.

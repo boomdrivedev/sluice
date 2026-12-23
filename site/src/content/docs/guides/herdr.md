@@ -16,8 +16,11 @@ withdraws or lands anything.
 
 ## Install
 
+Install it at the tag of the sluice you run, so the plugin and the binary
+are of one tree:
+
 ```sh
-herdr plugin install boomdrivedev/sluice/plugins/herdr
+herdr plugin install boomdrivedev/sluice/plugins/herdr --ref v<version>
 ```
 
 It needs herdr 0.9.3 or later, sluice 0.12 or later and `jq` on `PATH`, on

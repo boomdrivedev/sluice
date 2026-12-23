@@ -19,6 +19,8 @@ sidebar:
 | `sluice step <branch>` | One round of a branch's work, then exit: for cron, CI or a hook. sluice's host process runs it between its passes, as it runs every round, and the step prints what it did ([below](#who-runs-the-rounds)). Says `elsewhere` when another host runs the branch's queue, and `held` when the revision it reads lacks the branch's last landing ([below](#sluice-branch)). Each thing its intake couldn't ask GitHub is said on stderr, every step: `sluice: warning: taking in <branch>'s pull requests: <asked>: <what GitHub said>`, where `asked` is the branch's pull requests or `pull/<n>`. `--json` for scripts. |
 | `sluice daemon` | Keep sluice's host process running, on a machine that chooses to; nothing needs it. It runs in the foreground and never ends for being idle, for a machine that runs queues for other hosts and no sluice command itself ([below](#sluice-daemon)). |
 | `sluice hand-over` | Have sluice's host process start afresh as this sluice, keeping the tests it runs, where it runs another sluice; it starts none ([below](#sluice-hand-over)). |
+| `sluice drain` | Close this host to new tests before a restart of the machine or of the service, name each test that still runs, and exit once none is left. `--no-wait` exits at once; `--json` prints one document ([below](#sluice-drain)). |
+| `sluice undrain` | Open a drained host again, where no restart follows. `--json` prints one document ([below](#sluice-undrain)). |
 | `sluice host --stop` | Stop sluice's host process for this state folder, which ends its runs, and return once the process has exited. Where none runs, it returns at once and starts none. |
 | `sluice amend <id>` | Reorder a queued submission (`--after`, `--priority`) until it is under test. `--branch <branch>` names the branch its number is on, where more than one branch holds it ([below](#sluice-wait)). `--json` for scripts. |
 | `sluice withdraw <id>` | Take a submission out of the queue. One already withdrawn is said so, and exits `0`; one landed is refused. `--branch <branch>` names the branch its number is on, where more than one branch holds it ([below](#sluice-wait)). `--json` for scripts. |
@@ -49,7 +51,7 @@ left out, as submitting it again would withdraw them:
 
 ```console
 $ sluice submit main --check --head feature/runner
-would conflict: docs/architecture/builds.md with #217 (wldn-design, design/runner-credential)
+would conflict: docs/architecture/builds.md with #217 (client-design, design/runner-credential)
 ```
 
 It exits `0` with no conflict, `2` with one or on a refusal. `--json`
@@ -73,7 +75,7 @@ could not ask the branch's remote, it says so on stderr in the remote's
 words and forms on what was last fetched.
 
 ```json
-{"conflict":{"paths":["docs/architecture/builds.md"],"with":[{"id":217,"from":{"agent":"wldn-design","worktree":"design/runner-credential"}}]},"head":"4f0c2a1…","onto":"9b7e3d0…","ahead":[217]}
+{"conflict":{"paths":["docs/architecture/builds.md"],"with":[{"id":217,"from":{"agent":"client-design","worktree":"design/runner-credential"}}]},"head":"4f0c2a1…","onto":"9b7e3d0…","ahead":[217]}
 ```
 
 ## Submitting a branch by name
@@ -175,6 +177,10 @@ requests, nothing is pushed and no pull request is opened. When the task
 runner can't be asked, its toolchain failing for one, the submission is
 taken with a warning saying why, and `--json --no-wait` carries it as
 `warnings`.
+
+A submission of a branch to the base it follows, by name or from a
+worktree on it, is refused while a take of that base into the branch is
+open ([below](#sluice-branch)).
 
 ## A worktree's submitter
 
@@ -512,6 +518,24 @@ gives its cores and memory back and leaves the worktree's last result
 `stopped`; a `sluice exec` stopped while it waits for room is counted
 nowhere. When sluice's host process stops, the run ends with it, and
 `sluice exec` says that sluice's host process ended and exits `3`.
+
+A `sluice exec` or a `sluice preview` that waits for room says why, once:
+
+- `waiting: the host is full`: it starts once a run frees enough of the
+  host's cores and memory.
+- `waiting: a combination's run starts first`: the next room goes to a
+  combination.
+- `waiting: the host is drained; sluice undrain opens it`: the host was
+  closed to new tests before a restart, by [`sluice
+  drain`](#sluice-drain). It starts by itself once the host opens.
+
+Where the host's settings say
+[`[daemon] managed = true`](/reference/configuration/#daemon), a command
+that waits for room as sluice's host process stops waits for the next one
+too. It says `sluice: the host process restarts; this check waits for the
+next one`, and asks it the same. It fails where none answers within three
+minutes. Elsewhere it exits `3` as the host process stops, as a command
+whose run started does everywhere.
 
 Run suites through `sluice exec` so the agents on one host take turns
 in its room rather than all running at once. A quick, narrow call,
@@ -939,7 +963,8 @@ allocation, then how many runs hold them, the combinations under test as
 `queue` and the agents' checks as `agent`. While any wait for room it
 says how many, `waiting: 1 combination, 2 agents`, ending `an agent's
 next` where the next contested run is an agent's check's. A count of
-none is left out. It counts no runs against `[runs] max`:
+none is left out. While the host is [drained](#sluice-drain) it ends
+` · drained`, and `sluice overview` prints it even with nothing running. It counts no runs against `[runs] max`:
 the allocation is the room, and runs that cost less than the even share
 may outnumber `max`. A run holds memory only where a check of it
 declares some in `[costs]`, so where the runs hold none it reads
@@ -1020,8 +1045,8 @@ line or a script. Fields are only ever added to it.
 | `sessions[].run` | while a `sluice exec` runs in the worktree: `started`, `command` for a run of a command, and `tasks`, as a combination's, while the moon runner says them |
 | `previews[]` | the previews on the host, as `sluice previews --json` lists them |
 | `set_up` | `false` on a watch's last line, where the repository has no sluice: no branch has state, and no branch here or a remote's as last fetched holds `.config/sluice.toml`. Left out otherwise |
-| `room` | the host's room: `bound` (`[runs] max`), `queue` (the combinations under test, and those about to start), `sessions` (every `sluice exec` and preview command running on the host) and `reserve` (the even shares of cores `[runs] reserved` keeps from `sluice exec` and previews). `cores` gives the host's cores: `allocation` (the cores sluice may use), `queue` and `sessions` (the cores those runs hold, each at its cost), `reserve` (the cores kept from `sluice exec` and previews) and `share` (the even share, the cores a check with no cost takes). `memory` gives its memory in bytes: `allocation`, `queue` and `sessions`. A host process older than costs gives neither. `waiting` gives the runs waiting for room by kind, as sluice's host process holds them: `queue`, combinations whose round asked for room within thirty seconds, and `sessions`, every `sluice exec` and preview command waiting. `turn` is whose the next run a combination and an agent's check both want is: `queue` or `sessions`. `repositories` gives each repository on the host with a run under test or waiting, by its git directory: `under_test`, its runs holding room of any kind, and `waiting`, its runs waiting. A run that frees goes to the repository with a combination waiting and the fewest under test. Where no host process answers, nothing waits, `turn` is `queue` and `repositories` is empty |
-| `hosts[]` | for a repository whose state is on its remote, each host serving it, by its last sign of life: `host`, `signer`, `system`, `held` (the runs it holds), `room` (the runs of its `[runs] max` it has room for), `allocation` and `holds` (its gate's allocation and what its runs hold of it, each `{cores, memory}`, memory in bytes), `lapsed` (its sign of life has stood still past `alive`, so none of its room is free) and `at` (when it wrote its sign of life). An older host's sign of life gives no `allocation` or `holds`, and the host that runs the queue counts it as having no room |
+| `room` | the host's room: `bound` (`[runs] max`), `queue` (the combinations under test, and those about to start), `sessions` (every `sluice exec` and preview command running on the host) and `reserve` (the even shares of cores `[runs] reserved` keeps from `sluice exec` and previews). `cores` gives the host's cores: `allocation` (the cores sluice may use), `queue` and `sessions` (the cores those runs hold, each at its cost), `reserve` (the cores kept from `sluice exec` and previews) and `share` (the even share, the cores a check with no cost takes). `memory` gives its memory in bytes: `allocation`, `queue` and `sessions`. A host process older than costs gives neither. `waiting` gives the runs waiting for room by kind, as sluice's host process holds them: `queue`, combinations whose round asked for room within thirty seconds, and `sessions`, every `sluice exec` and preview command waiting. `turn` is whose the next run a combination and an agent's check both want is: `queue` or `sessions`. `repositories` gives each repository on the host with a run under test or waiting, by its git directory: `under_test`, its runs holding room of any kind, and `waiting`, its runs waiting. A run that frees goes to the repository with a combination waiting and the fewest under test. `drained` is when the host was [drained](#sluice-drain), left out while it's not. Where no host process answers, nothing waits, `turn` is `queue` and `repositories` is empty |
+| `hosts[]` | for a repository whose state is on its remote, each host serving it, by its last sign of life: `host`, `signer`, `system`, `held` (the runs it holds), `room` (the runs of its `[runs] max` it has room for), `allocation` and `holds` (its gate's allocation and what its runs hold of it, each `{cores, memory}`, memory in bytes), `drained` (`true` while it's [drained](#sluice-drain), when it gives no `allocation` or `holds` and has room for no run; left out otherwise), `lapsed` (its sign of life has stood still past `alive`, so none of its room is free) and `at` (when it wrote its sign of life). An older host's sign of life gives no `allocation` or `holds`, and the host that runs the queue counts it as having no room |
 | `copies[]` | this host's copy of each of the repository's remotes, which sluice host fetches only when an act needs it: `remote`, and `began` and `ended`, when its last answered fetch began and ended, `null` where none is kept. The copy's age is the time since `began`. `refused` holds the remote's words while a later fetch's refusal stands, and is `null` otherwise. sluice host keeps them in its own state, so a restart keeps them |
 | `host_process` | sluice's host process that answers, which runs the rounds and holds the room: its `version`, `null` where its package names none; the `revision` and the `build` it names in [`--version`](#sluice---version); its `pid` and `since`, when it started; and `daemon`, `true` where it is [`sluice daemon`](#sluice-daemon). `null` where none answers. `host` stays the host's name |
 
@@ -1374,7 +1399,25 @@ or from a worktree on it, its takes wait, and sluice tests none of them.
 When the base lands that work, sluice withdraws each take still waiting
 `by` `landing`, since the base then holds everything the branch does.
 When the work leaves the base's queue any other way, such as blamed,
-the takes go on. A take's landing asks no remote either: sluice pushes
+the takes go on.
+
+While a take of the base into the branch is open, sluice refuses a
+submission of the branch's own work to its base, by name or from a
+worktree on it. It exits `2` and queues nothing, naming each open take
+by its number and its state:
+
+```console
+$ sluice submit main --head bolt/x
+refused: bolt/x takes main in as #5, queued: a submission of bolt/x to main is taken once #5 is decided
+```
+
+The same submit is taken once the take is decided: landed, conflicting,
+blamed or withdrawn. `sluice wait 5 --branch bolt/x` follows the take
+until then. A submission that replaces the branch's own one already in
+the base's queue is taken, since the take waits behind that one and goes
+on waiting behind the new one.
+
+A take's landing asks no remote either: sluice pushes
 it leased on the revision of the branch it was tested on. Where the
 remote refuses that push because someone moved the branch there, sluice
 asks the remote once, and tests the take again on the revision the ask
@@ -2492,7 +2535,8 @@ does.
   running keeps the new one.
 - `SIGTERM` or `SIGINT` stops it: each repository's round finishes, the
   tests it started end, and it exits `0`. A test it ended has no
-  outcome, and the next host process runs it again.
+  outcome, and the next host process runs it again. Run
+  [`sluice drain`](#sluice-drain) first, and the stop ends no test.
 - Its service manager stops it with its whole process group. A new
   sluice is no reason to restart it: `sluice hand-over` has it start
   afresh as the new sluice and keep its tests.
@@ -2563,6 +2607,100 @@ and exits `3`:
 ```console
 sluice: a sluice of no version (revision 8d41b7c0e5a2f3d9b6c1e4a7f0d3b8c2e5f1a9d4) starts no host process: sluice 0.127.0 has run as this host's process (/nix/store/…-sluice-0.127.0/bin/sluice). Run sluice 0.127.0 or newer, or remove /Users/me/.local/state/sluice/host/newest to run its host process.
 ```
+
+## `sluice drain`
+
+A stop of sluice's host process ends the tests it runs. `sluice drain`
+closes the host to new tests and waits until each one that runs has ended,
+so a restart ends none. Run it before you restart the machine, or the
+service that keeps `sluice daemon`:
+
+```console
+$ sluice drain
+the host is drained: it starts no check until `sluice undrain` or a restart
+waiting for 2 checks:
+  acme/shop main · a combination's checks in sluice/try/main/4 · 4m 12s
+  acme/site feature/menu · an agent's check in unit/menu · 12s
+waiting for 1 check:
+  acme/shop main · a combination's checks in sluice/try/main/4 · 4m 40s
+no check is left on this host
+$ systemctl --user restart sluice    # or restart the machine
+$ sluice overview                    # the tests that waited now run
+```
+
+A new version of sluice needs no drain:
+[`sluice hand-over`](#sluice-hand-over) keeps the tests that run.
+
+The drain covers the whole host, every repository on it, and runs from any
+folder. It ends no test and has no time limit. A run that has its room and
+is about to start counts as running. The command prints the list again each
+time it changes. A preview that's up is named apart, as `stays up`, and the
+drain doesn't wait for it; the restart may end what it runs.
+
+While the host is drained, sluice still queues what's submitted and lands
+what has passed. No combination's run, `sluice exec` or preview's command
+starts: each waits, and starts once the host opens. Another host or a pool
+of the branch may take the queue's runs meanwhile.
+
+The host opens at the restart: a host process that starts after a stop, a
+kill or a restart of the machine takes tests. A drained host stays drained
+through a hand-over, when `sluice daemon` takes over from a host process that
+ends when idle, and when that host process ends for being idle.
+
+Run `sluice drain` in a shell, never through `sluice exec`: the drain would
+wait for the run that holds it.
+
+| exit | when |
+|---|---|
+| `0` | no test is left, or `--no-wait` was given: the host is drained |
+| `1` | `sluice undrain` opened the host while the command waited |
+| `3` | the host couldn't be drained, which leaves it open, or the host process ended while the command waited, and its tests ended with it |
+| `130` | Ctrl-C ended the wait. The host stays drained, and its tests run on |
+
+`--no-wait` closes the host, names the tests that run and exits. A second
+`sluice drain` waits for the same tests.
+
+`--json` prints one document as the command ends: `drained`, when the host
+was drained, `null` once it was opened; `waiting_for`, the tests that still
+run; and `previews`, those that stay up:
+
+```json
+{
+  "drained": "2026-12-20T12:00:00Z",
+  "previews": [
+    { "branch": "main", "name": "preview/4be1a09c77d2", "repository": "acme/shop", "revision": "4be1a09c77d2" }
+  ],
+  "waiting_for": [
+    {
+      "branch": "main",
+      "kind": "combination",
+      "place": "sluice/try/main/4",
+      "repository": "acme/shop",
+      "started": "2026-12-20T11:55:48Z"
+    }
+  ]
+}
+```
+
+`kind` is `combination`, `agent` or `preview`. `branch` is `null` for a test
+that an older sluice started and whose record names none, and `place` is
+`null` for a run about to start.
+
+## `sluice undrain`
+
+`sluice undrain` opens a drained host, where you drained it and no restart
+follows. What waited starts at once, as room allows:
+
+```console
+$ sluice undrain
+the host takes checks again
+```
+
+On a host that isn't drained it says so and changes nothing. Both exit `0`.
+It exits `3` where the host couldn't be opened, which leaves it drained.
+`--json` prints `{"opened": true}`, or `false` where the host was open. An
+agent never runs it unasked: whoever drained the host is about to restart
+it.
 
 ## `sluice refresh`
 
@@ -2788,19 +2926,25 @@ when one failed, and `2` on a refusal.
 process. The command sends
 its folder and its arguments to the host process, and prints what the
 host process answers, with its exit code. It runs no git, and reads no
-record and no result. The host process answers from the reading of the
-repository that it keeps. Where a command of sluice's changed the
-repository and the reading that change started is under way, it waits
-for that reading and answers when it ends. It reads every branch, its
-state, the pull requests it follows and the results it needs as it
-holds them. A status during a long round or a long step is answered at
-once. Many reads of one thing that come while one is in flight share it.
+record and no result. The answer holds every change that a command of
+sluice's made before the read was asked. The host process reads what a
+change wrote at once, beside the round in flight, and asks no remote for
+it. A read waits for that alone: for no round, no pass over the
+repository's branches, no remote and no change made after it was asked.
+So a status during a long round, a long release or a long step is
+answered at once. A command that changes something still waits for the
+round in flight, and says every ten seconds until then where it stands.
+The host process reads every branch, its state, the pull requests it
+follows and the results it needs as it holds them. Many reads of one
+thing that come while one is in flight share it.
 
 A read changes nothing. It starts no host process, and the host process
 puts back no branch protection hook for it, notes nothing in its index,
 starts no reading and asks no remote for it. `sluice inbox` records
 only that it handed each outcome over, so the round pushes no notice of
-an outcome its reader already got. `sluice overview --watch`, `sluice
+an outcome its reader already got. It waits for no notice being pushed:
+an outcome whose notice is on its way to the session is handed over by
+both, under the same key. `sluice overview --watch`, `sluice
 protect --list`, `sluice forge check` and `sluice pool check` are reads
 too.
 
@@ -2842,11 +2986,12 @@ its end, is a look, which runs no round. A repository that only a watch
 follows, and that no command of sluice's has changed on this host, is
 read by looks alone.
 
-The host process waits for the reading a change started for the bound a
-round's calls to a remote are tried for and a tick, about half a minute.
-Past that, or where the reading it keeps ended more than a minute ago,
-it answers from the repository as it holds it all the same, and says on
-stderr when it last read it:
+The host process waits for the read of a change for about half a minute
+at most. Only a host whose own files are not read in that time meets the
+bound. Past it, where that read failed, or where the host process last
+read the repository more than a minute ago, it answers from the
+repository as it holds it all the same, and says on stderr when it last
+read it:
 
 ```console
 sluice: warning: sluice's host process last read it at 2026-11-13T09:14:02Z; this reads the repository as the host holds it

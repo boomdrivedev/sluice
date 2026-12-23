@@ -32,11 +32,13 @@ names the one that broke the build, and moves the branch only to code that passe
 **With Claude Code.** At the prompt of a Claude Code session in a terminal:
 
 ```
-/plugin marketplace add boomdrivedev/sluice
+/plugin marketplace add boomdrivedev/sluice#v<version>
 /plugin install sluice@sluice
 ```
 
-Then ask Claude to set sluice up in your repository. It installs the
+Add the marketplace at the tag of the sluice you run, or of the newest
+version where you run none yet, so the plugin and the binary are of one
+tree. Then ask Claude to set sluice up in your repository. It installs the
 `sluice` binary if it is missing, asking first. In a plain clone, your
 repository's one working copy, it first offers to lay the repository out
 with a working copy per branch, so each agent works in one of its own: it
@@ -394,7 +396,7 @@ moon run ':#check-fast' ':#check-tools' ':#check-e2e'
 ```
 
 Commits follow [Conventional Commits](https://www.conventionalcommits.org),
-checked by a commit hook and by the gate's `root:commits`. No file of the tree carries sluice's version.
+checked by the gate's `root:commits`. No file of the tree carries sluice's version.
 `main`'s gate builds the release's archives, one for each system, on
 sluice's own pool on GitHub's runners, and the pool pushes each build to
 timber's store. timber's publish then releases each landing of `main`:

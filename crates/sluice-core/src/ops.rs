@@ -17,6 +17,7 @@ use crate::overview::{after_landed, BranchView};
 use crate::records::{
     CandidateState, Event, InStep, QueueStep, State, Submission, Withdrawal, SUBMISSION_SCHEMA,
 };
+use crate::takes::OpenTake;
 use crate::{Found, Sluice};
 
 /// What a submit names as a head it submits: a session's place, or a
@@ -187,6 +188,18 @@ pub enum SubmitRefusal {
     /// worktree, keeps out of CI, so the branch cannot pass
     /// (`a-submit-is-refused-while-its-gate-requires-a-check-the-runner-never-runs`).
     KeptOut(Vec<KeptOut>),
+    /// The head's work is a branch that follows the branch submitted to and
+    /// holds a take of it open: the branch's own submission to its base is
+    /// taken once the take is decided
+    /// (`a-branchs-submission-to-its-base-and-a-take-into-it-never-run-at-once@1b6be39ada65`).
+    TakeOpen {
+        /// The branch whose work the head is.
+        branch: String,
+        /// The branch submitted to, which it follows.
+        base: String,
+        /// Its open takes of `base`, in its order of submission.
+        takes: Vec<OpenTake>,
+    },
 }
 
 /// A check the branch's gate requires that the runner keeps out of CI in
@@ -797,6 +810,16 @@ impl Sluice<'_> {
         let (Some(tip), true) = (tip, refused.is_empty()) else {
             return Ok(Err(refused));
         };
+        // A head whose work is a branch that follows this one, and holds a
+        // take of it open, is refused, and the act with it.
+        let refused = self.takes_open_of(
+            sessions.iter().map(|(name, session, _)| (*name, session)),
+            &req.branch,
+        )?;
+        if !refused.is_empty() {
+            return Ok(Err(refused));
+        }
+        let mut refused = Vec::new();
         // Each place's runner is asked which of the gate's required checks
         // it keeps out of CI; a place that keeps one out is refused, and
         // the act with it. A branch named has no worktree to ask, so is
@@ -841,6 +864,16 @@ impl Sluice<'_> {
         let acted = std::cell::RefCell::new(Vec::new());
         let now = self.now();
         let _lock = self.seams.state.wait_lock(&req.branch)?;
+        // Read again under the branch's lock, which each round of it that
+        // writes a take holds: a landing during the publish wrote its takes
+        // before this read, and none writes one before the write below.
+        let refused = self.takes_open_of(
+            req.heads.iter().map(SubmitHead::name).zip(&sessions),
+            &req.branch,
+        )?;
+        if !refused.is_empty() {
+            return Ok(Err(refused));
+        }
         let accepted = self.update(&req.branch, |l| {
             // The write goes where the branch's records are now, a move
             // having closed the home it read; a number that home's count
@@ -903,6 +936,31 @@ impl Sluice<'_> {
             }
         }
         Ok(Ok(accepted))
+    }
+
+    /// Each head whose work holds a take of `base` open
+    /// ([`Sluice::takes_open`]), refused by the name it was given.
+    fn takes_open_of<'h>(
+        &self,
+        heads: impl IntoIterator<Item = (&'h str, &'h Session)>,
+        base: &str,
+    ) -> Result<Vec<(String, SubmitRefusal)>> {
+        let mut refused = Vec::new();
+        for (name, session) in heads {
+            let work = &session.from.worktree;
+            let takes = self.takes_open(work, base)?;
+            if !takes.is_empty() {
+                refused.push((
+                    name.to_string(),
+                    SubmitRefusal::TakeOpen {
+                        branch: work.clone(),
+                        base: base.into(),
+                        takes,
+                    },
+                ));
+            }
+        }
+        Ok(refused)
     }
 
     /// The session of `branch`, named as the head to submit to `target`,
@@ -1736,8 +1794,8 @@ impl Sluice<'_> {
     }
 
     /// Whether `branch`'s records hold a submission not out, a combination
-    /// under test, a checkout to release, or a take owed to a branch that
-    /// follows it, the question `sluice run` asks
+    /// under test, a checkout to release, one a round left untried among
+    /// them, or a take owed to a branch that follows it, the question `sluice run` asks
     /// of each branch on every pass, read from the records alone: no
     /// revision of the branch and no policy, so a branch with nothing in
     /// play costs its pass the records' read. A run goes on after its queue
@@ -1761,11 +1819,12 @@ impl Sluice<'_> {
             .as_ref()
             .is_some_and(|l| l.refused.is_some())
         {
-            return Ok(!line.doc.release.is_empty());
+            return Ok(!line.doc.release.is_empty() || self.left_in_play(&line)?);
         }
         Ok(line.subs.values().any(|s| !s.state.is_out())
             || line.doc.candidates.iter().any(|c| c.state.under_test())
-            || !line.doc.release.is_empty())
+            || !line.doc.release.is_empty()
+            || self.left_in_play(&line)?)
     }
 
     /// Whether `branch` holds a landing the forge refused, read from the

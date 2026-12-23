@@ -8,9 +8,13 @@ sluice's queue inside a Claude Code session.
 </picture>
 
 ```
-/plugin marketplace add agentplot/sluice
+/plugin marketplace add boomdrivedev/sluice#v<version>
 /plugin install sluice-board@sluice
 ```
+
+Add the marketplace at the tag of the sluice you run, or of the newest
+version where you run none yet, so the plugin and the binary are of one
+tree.
 
 - **Band** above the prompt, while a branch has a queue:
   `sluice main · 3 submissions · testing main+#12+#13 2m10s/15m · #14 waiting · last #11 landed as 9ecc34a`.

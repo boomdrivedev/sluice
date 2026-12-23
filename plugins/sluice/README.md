@@ -4,9 +4,13 @@ Teaches Claude Code to install sluice, set a repository up for it, and land
 work through the queue instead of merging.
 
 ```
-/plugin marketplace add agentplot/sluice
+/plugin marketplace add boomdrivedev/sluice#v<version>
 /plugin install sluice@sluice
 ```
+
+Add the marketplace at the tag of the sluice you run, or of the newest
+version where you run none yet, so the plugin and the binary are of one
+tree.
 
 | skill | for |
 |---|---|

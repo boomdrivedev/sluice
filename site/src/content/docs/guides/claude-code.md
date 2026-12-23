@@ -15,13 +15,27 @@ describes.
 At the prompt of a Claude Code session in a terminal:
 
 ```
-/plugin marketplace add boomdrivedev/sluice
+/plugin marketplace add boomdrivedev/sluice#v<version>
 /plugin install sluice@sluice
 ```
 
-The first line adds the repository's marketplace, named `sluice`; the
-second installs the plugin from it. Choose the user scope to have it in
-every session.
+The first line adds the repository's marketplace, named `sluice`, at the
+tag of the sluice you run, so the plugin and the binary are of one tree;
+where you run no sluice yet, at the newest version's tag, the latest of
+[sluice's releases](https://github.com/boomdrivedev/sluice/releases),
+which is the sluice the setup installs. The second installs the plugin
+from it. Choose the user scope to have it in every session.
+
+To take a new version of sluice, remove the marketplace and add it at
+the new tag, then update the plugin, and
+[`sluice-board`](#the-queue-in-your-session) where you installed it:
+
+```
+/plugin marketplace remove sluice
+/plugin marketplace add boomdrivedev/sluice#v<version>
+/plugin update sluice@sluice
+/plugin update sluice-board@sluice
+```
 
 ## Set up a repository
 

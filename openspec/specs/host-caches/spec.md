@@ -38,7 +38,8 @@ sluice SHALL refuse to start, naming the entry and the key, when a
 `[[caches]]` entry has no `dir`, a key it does not know, a `dir` or
 `socket` that is relative, an `env` value that is not a string, or an
 `env` variable that sluice sets for a run itself (`PATH`, `HOME`,
-`USER`, `LOGNAME`, `SHELL`, `TMPDIR`, `LANG`, `TERM`, `LC_*` or
+`USER`, `LOGNAME`, `SHELL`, `TMPDIR`, `LANG`, `TERM`, `PROTO_HOME`,
+`MOON_HOME`, `NIX_CONFIG`, `DEVENV_CORES`, `DEVENV_MAX_JOBS`, `LC_*` or
 `SLUICE_*`), or when two entries set the same variable.
 
 #### Scenario: A relative directory
@@ -50,7 +51,7 @@ sluice SHALL refuse to start, naming the entry and the key, when a
 
 #### Scenario: A variable sluice sets itself
 
-- **WHEN** an entry's `env` sets `TMPDIR` or `SLUICE_JOBS`
+- **WHEN** an entry's `env` sets `TMPDIR`, `SLUICE_JOBS` or `NIX_CONFIG`
 - **THEN** sluice refuses to start and names the variable
   (`a_cache_entry_sluice_cannot_honour_is_refused`)
 

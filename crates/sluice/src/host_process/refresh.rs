@@ -254,7 +254,7 @@ mod tests {
                 })
             };
             let look: InPlay = Arc::new(|_: &Path| Looked::default());
-            let tasks = Tasks::new(bind, look, kit.tasks());
+            let tasks = Tasks::new(bind, look, Arc::new(|_: &Path| Ok(())), kit.tasks());
             let repository = repo.git_dir();
             let handle = tasks.handle(&repository);
             let round = tokio::spawn(async move { handle.pass(None).await });

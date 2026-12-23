@@ -61,6 +61,19 @@ runs an older sluice, it starts afresh as the new one and keeps the tests
 it runs. Where none runs, the command does nothing. Never stop the host
 process to upgrade it: a stop ends the tests it runs.
 
+Before a restart of the machine, or of the service that keeps `sluice
+daemon`, run `sluice drain`. It closes the host to new tests, names each
+test that still runs, of every repository on the host, and exits `0` once
+none is left. Restart then: the next host process takes tests again, and
+starts what waited. Where no restart follows, `sluice undrain` opens the
+host. An upgrade needs no drain.
+
+An upgrade leaves sluice's Claude Code plugins at the tag they were
+installed at. After one, tell the person to add the marketplace at the
+new version's tag and update the plugins, as
+[the plugin's install](https://sluice.boomdrive.dev/guides/claude-code/#install)
+shows, so the plugins and the binary are of one tree again.
+
 ## 2. A working copy per branch
 
 sluice is set up in a repository whose git directory stands apart from its

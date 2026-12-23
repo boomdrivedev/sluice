@@ -344,8 +344,10 @@ core.49).
 ### Requirement: A check waiting for room says why
 
 A `sluice exec` or `sluice preview` waiting for room SHALL say once why
-it waits: `waiting: the host is full`, or `waiting: a combination's run
-starts first` while the room is owed to a waiting combination.
+it waits: `waiting: the host is full`, `waiting: a combination's run
+starts first` while the room is owed to a waiting combination, or
+`waiting: the host is drained; sluice undrain opens it` while the host is
+drained.
 
 #### Scenario: A full host
 
@@ -360,6 +362,13 @@ starts first` while the room is owed to a waiting combination.
   a combination waits for it and the turn is the combinations', and an
   agent runs `sluice exec main`
 - **THEN** it prints `waiting: a combination's run starts first`
+
+#### Scenario: A drained host
+
+- **WHEN** a host with free room is drained, and an agent runs `sluice
+  exec main`
+- **THEN** it prints `waiting: the host is drained; sluice undrain opens
+  it` once, and starts once the host is opened
 
 ### Requirement: A freed part goes to the repository with the fewest runs under test
 
@@ -453,6 +462,29 @@ and its runner SHALL hand them to the tools it runs: the moon runner as
 - **WHEN** sluice may use sixteen cores, `max = 32`, and no check of a
   run declares a cost
 - **THEN** the run is given one core
+
+### Requirement: A run's nix builds take its cores
+
+Every runner SHALL hand a run's cores to the nix builds the run asks the
+nix daemon for, one build at a time with all the run's cores: nix as
+`NIX_CONFIG` holding `cores` and `max-jobs = 1`, which the daemon takes
+from a client it trusts or not, and devenv, which sets both over
+`NIX_CONFIG`, as `DEVENV_CORES`, at most 255, and `DEVENV_MAX_JOBS=1`
+(`each-run-gets-the-cores-of-its-cost`).
+
+#### Scenario: Four cores, and eight for a release build
+
+- **WHEN** a run is given four cores, or eight for a release build
+- **THEN** its environment holds `NIX_CONFIG` of `cores = 4` and
+  `max-jobs = 1`, `DEVENV_CORES=4` and `DEVENV_MAX_JOBS=1`, or the same
+  with eight (`a_run_is_given_the_cores_of_its_cost` in
+  `crates/sluice/src/profiles/checks.rs`)
+
+#### Scenario: More cores than devenv reads
+
+- **WHEN** a run is given 300 cores
+- **THEN** `NIX_CONFIG` holds `cores = 300` and `DEVENV_CORES` is 255
+  (`devenv_is_given_no_more_cores_than_it_reads`)
 
 ### Requirement: A cost larger than the allocation takes the whole allocation
 

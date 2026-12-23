@@ -31,6 +31,22 @@ conditions like any other (1, 120, 124).
 - **WHEN** a pull request an agent opened was sent back, and the operator's ops runs `sluice submit main` from a worktree on the same branch
 - **THEN** the pull request is ready for review at the head pushed, names ops as its agent, and the next round submits it once its conditions hold
 
+### Requirement: A pull request carries the priority its submit named
+A pull request `sluice submit` or `wt submit` opens or updates SHALL
+name the submit's `--priority` among sluice's marks in its description,
+and SHALL name none where the submit names none, or 0. Where the pull
+request's submission is queued at another priority and not landing, the
+submit SHALL withdraw that submission itself, and the pull request SHALL
+be taken in again at the priority named.
+
+#### Scenario: Named at a submit
+- **WHEN** an agent runs `sluice submit main --no-wait --priority 5`
+- **THEN** the pull request's description holds the line `<!-- sluice: priority=5 -->`, and a later submit that names no priority drops it
+
+#### Scenario: Another priority while queued
+- **WHEN** an agent's pull request is queued at 0, and the agent runs `sluice submit main --no-wait --priority 5` with nothing committed since
+- **THEN** its submission at 0 is withdrawn, and the next round queues the same head at 5
+
 ### Requirement: A submit pushes only a branch sluice lands on nowhere
 From a worktree on a branch sluice lands on nowhere, `sluice submit
 <branch>` and `wt submit <branch>`, to a branch with `pull_requests`,

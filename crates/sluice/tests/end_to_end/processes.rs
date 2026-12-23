@@ -271,8 +271,11 @@ fn run_request(
 /// The command runner's contract with real processes under `sluice
 /// supervise` (`the-command-runner-runs-one-command-and-never-replays`): a
 /// command's exit is its one check's outcome, and it runs with the
-/// repository's toolchain sourced by the `bash` on its path, which reads
-/// what a toolchain prints for a current bash.
+/// repository's toolchain sourced by the bash sluice names on the run's
+/// PATH, the first there of version 4 or later, which reads what a
+/// toolchain prints for a current bash, a bash 3.2 before it passed over
+/// (`tools-at-their-pinned-versions@274efe1244ff`). A run's PATH with no
+/// such bash fails its start, naming the bash it holds and its version.
 #[test]
 fn the_command_runner_against_real_processes() {
     support::in_kit(|kit| {
@@ -300,6 +303,40 @@ fn the_command_runner_against_real_processes() {
         let fails = command_tests("exit 3", None);
         let (_, report) = run_to_its_end(&checks, &run_request(&repo, "p2", fails));
         assert_eq!(report.tasks[0].outcome, Outcome::Fail, "{report:?}");
+
+        // A bash 3.2 first on the run's PATH, as macOS's `/bin/bash` is
+        // where the system's folders come before Nix's: the current bash
+        // after it sources the toolchain.
+        let old = support::folder(&kit, "e2e-command-runner-old-bash");
+        support::old_bash(&old);
+        let with_path = |path: String| {
+            let mut env = sluice::profiles::checks::run_env_here();
+            env.insert("PATH".into(), path);
+            env
+        };
+        let ours = std::env::var("PATH").unwrap();
+        let passes = command_tests("test \"$ENTERED\" = yes", Some(&tools));
+        let (_, report) = sluice::profiles::checks::with_run_env(
+            with_path(format!("{}:{ours}", old.display())),
+            || run_to_its_end(&checks, &run_request(&repo, "p3", passes.clone())),
+        );
+        assert_eq!(report.tasks[0].outcome, Outcome::Pass, "{report:?}");
+
+        // That bash alone on it: the start fails at the toolchain, naming it.
+        let refused =
+            sluice::profiles::checks::with_run_env(with_path(old.display().to_string()), || {
+                support::start(&checks, &run_request(&repo, "p4", passes))
+            })
+            .unwrap_err();
+        let refused = format!("{refused:#}");
+        assert!(
+            refused.contains(&format!(
+                "toolchain: no bash of version 4 or later is on the run's PATH to source its \
+                 toolchain: {}/bash is bash 3.2.57",
+                old.display()
+            )),
+            "{refused}"
+        );
     });
 }
 

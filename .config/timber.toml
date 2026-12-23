@@ -1,35 +1,8 @@
-# timber's policy for sluice, read by timber at a landed revision: sluice
-# and its site as its two components, sluice's two Linux archives and the
-# site's archive, what accepts a version, the GitHub release that follows
-# beta and the site's Worker that follows it too
-# (openspec/changes/sluice-is-versioned-by-timbers-publish, design.md,
-# decisions 14, 18 and 20). No file of the tree carries sluice's version:
-# timber's publish names each, under cliff.toml, and tags the commit main
-# landed (`no-file-of-a-tree-carries-a-version`,
-# `a-versions-tag-names-the-commit-that-main-landed`). check-release.sh,
-# root:release, holds this file to cli's tasks and to sluice's policy.
+# root:release holds this file to cli's and site's tasks and to .config/sluice.toml.
 
-# sluice: one version for its two Linux archives, each `sluice` and
-# `wt-submit` for one system, packed in the `file` ecosystem as their own
-# bytes, so an installer writes the version beside them. Its paths are the
-# inputs of the tasks that build the archives: the crates, the toolchain,
-# the plugins and the flake, which the Boomdrive set takes at a version's
-# tag (`plugins-come-from-the-tools-flake`). So each landing that changes
-# what a version of sluice is made from moves its version, and no other
-# landing makes one. The prefix `v` carries on from sluice's releases
-# before timber's publish named them.
-#
-# sluice publishes no macOS archive, though it runs on macOS, and so
-# departs from
-# `every-family-tool-has-a-command-line-for-each-system-and-a-site@008d87057759`.
-# A publish takes each archive from the cache entry its build pushed to
-# timber's store, and deneb, the Mac that would build a macOS archive,
-# has no store it can write to: deneb signs in to the cloud's registry as
-# itself and gets no token for ghcr.io
-# (`a-host-signs-in-to-the-registry-with-its-key-and-a-job-with-githubs-token@9eb29a4551c0`,
-# `docker-credential-timber-signs-in-to-the-clouds-registry@6f2fe340fbd2`).
-# The user, 2026-12-17: "Publish sluice's Linux archives now; Mac comes
-# back with the cloud's registry".
+# The paths are the inputs of the tasks that build the archives. sluice publishes no
+# macOS archive: deneb, the Mac that would build it, has no store to push its cache
+# entry to.
 [[component]]
 name = "sluice"
 outputs = ["sluice-x86_64-linux.tar.gz", "sluice-aarch64-linux.tar.gz"]
@@ -51,17 +24,12 @@ paths = [
 prefix = "v"
 projections = { "sluice-x86_64-linux.tar.gz" = "file", "sluice-aarch64-linux.tar.gz" = "file" }
 
-# sluice's site, the developer documentation, served at
-# sluice.boomdrive.dev: one archive of the built site, which
-# site:archive packs, whose root is the site's root
-# (`a-site-is-a-component-that-timber-publishes-and-applies@745e48ce99fd`).
-# Its paths are the inputs of that task: the site, the animated diagram
-# and the plugins' screenshots it copies in, and the bun and the Node.js
-# that .prototools lists. So a landing that changes only the site makes a
-# site version and no version of sluice. Its tags are site-v<version>.
+# The paths are site:archive's inputs. The archive is named for its tool: the drive's
+# repositories publish files under one space of names, and GitHub lets only the first
+# to publish a name write it.
 [[component]]
 name = "site"
-outputs = ["site.tar.gz"]
+outputs = ["sluice-site.tar.gz"]
 paths = [
   "site/**",
   "docs/diagrams/sluice.py",
@@ -69,69 +37,33 @@ paths = [
   ".prototools",
 ]
 prefix = "site-v"
-projections = { "site.tar.gz" = "file" }
+projections = { "sluice-site.tar.gz" = "file" }
 
-# sluice's bump: a feature bumps the minor version, timber's given, and
-# while sluice's major version is 0, a breaking change does too, where
-# timber's given rule would make sluice 1.0.0, which no one has decided
-# (`a-breaking-change-bumps-the-minor-version-while-the-major-is-0`,
-# `a-version-is-timbers-name-for-a-landing-and-beta-and-stable-share-it`).
-# timber bumps from the highest release tag a landing reaches, never from
-# a prerelease, and names timber's given first version, 0.1.0, where it
-# reaches none.
+# While sluice's major version is 0, a breaking change bumps the minor version.
 [version]
 breaking_always_bump_major = false
 
-# The moon task that makes each archive, which main's gate requires on the
-# archive's own system on sluice's pool (.config/sluice.toml), so that each
-# landing's verdicts name its build, and a publish takes the cache entry
-# the pool pushed and builds nothing
-# (`a-publish-with-verdicts-asks-the-build-seam-for-nothing`). No task
-# here makes a macOS archive, which sluice does not publish: deneb, the
-# Mac that would build it, has no store to push its cache entry to.
 [build.outputs."sluice-x86_64-linux.tar.gz"]
 task = "cli:dist-x86_64-linux"
 
 [build.outputs."sluice-aarch64-linux.tar.gz"]
 task = "cli:dist-aarch64-linux"
 
-[build.outputs."site.tar.gz"]
+[build.outputs."sluice-site.tar.gz"]
 task = "site:archive"
 
-# sluice's Actions pool: the workflow identity of
-# .github/workflows/sluice.yml on main, as .config/sluice.toml's
-# [signers.forge] names it, claiming the verdicts of the archives' tasks
-# alone, the Linux archives' and the site's: sluice publishes no macOS
-# archive.
+# The pool's workflow, as .config/sluice.toml's [signers.forge] names it.
 [signers.forge]
 workflow = "https://github.com/boomdrivedev/sluice/.github/workflows/sluice.yml@refs/heads/main"
 kinds = ["verdict"]
 checks = ["cli:dist-x86_64-linux", "cli:dist-aarch64-linux", "site:archive"]
 
-# timber's one workflow, the workflow identity of
-# .github/workflows/timber.yml on main, whose one job publishes each
-# landing of main and follows it, and applies each installation that the
-# cloud's dispatch names
-# (`every-merge-and-each-deploy-runs-one-timber-workflow@9bd399a55c1e`):
-# the provenance of each version and the promotion of beta. It claims no
-# verdict, so no job of it judges a build.
 [signers.main]
 workflow = "https://github.com/boomdrivedev/sluice/.github/workflows/timber.yml@refs/heads/main"
 kinds = ["provenance", "promotion"]
 
-# A version is accepted only with main's provenance of every artifact and
-# the pool's verdict of each archive's task: each archive was built, on
-# its own system, by the build the landing's verdicts name. main's
-# counted provenance tells each archive's output, so each archive is
-# asked its own task's verdict alone, and tells the notes rendered, so
-# they are asked none
-# (`the-policy-names-the-artifacts-each-claim-is-asked-of`). A verdict of
-# the other component's task is asked of no artifact of a version: a
-# version of sluice is asked no verdict of site:archive, and a version of
-# the site none of the Linux archives' tasks, so a landing that leaves
-# one component unchanged moves the other's beta alone. It asks no
-# verdict of a macOS archive, which sluice does not publish: deneb, the
-# Mac that would build it, has no store to push its cache entry to.
+# Each archive is asked its own task's verdict alone, since main's provenance tells
+# each archive's output.
 [acceptance]
 require = [
   { kind = "provenance", signers = [
@@ -148,14 +80,8 @@ require = [
   ] },
 ]
 
-# The GitHub release of each version that beta takes, its two Linux
-# archives as its assets, applied by a GitHub Actions job: so each version
-# a host runs, every stable one a beta one first, has the archives that
-# the pools' workflows download on Linux. It holds no macOS archive, which sluice
-# does not publish: deneb, the Mac that would build it, has no store to
-# push its cache entry to. The credential is the operator's, by its
-# name in the applying host's bindings
-# (`a-github-release-target-runs-gh-with-a-token-read-at-use`).
+# The credential is the job's own token, which .github/workflows/timber.yml passes by
+# this name.
 [installations.sluice.github]
 channel = "beta"
 runs = { ci = "github-actions" }
@@ -164,17 +90,10 @@ target.github_release = { credential = "sluice-releases", assets = [
   "sluice-aarch64-linux.tar.gz",
 ] }
 
-# The site's Worker, sluice-site in production's Cloudflare account, which
-# holds sluice.boomdrive.dev as its custom domain (site/wrangler.jsonc). It
-# follows beta, so a change to the site goes live when it lands, and is
-# applied by timber's job in GitHub Actions, through timber's
-# cloudflare_workers, with the tools that proto installs from .prototools
-# (`boomdrives-own-sites-deploy-to-cloudflare-workers-through-timber@239a34727949`).
-# The credential is the deploy token by its name, a line of the
-# installation's TIMBER_CREDENTIALS. It names no account: the token
-# reaches the one that holds boomdrive.dev.
+# A token that deploys Workers in the account of boomdrive.dev, a line of the secret
+# TIMBER_CREDENTIALS. Without `archive`, cloudflare_workers looks for site.tar.gz.
 [installations.site.live]
 channel = "beta"
 runs = { ci = "github-actions" }
 setup = "proto"
-target.cloudflare_workers = { credentials = { CLOUDFLARE_API_TOKEN = "cloudflare-sites" } }
+target.cloudflare_workers = { archive = "sluice-site.tar.gz", credentials = { CLOUDFLARE_API_TOKEN = "cloudflare-sites" } }
