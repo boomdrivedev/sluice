@@ -1396,8 +1396,9 @@ take of its base under test and one waiting: a newer landing on the
 base withdraws the waiting take `by` `resubmission`, and its own take
 waits in that one's place.
 
-While the branch's own work is in its base's queue, submitted by name
-or from a worktree on it, its takes wait, and sluice tests none of them.
+While the branch's own work is in its base's queue, submitted by name,
+from a worktree on it or by a pull request opened from it, its takes
+wait, and sluice tests and lands none of them.
 When the base lands that work, sluice withdraws each take still waiting
 `by` `landing`, since the base then holds everything the branch does.
 When the work leaves the base's queue any other way, such as blamed,
@@ -1417,7 +1418,8 @@ The same submit is taken once the take is decided: landed, conflicting,
 blamed or withdrawn. `sluice wait 5 --branch bolt/x` follows the take
 until then. A submission that replaces the branch's own one already in
 the base's queue is taken, since the take waits behind that one and goes
-on waiting behind the new one.
+on waiting behind the new one. A pull request opened from the branch is
+taken in while a take is open, and the take then waits behind it.
 
 A take's landing asks no remote either: sluice pushes
 it leased on the revision of the branch it was tested on. Where the
