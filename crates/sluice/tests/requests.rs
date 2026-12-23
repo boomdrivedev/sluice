@@ -1414,7 +1414,7 @@ fn withdrawn_by_the_operator_then_a_new_commit() {
 }
 
 /// Edited, not repeated: one report comment, edited from testing to landed,
-/// its check passed; a further round, nothing reading differently, posts
+/// its check passed and given none of its own; a further round posts
 /// and edits nothing.
 #[test]
 fn one_report_comment_edited_until_landed() {
@@ -1439,8 +1439,7 @@ fn one_report_comment_edited_until_landed() {
             reports[0]
         );
         assert!(reports[0].contains("| 🟩 | `app:test` |"), "{}", reports[0]);
-        let own = g.check(&head, "sluice / app:test").unwrap();
-        assert_eq!(own.0, Status::Success);
+        assert_eq!(g.check(&head, "sluice / app:test"), None);
         let before = g.posts();
         let edits = g.forge.held().unwrap().edits.len();
         g.step();
@@ -1465,9 +1464,7 @@ fn behind_a_blamed_pull_request_no_failure_is_shown() {
         if let Some((status, _, _)) = g.posted(&head) {
             assert_ne!(status, Status::Failure);
         }
-        if let Some(own) = g.check(&head, "sluice / app:test") {
-            assert_ne!(own.0, Status::Failure, "{own:?}");
-        }
+        assert_eq!(g.check(&head, "sluice / app:test"), None);
         g.step_until("landed", |g| {
             g.of(two).iter().any(|s| s["state"] == "landed")
         });
