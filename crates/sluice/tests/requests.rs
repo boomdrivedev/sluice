@@ -37,7 +37,9 @@ use sluice::profiles::github::request_refs::{RemoteRefs, RequestRefs};
 use sluice::profiles::github::Repo as GitHubRepo;
 use sluice::retry::{clock, Limited};
 use sluice::{run, Cli, Pause};
+use sluice_core::line::Line;
 use sluice_core::policy::POLICY_PATH;
+use sluice_core::records::{Beside, Candidate, State, Submission};
 use sluice_fakes::{Fakes, World};
 use sluice_forge_fake::FileForge;
 use sluice_seams::{Changes, Delivery, Driver, Notification, Rev, Session, Submitter};
@@ -6743,4 +6745,278 @@ fn the_overview_a_watch_gets_carries_a_followed_request_as_kept() {
         assert_eq!(reads(&g), before, "the overview read GitHub");
         assert!(g.of(n).is_empty(), "A took nothing in");
     });
+}
+
+// ---------------------------------------------------------------------------
+// a branch's submission and the takes of its base
+// ---------------------------------------------------------------------------
+
+/// `main` taking pull requests, and `bolt/x`, which follows it, each run
+/// held: what `bolt/x` holds of its own landed there, and is on GitHub.
+struct Following {
+    g: OnGitHub,
+}
+
+/// Where the take of `main` stands when `bolt/x`'s pull request is
+/// submitted.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum TakeMade {
+    /// It is written after, the request being under test on `main`.
+    After,
+    /// It is queued on `bolt/x`.
+    Queued,
+    /// It is under test on `bolt/x`.
+    Testing,
+}
+
+impl Following {
+    /// `bolt/x` made from `main`, its gate one check that reads the paths
+    /// under `reads`, with one landing of its own that writes `own`.
+    fn new(kit: &Kit, reads: &str, own: &[(&str, &str)]) -> Following {
+        let g = OnGitHub::built(
+            kit,
+            "",
+            "",
+            "1h",
+            "\n[branches.\"bolt/*\"]\nrequire = [\"#bolt\"]\ntrust = [\"a\", \"b\"]\n\
+             remote = \"origin\"\n",
+        );
+        g.f.world.tagged_task("app:bolt", reads, "bolt");
+        let s = g.f.sluice().as_peer(peer("a"));
+        s.step("main").unwrap();
+        s.make_branch("bolt/x", "main").unwrap().unwrap();
+        g.f.world.on_remote("bolt/x");
+        let b = Following { g };
+        let id = b.submit_to_bolt("own", own);
+        for _ in 0..10 {
+            b.round_of_bolt();
+        }
+        assert_eq!(b.on("bolt/x", id).state, State::Landed);
+        b.g.f.world.hold_runs(true);
+        b
+    }
+
+    /// Work on `bolt/x` of `changes`, submitted to it from a worktree of
+    /// its own: its number.
+    fn submit_to_bolt(&self, name: &str, changes: &[(&str, &str)]) -> u64 {
+        let w = format!("unit/{name}");
+        self.g
+            .f
+            .world
+            .session(&w, &w, &self.g.f.world.tip("bolt/x"));
+        self.g.commit_in(&w, changes);
+        let (code, out) =
+            self.g
+                .sluice(&["submit", "bolt/x", "--worktree", &w, "--no-wait", "--json"]);
+        assert_eq!(code, 0, "{out}");
+        last_document(&out)["id"].as_u64().expect("its number")
+    }
+
+    /// One round of `bolt/x`, and what it landed pushed to GitHub, whose
+    /// pull request from `bolt/x` moves with it.
+    fn round_of_bolt(&self) {
+        let s = self.g.f.sluice().as_peer(peer("a"));
+        s.step("bolt/x").unwrap();
+        let tip = self.g.f.world.tip("bolt/x");
+        self.g.gh().pushed("bolt/x", &tip.0).unwrap();
+    }
+
+    fn line(&self, branch: &str) -> Line {
+        let snap = self.g.f.sluice().seams().state.read(branch).unwrap();
+        Line::load(branch, snap).unwrap()
+    }
+
+    /// Submission `id` of `branch`, live or finished.
+    fn on(&self, branch: &str, id: u64) -> Submission {
+        let s = self.g.f.sluice();
+        s.state_on(branch, id).unwrap().expect("the submission")
+    }
+
+    /// The run of `branch`'s combination of exactly `ids` ends.
+    fn ends(&self, branch: &str, ids: &[u64]) {
+        let line = self.line(branch);
+        let c = line.doc.candidates.iter().find(|c| c.submissions == ids);
+        let c = c.unwrap_or_else(|| panic!("{ids:?} in {:?}", line.doc.candidates));
+        self.g.f.world.complete(&c.revision);
+    }
+
+    /// Work of `changes` submitted to `main`: its number.
+    fn submit_to_main(&self, changes: &[(&str, &str)]) -> u64 {
+        let w = self.g.session("other", changes);
+        self.g.submitted(&w, &["--no-wait"]);
+        self.g.step();
+        let n = self.g.pull_from("unit/other").number;
+        id_of(&self.g.of(n))
+    }
+
+    /// `bolt/x` submitted to `main` by a pull request from it, and under
+    /// test there: the request's number and the submission's.
+    fn request(&self) -> (u64, u64) {
+        let (code, said) = self.g.submit_by_name("bolt/x", &["--no-wait"]);
+        assert_eq!(code, 0, "{said}");
+        self.g.step();
+        let n = self.g.pull_from("bolt/x").number;
+        let id = id_of(&self.g.of(n));
+        assert_eq!(self.on("main", id).state, State::Testing);
+        (n, id)
+    }
+
+    /// The one open take of `main` on `bolt/x`.
+    fn take(&self) -> u64 {
+        let line = self.line("bolt/x");
+        let mut takes = line
+            .subs
+            .values()
+            .filter(|s| s.from.worktree == "main" && !s.state.is_out());
+        let take = takes.next().expect("a take of main").id;
+        assert_eq!(takes.next(), None);
+        take
+    }
+
+    /// Work of `changes` landed on `main`, and `bolt/x`'s pull request
+    /// under test there, the take of that landing made as `made` says: the
+    /// request's number, its submission's and the take's.
+    fn submitted(&self, made: TakeMade, changes: &[(&str, &str)]) -> (u64, u64, u64) {
+        let other = self.submit_to_main(changes);
+        let before = (made == TakeMade::After).then(|| self.request());
+        self.ends("main", &[other]);
+        self.g
+            .step_until("landed", |_| self.on("main", other).state == State::Landed);
+        let take = self.take();
+        if made == TakeMade::Testing {
+            self.round_of_bolt();
+            assert_eq!(self.on("bolt/x", take).state, State::Testing);
+        }
+        let (n, id) = before.unwrap_or_else(|| self.request());
+        (n, id, take)
+    }
+
+    /// `bolt/x`'s take waits, in no combination.
+    fn waits(&self, take: u64, why: &str) {
+        let line = self.line("bolt/x");
+        assert_eq!(line.sub(take).unwrap().state, State::Waiting, "{why}");
+        let held = |c: &Candidate| c.submissions.contains(&take);
+        assert!(!line.doc.candidates.iter().any(held), "{why}: formed");
+    }
+}
+
+/// `a-branchs-submission-to-its-base-and-a-take-into-it-never-run-at-once@1b6be39ada65`:
+/// `bolt/x`'s pull request is under test on `main`, which landed another
+/// submission. The take of that landing waits, where a check of `bolt/x`
+/// reads it and where none does, so that it would land beside; and where
+/// it was queued or under test before the request was submitted, which is
+/// taken in all the same. Rounds of `bolt/x` and of `main`'s intake later,
+/// `bolt/x` has not moved, the submission is live under its number, and
+/// the request is ready.
+#[test]
+fn a_take_waits_while_its_branchs_pull_request_is_queued() {
+    use TakeMade::{After, Queued, Testing};
+    // A take no check reads is never under test: it lands beside.
+    for (reads, made) in [
+        ("", After),
+        ("x", After),
+        ("", Queued),
+        ("x", Queued),
+        ("", Testing),
+    ] {
+        support::in_kit(move |kit| {
+            let why = format!("reads {reads:?}, {made:?}");
+            let b = Following::new(&kit, reads, &[("x.txt", "x\n")]);
+            let (n, id, take) = b.submitted(made, &[("b.txt", "b\n")]);
+            let bolt = b.g.f.world.tip("bolt/x");
+            for _ in 0..3 {
+                b.round_of_bolt();
+                b.g.step();
+            }
+            assert_eq!(b.g.f.world.tip("bolt/x"), bolt, "{why}: bolt/x moved");
+            b.waits(take, &why);
+            let subs = b.g.of(n);
+            assert_eq!(subs.len(), 1, "{why}: {subs:?}");
+            assert_eq!(id_of(&subs), id, "{why}");
+            assert_eq!(subs[0]["state"], "testing", "{why}");
+            assert!(!b.g.is_draft(n), "{why}: a draft");
+        });
+    }
+}
+
+/// `a-branchs-submission-to-its-base-and-a-take-into-it-never-run-at-once@1b6be39ada65`:
+/// `bolt/x`'s pull request lands on `main` while its take waits, and that
+/// landing withdraws the take, with no round of `bolt/x`.
+#[test]
+fn a_pull_requests_landing_withdraws_the_take_that_waits() {
+    support::in_kit(|kit| {
+        let b = Following::new(&kit, "", &[("x.txt", "x\n")]);
+        let (_, id, take) = b.submitted(TakeMade::After, &[("b.txt", "b\n")]);
+        let bolt = b.g.f.world.tip("bolt/x");
+        b.round_of_bolt();
+        b.waits(take, "before the landing");
+        b.ends("main", &[id]);
+        b.g.step_until("landed", |_| b.on("main", id).state == State::Landed);
+        let gone = b.on("bolt/x", take);
+        assert_eq!(gone.state, State::Withdrawn);
+        assert_eq!(gone.withdrawn.unwrap().by, "landing");
+        assert_eq!(b.g.f.world.tip("bolt/x"), bolt, "bolt/x moved");
+    });
+}
+
+/// `a-branchs-submission-to-its-base-and-a-take-into-it-never-run-at-once@1b6be39ada65`:
+/// `bolt/x`'s pull request is blamed on `main` while its take waits, and
+/// the next round of `bolt/x` forms the take.
+#[test]
+fn a_blamed_pull_request_lets_the_take_form() {
+    support::in_kit(|kit| {
+        let b = Following::new(&kit, "", &[("broken", "x\n")]);
+        let (_, id, take) = b.submitted(TakeMade::After, &[("b.txt", "b\n")]);
+        b.round_of_bolt();
+        b.waits(take, "before the blame");
+        b.ends("main", &[id]);
+        b.g.step_until("blamed", |_| b.on("main", id).state == State::Failed);
+        b.round_of_bolt();
+        assert_eq!(b.on("bolt/x", take).state, State::Testing);
+    });
+}
+
+/// A commit pushed to `bolt/x` withdraws its queued pull request's
+/// submission and makes the request a draft, also while a take of `main`
+/// waits behind it
+/// (`sluice-submits-in-a-submitters-name-only-on-that-submitters-act@db9fbbf553c3`).
+#[test]
+fn a_pushed_commit_withdraws_a_request_a_take_waits_behind() {
+    support::in_kit(|kit| {
+        let b = Following::new(&kit, "", &[("x.txt", "x\n")]);
+        let (n, id, _) = b.submitted(TakeMade::After, &[("b.txt", "b\n")]);
+        b.g.moved_on_github(&[("more.txt", Some("more\n"))]);
+        b.g.step();
+        assert_eq!(b.on("main", id).state, State::Withdrawn);
+        assert_eq!(b.g.of(n).len(), 1, "submitted again: {:?}", b.g.of(n));
+        assert!(b.g.is_draft(n));
+    });
+}
+
+/// A take that waits behind its branch's pull request holds no other entry
+/// of the branch back: work no check of `bolt/x` reads, which conflicts
+/// with the take, lands beside in the next round, where the take is queued
+/// ahead of it and where the take's combination is still under test.
+#[test]
+fn a_take_that_waits_holds_no_other_entry_back() {
+    // The gate reads `b.txt`, so a take that writes it is tested.
+    for (made, landed) in [
+        (TakeMade::Queued, &[("docs.txt", "main\n")][..]),
+        (
+            TakeMade::Testing,
+            &[("docs.txt", "main\n"), ("b.txt", "b\n")][..],
+        ),
+    ] {
+        support::in_kit(move |kit| {
+            let b = Following::new(&kit, "b", &[("bolt.txt", "x\n")]);
+            let (_, _, take) = b.submitted(made, landed);
+            let docs = b.submit_to_bolt("docs", &[("docs.txt", "bolt\n")]);
+            b.round_of_bolt();
+            let s = b.on("bolt/x", docs);
+            assert_eq!(s.state, State::Landed, "{made:?}");
+            assert_eq!(s.beside, Some(Beside::Landed), "{made:?}");
+            b.round_of_bolt();
+            b.waits(take, &format!("{made:?}"));
+        });
+    }
 }
