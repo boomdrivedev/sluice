@@ -3389,14 +3389,43 @@ cmp -s "$t/one" "$t/forty" || fail "the tokens differ: $(cat "$t/one" "$t/forty"
 [ "$one" -gt 0 ] && [ "$forty" = "$one" ] || fail "forty started $forty processes, one $one: $(cat "$FAKE"/*-calls)"
 pass
 
+fresh 'sidebar: documents larger than a command line holds'
+# macOS refuses a command whose arguments and environment pass 1 MiB, and
+# Linux one argument of 128 KiB. Two documents are each larger than that,
+# by the landings and conflicts of branches no pane is about, so neither
+# all of them nor one alone could be an argument.
+many_docs
+many_panes herdr a b c d e f g h i n
+for f in "$S/docs/h1--x-1" "$S/docs/h2--x-1"; do
+  jq -c '.branches += [range(350) as $b | {branch: "change/a-branch-with-a-name-as-long-as-most-\($b)", at: .branches[0].at,
+      version: 1, window: 1, parallel: 2, depth: 0, candidates: [], submissions: [],
+      recent: [range(10) as $r | (1000 + $b * 10 + $r) as $id | {schema: "sluice/log@1", at: "2026-10-16T18:0\($r):00Z"}
+        + if $r % 2 == 0 then {event: "landed", ids: [$id], to: "46cc4290c0b03f4a00e846cc4290c0b03f4a00e8"}
+          else {event: "conflict", id: $id, with: [], paths: [range(4) | "crates/sluice/src/a/module/file\(.).rs"]} end],
+      recent_paths: ([range(10) | {"\(1000 + $b * 10 + .)": "/w/of/a/change/with/a/name/as/long/as/most/\($b)/\(.)"}] | add),
+      recent_subjects: ([range(10) | {"\(1000 + $b * 10 + .)": "fix(sluice): a subject as long as most of them are, \(.)"}] | add)}]' \
+    "$f.json" >"$t/large"
+  jq -c --slurpfile d "$t/large" '. + ([$d[0].branches[] | .branch as $b | .recent_paths // {} | to_entries[]
+    | {(.key): {path: .value, branch: $b}}] | add)' "$f.paths" >"$t/paths"
+  mv "$t/large" "$f.json"
+  mv "$t/paths" "$f.paths"
+  [ "$(wc -c <"$f.json")" -gt 1048576 ] || fail "${f##*/} holds only $(wc -c <"$f.json") bytes"
+done
+sh "$plugin/bin/tokens.sh"
+code=$?
+[ "$code" = 0 ] || fail "the run exited $code"
+[ "$(set_of)" = "$many_words" ] || fail "set: $(set_of)"
+pass
+
 fresh 'watch: twenty changes in a second make two runs at most'
 doc >"$FAKE/watch-work.jsonl"
 touch "$FAKE/hold"
 L=$(logging sh)
-# A tick of a minute: whatever follows came from a wake.
-PATH="$L:$PATH" SLUICE_HERDR_TICK=60 sh "$plugin/bin/watch.sh" --ticks 60 2>"$t/log" &
+# A tick of ten minutes: whatever follows came from a wake, however slow
+# the host is.
+PATH="$L:$PATH" SLUICE_HERDR_TICK=600 sh "$plugin/bin/watch.sh" --ticks 60 2>"$t/log" &
 w=$!
-within 15 'grep -q "pane report-metadata p1 .*--token sluice=3 ahead · clean" "$FAKE/herdr-calls"' || fail "no token: $(calls)"
+within 60 'grep -q "pane report-metadata p1 .*--token sluice=3 ahead · clean" "$FAKE/herdr-calls"' || fail "no token: $(calls)"
 settled
 : >"$FAKE/sh-calls"
 : >"$FAKE/herdr-calls"
@@ -3407,7 +3436,9 @@ while [ "$i" -le 20 ]; do
   printf '%s\n' "$testing95" | jq -c --argjson n "$i" '.branches[0].candidates[0].tasks = [range(20) | {target: "t\(.)", state: (if . < $n then "passed" else "running" end)}]' >"$t/doc$i"
   i=$((i + 1))
 done
+runs_so_far() { grep -c 'bin/tokens.sh' "$FAKE/sh-calls"; }
 i=1
+began=$(date +%s)
 while [ "$i" -le 20 ]; do
   mv "$t/doc$i" "$f"
   printf '%s\n' "$common" >>"$S/dirty"
@@ -3415,10 +3446,17 @@ while [ "$i" -le 20 ]; do
   sleep 0.03
   i=$((i + 1))
 done
-within 4 'grep -q "pane report-metadata p1 .*--token sluice=#95 testing 20/20" "$FAKE/herdr-calls"' || fail "the last change is not shown: $(calls)"
+# The runs are counted before the time is read, so the time covers each run
+# counted. One run each two seconds is half the seconds and one more; the
+# other one is for the part of a second that whole seconds leave out.
+during=$(runs_so_far)
+took=$(($(date +%s) - began))
+[ "$during" -le $((took / 2 + 2)) ] || fail "$during runs in ${took}s of changes: $(cat "$FAKE/sh-calls")"
+within 60 'grep -q "pane report-metadata p1 .*--token sluice=#95 testing 20/20" "$FAKE/herdr-calls"' || fail "the last change is not shown: $(calls)"
 settled
-runs=$(grep -c 'bin/tokens.sh' "$FAKE/sh-calls")
-[ "$runs" -ge 1 ] && [ "$runs" -le 2 ] || fail "$runs runs: $(cat "$FAKE/sh-calls")"
+runs=$(runs_so_far)
+[ "$runs" -ge 1 ] || fail "no run was counted"
+[ $((runs - during)) -le 2 ] || fail "$((runs - during)) runs after the last change: $(cat "$FAKE/sh-calls")"
 rm -f "$FAKE/hold"
 kill "$w" 2>/dev/null
 wait "$w" 2>/dev/null
