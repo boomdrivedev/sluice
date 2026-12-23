@@ -202,6 +202,8 @@ for each token that changed.
 - **WHEN** the host keeps forty documents and forty checks, and one run
   sets the same tokens as with one document and one check
 - **THEN** the two runs start the same number of processes
+- **AND** the size of the documents doesn't matter either: a run over more
+  than 2 MB of them sets the same tokens
 
 #### Scenario: Two servers
 
