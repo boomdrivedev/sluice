@@ -1424,6 +1424,13 @@ pub trait Tests {
         Ok(vec![Reads::Every; reading.pairs.len()])
     }
 
+    /// Whether the suite `tests`, the policy's `[tests]` table, names is one
+    /// command, its one check whatever a gate requires, so a run of it that
+    /// passed names that check. A runner with tasks answers `false`: a run
+    /// of it may plan none. Read from the table alone, asking nothing of a
+    /// tree or the host.
+    fn one_command(&self, tests: &Settings) -> Result<bool>;
+
     /// The tasks each of `of.required` holds at `of.at`, by the runner's
     /// names, asked outside any run: a task is its own one task, and a tag
     /// holds each task the runner tags with it. A query, as
@@ -1826,11 +1833,12 @@ pub enum Formed {
 /// them, with no commit made: [`Branch::merges`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Merges {
-    Clean,
-    /// The content contested.
-    Conflict {
-        paths: Vec<String>,
+    Clean {
+        /// Whether the merge changes a file of the revision merged onto.
+        changes: bool,
     },
+    /// The content contested.
+    Conflict { paths: Vec<String> },
 }
 
 /// A commit of a branch that changed a file a worktree's head contests
@@ -1976,6 +1984,10 @@ pub trait Branch {
     /// branch moved again since.
     fn contains(&self, tip: &Rev, rev: &Rev) -> Result<bool>;
 
+    /// The commits of `head`'s history that `onto`'s lacks, as `git rev-list
+    /// <head> ^<onto>` lists them, read on the host alone.
+    fn lacked(&self, onto: &Rev, head: &Rev) -> Result<Vec<Rev>>;
+
     /// Where `a` and `b` part: their best common ancestor, `None` where
     /// they share no commit. A worktree's own changes are read from where
     /// its head left the branch.
@@ -2107,6 +2119,11 @@ pub enum Decided {
     /// expected it, in the forge's words: no outcome, a hold its
     /// submitter is owed word of.
     Refused { words: String },
+    /// The branch holds on `check`, whose key names `file`, which its
+    /// combination does not have as the check read it, and the submission
+    /// waits on the hold: no outcome, and nobody is blamed
+    /// (`a-key-the-tree-does-not-bear-out-holds-the-branch@96f536086318`).
+    Held { check: String, file: String },
 }
 
 impl Decided {
@@ -2116,6 +2133,7 @@ impl Decided {
             Decided::Failed { .. } => "failed",
             Decided::Conflict { .. } => "conflict",
             Decided::Refused { .. } => "refused",
+            Decided::Held { .. } => "held",
         }
     }
 }

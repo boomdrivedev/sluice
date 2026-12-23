@@ -1,0 +1,83 @@
+{
+  "_type": "https://in-toto.io/Statement/v1",
+  "subject": [
+    {
+      "name": "cli:build@linux-x64",
+      "digest": {
+        "sha256": "8819760256c2c828f9a1c02b8f9777612e7213963d15f36459b93c95df283a0d"
+      }
+    },
+    {
+      "name": "8819760256c2c828f9a1c02b8f9777612e7213963d15f36459b93c95df283a0d.tar.gz",
+      "digest": {
+        "sha256": "e81556d3a54a48b644d8aef915838eb0083fbd34586446d1798344faf6b7407e"
+      }
+    },
+    {
+      "name": "cli:lint@linux-x64",
+      "digest": {
+        "sha256": "6b88148335eb09484dfc9b4a994a543a984b85e3e8debd076b6e27bcbe859667"
+      }
+    },
+    {
+      "name": "cli:test@linux-x64",
+      "digest": {
+        "sha256": "422ef5165bdbf037b64a247f9ee6c72b526651410c2f2491eb9b232e5fb4fc7f"
+      }
+    },
+    {
+      "name": "site:archive@linux-x64",
+      "digest": {
+        "sha256": "f22f0a1d360fa589fb0c2581f4a49c4d81c9c365b5796cb9bb5691595987ada3"
+      }
+    }
+  ],
+  "predicateType": "https://agentplot.github.io/sluice/run/v1",
+  "predicate": {
+    "results": [
+      {
+        "check": "cli:build",
+        "key": "8819760256c2c828f9a1c02b8f9777612e7213963d15f36459b93c95df283a0d",
+        "outcome": "pass",
+        "files": {
+          "8819760256c2c828f9a1c02b8f9777612e7213963d15f36459b93c95df283a0d.tar.gz": "e81556d3a54a48b644d8aef915838eb0083fbd34586446d1798344faf6b7407e"
+        },
+        "took_ms": 84210,
+        "attempts": 1
+      },
+      {
+        "check": "cli:lint",
+        "key": "6b88148335eb09484dfc9b4a994a543a984b85e3e8debd076b6e27bcbe859667",
+        "outcome": "pass",
+        "took_ms": 3120,
+        "attempts": 1
+      },
+      {
+        "check": "cli:test",
+        "key": "422ef5165bdbf037b64a247f9ee6c72b526651410c2f2491eb9b232e5fb4fc7f",
+        "outcome": "fail",
+        "took_ms": 41007,
+        "attempts": 1
+      },
+      {
+        "check": "site:archive",
+        "key": "f22f0a1d360fa589fb0c2581f4a49c4d81c9c365b5796cb9bb5691595987ada3",
+        "outcome": "pass",
+        "replayed": true
+      }
+    ],
+    "claims": {
+      "executor": "container",
+      "confined": true,
+      "system": "linux-x64"
+    },
+    "branch": "main",
+    "combination": "f0b4e0048365b49a1ca11509b749ce04bbb4170e",
+    "at": "2026-12-22T12:00:00Z",
+    "held": {
+      "memory": 8589934592,
+      "network": "localhost"
+    },
+    "pushed": true
+  }
+}

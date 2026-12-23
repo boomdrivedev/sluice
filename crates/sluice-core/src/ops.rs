@@ -914,12 +914,13 @@ impl Sluice<'_> {
             .map(|(a, warnings)| Accepted { warnings, ..a })
             .collect();
         // Work on a branch whose records are on its remote may be taken by
-        // no instance now running: the first pool is asked to advance the
+        // no instance now running: the first pool that starts jobs is asked to advance the
         // branch, once for the act. A wake that is lost delays it and loses
         // nothing (`a-submission-reaches-its-outcome-with-its-submitters-host-off`).
         if let Some(policy) = self.policy_at(&tip)? {
             let rules = policy.rules_for(&req.branch)?.cloned();
-            if let (Some(rules), Some(pool)) = (rules, policy.pools.first()) {
+            let pool = policy.pools.iter().find(|p| p.starts_jobs());
+            if let (Some(rules), Some(pool)) = (rules, pool) {
                 if rules.signed {
                     if let Err(e) =
                         self.seams
@@ -2497,6 +2498,10 @@ mod tests {
             unreachable!("a submit reads no history")
         }
 
+        fn lacked(&self, _: &Rev, _: &Rev) -> Result<Vec<Rev>> {
+            unreachable!("a submit reads no history")
+        }
+
         fn merge_base(&self, _: &Rev, _: &Rev) -> Result<Option<Rev>> {
             unreachable!("a submit reads no history")
         }
@@ -2776,6 +2781,9 @@ mod tests {
             unreachable!("a submit runs nothing")
         }
 
+        fn one_command(&self, _: &sluice_seams::Settings) -> Result<bool> {
+            unimplemented!()
+        }
         fn session_runs(&self) -> Result<Vec<HostRun>> {
             unreachable!("a submit runs nothing")
         }

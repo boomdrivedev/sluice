@@ -176,6 +176,16 @@ pub const NO_OUTCOME: &str = "the run's report holds no outcome for it";
 /// of `given` names no check until the runner expands it, so the report is
 /// asked of no tag.
 ///
+/// On a branch whose records are on its remote, a result counts only where
+/// the places of its task admit its signer: the places `[runs_on]` gives the
+/// task where it is one of `held`, the checks whose places the run is held
+/// to, else those common to all of them ([`Rules::places_of_task`]). One of
+/// another signer is as one by a signer the branch does not count, and a
+/// replay it alone would prove says so, after that and before the run's
+/// limits (`a-run-counts-only-through-a-signer-the-gate-trusts@0c24660ec0e1`).
+/// `held` is apart from `given`, since a worktree's reading is asked for no
+/// outcome of a check its report leaves out.
+///
 /// Under a `list` it read, a counted ran fail whose recorded report names a
 /// failed test at least, each quarantined for its task, reads as a pass of
 /// its key, and the check that reads passed names those tests in
@@ -193,6 +203,7 @@ pub fn read(
     unnamed: Option<&str>,
     proven: Option<&[String]>,
     given: &[String],
+    held: &[String],
     list: &List,
 ) -> Verdict {
     let flaky = rules.flaky;
@@ -211,9 +222,17 @@ pub fn read(
         (false, Some(e)) => trusted(e),
         (_, None) => false,
     };
+    // Whether the places of its task admit its signer.
+    let admitted = |r: &ResultLine| {
+        !rules.signed
+            || r.signer
+                .as_deref()
+                .is_some_and(|s| rules.admits(rules.places_of_task(&r.task, held).as_ref(), s))
+    };
     // On every branch, and only under this run's limits and grant.
     let counts = |r: &ResultLine| {
         by_trusted(r)
+            && admitted(r)
             && r.executor
                 .as_ref()
                 .is_some_and(|e| same_limits(e, &report.executor))
@@ -239,15 +258,20 @@ pub fn read(
                 "no result of its key is by a run the branch trusts"
             };
         }
-        let held = |r: &ResultLine| {
+        let admitted_here: Vec<&ResultLine> =
+            trusted_here.into_iter().filter(|r| admitted(r)).collect();
+        if admitted_here.is_empty() {
+            return "no result of its key is signed by a signer its [runs_on] admits";
+        }
+        let alike = |r: &ResultLine| {
             r.executor
                 .as_ref()
                 .is_some_and(|e| held_alike(e, &report.executor))
         };
-        if !trusted_here.iter().any(|r| held(r)) {
+        if !admitted_here.iter().any(|r| alike(r)) {
             return "no result of its key was held to this run's limits";
         }
-        if !trusted_here.iter().any(|r| counts(r)) {
+        if !admitted_here.iter().any(|r| counts(r)) {
             return "no result of its key was run under this run's grant";
         }
         "no result the branch counts for its key is a pass"
@@ -505,11 +529,22 @@ fn held_alike(a: &Enforced, b: &Enforced) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::policy::CheckPlace;
     use crate::records::RESULT_SCHEMA;
 
     /// A run read on no named system.
     fn read(report: &RunReport, results: &[ResultLine], rules: &Rules) -> Verdict {
-        super::read(report, results, rules, None, None, None, &[], &List::Off)
+        super::read(
+            report,
+            results,
+            rules,
+            None,
+            None,
+            None,
+            &[],
+            &[],
+            &List::Off,
+        )
     }
 
     /// A check in the report's missing, and a check the run was given that
@@ -537,6 +572,7 @@ mod tests {
             None,
             None,
             &given,
+            &[],
             &List::Off,
         );
         assert!(!v.passed);
@@ -565,6 +601,7 @@ mod tests {
             None,
             None,
             &given[..1],
+            &[],
             &List::Off,
         );
         assert!(v.passed && v.none.is_empty(), "{v:?}");
@@ -737,6 +774,7 @@ mod tests {
             None,
             None,
             &[],
+            &[],
             list,
         )
     }
@@ -848,11 +886,11 @@ mod tests {
         };
         let results = [fail, pass];
         let list = quarantined("a:test", &[REFUND]);
-        let v = super::read(&run, &results, &r, None, None, None, &[], &list);
+        let v = super::read(&run, &results, &r, None, None, None, &[], &[], &list);
         assert!(v.passed, "{v:?}");
         assert!(v.failed.iter().all(|f| f.flaky.is_none()));
         assert_eq!(v.quarantined[0].tests, [REFUND]);
-        let before = super::read(&run, &results, &r, None, None, None, &[], &List::Off);
+        let before = super::read(&run, &results, &r, None, None, None, &[], &[], &List::Off);
         assert!(!before.passed && before.failed[0].flaky.is_some());
     }
 
@@ -880,6 +918,7 @@ mod tests {
             None,
             None,
             None,
+            &[],
             &[],
             &unread,
         );
@@ -1027,6 +1066,7 @@ mod tests {
             None,
             None,
             &[],
+            &[],
             &List::Off,
         );
         assert!(!v.passed);
@@ -1069,6 +1109,7 @@ mod tests {
             None,
             None,
             &[],
+            &[],
             &List::Off,
         );
         assert_eq!(
@@ -1086,6 +1127,113 @@ mod tests {
                 ),
             ])
         );
+
+        // `[runs_on]` keeps every check to the pool studio, whose signer is
+        // not box: a key box alone ran says so, whatever its outcome, after
+        // a signer the branch does not count and before the run's limits.
+        let kept = Rules {
+            runs_on: [("*".to_string(), vec![CheckPlace::Pool("studio".into())])].into(),
+            stands: stands(),
+            ..signed
+        };
+        let v = super::read(
+            &run,
+            &results,
+            &kept,
+            Some("linux"),
+            None,
+            None,
+            &[],
+            &replays.map(str::to_string),
+            &List::Off,
+        );
+        let outside = "no result of its key is signed by a signer its [runs_on] admits";
+        assert_eq!(
+            whys(&v),
+            expect(&[
+                ("a:test", "no run of its key is recorded"),
+                ("b:test", "its key ran only on another system"),
+                (
+                    "c:test",
+                    "no result of its key is signed by a signer the branch counts"
+                ),
+                ("d:test", outside),
+                ("e:test", outside),
+            ])
+        );
+    }
+
+    /// What the signers of a policy with the pool of hosts `studio` stand
+    /// for: `box` and `sessions` the hosts, `studio` them and its pool.
+    fn stands() -> BTreeMap<String, BTreeSet<CheckPlace>> {
+        let studio = CheckPlace::Pool("studio".into());
+        BTreeMap::from([
+            ("box".into(), BTreeSet::from([CheckPlace::Hosts])),
+            ("sessions".into(), BTreeSet::from([CheckPlace::Hosts])),
+            ("studio".into(), BTreeSet::from([CheckPlace::Hosts, studio])),
+        ])
+    }
+
+    /// check-places' "A run another host reported" and "A check with no
+    /// entry" (`a-run-counts-only-through-a-signer-the-gate-trusts@0c24660ec0e1`):
+    /// a result counts only from a signer the places of its task admit, a
+    /// task the run holds by name by its own places and one it reached
+    /// through a tag by the tag's. One of any other signer is missing, a
+    /// fail never failed; a check no key names counts from each.
+    #[test]
+    fn a_result_counts_only_from_a_signer_its_places_admit() {
+        let read = |key: Option<&str>, held: &str, signer: &str, outcome: Outcome| {
+            let rules = Rules {
+                trust: vec!["sessions".into(), "studio".into()],
+                signed: true,
+                claims: ["sessions", "studio"]
+                    .map(|s| (s.to_string(), (false, None)))
+                    .into(),
+                runs_on: key
+                    .map(|k| (k.to_string(), vec![CheckPlace::Pool("studio".into())]))
+                    .into_iter()
+                    .collect(),
+                stands: stands(),
+                ..Rules::default()
+            };
+            let mut run = report(Source::Ran { host: "h".into() }, enforced("sandbox", false));
+            run.tasks[0].outcome = outcome;
+            let line = ResultLine {
+                signer: Some(signer.into()),
+                ..recorded(ResultKind::Ran, Some(enforced("sandbox", false)), outcome)
+            };
+            let held = [held.to_string()];
+            super::read(
+                &run,
+                &[line],
+                &rules,
+                None,
+                None,
+                None,
+                &[],
+                &held,
+                &List::Off,
+            )
+        };
+        let (pass, fail) = (Outcome::Pass, Outcome::Fail);
+        // a:test held by name, and reached through the tag #gate.
+        for check in ["a:test", "#gate"] {
+            for outcome in [pass, fail] {
+                let v = read(Some(check), check, "sessions", outcome);
+                assert_eq!(v.missing, ["a:test"], "{check}: {outcome:?}");
+                assert!(!v.passed && v.failed.is_empty(), "{check}: {v:?}");
+            }
+            assert!(read(Some(check), check, "studio", pass).passed, "{check}");
+            let v = read(Some(check), check, "studio", fail);
+            assert_eq!(v.failed.len(), 1, "{check}: {v:?}");
+        }
+        // A key names no task the run reached only through a tag, and a
+        // check no key names counts from every signer.
+        for (key, held) in [(Some("a:test"), "#gate"), (None, "a:test"), (None, "#gate")] {
+            assert!(read(key, held, "sessions", pass).passed, "{key:?}, {held}");
+            let v = read(key, held, "sessions", fail);
+            assert_eq!(v.failed.len(), 1, "{key:?}, {held}: {v:?}");
+        }
     }
 
     /// A result from an executor the gate does not trust never satisfies
@@ -1439,6 +1587,7 @@ mod tests {
             None,
             None,
             &[],
+            &[],
             &List::Off,
         );
         assert_eq!(unproven(&v), ["a:test"]);
@@ -1449,6 +1598,7 @@ mod tests {
             Some("linux-x64"),
             None,
             None,
+            &[],
             &[],
             &List::Off,
         );
@@ -1462,6 +1612,7 @@ mod tests {
             Some("linux-x64"),
             None,
             &[],
+            &[],
             &List::Off,
         );
         assert!(v.passed);
@@ -1472,6 +1623,7 @@ mod tests {
             Some("macos-arm64"),
             Some("linux-x64"),
             None,
+            &[],
             &[],
             &List::Off,
         );
@@ -1492,6 +1644,7 @@ mod tests {
             Some("linux-arm64"),
             None,
             None,
+            &[],
             &[],
             &List::Off,
         );
@@ -1660,7 +1813,7 @@ mod tests {
         assert_eq!(v.missing, ["api:integration"]);
         assert!(v.failed.is_empty() && v.unjudged.is_empty());
 
-        let v = super::read(&run, &[], &r, None, None, Some(&[]), &[], &List::Off);
+        let v = super::read(&run, &[], &r, None, None, Some(&[]), &[], &[], &List::Off);
         assert!(v.missing.is_empty());
         assert_eq!(
             (v.failed[0].task.as_str(), v.failed[0].hash.as_str()),

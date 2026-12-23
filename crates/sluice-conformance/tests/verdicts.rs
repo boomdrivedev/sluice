@@ -1233,14 +1233,14 @@ fn a_run_no_executor_takes_reads_as_not_passed_at_the_time_limit() {
         .all(|l| l.system.as_deref() == Some("linux-x64")));
 }
 
-/// satisfies: `a-pool-gets-a-run-only-when-no-live-host-has-room@1ae7e9f4251b`,
-/// `a-policy-lists-where-a-check-may-run@45e88444965b`, run-claims' "No
+/// satisfies: `a-pool-gets-a-run-only-when-no-live-host-has-room@2ae0b07cff0f`,
+/// `a-policy-lists-where-a-check-may-run@840893b4924b`, run-claims' "No
 /// pool where the checks may run has a runner": a run needs `macos-arm64`,
-/// `[place]` keeps its checks to `github`, which has no runner for
+/// `[runs_on]` keeps its checks to `github`, which has no runner for
 /// `macos-arm64`, and this host, on macOS and signing as a signer the gate
 /// trusts, may not run them. The run stays open, and at the branch's
 /// `timeout` ends with no outcome, the combination not passed and nobody
-/// blamed. With no `[place]`, the host runs it.
+/// blamed. With no `[runs_on]`, the host runs it.
 #[test]
 fn a_run_no_pool_of_its_places_runs_reads_as_not_passed_at_the_time_limit() {
     let signed = |place: &str| {
@@ -1261,7 +1261,7 @@ fn a_run_no_pool_of_its_places_runs_reads_as_not_passed_at_the_time_limit() {
         h.w().platform("macos", "aarch64");
         h
     };
-    let h = signed("\n[place]\n\"a:test\" = [\"github\"]\n\"b:test\" = [\"github\"]\n");
+    let h = signed("\n[runs_on]\n\"a:test\" = [\"github\"]\n\"b:test\" = [\"github\"]\n");
     h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
     let one = h.submit("unit/a");
     h.settle();
@@ -1291,7 +1291,7 @@ fn a_run_no_pool_of_its_places_runs_reads_as_not_passed_at_the_time_limit() {
     assert!(h.w().requests().is_empty(), "{:?}", h.w().requests());
     assert!(h.w().launches().is_empty(), "{:?}", h.w().launches());
 
-    // With no [place], this host runs it.
+    // With no [runs_on], this host runs it.
     let h = signed("");
     h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
     h.submit("unit/a");

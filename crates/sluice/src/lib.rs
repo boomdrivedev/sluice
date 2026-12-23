@@ -1693,7 +1693,7 @@ pub enum JobCommand {
         after_help = "Examples:\n  $ sluice job run --claim pool/forge/3 --branch main --out run --checkout checkout\n  $ sluice job run --claim pool/forge/3 --branch main --out run --checkout checkout --own-machine\n  $ sluice job run --head 4f2c9e1 --branch main --system linux-x64 --out run --checkout checkout"
     )]
     Run {
-        /// The claim the pool's job runs under, `pool/<pool>/<n>`.
+        /// The claim the pool's job runs under, `pool/<pool>/<n>-<revision>`.
         #[arg(long, conflicts_with = "head")]
         claim: Option<String>,
         /// A pull request's head, run with no claim.
@@ -1729,7 +1729,7 @@ pub enum JobCommand {
         /// The branch whose policy names the pool.
         #[arg(long)]
         branch: String,
-        /// The claim the pool's job runs under, `pool/<pool>/<n>`; with
+        /// The claim the pool's job runs under, `pool/<pool>/<n>-<revision>`; with
         /// none, the branch's one pool on GitHub, as for a pull request's
         /// head.
         #[arg(long)]

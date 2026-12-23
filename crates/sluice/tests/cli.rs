@@ -319,6 +319,66 @@ fn a_landing_the_forge_refused_is_told_with_its_words() {
     assert_eq!(outcomes[0]["delivery"]["key"], "1:refused", "{inbox}");
 }
 
+/// satisfies: `a-key-the-tree-does-not-bear-out-holds-the-branch@96f536086318`:
+/// `sluice inbox --json` gives a submission that a hold keeps, whose session
+/// could not be prompted, `waiting`, with the hold's notice and its delivery
+/// under the hold's key; the inbox's text gives the notice and the command
+/// that confirms it.
+#[test]
+fn a_hold_on_a_key_is_given_by_the_inbox() {
+    let f = Fakes::new();
+    f.world.init(
+        "main",
+        &[
+            (
+                POLICY_PATH,
+                "[tests]\nrunner = \"fake\"\n\n[branches.main]\nrequire = [\"#gate\"]\n\
+                 trust = [\"box\"]\nremote = \"origin\"\n\n\
+                 [signers.box]\nssh = \"box ssh-ed25519 AAAA\"\n",
+            ),
+            ("a/lib", "a1"),
+        ],
+    );
+    f.world.task("a:test", "a/");
+    f.world.signs_as("box");
+    f.world.lacks("a:test", Some("a/settings"));
+    f.world.not_delivering("agent-a");
+    let head = f.world.work(&f.world.tip("main"), &[("a/lib", Some("a2"))]);
+    f.world.session("unit/a", "agent-a", &head);
+    let (code, out) = sluice(&f, &["submit", "main", "--worktree", "unit/a", "--no-wait"]);
+    assert_eq!(code, 0, "{out}");
+    f.world.be_host("a");
+    for _ in 0..4 {
+        pool_lead(&f).step("main").unwrap();
+    }
+
+    let (code, out) = sluice(&f, &["inbox", "--worktree", "unit/a", "--json"]);
+    assert_eq!(code, 0, "{out}");
+    let inbox = json(&out);
+    let outcomes = inbox["outcomes"].as_array().unwrap();
+    assert_eq!(outcomes.len(), 1, "{inbox}");
+    let one = &outcomes[0];
+    assert_eq!(
+        (&one["id"], &one["state"]),
+        (&1.into(), &"waiting".into()),
+        "{one}"
+    );
+    let notice = one["notice"].as_str().unwrap();
+    assert!(
+        notice
+            .starts_with("[sluice] #1 waits on main, and nobody is blamed: a:test read a/settings"),
+        "{notice}"
+    );
+    let key = one["delivery"]["key"].as_str().unwrap();
+    assert!(key.starts_with("1:held-"), "{one}");
+    assert_eq!(one["delivery"]["state"], "owed", "{one}");
+
+    let (code, out) = sluice(&f, &["inbox", "--worktree", "unit/a"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.starts_with(notice), "{out}");
+    assert!(out.contains(&format!("sluice confirm {key}")), "{out}");
+}
+
 /// `doc`, a refused submission's document, as every document of its record
 /// gives it: `state` `refused`, `refused` with the forge's `words` and when,
 /// and the notice of the refusal, naming it and the words.
@@ -4968,7 +5028,7 @@ fn exec_json_is_one_document() {
 }
 
 /// The fakes with a pool `github` and `bolt/*` requiring `require`, its
-/// `[place]` keeping `cli:dist-*` to the pool; `cli:lint`, tagged
+/// `[runs_on]` keeping `cli:dist-*` to the pool; `cli:lint`, tagged
 /// `check-static`, and `cli:dist-x86_64-linux` each read `cli/`.
 fn placed(require: &str) -> Fakes {
     let f = Fakes::new();
@@ -4977,7 +5037,7 @@ fn placed(require: &str) -> Fakes {
          ref = \"refs/heads/main\" }}\n\n[systems]\nlinux-x64 = {{ os = \"linux\", arch = \"x86_64\" }}\n\n\
          [pools.github]\ngithub = {{ workflow = \".github/workflows/sluice.yml\" }}\n\
          signer = \"forge\"\nrunners = {{ linux-x64 = \"ubuntu-24.04\" }}\n\n\
-         [branches.\"bolt/*\"]\nrequire = {require}\n\n[place]\n\"cli:dist-*\" = [\"github\"]\n"
+         [branches.\"bolt/*\"]\nrequire = {require}\n\n[runs_on]\n\"cli:dist-*\" = [\"github\"]\n"
     );
     f.world.init(
         BRANCH,
@@ -4993,7 +5053,7 @@ fn placed(require: &str) -> Fakes {
 
 /// exec-checks' "A release build kept off the host", "The document for
 /// scripts" and "Every check left out"
-/// (`a-policy-lists-where-a-check-may-run@45e88444965b`): `sluice exec`
+/// (`a-policy-lists-where-a-check-may-run@840893b4924b`): `sluice exec`
 /// leaves out the required checks the policy keeps to pools, saying so
 /// before its checks run, runs the rest, and gives each left out in
 /// `--json`; with every check left out, it runs none and exits 0.
@@ -5044,6 +5104,108 @@ fn exec_leaves_out_the_checks_kept_to_pools() {
         serde_json::from_str(&out).unwrap_or_else(|e| panic!("{e}: {out}"));
     assert_eq!(doc["exit"], 0);
     assert_eq!(doc["left_out"][0]["check"], "cli:dist-x86_64-linux");
+}
+
+/// The fakes on a macOS host, `branch` on its remote requiring `require`
+/// and trusting the signers `trust`, with `[pools.studio]` the hosts that
+/// sign as `studio` and `[runs_on]` keeping `a:test` to them. `a:test`
+/// reads `a/`.
+fn studio(branch: &str, require: &str, trust: &str) -> Fakes {
+    let f = Fakes::new();
+    let policy = format!(
+        "[tests]\nrunner = \"fake\"\n\n\
+         [systems]\nmacos-arm64 = {{ os = \"macos\", arch = \"aarch64\" }}\n\n\
+         [signers.sessions]\nssh = \"deneb ssh-ed25519 AAAA\"\n\n\
+         [signers.studio]\nssh = \"studio ssh-ed25519 BBBB\"\n\n\
+         [pools.studio]\nhosts = {{}}\nsigner = \"studio\"\n\n\
+         [branches.\"{branch}\"]\nrequire = {require}\nsystems = [\"macos-arm64\"]\n\
+         remote = \"origin\"\ntrust = {trust}\n\n[runs_on]\n\"a:test\" = [\"studio\"]\n"
+    );
+    f.world.init(
+        branch,
+        &[(".config/sluice.toml", policy.as_str()), ("a/lib", "1")],
+    );
+    f.world.platform("macos", "aarch64");
+    f.world.untagged_task("a:test", "a/");
+    f
+}
+
+/// exec-checks' "A check kept to a pool of hosts"
+/// (`a-policy-lists-where-a-check-may-run@840893b4924b`): `sluice exec` on a
+/// host that signs as another signer says the check runs only in the pool
+/// and runs no task of it, and on a machine of the pool runs it.
+#[test]
+fn exec_leaves_out_a_check_kept_to_a_pool_of_other_hosts() {
+    let exec_as = |signer: &str| {
+        let f = studio(BRANCH, "[\"a:test\"]", "[\"sessions\", \"studio\"]");
+        f.world.signs_as(signer);
+        work(&f, "unit/a", "agent-a", &[("a/lib", Some("2"))]);
+        let host = support::FakeHost {
+            peer: sluice_core::Peer {
+                signer: Some(signer.into()),
+                ..sluice_core::Peer::default()
+            },
+            ..support::FakeHost::new(f.world.clone(), 0)
+        };
+        let cli = Cli::try_parse_from(["sluice", "exec", BRANCH, "--worktree", "unit/a"]).unwrap();
+        let mut out = Vec::new();
+        let pause = Rounds(Cell::new(0));
+        let code = run(cli, f.seams(), &host, &(), &(), &f.clock, &pause, &mut out).unwrap();
+        let ran: Vec<String> = f.world.observed().into_iter().map(|(t, _, _)| t).collect();
+        (code, String::from_utf8(out).unwrap(), ran)
+    };
+    let (code, out, ran) = exec_as("sessions");
+    assert_eq!(code, LANDED, "{out}");
+    assert!(
+        out.starts_with("left out: a:test runs only in studio\n"),
+        "{out}"
+    );
+    assert!(ran.is_empty(), "{ran:?}");
+
+    let (code, out, ran) = exec_as("studio");
+    assert_eq!(code, LANDED, "{out}");
+    assert!(!out.contains("left out"), "{out}");
+    assert_eq!(ran, ["a:test"]);
+}
+
+/// codebuild-pool's "sluice pool check names a pool of hosts": the pool is
+/// named by its signer, with whether the branch trusts it, and the check
+/// fails only where the branch requires one kept to pools of hosts it does
+/// not trust. No service is asked: the fakes' host reaches none.
+#[test]
+fn pool_check_names_a_pool_of_hosts() {
+    let check = |require: &str, trust: &str| {
+        let f = studio("main", require, trust);
+        sluice(&f, &["pool", "check", "main"])
+    };
+    let is = "[pools.studio] is the hosts that sign as studio, which claim runs themselves";
+
+    // A pool the branch trusts.
+    let (code, said) = check("[\"a:test\"]", "[\"sessions\", \"studio\"]");
+    assert_eq!(code, 0, "{said}");
+    assert!(
+        said.contains(&format!("ok      {is}; main's trust lists studio")),
+        "{said}"
+    );
+
+    // A check kept to a pool the branch does not trust.
+    let (code, said) = check("[\"a:test\"]", "[\"sessions\"]");
+    assert_eq!(code, FAILED, "{said}");
+    assert!(
+        said.contains(
+            "failed  a:test runs only in [pools.studio], and main's trust does not list studio, \
+             so no pass of it counts"
+        ),
+        "{said}"
+    );
+
+    // A pool only another branch uses.
+    let (code, said) = check("[\"b:test\"]", "[\"sessions\"]");
+    assert_eq!(code, 0, "{said}");
+    assert!(
+        said.contains(&format!("note    {is}; main's trust does not list studio")),
+        "{said}"
+    );
 }
 
 /// The fakes on a macOS host, `bolt/*` requiring `#check-static` on
@@ -5123,7 +5285,7 @@ fn left_out_by(keep: &str, named: &str, doc: serde_json::Value) {
 /// `a-branchs-gate-is-its-policys@644db2454dbc`, exec-checks' "A check
 /// kept to another system": a worktree's run on a macOS host leaves out
 /// `cli:dist-x86_64-linux`, which the gate requires on `linux-x64` alone
-/// by `systems_for` and no `[place]` names, as weir's and flume's main
+/// by `systems_for` and no `[runs_on]` names, as weir's and flume's main
 /// keep their Linux archives and site: it says so with the system it runs
 /// on, runs and records nothing of it, and exits by the checks it held.
 #[test]
@@ -5156,13 +5318,13 @@ fn exec_leaves_out_a_check_its_gate_requires_only_on_another_system() {
 }
 
 /// exec-checks' "A release build kept off the host" on the same host: a
-/// check `[place]` sends to the pool, as flume's `site:release =
+/// check `[runs_on]` sends to the pool, as flume's `site:release =
 /// ["forge"]`, reads as one its gate requires on another system, named
 /// with its pool.
 #[test]
 fn exec_leaves_out_a_check_kept_to_a_pool_as_one_kept_to_another_system() {
     left_out_by(
-        "[place]\n\"cli:dist-x86_64-linux\" = [\"forge\"]\n",
+        "[runs_on]\n\"cli:dist-x86_64-linux\" = [\"forge\"]\n",
         "left out: cli:dist-x86_64-linux runs only in forge",
         serde_json::json!({"check": "cli:dist-x86_64-linux", "places": ["forge"]}),
     );
@@ -11937,17 +12099,17 @@ fn job_run_on_a_pool_on_github_enters_its_setup_in_place_of_the_toolchain() {
     });
 }
 
-/// satisfies: `a-policy-lists-where-a-check-may-run@45e88444965b`: `sluice
+/// satisfies: `a-policy-lists-where-a-check-may-run@840893b4924b`: `sluice
 /// job run --head` runs a pull request's head in the branch's one pool on
 /// GitHub, `forge`, as `sluice job setup` finds it, holding only the
 /// required checks that may run there: `main` requires `#gate` and
-/// `a:test`, and `[place]` keeps `#gate` to the hosts.
+/// `a:test`, and `[runs_on]` keeps `#gate` to the hosts.
 #[test]
 fn job_run_of_a_head_holds_only_the_checks_its_pool_may_run() {
     support::in_kit(|kit| {
         let f = Fakes::new();
         let policy = POOLED.replace("require = [\"#gate\"]", "require = [\"#gate\", \"a:test\"]")
-            + "\n[place]\n\"#gate\" = [\"hosts\"]\n";
+            + "\n[runs_on]\n\"#gate\" = [\"hosts\"]\n";
         f.world
             .init("main", &[(POLICY_PATH, policy.as_str()), ("a/lib", "a1")]);
         f.world.task("a:test", "a/");
@@ -12698,6 +12860,60 @@ fn job_record(f: &Fakes, claim: &str, bundle: Option<&std::path::Path>) -> (i32,
     sluice(f, &args)
 }
 
+/// run-signing's "A run that names its files counts as the same run without
+/// them": a pool's bundle whose passed check names a file, pushed, ends the
+/// run with the outcomes it holds, and is added to its signer's runs byte
+/// for byte.
+#[test]
+fn job_record_takes_a_run_that_names_its_files() {
+    support::in_kit(|kit| {
+        use base64::Engine as _;
+        use sluice::signing::statement::{Run, Statement};
+        use sluice_core::records::{CheckOutcome, RunState};
+        let base64 = base64::engine::general_purpose::STANDARD;
+        let f = Fakes::new();
+        let claim = pooled(&f, &["a", "b"]);
+        let out = support::folder(&kit, "job-record-files");
+        let ran = job_run(&f, &claim, out.as_path());
+        let mut bundle: serde_json::Value =
+            serde_json::from_str(&job_sign(&f, &claim, &ran, out.as_path())).unwrap();
+        let payload = &mut bundle["dsseEnvelope"]["payload"];
+        let signed = base64.decode(payload.as_str().unwrap()).unwrap();
+        let mut run: Run = serde_json::from_value(
+            serde_json::from_slice::<serde_json::Value>(&signed).unwrap()["predicate"].take(),
+        )
+        .unwrap();
+        for r in &mut run.results {
+            if r.check == "a:test" {
+                r.files.insert(format!("{}.tar.gz", r.key), "e8".repeat(32));
+            } else {
+                r.outcome = sluice_seams::Outcome::Fail;
+            }
+        }
+        run.pushed = Some(true);
+        let statement = Statement::of(run);
+        assert_eq!(statement.subject.len(), 3, "two checks and one file");
+        *payload = base64
+            .encode(serde_json::to_vec(&statement).unwrap())
+            .into();
+        let bytes = serde_json::to_vec_pretty(&bundle).unwrap();
+        let path = out.as_path().join("bundle.json");
+        std::fs::write(&path, &bytes).unwrap();
+
+        let (code, said) = job_record(&f, &claim, Some(&path));
+        assert_eq!(code, 0, "{said}");
+        let adds = f.world.signed_adds();
+        assert_eq!(adds.len(), 1);
+        assert_eq!(adds[0].0, "forge");
+        assert_eq!(adds[0].2, bytes, "byte for byte");
+        let run = pooled_runs(&f)[0].clone();
+        assert_eq!(run.state, RunState::Closed);
+        let ended = run.ended.expect("ended");
+        assert_eq!(ended.outcomes.get("a:test"), Some(&CheckOutcome::Passed));
+        assert_eq!(ended.outcomes.get("b:test"), Some(&CheckOutcome::Failed));
+    });
+}
+
 /// satisfies: `a-claim-lapses-only-when-its-holder-shows-no-sign-of-life`:
 /// a record under a lapsed claim is refused.
 #[test]
@@ -12954,6 +13170,109 @@ fn a_pools_runs_that_could_not_start_count_toward_nothing() {
     });
 }
 
+/// [`POOLED`] requiring no check by name, its runs the pool's alone.
+fn pooled_requiring_none() -> String {
+    let policy = POOLED
+        .replace("require = [\"#gate\"]\n", "")
+        .replace("ed25519 AAAA\"\n", "ed25519 AAAA\"\nsystems = []\n");
+    assert!(!policy.contains("#gate") && policy.contains("systems = []"));
+    policy
+}
+
+/// What a pool's run job hands over to a sign job that signs nothing.
+#[derive(Clone, Copy, Debug)]
+enum HandedOver {
+    Nothing,
+    /// The report of its run.
+    Report,
+    /// A report that passed and names no task, whatever its run did.
+    NoTask,
+}
+
+/// The newest pool's job of `main` run and recorded, handing over `what`
+/// with nothing signed, in the folder `name`; and the lead's round after.
+fn records_signing_nothing(f: &Fakes, kit: &weir_resident::kit::Kit, name: &str, what: HandedOver) {
+    let claim = f.world.launches().last().expect("dispatched").claim.clone();
+    let out = support::folder(kit, name);
+    if !matches!(what, HandedOver::Nothing) {
+        let report = job_run(f, &claim, out.as_path()).join("report.json");
+        if matches!(what, HandedOver::NoTask) {
+            let mut ran: sluice_seams::RunReport =
+                serde_json::from_slice(&std::fs::read(&report).unwrap()).unwrap();
+            ran.tasks.clear();
+            std::fs::write(&report, serde_json::to_vec(&ran).unwrap()).unwrap();
+        }
+    }
+    let from = out.as_path().to_str().unwrap();
+    let args = [
+        "job", "record", "--claim", &claim, "--branch", "main", "--from", from,
+    ];
+    let (code, said) = sluice(f, &args);
+    assert_eq!(code, 0, "{said}");
+    f.world.be_host("a");
+    pool_lead(f).step("main").unwrap();
+    f.world.be_host("runner");
+}
+
+/// Where `main`'s one submission stands, landed or live.
+fn first_state(f: &Fakes) -> sluice_core::records::State {
+    pool_lead(f).state(1).unwrap().expect("submitted").state
+}
+
+/// satisfies: `a-run-whose-executor-stopped-has-no-outcome@3f5937285e61`,
+/// `a-candidate-with-no-outcome-in-runs-in-a-row-reads-not-passed@639a26718cf8`:
+/// on a gate that requires no check by name, a pool's job that signed
+/// nothing is no pass where it kept no report, where nothing of its report
+/// is signed, or where a command suite's report names no command: it is
+/// sent again up to the bound, and then the combination reads failed.
+#[test]
+fn a_pools_job_that_signed_nothing_for_an_empty_gate_is_sent_again_up_to_the_bound() {
+    support::in_kit(|kit| {
+        use sluice_core::records::State;
+        for (n, (command, what)) in [
+            (true, HandedOver::Nothing),
+            (true, HandedOver::Report),
+            (true, HandedOver::NoTask),
+            (false, HandedOver::Nothing),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let f = Fakes::new();
+            if command {
+                f.world.runs_one_command("true");
+            }
+            pooled_as(&f, &pooled_requiring_none(), &["a"]);
+            for round in 0..3 {
+                let sent = f.world.launches().len();
+                assert_eq!(sent, round + 1, "{command} {what:?}: one job a run");
+                records_signing_nothing(&f, &kit, &format!("signed-nothing-{n}-{round}"), what);
+                assert_ne!(first_state(&f), State::Landed, "{command} {what:?}");
+            }
+            f.world.be_host("a");
+            pool_lead(&f).step("main").unwrap();
+            assert_eq!(f.world.launches().len(), 3, "{command} {what:?}: no more");
+            assert_eq!(first_state(&f), State::Failed, "{command} {what:?}");
+        }
+    });
+}
+
+/// satisfies: `a-verdict-is-the-gate-read-over-the-checks-the-candidate-affects@aff5c2b77526`:
+/// on a gate that requires nothing, a pool's run whose runner planned no
+/// task has nothing to sign, and its work lands after that one run.
+#[test]
+fn a_pools_run_that_plans_no_task_lands_after_one_run() {
+    support::in_kit(|kit| {
+        let f = Fakes::new();
+        pooled_as(&f, &pooled_requiring_none(), &["a"]);
+        records_signing_nothing(&f, &kit, "planned-none", HandedOver::Report);
+        f.world.be_host("a");
+        pool_lead(&f).step("main").unwrap();
+        assert_eq!(first_state(&f), sluice_core::records::State::Landed);
+        assert_eq!(f.world.launches().len(), 1, "one job");
+    });
+}
+
 /// satisfies: `a-pools-job-start-is-its-claim-and-a-lost-job-lapses`,
 /// `a-launched-run-runs-in-one-job-and-is-signed-in-another`,
 /// `a-head-and-a-candidate-are-fetchable-by-every-host-that-can-act-on-them`:
@@ -13051,6 +13370,118 @@ fn job_record_leaves_a_key_the_tree_does_not_bear_out_without_a_result() {
         let snap = f.sluice().seams().state.read("main").unwrap();
         let doc = sluice_core::line::Line::load("main", snap).unwrap().doc;
         assert_ne!(doc.candidates[0].state, CandidateState::Passed);
+    });
+}
+
+/// satisfies: `a-run-whose-executor-stopped-has-no-outcome@3f5937285e61`,
+/// `a-run-is-taken-only-by-its-system-and-a-listed-key@56bd1a310bb0`: a
+/// pool's run whose report names a task the run was not given ends with no
+/// outcome for it, whether the run was given its check by name or by a tag,
+/// whose tasks are read from the combination's tree. Its follow-up holds
+/// the check it was given alone (weir's #138 on 2026-12-22, whose
+/// linux-arm64 follow-ups held linux-x64's archive).
+#[test]
+fn a_pools_follow_up_holds_only_the_checks_its_run_was_given() {
+    support::in_kit(|kit| {
+        use sluice_core::records::CheckOutcome;
+        for (n, require) in ["a:test", "#gate"].into_iter().enumerate() {
+            let f = Fakes::new();
+            f.world.tagged_task("a:dist-x86_64-linux", "a/", "dist");
+            f.world.reports_too("a:dist-x86_64-linux");
+            let policy = POOLED.replace("\"#gate\"", &format!("\"{require}\""));
+            let claim = pooled_as(&f, &policy, &["a"]);
+            let out = support::folder(&kit, &format!("job-record-beyond-{n}"));
+            let ran = job_run(&f, &claim, out.as_path());
+            let report: sluice_seams::RunReport =
+                serde_json::from_slice(&std::fs::read(ran.join("report.json")).unwrap()).unwrap();
+            assert_eq!(report.tasks.len(), 2, "the report names both");
+            // The combination's tree bears out neither key, so the sign job
+            // signs nothing.
+            f.world.forges("a:test");
+            f.world.forges("a:dist-x86_64-linux");
+            let (code, said) = sluice(
+                &f,
+                &[
+                    "job",
+                    "record",
+                    "--claim",
+                    &claim,
+                    "--branch",
+                    "main",
+                    "--from",
+                    ran.to_str().unwrap(),
+                ],
+            );
+            assert_eq!(code, 0, "{said}");
+            let ended = pooled_runs(&f)[0].ended.clone().expect("ended");
+            assert!(
+                matches!(ended.outcomes["a:test"], CheckOutcome::None { .. }),
+                "{ended:?}"
+            );
+            assert!(
+                !ended.outcomes.contains_key("a:dist-x86_64-linux"),
+                "{require}: {ended:?}"
+            );
+
+            f.world.be_host("a");
+            pool_lead(&f).step("main").unwrap();
+            let runs = pooled_runs(&f);
+            let follow = runs
+                .iter()
+                .find(|r| r.follows == Some(0))
+                .expect("a follow-up of the run");
+            assert!(follow.checks.contains(&"a:test".to_string()));
+            assert!(
+                follow.checks.iter().all(|c| c == "a:test" || c == require),
+                "{require}: {:?}",
+                follow.checks
+            );
+        }
+    });
+}
+
+/// satisfies: `a-task-that-failed-a-check-fails-it-under-its-own-key`: a
+/// task that a pool's run reports as having failed a check it was given
+/// stays in the run's outcomes, whether the check was given by name or by a
+/// tag, so the submission is told what failed.
+#[test]
+fn a_pools_run_keeps_the_fail_of_a_task_its_check_depends_on() {
+    support::in_kit(|kit| {
+        use sluice_core::records::CheckOutcome;
+        for (n, require) in ["a:test", "#gate"].into_iter().enumerate() {
+            let f = Fakes::new();
+            f.world.untagged_task("a:install", "a/");
+            f.tests.depends_on("a:test", "a:install");
+            f.world.fails_when("a:install", |_| true);
+            let policy = POOLED.replace("\"#gate\"", &format!("\"{require}\""));
+            let claim = pooled_as(&f, &policy, &["a"]);
+            let out = support::folder(&kit, &format!("job-record-failed-by-{n}"));
+            let ran = job_run(&f, &claim, out.as_path());
+            let bundle = out.as_path().join("bundle.json");
+            std::fs::write(&bundle, job_sign(&f, &claim, &ran, out.as_path())).unwrap();
+            let (code, said) = sluice(
+                &f,
+                &[
+                    "job",
+                    "record",
+                    "--claim",
+                    &claim,
+                    "--branch",
+                    "main",
+                    "--bundle",
+                    bundle.to_str().unwrap(),
+                    "--from",
+                    ran.to_str().unwrap(),
+                ],
+            );
+            assert_eq!(code, 0, "{said}");
+            let ended = pooled_runs(&f)[0].ended.clone().expect("ended");
+            assert_eq!(
+                ended.outcomes.get("a:install"),
+                Some(&CheckOutcome::Failed),
+                "{require}: {ended:?}"
+            );
+        }
     });
 }
 

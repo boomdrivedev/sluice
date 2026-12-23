@@ -256,6 +256,8 @@ struct Inner {
     refusals_of_moves: Vec<String>,
     // the check
     tasks: Vec<TaskDef>,
+    /// Tasks every run reports, whatever checks it was given.
+    reported_too: BTreeSet<String>,
     fail_rules: Vec<(String, Predicate)>,
     flaky: BTreeMap<String, VecDeque<Outcome>>,
     hang: BTreeSet<String>,
@@ -275,6 +277,9 @@ struct Inner {
     /// The runner reads every check as affected, as the command
     /// runner does.
     reads_every: bool,
+    /// The suite's one command, as the command runner's: every run is of
+    /// this task alone, whatever checks it was given.
+    one_command: Option<String>,
     /// Asking the runner's affected reading fails, with why.
     reads_fail: Option<String>,
     /// Every change the runner's affected reading was asked of.
@@ -422,6 +427,7 @@ struct Inner {
     jobs: BTreeMap<String, sluice_seams::Job>,
     /// Every branch a pool was woken for, in order.
     wakes: Vec<String>,
+    woken_kinds: Vec<String>,
     /// The signer the host's results are recorded as signed by.
     signer: Option<String>,
     /// The hosts whose signing key no branch's policy lists for the signer
@@ -860,29 +866,70 @@ impl World {
             .max_by_key(|r| (inner.commits[r].generation, r.clone()))
     }
 
+    /// Every best common ancestor of `a` and `b`: each commit both hold
+    /// that no other commit both hold descends from.
+    fn merge_bases(inner: &Inner, a: &Rev, b: &Rev) -> Vec<Rev> {
+        let ours = Self::ancestors(inner, a);
+        let common: Vec<Rev> = Self::ancestors(inner, b)
+            .into_iter()
+            .filter(|r| ours.contains(r))
+            .collect();
+        let under: BTreeSet<Rev> = common
+            .iter()
+            .flat_map(|r| inner.commits[r].parents.iter())
+            .flat_map(|p| Self::ancestors(inner, p))
+            .collect();
+        common.into_iter().filter(|r| !under.contains(r)).collect()
+    }
+
+    /// The tree `a` and `b` are merged on: their merge base's, or, where
+    /// they have several, those merged with each other, as git's own
+    /// recursive merge does, a path they contest there left as neither has
+    /// it.
+    fn base_tree(inner: &Inner, a: &Rev, b: &Rev) -> Tree {
+        let bases = Self::merge_bases(inner, a, b);
+        let Some((first, rest)) = bases.split_first() else {
+            return Tree::default();
+        };
+        rest.iter()
+            .fold(inner.commits[first].tree.clone(), |tree, next| {
+                let on = Self::base_tree(inner, first, next);
+                let (mut merged, contested) = Self::merge_on(&on, &tree, &inner.commits[next].tree);
+                for path in contested {
+                    merged.insert(path.clone(), format!("<<<<<<< {path}"));
+                }
+                merged
+            })
+    }
+
     /// `head`'s tree merged onto `onto`'s, a three-way merge per path on
-    /// the merge base of the two; the paths in conflict where they do not
+    /// their [`World::base_tree`]; the paths in conflict where they do not
     /// merge.
     fn merge_trees(
         inner: &Inner,
         onto: &Rev,
         head: &Rev,
     ) -> std::result::Result<Tree, Vec<String>> {
-        let base = World::merge_base(inner, onto, head);
-        let b = base
-            .as_ref()
-            .map(|r| inner.commits[r].tree.clone())
-            .unwrap_or_default();
-        let ours = inner.commits[onto].tree.clone();
-        let theirs = inner.commits[head].tree.clone();
+        let base = World::base_tree(inner, onto, head);
+        let (tree, conflicts) =
+            World::merge_on(&base, &inner.commits[onto].tree, &inner.commits[head].tree);
+        match conflicts.is_empty() {
+            true => Ok(tree),
+            false => Err(conflicts),
+        }
+    }
+
+    /// `theirs` merged onto `ours` path by path, from `base`: the tree, and
+    /// the paths in conflict, which it holds as `ours` does.
+    fn merge_on(base: &Tree, ours: &Tree, theirs: &Tree) -> (Tree, Vec<String>) {
         let mut tree = ours.clone();
         let mut conflicts = Vec::new();
-        let paths: BTreeSet<&String> = b.keys().chain(theirs.keys()).collect();
+        let paths: BTreeSet<&String> = base.keys().chain(theirs.keys()).collect();
         for p in paths {
-            if b.get(p) == theirs.get(p) {
+            if base.get(p) == theirs.get(p) {
                 continue;
             }
-            if ours.get(p) == b.get(p) || ours.get(p) == theirs.get(p) {
+            if ours.get(p) == base.get(p) || ours.get(p) == theirs.get(p) {
                 match theirs.get(p) {
                     Some(c) => tree.insert(p.clone(), c.clone()),
                     None => tree.remove(p),
@@ -891,10 +938,7 @@ impl World {
                 conflicts.push(p.clone());
             }
         }
-        match conflicts.is_empty() {
-            true => Ok(tree),
-            false => Err(conflicts),
-        }
+        (tree, conflicts)
     }
 
     pub fn moves(&self) -> Vec<MoveRecord> {
@@ -1100,6 +1144,12 @@ impl World {
         });
     }
 
+    /// From now, every run reports `task` too, whatever checks it was
+    /// given, as an older run's report read as this one's does.
+    pub fn reports_too(&self, task: &str) {
+        self.0.locked().reported_too.insert(task.into());
+    }
+
     /// `task` fails on any revision whose tree satisfies `when`.
     pub fn fails_when(&self, task: &str, when: impl Fn(&Tree) -> bool + Send + Sync + 'static) {
         self.0
@@ -1212,6 +1262,16 @@ impl World {
     /// command runner does; `false` lets it narrow again.
     pub fn reads_every(&self, every: bool) {
         self.0.locked().reads_every = every;
+    }
+
+    /// The suite is one command from now, as `[tests] runner = "command"`
+    /// has it: each run, whatever checks it was given, runs the one check
+    /// `command` names and reports it, narrowed by nothing.
+    pub fn runs_one_command(&self, command: &str) {
+        self.untagged_task(command, "");
+        let mut inner = self.0.locked();
+        inner.reads_every = true;
+        inner.one_command = Some(command.into());
     }
 
     /// Asking the runner's affected reading fails from now, for
@@ -1841,6 +1901,11 @@ impl World {
         self.0.locked().wakes.clone()
     }
 
+    /// The kind of the pool each of [`World::wakes`] asked, in order.
+    pub fn woken_kinds(&self) -> Vec<String> {
+        self.0.locked().woken_kinds.clone()
+    }
+
     /// From now, `task`'s reported key is one the candidate's tree does
     /// not bear out, as a check that lies about its key reports it: the
     /// profile answers it refused, saying `<task>: the manifest under its
@@ -2034,18 +2099,24 @@ impl World {
                 refused: None,
             };
         }
+        let one_command = inner.one_command.clone();
         let since = request
             .since
             .as_ref()
+            .filter(|_| one_command.is_none())
             .map(|r| inner.commits[r].tree.clone());
         let wanted: Vec<TaskDef> = inner
             .tasks
             .iter()
-            .filter(|t| {
-                request.required.iter().any(|q| match q.strip_prefix('#') {
-                    Some(tag) => t.tags.contains(tag),
-                    None => *q == t.name,
-                })
+            .filter(|t| match &one_command {
+                Some(command) => t.name == *command,
+                None => {
+                    inner.reported_too.contains(&t.name)
+                        || request.required.iter().any(|q| match q.strip_prefix('#') {
+                            Some(tag) => t.tags.contains(tag),
+                            None => *q == t.name,
+                        })
+                }
             })
             .cloned()
             .collect();
@@ -3479,7 +3550,9 @@ impl Branch for FakeBranch {
             bail!("no revision {onto} or {head}");
         }
         Ok(match World::merge_trees(&inner, onto, head) {
-            Ok(_) => Merges::Clean,
+            Ok(tree) => Merges::Clean {
+                changes: tree != inner.commits[onto].tree,
+            },
             Err(paths) => Merges::Conflict { paths },
         })
     }
@@ -3547,6 +3620,15 @@ impl Branch for FakeBranch {
 
     fn contains(&self, tip: &Rev, rev: &Rev) -> Result<bool> {
         Ok(World::ancestors(&self.0 .0.locked(), tip).contains(rev))
+    }
+
+    fn lacked(&self, onto: &Rev, head: &Rev) -> Result<Vec<Rev>> {
+        let inner = self.0 .0.locked();
+        let held = World::ancestors(&inner, onto);
+        Ok(World::ancestors(&inner, head)
+            .into_iter()
+            .filter(|r| !held.contains(r))
+            .collect())
     }
 
     fn merge_base(&self, a: &Rev, b: &Rev) -> Result<Option<Rev>> {
@@ -4068,11 +4150,13 @@ impl Tests for FakeTests {
 
     fn wake(
         &self,
-        _kind: &(String, sluice_seams::Setting),
+        kind: &(String, sluice_seams::Setting),
         branch: &str,
         _remote: Option<&str>,
     ) -> Result<()> {
-        self.0 .0.locked().wakes.push(branch.into());
+        let mut inner = self.0 .0.locked();
+        inner.wakes.push(branch.into());
+        inner.woken_kinds.push(kind.0.clone());
         Ok(())
     }
 
@@ -4327,6 +4411,10 @@ impl Tests for FakeTests {
         Ok(Equipped {
             steps: inner.equip_steps.clone(),
         })
+    }
+
+    fn one_command(&self, _tests: &Settings) -> Result<bool> {
+        Ok(self.0 .0.locked().one_command.is_some())
     }
 
     /// Each pair's required checks whose prefix holds a path the
