@@ -1,0 +1,29 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 292,
+  "branch": "bolt/sluice-publishes-its-file-for-macs",
+  "head": "8a20d8617a42d272b57a5fc352c017efa83328ad",
+  "from": {
+    "agent": "chore/sluice-publishes-its-mac-archive",
+    "worktree": "chore/sluice-publishes-its-mac-archive",
+    "path": "/Users/chuck/.local/share/flume/places/2db1db6f889b/chore--sluice-publishes-its-mac-archive",
+    "host": "deneb"
+  },
+  "submitted": "2026-12-23T18:34:06Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 1,
+  "state": "landed",
+  "tested": {
+    "combination": "0412ebb571d7389bd231ef6c6963287e0576d4c3",
+    "on": "a24a54e9581bafba96b3ae3702fb97ba060cabe2",
+    "submissions": [
+      292
+    ]
+  },
+  "result": "passed",
+  "landed_as": "8b4f9e198f6995718c128547f5a214da6e2aea5a",
+  "drive": "32eaa027-ca86-8bc8-aaa8-f77481c0a7c1",
+  "under_test_ms": 1183000,
+  "span": "00-083bb73dd7c56f29a19aa79753522510-3b21c39f72d06f90-01"
+}
