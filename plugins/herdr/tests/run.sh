@@ -3389,6 +3389,34 @@ cmp -s "$t/one" "$t/forty" || fail "the tokens differ: $(cat "$t/one" "$t/forty"
 [ "$one" -gt 0 ] && [ "$forty" = "$one" ] || fail "forty started $forty processes, one $one: $(cat "$FAKE"/*-calls)"
 pass
 
+fresh 'sidebar: documents larger than a command line holds'
+# macOS refuses a command whose arguments and environment pass 1 MiB, and
+# Linux one argument of 128 KiB. Two documents are each larger than that,
+# by the landings and conflicts of branches no pane is about, so neither
+# all of them nor one alone could be an argument.
+many_docs
+many_panes herdr a b c d e f g h i n
+for f in "$S/docs/h1--x-1" "$S/docs/h2--x-1"; do
+  jq -c '.branches += [range(350) as $b | {branch: "change/a-branch-with-a-name-as-long-as-most-\($b)", at: .branches[0].at,
+      version: 1, window: 1, parallel: 2, depth: 0, candidates: [], submissions: [],
+      recent: [range(10) as $r | (1000 + $b * 10 + $r) as $id | {schema: "sluice/log@1", at: "2026-10-16T18:0\($r):00Z"}
+        + if $r % 2 == 0 then {event: "landed", ids: [$id], to: "46cc4290c0b03f4a00e846cc4290c0b03f4a00e8"}
+          else {event: "conflict", id: $id, with: [], paths: [range(4) | "crates/sluice/src/a/module/file\(.).rs"]} end],
+      recent_paths: ([range(10) | {"\(1000 + $b * 10 + .)": "/w/of/a/change/with/a/name/as/long/as/most/\($b)/\(.)"}] | add),
+      recent_subjects: ([range(10) | {"\(1000 + $b * 10 + .)": "fix(sluice): a subject as long as most of them are, \(.)"}] | add)}]' \
+    "$f.json" >"$t/large"
+  jq -c --slurpfile d "$t/large" '. + ([$d[0].branches[] | .branch as $b | .recent_paths // {} | to_entries[]
+    | {(.key): {path: .value, branch: $b}}] | add)' "$f.paths" >"$t/paths"
+  mv "$t/large" "$f.json"
+  mv "$t/paths" "$f.paths"
+  [ "$(wc -c <"$f.json")" -gt 1048576 ] || fail "${f##*/} holds only $(wc -c <"$f.json") bytes"
+done
+sh "$plugin/bin/tokens.sh"
+code=$?
+[ "$code" = 0 ] || fail "the run exited $code"
+[ "$(set_of)" = "$many_words" ] || fail "set: $(set_of)"
+pass
+
 fresh 'watch: twenty changes in a second make two runs at most'
 doc >"$FAKE/watch-work.jsonl"
 touch "$FAKE/hold"
