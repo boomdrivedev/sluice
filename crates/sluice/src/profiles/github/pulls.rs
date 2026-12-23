@@ -3049,6 +3049,10 @@ impl Branch for FetchedOnce<'_> {
         self.branch.held(branch)
     }
 
+    fn named(&self, branch: &str, revision: &str) -> Result<sluice_seams::Named> {
+        self.branch.named(branch, revision)
+    }
+
     fn copy(&self, branch: &str) -> Result<HostCopy> {
         self.branch.copy(branch)
     }

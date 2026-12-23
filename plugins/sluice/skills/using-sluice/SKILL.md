@@ -403,6 +403,30 @@ hides its processes' environments, as macOS does, measures no check
 under moon and says so; read it on a Linux host. What it shows decides
 nothing: a run counts at its declared cost.
 
+## A slow check at a landed revision: `sluice check`
+
+Some checks are too slow for a gate, such as an end-to-end suite. To have
+one run at a revision the branch has landed, ask for it by its task or
+tag, by a commit or a tag of git's:
+
+```sh
+sluice check v0.42.0 --check '#check-e2e'                       # ask, and see where it stands
+sluice check v0.42.0 --check '#check-e2e' --wait --timeout 9m   # follow it; 5 while it goes on
+```
+
+- It is for landed revisions only. For work in your worktree, use
+  `sluice exec`; sluice refuses a revision the branch does not hold, exit
+  `2`. `--branch <branch>` names the branch where it is not the default.
+- Ask only when the check is wanted: nothing takes an ask back. Asking
+  again joins a run under way and is answered from a pass; it runs a
+  failed check again, so read `why` and the log first.
+- `--wait` exits `0` when every check passed, `1` when one failed, and `5`
+  when `--timeout` ran out, the checks still going. `--json` gives one
+  document for a tool, whose keys are in
+  <https://agentplot.github.io/sluice/reference/commands/#sluice-check>.
+- `waiting` comes with why. One that says no machine may run it needs the
+  policy or a machine changed, so tell the user rather than ask again.
+
 ## Servers in your worktree
 
 A dev server or stack you keep up while you work is started by

@@ -267,7 +267,8 @@ struct Check {
     branch: Option<String>,
     /// Its checkout; `null` while it is about to start.
     place: Option<String>,
-    /// Whose it is: `combination`, `agent` or `preview`.
+    /// Whose it is: `combination`, `agent`, `preview`, or `asked` for a
+    /// check asked for at a landed revision.
     kind: &'static str,
     started: String,
 }
@@ -281,6 +282,7 @@ impl Check {
             place: Some(entry.place.clone()).filter(|p| !p.is_empty()),
             kind: match entry.kind {
                 Kind::Queue => "combination",
+                Kind::Session if entry.asked => "asked",
                 Kind::Session if preview => "preview",
                 Kind::Session => "agent",
             },
@@ -292,6 +294,7 @@ impl Check {
         let whose = match self.kind {
             "combination" => "a combination's checks",
             "preview" => "a preview's command",
+            "asked" => "a check asked for at a landed revision",
             _ => "an agent's check",
         };
         let branch = self.branch.as_ref().map(|b| format!(" {b}"));
@@ -869,6 +872,7 @@ mod tests {
                 .to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
             branch: branch.map(str::to_string),
             cost: None,
+            asked: false,
         }
     }
 
@@ -1035,6 +1039,28 @@ mod tests {
             room.changed();
             assert_eq!(drain.next().await.1, Some(0));
         });
+    }
+
+    /// A check asked for at a landed revision, whose entry is a session's in
+    /// every other way, is named as one and no agent's.
+    #[test]
+    fn a_drain_names_an_asked_check_as_one() {
+        let asked = Entry {
+            asked: true,
+            ..entry(
+                Kind::Session,
+                "/host/sluice.git",
+                Some("main"),
+                "sluice/try/main/7",
+                90,
+            )
+        };
+        let check = Check::of(&asked, "sluice".into());
+        assert_eq!(check.kind, "asked");
+        assert_eq!(
+            check.line(noon()),
+            "  sluice main · a check asked for at a landed revision in sluice/try/main/7 · 1m 30s"
+        );
     }
 
     /// A preview that is up is named as staying up, and not waited for; one

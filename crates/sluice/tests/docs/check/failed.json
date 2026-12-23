@@ -1,0 +1,31 @@
+{
+  "branch": "main",
+  "checks": [
+    {
+      "cause": "failed",
+      "check": "#check-e2e",
+      "runs": [
+        {
+          "cause": "failed",
+          "ended_at": "2026-12-22T21:15:51Z",
+          "failed": [
+            {
+              "task": "cli:e2e"
+            }
+          ],
+          "log": "https://github.com/acme/widget/actions/runs/18234567890",
+          "pool": "forge",
+          "signer": "forge",
+          "state": "failed",
+          "system": "linux-x64",
+          "took_ms": 700000,
+          "why": "cli:e2e failed"
+        }
+      ],
+      "state": "failed",
+      "tasks": ["cli:e2e", "site:e2e"],
+      "why": "cli:e2e failed"
+    }
+  ],
+  "revision": "4f1c9ae2b7d05c3e8a61f94d20b8e7c3a5d6f018"
+}
