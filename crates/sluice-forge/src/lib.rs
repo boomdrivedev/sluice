@@ -165,7 +165,7 @@ pub struct Posting {
 pub struct Posted {
     pub id: u64,
     /// Its name: `sluice`, or `sluice / <check> (<system>)` for one
-    /// required check on one system.
+    /// required check that ended without a pass on one system.
     #[serde(default = "sluice_check")]
     pub name: String,
     pub posting: Posting,

@@ -489,7 +489,7 @@ pub struct PullRequests {
 }
 
 /// The name of the check sluice posts on a request's head, and the prefix
-/// of its checks of each task, `sluice / <task>`, which the pull request
+/// of its checks of a task, `sluice / <task>`, which the pull request
 /// driver posts under.
 pub const OWN_CHECK: &str = "sluice";
 
