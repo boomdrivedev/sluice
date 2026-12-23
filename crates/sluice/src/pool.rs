@@ -64,9 +64,22 @@ fn differs(had: &str, wants: &str) -> String {
 }
 
 /// `sluice pool check <branch>`: each pool of the policy at `branch`'s
-/// revision read back, the CodeBuild ones from AWS as `chain` reaches it;
-/// 0 where each holds, 1 naming each that does not.
-pub fn check(s: &Sluice<'_>, branch: &str, chain: &Chain, out: &mut dyn Write) -> Result<i32> {
+/// revision read back, the CodeBuild ones from AWS as `chain` reaches it,
+/// against what `version`, this sluice's, writes; 0 where each holds, 1
+/// naming each that does not. With no version, it reads nothing and says
+/// it needs a sluice installed from a release.
+pub fn check(
+    s: &Sluice<'_>,
+    version: Option<&crate::version::Version>,
+    branch: &str,
+    chain: &Chain,
+    out: &mut dyn Write,
+) -> Result<i32> {
+    let Some(version) = version else {
+        writeln!(out, "{}", crate::init::needs_a_release("pool check"))?;
+        return Ok(crate::init::NEEDS_A_RELEASE);
+    };
+    let version = &version.to_string();
     let tip = s
         .seams()
         .branch
@@ -116,7 +129,7 @@ pub fn check(s: &Sluice<'_>, branch: &str, chain: &Chain, out: &mut dyn Write) -
     }
     for pool in &policy.pools {
         match pool.kind.0.as_str() {
-            "codebuild" => lines.extend(fleet(&policy, &rules, pool, chain)?),
+            "codebuild" => lines.extend(fleet(&policy, &rules, pool, chain, version)?),
             kind => lines.push(Line::Note(format!(
                 "[pools.{}] is a {kind} pool: `sluice forge check {branch}` reads it",
                 pool.name
@@ -138,12 +151,14 @@ pub fn check(s: &Sluice<'_>, branch: &str, chain: &Chain, out: &mut dyn Write) -
     Ok(if failed { FAILED } else { 0 })
 }
 
-/// The lines of one CodeBuild pool.
+/// The lines of one CodeBuild pool, its buildspecs read against what sluice
+/// `version` writes.
 fn fleet(
     policy: &Policy,
     rules: &Rules,
     pool: &sluice_core::policy::Pool,
     chain: &Chain,
+    version: &str,
 ) -> Result<Vec<Line>> {
     let at = format!("[pools.{}]", pool.name);
     let (region, sign) = codebuild::table(&pool.kind)?;
@@ -228,12 +243,8 @@ fn fleet(
         }
         let had = project.buildspec.clone().unwrap_or_default();
         let repo = repository_of(&had);
-        let wants = template::buildspecs(
-            crate::VERSION,
-            repo.as_deref().unwrap_or("OWNER/REPOSITORY"),
-            &sys,
-        )
-        .0;
+        let wants =
+            template::buildspecs(version, repo.as_deref().unwrap_or("OWNER/REPOSITORY"), &sys).0;
         // Read as `sluice init codebuild` reads its template, the
         // repository's own commands aside, and failed where they leave the
         // buildspec's `post_build` commands.
@@ -241,7 +252,7 @@ fn fleet(
         match template::read_buildspec(&ended(&had), &ended(&wants), system) {
             Ok(reading @ Reading::AsWritten { .. }) => lines.push(Line::Ok(format!(
                 "{name}'s buildspec is as sluice {} writes it, cloning {}{}",
-                crate::VERSION,
+                version,
                 repo.as_deref().unwrap_or_default(),
                 template::holds(&reading)
             ))),
@@ -257,7 +268,7 @@ fn fleet(
                 lines.push(Line::Failed(format!(
                     "{name}'s buildspec is not as sluice init codebuild writes it for sluice {}: \
                      its line {} is {}, where sluice writes {}",
-                    crate::VERSION,
+                    version,
                     d.line,
                     shown(&d.had),
                     shown(&d.wants)
@@ -292,15 +303,15 @@ fn fleet(
         ))),
         (Some(project), Some((repo, sys))) => {
             let had = project.buildspec.clone().unwrap_or_default();
-            let wants = template::buildspecs(crate::VERSION, repo, sys).1;
+            let wants = template::buildspecs(version, repo, sys).1;
             match had.trim_end() == wants.trim_end() {
                 true => lines.push(Line::Ok(format!(
                     "{sign}'s buildspec is as sluice {} writes it",
-                    crate::VERSION
+                    version
                 ))),
                 false => lines.push(Line::Failed(format!(
                     "{sign}'s buildspec is not as sluice init codebuild writes it for sluice {}: {}",
-                    crate::VERSION,
+                    version,
                     differs(&had, &wants)
                 ))),
             }

@@ -4,7 +4,7 @@
 //! (`sluice-takes-each-landing-into-each-branch-that-follows-its-base@19c074ecf19a`,
 //! `a-host-fetches-only-for-an-act-even-under-load@19964faff924`).
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use sluice_seams::{Rev, Submitter};
 use tracing::warn;
 
@@ -75,6 +75,42 @@ pub(crate) fn withdraw_waiting(line: &mut Line, base: &str, by: &str, now: &str)
         );
     }
     waiting
+}
+
+/// A take of a base that its branch holds open: neither landed, withdrawn,
+/// blamed nor conflicting.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OpenTake {
+    /// Its number on the branch.
+    pub id: u64,
+    /// Its state, as `sluice status` says it.
+    pub state: State,
+}
+
+/// The takes of `base` that `line` holds open: each take of `base` not out
+/// of the queue, in the branch's order of submission. While one is open,
+/// the branch's own submission to `base` is refused
+/// (`a-branchs-submission-to-its-base-and-a-take-into-it-never-run-at-once@1b6be39ada65`).
+pub(crate) fn open_takes(line: &Line, base: &str) -> Vec<OpenTake> {
+    line.subs
+        .values()
+        .filter(|s| is_take_of(s, base) && !s.state.is_out())
+        .map(|s| OpenTake {
+            id: s.id,
+            state: s.state,
+        })
+        .collect()
+}
+
+/// Whether `base`, a base's records, holds the own submission of `branch`
+/// not out of its queue: one whose work is `branch`, by name or from a
+/// worktree on it. While it does, the takes of that base on `branch` wait
+/// behind it, and a submission of `branch` that replaces it is taken
+/// (`a-branchs-submission-to-its-base-and-a-take-into-it-never-run-at-once@1b6be39ada65`).
+pub(crate) fn submitted_to_base(base: &Line, branch: &str) -> bool {
+    base.subs
+        .values()
+        .any(|s| s.from.worktree == branch && !s.state.is_out())
 }
 
 /// Whether `line` holds a take of `base` at `head`, in any state.
@@ -168,6 +204,32 @@ impl Sluice<'_> {
         Ok(!self.seams.branch.contains(revision, landed)?)
     }
 
+    /// The takes of `base` open on `work` that refuse `work`'s own
+    /// submission to `base`: where `work` follows `base`
+    /// ([`Sluice::follows`]) and holds a take of it open ([`open_takes`]),
+    /// unless `base`'s records hold `work`'s own submission already, which
+    /// the takes wait behind and which a submission of `work` replaces
+    /// ([`submitted_to_base`]). Empty otherwise. It reads the records as
+    /// this sluice reads them, `base`'s only where a take is open, and
+    /// fetches nothing
+    /// (`a-branchs-submission-to-its-base-and-a-take-into-it-never-run-at-once@1b6be39ada65`).
+    pub(crate) fn takes_open(&self, work: &str, base: &str) -> Result<Vec<OpenTake>> {
+        if work == base {
+            return Ok(Vec::new());
+        }
+        let line = self
+            .read_line(work)
+            .with_context(|| format!("reading {work}'s records for a take of {base}"))?;
+        if self.follows_by(work, &line.doc)?.as_deref() != Some(base) {
+            return Ok(Vec::new());
+        }
+        let takes = open_takes(&line, base);
+        if takes.is_empty() || submitted_to_base(&self.read_line(base)?, work) {
+            return Ok(Vec::new());
+        }
+        Ok(takes)
+    }
+
     /// Write each take `base`'s records still owe, and take out of them each
     /// one written, or no longer owed: its branch holds it, has been
     /// removed, follows `base` no more, or holds nothing `base`'s new
@@ -204,13 +266,14 @@ impl Sluice<'_> {
         })
     }
 
-    /// Whether the takes of `base` on `branch` wait: while a submission to
-    /// `base` whose work is `branch`, by name or from a worktree on it, is
-    /// in `base`'s queue, read as the host holds `base`'s records, no take is
-    /// formed, so none lands on `branch` while `base` tests an older head of
-    /// it. Where `base`'s records cannot be read, they wait too, and a
-    /// warning says why
-    /// (`sluice-takes-each-landing-into-each-branch-that-follows-its-base@19c074ecf19a`).
+    /// Whether the takes of `base` on `branch` wait: while `branch`'s own
+    /// submission to `base` is in `base`'s queue ([`submitted_to_base`]),
+    /// read as the host holds `base`'s records, no take is formed, so none
+    /// lands on `branch` while `base` tests an older head of it. Where
+    /// `base`'s records cannot be read, they wait too, and a warning says
+    /// why
+    /// (`sluice-takes-each-landing-into-each-branch-that-follows-its-base@19c074ecf19a`,
+    /// `a-branchs-submission-to-its-base-and-a-take-into-it-never-run-at-once@1b6be39ada65`).
     pub(crate) fn takes_wait(&self, branch: &str, base: &str) -> bool {
         let read = self
             .seams
@@ -218,10 +281,7 @@ impl Sluice<'_> {
             .read_held(base)
             .and_then(|snapshot| Line::load(base, snapshot));
         match read {
-            Ok(line) => line
-                .subs
-                .values()
-                .any(|s| s.from.worktree == branch && !s.state.is_out()),
+            Ok(line) => submitted_to_base(&line, branch),
             Err(e) => {
                 warn!(
                     sluice.branch = branch,
@@ -271,16 +331,22 @@ impl Sluice<'_> {
     }
 
     /// A round's own withdrawal of the takes its base holds already: where
-    /// `base`'s revision as the host holds it contains the revision every
-    /// read of `line`'s branch must contain, each take of `base` still
-    /// queued or waiting is withdrawn `by` `landing`, as `base`'s landing of
-    /// the branch's work withdraws them ([`Sluice::withdraw_landed_takes`]),
-    /// for a landing that could not.
+    /// `base`'s revision as the host holds it contains a landing of
+    /// `line`'s branch, each take of `base` still queued or waiting is
+    /// withdrawn `by` `landing`, as `base`'s landing of the branch's work
+    /// withdraws them ([`Sluice::withdraw_landed_takes`]), for a landing
+    /// that could not. The branch's landing is the revision every read of
+    /// it must contain where its log's last landing or acceptance made it
+    /// so: the revision sluice made the branch at, which `base` holds from
+    /// the start, is none, and withdraws nothing.
     pub(crate) fn withdraw_held_takes(&self, line: &mut Line, base: &str, now: &str) -> Result<()> {
         let (Some(landed), Some(at)) = (line.doc.landed.clone(), self.seams.branch.held(base)?)
         else {
             return Ok(());
         };
+        if line.last_landed_or_accepted()?.as_ref() != Some(&landed) {
+            return Ok(());
+        }
         if self.seams.branch.contains(&at, &landed)? {
             withdraw_waiting(line, base, "landing", now);
         }

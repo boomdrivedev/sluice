@@ -6,7 +6,14 @@
 
 pub mod asks;
 pub mod branch;
+/// The build script's reading of the checkout's revision, which its test
+/// runs (`a_build_names_the_revision_its_checkout_is_at`).
+#[cfg(test)]
+#[path = "../build/revision.rs"]
+mod build_revision;
 pub mod caller;
+pub mod cgroups;
+pub mod costs;
 pub mod equip;
 pub mod exec;
 pub mod guard;
@@ -39,6 +46,7 @@ pub mod signing;
 pub mod subscriber;
 pub mod telemetry;
 pub mod told;
+pub mod version;
 pub mod words;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -90,12 +98,33 @@ pub const UNANSWERED_FOR: chrono::TimeDelta = chrono::TimeDelta::minutes(5);
 /// conflict.
 pub const USAGE: i32 = 64;
 
-/// sluice's version: the workspace's in `Cargo.toml`, as the tree it was
-/// built from gives it. main gives 0.0.0, which no release has; a release's
-/// tag names a release commit in which `set-version.sh` wrote the release's,
-/// so a build of the tag says it with nothing given
-/// (`a-build-takes-its-version-from-its-tree`, `main-names-version-0-0-0`).
-pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// The revision this binary was built from, which it names with the build
+/// that made it and in place of any version, as timber's binary does
+/// (`timbers-binary-names-its-revision-and-its-build`): a host holding two
+/// builds tells them apart by it.
+pub const REVISION: &str = env!("SLUICE_REVISION");
+
+/// The build that made these bytes: the compiler and the target.
+pub const BUILD: &str = env!("SLUICE_BUILD");
+
+/// This binary's build, which weir names each store's tables by, so a
+/// store that another build of sluice filled is filled again from its own
+/// log at its opening
+/// (`every-copy-of-a-stores-tables-names-the-build-that-filled-them`): the
+/// revision and the build that `sluice --version` prints.
+pub fn store_build() -> weir_resident::store::Build {
+    weir_resident::store::Build::new(REVISION, BUILD)
+}
+
+/// What `sluice --version` prints after the name: the revision the binary
+/// was built from and the build that made it, and no version
+/// (`a-build-names-its-revision-and-takes-nothing-from-outside-its-tree`).
+pub const VERSION_LINE: &str = concat!(
+    "revision ",
+    env!("SLUICE_REVISION"),
+    ", built by ",
+    env!("SLUICE_BUILD")
+);
 
 /// The root's help: examples, and the telemetry flags every command takes,
 /// listed here alone so they do not repeat in each command's help.
@@ -322,7 +351,7 @@ pub fn timeout(text: &str) -> std::result::Result<std::time::Duration, String> {
 #[derive(Parser, Debug)]
 #[command(
     name = "sluice",
-    version = VERSION,
+    version = VERSION_LINE,
     about = "A merge queue for agents in worktrees.",
     long_about = "A merge queue for agents in worktrees.\n\n\
                   With no command, where this worktree stands: its submission, the \
@@ -697,6 +726,26 @@ pub enum Command {
         #[arg(skip)]
         carried: Option<Box<exec::Carried>>,
     },
+    /// Show what each check of a branch's gate costs this host, beside what
+    /// its last results here measured.
+    #[command(
+        long_about = "Show what each check of a branch's gate costs this host, beside what \
+                      its last results here measured: the cost [costs] declares for it and \
+                      the keys that give it, or this host's even share where none does; and \
+                      for each of its tasks, over its last twenty results on this host, the \
+                      median cores, CPU time over wall time, the largest peak memory and the \
+                      median wall time. A host that hides its processes' environments, as \
+                      macOS does, measures no check under moon, and says so. What it shows \
+                      decides nothing: each run is counted at its declared cost.",
+        after_help = "Examples:\n  $ sluice costs main\n  $ sluice costs main --json"
+    )]
+    Costs {
+        /// The branch whose gate it shows.
+        branch: String,
+        /// One JSON document on stdout.
+        #[arg(long)]
+        json: bool,
+    },
     /// Equip this worktree for a branch's runner, as sluice equips every
     /// checkout before it runs anything there; it holds nothing.
     #[command(
@@ -804,6 +853,37 @@ pub enum Command {
     /// sluice, in place of a restart, which would end the runs.
     #[command(after_help = "Example:\n  $ sluice hand-over")]
     HandOver,
+    /// Close this host to new checks before a restart, and wait until each
+    /// check that runs has ended.
+    ///
+    /// Run it before you restart the machine or the service that keeps
+    /// `sluice daemon`; a new sluice needs none, since `sluice hand-over`
+    /// keeps the checks that run. A drain ends no check and has no time
+    /// limit: it names each check it waits for, of every repository on the
+    /// host, and exits 0 once none is left. What is submitted or asked for
+    /// meanwhile waits. Ctrl-C ends the wait alone, and the host stays
+    /// drained. The restart opens the host again; so does `sluice
+    /// undrain`.
+    #[command(after_help = "Examples:\n  $ sluice drain\n  $ sluice drain --no-wait --json")]
+    Drain {
+        /// Close the host, name the checks that run, and exit at once.
+        #[arg(long)]
+        no_wait: bool,
+        /// One JSON document on stdout, once the wait ends.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Open a drained host again: the checks that wait start as room
+    /// allows.
+    ///
+    /// Run it where no restart follows a `sluice drain`; a restart opens
+    /// the host by itself.
+    #[command(after_help = "Example:\n  $ sluice undrain")]
+    Undrain {
+        /// One JSON document on stdout.
+        #[arg(long)]
+        json: bool,
+    },
     /// Install the hook that refuses updates to protected branches by
     /// anything but sluice; `submit`, `step` and `run` install it too.
     #[command(
@@ -1194,7 +1274,10 @@ pub trait PullRequests {
     /// branch sluice lands on, a worktree's or one named, is asked for as
     /// its remote holds it, and nothing is pushed
     /// (`a-submit-pushes-nothing-to-a-branch-sluice-lands-on`). A branch
-    /// named is read through the core's session, never the driver's.
+    /// named is read through the core's session, never the driver's. The
+    /// pull request carries `priority`, so whichever host takes it in
+    /// queues it at the priority its submit named.
+    #[allow(clippy::too_many_arguments)]
     fn open(
         &self,
         seams: Seams<'_>,
@@ -1202,6 +1285,7 @@ pub trait PullRequests {
         head: &SubmitHead,
         branch: &str,
         subject: Option<&str>,
+        priority: i64,
     ) -> Result<Result<Opened, SubmitRefusal>>;
 
     /// Push each of `worktrees`' branches and open or update its
@@ -1210,7 +1294,8 @@ pub trait PullRequests {
     /// worktree, or none of them when any worktree is refused; then, for
     /// more than one, mark each ready and queue them all in one write, or,
     /// when any falls short of its conditions, leave each a draft and
-    /// queue none.
+    /// queue none. Each carries `priority`, as in [`PullRequests::open`].
+    #[allow(clippy::too_many_arguments)]
     fn open_group(
         &self,
         _seams: Seams<'_>,
@@ -1218,6 +1303,7 @@ pub trait PullRequests {
         _worktrees: &[String],
         _subjects: &[String],
         branch: &str,
+        _priority: i64,
     ) -> Result<Result<Vec<Opened>, GroupRefused>> {
         anyhow::bail!("{branch} takes no pull requests")
     }
@@ -1303,6 +1389,7 @@ impl PullRequests for () {
         _: &SubmitHead,
         branch: &str,
         _: Option<&str>,
+        _: i64,
     ) -> Result<Result<Opened, SubmitRefusal>> {
         anyhow::bail!("{branch} takes no pull requests")
     }
@@ -1603,7 +1690,7 @@ pub enum JobCommand {
     /// once and writes none. Exits 0 once the report is kept, and 3 with
     /// why where the run reported nothing.
     #[command(
-        after_help = "Examples:\n  $ sluice job run --claim pool/forge/3 --branch main --out run --checkout checkout\n  $ sluice job run --head 4f2c9e1 --branch main --system linux-x64 --out run --checkout checkout"
+        after_help = "Examples:\n  $ sluice job run --claim pool/forge/3 --branch main --out run --checkout checkout\n  $ sluice job run --claim pool/forge/3 --branch main --out run --checkout checkout --own-machine\n  $ sluice job run --head 4f2c9e1 --branch main --system linux-x64 --out run --checkout checkout"
     )]
     Run {
         /// The claim the pool's job runs under, `pool/<pool>/<n>`.
@@ -1625,6 +1712,31 @@ pub enum JobCommand {
         /// which `sluice job release --checkout` reads.
         #[arg(long)]
         checkout: PathBuf,
+        #[command(flatten)]
+        machine: JobMachine,
+    },
+    /// Print the setup that the claim's pool, or with no claim the
+    /// branch's one pool on GitHub, names for its machines, in the order
+    /// of their install, read from the branch's policy at its current
+    /// revision: one name to a line, none where it names none. Reads no
+    /// record and no combination, and writes nothing. Where the policy
+    /// names no such pool on GitHub it prints nothing, says why and exits
+    /// 1.
+    #[command(
+        after_help = "Examples:\n  $ sluice job setup --claim pool/github/3 --branch main --json\n  {\"pool\":\"github\",\"setup\":[\"proto\"]}\n  $ sluice job setup --branch main\n  proto"
+    )]
+    Setup {
+        /// The branch whose policy names the pool.
+        #[arg(long)]
+        branch: String,
+        /// The claim the pool's job runs under, `pool/<pool>/<n>`; with
+        /// none, the branch's one pool on GitHub, as for a pull request's
+        /// head.
+        #[arg(long)]
+        claim: Option<String>,
+        /// Print `{"pool":"<name>","setup":[...]}`.
+        #[arg(long)]
+        json: bool,
     },
     /// Release the checkout `sluice job run` kept, named in --checkout's
     /// file, after the job's own steps, whatever they came to: by the
@@ -1634,7 +1746,7 @@ pub enum JobCommand {
     /// exiting 1, deciding nothing of the run's outcome. Where the file
     /// does not exist it releases nothing, says so and exits 0.
     #[command(
-        after_help = "Example:\n  $ sluice job release --checkout \"$RUNNER_TEMP/sluice-checkout\" --out \"$RUNNER_TEMP/sluice-run\""
+        after_help = "Examples:\n  $ sluice job release --checkout \"$RUNNER_TEMP/sluice-checkout\" --out \"$RUNNER_TEMP/sluice-run\"\n  $ sluice job release --checkout \"$RUNNER_TEMP/sluice-checkout\" --out \"$RUNNER_TEMP/sluice-run\" --own-machine"
     )]
     Release {
         /// The file `sluice job run --checkout` named its checkout in.
@@ -1644,6 +1756,8 @@ pub enum JobCommand {
         /// appended to.
         #[arg(long)]
         out: Option<PathBuf>,
+        #[command(flatten)]
+        machine: JobMachine,
     },
     /// Keep of a run job's report only the keys the combination's tree
     /// bears out, running nothing of it, and write the subjects and the
@@ -1682,10 +1796,13 @@ pub enum JobCommand {
     },
     /// Add the sign job's bundle to the signer's runs and write the run
     /// ended and closed under its claim in one write; with no bundle, the
-    /// run ended with no outcome. Refused, exit 1 with nothing written,
-    /// where the claim no longer holds the run. With --head, a pull
-    /// request's head run's bundle is added, under no claim, writing no
-    /// state.
+    /// run ended with no outcome. A run whose run job handed over no
+    /// report and no why, or says its run was lost, counts toward the runs
+    /// in a row, naming the workflow run where GitHub keeps its log; one
+    /// whose tests never began counts toward nothing. Refused, exit 1 with
+    /// nothing written, where the claim no longer holds the run. With
+    /// --head, a pull request's head run's bundle is added, under no claim,
+    /// writing no state.
     /// With --build, a CodeBuild pool's run build's claim and branch are
     /// read from CodeBuild again, and --from is the sign build's directory,
     /// whose `record.json`, where it holds one, is added.
@@ -1721,6 +1838,36 @@ pub enum JobCommand {
         #[arg(long)]
         from: Option<PathBuf>,
     },
+}
+
+/// The machine a pool's job runs on, as its workflow's runner states it:
+/// one flag, taken by each `sluice job` command that runs a check or a
+/// release command, `run` and `release`, with one meaning
+/// (`a-pools-runner-holds-the-sandbox-as-the-runs-own-machine@0ca915b0a864`).
+#[derive(clap::Args, Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct JobMachine {
+    /// The machine was made for this one run and is gone after it, as
+    /// a runner GitHub hosts is: it holds the policy's sandbox, so the
+    /// checks and the release command run under the open executor, and
+    /// a memory or network limit is refused. sluice's action passes it
+    /// to `sluice job run` and `sluice job release` on a runner GitHub
+    /// hosts alone.
+    #[arg(long)]
+    pub own_machine: bool,
+}
+
+impl JobCommand {
+    /// Whether the command states the run's own machine, `--own-machine`.
+    /// `setup`, `sign` and `record` run no check and no release command,
+    /// so they take no machine.
+    pub fn own_machine(&self) -> bool {
+        match self {
+            JobCommand::Run { machine, .. } | JobCommand::Release { machine, .. } => {
+                machine.own_machine
+            }
+            JobCommand::Setup { .. } | JobCommand::Sign { .. } | JobCommand::Record { .. } => false,
+        }
+    }
 }
 
 /// What a waiting command does between rounds.
@@ -1900,6 +2047,7 @@ impl Cli {
                 Command::Withdraw { .. } => "withdraw",
                 Command::Exec { .. } => "exec",
                 Command::Equip { .. } => "equip",
+                Command::Costs { .. } => "costs",
                 Command::Preview { .. } => "preview",
                 Command::Previews { .. } => "previews",
                 Command::Release { .. } => "release",
@@ -1907,6 +2055,8 @@ impl Cli {
                 Command::Host { .. } => "host",
                 Command::Daemon => "daemon",
                 Command::HandOver => "hand-over",
+                Command::Drain { .. } => "drain",
+                Command::Undrain { .. } => "undrain",
                 Command::Protect { .. } => "protect",
                 Command::Hook { .. } => "hook",
                 Command::Guard => "guard",
@@ -1927,6 +2077,7 @@ impl Cli {
                 },
                 Command::Job { command } => match command {
                     JobCommand::Run { .. } => "job run",
+                    JobCommand::Setup { .. } => "job setup",
                     JobCommand::Sign { .. } => "job sign",
                     JobCommand::Record { .. } => "job record",
                     JobCommand::Release { .. } => "job release",
@@ -1953,6 +2104,7 @@ impl Cli {
                 | Command::Refresh { json, .. }
                 | Command::Exec { json, .. }
                 | Command::Equip { json, .. }
+                | Command::Costs { json, .. }
                 | Command::Preview { json, .. }
                 | Command::Previews { json }
                 | Command::Step { json, .. }
@@ -1960,8 +2112,13 @@ impl Cli {
                 | Command::Withdraw { json, .. }
                 | Command::Release { json, .. }
                 | Command::Protect { json, .. }
+                | Command::Drain { json, .. }
+                | Command::Undrain { json }
                 | Command::Forge {
                     command: ForgeCommand::Check { json, .. },
+                }
+                | Command::Job {
+                    command: JobCommand::Setup { json, .. },
                 }
                 | Command::Branch {
                     command:
@@ -2403,7 +2560,13 @@ fn dispatch(
                     stack: None,
                     ..
                 },
-        } => init::codebuild(&caller::path(&worktree), &systems, force, out),
+        } => init::codebuild(
+            &caller::path(&worktree),
+            host.version(),
+            &systems,
+            force,
+            out,
+        ),
         Command::Init {
             command:
                 InitCommand::Codebuild {
@@ -2416,6 +2579,7 @@ fn dispatch(
                 },
         } => init::codebuild_stack(
             &caller::path(&worktree),
+            host.version(),
             &systems,
             &stack,
             region.as_deref(),
@@ -2893,6 +3057,13 @@ fn dispatch(
             pushers,
         }
         .run(&s, out),
+        Command::Costs { branch, json } => costs::Costs {
+            branch,
+            json,
+            host,
+            pushers,
+        }
+        .run(&s, &here, out),
         Command::Preview {
             branch,
             revision,
@@ -2977,8 +3148,8 @@ fn dispatch(
             host_process::run(telemetry::Choices::default(), Default::default())
         }
         Command::Daemon => host_process::daemon(telemetry::Choices::default(), Default::default()),
-        // main answers it before any repository is read.
-        Command::HandOver => Ok(0),
+        // main answers each before any repository is read.
+        Command::HandOver | Command::Drain { .. } | Command::Undrain { .. } => Ok(0),
         Command::Protect { remove, json, .. } => {
             let dir = caller::folder()?;
             if remove {
@@ -3054,7 +3225,7 @@ fn dispatch(
                 Some(p) => instance::Aws { profile: Some(p) },
                 None => instance::Instance::read()?.aws,
             };
-            pool::check(&s, &branch, &host.aws(&aws), out)
+            pool::check(&s, host.version(), &branch, &host.aws(&aws), out)
         }
         Command::Forge {
             command: ForgeCommand::Check { branch, json },
@@ -3237,6 +3408,7 @@ pub fn submit_command(
             let mode = PullMode::Open {
                 no_wait,
                 subject: subject.as_deref(),
+                priority,
             };
             let named = SubmitHead::Branch(named);
             return submit_pull(
@@ -3271,6 +3443,7 @@ pub fn submit_command(
             PullMode::Open {
                 no_wait,
                 subject: subject.as_deref(),
+                priority,
             }
         };
         let worktree = SubmitHead::Worktree(worktree);
@@ -3517,6 +3690,11 @@ fn refusal(
             format!("refused: {worktree} is {earlier}'s worktree, named twice")
         }
         SubmitRefusal::KeptOut(kept) => words::kept_out_refusal(branch, named, kept),
+        SubmitRefusal::TakeOpen {
+            branch: work,
+            base,
+            takes,
+        } => words::take_open_refusal(work, base, takes),
     })
 }
 
@@ -3536,6 +3714,18 @@ fn refusal_next(r: &SubmitRefusal, branch: &str) -> Vec<String> {
         SubmitRefusal::NotLandedOn => vec!["sluice overview".into()],
         SubmitRefusal::NamedTwice(_) => vec![],
         SubmitRefusal::KeptOut(_) => vec![format!("sluice status {branch}")],
+        // The newest take is decided last, and a wait on it follows any
+        // take that replaces it.
+        SubmitRefusal::TakeOpen {
+            branch: work,
+            takes,
+            ..
+        } => takes
+            .last()
+            .map(|t| format!("sluice wait {} --branch {work}", t.id))
+            .into_iter()
+            .chain([format!("sluice status {work}")])
+            .collect(),
     }
 }
 
@@ -6643,6 +6833,7 @@ enum PullMode<'a> {
     Open {
         no_wait: bool,
         subject: Option<&'a str>,
+        priority: i64,
     },
     /// Only say where it stands.
     Status,
@@ -6716,7 +6907,9 @@ fn submit_pull(
                 return Ok(Submitted::Done(1));
             }
         },
-        PullMode::Open { subject, .. } => match pulls.open(seams, clock, head, branch, subject)? {
+        PullMode::Open {
+            subject, priority, ..
+        } => match pulls.open(seams, clock, head, branch, subject, priority)? {
             Ok(o) => {
                 if !json {
                     writeln!(out, "{}", o.said)?;
@@ -7231,24 +7424,25 @@ fn submit_pull_group(
     let seams = s.seams();
     let branch = &req.branch;
     let names = req.names();
-    let opened = match pulls.open_group(seams, clock, &names, &req.subjects, branch)? {
-        Ok(o) => o,
-        Err(GroupRefused::Worktrees(refused)) => {
-            return Ok(Submitted::Done(refused_group(
-                s,
-                &req,
-                &refused,
-                &(),
-                json,
-                out,
-            )?))
-        }
-        Err(GroupRefused::Short { opened, short }) => {
-            return Ok(Submitted::Done(short_group(
-                &req, &opened, &short, json, out,
-            )?))
-        }
-    };
+    let opened =
+        match pulls.open_group(seams, clock, &names, &req.subjects, branch, req.priority)? {
+            Ok(o) => o,
+            Err(GroupRefused::Worktrees(refused)) => {
+                return Ok(Submitted::Done(refused_group(
+                    s,
+                    &req,
+                    &refused,
+                    &(),
+                    json,
+                    out,
+                )?))
+            }
+            Err(GroupRefused::Short { opened, short }) => {
+                return Ok(Submitted::Done(short_group(
+                    &req, &opened, &short, json, out,
+                )?))
+            }
+        };
     if !json {
         // What is queued ahead is named as on a pull request: the act's
         // own by their pull requests, the rest as intake last read them.
@@ -8774,18 +8968,104 @@ mod tests {
         );
     }
 
-    /// The version is the workspace's in `Cargo.toml`, the tree's alone,
-    /// and `--version` says it (`a-build-takes-its-version-from-its-tree`).
+    /// `--version` names the revision the binary was built from and the
+    /// build that made it, and no version
+    /// (`a-build-names-its-revision-and-takes-nothing-from-outside-its-tree`).
     #[test]
-    fn the_version_is_the_workspaces() {
-        let manifest: toml::Table = toml::from_str(include_str!("../../../Cargo.toml")).unwrap();
-        let workspace = manifest["workspace"]["package"]["version"]
-            .as_str()
-            .expect("Cargo.toml gives [workspace.package] a version");
-        assert_eq!(VERSION, workspace);
+    fn the_version_line_names_the_revision_and_the_build() {
         let error = Cli::try_parse_from(["sluice", "--version"]).unwrap_err();
         assert_eq!(error.kind(), clap::error::ErrorKind::DisplayVersion);
-        assert_eq!(error.to_string(), format!("sluice {workspace}\n"));
+        assert_eq!(
+            error.to_string(),
+            format!("sluice revision {REVISION}, built by {BUILD}\n")
+        );
+        assert!(
+            REVISION == "unknown"
+                || (REVISION.len() == 40 && REVISION.chars().all(|c| c.is_ascii_hexdigit())),
+            "the revision is a commit or unknown: {REVISION}"
+        );
+        let (_, target) = BUILD
+            .rsplit_once(" for ")
+            .expect("the build names its target after ` for `");
+        let os = match std::env::consts::OS {
+            "macos" => "darwin",
+            os => os,
+        };
+        assert!(
+            target.starts_with(std::env::consts::ARCH) && target.contains(os),
+            "the build's target {target} is this build's"
+        );
+    }
+
+    /// A build of a checkout names the commit HEAD is at, and runs its
+    /// script again when HEAD or the branch it names moves
+    /// (`timbers-binary-names-its-revision-and-its-build`). The git it
+    /// starts reads none of the user's configuration and no credential.
+    #[test]
+    fn a_build_names_the_revision_its_checkout_is_at() {
+        fn git() -> std::process::Command {
+            let mut command = std::process::Command::new("git");
+            for name in [
+                "GIT_DIR",
+                "GIT_WORK_TREE",
+                "GIT_INDEX_FILE",
+                "GIT_COMMON_DIR",
+                "GIT_OBJECT_DIRECTORY",
+                "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+                "GIT_ASKPASS",
+                "SSH_ASKPASS",
+            ] {
+                command.env_remove(name);
+            }
+            command
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_SYSTEM", "/dev/null")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_TERMINAL_PROMPT", "0")
+                .args(["-c", "credential.helper="]);
+            command
+        }
+
+        use crate::build_revision as revision;
+
+        let scratch = tempfile::tempdir().unwrap();
+        let dir = std::fs::canonicalize(scratch.path()).unwrap();
+        let run = |args: &[&str]| {
+            let out = git()
+                .arg("-C")
+                .arg(&dir)
+                .args([
+                    "-c",
+                    "user.name=sluice",
+                    "-c",
+                    "user.email=sluice@localhost",
+                ])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "git {args:?}: {out:?}");
+        };
+        let commit = |message: &str| {
+            run(&["commit", "-q", "--allow-empty", "-m", message]);
+            revision::head(git, &dir).expect("the checkout is at a commit")
+        };
+        run(&["init", "-q", "-b", "main"]);
+
+        let c = commit("C");
+        assert_eq!(c.len(), 40, "a commit: {c}");
+        let d = commit("D");
+        assert_ne!(c, d);
+        assert_eq!(revision::head(git, &dir), Some(d.clone()));
+
+        let git_dir = dir.join(".git");
+        assert_eq!(
+            revision::watched(git, &dir),
+            vec![git_dir.join("HEAD"), git_dir.join("refs/heads/main")]
+        );
+
+        run(&["checkout", "-q", "--detach", &c]);
+        assert_eq!(revision::head(git, &dir), Some(c));
+        assert_eq!(revision::watched(git, &dir), vec![git_dir.join("HEAD")]);
     }
 
     /// `--otel` takes no value, on, or a boolean, `--otel=false` off for the

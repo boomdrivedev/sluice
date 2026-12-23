@@ -5,12 +5,20 @@
 # development shell is devenv's (devenv.nix); everything else of the flake's
 # is under nix/, the moon project `nix`. Rust is the version .prototools
 # names, so the package is built by the compiler the checks ran with. The
-# release's binaries are cargo's, built by CI's binaries job to run on a
-# host with no Nix, and not this package, which links against the store. The
-# version is the tree's, Cargo.toml's workspace version: 0.0.0 on main, and
-# the release's in the release commit its tag names (set-version.sh). A
-# build is given nothing: `nix build github:agentplot/sluice/v<x.y.z>` says
-# that release's version (`a-build-takes-its-version-from-its-tree`).
+# release's archives are cargo's, built by main's gate on sluice's pool to
+# run on a host with no Nix (crates/sluice/dist.sh), and not this package,
+# which links against the store.
+#
+# No file of the tree carries sluice's version, and the package names
+# none: its build is given the revision it is built from, the flake's own,
+# and `sluice --version` names it
+# (`no-file-of-a-tree-carries-a-version`,
+# `a-build-names-its-revision-and-takes-nothing-from-outside-its-tree`).
+# A running sluice reads its version from its package
+# (`a-tool-reads-its-version-from-the-package-that-installed-it`):
+# `withVersion "<x.y.z>"` gives the same binaries, copied, with
+# `bin/sluice.version` beside them, for an installer that takes a
+# version's tag. It compiles nothing.
 {
   description = "sluice: a merge queue for agents in worktrees";
 
@@ -53,8 +61,9 @@
           )
         );
       rustVersion = (builtins.fromTOML (builtins.readFile ./.prototools)).rust;
-      workspace = (builtins.fromTOML (builtins.readFile ./Cargo.toml)).workspace.package;
-      inherit (workspace) version;
+      # The commit the flake is at, which the build names; a tree with
+      # changes names its dirty revision.
+      revision = self.rev or self.dirtyRev or "unknown";
       packages = forAll (
         pkgs:
         let
@@ -63,13 +72,32 @@
             cargo = rust;
             rustc = rust;
           };
-        in
-        {
+          # The package `default` at the version `v`, three release numbers:
+          # its files copied, not linked, since a running sluice resolves
+          # its executable through every link before it reads the version
+          # beside it, and `v` written to `bin/sluice.version`.
+          withVersion =
+            v:
+            if builtins.match "[0-9]+\\.[0-9]+\\.[0-9]+" v == null then
+              throw "sluice's withVersion: ${v} is no version: it takes three release numbers, as 0.127.0"
+            else
+              pkgs.stdenvNoCC.mkDerivation {
+                pname = "sluice";
+                version = v;
+                buildCommand = ''
+                  cp -R ${default} "$out"
+                  chmod u+w "$out/bin"
+                  printf '%s\n' '${v}' > "$out/bin/sluice.version"
+                '';
+                inherit (default) meta;
+              };
           # `sluice` and `wt-submit`, which worktrunk runs as `wt submit`.
           default = platform.buildRustPackage {
-            pname = "sluice";
-            inherit version;
+            # No version: a pname needs one beside it.
+            name = "sluice";
             src = self;
+            env.SLUICE_REVISION = revision;
+            passthru = { inherit withVersion; };
             cargoLock = {
               lockFile = ./Cargo.lock;
               # The git crates, weir's and LiveStore's (the drive's
@@ -87,6 +115,15 @@
             nativeBuildInputs = pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [
               platform.bindgenHook
             ];
+            # The crates build the C libraries their features ask for, as
+            # Cargo.lock locks them: rusqlite's `bundled` SQLite, which its
+            # `session` feature needs compiled in, and aws-lc-sys's own
+            # AWS-LC, as a cargo build in the devenv shell does
+            # (`each-tools-package-builds-sqlite-and-aws-lc-from-their-crates-sources`).
+            # Since nixpkgs 26.11, cargoSetupHook points libsqlite3-sys,
+            # aws-lc-sys and others at nixpkgs' own libraries, which the
+            # build has none of, unless a package opts out.
+            dontCargoUseSystemLibs = true;
             cargoBuildFlags = [
               "-p"
               "sluice"
@@ -106,6 +143,9 @@
               mainProgram = "sluice";
             };
           };
+        in
+        {
+          inherit default;
         }
       );
 

@@ -12,8 +12,8 @@ use serde::{Deserialize, Serialize};
 use sluice_core::overview::OrderFrom;
 use sluice_core::release::{ReleaseOutcome, Releasing};
 use sluice_core::session::{
-    path_of, Abandoned, Finished, Recorded, SessionPlan, SessionRefusal, SessionStart, SessionWork,
-    Uncounted,
+    path_of, Abandoned, Elsewhere, Finished, Recorded, SessionPlan, SessionRefusal, SessionStart,
+    SessionWork, Uncounted,
 };
 use sluice_core::{Clock, Forecast, Sluice};
 use sluice_seams::{
@@ -47,6 +47,14 @@ pub trait Host {
     /// sluice's host process, as this command asks it: through its socket,
     /// or, in the host process's own tasks and the tests' host, in place.
     fn host_process(&self) -> &dyn crate::host_process::HostProcess;
+    /// Each run of `branch` a pool's job holds whose run ended with its
+    /// sign job done, recorded by this host from what the job left on its
+    /// run, before the branch's round reads its claims
+    /// (`the-leading-host-records-a-pools-signed-result`): what it said,
+    /// one line each. A host with no pool it can ask records none.
+    fn record_pool_ends(&self, _s: &Sluice<'_>, _branch: &str) -> Vec<String> {
+        Vec::new()
+    }
     /// This host among the hosts of a branch whose records are on its
     /// remote: its name and the lease it waits out.
     fn peer(&self) -> sluice_core::Peer {
@@ -101,9 +109,12 @@ pub trait Host {
     /// what the host's profiles keep by revision and the last did not use
     /// is forgotten.
     fn next_pass(&self) {}
-    /// The version of sluice this process is, which a reader names.
-    fn version(&self) -> &str {
-        crate::VERSION
+    /// The version of sluice this process is, as its package names it,
+    /// which a reader names and the pools pin; `None` where its package
+    /// names none
+    /// (`a-tool-reads-its-version-from-the-package-that-installed-it`).
+    fn version(&self) -> Option<&crate::version::Version> {
+        crate::version::own()
     }
     /// The repository's default branch, its HEAD, with its revision here:
     /// whose policy orders the
@@ -351,8 +362,76 @@ pub struct Carried {
     /// The first run, finished, where `work` runs its replays again.
     #[serde(default)]
     pub first: Option<FirstRun>,
+    /// The gate's checks the run leaves out, each with where it runs, as
+    /// the JSON document gives them
+    /// (`a-branchs-gate-is-its-policys@644db2454dbc`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub left_out: Vec<LeftOut>,
     /// Where it is: waiting for room, or following its run.
     pub at: At,
+}
+
+/// A required check a worktree's run leaves out, and where it runs: the
+/// places the policy's `[place]` lets it run in, all of them pools, or
+/// else the systems the gate requires it on, none of them this host's.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LeftOut {
+    pub check: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub places: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub systems: Vec<String>,
+}
+
+impl LeftOut {
+    /// Each check `plan` leaves out of a worktree's run.
+    fn of(plan: &SessionPlan) -> Vec<LeftOut> {
+        plan.left_out()
+            .into_iter()
+            .map(|(check, elsewhere)| match elsewhere {
+                Elsewhere::Places(places) => LeftOut {
+                    check,
+                    places: places.iter().map(ToString::to_string).collect(),
+                    systems: Vec::new(),
+                },
+                Elsewhere::Systems(systems) => LeftOut {
+                    check,
+                    places: Vec::new(),
+                    systems,
+                },
+            })
+            .collect()
+    }
+
+    /// `left out: <check> runs only in <places>`, or `runs only on
+    /// <systems>`.
+    fn line(&self) -> String {
+        match self.places.is_empty() {
+            false => format!(
+                "left out: {} runs only in {}",
+                self.check,
+                self.places.join(", ")
+            ),
+            true => format!(
+                "left out: {} runs only on {}",
+                self.check,
+                self.systems.join(", ")
+            ),
+        }
+    }
+
+    /// Why a run that leaves out every one of `left` runs nothing here.
+    fn none_here(left: &[LeftOut]) -> &'static str {
+        let pools = left.iter().any(|l| !l.places.is_empty());
+        let systems = left.iter().any(|l| l.places.is_empty());
+        match (pools, systems) {
+            (true, false) => "ran nothing: every required check runs only in a pool",
+            (false, _) => "ran nothing: every required check runs only on another system",
+            (true, true) => {
+                "ran nothing: every required check runs only in a pool or on another system"
+            }
+        }
+    }
 }
 
 /// A session's first run, finished, whose replays run again: its place
@@ -485,11 +564,23 @@ impl Exec<'_> {
                 return Ok(CONFLICT);
             }
         };
+        // The worktree's run holds the gate's checks that may run on hosts
+        // (`a-branchs-gate-is-its-policys@644db2454dbc`). It is on this
+        // host, of this host's system, so it leaves out each check the
+        // policy keeps to pools
+        // (`a-policy-lists-where-a-check-may-run@45e88444965b`) and each the
+        // gate requires only on other systems; where it leaves out every
+        // required check, nothing runs here.
+        let left_out = match self.command.is_empty() {
+            true => LeftOut::of(&plan),
+            false => Vec::new(),
+        };
+        let none_here = !left_out.is_empty() && plan.held().is_empty();
         // The branch's tests on a host that lacks what they ask of it, a
         // container engine, are refused, nothing run or recorded
         // (`a-run-that-needs-an-engine-goes-only-to-a-host-with-one`); a
         // command after `--` is the session's own.
-        if self.command.is_empty() {
+        if self.command.is_empty() && !none_here {
             if let Some(why) = s.session_unmet(&plan)? {
                 let text = format!(
                     "refused: {why}; {}'s tests \
@@ -537,30 +628,45 @@ impl Exec<'_> {
         let forecast = forecast.as_ref().map(crate::forecast_json);
         let command = (!self.command.is_empty()).then(|| shell_line(&self.command));
         let work = s.session_work(&plan, &session, command.as_deref())?;
-        say(out, json, &opening(&work, &self.branch, &plan.base))?;
+        for l in &left_out {
+            say(out, json, &l.line())?;
+        }
         // Where the worktree's own changes are read from.
         let since = match &work {
             SessionWork::Checks { since, .. } => since.clone(),
             SessionWork::Command(_) | SessionWork::Again(_) => None,
         };
-        self.carry_on(
-            s,
-            out,
-            &plan,
-            Carried {
-                worktree,
-                base: plan.base.clone(),
-                session,
-                work,
-                since,
-                forecast,
-                copy,
-                first: None,
-                at: At::Waiting {
-                    told: Default::default(),
-                },
+        let carried = Carried {
+            worktree,
+            base: plan.base.clone(),
+            session,
+            work,
+            since,
+            forecast,
+            copy,
+            first: None,
+            left_out,
+            at: At::Waiting {
+                told: Default::default(),
             },
-        )
+        };
+        if none_here {
+            say(out, json, LeftOut::none_here(&carried.left_out))?;
+            self.finish(
+                out,
+                None,
+                &[],
+                false,
+                None,
+                &Default::default(),
+                &carried,
+                LANDED,
+                (&[], None),
+            )?;
+            return Ok(LANDED);
+        }
+        say(out, json, &opening(&carried.work, &self.branch, &plan.base))?;
+        self.carry_on(s, out, &plan, carried)
     }
 
     /// The run a host process that handed over passed on, followed on from
@@ -812,9 +918,12 @@ impl Exec<'_> {
         loop {
             let mut holding = self.host.host_process().hold(
                 &here,
-                sluice_seams::RunKind::Session,
-                worktree,
-                &self.branch,
+                &crate::host_process::protocol::PartAsk {
+                    kind: sluice_seams::RunKind::Session,
+                    place: worktree.to_string(),
+                    branch: self.branch.clone(),
+                    cost: plan.cost_of(work),
+                },
             )?;
             let part = loop {
                 match holding.next(std::time::Duration::from_millis(100))? {
@@ -858,7 +967,7 @@ impl Exec<'_> {
                     return Ok(Started::Run(place, run));
                 }
                 Err(e) if e.downcast_ref::<AtBound>().is_some() => {
-                    if let Some(words) = told.first(crate::host_process::room::Why::AtBound) {
+                    if let Some(words) = told.first(crate::host_process::room::Why::Full) {
                         say(out, json, words)?;
                     }
                     if self.pause.handing_over() {
@@ -1087,6 +1196,7 @@ impl Exec<'_> {
                 "ports": ports,
                 "forecast": c.forecast,
                 "copy": c.copy,
+                "left_out": c.left_out,
                 "exit": code,
         });
         // Each check passed over its quarantined tests, and why the list

@@ -575,6 +575,7 @@ mod tests {
             unsigned_pass: None,
             log: None,
             quarantined: Vec::new(),
+            figures: Default::default(),
         }
     }
 

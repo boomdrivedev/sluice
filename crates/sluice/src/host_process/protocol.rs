@@ -13,17 +13,60 @@ use serde::{Deserialize, Serialize};
 
 use super::pass::Report;
 use super::room::{Share, Turn, Waiting};
+use super::version::naming;
+use crate::version::Version;
 
-/// What a command says first on a connection.
+/// What a command says first on a connection: its version, its revision
+/// and its build
+/// (`a-tool-reads-its-version-from-the-package-that-installed-it`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Hello {
+    /// Its version, as its package names it; empty where it names none.
     pub hello: String,
+    /// The revision it was built from. A command of a release before it
+    /// says none.
+    #[serde(default)]
+    pub revision: String,
+    /// The build that made it: the compiler and the target.
+    #[serde(default)]
+    pub build: String,
+}
+
+impl Hello {
+    /// The hello of a command of `version`, built as this process was.
+    pub fn of(version: Option<&Version>) -> Hello {
+        Hello {
+            hello: version.map(ToString::to_string).unwrap_or_default(),
+            revision: crate::REVISION.to_string(),
+            build: crate::BUILD.to_string(),
+        }
+    }
+
+    /// The command's version; `None` where it says none.
+    pub fn version(&self) -> Option<Version> {
+        Version::parse(&self.hello)
+    }
+
+    /// How words name the command: its version, or its revision where it
+    /// has none.
+    pub fn naming(&self) -> String {
+        naming(self.version().as_ref(), &self.revision)
+    }
 }
 
 /// The process as it answers `hello`, and as `host/version` names it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Named {
+    /// Its version, as its package names it; empty where it names none, so
+    /// a command of an earlier release reads it still.
     pub version: String,
+    /// The revision it was built from. A process of a release before it
+    /// names none.
+    #[serde(default)]
+    pub revision: String,
+    /// The build that made it: the compiler and the target.
+    #[serde(default)]
+    pub build: String,
     pub pid: u32,
     /// When it started, RFC 3339, to the millisecond, so an image started
     /// afresh in place within the second its pid's last image started is
@@ -43,6 +86,18 @@ pub struct Named {
     /// process says nothing of it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub program: Option<PathBuf>,
+}
+
+impl Named {
+    /// Its version; `None` where it names none.
+    pub fn release(&self) -> Option<Version> {
+        Version::parse(&self.version)
+    }
+
+    /// How words name it: its version, or its revision where it has none.
+    pub fn naming(&self) -> String {
+        naming(self.release().as_ref(), &self.revision)
+    }
 }
 
 /// What follows the host process's passes of a repository, and how a
@@ -716,6 +771,14 @@ pub enum Request {
         branch: String,
         wants: sluice_seams::ResultAsk,
     },
+    /// What each of `tasks` measured in its last results on `branch` that
+    /// this host ran, as `sluice costs` shows them, answered from the host
+    /// process's index of the repository on the connection's own thread.
+    Measured {
+        repository: PathBuf,
+        branch: String,
+        tasks: std::collections::BTreeSet<String>,
+    },
     /// Whether to let the git transaction `lines`, in git's `prepared`
     /// state, go: what branch protection's hook sends, answered with
     /// `output`, its refusal on standard error and its exit. `folder` is
@@ -739,6 +802,24 @@ pub enum Request {
         program: Option<PathBuf>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         ends: bool,
+    },
+    /// `sluice drain`: with `close`, close the host to new checks; then,
+    /// with `wait`, wait until no check runs on it, the checks named as
+    /// they change, and answer with `output`. A client whose host process
+    /// started afresh meanwhile asks again without `close`, so it closes no
+    /// host that was opened since.
+    Drain {
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        close: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        wait: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        json: bool,
+    },
+    /// `sluice undrain`: open the host again, answered with `output`.
+    Undrain {
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        json: bool,
     },
 }
 
@@ -765,6 +846,21 @@ pub struct Reading {
     pub stale: std::collections::BTreeMap<String, sluice_seams::ReadRefused>,
 }
 
+/// A session's or a preview's ask for its part of the host's room, for the
+/// place `place`, held for `branch`, the branch its run is held to: what
+/// its run's checks declare, `cost`, which the room resolves on the host's
+/// allocation, and answers with the cost it held. An ask that carries no
+/// cost, as an older command's, holds the even share
+/// (`each-run-gets-the-cores-of-its-cost@8dc90c05b3bb`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PartAsk {
+    pub kind: sluice_seams::RunKind,
+    pub place: String,
+    pub branch: String,
+    #[serde(default)]
+    pub cost: sluice_seams::DeclaredCost,
+}
+
 /// The room as the process holds it, for a person to read.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoomView {
@@ -774,6 +870,9 @@ pub struct RoomView {
     pub sessions: usize,
     pub waiting: Waiting,
     pub turn: Turn,
+    /// When the host was drained, RFC 3339, while it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drained: Option<String>,
     /// Each repository's runs under test and runs waiting, by its common
     /// git directory.
     #[serde(default)]
@@ -821,6 +920,12 @@ pub enum Answer {
     Pass(Report),
     /// The results asked for, one JSON document per line.
     Results(String),
+    /// What each task asked for measured, by task.
+    Measured(BTreeMap<String, super::results::Measured>),
+    /// The host process stops, and the `sluice exec` or `sluice preview`
+    /// asked for waited for room: no run of it started, so its client may
+    /// ask the next host process.
+    NotStarted,
     /// The request could not be answered, in these words.
     Error(String),
 }
@@ -1270,6 +1375,49 @@ mod tests {
         );
     }
 
+    /// A command's hello of a release before the hello named a revision
+    /// and a build reads, with neither, as that release; and a process
+    /// named before them reads with neither. A hello of no version names
+    /// the command by its revision.
+    #[test]
+    fn a_hello_of_an_earlier_release_still_reads() {
+        let hello: Hello = serde_json::from_str(r#"{"hello":"0.126.0"}"#).unwrap();
+        assert_eq!(
+            hello,
+            Hello {
+                hello: "0.126.0".into(),
+                revision: String::new(),
+                build: String::new(),
+            }
+        );
+        assert_eq!(hello.version(), Version::parse("0.126.0"));
+        assert_eq!(hello.naming(), "sluice 0.126.0");
+        let named: Named =
+            serde_json::from_str(r#"{"version":"0.126.0","pid":7,"since":"2026-11-07T00:00:00Z"}"#)
+                .unwrap();
+        assert_eq!((named.revision.as_str(), named.build.as_str()), ("", ""));
+        assert_eq!(named.release(), Version::parse("0.126.0"));
+
+        let none = Hello::of(None);
+        assert_eq!(none.hello, "");
+        assert_eq!(none.revision, crate::REVISION);
+        assert_eq!(none.build, crate::BUILD);
+        assert_eq!(none.version(), None);
+        assert_eq!(
+            none.naming(),
+            format!("a sluice of no version (revision {})", crate::REVISION)
+        );
+        let sent = serde_json::to_value(&none).unwrap();
+        assert_eq!(
+            sent,
+            serde_json::json!({
+                "hello": "",
+                "revision": crate::REVISION,
+                "build": crate::BUILD,
+            })
+        );
+    }
+
     /// A process's `hello` from before a daemon says nothing of one, and
     /// reads as no daemon.
     #[test]
@@ -1278,6 +1426,63 @@ mod tests {
             serde_json::from_str(r#"{"version":"0.71.0","pid":7,"since":"2026-11-07T00:00:00Z"}"#)
                 .unwrap();
         assert!(!named.daemon);
+    }
+
+    /// A hold's ask carries its run's declared part, and the part the room
+    /// answers holds its cost; an ask that carries none, as an older
+    /// command's, holds the even share: four cores on twelve with
+    /// `max = 3`.
+    #[test]
+    fn an_ask_with_no_cost_holds_the_even_share() {
+        use super::super::room::{Room, Shared};
+        use sluice_seams::{Cost, DeclaredCost, RunKind};
+        let older: PartAsk =
+            serde_json::from_str(r#"{"kind":"session","place":"/w/feat","branch":"main"}"#)
+                .unwrap();
+        assert_eq!(older.cost, DeclaredCost::EVEN_SHARE);
+        let release = PartAsk {
+            cost: DeclaredCost {
+                cores: 8,
+                memory: 12 << 30,
+                undeclared: false,
+            },
+            ..older.clone()
+        };
+        let line = serde_json::to_string(&release).unwrap();
+        assert_eq!(serde_json::from_str::<PartAsk>(&line).unwrap(), release);
+        let room = Shared::new(Room::new(
+            Cost {
+                cores: 12,
+                memory: 48 << 30,
+            },
+            3,
+            0,
+        ));
+        let held = |ask: &PartAsk| {
+            room.hold(ask.kind, "/host/repo.git".as_ref(), &ask.branch, &ask.cost)
+                .unwrap()
+                .expect("room")
+                .take::<super::super::room::Holding>()
+                .expect("the room's holding")
+        };
+        assert_eq!(older.kind, RunKind::Session);
+        let even = held(&older);
+        assert_eq!(
+            even.cost(),
+            Cost {
+                cores: 4,
+                memory: 0
+            }
+        );
+        let build = held(&release);
+        assert_eq!(
+            build.cost(),
+            Cost {
+                cores: 8,
+                memory: 12 << 30
+            }
+        );
+        drop((even, build));
     }
 
     /// `exec`, `preview`, `equip` and a worktree's `release` each name the
@@ -1359,8 +1564,8 @@ mod tests {
                 r#"{"stdout":"running cli:test ...\n"}"#,
             ),
             (
-                Answer::Stderr("waiting: the host is at its bound".into()),
-                r#"{"stderr":"waiting: the host is at its bound"}"#,
+                Answer::Stderr("waiting: the host is full".into()),
+                r#"{"stderr":"waiting: the host is full"}"#,
             ),
         ] {
             assert_eq!(serde_json::to_string(&answer).unwrap(), line);
@@ -1393,6 +1598,35 @@ mod tests {
         };
         assert_eq!(serde_json::from_str::<Request>(line).unwrap(), release);
         assert_eq!(serde_json::to_string(&release).unwrap(), line);
+    }
+
+    /// A drain and an undrain read as their lines, and write back as the
+    /// same lines; so does the answer to a check that never started.
+    #[test]
+    fn a_drain_reads_as_its_line() {
+        for (line, request) in [
+            (
+                r#"{"ask":"drain","close":true,"wait":true}"#,
+                Request::Drain {
+                    close: true,
+                    wait: true,
+                    json: false,
+                },
+            ),
+            (
+                r#"{"ask":"undrain","json":true}"#,
+                Request::Undrain { json: true },
+            ),
+        ] {
+            assert_eq!(serde_json::from_str::<Request>(line).unwrap(), request);
+            assert_eq!(serde_json::to_string(&request).unwrap(), line);
+        }
+        let answer = serde_json::to_string(&Answer::NotStarted).unwrap();
+        assert_eq!(answer, r#""not-started""#);
+        assert_eq!(
+            serde_json::from_str::<Answer>(&answer).unwrap(),
+            Answer::NotStarted
+        );
     }
 
     /// `hold` is no request of this release.

@@ -1,6 +1,3 @@
-# sluice's gate for its own branches, read from each branch's own revision
-# (`a-branchs-policy-is-one-toml-file-read-at-the-branchs-revision`).
-
 [tests]
 runner = "moon"
 # Printed outside the executor and sourced inside it.
@@ -8,51 +5,90 @@ toolchain = ["devenv", "print-dev-env"]
 
 [executor]
 kind = "sandbox"
-# The integration tests listen on localhost; nothing reaches further.
+# The integration tests listen on localhost.
 network = "localhost"
-# The stack and e2e tests start their containers themselves and wait for
-# them within their own time limit
-# (`checks-bring-up-what-they-need-in-their-place`).
+# The stack and e2e tests start their own containers.
 docker = true
 
-# The one signer whose runs the gates count
-# (`a-run-counts-only-through-a-signer-the-gate-trusts`): deneb, where the
-# sessions run and submit, signing as sessions with its own key. Its runs
-# are sandboxed, never confined. Naming a signer keeps the records of every
-# branch with a remote on that remote, beside the branch, so the host that
-# keeps main on origin takes main's pull requests in
-# (`a-branch-in-each-hosts-own-files-takes-no-pull-requests`).
+# Two names of one system: a host is the first by name, and pool-macos-arm64 names
+# the pool's macOS runner.
+[systems]
+macos-arm64 = { os = "macos", arch = "aarch64" }
+pool-macos-arm64 = { os = "macos", arch = "aarch64" }
+linux-x64 = { os = "linux", arch = "x86_64" }
+linux-arm64 = { os = "linux", arch = "aarch64" }
+
+# deneb, where the sessions run and submit.
 [signers.sessions]
 ssh = "deneb ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHGx/Ip3yodP/Rg3DdMAjJXoYuBmMxTLpPrka3ei69M/ sluice deneb"
+systems = ["macos-arm64"]
 
-# Every branch requires the tasks tagged check-static alone, each
-# project's format, lint and typecheck, for the projects a candidate
-# affects: no test, and no cargo, nix or site build, runs in any gate of a
-# boomdrive kit. The user, 2026-12-03, through afterthought-design and
-# boomdrive-design: "We still want Crew, Flume, and Sluice running but we
-# do not want the slow tests running anywhere." The tiers' tags stay on
-# their tasks for agents and people to run by hand.
+[signers.forge]
+github = { workflow = ".github/workflows/sluice.yml", ref = "refs/heads/main" }
+
+# `action` is sluice-action's v1.0.0, which installs sluice's fix build a70d071.
+# Once its v1 names a release of sluice, the key goes and
+# `sluice init actions --force` writes the workflows again.
+[pools.forge]
+github = { workflow = ".github/workflows/sluice.yml", action = "1d8f0b597d684172bf3a7cf15592889d1210b481" }
+signer = "forge"
+# proto installs no Nix, so nix:build runs on the hosts alone.
+setup = "proto"
+runners = { pool-macos-arm64 = "macos-15", linux-x64 = "ubuntu-24.04", linux-arm64 = "ubuntu-24.04-arm" }
+
+# A bolt requires each task that builds an output, as main does, so a bolt's
+# version carries the files a version of main does. No gate requires the slow
+# tiers, check-tools and check-e2e.
 [branches."bolt/*"]
-required = ["#check-static"]
-# A replay counts when a run deneb signed recorded a pass for its key
-# (`a-replay-counts-only-through-a-trusted-pass-for-its-key`).
-trust = ["sessions"]
-# Bolts live on GitHub, as main does: crew pushes each new one there, and
-# sluice lands on it by a leased push, so agents on any host share it.
+require = [
+  "#check-static",
+  "#check-fast",
+  "cli:dist-x86_64-linux",
+  "cli:dist-aarch64-linux",
+  "site:archive",
+]
+systems = ["macos-arm64"]
+trust = ["sessions", "forge"]
 remote = "origin"
 
-# main counts the runs deneb signs, sandboxed until runs are confined. A
-# replay counts only when such a run recorded a pass for its key.
+# Only the pool has a runner for these systems.
+[branches."bolt/*".systems_for]
+"cli:dist-x86_64-linux" = ["linux-x64"]
+"cli:dist-aarch64-linux" = ["linux-arm64"]
+"site:archive" = ["linux-x64"]
+
+# No gate builds a macOS archive: deneb has no store to push its cache entry to.
 [branches.main]
-required = ["#check-static"]
+require = [
+  "#check-static",
+  "#check-fast",
+  "cli:dist-x86_64-linux",
+  "cli:dist-aarch64-linux",
+  "site:archive",
+  "nix:build",
+]
+systems = ["macos-arm64"]
 batch = true
-trust = ["sessions"]
-# main lives on GitHub: fetched every round, landed by a leased push.
+trust = ["sessions", "forge"]
 remote = "origin"
 
-# main takes its work as pull requests on GitHub: a submit pushes the
-# agent's branch and opens its pull request, which the host that keeps main
-# on origin takes in once it meets these, and tests and lands as any other.
-# sluice's gate is the one above, so a pull request waits on nothing more.
 [branches.main.pull_requests]
 reviews = 0
+
+# The site's diagrams are drawn in the Google Chrome that linux-x64's runner
+# carries (site/astro.config.mjs).
+[branches.main.systems_for]
+"cli:dist-x86_64-linux" = ["linux-x64"]
+"cli:dist-aarch64-linux" = ["linux-arm64"]
+"site:archive" = ["linux-x64"]
+
+# The slow tiers drive worktrunk and a container engine, which the pool's machines
+# lack.
+[place]
+"#check-static" = ["hosts"]
+"#check-fast" = ["hosts"]
+"nix:*" = ["hosts"]
+"cli:dist-*" = ["forge"]
+"site:archive" = ["forge"]
+"#check-tools" = ["hosts"]
+"#check-e2e" = ["hosts"]

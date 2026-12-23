@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
   "crates/sluice-seams",
+  "crates/sluice-setup",
   "crates/sluice-core",
   "crates/sluice-fakes",
   "crates/sluice-forge",
@@ -12,11 +13,6 @@ members = [
 ]
 
 [workspace.package]
-# main gives 0.0.0. A release's tag names a release commit that writes the
-# release's version here and into every file that carries sluice's
-# (set-version.sh), and root:versions holds them equal
-# (`a-release-tags-a-release-commit-off-main`).
-version = "0.0.0"
 edition = "2021"
 # Each user takes sluice under one of the two licenses, LICENSE-MIT or
 # LICENSE-APACHE (`each-tool-is-licensed-mit-or-apache-2-0`).
@@ -144,40 +140,48 @@ backon = { version = "1.6", default-features = false, features = [
   "std-blocking-sleep",
 ] }
 
-# A submission's outcome is a weir delivery, an event of sluice's store for
-# its drive (`an-outcome-is-owed-to-the-entrys-work-until-its-reader-confirms`,
-# `sluices-outcomes-are-events-of-its-store`): weir's form, its calls and
-# its pack. A try of a call to a remote runs no longer than the family's
-# limit, and is ended with everything it started, through weir's crate for
-# it. Every weir crate is taken at one revision of weir's main, 47487cc3,
-# the landing of `bolt/weirs-deliveries-are-events-of-a-store`: a
-# delivery's four events, `Delivery`, `Handover`, `Confirmation` and
+# A submission's outcome is a weir delivery, an event of sluice's store
+# for its drive
+# (`an-outcome-is-owed-to-the-entrys-work-until-its-reader-confirms`,
+# `sluices-outcomes-are-events-of-its-store`): weir's form, its calls
+# and its pack. A try of a call to a remote runs no longer than the
+# family's limit, and is ended with everything it started, through
+# weir's crate for it. Every weir crate is taken at one revision of
+# weir's main, d9d6029e, weir v0.2.2, the revision that flume's main
+# takes: weir-attach reads the `stores` that flume writes for each drive
+# of a `host.toml` from v0.60.1, and a drive's store syncs only where
+# its drive lists it; weir-resident names each store's tables by the
+# build that filled them, and rebases a push that meets a server ahead.
+# A delivery's four events, `Delivery`, `Handover`, `Confirmation` and
 # `Known`, none with a number, each call taking the store's events with
-# their numbers in its order, `read_after` for a reader with storage of its
-# own, and the store seam that weir's pack holds a deliverer's store to. It
-# comes after weir's landings of each store's sync health, the check of
-# each event before it commits, a host's download of a drive's files and a
-# store that opens again once its last holder lets go. At it weir-resident
-# holds the resident's skeleton that sluice runs on: the child call through
-# which sluice host, a run's supervisor and a pool's job start their
-# processes, `Children` on sluice host's edge and `Direct` in a process
-# with no runtime, a direct child's look and end with its grace, and the
-# count of live children; the tasks under one tracker and one stop, a core
-# call whose panic comes back to its caller as words, which each core call
-# that answers a client or a hook takes, and the one runtime that `main`
-# builds; the test kit, which the tests take with the feature `kit`; and a
-# store's end that returns only once its locks are free. It opens a tool's
-# store for a drive with no first client id, and limits the open of the
-# store's sync socket to the family's limit, `weir-bounded`'s `TRY_FOR`.
-# weir-attach signs the upgrade of a host's socket.
-weir-delivery = { git = "https://github.com/boomdrivedev/weir", rev = "47487cc3b530ca373cf59ae531976bc45a1774e3" }
-weir-pack = { git = "https://github.com/boomdrivedev/weir", rev = "47487cc3b530ca373cf59ae531976bc45a1774e3" }
-weir-bounded = { git = "https://github.com/boomdrivedev/weir", rev = "47487cc3b530ca373cf59ae531976bc45a1774e3" }
+# their numbers in its order, `read_after` for a reader with storage of
+# its own, and the store seam that weir's pack holds a deliverer's store
+# to. It comes after weir's landings of each store's sync health, the
+# check of each event before it commits, a host's download of a drive's
+# files and a store that opens again once its last holder lets go. At it
+# weir-resident holds the resident's skeleton that sluice runs on: the
+# child call through which sluice host, a run's supervisor and a pool's
+# job start their processes, `Children` on sluice host's edge and
+# `Direct` in a process with no runtime, a direct child's look and end
+# with its grace, and the count of live children; the tasks under one
+# tracker and one stop, a core call whose panic comes back to its caller
+# as words, which each core call that answers a client or a hook takes,
+# and the one runtime that `main` builds; the test kit, which the tests
+# take with the feature `kit`; and a store's end that returns only once
+# its locks are free. It opens a tool's store for a drive with no first
+# client id, and limits the open of the store's sync socket to the
+# family's limit, `weir-bounded`'s `TRY_FOR`. weir-attach signs the
+# upgrade of a host's socket.
+weir-delivery = { git = "https://github.com/boomdrivedev/weir", rev = "d9d6029e01f858e326396da167ea8517b31f0780" }
+weir-pack = { git = "https://github.com/boomdrivedev/weir", rev = "d9d6029e01f858e326396da167ea8517b31f0780" }
+weir-bounded = { git = "https://github.com/boomdrivedev/weir", rev = "d9d6029e01f858e326396da167ea8517b31f0780" }
 # The check that the store's committed Rust is what weir's generator writes
-# from `schema/`, with no weir binary and no Node.
-weir-schema = { git = "https://github.com/boomdrivedev/weir", rev = "47487cc3b530ca373cf59ae531976bc45a1774e3" }
+# from the published schema that devenv.yaml pins, with no weir binary and no
+# Node.
+weir-schema = { git = "https://github.com/boomdrivedev/weir", rev = "d9d6029e01f858e326396da167ea8517b31f0780" }
 # Each drive's store, opened through weir's one way for a tool to open its
-# store and synced while an account's `host.toml` names its drive
+# store and synced while an account's `host.toml` names its drive and lists
+# the store
 # (`a-tool-opens-its-store-for-a-drive-through-weir-resident`), and the
 # host's attachment that names the drives and signs the store's
 # sync tokens
@@ -185,11 +189,11 @@ weir-schema = { git = "https://github.com/boomdrivedev/weir", rev = "47487cc3b53
 # which also signs the ask of each repository's forge token on a host
 # attached to the cloud
 # (`a-repositorys-forge-tokens-come-from-the-control-plane-of-its-account`).
-weir-resident = { git = "https://github.com/boomdrivedev/weir", rev = "47487cc3b530ca373cf59ae531976bc45a1774e3" }
-weir-attach = { git = "https://github.com/boomdrivedev/weir", rev = "47487cc3b530ca373cf59ae531976bc45a1774e3" }
+weir-resident = { git = "https://github.com/boomdrivedev/weir", rev = "d9d6029e01f858e326396da167ea8517b31f0780" }
+weir-attach = { git = "https://github.com/boomdrivedev/weir", rev = "d9d6029e01f858e326396da167ea8517b31f0780" }
 # The one check of an event against its schema version, which the Rust
 # that weir's generator writes for the store calls.
-weir-instance = { git = "https://github.com/boomdrivedev/weir", rev = "47487cc3b530ca373cf59ae531976bc45a1774e3" }
+weir-instance = { git = "https://github.com/boomdrivedev/weir", rev = "d9d6029e01f858e326396da167ea8517b31f0780" }
 # The time weir-attach's forge token call is asked at, given from sluice's
 # own clock: the crate reads no clock of its own.
 time = { version = "0.3", default-features = false }

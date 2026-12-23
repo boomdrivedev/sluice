@@ -11,19 +11,15 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use anyhow::{anyhow, bail, Result};
+use anyhow::{anyhow, bail, Context, Result};
 use serde_json::{json, Value};
 use sluice_seams::{Job, Launch, Setting};
 
 use super::app::{App, Bearer, Call, Repo};
-use crate::profiles::checks::Launcher;
+use super::keyless::{self, Identity};
+use super::workflows;
+use crate::profiles::checks::{Handed, Launcher};
 use crate::profiles::pushed_refs::remote_url;
-
-/// The name of a pool run's job that runs the checks, holding no identity.
-pub const RUN_JOB: &str = "run";
-
-/// The name of a pool run's job that signs and records the run's end.
-pub const SIGN_JOB: &str = "sign";
 
 pub struct Actions {
     app: Arc<App>,
@@ -66,7 +62,75 @@ impl Actions {
             .post_api(Call::Make, &path, Bearer::Repo(repo), &body)?;
         Ok(())
     }
+
+    /// The newest run of `workflow` bearing `sluice <claim>` in its title,
+    /// completed ones among them, from one listing conditional on what the
+    /// host keeps (`every-forge-read-is-conditional`); none where no run
+    /// bears it.
+    fn run_of(&self, repo: &Repo, workflow: &str, claim: &str) -> Result<Option<Value>> {
+        let title = format!("sluice {claim}");
+        let path = format!(
+            "/repos/{}/{}/actions/workflows/{workflow}/runs?per_page=100",
+            repo.owner, repo.name
+        );
+        let v = self.app.get(&path, Bearer::Repo(repo))?;
+        Ok(v["workflow_runs"].as_array().and_then(|runs| {
+            runs.iter()
+                .filter(|r| r["display_title"] == title.as_str())
+                .max_by_key(|r| r["id"].as_u64().unwrap_or(0))
+                .cloned()
+        }))
+    }
+
+    /// The jobs of the workflow run `id`.
+    fn jobs_of(&self, repo: &Repo, id: u64) -> Result<Value> {
+        let path = format!(
+            "/repos/{}/{}/actions/runs/{id}/jobs?per_page=100",
+            repo.owner, repo.name
+        );
+        self.app.get(&path, Bearer::Repo(repo))
+    }
+
+    /// The artifact named `name` that the workflow run `id` keeps, the
+    /// newest that has not expired, written whole under `into`; whether
+    /// the run keeps one.
+    fn artifact(&self, repo: &Repo, id: u64, name: &str, into: &Path) -> Result<bool> {
+        let path = format!(
+            "/repos/{}/{}/actions/runs/{id}/artifacts?per_page=100",
+            repo.owner, repo.name
+        );
+        let listed = self.app.get(&path, Bearer::Repo(repo))?;
+        let Some(artifact) = listed["artifacts"].as_array().and_then(|a| {
+            a.iter()
+                .filter(|x| x["name"] == name && x["expired"] != true)
+                .max_by_key(|x| x["id"].as_u64().unwrap_or(0))
+        }) else {
+            return Ok(false);
+        };
+        let artifact = artifact["id"]
+            .as_u64()
+            .ok_or_else(|| anyhow!("the artifact {name} of the workflow run {id} has no id"))?;
+        let zip = self.app.download(
+            &format!(
+                "/repos/{}/{}/actions/artifacts/{artifact}/zip",
+                repo.owner, repo.name
+            ),
+            repo,
+        )?;
+        std::fs::create_dir_all(into)?;
+        crate::job::codebuild::unpack(&zip, into)
+            .with_context(|| format!("the artifact {name} of the workflow run {id}"))?;
+        Ok(true)
+    }
 }
+
+/// The artifact the run job leaves its report in, and the one the sign job
+/// leaves its signed result in, as sluice's action names them.
+pub const RUN_ARTIFACT: &str = "sluice-run";
+pub const SIGNED_ARTIFACT: &str = "sluice-signed";
+
+/// The file of the sign job's artifact that holds its signed result.
+pub const BUNDLE: &str = "bundle.json";
 
 /// A key of a `github = { ... }` table.
 pub(crate) fn field(kind: &(String, Setting), key: &str) -> Result<String> {
@@ -110,9 +174,13 @@ impl Launcher for Actions {
     /// The workflow's runs listed, completed ones among them, in one call
     /// conditional on what the host keeps
     /// (`every-forge-read-is-conditional`), the newest bearing `sluice
-    /// <claim>` in its title read: queued until its `run` job starts,
-    /// running since that job's own start, and, completed, recorded where
-    /// its `sign` job succeeded.
+    /// <claim>` in its title read: queued until its run job starts, running
+    /// since that job's own start, and, completed, recorded where its sign
+    /// job succeeded, since the host that leads the branch records the
+    /// run's end from what that job left ([`Launcher::handed`]). The run
+    /// job runs the checks holding no identity, and the sign job signs and
+    /// writes nothing; each is found by the name `sluice.yml`'s template
+    /// gives it, [`workflows::run_job`] and [`workflows::sign_job`].
     fn job(
         &self,
         kind: &(String, Setting),
@@ -122,17 +190,7 @@ impl Launcher for Actions {
     ) -> Result<Job> {
         let repo = self.repo(remote)?;
         let workflow = Actions::workflow(kind)?;
-        let title = format!("sluice {claim}");
-        let path = format!(
-            "/repos/{}/{}/actions/workflows/{workflow}/runs?per_page=100",
-            repo.owner, repo.name
-        );
-        let v = self.app.get(&path, Bearer::Repo(&repo))?;
-        let Some(run) = v["workflow_runs"].as_array().and_then(|runs| {
-            runs.iter()
-                .filter(|r| r["display_title"] == title.as_str())
-                .max_by_key(|r| r["id"].as_u64().unwrap_or(0))
-        }) else {
+        let Some(run) = self.run_of(&repo, &workflow, claim)? else {
             return Ok(Job::None);
         };
         let status = run["status"].as_str().unwrap_or_default();
@@ -142,18 +200,14 @@ impl Launcher for Actions {
         let id = run["id"]
             .as_u64()
             .ok_or_else(|| anyhow!("a run of {workflow} with no id"))?;
-        let path = format!(
-            "/repos/{}/{}/actions/runs/{id}/jobs?per_page=100",
-            repo.owner, repo.name
-        );
-        let jobs = self.app.get(&path, Bearer::Repo(&repo))?;
+        let jobs = self.jobs_of(&repo, id)?;
         let job = |name: &str| {
             jobs["jobs"]
                 .as_array()
                 .and_then(|j| j.iter().find(|x| x["name"] == name).cloned())
         };
         if status == "completed" {
-            let recorded = job(SIGN_JOB).is_some_and(|j| j["conclusion"] == "success");
+            let recorded = job(workflows::sign_job()).is_some_and(|j| j["conclusion"] == "success");
             // A job lost names the workflow run whose log GitHub keeps, which
             // the culprit's session is told past the bound
             // (`a-candidate-with-no-outcome-in-runs-in-a-row-reads-not-passed`).
@@ -163,7 +217,8 @@ impl Launcher for Actions {
             return Ok(Job::Ended { recorded, why });
         }
         Ok(
-            match job(RUN_JOB).and_then(|j| j["started_at"].as_str().map(String::from)) {
+            match job(workflows::run_job()).and_then(|j| j["started_at"].as_str().map(String::from))
+            {
                 Some(since) => Job::Running { since },
                 None => Job::Queued,
             },
@@ -176,6 +231,75 @@ impl Launcher for Actions {
     /// round on any host advances it.
     fn wake(&self, _kind: &(String, Setting), _branch: &str, _remote: Option<&str>) -> Result<()> {
         Ok(())
+    }
+
+    /// The newest run bearing `sluice <claim>`, once completed with its
+    /// sign job done: its run job's report, the artifact `sluice-run`,
+    /// written under `into/run`, and its sign job's signed result, the
+    /// `bundle.json` of the artifact `sluice-signed`, under `into/signed`,
+    /// each where the run keeps it, the bundle verified against `signer`'s
+    /// workflow in this repository, as a reader of the signer's runs
+    /// verifies it: trust comes from the signature and never from who
+    /// wrote the artifact, which any job of the run could. `None` while it
+    /// runs and where its sign job did not succeed, which
+    /// [`Launcher::job`] reads as a job ended with no record. The workflow
+    /// run hands them over, and the drive's registry is the later way
+    /// (`the-leading-host-records-a-pools-signed-result`).
+    fn handed(
+        &self,
+        kind: &(String, Setting),
+        signer: &(String, Setting),
+        claim: &str,
+        remote: Option<&str>,
+        into: &Path,
+    ) -> Result<Option<Handed>> {
+        let repo = self.repo(remote)?;
+        let workflow = Actions::workflow(kind)?;
+        let Some(run) = self.run_of(&repo, &workflow, claim)? else {
+            return Ok(None);
+        };
+        if run["status"] != "completed" {
+            return Ok(None);
+        }
+        let id = run["id"]
+            .as_u64()
+            .ok_or_else(|| anyhow!("a run of {workflow} with no id"))?;
+        let jobs = self.jobs_of(&repo, id)?;
+        let signed = jobs["jobs"].as_array().is_some_and(|j| {
+            j.iter()
+                .any(|x| x["name"] == workflows::sign_job() && x["conclusion"] == "success")
+        });
+        if !signed {
+            return Ok(None);
+        }
+        let report = into.join("run");
+        let bundle = into.join("signed");
+        let report = self
+            .artifact(&repo, id, RUN_ARTIFACT, &report)?
+            .then_some(report);
+        let bundle = match self.artifact(&repo, id, SIGNED_ARTIFACT, &bundle)? {
+            true => Some(bundle.join(BUNDLE)).filter(|b| b.is_file()),
+            false => None,
+        };
+        let workflow = field(signer, "workflow")?;
+        let git_ref = field(signer, "ref").unwrap_or_else(|_| "refs/heads/main".into());
+        let identity = Identity::workflow(&repo.owner, &repo.name, &workflow, &git_ref);
+        let refused = match &bundle {
+            Some(path) => {
+                let text = std::fs::read_to_string(path)
+                    .with_context(|| format!("reading {}", path.display()))?;
+                keyless::verify(&text, &identity)
+                    .err()
+                    .map(|e| format!("its signed result counts for nothing: {e:#}"))
+            }
+            None => None,
+        };
+        Ok(Some(Handed {
+            report,
+            bundle: bundle.filter(|_| refused.is_none()),
+            refused,
+            at: run["html_url"].as_str().map(String::from),
+        }))
     }
 }
 
@@ -230,8 +354,7 @@ mod tests {
     /// does not declare, or lacking one it requires.
     #[test]
     fn a_dispatch_sends_the_inputs_sluice_yml_declares() {
-        let runners = BTreeMap::from([("macos-arm64".to_string(), "macos-15".to_string())]);
-        let workflow = super::super::workflows::sluice("0.0.0", &runners);
+        let workflow = workflows::sluice();
         let declared = declared(&workflow);
         assert!(declared.len() >= 5, "{declared:?}");
         let launch = Launch {
@@ -319,18 +442,19 @@ mod tests {
                         ] }),
                     );
                 }
+                let (run, sign) = (workflows::run_job(), workflows::sign_job());
                 let jobs = match path.split('?').next().unwrap_or_default() {
                     "/repos/o/r/actions/runs/2/jobs" => json!([
-                        { "name": "run", "status": "in_progress", "started_at": "2026-11-16T09:00:00Z" },
-                        { "name": "sign", "status": "queued" },
+                        { "name": run, "status": "in_progress", "started_at": "2026-11-16T09:00:00Z" },
+                        { "name": sign, "status": "queued" },
                     ]),
                     "/repos/o/r/actions/runs/3/jobs" => json!([
-                        { "name": "run", "status": "completed", "conclusion": "success", "started_at": "2026-11-16T09:00:00Z" },
-                        { "name": "sign", "status": "completed", "conclusion": "success" },
+                        { "name": run, "status": "completed", "conclusion": "success", "started_at": "2026-11-16T09:00:00Z" },
+                        { "name": sign, "status": "completed", "conclusion": "success" },
                     ]),
                     "/repos/o/r/actions/runs/4/jobs" => json!([
-                        { "name": "run", "status": "completed", "conclusion": "cancelled" },
-                        { "name": "sign", "status": "completed", "conclusion": "skipped" },
+                        { "name": run, "status": "completed", "conclusion": "cancelled" },
+                        { "name": sign, "status": "completed", "conclusion": "skipped" },
                     ]),
                     _ => return answer(404, json!({ "message": "Not Found" })),
                 };
@@ -405,6 +529,339 @@ mod tests {
             let sent = api.requests().len();
             pool.wake(&kind, "main", Some("origin")).unwrap();
             assert_eq!(api.requests().len(), sent, "a wake calls nothing");
+        })
+    }
+
+    /// A zip of the one file `name` holding `body`, stored, made text: the
+    /// fake GitHub answers in text, so the body is padded with spaces,
+    /// which JSON reads past, until the archive's every byte is text. Its
+    /// mode, 0o704, makes the bytes of its regular file's attributes one
+    /// character, 0xC4 0x81.
+    fn text_zip(name: &str, body: &str) -> String {
+        use std::io::Write;
+        for pad in 0..20_000 {
+            let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+            let stored = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Stored)
+                .unix_permissions(0o704);
+            zip.start_file(name, stored).unwrap();
+            zip.write_all(body.as_bytes()).unwrap();
+            zip.write_all(" ".repeat(pad).as_bytes()).unwrap();
+            let bytes = zip.finish().unwrap().into_inner();
+            if let Ok(text) = String::from_utf8(bytes) {
+                return text;
+            }
+        }
+        panic!("no padding of {name} makes its archive text");
+    }
+
+    /// A run that ended with its sign job done hands over what its jobs
+    /// left (`the-leading-host-records-a-pools-signed-result`): its run
+    /// job's report under `run`, and its sign job's signed result under
+    /// `signed`, the bundle verified against the signer's workflow in the
+    /// repository, which a bundle another identity signed is refused by.
+    /// Each archive is asked with the installation's token, then at the
+    /// address GitHub's redirect names, with no token. A run still going,
+    /// one whose sign job did not succeed and a claim no run bears hand
+    /// over nothing.
+    #[test]
+    fn a_run_that_ended_signed_hands_over_its_report_and_its_signed_result() {
+        crate::in_kit(|kit, _| {
+            use crate::profiles::github::fake::api::testing::{skipping, KEY};
+            use crate::profiles::github::fake::api::{json as answer, Answering, Api};
+            use crate::scratch_repo::ScratchRepo;
+            let now = crate::kit_clock(&kit);
+            let bundle = std::fs::read_to_string(
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("tests/profiles/forge/public-good.sigstore.json"),
+            )
+            .unwrap();
+            let report = text_zip("report.json", "{\"tasks\":[]}");
+            let signed = text_zip(BUNDLE, &bundle);
+            let repo = "/repos/prefix-dev/sigstore-example";
+            let api = Api::start(move |r| {
+                let path = r.path.as_str();
+                if path == format!("{repo}/installation") {
+                    return answer(200, json!({ "id": 7, "app_id": 4242, "permissions": {} }));
+                }
+                if path.ends_with("/access_tokens") {
+                    let ends = now() + chrono::TimeDelta::hours(1);
+                    return answer(
+                        201,
+                        json!({ "token": "token-1", "expires_at": ends.to_rfc3339() }),
+                    );
+                }
+                if path.starts_with(&format!("{repo}/actions/workflows/sluice.yml/runs")) {
+                    return answer(
+                        200,
+                        json!({ "workflow_runs": [
+                            { "id": 2, "display_title": "sluice pool/forge/9", "status": "in_progress" },
+                            { "id": 3, "display_title": "sluice pool/forge/10", "status": "completed",
+                              "html_url": "https://github.com/o/r/actions/runs/3" },
+                            { "id": 4, "display_title": "sluice pool/forge/11", "status": "completed" },
+                        ] }),
+                    );
+                }
+                let (run, sign) = (workflows::run_job(), workflows::sign_job());
+                match path.split('?').next().unwrap_or_default() {
+                    p if p == format!("{repo}/actions/runs/3/jobs") => answer(
+                        200,
+                        json!({ "jobs": [
+                            { "name": run, "status": "completed", "conclusion": "success" },
+                            { "name": sign, "status": "completed", "conclusion": "success" },
+                        ] }),
+                    ),
+                    p if p == format!("{repo}/actions/runs/4/jobs") => answer(
+                        200,
+                        json!({ "jobs": [
+                            { "name": run, "status": "completed", "conclusion": "failure" },
+                            { "name": sign, "status": "completed", "conclusion": "failure" },
+                        ] }),
+                    ),
+                    p if p == format!("{repo}/actions/runs/3/artifacts") => answer(
+                        200,
+                        json!({ "artifacts": [
+                            { "id": 50, "name": RUN_ARTIFACT, "expired": false },
+                            { "id": 60, "name": SIGNED_ARTIFACT, "expired": false },
+                            { "id": 61, "name": "sluice-signed-linux-x64", "expired": false },
+                        ] }),
+                    ),
+                    p if p == format!("{repo}/actions/artifacts/50/zip") => (
+                        302,
+                        vec![("Location".into(), "https://blob.example/a/50?sig=s".into())],
+                        String::new(),
+                    ),
+                    p if p == format!("{repo}/actions/artifacts/60/zip") => (
+                        302,
+                        vec![("Location".into(), "https://blob.example/a/60?sig=s".into())],
+                        String::new(),
+                    ),
+                    "/a/50" => (200, vec![], report.clone()),
+                    "/a/60" => (200, vec![], signed.clone()),
+                    _ => answer(404, json!({ "message": "Not Found" })),
+                }
+            });
+            let dir = ScratchRepo::new(kit.state(), "actions-handed");
+            dir.config(
+                "[remote \"origin\"]\n\turl = https://github.com/prefix-dev/sigstore-example.git\n",
+            );
+            let app = App::new(4242, KEY, api.url(), Box::new(now), skipping())
+                .unwrap()
+                .answered_by(api.answerer());
+            let kind = github(&[("workflow", ".github/workflows/sluice.yml")]);
+            // The workflow that signed the recorded bundle, on its ref.
+            let signer = github(&[
+                ("workflow", ".github/workflows/action.yaml"),
+                ("ref", "refs/heads/main"),
+            ]);
+            let pool = Actions::new(Arc::new(app), dir.path());
+            let into = tempfile::tempdir().unwrap();
+            let handed = |signer: &(String, Setting), claim: &str| {
+                let into = into.path().join(claim.replace('/', "-"));
+                pool.handed(&kind, signer, claim, Some("origin"), &into)
+                    .unwrap()
+            };
+            assert_eq!(handed(&signer, "pool/forge/9"), None, "a run still going");
+            assert_eq!(handed(&signer, "pool/forge/11"), None, "a sign job failed");
+            assert_eq!(handed(&signer, "pool/forge/8"), None, "no run bears it");
+
+            let got = handed(&signer, "pool/forge/10").expect("a run that ended signed");
+            let at = into.path().join("pool-forge-10");
+            assert_eq!(got.report, Some(at.join("run")));
+            assert_eq!(got.bundle, Some(at.join("signed").join(BUNDLE)));
+            assert_eq!(got.refused, None);
+            assert_eq!(
+                got.at.as_deref(),
+                Some("https://github.com/o/r/actions/runs/3")
+            );
+            let kept = std::fs::read_to_string(at.join("run").join("report.json")).unwrap();
+            assert!(kept.starts_with("{\"tasks\":[]}"), "{kept}");
+            let kept = std::fs::read_to_string(at.join("signed").join(BUNDLE)).unwrap();
+            assert_eq!(kept.trim_end(), bundle.trim_end());
+            // Each archive asked with the token, and its signed address with
+            // none.
+            for r in api.requests() {
+                let token = r.header("authorization");
+                match r.path.split('?').next().unwrap_or_default() {
+                    "/a/50" | "/a/60" => assert_eq!(token, None, "{}", r.path),
+                    p if p.ends_with("/zip") => assert!(token.is_some(), "{p}"),
+                    _ => {}
+                }
+            }
+
+            // Signed by another identity: the result counts for nothing.
+            let other = github(&[
+                ("workflow", ".github/workflows/sluice.yml"),
+                ("ref", "refs/heads/main"),
+            ]);
+            let got = handed(&other, "pool/forge/10").expect("a run that ended signed");
+            assert_eq!(got.bundle, None);
+            let refused = got.refused.expect("refused");
+            assert!(
+                refused.starts_with("its signed result counts for nothing: "),
+                "{refused}"
+            );
+        })
+    }
+
+    /// `sluice init actions` writes both workflows with sluice's action at
+    /// the commit the pool's `github` table names by its full hash, and
+    /// refuses one that names it by less, writing nothing
+    /// (`a-tools-workflows-run-its-release-or-a-stuck-releases-fix-build`).
+    #[test]
+    fn init_actions_names_the_action_at_the_commit_the_pool_names() {
+        crate::in_kit(|kit, _| {
+            use crate::scratch_repo::ScratchRepo;
+            const AT: &str = "1d8f0b597d684172bf3a7cf15592889d1210b481";
+            let policy = |action: &str| {
+                format!(
+                    "[systems]\nlinux-x64 = {{ os = \"linux\", arch = \"x86_64\" }}\n\n\
+                     [signers.forge]\ngithub = {{ workflow = \".github/workflows/sluice.yml\", \
+                     ref = \"refs/heads/main\" }}\n\n[pools.forge]\ngithub = {{ workflow = \
+                     \".github/workflows/sluice.yml\", action = \"{action}\" }}\n\
+                     signer = \"forge\"\nrunners = {{ linux-x64 = \"ubuntu-24.04\" }}\n"
+                )
+            };
+            let written = |name: &str, action: &str| {
+                let dir = ScratchRepo::new(kit.state(), name);
+                let at = dir.path().join(sluice_core::policy::POLICY_PATH);
+                std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+                std::fs::write(&at, policy(action)).unwrap();
+                let mut said = Vec::new();
+                let code = crate::init::actions(dir.path(), false, &mut said);
+                let read = |file: &str| {
+                    std::fs::read_to_string(dir.path().join(workflows::DIR).join(file)).ok()
+                };
+                (code, read(workflows::SLUICE), read(workflows::SLUICE_PR))
+            };
+            let (code, pool, prs) = written("init-actions-at", AT);
+            assert_eq!(code.unwrap(), 0);
+            assert_eq!(pool.unwrap(), workflows::sluice_at(Some(AT)));
+            let runners = BTreeMap::from([("linux-x64".to_string(), "ubuntu-24.04".to_string())]);
+            assert_eq!(prs.unwrap(), workflows::sluice_pr_at(&runners, Some(AT)));
+
+            let (code, pool, prs) = written("init-actions-short", "1d8f0b5");
+            let refused = format!("{:#}", code.unwrap_err());
+            assert!(refused.contains("[pools.forge] github.action"), "{refused}");
+            assert!(refused.contains("full hash"), "{refused}");
+            assert_eq!((pool, prs), (None, None), "nothing is written");
+        })
+    }
+
+    /// A run of the workflow `sluice init actions` writes reads back as its
+    /// jobs go: GitHub lists each job of a run by its `name:`, else its key,
+    /// so the fake GitHub answers the jobs the written `sluice.yml` holds,
+    /// named as GitHub names them and by no name of sluice's. A run in
+    /// progress, each job that needs none started and each that needs
+    /// another queued, reads running since its run job's start; a completed
+    /// one, every job succeeded, reads ended and recorded.
+    #[test]
+    fn a_run_of_the_workflow_init_actions_writes_reads_back() {
+        crate::in_kit(|kit, _| {
+            use crate::profiles::github::fake::api::testing::{skipping, KEY};
+            use crate::profiles::github::fake::api::{json as answer, Answering, Api};
+            use crate::scratch_repo::ScratchRepo;
+            use yaml_rust2::{Yaml, YamlLoader};
+            const SINCE: &str = "2026-11-16T09:00:00Z";
+            let dir = ScratchRepo::new(kit.state(), "init-actions-read-back");
+            dir.config("[remote \"origin\"]\n\turl = https://github.com/o/r.git\n");
+            let policy = dir.path().join(sluice_core::policy::POLICY_PATH);
+            std::fs::create_dir_all(policy.parent().unwrap()).unwrap();
+            std::fs::write(
+                &policy,
+                "[systems]\nlinux-x64 = { os = \"linux\", arch = \"x86_64\" }\n",
+            )
+            .unwrap();
+            let mut said = Vec::new();
+            let code = crate::init::actions(dir.path(), false, &mut said).unwrap();
+            assert_eq!(code, 0, "{}", String::from_utf8_lossy(&said));
+            let written =
+                std::fs::read_to_string(dir.path().join(".github/workflows/sluice.yml")).unwrap();
+            let doc = &YamlLoader::load_from_str(&written).unwrap()[0];
+            // Each job as GitHub lists it, by its `name:` or else its key,
+            // and whether it needs another.
+            let jobs: Vec<(String, bool)> = doc["jobs"]
+                .as_hash()
+                .expect("sluice.yml holds its jobs")
+                .iter()
+                .map(|(key, job)| {
+                    let name = job["name"].as_str().or(key.as_str()).unwrap();
+                    let needs = match &job["needs"] {
+                        Yaml::String(_) => true,
+                        Yaml::Array(a) => !a.is_empty(),
+                        _ => false,
+                    };
+                    (name.to_string(), needs)
+                })
+                .collect();
+            assert!(
+                jobs.iter().any(|(_, needs)| *needs),
+                "a job needs another: {jobs:?}"
+            );
+            let in_progress: Vec<Value> = jobs
+                .iter()
+                .map(|(name, needs)| match needs {
+                    false => json!({ "name": name, "status": "in_progress", "started_at": SINCE }),
+                    true => json!({ "name": name, "status": "queued" }),
+                })
+                .collect();
+            let completed: Vec<Value> = jobs
+                .iter()
+                .map(|(name, _)| {
+                    json!({ "name": name, "status": "completed", "conclusion": "success",
+                            "started_at": SINCE })
+                })
+                .collect();
+            let now = crate::kit_clock(&kit);
+            let api = Api::start(move |r| {
+                let path = r.path.as_str();
+                if path == "/repos/o/r/installation" {
+                    return answer(200, json!({ "id": 7, "app_id": 4242, "permissions": {} }));
+                }
+                if path.ends_with("/access_tokens") {
+                    let ends = now() + chrono::TimeDelta::hours(1);
+                    return answer(
+                        201,
+                        json!({ "token": "token-1", "expires_at": ends.to_rfc3339() }),
+                    );
+                }
+                if path.starts_with("/repos/o/r/actions/workflows/sluice.yml/runs") {
+                    return answer(
+                        200,
+                        json!({ "workflow_runs": [
+                            { "id": 7, "display_title": "sluice pool/forge/7", "status": "in_progress" },
+                            { "id": 8, "display_title": "sluice pool/forge/8", "status": "completed",
+                              "html_url": "https://github.com/o/r/actions/runs/8" },
+                        ] }),
+                    );
+                }
+                let jobs = match path.split('?').next().unwrap_or_default() {
+                    "/repos/o/r/actions/runs/7/jobs" => in_progress.clone(),
+                    "/repos/o/r/actions/runs/8/jobs" => completed.clone(),
+                    _ => return answer(404, json!({ "message": "Not Found" })),
+                };
+                answer(200, json!({ "jobs": jobs }))
+            });
+            let app = App::new(4242, KEY, api.url(), Box::new(now), skipping())
+                .unwrap()
+                .answered_by(api.answerer());
+            let kind = github(&[("workflow", ".github/workflows/sluice.yml")]);
+            let pool = Actions::new(Arc::new(app), dir.path());
+            let runners = BTreeMap::new();
+            let job = |claim: &str| pool.job(&kind, &runners, claim, Some("origin")).unwrap();
+            assert_eq!(
+                job("pool/forge/7"),
+                Job::Running {
+                    since: SINCE.into()
+                }
+            );
+            assert_eq!(
+                job("pool/forge/8"),
+                Job::Ended {
+                    recorded: true,
+                    why: None
+                }
+            );
         })
     }
 

@@ -799,4 +799,55 @@ mod tests {
         assert!(run.contains("sluice-aarch64-linux") && run.starts_with("version: 0.2\n"));
         assert!(sign.contains("sluice job sign --build"));
     }
+
+    /// Each build that downloads sluice writes the version it downloaded,
+    /// `$SLUICE_VERSION`, to `sluice.version` beside the binaries once it
+    /// has unpacked them, so the pool's sluice reads the version that the
+    /// stack pins
+    /// (`a-tool-reads-its-version-from-the-package-that-installed-it`). A
+    /// run build downloads only where the `sluice.version` beside the
+    /// sluice an earlier build left is not `$SLUICE_VERSION`, missing or
+    /// another, and never reads `sluice --version`, which names a
+    /// revision.
+    #[test]
+    fn each_build_writes_the_version_it_downloaded_beside_sluice() {
+        let stack = stack();
+        for project in ["RunLinuxX64", "RunLinuxArm64", "Sign"] {
+            let (spec, text) = buildspec(&stack, project);
+            let lines: Vec<String> = commands(&spec)
+                .iter()
+                .flat_map(|c| c.lines().map(|l| l.trim().to_string()).collect::<Vec<_>>())
+                .collect();
+            let at = |what: &str| {
+                lines
+                    .iter()
+                    .position(|l| l == what)
+                    .unwrap_or_else(|| panic!("{project} has no {what}: {text}"))
+            };
+            let unpacked = at("| tar -xz -C \"$HOME/.local/bin\"");
+            let written =
+                at("printf '%s\\n' \"$SLUICE_VERSION\" > \"$HOME/.local/bin/sluice.version\"");
+            assert!(
+                unpacked < written,
+                "{project}: written before unpacked: {text}"
+            );
+            assert!(!text.contains("sluice --version"), "{project}: {text}");
+            if project == "Sign" {
+                continue;
+            }
+            let check = at(
+                "if [ \"$(cat \"$HOME/.local/bin/sluice.version\" 2>/dev/null)\" != \
+                 \"$SLUICE_VERSION\" ]; then",
+            );
+            let end = check
+                + lines[check..]
+                    .iter()
+                    .position(|l| l == "fi")
+                    .unwrap_or_else(|| panic!("{project}: the check never ends: {text}"));
+            assert!(
+                check < unpacked && written < end,
+                "{project}: the download and its write are not under the check: {text}"
+            );
+        }
+    }
 }

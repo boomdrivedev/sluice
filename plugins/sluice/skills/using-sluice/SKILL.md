@@ -234,9 +234,11 @@ A submission that sits at `queued` while another is testing is waiting its
 turn. `sluice status <branch>` says `testing N at once (up to M)`. N is one
 on a branch with `batch = true`, which tests one run at a time. It also drops
 after failures, halving for each blamed submission and climbing back one per
-pass. The host's `[runs] max` caps every branch, every `sluice exec` and
-every preview together, every repository's on the host: another
-repository's queue can hold yours back. Submitting again fixes none of
+pass. The host's allocation of cores and memory (`[runs] cores` and
+`memory`) is shared by every branch, every `sluice exec` and every preview
+together, every repository's on the host, each counting its cost against
+it: another repository's queue can hold yours back while the host is
+full. Submitting again fixes none of
 these. If unrelated
 submissions keep failing the same check, read its log for a cause in the
 tests or the host, such as two runs writing the same directory, and tell the
@@ -345,7 +347,8 @@ Pick the form by what you want from the run:
 
    It covers uncommitted edits, uses moon's cache, records nothing, and is
    the fast loop. Going through `sluice exec` rather than straight to moon
-   shares the host's bound with every repository's queue and gives your worktree
+   counts its cost against the host's allocation with every repository's
+   queue, waits while the host is full, and gives your worktree
    ports no other worktree holds. Run suites this way, so the sessions on
    one host take turns rather than all running at once; a quick, narrow
    call, such as a type check or one unit test, can run directly.
@@ -379,9 +382,26 @@ and `sluice exec` prints their output as it comes. Ctrl-C on `sluice
 exec`, or the command killed, ends its run, and the run ends if sluice's
 host process stops; nothing of `sluice exec` runs on without it.
 
+`waiting: the host is drained; sluice undrain opens it` means that whoever
+runs this host closed it to new checks before a restart. Nothing is wrong
+with your work. Leave the command running: your check starts by itself once
+the host opens, and where a service manager keeps sluice's host process, the
+command waits through the restart too. A submission made meanwhile is
+queued, and starts the same way. Never run `sluice undrain` unless the user
+asks for it: it starts checks that the restart would then end.
+
 `sluice release` ends what your runs left up and frees the ports; release
 before removing a worktree by hand (`sluice exec <branch> --release` runs
 and releases in one go). See [references/exec.md](references/exec.md).
+
+When runs wait while the host is full, or a heavy check slows the host,
+read `sluice costs <branch>`: each check of the gate with the cost it
+takes on this host, what `[costs]` declares cut to the host's
+allocation, or the even share, beside the cores, peak
+memory and wall time its last results on this host used. A host that
+hides its processes' environments, as macOS does, measures no check
+under moon and says so; read it on a Linux host. What it shows decides
+nothing: a run counts at its declared cost.
 
 ## Servers in your worktree
 

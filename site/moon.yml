@@ -1,8 +1,5 @@
 $schema: 'https://moonrepo.dev/schemas/project.json'
 
-# The documentation site. It holds no check: its pages are Markdown, which
-# no task reads (`no-task-reads-markdown`), and it has no tests. Its build
-# is the Pages workflow's and is not part of any gate.
 language: 'typescript'
 layer: 'application'
 
@@ -12,3 +9,13 @@ tasks:
     inputs: ['**/*', '/docs/diagrams/sluice.py', '/plugins/*/screenshots/*.png']
     outputs: ['dist']
     options: {cache: false}
+  # The archive's root is the site's root. --production leaves out Wrangler, which
+  # timber's apply installs from the same lockfile.
+  archive:
+    script: |
+      bun install --frozen-lockfile --production
+      bun run build
+      mkdir -p archive
+      tar -czf archive/sluice-site.tar.gz -C dist .
+    inputs: ['/site/**/*', '!/site/node_modules/**/*', '!/site/dist/**/*', '!/site/.astro/**/*', '!/site/src/generated/**/*', '!/site/public/screenshots/**/*', '!/site/archive/**/*', '/docs/diagrams/sluice.py', '/plugins/*/screenshots/*.png', '/.prototools']
+    outputs: ['archive/sluice-site.tar.gz']

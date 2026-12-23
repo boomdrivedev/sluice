@@ -49,8 +49,13 @@ fn in_life_with(
         let said = Arc::new(Mutex::new(Vec::new()));
         let saying = said.clone();
         let stores = Arc::new(
-            Stores::new(&folder, kit.tasks(), sluice_store::drive::SPOKEN)
-                .saying(move |line| saying.lock().unwrap().push(line.to_owned())),
+            Stores::new(
+                &folder,
+                kit.tasks(),
+                sluice_store::drive::SPOKEN,
+                weir_resident::store::Build::new("a test", "a test"),
+            )
+            .saying(move |line| saying.lock().unwrap().push(line.to_owned())),
         );
         let fakes = Fakes::new();
         fakes
@@ -112,7 +117,11 @@ impl Life {
         let part = self
             .fakes
             .tests
-            .hold(RunKind::Session, BRANCH)
+            .hold(
+                RunKind::Session,
+                BRANCH,
+                &sluice_seams::DeclaredCost::EVEN_SHARE,
+            )
             .unwrap()
             .unwrap();
         s.start_preview(&plan, place, part).unwrap();
@@ -301,7 +310,11 @@ fn a_preview_with_no_id_has_no_event() {
         let part = life
             .fakes
             .tests
-            .hold(RunKind::Session, BRANCH)
+            .hold(
+                RunKind::Session,
+                BRANCH,
+                &sluice_seams::DeclaredCost::EVEN_SHARE,
+            )
             .unwrap()
             .unwrap();
         s.start_preview(&plan, place, part).unwrap();

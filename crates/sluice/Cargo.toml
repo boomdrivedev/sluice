@@ -1,6 +1,5 @@
 [package]
 name = "sluice"
-version.workspace = true
 edition.workspace = true
 license.workspace = true
 description = "A merge queue for agents in worktrees."
@@ -18,6 +17,9 @@ path = "src/profiles/worktrunk/wt_submit.rs"
 [dependencies]
 sluice-seams = { path = "../sluice-seams" }
 sluice-core = { path = "../sluice-core" }
+# The setups `sluice job setup` answers, resolved as the setup crate
+# resolves them.
+sluice-setup = { path = "../sluice-setup" }
 # The drive's store, which sluice host commits each write's events to (the
 # change `sluice-keeps-a-store-for-each-drive-its-host-serves`).
 sluice-store = { path = "../sluice-store" }

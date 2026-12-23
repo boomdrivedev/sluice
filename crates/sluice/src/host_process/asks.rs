@@ -599,8 +599,15 @@ mod tests {
         let host = kit.state().join("host");
         std::fs::create_dir_all(&host).unwrap();
         let clock = crate::kit_clock(kit);
-        let stores =
-            Arc::new(Stores::new(&host, kit.tasks(), sluice_store::drive::SPOKEN).clocked(clock));
+        let stores = Arc::new(
+            Stores::new(
+                &host,
+                kit.tasks(),
+                sluice_store::drive::SPOKEN,
+                crate::store_build(),
+            )
+            .clocked(clock),
+        );
         let asks = Asks::new(stores.clone(), clock);
         let woken: Arc<Mutex<Vec<PathBuf>>> = Arc::default();
         let held = woken.clone();

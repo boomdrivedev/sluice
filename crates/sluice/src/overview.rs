@@ -43,6 +43,9 @@ fn document_held(
 ) -> Result<(Vec<BranchView>, serde_json::Value)> {
     let branches = s.overview(host.default_branch()?.as_ref())?;
     let mut views = serde_json::to_value(&branches)?;
+    // Each branch the document lists, in its order, for what the room
+    // answers of it.
+    let mut listed = branches.clone();
     // Each branch with pull requests the host follows and another host
     // takes in carries them, as `sluice status` gives them; one this host
     // has no records of is listed with its empty queue, as status shows it,
@@ -57,6 +60,7 @@ fn document_held(
                     .branch_view_of(&branch)
                     .unwrap_or_else(|e| BranchView::unread(&branch, &e));
                 views.push(serde_json::to_value(&view)?);
+                listed.push(view);
                 views.len() - 1
             }
         };
@@ -82,6 +86,16 @@ fn document_held(
     let previews: Vec<serde_json::Value> = s.previews()?.iter().map(preview_json).collect();
     let hosts = s.hosts()?;
     let (room, process) = room_and_process(s, host, clock)?;
+    // Each branch whose queue agents' checks hold back, as the same room
+    // the document gives answers for it, so a reader says it exactly when
+    // the counts line does.
+    let counted: Option<Room> = serde_json::from_value(room.clone()).ok();
+    let views_mut = views.as_array_mut().expect("the branches are a list");
+    for (view, b) in views_mut.iter_mut().zip(&listed) {
+        if let Some(n) = held_by_checks(counted.as_ref(), b) {
+            view["held_by_checks"] = n.into();
+        }
+    }
     let doc = serde_json::json!({
         "schema": OVERVIEW_SCHEMA,
         "host": host.name(),
@@ -101,8 +115,9 @@ fn document_held(
 /// The host's room as the overview gives it, the runs waiting by kind,
 /// whose turn the next contested run is and each repository's runs under
 /// test and waiting beside the count, and sluice's host process,
-/// `{version, pid, since, daemon}`, both read from the host process where
-/// one answers: where none does, nothing waits and the process is `null`.
+/// `{version, revision, build, pid, since, daemon}`, its `version` null
+/// where its package names none, both read from the host process where one
+/// answers: where none does, nothing waits and the process is `null`.
 pub(crate) fn room_and_process(
     s: &Sluice<'_>,
     host: &dyn Host,
@@ -118,11 +133,11 @@ pub(crate) fn room_and_process(
     let answered = host.host_process().room(&here).unwrap_or(None);
     Ok(match answered {
         Some((named, view)) => {
-            room["waiting"] = serde_json::to_value(view.waiting)?;
-            room["turn"] = serde_json::to_value(view.turn)?;
-            room["repositories"] = serde_json::to_value(&view.repositories)?;
+            held_by_the_process(&mut room, &view)?;
             let process = serde_json::json!({
-                "version": named.version,
+                "version": named.release().map(|v| v.to_string()),
+                "revision": named.revision,
+                "build": named.build,
                 "pid": named.pid,
                 "since": named.since,
                 "daemon": named.daemon,
@@ -138,6 +153,22 @@ pub(crate) fn room_and_process(
     })
 }
 
+/// What the host process's room says beside the counts: the runs waiting,
+/// whose turn the next contested run is, each repository's runs, and when
+/// the host was drained, left out while it is not.
+fn held_by_the_process(
+    room: &mut serde_json::Value,
+    view: &crate::host_process::protocol::RoomView,
+) -> Result<()> {
+    room["waiting"] = serde_json::to_value(view.waiting)?;
+    room["turn"] = serde_json::to_value(view.turn)?;
+    room["repositories"] = serde_json::to_value(&view.repositories)?;
+    if let Some(since) = &view.drained {
+        room["drained"] = since.as_str().into();
+    }
+    Ok(())
+}
+
 /// This host's copy of one remote on one line, from an entry of the
 /// overview's `copies`, in [`CopyAge::words`].
 ///
@@ -148,18 +179,31 @@ fn copy_line(copy: &serde_json::Value) -> String {
         .words()
 }
 
-/// The host's room on one line, as the overview, the home view and
-/// `sluice status` say it, from the room as the overview gives it; `None`
-/// while nothing runs or waits.
+/// The host's room on one line, as the overview and `sluice status` say
+/// it, from the room as the overview gives it: the cores and memory held
+/// of the allocation, then the runs that hold them and those waiting by
+/// kind, each left out while none, then whether the host is drained; `None`
+/// while nothing runs or waits on a host that is not. It counts no runs
+/// against `[runs] max`, which costs let runs exceed.
 pub(crate) fn room_line(room: &serde_json::Value) -> Option<String> {
     let n = |v: &serde_json::Value| v.as_u64().unwrap_or(0);
     let (queue, sessions) = (n(&room["queue"]), n(&room["sessions"]));
     let waiting = &room["waiting"];
     let (wq, ws) = (n(&waiting["queue"]), n(&waiting["sessions"]));
-    if queue + sessions + wq + ws == 0 {
+    let drained = room["drained"].is_string();
+    if queue + sessions + wq + ws == 0 && !drained {
         return None;
     }
-    let mut line = format!("host: {} of {} runs", queue + sessions, n(&room["bound"]));
+    let (cores, memory) = (&room["cores"], &room["memory"]);
+    let holds = sluice_seams::Cost {
+        cores: (n(&cores["queue"]) + n(&cores["sessions"])) as usize,
+        memory: n(&memory["queue"]) + n(&memory["sessions"]),
+    };
+    let allocation = sluice_seams::Cost {
+        cores: n(&cores["allocation"]) as usize,
+        memory: n(&memory["allocation"]),
+    };
+    let mut line = format!("host: {}", crate::words::held_of(&holds, &allocation));
     if queue > 0 {
         line.push_str(&format!(" · {queue} queue"));
     }
@@ -183,6 +227,9 @@ pub(crate) fn room_line(room: &serde_json::Value) -> Option<String> {
         if room["turn"] == "sessions" {
             line.push_str(" · an agent's next");
         }
+    }
+    if drained {
+        line.push_str(" · drained");
     }
     Some(line)
 }
@@ -438,8 +485,16 @@ fn write_overview(
             h["system"].as_str().unwrap_or("any system"),
             h["held"].as_u64().unwrap_or(0),
         );
+        let cost = |key: &str| serde_json::from_value::<sluice_seams::Cost>(h[key].clone()).ok();
         if h["lapsed"].as_bool() == Some(true) {
             line.push_str(" · lapsed: no sign of life for the bound");
+        } else if h["drained"].as_bool() == Some(true) {
+            line.push_str(" · drained");
+        } else if let (Some(holds), Some(allocation)) = (cost("holds"), cost("allocation")) {
+            line.push_str(&format!(
+                " · {}",
+                crate::words::held_of(&holds, &allocation)
+            ));
         } else {
             line.push_str(&format!(" · room for {}", h["room"].as_u64().unwrap_or(0)));
         }
@@ -716,25 +771,37 @@ pub(crate) fn command_line(command: &str) -> String {
     shown
 }
 
-/// The clause a branch's counts line ends with when agents' checks hold
-/// its queue back; empty otherwise.
-pub fn held_back(room: Option<&Room>, b: &BranchView) -> String {
+/// How many agents' checks hold a branch's queue back, as
+/// [`Room::held_by_checks`] answers for it; `None` when they hold nothing
+/// back.
+pub fn held_by_checks(room: Option<&Room>, b: &BranchView) -> Option<usize> {
     let queued = b
         .submissions
         .iter()
         .filter(|s| s.state == State::Queued)
         .count();
     let testing = b.candidates.iter().filter(|c| c.state.under_test()).count();
-    held_clause(room, queued, testing, b.window)
+    room.and_then(|r| r.held_by_checks(queued, testing, b.window))
+}
+
+/// The clause a branch's counts line ends with when agents' checks hold
+/// its queue back; empty otherwise.
+pub fn held_back(room: Option<&Room>, b: &BranchView) -> String {
+    checks_clause(held_by_checks(room, b))
 }
 
 /// The clause for `queued` submissions, `testing` candidates and a
 /// `window`, as [`Room::held_by_checks`] decides it.
 pub fn held_clause(room: Option<&Room>, queued: usize, testing: usize, window: usize) -> String {
-    match room.and_then(|r| r.held_by_checks(queued, testing, window)) {
+    checks_clause(room.and_then(|r| r.held_by_checks(queued, testing, window)))
+}
+
+/// The clause for `held` agents' checks holding a queue back.
+fn checks_clause(held: Option<usize>) -> String {
+    match held {
         None => String::new(),
-        Some(1) => " · 1 slot to an agent's checks".into(),
-        Some(n) => format!(" · {n} slots to agents' checks"),
+        Some(1) => " · held back by 1 agent's checks".into(),
+        Some(n) => format!(" · held back by {n} agents' checks"),
     }
 }
 
@@ -799,7 +866,7 @@ fn recent_line(r: &serde_json::Value, names: &Names) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::copy_line;
+    use super::{copy_line, held_by_the_process, room_line};
 
     /// Each remote's copy on a line of its own: when its last answered
     /// fetch began, or that none was, and the first line of a refusal that
@@ -834,5 +901,64 @@ mod tests {
             "refused": null,
         });
         assert_eq!(copy_line(&never), "upstream never fetched on this host");
+    }
+
+    /// The room as `sluice overview --json` counts it, with `sessions` runs
+    /// of agents, and what the host process's room says beside it.
+    fn room(sessions: usize, drained: Option<&str>) -> serde_json::Value {
+        use crate::host_process::protocol::RoomView;
+        use crate::host_process::room::{Turn, Waiting};
+        let mut room = serde_json::json!({
+            "bound": 4,
+            "queue": 0,
+            "sessions": sessions,
+            "reserve": 0,
+            "cores": {
+                "allocation": 16,
+                "queue": 0,
+                "sessions": 4 * sessions,
+                "reserve": 0,
+                "share": 4,
+            },
+            "memory": { "allocation": 0, "queue": 0, "sessions": 0 },
+        });
+        let view = RoomView {
+            bound: 4,
+            reserve: 0,
+            queue: 0,
+            sessions,
+            waiting: Waiting {
+                queue: 0,
+                sessions: 0,
+            },
+            turn: Turn::Queue,
+            drained: drained.map(str::to_string),
+            repositories: Default::default(),
+        };
+        held_by_the_process(&mut room, &view).unwrap();
+        room
+    }
+
+    /// The host line ends with ` · drained` while the host is drained, and
+    /// stands then with nothing running.
+    #[test]
+    fn the_host_line_says_the_host_is_drained() {
+        let since = Some("2026-12-20T12:00:00Z");
+        assert_eq!(room_line(&room(0, None)), None);
+        let idle = room_line(&room(0, since)).expect("a line");
+        assert!(idle.starts_with("host: "), "{idle}");
+        assert!(idle.ends_with(" · drained"), "{idle}");
+        let open = room_line(&room(1, None)).expect("a line");
+        assert!(open.ends_with(" · 1 agent"), "{open}");
+        assert_eq!(room_line(&room(1, since)), Some(open + " · drained"));
+    }
+
+    /// `room.drained` is when the host was drained, and is left out while
+    /// it is not.
+    #[test]
+    fn the_overview_gives_when_the_host_was_drained() {
+        let drained = room(0, Some("2026-12-20T12:00:00Z"));
+        assert_eq!(drained["drained"], "2026-12-20T12:00:00Z");
+        assert!(room(0, None).get("drained").is_none());
     }
 }

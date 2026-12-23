@@ -53,7 +53,7 @@ use opentelemetry_sdk::propagation::TraceContextPropagator;
 use opentelemetry_sdk::trace::{IdGenerator, RandomIdGenerator, SdkTracer, SdkTracerProvider};
 use opentelemetry_sdk::Resource;
 use sluice_core::records::WayBack;
-use sluice_core::{OUTPUT, SECONDS};
+use sluice_core::{BYTES, OUTPUT, SECONDS};
 use sluice_seams::LOG_LIMIT;
 use tracing_opentelemetry::{MetricsLayer, OpenTelemetrySpanExt};
 use tracing_subscriber::filter::filter_fn;
@@ -196,6 +196,9 @@ pub struct Settings {
     signals: Signals,
     /// The environment as it was when chosen.
     env: Vec<(String, String)>,
+    /// sluice's version, as its package names it; `None` where it names
+    /// none (`a-tool-reads-its-version-from-the-package-that-installed-it`).
+    version: Option<crate::version::Version>,
 }
 
 /// The resource sluice sends as: the attributes it names itself, and
@@ -256,20 +259,27 @@ impl Settings {
             host: host.to_string(),
             signals,
             env,
+            version: crate::version::own().copied(),
         }
     }
 
     /// The resource sluice sends as. With a table: `service.name`,
-    /// `service.version`, `host.name` unless the table's `attributes` names
-    /// one, and those, the environment's read not at all. With none:
-    /// `service.name`, `service.version` and `host.name` unless
-    /// `OTEL_RESOURCE_ATTRIBUTES` names one, the environment's read beside
-    /// them as OpenTelemetry reads them.
+    /// `service.version` where sluice's package names a version,
+    /// `sluice.revision` and `sluice.build`, so each trace names what ran,
+    /// `host.name` unless the table's `attributes` names one, and those, the
+    /// environment's read not at all. With none: the same, `host.name`
+    /// unless `OTEL_RESOURCE_ATTRIBUTES` names one, the environment's read
+    /// beside them as OpenTelemetry reads them.
     pub fn resource(&self) -> Named {
-        let mut pairs = vec![
-            ("service.name".to_string(), self.service.clone()),
-            ("service.version".to_string(), crate::VERSION.to_string()),
-        ];
+        let mut pairs = vec![("service.name".to_string(), self.service.clone())];
+        pairs.extend(
+            self.version
+                .map(|v| ("service.version".to_string(), v.to_string())),
+        );
+        pairs.extend([
+            ("sluice.revision".to_string(), crate::REVISION.to_string()),
+            ("sluice.build".to_string(), crate::BUILD.to_string()),
+        ]);
         pairs.extend(self.named());
         Named {
             pairs,
@@ -755,17 +765,22 @@ impl Extractor for Variables {
 
 /// The meter provider sluice's metrics are sent through, to `exporter`
 /// with `resource`: each instrument [`SECONDS`] names declared with the
-/// unit `s`, OpenTelemetry's own name for seconds, by a view, since the
-/// core's metric events are `tracing`'s and name no unit.
+/// unit `s`, OpenTelemetry's own name for seconds, and each [`BYTES`] names
+/// with `By`, its name for bytes, by a view, since the core's and the host
+/// process's metric events are `tracing`'s and name no unit.
 pub fn meter_provider<E: PushMetricExporter>(exporter: E, resource: Resource) -> SdkMeterProvider {
     SdkMeterProvider::builder()
         .with_periodic_exporter(exporter)
         .with_resource(resource)
         .with_view(|i: &Instrument| {
-            SECONDS
-                .contains(&i.name())
-                .then(|| Stream::builder().with_unit("s").build().ok())
-                .flatten()
+            let unit = if SECONDS.contains(&i.name()) {
+                "s"
+            } else if BYTES.contains(&i.name()) {
+                "By"
+            } else {
+                return None;
+            };
+            Stream::builder().with_unit(unit).build().ok()
         })
         .build()
 }
@@ -1417,11 +1432,13 @@ mod tests {
         );
     }
 
-    /// A submission's times and a run's wait for room are declared in
-    /// seconds, and its end, the host's running checks and its bound with
-    /// no unit, each sent as the core and the host process emit it.
+    /// telemetry's "Each is declared as it measures": a submission's times
+    /// and a run's wait for room are declared in seconds, the memory the
+    /// host's runs hold and its allocation's in bytes, and its end, the
+    /// host's running checks and their cores and the allocation's with no
+    /// unit, each of the nine sent as the core and the host process emit it.
     #[test]
-    fn a_submission_s_times_are_sent_in_seconds() {
+    fn times_are_sent_in_seconds_and_memory_in_bytes() {
         use opentelemetry_sdk::metrics::InMemoryMetricExporter;
         let exporter = InMemoryMetricExporter::default();
         let provider = meter_provider(exporter.clone(), Resource::builder_empty().build());
@@ -1452,10 +1469,18 @@ mod tests {
                 sluice.branch = branch,
             );
             tracing::info!(
-                gauge.sluice.host.bound = 4u64,
+                gauge.sluice.host.cores.held = 8u64,
                 sluice.repository = repository,
                 sluice.branch = branch,
             );
+            tracing::info!(
+                gauge.sluice.host.memory.held = 4u64 << 30,
+                sluice.repository = repository,
+                sluice.branch = branch,
+            );
+            // The allocation is the host's, sent with no attribute.
+            tracing::info!(gauge.sluice.host.cores.allocation = 12u64);
+            tracing::info!(gauge.sluice.host.memory.allocation = 48u64 << 30);
             tracing::info!(
                 histogram.sluice.run.waited_for_room = 20.0f64,
                 sluice.repository = repository,
@@ -1477,7 +1502,10 @@ mod tests {
         assert_eq!(
             units,
             [
-                unit("sluice.host.bound", ""),
+                unit("sluice.host.cores.allocation", ""),
+                unit("sluice.host.cores.held", ""),
+                unit("sluice.host.memory.allocation", "By"),
+                unit("sluice.host.memory.held", "By"),
                 unit("sluice.host.running", ""),
                 unit("sluice.run.waited_for_room", "s"),
                 unit("sluice.submission.tested", "s"),
@@ -2078,16 +2106,22 @@ mod tests {
     /// With a table the resource is sluice's own, `host.name` the host's
     /// unless the table's `attributes` names one, and no variable is read;
     /// with none, `OTEL_RESOURCE_ATTRIBUTES` is read beside it, and sluice
-    /// names the host unless that does.
+    /// names the host unless that does. It names sluice's version where its
+    /// package names one, and its revision and build always.
     #[test]
     fn the_resource_is_the_tables_and_names_the_host() {
+        let version = crate::version::Version::parse("9.8.7");
         let named = |table: Option<&HostTelemetry>, env: &[(&str, &str)]| {
-            choose(Choices::default(), table, env).resource()
+            let mut chosen = choose(Choices::default(), table, env);
+            chosen.version = version;
+            chosen.resource()
         };
         let own = |rest: &[(&str, &str)]| {
             let mut all = pairs(&[
                 ("service.name", "sluice-a"),
-                ("service.version", crate::VERSION),
+                ("service.version", "9.8.7"),
+                ("sluice.revision", crate::REVISION),
+                ("sluice.build", crate::BUILD),
             ]);
             all.extend(pairs(rest));
             all
@@ -2142,6 +2176,20 @@ mod tests {
                 pairs: service(own(&[])),
                 reads_environment: true,
             }
+        );
+        // Where sluice's package names no version, the resource names none,
+        // and still names the revision and the build.
+        let mut chosen = choose(Choices::default(), Some(&prod), &[]);
+        chosen.version = None;
+        let none = chosen.resource();
+        assert!(
+            none.pairs.iter().all(|(k, _)| k != "service.version"),
+            "{none:?}"
+        );
+        assert!(
+            none.pairs
+                .contains(&("sluice.revision".to_string(), crate::REVISION.to_string())),
+            "{none:?}"
         );
     }
 

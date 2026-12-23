@@ -122,6 +122,17 @@ in
     ++ t.expect (
       unit.serviceConfig.KillMode == "control-group"
     ) "the unit's stop kills ${unit.serviceConfig.KillMode}"
+    ++
+      t.expect (unit.serviceConfig.OOMPolicy or null == "continue")
+        "the unit's memory kill does ${
+          toString (unit.serviceConfig.OOMPolicy or "systemd's default, stop")
+        }"
+    ++
+      t.expect (unit.serviceConfig.Delegate or null == "memory")
+        "the unit delegates ${toString (unit.serviceConfig.Delegate or "no cgroup")}"
+    ++
+      t.expect (unit.serviceConfig.DelegateSubgroup or null == "host")
+        "the daemon runs in ${toString (unit.serviceConfig.DelegateSubgroup or "the unit's own cgroup")}"
     ++ t.expect (
       unit.unitConfig.ConditionUser == "alice"
     ) "the unit runs for ${unit.unitConfig.ConditionUser}"

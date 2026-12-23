@@ -5162,6 +5162,122 @@ fn a_new_head_submitted_while_queued() {
     });
 }
 
+/// `sub`'s priority, as the records hold it.
+fn priority_of(sub: &Value) -> i64 {
+    sub["priority"].as_i64().unwrap()
+}
+
+/// An urgent fix sent after a bolt, both by pull requests, on host `a`
+/// while host `b` takes main's requests in: `b` queues each at the
+/// priority its submit named, and the fix alone is the first combination
+/// tested, the bolt queued behind it
+/// (`entries-are-ordered-by-priority-then-by-submission`).
+#[test]
+fn an_urgent_fix_sent_after_a_bolt_is_tested_first() {
+    support::in_kit(|kit| {
+        let g = OnGitHub::unled(&kit, "", "parallel = 1\n");
+        g.leads("b");
+        g.f.world.hold_runs(true);
+        g.be("a");
+        let bolt = g.session("bolt", &[("bolt.txt", "x\n")]);
+        let fix = g.session("fix", &[("fix.txt", "x\n")]);
+        g.submitted(&bolt, &["--no-wait"]);
+        g.submitted(&fix, &["--no-wait", "--priority", "5"]);
+        let of = |name: &str| g.of(g.pull_of(name).number);
+        assert!(of("bolt").is_empty() && of("fix").is_empty());
+        g.be("b");
+        g.step();
+        let (bolt, fix) = (of("bolt").remove(0), of("fix").remove(0));
+        assert_eq!((priority_of(&bolt), priority_of(&fix)), (0, 5));
+        let id = |s: &Value| s["id"].as_u64().unwrap();
+        assert!(id(&bolt) < id(&fix), "the bolt was sent first");
+        let snap = g.f.sluice().seams().state.read("main").unwrap();
+        let doc = sluice_core::line::Line::load("main", snap).unwrap().doc;
+        assert_eq!(doc.candidates[0].submissions, [id(&fix)]);
+        assert_eq!(
+            (&fix["state"], &bolt["state"]),
+            (&"testing".into(), &"queued".into())
+        );
+    });
+}
+
+/// A pull request a person opened by hand names no priority, and is queued
+/// at 0; so is one whose submit named none.
+#[test]
+fn a_request_naming_no_priority_is_queued_at_0() {
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "");
+        g.f.world.hold_runs(true);
+        let (n, _) = g.by_hand("unit/hand", &[("h.txt", Some("h\n"))], false);
+        g.step();
+        assert_eq!(priority_of(&g.of(n)[0]), 0);
+        let w = g.session("plain", &[("p.txt", "p\n")]);
+        g.submitted(&w, &["--no-wait"]);
+        let pull = g.pull_of("plain");
+        assert_eq!(priority_of(&g.of(pull.number)[0]), 0);
+        assert!(!pull.body.contains("priority="), "{}", pull.body);
+    });
+}
+
+/// A group submit's priority is each of its submissions', where the act
+/// takes the group itself, and where a round takes it later, once a
+/// review it was refused for is given.
+#[test]
+fn a_groups_requests_keep_its_priority() {
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "");
+        g.f.world.hold_runs(true);
+        let names = ["p1", "p2"];
+        let args = ["--no-wait", "--priority", "5"];
+        let (code, said) = g.submit_group(&g.sessions(&names), &args);
+        assert_eq!(code, 0, "{said}");
+        for n in names {
+            assert_eq!(priority_of(&g.of(g.pull_of(n).number)[0]), 5);
+        }
+    });
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "reviews = 1");
+        g.f.world.hold_runs(true);
+        let names = ["p1", "p2"];
+        let args = ["--no-wait", "--priority", "5"];
+        let (code, said) = g.submit_group(&g.sessions(&names), &args);
+        assert_eq!(code, 2, "{said}");
+        let ns = names.map(|n| g.pull_of(n).number);
+        for n in ns {
+            assert!(g.of(n).is_empty());
+            g.approve(n);
+            g.gh().set_draft(n, false).unwrap();
+        }
+        g.step();
+        for n in ns {
+            assert_eq!(priority_of(&g.of(n)[0]), 5);
+        }
+    });
+}
+
+/// A pull request queued at 0 and submitted again at the same head with a
+/// priority: the submit withdraws the submission at 0, and the request is
+/// queued again at the priority named, as a submission without a pull
+/// request is.
+#[test]
+fn a_queued_request_submitted_at_another_priority_takes_it() {
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "");
+        g.f.world.hold_runs(true);
+        let w = g.session("urgent", &[("u.txt", "u\n")]);
+        g.submitted(&w, &["--no-wait"]);
+        g.submitted(&w, &["--no-wait", "--priority", "5"]);
+        let pull = g.pull_of("urgent");
+        assert!(!pull.draft, "{pull:?}");
+        let subs = g.of_after(pull.number, 1);
+        assert_eq!(subs.len(), 2, "{subs:?}");
+        assert_eq!(subs[0]["state"], "withdrawn");
+        assert_ne!(subs[1]["state"], "withdrawn");
+        assert_eq!(subs[0]["head"], subs[1]["head"]);
+        assert_eq!(priority_of(&subs[1]), 5);
+    });
+}
+
 /// Submitted by the operator's ops: an agent's pull request, sent back, is
 /// submitted from a worktree on the same branch with ops's fix and ops as
 /// its agent. It is ready for review at the head pushed, names ops as its

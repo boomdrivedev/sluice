@@ -19,12 +19,17 @@ cause is that the tools differ.
 
 ## Specs
 
-**Specs.** `openspec/specs/` changes only through an OpenSpec change: a
-proposal, a delta spec, and tasks, validated with
-`openspec validate --strict` and archived with `openspec archive`, so
-the spec reconciles. This holds for a fix or a chore too. Where the work
-changes a requirement, it carries that change in the same branch. Never
-edit a spec file directly.
+**Specs.** A fix or a chore that changes what a spec in
+`openspec/specs/` states edits that spec's text in the same commit as
+the fix. It writes no OpenSpec change: no proposal, no design, no tasks
+and no archive. The person, 2026-12-18: "It just seems ridiculous to
+write an OpenSpec change for what amounts to one tiny config version
+fix".
+
+An OpenSpec change stays the way a change, new behaviour designed as
+one, alters the specs: a proposal, a delta spec, and tasks, validated
+with `openspec validate --strict` and archived with `openspec archive`,
+so the spec reconciles.
 
 ## Rules and decisions
 
@@ -35,9 +40,13 @@ accepted version binds work. A design or a commit that relies on a claim
 names it. One that departs from a claim says which claim and why. Where
 a claim and any other document disagree, the claim wins.
 
-A new rule or decision is proposed to Boom as a claim, with
-`boom propose` and its provenance, or as a new version of the claim that
-covers it. This repository keeps no decision records and no rule pages.
+A new rule or decision that guides other work in its scope (the whole
+system, a context or this repository) is proposed to Boom as a claim,
+with `boom propose` and its provenance, or as a new version of the claim
+that covers it. What one change builds stays in its OpenSpec change (the
+decision
+`boom-holds-an-invariant-or-a-decision-only-where-it-guides-other-work`).
+This repository keeps no decision records and no rule pages.
 
 ## Running checks
 
@@ -46,20 +55,26 @@ its bound instead of all running at once, and so sluice is tested on
 itself. Run them against your place's base, the branch your work lands
 on (flume 15), so they are that branch's gate (S66): `main` for a place
 cut from main, its bolt for a place cut from a bolt. Every branch's gate
-is `#check-static`, each project's format, lint and typecheck, and
+is `#check-static`, each project's format, lint and typecheck,
 `root:licenses`, cargo-deny's read of each dependency's license against
-`deny.toml` (`.config/sluice.toml`); the tiers `#check-fast`,
-`#check-tools` and `#check-e2e` are for agents and people to run by
-hand. With `<base>` that branch:
+`deny.toml`, and `root:commits`, the commits' messages; and
+`#check-fast`, each crate's tests over the fakes and the tree's fast
+checks (`.config/sluice.toml`). No workflow runs them. The slow
+tiers, `#check-tools` and `#check-e2e`, are in no gate and run nowhere
+but by hand. With `<base>` that branch:
 
 - once your work is committed and before it is submitted to `<base>`,
   the gate's checks: `sluice exec <base>`;
 - while iterating, a crate's tests or a slow test:
   `sluice exec <base> -- cargo test -p sluice --test moon a_key`.
 
-A quick, narrow call, such as `cargo check` or one unit test, is fine to
-run directly. When `sluice exec` misbehaves, find the cause and fix it
-or report it; don't route around it.
+Every build, check or test you run, a quick, narrow one such as
+`cargo check` or one unit test among them, runs as
+`sluice exec <base> -- <command>`, so sluice counts it in the host's one
+count of cores and memory
+(every-build-and-test-of-an-agent-counts-in-its-hosts-room). When
+`sluice exec` misbehaves, find the cause and fix it or report it; don't
+route around it.
 
 ## Commits
 

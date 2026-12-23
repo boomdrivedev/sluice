@@ -1,0 +1,9 @@
+[
+  [
+    "decision",
+    "an-owner-chooses-which-drives-share-a-pools-machines",
+    "An owner puts two drives in one pool of hosts only where the code of each may read the code of the other.",
+    ["--repository", "sluice", "--repository", "boomdrive-cloud"],
+    "the researcher's recommendation of 2026-12-20 on the one question left open to the person: a check on a pool's machine can read other repositories' clones there; the person has not answered it"
+  ]
+]

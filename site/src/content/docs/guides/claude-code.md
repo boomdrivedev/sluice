@@ -15,13 +15,27 @@ describes.
 At the prompt of a Claude Code session in a terminal:
 
 ```
-/plugin marketplace add boomdrivedev/sluice
+/plugin marketplace add boomdrivedev/sluice#v<version>
 /plugin install sluice@sluice
 ```
 
-The first line adds the repository's marketplace, named `sluice`; the
-second installs the plugin from it. Choose the user scope to have it in
-every session.
+The first line adds the repository's marketplace, named `sluice`, at the
+tag of the sluice you run, so the plugin and the binary are of one tree;
+where you run no sluice yet, at the newest version's tag, the latest of
+[sluice's releases](https://github.com/boomdrivedev/sluice/releases),
+which is the sluice the setup installs. The second installs the plugin
+from it. Choose the user scope to have it in every session.
+
+To take a new version of sluice, remove the marketplace and add it at
+the new tag, then update the plugin, and
+[`sluice-board`](#the-queue-in-your-session) where you installed it:
+
+```
+/plugin marketplace remove sluice
+/plugin marketplace add boomdrivedev/sluice#v<version>
+/plugin update sluice@sluice
+/plugin update sluice-board@sluice
+```
 
 ## Set up a repository
 
@@ -39,7 +53,7 @@ home-manager is yours to update, and Claude says so rather than touching it.
 
 In a plain clone, the repository's one working copy, Claude next offers
 to lay the repository out with
-[one working copy per branch](/sluice/guides/worktrees/#one-working-copy-per-branch),
+[one working copy per branch](/guides/worktrees/#one-working-copy-per-branch),
 before it reads or writes anything else. It names each process that has
 the folder open, which must let it go and start again from `main/`, the
 sessions' history it will carry to the new paths, and what stays behind.
@@ -71,7 +85,7 @@ Before it writes the host's config, Claude checks who writes it. A file
 that is read-only, or a link into another tool's store, is managed with
 the rest of the host's configuration: Claude says so, shows the settings
 to add where the configuration is managed, and leaves the file alone
-([who writes it](/sluice/reference/configuration/#who-writes-it)).
+([who writes it](/reference/configuration/#who-writes-it)).
 
 ## What your agents do with it
 
@@ -137,8 +151,8 @@ A second plugin, `sluice-board`, shows the queue inside the session:
 It needs no herdr: it shows the queue in any Claude Code session, with
 full-screen mode on or off.
 
-<a class="screenshot-light" href="/sluice/screenshots/board-light.webp"><img src="/sluice/screenshots/board-light.webp" alt="Claude Code with the /sluice pane docked on the right: one combination under test at 3/5, pressed open to its tasks, three passed and two running; three submissions queued, this session's among them; a landing and a blame; an agent's check at 4/5; the band above the prompt and the status line below it." width="1248" height="754" /></a>
-<a class="screenshot-dark" href="/sluice/screenshots/board-dark.webp"><img src="/sluice/screenshots/board-dark.webp" alt="Claude Code with the /sluice pane docked on the right: one combination under test at 3/5, pressed open to its tasks, three passed and two running; three submissions queued, this session's among them; a landing and a blame; an agent's check at 4/5; the band above the prompt and the status line below it." width="1248" height="754" /></a>
+<a class="screenshot-light" href="/screenshots/board-light.webp"><img src="/screenshots/board-light.webp" alt="Claude Code with the /sluice pane docked on the right: one combination under test at 3/5, pressed open to its tasks, three passed and two running; three submissions queued, this session's among them; a landing and a blame; an agent's check at 4/5; the band above the prompt and the status line below it." width="1248" height="754" /></a>
+<a class="screenshot-dark" href="/screenshots/board-dark.webp"><img src="/screenshots/board-dark.webp" alt="Claude Code with the /sluice pane docked on the right: one combination under test at 3/5, pressed open to its tasks, three passed and two running; three submissions queued, this session's among them; a landing and a blame; an agent's check at 4/5; the band above the prompt and the status line below it." width="1248" height="754" /></a>
 
 While a branch has a queue, the band above the prompt reads like
 `sluice main · 3 submissions · testing main+#12+#13 2m10s/15m · #14 waiting · last #11 landed as 9ecc34a`,
@@ -197,7 +211,7 @@ On desktop, a link that is not `https:`, such as a preview at
 
 When a checkout's release keeps failing, sluice stops trying and holds the
 checkout until you release it
-([held checkouts](/sluice/reference/commands/#checkouts-held-because-their-release-failed)).
+([held checkouts](/reference/commands/#checkouts-held-because-their-release-failed)).
 The pane shows each one first under its branch's heading, under RELEASE
 FAILED, with the worktrees and previews of that branch held the same way.
 Each row is red and gives how many times the release failed and the last
@@ -231,10 +245,11 @@ combinations tested on this host.
 
 Your agents' own runs of `sluice exec` are checks, not submissions, and
 the board shows them as load on the host, never in a branch's queue. A
-check takes one of the host's runs, the same runs combinations are tested
-in, so a busy host can test fewer combinations than a branch allows. When
-it does, the band ends that branch's line with `· 1 slot to an agent's
-checks`, and the status line says it once. The pane lists each check
+check holds its cost of the host's allocation of cores and memory, the
+same allocation combinations are tested in, so a busy host can test
+fewer combinations than a branch allows. When sluice finds that it does,
+the band ends that branch's line with `· held back by 1 agent's checks`,
+and the status line says it once. The pane lists each check
 under CHECKING, one row per checkout and the branch it checks against:
 `fix-cards → main 3/8 ▓▓▓░░░░░░░ 1m10s` while it runs, or the command it
 runs. A check that ended stays a quarter hour. `14 passed · reused when
@@ -244,8 +259,16 @@ uncommitted changes` means the checkout held more than its commit and
 nothing was kept. Press a check's row to list its tasks as a combination's
 list shows them, from the run going or the one that ended, and press it
 again to fold them. A check that runs a command has no tasks, and says so:
-`runs make e2e · no tasks`. Under the rows, `host: 4 of 6 runs · 3 queue ·
-1 agent` says where the host's runs go.
+`runs make e2e · no tasks`. Under the rows, `host: 9 of 12 cores and 12G
+of 48G held · 3 queue · 1 agent` says how much of the host's allocation
+its runs hold and whose runs they are, then what waits for room, as
+`sluice status` says it. Where those runs hold no memory, since no check
+of them declares any, it says `host: 2 of 12 cores held, memory not
+declared`, never that the memory is free. On a remote that several hosts
+serve, the pane ends with each host's room on its own,
+`host box · 8 of 12 cores and 12G of 48G held` or `host mini · lapsed`.
+The board never adds one host's room to another's: a run fits on one
+host or waits.
 
 When one of the session's submissions lands, fails or conflicts, a toast
 says so, and the board collects with `sluice inbox --new`, which hands over
@@ -326,7 +349,7 @@ records`. The band and the
 pane show that branch first, and the pane shows it even with nothing
 queued. The variable is read when the session starts. In herdr the pane
 token `sluice_branch` does the same, as
-[the herdr guide](/sluice/guides/herdr/#naming-a-panes-branch) says.
+[the herdr guide](/guides/herdr/#naming-a-panes-branch) says.
 
 ## Worktrees
 
@@ -347,8 +370,8 @@ agent or an editor has open, and deleting nothing.
 and two hooks: the session note and the guard on shell commands.
 
 Each skill points at the pages of this site for the full story:
-[configuration](/sluice/reference/configuration/),
-[commands](/sluice/reference/commands/) and the guides.
+[configuration](/reference/configuration/),
+[commands](/reference/commands/) and the guides.
 
-Without the plugin, the [walkthrough](/sluice/guides/walkthrough/) sets a
+Without the plugin, the [walkthrough](/guides/walkthrough/) sets a
 repository up by hand.

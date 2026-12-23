@@ -1,8 +1,11 @@
-# The application tools, installed by proto and activated by the devenv
-# shell: moon itself, and the toolchain moon runs tasks with
-# (.moon/toolchains.yml reads the rust pin). The system tools, proto among
-# them, are devenv.nix's.
+# The system tools are devenv.nix's.
 moon = "2.6.1"
-# Rust 1.99.1, the least release that builds LiveStore's Rust client, which
-# the drive's store takes.
+# The least release that builds LiveStore's Rust client.
 rust = "1.99.1"
+# zig compiles and links the Linux archives, on a host and on the pool alike
+# (crates/sluice/dist.sh, which holds both to these).
+zig = "0.17.1"
+"cargo:cargo-zigbuild" = "0.24.1"
+# The site's build.
+bun = "1.4.2"
+node = "22.23.2"

@@ -1,11 +1,9 @@
-# The Rust that rustup runs anywhere in this tree: the version .prototools
-# pins, with the tools the gate runs. Without it a tool the pinned
-# toolchain lacks is found further along PATH, in rustup's default
-# toolchain, at whatever version that host has
-# (`tools-at-their-pinned-versions`). check-toolchain.sh holds the channel
-# to .prototools. 1.99.1 is the least release that builds LiveStore's Rust
-# client, which the drive's store takes.
+# The version .prototools pins. Without this file, a tool the pinned toolchain
+# lacks is found in rustup's default toolchain, at whatever version the host has.
+# The musl targets are the Linux archives' (crates/sluice/dist.sh); proto's Rust
+# plugin adds none, so rustup adds each one listed here.
 [toolchain]
 channel = "1.99.1"
 components = ["clippy", "rustfmt"]
+targets = ["x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl"]
 profile = "minimal"

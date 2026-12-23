@@ -1,15 +1,8 @@
-# The fence of sluice's calls to a remote
-# (`a-host-fetches-only-for-an-act-even-under-load@19964faff924`): only the
-# files each rule's `ignores` lists run git's `fetch`, `ls-remote`, `pull`
-# or `remote update`, and a scan fails where any other file runs one. A
-# rule for each language the tree holds code in: an argument list that
-# names the call as one argument, or a command line that names it after
-# `git` and git's own options. An argument list whose first word is
-# `cargo` is cargo's, so its `fetch` is cargo's fetch of the crates a lock
-# names, which runs no git (`every-working-copy-is-equipped-by-one-sequence@690712ac387f`).
-# A file that needs such a call is added to its rule's list, with what it
-# calls the remote for, so that a review sees the fence move. The rules'
-# cases are under tests/.
+# Only the files each rule's `ignores` lists run git's `fetch`, `ls-remote`, `pull`
+# or `remote update`, one rule for each language the tree holds code in. An argument
+# list whose first word is `cargo` is cargo's own `fetch`. A file that needs such a
+# call is added to its rule's list, with what it calls the remote for. The cases are
+# under tests/.
 
 # Rust builds git's arguments as an array, `vec!` or `.arg`/`.args`
 # arguments, so a string there that is the call, or a command line that
@@ -104,10 +97,13 @@ note: |-
   make such a call is added to this rule's `ignores` in
   .config/ast-grep/rules/git-remote-calls.yml, saying what it calls the remote for.
 ignores:
-  # The workflow sluice writes into a repository whose gate runs on
-  # GitHub's runners: the job fetches the head it tests from the
-  # repository it runs for.
-  - crates/sluice/src/profiles/github/workflows/sluice.yml
+  # An earlier sluice's `sluice.yml`, kept as the tests' fixture of what
+  # `sluice init actions --force` carries: its sign job fetched the head
+  # it signed from the repository it ran for. No test runs it.
+  - crates/sluice/tests/profiles/github/earlier-sluice.yml
+  # sluice's own pool, the workflow `sluice init actions` wrote from it:
+  # its sign job fetches the head it signs from this repository.
+  - .github/workflows/sluice.yml
 rule:
   any:
     - kind: block_scalar

@@ -10,14 +10,31 @@ Installing sluice and setting a repository up for it from Claude Code.
 The setup skill SHALL check `sluice --version` first and, when sluice is
 missing or older than 0.12, SHALL propose an install or upgrade fit for the
 host and run it only on the user's word. A sluice from the user's own flake
-or Home Manager SHALL be left for the user to update.
+or Home Manager SHALL be left for the user to update. sluice publishes no
+macOS archive, so on a Mac with neither nix nor Rust the skill SHALL say
+so and propose installing nix first.
 
 #### Scenario: No sluice on a Mac without nix
 
 - **WHEN** a user asks to set up sluice on an Apple-silicon Mac where
-  `sluice` and `nix` are not found
-- **THEN** the skill shows the `sluice-aarch64-darwin.tar.gz` release
-  install into `~/.local/bin` and asks before running it
+  `sluice`, `nix` and `cargo` are not found
+- **THEN** the skill says that sluice publishes no macOS archive,
+  proposes installing nix and then sluice with it, and asks before
+  running either
+
+### Requirement: An upgrade moves the plugins to its version's tag
+
+After an upgrade of sluice, the setup skill SHALL tell the user to add
+the marketplace at the new version's tag and update the plugins, so the
+plugins and the binary are of one tree
+(`plugins-come-from-the-tools-flake`).
+
+#### Scenario: The plugins after an upgrade
+
+- **WHEN** the skill has upgraded sluice to a new version
+- **THEN** it tells the person to add the marketplace at that version's
+  tag, `/plugin marketplace add boomdrivedev/sluice#v<version>`, and
+  update the plugins
 
 ### Requirement: The policy matches the repository's tools
 
@@ -495,16 +512,29 @@ say what it added (principle 10; core.57; record 0113).
 
 The setup skill SHALL write nothing to herdr's file where herdr is
 missing, older than 0.9.3, or has no plugin `agentplot.sluice`
-installed. It SHALL offer the plugin's install and run it only on the
-person's word.
+installed. It SHALL offer the plugin's install at the tag of the version
+of the sluice on `PATH`, the version that `sluice.version` beside its
+executable names, the path resolved through every link, and run it only
+on the person's word. Where no version is there, it SHALL offer no
+install, since no tag is of that sluice's tree
+(`plugins-come-from-the-tools-flake`).
 
 #### Scenario: The plugin is not installed
 
 - **WHEN** `herdr plugin list --plugin agentplot.sluice --json` lists
-  no plugin
+  no plugin, and `sluice.version` beside the sluice on `PATH` holds
+  `0.138.8`
 - **THEN** the skill offers `herdr plugin install
-  agentplot/sluice/plugins/herdr`, runs it only on the person's word,
-  and writes nothing to herdr's file until the plugin is installed
+  boomdrivedev/sluice/plugins/herdr --ref v0.138.8`, runs it only on the
+  person's word, and writes nothing to herdr's file until the plugin is
+  installed
+
+#### Scenario: A sluice of no version
+
+- **WHEN** `herdr plugin list --plugin agentplot.sluice --json` lists
+  no plugin, and no `sluice.version` is beside the sluice on `PATH`
+- **THEN** the skill says that sluice has no version, offers no install
+  at another tag or at `main`, and writes nothing to herdr's file
 
 ### Requirement: The herdr lines are the plugin's setup's
 
@@ -667,6 +697,44 @@ running server reads the file at its own reload.
 - **THEN** the agent runs `herdr server reload-config` and says what it
   added, the keys it bound and why, and where its copy of the file as it
   was is
+
+### Requirement: The skill takes a sluice that names its revision as new enough
+
+Where `sluice --version` names a revision and no release, the setup skill
+SHALL take that sluice as newer than every release that names its
+version, and SHALL propose no upgrade for its age.
+
+#### Scenario: A sluice from a build of this change or later
+
+- **WHEN** the host's `sluice --version` prints `sluice revision
+  8d41b7c, built by rustc 1.99.1 (2026-11-01) for aarch64-apple-darwin`
+- **THEN** the skill says sluice is installed and goes on, with no
+  upgrade proposed for 0.12
+
+### Requirement: The skill's release install writes the version it installs
+
+The skill's install from a release's archive SHALL name the release's
+tag, and SHALL write that tag's version, with no `v`, to `sluice.version`
+beside `sluice` and `wt-submit`, so the sluice it installs has a version.
+It SHALL say that a sluice built from source or installed from the flake
+alone has no version, which `sluice init codebuild` and `sluice pool
+check` need.
+
+#### Scenario: A Mac without nix
+
+- **WHEN** a user asks to set up sluice on an Apple-silicon Mac where
+  `sluice` and `nix` are not found
+- **THEN** the skill shows no install from a release's archive, since
+  sluice publishes no macOS archive
+
+#### Scenario: A Linux host without nix
+
+- **WHEN** a user asks to set up sluice on an x86-64 Linux host where
+  `sluice` and `nix` are not found
+- **THEN** the skill shows the install of `sluice-x86_64-linux.tar.gz`
+  from the latest release's tag into `~/.local/bin`, with that tag's
+  version written to `~/.local/bin/sluice.version`, and asks before
+  running it
 
 ### Requirement: The read-back says when a branch waits for an approval
 

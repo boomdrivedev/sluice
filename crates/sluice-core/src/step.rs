@@ -35,7 +35,7 @@ use crate::deliveries::{
 };
 use crate::line::Line;
 use crate::overview::Room;
-use crate::policy::{Rules, POLICY_PATH};
+use crate::policy::{CheckPlace, Policy, Rules, POLICY_PATH};
 use crate::records::{
     Beside, BesideWhy, BranchHold, Candidate, CandidateState, CheckOutcome, Claim, ConflictRecord,
     CopyBehind, DecidedRecord, Ended, Event, FailedTask, Held, HomeState, KeyHold,
@@ -209,11 +209,73 @@ pub struct SignedResult {
     pub replayed: bool,
 }
 
+/// What a pool's run that its record ends with nothing signed came to, as
+/// the record reads what its run job handed over.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unsigned {
+    /// The run started and was lost before it reported, or its job handed
+    /// over no report and no why, a lapsed claim: each check it ends with
+    /// no outcome counts toward the runs in a row, as a host's lost run's
+    /// does (`a-pools-job-start-is-its-claim-and-a-lost-job-lapses`,
+    /// `a-run-whose-executor-stopped-has-no-outcome`).
+    Lost,
+    /// Its tests never began, or what it handed over counts for nothing:
+    /// it counts toward nothing
+    /// (`a-run-whose-gate-never-started-blames-no-one`).
+    Uncounted,
+}
+
 /// Whether `run` waits for its holder to start it: claimed, or a pool's run
 /// the lead wrote running from its run job's start, which the job's
 /// `sluice job run` reads after it.
 fn waits_for_its_job(run: &SystemRun) -> bool {
     run.state == RunState::Claimed || (run.state == RunState::Running && given_out(run))
+}
+
+/// Whose releases a [`Releases`] holds, which says what its release step
+/// gathers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ReleasedBy {
+    /// A round of the branch's lead, which releases the listed checkouts
+    /// too.
+    Lead,
+    /// A round of an instance that does not lead the branch: its own
+    /// checkouts alone.
+    Instance,
+    /// A pool's job, which is no round: it releases the one checkout its
+    /// start left, at once.
+    Job,
+}
+
+/// A round's releases of checkouts: one release step, with one time and
+/// one write ([`Sluice::release_round`])
+/// (`a-long-release-keeps-no-ask-waiting-past-one-round@8c5938363245`).
+struct Releases {
+    by: ReleasedBy,
+    /// What the round reports: each release that was not plain.
+    outcomes: Vec<ReleaseOutcome>,
+    /// The step has run: it tried a checkout or closed a run. One that
+    /// found nothing to do has used none of the round's time and has not
+    /// run.
+    ran: bool,
+    /// Each checkout the step tried.
+    tried: BTreeSet<String>,
+    /// A checkout that no round has tried stood when the round last
+    /// looked: it starts and claims nothing meanwhile
+    /// (`a-host-claims-no-run-while-a-place-it-left-stands@f8be9df479a4`).
+    left: bool,
+}
+
+impl Releases {
+    fn of(by: ReleasedBy) -> Releases {
+        Releases {
+            by,
+            outcomes: Vec::new(),
+            ran: false,
+            tried: BTreeSet::new(),
+            left: false,
+        }
+    }
 }
 
 /// What a round's decide step did.
@@ -322,7 +384,7 @@ impl Sluice<'_> {
                 info_span!("sluice.previews").in_scope(|| self.release_unusable_previews())?,
             ),
         };
-        let mut releases = Vec::new();
+        let mut releases = Releases::of(ReleasedBy::Lead);
         let step = self.step_locked(branch, asked, &round, &mut releases)?;
         let held = match step {
             Step::Held => self.read_line(branch)?.doc.held,
@@ -332,14 +394,13 @@ impl Sluice<'_> {
             step,
             released,
             previews,
-            releases,
+            releases: releases.outcomes,
             held,
         })
     }
 
-    /// The round under the branch's lock; each release it tried that was
-    /// not plainly released goes in `releases`, and no place is tried
-    /// twice in one round.
+    /// The round under the branch's lock; `releases` holds its one release
+    /// step, and each release it tried that was not plainly released.
     ///
     /// What the round met of the branch's remote is counted here, once a
     /// round. A round that never took the lock never reached the remote,
@@ -352,7 +413,7 @@ impl Sluice<'_> {
         branch: &str,
         asked: bool,
         round: &tracing::Span,
-        releases: &mut Vec<ReleaseOutcome>,
+        releases: &mut Releases,
     ) -> Result<Step> {
         let Some(_lock) = self.seams.state.lock(branch)? else {
             round.record("sluice.step", "busy");
@@ -397,7 +458,7 @@ impl Sluice<'_> {
         branch: &str,
         asked: bool,
         round: &tracing::Span,
-        releases: &mut Vec<ReleaseOutcome>,
+        releases: &mut Releases,
         met: &mut Option<anyhow::Error>,
     ) -> Result<Step> {
         let mut asks = Asks::default();
@@ -428,6 +489,7 @@ impl Sluice<'_> {
         if !self.keeps_held(branch)? {
             // Another instance keeps the branch; this one takes, runs and
             // reports runs of its own.
+            releases.by = ReleasedBy::Instance;
             info_span!("sluice.claim").in_scope(|| self.execute(branch, releases))?;
             round.record("sluice.step", "elsewhere");
             return Ok(Step::Led);
@@ -435,8 +497,8 @@ impl Sluice<'_> {
         // The lead shows its sign of life each round, as every claim
         // holder does.
         self.alive_on(branch)?;
-        // A round whose time for releasing passed before it tried each
-        // place it left decides nothing: it claims no run while one stands
+        // A round whose release step left a checkout no round has tried
+        // decides nothing: it claims no run while one stands
         // (`a-host-claims-no-run-while-a-place-it-left-stands`), and the
         // next round goes on releasing.
         if info_span!("sluice.recover").in_scope(|| self.recover(branch, releases))? {
@@ -449,7 +511,9 @@ impl Sluice<'_> {
         // (`sluice-takes-each-landing-into-each-branch-that-follows-its-base@19c074ecf19a`).
         info_span!("sluice.takes").in_scope(|| self.write_owed_takes(branch))?;
         let decided = loop {
-            match info_span!("sluice.decide").in_scope(|| self.decide(branch, &mut asks))? {
+            match info_span!("sluice.decide")
+                .in_scope(|| self.decide(branch, &mut asks, releases))?
+            {
                 // Asked now, it decides once more on what the ask brought,
                 // and asks no more.
                 Decided::Again => continue,
@@ -467,7 +531,7 @@ impl Sluice<'_> {
                 // are still pushed and its places released.
                 info_span!("sluice.perform").in_scope(|| {
                     // What it leaves, the next round releases.
-                    self.perform_releases(branch, releases)?;
+                    self.release_round(branch, releases)?;
                     self.perform_outbox(branch)
                 })?;
                 round.record("sluice.step", "held");
@@ -485,7 +549,7 @@ impl Sluice<'_> {
                 // and places released.
                 info_span!("sluice.perform").in_scope(|| {
                     // What it leaves, the next round releases.
-                    self.perform_releases(branch, releases)?;
+                    self.release_round(branch, releases)?;
                     self.perform_outbox(branch)
                 })?;
                 round.record("sluice.step", "refused");
@@ -737,122 +801,254 @@ impl Sluice<'_> {
     /// stopped step started is written running from their own start, and
     /// one whose checkout it made is started in it
     /// ([`Sluice::perform_starts`]); nothing of a claimed run is released or
-    /// opened again. Whether it left places to release for the next round,
-    /// its time for releasing spent, when nothing is started.
-    fn recover(&self, branch: &str, releases: &mut Vec<ReleaseOutcome>) -> Result<bool> {
-        self.perform(branch, None, Parts::new(), releases)
+    /// opened again. It runs the round's release step only where a checkout
+    /// stands that no round has tried: one whose release failed before is
+    /// tried again after the round's decision. Whether the step ran and
+    /// left one so, when nothing is started or decided.
+    fn recover(&self, branch: &str, releases: &mut Releases) -> Result<bool> {
+        if self.untried(&self.read_line(branch)?, releases)? {
+            self.release_round(branch, releases)?;
+        }
+        self.perform_rest(branch, None, Parts::new(), releases)?;
+        Ok(releases.ran && releases.left)
     }
 
     // -----------------------------------------------------------------------
     // 3. Perform
     // -----------------------------------------------------------------------
 
-    /// `unmet`, where the round has it, is what it looked at of the host
-    /// before its claims. `parts`, the room it holds for the runs it marked
-    /// starting, is kept through its landing, releases and outcomes, and
-    /// handed to their starts. A round whose time for releasing passed
-    /// before it tried each place starts nothing, and gives the room back:
-    /// its runs claimed wait for the round that has tried them all
-    /// (`a-host-claims-no-run-while-a-place-it-left-stands`). Whether it
-    /// left places so.
+    /// What the round decided, done: its release step, where it has not run,
+    /// then the rest ([`Sluice::perform_rest`]).
     fn perform(
         &self,
         branch: &str,
         unmet: Option<&Unmet>,
         parts: Parts,
-        releases: &mut Vec<ReleaseOutcome>,
-    ) -> Result<bool> {
-        // An ended run's checkout is released, and the run closed, before
-        // its combination's landing takes its record out of the branch's.
-        let closing = self.perform_closes(branch, releases)?;
-        if !closing {
-            self.perform_landing(branch)?;
-        }
-        let left = closing || self.perform_releases(branch, releases)?;
-        self.perform_outbox(branch)?;
-        if !left {
-            self.perform_starts(branch, unmet, parts, releases)?;
-        }
-        self.perform_dispatches(branch)?;
-        Ok(left)
+        releases: &mut Releases,
+    ) -> Result<()> {
+        self.release_round(branch, releases)?;
+        self.perform_rest(branch, unmet, parts, releases)
     }
 
-    /// Release the places of candidates whose verdict was read or that were
-    /// dropped; only places sluice made
-    /// (`a-candidates-place-is-released-at-its-verdict-and-a-sessions-place-never`).
-    /// A release that fails holds its place, never the round, and is tried
-    /// once a round (`a-failed-release-holds-its-place-and-never-its-branch`):
-    /// a place tried already in this round, held, or made by another host
-    /// is passed over. A held place of this host's whose working copy has
-    /// gone since is released once, as any gone place is. Then each place
-    /// this host made for the branch that no claim of its own holds, so the
-    /// lead releases what it left as every other instance does, after a
-    /// landing left unfinished is settled and before the round claims
-    /// ([`Sluice::left_places`]). They are released together, in one write
-    /// of the records, for the round's time for releasing at most
-    /// ([`Sluice::release_all`]). Whether places were left for the next
-    /// round.
-    fn perform_releases(&self, branch: &str, releases: &mut Vec<ReleaseOutcome>) -> Result<bool> {
-        if self.perform_closes(branch, releases)? {
-            return Ok(true);
+    /// A round's landing, outcomes, starts and dispatches, after its
+    /// releases. `unmet`, where the round has it, is what it looked at of
+    /// the host before its claims. `parts`, the room it holds for the runs
+    /// it marked starting, is kept through its landing and outcomes, and
+    /// handed to their starts. While a checkout that no round has tried
+    /// stands, one its landing listed among them, the round starts nothing
+    /// and gives the room back: its runs claimed wait for the round that
+    /// has tried them all
+    /// (`a-host-claims-no-run-while-a-place-it-left-stands`).
+    fn perform_rest(
+        &self,
+        branch: &str,
+        unmet: Option<&Unmet>,
+        parts: Parts,
+        releases: &mut Releases,
+    ) -> Result<()> {
+        // An ended run's checkout is released, and the run closed, before
+        // its combination's landing takes its record out of the branch's.
+        if !self.closes_before_landing(&self.read_line(branch)?, releases) {
+            self.perform_landing(branch)?;
         }
+        releases.left = self.untried(&self.read_line(branch)?, releases)?;
+        self.perform_outbox(branch)?;
+        if !releases.left {
+            self.perform_starts(branch, unmet, parts, releases)?;
+        }
+        self.perform_dispatches(branch)
+    }
+
+    /// Whether the landing `line` holds waits for a round to close a run of
+    /// its own combination first: one of this host's that ended, whose
+    /// checkout no round has tried. A run whose checkout's release failed
+    /// holds no landing (`a-failed-release-holds-its-place-and-never-its-branch`).
+    fn closes_before_landing(&self, line: &Line, releases: &Releases) -> bool {
+        let Some(intent) = &line.doc.landing else {
+            return false;
+        };
+        line.doc
+            .candidates
+            .iter()
+            .filter(|c| c.on == intent.from && c.submissions == intent.ids)
+            .flat_map(|c| &c.runs)
+            .any(|r| self.to_close(line, r, releases))
+    }
+
+    /// Whether `run` is this host's, ended, and waits for a first try at
+    /// its checkout's release, or, having made none, only to be closed.
+    fn to_close(&self, line: &Line, run: &SystemRun, releases: &Releases) -> bool {
+        run.state == RunState::Ended
+            && self.mine(run)
+            && run
+                .place
+                .as_deref()
+                .is_none_or(|p| never_tried(line, p, releases))
+    }
+
+    /// Whether a checkout stands that no round has tried to release, as
+    /// `line` holds the branch's records: an ended run's, one listed for
+    /// release, where this host leads the branch, or one this host made
+    /// that no claim of its own holds. One whose release failed before is
+    /// none of them, and bars nothing
+    /// (`a-host-claims-no-run-while-a-place-it-left-stands@f8be9df479a4`).
+    fn untried(&self, line: &Line, releases: &Releases) -> Result<bool> {
+        let listed = releases.by == ReleasedBy::Lead
+            && line
+                .doc
+                .release
+                .iter()
+                .any(|p| never_tried(line, p, releases));
+        let ended = line
+            .doc
+            .candidates
+            .iter()
+            .flat_map(|c| &c.runs)
+            .any(|r| self.to_close(line, r, releases));
+        Ok(listed
+            || ended
+            || self
+                .left_places(line)?
+                .iter()
+                .any(|p| never_tried(line, p, releases)))
+    }
+
+    /// Whether a checkout this host left waits in `line`'s branch for a
+    /// first try at its release, so the branch has work in play: an ended
+    /// run's, read from the records alone, or, where the branch's records
+    /// are on its remote, one this host made that no claim of its own
+    /// holds, which only this host's own places name.
+    pub(crate) fn left_in_play(&self, line: &Line) -> Result<bool> {
+        let none = Releases::of(ReleasedBy::Instance);
+        let ended = line
+            .doc
+            .candidates
+            .iter()
+            .flat_map(|c| &c.runs)
+            .any(|r| self.to_close(line, r, &none));
+        Ok(ended || (line.doc.lead.is_some() && self.untried(line, &none)?))
+    }
+
+    /// The round's one release step: this host's checkouts to release on
+    /// `branch`, each once, tried for [`RELEASING_FOR`] at most from the
+    /// first, and what became of those tried written with the runs closed
+    /// in one write of the branch's records
+    /// (`a-long-release-keeps-no-ask-waiting-past-one-round@8c5938363245`).
+    /// Asked again in the round it tries nothing. Either way it says in
+    /// `releases` whether a checkout that no round has tried stands.
+    ///
+    /// Ended runs' checkouts come first, since a landing waits for its runs
+    /// to close; then, where this host leads the branch, each listed for
+    /// release, its candidate's verdict read or dropped, and each held one
+    /// whose working copy has gone since, released once as any gone place
+    /// is; then each this host made that no claim of its own holds
+    /// ([`Sluice::left_places`]). Only places sluice made
+    /// (`a-candidates-place-is-released-at-its-verdict-and-a-sessions-place-never`).
+    /// A place held, or made by another host, is passed over. A release
+    /// that fails holds its place, never the round, and is tried once a
+    /// round (`a-failed-release-holds-its-place-and-never-its-branch`); it
+    /// leaves its run ended. An ended run whose checkout the place profile
+    /// no longer lists is closed with no release command run, and one that
+    /// made none is closed as it is. A run whose checkout was left untried
+    /// stays ended for the next round.
+    fn release_round(&self, branch: &str, releases: &mut Releases) -> Result<()> {
         let line = self.read_line(branch)?;
-        let doc = &line.doc;
+        if releases.ran {
+            releases.left = self.untried(&line, releases)?;
+            return Ok(());
+        }
+        let failures = &line.doc.failed_releases;
         let elsewhere = |f: &crate::records::FailedRelease| {
             f.host.as_deref().is_some_and(|h| h != self.peer.name)
         };
-        let gone_since = doc
-            .failed_releases
+        let ended: Vec<(String, usize, Option<String>)> = line
+            .doc
+            .candidates
             .iter()
-            .filter(|f| f.stopped && !elsewhere(f) && self.held_gone(&f.place))
-            .map(|f| &f.place);
-        let mut places = Vec::new();
-        let mut listed = BTreeSet::new();
-        for place in doc.release.iter().chain(gone_since) {
-            let passed_over = releases.iter().any(|o| o.place == *place)
-                || doc.failed_releases.iter().any(|f| {
+            .flat_map(|c| {
+                c.runs
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, r)| r.state == RunState::Ended && self.mine(r))
+                    .map(|(i, r)| (c.id.clone(), i, r.place.clone()))
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        let made: BTreeSet<String> = match ended.iter().any(|(_, _, p)| p.is_some()) {
+            true => self.seams.checkout.made()?.into_iter().collect(),
+            false => BTreeSet::new(),
+        };
+        // Each run to close, and every checkout to free, each once.
+        let mut closing = Vec::new();
+        let mut places: Vec<String> = Vec::new();
+        for (cand, i, place) in ended {
+            if let Some(p) = &place {
+                if failures
+                    .iter()
+                    .any(|f| f.place == *p && f.stopped && !self.held_gone(p))
+                {
+                    continue;
+                }
+                if made.contains(p) {
+                    places.push(p.clone());
+                }
+            }
+            closing.push((cand, i, place));
+        }
+        // An ended run's checkout is gathered above, or passed over there.
+        let mut seen: BTreeSet<String> = places.iter().cloned().collect();
+        if releases.by == ReleasedBy::Lead {
+            let gone_since = failures
+                .iter()
+                .filter(|f| f.stopped && !elsewhere(f) && self.held_gone(&f.place))
+                .map(|f| &f.place);
+            for place in line.doc.release.iter().chain(gone_since) {
+                let passed_over = failures.iter().any(|f| {
                     f.place == *place && ((f.stopped && !self.held_gone(place)) || elsewhere(f))
                 });
-            if !passed_over && listed.insert(place.clone()) {
-                places.push(place.clone());
+                if !passed_over && seen.insert(place.clone()) {
+                    places.push(place.clone());
+                }
             }
         }
-        for place in self.left_places(&line, releases)? {
-            if listed.insert(place.clone()) {
+        for place in self.left_places(&line)? {
+            if seen.insert(place.clone()) {
                 places.push(place);
             }
         }
-        self.release_all(branch, &places, releases)
-    }
-
-    /// Release `places` on `branch`, in order, for the round's time for
-    /// releasing at most ([`RELEASING_FOR`]), and write what became of
-    /// those tried in one write of the branch's records; each not plainly
-    /// released goes into `releases`. Whether any was left untried, for
-    /// the next round.
-    fn release_all(
-        &self,
-        branch: &str,
-        places: &[String],
-        releases: &mut Vec<ReleaseOutcome>,
-    ) -> Result<bool> {
-        if places.is_empty() {
-            return Ok(false);
-        }
-        let tries = self.try_releases(places, Some(RELEASING_FOR));
-        let outcomes = match tries.tried.is_empty() {
-            true => Vec::new(),
-            false => self.write_releases(branch, &tries.tried, |_, _| {})?,
+        let tries = self.try_releases(&places, Some(RELEASING_FOR));
+        releases.tried = tries.tried.iter().map(|(p, _)| p.clone()).collect();
+        // A run closes once its checkout is freed, and at once where it
+        // made none the place profile lists; one whose checkout was left
+        // untried, or failed, stays ended.
+        let closes = |place: &Option<String>, outcomes: &[ReleaseOutcome]| match place {
+            Some(p) if made.contains(p) => outcomes.iter().any(|o| o.place == *p && o.how.freed()),
+            _ => true,
         };
+        releases.ran = !tries.tried.is_empty() || closing.iter().any(|(_, _, p)| closes(p, &[]));
+        if releases.ran {
+            let now = self.now();
+            let outcomes = self.write_releases(branch, &tries.tried, |l, outcomes| {
+                for (cand, i, place) in &closing {
+                    if closes(place, outcomes) {
+                        self.close(l, cand, *i, place.as_deref(), &now);
+                    }
+                }
+            })?;
+            releases.outcomes.extend(
+                outcomes
+                    .into_iter()
+                    .filter(|o| o.how != Releasing::Released),
+            );
+        }
         if let Some(stopped) = tries.stopped {
             return Err(stopped);
         }
-        releases.extend(
-            outcomes
-                .into_iter()
-                .filter(|o| o.how != Releasing::Released),
-        );
-        Ok(tries.left)
+        releases.left = match releases.ran {
+            true => self.untried(&self.read_line(branch)?, releases)?,
+            false => self.untried(&line, releases)?,
+        };
+        Ok(())
     }
 
     /// On every round of this host, the lead's and any other's, before it
@@ -860,10 +1056,10 @@ impl Sluice<'_> {
     /// records as the round read them, that no claim of its own holds, its
     /// candidate's verdict read, the candidate obsolete or the claim
     /// lapsed, is to be released. A place whose release stopped is held and
-    /// passed over while its working copy is there, as is a place tried
-    /// already this round: a held place bars no claim
+    /// passed over while its working copy is there: a held place bars no
+    /// claim
     /// (`a-host-claims-no-run-while-a-place-it-left-stands`).
-    fn left_places(&self, line: &Line, releases: &[ReleaseOutcome]) -> Result<Vec<String>> {
+    fn left_places(&self, line: &Line) -> Result<Vec<String>> {
         let branch = &line.branch;
         let held: BTreeSet<&str> = line
             .doc
@@ -884,7 +1080,7 @@ impl Sluice<'_> {
                 .failed_releases
                 .iter()
                 .any(|f| f.place == p && f.stopped);
-            if (stopped && !self.held_gone(&p)) || releases.iter().any(|o| o.place == p) {
+            if stopped && !self.held_gone(&p) {
                 continue;
             }
             places.push(p);
@@ -988,10 +1184,21 @@ impl Sluice<'_> {
                 );
             }
         }
-        // A landing that changes the gate leaves the branch covered by no
-        // verdict under the gate it now carries.
-        let same_gate = matches!(moved, Moved::Moved)
-            && self.rules_at(branch, &intent.from)? == self.rules_at(branch, &intent.to)?;
+        // The branch is covered by the landing's verdict only where that
+        // verdict was judged under the gate the landed revision carries:
+        // the revision it landed onto carries the same gate, and the
+        // verdict's runs hold a result for every check on every system it
+        // requires. A landing that changes the gate, or whose verdict lacks
+        // one, leaves the branch covered by no verdict under the gate it now
+        // carries (`every-required-check-has-a-verdict-before-the-branch-moves@f2b8c5b43bf7`).
+        // A landing beside keeps the policy and runs nothing: the verdict it
+        // names covered the revision it landed on.
+        let same_gate = matches!(moved, Moved::Moved) && {
+            let from = self.rules_at(branch, &intent.from)?;
+            let landed = self.rules_at(branch, &intent.to)?;
+            from == landed
+                && (intent.beside || judged_under(&line.doc.candidates, &intent, landed.as_ref()))
+        };
         match moved {
             Moved::Moved => {
                 // Each branch that follows this one is owed a take of the
@@ -1059,9 +1266,12 @@ impl Sluice<'_> {
                         }
                     }
                     // The candidates behind what landed hold exactly the tree
-                    // they held: they now extend the new revision. One that
-                    // landed whole while under test, on a deeper candidate's
-                    // verdict, has its place released.
+                    // they held: they now extend the new revision, with their
+                    // runs, and the next round gives each a run of what the
+                    // gate there requires that they lack
+                    // ([`Sluice::open_lacking_runs`]). One that landed whole
+                    // while under test, on a deeper candidate's verdict, has
+                    // its place released.
                     let mut release = Vec::new();
                     l.doc.candidates.retain_mut(|c| {
                         if c.on == intent.from && c.submissions.starts_with(&intent.ids) {
@@ -1245,8 +1455,8 @@ impl Sluice<'_> {
     /// Record each outcome the round decided as a delivery in the store of
     /// its submission's drive, then push its notice to its submission's
     /// session alone, at most once (`a-notice-goes-to-the-submitting-session-alone`,
-    /// `the-round-pushes-an-outcome-at-most-once`); each under the hold of
-    /// that drive's deliveries, so no command hands it over meanwhile
+    /// `the-round-pushes-an-outcome-at-most-once`), with that drive's
+    /// deliveries let go while the push runs, so no inbox waits for it
     /// ([`Sluice::deliver_outcome`]). An item stays in the branch's records
     /// until its delivery stands in the store, so a commit that failed is
     /// tried again by the branch's next round, and the round goes on.
@@ -1277,11 +1487,22 @@ impl Sluice<'_> {
     /// item goes once its delivery stands, whatever the carrier answered. A
     /// step that stops between a push and its record pushes it again, under
     /// the same key.
+    ///
+    /// The drive's deliveries are held to record it and to read whether to
+    /// push it, let go while the carrier pushes it, which may take seconds,
+    /// and held again to record what became of the push on the store as it
+    /// then is. So `sluice inbox`, a confirmation and a submit wait for no
+    /// push
+    /// (`a-read-holds-each-change-before-its-ask-and-waits-for-no-pass@02f08bc0be1a`):
+    /// an inbox during the push hands the outcome over too, and both
+    /// hand-overs stand; a reader's position that passed it meanwhile
+    /// stands, and nothing is added. The branch's lock, held through it
+    /// all, keeps every other round from pushing it.
     fn deliver_outcome(&self, branch: &str, item: &OutboxItem, sub: &Submission) -> Result<()> {
         let deliveries = self.seams.deliveries;
         let repository = self.peer.repository.as_str();
         let drive = crate::deliveries::drive_of(sub).to_owned();
-        let _hold = deliveries.hold(&drive);
+        let hold = deliveries.hold(&drive);
         let store = DriveStore::new(deliveries, &drive);
         let key = StoreKey::of(repository, branch, &item.id).ok_or_else(|| {
             anyhow!(
@@ -1327,6 +1548,8 @@ impl Sluice<'_> {
             .filter(|o| o.reader.as_str() == reader)
             .flat_map(|o| &o.deliveries)
             .any(|d| d.delivery.key().as_str() == key && d.handovers.is_empty());
+        // The push runs outside the hold.
+        drop(hold);
         let delivery = match unhanded {
             false => None,
             true => {
@@ -1345,12 +1568,15 @@ impl Sluice<'_> {
         };
         let now = self.now();
         if let Some(Delivery::Handed { way, to, confirms }) = &delivery {
-            let handed = weir_delivery::deliver(&events, &key, &reader, way, &now, *confirms)
-                .map_err(|refused| anyhow!("weir refuses its hand-over: {refused}"))
-                .and_then(|delivered| match delivered {
+            let _hold = deliveries.hold(&drive);
+            let handed = store.events().and_then(|events| {
+                match weir_delivery::deliver(&events, &key, &reader, way, &now, *confirms)
+                    .map_err(|refused| anyhow!("weir refuses its hand-over: {refused}"))?
+                {
                     weir_delivery::Delivered::Add(add) => store.commit(&add).map(|()| true),
                     weir_delivery::Delivered::AlreadyConfirmed(_) => Ok(false),
-                });
+                }
+            });
             match handed {
                 Ok(true) => {
                     let work = sub.from.worktree.as_str();
@@ -1411,8 +1637,10 @@ impl Sluice<'_> {
     /// started once this host holds room for it, in the checkout that round
     /// made, and waits claimed otherwise; one the check seam refuses at the
     /// bound, and every run decided behind it, goes back to open for a
-    /// later round, a place made for it released as any candidate's is,
-    /// into `releases` when its release was not plain. The stopped round's
+    /// later round, a place made for it released as any candidate's is
+    /// ([`Sluice::release_ended`]). Once a start that failed has left a
+    /// checkout for the next round, nothing more is started, and the runs
+    /// decided behind it wait claimed. The stopped round's
     /// run is read against the host first, as its start would have read
     /// it, so an engine gone since its claim leaves it a run whose tests
     /// could not run, with the reason. A run a lead marked starting under
@@ -1423,7 +1651,7 @@ impl Sluice<'_> {
         branch: &str,
         unmet: Option<&Unmet>,
         mut parts: Parts,
-        releases: &mut Vec<ReleaseOutcome>,
+        releases: &mut Releases,
     ) -> Result<()> {
         let line = self.read_line(branch)?;
         let starting: Vec<(Candidate, usize)> = line
@@ -1466,6 +1694,12 @@ impl Sluice<'_> {
                 self.write_running(branch, &c.id, i, &name, None, &found.run, &found.since)?;
                 continue;
             }
+            // A start before it failed, and left its checkout: nothing more
+            // is started until a round has tried it
+            // (`a-host-claims-no-run-while-a-place-it-left-stands`).
+            if releases.left && !full {
+                continue;
+            }
             if held.is_none() && !given_out(&c.runs[i]) {
                 // No room was held for it: a stopped round's. It is started,
                 // in the checkout that round made where it made one, once
@@ -1475,7 +1709,8 @@ impl Sluice<'_> {
                     if full {
                         continue;
                     }
-                    match self.seams.tests.hold(RunKind::Queue, branch)? {
+                    let cost = from.rules.cost_of(&given_checks(&c.runs[i], &from.rules));
+                    match self.seams.tests.hold(RunKind::Queue, branch, &cost)? {
                         Some(part) => held = Some(part),
                         None => {
                             full = true;
@@ -1512,7 +1747,11 @@ impl Sluice<'_> {
                 // A run a lead marked starting under the claim it gave this
                 // pool's job holds its room at the job's start, as
                 // `start_claimed` holds it.
-                None => match self.seams.tests.hold(RunKind::Queue, branch)? {
+                None => match self.seams.tests.hold(
+                    RunKind::Queue,
+                    branch,
+                    &from.rules.cost_of(&given),
+                )? {
                     Some(part) => part,
                     None => {
                         self.reopen_made(branch, &c.id, i, &name, &given, releases)?;
@@ -1538,7 +1777,7 @@ impl Sluice<'_> {
         i: usize,
         place: &str,
         checks: &[String],
-        releases: &mut Vec<ReleaseOutcome>,
+        releases: &mut Releases,
     ) -> Result<()> {
         let made = self.seams.checkout.made()?.iter().any(|p| p == place);
         self.reopen(branch, cand, i, place, made, checks)?;
@@ -1548,23 +1787,28 @@ impl Sluice<'_> {
         Ok(())
     }
 
-    /// The checkout `place` of run `i` of candidate `cand`, released now
-    /// that the run's end is written, and the run closed once the release
-    /// frees it; a release that was not plain goes into `releases`, and one
-    /// that failed or is held leaves the run ended, its checkout tried by
-    /// the rounds after as any ended run's is ([`Sluice::perform_closes`]).
+    /// The checkout `place` of run `i` of candidate `cand`, whose end is
+    /// written. In a round it is released inside the round's one release
+    /// step, where that has not run; where it has, the run stays ended with
+    /// its checkout, which the next round releases, and this one starts
+    /// nothing more ([`Sluice::release_round`]). A pool's job, no round,
+    /// releases it at once, and the run is closed once the release frees
+    /// it; a release that failed leaves the run ended.
     fn release_ended(
         &self,
         branch: &str,
         cand: &str,
         i: usize,
         place: &str,
-        releases: &mut Vec<ReleaseOutcome>,
+        releases: &mut Releases,
     ) -> Result<()> {
+        if releases.by != ReleasedBy::Job {
+            return self.release_round(branch, releases);
+        }
         let outcome = self.release_made(branch, place)?;
         let freed = outcome.how.freed();
         if outcome.how != Releasing::Released {
-            releases.push(outcome);
+            releases.outcomes.push(outcome);
         }
         if freed {
             self.write_closed(branch, cand, i, Some(place))?;
@@ -1613,15 +1857,20 @@ impl Sluice<'_> {
             return Ok(None);
         };
         from.claim = Some(claim.to_string());
-        let Some(part) = self.seams.tests.hold(RunKind::Queue, branch)? else {
+        // The job is no round: it releases its own checkout alone.
+        let mut job = Releases::of(ReleasedBy::Job);
+        let given = given_checks(&c.runs[i], &from.rules);
+        let cost = from.rules.cost_of(&given);
+        let Some(part) = self.seams.tests.hold(RunKind::Queue, branch, &cost)? else {
             let name = c.runs[i].place.clone().expect("a starting run has a place");
-            let given = given_checks(&c.runs[i], &from.rules);
-            self.reopen_made(branch, &c.id, i, &name, &given, releases)?;
+            self.reopen_made(branch, &c.id, i, &name, &given, &mut job)?;
+            releases.append(&mut job.outcomes);
             return Ok(Some(Started::AtBound));
         };
         let unmet = Unmet::of(from.policy.limits.clone());
-        self.start_run(branch, &from, &c, i, &unmet, part, releases)
-            .map(Some)
+        let started = self.start_run(branch, &from, &c, i, &unmet, part, &mut job)?;
+        releases.append(&mut job.outcomes);
+        Ok(Some(started))
     }
 
     /// The run `claim` holds on `branch`, ended as its pool's sign job ends
@@ -1633,10 +1882,15 @@ impl Sluice<'_> {
     /// outcome for its own why, so a key the combination's tree does not
     /// bear out is left without a result and its follow-up holds it, as a
     /// host's run reads a key it cannot count; and a check it signed
-    /// nothing of with no outcome, for `why`. The run is written ended and
-    /// closed in one write, its checkout the job's runner's, which went
-    /// with it. `false`, with nothing written, where the claim no longer
-    /// holds the run.
+    /// nothing of with no outcome, for `why`. A run `unsigned` says was
+    /// lost counts those checks toward the runs in a row, as a host's run
+    /// that left its checks not run counts them ([`read_not_run`]): under
+    /// the bound with no outcome, its follow-up holding them, and past it
+    /// each named failed with why, nothing of it recorded under a key
+    /// (`a-candidate-with-no-outcome-in-runs-in-a-row-reads-not-passed`).
+    /// The run is written ended and closed in one write, its checkout the
+    /// job's runner's, which went with it. `false`, with nothing written,
+    /// where the claim no longer holds the run.
     pub fn end_claimed(
         &self,
         branch: &str,
@@ -1644,6 +1898,7 @@ impl Sluice<'_> {
         signed: &[SignedResult],
         left: &[NotRun],
         why: &str,
+        unsigned: Unsigned,
     ) -> Result<bool> {
         let _lock = self.seams.state.wait_lock(branch)?;
         let line = self.read_line(branch)?;
@@ -1686,18 +1941,41 @@ impl Sluice<'_> {
             // report is read (outcomes_of), each check it names that the
             // job left out undecided beside it; a check given that the job
             // signed nothing of has no outcome.
+            let mut none: Vec<NotRun> = Vec::new();
             for check in &given {
                 outcomes.entry(check.clone()).or_insert_with(|| {
                     match check.starts_with('#') && !signed.is_empty() {
                         true => CheckOutcome::Passed,
-                        false => CheckOutcome::None { why: why.into() },
+                        false => {
+                            none.push(NotRun {
+                                task: check.clone(),
+                                reason: why.into(),
+                                key: None,
+                            });
+                            CheckOutcome::None { why: why.into() }
+                        }
                     }
                 });
+            }
+            x.runs[i].place = None;
+            // A lost run's checks count toward the runs in a row, and past
+            // the bound read failed with why, on the run's system.
+            if unsigned == Unsigned::Lost && !none.is_empty() {
+                let c = l.candidate(&cand).cloned().expect("the candidate read");
+                let system = c.runs[i].system.clone();
+                let judged = outcomes.values().any(|o| *o == CheckOutcome::Failed);
+                if let Some(named) =
+                    read_not_run(l, &c, i, &none, judged, system.as_deref(), claim, &now)
+                {
+                    for n in &named {
+                        outcomes.insert(n.task.clone(), CheckOutcome::Failed);
+                    }
+                    add_failed(l, &cand, named);
+                }
             }
             let undecided = outcomes
                 .values()
                 .any(|o| matches!(o, CheckOutcome::None { .. }));
-            x.runs[i].place = None;
             let ended = Ended {
                 at: now.clone(),
                 outcomes,
@@ -1711,14 +1989,27 @@ impl Sluice<'_> {
     }
 
     /// Start a run of `head`, a pull request's head onto `branch`, as
-    /// `sluice-pr`'s run job runs it, under no claim: its checkout at the
-    /// head, the branch's gate, tests and limits read at the branch's
-    /// current revision, on `system` where one is named. Nothing is
-    /// written: a head's run is no combination's, and its keys count by key
-    /// alone once signed (`a-pull-requests-head-run-counts-by-its-key`). A
-    /// checkout that cannot be made is [`Started::Unmade`], and a start
-    /// that fails [`Started::NotRun`].
-    pub fn start_head(&self, branch: &str, head: &Rev, system: Option<&str>) -> Result<Started> {
+    /// `sluice-pr`'s run job runs it in the pool `pool`, under no claim:
+    /// its checkout at the head, the branch's gate, tests and limits read
+    /// at the branch's current revision, on `system` where one is named.
+    /// It holds only the gate's required checks that may run in `pool` and
+    /// that the gate asks of `system` ([`Rules::asks_of`]), and costs
+    /// theirs; the rest run on a combination of the branch, as any check
+    /// does (`a-policy-lists-where-a-check-may-run@45e88444965b`,
+    /// `a-pass-on-one-system-never-stands-for-another@d3e870c68add`).
+    /// Nothing is written: a head's run is no combination's, and its keys
+    /// count by key alone once signed
+    /// (`a-pull-requests-head-run-counts-by-its-key`). A checkout that
+    /// cannot be made is [`Started::Unmade`], and a start that fails, or
+    /// a gate that has no check for `pool` on `system`,
+    /// [`Started::NotRun`].
+    pub fn start_head(
+        &self,
+        branch: &str,
+        head: &Rev,
+        system: Option<&str>,
+        pool: &str,
+    ) -> Result<Started> {
         let base = self
             .seams
             .branch
@@ -1728,7 +2019,22 @@ impl Sluice<'_> {
             .policy_at(&base)?
             .ok_or_else(|| anyhow!("{branch}'s revision {base} has no {POLICY_PATH}"))?;
         let rules = self.gate(branch, &base)?;
-        let Some(part) = self.seams.tests.hold(RunKind::Queue, branch)? else {
+        let required: Vec<String> = rules
+            .require
+            .iter()
+            .filter(|c| {
+                rules.may_run_in_pool(std::slice::from_ref(*c), pool) && rules.asks_of(c, system)
+            })
+            .cloned()
+            .collect();
+        if required.is_empty() {
+            let on = system.map(|s| format!(" on {s}")).unwrap_or_default();
+            return Ok(Started::NotRun(format!(
+                "no required check of {branch} may run in the pool {pool}{on}"
+            )));
+        }
+        let cost = rules.cost_of(&required);
+        let Some(part) = self.seams.tests.hold(RunKind::Queue, branch, &cost)? else {
             return Ok(Started::AtBound);
         };
         let name = head_place(head);
@@ -1744,7 +2050,7 @@ impl Sluice<'_> {
         let request = RunRequest {
             place,
             revision: head.clone(),
-            required: rules.require.clone(),
+            required,
             since: None,
             beyond: Vec::new(),
             limit: rules.timeout,
@@ -1820,7 +2126,7 @@ impl Sluice<'_> {
         i: usize,
         unmet: &Unmet,
         part: Part,
-        releases: &mut Vec<ReleaseOutcome>,
+        releases: &mut Releases,
     ) -> Result<Started> {
         let r = &c.runs[i];
         let kind = from.policy.limits.executor.as_deref().unwrap_or("open");
@@ -1988,89 +2294,6 @@ impl Sluice<'_> {
         })
     }
 
-    /// The checkout of each ended run this host holds released, its proof
-    /// the place profile no longer listing it, then the run written closed,
-    /// logged `closed`; a checkout the place profile no longer lists is
-    /// closed with no release command run, and an ended run that made none
-    /// is closed as it is. A release that fails, or that is held, leaves its
-    /// run ended, tried by the rounds after as any release is; one tried
-    /// already this round, in `releases`, is passed over. The checkouts are
-    /// released for the round's time for releasing at most, and what became
-    /// of them and every run closed is one write of the records; a run whose
-    /// checkout was left untried stays ended for the next round. Whether any
-    /// was left so.
-    fn perform_closes(&self, branch: &str, releases: &mut Vec<ReleaseOutcome>) -> Result<bool> {
-        let line = self.read_line(branch)?;
-        let ended: Vec<(String, usize, Option<String>)> = line
-            .doc
-            .candidates
-            .iter()
-            .flat_map(|c| {
-                c.runs
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, r)| r.state == RunState::Ended && self.mine(r))
-                    .map(|(i, r)| (c.id.clone(), i, r.place.clone()))
-                    .collect::<Vec<_>>()
-            })
-            .collect();
-        if ended.is_empty() {
-            return Ok(false);
-        }
-        let made = self.seams.checkout.made()?;
-        // Each run to close, and the checkouts to free before theirs close.
-        let mut closing = Vec::new();
-        let mut places = Vec::new();
-        for (cand, i, place) in ended {
-            if let Some(p) = &place {
-                let tried = releases.iter().any(|o| o.place == *p);
-                let held = line
-                    .doc
-                    .failed_releases
-                    .iter()
-                    .any(|f| f.place == *p && f.stopped && !self.held_gone(p));
-                if tried || held {
-                    continue;
-                }
-                if made.contains(p) {
-                    places.push(p.clone());
-                }
-            }
-            closing.push((cand, i, place));
-        }
-        let tries = self.try_releases(&places, Some(RELEASING_FOR));
-        // A run closes once its checkout is freed, and at once where it
-        // made none the place profile lists; one whose checkout was left
-        // untried, or failed, stays ended.
-        let closes = |place: &Option<String>, outcomes: &[ReleaseOutcome]| match place {
-            Some(p) if made.contains(p) => outcomes.iter().any(|o| o.place == *p && o.how.freed()),
-            _ => true,
-        };
-        let writes = !tries.tried.is_empty() || closing.iter().any(|(_, _, p)| closes(p, &[]));
-        let outcomes = match writes {
-            false => Vec::new(),
-            true => {
-                let now = self.now();
-                self.write_releases(branch, &tries.tried, |l, outcomes| {
-                    for (cand, i, place) in &closing {
-                        if closes(place, outcomes) {
-                            self.close(l, cand, *i, place.as_deref(), &now);
-                        }
-                    }
-                })?
-            }
-        };
-        if let Some(stopped) = tries.stopped {
-            return Err(stopped);
-        }
-        releases.extend(
-            outcomes
-                .into_iter()
-                .filter(|o| o.how != Releasing::Released),
-        );
-        Ok(tries.left)
-    }
-
     /// Run `i` of candidate `cand`, ended with its checkout `place`
     /// released, written closed and logged; nothing where it is not ended
     /// so. Its checkout leaves the branch's places to release.
@@ -2132,7 +2355,7 @@ impl Sluice<'_> {
         place: &str,
         report: &RunReport,
         failed: &StartFailed,
-        releases: &mut Vec<ReleaseOutcome>,
+        releases: &mut Releases,
     ) -> Result<()> {
         let made = self.seams.checkout.made()?.iter().any(|p| p == place);
         let host = &self.peer.name;
@@ -2218,7 +2441,7 @@ impl Sluice<'_> {
         i: usize,
         place: &str,
         report: &RunReport,
-        releases: &mut Vec<ReleaseOutcome>,
+        releases: &mut Releases,
     ) -> Result<()> {
         let made = self.seams.checkout.made()?.iter().any(|p| p == place);
         self.update(branch, |l| {
@@ -2311,7 +2534,11 @@ impl Sluice<'_> {
     /// the ask fails, it writes only the lead's `kept` where that is due,
     /// and fails with the ask's error
     /// (`sluice-host-alone-fetches-and-only-when-an-act-asks@34b95f7bcec1`).
-    fn decide(&self, branch: &str, asks: &mut Asks) -> Result<Decided> {
+    ///
+    /// Where the round's release step has run, in `releases`, and this
+    /// decision leaves a checkout for the next, it claims no run for this
+    /// host (`a-host-claims-no-run-while-a-place-it-left-stands@f8be9df479a4`).
+    fn decide(&self, branch: &str, asks: &mut Asks, releases: &Releases) -> Result<Decided> {
         let mut line = self.read_line(branch)?;
         let now = self.now();
         // The branch's revision as the host holds it, read once a round.
@@ -2554,6 +2781,7 @@ impl Sluice<'_> {
                 }
             };
             if chose == Chose::Nothing {
+                let barred = releases.ran && self.untried(&line, releases)?;
                 parts = self.choose_starts(
                     &mut line,
                     &rules,
@@ -2561,6 +2789,7 @@ impl Sluice<'_> {
                     listed,
                     &unmet,
                     &chain,
+                    barred,
                     &now,
                 )?;
                 self.launch_on_pools(
@@ -2901,6 +3130,7 @@ impl Sluice<'_> {
             }
             _ => Vec::new(),
         };
+        self.open_lacking_runs(line, rules, home, now)?;
         let testing: Vec<Candidate> = line
             .doc
             .candidates
@@ -2931,8 +3161,19 @@ impl Sluice<'_> {
                             let x = line.candidate_mut(&c.id).expect("polled candidate");
                             let xr = &mut x.runs[i];
                             xr.state = RunState::Running;
+                            // How long the pool took from its dispatch to
+                            // the start, kept for its usual start.
+                            let waited = xr
+                                .claim
+                                .as_ref()
+                                .and_then(|k| k.dispatched.as_deref())
+                                .and_then(|at| seconds_between(at, &since));
                             xr.running = Some(since);
                             let system = xr.system.clone();
+                            if let (Some(pool), Some(waited)) = (pool_of(&host), waited) {
+                                line.doc
+                                    .note_pool_start(pool, waited.max(0.0).round() as u64);
+                            }
                             line.log(
                                 now,
                                 Event::Running {
@@ -3117,6 +3358,75 @@ impl Sluice<'_> {
                 }
             }
             self.judge(line, &c.id, rules, now)?;
+        }
+        Ok(())
+    }
+
+    /// Each candidate on the branch's revision, under test or passed, whose
+    /// runs hold no result for a check on a system that `rules`, the gate
+    /// in force there, requires, as a landing ahead of it that changed the
+    /// gate leaves it, gets a run of each it lacks, open to the hosts and
+    /// pools that may take it as any run of it is, and its verdict waits
+    /// for them; one that passed is under test again
+    /// (`every-required-check-has-a-verdict-before-the-branch-moves@f2b8c5b43bf7`).
+    /// Each is a run of the gate, so on a revision no verdict covers it
+    /// runs every check it holds, as [`Sluice::start_run`] starts it
+    /// (`an-uncovered-revision-runs-every-required-check@77cc01a1885f`). A
+    /// candidate whose runs hold every one, as the runs opened under that
+    /// gate do, is left as it is, and so is one holding a submission out
+    /// of the queue, which is formed no more.
+    fn open_lacking_runs(
+        &self,
+        line: &mut Line,
+        rules: &Rules,
+        home: Option<&str>,
+        now: &str,
+    ) -> Result<()> {
+        let Some(base) = line.doc.base.clone() else {
+            return Ok(());
+        };
+        let lacking: Vec<(String, Vec<SystemRun>)> = line
+            .doc
+            .candidates
+            .iter()
+            .filter(|c| c.on == base)
+            .filter(|c| c.state.under_test() || c.state == CandidateState::Passed)
+            .filter(|c| {
+                c.submissions
+                    .iter()
+                    .all(|id| line.subs.get(id).is_some_and(|s| !s.state.is_out()))
+            })
+            .map(|c| (c.id.clone(), lacking_runs(c, rules, home)))
+            .filter(|(_, runs)| !runs.is_empty())
+            .collect();
+        for (id, runs) in lacking {
+            let x = line.candidate_mut(&id).expect("a lacking candidate");
+            let passed = x.state == CandidateState::Passed;
+            x.state = CandidateState::Testing;
+            x.passed_at = None;
+            let first = x.runs.len();
+            x.runs.extend(runs.into_iter().map(|r| SystemRun {
+                opened: Some(now.to_string()),
+                ..r
+            }));
+            let x = x.clone();
+            // A candidate with a verdict is open to no claim: under test
+            // again, it is open once more, as every host can fetch it.
+            if passed && rules.signed {
+                self.seams
+                    .state
+                    .publish_candidate(&line.branch, &x.id, &x.revision)?;
+            }
+            for (n, r) in x.runs.iter().enumerate().skip(first) {
+                line.log(
+                    now,
+                    Event::Opened {
+                        combination: x.revision.clone(),
+                        system: r.system.clone(),
+                        run: n,
+                    },
+                );
+            }
         }
         Ok(())
     }
@@ -3781,7 +4091,7 @@ impl Sluice<'_> {
         // A run that decided nothing counts on each submission it held.
         line.count_no_outcome(&c.id, &ended);
         // Its end, after its results and before its checkout's release,
-        // which [`Sluice::perform_closes`] makes.
+        // which [`Sluice::release_round`] makes.
         let x = line.candidate_mut(&c.id).expect("polled candidate");
         let xr = &mut x.runs[i];
         xr.state = RunState::Ended;
@@ -4450,6 +4760,46 @@ impl Sluice<'_> {
         Ok(true)
     }
 
+    /// Whether the gate's checks read nothing of what `c`'s combination
+    /// changes from the branch's revision `base`, which a verdict covers,
+    /// by the check's affected reading asked here, as the work of an entry
+    /// that lands beside the chain is read
+    /// (`work-no-required-check-reads-lands-beside-the-chain`). A run of
+    /// such a combination runs nothing, since its candidate affects no
+    /// check (`a-run-runs-the-checks-its-candidate-affects`), so no signed
+    /// result can bear its pass out, and none is needed: it stands with
+    /// nothing run. A candidate tested on another revision, a revision no
+    /// verdict covers, one that holds no policy (`tests`, its `[tests]`
+    /// table) and a reading that fails each read something.
+    fn reads_nothing(
+        &self,
+        line: &Line,
+        c: &Candidate,
+        base: &Rev,
+        rules: &Rules,
+        tests: Option<&sluice_seams::Settings>,
+    ) -> bool {
+        let Some(tests) = tests.filter(|_| line.doc.verified && c.on == *base) else {
+            return false;
+        };
+        match self.seams.tests.reads(&Reading {
+            required: rules.require.clone(),
+            tests: tests.clone(),
+            pairs: vec![(base.clone(), c.revision.clone())],
+        }) {
+            Ok(reads) => matches!(reads.as_slice(), [r] if r.none()),
+            Err(e) => {
+                warn!(
+                    sluice.branch = %line.branch,
+                    sluice.candidate = %c.revision,
+                    "the affected reading failed; a pass its runs named no task of \
+                     stays unsigned: {e:#}"
+                );
+                false
+            }
+        }
+    }
+
     /// How `sub`'s work is read on the branch's revision as it would be
     /// now, `tip`, and on each formed candidate as it would land now,
     /// `formed` (each by its newest entry, in chain order), with the work
@@ -4587,11 +4937,27 @@ impl Sluice<'_> {
                 // The list read as the run's end reads it, so a fail passed
                 // over there is passed over here.
                 let list = self.quarantine_list(rules);
+                let tests = self.policy_at(&base)?.map(|p| p.tests);
                 let mut unsigned = Vec::new();
                 for id in judged {
                     let c = line.candidate(id).expect("a chain's candidate");
-                    let missing =
-                        unsigned_checks(c, &results, rules, &policy, home.as_deref(), &list);
+                    // Asked once, and only of a candidate whose runs named
+                    // no task.
+                    let read = std::cell::OnceCell::new();
+                    let reads_nothing = || {
+                        *read.get_or_init(|| {
+                            self.reads_nothing(line, c, &base, rules, tests.as_ref())
+                        })
+                    };
+                    let missing = unsigned_checks(
+                        c,
+                        &results,
+                        rules,
+                        &policy,
+                        home.as_deref(),
+                        &list,
+                        &reads_nothing,
+                    );
                     if !missing.is_empty() {
                         unsigned.push((c.id.clone(), c.revision.clone(), missing));
                     }
@@ -4697,20 +5063,11 @@ impl Sluice<'_> {
         }
     }
 
-    /// How many runs of the host's bound are free now: the bound less the
-    /// checks running on the host and the parts held for runs about to
-    /// start, every repository's of both kinds. It decides no start, each
-    /// of which holds its own part; a lead reads it only to tell whether it
-    /// would take a run itself before it asks a pool.
-    fn free_runs(&self) -> Result<usize> {
-        let running = self.seams.tests.running()?.total();
-        Ok(self.seams.tests.bound()?.saturating_sub(running))
-    }
-
-    /// How many session runs may start now: the bound less `reserved`, the
-    /// part kept for submissions' runs, less the checks running on the
-    /// host. A session run belongs to the host, not to a branch an instance
-    /// serves, so every repository's runs count against it.
+    /// How many session runs may start now: the bound less the checks
+    /// running on the host, and less the part of `reserved`, the runs kept
+    /// for submissions' runs, that submissions' runs don't hold. A session
+    /// run belongs to the host, not to a branch an instance serves, so
+    /// every repository's runs count against it.
     pub fn session_capacity(&self, reserved: usize) -> Result<usize> {
         Ok(self.room(reserved)?.for_sessions())
     }
@@ -4719,11 +5076,26 @@ impl Sluice<'_> {
     /// runs, as `session_capacity` decides on it, for a person to read.
     pub fn room(&self, reserved: usize) -> Result<Room> {
         let running = self.seams.tests.running()?;
+        let host = self.seams.tests.host_room()?;
         Ok(Room {
             bound: self.seams.tests.bound()?,
             queue: running.queue,
             sessions: running.sessions,
             reserve: reserved,
+            cores: crate::overview::RoomCores {
+                allocation: host.allocation.cores,
+                queue: host.queue.cores,
+                sessions: host.sessions.cores,
+                reserve: reserved
+                    .saturating_mul(host.share)
+                    .min(host.allocation.cores),
+                share: host.share,
+            },
+            memory: crate::overview::RoomMemory {
+                allocation: host.allocation.memory,
+                queue: host.queue.memory,
+                sessions: host.sessions.memory,
+            },
         })
     }
 
@@ -4731,8 +5103,8 @@ impl Sluice<'_> {
     /// far as the host has room; first the runs of candidates under test
     /// opened again. A run is marked starting only with its part of the
     /// host's bound held, before the decision is written, and no further
-    /// run is marked once the host holds none: the parts it holds,
-    /// by place.
+    /// run is marked once the host holds none, nor any where the host is
+    /// `barred` by a checkout it left: the parts it holds, by place.
     #[allow(clippy::too_many_arguments)]
     fn choose_starts(
         &self,
@@ -4742,12 +5114,13 @@ impl Sluice<'_> {
         listed: bool,
         unmet: &Unmet,
         chain: &[String],
+        barred: bool,
         now: &str,
     ) -> Result<Parts> {
         // Each part is held for the line's branch.
         let branch = &line.branch.clone();
         let mut parts = Parts::new();
-        let mut full = false;
+        let mut full = barred;
         let reopened: Vec<(String, usize)> = chain
             .iter()
             .filter_map(|id| line.candidate(id))
@@ -4762,7 +5135,18 @@ impl Sluice<'_> {
             })
             .collect();
         for (id, i) in reopened {
-            let Some(part) = self.seams.tests.hold(RunKind::Queue, branch)? else {
+            if full {
+                break;
+            }
+            let given = given_checks(
+                &line.candidate(&id).expect("a chain's candidate").runs[i],
+                rules,
+            );
+            let Some(part) =
+                self.seams
+                    .tests
+                    .hold(RunKind::Queue, branch, &rules.cost_of(&given))?
+            else {
                 full = true;
                 break;
             };
@@ -4854,7 +5238,11 @@ impl Sluice<'_> {
             let part = match mine {
                 Some(_) if full && rules.signed => None,
                 Some(_) if full => break,
-                Some(_) => match self.seams.tests.hold(RunKind::Queue, branch)? {
+                Some(i) => match self.seams.tests.hold(
+                    RunKind::Queue,
+                    branch,
+                    &rules.cost_of(&given_checks(&runs[i], rules)),
+                )? {
                     Some(part) => Some(part),
                     None if rules.signed => {
                         full = true;
@@ -5044,12 +5432,15 @@ impl Sluice<'_> {
     }
 
     /// Whether this instance may take `run`: open and unclaimed, of the
-    /// system it is, and one whose result signed here the gate would count
-    /// ([`Sluice::counts_here`]).
+    /// system it is, one every check of which may run on the branch's
+    /// hosts, whatever room this host has
+    /// (`a-policy-lists-where-a-check-may-run@45e88444965b`), and one whose
+    /// result signed here the gate would count ([`Sluice::counts_here`]).
     fn may_claim(&self, run: &SystemRun, home: Option<&str>, rules: &Rules, listed: bool) -> bool {
         run.state == RunState::Open
             && run.claim.is_none()
             && self.runs_system(run, home)
+            && rules.may_run_on_hosts(&given_checks(run, rules))
             && self.counts_here(run, home, rules, listed)
     }
 
@@ -5168,7 +5559,16 @@ impl Sluice<'_> {
         if policy.pools.is_empty() {
             return Ok(());
         }
-        let mut rooms: Vec<(Option<String>, Option<String>, u64)> = Vec::new();
+        // Each live host's room by its last sign of life: its allocation
+        // less the cores and memory it holds, and its even share. One that
+        // gives no allocation, an older host's, has none: it claims by its
+        // own room (design 8 of
+        // `a-hosts-room-is-counted-in-cores-and-memory-against-declared-costs`).
+        let mut rooms: Vec<(
+            Option<String>,
+            Option<String>,
+            Option<sluice_seams::HostRoom>,
+        )> = Vec::new();
         for (host, (_, beat)) in self.seams.state.beats()? {
             if host == self.peer.name
                 || host.starts_with("pool/")
@@ -5177,14 +5577,10 @@ impl Sluice<'_> {
                 continue;
             }
             let v: serde_json::Value = serde_json::from_slice(&beat).unwrap_or_default();
-            let room = v["bound"]
-                .as_u64()
-                .unwrap_or(0)
-                .saturating_sub(v["held"].as_u64().unwrap_or(0));
             rooms.push((
                 v["signer"].as_str().map(str::to_string),
                 v["system"].as_str().map(str::to_string),
-                room,
+                serde_json::from_value::<sluice_seams::HostRoom>(v.clone()).ok(),
             ));
         }
         // A host whose signer may claim no run of the system takes none
@@ -5197,7 +5593,10 @@ impl Sluice<'_> {
                 .is_some_and(|(confined, _)| !rules.confined || *confined)
                 && rules.may_claim(signer, system)
         };
-        let mut lead_room = self.free_runs()?;
+        // This host's own room, from its own count: it decides no start,
+        // each of which holds its own part; the lead reads it only to tell
+        // whether it would take a run itself before it asks a pool.
+        let mut lead_room = self.seams.tests.host_room()?;
         let open: Vec<(String, usize)> = chain
             .iter()
             .filter_map(|id| line.candidate(id))
@@ -5211,36 +5610,86 @@ impl Sluice<'_> {
                     .collect::<Vec<_>>()
             })
             .collect();
+        // When this host last found room for each open run, or first saw
+        // it open, by its own clock (design 10 of
+        // `a-hosts-room-is-counted-in-cores-and-memory-against-declared-costs`).
+        let mut waits = self.seams.state.pool_waits(branch)?;
+        let kept = waits.clone();
+        let mut seen = BTreeSet::new();
         for (id, i) in open {
             let run = line.candidate(&id).expect("a chain's candidate").runs[i].clone();
-            // A live instance that may take it, with room, comes first.
-            if self.claimable(&run, home, rules, listed, unmet) && lead_room > 0 {
-                lead_room -= 1;
-                continue;
+            let key = format!("{id}/{i}");
+            seen.insert(key.clone());
+            // A live instance that may take it, with room for its cost,
+            // comes first, where every check of it may run on the branch's
+            // hosts; a run kept to pools counts no host's room, and goes to
+            // its pool at once
+            // (`a-pool-gets-a-run-only-when-no-live-host-has-room@1ae7e9f4251b`).
+            let checks = given_checks(&run, rules);
+            let cost = rules.cost_of(&checks);
+            let on_hosts = rules.may_run_on_hosts(&checks);
+            let mut could = self.claimable(&run, home, rules, listed, unmet);
+            if could {
+                if let Some(held) = crate::costs::fits(&lead_room, &cost) {
+                    lead_room.holds = lead_room.holds.plus(&held);
+                    waits.insert(key, now.to_string());
+                    continue;
+                }
             }
-            let taker = rooms.iter_mut().find(|(signer, system, room)| {
-                *room > 0
+            // A live host that may take it, with room for its cost there,
+            // the even share of that host where a check declares none.
+            let mut taker = None;
+            for (signer, system, room) in rooms.iter_mut() {
+                let may = on_hosts
                     && signer
                         .as_deref()
                         .is_some_and(|s| trusted(s, run.system.as_deref()))
-                    && (run.system.is_none() || *system == run.system)
-            });
-            if let Some(t) = taker {
-                t.2 -= 1;
+                    && (run.system.is_none() || *system == run.system);
+                if !may {
+                    continue;
+                }
+                could = true;
+                let Some(room) = room.as_mut() else {
+                    continue;
+                };
+                if let Some(held) = crate::costs::fits(room, &cost) {
+                    taker = Some((room, held));
+                    break;
+                }
+            }
+            if let Some((room, held)) = taker {
+                room.holds = room.holds.plus(&held);
+                waits.insert(key, now.to_string());
                 continue;
             }
-            // A pool with a runner of the run's system, whose signer the
-            // gate trusts.
+            // The first pool with a runner of the run's system, whose
+            // signer the gate trusts, where every check of it may run.
             let pool = policy.pools.iter().find(|p| {
                 trusted(&p.signer, run.system.as_deref())
                     && match &run.system {
                         Some(s) => p.runners.contains_key(s),
                         None => !p.runners.is_empty(),
                     }
+                    && rules.may_run_in_pool(&checks, &p.name)
             });
             let Some(pool) = pool else {
                 continue;
             };
+            // While a live host that could take it is full, it waits the
+            // pool's usual start, from the last round that found room for
+            // it or else the first that saw it open; a run no live host
+            // can take, or bound for a pool with no usual start, goes at
+            // once.
+            if let (true, Some(usual)) = (could, line.doc.usual_start(&pool.name)) {
+                let since = waits
+                    .entry(key.clone())
+                    .or_insert_with(|| now.to_string())
+                    .clone();
+                if seconds_between(&since, now).is_none_or(|s| s <= usual as f64) {
+                    continue;
+                }
+            }
+            waits.remove(&key);
             let place = self.next_place(line);
             let claim = format!("pool/{}/{}", pool.name, line.doc.next_place - 1);
             // The claim is written first; the job is dispatched by the
@@ -5251,6 +5700,11 @@ impl Sluice<'_> {
             r.state = RunState::Claimed;
             r.claim = Some(Claim::new(&claim, now));
             r.place = Some(place);
+        }
+        // A run no longer open waits for nothing.
+        waits.retain(|key, _| seen.contains(key));
+        if waits != kept {
+            self.seams.state.keep_pool_waits(branch, &waits)?;
         }
         Ok(())
     }
@@ -5476,14 +5930,21 @@ impl Sluice<'_> {
         if !rules.signed {
             return Ok(false);
         }
+        // Only a pool, or a live host, where every check of the run may run
+        // (`a-policy-lists-where-a-check-may-run@45e88444965b`).
+        let checks = given_checks(run, rules);
         if pools.iter().any(|p| {
             trusted(&p.signer)
                 && match &run.system {
                     Some(s) => p.runners.contains_key(s),
                     None => !p.runners.is_empty(),
                 }
+                && rules.may_run_in_pool(&checks, &p.name)
         }) {
             return Ok(true);
+        }
+        if !rules.may_run_on_hosts(&checks) {
+            return Ok(false);
         }
         for (host, (_, beat)) in self.seams.state.beats()? {
             if host == self.peer.name
@@ -5621,7 +6082,7 @@ impl Sluice<'_> {
     /// time for releasing passed before it tried each claims nothing, and
     /// the next goes on releasing. Only a failure to write the records
     /// stops its claims for the round.
-    fn execute(&self, branch: &str, releases: &mut Vec<ReleaseOutcome>) -> Result<()> {
+    fn execute(&self, branch: &str, releases: &mut Releases) -> Result<()> {
         let Some(tip) = self.seams.branch.held(branch)? else {
             return Ok(());
         };
@@ -5647,9 +6108,6 @@ impl Sluice<'_> {
             }
         }
 
-        let places = self.left_places(&line, releases)?;
-        let left = self.release_all(branch, &places, releases)?;
-
         // This host's runs that ended, reported while its claim holds.
         let mine: Vec<(Candidate, usize)> = line
             .doc
@@ -5672,7 +6130,6 @@ impl Sluice<'_> {
             let Some(handle) = c.runs[i].run.clone() else {
                 continue;
             };
-            let place = c.runs[i].place.clone();
             match self.seams.tests.progress(&handle)? {
                 Progress::Running => {}
                 Progress::Lost => {
@@ -5700,7 +6157,6 @@ impl Sluice<'_> {
                 }
                 Progress::Finished(report) => {
                     let report = self.after_run(&handle, &unmet.limits, report)?;
-                    let mut release_now = false;
                     self.update(branch, |l| {
                         let now = self.now();
                         let Some(x) = l.candidate(&c.id).cloned() else {
@@ -5722,34 +6178,20 @@ impl Sluice<'_> {
                             home.as_deref(),
                             &now,
                         )?;
-                        // A run opened again leaves its place for this host
-                        // to release below; an ended one is released, then
-                        // closed, by [`Sluice::perform_closes`].
-                        let reopened = l
-                            .candidate(&c.id)
-                            .is_some_and(|x| x.runs[i].state == RunState::Open);
-                        release_now = false;
-                        if let Some(p) = place.as_ref().filter(|_| reopened) {
-                            l.doc.release.retain(|q| q != p);
-                            release_now = true;
-                        }
+                        // An ended run's checkout is released below, and
+                        // the run then closed; one opened again leaves its
+                        // checkout, which no claim holds, to the same step.
                         Ok(())
                     })?;
-                    if let Some(p) = place.filter(|_| release_now) {
-                        let outcome = self.release_made(branch, &p)?;
-                        if outcome.how != Releasing::Released {
-                            releases.push(outcome);
-                        }
-                    }
                 }
             }
         }
-        // This host's ended runs released, then closed.
-        let left = self.perform_closes(branch, releases)? || left;
-        // Its time for releasing passed before it tried each place it left:
-        // it claims and starts nothing until a round has tried them all
+        // This host's checkouts released, and its ended runs closed, in the
+        // round's one step. While one that no round has tried stands, it
+        // claims and starts nothing
         // (`a-host-claims-no-run-while-a-place-it-left-stands`).
-        if left {
+        self.release_round(branch, releases)?;
+        if releases.left {
             return Ok(());
         }
 
@@ -5769,26 +6211,35 @@ impl Sluice<'_> {
             self.seams.state.fetch_work(branch)?;
         }
         let mut parts = Parts::new();
-        while let Some(part) = self.seams.tests.hold(RunKind::Queue, branch)? {
+        // The next run this host may claim, earliest first, and what its
+        // checks declare.
+        let next_of = |l: &Line| {
+            l.doc
+                .candidates
+                .iter()
+                .filter(|c| c.state.under_test())
+                .flat_map(|c| {
+                    c.runs
+                        .iter()
+                        .enumerate()
+                        .find(|(_, r)| self.claimable(r, home.as_deref(), &rules, listed, &unmet))
+                        .map(|(i, r)| (c.id.clone(), i, rules.cost_of(&given_checks(r, &rules))))
+                })
+                .next()
+        };
+        loop {
+            let Some((_, _, cost)) = next_of(&self.read_line(branch)?) else {
+                break;
+            };
+            let Some(part) = self.seams.tests.hold(RunKind::Queue, branch, &cost)? else {
+                break;
+            };
             let mut part = Some(part);
             let claimed = self.update(branch, |l| {
                 let now = self.now();
-                let next = l
-                    .doc
-                    .candidates
-                    .iter()
-                    .filter(|c| c.state.under_test())
-                    .flat_map(|c| {
-                        c.runs
-                            .iter()
-                            .enumerate()
-                            .find(|(_, r)| {
-                                self.claimable(r, home.as_deref(), &rules, listed, &unmet)
-                            })
-                            .map(|(i, _)| (c.id.clone(), i))
-                    })
-                    .next();
-                let Some((id, i)) = next else {
+                // The run claimed is the one costed, unless another took it
+                // meanwhile; the next is costed afresh.
+                let Some((id, i, _)) = next_of(l).filter(|(_, _, c)| *c == cost) else {
                     return Ok(false);
                 };
                 let place = self.next_place(l);
@@ -5855,15 +6306,33 @@ impl Sluice<'_> {
 
     /// This host's sign of life, naming `home`, written.
     fn beat(&self, home: Option<&str>) -> Result<()> {
-        let beat = serde_json::json!({
+        // Its room as its own count holds it: the gate's allocation, the
+        // cores and memory its runs hold, and its even share; `held` and
+        // `bound` stay for the leads of older sluices (design 8 of
+        // `a-hosts-room-is-counted-in-cores-and-memory-against-declared-costs`).
+        // A drained host starts no run, so it shows no room: no allocation,
+        // which a lead of any version counts as none, and a bound that its
+        // runs fill
+        // (`a-pool-gets-a-run-only-when-no-live-host-has-room@2ae0b07cff0f`).
+        let room = self.seams.tests.host_room()?;
+        let held = self.seams.tests.running()?.total();
+        let mut beat = serde_json::json!({
             "host": self.peer.name,
             "signer": self.peer.signer,
             "system": home,
             "systems": self.peer.systems,
-            "held": self.seams.tests.running()?.total(),
-            "bound": self.seams.tests.bound()?,
+            "held": held,
             "at": self.now(),
         });
+        if room.drained {
+            beat["drained"] = true.into();
+            beat["bound"] = held.into();
+        } else {
+            beat["bound"] = self.seams.tests.bound()?.into();
+            beat["allocation"] = serde_json::to_value(room.allocation)?;
+            beat["holds"] = serde_json::to_value(room.holds)?;
+            beat["share"] = room.share.into();
+        }
         self.seams
             .state
             .beat(&self.peer.name, beat.to_string().as_bytes())
@@ -6042,9 +6511,15 @@ impl Sluice<'_> {
     /// The policy's name for the system this host's executor is, at the
     /// branch's revision `rev`; `None` when the policy names none.
     pub(crate) fn home_system(&self, rev: &Rev) -> Result<Option<String>> {
-        let Some(policy) = self.policy_at(rev)? else {
-            return Ok(None);
-        };
+        match self.policy_at(rev)? {
+            Some(policy) => self.home_in(&policy),
+            None => Ok(None),
+        }
+    }
+
+    /// The name `policy` gives the system this host's executor is; `None`
+    /// when it names none.
+    pub(crate) fn home_in(&self, policy: &Policy) -> Result<Option<String>> {
         if policy.systems.is_empty() {
             return Ok(None);
         }
@@ -6585,15 +7060,43 @@ fn ours(run: &SystemRun, home: Option<&str>) -> bool {
 }
 
 /// A candidate's runs, one per system its gate names for some required
-/// check, each holding the checks that need it
-/// (`a-pass-on-one-system-never-stands-for-another`); the checks that need
-/// no system ride in this host's run where it has one, else the first, or
-/// make a run of their own for any system when no check names one.
+/// check and per list of places its checks may run in, each holding the
+/// checks that need that system and may run in those places
+/// (`a-pass-on-one-system-never-stands-for-another`,
+/// `a-policy-lists-where-a-check-may-run@45e88444965b`). The checks are
+/// grouped by [`Rules::places_of`] first, those no `[place]` key names a
+/// group of their own, and the groups go in one order, that group first,
+/// so a combination's runs are numbered the same on every host and a
+/// policy with no `[place]` opens the runs it did. Within a group, the
+/// checks that need no system ride in this host's run where it has one,
+/// else the first, or make a run of their own for any system when no
+/// check of the group names one.
 fn open_runs(rules: &Rules, home: Option<&str>) -> Vec<SystemRun> {
+    let mut groups: BTreeMap<Option<BTreeSet<CheckPlace>>, Vec<String>> = BTreeMap::new();
+    for check in &rules.require {
+        groups
+            .entry(rules.places_of(check))
+            .or_default()
+            .push(check.clone());
+    }
+    if groups.is_empty() {
+        groups.insert(None, Vec::new());
+    }
+    groups
+        .into_values()
+        .flat_map(|checks| runs_by_system(rules, home, checks))
+        .collect()
+}
+
+/// The runs of `checks`, which may all run in the same places: one per
+/// system some of them needs, the checks that need none in this host's run
+/// where it has one, else the first, or one run for any system when none
+/// of them names a system.
+fn runs_by_system(rules: &Rules, home: Option<&str>, checks: Vec<String>) -> Vec<SystemRun> {
     let mut by: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut any = Vec::new();
-    for check in &rules.require {
-        let systems = rules.systems_of(check);
+    for check in checks {
+        let systems = rules.systems_of(&check);
         if systems.is_empty() {
             any.push(check.clone());
         }
@@ -6601,6 +7104,75 @@ fn open_runs(rules: &Rules, home: Option<&str>) -> Vec<SystemRun> {
             by.entry(s.clone()).or_default().push(check.clone());
         }
     }
+    system_runs(home, by, any)
+}
+
+/// The runs a candidate `c` lacks under the gate `rules`, the gate in force
+/// on the revision it lands onto: each required check, on each system the
+/// gate names for it or on any one where it names none, that no run of `c`
+/// on that system was given or ended with an outcome for, in runs grouped
+/// as [`open_runs`] groups a combination's
+/// (`every-required-check-has-a-verdict-before-the-branch-moves@f2b8c5b43bf7`,
+/// `a-pass-on-one-system-never-stands-for-another@d3e870c68add`). None
+/// where its runs hold every one, as the runs a combination opens under the
+/// same gate do.
+fn lacking_runs(c: &Candidate, rules: &Rules, home: Option<&str>) -> Vec<SystemRun> {
+    let holds = |check: &str, system: Option<&str>| {
+        c.runs
+            .iter()
+            .filter(|r| system.is_none() || r.system.as_deref() == system)
+            .any(|r| {
+                r.checks.iter().any(|x| x == check)
+                    || r.ended
+                        .as_ref()
+                        .is_some_and(|e| e.outcomes.contains_key(check))
+            })
+    };
+    type Lacking = (BTreeMap<String, Vec<String>>, Vec<String>);
+    let mut groups: BTreeMap<Option<BTreeSet<CheckPlace>>, Lacking> = BTreeMap::new();
+    for check in &rules.require {
+        let (by, any) = groups.entry(rules.places_of(check)).or_default();
+        let systems = rules.systems_of(check);
+        if systems.is_empty() && !holds(check, None) {
+            any.push(check.clone());
+        }
+        for s in systems.iter().filter(|s| !holds(check, Some(s.as_str()))) {
+            by.entry(s.clone()).or_default().push(check.clone());
+        }
+    }
+    groups
+        .into_values()
+        .filter(|(by, any)| !by.is_empty() || !any.is_empty())
+        .flat_map(|(by, any)| system_runs(home, by, any))
+        .collect()
+}
+
+/// Whether the verdict that `intent`'s last commit names, the one its
+/// landing is covered by, was judged under the gate `rules` that the landed
+/// revision carries: its candidate's runs hold a result for every check on
+/// every system that gate requires
+/// (`every-required-check-has-a-verdict-before-the-branch-moves@f2b8c5b43bf7`).
+/// Not where `candidates`, the branch's as the landing found them, hold no
+/// such candidate.
+fn judged_under(candidates: &[Candidate], intent: &LandingIntent, rules: Option<&Rules>) -> bool {
+    let Some(tested) = intent.commits.last().map(|c| &c.tested) else {
+        return false;
+    };
+    let Some(c) = candidates.iter().find(|c| c.revision == *tested) else {
+        return false;
+    };
+    rules.is_none_or(|rules| lacking_runs(c, rules, None).is_empty())
+}
+
+/// One run for each system `by` names, holding its checks, with the checks
+/// of `any`, which need no system, in this host's run where it has one,
+/// else the first; or one run for any system holding `any` where `by`
+/// names none.
+fn system_runs(
+    home: Option<&str>,
+    mut by: BTreeMap<String, Vec<String>>,
+    any: Vec<String>,
+) -> Vec<SystemRun> {
     let run = |system: Option<String>, checks: Vec<String>| SystemRun {
         system,
         checks,
@@ -6710,8 +7282,12 @@ impl Sluice<'_> {
 /// A tag passes through each task its own runs named, as such a check, of
 /// which there is one at least: a result of a task they never named, from
 /// another test of the same combination, weighs nothing, as a task a check
-/// depends on that failed there and passed unnamed here. `policy` names
-/// the branch and the revision its gate was read at, `<branch>'s policy at
+/// depends on that failed there and passed unnamed here. A tag whose runs
+/// named no task at all passes only where `reads_nothing`, asked then and
+/// at most once, says the gate reads nothing of what the combination
+/// changes from the revision it was tested on: its runs ran nothing, so
+/// nothing is signed, and nothing needs to be. `policy` names the branch
+/// and the revision its gate was read at, `<branch>'s policy at
 /// <revision>`, for why. Empty where they bear out every pass.
 fn unsigned_checks(
     c: &Candidate,
@@ -6720,6 +7296,7 @@ fn unsigned_checks(
     policy: &str,
     home: Option<&str>,
     list: &verdict::List,
+    reads_nothing: &dyn Fn() -> bool,
 ) -> Vec<FailedTask> {
     use crate::records::ResultKind;
     let trusted = |r: &ResultLine| {
@@ -6810,6 +7387,9 @@ fn unsigned_checks(
                 return task_why(check);
             }
             if named.is_empty() {
+                if reads_nothing() {
+                    return None;
+                }
                 return Some(match on.iter().any(|r| trusted(r)) {
                     true => "its runs named no task of it".to_string(),
                     false => format!(
@@ -6862,6 +7442,12 @@ fn takes_alone(line: &Line, base: Option<&str>, ids: &[u64]) -> bool {
         })
 }
 
+/// Whether no round has tried to release `place`: no failed try of it
+/// stands in `line`, and the round's step, in `releases`, did not try it.
+fn never_tried(line: &Line, place: &str, releases: &Releases) -> bool {
+    !releases.tried.contains(place) && !line.doc.failed_releases.iter().any(|f| f.place == place)
+}
+
 /// Whether a branch has anything a lead would do: a submission in the
 /// queue, a run under test, a landing, an outcome, a place to release or a
 /// take owed to a branch that follows it.
@@ -6880,6 +7466,11 @@ pub(crate) fn seconds_since(from: &str, to: &str) -> Option<f64> {
 }
 
 /// Seconds from one record time to another.
+/// The pool a claim `pool/<pool>/<n>` names; none for a host's claim.
+fn pool_of(claim: &str) -> Option<&str> {
+    claim.strip_prefix("pool/")?.split('/').next()
+}
+
 fn seconds_between(from: &str, to: &str) -> Option<f64> {
     let from = chrono::DateTime::parse_from_rfc3339(from).ok()?;
     let to = chrono::DateTime::parse_from_rfc3339(to).ok()?;
@@ -7011,6 +7602,206 @@ mod tests {
         }
     }
 
+    /// check-systems' "Runs of one combination" and "Two places on one
+    /// system": a combination opens one run per system and per list of
+    /// places its checks may run in, the checks no `[place]` key names
+    /// first, so a policy with no `[place]` opens the runs it did
+    /// (`a-policy-lists-where-a-check-may-run@45e88444965b`).
+    #[test]
+    fn a_combination_opens_one_run_per_system_and_place() {
+        let systems = "[systems]\nlinux-x64 = { os = \"linux\", arch = \"x86_64\" }\n\
+                       linux-arm64 = { os = \"linux\", arch = \"aarch64\" }\n\
+                       macos-arm64 = { os = \"macos\", arch = \"aarch64\" }\n\n";
+        let opened = |text: &str, home: Option<&str>| {
+            let policy = crate::policy::Policy::parse(text).unwrap();
+            let rules = policy.rules_for("main").unwrap().unwrap().clone();
+            let runs: Vec<(Option<String>, Vec<String>)> = open_runs(&rules, home)
+                .into_iter()
+                .map(|r| (r.system, r.checks))
+                .collect();
+            (rules, runs)
+        };
+        let run = |system: Option<&str>, checks: &[&str]| {
+            (
+                system.map(str::to_string),
+                checks.iter().map(|c| c.to_string()).collect::<Vec<_>>(),
+            )
+        };
+        // Runs of one combination: no [place], the runs it opened before.
+        let (_, runs) = opened(
+            &format!(
+                "{systems}[branches.main]\nrequire = [\"#check-fast\", \"cli:build\"]\n\
+                 systems = [\"linux-x64\"]\n\n[branches.main.systems_for]\n\
+                 \"cli:build\" = [\"linux-x64\", \"linux-arm64\", \"macos-arm64\"]\n"
+            ),
+            None,
+        );
+        assert_eq!(
+            runs,
+            [
+                run(Some("linux-arm64"), &["cli:build"]),
+                run(Some("linux-x64"), &["#check-fast", "cli:build"]),
+                run(Some("macos-arm64"), &["cli:build"]),
+            ]
+        );
+        // No system named: one run any system may take.
+        let (_, runs) = opened(
+            "[branches.main]\nrequire = [\"#check-fast\", \"cli:build\"]\n",
+            None,
+        );
+        assert_eq!(runs, [run(None, &["#check-fast", "cli:build"])]);
+
+        // Two places on one system.
+        let pool = "[signers.forge]\ngithub = { workflow = \".github/workflows/sluice.yml\", \
+                    ref = \"refs/heads/main\" }\n\n[pools.github]\n\
+                    github = { workflow = \".github/workflows/sluice.yml\" }\nsigner = \"forge\"\n\
+                    runners = { macos-arm64 = \"macos-15\" }\n\n";
+        let (rules, runs) = opened(
+            &format!(
+                "{systems}{pool}[branches.main]\n\
+                 require = [\"cli:dist-aarch64-darwin\", \"#check-static\"]\n\
+                 systems = [\"macos-arm64\"]\n\n[place]\n\"cli:dist-*\" = [\"github\"]\n"
+            ),
+            Some("macos-arm64"),
+        );
+        assert_eq!(
+            runs,
+            [
+                run(Some("macos-arm64"), &["#check-static"]),
+                run(Some("macos-arm64"), &["cli:dist-aarch64-darwin"]),
+            ]
+        );
+        // The first a host or a pool may take, the second only github.
+        assert!(rules.may_run_on_hosts(&runs[0].1) && rules.may_run_in_pool(&runs[0].1, "github"));
+        assert!(!rules.may_run_on_hosts(&runs[1].1) && rules.may_run_in_pool(&runs[1].1, "github"));
+        // A check of no system rides in a run of its own places.
+        let (_, runs) = opened(
+            &format!(
+                "{systems}{pool}[branches.main]\n\
+                 require = [\"cli:dist-aarch64-darwin\", \"#check-static\", \"cli:docs\"]\n\n\
+                 [branches.main.systems_for]\n\"cli:dist-aarch64-darwin\" = [\"macos-arm64\"]\n\
+                 \"#check-static\" = [\"macos-arm64\"]\n\n\
+                 [place]\n\"cli:d*\" = [\"github\"]\n"
+            ),
+            None,
+        );
+        assert_eq!(
+            runs,
+            [
+                run(Some("macos-arm64"), &["#check-static"]),
+                run(
+                    Some("macos-arm64"),
+                    &["cli:dist-aarch64-darwin", "cli:docs"]
+                ),
+            ]
+        );
+    }
+
+    /// `every-required-check-has-a-verdict-before-the-branch-moves@f2b8c5b43bf7`:
+    /// under a gate, a combination lacks each required check on each system
+    /// that no run of it on that system holds, in the runs the gate opens
+    /// for them; one opened under that gate lacks none. A landing's verdict
+    /// was judged under the gate its revision carries only where its
+    /// candidate lacks none of it.
+    #[test]
+    fn a_combination_lacks_each_check_on_each_system_its_runs_hold_no_result_for() {
+        let rules_of = |require: &str| {
+            let text = format!(
+                "[systems]\nlinux-x64 = {{ os = \"linux\", arch = \"x86_64\" }}\n\
+                 macos-arm64 = {{ os = \"macos\", arch = \"aarch64\" }}\n\n\
+                 [branches.main]\nrequire = {require}\nsystems = [\"linux-x64\"]\n\n\
+                 [branches.main.systems_for]\n\"cli:build\" = [\"linux-x64\", \"macos-arm64\"]\n"
+            );
+            let policy = crate::policy::Policy::parse(&text).unwrap();
+            policy.rules_for("main").unwrap().unwrap().clone()
+        };
+        let old = rules_of("[\"#check-fast\"]");
+        let new = rules_of("[\"#check-fast\", \"cli:build\"]");
+        let candidate = |runs: Vec<SystemRun>| Candidate {
+            id: "c1".into(),
+            on: Rev::new("base"),
+            submissions: vec![1],
+            revision: Rev::new("combination"),
+            state: CandidateState::Passed,
+            runs,
+            opened: None,
+            failed: Vec::new(),
+            run_logs: Vec::new(),
+            every_check: false,
+            ran: 1,
+            replayed: 0,
+            not_run_runs: 0,
+            passed_at: None,
+            carries: Vec::new(),
+        };
+        let shape = |runs: Vec<SystemRun>| -> Vec<(Option<String>, Vec<String>)> {
+            runs.into_iter().map(|r| (r.system, r.checks)).collect()
+        };
+        let passed = |checks: &[&str]| Ended {
+            at: "t".into(),
+            outcomes: checks
+                .iter()
+                .map(|c| (c.to_string(), CheckOutcome::Passed))
+                .collect(),
+            timed_out: false,
+            why: None,
+            untaken: false,
+        };
+        let on = |system: &str, run: SystemRun| SystemRun {
+            system: Some(system.into()),
+            ..run
+        };
+
+        // Opened under the old gate, it lacks cli:build on both its systems.
+        let c = candidate(open_runs(&old, Some("linux-x64")));
+        assert!(lacking_runs(&c, &old, Some("linux-x64")).is_empty());
+        assert_eq!(
+            shape(lacking_runs(&c, &new, Some("linux-x64"))),
+            [
+                (Some("linux-x64".into()), vec!["cli:build".to_string()]),
+                (Some("macos-arm64".into()), vec!["cli:build".to_string()]),
+            ]
+        );
+        // Opened under the new gate, it lacks nothing of it.
+        let c = candidate(open_runs(&new, Some("linux-x64")));
+        assert!(lacking_runs(&c, &new, Some("linux-x64")).is_empty());
+        // A result a run ended with counts, on its own system alone.
+        let c = candidate(vec![on(
+            "linux-x64",
+            run_ended(
+                &["#check-fast"],
+                passed(&["#check-fast", "cli:build"]),
+                None,
+            ),
+        )]);
+        assert_eq!(
+            shape(lacking_runs(&c, &new, None)),
+            [(Some("macos-arm64".into()), vec!["cli:build".to_string()])]
+        );
+
+        // The landing's verdict is that of the candidate its last commit
+        // names.
+        let intent = LandingIntent {
+            ids: vec![1],
+            from: Rev::new("base"),
+            to: Rev::new("landed"),
+            commits: vec![LandingCommitRecord {
+                id: 1,
+                commit: Rev::new("landed"),
+                tested: Rev::new("combination"),
+            }],
+            beside: false,
+            covering: None,
+            refused: None,
+        };
+        let under_old = [candidate(open_runs(&old, None))];
+        let under_new = [candidate(open_runs(&new, None))];
+        assert!(judged_under(&under_old, &intent, Some(&old)));
+        assert!(!judged_under(&under_old, &intent, Some(&new)));
+        assert!(judged_under(&under_new, &intent, Some(&new)));
+        assert!(!judged_under(&[], &intent, Some(&new)));
+    }
+
     /// `a-landing-reads-its-verdict-again-from-the-signed-runs`: a landing
     /// reads each check by name through a counted result a trusted signer
     /// signed for the combination, and a tag through each task its runs
@@ -7071,6 +7862,7 @@ mod tests {
             took_ms: None,
             attempts: None,
             tests: None,
+            figures: Default::default(),
         };
         let results = vec![
             line("a:test", Outcome::Pass, "box"),
@@ -7080,6 +7872,9 @@ mod tests {
             // one never named.
             line("a:install", Outcome::Fail, "box"),
         ];
+        // Its runs named tasks, so what the combination changes is never
+        // asked.
+        let named = || -> bool { panic!("asked of a candidate whose runs named tasks") };
         let why: BTreeMap<String, String> = unsigned_checks(
             &c,
             &results,
@@ -7087,6 +7882,7 @@ mod tests {
             "bolt/x's policy at base",
             None,
             &verdict::List::Off,
+            &named,
         )
         .into_iter()
         .map(|f| (f.task, f.unsigned_pass.unwrap()))
@@ -7113,7 +7909,10 @@ mod tests {
             line("c:test", Outcome::Pass, "box"),
             line("a:install", Outcome::Fail, "box"),
         ];
-        assert!(unsigned_checks(&c, &results, &rules, "p", None, &verdict::List::Off).is_empty());
+        assert!(
+            unsigned_checks(&c, &results, &rules, "p", None, &verdict::List::Off, &named)
+                .is_empty()
+        );
 
         // No signed result at all.
         let why = unsigned_checks(
@@ -7123,6 +7922,7 @@ mod tests {
             "bolt/x's policy at base",
             None,
             &verdict::List::Off,
+            &named,
         );
         assert_eq!(why.len(), 4);
         assert!(why.iter().all(|f| f.unsigned_pass.as_deref()
@@ -7131,6 +7931,53 @@ mod tests {
                      policy at base trusts (box)"
             )
             || f.task == "#gate"));
+
+        // Runs that named no task, and signed nothing: the tag passes only
+        // where the gate reads nothing of what the combination changes,
+        // asked once.
+        let c = Candidate {
+            runs: vec![run_ended(&["#gate"], passed(&["#gate"]), None)],
+            ..c
+        };
+        let asked = &std::cell::Cell::new(0);
+        let reads = |nothing: bool| {
+            move || {
+                asked.set(asked.get() + 1);
+                nothing
+            }
+        };
+        let why = unsigned_checks(
+            &c,
+            &[],
+            &rules,
+            "bolt/x's policy at base",
+            None,
+            &verdict::List::Off,
+            &reads(false),
+        );
+        assert_eq!(
+            why.iter()
+                .map(|f| (f.task.as_str(), f.unsigned_pass.as_deref()))
+                .collect::<Vec<_>>(),
+            [(
+                "#gate",
+                Some(
+                    "no result of it on this combination is signed by a signer bolt/x's \
+                     policy at base trusts (box)"
+                )
+            )]
+        );
+        let none = unsigned_checks(
+            &c,
+            &[],
+            &rules,
+            "p",
+            None,
+            &verdict::List::Off,
+            &reads(true),
+        );
+        assert!(none.is_empty(), "{none:?}");
+        assert_eq!(asked.get(), 2, "asked once a reading");
     }
 
     /// `a-replay-counts-only-through-a-trusted-pass-for-its-key`: a run's
@@ -7172,6 +8019,7 @@ mod tests {
                 hash: "a-k".into(),
                 outcome: Outcome::Pass,
                 source: Source::Replayed { from_run_at: None },
+                figures: Default::default(),
             }],
             executor: executor.clone(),
             missing: Vec::new(),
@@ -7223,6 +8071,7 @@ mod tests {
             took_ms: None,
             attempts: None,
             tests: None,
+            figures: Default::default(),
         };
         // The run's replay, signed on the host's system.
         let replay = line(ResultKind::Replayed, "combination", home);
@@ -7239,7 +8088,15 @@ mod tests {
                 &[],
                 &crate::verdict::List::Off,
             );
-            let landing = unsigned_checks(&c, &results, &rules, "p", home, &verdict::List::Off);
+            let landing = unsigned_checks(
+                &c,
+                &results,
+                &rules,
+                "p",
+                home,
+                &verdict::List::Off,
+                &|| panic!("asked of a candidate whose runs named a task"),
+            );
             assert_eq!(
                 end.unproven.is_empty(),
                 proven,
@@ -7429,6 +8286,182 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    /// `a-hosts-room-is-the-gates-allocation-less-the-costs-it-holds@ac139e14d944`:
+    /// a round decides its starts in order, each held at its cost, and
+    /// stops at the first that does not fit. On twelve cores with
+    /// `max = 3`, another repository's two runs of the even share hold
+    /// eight; three combinations whose gate costs two cores each wait, and
+    /// two start, where a count of runs would have started one.
+    #[test]
+    fn a_round_starts_runs_while_their_costs_fit() {
+        let f = Fakes::new();
+        let policy = format!("{POLICY}\n[costs]\n\"#gate\" = {{ cores = 2 }}\n");
+        let tip = f.world.init(
+            "main",
+            &[
+                (POLICY_PATH, policy.as_str()),
+                ("a/lib", "1"),
+                ("b/lib", "1"),
+                ("c/lib", "1"),
+            ],
+        );
+        for p in ["a", "b", "c"] {
+            f.world.task(&format!("{p}:test"), &format!("{p}/"));
+        }
+        f.world.host_allocation(12, 48 << 30, 3);
+        f.world.other_runs(2);
+        f.world.hold_runs(true);
+        let s = sluice(&f);
+        for p in ["a", "b", "c"] {
+            let head = f.world.work(&tip, &[(&format!("{p}/lib"), Some("2"))]);
+            f.world.session(&format!("unit/{p}"), "agent", &head);
+            submit(&s, &format!("unit/{p}"));
+        }
+        s.round("main").unwrap();
+        let two = sluice_seams::Cost {
+            cores: 2,
+            memory: 0,
+        };
+        assert_eq!(f.world.started_costs(), [two, two]);
+        assert_eq!(f.world.held_costs(), [two, two], "no third was held");
+    }
+
+    /// `main` on `origin`, its runs for `linux-x64`, which this world's
+    /// hosts are, taken by them or by the `forge` pool.
+    const POOLED: &str = "[branches.main]\nrequire = [\"#gate\"]\nparallel = 4\n\
+        trust = [\"box\", \"forge\"]\nremote = \"origin\"\nsystems = [\"linux-x64\"]\n\
+        \n[signers.box]\nssh = \"box ssh-ed25519 AAAA\"\n\
+        \n[signers.forge]\ngithub = { workflow = \".github/workflows/sluice.yml\", ref = \"refs/heads/main\" }\n\
+        \n[pools.forge]\ngithub = { workflow = \".github/workflows/sluice.yml\" }\nsigner = \"forge\"\n\
+        runners = { linux-x64 = \"ubuntu-24.04\" }\n\
+        \n[systems]\nlinux-x64 = { os = \"linux\", arch = \"x86_64\" }\n";
+
+    /// `a-pool-gets-a-run-only-when-no-live-host-has-room@2ae0b07cff0f`: the
+    /// sign of life of a drained host says so and shows no room: no
+    /// allocation, which the lead of any version counts as none, and a
+    /// bound that its runs fill. Another host reads it as drained, with
+    /// room for nothing. Before the drain it showed its room.
+    #[test]
+    fn a_drained_hosts_sign_of_life_shows_no_room() {
+        let (f, tip) = on_origin(SIGNED);
+        f.world.signs_as("box");
+        f.world.host_allocation(12, 48 << 30, 3);
+        let shown = || -> serde_json::Value {
+            let beat = sluice_seams::State::beats(&f.state)
+                .unwrap()
+                .remove("b")
+                .expect("its sign of life");
+            serde_json::from_slice(&beat.1).unwrap()
+        };
+        let b = as_host(&f, "b");
+        submitted(&f, &b, &tip, "a/lib");
+        b.step("main").unwrap();
+        let open = shown();
+        assert_eq!(open["allocation"]["cores"], 12, "{open}");
+        assert!(open.get("drained").is_none(), "{open}");
+
+        f.world.drain();
+        b.step("main").unwrap();
+        let drained = shown();
+        assert_eq!(drained["drained"], true, "{drained}");
+        for key in ["allocation", "holds", "share"] {
+            assert!(drained.get(key).is_none(), "{key}: {drained}");
+        }
+        assert_eq!(drained["bound"], drained["held"], "{drained}");
+        let read = as_host(&f, "lead").hosts().unwrap();
+        let b = read.iter().find(|h| h.host == "b").expect("b");
+        assert!(b.drained && b.room == 0, "{b:?}");
+    }
+
+    /// The host that runs `main`'s queue is its one live host, with room
+    /// for the run, and drained: it claims no run, and asks the pool for
+    /// it. Open, the same host runs it itself, and asks no pool.
+    #[test]
+    fn a_drained_lead_asks_a_pool_for_its_run() {
+        for drained in [false, true] {
+            let (f, tip) = on_origin(POOLED);
+            f.world.signs_as("box");
+            if drained {
+                f.world.be_host("lead");
+                f.world.drain();
+            }
+            let lead = as_host(&f, "lead");
+            submitted(&f, &lead, &tip, "a/lib");
+            lead.step("main").unwrap();
+            lead.step("main").unwrap();
+            let pools: Vec<String> = f.world.launches().into_iter().map(|l| l.pool).collect();
+            match drained {
+                true => assert_eq!(pools, ["forge"]),
+                false => assert!(pools.is_empty(), "{pools:?}"),
+            }
+            assert_eq!(f.world.held_costs().is_empty(), drained);
+        }
+    }
+
+    /// `a-drained-host-starts-no-run-and-cuts-none@f8d464d8bf22`: a host
+    /// drained while a combination is under test starts no other's run,
+    /// and once the run passes it lands the submission.
+    #[test]
+    fn a_drained_host_still_lands_what_passed() {
+        let f = Fakes::new();
+        let tip = f.world.init(
+            "main",
+            &[(POLICY_PATH, POLICY), ("a/lib", "1"), ("b/lib", "1")],
+        );
+        f.world.task("a:test", "a/");
+        f.world.task("b:test", "b/");
+        f.world.hold_runs(true);
+        let s = sluice(&f);
+        let first = submitted(&f, &s, &tip, "a/lib");
+        s.step("main").unwrap();
+        let line = s.read_line("main").unwrap();
+        let under_test = holding(&line, &[first]).expect("its combination").revision;
+        f.world.drain();
+        let second = submitted(&f, &s, &tip, "b/lib");
+        s.step("main").unwrap();
+        assert_eq!(f.world.held_costs().len(), 1, "it starts no other run");
+        f.world.complete(&under_test);
+        assert_eq!(settle(&s, first), State::Landed);
+        assert_ne!(s.state(second).unwrap().unwrap().state, State::Landed);
+        assert_eq!(f.world.held_costs().len(), 1, "it starts no other run");
+    }
+
+    /// run-claims' "A pool's usual start is the median of its last twenty
+    /// starts": a pool whose runs started 60, 300 and 90 seconds after
+    /// their dispatch usually starts in 90, the lower middle where the
+    /// starts are even in number; a twenty-first start lets the oldest go;
+    /// a pool with no start recorded has no usual start. The start a claim
+    /// names is its pool's.
+    #[test]
+    fn a_pools_usual_start_is_the_median_of_its_last_twenty() {
+        let mut doc = crate::records::BranchDoc::new("main");
+        assert_eq!(doc.usual_start("forge"), None);
+        for s in [60, 300, 90] {
+            doc.note_pool_start("forge", s);
+        }
+        assert_eq!(doc.usual_start("forge"), Some(90));
+        doc.note_pool_start("forge", 30);
+        assert_eq!(doc.usual_start("forge"), Some(60), "the lower middle");
+        let mut doc = crate::records::BranchDoc::new("main");
+        for s in 1..=20 {
+            doc.note_pool_start("forge", s);
+        }
+        doc.note_pool_start("forge", 21);
+        assert_eq!(
+            doc.pool_starts["forge"],
+            (2..=21).collect::<Vec<u64>>(),
+            "the newest twenty"
+        );
+        assert_eq!(doc.usual_start("codebuild"), None);
+        assert_eq!(pool_of("pool/forge/7"), Some("forge"));
+        assert_eq!(pool_of("box"), None);
+        // The records give them under `pool_starts`, and read back as written.
+        let json = serde_json::to_value(&doc).unwrap();
+        assert_eq!(json["pool_starts"]["forge"][0], 2);
+        let back: crate::records::BranchDoc = serde_json::from_value(json).unwrap();
+        assert_eq!(back.usual_start("forge"), Some(11));
     }
 
     /// `sluices-outcomes-are-events-of-its-store`: each decided outcome is
@@ -7814,6 +8847,136 @@ mod tests {
         );
     }
 
+    /// The fakes' driver, with something done on another thread while each
+    /// notice is pushed: `during` is given fakes of the same world.
+    struct During<'a> {
+        driver: &'a sluice_fakes::FakeDriver,
+        world: sluice_fakes::World,
+        during: fn(&Fakes) -> Vec<String>,
+        /// What `during` answered inside each push; `None` where it did not
+        /// end within five seconds, having waited for the push.
+        ended: std::sync::Mutex<Vec<Option<Vec<String>>>>,
+    }
+
+    impl sluice_seams::Driver for During<'_> {
+        fn session(&self, worktree: &str) -> Result<sluice_seams::Session> {
+            self.driver.session(worktree)
+        }
+
+        fn named(&self, branch: &str) -> Result<Submitter> {
+            self.driver.named(branch)
+        }
+
+        fn notify(&self, notification: &Notification) -> Result<Delivery> {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let (world, during) = (self.world.clone(), self.during);
+            std::thread::spawn(move || {
+                let _ = tx.send(during(&Fakes::of(world)));
+            });
+            let ended = rx.recv_timeout(std::time::Duration::from_secs(5)).ok();
+            self.ended.lock().unwrap().push(ended);
+            self.driver.notify(notification)
+        }
+    }
+
+    /// `unit/a`'s submission landed on `main` by rounds whose driver does
+    /// `during` inside each push: its number, and what `during` answered.
+    fn landed_during(
+        f: &Fakes,
+        during: fn(&Fakes) -> Vec<String>,
+    ) -> (u64, Vec<Option<Vec<String>>>) {
+        let tip = f
+            .world
+            .init("main", &[(POLICY_PATH, POLICY), ("a/lib", "1")]);
+        f.world.task("a:test", "a/");
+        let head = f.world.work(&tip, &[("a/lib", Some("2"))]);
+        f.world.session("unit/a", "agent-a", &head);
+        let driver = During {
+            driver: &f.driver,
+            world: f.world.clone(),
+            during,
+            ended: std::sync::Mutex::default(),
+        };
+        let s = Sluice::new(
+            Seams {
+                driver: &driver,
+                ..seams_of(f)
+            },
+            &Noon,
+        );
+        let one = submit(&s, "unit/a");
+        assert_eq!(settle(&s, one), State::Landed);
+        assert!(s.read_line("main").unwrap().doc.outbox.is_empty());
+        let ended = driver.ended.lock().unwrap().clone();
+        (one, ended)
+    }
+
+    /// `a-read-holds-each-change-before-its-ask-and-waits-for-no-pass@02f08bc0be1a`:
+    /// an inbox asked while the landing's notice is being pushed ends inside
+    /// the push and holds the landing; once the push is taken, the delivery
+    /// holds one hand-over by the inbox and one by the push.
+    #[test]
+    fn an_inbox_waits_for_no_push_of_a_notice() {
+        use sluice_seams::Driver as _;
+        let f = Fakes::new();
+        let (one, ended) = landed_during(&f, |f| {
+            let s = sluice(f);
+            let me = f.driver.session("unit/a").unwrap().from;
+            let owed = s.owed(&me, crate::owed::Collect::All).unwrap();
+            let keys = owed.outcomes.iter().map(|o| o.key.clone()).collect();
+            owed.hand("inbox", "unit/a", false).unwrap();
+            keys
+        });
+        let landing = format!("{one}:landed");
+        assert_eq!(
+            ended,
+            [Some(vec![landing.clone()])],
+            "the inbox ended inside the one push, holding the landing"
+        );
+        assert_eq!(handed_by(&f, &landing, "unit/a"), ["inbox", "notice"]);
+    }
+
+    /// A confirmation made while the notice is being pushed stands: once
+    /// the push is taken, the store holds what it held as the confirmation
+    /// ended, with no hand-over by the push, and the next round pushes
+    /// nothing (`a-reader-keeps-its-own-position`).
+    #[test]
+    fn a_confirmation_during_a_push_stands() {
+        use sluice_seams::Driver as _;
+        let f = Fakes::new();
+        let held = |f: &Fakes| -> Vec<String> {
+            events_of(f, "local")
+                .iter()
+                .map(|n| format!("{n:?}"))
+                .collect()
+        };
+        let (one, ended) = landed_during(&f, |f| {
+            let s = sluice(f);
+            let me = f.driver.session("unit/a").unwrap().from;
+            let keys: Vec<String> = s
+                .owed(&me, crate::owed::Collect::All)
+                .unwrap()
+                .outcomes
+                .iter()
+                .map(|o| o.key.clone())
+                .collect();
+            s.confirm(&keys, &crate::owed::ConfirmAs::Folder(me))
+                .unwrap();
+            events_of(f, "local")
+                .iter()
+                .map(|n| format!("{n:?}"))
+                .collect()
+        });
+        let landing = format!("{one}:landed");
+        assert_eq!(ended, [Some(held(&f))], "nothing is added after it");
+        assert_eq!(position_of(&f, "unit/a"), number_of(&f, &landing));
+        assert!(handed_by(&f, &landing, "unit/a").is_empty());
+
+        let pushed = f.world.delivered().len();
+        sluice(&f).step("main").unwrap();
+        assert_eq!(f.world.delivered().len(), pushed, "pushed again");
+    }
+
     /// `each-entrys-life-is-one-span`: a submission's combination goes under
     /// test, the clock moves four minutes, and the round that reads its
     /// verdict keeps four minutes on its record.
@@ -7922,14 +9085,26 @@ mod tests {
         clock.advance(3);
         f.world.complete(&held.revision);
         let lock = s.seams.state.lock("main").unwrap().expect("the lock");
-        let Decided::Written(unmet, parts) = s.decide("main", &mut Asks::default()).unwrap() else {
+        let Decided::Written(unmet, parts) = s
+            .decide(
+                "main",
+                &mut Asks::default(),
+                &Releases::of(ReleasedBy::Lead),
+            )
+            .unwrap()
+        else {
             panic!("the round's decision is written");
         };
         assert_eq!(s.state(one).unwrap().unwrap().state, State::Landing);
         assert_eq!(step_of(&s, one), Some((Land, at(5))));
         clock.advance(1);
-        s.perform("main", Some(&unmet), parts, &mut Vec::new())
-            .unwrap();
+        s.perform(
+            "main",
+            Some(&unmet),
+            parts,
+            &mut Releases::of(ReleasedBy::Lead),
+        )
+        .unwrap();
         drop(lock);
         assert_eq!(s.state(one).unwrap().unwrap().state, State::Landed);
         assert_eq!(step_of(&s, one), None);
@@ -8210,7 +9385,14 @@ mod tests {
         // The round's decision, written before anything of it is done,
         // under the branch's lock as a round's is.
         let lock = s.seams.state.lock("main").unwrap().expect("the lock");
-        let Decided::Written(unmet, parts) = s.decide("main", &mut Asks::default()).unwrap() else {
+        let Decided::Written(unmet, parts) = s
+            .decide(
+                "main",
+                &mut Asks::default(),
+                &Releases::of(ReleasedBy::Lead),
+            )
+            .unwrap()
+        else {
             panic!("the round's decision is written");
         };
         let line = s.read_line("main").unwrap();
@@ -8229,11 +9411,11 @@ mod tests {
         assert!(!result_read(&s, &last.revision), "#3's run was read");
         assert_eq!(f.world.live_runs(), 2, "#2's and #3's");
 
-        let mut releases = Vec::new();
+        let mut releases = Releases::of(ReleasedBy::Lead);
         s.perform("main", Some(&unmet), parts, &mut releases)
             .unwrap();
         drop(lock);
-        assert!(releases.is_empty(), "{releases:?}");
+        assert!(releases.outcomes.is_empty(), "{:?}", releases.outcomes);
         assert!(f.world.released_places().contains(&place));
         assert!(f.world.released_places().contains(&first_place));
         assert_eq!(f.world.live_runs(), 1, "#3's run is ended");
@@ -8366,7 +9548,14 @@ mod tests {
         // The round's decision, then its releases, under the branch's lock
         // as a round's are.
         let lock = s.seams.state.lock("main").unwrap().expect("the lock");
-        let Decided::Written(..) = s.decide("main", &mut Asks::default()).unwrap() else {
+        let Decided::Written(..) = s
+            .decide(
+                "main",
+                &mut Asks::default(),
+                &Releases::of(ReleasedBy::Lead),
+            )
+            .unwrap()
+        else {
             panic!("the round's decision is written");
         };
         let listed: BTreeSet<String> = s
@@ -8378,15 +9567,198 @@ mod tests {
             .collect();
         assert_eq!(listed, places);
         let before = f.world.version("main");
-        let mut releases = Vec::new();
-        let _ = s.perform_releases("main", &mut releases).unwrap();
+        let mut releases = Releases::of(ReleasedBy::Lead);
+        s.release_round("main", &mut releases).unwrap();
         drop(lock);
-        assert!(releases.is_empty(), "{releases:?}");
+        assert!(releases.outcomes.is_empty(), "{:?}", releases.outcomes);
         assert_eq!(f.world.version("main"), before + 1, "one write");
         let released: BTreeSet<String> = f.world.released_places().into_iter().collect();
         assert_eq!(released, places);
         assert!(s.read_line("main").unwrap().doc.release.is_empty());
         assert_eq!(released_in_log(&s).len(), 6);
+    }
+
+    /// The records a stopped round left with `six_under_test` under test:
+    /// the runs of the first `ended` combinations ended, their checkouts
+    /// still made, and the last `listed` combinations dropped, their
+    /// checkouts listed for release. The checkouts of each, in order.
+    fn leave(s: &Sluice<'_>, ended: usize, listed: usize) -> (Vec<String>, Vec<String>) {
+        let _lock = s.seams.state.lock("main").unwrap().expect("the lock");
+        s.update("main", |l| {
+            let now = s.now();
+            let of = |c: &Candidate| (c.id.clone(), c.runs[0].place.clone().expect("a place"));
+            let first: Vec<_> = l.doc.candidates[..ended].iter().map(of).collect();
+            for (id, _) in &first {
+                end_run(l, id, 0, with_none(&lost(&["#gate".into()]), &now), &now);
+            }
+            let from = l.doc.candidates.len() - listed;
+            let last: Vec<String> = l
+                .doc
+                .candidates
+                .split_off(from)
+                .iter()
+                .map(|c| of(c).1)
+                .collect();
+            l.doc.release.extend(last.clone());
+            Ok((first.into_iter().map(|(_, p)| p).collect(), last))
+        })
+        .unwrap()
+    }
+
+    /// One round's releases are one step and one write: a round that finds
+    /// one ended run with its checkout made and two checkouts listed tries
+    /// the ended run's first, and one write of the records holds the three
+    /// `released` lines and the run closed. Asked again in the round, the
+    /// step tries nothing and writes nothing.
+    #[test]
+    fn a_round_releases_ended_and_listed_places_in_one_write() {
+        let f = Fakes::new();
+        six_under_test(&f);
+        let s = sluice(&f);
+        for n in 0..6 {
+            submit(&s, &format!("unit/{n}"));
+        }
+        s.step("main").unwrap();
+        let (ended, listed) = leave(&s, 1, 2);
+        let places = [ended, listed].concat();
+        let before = f.world.version("main");
+
+        let lock = s.seams.state.lock("main").unwrap().expect("the lock");
+        let mut releases = Releases::of(ReleasedBy::Lead);
+        s.release_round("main", &mut releases).unwrap();
+        assert_eq!(f.world.version("main"), before + 1, "one write");
+        assert_eq!(f.world.released_places(), places);
+        assert_eq!(released_in_log(&s), places);
+        let line = s.read_line("main").unwrap();
+        assert_eq!(line.doc.candidates[0].runs[0].state, RunState::Closed);
+        assert!(line.doc.release.is_empty());
+        assert!(releases.ran && !releases.left && releases.outcomes.is_empty());
+
+        s.release_round("main", &mut releases).unwrap();
+        drop(lock);
+        assert_eq!(f.world.version("main"), before + 1);
+        assert_eq!(f.world.release_attempts().len(), 3);
+    }
+
+    /// A round has one time for every release: with each taking four
+    /// seconds, a round that finds three ended runs with their checkouts
+    /// and three listed ones tries three, writes once for them, starts and
+    /// claims no run, and the next round tries the other three
+    /// (`a-long-release-keeps-no-ask-waiting-past-one-round@8c5938363245`).
+    #[test]
+    fn a_round_has_one_time_for_every_release() {
+        let f = Fakes::new();
+        six_under_test(&f);
+        let s = world_sluice(&f);
+        for n in 0..6 {
+            submit(&s, &format!("unit/{n}"));
+        }
+        s.step("main").unwrap();
+        let (ended, listed) = leave(&s, 3, 3);
+        let started = f.world.started().len();
+        f.world.release_takes(chrono::Duration::seconds(4));
+        let before = f.world.version("main");
+
+        s.step("main").unwrap();
+        assert_eq!(f.world.released_places(), ended);
+        assert_eq!(f.world.version("main"), before + 1, "one write");
+        assert_eq!(f.world.started().len(), started, "a run started");
+        let line = s.read_line("main").unwrap();
+        assert_eq!(line.doc.release, listed);
+        let runs: Vec<RunState> = line
+            .doc
+            .candidates
+            .iter()
+            .flat_map(|c| &c.runs)
+            .map(|r| r.state)
+            .collect();
+        assert_eq!(runs, [RunState::Closed; 3], "none is claimed");
+
+        s.step("main").unwrap();
+        assert_eq!(f.world.released_places(), [ended, listed].concat());
+        assert!(s.read_line("main").unwrap().doc.release.is_empty());
+    }
+
+    /// A checkout whose release failed before bars nothing: the round tries
+    /// it once more, and starts the run it claimed in that round
+    /// (`a-host-claims-no-run-while-a-place-it-left-stands@f8be9df479a4`).
+    #[test]
+    fn a_failed_release_tried_again_delays_no_start() {
+        let f = Fakes::new();
+        six_under_test(&f);
+        let s = sluice(&f);
+        let one = submit(&s, "unit/0");
+        s.step("main").unwrap();
+        let place = open_places(&s).pop_first().expect("#1's place");
+        f.world.place_release_fails(&place, Some("it is busy"));
+        s.withdraw(one, &Requester::Operator).unwrap().unwrap();
+        s.step("main").unwrap();
+        assert_eq!(f.world.release_attempts(), [place.as_str()]);
+        assert_eq!(
+            s.read_line("main").unwrap().doc.release,
+            [place.as_str()],
+            "still listed"
+        );
+
+        submit(&s, "unit/1");
+        let started = f.world.started().len();
+        s.step("main").unwrap();
+        assert_eq!(f.world.release_attempts(), [place.as_str(); 2]);
+        assert_eq!(f.world.started().len(), started + 1, "#2's run started");
+        let line = s.read_line("main").unwrap();
+        assert_eq!(line.doc.failed_releases[0].tries, 2);
+    }
+
+    /// A start that fails once the round's step has released a listed
+    /// checkout leaves its own for the next round, made and its run ended,
+    /// and nothing more starts in that round; the next releases it, closes
+    /// the run and starts the rest.
+    #[test]
+    fn a_start_that_fails_after_the_rounds_releases_leaves_its_place() {
+        let f = Fakes::new();
+        six_under_test(&f);
+        let s = sluice(&f);
+        let one = submit(&s, "unit/0");
+        s.step("main").unwrap();
+        let listed = open_places(&s).pop_first().expect("#1's place");
+        let started = f.world.started().len();
+        s.withdraw(one, &Requester::Operator).unwrap().unwrap();
+        for n in 1..4 {
+            submit(&s, &format!("unit/{n}"));
+        }
+        f.world.crash_next_start();
+
+        let runs = |s: &Sluice<'_>| -> Vec<RunState> {
+            let line = s.read_line("main").unwrap();
+            line.doc
+                .candidates
+                .iter()
+                .flat_map(|c| &c.runs)
+                .map(|r| r.state)
+                .collect()
+        };
+        s.step("main").unwrap();
+        assert_eq!(f.world.released_places(), std::slice::from_ref(&listed));
+        let left = f.world.live_places();
+        assert_eq!(left.len(), 1, "the failed start's alone: {left:?}");
+        assert_eq!(f.world.started().len(), started, "a later run started");
+        assert_eq!(
+            runs(&s),
+            [RunState::Ended, RunState::Claimed, RunState::Claimed]
+        );
+
+        s.step("main").unwrap();
+        assert_eq!(f.world.released_places(), [listed, left[0].clone()]);
+        assert_eq!(f.world.started().len(), started + 3);
+        assert_eq!(
+            runs(&s),
+            [
+                RunState::Closed,
+                RunState::Running,
+                RunState::Running,
+                RunState::Running
+            ]
+        );
     }
 
     /// A round tries places' releases for `RELEASING_FOR` at most: with
@@ -8400,15 +9772,7 @@ mod tests {
     fn a_round_releases_for_its_time_and_the_next_goes_on() {
         let f = Fakes::new();
         six_under_test(&f);
-        // The world's clock, which each release moves on.
-        struct World<'a>(&'a sluice_fakes::World);
-        impl Clock for World<'_> {
-            fn now(&self) -> chrono::DateTime<Utc> {
-                self.0.now()
-            }
-        }
-        let clock = World(&f.world);
-        let s = Sluice::new(sluice(&f).seams, &clock);
+        let s = world_sluice(&f);
         let ids: Vec<u64> = (0..6).map(|n| submit(&s, &format!("unit/{n}"))).collect();
         s.step("main").unwrap();
         let places = open_places(&s);
@@ -8856,7 +10220,8 @@ mod tests {
 
     mod takes {
         use super::*;
-        use crate::takes::is_take_of;
+        use crate::takes::{is_take_of, OpenTake};
+        use crate::{GroupRequest, SubmitRefusal};
 
         /// `main` and every bolt gated by `#gate`, which one check carries.
         const BOLTS: &str = "[branches.main]\nrequire = [\"#gate\"]\nparallel = 4\n\n\
@@ -8987,18 +10352,27 @@ mod tests {
             assert!(s.read_line("main").unwrap().doc.owed_takes.is_empty());
         }
 
-        /// `branch` submitted to `main` by name: its number.
-        fn submit_by_name(s: &Sluice<'_>, branch: &str) -> u64 {
+        /// `head` submitted to `to` by name: its number, or the refusal.
+        fn by_name(
+            s: &Sluice<'_>,
+            head: &str,
+            to: &str,
+        ) -> std::result::Result<u64, SubmitRefusal> {
             let req = SubmitRequest {
-                head: SubmitHead::Branch(branch.into()),
-                branch: "main".into(),
+                head: SubmitHead::Branch(head.into()),
+                branch: to.into(),
                 after: Vec::new(),
                 priority: 0,
                 subject: None,
                 trace: None,
                 drive: None,
             };
-            s.submit(&req).unwrap().unwrap().id
+            s.submit(&req).unwrap().map(|a| a.id)
+        }
+
+        /// `branch` submitted to `main` by name: its number.
+        fn submit_by_name(s: &Sluice<'_>, branch: &str) -> u64 {
+            by_name(s, branch, "main").unwrap()
         }
 
         /// `sluice-takes-each-landing-into-each-branch-that-follows-its-base@19c074ecf19a`:
@@ -9032,13 +10406,19 @@ mod tests {
         /// landed on `main` after it: the fakes, a sluice on the world's
         /// clock, and the take's number on `bolt/x`.
         fn taken(policy: &str) -> (&'static Fakes, Sluice<'static>, u64) {
+            taken_writing(policy, "x")
+        }
+
+        /// [`taken`], `bolt/x`'s own landing writing `path`: where it is
+        /// `b`, which `main`'s landing writes too, the take conflicts.
+        fn taken_writing(policy: &str, path: &str) -> (&'static Fakes, Sluice<'static>, u64) {
             let (f, main) = world(policy);
             let f: &'static Fakes = Box::leak(Box::new(f));
             f.world.on_remote("main");
             let s = world_sluice(f);
             assert_eq!(s.make_branch("bolt/x", "main").unwrap(), Ok(main));
             f.world.on_remote("bolt/x");
-            let id = submit_on(f, &s, "bolt/x", "x");
+            let id = submit_on(f, &s, "bolt/x", path);
             land(&s, "bolt/x", id);
             let id = submit_on(f, &s, "main", "b");
             land(&s, "main", id);
@@ -9265,6 +10645,66 @@ mod tests {
         }
 
         /// `sluice-takes-each-landing-into-each-branch-that-follows-its-base@19c074ecf19a`:
+        /// `bolt/x` is made from `main` and nothing lands on it, `main`
+        /// moves on, and `main` is then submitted to `bolt/x` by name: a
+        /// take. `main` holds the revision `bolt/x` was made at, which is no
+        /// landing of `bolt/x`'s, so the take is not withdrawn: it takes its
+        /// turn and lands on `bolt/x`.
+        #[test]
+        fn a_take_into_a_bolt_with_no_landing_waits_for_its_turn() {
+            let (f, main) = world(BOLTS);
+            let s = sluice(&f);
+            assert_eq!(s.make_branch("bolt/x", "main").unwrap(), Ok(main));
+            let id = submit_on(&f, &s, "main", "b");
+            land(&s, "main", id);
+            let req = SubmitRequest {
+                head: SubmitHead::Branch("main".into()),
+                branch: "bolt/x".into(),
+                after: Vec::new(),
+                priority: 0,
+                subject: None,
+                trace: None,
+                drive: None,
+            };
+            let take = s.submit(&req).unwrap().unwrap().id;
+            s.round("bolt/x").unwrap();
+            let after = s.state_on("bolt/x", take).unwrap().unwrap();
+            assert_ne!(after.state, State::Withdrawn, "{:?}", after.withdrawn);
+            land(&s, "bolt/x", take);
+            assert!(f
+                .world
+                .is_ancestor(&f.world.tip("main"), &f.world.tip("bolt/x")));
+        }
+
+        /// `sluice-takes-each-landing-into-each-branch-that-follows-its-base@19c074ecf19a`:
+        /// `bolt/x` lands work of its own, submission 9, `bolt/x` by name,
+        /// is under test on `main` behind 8, and 8 lands and takes its
+        /// landing into `bolt/x`: a take is open beside its branch's
+        /// submission to its base only behind that submission
+        /// (`a-branchs-submission-to-its-base-and-a-take-into-it-never-run-at-once@1b6be39ada65`).
+        /// 9 lands while another step holds `bolt/x`, so that landing
+        /// withdraws nothing there. `main` holds `bolt/x`'s landing, and the
+        /// next round of `bolt/x` withdraws the take still queued `by`
+        /// `landing`.
+        #[test]
+        fn a_take_into_a_bolt_its_base_landed_is_withdrawn() {
+            let (f, s, nine, both, take) = submitted_to_its_base();
+            f.world.complete(&both.revision);
+            {
+                let _held = s.seams.state.lock("bolt/x").unwrap().expect("its lock");
+                land(&s, "main", nine);
+            }
+            assert_eq!(
+                s.state_on("bolt/x", take).unwrap().unwrap().state,
+                State::Queued
+            );
+            s.round("bolt/x").unwrap();
+            let withdrawn = s.state_on("bolt/x", take).unwrap().unwrap();
+            assert_eq!(withdrawn.state, State::Withdrawn);
+            assert_eq!(withdrawn.withdrawn.unwrap().by, "landing");
+        }
+
+        /// `sluice-takes-each-landing-into-each-branch-that-follows-its-base@19c074ecf19a`:
         /// submission 9, `bolt/x` by name, is blamed on `main` while
         /// `bolt/x`'s take of `main` waits, and the next round of `bolt/x`
         /// forms the take.
@@ -9354,6 +10794,253 @@ mod tests {
                 f.world.started().contains(&formed.revision),
                 "not started with room"
             );
+        }
+
+        // -- a-branchs-submission-to-its-base-and-a-take-into-it-never-run-at-once --
+
+        /// Whether `main`'s records hold a submission whose work is `bolt/x`.
+        fn bolt_submitted(s: &Sluice<'_>) -> bool {
+            s.read_line("main")
+                .unwrap()
+                .subs
+                .values()
+                .any(|t| t.from.worktree == "bolt/x")
+        }
+
+        /// The refusal of `bolt/x`'s own submission to `main` while its take
+        /// `id` of `main` is in `state`.
+        fn take_open(id: u64, state: State) -> SubmitRefusal {
+            SubmitRefusal::TakeOpen {
+                branch: "bolt/x".into(),
+                base: "main".into(),
+                takes: vec![OpenTake { id, state }],
+            }
+        }
+
+        /// A worktree on `branch`, holding work on it that writes `path`.
+        fn worktree_on(f: &Fakes, branch: &str, path: &str) {
+            let head = f.world.work(&f.world.tip(branch), &[(path, Some(branch))]);
+            f.world.session(branch, "agent", &head);
+        }
+
+        /// `a-branchs-submission-to-its-base-and-a-take-into-it-never-run-at-once@1b6be39ada65`:
+        /// while `bolt/x`'s take of `main` is queued, a submit of `bolt/x`
+        /// by name to `main` is refused, naming the take, and `main`'s
+        /// records are not written.
+        #[test]
+        fn a_branch_is_refused_at_its_base_while_its_take_is_queued() {
+            let (_, s, take) = taken(BOLTS);
+            let version = s.read_line("main").unwrap().version;
+            assert_eq!(
+                by_name(&s, "bolt/x", "main"),
+                Err(take_open(take, State::Queued))
+            );
+            assert_eq!(s.read_line("main").unwrap().version, version);
+            assert!(!bolt_submitted(&s));
+        }
+
+        /// `a-branchs-submission-to-its-base-and-a-take-into-it-never-run-at-once@1b6be39ada65`:
+        /// while `bolt/x`'s take of `main` is under test, a submit to
+        /// `main` from a worktree on `bolt/x` is refused, naming the take as
+        /// `testing`.
+        #[test]
+        fn a_worktree_on_a_branch_is_refused_at_its_base_while_its_take_is_under_test() {
+            let (f, s, take) = taken(BOLTS);
+            f.world.hold_runs(true);
+            s.round("bolt/x").unwrap();
+            assert_eq!(
+                s.state_on("bolt/x", take).unwrap().unwrap().state,
+                State::Testing
+            );
+            worktree_on(f, "bolt/x", "w");
+            let req = SubmitRequest {
+                head: SubmitHead::Worktree("bolt/x".into()),
+                branch: "main".into(),
+                after: Vec::new(),
+                priority: 0,
+                subject: None,
+                trace: None,
+                drive: None,
+            };
+            assert_eq!(
+                s.submit(&req).unwrap().map(|a| a.id),
+                Err(take_open(take, State::Testing))
+            );
+            assert!(!bolt_submitted(&s));
+        }
+
+        /// `a-branchs-submission-to-its-base-and-a-take-into-it-never-run-at-once@1b6be39ada65`:
+        /// once `bolt/x`'s take of `main` lands, and in another world once
+        /// it conflicts, a submit of `bolt/x` by name to `main` is taken.
+        #[test]
+        fn a_branch_is_taken_at_its_base_once_its_take_is_decided() {
+            let (_, s, take) = taken(BOLTS);
+            rounds_until_landed(&s, "bolt/x", take);
+            let id = by_name(&s, "bolt/x", "main").expect("taken once the take landed");
+            assert_eq!(
+                s.state_on("main", id).unwrap().unwrap().state,
+                State::Queued
+            );
+
+            let (_, s, take) = taken_writing(BOLTS, "b");
+            for _ in 0..10 {
+                s.round("bolt/x").unwrap();
+                if s.state_on("bolt/x", take).unwrap().unwrap().state == State::Conflict {
+                    break;
+                }
+            }
+            assert_eq!(
+                s.state_on("bolt/x", take).unwrap().unwrap().state,
+                State::Conflict
+            );
+            let id = by_name(&s, "bolt/x", "main").expect("taken once the take conflicted");
+            assert_eq!(
+                s.state_on("main", id).unwrap().unwrap().state,
+                State::Queued
+            );
+        }
+
+        /// `a-branchs-submission-to-its-base-and-a-take-into-it-never-run-at-once@1b6be39ada65`:
+        /// submission 9, `bolt/x` by name, is under test on `main` and
+        /// `bolt/x`'s take of `main` waits behind it. Once `bolt/x` moves on
+        /// by a landing of its own, a submit of `bolt/x` by name to `main`
+        /// is taken, withdrawing 9 `by` `resubmission`, and the take goes on
+        /// waiting, formed into no combination.
+        #[test]
+        fn a_resubmission_the_take_waits_behind_is_taken() {
+            let (f, s, nine, _, take) = submitted_to_its_base();
+            s.round("bolt/x").unwrap();
+            assert_eq!(
+                s.state_on("bolt/x", take).unwrap().unwrap().state,
+                State::Waiting
+            );
+            let before = f.world.tip("bolt/x");
+            f.world.hold_runs(false);
+            let id = submit_on(f, &s, "bolt/x", "y");
+            land(&s, "bolt/x", id);
+            assert_ne!(f.world.tip("bolt/x"), before, "bolt/x did not move");
+            f.world.hold_runs(true);
+            let ten = by_name(&s, "bolt/x", "main").expect("the resubmission was refused");
+            assert_ne!(ten, nine);
+            let withdrawn = s.state_on("main", nine).unwrap().unwrap();
+            assert_eq!(withdrawn.state, State::Withdrawn);
+            assert_eq!(withdrawn.withdrawn.unwrap().by, "resubmission");
+            s.round("bolt/x").unwrap();
+            let line = s.read_line("bolt/x").unwrap();
+            assert_eq!(line.sub(take).unwrap().state, State::Waiting);
+            assert!(
+                holding(&line, &[take]).is_none()
+                    && !line
+                        .doc
+                        .candidates
+                        .iter()
+                        .any(|c| c.submissions.contains(&take)),
+                "the waiting take was formed"
+            );
+        }
+
+        /// `a-branchs-submission-to-its-base-and-a-take-into-it-never-run-at-once@1b6be39ada65`:
+        /// `bolt/x`, made from `main` under a policy whose bolts follow no
+        /// base, holds a landing of its own and a queued submission by name
+        /// of `main`, which is no take; a submit of `bolt/x` by name to
+        /// `main` is taken.
+        #[test]
+        fn a_branch_that_follows_no_base_is_refused_nothing() {
+            let (f, main) = world(&format!("{BOLTS}follow_base = false\n"));
+            let s = sluice(&f);
+            assert_eq!(s.make_branch("bolt/x", "main").unwrap(), Ok(main));
+            let id = submit_on(&f, &s, "bolt/x", "x");
+            land(&s, "bolt/x", id);
+            let id = submit_on(&f, &s, "main", "b");
+            land(&s, "main", id);
+            let main_in = by_name(&s, "main", "bolt/x").expect("main by name into bolt/x");
+            assert_eq!(
+                s.state_on("bolt/x", main_in).unwrap().unwrap().state,
+                State::Queued
+            );
+            let id = by_name(&s, "bolt/x", "main").expect("refused with no base followed");
+            assert_eq!(
+                s.state_on("main", id).unwrap().unwrap().state,
+                State::Queued
+            );
+        }
+
+        /// `a-branchs-submission-to-its-base-and-a-take-into-it-never-run-at-once@1b6be39ada65`,
+        /// `several-heads-submitted-as-one-act-are-taken-all-or-none`: with
+        /// `bolt/x`'s take of `main` open, one submit to `main` naming a
+        /// worktree on `bolt/x` and one on `unit/a` is refused whole, naming
+        /// the worktree on `bolt/x`.
+        #[test]
+        fn a_group_naming_a_branch_whose_take_is_open_is_refused_whole() {
+            let (f, s, take) = taken(BOLTS);
+            worktree_on(f, "bolt/x", "w");
+            let head = f.world.work(&f.world.tip("main"), &[("a", Some("unit/a"))]);
+            f.world.session("unit/a", "agent-a", &head);
+            let version = s.read_line("main").unwrap().version;
+            let req = GroupRequest {
+                branch: "main".into(),
+                heads: vec![
+                    SubmitHead::Worktree("bolt/x".into()),
+                    SubmitHead::Worktree("unit/a".into()),
+                ],
+                after: Vec::new(),
+                priority: 0,
+                subjects: Vec::new(),
+                trace: None,
+                drive: None,
+            };
+            assert_eq!(
+                s.submit_group(&req).unwrap().map(|a| a.len()),
+                Err(vec![("bolt/x".into(), take_open(take, State::Queued))])
+            );
+            assert_eq!(s.read_line("main").unwrap().version, version);
+        }
+
+        /// `a-branchs-submission-to-its-base-and-a-take-into-it-never-run-at-once@1b6be39ada65`:
+        /// a submission to `main` has passed and lands next, and `bolt/x`
+        /// follows `main` with a landing of its own and no take. Beside a
+        /// submit of `bolt/x` by name to `main`, between its numbering and
+        /// its write, another process's round of `main` lands that
+        /// submission and writes its take into `bolt/x`: the submit is
+        /// refused at its write, naming the take, and `main`'s records hold
+        /// no submission of `bolt/x`.
+        #[test]
+        fn a_take_written_beside_a_submit_refuses_it_at_its_write() {
+            let (f, main) = world(BOLTS);
+            let f: &'static Fakes = Box::leak(Box::new(f));
+            let s = world_sluice(f);
+            assert_eq!(s.make_branch("bolt/x", "main").unwrap(), Ok(main));
+            let id = submit_on(f, &s, "bolt/x", "x");
+            land(&s, "bolt/x", id);
+            f.world.hold_runs(true);
+            let passed = submit_on(f, &s, "main", "b");
+            s.step("main").unwrap();
+            let line = s.read_line("main").unwrap();
+            let formed = holding(&line, &[passed]).expect("the combination");
+            f.world.complete(&formed.revision);
+            assert!(takes_on(&s, "bolt/x").is_empty());
+            let ran = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let once = ran.clone();
+            f.world.after_allocating(move |world, _| {
+                if once.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                    return;
+                }
+                let beside = Fakes::of(world.clone());
+                world_sluice(&beside).step("main").unwrap();
+            });
+            let refused = by_name(&s, "bolt/x", "main");
+            assert!(
+                ran.load(std::sync::atomic::Ordering::SeqCst),
+                "no round ran"
+            );
+            assert_eq!(
+                s.state_on("main", passed).unwrap().unwrap().state,
+                State::Landed
+            );
+            let takes = takes_on(&s, "bolt/x");
+            assert_eq!(takes.len(), 1, "{takes:?}");
+            assert_eq!(refused, Err(take_open(takes[0].id, State::Queued)));
+            assert!(!bolt_submitted(&s));
         }
 
         /// The remote's count: its fetches, its calls and the pushes made.

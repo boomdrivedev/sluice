@@ -548,9 +548,11 @@ of the run's outcome (core.10; record 0016; 123).
 
 - **WHEN** `sluice init actions` writes its workflows and `sluice init
   codebuild` its template
-- **THEN** each run job runs `sluice job release` after the repository's
-  own steps, `if: always()`, and before the hand-over's upload, and each
-  run buildspec runs it in its `post_build` phase's `finally` block
+- **THEN** each run job's last lines are its `# sluice:` lines, after
+  its one step, sluice's action, whose post step frees the checkout
+  after every other step of the job, and the workflows name no step of
+  their own after the repository's; and each run buildspec runs
+  `sluice job release` in its `post_build` phase's `finally` block
   (`each_run_job_leaves_room_for_the_repositorys_own_steps` in
   `crates/sluice/src/profiles/github/workflows.rs`;
   `each_run_build_leaves_room_for_the_repositorys_own_commands` in
@@ -620,15 +622,23 @@ write for each checkout.
   (`a_withdrawals_places_are_released_in_one_write` in
   `crates/sluice-core/src/step.rs`)
 
+#### Scenario: An ended run's checkout and listed ones in one write
+
+- **WHEN** one round of `main` finds a run of this host ended with its
+  checkout still made, and two checkouts listed for release
+- **THEN** one write of `main`'s records holds the three `released`
+  lines and the run closed
+  (`a_round_releases_ended_and_listed_places_in_one_write` in
+  `crates/sluice-core/src/step.rs`)
+
 ### Requirement: A round releases for a bounded time
 
 A round SHALL try releases for ten seconds at most from its first, and
 SHALL always try the first. The checkouts it did not try SHALL stay
 listed for its next round, and until a round has tried each, the host
-SHALL start and claim no run of the branch
-(`a-host-claims-no-run-while-a-place-it-left-stands`). So a long release
-SHALL keep no read or change of the repository waiting for more than
-one round.
+SHALL start and claim no run of the branch. So a long release SHALL keep
+no change of the repository waiting for more than one round.
+(`a-long-release-keeps-no-ask-waiting-past-one-round@8c5938363245`)
 
 #### Scenario: A long release goes on in the next round
 
@@ -640,12 +650,32 @@ one round.
   (`a_round_releases_for_its_time_and_the_next_goes_on` in
   `crates/sluice-core/src/step.rs`)
 
+#### Scenario: Ended runs and listed checkouts share one time
+
+- **WHEN** each release takes four seconds, and one round of `main`
+  finds three ended runs with their checkouts still made and three
+  checkouts listed
+- **THEN** that round tries three releases, starts and claims no run,
+  and leaves the other three for the next round
+  (`a_round_has_one_time_for_every_release` in
+  `crates/sluice-core/src/step.rs`)
+
+#### Scenario: An instance that does not lead the branch
+
+- **WHEN** an instance that does not lead `main` finds, in one round,
+  ended runs and left checkouts of its own, six in all, and each release
+  takes four seconds
+- **THEN** it tries three releases in that round, writes them in one
+  write, and claims no run until a round has tried the rest
+  (`an_instance_that_does_not_lead_has_one_time_for_every_release` in
+  `crates/sluice-conformance/tests/peers.rs`)
+
 #### Scenario: A status read while the release runs
 
 - **WHEN** a status read comes after that withdrawal, the repository
   passed at once as `sluice host` passes it after a change
-- **THEN** the read is answered once the round that took the withdrawal
-  in ends, with checkouts still to release, and the repository's next
+- **THEN** the read is answered before the round that releases ends, as
+  current and with the submission withdrawn, and the repository's next
   passes release the rest
   (`a_status_read_is_answered_while_a_withdrawals_places_are_released` in
   `crates/sluice/src/host_process/tasks.rs`)

@@ -211,11 +211,16 @@ The watcher SHALL be the command that a herdr server started, and a child of tha
 
 ### Requirement: The watcher starts no helper for a source
 
-The watcher SHALL read the identity of a source's command itself, at its next tick. It SHALL fork no process for it. No process that the watcher forked before a source's command started SHALL be a child of that command. (`nothing-detached@f807c7f5fcea`)
+The watcher SHALL read the identity of a source's command itself, at its next tick. It SHALL fork no process for it. No process that the watcher forked before a source's command started SHALL be a child of that command. Whenever the watcher is stopped, no process that it forked SHALL outlive it. (`nothing-detached@f807c7f5fcea`)
 
 #### Scenario: Stopped as its source starts
 
 - **WHEN** the watcher is stopped as soon as it has kept the pid of its source's command
+- **THEN** once the watcher has ended, no process that it forked runs
+
+#### Scenario: Stopped before its source opens its input
+
+- **WHEN** the watcher is stopped after it has forked its source's processes, and before it has opened the source's input
 - **THEN** once the watcher has ended, no process that it forked runs
 
 #### Scenario: The source's children

@@ -31,6 +31,7 @@ use super::pass::Report;
 use super::protocol::{receive, send, Answer, Hello, Named, Output, Request};
 use super::version::older;
 use super::{environment, Paths};
+use crate::version::Version;
 
 /// How long a command waits for a process it started to answer.
 pub const START_WAIT: Duration = Duration::from_secs(10);
@@ -71,7 +72,8 @@ pub const NONE_RUNS: &str = "no sluice host runs, and a read starts none: `sluic
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Unanswered {
     pub within: Duration,
-    pub version: String,
+    /// The host process's sluice, as words name it.
+    pub sluice: String,
     pub pid: u32,
 }
 
@@ -79,8 +81,8 @@ impl std::fmt::Display for Unanswered {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "sluice's host process, sluice {} (pid {}), did not answer within {} ms",
-            self.version,
+            "sluice's host process, {} (pid {}), did not answer within {} ms",
+            self.sluice,
             self.pid,
             self.within.as_millis()
         )
@@ -96,7 +98,8 @@ impl std::error::Error for Unanswered {}
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Unsettled {
     pub branch: String,
-    pub version: String,
+    /// The host process's sluice, as words name it.
+    pub sluice: String,
     pub pid: u32,
     /// Why the answer could not be read.
     pub cause: String,
@@ -113,10 +116,10 @@ impl std::fmt::Display for Unsettled {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "the submission's state is unknown: sluice's host process, sluice {} (pid {}), \
-             was asked the submit, and its answer could not be read: {}. The submission may \
-             have been made; `{}` reads whether it was",
-            self.version,
+            "the submission's state is unknown: sluice's host process, {} (pid {}), was asked \
+             the submit, and its answer could not be read: {}. The submission may have been \
+             made; `{}` reads whether it was",
+            self.sluice,
             self.pid,
             self.cause,
             self.settles()
@@ -138,7 +141,9 @@ pub struct Client {
     /// The sluice executable a process is started from.
     program: PathBuf,
     paths: Paths,
-    version: String,
+    /// This command's version, as its package names it
+    /// (`a-tool-reads-its-version-from-the-package-that-installed-it`).
+    version: Option<Version>,
     /// The environment of the command, which a process it starts keeps the
     /// host's own of.
     env: Vec<(OsString, OsString)>,
@@ -224,7 +229,7 @@ impl Client {
         Ok(Client {
             program: program.to_path_buf(),
             paths: Paths::from_env(var)?,
-            version: crate::VERSION.to_string(),
+            version: crate::version::own().copied(),
             env,
         })
     }
@@ -240,7 +245,7 @@ impl Client {
         Ok(Some(Client {
             program: own_sluice()?,
             paths,
-            version: crate::VERSION.to_string(),
+            version: crate::version::own().copied(),
             env,
         }))
     }
@@ -252,6 +257,12 @@ impl Client {
 
     pub fn paths(&self) -> &Paths {
         &self.paths
+    }
+
+    /// What this command says first: its version, its revision and its
+    /// build.
+    fn hello(&self) -> Hello {
+        Hello::of(self.version.as_ref())
     }
 
     /// The environment of the command, as a process it starts is given it.
@@ -281,14 +292,7 @@ impl Client {
         let mut writer = stream.try_clone()?;
         let mut reader = BufReader::new(stream);
         // A process ending drops what it no longer answers.
-        if send(
-            &mut writer,
-            &Hello {
-                hello: self.version.clone(),
-            },
-        )
-        .is_err()
-        {
+        if send(&mut writer, &self.hello()).is_err() {
             return Ok(None);
         }
         let Ok(named) = receive::<Named>(&mut reader) else {
@@ -310,9 +314,14 @@ impl Client {
     /// as it is.
     pub fn reach(&self) -> Result<Connection> {
         let answering = self.answering()?;
+        self.reach_from(answering)
+    }
+
+    /// [`Client::reach`], from the process `answering` now.
+    fn reach_from(&self, answering: Option<Connection>) -> Result<Connection> {
         let named = answering.as_ref().map(|c| c.named.clone());
-        match reaching(named.as_ref(), &self.version, || {
-            self.paths.refused_start(&self.version).is_some()
+        match reaching(named.as_ref(), self.version.as_ref(), || {
+            self.paths.refused_start(&self.hello()).is_some()
         }) {
             Reach::Start => self.start(),
             Reach::Use => answering.context("the host process that answers"),
@@ -330,8 +339,8 @@ impl Client {
     pub fn reach_running(&self) -> Result<Option<Connection>> {
         let answering = self.answering()?;
         let named = answering.as_ref().map(|c| c.named.clone());
-        match reaching(named.as_ref(), &self.version, || {
-            self.paths.refused_start(&self.version).is_some()
+        match reaching(named.as_ref(), self.version.as_ref(), || {
+            self.paths.refused_start(&self.hello()).is_some()
         }) {
             Reach::Start => Ok(None),
             Reach::Use => Ok(answering),
@@ -416,7 +425,7 @@ impl Client {
     /// command's executable already. A sluice older than the newest that
     /// has run as the host process asks nothing, and fails.
     pub fn hand_over_here(&self) -> Result<Option<(Named, Named)>> {
-        if let Some(why) = self.paths.refused_start(&self.version) {
+        if let Some(why) = self.paths.refused_start(&self.hello()) {
             bail!(why);
         }
         let Some(mut c) = self.answering()? else {
@@ -509,7 +518,7 @@ impl Client {
         if let Some(c) = self.answering()? {
             return Ok(c);
         }
-        if let Some(why) = self.paths.refused_start(&self.version) {
+        if let Some(why) = self.paths.refused_start(&self.hello()) {
             bail!(why);
         }
         // The process keeps the log before its own as `log.1` once it holds
@@ -638,7 +647,67 @@ impl Client {
         err: &mut dyn std::io::Write,
     ) -> Result<i32> {
         let c = self.reach()?;
-        Client::command_on(c, request, out, err)
+        commanded(c, request, &mut || self.next_host_process(), out, err)
+    }
+
+    /// The host process after one that stopped while a check of this
+    /// command waited for room: where the host's settings say `[daemon]
+    /// managed`, the one that the host's service manager starts, waited for
+    /// [`NEXT_WAIT`] at most.
+    fn next_host_process(&self) -> Result<Next<'_>> {
+        let settings = self.settings();
+        if !crate::instance::managed(settings.as_deref()) {
+            return Ok(Next::Unmanaged);
+        }
+        let refusal = managed_refusal(&self.paths, settings.as_deref());
+        Ok(Next::Waited(Box::new(move || {
+            let look = || self.answering();
+            Ok(match looked_for(look, &Looks::host(), NEXT_WAIT)? {
+                Found::It(c) => Some(self.reach_from(Some(c))?),
+                Found::Stopped => None,
+                Found::None => bail!(refusal),
+            })
+        })))
+    }
+
+    /// `sluice drain`: the host closed to new checks, and, with `wait`, each
+    /// check that runs waited for, named on `out` as they change. A host
+    /// process that starts afresh meanwhile is asked again, and one that
+    /// ended is an error: its checks ended with it. Ctrl-C ends the wait
+    /// alone.
+    pub fn drain(
+        &self,
+        wait: bool,
+        json: bool,
+        out: &mut dyn std::io::Write,
+        err: &mut dyn std::io::Write,
+    ) -> Result<i32> {
+        let c = self.reach()?;
+        drained(
+            c,
+            (wait, json),
+            &mut |pid| self.after_hand_over(pid),
+            &crate::was_interrupted,
+            out,
+            err,
+        )
+    }
+
+    /// The process `pid`, once it answers again after its connection
+    /// closed; `None` where it ended, another answers, or none does within a
+    /// hand-over's wait.
+    fn after_hand_over(&self, pid: u32) -> Result<Option<Connection>> {
+        let look = || {
+            Ok(match self.answering()? {
+                Some(c) => Some((c.named.pid == pid).then_some(c)),
+                None if !alive(pid) => Some(None),
+                None => None,
+            })
+        };
+        Ok(match looked_for(look, &Looks::host(), HAND_OVER_WAIT)? {
+            Found::It(c) => c,
+            Found::Stopped | Found::None => None,
+        })
     }
 
     /// [`Client::command`] where a host process answers now, starting none:
@@ -654,27 +723,187 @@ impl Client {
         let Ok(Some(c)) = self.answering() else {
             return Ok(None);
         };
-        Client::command_on(c, request, out, err).map(Some)
+        let mut c = c;
+        c.command(request)?;
+        c.relay(out, err).map(Some)
     }
+}
 
-    /// `request` asked on `c`, its lines written on `out` and `err` as
-    /// they come.
-    fn command_on(
-        mut c: Connection,
-        request: &Request,
-        out: &mut dyn std::io::Write,
-        err: &mut dyn std::io::Write,
-    ) -> Result<i32> {
-        send(&mut c.writer, request)?;
-        let closing = c.writer.try_clone()?;
-        std::thread::spawn(move || {
-            while !crate::was_interrupted() {
-                std::thread::sleep(Duration::from_millis(50));
-            }
-            let _ = closing.shutdown(std::net::Shutdown::Write);
-        });
-        c.relay(out, err)
+/// How long a check that waited for room as sluice's service stopped waits
+/// for the next host process: longer than the 75 seconds that the service
+/// has to stop and the 30 that it has to start again.
+pub const NEXT_WAIT: Duration = Duration::from_secs(3 * 60);
+
+/// What a check that waited for room says, once, as sluice's service stops.
+const WAITS_FOR_NEXT: &str = "sluice: the host process restarts; this check waits for the next one";
+
+/// What `sluice drain` says as Ctrl-C ends its wait.
+const STAYS_DRAINED: &str =
+    "sluice: stopped waiting; the host stays drained, and `sluice undrain` opens it";
+
+/// What follows a host process that stopped while a check waited for room.
+enum Next<'a> {
+    /// It was stopped on purpose, and no service starts another: the
+    /// command fails, and starts none.
+    Unmanaged,
+    /// The service starts another: the wait for it, which gives none where
+    /// Ctrl-C ended it.
+    Waited(Box<dyn FnOnce() -> Result<Option<Connection>> + 'a>),
+}
+
+/// What a wait for a host process reads: the time, its pause between two
+/// looks, and whether Ctrl-C ended it.
+struct Looks<'a> {
+    now: &'a dyn Fn() -> Duration,
+    pause: &'a dyn Fn(Duration),
+    interrupted: &'a dyn Fn() -> bool,
+}
+
+impl Looks<'_> {
+    /// The command's own.
+    fn host() -> Looks<'static> {
+        static BEGAN: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+        Looks {
+            now: &|| BEGAN.get_or_init(Instant::now).elapsed(),
+            pause: &std::thread::sleep,
+            interrupted: &crate::was_interrupted,
+        }
     }
+}
+
+/// What came of a wait.
+#[derive(Debug, PartialEq, Eq)]
+enum Found<T> {
+    It(T),
+    /// Nothing, within the wait.
+    None,
+    /// Ctrl-C ended the wait.
+    Stopped,
+}
+
+/// What `look` finds, looked for every 100 ms, `within` at most.
+fn looked_for<T>(
+    mut look: impl FnMut() -> Result<Option<T>>,
+    looks: &Looks<'_>,
+    within: Duration,
+) -> Result<Found<T>> {
+    let until = (looks.now)() + within;
+    loop {
+        if (looks.interrupted)() {
+            return Ok(Found::Stopped);
+        }
+        if let Some(found) = look()? {
+            return Ok(Found::It(found));
+        }
+        if (looks.now)() >= until {
+            return Ok(Found::None);
+        }
+        (looks.pause)(Duration::from_millis(100));
+    }
+}
+
+/// A session's command `request` asked on `c`, its lines written on `out`
+/// and `err` as they come. Where its run waited for room as the host
+/// process stopped, the command asks the `next` one the same, having said
+/// so once.
+fn commanded<'a>(
+    mut c: Connection,
+    request: &Request,
+    next: &mut dyn FnMut() -> Result<Next<'a>>,
+    out: &mut dyn std::io::Write,
+    err: &mut dyn std::io::Write,
+) -> Result<i32> {
+    let mut said = false;
+    loop {
+        let named = c.named.clone();
+        c.command(request)?;
+        match c.relayed(out, err)? {
+            Relayed::Exit(code) => return Ok(code),
+            Relayed::Closed(e) => return Err(ended(&named, &e)),
+            Relayed::NotStarted => {}
+        }
+        let Next::Waited(waited) = next()? else {
+            return Err(ended(&named, &anyhow!("no run of it had started")));
+        };
+        if !said {
+            said = true;
+            let _ = writeln!(err, "{WAITS_FOR_NEXT}");
+        }
+        c = match waited()? {
+            Some(c) => c,
+            None => {
+                let _ = writeln!(err, "stopped: nothing ran");
+                return Ok(crate::STOPPED);
+            }
+        };
+    }
+}
+
+/// A drain asked on `c`, `(wait, json)` as the command was given them, and
+/// followed to its end. The host is closed by the first ask alone, so a
+/// host that a restart opened is never drained again. Once the connection
+/// closes, `again` gives the same process where it started afresh, and none
+/// where it ended.
+fn drained(
+    mut c: Connection,
+    (wait, json): (bool, bool),
+    again: &mut dyn FnMut(u32) -> Result<Option<Connection>>,
+    interrupted: &dyn Fn() -> bool,
+    out: &mut dyn std::io::Write,
+    err: &mut dyn std::io::Write,
+) -> Result<i32> {
+    let mut close = true;
+    loop {
+        let named = c.named.clone();
+        let request = Request::Drain { close, wait, json };
+        let ended = match c.command(&request) {
+            Ok(()) => c.relayed(out, err)?,
+            // The host was closed by an earlier ask: this image ended too.
+            Err(e) if !close => Relayed::Closed(e),
+            Err(e) => return Err(e),
+        };
+        if let Relayed::Exit(code) = ended {
+            return Ok(code);
+        }
+        let next = match interrupted() {
+            true => None,
+            false => again(named.pid)?,
+        };
+        c = match next {
+            Some(c) => c,
+            None if interrupted() => {
+                let _ = writeln!(err, "{STAYS_DRAINED}");
+                return Ok(crate::STOPPED);
+            }
+            None => bail!(
+                "sluice's host process, {} (pid {}), ended while the drain waited, and the \
+                 checks that still ran ended with it; the next host process takes checks",
+                named.naming(),
+                named.pid
+            ),
+        };
+        close = false;
+    }
+}
+
+/// How a command's answer on a connection ended.
+#[derive(Debug)]
+enum Relayed {
+    /// With its `output`: its exit code.
+    Exit(i32),
+    /// The host process stopped while the command's run waited for room.
+    NotStarted,
+    /// The host process closed the connection before the `output`.
+    Closed(anyhow::Error),
+}
+
+/// A command whose host process, `named`, ended before it did, and why.
+fn ended(named: &Named, why: &anyhow::Error) -> anyhow::Error {
+    anyhow!(
+        "sluice's host process, {} (pid {}), ended before the command did: {why:#}",
+        named.naming(),
+        named.pid
+    )
 }
 
 impl Connection {
@@ -703,8 +932,8 @@ impl Connection {
                 Ok(output)
             }
             Ok(Answer::Error(words)) => bail!(
-                "sluice's host process, sluice {} (pid {}), did not answer: {words}",
-                named.version,
+                "sluice's host process, {} (pid {}), did not answer: {words}",
+                named.naming(),
                 named.pid
             ),
             Ok(other) => Err(unexpected(other)),
@@ -716,17 +945,31 @@ impl Connection {
             {
                 Err(Unanswered {
                     within: within.unwrap_or_default(),
-                    version: named.version,
+                    sluice: named.naming(),
                     pid: named.pid,
                 }
                 .into())
             }
             Err(e) => bail!(
-                "sluice's host process, sluice {} (pid {}), ended before it answered: {e:#}",
-                named.version,
+                "sluice's host process, {} (pid {}), ended before it answered: {e:#}",
+                named.naming(),
                 named.pid
             ),
         }
+    }
+
+    /// Ask a command whose lines come as it writes them. Ctrl-C closes this
+    /// side of the connection, which stops the command.
+    fn command(&mut self, request: &Request) -> Result<()> {
+        send(&mut self.writer, request)?;
+        let closing = self.writer.try_clone()?;
+        std::thread::spawn(move || {
+            while !crate::was_interrupted() {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            let _ = closing.shutdown(std::net::Shutdown::Write);
+        });
+        Ok(())
     }
 
     /// A session's command's answer on this connection: each `stdout`
@@ -734,6 +977,20 @@ impl Connection {
     /// its `output`'s, and its exit code. A host process that ends before
     /// the `output`, or answers with an error, is an error, in its words.
     fn relay(&mut self, out: &mut dyn std::io::Write, err: &mut dyn std::io::Write) -> Result<i32> {
+        match self.relayed(out, err)? {
+            Relayed::Exit(code) => Ok(code),
+            Relayed::Closed(e) => Err(ended(&self.named, &e)),
+            Relayed::NotStarted => Err(ended(&self.named, &anyhow!("no run of it had started"))),
+        }
+    }
+
+    /// [`Connection::relay`], a host process that ended before the `output`
+    /// told apart.
+    fn relayed(
+        &mut self,
+        out: &mut dyn std::io::Write,
+        err: &mut dyn std::io::Write,
+    ) -> Result<Relayed> {
         let named = self.named.clone();
         loop {
             match receive::<Answer>(&mut self.reader) {
@@ -750,19 +1007,16 @@ impl Connection {
                     for line in &output.stderr {
                         let _ = writeln!(err, "{line}");
                     }
-                    return Ok(output.code);
+                    return Ok(Relayed::Exit(output.code));
                 }
+                Ok(Answer::NotStarted) => return Ok(Relayed::NotStarted),
                 Ok(Answer::Error(words)) => bail!(
-                    "sluice's host process, sluice {} (pid {}), did not answer: {words}",
-                    named.version,
+                    "sluice's host process, {} (pid {}), did not answer: {words}",
+                    named.naming(),
                     named.pid
                 ),
                 Ok(other) => return Err(unexpected(other)),
-                Err(e) => bail!(
-                    "sluice's host process, sluice {} (pid {}), ended before the command did: {e:#}",
-                    named.version,
-                    named.pid
-                ),
+                Err(e) => return Ok(Relayed::Closed(e)),
             }
         }
     }
@@ -797,14 +1051,14 @@ impl Client {
         match receive::<Answer>(&mut c.reader) {
             Ok(Answer::Waited(step)) => Ok(step),
             Ok(Answer::Error(words)) => bail!(
-                "sluice's host process, sluice {} (pid {}), did not answer: {words}",
-                named.version,
+                "sluice's host process, {} (pid {}), did not answer: {words}",
+                named.naming(),
                 named.pid
             ),
             Ok(other) => Err(unexpected(other)),
             Err(e) => bail!(
-                "sluice's host process, sluice {} (pid {}), ended before it answered: {e:#}",
-                named.version,
+                "sluice's host process, {} (pid {}), ended before it answered: {e:#}",
+                named.naming(),
                 named.pid
             ),
         }
@@ -847,6 +1101,25 @@ impl Client {
             wants: ask.clone(),
         })? {
             Answer::Results(lines) => Ok(lines.into_bytes()),
+            other => Err(unexpected(other)),
+        }
+    }
+
+    /// What each of `tasks` measured in its last results on `branch` that
+    /// this host ran in `repository`, from the host process's index,
+    /// started where none answers.
+    pub fn measured(
+        &self,
+        repository: &Path,
+        branch: &str,
+        tasks: &std::collections::BTreeSet<String>,
+    ) -> Result<std::collections::BTreeMap<String, super::results::Measured>> {
+        match self.ask(&Request::Measured {
+            repository: repository.to_path_buf(),
+            branch: branch.to_string(),
+            tasks: tasks.clone(),
+        })? {
+            Answer::Measured(m) => Ok(m),
             other => Err(unexpected(other)),
         }
     }
@@ -916,8 +1189,8 @@ impl Connection {
                 }
                 Ok(Answer::Submitted(submitted)) => return Ok(submitted),
                 Ok(Answer::Error(words)) => bail!(
-                    "sluice's host process, sluice {} (pid {}), did not answer: {words}",
-                    named.version,
+                    "sluice's host process, {} (pid {}), did not answer: {words}",
+                    named.naming(),
                     named.pid
                 ),
                 Ok(other) => return Err(unexpected(other)),
@@ -925,14 +1198,14 @@ impl Connection {
                     return Err(match settled_by {
                         Some(branch) => Unsettled {
                             branch,
-                            version: named.version,
+                            sluice: named.naming(),
                             pid: named.pid,
                             cause: format!("{e:#}"),
                         }
                         .into(),
                         None => anyhow!(
-                            "sluice's host process, sluice {} (pid {}), ended before it answered: {e:#}",
-                            named.version,
+                            "sluice's host process, {} (pid {}), ended before it answered: {e:#}",
+                            named.naming(),
                             named.pid
                         ),
                     })
@@ -1026,15 +1299,17 @@ enum Reach {
 /// A command of sluice `own` uses the host process `answering` where that
 /// process is as new as it or newer, and has an older one hand over; where none
 /// answers, it starts one. A command older than the newest sluice that has run
-/// as the host process, as `older_than_newest` says, asks for no hand-over.
+/// as the host process, as `older_than_newest` says, asks for no hand-over. A
+/// command of no version is older than every version, so it asks no host
+/// process to hand over.
 fn reaching(
     answering: Option<&Named>,
-    own: &str,
+    own: Option<&Version>,
     older_than_newest: impl FnOnce() -> bool,
 ) -> Reach {
     match answering {
         None => Reach::Start,
-        Some(n) if older(&n.version, own) && !older_than_newest() => Reach::HandOver,
+        Some(n) if older(n.release().as_ref(), own) && !older_than_newest() => Reach::HandOver,
         Some(_) => Reach::Use,
     }
 }
@@ -1073,16 +1348,16 @@ fn handing(
         None if !lives => Handing::Start,
         _ if !past => Handing::Wait,
         Some(_) => Handing::Fail(format!(
-            "sluice's host process {} (pid {}) was asked to start afresh as {} and still answers as it was after {} seconds; see {}",
-            asked.version,
+            "sluice's host process, {} (pid {}), was asked to start afresh as {} and still answers as it was after {} seconds; see {}",
+            asked.naming(),
             asked.pid,
             program.display(),
             HAND_OVER_WAIT.as_secs(),
             log.display()
         )),
         None => Handing::Fail(format!(
-            "sluice's host process {} (pid {}) was asked to hand over and has not ended or started afresh within {} seconds; see {}",
-            asked.version,
+            "sluice's host process, {} (pid {}), was asked to hand over and has not ended or started afresh within {} seconds; see {}",
+            asked.naming(),
             asked.pid,
             HAND_OVER_WAIT.as_secs(),
             log.display()
@@ -1105,14 +1380,14 @@ fn handed_here(
     match answered {
         Some(n) if n.pid != asked.pid || n.since != asked.since => Handing::Use,
         None if !lives => Handing::Fail(format!(
-            "sluice's host process {} (pid {}) ended when asked to hand over; see {}",
-            asked.version,
+            "sluice's host process, {} (pid {}), ended when asked to hand over; see {}",
+            asked.naming(),
             asked.pid,
             log.display()
         )),
         _ if past => Handing::Fail(format!(
-            "sluice's host process {} (pid {}) was asked to start afresh as {} and did not within {} seconds; see {}",
-            asked.version,
+            "sluice's host process, {} (pid {}), was asked to start afresh as {} and did not within {} seconds; see {}",
+            asked.naming(),
             asked.pid,
             program.display(),
             HAND_OVER_WAIT.as_secs(),
@@ -1189,6 +1464,8 @@ mod tests {
     fn named(version: &str, pid: u32, since: &str) -> Named {
         Named {
             version: version.to_string(),
+            revision: "8d41b7c".to_string(),
+            build: "rustc 1.99.1 for aarch64-apple-darwin".to_string(),
             pid,
             since: since.to_string(),
             asked_only: false,
@@ -1209,11 +1486,27 @@ mod tests {
         let older = named("0.71.0", 7, "2026-11-07T00:00:00Z");
         let newer = named("9.0.0", 7, "2026-11-07T00:00:00Z");
         let never = || -> bool { panic!("the newest is read only for a hand-over") };
-        assert_eq!(reaching(Some(&older), "0.72.0", || false), Reach::HandOver);
-        assert_eq!(reaching(Some(&older), "0.72.0", || true), Reach::Use);
-        assert_eq!(reaching(Some(&newer), "0.72.0", never), Reach::Use);
-        assert_eq!(reaching(Some(&older), "0.71.0", never), Reach::Use);
-        assert_eq!(reaching(None, "0.72.0", never), Reach::Start);
+        let v = |text: &str| Version::parse(text);
+        let own = v("0.72.0");
+        assert_eq!(
+            reaching(Some(&older), own.as_ref(), || false),
+            Reach::HandOver
+        );
+        assert_eq!(reaching(Some(&older), own.as_ref(), || true), Reach::Use);
+        assert_eq!(reaching(Some(&newer), own.as_ref(), never), Reach::Use);
+        assert_eq!(
+            reaching(Some(&older), v("0.71.0").as_ref(), never),
+            Reach::Use
+        );
+        assert_eq!(reaching(None, own.as_ref(), never), Reach::Start);
+        // A command of no version asks no host process to hand over, of a
+        // version or of none, and starts one where none answers.
+        assert_eq!(reaching(Some(&older), None, never), Reach::Use);
+        assert_eq!(
+            reaching(Some(&named("", 7, "2026-11-07T00:00:00Z")), None, never),
+            Reach::Use
+        );
+        assert_eq!(reaching(None, None, never), Reach::Start);
     }
 
     /// After its ask, a newer command uses the image started afresh in
@@ -1363,7 +1656,7 @@ mod tests {
             let client = |config: &Path| Client {
                 program: dir.0.join("no-such-sluice"),
                 paths: paths_in(&dir.0),
-                version: crate::VERSION.to_string(),
+                version: Version::parse("0.72.0"),
                 env: vec![("XDG_CONFIG_HOME".into(), config.as_os_str().to_owned())],
             };
             let c = client(&config);
@@ -1535,7 +1828,7 @@ mod tests {
             failed.downcast_ref::<Unanswered>(),
             Some(&Unanswered {
                 within: Duration::from_millis(50),
-                version: "0.72.0".into(),
+                sluice: "sluice 0.72.0".into(),
                 pid: 7,
             }),
             "{failed:#}"
@@ -1693,5 +1986,229 @@ mod tests {
             ),
             "{failed:#}"
         );
+    }
+
+    /// A host process of the pid `pid` that reads one request, answers it
+    /// with `answers` and closes its connection; the request it read.
+    fn answering(pid: u32, answers: Vec<Answer>) -> (Connection, std::thread::JoinHandle<Request>) {
+        let (ours, mut theirs) = UnixStream::pair().unwrap();
+        let host = std::thread::spawn(move || {
+            let mut reader = BufReader::new(theirs.try_clone().unwrap());
+            let request = receive::<Request>(&mut reader).unwrap();
+            for answer in &answers {
+                send(&mut theirs, answer).unwrap();
+            }
+            request
+        });
+        let c = Connection {
+            reader: BufReader::new(ours.try_clone().unwrap()),
+            writer: ours,
+            named: named("0.72.0", pid, "2026-12-20T00:00:00Z"),
+        };
+        (c, host)
+    }
+
+    fn exits(code: i32, stdout: &str) -> Answer {
+        Answer::Output(Output {
+            stdout: stdout.into(),
+            code,
+            ..Default::default()
+        })
+    }
+
+    /// A drain whose host process starts afresh asks the same process
+    /// again, without closing the host again, and goes on with its wait.
+    #[test]
+    fn a_drain_goes_on_after_a_hand_over() {
+        let (first, asked) = answering(7, vec![Answer::Stdout("waiting for 1 check:\n".into())]);
+        let (second, again) = answering(7, vec![exits(0, "no check is left on this host\n")]);
+        let mut second = Some(second);
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let code = drained(
+            first,
+            (true, false),
+            &mut |pid| {
+                assert_eq!(pid, 7);
+                Ok(second.take())
+            },
+            &|| false,
+            &mut out,
+            &mut err,
+        )
+        .unwrap();
+        assert_eq!(code, 0);
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            "waiting for 1 check:\nno check is left on this host\n"
+        );
+        let request = |close| Request::Drain {
+            close,
+            wait: true,
+            json: false,
+        };
+        assert_eq!(asked.join().unwrap(), request(true));
+        assert_eq!(again.join().unwrap(), request(false));
+    }
+
+    /// A drain whose host process ended, with another in its place or none,
+    /// fails saying that its checks ended with it, and never that none is
+    /// left.
+    #[test]
+    fn a_drain_whose_host_process_ended_never_says_none_is_left() {
+        let (c, host) = answering(7, vec![Answer::Stdout("waiting for 1 check:\n".into())]);
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let failed = drained(
+            c,
+            (true, false),
+            &mut |_| Ok(None),
+            &|| false,
+            &mut out,
+            &mut err,
+        )
+        .unwrap_err()
+        .to_string();
+        host.join().unwrap();
+        assert!(failed.contains("(pid 7), ended"), "{failed}");
+        assert!(failed.contains("ended with it"), "{failed}");
+        let said = String::from_utf8(out).unwrap() + &failed;
+        assert!(!said.contains("no check is left"), "{said}");
+    }
+
+    /// Ctrl-C on a drain ends its wait alone: it exits 130, says that the
+    /// host stays drained and what opens it, and asks no host process more.
+    #[test]
+    fn a_drain_stopped_says_the_host_stays_drained() {
+        let (c, host) = answering(7, vec![Answer::Stdout("waiting for 1 check:\n".into())]);
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let code = drained(
+            c,
+            (true, false),
+            &mut |_| panic!("a stopped drain asks again"),
+            &|| true,
+            &mut out,
+            &mut err,
+        )
+        .unwrap();
+        host.join().unwrap();
+        assert_eq!(code, crate::STOPPED);
+        let err = String::from_utf8(err).unwrap();
+        assert!(err.contains("stays drained"), "{err}");
+        assert!(err.contains("`sluice undrain` opens it"), "{err}");
+    }
+
+    /// A `sluice exec` of `main` from `/w/a`.
+    fn exec_ask() -> Request {
+        super::super::commands::tests::exec_request()
+    }
+
+    /// Under a service manager, a check that never started sends the same
+    /// request to the next host process, however often the service
+    /// restarts, says once that it waits, and exits with its result.
+    #[test]
+    fn a_waiting_check_asks_the_next_host_process() {
+        let (first, one) = answering(7, vec![Answer::NotStarted]);
+        let (second, two) = answering(8, vec![Answer::NotStarted]);
+        let (third, three) = answering(9, vec![exits(1, "failed\n")]);
+        let mut next = vec![third, second];
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let code = commanded(
+            first,
+            &exec_ask(),
+            &mut || {
+                let c = next.pop();
+                Ok(Next::Waited(Box::new(move || Ok(c))))
+            },
+            &mut out,
+            &mut err,
+        )
+        .unwrap();
+        assert_eq!(code, 1);
+        assert_eq!(String::from_utf8(out).unwrap(), "failed\n");
+        assert_eq!(
+            String::from_utf8(err).unwrap(),
+            "sluice: the host process restarts; this check waits for the next one\n"
+        );
+        for host in [one, two, three] {
+            assert_eq!(host.join().unwrap(), exec_ask());
+        }
+    }
+
+    /// The wait for the next host process ends after three minutes where
+    /// none answers, at Ctrl-C at once, and as soon as one answers.
+    #[test]
+    fn a_waiting_check_gives_up_after_three_minutes() {
+        use std::cell::Cell;
+        let at = Cell::new(Duration::from_secs(40));
+        let (now, pause) = (|| at.get(), |d| at.set(at.get() + d));
+        let stopped = Cell::new(false);
+        let interrupted = || stopped.get();
+        let looks = Looks {
+            now: &now,
+            pause: &pause,
+            interrupted: &interrupted,
+        };
+        let none = || -> Result<Option<()>> { Ok(None) };
+        assert_eq!(NEXT_WAIT, Duration::from_secs(180));
+        assert_eq!(looked_for(none, &looks, NEXT_WAIT).unwrap(), Found::None);
+        assert_eq!(at.get(), Duration::from_secs(220));
+        let mut look = 0;
+        let third = || {
+            look += 1;
+            Ok((look == 3).then_some(look))
+        };
+        assert_eq!(looked_for(third, &looks, NEXT_WAIT).unwrap(), Found::It(3));
+        stopped.set(true);
+        assert_eq!(looked_for(none, &looks, NEXT_WAIT).unwrap(), Found::Stopped);
+
+        // What it then says names the socket and the setting.
+        let (c, host) = answering(7, vec![Answer::NotStarted]);
+        let failed = commanded(
+            c,
+            &exec_ask(),
+            &mut || {
+                Ok(Next::Waited(Box::new(|| {
+                    bail!("answers on no socket at /s.sock")
+                })))
+            },
+            &mut Vec::new(),
+            &mut Vec::new(),
+        )
+        .unwrap_err();
+        host.join().unwrap();
+        assert_eq!(failed.to_string(), "answers on no socket at /s.sock");
+    }
+
+    /// With no service, a host process that stopped was stopped on purpose:
+    /// a check that waited fails, saying that it ended, and starts none.
+    #[test]
+    fn a_waiting_check_with_no_service_fails() {
+        crate::in_kit(|kit, _| {
+            let dir = Scratch::new(kit.state(), "no-service");
+            let client = Client {
+                program: dir.0.join("no-such-sluice"),
+                paths: paths_in(&dir.0),
+                version: Version::parse("0.72.0"),
+                env: vec![("XDG_CONFIG_HOME".into(), dir.0.join("config").into())],
+            };
+            let (c, host) = answering(7, vec![Answer::NotStarted]);
+            let mut err = Vec::new();
+            let failed = commanded(
+                c,
+                &exec_ask(),
+                &mut || client.next_host_process(),
+                &mut Vec::new(),
+                &mut err,
+            )
+            .unwrap_err();
+            host.join().unwrap();
+            assert!(
+                failed
+                    .to_string()
+                    .contains("(pid 7), ended before the command did"),
+                "{failed}"
+            );
+            assert!(err.is_empty());
+            assert!(!client.paths.start_lock().exists(), "it started one");
+        })
     }
 }

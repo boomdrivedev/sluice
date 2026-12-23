@@ -318,6 +318,7 @@ impl Bound {
         };
         let jobs = instance.jobs();
         let caches = instance.caches.clone();
+        let machine = instance.machine;
         Ok(Bound {
             // A session's place's release command is the check seam's to
             // build, and the end of a preview's containers the check seam's
@@ -335,7 +336,7 @@ impl Bound {
                     Box::new(checks::names_release),
                     Box::new(move |place, tests, limits, dir| {
                         checks::release_request(
-                            place, tests, limits, jobs, &caches, dir, &releasing,
+                            place, tests, limits, machine, jobs, &caches, dir, &releasing,
                         )
                     }),
                 )
@@ -467,6 +468,8 @@ pub fn forge_app(
 /// `branch`'s remote is on is set up so only sluice may move the branch
 /// there. `branch` defaults to the one checked out in `dir`. Says each thing
 /// checked, or with `json` one document of them; exits 1 when any fails.
+/// Each pool on GitHub is read against the workflows this sluice writes,
+/// which name no version, so a sluice of any version reads them.
 pub fn forge_check(
     dir: &Path,
     branch: Option<&str>,
@@ -621,7 +624,8 @@ fn findings(
         Ok(None) => {}
         Ok(Some(policy)) => {
             for pool in policy.pools.iter().filter(|p| p.kind.0 == "github") {
-                let wants = github::workflows::sluice(crate::VERSION, &pool.runners);
+                let action = github::actions::field(&pool.kind, "action").ok();
+                let wants = github::workflows::sluice_at(action.as_deref());
                 let signer = policy.signers.get(&pool.signer).map(|s| &s.identity);
                 found.extend(github::check::pool(&app, &repo, pool, signer, &wants));
             }
@@ -749,6 +753,11 @@ fn operator_token() -> Option<String> {
 impl crate::exec::Host for Bound {
     fn host_process(&self) -> &dyn crate::host_process::HostProcess {
         &*self.host_process
+    }
+
+    fn record_pool_ends(&self, s: &sluice_core::Sluice<'_>, branch: &str) -> Vec<String> {
+        crate::job::record_ended(s, &self.tests, branch)
+            .unwrap_or_else(|e| vec![format!("{branch}'s pool runs could not be read: {e:#}")])
     }
 
     fn programs(&self) -> Result<crate::programs::Programs> {
@@ -961,19 +970,6 @@ mod tests {
                     200,
                     json!({ "type": "file", "encoding": "base64", "content": w }),
                 ),
-                ("/repos/o/r/environments/sluice", _) => answer(
-                    200,
-                    json!({
-                        "name": "sluice",
-                        "deployment_branch_policy": {
-                            "protected_branches": false, "custom_branch_policies": true
-                        },
-                    }),
-                ),
-                ("/repos/o/r/environments/sluice/deployment-branch-policies", _) => answer(
-                    200,
-                    json!({ "total_count": 1, "branch_policies": [{ "name": "main", "type": "branch" }] }),
-                ),
                 _ => answer(404, json!({ "message": "Not Found" })),
             }
         })
@@ -981,7 +977,15 @@ mod tests {
 
     /// A host whose `[forge]` names app 4242 and its key, or no `[forge]`.
     fn host(forge: bool) -> Instance {
-        let mut instance = Instance::from_text("", None, 4, 4, None).unwrap();
+        let mut instance = Instance::from_text(
+            "",
+            None,
+            4,
+            4,
+            crate::instance::HostMemory::all(16 << 30),
+            None,
+        )
+        .unwrap();
         instance.forge = forge.then(|| crate::instance::Forge {
             app_id: 4242,
             source: crate::instance::Source::Key("/etc/sluice/app.pem".into()),
@@ -1089,6 +1093,7 @@ mod tests {
                 &process,
                 kit.tasks(),
                 sluice_store::drive::SPOKEN,
+                crate::store_build(),
             ));
             let bound = Bound::open_holding(
                 repo.path(),
@@ -1126,8 +1131,13 @@ mod tests {
             let process = kit.state().join("attached-host-process");
             std::fs::create_dir_all(&process).unwrap();
             let stores = Arc::new(
-                Stores::new(&process, kit.tasks(), sluice_store::drive::SPOKEN)
-                    .attached(accounts(&folder, keys.clone())),
+                Stores::new(
+                    &process,
+                    kit.tasks(),
+                    sluice_store::drive::SPOKEN,
+                    crate::store_build(),
+                )
+                .attached(accounts(&folder, keys.clone())),
             );
             let pusher = |instance: Instance| {
                 let bound = Bound::open_holding(
@@ -1179,7 +1189,6 @@ mod tests {
             let pools = [
                 "ok      the signer forge verifies .github/workflows/sluice.yml at refs/heads/main",
                 "ok      the app may run o/r's workflows",
-                "ok      only main may use o/r's sluice environment",
             ];
             let found = checked(&kit, &repo, "main", &host(true), &github(&kit, None));
             let (code, lines) = said("main", &found, false);
@@ -1217,10 +1226,7 @@ mod tests {
                 "{lines}"
             );
 
-            let pool = &sluice_core::policy::Policy::parse(POOL_POLICY)
-                .unwrap()
-                .pools[0];
-            let wants = github::workflows::sluice(crate::VERSION, &pool.runners);
+            let wants = github::workflows::sluice();
             let found = checked(&kit, &repo, "main", &host(true), &github(&kit, Some(wants)));
             let (code, lines) = said("main", &found, false);
             assert_eq!(code, 0, "{lines}");

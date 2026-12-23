@@ -1,12 +1,13 @@
 [package]
 name = "sluice-core"
-version.workspace = true
 edition.workspace = true
 license.workspace = true
 description = "The core of sluice: the policy, the records, the step function. No I/O but through the seams."
 
 [dependencies]
 sluice-seams = { path = "../sluice-seams" }
+# The setups a pool names, each as the setup crate holds it.
+sluice-setup = { path = "../sluice-setup" }
 anyhow.workspace = true
 base64.workspace = true
 chrono.workspace = true

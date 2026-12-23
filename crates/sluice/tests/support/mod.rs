@@ -355,7 +355,11 @@ pub fn start(
     request: &sluice_seams::RunRequest,
 ) -> anyhow::Result<sluice_seams::RunHandle> {
     let part = tests
-        .hold(sluice_seams::RunKind::Queue, "main")?
+        .hold(
+            sluice_seams::RunKind::Queue,
+            "main",
+            &sluice_seams::DeclaredCost::EVEN_SHARE,
+        )?
         .ok_or(sluice_seams::AtBound)?;
     tests.start(request, part)
 }
@@ -645,6 +649,27 @@ pub fn env_of(c: &Command) -> Vec<(OsString, OsString)> {
         }
     }
     env.into_iter().collect()
+}
+
+#[cfg(feature = "tools")]
+/// sluice's binary copied into `bin`: another sluice, at its own path.
+pub fn copied(bin: &Path) -> PathBuf {
+    let copy = bin.join("sluice");
+    std::fs::copy(env!("CARGO_BIN_EXE_sluice"), &copy).unwrap();
+    std::fs::canonicalize(&copy).unwrap()
+}
+
+#[cfg(feature = "tools")]
+/// A copy of sluice in the kit's folder `name`, with `version` written
+/// beside it in `sluice.version`, as the package that installs it would,
+/// where one is given.
+pub fn packaged(kit: &Kit, name: &str, version: Option<&str>) -> PathBuf {
+    let bin = folder(kit, name);
+    let copy = copied(&bin);
+    if let Some(version) = version {
+        std::fs::write(bin.join(sluice::version::FILE), version).unwrap();
+    }
+    copy
 }
 
 #[cfg(feature = "tools")]
@@ -1212,6 +1237,7 @@ pub fn moon_checks(kit: &Kit, common: &Path) -> sluice::profiles::checks::Checks
             bound: 2,
             reserved: 0,
             processors: 8,
+            memory: 16 << 30,
             forge: None,
             signing: None,
             peers: Default::default(),
@@ -1223,6 +1249,7 @@ pub fn moon_checks(kit: &Kit, common: &Path) -> sluice::profiles::checks::Checks
             managed: false,
             clones: Default::default(),
             early_check: None,
+            machine: sluice::instance::Machine::Shared,
         },
         programs(kit),
     )
@@ -1282,6 +1309,29 @@ pub fn run_to_its_end(
         sluice_seams::Progress::Finished(report) => (run, report),
         other => panic!("the run let go of its lock unfinished: {other:?}"),
     }
+}
+
+/// A stand-in of macOS's `/bin/bash`, bash 3.2, as `folder/bash`: it
+/// answers its version, 3.2.57, and, run as sluice runs a bash to source a
+/// toolchain, `-c 'source "$0" >&2; exec "$@"' <script> <command>…`, it
+/// reads a script that holds bash 4's `;&` no further than the syntax
+/// error there, as bash 3.2 does, then runs the command.
+pub fn old_bash(folder: &Path) {
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::create_dir_all(folder).unwrap();
+    let bash = folder.join("bash");
+    std::fs::write(
+        &bash,
+        "#!/bin/sh\n\
+         if [ \"$1\" = --version ]; then\n  \
+           echo 'GNU bash, version 3.2.57(1)-release (arm64-apple-darwin25)'\n  exit 0\nfi\n\
+         [ \"$1\" = -c ] || exit 2\nscript=$3\nshift 3\n\
+         if grep -q ';&' \"$script\"; then\n  \
+           echo \"$script: line 1: syntax error near unexpected token \\`;&'\" >&2\n\
+         else\n  . \"$script\" >&2\nfi\nexec \"$@\"\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&bash, std::fs::Permissions::from_mode(0o755)).unwrap();
 }
 
 /// A fake [`Engine`] over TLS on a local TCP port, taking a connection only

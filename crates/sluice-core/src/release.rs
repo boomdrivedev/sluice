@@ -15,15 +15,18 @@
 //! never tried again
 //! (`a-place-whose-working-copy-is-gone-is-released-once-and-freed`).
 //!
-//! The places a round releases together are tried first, each by the
-//! checkout seam, and what became of all of them is then written to the
-//! branch's records in one write, so a withdrawal that leaves many places
-//! is one write of its branch's records, not one for each place. A round
-//! tries places for [`RELEASING_FOR`] at most: the places it did not try
+//! A round has one release step, one time for it and one write. The step
+//! gathers every place the round releases, its ended runs' first; tries
+//! each by the checkout seam for [`RELEASING_FOR`] at most from the first;
+//! and writes what became of all of them, with the runs that closes, to
+//! the branch's records in one write, so a withdrawal that leaves many
+//! places is one write, not one for each place. The places it did not try
 //! wait in its records, or among this host's places, for the next round,
-//! so a long release never keeps the repository's other asks waiting for
-//! the round, and the host starts and claims no run until it has tried
-//! each (`a-host-claims-no-run-while-a-place-it-left-stands`).
+//! so a long release keeps no change of the repository waiting for more
+//! than one round, and the host starts and claims no run until a round has
+//! tried each (`a-long-release-keeps-no-ask-waiting-past-one-round`,
+//! `a-host-claims-no-run-while-a-place-it-left-stands`). `sluice release`
+//! and a pool's job are no round, and release their one place at once.
 
 use std::time::Duration;
 
@@ -34,10 +37,11 @@ use crate::records::{Event, FailedRelease};
 use crate::step::RELEASE_RETRIES;
 use crate::Sluice;
 
-/// How long a round goes on trying places' releases in one go, from its
-/// first: once it has passed, the round tries no further place, writes
-/// what it tried, and leaves the rest for its next round. The first place
-/// is always tried, so each round frees at least one.
+/// How long a round's one release step goes on trying places' releases,
+/// from its first: once it has passed, the round tries no further place,
+/// writes what became of those it tried in its one write, and leaves the
+/// rest for its next round. The first place is always tried, so each round
+/// that has a place to release tries at least one.
 pub const RELEASING_FOR: Duration = Duration::from_secs(10);
 
 /// What became of a combination's checkout that was released, as the

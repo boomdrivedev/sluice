@@ -3,8 +3,10 @@
 //! the supervisor (`crate::runs`), held to the policy's limits, and says
 //! what it enforced (`a-run-is-recorded-with-what-its-executor-enforced`):
 //!
-//! - `"open"`: the process group alone; holds nothing else, confines
-//!   nothing;
+//! - `"open"`: the process group alone, confining nothing; on Linux, in a
+//!   host process whose unit delegates it a cgroup, each run in a cgroup
+//!   of its own, which holds the memory the policy states
+//!   ([`crate::cgroups`]); elsewhere it holds nothing else;
 //! - `"sandbox"`: on macOS, Seatbelt (`sandbox-exec`) with writes allowed
 //!   only to the place, its scratch directory, the host's cache
 //!   directories, the store where moon keeps what it shares for the run, as
@@ -73,13 +75,13 @@ use sluice_seams::{
     log_tail, AtBound, Enforced, Equip, EquipStep, Equipped, Found, HostRun, KeptOutTask, Limits,
     Network, NotRun, Outcome, Part, Place, Progress, Proof, Reading, Reads, Refusals, Rev,
     RunHandle, RunKind, RunLogs, RunReport, RunRequest, Running, Setting, Settings, Source,
-    StartFailed, TaskLog, TaskProgress, TaskResult, TaskState, Tests, Through,
+    StartFailed, TaskLog, TaskProgress, TaskResult, TaskState, TasksOf, Tests, Through,
 };
 
 use super::moon::{self, Moon};
 use crate::host_count::HostCount;
 use crate::host_process::room::{self, Room, Shared};
-use crate::instance::{HostCache, Instance};
+use crate::instance::{HostCache, Instance, Machine};
 use crate::runs::{Ended, Request, RunState, Runs};
 use crate::sessions::Sessions;
 
@@ -94,8 +96,9 @@ pub struct Context<'a> {
     pub request: &'a RunRequest,
     /// The command's whole environment.
     pub env: &'a BTreeMap<String, String>,
-    /// What `[tests] toolchain` printed, sourced before every command.
-    pub toolchain: Option<&'a Path>,
+    /// What `[tests] toolchain` printed, sourced before every command,
+    /// and the bash that sources it.
+    pub toolchain: Option<Sourced<'a>>,
     /// The cores the run is given.
     pub jobs: usize,
     /// The child call that runs each command to its end, as what builds
@@ -103,21 +106,32 @@ pub struct Context<'a> {
     pub programs: &'a crate::programs::Programs,
 }
 
+/// A toolchain's script, as the run's toolchain step printed it, and the
+/// bash that sources it, which that step named on the run's PATH
+/// ([`bash`]).
+#[derive(Clone, Debug)]
+pub struct Sourced<'a> {
+    pub script: &'a Path,
+    pub bash: PathBuf,
+}
+
 impl Context<'_> {
     /// `argv` with the repository's toolchain set up: its script sourced,
     /// with anything it prints sent to stderr, so a command's stdout is
-    /// the command's alone. The script is sourced by the `bash` on the
-    /// run's PATH: what toolchains print is written for a current bash
-    /// (devenv's uses bash 4's `;&`), and macOS's `/bin/bash` is 3.2.
+    /// the command's alone. The script is sourced by the bash the
+    /// toolchain step named, by its path, never a `bash` the command looks
+    /// up on PATH: what toolchains print is written for a current bash
+    /// (devenv's uses bash 4's `;&`), and macOS's `/bin/bash`, first on a
+    /// PATH that puts the system's folders before Nix's, is 3.2.
     pub fn argv(&self, argv: &[&str]) -> Vec<String> {
         let argv = argv.iter().map(|s| s.to_string());
-        match self.toolchain {
+        match &self.toolchain {
             None => argv.collect(),
-            Some(script) => [
-                "bash".to_string(),
+            Some(sourced) => [
+                sourced.bash.to_string_lossy().into_owned(),
                 "-c".into(),
                 r#"source "$0" >&2; exec "$@""#.into(),
-                script.to_string_lossy().into_owned(),
+                sourced.script.to_string_lossy().into_owned(),
             ]
             .into_iter()
             .chain(argv)
@@ -232,6 +246,23 @@ struct Meta {
     mark: Option<String>,
 }
 
+/// What a pool's job left once its run ended and its sign job signed, as
+/// the sign job hands it to its own record, or downloaded for the host
+/// that leads the branch to record
+/// (`the-leading-host-records-a-pools-signed-result`): the run job's
+/// directory, holding its report and proof or why it holds none, where
+/// the run kept one; the sign job's signed result, a Sigstore bundle
+/// verified against the pool's signer, where it signed any key; why its
+/// signed result counts for nothing, where it does not verify; and where
+/// the pool keeps the run's log.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Handed {
+    pub report: Option<PathBuf>,
+    pub bundle: Option<PathBuf>,
+    pub refused: Option<String>,
+    pub at: Option<String>,
+}
+
 /// A pool the binding hands this profile, to start runs on.
 pub trait Launcher: Send + Sync {
     fn launch(&self, launch: &sluice_seams::Launch) -> Result<()>;
@@ -243,6 +274,22 @@ pub trait Launcher: Send + Sync {
         remote: Option<&str>,
     ) -> Result<sluice_seams::Job>;
     fn wake(&self, kind: &(String, Setting), branch: &str, remote: Option<&str>) -> Result<()>;
+    /// What the job `claim` holds handed over, once its run ended and its
+    /// sign job signed, downloaded into `into` for the host that leads the
+    /// branch to record, its signed result verified against `signer`, the
+    /// pool's signer's identity; `None` while it runs, where its sign job
+    /// did not end done, and for a pool whose own jobs record their runs,
+    /// as a CodeBuild sign build does.
+    fn handed(
+        &self,
+        _kind: &(String, Setting),
+        _signer: &(String, Setting),
+        _claim: &str,
+        _remote: Option<&str>,
+        _into: &Path,
+    ) -> Result<Option<Handed>> {
+        Ok(None)
+    }
 }
 
 /// The check seam's profile, for the repository whose common dir is
@@ -270,6 +317,23 @@ pub struct Checks {
 }
 
 impl Checks {
+    /// What the job `claim` holds of the pool of `kind` handed over, as
+    /// its pool's [`Launcher::handed`] gives it; `None` from a pool this
+    /// host cannot ask.
+    pub fn handed(
+        &self,
+        kind: &(String, Setting),
+        signer: &(String, Setting),
+        claim: &str,
+        remote: Option<&str>,
+        into: &Path,
+    ) -> Result<Option<Handed>> {
+        match self.pools.get(&kind.0) {
+            Some(p) => p.handed(kind, signer, claim, remote, into),
+            None => Ok(None),
+        }
+    }
+
     /// `program` is the `sluice` executable that supervises a run.
     /// The check seam of the repository whose common directory is
     /// `common`, its runs supervised by `program`, under the host's
@@ -313,7 +377,12 @@ impl Checks {
     pub fn with_running(mut self, dir: PathBuf) -> Self {
         let count = HostCount::new(dir);
         if self.room.get().is_none() {
-            let room = Room::over(count.clone(), self.instance.bound, self.instance.reserved);
+            let room = Room::over(
+                count.clone(),
+                self.instance.allocation(),
+                self.instance.bound,
+                self.instance.reserved,
+            );
             let _ = self.room.set(RoomHandle::Here(Shared::new(room)));
         }
         self.running = Some(count);
@@ -424,11 +493,17 @@ pub enum RoomHandle {
 }
 
 impl RoomHandle {
-    /// A part of `kind` for a run of `repository` on `branch`; `None` where
-    /// the room refuses it.
-    fn hold(&self, kind: RunKind, repository: &Path, branch: &str) -> Result<Option<Part>> {
+    /// A part of `kind` for a run of `repository` on `branch`, whose checks
+    /// declare `declared`; `None` where the room refuses it.
+    fn hold(
+        &self,
+        kind: RunKind,
+        repository: &Path,
+        branch: &str,
+        declared: &sluice_seams::DeclaredCost,
+    ) -> Result<Option<Part>> {
         match self {
-            RoomHandle::Here(shared) => shared.hold(kind, repository, branch),
+            RoomHandle::Here(shared) => shared.hold(kind, repository, branch, declared),
         }
     }
 }
@@ -459,11 +534,26 @@ enum Kind {
     Sandbox,
 }
 
+/// The executor the policy names, as [`choose_with`] reads it in this
+/// process: one that gives each run a cgroup of its own where it is a host
+/// process that readied its unit's ([`crate::cgroups::base`]).
+fn choose(limits: &Limits, machine: Machine) -> Result<Kind> {
+    choose_with(limits, machine, crate::cgroups::base().is_some())
+}
+
 /// The executor the policy names (`open` when it names none), or a refusal
-/// naming the limit it cannot hold, before anything runs.
-fn choose(limits: &Limits) -> Result<Kind> {
+/// naming the limit it cannot hold, before anything runs. On the run's own
+/// machine, which holds a policy's `sandbox` and its network limit by being
+/// made for the one run, `sandbox` is the open executor, which then refuses
+/// a memory limit alone
+/// (`a-pools-runner-holds-the-sandbox-as-the-runs-own-machine@09f8c603e3f9`).
+/// Where `cgroups`, the process gives each run a cgroup of its own, and the
+/// open executor holds a stated memory as the cgroup's `memory.max`
+/// (`a-run-is-recorded-with-what-its-executor-enforced@7fb45d1de721`).
+fn choose_with(limits: &Limits, machine: Machine, cgroups: bool) -> Result<Kind> {
     let kind = match limits.executor.as_deref() {
         None | Some("open") => Kind::Open,
+        Some("sandbox") if machine == Machine::RunsOwn => Kind::Open,
         Some("sandbox") => Kind::Sandbox,
         Some("container") => {
             bail!("[executor] kind = \"container\": the container executor is not built yet")
@@ -474,13 +564,31 @@ fn choose(limits: &Limits) -> Result<Kind> {
     };
     match kind {
         Kind::Open => {
-            if let Some(m) = limits.memory {
-                bail!(
-                    "[executor] memory = {m} bytes: the open executor cannot hold a memory limit"
-                );
+            // Where the policy names the sandbox, the memory's refusal says
+            // why the open executor holds the run.
+            let held = match limits.executor.as_deref() {
+                Some("sandbox") => {
+                    ", and on the run's own machine the sandbox is held by the machine, so the \
+                     open executor runs the checks"
+                }
+                _ => "",
+            };
+            match limits.memory {
+                Some(m) if !cgroups => bail!(
+                    "[executor] memory = {m} bytes: the open executor cannot hold a memory \
+                     limit{held}"
+                ),
+                _ => {}
             }
-            if let Some(n @ (Network::Denied | Network::Localhost)) = limits.network {
-                bail!("[executor] network = {n:?}: the open executor cannot hold a run's network");
+            // The run's own machine holds the network limit itself, so only
+            // a machine that outlives its run refuses it.
+            if machine == Machine::Shared {
+                if let Some(n @ (Network::Denied | Network::Localhost)) = limits.network {
+                    bail!(
+                        "[executor] network = {n:?}: the open executor cannot hold a run's \
+                         network"
+                    );
+                }
             }
         }
         Kind::Sandbox => {
@@ -496,19 +604,23 @@ fn choose(limits: &Limits) -> Result<Kind> {
 }
 
 /// What a path is to a sandboxed run's profile. The grant digests the
-/// profile with each path named by its role, so places and hosts given one
-/// profile give one grant.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+/// profile with each path named by its role, and each host cache's by the
+/// cache's name ([`cache_name`]), so places and hosts given one profile
+/// give one grant, and a run given another cache or socket another.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Role {
     /// The place's checkout.
     Place,
     /// The place's scratch directory.
     Scratch,
-    /// A directory every place's runs share: a host cache's, or the
-    /// runner's store outside the place.
-    Cache,
-    /// A host cache's socket.
-    CacheSocket,
+    /// A folder the runner keeps outside the place, its store or its task
+    /// archives: by its role alone, since the run reaches it wherever the
+    /// runner's own settings put it.
+    Runner,
+    /// A host cache's directory, by the cache's name.
+    Cache(String),
+    /// A host cache's socket, by its name.
+    CacheSocket(String),
     /// The container engine's unix socket.
     EngineSocket,
     /// The container engine's TCP address.
@@ -518,16 +630,30 @@ enum Role {
 }
 
 impl Role {
-    fn token(self) -> &'static str {
+    fn token(&self) -> String {
         match self {
-            Role::Place => "<place>",
-            Role::Scratch => "<scratch>",
-            Role::Cache => "<cache>",
-            Role::CacheSocket => "<cache-socket>",
-            Role::EngineSocket => "<engine-socket>",
-            Role::EngineTcp => "<engine-tcp>",
-            Role::UserTmp => "<user-tmp>",
+            Role::Place => "<place>".into(),
+            Role::Scratch => "<scratch>".into(),
+            Role::Runner => "<runner>".into(),
+            Role::Cache(name) => format!("<cache {name}>"),
+            Role::CacheSocket(name) => format!("<cache-socket {name}>"),
+            Role::EngineSocket => "<engine-socket>".into(),
+            Role::EngineTcp => "<engine-tcp>".into(),
+            Role::UserTmp => "<user-tmp>".into(),
         }
+    }
+}
+
+/// What the grant names a host cache's directory or socket by: the path
+/// as the run's tools find it, under `~/` where it lies in `home`, the home
+/// the host's settings expand `~/` in, and whole otherwise. So the same
+/// cache in two hosts' homes has one name, and the Nix daemon's socket,
+/// at one path on every host, is named by that path.
+fn cache_name(path: &Path, home: Option<&Path>) -> String {
+    match home.and_then(|h| path.strip_prefix(h).ok()) {
+        Some(rest) if rest.as_os_str().is_empty() => "~".into(),
+        Some(rest) => format!("~/{}", rest.to_string_lossy()),
+        None => path.to_string_lossy().into_owned(),
     }
 }
 
@@ -536,13 +662,14 @@ impl Role {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct Reach {
     /// What it may write: the place's checkout and scratch, then the
-    /// shared directories, each by its role.
+    /// runner's folders outside them, then each host cache's directory by
+    /// the cache's name.
     writable: Vec<(Role, PathBuf)>,
     /// Names of files the runner's tools stamp wherever they are installed.
     stamps: Vec<String>,
     network: Option<Network>,
     /// The unix sockets it may reach whatever the network: the engine's,
-    /// then the caches'.
+    /// then each cache's by its name.
     sockets: Vec<(Role, PathBuf)>,
     /// The container engine's TCP addresses, by host and port.
     tcp: Vec<(String, u16)>,
@@ -559,8 +686,10 @@ struct Reach {
 struct Profile {
     /// The Seatbelt profile the run is held to.
     text: String,
-    /// `sb1:` and the first 16 bytes of the SHA-256 of the profile with
-    /// every path named by its role, in hex.
+    /// `sb2:` and the first 16 bytes of the SHA-256 of the profile with
+    /// every path named by its role, in hex. `sb2:` names each host cache
+    /// and its socket, which `sb1:` did not, so no grant of a run recorded
+    /// before is the grant of one after.
     grant: String,
 }
 
@@ -572,7 +701,7 @@ impl Reach {
         let hex: String = digest[..16].iter().map(|b| format!("{b:02x}")).collect();
         Profile {
             text: seatbelt(self, false),
-            grant: format!("sb1:{hex}"),
+            grant: format!("sb2:{hex}"),
         }
     }
 }
@@ -591,15 +720,17 @@ impl Reach {
 /// writes, a write to `/dev/dtracehelper`, which every program's loader is
 /// refused and goes on from and no check needs, is refused with no report.
 ///
-/// With `roles`, each path is named by its role and each line is kept once,
-/// in order, so two hosts with two and three caches, or a path given and
-/// resolved, render the same; this is the text the grant digests. Stamps,
-/// literal device paths and the resolver's socket are written as they are
-/// either way, so the profile written and its grant cannot drift.
+/// With `roles`, each path is named by its role, a host cache's directory
+/// and socket by the cache's name, and each line is kept once, in order, so
+/// a path given and resolved, or the same caches in two hosts' homes,
+/// render the same, and one more cache or socket renders another; this is
+/// the text the grant digests. Stamps, literal device paths and the
+/// resolver's socket are written as they are either way, so the profile
+/// written and its grant cannot drift.
 fn seatbelt(reach: &Reach, roles: bool) -> String {
     let quote = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
-    let path = |role: Role, p: &Path| match roles {
-        true => role.token().to_string(),
+    let path = |role: &Role, p: &Path| match roles {
+        true => quote(&role.token()),
         false => quote(&p.to_string_lossy()),
     };
     // Where Chromium keeps the socket that makes it one instance per
@@ -624,7 +755,7 @@ fn seatbelt(reach: &Reach, roles: bool) -> String {
     p.push_str(&deny("file-write*"));
     p.push_str("(allow file-write*\n");
     for (role, w) in &reach.writable {
-        p.push_str(&format!("  (subpath \"{}\")\n", path(*role, w)));
+        p.push_str(&format!("  (subpath \"{}\")\n", path(role, w)));
     }
     if let Some(b) = &browser {
         p.push_str(&format!("  {b}\n"));
@@ -654,7 +785,7 @@ fn seatbelt(reach: &Reach, roles: bool) -> String {
         let mut own: Vec<String> = reach
             .writable
             .iter()
-            .map(|(role, w)| format!("(subpath \"{}\")", path(*role, w)))
+            .map(|(role, w)| format!("(subpath \"{}\")", path(role, w)))
             .collect();
         own.extend(browser);
         // One rule a path: a socket filter takes one path, not a list.
@@ -669,7 +800,7 @@ fn seatbelt(reach: &Reach, roles: bool) -> String {
     for (role, s) in &reach.sockets {
         p.push_str(&format!(
             "(allow network-outbound (remote unix-socket (path-literal \"{}\")))\n",
-            path(*role, s)
+            path(role, s)
         ));
     }
     // The engine's TCP address, whatever the network. Seatbelt names a
@@ -767,19 +898,57 @@ fn toolchain_argv(tests: &Settings) -> Result<Option<Vec<String>>> {
 /// The toolchain step's name.
 const TOOLCHAIN: &str = "toolchain";
 
-/// The toolchain step: `[tests] toolchain` run in the place, outside the
-/// executor, and what it prints kept in `script`. Its words are its error
-/// stream alone, since its output is the script.
+/// The bash that sources a run's toolchain, and runs a pool's chain of
+/// several setups' one command, for a run whose PATH is `path`: the setup
+/// crate's ([`sluice_setup::bash`]), the first `bash` there of version 4
+/// or later, each `bash` it finds asked its version through `programs`,
+/// outside the executor.
+pub fn bash(
+    path: Option<&str>,
+    programs: &crate::programs::Programs,
+) -> std::result::Result<PathBuf, sluice_setup::NoBash> {
+    sluice_setup::bash(path.map(std::ffi::OsStr::new), |bash| {
+        let mut command = programs.command(bash);
+        command
+            .args(sluice_setup::BASH_VERSION)
+            .env_clear()
+            .stdin(std::process::Stdio::null());
+        let out = programs.output("equip", command).ok()?;
+        out.status
+            .success()
+            .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+    })
+}
+
+/// [`bash`] on the PATH that a run started on this thread takes, as
+/// [`environment`] gives it: a pool's job names its chain's bash by it.
+pub fn runs_bash(
+    programs: &crate::programs::Programs,
+) -> std::result::Result<PathBuf, sluice_setup::NoBash> {
+    bash(run_var("PATH").as_deref(), programs)
+}
+
+/// The toolchain step: the bash that sources what it prints named on the
+/// PATH of `env` ([`bash`]), then `[tests] toolchain` run in the place,
+/// outside the executor, and what it prints kept in `script`; that bash,
+/// where the step passed. Its words are its error stream alone, since its
+/// output is the script. A PATH with no bash to source the script fails
+/// the step, in the words that name each `bash` it holds, before the
+/// toolchain runs.
 fn toolchain(
     argv: &[String],
     place: &Path,
     env: &BTreeMap<String, String>,
     script: &Path,
     programs: &crate::programs::Programs,
-) -> Result<EquipStep> {
+) -> Result<(EquipStep, Option<PathBuf>)> {
     let (program, args) = argv
         .split_first()
         .ok_or_else(|| anyhow!("[tests] toolchain names no command"))?;
+    let bash = match bash(env.get("PATH").map(String::as_str), programs) {
+        Ok(bash) => bash,
+        Err(none) => return Ok((failed(TOOLCHAIN, &none.to_string(), ""), None)),
+    };
     let mut command = programs.command(program);
     command
         .args(args)
@@ -789,15 +958,18 @@ fn toolchain(
         .stdin(std::process::Stdio::null());
     let out = match programs.output("equip", command) {
         Ok(out) => out,
-        Err(e) => return Ok(failed(TOOLCHAIN, &format!("could not be run: {e}"), "")),
+        Err(e) => {
+            let step = failed(TOOLCHAIN, &format!("could not be run: {e}"), "");
+            return Ok((step, None));
+        }
     };
     let said = printed(&[&out.stderr]);
     match why(out.status) {
-        Some(reason) => Ok(failed(TOOLCHAIN, &reason, &said)),
+        Some(reason) => Ok((failed(TOOLCHAIN, &reason, &said), None)),
         None => {
             std::fs::write(script, out.stdout)
                 .with_context(|| format!("writing {}", script.display()))?;
-            Ok(passed(TOOLCHAIN, said))
+            Ok((passed(TOOLCHAIN, said), Some(bash)))
         }
     }
 }
@@ -889,6 +1061,9 @@ pub struct Equipping<'a> {
     toolchain: Option<Vec<String>>,
     /// Where what the toolchain prints is kept.
     script: &'a Path,
+    /// The bash that sources what the toolchain printed, once its step
+    /// passed.
+    bash: Option<PathBuf>,
     /// The runner's steps, in order.
     runner: Vec<moon::Step>,
     /// Whether the fetch ends the sequence: the run is held from the
@@ -930,6 +1105,7 @@ impl<'a> Equipping<'a> {
             jobs,
             toolchain,
             script,
+            bash: None,
             runner,
             fetch,
             steps: Vec::new(),
@@ -941,17 +1117,25 @@ impl<'a> Equipping<'a> {
     /// first that fails. `Err` is sluice's own failure, never a step's.
     pub fn through(&mut self, stop: Through) -> Result<()> {
         while let Some(next) = self.next(stop) {
+            let mut sourced = None;
             let step = match next {
-                Next::Toolchain(argv) => toolchain(
-                    argv,
-                    &self.request.place.path,
-                    self.env,
-                    self.script,
-                    self.programs,
-                )?,
+                Next::Toolchain(argv) => {
+                    let (step, bash) = toolchain(
+                        argv,
+                        &self.request.place.path,
+                        self.env,
+                        self.script,
+                        self.programs,
+                    )?;
+                    sourced = bash;
+                    step
+                }
                 Next::Runner(step) => (step.run)(&Moon, &self.context(), step.name),
                 Next::Fetch => fetch(&self.context()),
             };
+            if sourced.is_some() {
+                self.bash = sourced;
+            }
             self.steps.push(step);
         }
         Ok(())
@@ -994,18 +1178,16 @@ impl<'a> Equipping<'a> {
     }
 
     /// The `Context` the runner's queries, plan and run use: the place and
-    /// environment the steps had, with the toolchain's script sourced
-    /// where the toolchain ran.
+    /// environment the steps had, with the toolchain's script sourced, by
+    /// the bash its step named, where the toolchain ran and passed.
     pub fn context(&self) -> Context<'a> {
-        let sourced = self.toolchain.is_some()
-            && self
-                .steps
-                .first()
-                .is_some_and(|s| s.step == TOOLCHAIN && s.passed);
         Context {
             request: self.request,
             env: self.env,
-            toolchain: sourced.then_some(self.script),
+            toolchain: self.bash.clone().map(|bash| Sourced {
+                script: self.script,
+                bash,
+            }),
             jobs: self.jobs,
             programs: self.programs,
         }
@@ -1147,16 +1329,36 @@ fn run_var(name: &str) -> Option<String> {
 pub const SHELL_ONLY: [&str; 5] = ["DEVENV_", "DIRENV_", "IN_NIX_SHELL", "NIX_", "MOON_"];
 
 /// Whether sluice sets `name` for every run itself: what it keeps of its
-/// own environment, the locale's `LC_*` and its own `SLUICE_*`. A host's
-/// cache declares none of them, so none is silently replaced.
+/// own environment, the locale's `LC_*`, its own `SLUICE_*` and the nix
+/// settings of [`nix_bound`]. A host's cache declares none of them, so
+/// none is silently replaced.
 pub fn sets_itself(name: &str) -> bool {
-    KEEP.contains(&name) || name.starts_with("LC_") || name.starts_with("SLUICE_")
+    KEEP.contains(&name)
+        || name.starts_with("LC_")
+        || name.starts_with("SLUICE_")
+        || nix_bound(1).iter().any(|(set, _)| *set == name)
+}
+
+/// The nix settings that hold the builds a run asks the nix daemon for to
+/// the run's cores, `jobs`: one build at a time, given all of them, so
+/// the builds the daemon runs for the run take its cores and no more
+/// (`each-run-gets-the-cores-of-its-cost`). The daemon takes a client's
+/// `cores` and `max-jobs` whether it trusts the client or not, so no
+/// setting of the host's daemon is needed. devenv sets both itself over
+/// `NIX_CONFIG`, from its own variables, which it reads as one byte.
+fn nix_bound(jobs: usize) -> [(&'static str, String); 3] {
+    [
+        ("NIX_CONFIG", format!("cores = {jobs}\nmax-jobs = 1")),
+        ("DEVENV_CORES", jobs.min(usize::from(u8::MAX)).to_string()),
+        ("DEVENV_MAX_JOBS", "1".into()),
+    ]
 }
 
 /// The command's environment: what a check may need of sluice's own
-/// (`KEEP`), the place's paths, the variables the host's `caches` declare,
-/// and nothing else that names another place or tool: no `GIT_*`, other
-/// `MOON_*`, `DEVENV_*` or `DIRENV_*`.
+/// (`KEEP`), the place's paths, its cores as `SLUICE_JOBS` and as the nix
+/// settings that hold its builds to them, the variables the host's
+/// `caches` declare, and nothing else that names another place or tool:
+/// no `GIT_*`, other `MOON_*`, `DEVENV_*` or `DIRENV_*`.
 fn environment(
     request: &RunRequest,
     jobs: usize,
@@ -1175,6 +1377,7 @@ fn environment(
         request.place.tmp.to_string_lossy().into(),
     );
     env.insert("SLUICE_JOBS".into(), jobs.to_string());
+    env.extend(nix_bound(jobs).map(|(name, value)| (name.to_string(), value)));
     // The place's short name and its ports.
     env.extend(request.place.env.clone());
     // The host's caches, as its config declares them; none of them is a
@@ -1669,16 +1872,20 @@ fn given_and_resolved(path: &Path) -> Vec<PathBuf> {
 /// moon's store and its task archives, where it lies outside them; the
 /// container engine's `engines`, its sockets and its TCP addresses, reachable
 /// when `limits` allow it, and each `socket` of the caches, whatever the
-/// network. The grant names each shared folder a `<cache>`, as a declared
-/// cache is. Each refusal rule carries `mark`, the run's. `user_tmp` is the
-/// user's own temporary directory, as [`user_tmp`] reads it of the system: the
-/// caller reads it, so the profile renders from what it is given.
+/// network. The grant names each shared folder `<runner>`, and each cache's
+/// directory and socket by its name under `home` ([`cache_name`]), so a run
+/// given another cache or socket has another grant
+/// (`a-keys-results-are-weighed-only-under-one-grant`). Each refusal rule
+/// carries `mark`, the run's. `user_tmp` is the user's own temporary
+/// directory, as [`user_tmp`] reads it of the system: the caller reads it,
+/// so the profile renders from what it is given.
 #[allow(clippy::too_many_arguments)]
 fn sandbox_profile(
     place: &Place,
     limits: &Limits,
     stamps: &[&str],
     caches: &[HostCache],
+    home: Option<&Path>,
     shared: &[&Path],
     engines: Vec<Endpoint>,
     mark: Option<&str>,
@@ -1686,18 +1893,22 @@ fn sandbox_profile(
 ) -> Profile {
     Reach {
         mark: mark.map(str::to_string),
-        ..sandbox_reach(place, limits, stamps, caches, shared, engines, user_tmp)
+        ..sandbox_reach(
+            place, limits, stamps, caches, home, shared, engines, user_tmp,
+        )
     }
     .profile()
 }
 
 /// What [`sandbox_profile`] writes its profile from, with `user_tmp` the
 /// user's own temporary directory.
+#[allow(clippy::too_many_arguments)]
 fn sandbox_reach(
     place: &Place,
     limits: &Limits,
     stamps: &[&str],
     caches: &[HostCache],
+    home: Option<&Path>,
     shared: &[&Path],
     engines: Vec<Endpoint>,
     user_tmp: Option<PathBuf>,
@@ -1716,7 +1927,7 @@ fn sandbox_reach(
             writable.extend(
                 given_and_resolved(folder)
                     .into_iter()
-                    .map(|p| (Role::Cache, p)),
+                    .map(|p| (Role::Runner, p)),
             );
         }
     }
@@ -1729,26 +1940,38 @@ fn sandbox_reach(
             Endpoint::Tcp { host, port, .. } => tcp.push((host, port)),
         }
     }
+    // Each cache by its name, in the order of their names, so two hosts
+    // that list the same caches in another order give one grant.
+    let mut named: Vec<(String, &HostCache)> = caches
+        .iter()
+        .map(|c| (cache_name(&c.dir, home), c))
+        .collect();
+    named.sort_by(|a, b| a.0.cmp(&b.0));
     let mut cache_sockets = Vec::new();
-    for cache in caches {
+    for (name, cache) in named {
         writable.extend(
             given_and_resolved(&cache.dir)
                 .into_iter()
-                .map(|p| (Role::Cache, p)),
+                .map(|p| (Role::Cache(name.clone()), p)),
         );
         if let Some(s) = &cache.socket {
-            cache_sockets.extend(given_and_resolved(s));
+            let name = cache_name(s, home);
+            cache_sockets.extend(given_and_resolved(s).into_iter().map(|p| (name.clone(), p)));
         }
     }
     engine_sockets.sort();
     engine_sockets.dedup();
     cache_sockets.sort();
     cache_sockets.dedup();
-    cache_sockets.retain(|s| !engine_sockets.contains(s));
+    cache_sockets.retain(|(_, s)| !engine_sockets.contains(s));
     let sockets = engine_sockets
         .into_iter()
         .map(|p| (Role::EngineSocket, p))
-        .chain(cache_sockets.into_iter().map(|p| (Role::CacheSocket, p)))
+        .chain(
+            cache_sockets
+                .into_iter()
+                .map(|(name, p)| (Role::CacheSocket(name), p)),
+        )
         .collect();
     Reach {
         writable,
@@ -1764,14 +1987,18 @@ fn sandbox_reach(
 /// What a run's command is told of the network, `PROTO_OFFLINE=1` where the
 /// sandbox holds it from the network, so proto and moon take themselves for
 /// offline and ask no host whether they are, which the sandbox would
-/// refuse; nothing where the run may reach the network.
+/// refuse; nothing where the run may reach the network, an open run on its
+/// own machine under a held policy among them
+/// (`a-pools-runner-holds-the-sandbox-as-the-runs-own-machine@09f8c603e3f9`).
 fn offline(kind: Kind, network: Option<Network>) -> Option<(String, String)> {
     (kind == Kind::Sandbox && held(network)).then(|| ("PROTO_OFFLINE".to_string(), "1".to_string()))
 }
 
 /// Whether a run whose policy says `network` is held from the network:
 /// `[executor] network = false` or `"localhost"`. The one test read by the
-/// offline word and by [`Equipping`]'s fetch, so the two never disagree.
+/// offline word, which only the sandbox's run gets, and by [`Equipping`]'s
+/// fetch, which the policy keys on every machine
+/// (`every-working-copy-is-equipped-by-one-sequence@690712ac387f`).
 fn held(network: Option<Network>) -> bool {
     matches!(network, Some(Network::Denied | Network::Localhost))
 }
@@ -1845,13 +2072,16 @@ fn not_run_exits(tests: &Settings) -> Result<Vec<i32>> {
 
 /// The release command of `place` as the policy's `[tests]` and limits
 /// state it now, under the same executor, toolchain and environment its
-/// runs had, ports and the host's `caches` included; `None` when the policy
-/// names no release command. What the toolchain and the executor write goes
-/// in `dir`, and its toolchain is entered through `processes`.
+/// runs had on `machine`, ports and the host's `caches` included; `None`
+/// when the policy names no release command. What the toolchain and the
+/// executor write goes in `dir`, and its toolchain is entered through
+/// `processes`.
+#[allow(clippy::too_many_arguments)]
 pub fn release_request(
     place: &Place,
     tests: &Settings,
     limits: &Limits,
+    machine: Machine,
     jobs: usize,
     caches: &[HostCache],
     dir: &Path,
@@ -1861,7 +2091,7 @@ pub fn release_request(
         return Ok(None);
     };
     let tool_argv = toolchain_argv(tests)?;
-    let kind = choose(limits)?;
+    let kind = choose(limits, machine)?;
     let request = RunRequest {
         place: place.clone(),
         revision: sluice_seams::Rev::new(""),
@@ -1883,16 +2113,21 @@ pub fn release_request(
     let script = dir.join("toolchain.sh");
     // The working copy was equipped by the run it releases; the release
     // enters its toolchain alone.
+    let mut sourced = None;
     if let Some(argv) = &tool_argv {
-        let step = toolchain(argv, &place.path, &env, &script, programs)?;
+        let (step, bash) = toolchain(argv, &place.path, &env, &script, programs)?;
         if !step.passed {
             bail!("{}: {}", step.step, step.words);
         }
+        sourced = bash;
     }
     let cx = Context {
         request: &request,
         env: &env,
-        toolchain: tool_argv.is_some().then_some(script.as_path()),
+        toolchain: sourced.map(|bash| Sourced {
+            script: &script,
+            bash,
+        }),
         jobs,
         programs,
     };
@@ -1912,6 +2147,7 @@ pub fn release_request(
                 limits,
                 &[],
                 caches,
+                crate::instance::home().as_deref(),
                 &[],
                 engines,
                 None,
@@ -1937,6 +2173,9 @@ pub fn release_request(
         meta: serde_json::Value::Null,
         release: Some(argv),
         watch: None,
+        check_variable: None,
+        // Its own cgroup holds the memory its run's did.
+        cgroup: crate::cgroups::Held::here(limits.memory),
     }))
 }
 
@@ -2063,6 +2302,9 @@ pub fn hostname() -> String {
 
 impl Tests for Checks {
     fn start(&self, request: &RunRequest, part: Part) -> Result<RunHandle> {
+        // The run is given the cores of the cost its part holds
+        // (`each-run-gets-the-cores-of-its-cost@8dc90c05b3bb`).
+        let jobs = part.cost().cores.max(1);
         // The room its part holds, or none it honours.
         let Some(mut begun) = Begun::of(part) else {
             return Err(AtBound.into());
@@ -2072,10 +2314,9 @@ impl Tests for Checks {
             .to_string();
         toolchain_argv(&request.tests)?;
         // Refuse before anything runs.
-        let kind =
-            choose(&request.limits).map_err(|e| StartFailed::at(StartFailed::EXECUTOR, e))?;
+        let kind = choose(&request.limits, self.instance.machine)
+            .map_err(|e| StartFailed::at(StartFailed::EXECUTOR, e))?;
         outside_checkout(&request.place.path, &self.instance.caches)?;
-        let jobs = self.instance.jobs();
         // What the checks export is found beside the round.
         let telemetry = crate::telemetry::run_env(&[
             ("sluice.place", &request.place.name),
@@ -2106,7 +2347,6 @@ impl Tests for Checks {
             .ready(Through::Reading)
             .map_err(|e| StartFailed::at(StartFailed::EQUIP, e))?;
         let cx = equipping.context();
-        let sourced = cx.toolchain.is_some();
         let not_run = not_run_exits(&request.tests)?;
         // A request's command runs in place of the runner's checks, in a
         // working copy equipped by the runner `[tests]` names, and plans as
@@ -2171,6 +2411,9 @@ impl Tests for Checks {
         } else {
             &self.instance.caches
         };
+        // The bash the toolchain's step named, which sources its script for
+        // the store's reading too.
+        let bash = cx.toolchain.as_ref().map(|t| t.bash.clone());
         let env = if plan.cold { run_env(caches) } else { env };
         // Where moon keeps this run's manifests, as moon finds it when it
         // starts, from the environment its command starts in: the run's,
@@ -2180,7 +2423,10 @@ impl Tests for Checks {
                 let command = Context {
                     request,
                     env: &env,
-                    toolchain: sourced.then_some(script.as_path()),
+                    toolchain: bash.map(|bash| Sourced {
+                        script: &script,
+                        bash,
+                    }),
                     jobs,
                     programs: self.runs.programs(),
                 };
@@ -2226,7 +2472,8 @@ impl Tests for Checks {
                 kind: "open".into(),
                 confined: false,
                 processors,
-                memory: None,
+                // Held by the run's cgroup, which [`choose`] has here.
+                memory: request.limits.memory,
                 network: None,
                 docker,
                 // Every open run's.
@@ -2240,6 +2487,9 @@ impl Tests for Checks {
                     &request.limits,
                     &plan.stamps,
                     caches,
+                    // The home the host's settings expand `~/` in, under
+                    // which the grant names each cache.
+                    crate::instance::home().as_deref(),
                     // The store the run's record names, and its
                     // release's, which runs under this profile; and
                     // moon's task archives.
@@ -2275,6 +2525,10 @@ impl Tests for Checks {
                 }
             }
         };
+        // moon names in each task's processes the task they run for, by
+        // which the supervisor tells a check's processes; the command
+        // runner's run is its one check.
+        let check_variable = (runner == "moon").then(|| super::moon::CHECK_VARIABLE.to_string());
         let meta = Meta {
             runner,
             revision: request.revision.to_string(),
@@ -2306,6 +2560,8 @@ impl Tests for Checks {
                     meta,
                     release,
                     watch,
+                    check_variable,
+                    cgroup: crate::cgroups::Held::here(request.limits.memory),
                 },
             )
             .map_err(|e| StartFailed::at(StartFailed::EXECUTOR, e))?;
@@ -2319,7 +2575,7 @@ impl Tests for Checks {
     /// reach the container engine, one that answers where the run would reach
     /// it (`a-run-that-needs-an-engine-goes-only-to-a-host-with-one`).
     fn unmet(&self, limits: &Limits) -> Result<Option<String>> {
-        if let Err(refused) = choose(limits) {
+        if let Err(refused) = choose(limits, self.instance.machine) {
             return Ok(Some(format!("{refused:#}")));
         }
         if !limits.docker {
@@ -2418,6 +2674,7 @@ impl Tests for Checks {
                     // Each ran task's test report, written in this run.
                     for results in [&mut read.tasks, &mut read.dependencies] {
                         Moon.tests(&meta.place, &meta.reports, meta.started_ms, results);
+                        Moon.figures(&ended.measured, results);
                     }
                     detail = read.detail;
                     dependencies = read.dependencies;
@@ -2462,7 +2719,7 @@ impl Tests for Checks {
                 .cloned()
                 .collect()
         };
-        Ok(Progress::Finished(RunReport {
+        let report = RunReport {
             detail,
             kept_out: meta.kept_out,
             tasks,
@@ -2474,11 +2731,20 @@ impl Tests for Checks {
             timed_out: ended.timed_out,
             refusals_unread: None,
             refused: None,
+        };
+        Ok(Progress::Finished(match &ended.memory_kill {
+            Some(kill) if !ended.timed_out => killed_for_memory(report, kill),
+            _ => report,
         }))
     }
 
-    fn hold(&self, kind: RunKind, branch: &str) -> Result<Option<Part>> {
-        self.room()?.hold(kind, &self.common, branch)
+    fn hold(
+        &self,
+        kind: RunKind,
+        branch: &str,
+        cost: &sluice_seams::DeclaredCost,
+    ) -> Result<Option<Part>> {
+        self.room()?.hold(kind, &self.common, branch, cost)
     }
 
     fn bound(&self) -> Result<usize> {
@@ -2536,6 +2802,28 @@ impl Tests for Checks {
 
     fn running(&self) -> Result<Running> {
         self.host_count()?.running()
+    }
+
+    /// The host's allocation from its settings, and what the entries of
+    /// its registry hold, each part held for a run about to start among
+    /// them.
+    fn host_room(&self) -> Result<sluice_seams::HostRoom> {
+        let allocation = self.instance.allocation();
+        let share = sluice_core::costs::even_share(allocation.cores, self.instance.bound);
+        let holds = self.host_count()?.holds(share)?;
+        // The host process's own room says so; no other reader starts runs.
+        let drained = match self.room.get() {
+            Some(RoomHandle::Here(room)) => room.lock().drained().is_some(),
+            _ => false,
+        };
+        Ok(sluice_seams::HostRoom {
+            allocation,
+            holds: holds.total(),
+            share,
+            queue: holds.queue,
+            sessions: holds.sessions,
+            drained,
+        })
     }
 
     /// A command runner's one key is sluice's own, so every task is proven.
@@ -2891,6 +3179,51 @@ impl Tests for Checks {
         Moon.reads(&equipping.context(), &reading.pairs)
     }
 
+    /// moon's tasks of each required check, read in a tree of `of.at`
+    /// equipped through `Reading`, as the affected reading reads them; each
+    /// check its own one task under another runner.
+    fn tasks_of(&self, of: &TasksOf) -> Result<BTreeMap<String, Vec<String>>> {
+        if text(&of.tests, "runner")? != Some("moon") {
+            return Ok(of
+                .required
+                .iter()
+                .map(|c| (c.clone(), vec![c.clone()]))
+                .collect());
+        }
+        let scratch = Scratch::make(&self.runs, "reading")?;
+        let tmp = scratch.tmp();
+        let tree = ReadingTree::make(
+            &self.common,
+            &scratch.0.join("tree"),
+            &of.at,
+            self.runs.programs(),
+        )?;
+        let request = RunRequest {
+            place: Place {
+                name: "reading".into(),
+                path: tree.path.clone(),
+                tmp,
+                env: BTreeMap::new(),
+            },
+            revision: of.at.clone(),
+            required: of.required.clone(),
+            since: None,
+            beyond: Vec::new(),
+            limit: None,
+            limits: Limits::default(),
+            tests: of.tests.clone(),
+            command: None,
+            replay: false,
+            system: None,
+        };
+        let jobs = self.instance.jobs();
+        let env = environment(&request, jobs, &self.instance.caches);
+        let script = scratch.0.join("toolchain.sh");
+        let mut equipping = Equipping::new(&request, &env, jobs, &script, self.runs.programs())?;
+        equipping.ready(Through::Reading)?;
+        Moon.tasks_of(&equipping.context(), &of.required)
+    }
+
     /// `equip.working_copy` equipped through `equip.through` in a scratch
     /// directory of this equip's own, `.runs/equip-<pid>-<n>/`, which no
     /// other equip names, removed before it answers, with the environment a
@@ -3001,9 +3334,47 @@ fn command_timed(meta: &Meta, ended: &Ended) -> Vec<TaskProgress> {
         .collect()
 }
 
+/// A run the kernel's memory killer ended, before its time limit did,
+/// judged nothing it did not pass: each check that failed, was failed by a
+/// task it depends on or was left without a result has no outcome, the
+/// kill its reason, and is held by a follow-up run, as after a switch of
+/// the host's system; a pass stands, and a check the runner keeps out of
+/// its CI mode stays missing
+/// (`a-check-the-run-did-not-judge-has-no-outcome`,
+/// `a-run-whose-executor-stopped-has-no-outcome@3f5937285e61`).
+fn killed_for_memory(mut report: RunReport, kill: &crate::cgroups::MemoryKill) -> RunReport {
+    let reason = kill.words();
+    let (unpassed, passed): (Vec<TaskResult>, Vec<TaskResult>) = std::mem::take(&mut report.tasks)
+        .into_iter()
+        .partition(|t| t.outcome == Outcome::Fail);
+    report.tasks = passed;
+    // A task a check was failed by has no outcome either, and is recorded
+    // nowhere.
+    report.dependencies.clear();
+    let (kept, left): (Vec<String>, Vec<String>) = std::mem::take(&mut report.missing)
+        .into_iter()
+        .partition(|m| report.kept_out.contains(m));
+    report.missing = kept;
+    let failed_by = std::mem::take(&mut report.failed_by);
+    report.not_run.extend(
+        unpassed
+            .into_iter()
+            .map(|t| t.task)
+            .chain(failed_by.into_iter().map(|f| f.task))
+            .chain(left)
+            .map(|task| NotRun {
+                task,
+                reason: reason.clone(),
+                key: None,
+            }),
+    );
+    report
+}
+
 /// The `command` runner's one check: its key is the command and the
-/// candidate, its outcome the exit; a run ended by its time limit observed
-/// nothing, and an exit `[tests] not_run` names judged nothing.
+/// candidate, its outcome the exit, and its figures the whole run's; a run
+/// ended by its time limit observed nothing, and an exit `[tests] not_run`
+/// names judged nothing.
 fn command_result(meta: &Meta, ended: &Ended) -> (Vec<TaskResult>, Vec<NotRun>) {
     if ended.timed_out {
         return (Vec::new(), Vec::new());
@@ -3036,6 +3407,13 @@ fn command_result(meta: &Meta, ended: &Ended) -> (Vec<TaskResult>, Vec<NotRun>) 
             },
             source: Source::Ran {
                 host: meta.host.clone(),
+            },
+            // The run's processes are all its one check's.
+            figures: sluice_seams::CheckFigures {
+                cpu_ms: ended.measured.figures.map(|f| f.cpu_ms),
+                peak_memory: ended.measured.figures.map(|f| f.peak_memory),
+                unmeasured: ended.measured.unmeasured.clone(),
+                ..Default::default()
             },
         })
         .collect();
@@ -3098,6 +3476,8 @@ mod tests {
             error: error.map(str::to_string),
             started: "2026-12-02T10:00:00.000Z".into(),
             ended: "2026-12-02T10:00:00.300Z".into(),
+            measured: crate::runs::Measured::default(),
+            memory_kill: None,
         }
     }
 
@@ -3129,6 +3509,36 @@ mod tests {
         }
     }
 
+    /// check-costs' "A command on any host": the command runner's one check
+    /// keeps the CPU time and peak memory of every process of its run, as
+    /// the supervisor measured them with no read of an environment, on a
+    /// host that hides its processes' environments as on any other.
+    #[test]
+    fn a_commands_one_check_keeps_the_runs_figures() {
+        let m = meta(&["cargo build"], &[]);
+        let e = Ended {
+            measured: crate::runs::Measured {
+                figures: Some(crate::runs::Figures {
+                    cpu_ms: 45_000,
+                    peak_memory: 3 << 30,
+                }),
+                ..Default::default()
+            },
+            ..ended(Some(0), false, None)
+        };
+        let (results, not_run) = command_result(&m, &e);
+        assert!(not_run.is_empty());
+        assert_eq!(results.len(), 1, "{results:?}");
+        assert_eq!(
+            results[0].figures,
+            sluice_seams::CheckFigures {
+                cpu_ms: Some(45_000),
+                peak_memory: Some(3 << 30),
+                ..Default::default()
+            }
+        );
+    }
+
     /// A check whose program could not be started did not judge it: it is
     /// timed by nothing, and named as not run with why it could not start,
     /// so no fail is recorded under its key.
@@ -3151,6 +3561,102 @@ mod tests {
         let (results, not_run) =
             command_result(&meta(&["sleep 300"], &[]), &ended(None, true, None));
         assert!(results.is_empty() && not_run.is_empty());
+    }
+
+    /// A run the kernel's memory killer ended judged nothing it did not
+    /// pass: its fail, the check a task it depends on failed and the check
+    /// it left without a result have no outcome, naming the kill, and so
+    /// has the task they were failed by; its pass stands, and a check kept
+    /// out of the CI mode stays missing.
+    #[test]
+    fn a_run_the_memory_killer_ended_judged_nothing_it_did_not_pass() {
+        let result = |task: &str, outcome| TaskResult {
+            task: task.into(),
+            hash: "h".into(),
+            outcome,
+            source: Source::Ran {
+                host: "host-a".into(),
+            },
+            took_ms: None,
+            attempts: None,
+            tests: None,
+            figures: Default::default(),
+        };
+        let report = RunReport {
+            tasks: vec![
+                result("a:test", Outcome::Pass),
+                result("b:test", Outcome::Fail),
+            ],
+            executor: Enforced {
+                kind: "open".into(),
+                confined: false,
+                processors: None,
+                memory: Some(64 << 20),
+                network: None,
+                docker: false,
+                grant: Some("open:1".into()),
+            },
+            missing: vec!["c:test".into(), "d:e2e".into()],
+            not_run: vec![],
+            dependencies: vec![result("lib:build", Outcome::Fail)],
+            failed_by: vec![sluice_seams::FailedBy {
+                task: "e:test".into(),
+                by: vec!["lib:build".into()],
+            }],
+            timed_out: false,
+            detail: None,
+            kept_out: vec!["d:e2e".into()],
+            refusals_unread: None,
+            refused: None,
+        };
+        let kill = crate::cgroups::MemoryKill {
+            limit: Some(64 << 20),
+        };
+        let read = killed_for_memory(report, &kill);
+        assert_eq!(read.tasks, vec![result("a:test", Outcome::Pass)]);
+        assert!(read.dependencies.is_empty() && read.failed_by.is_empty());
+        assert_eq!(read.missing, ["d:e2e"]);
+        let not_run: Vec<(&str, &str)> = read
+            .not_run
+            .iter()
+            .map(|n| (n.task.as_str(), n.reason.as_str()))
+            .collect();
+        let why = "the kernel's memory killer ended the run at its [executor] memory of \
+                   67108864 bytes";
+        assert_eq!(not_run, [("b:test", why), ("e:test", why), ("c:test", why)]);
+        assert!(read.not_run.iter().all(|n| n.key.is_none()));
+
+        // A command the host's running out of memory killed has no
+        // outcome either, saying so.
+        let m = meta(&["make test"], &[]);
+        let e = Ended {
+            signal: Some(9),
+            memory_kill: Some(crate::cgroups::MemoryKill { limit: None }),
+            ..ended(None, false, None)
+        };
+        assert!(!e.passed());
+        let (results, not_run) = command_result(&m, &e);
+        let report = RunReport {
+            tasks: results,
+            not_run,
+            missing: vec![],
+            dependencies: vec![],
+            failed_by: vec![],
+            kept_out: vec![],
+            ..read
+        };
+        let read = killed_for_memory(report, e.memory_kill.as_ref().unwrap());
+        assert!(read.tasks.is_empty(), "{read:?}");
+        assert_eq!(
+            (
+                read.not_run[0].task.as_str(),
+                read.not_run[0].reason.as_str()
+            ),
+            (
+                "make test",
+                "the host ran out of memory, and the kernel's memory killer ended the run"
+            )
+        );
     }
 
     /// An exit the policy's `not_run` names says the check could not
@@ -3192,7 +3698,7 @@ mod tests {
     #[test]
     fn the_open_executor_refuses_what_it_cannot_hold() {
         let refused = |limits: Limits, word: &str| {
-            let e = format!("{:#}", choose(&limits).unwrap_err());
+            let e = format!("{:#}", choose(&limits, Machine::Shared).unwrap_err());
             assert!(e.contains(word), "{word}: {e}");
         };
         refused(
@@ -3232,11 +3738,138 @@ mod tests {
                 "not built"
             },
         );
-        assert!(choose(&Limits {
+        assert!(choose(
+            &Limits {
+                network: Some(Network::Allowed),
+                ..Limits::default()
+            },
+            Machine::Shared
+        )
+        .is_ok());
+    }
+
+    /// On the run's own machine a policy's `sandbox` is the open executor,
+    /// and a memory limit the runner cannot hold is refused before anything
+    /// runs, named, under any executor the policy names; the container
+    /// executor stays refused. The machine holds the network, so a network
+    /// held to the host, denied or allowed runs open, whichever executor the
+    /// policy names
+    /// (`a-pools-runner-holds-the-sandbox-as-the-runs-own-machine@09f8c603e3f9`).
+    #[test]
+    fn a_run_on_its_own_machine_refuses_a_memory_limit_and_holds_the_network() {
+        let executors = [None, Some("open"), Some("sandbox")];
+        for executor in executors {
+            let limits = Limits {
+                executor: executor.map(str::to_string),
+                memory: Some(1 << 30),
+                ..Limits::default()
+            };
+            let e = format!("{:#}", choose(&limits, Machine::RunsOwn).unwrap_err());
+            assert!(e.contains("memory"), "{executor:?}: {e}");
+            assert!(e.contains("open executor"), "{executor:?}: {e}");
+            if executor == Some("sandbox") {
+                assert!(e.contains("own machine"), "{e}");
+            }
+        }
+        let e = format!(
+            "{:#}",
+            choose(
+                &Limits {
+                    executor: Some("container".into()),
+                    ..Limits::default()
+                },
+                Machine::RunsOwn
+            )
+            .unwrap_err()
+        );
+        assert!(e.contains("container") && e.contains("not built"), "{e}");
+        for executor in executors {
+            for network in [Network::Denied, Network::Localhost, Network::Allowed] {
+                let limits = Limits {
+                    executor: executor.map(str::to_string),
+                    network: Some(network),
+                    ..Limits::default()
+                };
+                assert_eq!(
+                    choose(&limits, Machine::RunsOwn).unwrap(),
+                    Kind::Open,
+                    "{executor:?} {network:?}"
+                );
+            }
+        }
+    }
+
+    /// On a shared machine, a host's or a runner that outlives its run, the
+    /// policy's executor holds: `sandbox` is the sandbox where sluice builds
+    /// it, and refused as not built yet on any other system, as on any
+    /// host; `open` is the open executor.
+    #[test]
+    fn a_run_on_a_shared_machine_keeps_the_policys_executor() {
+        let limits = Limits {
+            executor: Some("sandbox".into()),
             network: Some(Network::Allowed),
             ..Limits::default()
-        })
-        .is_ok());
+        };
+        let chosen = choose(&limits, Machine::Shared);
+        if cfg!(target_os = "macos") {
+            assert_eq!(chosen.unwrap(), Kind::Sandbox);
+        } else {
+            let e = format!("{:#}", chosen.unwrap_err());
+            assert!(e.contains("not built"), "{e}");
+        }
+        let open = Limits {
+            executor: Some("open".into()),
+            ..limits
+        };
+        assert_eq!(choose(&open, Machine::Shared).unwrap(), Kind::Open);
+    }
+
+    /// In a host process that gives each run a cgroup of its own, the open
+    /// executor holds a stated memory, on a shared machine and on the run's
+    /// own, whichever of `open` and the machine's `sandbox` the policy
+    /// names; the sandbox, which never runs in one, still refuses it, and
+    /// a network the open executor cannot hold is refused as before.
+    #[test]
+    fn the_open_executor_holds_memory_in_a_cgroup_of_the_runs_own() {
+        let memory = |executor: Option<&str>| Limits {
+            executor: executor.map(str::to_string),
+            memory: Some(64 << 20),
+            ..Limits::default()
+        };
+        for executor in [None, Some("open")] {
+            for machine in [Machine::Shared, Machine::RunsOwn] {
+                assert_eq!(
+                    choose_with(&memory(executor), machine, true).unwrap(),
+                    Kind::Open,
+                    "{executor:?} {machine:?}"
+                );
+            }
+        }
+        assert_eq!(
+            choose_with(&memory(Some("sandbox")), Machine::RunsOwn, true).unwrap(),
+            Kind::Open
+        );
+        let e = format!(
+            "{:#}",
+            choose_with(&memory(Some("sandbox")), Machine::Shared, true).unwrap_err()
+        );
+        assert!(
+            e.contains(if cfg!(target_os = "macos") {
+                "memory"
+            } else {
+                "not built"
+            }),
+            "{e}"
+        );
+        let held_off = Limits {
+            network: Some(Network::Denied),
+            ..memory(None)
+        };
+        let e = format!(
+            "{:#}",
+            choose_with(&held_off, Machine::Shared, true).unwrap_err()
+        );
+        assert!(e.contains("network"), "{e}");
     }
 
     /// A run whose folder is gone, its place released or the folder
@@ -3298,6 +3931,8 @@ mod tests {
             meta,
             release: None,
             watch: None,
+            check_variable: None,
+            cgroup: None,
         };
         std::fs::write(
             dir.join("request.json"),
@@ -3433,6 +4068,8 @@ mod tests {
                     meta,
                     release: None,
                     watch: None,
+                    check_variable: None,
+                    cgroup: None,
                 };
                 std::fs::write(
                     dir.join("request.json"),
@@ -3480,6 +4117,7 @@ mod tests {
                 &sandbox(Some(Network::Denied), false),
                 &[],
                 &[],
+                None,
                 &[],
                 Vec::new(),
                 None,
@@ -3678,16 +4316,26 @@ mod tests {
             }
         }
 
-        /// `n` caches, each with a socket.
+        /// The host's home, where its settings expand `~/`.
+        fn home(&self) -> PathBuf {
+            self.dir("home")
+        }
+
+        /// A cache at `rel` in the host's home, with `socket`.
+        fn cache(&self, rel: &str, socket: Option<&Path>) -> HostCache {
+            HostCache {
+                dir: self.dir(&format!("home/{rel}")),
+                socket: socket.map(Path::to_path_buf),
+                env: BTreeMap::new(),
+            }
+        }
+
+        /// `n` caches in the host's home, each with a socket.
         fn caches(&self, n: usize) -> Vec<HostCache> {
             (0..n)
                 .map(|i| {
-                    let dir = self.dir(&format!("caches/{i}"));
-                    HostCache {
-                        socket: Some(dir.join("server.sock")),
-                        dir,
-                        env: BTreeMap::new(),
-                    }
+                    let dir = self.dir(&format!("home/caches/{i}"));
+                    self.cache(&format!("caches/{i}"), Some(&dir.join("server.sock")))
                 })
                 .collect()
         }
@@ -3721,6 +4369,7 @@ mod tests {
                     &sandbox(Some(Network::Localhost), true),
                     &[],
                     &[],
+                    None,
                     &[],
                     vec![Endpoint::Unix(engine.clone())],
                     Some(user_tmp.clone()),
@@ -3799,6 +4448,7 @@ mod tests {
                 &sandbox(Some(Network::Localhost), true),
                 &[".last-used"],
                 &caches,
+                Some(&host.home()),
                 &[&store],
                 engines,
                 Some(std::fs::canonicalize(host.dir("user-tmp")).unwrap()),
@@ -3810,8 +4460,15 @@ mod tests {
                 assert!(written.contains(&*real.to_string_lossy()), "{written}");
                 assert!(!roles.contains(&*real.to_string_lossy()), "{roles}");
             }
+            for named in [
+                "(subpath \"<cache ~/caches/0>\")",
+                "(subpath \"<cache ~/caches/1>\")",
+                "(path-literal \"<cache-socket ~/caches/1/server.sock>\")",
+            ] {
+                assert!(roles.contains(named), "{named}: {roles}");
+            }
 
-            let back = |role: Role| -> Vec<String> {
+            let back = |role: &Role| -> Vec<String> {
                 match role {
                     Role::UserTmp => reach
                         .user_tmp
@@ -3823,35 +4480,33 @@ mod tests {
                         .writable
                         .iter()
                         .chain(&reach.sockets)
-                        .filter(|(r, _)| *r == role)
+                        .filter(|(r, _)| r == role)
                         .map(|(_, p)| p.to_string_lossy().into_owned())
                         .collect(),
                 }
             };
-            let all = [
-                Role::Place,
-                Role::Scratch,
-                Role::Cache,
-                Role::CacheSocket,
-                Role::EngineSocket,
-                Role::EngineTcp,
-                Role::UserTmp,
-            ];
+            // Every role the reach names a path by, each cache's by its name.
+            let mut all: Vec<Role> = reach
+                .writable
+                .iter()
+                .chain(&reach.sockets)
+                .map(|(r, _)| r.clone())
+                .chain([Role::EngineTcp, Role::UserTmp])
+                .collect();
+            all.sort();
+            all.dedup();
             let mut put_back = std::collections::BTreeSet::new();
             for line in roles.lines() {
-                let named: Vec<Role> = all
-                    .into_iter()
-                    .filter(|r| line.contains(r.token()))
-                    .collect();
+                let named: Vec<&Role> = all.iter().filter(|r| line.contains(&r.token())).collect();
                 match named.as_slice() {
                     [] => {
                         put_back.insert(line.to_string());
                     }
                     [role] => {
-                        let paths = back(*role);
+                        let paths = back(role);
                         assert!(!paths.is_empty(), "{role:?} names no path");
                         for p in paths {
-                            put_back.insert(line.replace(role.token(), &p));
+                            put_back.insert(line.replace(&role.token(), &p));
                         }
                     }
                     more => panic!("{line} names {more:?}"),
@@ -3868,14 +4523,17 @@ mod tests {
                 .iter()
                 .map(|b| format!("{b:02x}"))
                 .collect();
-            assert_eq!(profile.grant, format!("sb1:{hex}"));
-            assert_eq!(profile.grant.len(), "sb1:".len() + 32);
+            assert_eq!(profile.grant, format!("sb2:{hex}"));
+            assert_eq!(profile.grant.len(), "sb2:".len() + 32);
         })
     }
 
-    /// Two checkouts, two scratch directories, two and three caches, each
-    /// given and resolved, the runner's store under two homes outside the
-    /// checkout, and two temporary directories give one grant; a store in
+    /// Two checkouts, two scratch directories, the same caches in two
+    /// homes, listed in two orders, each given and resolved, with their
+    /// sockets and the Nix daemon's at one path outside both homes, the
+    /// runner's store under two homes outside the checkout, and two
+    /// temporary directories give one grant: two hosts whose cache folders
+    /// differ (`a-keys-results-are-weighed-only-under-one-grant`). A store in
     /// the checkout gives the grant of a run given none.
     #[test]
     fn one_profile_gives_one_grant_wherever_it_runs() {
@@ -3884,29 +4542,96 @@ mod tests {
                 Host::new(kit.state(), "grant-one"),
                 Host::new(kit.state(), "grant-two"),
             );
+            let daemon = kit.state().join("nix/var/nix/daemon-socket/socket");
             let limits = sandbox(Some(Network::Localhost), false);
-            let grant = |host: &Host, at: &str, caches: usize, store: Option<&Path>| {
+            let grant = |host: &Host, at: &str, caches: &[HostCache], store: Option<&Path>| {
                 sandbox_reach(
                     &host.place(at),
                     &limits,
                     &[".last-used"],
-                    &host.caches(caches),
+                    caches,
+                    Some(&host.home()),
                     store.as_slice(),
                     Vec::new(),
                     Some(std::fs::canonicalize(host.dir(&format!("{at}/user-tmp"))).unwrap()),
                 )
                 .profile()
             };
-            let a = grant(&one, "a", 2, Some(&one.dir("home-a/.moon/cache/shared")));
-            let b = grant(&two, "b", 3, Some(&two.dir("b-home/cache/shared")));
+            let caches = |host: &Host| {
+                let mut caches = host.caches(2);
+                caches.push(host.cache(".cache/nix", Some(&daemon)));
+                caches
+            };
+            let mut reversed = caches(&two);
+            reversed.reverse();
+            let a = grant(
+                &one,
+                "a",
+                &caches(&one),
+                Some(&one.dir("home-a/.moon/cache/shared")),
+            );
+            let b = grant(&two, "b", &reversed, Some(&two.dir("b-home/cache/shared")));
             assert_ne!(a.text, b.text);
             assert_eq!(a.grant, b.grant);
-            assert!(a.grant.starts_with("sb1:"), "{}", a.grant);
+            assert!(a.grant.starts_with("sb2:"), "{}", a.grant);
 
-            let none = grant(&one, "c", 0, None);
-            let inside = grant(&two, "d", 0, Some(&two.dir("d/checkout/.moon/cache")));
+            let none = grant(&one, "c", &[], None);
+            let inside = grant(&two, "d", &[], Some(&two.dir("d/checkout/.moon/cache")));
             assert_eq!(inside.grant, none.grant);
             assert_ne!(none.grant, a.grant);
+        })
+    }
+
+    /// A run given one more cache, the same cache at another path in the
+    /// home, or one more socket gives another grant: a run given the Nix
+    /// cache and the Nix daemon's socket, and one given neither, are under
+    /// two grants, so a fail of one is never weighed with a pass of the
+    /// other (`a-keys-results-are-weighed-only-under-one-grant`).
+    #[test]
+    fn a_run_given_one_more_cache_or_socket_gives_another_grant() {
+        crate::in_kit(|kit, _| {
+            let host = Host::new(kit.state(), "grant-cache");
+            let place = host.place("a");
+            let home = host.home();
+            let daemon = kit.state().join("nix/var/nix/daemon-socket/socket");
+            let grant = |caches: &[HostCache]| {
+                sandbox_reach(
+                    &place,
+                    &sandbox(Some(Network::Denied), false),
+                    &[],
+                    caches,
+                    Some(&home),
+                    &[],
+                    Vec::new(),
+                    None,
+                )
+                .profile()
+                .grant
+            };
+            let given = host.caches(2);
+            let with = |more: HostCache| [given.clone(), vec![more]].concat();
+            let mut no_socket = given.clone();
+            no_socket[1].socket = None;
+            let moved = vec![
+                given[0].clone(),
+                host.cache("caches/9", given[1].socket.as_deref()),
+            ];
+            let cases = [
+                ("the caches", grant(&given)),
+                (
+                    "one more cache",
+                    grant(&with(host.cache(".cache/nix", None))),
+                ),
+                (
+                    "one more cache and its socket",
+                    grant(&with(host.cache(".cache/nix", Some(&daemon)))),
+                ),
+                ("one socket fewer", grant(&no_socket)),
+                ("a cache at another path in the home", grant(&moved)),
+            ];
+            let grants: std::collections::BTreeSet<&String> =
+                cases.iter().map(|(_, g)| g).collect();
+            assert_eq!(grants.len(), cases.len(), "{cases:#?}");
         })
     }
 
@@ -3920,9 +4645,18 @@ mod tests {
             let caches = host.caches(1);
             let engines = vec![Endpoint::Unix(host.dir("engine").join("docker.sock"))];
             let grant = |limits: Limits, caches: &[HostCache]| {
-                sandbox_reach(&place, &limits, &[], caches, &[], engines.clone(), None)
-                    .profile()
-                    .grant
+                sandbox_reach(
+                    &place,
+                    &limits,
+                    &[],
+                    caches,
+                    None,
+                    &[],
+                    engines.clone(),
+                    None,
+                )
+                .profile()
+                .grant
             };
             let networks: std::collections::BTreeSet<String> =
                 [Network::Denied, Network::Localhost, Network::Allowed]
@@ -3963,6 +4697,7 @@ mod tests {
                         &sandbox(network, false),
                         &[],
                         &host.caches(1),
+                        None,
                         &[],
                         Vec::new(),
                         None,
@@ -4051,6 +4786,7 @@ mod tests {
                     &Limits::default(),
                     &[],
                     &[],
+                    None,
                     shared,
                     Vec::new(),
                     None,
@@ -4117,6 +4853,7 @@ mod tests {
                     &Limits::default(),
                     &[],
                     &[],
+                    None,
                     store.as_slice(),
                     Vec::new(),
                     None,
@@ -4282,6 +5019,91 @@ mod tests {
         })
     }
 
+    /// The toolchain's script is sourced by the bash its step names on the
+    /// run's PATH, the first there of version 4 or later, by its path,
+    /// each `bash` before it asked its version and passed over where it is
+    /// older (`tools-at-their-pinned-versions@274efe1244ff`); a PATH with
+    /// none fails the step in words that name each `bash` there and its
+    /// version, and the toolchain is not run.
+    #[test]
+    fn the_toolchain_is_sourced_by_the_first_current_bash_on_the_runs_path() {
+        crate::in_kit(|kit, _| {
+            use std::os::unix::fs::PermissionsExt as _;
+            use std::os::unix::process::ExitStatusExt as _;
+            let folder = |name: &str| {
+                let folder = kit.state().join(name);
+                std::fs::create_dir_all(&folder).unwrap();
+                let bash = folder.join("bash");
+                std::fs::write(&bash, "").unwrap();
+                std::fs::set_permissions(&bash, std::fs::Permissions::from_mode(0o755)).unwrap();
+                folder
+            };
+            let (old, current) = (folder("old-bash"), folder("current-bash"));
+            let host = crate::runs::fake::Host::new();
+            let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+            let seen = asked.clone();
+            let older = old.join("bash");
+            host.running(move |c, _| {
+                seen.lock().unwrap().push(said(c));
+                let version = match c.get_program() == older.as_os_str() {
+                    true => "3.2.57(1)-release (arm64-apple-darwin25)",
+                    false => "5.2.37(1)-release (aarch64-apple-darwin25)",
+                };
+                let stdout = match c.get_args().next().is_some_and(|a| a == "--version") {
+                    true => format!("GNU bash, version {version}\n"),
+                    false => "export ENTERED=yes\n".into(),
+                };
+                Ok(std::process::Output {
+                    status: std::process::ExitStatus::from_raw(0),
+                    stdout: stdout.into_bytes(),
+                    stderr: Vec::new(),
+                })
+            });
+            let programs = host.programs();
+            let request = run_request(equipped_by("command", true));
+            let script = kit.state().join("toolchain.sh");
+            let equipped = |path: String| {
+                asked.lock().unwrap().clear();
+                let env = BTreeMap::from([("PATH".to_string(), path)]);
+                let mut e = Equipping::new(&request, &env, 1, &script, &programs).unwrap();
+                e.through(Through::Running).unwrap();
+                let argv = e.context().argv(&["true"]);
+                (e.equipped().steps, argv, asked.lock().unwrap().clone())
+            };
+            let version = |folder: &Path| format!("{} --version", folder.join("bash").display());
+
+            let (steps, argv, asked_of) =
+                equipped(format!("{}:{}", old.display(), current.display()));
+            assert!(steps[0].passed, "{steps:?}");
+            assert_eq!(argv[0], current.join("bash").to_string_lossy(), "{argv:?}");
+            assert_eq!(argv[3], script.to_string_lossy(), "{argv:?}");
+            assert_eq!(
+                asked_of,
+                [
+                    version(&old),
+                    version(&current),
+                    "devenv print-dev-env".into()
+                ]
+            );
+
+            std::fs::remove_file(&script).unwrap();
+            let (steps, argv, asked_of) = equipped(old.display().to_string());
+            assert_eq!(steps.len(), 1, "{steps:?}");
+            assert!(!steps[0].passed, "{steps:?}");
+            assert_eq!(
+                steps[0].words,
+                format!(
+                    "no bash of version 4 or later is on the run's PATH to source its \
+                     toolchain: {}/bash is bash 3.2.57",
+                    old.display()
+                )
+            );
+            assert_eq!(argv, ["true"], "nothing is sourced");
+            assert_eq!(asked_of, [version(&old)], "the toolchain ran");
+            assert!(!script.exists());
+        })
+    }
+
     /// No step runs after one that failed, a toolchain's or the runner's,
     /// and a run's working copy that could not be equipped fails its start
     /// with the step's name and words.
@@ -4336,7 +5158,10 @@ mod tests {
         assert_eq!(
             env,
             [
+                ("DEVENV_CORES", "4"),
+                ("DEVENV_MAX_JOBS", "1"),
                 ("LC_ALL", "C"),
+                ("NIX_CONFIG", "cores = 4\nmax-jobs = 1"),
                 ("PATH", "/usr/bin"),
                 ("SCCACHE_DIR", "/caches/sccache"),
                 ("SLUICE_CHECKOUT", "/w"),
@@ -4408,6 +5233,7 @@ mod tests {
                 &place,
                 &tests,
                 &Limits::default(),
+                Machine::Shared,
                 2,
                 &[],
                 &dir.join("r"),
@@ -4435,12 +5261,60 @@ mod tests {
                 &place,
                 &Settings::new(),
                 &Limits::default(),
+                Machine::Shared,
                 2,
                 &[],
                 &dir.join("r"),
                 &programs,
             );
             assert!(none.unwrap().is_none());
+        })
+    }
+
+    /// On the run's own machine a release under a policy naming the
+    /// sandbox, its network held to the host, runs with no sandbox around
+    /// it, writes no sandbox profile and is told nothing of being offline,
+    /// as the run it releases was; on a shared machine where sluice builds
+    /// the sandbox, the same release runs in it
+    /// (`a-pools-runner-holds-the-sandbox-as-the-runs-own-machine@09f8c603e3f9`).
+    #[test]
+    fn a_release_on_its_own_machine_runs_open() {
+        crate::in_kit(|kit, programs| {
+            let dir = kit.state().join("release-own-machine");
+            let place = Place {
+                name: "session//w".into(),
+                path: dir.join("w"),
+                tmp: dir.join("tmp"),
+                env: BTreeMap::new(),
+            };
+            let tests = Settings::from([("release".into(), Setting::Text("scripts/down".into()))]);
+            let limits = sandbox(Some(Network::Localhost), false);
+            let release = |machine: Machine, into: &str| {
+                release_request(
+                    &place,
+                    &tests,
+                    &limits,
+                    machine,
+                    2,
+                    &[],
+                    &dir.join(into),
+                    &programs,
+                )
+                .unwrap()
+                .expect("the policy names a release")
+            };
+            let built = release(Machine::RunsOwn, "own");
+            assert_eq!(built.env.get("PROTO_OFFLINE"), None, "{:?}", built.env);
+            let own = built.release.expect("a release command");
+            assert!(!own.iter().any(|a| a.contains("sandbox-exec")), "{own:?}");
+            assert!(!dir.join("own/sandbox.sb").exists());
+            if cfg!(target_os = "macos") {
+                let shared = release(Machine::Shared, "shared")
+                    .release
+                    .expect("a release command");
+                assert_eq!(shared[0], "/usr/bin/sandbox-exec", "{shared:?}");
+                assert!(dir.join("shared/sandbox.sb").exists());
+            }
         })
     }
 
@@ -4469,6 +5343,9 @@ mod tests {
             let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
             let seen = asked.clone();
             host.running(move |c, _| {
+                if let Some(version) = bash_version(c) {
+                    return Ok(version);
+                }
                 let args: Vec<String> = c.get_args().map(|a| a.to_string_lossy().into()).collect();
                 seen.lock().unwrap().push(args);
                 Ok(std::process::Output {
@@ -4481,6 +5358,7 @@ mod tests {
                 &place,
                 &tests,
                 &Limits::default(),
+                Machine::Shared,
                 2,
                 &[],
                 &dir.join("r"),
@@ -4499,7 +5377,10 @@ mod tests {
             let release = built.release.expect("a release command").join(" ");
             assert!(release.contains(&*script.to_string_lossy()), "{release}");
 
-            host.running(|_, _| {
+            host.running(|c, _| {
+                if let Some(version) = bash_version(c) {
+                    return Ok(version);
+                }
                 Ok(std::process::Output {
                     status: std::process::ExitStatus::from_raw(1 << 8),
                     stdout: Vec::new(),
@@ -4510,6 +5391,7 @@ mod tests {
                 &place,
                 &tests,
                 &Limits::default(),
+                Machine::Shared,
                 2,
                 &[],
                 &dir.join("r"),
@@ -4528,6 +5410,7 @@ mod tests {
             bound: 2,
             reserved: 0,
             processors: 8,
+            memory: 16 << 30,
             forge: None,
             signing: None,
             peers: Default::default(),
@@ -4539,6 +5422,7 @@ mod tests {
             managed: false,
             clones: Default::default(),
             early_check: None,
+            machine: crate::instance::Machine::Shared,
         }
     }
 
@@ -4563,7 +5447,11 @@ mod tests {
     /// `request` started by `checks` on a part of its room.
     fn started(checks: &Checks, request: &RunRequest) -> RunHandle {
         let part = checks
-            .hold(RunKind::Queue, "main")
+            .hold(
+                RunKind::Queue,
+                "main",
+                &sluice_seams::DeclaredCost::EVEN_SHARE,
+            )
             .unwrap()
             .expect("a part of the room");
         checks.start(request, part).unwrap()
@@ -4656,16 +5544,39 @@ mod tests {
         r#"{"tasks":{"app":{"test":{"target":"app:test","tags":[],"options":{}}}}}"#;
 
     /// What a command a unit answers ran: its program and arguments, past
-    /// the toolchain's `bash -c 'source …'` before them.
+    /// the toolchain's `<bash> -c 'source …'` before them.
     fn said(command: &std::process::Command) -> String {
         let mut argv: Vec<String> = std::iter::once(command.get_program())
             .chain(command.get_args())
             .map(|a| a.to_string_lossy().into_owned())
             .collect();
-        if argv.len() > 4 && argv[0] == "bash" && argv[1] == "-c" {
+        if argv.len() > 4 && is_bash(&argv[0]) && argv[1] == "-c" {
             argv.drain(..4);
         }
         argv.join(" ")
+    }
+
+    /// Whether `program` is a bash, by its file's name.
+    fn is_bash(program: &str) -> bool {
+        Path::new(program).file_name() == Some(std::ffi::OsStr::new("bash"))
+    }
+
+    /// What a bash 5 says to [`sluice_setup::BASH_VERSION`], where
+    /// `command` asks a bash its version: the toolchain step's ask of each
+    /// `bash` on the run's PATH, which a unit answers apart from the
+    /// commands it counts.
+    fn bash_version(command: &std::process::Command) -> Option<std::process::Output> {
+        use std::os::unix::process::ExitStatusExt as _;
+        let args: Vec<String> = command
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        (is_bash(&command.get_program().to_string_lossy()) && args == sluice_setup::BASH_VERSION)
+            .then(|| std::process::Output {
+                status: std::process::ExitStatus::from_raw(0),
+                stdout: b"GNU bash, version 5.2.37(1)-release\n".to_vec(),
+                stderr: Vec::new(),
+            })
     }
 
     /// The toolchain, proto, moon, cargo and git as a unit answers them,
@@ -4681,6 +5592,9 @@ mod tests {
            + 'static {
         use std::os::unix::process::ExitStatusExt as _;
         move |command, _input| {
+            if let Some(version) = bash_version(command) {
+                return Ok(version);
+            }
             let line = said(command);
             asked.lock().unwrap().push(line.clone());
             let stdout = match line.as_str() {
@@ -4936,7 +5850,11 @@ mod tests {
             });
             let failed_at = |request: &RunRequest| {
                 let part = checks
-                    .hold(RunKind::Queue, "main")
+                    .hold(
+                        RunKind::Queue,
+                        "main",
+                        &sluice_seams::DeclaredCost::EVEN_SHARE,
+                    )
                     .unwrap()
                     .expect("a part of the room");
                 let e = checks.start(request, part).unwrap_err();
@@ -4984,7 +5902,11 @@ mod tests {
             ));
             let request = held_run(moon_run(&host, "p1"), Network::Localhost);
             let part = checks
-                .hold(RunKind::Queue, "main")
+                .hold(
+                    RunKind::Queue,
+                    "main",
+                    &sluice_seams::DeclaredCost::EVEN_SHARE,
+                )
                 .unwrap()
                 .expect("a part of the room");
             let e = checks.start(&request, part).unwrap_err();
@@ -5571,13 +6493,22 @@ mod tests {
         assert!(!env(false).contains_key("DOCKER_HOST"));
     }
 
-    /// A run is given its share of the host's cores, so the host's bound of
-    /// runs at once, of whatever repositories, uses what sluice may use and
-    /// no more; a command, which holds no share, is recorded so.
+    /// The nix settings of a run's environment, by name: what holds the
+    /// builds it asks the nix daemon for to its cores.
+    fn nix_settings(env: &BTreeMap<String, String>) -> [Option<&str>; 3] {
+        ["NIX_CONFIG", "DEVENV_CORES", "DEVENV_MAX_JOBS"].map(|k| env.get(k).map(String::as_str))
+    }
+
+    /// A run is given the cores of the cost its part holds: the even share,
+    /// the allocation's cores divided by `[runs] max`, for checks with no
+    /// declared cost, and eight cores for a release build that declares
+    /// eight; a command, which holds no share, is recorded so. The nix
+    /// builds it asks for take those cores: nix and devenv are each given
+    /// one build at a time, with all the run's cores.
     #[test]
-    fn a_run_is_given_its_share_of_the_hosts_cores() {
+    fn a_run_is_given_the_cores_of_its_cost() {
         crate::in_kit(|kit, _| {
-            let host = Host::new(kit.state(), "share-of-cores");
+            let host = Host::new(kit.state(), "cores-of-cost");
             let checks = faked(&host, Vec::new(), crate::runs::fake::Host::new());
             let run = started(&checks, &placed(&host, "p1", command_tests("true")));
             let request = checks.runs().request(&run.0).unwrap();
@@ -5586,8 +6517,198 @@ mod tests {
                 request.env.get("SLUICE_JOBS").map(String::as_str),
                 Some("4")
             );
+            assert_eq!(
+                nix_settings(&request.env),
+                [Some("cores = 4\nmax-jobs = 1"), Some("4"), Some("1")]
+            );
             let meta: Meta = serde_json::from_value(request.meta).unwrap();
             assert_eq!(meta.executor.processors, None);
+            let release = sluice_seams::DeclaredCost {
+                cores: 8,
+                memory: 0,
+                undeclared: false,
+            };
+            let part = checks
+                .hold(RunKind::Queue, "main", &release)
+                .unwrap()
+                .expect("a part of the room");
+            assert_eq!(part.cost().cores, 8);
+            let built = checks
+                .start(&placed(&host, "p2", command_tests("true")), part)
+                .unwrap();
+            let request = checks.runs().request(&built.0).unwrap();
+            assert_eq!(
+                request.env.get("SLUICE_JOBS").map(String::as_str),
+                Some("8")
+            );
+            assert_eq!(
+                nix_settings(&request.env),
+                [Some("cores = 8\nmax-jobs = 1"), Some("8"), Some("1")]
+            );
+        })
+    }
+
+    /// devenv reads the cores it gives each build as one byte, so a run of
+    /// more cores gives it the most one byte holds, and nix the run's own.
+    #[test]
+    fn devenv_is_given_no_more_cores_than_it_reads() {
+        let request = run_request(equipped_by("command", false));
+        let env = with_run_env(BTreeMap::new(), || environment(&request, 300, &[]));
+        assert_eq!(
+            nix_settings(&env),
+            [Some("cores = 300\nmax-jobs = 1"), Some("255"), Some("1")]
+        );
+    }
+
+    /// A cost of `cores` and `gib` GiB, declared.
+    fn costing(cores: usize, gib: u64) -> sluice_seams::DeclaredCost {
+        sluice_seams::DeclaredCost {
+            cores,
+            memory: gib << 30,
+            undeclared: false,
+        }
+    }
+
+    /// `part` started on a moon run of the place `name` under `host`, and
+    /// the `SLUICE_JOBS` and the `--concurrency` that run is given.
+    fn moon_cores(
+        checks: &Checks,
+        fake: &crate::runs::fake::Host,
+        host: &Host,
+        name: &str,
+        part: Part,
+    ) -> (String, String) {
+        fake.running(moon_answers(Default::default()));
+        let run = checks.start(&moon_run(host, name), part).unwrap();
+        let request = checks.runs().request(&run.0).unwrap();
+        let concurrency = request
+            .argv
+            .windows(2)
+            .find(|w| w[0] == "--concurrency")
+            .map(|w| w[1].clone())
+            .unwrap_or_else(|| panic!("no --concurrency in {:?}", request.argv));
+        (request.env["SLUICE_JOBS"].clone(), concurrency)
+    }
+
+    /// run-bound's "A release build": a run whose largest declared cost is
+    /// eight cores is given eight cores, from the part the host's room
+    /// holds for it to the run moon starts: `SLUICE_JOBS=8` and
+    /// `--concurrency 8`.
+    #[test]
+    fn a_release_build_runs_moon_on_eight_cores() {
+        crate::in_kit(|kit, _| {
+            let host = Host::new(kit.state(), "release-eight");
+            let fake = crate::runs::fake::Host::new();
+            let checks = faked(&host, Vec::new(), fake.clone());
+            let part = checks
+                .hold(RunKind::Queue, "main", &costing(8, 0))
+                .unwrap()
+                .expect("a part of the room");
+            assert_eq!(part.cost().cores, 8);
+            assert_eq!(
+                moon_cores(&checks, &fake, &host, "p1", part),
+                ("8".into(), "8".into())
+            );
+        })
+    }
+
+    /// run-bound's "A release build on a small host": on an allocation of
+    /// eight cores and 16 GiB, a run costing twelve cores and 12 GiB waits
+    /// while another run holds a core, then counts as eight cores and 12
+    /// GiB, starts, and is given eight cores: `SLUICE_JOBS=8` and moon's
+    /// `--concurrency 8`.
+    #[test]
+    fn a_release_build_on_a_small_host_takes_the_whole_allocation() {
+        crate::in_kit(|kit, _| {
+            let host = Host::new(kit.state(), "release-small");
+            let fake = crate::runs::fake::Host::new();
+            let checks = faked(&host, Vec::new(), fake.clone());
+            assert_eq!(
+                (checks.instance().processors, checks.instance().memory),
+                (8, 16 << 30)
+            );
+            let release = costing(12, 12);
+            let other = checks
+                .hold(RunKind::Queue, "main", &costing(1, 0))
+                .unwrap()
+                .expect("a part of the room");
+            assert!(
+                checks
+                    .hold(RunKind::Queue, "main", &release)
+                    .unwrap()
+                    .is_none(),
+                "the release build waits while another run holds a core"
+            );
+            drop(other);
+            let part = checks
+                .hold(RunKind::Queue, "main", &release)
+                .unwrap()
+                .expect("the release build starts once no run holds a core");
+            assert_eq!(
+                part.cost(),
+                sluice_seams::Cost {
+                    cores: 8,
+                    memory: 12 << 30
+                }
+            );
+            assert_eq!(
+                moon_cores(&checks, &fake, &host, "p1", part),
+                ("8".into(), "8".into())
+            );
+        })
+    }
+
+    /// On the run's own machine a policy naming the sandbox, its network
+    /// held to the host as sluice's own policy holds it, runs its checks and
+    /// their release with no sandbox around them, writes no sandbox profile,
+    /// and tells the run's command nothing of being offline; the run is
+    /// recorded as every open run is, not confined, holding no network,
+    /// under the grant `open:1`. The lead's question reads the run as one
+    /// this process takes, and a memory limit the runner cannot hold as unmet
+    /// (`a-pools-runner-holds-the-sandbox-as-the-runs-own-machine@09f8c603e3f9`).
+    #[test]
+    fn a_run_on_its_own_machine_runs_under_the_open_executor() {
+        crate::in_kit(|kit, _| {
+            let host = Host::new(kit.state(), "own-machine");
+            let fake = crate::runs::fake::Host::new();
+            let checks = Checks::new(
+                &host.dir("repo.git"),
+                "sluice".into(),
+                Instance {
+                    machine: Machine::RunsOwn,
+                    ..instance(Vec::new())
+                },
+                fake.programs(),
+            )
+            .with_running(host.dir("running"))
+            .with_processes(fake);
+            let mut tests = command_tests("true");
+            tests.insert("release".into(), Setting::Text("scripts/down".into()));
+            let mut request = placed(&host, "p1", tests);
+            request.limits = sandbox(Some(Network::Localhost), false);
+            assert_eq!(checks.unmet(&request.limits).unwrap(), None);
+            let run = started(&checks, &request);
+            let started = checks.runs().request(&run.0).unwrap();
+            let sandboxed = |argv: &[String]| argv.iter().any(|a| a.contains("sandbox-exec"));
+            assert!(!sandboxed(&started.argv), "{:?}", started.argv);
+            let release = started.release.expect("the policy names a release");
+            assert!(!sandboxed(&release), "{release:?}");
+            assert!(!checks.runs().dir(&run.0).join("sandbox.sb").exists());
+            assert_eq!(started.env.get("PROTO_OFFLINE"), None, "{:?}", started.env);
+            let meta: Meta = serde_json::from_value(started.meta).unwrap();
+            assert_eq!(meta.executor.kind, "open");
+            assert!(!meta.executor.confined);
+            assert_eq!(meta.executor.network, None);
+            assert_eq!(meta.executor.grant.as_deref(), Some("open:1"));
+            let memory = Limits {
+                memory: Some(1 << 30),
+                ..sandbox(Some(Network::Localhost), false)
+            };
+            let unmet = checks
+                .unmet(&memory)
+                .unwrap()
+                .expect("a memory limit it cannot hold");
+            assert!(unmet.contains("memory"), "{unmet}");
         })
     }
 
@@ -5603,7 +6724,8 @@ mod tests {
                 programs.clone(),
             );
             for kind in [RunKind::Queue, RunKind::Session] {
-                let e = format!("{:#}", checks.hold(kind, "main").unwrap_err());
+                let even = sluice_seams::DeclaredCost::EVEN_SHARE;
+                let e = format!("{:#}", checks.hold(kind, "main", &even).unwrap_err());
                 assert_eq!(
                     e, "a run's part of the host's bound is held only in sluice's host process",
                     "{kind:?}"
@@ -5631,6 +6753,7 @@ mod tests {
                     &sandbox(Some(Network::Denied), true),
                     &[],
                     &[],
+                    None,
                     &[],
                     engines,
                     None,

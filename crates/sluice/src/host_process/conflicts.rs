@@ -457,14 +457,32 @@ mod tests {
     /// The host's settings with the early check every `interval`, none for
     /// off.
     fn settings(interval: Option<Duration>) -> Arc<Settings> {
-        let mut instance = Instance::from_text("", None, 4, 4, None).unwrap();
+        let mut instance = Instance::from_text(
+            "",
+            None,
+            4,
+            4,
+            crate::instance::HostMemory::all(16 << 30),
+            None,
+        )
+        .unwrap();
         instance.early_check = interval;
         Settings::new(instance)
     }
 
     /// The host's settings as read from the host file's `text`.
     fn settings_read(text: &str) -> Arc<Settings> {
-        Settings::new(Instance::from_text(text, None, 4, 4, None).unwrap())
+        Settings::new(
+            Instance::from_text(
+                text,
+                None,
+                4,
+                4,
+                crate::instance::HostMemory::all(16 << 30),
+                None,
+            )
+            .unwrap(),
+        )
     }
 
     /// A repository whose `main`, kept on its remote, holds `src/lib.rs`:
@@ -976,6 +994,7 @@ mod tests {
             let tasks = Tasks::new(
                 Arc::new(|_: &Path| Err("no worker".to_string())),
                 Arc::new(|_: &Path| Looked::default()),
+                Arc::new(|_: &Path| Ok(())),
                 kit.tasks(),
             );
             let documented = f.clone();

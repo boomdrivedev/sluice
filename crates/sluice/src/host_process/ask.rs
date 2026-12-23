@@ -7,11 +7,13 @@ use std::time::Duration;
 
 use anyhow::{anyhow, Result};
 use sluice_core::{Clock, Sluice};
-use sluice_seams::{Part, RunKind};
+use sluice_seams::Part;
 
 use super::client::{Client, Connection};
 use super::pass::Report;
-use super::protocol::{Added, Named, Reading, RoomView, SubscriptionAsk, SubscriptionLine};
+use super::protocol::{
+    Added, Named, PartAsk, Reading, RoomView, SubscriptionAsk, SubscriptionLine,
+};
 use super::room::Why;
 use crate::{exec, Locked as _, PullRequests};
 
@@ -35,7 +37,8 @@ impl Here<'_, '_> {
 pub enum Holds {
     /// It waits, for this.
     Waiting(Why),
-    /// The room is its: the part its run starts with.
+    /// The room is its: the part its run starts with, which holds the cost
+    /// the room held for it.
     Held(Part),
 }
 
@@ -87,15 +90,8 @@ pub trait HostProcess: Send + Sync {
     /// none answers.
     fn read(&self, here: &Here<'_, '_>, afresh: bool) -> Result<Reading>;
 
-    /// Ask for a session's or a preview's room for the place `place`, held
-    /// for `branch`, the branch its run is held to.
-    fn hold<'a>(
-        &'a self,
-        here: &Here<'a, '_>,
-        kind: RunKind,
-        place: &str,
-        branch: &str,
-    ) -> Result<Box<dyn Holding + 'a>>;
+    /// Ask for a session's or a preview's room, as `ask` says it.
+    fn hold<'a>(&'a self, here: &Here<'a, '_>, ask: &PartAsk) -> Result<Box<dyn Holding + 'a>>;
 
     /// The process that answers now and its room; `None` where none
     /// answers, and nothing is started.
@@ -128,6 +124,24 @@ pub trait HostProcess: Send + Sync {
         repository: &Path,
         clock: &dyn sluice_core::Clock,
     ) -> Result<Report>;
+
+    /// What each of `tasks` measured in its last results on `branch` that
+    /// this host ran: read in place from the results the binding reads,
+    /// where the host process is the test's own or this one; the socket's
+    /// asks the host process's index.
+    fn measured(
+        &self,
+        here: &Here<'_, '_>,
+        branch: &str,
+        tasks: &std::collections::BTreeSet<String>,
+    ) -> Result<std::collections::BTreeMap<String, super::results::Measured>> {
+        let mut ask = sluice_seams::ResultAsk::default();
+        ask.tasks = tasks.clone();
+        let lines = sluice_core::records::parse_lines::<sluice_core::records::ResultLine>(
+            &here.s.seams().state.results_for(branch, &ask)?,
+        )?;
+        Ok(super::results::measured_from(lines, branch, tasks))
+    }
 }
 
 /// The host process reached through its socket: the binding's.
@@ -204,15 +218,18 @@ impl HostProcess for Socketed {
         Err(anyhow!("a read is asked of sluice's host process"))
     }
 
+    fn measured(
+        &self,
+        here: &Here<'_, '_>,
+        branch: &str,
+        tasks: &std::collections::BTreeSet<String>,
+    ) -> Result<std::collections::BTreeMap<String, super::results::Measured>> {
+        self.client()?.measured(&here.repository()?, branch, tasks)
+    }
+
     /// A session's or a preview's slot is held in `sluice host`, which
     /// runs its command: a command asks none.
-    fn hold<'a>(
-        &'a self,
-        _: &Here<'a, '_>,
-        _: RunKind,
-        _: &str,
-        _: &str,
-    ) -> Result<Box<dyn Holding + 'a>> {
+    fn hold<'a>(&'a self, _: &Here<'a, '_>, _: &PartAsk) -> Result<Box<dyn Holding + 'a>> {
         Err(anyhow!(
             "a session's slot is held in sluice's host process, which runs its command"
         ))
@@ -392,13 +409,7 @@ impl HostProcess for Inside {
         ))
     }
 
-    fn hold<'a>(
-        &'a self,
-        _: &Here<'a, '_>,
-        _: RunKind,
-        _: &str,
-        _: &str,
-    ) -> Result<Box<dyn Holding + 'a>> {
+    fn hold<'a>(&'a self, _: &Here<'a, '_>, _: &PartAsk) -> Result<Box<dyn Holding + 'a>> {
         Err(anyhow!(
             "a session's room is asked of the host process, not from within it"
         ))

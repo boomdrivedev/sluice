@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use anyhow::{anyhow, bail, Context, Result};
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, TimeDelta, Utc};
 use serde::{Deserialize, Serialize};
 use sluice_forge::{
     Check, Comment, Forge, Posted, Posting, Pull, Repo, Request, Review, Standing, Status,
@@ -62,9 +62,10 @@ pub struct FileForge {
     path: PathBuf,
     repo: String,
     lock: Mutex<()>,
-    /// The time a change is stamped with, where a test's clock sets it;
-    /// the system's time otherwise.
-    at: Mutex<Option<DateTime<Utc>>>,
+    /// The time a change is stamped with, where a test's clock sets it,
+    /// and how far each ready mark moves that clock on; the system's time
+    /// otherwise.
+    at: Mutex<Option<(DateTime<Utc>, TimeDelta)>>,
     /// What it answers an error for, as GitHub may.
     failing: Mutex<Failing>,
     /// How many times the app's login was asked.
@@ -196,12 +197,32 @@ impl FileForge {
     /// From now, each change is stamped `at`, as GitHub would stamp it at
     /// that time by the test's clock.
     pub fn stamp_at(&self, at: DateTime<Utc>) {
-        *self.at.lock().unwrap() = Some(at);
+        self.stamp_from(at, TimeDelta::zero());
+    }
+
+    /// From now, each change is stamped by the test's clock, set at `at`,
+    /// and each ready mark moves that clock on `step`, as GitHub's clock
+    /// moves while sluice waits to mark a pull request ready again.
+    pub fn stamp_from(&self, at: DateTime<Utc>, step: TimeDelta) {
+        *self.at.lock().unwrap() = Some((at, step));
     }
 
     /// The time a change is stamped with now.
     fn now(&self) -> DateTime<Utc> {
-        self.at.lock().unwrap().unwrap_or_else(Utc::now)
+        self.at.lock().unwrap().map_or_else(Utc::now, |(at, _)| at)
+    }
+
+    /// The time a ready mark is stamped with now, which moves the test's
+    /// clock on its step.
+    fn marked(&self) -> DateTime<Utc> {
+        match self.at.lock().unwrap().as_mut() {
+            Some((at, step)) => {
+                let marked = *at;
+                *at += *step;
+                marked
+            }
+            None => Utc::now(),
+        }
     }
 
     pub fn held(&self) -> Result<Held> {
@@ -293,11 +314,15 @@ impl FileForge {
                 .iter_mut()
                 .find(|p| p.number == number)
                 .ok_or_else(|| anyhow!("no pull request {number}"))?;
-            if p.draft && !draft {
-                h.readied.entry(number).or_default().push(self.now());
-            }
+            let at = if p.draft && !draft {
+                let at = self.marked();
+                h.readied.entry(number).or_default().push(at);
+                at
+            } else {
+                self.now()
+            };
             p.draft = draft;
-            p.updated_at = Some(self.now());
+            p.updated_at = Some(at);
             Ok(())
         })
     }
@@ -440,7 +465,7 @@ impl Forge for FileForge {
     /// Post the check run `name` on `rev`, or patch the run `existing`. A
     /// completed run, `Failure` or `Success`, patched `Queued` or
     /// `InProgress` stays completed and takes only the posting's title,
-    /// summary and text, as GitHub kept WilldanGroup/switchboard-kit #268's
+    /// summary and text, as GitHub kept client/switchboard-kit #268's
     /// check on `977138a9` failed under `waiting: the next submit`. Any
     /// other posting replaces the run whole. `posts` keeps what sluice sent.
     fn post_named(

@@ -37,6 +37,17 @@ reads what the remote holds (62, 63).
 - **WHEN** two hosts read `refs/sluice/state/main` at the same commit and both push a write
 - **THEN** exactly one push is accepted, and the other host reads its write as refused and reads the state again
 
+### Requirement: The signers' runs are read as new as the state beside them
+A fetch of a branch's state SHALL bring every signer's runs under
+`refs/sluice/runs/` in the same fetch: an ask, and the fetch of a
+refused write of the state alike. A signer adds a run's record before
+the run's end is written in the state, so the runs a host reads beside
+a state SHALL never be older than a run's end that state holds.
+
+#### Scenario: A pool's run ends while the lead's write is refused
+- **WHEN** `main`'s records are on `origin`, a pool's sign job adds its signed record of a run's pass under `refs/sluice/runs/<signer>` and then writes the run's end, and the lead's next write of `main`'s state, leased on the state it last fetched, is refused
+- **THEN** the lead's next round reads the run's end with the signer's record beside it, counts the signed pass and lands the work, and logs no `unsigned` line (`a_round_judges_a_pool_runs_end_on_its_signers_runs_as_new_as_the_end` in `crates/sluice/src/profiles/records.rs`)
+
 ### Requirement: Each signer's runs have a ref of their own
 Every signer's run records SHALL be kept under `refs/sluice/runs/<signer>`
 and only added to. A write there SHALL never be refused because another

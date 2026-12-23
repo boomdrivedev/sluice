@@ -1,36 +1,21 @@
 $schema: 'https://moonrepo.dev/schemas/project.json'
 
-dependsOn: [seams]
+dependsOn: [seams, setup]
 
 tasks:
-  # It is a script, so it takes no argument after `--` and always runs
-  # the whole suite (.moon/workspace.yml).
   test:
     script: 'cargo nextest run -p sluice-core'
-    inputs: ['/crates/sluice-core/**/*', '/crates/sluice-seams/**/*', '/crates/sluice-fakes/**/*', '/Cargo.toml', '/Cargo.lock', '/.config/nextest.toml', '/devenv.nix', '/devenv.lock', '/.config/sluice.toml', '/plugins/sluice/skills/setting-up-sluice/references/examples/*']
+    inputs: ['/crates/sluice-core/**/*', '/crates/sluice-setup/**/*', '/crates/sluice-seams/**/*', '/crates/sluice-fakes/**/*', '/Cargo.toml', '/Cargo.lock', '/.config/nextest.toml', '/devenv.nix', '/devenv.lock', '/.config/sluice.toml', '/plugins/sluice/skills/setting-up-sluice/references/examples/*']
     tags: [cargo-test, check-fast]
     options: {runFromWorkspaceRoot: true}
-  # The count of a round's calls to its remote, over the fakes' clock: a
-  # round asks only where it writes a combination or a landing, once a
-  # minute where it waits on another host or system, once as a claim's
-  # bound passes, and pushes a held landing once a minute; a refusal stops
-  # its acts alone
-  # (`sluice-host-alone-fetches-and-only-when-an-act-asks@34b95f7bcec1`,
-  # `a-host-fetches-only-for-an-act-even-under-load@19964faff924`). A
-  # landing's takes into the branches that follow it ask nothing beyond the
-  # landing's own, and push once each; a take whose push is refused asks
-  # once (`sluice-takes-each-landing-into-each-branch-that-follows-its-base@19c074ecf19a`). Every
-  # branch's gate runs it, tagged check-static, beside cli:count. Its
-  # filter names each of its tests.
+  # The count of a round's calls to its remote. Its filter names each of its tests.
   count:
     script: "cargo nextest run -p sluice-core --lib -E 'test(/::(a_round_decides_again_on_what_its_ask_brought|a_round_behind_a_combination_under_test_asks_nothing|a_round_under_a_hold_asks_nothing_until_it_lands|a_round_asks_only_where_its_own_verdict_has_it_form|a_round_waiting_on_another_hosts_verdict_asks_once_a_minute|a_round_asks_once_when_a_claims_bound_passes|a_refused_ask_lapses_no_claim|a_round_that_does_not_act_keeps_its_lead_while_a_refusal_stands|a_refused_act_still_keeps_the_lead|a_held_landing_with_work_behind_it_is_pushed_once_a_minute|a_landing_with_takes_on_asks_only_for_itself|a_take_whose_lease_is_refused_asks_once)$/)'"
-    inputs: ['/crates/sluice-core/**/*', '/crates/sluice-seams/**/*', '/crates/sluice-fakes/**/*', '/Cargo.toml', '/Cargo.lock', '/.config/nextest.toml', '/devenv.nix', '/devenv.lock', '/.config/sluice.toml', '/plugins/sluice/skills/setting-up-sluice/references/examples/*']
+    inputs: ['/crates/sluice-core/**/*', '/crates/sluice-setup/**/*', '/crates/sluice-seams/**/*', '/crates/sluice-fakes/**/*', '/Cargo.toml', '/Cargo.lock', '/.config/nextest.toml', '/devenv.nix', '/devenv.lock', '/.config/sluice.toml', '/plugins/sluice/skills/setting-up-sluice/references/examples/*']
     tags: [check-static]
     env: {CARGO_TARGET_DIR: 'target/count'}
     options: {runFromWorkspaceRoot: true}
-  # Never cached, in no tier and never run in CI: it runs the tests named
-  # after `--`, `moon run core:test-files -- policy::`, for a place at
-  # work, and is no check (.moon/workspace.yml).
+  # `moon run core:test-files -- policy::`
   test-files:
     command: 'cargo nextest run -p sluice-core'
     options: {cache: false, runInCI: false, runFromWorkspaceRoot: true}

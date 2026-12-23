@@ -2,7 +2,7 @@
 # every branch with a remote lives on origin under refs/sluice/; the
 # operator's standing executors take main's runs, one per system, and the
 # session hosts take the feature branches'. main must pass cli:build on three
-# systems.
+# systems, and cli:build costs a host eight cores and 12G.
 
 [tests]
 runner = "moon"
@@ -22,6 +22,10 @@ confined = true              # container checkouts; no session reaches its engin
 [signers.sessions]
 ssh = ".config/sluice.sessions" # one line per session host's key
 confined = false
+
+# What each heavy check costs a host; every other check takes its even share.
+[costs]
+"cli:build" = { cores = 8, memory = "12G" }
 
 # feature/* is a placeholder: name the pattern as the project names its branches
 [branches."feature/*"]

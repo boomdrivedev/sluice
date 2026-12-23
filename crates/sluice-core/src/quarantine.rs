@@ -247,6 +247,7 @@ mod tests {
                 flaky: names(flaky),
                 passed: names(passed),
             }),
+            figures: Default::default(),
         }
     }
 

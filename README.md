@@ -12,9 +12,9 @@
 Agents submit. sluice tests each submission exactly as it would land,<br>
 names the one that broke the build, and moves the branch only to code that passed.
 
-**New to sluice?** [What it is, and what it leaves to other tools](https://boomdrivedev.github.io/sluice/guides/new-to-sluice/).
+**New to sluice?** [What it is, and what it leaves to other tools](https://sluice.boomdrive.dev/guides/new-to-sluice/).
 
-[![ci](https://github.com/boomdrivedev/sluice/actions/workflows/ci.yml/badge.svg)](https://github.com/boomdrivedev/sluice/actions/workflows/ci.yml)
+[![timber](https://github.com/boomdrivedev/sluice/actions/workflows/timber.yml/badge.svg)](https://github.com/boomdrivedev/sluice/actions/workflows/timber.yml)
 [![release](https://img.shields.io/github/v/release/boomdrivedev/sluice?sort=semver)](https://github.com/boomdrivedev/sluice/releases/latest)
 [![license](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue)](#license)
 
@@ -32,11 +32,13 @@ names the one that broke the build, and moves the branch only to code that passe
 **With Claude Code.** At the prompt of a Claude Code session in a terminal:
 
 ```
-/plugin marketplace add boomdrivedev/sluice
+/plugin marketplace add boomdrivedev/sluice#v<version>
 /plugin install sluice@sluice
 ```
 
-Then ask Claude to set sluice up in your repository. It installs the
+Add the marketplace at the tag of the sluice you run, or of the newest
+version where you run none yet, so the plugin and the binary are of one
+tree. Then ask Claude to set sluice up in your repository. It installs the
 `sluice` binary if it is missing, asking first. In a plain clone, your
 repository's one working copy, it first offers to lay the repository out
 with a working copy per branch, so each agent works in one of its own: it
@@ -44,30 +46,30 @@ names what has the folder open, carries your Claude Code sessions'
 history to the new path, and goes on in the plain clone only if you tell
 it to. Then it writes `.config/sluice.toml` for the tools you already use,
 and lands its own work through the queue from then on. [The Claude Code
-plugin](https://boomdrivedev.github.io/sluice/guides/claude-code/#set-up-a-repository)
+plugin](https://sluice.boomdrive.dev/guides/claude-code/#set-up-a-repository)
 says what it does.
 
 **With herdr.** herdr is optional for seeing the queue. The Claude Code
 board (`sluice-board`) shows it in any Claude Code session, with
 full-screen mode on or off: [the queue in your
-session](https://boomdrivedev.github.io/sluice/guides/claude-code/#the-queue-in-your-session).
-[The herdr plugin](https://boomdrivedev.github.io/sluice/guides/herdr/) adds a
+session](https://sluice.boomdrive.dev/guides/claude-code/#the-queue-in-your-session).
+[The herdr plugin](https://sluice.boomdrive.dev/guides/herdr/) adds a
 view beside your agents' panes. It is not released yet.
 
 **On a pool.** With [sluice's GitHub
-App](https://boomdrivedev.github.io/sluice/guides/github-app/) set up,
+App](https://sluice.boomdrive.dev/guides/github-app/) set up,
 `sluice init actions` lets GitHub Actions take the runs your own hosts
 don't, a burst or a system none of them runs, each signed by the
 workflow itself. `sluice init codebuild` sets up a CodeBuild fleet in
 your own AWS account instead, which can take every run of a branch,
 each signed by a key in AWS KMS: [running checks on a
-pool](https://boomdrivedev.github.io/sluice/guides/pools/).
+pool](https://sluice.boomdrive.dev/guides/pools/).
 
 **By hand.** Start from a repository laid out with a working copy per
 branch, as [one working copy per
-branch](https://boomdrivedev.github.io/sluice/guides/worktrees/#one-working-copy-per-branch)
+branch](https://sluice.boomdrive.dev/guides/worktrees/#one-working-copy-per-branch)
 shows. Then [install](#install) the binary and follow the
-[walkthrough](https://boomdrivedev.github.io/sluice/guides/walkthrough/) in
+[walkthrough](https://sluice.boomdrive.dev/guides/walkthrough/) in
 its `main` worktree.
 
 ## Why
@@ -122,7 +124,7 @@ combination passes.
   up on the repository's own stack, at addresses a person opens, and
   keeps it until it is released: one per landing, with nothing kept
   checked out by hand. It is a cheap environment on the tests' own fakes,
-  not a deployment ([previews](https://boomdrivedev.github.io/sluice/guides/previews/)).
+  not a deployment ([previews](https://sluice.boomdrive.dev/guides/previews/)).
 - **Nothing to install.** sluice is one binary, and nothing needs a
   service kept for it. A submit, like every command that reads or
   changes a queue, asks sluice's own host process, which makes the
@@ -147,17 +149,20 @@ nix profile install github:boomdrivedev/sluice
 <details>
 <summary>Other ways: a release binary, cargo, a flake input</summary>
 
-**A release binary**, for macOS on Apple silicon and Linux on x86-64 and
-ARM:
+**A release binary**, for Linux on x86-64 and ARM:
 
 ```sh
-curl -fsSL https://github.com/boomdrivedev/sluice/releases/latest/download/sluice-aarch64-darwin.tar.gz \
+tag=$(curl -fsSLI -o /dev/null -w '%{url_effective}' https://github.com/boomdrivedev/sluice/releases/latest | sed 's|.*/tag/||')
+curl -fsSL "https://github.com/boomdrivedev/sluice/releases/download/$tag/sluice-x86_64-linux.tar.gz" \
   | tar -xz -C ~/.local/bin sluice wt-submit
+echo "${tag#v}" > ~/.local/bin/sluice.version
 ```
 
-Linux: `sluice-x86_64-linux.tar.gz` or `sluice-aarch64-linux.tar.gz`.
+ARM: `sluice-aarch64-linux.tar.gz`. sluice publishes no macOS archive:
+on a Mac, install with nix or cargo. A sluice reads its version from `sluice.version` beside it, which the
+install writes: the pools' setup needs it.
 
-**With cargo** (Rust 1.99 or later):
+**With cargo** (Rust 1.99 or later), a sluice of no version:
 
 ```sh
 cargo install --locked --git https://github.com/boomdrivedev/sluice sluice
@@ -170,14 +175,18 @@ inputs.sluice.url = "github:boomdrivedev/sluice";
 # then: inputs.sluice.packages.${system}.default
 ```
 
-A build of `main` reports `0.0.0`; a release's tag, as in
-`github:boomdrivedev/sluice/v<x.y.z>`, builds that release, which reports
-its version with nothing given.
+A build names the revision it was built from, and no version:
+`sluice --version` says `sluice revision <revision>, built by <compiler>
+for <target>`. The package names no version either.
+`packages.${system}.default.withVersion "<x.y.z>"` gives the same
+binaries with `sluice.version` beside them, building nothing again, for
+an installer that takes a version's tag, as in
+`github:boomdrivedev/sluice/v<x.y.z>`.
 
 Its modules, `darwinModules.sluice` and `nixosModules.sluice`, install
 the package and write the host's own settings from
 `services.sluice.settings`, each key named as the file names it
-([who writes it](https://boomdrivedev.github.io/sluice/reference/configuration/#who-writes-it)):
+([who writes it](https://sluice.boomdrive.dev/reference/configuration/#who-writes-it)):
 
 ```nix
 imports = [ inputs.sluice.nixosModules.sluice ];
@@ -187,7 +196,10 @@ services.sluice = { enable = true; user = "alice"; settings.runs.max = 3; };
 `services.sluice.daemon.enable = true` also keeps `sluice daemon`
 running for that user, for a machine that runs queues for other hosts:
 a launchd agent on nix-darwin, a lingering user's systemd unit on NixOS.
-Nothing needs it, and it's off unless you set it.
+On NixOS each run gets a cgroup of its own in that unit, so the kernel's
+memory killer ends only the run it kills in, and a branch's
+`[executor] memory` is held there. Nothing needs it, and it's off unless
+you set it.
 
 </details>
 
@@ -222,7 +234,7 @@ branch with `batch = true` tests one run at a time.
   <img src="docs/diagrams/modes.svg" alt="Four submissions a minute apart on a 20-minute gate: with batch false, four runs at once land all four by minute 23; with batch true, two runs, one at a time, land them by minute 40" width="820">
 </p>
 
-[Parallel and batch](https://boomdrivedev.github.io/sluice/guides/parallel-and-batch/)
+[Parallel and batch](https://sluice.boomdrive.dev/guides/parallel-and-batch/)
 shows a failure in each, why a queue tests fewer at once after
 failures, and how the host's `[runs] max` caps them all.
 
@@ -278,7 +290,7 @@ policy, and the branch's queue moves to its git remote, shared by every
 host, with no server. Each host signs the results it runs; another host
 whose sluice is moving its queues takes the checks, and an agent can
 submit and switch its machine off. [Executors and
-systems](https://boomdrivedev.github.io/sluice/guides/executors-and-systems/)
+systems](https://sluice.boomdrive.dev/guides/executors-and-systems/)
 sets it up.
 
 ## Commands
@@ -296,7 +308,7 @@ sets it up.
 | `sluice amend <id>` | Reorder a queued submission (`--after`, `--priority`) until it is under test. `--json` for scripts. |
 | `sluice withdraw <id>` | Take a submission out of the queue; one already withdrawn exits `0` and says so. `--json` for scripts. |
 | `sluice protect` | Install the branch-protection hook; `--remove` takes it out. Warns of a worktree that has checked out a protected branch. `--json` for scripts. |
-| `sluice exec <branch>` | Run the tests the worktree's own changes affect since it left the branch, its uncommitted and untracked files included, in the worktree, under the host's bound; `-- <command>` runs a command instead. |
+| `sluice exec <branch>` | Run the tests the worktree's own changes affect since it left the branch, its uncommitted and untracked files included, in the worktree, within the host's allocation of cores and memory; `-- <command>` runs a command instead. |
 | `sluice equip <branch>` | Make this worktree ready for the branch's runner, as sluice makes every checkout ready before it runs anything there: the toolchain, then under moon the tool versions `.prototools` lists, moon's version check and `moon setup`. It holds nothing. `--json` for scripts. |
 | `sluice release` | Release this worktree: its release command, what its runs left running, its ports. `--json` for scripts. |
 | `sluice preview <branch> <revision>` | Bring up a revision the branch has landed, at the addresses the policy's `[preview]` names, until it is released. `--wait`, `--json`. |
@@ -348,7 +360,7 @@ Setting up a host to receive it: [docs/telemetry.md](docs/telemetry.md).
 | | macOS | Linux |
 |---|---|---|
 | The queue, worktrees, checks, branch protection | ✓ | ✓ |
-| Release binaries | Apple silicon | x86-64, ARM |
+| Release binaries | none: nix or cargo | x86-64, ARM |
 | Sandboxed checks | ✓ Seatbelt | planned: bubblewrap, Landlock |
 
 Several hosts, macOS and Linux among them, share one branch's queue as
@@ -369,12 +381,14 @@ The design is a statement of invariants in
 number.
 
 sluice lands its own changes: `main` here moves only through sluice,
-gated on every test tier in a sandbox.
+gated on the static and fast tiers in a sandbox.
 
 ## Development
 
-Developer documentation: https://boomdrivedev.github.io/sluice (source in
-`site/`, published by `.github/workflows/pages.yml`).
+Developer documentation: https://sluice.boomdrive.dev (source in
+`site/`, timber's component `site`, deployed to its Worker by timber's
+workflow, `.github/workflows/timber.yml`, as each landing that changes it
+reaches beta).
 
 ```sh
 devenv shell
@@ -382,12 +396,14 @@ moon run ':#check-fast' ':#check-tools' ':#check-e2e'
 ```
 
 Commits follow [Conventional Commits](https://www.conventionalcommits.org),
-checked by a commit hook. Each push to `main` with a feature, a fix or a
-docs change is tagged and released, with notes by
-[git-cliff](https://git-cliff.org); `release-preview` shows the next one.
-Each release's tag names a release commit cut from the pushed commit, in
-which `set-version.sh` writes the version into `Cargo.toml` and the
-plugins' manifests; `main`'s tree names `0.0.0`.
+checked by the gate's `root:commits`. No file of the tree carries sluice's version.
+`main`'s gate builds the release's archives, one for each system, on
+sluice's own pool on GitHub's runners, and the pool pushes each build to
+timber's store. timber's publish then releases each landing of `main`:
+it names the version from the commits under `cliff.toml`, with notes by
+[git-cliff](https://git-cliff.org), takes the archives the gate built,
+tags the commit `main` landed, and moves `beta`, which the GitHub release
+follows. `release-preview` shows the next version.
 
 ## License
 

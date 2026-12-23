@@ -13,6 +13,8 @@
 //!   version        its version, pid and start time, written whole
 //!   newest         the newest sluice that has run as its host process,
 //!                  written whole, never lowered
+//!   drained        while the host is drained: since when, and what the next
+//!                  process starts by ([`drain`])
 //!   log            what its passes say, its warnings and failures; the
 //!                  previous process's kept as log.1
 //!   repositories   the index of repositories, written whole
@@ -65,6 +67,7 @@ pub mod clock;
 pub mod clones;
 pub mod commands;
 pub mod conflicts;
+pub mod drain;
 pub mod environment;
 pub mod folder;
 pub mod index;
@@ -106,7 +109,9 @@ use crate::exec::Host;
 use crate::host_settings::{HostSettings, Look};
 use crate::instance::Instance;
 use crate::profiles::places::{repository_key, user_scratch, USER_SCRATCH_VAR};
+use crate::version::Version;
 pub use ask::{Here, Holding, Holds, HostProcess, Socketed, Subscription};
+use drain::Leaving;
 use folder::{Folder, How};
 use protocol::{Answer, FollowKind, Hello, Named, Request, RoomView};
 use room::{Room, Shared};
@@ -153,8 +158,9 @@ pub const IDLE_READ: Duration = weir_resident::wait::BACKSTOP;
 /// The tick a reading is current within for a one-shot read.
 pub const READ_TICK: Duration = Duration::from_secs(3);
 
-/// How long a one-shot read waits for a current reading: the round's retry
-/// bound and a tick.
+/// How long a one-shot read waits for the state read of a change before
+/// its ask, at most: the round's retry bound and a tick, a backstop for a
+/// host whose own files are not read in time.
 pub fn read_for() -> Duration {
     crate::retry::COMMAND_FOR + READ_TICK
 }
@@ -303,23 +309,30 @@ impl Paths {
         Newest::from_bytes(&std::fs::read(self.newest()).ok()?)
     }
 
-    /// Why sluice `version` starts no host process, where a newer sluice
-    /// has run as the host process: the newer version and its executable,
-    /// the sluice to run, and the file to remove; `None` where none has.
-    pub fn refused_start(&self, version: &str) -> Option<String> {
+    /// Why the sluice that says `own` starts no host process, where a
+    /// newer sluice has run as the host process: the newer version and its
+    /// executable, the sluice to run, and the file to remove; `None` where
+    /// none has. A sluice of no version is older than every version, and is
+    /// called a sluice of no version, at its revision
+    /// (`a-tool-reads-its-version-from-the-package-that-installed-it`).
+    pub fn refused_start(&self, own: &Hello) -> Option<String> {
         let newest = self.newest_run()?;
-        version::older(version, &newest.version).then(|| {
+        let theirs = Version::parse(&newest.version)?;
+        let version = own.version();
+        version::older(version.as_ref(), Some(&theirs)).then(|| {
+            let whose = match &version {
+                Some(v) => format!("sluice {v}'s"),
+                None => "its".to_string(),
+            };
             format!(
-                "sluice {version} starts no host process: sluice {} has run as this host's \
-                 process{}. Run sluice {} or newer, or remove {} to run sluice {version}'s host \
-                 process.",
-                newest.version,
+                "{} starts no host process: sluice {theirs} has run as this host's process{}. \
+                 Run sluice {theirs} or newer, or remove {} to run {whose} host process.",
+                own.naming(),
                 newest
                     .program
                     .as_ref()
                     .map(|p| format!(" ({})", p.display()))
                     .unwrap_or_default(),
-                newest.version,
                 self.newest().display()
             )
         })
@@ -342,38 +355,44 @@ impl Newest {
     }
 }
 
-/// `host/newest` raised to `own` where it names no version, or one older
-/// than `own`; never lowered.
+/// `host/newest` raised to `own` where it is absent or unreadable, or names
+/// a sluice older than `own`; never lowered. A host process of no version
+/// writes it only where it is absent or unreadable, since every version,
+/// and another of none, is as new as it or newer.
 fn raise_newest(folder: &Folder, own: &Newest) -> Result<()> {
     let held = folder
         .read(NEWEST)
         .ok()
         .and_then(|b| Newest::from_bytes(&b));
+    let version = Version::parse(&own.version);
     if held
         .as_ref()
-        .is_none_or(|n| version::older(&n.version, &own.version))
+        .is_none_or(|n| version::older(Version::parse(&n.version).as_ref(), version.as_ref()))
     {
         folder.write(NEWEST, &serde_json::to_vec(own)?)?;
     }
     Ok(())
 }
 
-/// Why a host process of sluice `own`, in `folder`, hands over to no sluice
-/// `by`: the newest that has run, or its own, is newer; `None` where
-/// neither is.
-fn refused_hand_over(folder: &Folder, own: &str, by: &str) -> Option<String> {
+/// Why the host process `own`, in `folder`, hands over to no sluice that
+/// said `by`: the newest that has run, or its own, is newer; `None` where
+/// neither is. A sluice of no version is older than every version.
+fn refused_hand_over(folder: &Folder, own: &Named, by: &Hello) -> Option<String> {
+    let version = own.release();
     let recorded = folder
         .read(NEWEST)
         .ok()
         .and_then(|b| Newest::from_bytes(&b))
-        .map(|n| n.version)
-        .filter(|v| !version::older(v, own))
-        .unwrap_or_else(|| own.to_string());
-    version::older(by, &recorded).then(|| {
+        .and_then(|n| Version::parse(&n.version))
+        .filter(|v| !version::older(Some(v), version.as_ref()))
+        .or(version)?;
+    version::older(by.version().as_ref(), Some(&recorded)).then(|| {
         format!(
-            "sluice {by} asked this host process, sluice {own}, to hand over, and a host process \
-             hands over to no sluice older than {recorded}, which has run as this host's \
-             process. Run sluice {recorded} or newer."
+            "{} asked this host process, {}, to hand over, and a host process hands over to no \
+             sluice older than {recorded}, which has run as this host's process. Run sluice \
+             {recorded} or newer.",
+            by.naming(),
+            own.naming()
         )
     })
 }
@@ -404,6 +423,8 @@ pub(crate) struct Hosting {
     pub paths: Paths,
     pub named: Named,
     pub room: Shared,
+    /// Whether the host is drained: its file, and the room it closes.
+    pub drain: drain::Drain,
     pub tasks: tasks::Tasks,
     /// Connections accepted and not yet closed, and the nudge of the host
     /// process's loop as one closes, which looks at whether it is idle.
@@ -588,7 +609,8 @@ pub(crate) enum Control {
     /// it ends.
     HandOver {
         program: Option<PathBuf>,
-        /// The asker's version, as its `hello` said it.
+        /// The asker, as words name it from its `hello`: its version, or
+        /// its revision where it has none.
         by: String,
         /// The asker takes the host's place itself.
         ends: bool,
@@ -826,7 +848,7 @@ pub fn run_in(
     // An older sluice than the newest that has run starts no host process;
     // an image started afresh in place was asked for.
     if !afresh {
-        if let Some(why) = paths.refused_start(crate::VERSION) {
+        if let Some(why) = paths.refused_start(&Hello::of(crate::version::own())) {
             anyhow::bail!(why);
         }
     }
@@ -886,7 +908,7 @@ pub fn daemon(choices: crate::telemetry::Choices, mut carried: Carried) -> Resul
     if !afresh {
         // Before it takes the host's lock or asks a host process to
         // hand over.
-        if let Some(why) = paths.refused_start(crate::VERSION) {
+        if let Some(why) = paths.refused_start(&Hello::of(crate::version::own())) {
             anyhow::bail!(why);
         }
         note_here(&paths, &host_programs(&paths)?);
@@ -1235,7 +1257,11 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
     take_log(&folder)?;
     let asked_only = asked_only_in(&successor.env);
     let named = Named {
-        version: crate::VERSION.to_string(),
+        version: crate::version::own()
+            .map(ToString::to_string)
+            .unwrap_or_default(),
+        revision: crate::REVISION.to_string(),
+        build: crate::BUILD.to_string(),
         pid: std::process::id(),
         since: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
         asked_only,
@@ -1252,6 +1278,10 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
             program: named.program.clone(),
         },
     )?;
+    // Whether it starts drained is read before its socket answers, so no
+    // command starts a run on a host that the last image passed on drained.
+    let boot = drain::boot();
+    let drained = drain::start(&folder, boot.as_deref())?;
     // A daemon started afresh in place answers on the socket it was handed,
     // so a command that connected meanwhile is answered.
     let listener = match carried.socket {
@@ -1296,9 +1326,16 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
     let settings = tasks::Settings::new(instance.clone());
     let room = Shared::new(Room::over(
         crate::host_count::HostCount::host()?,
+        instance.allocation(),
         instance.bound,
         instance.reserved,
     ));
+    if let Some(since) = drained {
+        log(&format!(
+            "sluice host: the host is drained since {since}; it starts no check"
+        ));
+        room.drain(since);
+    }
     // One token for each repository, held for the process's life and shared
     // by its workers and its looks.
     let tokens = crate::profiles::Tokens::default();
@@ -1308,7 +1345,7 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
     // log, whatever thread the write ran on, and through `tracing::warn!`. Each
     // drive's store but `local`'s syncs while an account's `host.toml` in
     // flume's accounts folder, as the host's start environment names it, names
-    // the drive, its tokens signed by the key the host's credential store
+    // the drive and lists sluice's store, its tokens signed by the key the host's credential store
     // keeps. The host process's tasks, of which the stores' are a scope.
     let resident = Resident::new();
     // The host's clock decides the times its stores commit and when an
@@ -1316,12 +1353,17 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
     let host_clock = clock::TokioClock::new();
     let stores = {
         let _entered = runtime.enter();
-        crate::profiles::Stores::new(&paths.dir, &resident, sluice_store::drive::SPOKEN)
-            .saying(|line| {
-                log(&format!("sluice host: {line}"));
-                tracing::warn!("{line}");
-            })
-            .clocked(move || sluice_core::Clock::now(&host_clock))
+        crate::profiles::Stores::new(
+            &paths.dir,
+            &resident,
+            sluice_store::drive::SPOKEN,
+            crate::store_build(),
+        )
+        .saying(|line| {
+            log(&format!("sluice host: {line}"));
+            tracing::warn!("{line}");
+        })
+        .clocked(move || sluice_core::Clock::now(&host_clock))
     };
     let accounts = crate::instance::flume_accounts_in(|name| {
         successor
@@ -1392,6 +1434,10 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
         let looked_storing = stores.clone();
         let looked_running = programs.clone();
         let looked_asking = asks.clone();
+        let stated_with = settings.clone();
+        let stated_holding = tokens.clone();
+        let stated_storing = stores.clone();
+        let stated_running = programs.clone();
         // Each worktree's claim by its submitter, in sluice's store of the
         // host, which belongs to no drive, and which every binding's release
         // drops once its worktree is gone
@@ -1424,6 +1470,16 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
                     ..Default::default()
                 })
             }),
+            Arc::new(move |r: &Path| {
+                index::state(
+                    r,
+                    stated_with.instance(),
+                    &stated_holding,
+                    &stated_storing,
+                    &stated_running,
+                )
+                .map_err(|e| format!("{e:#}"))
+            }),
             &resident,
         );
         let tasks = match asked_only {
@@ -1445,6 +1501,7 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
             tasks,
             paths,
             named,
+            drain: drain::Drain::new(folder.clone(), room.clone(), boot),
             room,
             connections: Arc::new(Connections::new()),
             unanswered: Arc::new(Unanswered::new()),
@@ -1487,9 +1544,13 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
                 })
             }));
         log(&format!(
-            "sluice {} {} started{}, pid {}{}",
+            "sluice {} {} (revision {}) started{}, pid {}{}",
             if daemon { "daemon" } else { "host" },
-            hosting.named.version,
+            match hosting.named.release() {
+                Some(v) => v.to_string(),
+                None => "of no version".to_string(),
+            },
+            hosting.named.revision,
             match (&successor.program, afresh) {
                 (Ok(program), true) => format!(" afresh in place as {}", program.display()),
                 (Err(_), true) => " afresh in place".to_string(),
@@ -1711,7 +1772,8 @@ impl TakeUp {
             }
             Err(why) if afresh => self.not_handed(&tables, "its settings do not bind", &why),
             Ok(()) => {
-                room.lock().bounds(instance.bound, instance.reserved);
+                room.lock()
+                    .allocate(instance.allocation(), instance.bound, instance.reserved);
                 room.changed();
                 settings.take_up(instance.clone());
                 self.settings.accept(instance);
@@ -1897,12 +1959,20 @@ async fn start_afresh(
             named,
         ))
     };
-    let why = match handed() {
+    // A drained host stays drained in the image started afresh, or this one
+    // starts none.
+    let why = match hosting.drain.leave(Leaving::Afresh).and_then(|()| handed()) {
         Ok(command) => format!("{:#}", crate::hand_over::replace(&command)),
         Err(e) => format!("{e:#}"),
     };
     // The start failed: the process as it was, its socket and its lock
-    // still its own.
+    // still its own, and a drained host still drained.
+    if let Err(e) = hosting.drain.stay() {
+        log(&format!(
+            "sluice {role}: warning: the host is drained, and stays so past this host process: \
+             {e:#}"
+        ));
+    }
     let _ = inherit(start.as_raw_fd(), nix::fcntl::FdFlag::FD_CLOEXEC);
     let _ = inherit(socket, nix::fcntl::FdFlag::FD_CLOEXEC);
     if let Some(fd) = held {
@@ -2075,7 +2145,9 @@ async fn serve(
         ends_at = ending(hosting.named.daemon, idle_now, ends_at, Instant::now());
         if ends_at.is_some_and(|at| at <= Instant::now()) {
             if let Ok(Some(start)) = hosting.folder.try_lock(START_LOCK) {
-                if accept_queued(hosting, &listener) == 0 {
+                // A drained host stays so for the next host process; where
+                // that cannot be written, this one does not end.
+                if accept_queued(hosting, &listener) == 0 && leaves(hosting, Leaving::Idle) {
                     let _ = std::fs::remove_file(&hosting.paths.socket);
                     // The start lock goes with the process.
                     std::mem::forget(start);
@@ -2109,11 +2181,13 @@ async fn serve(
             control = controls.recv() => {
                 count(&EDGE.events);
                 let (program, by) = match control {
-                    Some(Control::HandOver { by, ends: true, .. }) => {
-                        // A daemon takes the host's place: this process
-                        // ends, and its runs end with it.
+                    Some(Control::HandOver { by, ends: true, program }) => {
+                        // A daemon takes the host's place, or `sluice host
+                        // --stop` asked: this process ends, and its runs end
+                        // with it.
+                        leaves(hosting, Leaving::asked(program.as_deref()));
                         log(&format!(
-                            "sluice {}: sluice {by} takes the host's place; it ends",
+                            "sluice {}: {by} takes the host's place; it ends",
                             if hosting.named.daemon { "daemon" } else { "host" }
                         ));
                         return end(hosting).await;
@@ -2134,8 +2208,7 @@ async fn serve(
                 // on as it was, said once.
                 let role = if hosting.named.daemon { "daemon" } else { "host" };
                 log(&format!(
-                    "sluice {role}: sluice {by} asked this one to hand over; it starts afresh in \
-                     place"
+                    "sluice {role}: {by} asked this one to hand over; it starts afresh in place"
                 ));
                 let program = match (program, &successor.program) {
                     (Some(p), _) => Ok(p),
@@ -2154,7 +2227,7 @@ async fn serve(
                     Err(why) => ("its own executable".to_string(), why.clone()),
                 };
                 log(&format!(
-                    "sluice {role}: warning: sluice {by} asked it to hand over, and it could not \
+                    "sluice {role}: warning: {by} asked it to hand over, and it could not \
                      start afresh as {shown}, so it goes on as it was: {why}"
                 ));
             }
@@ -2254,6 +2327,22 @@ fn ending(daemon: bool, idle: bool, ends_at: Option<Instant>, now: Instant) -> O
         (false, _) => None,
         (true, None) => Some(now + IDLE_LINGER),
         (true, at) => at,
+    }
+}
+
+/// The host process leaves the host as `leaving` says, a drained host kept
+/// so for the next where it passes the host on: whether that is written,
+/// said in its log where it is not.
+fn leaves(hosting: &Hosting, leaving: Leaving) -> bool {
+    match hosting.drain.leave(leaving) {
+        Ok(()) => true,
+        Err(e) => {
+            log(&format!(
+                "sluice host: warning: the host is drained, and could not be kept so for the \
+                 next host process: {e:#}"
+            ));
+            false
+        }
     }
 }
 
@@ -2462,13 +2551,13 @@ fn send_room(
     sent: &mut std::collections::BTreeSet<(PathBuf, String)>,
     names: &mut std::collections::BTreeMap<PathBuf, Option<String>>,
 ) {
-    let (running, bound, waits) = {
+    let (running, allocation, waits) = {
         let mut room = hosting.room.lock();
         let running = room.running_by_branch().unwrap_or_else(|e| {
             log(&format!("sluice host: counting the room by branch: {e:#}"));
             Default::default()
         });
-        (running, room.bound(), room.waits())
+        (running, room.allocation(), room.waits())
     };
     if !telemetry.is_some_and(|t| t.sends_metrics()) {
         return;
@@ -2486,7 +2575,7 @@ fn send_room(
     }
     measure_room(
         &running,
-        bound,
+        allocation,
         &waits,
         &|r| names.get(r).cloned().flatten(),
         sent,
@@ -2517,20 +2606,27 @@ fn name_of(hosting: &Hosting, repository: &Path) -> Option<String> {
     }
 }
 
-/// For each repository and branch with runs counted now (`running`) or at
-/// the last sending (`sent`), `sluice.host.running`, its runs, and
-/// `sluice.host.bound`, the host's bound, a row whose runs ended reading 0
-/// once; and for each of `waits` that names a branch,
-/// `sluice.run.waited_for_room` in seconds. Each carries the repository as
-/// `name` gives it, and the branch, and nothing else; a repository `name`
-/// gives none is passed by. `sent` becomes the rows with runs now.
+/// `sluice.host.cores.allocation` and `sluice.host.memory.allocation`, the
+/// gate's `allocation`, once, with no attribute: the host's, which the
+/// resource's `host.name` names, sent whether or not a run holds room and
+/// on no branch's row. Then, for each repository and branch with runs
+/// counted now (`running`) or at the last sending (`sent`),
+/// `sluice.host.running`, its runs, and `sluice.host.cores.held` and
+/// `sluice.host.memory.held`, the cores and the bytes of memory they hold,
+/// a row whose runs ended reading 0 once; and for each of `waits` that
+/// names a branch, `sluice.run.waited_for_room` in seconds. Each of those
+/// carries the repository as `name` gives it, and the branch, and nothing
+/// else; a repository `name` gives none is passed by. `sent` becomes the
+/// rows with runs now.
 pub(crate) fn measure_room(
-    running: &std::collections::BTreeMap<(PathBuf, String), usize>,
-    bound: usize,
+    running: &std::collections::BTreeMap<(PathBuf, String), room::BranchRuns>,
+    allocation: sluice_core::costs::Cost,
     waits: &[room::Wait],
     name: &dyn Fn(&Path) -> Option<String>,
     sent: &mut std::collections::BTreeSet<(PathBuf, String)>,
 ) {
+    tracing::info!(gauge.sluice.host.cores.allocation = allocation.cores as u64);
+    tracing::info!(gauge.sluice.host.memory.allocation = allocation.memory);
     let rows: std::collections::BTreeSet<&(PathBuf, String)> =
         running.keys().chain(sent.iter()).collect();
     for row in rows {
@@ -2538,14 +2634,19 @@ pub(crate) fn measure_room(
             continue;
         };
         let (repository, branch) = (repository.as_str(), row.1.as_str());
-        let runs = running.get(row).copied().unwrap_or(0);
+        let now = running.get(row).copied().unwrap_or_default();
         tracing::info!(
-            gauge.sluice.host.running = runs as u64,
+            gauge.sluice.host.running = now.runs as u64,
             sluice.repository = repository,
             sluice.branch = branch,
         );
         tracing::info!(
-            gauge.sluice.host.bound = bound as u64,
+            gauge.sluice.host.cores.held = now.holds.cores as u64,
+            sluice.repository = repository,
+            sluice.branch = branch,
+        );
+        tracing::info!(
+            gauge.sluice.host.memory.held = now.holds.memory,
             sluice.repository = repository,
             sluice.branch = branch,
         );
@@ -2562,7 +2663,7 @@ pub(crate) fn measure_room(
     }
     *sent = running
         .iter()
-        .filter(|(_, n)| **n > 0)
+        .filter(|(_, b)| b.runs > 0)
         .map(|(row, _)| row.clone())
         .collect();
 }
@@ -2619,7 +2720,7 @@ async fn answer(hosting: &Arc<Hosting>, stream: UnixStream, asking: Asking) -> R
     let Some(line) = next_line(&mut lines).await? else {
         return Ok(());
     };
-    let request = match request_of(&line, &hello.hello, &hosting.named.version) {
+    let request = match request_of(&line, &hello.naming(), &hosting.named.naming()) {
         Ok(r) => r,
         Err(words) => return send(&mut writer, &Answer::Error(words)).await,
     };
@@ -2665,6 +2766,10 @@ async fn answer(hosting: &Arc<Hosting>, stream: UnixStream, asking: Asking) -> R
             .await;
         }
         _ => {}
+    }
+    // A drain and an undrain are the host's own acts, of no repository.
+    if let Request::Drain { .. } | Request::Undrain { .. } = &request {
+        return drain::answer(hosting, request, asking, lines, writer).await;
     }
     // The hook's transaction is judged before any read or change, from the
     // state the host keeps, with no wait for a round or a reading.
@@ -2773,7 +2878,9 @@ async fn answer(hosting: &Arc<Hosting>, stream: UnixStream, asking: Asking) -> R
         | Request::ReferenceTransaction { .. }
         | Request::Claim { .. }
         | Request::ReleaseClaim { .. }
-        | Request::Refresh { .. } => Ok(()),
+        | Request::Refresh { .. }
+        | Request::Drain { .. }
+        | Request::Undrain { .. } => Ok(()),
         Request::Wait {
             folder,
             caller,
@@ -2788,7 +2895,7 @@ async fn answer(hosting: &Arc<Hosting>, stream: UnixStream, asking: Asking) -> R
         }
         Request::Serve { repository } => {
             note(hosting, &repository);
-            // No reading begun before the change is current.
+            // The change's own state read begins at once.
             hosting.tasks.told(&repository);
             // Where passes are taken only when asked, the repository is
             // held for the next ask; otherwise it is passed at once.
@@ -2842,14 +2949,29 @@ async fn answer(hosting: &Arc<Hosting>, stream: UnixStream, asking: Asking) -> R
             };
             send(&mut writer, &answer).await
         }
+        Request::Measured {
+            repository,
+            branch,
+            tasks,
+        } => {
+            let held = hosting.clone();
+            let measured = hosting
+                .connected
+                .core_caught(move || measured_of(&held, &repository, &branch, &tasks))
+                .await
+                .unwrap_or_else(|panicked| Err(anyhow::anyhow!("reading the results: {panicked}")));
+            let answer = match measured {
+                Ok(m) => Answer::Measured(m),
+                Err(e) => Answer::Error(format!("{e:#}")),
+            };
+            send(&mut writer, &answer).await
+        }
         // The host process starts afresh in place, or ends where the asker
         // takes its place.
         Request::HandOver { program, ends } => {
             // It hands over to no sluice older than the newest that
             // has run.
-            if let Some(why) =
-                refused_hand_over(&hosting.folder, &hosting.named.version, &hello.hello)
-            {
+            if let Some(why) = refused_hand_over(&hosting.folder, &hosting.named, &hello) {
                 log(&format!(
                     "sluice {}: warning: {why}",
                     if hosting.named.daemon {
@@ -2862,7 +2984,7 @@ async fn answer(hosting: &Arc<Hosting>, stream: UnixStream, asking: Asking) -> R
             }
             let _ = hosting.control.send(Control::HandOver {
                 program,
-                by: hello.hello.clone(),
+                by: hello.naming(),
                 ends,
             });
             send(&mut writer, &Answer::Ok).await
@@ -2941,10 +3063,7 @@ fn guarded(state: &Path, request: Request, claim: Option<claims::Claim>) -> prot
 fn request_of(line: &str, hello: &str, own: &str) -> std::result::Result<Request, String> {
     let line = line.trim_end();
     serde_json::from_str(line).map_err(|_| {
-        format!(
-            "sluice {hello} asked what this host process, sluice {own}, does not know: {line}. \
-             Run sluice {own}."
-        )
+        format!("{hello} asked what this host process, {own}, does not know: {line}. Run {own}.")
     })
 }
 
@@ -3106,6 +3225,34 @@ fn results_of(
     sluice_seams::State::results_for(&state, branch, ask)
 }
 
+/// What each of `tasks` measured in the last results on `branch` that this
+/// host ran in `repository`, from the host process's index of each of its
+/// own logs.
+fn measured_of(
+    hosting: &Hosting,
+    repository: &Path,
+    branch: &str,
+    tasks: &std::collections::BTreeSet<String>,
+) -> Result<std::collections::BTreeMap<String, results::Measured>> {
+    let bound = crate::profiles::Bound::open_holding(
+        &tasks::open_dir(repository),
+        std::env::current_exe()?,
+        hosting.settings.instance(),
+        std::sync::Arc::new(crate::retry::Policy::round().recording_where_set()),
+        &hosting.tokens,
+        Some(&hosting.stores),
+        &hosting.programs,
+    )?;
+    let logs: Vec<_> = bound
+        .state
+        .records()
+        .own_results(branch)?
+        .iter()
+        .map(|log| results::of(log))
+        .collect();
+    results::measured(&logs, branch, tasks)
+}
+
 /// Note `repository` in the index, for a change: the host serves it
 /// from now.
 pub(crate) fn note(hosting: &Hosting, repository: &Path) {
@@ -3142,6 +3289,7 @@ pub(crate) fn view_of(room: &Shared) -> Result<RoomView> {
         sessions: running.sessions,
         waiting: room.waiting(now),
         turn: room.turn(),
+        drained: room.drained().map(str::to_string),
         repositories: room.repositories(now)?,
     })
 }
@@ -3251,7 +3399,8 @@ mod tests {
             r#"{"ask":"hold","kind":"session","repository":"/r.git","place":"unit/a","branch":"main"}"#,
             r#"{"ask":"step","repository":"/r.git","branch":"main"}"#,
         ] {
-            let words = request_of(&format!("{line}\n"), "0.97.0", "0.99.0").unwrap_err();
+            let words =
+                request_of(&format!("{line}\n"), "sluice 0.97.0", "sluice 0.99.0").unwrap_err();
             assert_eq!(
                 words,
                 format!(
@@ -3262,7 +3411,7 @@ mod tests {
         }
         let own = r#"{"ask":"step","folder":"/w/a","branch":"main"}"#;
         assert!(matches!(
-            request_of(own, "0.99.0", "0.99.0"),
+            request_of(own, "sluice 0.99.0", "sluice 0.99.0"),
             Ok(Request::Step { .. })
         ));
     }
@@ -3307,61 +3456,153 @@ mod tests {
         }
     }
 
-    /// Two runs for `main` under a bound of 4, with a wait of 20 s drained,
-    /// are sent as such; then none, as 0 once; then nothing for it; each
-    /// with the repository and the branch.
-    #[test]
-    fn the_host_s_room_is_measured_by_branch() {
+    /// The room's rows as `measure_room` sends them to a subscriber, from
+    /// `running` and `waits` on an allocation of twelve cores and 48 GiB,
+    /// `sent` as the last sending left it: each event's line.
+    fn sending(
+        running: std::collections::BTreeMap<(PathBuf, String), room::BranchRuns>,
+        waits: Vec<room::Wait>,
+        sent: &mut std::collections::BTreeSet<(PathBuf, String)>,
+    ) -> Vec<String> {
         let seen = Seen::default();
-        let repo = PathBuf::from("/host/repo.git");
         let name = |r: &Path| (r == Path::new("/host/repo.git")).then(|| "acme/app".to_string());
-        let main = (repo.clone(), "main".to_string());
-        let mut sent = std::collections::BTreeSet::new();
-        let sending =
-            |running: std::collections::BTreeMap<(PathBuf, String), usize>,
-             waits: Vec<room::Wait>,
-             sent: &mut std::collections::BTreeSet<(PathBuf, String)>| {
-                let at = seen.0.lock().unwrap().len();
-                let subscriber = tracing_subscriber::registry().with(seen.clone());
-                tracing::subscriber::with_default(subscriber, || {
-                    measure_room(&running, 4, &waits, &name, sent)
-                });
-                seen.0.lock().unwrap()[at..].to_vec()
-            };
-        let named = "sluice.repository=acme/app sluice.branch=main";
-        let first = sending(
-            std::collections::BTreeMap::from([(main.clone(), 2)]),
-            vec![room::Wait {
-                repository: repo.clone(),
-                branch: Some("main".into()),
-                waited: Duration::from_secs(20),
-            }],
-            &mut sent,
-        );
-        assert_eq!(
-            first,
-            [
-                format!("gauge.sluice.host.running 2 {named}"),
-                format!("gauge.sluice.host.bound 4 {named}"),
-                format!("histogram.sluice.run.waited_for_room 20.0 {named}"),
-            ]
-        );
-        let second = sending(Default::default(), Vec::new(), &mut sent);
-        assert_eq!(
-            second,
-            [
-                format!("gauge.sluice.host.running 0 {named}"),
-                format!("gauge.sluice.host.bound 4 {named}"),
-            ]
-        );
-        let third = sending(Default::default(), Vec::new(), &mut sent);
-        assert!(third.is_empty(), "{third:?}");
-        for line in first.iter().chain(&second) {
+        let allocation = sluice_core::costs::Cost {
+            cores: 12,
+            memory: 48 << 30,
+        };
+        let subscriber = tracing_subscriber::registry().with(seen.clone());
+        tracing::subscriber::with_default(subscriber, || {
+            measure_room(&running, allocation, &waits, &name, sent)
+        });
+        let lines = seen.0.lock().unwrap().clone();
+        for line in &lines {
             for field in line.split(' ').skip(2) {
                 let key = field.split_once('=').map_or(field, |(k, _)| k);
                 assert!(sluice_core::METRIC_KEYS.contains(&key), "{key} in {line}");
             }
         }
+        lines
+    }
+
+    /// `runs` runs of a branch holding `cores` cores and `gib` GiB.
+    fn branch_runs(runs: usize, cores: usize, gib: u64) -> room::BranchRuns {
+        room::BranchRuns {
+            runs,
+            holds: sluice_core::costs::Cost {
+                cores,
+                memory: gib << 30,
+            },
+        }
+    }
+
+    /// The allocation's two lines as `measure_room` sends them for an
+    /// allocation of twelve cores and 48 GiB: once, with no attribute.
+    fn allocation_lines() -> [String; 2] {
+        [
+            "gauge.sluice.host.cores.allocation 12".to_string(),
+            format!("gauge.sluice.host.memory.allocation {}", 48_u64 << 30),
+        ]
+    }
+
+    /// telemetry's "The room is sent by branch": two runs for `main`
+    /// holding eight cores and 4 GiB, with a wait of 20 s drained, are sent
+    /// as such; then none, as 0 held once; then nothing for it; each with
+    /// the repository and the branch, and no row with the allocation.
+    #[test]
+    fn the_host_s_room_is_measured_by_branch() {
+        let main = (PathBuf::from("/host/repo.git"), "main".to_string());
+        let mut sent = std::collections::BTreeSet::new();
+        let named = "sluice.repository=acme/app sluice.branch=main";
+        let first = sending(
+            std::collections::BTreeMap::from([(main.clone(), branch_runs(2, 8, 4))]),
+            vec![room::Wait {
+                repository: main.0.clone(),
+                branch: Some("main".into()),
+                waited: Duration::from_secs(20),
+            }],
+            &mut sent,
+        );
+        let rows = |lines: &[String]| -> Vec<String> {
+            lines
+                .iter()
+                .filter(|l| !l.contains(".allocation "))
+                .cloned()
+                .collect()
+        };
+        assert_eq!(
+            rows(&first),
+            [
+                format!("gauge.sluice.host.running 2 {named}"),
+                format!("gauge.sluice.host.cores.held 8 {named}"),
+                format!("gauge.sluice.host.memory.held {} {named}", 4_u64 << 30),
+                format!("histogram.sluice.run.waited_for_room 20.0 {named}"),
+            ]
+        );
+        let second = sending(Default::default(), Vec::new(), &mut sent);
+        assert_eq!(
+            rows(&second),
+            [
+                format!("gauge.sluice.host.running 0 {named}"),
+                format!("gauge.sluice.host.cores.held 0 {named}"),
+                format!("gauge.sluice.host.memory.held 0 {named}"),
+            ]
+        );
+        let third = sending(Default::default(), Vec::new(), &mut sent);
+        assert!(rows(&third).is_empty(), "{third:?}");
+        for lines in [first, second, third] {
+            assert!(
+                lines
+                    .iter()
+                    .filter(|l| l.contains(".allocation "))
+                    .all(|l| !l.contains("sluice.repository") && !l.contains("sluice.branch")),
+                "{lines:?}"
+            );
+        }
+    }
+
+    /// telemetry's "The allocation once for the host": a run for `main`
+    /// and one for `bolt/x` of an allocation of twelve cores and 48 GiB
+    /// send the allocation once each, with no repository and no branch,
+    /// on neither branch's row, and nothing as `sluice.host.bound`.
+    #[test]
+    fn the_host_s_allocation_is_sent_once_for_the_host() {
+        let repo = PathBuf::from("/host/repo.git");
+        let lines = sending(
+            std::collections::BTreeMap::from([
+                ((repo.clone(), "main".to_string()), branch_runs(1, 4, 2)),
+                ((repo.clone(), "bolt/x".to_string()), branch_runs(1, 4, 2)),
+            ]),
+            Vec::new(),
+            &mut std::collections::BTreeSet::new(),
+        );
+        let allocation: Vec<&String> = lines
+            .iter()
+            .filter(|l| l.contains(".allocation "))
+            .collect();
+        assert_eq!(allocation, allocation_lines().iter().collect::<Vec<_>>());
+        for branch in ["main", "bolt/x"] {
+            let named = format!("sluice.branch={branch}");
+            let row: Vec<&String> = lines.iter().filter(|l| l.contains(&named)).collect();
+            assert_eq!(row.len(), 3, "{row:?}");
+            assert!(row.iter().all(|l| !l.contains(".allocation ")), "{row:?}");
+        }
+        assert!(
+            !lines.iter().any(|l| l.contains("sluice.host.bound")),
+            "{lines:?}"
+        );
+    }
+
+    /// telemetry's "An idle host's allocation": a room that counts no run,
+    /// and counted none at its last sending, sends the allocation once and
+    /// no branch's row.
+    #[test]
+    fn an_idle_host_s_allocation_is_sent() {
+        let lines = sending(
+            Default::default(),
+            Vec::new(),
+            &mut std::collections::BTreeSet::new(),
+        );
+        assert_eq!(lines, allocation_lines());
     }
 
     /// A folder of the test's own under the kit's state folder.
@@ -3378,6 +3619,8 @@ mod tests {
     fn named_as(version: &str, pid: u32, daemon: bool) -> Named {
         Named {
             version: version.to_string(),
+            revision: "8d41b7c".to_string(),
+            build: "rustc 1.99.1 for aarch64-apple-darwin".to_string(),
             pid,
             since: "2026-11-18T00:00:00.000Z".to_string(),
             asked_only: false,
@@ -3407,7 +3650,8 @@ mod tests {
 
     /// A host process writes its own version and executable in
     /// `host/newest` where the file cannot be read or names an older
-    /// sluice, and never lowers it.
+    /// sluice, and never lowers it; one of no version writes it only where
+    /// it is absent or cannot be read.
     #[test]
     fn the_newest_sluice_is_raised_and_never_lowered() {
         crate::in_kit(|kit, _| {
@@ -3418,6 +3662,15 @@ mod tests {
                 version: version.into(),
                 program: Some(PathBuf::from(format!("/opt/sluice-{version}"))),
             };
+            raise_newest(&folder, &of("")).unwrap();
+            assert_eq!(read(), of(""), "no version, where none has run");
+            raise_newest(&folder, &of("2.0.0")).unwrap();
+            assert_eq!(read(), of("2.0.0"), "a version raises no version");
+            raise_newest(&folder, &of("")).unwrap();
+            assert_eq!(read(), of("2.0.0"), "no version lowers none");
+            folder.write(NEWEST, b"not a record").unwrap();
+            raise_newest(&folder, &of("")).unwrap();
+            assert_eq!(read(), of(""), "no version, where none reads");
             folder.write(NEWEST, b"not a record").unwrap();
             raise_newest(&folder, &of("2.0.0")).unwrap();
             assert_eq!(read(), of("2.0.0"));
@@ -3436,13 +3689,21 @@ mod tests {
         crate::in_kit(|kit, _| {
             let dir = Scratch::new(kit.state(), "refused-start");
             let paths = Paths::of(&dir.0.join("state"), &dir.0.join("user")).unwrap();
-            assert_eq!(paths.refused_start("1.0.0"), None, "none has run");
+            let of = |version: &str| Hello::of(Version::parse(version).as_ref());
+            assert_eq!(paths.refused_start(&of("1.0.0")), None, "none has run");
+            assert_eq!(paths.refused_start(&of("")), None, "none has run");
+            std::fs::write(paths.newest(), r#"{"version":""}"#).unwrap();
+            assert_eq!(
+                paths.refused_start(&of("")),
+                None,
+                "none of a version has run"
+            );
             std::fs::write(
                 paths.newest(),
                 r#"{"version":"9.0.0","program":"/nowhere/sluice"}"#,
             )
             .unwrap();
-            let said = paths.refused_start("1.0.0").expect("an older sluice");
+            let said = paths.refused_start(&of("1.0.0")).expect("an older sluice");
             for words in [
                 "sluice 1.0.0 starts no host process".to_string(),
                 "sluice 9.0.0 has run as this host's process (/nowhere/sluice)".to_string(),
@@ -3451,8 +3712,24 @@ mod tests {
             ] {
                 assert!(said.contains(&words), "{words:?} in {said}");
             }
-            assert_eq!(paths.refused_start("9.0.0"), None);
-            assert_eq!(paths.refused_start("9.1.0"), None);
+            assert_eq!(paths.refused_start(&of("9.0.0")), None);
+            assert_eq!(paths.refused_start(&of("9.1.0")), None);
+            let said = paths
+                .refused_start(&of(""))
+                .expect("a sluice of no version");
+            for words in [
+                format!(
+                    "a sluice of no version (revision {}) starts no host process",
+                    crate::REVISION
+                ),
+                "sluice 9.0.0 has run as this host's process".to_string(),
+                format!(
+                    "remove {} to run its host process",
+                    paths.newest().display()
+                ),
+            ] {
+                assert!(said.contains(&words), "{words:?} in {said}");
+            }
         })
     }
 
@@ -3464,13 +3741,33 @@ mod tests {
         crate::in_kit(|kit, _| {
             let dir = Scratch::new(kit.state(), "refused-hand-over");
             let folder = Folder::open(&dir.0).unwrap();
-            let words = refused_hand_over(&folder, "2.0.0", "1.0.0").expect("older than itself");
+            let own = named_as("2.0.0", 7, false);
+            let by = |version: &str| Hello {
+                hello: version.into(),
+                revision: "1a2b3c4".into(),
+                build: String::new(),
+            };
+            let words = refused_hand_over(&folder, &own, &by("1.0.0")).expect("older than itself");
             assert!(
                 words.contains("sluice 1.0.0 asked this host process, sluice 2.0.0, to hand over")
                     && words.contains("no sluice older than 2.0.0"),
                 "{words}"
             );
-            assert_eq!(refused_hand_over(&folder, "2.0.0", "3.0.0"), None);
+            assert_eq!(refused_hand_over(&folder, &own, &by("3.0.0")), None);
+            let words = refused_hand_over(&folder, &own, &by("")).expect("no version");
+            assert!(
+                words.contains(
+                    "a sluice of no version (revision 1a2b3c4) asked this host process, sluice \
+                     2.0.0, to hand over"
+                ),
+                "{words}"
+            );
+            let none = named_as("", 7, false);
+            assert_eq!(
+                refused_hand_over(&folder, &none, &by("")),
+                None,
+                "as old as itself"
+            );
             folder
                 .write(
                     NEWEST,
@@ -3478,13 +3775,18 @@ mod tests {
                 )
                 .unwrap();
             let words =
-                refused_hand_over(&folder, "2.0.0", "3.0.0").expect("older than the newest");
+                refused_hand_over(&folder, &own, &by("3.0.0")).expect("older than the newest");
             assert!(
                 words.contains("hands over to no sluice older than 9.0.0")
                     && words.contains("Run sluice 9.0.0 or newer"),
                 "{words}"
             );
-            assert_eq!(refused_hand_over(&folder, "2.0.0", "9.0.0"), None);
+            assert_eq!(refused_hand_over(&folder, &own, &by("9.0.0")), None);
+            let words = refused_hand_over(&folder, &none, &by("")).expect("older than the newest");
+            assert!(
+                words.contains("hands over to no sluice older than 9.0.0"),
+                "{words}"
+            );
         })
     }
 
@@ -3669,13 +3971,17 @@ mod tests {
         crate::in_kit(|kit, _| {
             let host = Scratch::new(kit.state(), "attached-host");
             let accounts = host.0.join("accounts");
-            let stores =
-                crate::profiles::Stores::new(&host.0, kit.tasks(), sluice_store::drive::SPOKEN)
-                    .attached(sluice_store::drive::Accounts {
-                        folder: accounts.clone(),
-                        keys: Arc::new(sluice_store::drive::HostCredentials),
-                        words: sluice_store::drive::host_calls(),
-                    });
+            let stores = crate::profiles::Stores::new(
+                &host.0,
+                kit.tasks(),
+                sluice_store::drive::SPOKEN,
+                crate::store_build(),
+            )
+            .attached(sluice_store::drive::Accounts {
+                folder: accounts.clone(),
+                keys: Arc::new(sluice_store::drive::HostCredentials),
+                words: sluice_store::drive::host_calls(),
+            });
             assert!(!attached(&stores), "no accounts folder");
             let file = accounts.join("acct-1/host.toml");
             std::fs::create_dir_all(file.parent().unwrap()).unwrap();
@@ -3688,6 +3994,7 @@ mod tests {
                     drives: vec![weir_attach::Drive {
                         id: "d1".into(),
                         name: None,
+                        stores: vec![sluice_store::drive::STORE.into()],
                     }],
                     tools: Default::default(),
                 },
@@ -3703,6 +4010,56 @@ mod tests {
                 ending(false, idle(attached(&stores)), None, now),
                 Some(now + IDLE_LINGER)
             );
+        })
+    }
+
+    /// What each end of a host process writes of a drained host: an idle
+    /// end, a start afresh and an end for a daemon keep it drained for the
+    /// next; a signal and `sluice host --stop`, which names no program, do
+    /// not; and a start afresh that failed stays drained and keeps nothing
+    /// past its own end.
+    #[test]
+    fn each_end_keeps_the_drain_or_not() {
+        crate::in_kit(|kit, _| {
+            let dir = Scratch::new(kit.state(), "each-end").0;
+            let folder = Arc::new(Folder::open(&dir).unwrap());
+            let boot = Some("this boot".to_string());
+            let room = || {
+                let allocation = sluice_core::costs::Cost {
+                    cores: 4,
+                    memory: 0,
+                };
+                Shared::new(Room::new(allocation, 1, 0))
+            };
+            for (leaving, kept) in [
+                (Leaving::Idle, true),
+                (Leaving::Afresh, true),
+                (Leaving::asked(Some(Path::new("/bin/sluice"))), true),
+                (Leaving::asked(None), false),
+                (Leaving::Stopped, false),
+            ] {
+                let drain = drain::Drain::new(folder.clone(), room(), boot.clone());
+                drain.leave(leaving).unwrap();
+                assert_eq!(
+                    drain::start(&folder, boot.as_deref()).unwrap(),
+                    None,
+                    "{leaving:?} of an open host"
+                );
+                drain.close(chrono::Utc::now()).unwrap();
+                drain.leave(leaving).unwrap();
+                assert_eq!(
+                    drain::start(&folder, boot.as_deref()).unwrap().is_some(),
+                    kept,
+                    "{leaving:?}"
+                );
+            }
+            let room = room();
+            let drain = drain::Drain::new(folder.clone(), room.clone(), boot.clone());
+            drain.close(chrono::Utc::now()).unwrap();
+            drain.leave(Leaving::Afresh).unwrap();
+            drain.stay().unwrap();
+            assert!(room.lock().drained().is_some(), "it stays drained");
+            assert_eq!(drain::start(&folder, boot.as_deref()).unwrap(), None);
         })
     }
 
@@ -3756,14 +4113,37 @@ mod tests {
             let file = dir.0.join("config.toml");
             std::fs::write(&file, "[runs]\nmax = 1\n").unwrap();
             let (mut take_up, said) = taking_up(&file);
-            let room = Shared::new(Room::new(1, 0));
+            let room = Shared::new(Room::new(
+                sluice_seams::Cost {
+                    cores: 4,
+                    memory: 0,
+                },
+                1,
+                0,
+            ));
             let settings = tasks::Settings::new(take_up.settings.held().clone());
             // A run under test holds the one part of the bound it was started
             // under; a second waits.
             use sluice_seams::RunKind;
             let (a, b) = (Path::new("/host/a.git"), Path::new("/host/b.git"));
-            let first = room.hold(RunKind::Queue, a, "main").unwrap().expect("room");
-            assert!(room.hold(RunKind::Queue, b, "main").unwrap().is_none());
+            let first = room
+                .hold(
+                    RunKind::Queue,
+                    a,
+                    "main",
+                    &sluice_seams::DeclaredCost::EVEN_SHARE,
+                )
+                .unwrap()
+                .expect("room");
+            assert!(room
+                .hold(
+                    RunKind::Queue,
+                    b,
+                    "main",
+                    &sluice_seams::DeclaredCost::EVEN_SHARE
+                )
+                .unwrap()
+                .is_none());
 
             std::fs::write(&file, "[runs]\nmax = 2\n").unwrap();
             let two = Instance::from_host(Some(&file), 8, 8).unwrap();
@@ -3776,7 +4156,14 @@ mod tests {
             assert_eq!(room.lock().bound(), 2);
             // The first run keeps its part, and the next admission is under the
             // bound taken up: the second starts beside it.
-            let second = room.hold(RunKind::Queue, b, "main").unwrap();
+            let second = room
+                .hold(
+                    RunKind::Queue,
+                    b,
+                    "main",
+                    &sluice_seams::DeclaredCost::EVEN_SHARE,
+                )
+                .unwrap();
             assert!(second.is_some(), "the next admission takes the new bound");
             drop((first, second));
             let (taken_up, held) = settings.current();
@@ -3829,7 +4216,14 @@ mod tests {
             let file = dir.0.join("config.toml");
             std::fs::write(&file, "[runs]\nmax = 1\n").unwrap();
             let (mut take_up, said) = taking_up(&file);
-            let room = Shared::new(Room::new(1, 0));
+            let room = Shared::new(Room::new(
+                sluice_seams::Cost {
+                    cores: 4,
+                    memory: 0,
+                },
+                1,
+                0,
+            ));
             let held = take_up.settings.held().clone();
             let settings = tasks::Settings::new(held.clone());
 

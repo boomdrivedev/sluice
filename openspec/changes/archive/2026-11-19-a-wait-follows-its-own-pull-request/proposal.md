@@ -6,7 +6,7 @@ requests in, so `sluice submit main --no-wait --json` answered with the
 pull request alone and no submission number (137). The agent ran
 `sluice wait main`, whose document at its time limit carried the other
 host's `queue`, `"submission": 554`. It then waited on 554 by number.
-On its own host, 554 named another agent's submission, wldn-design's
+On its own host, 554 named another agent's submission, client-design's
 `design/enrolment-holds`, and the agent took that as its own outcome
 (signal 2026-11-19-boomdrive-ops-1282975b/01; rule core.48).
 

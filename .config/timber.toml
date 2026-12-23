@@ -1,0 +1,98 @@
+# root:release holds this file to cli's and site's tasks and to .config/sluice.toml.
+
+# The paths are the inputs of the tasks that build the archives. sluice publishes no
+# macOS archive: deneb, the Mac that would build it, has no store to push its cache
+# entry to.
+[[component]]
+name = "sluice"
+outputs = ["sluice-x86_64-linux.tar.gz", "sluice-aarch64-linux.tar.gz"]
+paths = [
+  "crates/**",
+  "Cargo.toml",
+  "Cargo.lock",
+  "rust-toolchain.toml",
+  ".prototools",
+  "devenv.nix",
+  "devenv.lock",
+  "plugins/**",
+  ".claude-plugin/**",
+  "flake.nix",
+  "flake.lock",
+  "nix/**",
+]
+prefix = "v"
+projections = { "sluice-x86_64-linux.tar.gz" = "file", "sluice-aarch64-linux.tar.gz" = "file" }
+
+# The paths are site:archive's inputs. The archive is named for its tool: the drive's
+# repositories publish files under one space of names, and GitHub lets only the first
+# to publish a name write it.
+[[component]]
+name = "site"
+outputs = ["sluice-site.tar.gz"]
+paths = [
+  "site/**",
+  "docs/diagrams/sluice.py",
+  "plugins/*/screenshots/*.png",
+  ".prototools",
+]
+prefix = "site-v"
+projections = { "sluice-site.tar.gz" = "file" }
+
+# While sluice's major version is 0, a breaking change bumps the minor version.
+[version]
+breaking_always_bump_major = false
+
+[build.outputs."sluice-x86_64-linux.tar.gz"]
+task = "cli:dist-x86_64-linux"
+
+[build.outputs."sluice-aarch64-linux.tar.gz"]
+task = "cli:dist-aarch64-linux"
+
+[build.outputs."sluice-site.tar.gz"]
+task = "site:archive"
+
+# The pool's workflow, as .config/sluice.toml's [signers.forge] names it.
+[signers.forge]
+workflow = "https://github.com/boomdrivedev/sluice/.github/workflows/sluice.yml@refs/heads/main"
+kinds = ["verdict"]
+checks = ["cli:dist-x86_64-linux", "cli:dist-aarch64-linux", "site:archive"]
+
+[signers.main]
+workflow = "https://github.com/boomdrivedev/sluice/.github/workflows/timber.yml@refs/heads/main"
+kinds = ["provenance", "promotion"]
+
+# Each archive is asked its own task's verdict alone, since main's provenance tells
+# each archive's output.
+[acceptance]
+require = [
+  { kind = "provenance", signers = [
+    "main",
+  ] },
+  { kind = "verdict", check = "cli:dist-x86_64-linux", signers = [
+    "forge",
+  ] },
+  { kind = "verdict", check = "cli:dist-aarch64-linux", signers = [
+    "forge",
+  ] },
+  { kind = "verdict", check = "site:archive", signers = [
+    "forge",
+  ] },
+]
+
+# The credential is the job's own token, which .github/workflows/timber.yml passes by
+# this name.
+[installations.sluice.github]
+channel = "beta"
+runs = { ci = "github-actions" }
+target.github_release = { credential = "sluice-releases", assets = [
+  "sluice-x86_64-linux.tar.gz",
+  "sluice-aarch64-linux.tar.gz",
+] }
+
+# A token that deploys Workers in the account of boomdrive.dev, a line of the secret
+# TIMBER_CREDENTIALS. Without `archive`, cloudflare_workers looks for site.tar.gz.
+[installations.site.live]
+channel = "beta"
+runs = { ci = "github-actions" }
+setup = "proto"
+target.cloudflare_workers = { archive = "sluice-site.tar.gz", credentials = { CLOUDFLARE_API_TOKEN = "cloudflare-sites" } }

@@ -179,6 +179,11 @@ pub fn pass(
         for c in &intaken.logged {
             telemetry::warn(&format!("sluice: warning: {}", c.line(branch)));
         }
+        // Each pool run that ended signed is recorded before the round
+        // reads its claim (`the-leading-host-records-a-pools-signed-result`).
+        for line in host.record_pool_ends(s, branch) {
+            telemetry::warn(&format!("sluice: {line}"));
+        }
         // A branch whose records' read or round fails is that branch's
         // alone; the pass goes on to every other branch
         // (`a-branch-that-cannot-be-read-is-refused-alone`). One with
@@ -537,7 +542,15 @@ mod tests {
         let s = Sluice::new(f.seams(), &f.clock);
         let plan = s.preview_plan("main", &rev).unwrap().unwrap();
         let (place, made) = s.make_preview(&plan, None, None).unwrap().unwrap();
-        let part = f.tests.hold(RunKind::Session, "main").unwrap().unwrap();
+        let part = f
+            .tests
+            .hold(
+                RunKind::Session,
+                "main",
+                &sluice_seams::DeclaredCost::EVEN_SHARE,
+            )
+            .unwrap()
+            .unwrap();
         s.start_preview(&plan, place, part).unwrap();
         f.world.complete_all();
 
@@ -641,8 +654,13 @@ mod tests {
                 ));
                 let at = now.clone();
                 let stores = Arc::new(
-                    Stores::new(&host, kit.tasks(), sluice_store::drive::SPOKEN)
-                        .clocked(move || *at.lock().unwrap()),
+                    Stores::new(
+                        &host,
+                        kit.tasks(),
+                        sluice_store::drive::SPOKEN,
+                        crate::store_build(),
+                    )
+                    .clocked(move || *at.lock().unwrap()),
                 );
                 let at = now.clone();
                 let asks = Asks::new(stores.clone(), move || *at.lock().unwrap());
@@ -740,7 +758,11 @@ mod tests {
                     let part = self
                         .f
                         .tests
-                        .hold(RunKind::Session, "main")
+                        .hold(
+                            RunKind::Session,
+                            "main",
+                            &sluice_seams::DeclaredCost::EVEN_SHARE,
+                        )
                         .unwrap()
                         .unwrap();
                     s.start_preview(&plan, place, part).unwrap();
@@ -937,7 +959,15 @@ mod tests {
                     .unwrap()
                     .unwrap();
                 let (place, made) = s.make_preview(&plan, None, None).unwrap().unwrap();
-                let part = a.f.tests.hold(RunKind::Session, "main").unwrap().unwrap();
+                let part =
+                    a.f.tests
+                        .hold(
+                            RunKind::Session,
+                            "main",
+                            &sluice_seams::DeclaredCost::EVEN_SHARE,
+                        )
+                        .unwrap()
+                        .unwrap();
                 s.start_preview(&plan, place, part).unwrap();
                 let row = PreviewAsk {
                     preview: made.id.clone().unwrap(),

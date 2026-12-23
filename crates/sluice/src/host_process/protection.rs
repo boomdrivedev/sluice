@@ -84,10 +84,13 @@ fn asked(request: &Request) -> Vec<(PathBuf, Put)> {
         | Request::ReleaseWorktree { .. }
         | Request::Serve { .. }
         | Request::Results { .. }
+        | Request::Measured { .. }
         | Request::Claim { .. }
         | Request::ReleaseClaim { .. }
         | Request::Refresh { .. }
-        | Request::HandOver { .. } => Vec::new(),
+        | Request::HandOver { .. }
+        | Request::Drain { .. }
+        | Request::Undrain { .. } => Vec::new(),
     }
 }
 

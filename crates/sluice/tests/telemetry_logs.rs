@@ -188,6 +188,7 @@ impl PullRequests for Unreadable {
         _: &SubmitHead,
         branch: &str,
         _: Option<&str>,
+        _: i64,
     ) -> anyhow::Result<Result<Opened, SubmitRefusal>> {
         anyhow::bail!("{branch} takes no pull requests")
     }
@@ -304,14 +305,18 @@ fn a_failure_s_output_is_sent_under_its_verdict_scrubbed() {
         let ids = out.trace_context().expect("the record's trace context");
         assert_eq!(ids.trace_id, verdict.span_context.trace_id());
         assert_eq!(ids.span_id, verdict.span_context.span_id());
-        // Sent as the service sluice, at this release.
+        // Sent as the service sluice, naming the revision and the build that
+        // ran; the test's own executable has no package, so it names no
+        // version (`a-tool-reads-its-version-from-the-package-that-installed-it`).
         let resource = &logs.get_emitted_logs().unwrap()[0].resource;
         for (key, want) in [
-            ("service.name", "sluice"),
-            ("service.version", sluice::VERSION),
+            ("service.name", Some("sluice")),
+            ("service.version", None),
+            ("sluice.revision", Some(sluice::REVISION)),
+            ("sluice.build", Some(sluice::BUILD)),
         ] {
             let got = resource.get(&opentelemetry::Key::from_static_str(key));
-            assert_eq!(got.map(|v| v.to_string()).as_deref(), Some(want), "{key}");
+            assert_eq!(got.map(|v| v.to_string()).as_deref(), want, "{key}");
         }
         telemetry.finish();
     });

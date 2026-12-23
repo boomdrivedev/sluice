@@ -78,6 +78,13 @@ fn main() {
         // A host process keeps no descriptor that its starter's caller
         // left open (`nothing-detached@f807c7f5fcea`).
         sluice::host_process::close_inherited();
+        // On Linux under a unit that delegates it a cgroup, each run it
+        // starts gets a cgroup of its own, so a memory kill ends that run
+        // alone. One that could not ready it says why, and its runs share
+        // its cgroup.
+        if let Err(e) = sluice::cgroups::prepare() {
+            eprintln!("sluice: no run gets a cgroup of its own: {e:#}");
+        }
     }
     if let Some(Command::Host { .. }) = &cli.command {
         match sluice::host_process::run(cli.choices(), carried) {
@@ -125,6 +132,11 @@ fn main() {
             }
         }
         return;
+    }
+    // `sluice drain` and `sluice undrain` need no repository either: they
+    // are of the host.
+    if let Some(code) = sluice::asks::host(&cli, &mut std::io::stdout(), &mut std::io::stderr()) {
+        std::process::exit(code);
     }
     // git's credential helper needs no repository: what it gives is in
     // its environment.
@@ -202,6 +214,9 @@ fn main() {
         }),
         _ => instance,
     };
+    // A pool's run job on a machine made for its one run says so, and
+    // holds the policy's sandbox by the machine.
+    let instance = sluice::job::bound_instance(cli.command.as_ref(), instance);
     let settings = Settings::choose(
         cli.choices(),
         instance.telemetry.as_ref(),

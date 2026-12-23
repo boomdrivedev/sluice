@@ -1,0 +1,21 @@
+# Written by `sluice init actions`; `--force` writes it again and keeps your
+# own steps.
+name: sluice-pr
+on: pull_request
+permissions: {}
+jobs:
+  checks:
+    strategy:
+      fail-fast: false
+      matrix:
+        include: [{system: linux-arm64, runner: ubuntu-24.04-arm}, {system: linux-x64, runner: ubuntu-24.04}, {system: pool-macos-arm64, runner: macos-15}] # the pool's runners
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+    steps:
+      - uses: boomdrivedev/sluice-action@1d8f0b597d684172bf3a7cf15592889d1210b481
+        id: sluice
+        with:
+          system: ${{ matrix.system }}
+      # sluice: your own steps, after the checks, in $SLUICE_CHECKOUT
+      # sluice: end of your own steps
