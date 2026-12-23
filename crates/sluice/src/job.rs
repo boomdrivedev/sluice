@@ -1014,6 +1014,7 @@ fn kept(s: &Sluice<'_>, branch: &str, target: &Signed, from: &Path) -> Result<Ke
             key: t.hash.clone(),
             outcome: t.outcome,
             replayed: matches!(t.source, sluice_seams::Source::Replayed { .. }),
+            files: BTreeMap::new(),
             took_ms: t.took_ms,
             attempts: t.attempts,
             // Signed with the outcome; a replay records no test.
@@ -1236,6 +1237,7 @@ fn statement_of(
             .now()
             .to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
         held: (held != Held::default()).then_some(held),
+        pushed: None,
     })
 }
 

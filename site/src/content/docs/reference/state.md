@@ -500,7 +500,18 @@ whether it was confined, and its system. It also holds what the
 executor held the run to, its memory, network and container engine,
 and its grant, each left out where it held none. A statement signed
 before these has neither, and its results are weighed with no new
-run's. A host names its system the same way on each result it signs,
+run's.
+
+A test's result may also name the files the test made, in `files`: each
+file's name, which starts with the test's key, and the SHA-256 of its
+bytes. Each file is one more subject, right after its test's, with that
+SHA-256 as its digest. `pushed` then says whether the run pushed those
+files to the cache. sluice counts the result the same with files or
+without, pushed or not. This version reads both and signs neither yet.
+Where a file, its subject or `pushed` disagrees with the rest of the
+statement, sluice counts none of the run's results.
+
+A host names its system the same way on each result it signs,
 whether `sluice exec` ran it or a combination's run did. That system is
 the one the branch's policy names for the host, or the one the run was
 opened for. Where the policy names no system for the host, the result
@@ -654,6 +665,20 @@ counts that host's runs it touched. A reason leaves the list with its
 `proof-kept` event. No round, gate or landing reads it. The field is
 left out when it is empty, and an older sluice passes over it.
 
+`key_held` holds the branch's hold on a test whose key names a file the
+combination doesn't have as the test read it, while it stands
+([a check that holds the
+branch](/reference/commands/#a-check-that-holds-the-branch)):
+`{"check": "root:format", "file": "src/lib.rs", "why": "root:format:
+src/lib.rs is not what the tree holds", "at": "10e4791a2b", "ids": [12,
+13], "since": "2026-12-22T10:15:00Z", "told": [12, 13, 14]}`. `at` is
+the branch's revision the combination was formed on. The hold ends at a
+revision that changes the test's inputs from it. `ids` lists the
+submissions it holds. `told` lists each submission told of it, those
+submitted `--after` a held one among them, so each is told once. `told`
+is left out while it's empty, and `key_held` while the branch doesn't
+hold.
+
 `start_failures` holds each host whose runs of the branch could not
 start, the queue's own fault, while it stands, one for each host:
 `[{"host": "build-1", "step": "equip", "words": "toolchain: devenv
@@ -772,7 +797,8 @@ refused](/reference/commands/#a-landing-the-forge-refused)).
 ```
 
 `state` is one of `queued`, `waiting` (behind the submissions in
-`after`), `testing`, `passed`, `landing`, `landed`, `failed`,
+`after`, or kept by a [hold on a
+check](/reference/commands/#a-check-that-holds-the-branch)), `testing`, `passed`, `landing`, `landed`, `failed`,
 `conflict`, `withdrawn` and `refused`, a submission whose landing the
 forge refused, held and pushed again by a round once a minute at most
 until the forge takes it or one of its submissions is withdrawn. These ten
@@ -895,7 +921,11 @@ A submission written by an older sluice may hold `delivered` and
 drops them the next time it writes a live submission. An outcome the
 round has yet to push waits in `branch.json`'s `outbox`, each item
 holding it under the key `told`, which an older sluice on another host
-still reads.
+still reads. The notice of a [hold on a
+check](/reference/commands/#a-check-that-holds-the-branch) waits there
+too, though it's no outcome: `{"id": "12:held-20261222T101500Z",
+"submission": 12, "told": {"outcome": "held", "check": "root:format",
+"file": "src/lib.rs"}}`.
 
 A submission that landed beside the queue, because no required check
 reads its changes, has `"beside": true`, and `covered_by`, the result
@@ -1040,7 +1070,10 @@ submissions, every repository's, as events in the store's order
 submission landed, blamed or in conflict records its outcome once, as a
 `v4.Delivery` in the store of its submission's drive. Its key is the
 repository, the branch, the submission and `landed`, `failed` or
-`conflict`. Its number is its place in that store's order, which the
+`conflict`. The notice of a hold on a check is one too, under
+`<id>:held-<start>`, `<start>` being when the hold began, as in
+`12:held-20261222T101500Z`, so a later hold has a key of its own. It's
+handed over only while that hold keeps the submission waiting. Its number is its place in that store's order, which the
 store gives it, and no count of sluice's numbers it again. The outcome
 names the submission's work, the worktree's branch or `pull/<n>`, under
 its repository, as its reader, with the notice as its message, and
@@ -1098,6 +1131,17 @@ revision with `sluice branch accept`:
 ```json
 {"schema":"sluice/log@1","event":"held","read":"10e4791a2b","lacks":"c43609b8e1"}
 {"schema":"sluice/log@1","event":"accepted","revision":"10e4791a2b","lacked":"c43609b8e1"}
+```
+
+`key_held` is logged once as the branch holds on a check, with the file
+its key names, the combination and the submissions it held then.
+`key_hold_ended` is logged as the hold ends, with the revision that
+changed the check's inputs, or with no `revision` where none of its
+submissions was left in the queue:
+
+```json
+{"schema":"sluice/log@1","event":"key_held","check":"root:format","file":"src/lib.rs","combination":"e20a6f9b48","ids":[12,13]}
+{"schema":"sluice/log@1","event":"key_hold_ended","check":"root:format","revision":"8079db3c55"}
 ```
 
 `copy-behind` is logged when a round can't set this host's own branch
