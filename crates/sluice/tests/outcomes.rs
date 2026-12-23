@@ -2108,6 +2108,54 @@ fn a_blamed_settings_check_is_reported_with_its_entries() {
     assert_eq!(checks[0]["settings"], refusal, "{record}");
 }
 
+/// satisfies: settings-check, "A refusal of a release rule names the rule":
+/// a submission blamed for a rule of a release is reported with the rule by
+/// a waiting submit, `sluice status <id>`, the pull request's report and
+/// their JSON.
+#[test]
+fn a_blamed_release_rule_is_reported_with_its_name() {
+    const CI: &str = ".github/workflows/ci.yml";
+    const RUNS: &str = "jobs: { test: { steps: [{ run: moon run app:test }] } }";
+    let f = setup();
+    let refusal = sluice_seams::SettingsRefusal {
+        file: CI.into(),
+        entry: Some("jobs.test.steps[0]".into()),
+        why: "it runs moon run, a check by a step of its own".into(),
+        rule: Some(sluice::profiles::github::steps::RULE.into()),
+        ..Default::default()
+    };
+    let head = f.world.work(&f.world.tip(BRANCH), &[(CI, Some(RUNS))]);
+    f.world.session("unit/a", "unit/a", &head);
+    // Queued by a sluice that did not know the rule.
+    assert_eq!(submit(&f, "unit/a"), 1);
+    f.world.refuses_workflow(refusal.clone(), RUNS);
+    let fault = refusal.to_string();
+    let rule = "(a-workflow-runs-the-repositorys-tasks-with-the-tools-the-tree-pins)";
+    assert!(fault.ends_with(rule), "{fault}");
+
+    let (code, waited) = sluice(&f, &["wait", "1"]);
+    assert_eq!(code, FAILED, "{waited}");
+    let (code, told) = sluice(&f, &["status", "1"]);
+    assert_eq!(code, 0, "{told}");
+    let said = format!("failed: settings check\n  {fault}\n");
+    for text in [&waited, &told] {
+        assert!(text.contains(&said), "{text}");
+    }
+    let (shown, _) = pull_report(&f, 1);
+    let row = format!("| 🟥 | `settings check` |  | Failed | {fault} |");
+    assert!(shown.lines().any(|l| l == row), "{shown}");
+
+    let settings = serde_json::json!([refusal]);
+    assert!(settings[0]["rule"].is_string(), "{settings}");
+    let (code, waited) = sluice(&f, &["wait", "1", "--json"]);
+    assert_eq!(code, FAILED, "{waited}");
+    let record = status(&f, 1);
+    for doc in [&json(&waited), &record] {
+        assert_eq!(doc["failed"][0]["settings"], settings, "{doc}");
+    }
+    assert_eq!(record["checks"][0]["settings"], settings, "{record}");
+}
+
 /// satisfies: verdict-report, "A check removed with its task": a landed
 /// submission that removes a required check with its task lists it as not
 /// asked for, neither passed nor failed, in the wait's words, the status and

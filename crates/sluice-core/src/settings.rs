@@ -3,11 +3,17 @@
 //! reads them with
 //! (`a-candidate-whose-tree-gives-no-readable-gate-fails-the-settings-check`).
 
+use std::collections::BTreeMap;
+
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
-use sluice_seams::{Listing, PoolRead, SettingsRefusal, SettingsRefused, Tests};
+use sluice_seams::{Listing, PoolRead, SettingsRefusal, SettingsRefused, Tests, Tree, WorkflowsOf};
 
-use crate::policy::{Policy, POLICY_PATH};
+use crate::policy::{CheckPlace, Policy, Rules, Signer, POLICY_PATH};
+
+/// The rule a gate breaks that does not trust who gives its checks, by its
+/// claim's name.
+pub const TRUST_RULE: &str = "a-run-counts-only-through-a-signer-the-gate-trusts";
 
 /// What reading a tree's settings came to.
 #[derive(Clone, Debug)]
@@ -75,6 +81,7 @@ impl TreeSettings {
                     why: no_task_gives(&e.entry, "the tree"),
                     gate: Some(e.gate),
                     entry: Some(e.entry),
+                    rule: None,
                 })
                 .collect(),
         }
@@ -119,24 +126,21 @@ pub fn no_task_gives(entry: &str, of: &str) -> String {
     }
 }
 
-/// The settings of the tree `file` reads, for work that lands on `branch`:
+/// The settings of `tree`, for work that lands on `branch`:
 /// its policy, the gate it gives `branch`, a gate for each branch any other
-/// of its tables could match, and the workflows `tests` relies on. A policy
+/// of its tables could match, the signers each gate trusts, and the
+/// workflows as `tests` reads them. A policy
 /// that does not parse is told alone, since nothing after it can be read;
 /// every other refusal is told at once. An error is a file that could not
 /// be read, which says nothing of the tree.
-pub fn read(
-    branch: &str,
-    file: &dyn Fn(&str) -> Result<Option<Vec<u8>>>,
-    tests: &dyn Tests,
-) -> Result<SettingsRead> {
+pub fn read(branch: &str, tree: &dyn Tree, tests: &dyn Tests) -> Result<SettingsRead> {
     let of_policy = |gate: Option<String>, why: String| SettingsRefusal {
         file: POLICY_PATH.into(),
         gate,
         why,
         ..SettingsRefusal::default()
     };
-    let Some(bytes) = file(POLICY_PATH)? else {
+    let Some(bytes) = tree.file(POLICY_PATH)? else {
         let why = format!("the tree has no {POLICY_PATH}");
         return Ok(SettingsRead::Refused(vec![of_policy(None, why)]));
     };
@@ -179,19 +183,134 @@ pub fn read(
             }
         }
     }
+    refused.extend(untrusted(&policy));
     let pools: Vec<PoolRead> = policy
         .pools
         .iter()
         .map(|p| PoolRead {
             name: p.name.clone(),
             kind: p.kind.clone(),
+            runners: p.runners.clone(),
         })
         .collect();
-    refused.extend(tests.workflows(&pools, file)?);
+    refused.extend(tests.workflows(&WorkflowsOf {
+        pools: &pools,
+        tests: &policy.tests,
+        tree,
+    })?);
     Ok(match refused.is_empty() {
         true => SettingsRead::Read(TreeSettings { policy }),
         false => SettingsRead::Refused(refused),
     })
+}
+
+/// Each gate of `policy`, on a branch whose records are on its remote, that
+/// requires a check none it trusts may give: one `[place]` sends to a pool
+/// whose signer `trust` does not list, since a round starts no run of the
+/// branch there; and one that no signer it trusts can give on a system the
+/// check must pass on. Checks refused for one pool, or for one system and
+/// the same signers, are told together. A tag is read by its own name, as a
+/// round reads it for a run that holds it.
+fn untrusted(policy: &Policy) -> Vec<SettingsRefusal> {
+    let mut refused = Vec::new();
+    for (gate, rules) in policy.branches.iter().filter(|(_, r)| r.signed) {
+        let refusal = |why: String| SettingsRefusal {
+            file: POLICY_PATH.into(),
+            gate: Some(gate.clone()),
+            entry: Some("trust".into()),
+            why,
+            rule: Some(TRUST_RULE.into()),
+            ..SettingsRefusal::default()
+        };
+        let mut told: Vec<&str> = Vec::new();
+        for pool in &policy.pools {
+            let here = CheckPlace::Pool(pool.name.clone());
+            let sent = |check: &&String| {
+                let places = rules.places_of(check);
+                places.is_some_and(|places| places.contains(&here))
+            };
+            let sent: Vec<&str> = rules.require.iter().filter(sent).map(|c| &**c).collect();
+            if sent.is_empty() || rules.trusts(&pool.signer) {
+                continue;
+            }
+            told.push(&pool.signer);
+            refused.push(refusal(format!(
+                "it lists no {}, the signer of the pool {}, where [place] sends {}",
+                pool.signer,
+                pool.name,
+                sent.join(", ")
+            )));
+        }
+        // The checks no signer the gate trusts can give, by the system and
+        // the signers that could, one the refusals above name among them.
+        let mut ungiven: BTreeMap<(Option<&str>, Vec<&str>), Vec<&str>> = BTreeMap::new();
+        for check in &rules.require {
+            let systems = rules.systems_of(check);
+            let systems: Vec<Option<&str>> = match systems {
+                [] => vec![None],
+                named => named.iter().map(|s| Some(s.as_str())).collect(),
+            };
+            for system in systems {
+                let could = could_give(policy, rules, check, system);
+                let given = |s: &&str| told.contains(s) || rules.trusts_signed(s, true, system);
+                if !could.iter().any(given) {
+                    ungiven.entry((system, could)).or_default().push(check);
+                }
+            }
+        }
+        for ((system, could), checks) in ungiven {
+            let on = system.map(|s| format!(" on {s}")).unwrap_or_default();
+            let who = match could.as_slice() {
+                [] => "nor can any other signer the policy names".into(),
+                could => format!("the policy's signers that can: {}", could.join(", ")),
+            };
+            refused.push(refusal(format!(
+                "no signer it lists can give {}{on}; {who}",
+                checks.join(", ")
+            )));
+        }
+    }
+    refused
+}
+
+/// The signers of `policy` that could give `check` on `system`, or on any
+/// where it names none, were they trusted by the gate of `rules`: each that
+/// may make the claims the gate relies on, and stands where the check may
+/// run, as the signer of a pool with a runner of the system, or as one of
+/// no pool, whose runs are the hosts' own.
+fn could_give<'p>(
+    policy: &'p Policy,
+    rules: &Rules,
+    check: &str,
+    system: Option<&str>,
+) -> Vec<&'p str> {
+    let check = [check.to_string()];
+    let stands = |name: &str| {
+        let mut pools = policy.pools.iter().filter(|p| p.signer == name).peekable();
+        match pools.peek() {
+            None => rules.may_run_on_hosts(&check),
+            Some(_) => pools.any(|p| {
+                rules.may_run_in_pool(&check, &p.name)
+                    && match system {
+                        Some(system) => p.runners.contains_key(system),
+                        None => !p.runners.is_empty(),
+                    }
+            }),
+        }
+    };
+    let claims = |signer: &Signer| {
+        let system = match system {
+            Some(system) => signer.may_claim(system),
+            None => signer.systems.as_ref().is_none_or(|s| !s.is_empty()),
+        };
+        system && (signer.confined || !rules.confined)
+    };
+    policy
+        .signers
+        .iter()
+        .filter(|(name, signer)| claims(signer) && stands(name))
+        .map(|(name, _)| name.as_str())
+        .collect()
 }
 
 /// The refusal of a policy that does not parse, `bytes`, for `e`: `e`'s
@@ -221,6 +340,7 @@ fn unparsed(bytes: &[u8], e: &anyhow::Error) -> SettingsRefusal {
         gate,
         entry: None,
         why,
+        rule: None,
     }
 }
 
@@ -235,18 +355,15 @@ fn gate_of(text: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use sluice_fakes::Fakes;
+    use sluice_fakes::{Fakes, Files};
 
     use super::*;
 
     /// The refusals of a tree whose policy is `policy`, for `branch`.
     fn refused(branch: &str, policy: Option<&str>) -> Vec<SettingsRefusal> {
         let f = Fakes::new();
-        let file = |path: &str| {
-            assert_eq!(path, POLICY_PATH);
-            Ok(policy.map(|p| p.as_bytes().to_vec()))
-        };
-        match read(branch, &file, &f.tests).unwrap() {
+        let tree: Files = policy.map(|p| (POLICY_PATH, p)).into_iter().collect();
+        match read(branch, &tree, &f.tests).unwrap() {
             SettingsRead::Refused(r) => {
                 assert!(r.iter().all(|r| r.file == POLICY_PATH), "{r:?}");
                 r
@@ -321,6 +438,140 @@ mod tests {
         assert_eq!(both.len(), 3, "{both:?}");
         assert_eq!(both[0].why, "no [branches] table names fix/1");
         assert_eq!(both[1].gate.as_deref(), Some("main"));
+    }
+
+    /// The policy of a repository with hosts that sign as `sessions`, on
+    /// macOS alone, and a pool `forge` for `linux-x64` that signs as `ci`,
+    /// with `gates` as its `[branches]` and the rest.
+    fn signed(gates: &str) -> String {
+        format!(
+            "[systems]\nlinux-x64 = {{ os = \"linux\", arch = \"x86_64\" }}\n\
+             macos-arm64 = {{ os = \"macos\", arch = \"aarch64\" }}\n\
+             [signers.sessions]\nssh = \"mac ssh-ed25519 AAAA mac\"\nsystems = [\"macos-arm64\"]\n\
+             [signers.ci]\ngithub = {{ workflow = \"w.yml\", ref = \"refs/heads/main\" }}\n\
+             [pools.forge]\ngithub = {{ workflow = \"w.yml\" }}\nsigner = \"ci\"\n\
+             runners = {{ linux-x64 = \"ubuntu-24.04\" }}\n{gates}"
+        )
+    }
+
+    /// The refusals of `signed(gates)`, each of the gate `gate`, its `trust`
+    /// and the rule: their words.
+    fn untrusted_by(gate: &str, gates: &str) -> Vec<String> {
+        let of = |r: SettingsRefusal| {
+            assert_eq!(r.gate.as_deref(), Some(gate), "{r:?}");
+            assert_eq!(r.entry.as_deref(), Some("trust"), "{r:?}");
+            assert_eq!(r.rule.as_deref(), Some(TRUST_RULE), "{r:?}");
+            assert_eq!(r.line, None);
+            r.why
+        };
+        let refused = refused("main", Some(&signed(gates)));
+        refused.into_iter().map(of).collect()
+    }
+
+    const MAIN: &str = "[branches.main]\nremote = \"origin\"\n";
+
+    /// A gate that lets a check run by `[place]` in a pool whose signer it
+    /// does not trust is refused, naming the pool, its signer and each such
+    /// check; one that sends its checks to no pool by name is not.
+    #[test]
+    fn a_gate_trusts_the_signer_of_each_pool_its_checks_are_sent_to() {
+        let place = "[place]\n\"cli:dist-*\" = [\"forge\"]\n";
+        let bolt = "[branches.\"bolt/*\"]\nremote = \"origin\"\nsystems = [\"macos-arm64\"]\n\
+                    require = [\"cli:dist-x86_64-linux\", \"cli:dist-arm\", \"#fast\"]\n\
+                    systems_for = { \"cli:dist-x86_64-linux\" = [\"linux-x64\"], \
+                    \"cli:dist-arm\" = [\"linux-x64\"] }\n";
+        let main = format!("{MAIN}trust = [\"sessions\"]\n");
+        let sent = format!("{main}{bolt}trust = [\"sessions\"]\n{place}");
+        assert_eq!(
+            untrusted_by("bolt/*", &sent),
+            [
+                "it lists no ci, the signer of the pool forge, where [place] sends \
+                 cli:dist-x86_64-linux, cli:dist-arm"
+            ]
+        );
+        let both = format!("{main}{bolt}trust = [\"sessions\", \"ci\"]\n{place}");
+        assert_eq!(untrusted_by("", &both), Vec::<String>::new());
+        // One of its places is enough, whatever else could give the check.
+        let either = "[place]\n\"#fast\" = [\"hosts\", \"forge\"]\n";
+        let fast = "require = [\"#fast\"]\nsystems = [\"macos-arm64\"]\n";
+        let r = untrusted_by("main", &format!("{main}{fast}{either}"));
+        assert!(r.len() == 1 && r[0].contains("sends #fast"), "{r:?}");
+
+        // Nothing sent there: its checks run on the hosts' system.
+        let none = format!("{main}{fast}{place}");
+        assert_eq!(untrusted_by("", &none), Vec::<String>::new());
+        assert_eq!(
+            untrusted_by("", &format!("{main}{fast}")),
+            Vec::<String>::new()
+        );
+    }
+
+    /// A check that no signer the gate trusts can give on a system it must
+    /// pass on is refused, naming the check, the system and the signers of
+    /// the policy that could; a gate that requires nothing, and one whose
+    /// state each host keeps, are read for none.
+    #[test]
+    fn a_signer_the_gate_trusts_can_give_each_required_check() {
+        let one = |gates: &str| {
+            let mut r = untrusted_by("main", &format!("{MAIN}{gates}"));
+            assert_eq!(r.len(), 1, "{r:?}");
+            r.remove(0)
+        };
+        let passes = |gates: &str| {
+            let r = untrusted_by("", &format!("{MAIN}{gates}"));
+            assert_eq!(r, Vec::<String>::new(), "{gates}");
+        };
+        // A signed branch that trusts no one.
+        assert_eq!(
+            one("require = [\"#suite\", \"a:lint\"]\n"),
+            "no signer it lists can give #suite, a:lint; the policy's signers that can: ci, \
+             sessions"
+        );
+        passes("require = [\"#suite\"]\ntrust = [\"ci\"]\n");
+        passes("require = [\"#suite\"]\ntrust = [\"sessions\"]\n");
+
+        // A system no trusted signer claims, or has a runner for.
+        let dist = "require = [\"cli:dist\"]\nsystems = [\"linux-x64\"]\n";
+        assert_eq!(
+            one(&format!("{dist}trust = [\"sessions\"]\n")),
+            "no signer it lists can give cli:dist on linux-x64; the policy's signers that can: ci"
+        );
+        passes(&format!("{dist}trust = [\"sessions\", \"ci\"]\n"));
+        let mac = "require = [\"cli:dist\"]\nsystems = [\"macos-arm64\"]\ntrust = [\"ci\"]\n";
+        assert_eq!(
+            one(mac),
+            "no signer it lists can give cli:dist on macos-arm64; the policy's signers that can: \
+             sessions"
+        );
+        // Each system on its own.
+        let two = "require = [\"a:t\"]\nsystems = [\"macos-arm64\", \"linux-x64\"]\n";
+        assert_eq!(untrusted_by("main", &format!("{MAIN}{two}")).len(), 2);
+        // The hosts' signer, of a check that may run in the pool alone.
+        let away = "require = [\"a:t\"]\nsystems = [\"macos-arm64\"]\ntrust = [\"sessions\", \
+                    \"ci\"]\n[place]\n\"a:t\" = [\"forge\"]\n";
+        assert_eq!(
+            one(away),
+            "no signer it lists can give a:t on macos-arm64; nor can any other signer the policy \
+             names"
+        );
+
+        // A signer that may claim no system gives nothing.
+        let idle = signed(&format!(
+            "[signers.lead]\nssh = \"lead ssh-ed25519 AAAA lead\"\nsystems = []\n{MAIN}\
+             require = [\"#suite\"]\ntrust = [\"lead\"]\n"
+        ));
+        let r = refused("main", Some(&idle));
+        assert!(r.len() == 1 && r[0].why.ends_with("ci, sessions"), "{r:?}");
+        // Nor one that may not claim confined, where the gate asks for it.
+        let why = one("require = [\"#suite\"]\ntrust = [\"sessions\"]\nconfined = true\n");
+        assert!(
+            why.ends_with("nor can any other signer the policy names"),
+            "{why}"
+        );
+
+        passes("");
+        let hosts = "[branches.main]\nrequire = [\"#suite\"]\ntrust = [\"sandbox\"]\n";
+        assert_eq!(refused("main", Some(hosts)), []);
     }
 
     /// Every policy a test of the policy refuses, the settings reading

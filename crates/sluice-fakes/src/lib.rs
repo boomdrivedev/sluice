@@ -26,11 +26,11 @@ use sluice_seams::{
     CheckedOut, Checkout, ContestingCommit, Cost, DeclaredCost, Deliveries, Delivery, Driver,
     Enforced, Equip, EquipStep, Equipped, Formed, GoneRelease, Guard, HostCopy, HostRun,
     KeptOutTask, LandingCommit, LastResult, Listed, Listing, Merges, Moved, Network, NotRun,
-    Notification, Outcome, Part, Place, PoolRead, PreviewPlace, Progress, Proof, ReadRefused,
-    Reading, Reads, ReleaseFailure, ReleasePolicy, Released, ResultAsk, Rev, RunHandle, RunKind,
-    RunLogs, RunReport, RunRequest, Running, Session, SessionPlace, Setting, Settings,
-    SettingsRefusal, Snapshot, Source, StartFailed, State, Stopped, StoreEvent, Submitter, TaskLog,
-    TaskProgress, TaskResult, TaskState, Tests, Unanswered, Written, RUN_LOG,
+    Notification, Outcome, Part, Place, PreviewPlace, Progress, Proof, ReadRefused, Reading, Reads,
+    ReleaseFailure, ReleasePolicy, Released, ResultAsk, Rev, RunHandle, RunKind, RunLogs,
+    RunReport, RunRequest, Running, Session, SessionPlace, Setting, Settings, SettingsRefusal,
+    Snapshot, Source, StartFailed, State, Stopped, StoreEvent, Submitter, TaskLog, TaskProgress,
+    TaskResult, TaskState, Tests, Tree as SettingsTree, Unanswered, WorkflowsOf, Written, RUN_LOG,
 };
 
 /// A lock of the fakes' shared state, which a thread's panic does not
@@ -612,6 +612,60 @@ impl Default for World {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// A tree held as its files alone, by their paths, that keeps which paths
+/// were asked for.
+#[derive(Debug, Default)]
+pub struct Files {
+    files: BTreeMap<String, String>,
+    asked: Mutex<BTreeSet<String>>,
+}
+
+impl Files {
+    /// Each path a file was asked for by, sorted.
+    pub fn asked(&self) -> Vec<String> {
+        self.asked.locked().iter().cloned().collect()
+    }
+}
+
+impl<'a> FromIterator<(&'a str, &'a str)> for Files {
+    fn from_iter<I: IntoIterator<Item = (&'a str, &'a str)>>(files: I) -> Files {
+        Files {
+            files: files
+                .into_iter()
+                .map(|(path, text)| (path.into(), text.into()))
+                .collect(),
+            asked: Mutex::default(),
+        }
+    }
+}
+
+impl<'a, const N: usize> From<[(&'a str, &'a str); N]> for Files {
+    fn from(files: [(&'a str, &'a str); N]) -> Files {
+        files.into_iter().collect()
+    }
+}
+
+impl SettingsTree for Files {
+    fn file(&self, path: &str) -> Result<Option<Vec<u8>>> {
+        self.asked.locked().insert(path.into());
+        Ok(self.files.get(path).map(|t| t.clone().into_bytes()))
+    }
+
+    fn names(&self, dir: &str) -> Result<Vec<String>> {
+        Ok(names_in(self.files.keys(), dir))
+    }
+}
+
+/// The names of the files directly in `dir`, of a tree's `paths`.
+fn names_in<'p>(paths: impl Iterator<Item = &'p String>, dir: &str) -> Vec<String> {
+    let within = format!("{dir}/");
+    paths
+        .filter_map(|path| path.strip_prefix(&within))
+        .filter(|name| !name.contains('/'))
+        .map(String::from)
+        .collect()
 }
 
 /// The five fakes, the deliveries of the host's stores, the approvals it
@@ -3576,6 +3630,15 @@ impl Branch for FakeBranch {
         Ok(c.tree.get(path).map(|s| s.as_bytes().to_vec()))
     }
 
+    fn names_in(&self, rev: &Rev, dir: &str) -> Result<Vec<String>> {
+        let inner = self.0 .0.locked();
+        let c = inner
+            .commits
+            .get(rev)
+            .ok_or_else(|| anyhow!("no revision {rev}"))?;
+        Ok(names_in(c.tree.keys(), dir))
+    }
+
     /// A three-way merge per path, on the merge base of the two.
     fn form(&self, onto: &Rev, head: &Rev) -> Result<Formed> {
         let mut inner = self.0 .0.locked();
@@ -4478,11 +4541,7 @@ impl Tests for FakeTests {
             .collect())
     }
 
-    fn workflows(
-        &self,
-        _pools: &[PoolRead],
-        file: &dyn Fn(&str) -> Result<Option<Vec<u8>>>,
-    ) -> Result<Vec<SettingsRefusal>> {
+    fn workflows(&self, of: &WorkflowsOf) -> Result<Vec<SettingsRefusal>> {
         let rules = {
             let mut inner = self.0 .0.locked();
             inner.workflow_reads += 1;
@@ -4490,7 +4549,7 @@ impl Tests for FakeTests {
         };
         let mut refusals = Vec::new();
         for (refusal, content) in rules {
-            if file(&refusal.file)?.as_deref() == Some(content.as_bytes()) {
+            if of.tree.file(&refusal.file)?.as_deref() == Some(content.as_bytes()) {
                 refusals.push(refusal);
             }
         }
@@ -5938,8 +5997,12 @@ mod tests {
         };
         w.refuses_workflow(refusal.clone(), "jobs: [");
         let read = |text: &str| {
-            let file = |_: &str| Ok(Some(text.as_bytes().to_vec()));
-            f.tests.workflows(&[], &file).unwrap()
+            let of = WorkflowsOf {
+                pools: &[],
+                tests: &Settings::new(),
+                tree: &Files::from([("ci.yml", text)]),
+            };
+            f.tests.workflows(&of).unwrap()
         };
         assert_eq!(read("jobs: ["), [refusal]);
         assert_eq!(read("jobs: {}"), []);

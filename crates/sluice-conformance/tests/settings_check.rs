@@ -10,6 +10,7 @@ use sluice_conformance::{policy, Harness, Rig, BRANCH};
 use sluice_core::line::Line;
 use sluice_core::policy::POLICY_PATH;
 use sluice_core::records::{Beside, Event, State, SETTINGS_CHECK};
+use sluice_core::settings::TRUST_RULE;
 use sluice_core::{Peer, Requester, Sluice, SubmitRefusal, Unsigned};
 use sluice_seams::{SettingsRefusal, Written};
 
@@ -428,6 +429,42 @@ fn a_policy_that_does_not_parse_starts_no_pool_job() {
     let why = blamed(&h, id);
     assert!(why[0].why.contains("requires"), "{why:?}");
     assert!(h.w().launches().is_empty(), "no job started");
+}
+
+/// satisfies: settings-check, "A pool's signer left out": a combination that
+/// sends its gate's check to a pool whose signer the gate does not trust
+/// fails with no run opened and no job started, and blames the submission
+/// that made it so, with the rule.
+#[test]
+fn a_gate_that_does_not_trust_its_pool_blames_its_submission() {
+    let placed = on_a_pool() + "\n[place]\n\"#gate\" = [\"forge\"]\n";
+    let h = Harness::new(&placed);
+    let before = h.tip();
+    let untrusted = placed.replace("trust = [\"box\", \"forge\"]", "trust = [\"box\"]");
+    assert_ne!(untrusted, placed);
+    let id = queued_unread(&h, "unit/a", &[(POLICY_PATH, Some(&untrusted))]);
+    for _ in 0..3 {
+        lead(&h).step(BRANCH).unwrap();
+    }
+    let why = blamed(&h, id);
+    assert_eq!(why.len(), 1, "{why:?}");
+    assert_eq!(why[0].file, POLICY_PATH);
+    assert_eq!(why[0].gate.as_deref(), Some("bolt/*"));
+    assert_eq!(why[0].entry.as_deref(), Some("trust"));
+    for word in ["the pool forge", "#gate"] {
+        assert!(why[0].why.contains(word), "{word}: {why:?}");
+    }
+    assert_eq!(why[0].rule.as_deref(), Some(TRUST_RULE));
+    assert_eq!(opened(&h), [], "no run opened");
+    assert!(h.w().launches().is_empty(), "no job started");
+    assert_eq!(h.tip(), before);
+
+    // One that leaves the gate alone goes to the pool.
+    h.work("unit/b", "agent-b", &[("a/lib", Some("a2"))]);
+    let other = h.submit("unit/b");
+    lead(&h).step(BRANCH).unwrap();
+    assert_eq!(h.w().launches().len(), 1);
+    assert!(!h.sub(other).state.is_out(), "{:?}", h.sub(other));
 }
 
 /// A branch whose gate requires `require`, and `old:test`, a task under
@@ -960,6 +997,36 @@ fn work_whose_tree_fails_takes_the_queue() {
         h.settle();
         assert_eq!(h.sub(docs).beside, Some(Beside::Landed));
     }
+}
+
+/// satisfies: settings-check, "The task runner in a job", and landing-beside:
+/// work that only adds a workflow refused for a check of its own, a file no
+/// required check reads, does not land beside the queue. It takes the queue
+/// and is refused there, with the rule.
+#[test]
+fn a_workflow_with_a_check_of_its_own_never_lands_beside() {
+    const CI: &str = ".github/workflows/ci.yml";
+    const RUNS: &str = "jobs: { test: { steps: [{ run: moon run app:test }] } }";
+    let h = covered();
+    let refusal = SettingsRefusal {
+        file: CI.into(),
+        entry: Some("jobs.test.steps[0]".into()),
+        why: "it runs moon run".into(),
+        rule: Some("a-rule".into()),
+        ..SettingsRefusal::default()
+    };
+    h.w().refuses_workflow(refusal.clone(), RUNS);
+    let (before, started) = (h.tip(), h.started().len());
+    let id = queued_unread(&h, "unit/ci", &[(CI, Some(RUNS))]);
+    h.settle();
+    assert_eq!(blamed(&h, id), [refusal]);
+    assert_eq!(h.sub(id).beside, None);
+    assert_eq!((h.tip(), h.started().len()), (before, started));
+
+    // One that runs none lands beside it.
+    let docs = submits(&h, "unit/docs", ".github/workflows/docs.yml", "jobs: {}");
+    h.settle();
+    assert_eq!(h.sub(docs).beside, Some(Beside::Landed));
 }
 
 /// satisfies: landing-beside: docs whose tree passes the settings check land

@@ -2562,6 +2562,10 @@ mod tests {
             Ok((path == POLICY_PATH).then(|| self.policy.borrow().clone().into_bytes()))
         }
 
+        fn names_in(&self, _: &Rev, _: &str) -> Result<Vec<String>> {
+            Ok(Vec::new())
+        }
+
         fn form(&self, _: &Rev, _: &Rev) -> Result<Formed> {
             unreachable!("a submit forms nothing")
         }

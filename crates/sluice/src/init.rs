@@ -25,7 +25,7 @@ use sluice_core::policy::POLICY_PATH;
 
 use crate::own_steps::{Carry, Reading};
 use crate::profiles::codebuild::template;
-use crate::profiles::github::workflows;
+use crate::profiles::github::workflows::{self, Pool};
 use crate::version::Version;
 use crate::FAILED;
 
@@ -48,128 +48,27 @@ pub fn a_release() -> String {
     )
 }
 
-/// The runner GitHub hosts for a system, by its `os` and `arch` as
-/// `[systems]` names them.
-fn hosted_runner(os: &str, arch: &str) -> Option<&'static str> {
-    match (os, arch) {
-        ("linux", "x86_64") => Some("ubuntu-24.04"),
-        ("linux", "aarch64") => Some("ubuntu-24.04-arm"),
-        ("macos", "aarch64") => Some("macos-15"),
-        ("macos", "x86_64") => Some("macos-15-intel"),
-        ("windows", "x86_64") => Some("windows-2025"),
-        _ => None,
-    }
-}
-
 /// The file at a repository's root that pins its tools with proto: where
 /// it stands, the pool `sluice init actions` appends names `setup = "proto"`
 /// (`a-pool-names-the-setup-of-its-machines`).
 const PROTOTOOLS: &str = ".prototools";
 
-/// What a policy read with `toml` says of the pool: the pool on GitHub it
-/// names, or what to append for one.
-enum Pool {
-    Named {
-        name: String,
-        runners: BTreeMap<String, String>,
-        /// Whether the pool names a setup.
-        setup: bool,
-        /// The commit of sluice's action its workflows name, by its full
-        /// hash, where its `github` table names one while sluice's release
-        /// is stuck.
-        action: Option<String>,
-    },
-    Appended {
-        text: String,
-        runners: BTreeMap<String, String>,
-        /// Whether a `[systems]` table is appended, the policy naming none.
-        systems: bool,
-        /// Each system `[systems]` names that GitHub hosts no runner for,
-        /// as `<name> (<os> <arch>)`.
-        unhosted: Vec<String>,
-    },
-}
-
-/// The pool `policy` names on GitHub, or the tables to append for the
-/// `github` signer and pool: the signer's workflow at `git_ref`, the pool's
-/// runners for each system `[systems]` names that GitHub hosts, each it
-/// hosts none for named, `setup = "proto"` where the repository's root
-/// holds `.prototools` (`pinned`), and, where it names no systems, a
-/// `linux-x64` system appended with them, since a run's result is its
+/// The tables `sluice init actions` appends for the `github` signer and
+/// pool to a policy that names no pool on GitHub: the signer's workflow at
+/// `git_ref`, the pool's `runners`, `setup = "proto"` where the repository's
+/// root holds `.prototools` (`pinned`), and, where the policy names no
+/// `systems`, a `linux-x64` system with them, since a run's result is its
 /// system's (`a-result-belongs-to-its-key-and-its-system`).
-fn pool_of(policy: &str, git_ref: &str, pinned: bool) -> Result<Pool> {
-    let table: toml::Table = policy
-        .parse()
-        .with_context(|| format!("reading {POLICY_PATH}"))?;
-    let pools = table.get("pools").and_then(|p| p.as_table());
-    let github = pools.and_then(|p| {
-        p.iter()
-            .filter_map(|(name, v)| Some((name, v.as_table()?)))
-            .find(|(_, t)| t.contains_key("github"))
-    });
-    if let Some((name, pool)) = github {
-        let runners = pool
-            .get("runners")
-            .and_then(|r| r.as_table())
-            .map(|r| {
-                r.iter()
-                    .filter_map(|(s, v)| Some((s.clone(), v.as_str()?.to_string())))
-                    .collect()
-            })
-            .unwrap_or_default();
-        let setup = match pool.get("setup") {
-            Some(toml::Value::String(s)) => !s.is_empty(),
-            Some(toml::Value::Array(a)) => !a.is_empty(),
-            _ => false,
-        };
-        // While sluice's release is stuck, the pool names the commit of
-        // sluice's action that names its fix build, and both workflows name
-        // the action at it by its full hash
-        // (`a-tools-workflows-run-its-release-or-a-stuck-releases-fix-build`).
-        let action = match pool.get("github").and_then(|g| g.get("action")) {
-            None => None,
-            Some(toml::Value::String(c)) if workflows::is_full_hash(c) => Some(c.clone()),
-            Some(v) => bail!(
-                "{POLICY_PATH}'s [pools.{name}] github.action is {v}, where it names a commit of \
-                 sluice's action by its full hash, forty lowercase hexadecimal digits"
-            ),
-        };
-        return Ok(Pool::Named {
-            name: name.clone(),
-            runners,
-            setup,
-            action,
-        });
-    }
+fn appended(
+    runners: &BTreeMap<String, String>,
+    systems: bool,
+    git_ref: &str,
+    pinned: bool,
+) -> String {
     let workflow = format!("{}/{}", workflows::DIR, workflows::SLUICE);
     let mut text = String::new();
-    let signers = table.get("signers").and_then(|s| s.as_table());
-    if signers.is_some_and(|s| s.contains_key("github")) {
-        bail!(
-            "{POLICY_PATH} names [signers.github] and no pool on GitHub; name the pool, or rename the signer"
-        );
-    }
-    if pools.is_some_and(|p| p.contains_key("github")) {
-        bail!("{POLICY_PATH} names [pools.github], which is no pool on GitHub");
-    }
-    let mut runners = BTreeMap::new();
-    let mut unhosted = Vec::new();
-    let systems = table.get("systems").and_then(|s| s.as_table());
-    for (name, s) in systems.into_iter().flatten() {
-        let field = |k: &str| s.get(k).and_then(|v| v.as_str()).unwrap_or_default();
-        match hosted_runner(field("os"), field("arch")) {
-            Some(runner) => {
-                runners.insert(name.clone(), runner.to_string());
-            }
-            None => unhosted.push(format!("{name} ({} {})", field("os"), field("arch"))),
-        }
-    }
-    if systems.is_none() {
+    if !systems {
         text.push_str("\n[systems]\nlinux-x64 = { os = \"linux\", arch = \"x86_64\" }\n");
-        runners.insert("linux-x64".into(), "ubuntu-24.04".into());
-    }
-    if runners.is_empty() {
-        bail!("{POLICY_PATH}'s [systems] names no system GitHub hosts a runner for");
     }
     let listed: Vec<String> = runners
         .iter()
@@ -184,12 +83,7 @@ fn pool_of(policy: &str, git_ref: &str, pinned: bool) -> Result<Pool> {
     if pinned {
         text.push_str("setup = \"proto\"\n");
     }
-    Ok(Pool::Appended {
-        text,
-        runners,
-        systems: systems.is_none(),
-        unhosted,
-    })
+    text
 }
 
 /// The ref the signer's workflow runs from: the remote's default branch as
@@ -229,20 +123,8 @@ pub fn actions(dir: &Path, force: bool, out: &mut dyn Write) -> Result<i32> {
     })?;
     let git_ref = signer_ref(dir);
     let pinned = dir.join(PROTOTOOLS).is_file();
-    let pool = pool_of(&policy, &git_ref, pinned)?;
-    let (runners, action) = match &pool {
-        Pool::Named {
-            runners, action, ..
-        } => (runners.clone(), action.clone()),
-        Pool::Appended { runners, .. } => (runners.clone(), None),
-    };
-    let files = [
-        (workflows::SLUICE, workflows::sluice_at(action.as_deref())),
-        (
-            workflows::SLUICE_PR,
-            workflows::sluice_pr_at(&runners, action.as_deref()),
-        ),
-    ];
+    let pool = workflows::pool_of(&policy)?;
+    let files = pool.files();
     let mut left = false;
     let at = dir.join(workflows::DIR);
     std::fs::create_dir_all(&at).with_context(|| format!("making {}", at.display()))?;
@@ -317,12 +199,12 @@ pub fn actions(dir: &Path, force: bool, out: &mut dyn Write) -> Result<i32> {
                 )?;
             }
         }
-        Pool::Appended {
-            text,
+        Pool::Unnamed {
+            runners,
             systems,
             unhosted,
-            ..
         } => {
+            let text = appended(&runners, systems, &git_ref, pinned);
             let mut file = std::fs::OpenOptions::new()
                 .append(true)
                 .open(&policy_path)
@@ -332,8 +214,8 @@ pub fn actions(dir: &Path, force: bool, out: &mut dyn Write) -> Result<i32> {
             }
             file.write_all(text.as_bytes())?;
             let appended = match systems {
-                true => "[systems], naming linux-x64, [signers.github] and [pools.github]",
-                false => "[signers.github] and [pools.github]",
+                true => "[signers.github] and [pools.github]",
+                false => "[systems], naming linux-x64, [signers.github] and [pools.github]",
             };
             writeln!(
                 out,

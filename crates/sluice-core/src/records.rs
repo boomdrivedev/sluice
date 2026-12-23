@@ -4033,6 +4033,7 @@ mod tests {
             gate: Some("main".into()),
             entry: Some("#nope".into()),
             why: "no task of the tree has the tag nope".into(),
+            rule: None,
         };
         let new = Candidate {
             failed: vec![FailedTask::settings_check(vec![refusal.clone()])],

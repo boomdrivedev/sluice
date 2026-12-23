@@ -236,10 +236,9 @@ impl Tests for Roomed<'_> {
 
     fn workflows(
         &self,
-        pools: &[sluice_seams::PoolRead],
-        file: &dyn Fn(&str) -> Result<Option<Vec<u8>>>,
+        of: &sluice_seams::WorkflowsOf,
     ) -> Result<Vec<sluice_seams::SettingsRefusal>> {
-        self.inner.workflows(pools, file)
+        self.inner.workflows(of)
     }
 
     fn listed(

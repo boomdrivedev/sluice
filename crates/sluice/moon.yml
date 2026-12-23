@@ -26,9 +26,10 @@ tasks:
     # The flake module's rendered files, which a unit test reads as sluice
     # reads the host's settings, and the module's options, whose `prefixes`
     # a unit test holds to the scrub's GitHub token prefixes, among them;
-    # and this repository's own policy and workflows, which a unit test
-    # reads as the settings check reads a tree's.
-    inputs: ['/tests/leaks.sh', '/tests/git-fence.gitconfig', '/crates/sluice/**/*', '/crates/sluice-seams/**/*', '/crates/sluice-core/**/*', '/crates/sluice-setup/**/*', '/crates/sluice-store/**/*', '/schema/**/*', '/crates/sluice-fakes/**/*', '/crates/sluice-forge/**/*', '/crates/sluice-forge-fake/**/*', '/plugins/sluice/skills/**/*', '/e2e/check.sh', '/nix/tests/files/**/*', '/nix/modules/options.nix', '/.config/sluice.toml', '/.github/workflows/sluice.yml', '/.github/workflows/sluice-pr.yml', '/Cargo.toml', '/Cargo.lock', '/.config/nextest.toml', '/devenv.nix', '/devenv.lock']
+    # this repository's own policy and workflows, which a unit test reads as
+    # the settings check reads a tree's; and the site's guide to pools, whose
+    # table of what runs a check a unit test holds to the code's.
+    inputs: ['/tests/leaks.sh', '/tests/git-fence.gitconfig', '/crates/sluice/**/*', '/crates/sluice-seams/**/*', '/crates/sluice-core/**/*', '/crates/sluice-setup/**/*', '/crates/sluice-store/**/*', '/schema/**/*', '/crates/sluice-fakes/**/*', '/crates/sluice-forge/**/*', '/crates/sluice-forge-fake/**/*', '/plugins/sluice/skills/**/*', '/e2e/check.sh', '/nix/tests/files/**/*', '/nix/modules/options.nix', '/.config/sluice.toml', '/.github/workflows/sluice.yml', '/.github/workflows/sluice-pr.yml', '/.github/workflows/timber.yml', '/site/src/content/docs/guides/pools.md', '/Cargo.toml', '/Cargo.lock', '/.config/nextest.toml', '/devenv.nix', '/devenv.lock']
     tags: [cargo-test, check-fast]
     options: {runFromWorkspaceRoot: true}
   # The count of a repository's calls to its remote, on tokio's paused
@@ -65,7 +66,7 @@ tasks:
   # for a place at work, and is no check (.moon/workspace.yml).
   test-files:
     command: "sh tests/leaks.sh cargo nextest run -p sluice -E 'not test(sandbox) and not test(speed)'"
-    inputs: ['/tests/leaks.sh', '/tests/git-fence.gitconfig', '/crates/sluice/**/*', '/crates/sluice-seams/**/*', '/crates/sluice-core/**/*', '/crates/sluice-setup/**/*', '/crates/sluice-store/**/*', '/schema/**/*', '/crates/sluice-fakes/**/*', '/crates/sluice-forge/**/*', '/crates/sluice-forge-fake/**/*', '/plugins/sluice/skills/**/*', '/e2e/check.sh', '/nix/tests/files/**/*', '/nix/modules/options.nix', '/.config/sluice.toml', '/.github/workflows/sluice.yml', '/.github/workflows/sluice-pr.yml', '/Cargo.toml', '/Cargo.lock', '/.config/nextest.toml', '/devenv.nix', '/devenv.lock']
+    inputs: ['/tests/leaks.sh', '/tests/git-fence.gitconfig', '/crates/sluice/**/*', '/crates/sluice-seams/**/*', '/crates/sluice-core/**/*', '/crates/sluice-setup/**/*', '/crates/sluice-store/**/*', '/schema/**/*', '/crates/sluice-fakes/**/*', '/crates/sluice-forge/**/*', '/crates/sluice-forge-fake/**/*', '/plugins/sluice/skills/**/*', '/e2e/check.sh', '/nix/tests/files/**/*', '/nix/modules/options.nix', '/.config/sluice.toml', '/.github/workflows/sluice.yml', '/.github/workflows/sluice-pr.yml', '/.github/workflows/timber.yml', '/site/src/content/docs/guides/pools.md', '/Cargo.toml', '/Cargo.lock', '/.config/nextest.toml', '/devenv.nix', '/devenv.lock']
     env: {CARGO_TARGET_DIR: 'target/test-files'}
     options: {cache: false, runInCI: false, runFromWorkspaceRoot: true}
   # The end-to-end set, every test that starts a process, with the real

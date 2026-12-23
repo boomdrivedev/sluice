@@ -263,8 +263,61 @@ must:
 - run `boomdrivedev/sluice-action` as a step of a job;
 - keep the sign job's name.
 
-You can change your own steps between the two `# sluice:` lines, and
-the version that names the action.
+Where a pool names `sluice.yml`, both `sluice.yml` and `sluice-pr.yml`
+must also be what `sluice init actions` writes from the policy in the
+same tree. Two things in them stay yours: your own steps between the two
+`# sluice:` lines, and `packages: write` in the `checks` job. sluice
+refuses any other difference, naming its line number, what your file
+holds there and what sluice writes:
+
+```text
+.github/workflows/sluice.yml line 51: it holds "runs-on: ours", where sluice writes "runs-on: ubuntu-latest"; sluice init actions --force writes it again and keeps your own steps (sluice-runs-in-a-workflow-by-its-own-action)
+```
+
+A change to the pool's `runners` or `action` changes what sluice writes,
+so run `sluice init actions --force` in the same work. A new version of
+sluice may write the files differently too. sluice then refuses each
+submission until one of them brings the files as
+`sluice init actions --force` writes them.
+
+With no pool that names `sluice.yml`, sluice holds a file of either name
+to the same form only when it names sluice's action.
+
+### No workflow runs a check of its own
+
+A check runs in the gate, on your hosts or in a pool, and never by a
+step of a workflow. sluice reads each `.yml` and `.yaml` file in
+`.github/workflows`, and refuses a submission that leaves one it can't
+read as YAML, or one with a step that runs a check. The refusal names
+the job, the step and the command. Your own steps between the
+`# sluice:` lines count too. Move such a check to a task that the
+branch's [`require`](/reference/configuration/#require) names, and take
+its step out of the workflow. To run it on a system your hosts don't
+have, name that system for it and let a pool take it.
+
+With the moon runner, any task that a step starts counts as a check.
+With the command runner, the policy's own `command` does. sluice also
+knows these commands and actions:
+
+| tool | runs a check with |
+|---|---|
+| `moon` | `run`, `r`, `check`, `c`, `ci`, `exec`, `x` |
+| `sluice` | `exec`, `job run` |
+| `cargo` | `test`, `nextest`, `clippy`, `fmt`, `check`, `deny` |
+| `npm`, `pnpm`, `yarn`, `bun` | `test`, `run test`, `run lint`, `run check`, `run typecheck`, `run format` |
+| `go` | `test`, `vet` |
+| `playwright` | `test` |
+| `pre-commit` | `run` |
+| `openspec` | `validate` |
+| `nix` | `flake check` |
+| `convco` | `check` |
+| `vitest`, `jest`, `pytest`, `tox`, `eslint`, `prettier`, `biome`, `ruff`, `mypy`, `golangci-lint`, `shellcheck`, `actionlint`, `treefmt`, `commitlint` | any words |
+| `pre-commit/action`, `golangci/golangci-lint-action`, `wagoid/commitlint-github-action`, `EmbarkStudios/cargo-deny-action`, `super-linter/super-linter` | the action itself |
+
+The list doesn't prove that no workflow runs a check. A check behind a
+script of yours, an action of your own or a workflow of another
+repository passes unseen. A step that builds a package, such as
+`nix build`, is no check.
 
 ### Your own steps after the checks
 

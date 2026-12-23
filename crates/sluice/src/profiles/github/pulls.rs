@@ -3030,6 +3030,10 @@ impl Branch for FetchedOnce<'_> {
         self.branch.read_file(rev, path)
     }
 
+    fn names_in(&self, rev: &Rev, dir: &str) -> Result<Vec<String>> {
+        self.branch.names_in(rev, dir)
+    }
+
     fn form(&self, onto: &Rev, head: &Rev) -> Result<Formed> {
         self.branch.form(onto, head)
     }
