@@ -48,20 +48,15 @@ systems = ["macos-arm64"]
 github = { workflow = ".github/workflows/sluice.yml", ref = "refs/heads/main" }
 
 # The pool that builds the Linux archives, each on a runner of its system.
-# Its run job pushes each build's cache entry to timber's store
-# (.github/workflows/sluice.yml). sluice's release is stuck, since no
-# release records a pool's run on the host that leads the branch, so the
-# pool names `action`, the commit of sluice's action that installs the
-# fix build sluice-a70d071, by its full hash, sluice-action's v1.0.0;
-# `sluice init actions` writes sluice-pr.yml at it, and sluice.yml, main's
-# written by hand, names it in its run job
-# (`a-tools-workflows-run-its-release-or-a-stuck-releases-fix-build@dead0e25f435`).
-# It sits in the pool's github table, which every sluice passes to its
-# pool unread, so a sluice that knows no `action` still reads the policy.
-# Once sluice-action releases a v1 that names a release of sluice, the
-# key goes and `sluice init actions --force` writes v1.
+# Its checks job pushes each build's cache entry to timber's store
+# (.github/workflows/sluice.yml). `action` is the commit that each step of
+# sluice's action names in both workflows, sluice-action's v2.0.0, by its
+# full hash (`a-tools-workflows-run-its-release-or-a-stuck-releases-fix-build@dead0e25f435`).
+# `sluice init actions --force` writes both files at it, and the settings
+# check refuses either where it differs. sluice refuses a comment at a
+# step, so the version stands here alone.
 [pools.forge]
-github = { workflow = ".github/workflows/sluice.yml", action = "1d8f0b597d684172bf3a7cf15592889d1210b481" }
+github = { workflow = ".github/workflows/sluice.yml", action = "75d2ebbfb17e05ddce3367d74c13dc93c9114bbe" }
 signer = "forge"
 # The pool's machines take their tools from .prototools, installed by
 # proto, which sluice's action installs from its release by its digest.
