@@ -7,8 +7,6 @@ toolchain = ["devenv", "print-dev-env"]
 kind = "sandbox"
 # The integration tests listen on localhost.
 network = "localhost"
-# The stack and e2e tests start their own containers.
-docker = true
 
 # Two names of one system: a host is the first by name, and pool-macos-arm64 names
 # the pool's macOS runner.
