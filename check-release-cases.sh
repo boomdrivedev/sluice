@@ -88,11 +88,11 @@ expect "$named" "it names not the output and the task: $out" \
 
 named="An input outside the component"
 fresh
-edit .config/timber.toml '$0 != "  \"schema/**\"," { print }'
+edit .config/timber.toml '$0 != "  \"plugins/**\"," { print }'
 check
 expect "$named" "check-release.sh exits $status" [ "$status" -ne 0 ]
-expect "$named" "it names not the task and schema/**: $out" \
-  says "$out" "release: cli:dist-x86_64-linux reads schema/**, which is not among the paths of the component sluice"
+expect "$named" "it names not the task and plugins/**: $out" \
+  says "$out" "release: cli:dist-x86_64-linux reads plugins/**, which is not among the paths of the component sluice"
 
 named="An input outside the site"
 fresh
