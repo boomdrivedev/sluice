@@ -293,7 +293,7 @@ Every other key that names a system, a branch's `systems` and
 names, and sluice refuses a name the table lacks.
 
 Each name is one operating system and one architecture. To keep a check
-off the hosts, say where it may run in [`[place]`](#place-where-a-check-may-run),
+off the hosts, say where it may run in [`[runs_on]`](#runs_on-where-a-check-may-run),
 never with a second name for one system.
 
 ## `[signers."<name>"]`: who may sign results
@@ -356,9 +356,12 @@ the signer. A host prints its own line with
 
 ## `[pools."<name>"]`: machines for a run no host takes
 
-A pool starts a machine for a run no host could take now, none of its
-system having room or being there at all. Its results are signed as its
-signer, which a branch's `trust` names like any other.
+A pool on GitHub or CodeBuild starts a machine for a run no host could
+take now, none of its system having room or being there at all. A
+[pool of hosts](#hosts-a-pool-of-your-own-hosts) starts nothing: it names
+some of your own hosts, so a check can be kept to them. Either way, a
+pool's results are signed as its signer, which a branch's `trust` names
+like any other.
 
 ```toml
 [signers.github]
@@ -380,11 +383,45 @@ runners = { linux-x64 = "sluice-run-linux-x64" }
 |---|---|
 | `github` | A pool on GitHub Actions: the workflow sluice starts for each run, which `sluice init actions` writes. Its signer is a `github` signer. While sluice's release is stuck, `action` names the commit of sluice's action that installs its fix build, by its full hash, and `sluice init actions` writes both workflows at it. |
 | `codebuild` | A pool on CodeBuild fleets: `region`, where its projects are, and `sign`, the project of the build that signs each run, which `sluice init codebuild` writes. Its signer is a `kms` signer. |
+| `hosts` | A [pool of hosts](#hosts-a-pool-of-your-own-hosts), always written `hosts = {}`. Its signer is an `ssh` signer. |
 | `signer` | The signer its results are signed as, one `[signers]` names, of the pool's kind. |
-| `runners` | For each system it takes runs of, by `[systems]`'s names, the runner a GitHub pool asks for, or the run project of a CodeBuild pool's. A run of a system it names no runner for waits for a host. |
+| `runners` | For a pool that starts machines, and for each system it takes runs of, by `[systems]`'s names, the runner a GitHub pool asks for, or the run project of a CodeBuild pool's. A run of a system it names no runner for waits for a host. |
 | `setup` | For a pool on GitHub, the [setup](#setup-the-tools-on-a-pools-machine) of its machines: `proto`, `nix` or `devenv`, or a list of them. With none, its checks run in the job's own environment. |
 
 [Running checks on a pool](/guides/pools/) sets one up.
+
+### `hosts`: a pool of your own hosts
+
+A pool of hosts names the hosts that sign as its signer. Keep a check to
+it in [`[runs_on]`](#runs_on-where-a-check-may-run), and only those hosts
+run the check. This one is a Mac set aside for tests:
+
+```toml
+[signers.studio]
+ssh = "studio ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA..."
+systems = ["macos-arm64"]
+
+[pools.studio]
+hosts = {}
+signer = "studio"
+
+[runs_on]
+"control-plane:test-*" = ["studio"]
+
+[branches.main]
+trust = ["sessions", "studio"]
+```
+
+Each machine of the pool runs `sluice host`, signs with a key the signer
+lists, and takes runs itself, as any host does. sluice starts no job for
+the pool. The pool names no `runners`, since a machine runs the systems
+its signer may claim, and no `setup`, since its tools are its own. sluice
+refuses either one, and any key in `hosts`.
+
+Give a pool a signer of its own. Every host that signs as the pool's
+signer is one of its machines, so a pool that signs as `sessions`, the
+signer of the hosts agents work on, holds those hosts too. A branch counts the
+pool's results only where its `trust` names the signer.
 
 ### `setup`: the tools on a pool's machine
 
@@ -433,10 +470,10 @@ another form, and names the setups it knows. A sluice older than the
 release that reads `setup` refuses a pool that names it, as it refuses
 every key it does not know. Name it once each host runs a newer sluice.
 
-## `[place]`: where a check may run
+## `[runs_on]`: where a check may run
 
 A check may run on the branch's hosts and in each of its pools unless
-`[place]` lists where it may run. A repository that keeps a release
+`[runs_on]` lists where it may run. A repository that keeps a release
 build off the machines its agents work on lists only its pool for it:
 
 ```toml
@@ -445,7 +482,7 @@ github = { workflow = ".github/workflows/sluice.yml" }
 signer = "github"
 runners = { linux-x64 = "ubuntu-24.04", macos-arm64 = "macos-15" }
 
-[place]
+[runs_on]
 "cli:dist-*" = ["github"]
 "#check-static" = ["hosts"]
 ```
@@ -460,24 +497,38 @@ free to run it anywhere. To place a task under a tag, require the task
 by name beside the tag, or place the tag.
 
 Each value lists where the check may run: `"hosts"` for the
-branch's hosts, and the name of a pool of `[pools]` for that pool. The
-order of a list decides nothing. Where several keys name one check, it
+branch's hosts, and the name of a pool of `[pools]` for that pool.
+`"hosts"` is every host whose signer the branch trusts, the machines of
+each pool of hosts among them. The order of a list decides nothing. Where several keys name one check, it
 may run only where every one of them lets it: under
 `"cli:*" = ["hosts", "github"]` and `"cli:dist-*" = ["github"]`,
 `cli:dist-x86_64-linux` runs only in `github`, and `cli:build` on the
-hosts or in `github`.
+hosts or in `github`. Under `"cli:*" = ["hosts"]` and
+`"cli:test" = ["studio"]`, where `studio` is a pool of hosts, `cli:test`
+runs only on that pool's machines.
 
 A check that no key names runs on a host first. Where no host of its
 system has room, it runs in the first pool the policy writes with a
-runner for its system. A check that may run only in pools goes at once
-to the first of them with a runner for its system, with no wait for a
-host. A combination opens one run for each system and each list of
+runner for its system. A check that may run only in pools that start
+machines goes at once to the first of them with a runner for its system,
+with no wait for a host. A check kept to a pool of hosts waits for one of
+that pool's machines, up to the branch's `timeout`, whatever room any
+other host has. A combination opens one run for each system and each list of
 where its checks may run, so a host's checks and a pool's checks never
 wait on each other. `sluice exec` runs only the checks
-that may run on hosts, of its host's system, and says which it leaves
-out.
+that may run on its own host, of that host's system, and says which it
+leaves out.
 
-sluice refuses, naming `[place]` and the check:
+A branch on a remote counts a result of a check only from a signer that
+the check's list admits: `"hosts"` admits each `ssh` signer, and a pool
+the signer it names. A result by any other signer is missing, never a
+failure, and the check runs again where it may. So a change that moves a
+check to a pool also stops counting the passes other hosts gave it. Land
+such a change with nothing queued behind it: a combination behind it that
+already passed the check on another host is blamed once, and passes when
+it is submitted again.
+
+sluice refuses, naming `[runs_on]` and the check:
 
 - a value that isn't a list of names, or an empty list;
 - a name that is neither `"hosts"` nor a pool of the policy, naming the
@@ -489,9 +540,15 @@ sluice refuses, naming `[place]` and the check:
 
 sluice also refuses a policy whose branch requires a check that the keys
 naming it leave no place in common, naming the branch, the check and
-each of those keys: the check could run nowhere. A sluice older than the
-release that reads `[place]` refuses a policy that writes it, as it
-refuses every table it does not know.
+each of those keys: the check could run nowhere.
+
+The table was once named `[place]`. sluice reads a policy that writes
+`[place]` as if it wrote `[runs_on]`, and `sluice status` warns of the old
+name. It refuses a policy that writes both. A sluice older than the
+release that reads `[runs_on]` refuses a policy that writes it, as it
+refuses every table it does not know. So rename the table only once every
+host that reads the policy, and any fix build your pool's jobs install,
+runs a sluice that reads the new name.
 
 ## `[branches."<pattern>"]`: rules per target branch
 
@@ -968,6 +1025,30 @@ processes once a second and misses a spike shorter than that. A host
 that hides its processes' environments, as macOS does, measures no check
 under moon.
 
+## `[cache]`: the push of a run's files
+
+This table names the one command that pushes the files a run's tests made
+to your cache, for every branch.
+
+```toml
+[cache]
+push = "scripts/push-cache {folder}"
+```
+
+`push` is the table's one key. `{folder}` stands for the folder that holds
+the run's files, so write it where your command takes that folder.
+
+sluice refuses a `[cache]` with no `push`, a `push` that isn't a string or
+has no `{folder}`, and any other key, naming `[cache]` and the key.
+
+This version of sluice reads the table and runs no push. Each branch's
+rules are the same with the table as without it.
+
+A sluice older than the release that reads `[cache]` refuses the whole
+policy for it, as it refuses every table it does not know. Add the table
+only once every host that reads the policy, and any fix build your pool's
+jobs install, runs a newer sluice.
+
 ## The host's config: `~/.config/sluice/config.toml`
 
 The cores and memory a host's runs share, who sluice pushes as, what it signs
@@ -1158,7 +1239,11 @@ once in that log. On NixOS it's a systemd user unit of
 logged in. A switch to a new package doesn't restart it: the daemon
 starts afresh as the new sluice and keeps its tests, as
 [`sluice hand-over`](/reference/commands/#sluice-hand-over) has it
-do. It's off unless you set it, and nothing needs it. A host that moves sluice's state folder with
+do. A switch that changes the service itself, such as its environment,
+does restart it on macOS, and a restart ends the tests it runs. Run
+[`sluice drain`](/reference/commands/#sluice-drain) before such a switch:
+it returns once no test runs, and the restart opens the host again.
+It's off unless you set it, and nothing needs it. A host that moves sluice's state folder with
 `XDG_STATE_HOME` in its users' shells gives the service the same
 variable, in `launchd.user.agents.sluice.serviceConfig.EnvironmentVariables`
 or `systemd.user.services.sluice.environment`, so the daemon and the
@@ -1389,6 +1474,13 @@ something starts the host process. A read, such as `sluice status`,
 starts none in either case: where none answers, it says so and exits
 `3`.
 
+Before you restart the service, run
+[`sluice drain`](/reference/commands/#sluice-drain), so the restart ends no
+test. A `sluice exec` or `sluice preview` that waits for room as the service
+stops says so once, waits up to three minutes for the next host process,
+and asks it the same. Where no service manager keeps the daemon, such a
+command fails as the host process stops, and starts none.
+
 sluice's own nix-darwin and NixOS modules set `managed = true` where
 the host sets `services.sluice.daemon.enable`. A host that keeps
 `sluice daemon` running under a service of its own sets it here.
@@ -1557,6 +1649,18 @@ refresh_interval = "5m"
 | `root` | The folder of the host's clones, each a bare repository at `<root>/<owner>/<name>/<name>.git`: an absolute path, or `~` or a path under `~/`, read at the home. flume host's `[host] clones` takes the same value, so one value names both. The default is none. Any other value is refused, naming `[clones] root`. |
 | `refresh` | `true` to fetch each clone under `root` once in each `refresh_interval`. The default is `false`: sluice fetches no clone on a schedule. `true` with no `root` is refused, naming both keys. |
 | `refresh_interval` | How often the refresh fetches each clone, a duration such as `"5m"` or `"10m"`, a minute at least. The default is `"5m"`. A shorter one, or one that is no duration, is refused, naming `[clones] refresh_interval` and `1m`. |
+
+`root` is also where sluice finds each repository that the host's drives
+register. On a host attached to a drive, an account's `host.toml` lists
+the drive's repositories. sluice's host process serves each one whose
+clone under `root` has sluice, as it serves a repository you ran a
+command in. It finds the clone by the repository's name in any case, or
+by an earlier name where the repository was renamed and no clone has the
+new one. No setting lists the repositories to serve. The host process
+looks again when a `host.toml` or `[clones]` changes, and each minute,
+so a clone made later is served with nothing to restart. Where the
+drives register a repository and `root` isn't set, the host process
+serves none of them, and its log says so once, naming `[clones] root`.
 
 At the start of each interval, the refresh lists the clones under the
 root and spreads its fetches across the interval, so no two start

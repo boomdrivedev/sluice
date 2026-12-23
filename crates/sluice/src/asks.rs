@@ -513,6 +513,32 @@ pub fn guard(input: &mut dyn std::io::Read, out: &mut dyn Write, err: &mut dyn W
     0
 }
 
+/// `sluice drain` and `sluice undrain`, asked of sluice's host process,
+/// started where none answers: the exit code; `None` for any other command.
+/// Each is the host's own act, and reads no repository.
+pub fn host(cli: &Cli, out: &mut dyn Write, err: &mut dyn Write) -> Option<i32> {
+    use crate::host_process::protocol::Request;
+    let json = cli.json();
+    let wait = match &cli.command {
+        Some(Command::Drain { no_wait, .. }) => Some(!no_wait),
+        Some(Command::Undrain { .. }) => None,
+        _ => return None,
+    };
+    if let Some(code) = settings_read(json, out, err) {
+        return Some(code);
+    }
+    let ran = crate::stop_on_interrupt()
+        .and_then(|()| Client::host())
+        .and_then(|c| match wait {
+            Some(wait) => c.drain(wait, json, out, err),
+            None => c.command_to(&Request::Undrain { json }, out, err),
+        });
+    Some(match ran {
+        Ok(code) => code,
+        Err(e) => failed(&e, json, out, err),
+    })
+}
+
 /// `e`, sluice failing itself: said on `err`, and told on `out` where the
 /// reader asked for JSON.
 fn failed(e: &anyhow::Error, json: bool, out: &mut dyn Write, err: &mut dyn Write) -> i32 {

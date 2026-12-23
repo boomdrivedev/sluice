@@ -385,14 +385,15 @@ enum TaskReads<'r> {
 }
 
 impl ReadFrom<'_> {
-    /// Whether `r` counts for the branch, as for its gate.
-    fn trusted(&self, r: &ResultLine) -> bool {
+    /// Whether `r`, of a check that may run in `places`, counts for the
+    /// branch, as for its gate
+    /// (`a-run-counts-only-through-a-signer-the-gate-trusts@0c24660ec0e1`).
+    fn trusted(&self, r: &ResultLine, places: Option<&BTreeSet<CheckPlace>>) -> bool {
         let on = r.system_as_read(self.home);
         match (self.rules.signed, &r.executor) {
-            (true, Some(e)) => r
-                .signer
-                .as_deref()
-                .is_some_and(|s| self.rules.trusts_signed(s, e.confined, on)),
+            (true, Some(e)) => r.signer.as_deref().is_some_and(|s| {
+                self.rules.trusts_signed(s, e.confined, on) && self.rules.admits(places, s)
+            }),
             (false, Some(e)) => self.rules.trusts_run(&e.kind, e.confined),
             // A replay in the host's own files names no executor, and
             // counts through the pass of its key.
@@ -401,16 +402,22 @@ impl ReadFrom<'_> {
         }
     }
 
-    /// `task` on `system` by the results at the revision, each read as its
-    /// key reads across every trusted one
+    /// `task`, of a check that may run in `places`, on `system` by the
+    /// results at the revision, each read as its key reads across every
+    /// trusted one
     /// (`a-flaky-key-reads-as-the-policy-says-whatever-came-first`).
-    fn task(&self, task: &str, system: Option<&str>) -> TaskReads<'_> {
+    fn task(
+        &self,
+        task: &str,
+        system: Option<&str>,
+        places: Option<&BTreeSet<CheckPlace>>,
+    ) -> TaskReads<'_> {
         let mut here: Vec<&ResultLine> = self
             .results
             .iter()
             .filter(|r| r.combination == *self.revision && r.worktree.is_none())
             .filter(|r| r.task == task && r.system_as_read(self.home) == system)
-            .filter(|r| self.trusted(r))
+            .filter(|r| self.trusted(r, places))
             .collect();
         here.sort_by(|a, b| b.at.cmp(&a.at));
         let mut read = TaskReads::Nothing;
@@ -419,7 +426,7 @@ impl ReadFrom<'_> {
                 .results
                 .iter()
                 .filter(|r| r.kind == ResultKind::Ran && r.task == task && r.hash == line.hash)
-                .filter(|r| r.system_as_read(self.home) == system && self.trusted(r))
+                .filter(|r| r.system_as_read(self.home) == system && self.trusted(r, places))
                 .collect();
             let alike = |a: &ResultLine, b: &ResultLine| match (&a.executor, &b.executor) {
                 (Some(a), Some(b)) => crate::verdict::same_limits(a, b),
@@ -453,11 +460,20 @@ impl ReadFrom<'_> {
         read
     }
 
-    /// What the results at the revision say of `tasks` on `system`: the
-    /// answer, and whether it stands, no further run able to change it.
-    fn record(&self, tasks: &[String], system: Option<&str>) -> Option<(RunAnswer, bool)> {
-        let reads: Vec<(&String, TaskReads)> =
-            tasks.iter().map(|t| (t, self.task(t, system))).collect();
+    /// What the results at the revision say of `tasks`, those of `check`, on
+    /// `system`: the answer, and whether it stands, no further run able to
+    /// change it.
+    fn record(
+        &self,
+        check: &str,
+        tasks: &[String],
+        system: Option<&str>,
+    ) -> Option<(RunAnswer, bool)> {
+        let places = self.rules.places_of(check);
+        let reads: Vec<(&String, TaskReads)> = tasks
+            .iter()
+            .map(|t| (t, self.task(t, system, places.as_ref())))
+            .collect();
         let lines: Vec<&ResultLine> = reads
             .iter()
             .filter_map(|(_, r)| match r {
@@ -518,8 +534,8 @@ impl ReadFrom<'_> {
         Some((run, state == Stands::Passed || !flaky.is_empty()))
     }
 
-    /// Where `tasks`, a check's, stand on `system`, `None` for any one.
-    pub(crate) fn standing(&self, tasks: &[String], system: Option<&str>) -> Standing {
+    /// Where `tasks`, those of `check`, stand on `system`, `None` for any one.
+    pub(crate) fn standing(&self, check: &str, tasks: &[String], system: Option<&str>) -> Standing {
         let chain = self
             .entry
             .and_then(|e| Some((e, e.chain_of(tasks, system)?)));
@@ -544,7 +560,7 @@ impl ReadFrom<'_> {
         };
         let records: Vec<(RunAnswer, bool)> = systems
             .into_iter()
-            .filter_map(|s| self.record(tasks, s))
+            .filter_map(|s| self.record(check, tasks, s))
             .collect();
         let settled = records
             .iter()
@@ -825,7 +841,7 @@ impl Sluice<'_> {
                         .is_some_and(|e| e.checks.iter().any(|x| x.wanted && x.check == c.check));
                     !already
                         && asked_on(&rules, &c.check).into_iter().any(|s| {
-                            match from.standing(&c.tasks, s) {
+                            match from.standing(&c.check, &c.tasks, s) {
                                 Standing::Unanswered(_) => true,
                                 // One no machine was found for is looked at
                                 // afresh by the ask's round.
@@ -924,7 +940,7 @@ impl Sluice<'_> {
             .entry
             .and_then(|e| e.checks.iter().find(|x| x.check == check.check));
         let no_lead = || format!("no host leads {}", from.branch);
-        match from.standing(&check.tasks, system) {
+        match from.standing(&check.check, &check.tasks, system) {
             Standing::Settled(run) => run,
             Standing::Live(n) => {
                 let e = from.entry.expect("a live run is an entry's");
@@ -1045,7 +1061,7 @@ impl Sluice<'_> {
     }
 }
 
-/// Why the `[place]` keys that name `checks` leave them nowhere to run;
+/// Why the `[runs_on]` keys that name `checks` leave them nowhere to run;
 /// `None` where they leave a place.
 fn no_place(rules: &Rules, checks: &[String]) -> Option<String> {
     if !rules.run_places(checks).is_some_and(|p| p.is_empty()) {
@@ -1058,7 +1074,7 @@ fn no_place(rules: &Rules, checks: &[String]) -> Option<String> {
         .collect();
     let keys: Vec<&str> = keys.into_iter().collect();
     Some(format!(
-        "its [place] keys have no place in common: {}",
+        "its [runs_on] keys have no place in common: {}",
         keys.join(" and ")
     ))
 }
@@ -1074,6 +1090,10 @@ fn no_machine(rules: &Rules, pools: &[Pool], checks: &[String], run: &SystemRun)
         |signer: &str| rules.claims.contains_key(signer) && rules.may_claim(signer, system);
     let lacks = |pool: &str| match pools.iter().find(|p| p.name == pool) {
         None => "which the policy does not define".to_string(),
+        Some(p) if !p.starts_jobs() => match trusted(&p.signer) {
+            true => format!("none of whose hosts is live{of}"),
+            false => format!("whose signer {} the branch does not trust{of}", p.signer),
+        },
         Some(p) if !system.map_or(!p.runners.is_empty(), |s| p.runners.contains_key(s)) => {
             format!("which has no runner{of}")
         }

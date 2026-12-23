@@ -13,6 +13,8 @@
 //!   version        its version, pid and start time, written whole
 //!   newest         the newest sluice that has run as its host process,
 //!                  written whole, never lowered
+//!   drained        while the host is drained: since when, and what the next
+//!                  process starts by ([`drain`])
 //!   log            what its passes say, its warnings and failures; the
 //!                  previous process's kept as log.1
 //!   repositories   the index of repositories, written whole
@@ -65,6 +67,7 @@ pub mod clock;
 pub mod clones;
 pub mod commands;
 pub mod conflicts;
+pub mod drain;
 pub mod environment;
 pub mod folder;
 pub mod index;
@@ -75,6 +78,7 @@ pub mod protection;
 pub mod protocol;
 pub mod reads;
 pub mod refresh;
+mod registered;
 pub mod results;
 pub mod room;
 pub mod subscription;
@@ -108,6 +112,7 @@ use crate::instance::Instance;
 use crate::profiles::places::{repository_key, user_scratch, USER_SCRATCH_VAR};
 use crate::version::Version;
 pub use ask::{Here, Holding, Holds, HostProcess, Socketed, Subscription};
+use drain::Leaving;
 use folder::{Folder, How};
 use protocol::{Answer, FollowKind, Hello, Named, Request, RoomView};
 use room::{Room, Shared};
@@ -419,6 +424,8 @@ pub(crate) struct Hosting {
     pub paths: Paths,
     pub named: Named,
     pub room: Shared,
+    /// Whether the host is drained: its file, and the room it closes.
+    pub drain: drain::Drain,
     pub tasks: tasks::Tasks,
     /// Connections accepted and not yet closed, and the nudge of the host
     /// process's loop as one closes, which looks at whether it is idle.
@@ -462,6 +469,9 @@ pub(crate) struct Hosting {
     /// The cloud's asks of its previews, read from the store of each drive
     /// a `host.toml` names, which it serves from its start ([`asks`]).
     pub asks: Arc<asks::Asks>,
+    /// The repositories the host's drives register, which it serves beside
+    /// its index's.
+    pub registered: Arc<registered::Registered>,
     /// flume's accounts folder, whose `host.toml` attach the host to its
     /// drives; none where the host has no home to name it.
     pub accounts: Option<PathBuf>,
@@ -621,9 +631,10 @@ impl Hosting {
         folder_gone(&self.paths.dir, &self.folder)
     }
 
-    /// Its index, of the folder it holds.
+    /// Its index, of the folder it holds, whose list is what it serves:
+    /// the repositories a command noted, and those its drives register.
     fn index(&self) -> index::Index {
-        index::Index::held(self.folder.clone())
+        index::Index::held(self.folder.clone(), self.registered.clone())
     }
 }
 
@@ -1272,6 +1283,10 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
             program: named.program.clone(),
         },
     )?;
+    // Whether it starts drained is read before its socket answers, so no
+    // command starts a run on a host that the last image passed on drained.
+    let boot = drain::boot();
+    let drained = drain::start(&folder, boot.as_deref())?;
     // A daemon started afresh in place answers on the socket it was handed,
     // so a command that connected meanwhile is answered.
     let listener = match carried.socket {
@@ -1320,6 +1335,12 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
         instance.bound,
         instance.reserved,
     ));
+    if let Some(since) = drained {
+        log(&format!(
+            "sluice host: the host is drained since {since}; it starts no check"
+        ));
+        room.drain(since);
+    }
     // One token for each repository, held for the process's life and shared
     // by its workers and its looks.
     let tokens = crate::profiles::Tokens::default();
@@ -1329,7 +1350,7 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
     // log, whatever thread the write ran on, and through `tracing::warn!`. Each
     // drive's store but `local`'s syncs while an account's `host.toml` in
     // flume's accounts folder, as the host's start environment names it, names
-    // the drive, its tokens signed by the key the host's credential store
+    // the drive and lists sluice's store, its tokens signed by the key the host's credential store
     // keeps. The host process's tasks, of which the stores' are a scope.
     let resident = Resident::new();
     // The host's clock decides the times its stores commit and when an
@@ -1337,12 +1358,17 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
     let host_clock = clock::TokioClock::new();
     let stores = {
         let _entered = runtime.enter();
-        crate::profiles::Stores::new(&paths.dir, &resident, sluice_store::drive::SPOKEN)
-            .saying(|line| {
-                log(&format!("sluice host: {line}"));
-                tracing::warn!("{line}");
-            })
-            .clocked(move || sluice_core::Clock::now(&host_clock))
+        crate::profiles::Stores::new(
+            &paths.dir,
+            &resident,
+            sluice_store::drive::SPOKEN,
+            crate::store_build(),
+        )
+        .saying(|line| {
+            log(&format!("sluice host: {line}"));
+            tracing::warn!("{line}");
+        })
+        .clocked(move || sluice_core::Clock::now(&host_clock))
     };
     let accounts = crate::instance::flume_accounts_in(|name| {
         successor
@@ -1471,7 +1497,14 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
         room.on_free(move |r| told.owed(r));
         let (control, controls) = mpsc::unbounded_channel();
         let connected = resident.scope();
+        let registered = registered::Registered::new(
+            stores.accounts().cloned(),
+            settings.clone(),
+            programs.clone(),
+            Arc::new(log),
+        );
         let hosting = Arc::new(Hosting {
+            registered,
             reads: reads::Reads::new(connected.clone()),
             followed: Default::default(),
             hooks: Default::default(),
@@ -1480,6 +1513,7 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
             tasks,
             paths,
             named,
+            drain: drain::Drain::new(folder.clone(), room.clone(), boot),
             room,
             connections: Arc::new(Connections::new()),
             unanswered: Arc::new(Unanswered::new()),
@@ -1500,14 +1534,18 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
         // An ask is taken on a call of its own, as `sluice host` runs a
         // change, and its repository's reading is due once the call answers.
         let taking = Arc::downgrade(&hosting);
-        let waking = hosting.tasks.clone();
+        let waking = Arc::downgrade(&hosting);
         asks.taking_with(
             Arc::new(move |repository, open| {
                 if let Some(hosting) = taking.upgrade() {
                     commands::take_ask(&hosting, repository, open);
                 }
             }),
-            Arc::new(move |repository: &Path| waking.event(repository)),
+            Arc::new(move |repository: &Path| {
+                if let Some(hosting) = waking.upgrade() {
+                    wake_asks(&hosting, repository);
+                }
+            }),
         );
         // Each repository's document is the one-shot overview's read,
         // joined with it.
@@ -1555,6 +1593,8 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
             }
             Err(e) => log(&format!("sluice host: reading the index: {e:#}")),
         }
+        // And those its drives register, though no command ran in them here.
+        index.renew();
         // Each `sluice exec` its last image passed on is followed on from
         // where it had got.
         for (connection, doc) in passed {
@@ -1937,12 +1977,20 @@ async fn start_afresh(
             named,
         ))
     };
-    let why = match handed() {
+    // A drained host stays drained in the image started afresh, or this one
+    // starts none.
+    let why = match hosting.drain.leave(Leaving::Afresh).and_then(|()| handed()) {
         Ok(command) => format!("{:#}", crate::hand_over::replace(&command)),
         Err(e) => format!("{e:#}"),
     };
     // The start failed: the process as it was, its socket and its lock
-    // still its own.
+    // still its own, and a drained host still drained.
+    if let Err(e) = hosting.drain.stay() {
+        log(&format!(
+            "sluice {role}: warning: the host is drained, and stays so past this host process: \
+             {e:#}"
+        ));
+    }
     let _ = inherit(start.as_raw_fd(), nix::fcntl::FdFlag::FD_CLOEXEC);
     let _ = inherit(socket, nix::fcntl::FdFlag::FD_CLOEXEC);
     if let Some(fd) = held {
@@ -2043,7 +2091,8 @@ async fn serve(
     if let Some(accounts) = &hosting.accounts {
         upkeep.accounts(accounts);
     }
-    // Each repository in its index is watched and looked at as it starts.
+    // Each repository it serves, its index's and its drives', is watched
+    // and looked at as it starts.
     upkeep.scan();
     upkeep.runs();
     // The store of each drive a `host.toml` names is open from its start,
@@ -2065,15 +2114,11 @@ async fn serve(
     // the host's settings turn it off, and checks nothing while they do.
     // A finding that changed wakes the repository's readers as a file
     // event does.
-    let folder = hosting.folder.clone();
+    let index = hosting.index();
     let tasks = hosting.tasks.clone();
     conflicts::Check {
         settings: hosting.settings.clone(),
-        repositories: Arc::new(move || {
-            index::Index::held(folder.clone())
-                .list()
-                .unwrap_or_default()
-        }),
+        repositories: Arc::new(move || index.list().unwrap_or_default()),
         bind: conflicts::binder(
             hosting.tokens.clone(),
             hosting.stores.clone(),
@@ -2115,7 +2160,9 @@ async fn serve(
         ends_at = ending(hosting.named.daemon, idle_now, ends_at, Instant::now());
         if ends_at.is_some_and(|at| at <= Instant::now()) {
             if let Ok(Some(start)) = hosting.folder.try_lock(START_LOCK) {
-                if accept_queued(hosting, &listener) == 0 {
+                // A drained host stays so for the next host process; where
+                // that cannot be written, this one does not end.
+                if accept_queued(hosting, &listener) == 0 && leaves(hosting, Leaving::Idle) {
                     let _ = std::fs::remove_file(&hosting.paths.socket);
                     // The start lock goes with the process.
                     std::mem::forget(start);
@@ -2149,9 +2196,11 @@ async fn serve(
             control = controls.recv() => {
                 count(&EDGE.events);
                 let (program, by) = match control {
-                    Some(Control::HandOver { by, ends: true, .. }) => {
-                        // A daemon takes the host's place: this process
-                        // ends, and its runs end with it.
+                    Some(Control::HandOver { by, ends: true, program }) => {
+                        // A daemon takes the host's place, or `sluice host
+                        // --stop` asked: this process ends, and its runs end
+                        // with it.
+                        leaves(hosting, Leaving::asked(program.as_deref()));
                         log(&format!(
                             "sluice {}: {by} takes the host's place; it ends",
                             if hosting.named.daemon { "daemon" } else { "host" }
@@ -2296,6 +2345,22 @@ fn ending(daemon: bool, idle: bool, ends_at: Option<Instant>, now: Instant) -> O
     }
 }
 
+/// The host process leaves the host as `leaving` says, a drained host kept
+/// so for the next where it passes the host on: whether that is written,
+/// said in its log where it is not.
+fn leaves(hosting: &Hosting, leaving: Leaving) -> bool {
+    match hosting.drain.leave(leaving) {
+        Ok(()) => true,
+        Err(e) => {
+            log(&format!(
+                "sluice host: warning: the host is drained, and could not be kept so for the \
+                 next host process: {e:#}"
+            ));
+            false
+        }
+    }
+}
+
 /// Whether nothing keeps a host process that is no daemon: no scheduler busy,
 /// no connection open, no part held or run waiting, no child of its own
 /// running, which would end with it: a run's supervisor that a hand-over owned
@@ -2359,6 +2424,8 @@ async fn act(
         if let Some(accounts) = &hosting.accounts {
             upkeep.accounts(accounts);
         }
+        // What the drives register may have changed.
+        upkeep.scan();
         serve_asks(hosting);
     }
     for repository in &seen.repositories {
@@ -2384,7 +2451,12 @@ async fn taken(
     telemetry: Option<&crate::telemetry::Telemetry>,
     bound: Result<(), String>,
 ) -> Option<Ending> {
+    let clones = hosting.settings.instance().clones;
     let Taken::HandOver(tables) = take_up.landed(&hosting.room, &hosting.settings, bound) else {
+        // The registered repositories are found under another root.
+        if hosting.settings.instance().clones != clones {
+            upkeep.scan();
+        }
         return None;
     };
     // A host process starts afresh in place as the executable it started
@@ -2443,25 +2515,52 @@ fn serve_asks(hosting: &Arc<Hosting>) {
         if served.is_empty() {
             return;
         }
-        let index = held.index();
-        let find: asks::Find = Arc::new(move |name: &str| {
-            let named: Vec<(PathBuf, String)> = index
-                .list()
-                .unwrap_or_default()
-                .into_iter()
-                .filter_map(|r| {
-                    let named = crate::profiles::local_refs::LocalRefs::open(&r)
-                        .and_then(|refs| refs.repository_name())
-                        .ok()?;
-                    Some((r, named))
-                })
-                .collect();
-            asks::found(&named, name)
+        let find = finding(held.index(), held.registered.clone());
+        let waking = Arc::downgrade(&held);
+        let wake: asks::Wake = Arc::new(move |repository: &Path| {
+            if let Some(hosting) = waking.upgrade() {
+                wake_asks(&hosting, repository);
+            }
         });
-        let tasks = held.tasks.clone();
-        let wake: asks::Wake = Arc::new(move |repository: &Path| tasks.event(repository));
         held.asks.serve(served, find, wake, &held.resident);
     });
+}
+
+/// How the host finds the repository an ask names: among those that
+/// `index` lists, what the drives register read again first, and among the
+/// clones that `registered` finds them in.
+fn finding(index: index::Index, registered: Arc<registered::Registered>) -> asks::Find {
+    let served = move |name: &str| {
+        // An ask can come with the registration of its repository.
+        index.renew();
+        let named: Vec<(PathBuf, String)> = index
+            .list()
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|r| {
+                let named = crate::profiles::local_refs::LocalRefs::open(&r)
+                    .and_then(|refs| refs.repository_name())
+                    .ok()?;
+                Some((r, named))
+            })
+            .collect();
+        asks::found(&named, name)
+    };
+    asks::Find {
+        served: Arc::new(served),
+        cloned: Arc::new(move |name: &str| registered.cloned(name)),
+    }
+}
+
+/// The asks of `repository` are due: its reading is, by its scheduler, whose
+/// pass acts on them. One the host serves no longer has no pass, so its
+/// asks are acted on by a call of their own.
+fn wake_asks(hosting: &Arc<Hosting>, repository: &Path) {
+    if hosting.asks.left(repository) || hosting.tasks.left(repository) {
+        commands::release_left(hosting, repository.to_path_buf());
+    } else {
+        hosting.tasks.event(repository);
+    }
 }
 
 /// Take every connection queued now, each answered on a task of its own:
@@ -2717,6 +2816,10 @@ async fn answer(hosting: &Arc<Hosting>, stream: UnixStream, asking: Asking) -> R
         }
         _ => {}
     }
+    // A drain and an undrain are the host's own acts, of no repository.
+    if let Request::Drain { .. } | Request::Undrain { .. } = &request {
+        return drain::answer(hosting, request, asking, lines, writer).await;
+    }
     // The hook's transaction is judged before any read or change, from the
     // state the host keeps, with no wait for a round or a reading.
     if let Request::ReferenceTransaction {
@@ -2826,7 +2929,9 @@ async fn answer(hosting: &Arc<Hosting>, stream: UnixStream, asking: Asking) -> R
         | Request::ReferenceTransaction { .. }
         | Request::Claim { .. }
         | Request::ReleaseClaim { .. }
-        | Request::Refresh { .. } => Ok(()),
+        | Request::Refresh { .. }
+        | Request::Drain { .. }
+        | Request::Undrain { .. } => Ok(()),
         Request::Wait {
             folder,
             caller,
@@ -3235,6 +3340,7 @@ pub(crate) fn view_of(room: &Shared) -> Result<RoomView> {
         sessions: running.sessions,
         waiting: room.waiting(now),
         turn: room.turn(),
+        drained: room.drained().map(str::to_string),
         repositories: room.repositories(now)?,
     })
 }
@@ -4048,13 +4154,17 @@ mod tests {
         crate::in_kit(|kit, _| {
             let host = Scratch::new(kit.state(), "attached-host");
             let accounts = host.0.join("accounts");
-            let stores =
-                crate::profiles::Stores::new(&host.0, kit.tasks(), sluice_store::drive::SPOKEN)
-                    .attached(sluice_store::drive::Accounts {
-                        folder: accounts.clone(),
-                        keys: Arc::new(sluice_store::drive::HostCredentials),
-                        words: sluice_store::drive::host_calls(),
-                    });
+            let stores = crate::profiles::Stores::new(
+                &host.0,
+                kit.tasks(),
+                sluice_store::drive::SPOKEN,
+                crate::store_build(),
+            )
+            .attached(sluice_store::drive::Accounts {
+                folder: accounts.clone(),
+                keys: Arc::new(sluice_store::drive::HostCredentials),
+                words: sluice_store::drive::host_calls(),
+            });
             assert!(!attached(&stores), "no accounts folder");
             let file = accounts.join("acct-1/host.toml");
             std::fs::create_dir_all(file.parent().unwrap()).unwrap();
@@ -4067,6 +4177,7 @@ mod tests {
                     drives: vec![weir_attach::Drive {
                         id: "d1".into(),
                         name: None,
+                        stores: vec![sluice_store::drive::STORE.into()],
                     }],
                     tools: Default::default(),
                 },
@@ -4082,6 +4193,56 @@ mod tests {
                 ending(false, idle(attached(&stores)), None, now),
                 Some(now + IDLE_LINGER)
             );
+        })
+    }
+
+    /// What each end of a host process writes of a drained host: an idle
+    /// end, a start afresh and an end for a daemon keep it drained for the
+    /// next; a signal and `sluice host --stop`, which names no program, do
+    /// not; and a start afresh that failed stays drained and keeps nothing
+    /// past its own end.
+    #[test]
+    fn each_end_keeps_the_drain_or_not() {
+        crate::in_kit(|kit, _| {
+            let dir = Scratch::new(kit.state(), "each-end").0;
+            let folder = Arc::new(Folder::open(&dir).unwrap());
+            let boot = Some("this boot".to_string());
+            let room = || {
+                let allocation = sluice_core::costs::Cost {
+                    cores: 4,
+                    memory: 0,
+                };
+                Shared::new(Room::new(allocation, 1, 0))
+            };
+            for (leaving, kept) in [
+                (Leaving::Idle, true),
+                (Leaving::Afresh, true),
+                (Leaving::asked(Some(Path::new("/bin/sluice"))), true),
+                (Leaving::asked(None), false),
+                (Leaving::Stopped, false),
+            ] {
+                let drain = drain::Drain::new(folder.clone(), room(), boot.clone());
+                drain.leave(leaving).unwrap();
+                assert_eq!(
+                    drain::start(&folder, boot.as_deref()).unwrap(),
+                    None,
+                    "{leaving:?} of an open host"
+                );
+                drain.close(chrono::Utc::now()).unwrap();
+                drain.leave(leaving).unwrap();
+                assert_eq!(
+                    drain::start(&folder, boot.as_deref()).unwrap().is_some(),
+                    kept,
+                    "{leaving:?}"
+                );
+            }
+            let room = room();
+            let drain = drain::Drain::new(folder.clone(), room.clone(), boot.clone());
+            drain.close(chrono::Utc::now()).unwrap();
+            drain.leave(Leaving::Afresh).unwrap();
+            drain.stay().unwrap();
+            assert!(room.lock().drained().is_some(), "it stays drained");
+            assert_eq!(drain::start(&folder, boot.as_deref()).unwrap(), None);
         })
     }
 

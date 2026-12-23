@@ -344,8 +344,10 @@ core.49).
 ### Requirement: A check waiting for room says why
 
 A `sluice exec` or `sluice preview` waiting for room SHALL say once why
-it waits: `waiting: the host is full`, or `waiting: a combination's run
-starts first` while the room is owed to a waiting combination.
+it waits: `waiting: the host is full`, `waiting: a combination's run
+starts first` while the room is owed to a waiting combination, or
+`waiting: the host is drained; sluice undrain opens it` while the host is
+drained.
 
 #### Scenario: A full host
 
@@ -360,6 +362,13 @@ starts first` while the room is owed to a waiting combination.
   a combination waits for it and the turn is the combinations', and an
   agent runs `sluice exec main`
 - **THEN** it prints `waiting: a combination's run starts first`
+
+#### Scenario: A drained host
+
+- **WHEN** a host with free room is drained, and an agent runs `sluice
+  exec main`
+- **THEN** it prints `waiting: the host is drained; sluice undrain opens
+  it` once, and starts once the host is opened
 
 ### Requirement: A freed part goes to the repository with the fewest runs under test
 

@@ -764,7 +764,7 @@ pub struct SystemRun {
     /// since then.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub opened: Option<String>,
-    /// The instance, or `pool/<pool>/<n>`, whose claim holds it, and when
+    /// The instance, or `pool/<pool>/<n>-<revision>`, whose claim holds it, and when
     /// it claimed; on a branch kept in one host's files, `None`, its lead
     /// every claim holder.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -800,7 +800,7 @@ impl SystemRun {
     }
 }
 
-/// Who holds a run, an instance or a pool's job `pool/<pool>/<n>`, and when
+/// Who holds a run, an instance or a pool's job `pool/<pool>/<n>-<revision>`, and when
 /// it claimed.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Claim {
@@ -1275,6 +1275,9 @@ pub enum DecidedRecord {
     },
     /// The forge refused its landing.
     Refused { words: String },
+    /// The branch holds on `check`, whose key names `file`, and the
+    /// submission waits on the hold: it decides nothing.
+    Held { check: String, file: String },
 }
 
 impl DecidedRecord {
@@ -1304,6 +1307,7 @@ impl DecidedRecord {
             },
             DecidedRecord::Conflict { paths, with } => Decided::Conflict { paths, with },
             DecidedRecord::Refused { words } => Decided::Refused { words },
+            DecidedRecord::Held { check, file } => Decided::Held { check, file },
         }
     }
 
@@ -1313,6 +1317,7 @@ impl DecidedRecord {
             DecidedRecord::Failed { .. } => "failed",
             DecidedRecord::Conflict { .. } => "conflict",
             DecidedRecord::Refused { .. } => "refused",
+            DecidedRecord::Held { .. } => "held",
         }
     }
 }
@@ -1490,6 +1495,63 @@ pub struct KeyHold {
     /// The entries it holds: those of each combination refused so.
     pub ids: Vec<u64>,
     pub since: String,
+    /// The entries told of it, each once; left out while there are none,
+    /// as in a hold recorded before it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub told: Vec<u64>,
+}
+
+/// How the outcome of a hold's notice begins in its key, `<id>:held-<start>`.
+const HELD: &str = "held-";
+
+impl KeyHold {
+    /// The key of the notice that tells submission `id` of this hold,
+    /// `<id>:held-<start>`, its start `since` with no `-` and no `:`. A
+    /// later hold starts later, so its notice has another key.
+    pub fn notice_key(&self, id: u64) -> String {
+        let start: String = self
+            .since
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric())
+            .collect();
+        format!("{id}:{HELD}{start}")
+    }
+
+    /// Whether `key`, `<id>:<outcome>`, is of a hold's notice, this one's
+    /// or another's.
+    pub fn is_notice_key(key: &str) -> bool {
+        key.split_once(':')
+            .is_some_and(|(_, outcome)| outcome.starts_with(HELD))
+    }
+
+    /// The submissions of `subs`, the branch's, that this hold keeps
+    /// waiting: each in the queue that it holds, and each queued after one
+    /// of them, directly or through another.
+    pub fn keeps<'a>(&self, subs: impl IntoIterator<Item = &'a Submission>) -> BTreeSet<u64> {
+        let mut rest: Vec<&Submission> = subs.into_iter().filter(|s| !s.state.is_out()).collect();
+        let mut kept = BTreeSet::new();
+        loop {
+            let before = kept.len();
+            rest.retain(|s| {
+                let keeps = self.ids.contains(&s.id) || s.after.iter().any(|a| kept.contains(a));
+                if keeps {
+                    kept.insert(s.id);
+                }
+                !keeps
+            });
+            if kept.len() == before {
+                return kept;
+            }
+        }
+    }
+
+    /// What its notice says it is.
+    pub fn told_as(&self) -> DecidedRecord {
+        DecidedRecord::Held {
+            check: self.check.clone(),
+            file: self.file.clone(),
+        }
+    }
 }
 
 /// A host's copy of the branch left behind its landing: the value it
@@ -4119,5 +4181,46 @@ mod tests {
             r#"{"task":"root:integration","failed_by":["api:integration"]}"#
         );
         assert_eq!(serde_json::from_str::<FailedTask>(&json).unwrap(), by);
+    }
+
+    /// satisfies: `a-key-the-tree-does-not-bear-out-holds-the-branch@96f536086318`:
+    /// a hold keeps the entries told of it, left out while there are none
+    /// and read as none from a record without them, and keys each entry's
+    /// notice by its start, which a delivery's key in its store reads back.
+    #[test]
+    fn a_hold_keeps_who_was_told_and_keys_its_notices() {
+        let old = r#"{"check":"root:format","file":"src/lib.rs","why":"w","at":"a1",
+            "ids":[12],"since":"2026-12-22T10:15:00Z"}"#;
+        let mut hold: KeyHold = serde_json::from_str(old).unwrap();
+        assert!(hold.told.is_empty());
+        assert!(!serde_json::to_string(&hold).unwrap().contains("told"));
+        hold.told.push(12);
+        let written = serde_json::to_string(&hold).unwrap();
+        assert!(written.contains(r#""told":[12]"#), "{written}");
+        assert_eq!(serde_json::from_str::<KeyHold>(&written).unwrap(), hold);
+
+        let key = hold.notice_key(12);
+        assert_eq!(key, "12:held-20261222T101500Z");
+        assert!(KeyHold::is_notice_key(&key) && !KeyHold::is_notice_key("12:failed"));
+        let stored = crate::deliveries::StoreKey::of("o/r", "main", &key).unwrap();
+        let read = crate::deliveries::StoreKey::read(&stored.to_string());
+        assert_eq!(read.map(|k| k.printed()), Some(key.clone()));
+        let later = KeyHold {
+            since: "2026-12-22T11:00:00Z".into(),
+            ..hold.clone()
+        };
+        assert_ne!(later.notice_key(12), key);
+
+        let item = OutboxItem {
+            id: key,
+            submission: 12,
+            outcome: hold.told_as(),
+        };
+        let doc = serde_json::to_value(&item).unwrap();
+        assert_eq!(
+            doc["told"],
+            serde_json::json!({"outcome": "held", "check": "root:format", "file": "src/lib.rs"})
+        );
+        assert_eq!(serde_json::from_value::<OutboxItem>(doc).unwrap(), item);
     }
 }

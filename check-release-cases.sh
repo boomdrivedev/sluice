@@ -128,7 +128,7 @@ named="A macOS archive in main's gate"
 fresh
 edit .config/sluice.toml '
   /^\[/ { table = $0 }
-  table == "[branches.main]" && /^required = \[/ { sub(/^required = \[/, "required = [\"cli:dist-aarch64-darwin\", ") }
+  table == "[branches.main]" && /^require = \[/ { sub(/^require = \[/, "require = [\"cli:dist-aarch64-darwin\", ") }
   { print }
 '
 check
@@ -201,7 +201,7 @@ edit .github/workflows/sluice.yml '{ sub(/checkout: \$\{\{ steps\.sluice\.output
 check
 expect "$named" "check-release.sh exits $status" [ "$status" -ne 0 ]
 expect "$named" "it names not the push's checkout: $out" \
-  says "$out" "release: sluice.yml: the run job's push is given no checkout of sluice's action"
+  says "$out" "release: sluice.yml: the checks job's push is given no checkout of sluice's action"
 
 named="A bolt's gate without the fast tier"
 fresh
@@ -223,7 +223,7 @@ edit .config/sluice.toml '
 check
 expect "$named" "check-release.sh exits $status" [ "$status" -ne 0 ]
 expect "$named" "it names not bolt/* and site:archive: $out" \
-  says "$out" "release: bolt/*: requires no site:archive, so a merge into bolt/* builds no site.tar.gz"
+  says "$out" "release: bolt/*: requires no site:archive, so a merge into bolt/* builds no sluice-site.tar.gz"
 
 named="A bolt's archive on no system of its own"
 fresh
@@ -252,7 +252,7 @@ named="A slow tier in main's gate"
 fresh
 edit .config/sluice.toml '
   /^\[/ { table = $0 }
-  table == "[branches.main]" && /^required = \[/ { sub(/^required = \[/, "required = [\"#check-e2e\", ") }
+  table == "[branches.main]" && /^require = \[/ { sub(/^require = \[/, "require = [\"#check-e2e\", ") }
   { print }
 '
 check

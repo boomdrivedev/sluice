@@ -37,6 +37,7 @@ use std::collections::BTreeMap;
 use std::io::Write;
 use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -74,6 +75,54 @@ pub(crate) struct Execs {
     /// The execs that stopped where they had got, for the image started
     /// afresh.
     passed: Mutex<Vec<Passed>>,
+    /// The commands whose run started and whose client is not answered.
+    unanswered: Arc<AtomicUsize>,
+}
+
+/// Where a `sluice exec` or a `sluice preview` is with its run, as its call
+/// moves it and its connection reads it.
+#[derive(Clone, Default)]
+pub(crate) struct Stage(Arc<Mutex<At>>);
+
+#[derive(Default)]
+enum At {
+    /// It asked for no room yet, or its client is answered.
+    #[default]
+    Apart,
+    /// Its run waits for room.
+    Waiting,
+    /// Its run started, and its client is not answered.
+    Started { _unanswered: UnansweredRun },
+}
+
+/// A command counted in [`Execs`] from its run's start until its client is
+/// answered. Its end says that the room changed, which a drain waits on.
+struct UnansweredRun {
+    count: Arc<AtomicUsize>,
+    room: Shared,
+}
+
+impl Drop for UnansweredRun {
+    fn drop(&mut self) {
+        self.count.fetch_sub(1, Ordering::SeqCst);
+        self.room.changed();
+    }
+}
+
+impl Stage {
+    /// Moved to `at`, what it was dropped once the lock is let go.
+    fn to(&self, at: At) {
+        let was = std::mem::replace(&mut *self.0.lock().unwrap_or_else(|e| e.into_inner()), at);
+        drop(was);
+    }
+
+    /// Its run waits for room, and has not started.
+    fn waits(&self) -> bool {
+        matches!(
+            *self.0.lock().unwrap_or_else(|e| e.into_inner()),
+            At::Waiting
+        )
+    }
 }
 
 /// A `sluice exec` that stopped where it had got, as a hand-over passes it
@@ -108,7 +157,25 @@ impl Execs {
             handing: watch::Sender::new(false),
             running: watch::Sender::new(0),
             passed: Mutex::new(Vec::new()),
+            unanswered: Arc::default(),
         }
+    }
+
+    /// The command at `stage` holds the room its run starts in.
+    fn started(&self, stage: &Stage, room: &Shared) {
+        self.unanswered.fetch_add(1, Ordering::SeqCst);
+        stage.to(At::Started {
+            _unanswered: UnansweredRun {
+                count: self.unanswered.clone(),
+                room: room.clone(),
+            },
+        });
+    }
+
+    /// How many commands wait for their answer whose run started: a check
+    /// whose run ended gives its result only once its client is answered.
+    pub fn unanswered(&self) -> usize {
+        self.unanswered.load(Ordering::SeqCst)
     }
 
     /// One more exec, counted running until the guard drops.
@@ -316,7 +383,16 @@ pub(crate) async fn answer(
 ) -> Result<()> {
     let running = matches!(request, Request::Exec { .. }).then(|| hosting.execs.hold());
     drop(asking);
-    called(hosting, request, None, running, lines, writer).await
+    called(
+        hosting,
+        request,
+        None,
+        running,
+        Stage::default(),
+        lines,
+        writer,
+    )
+    .await
 }
 
 /// Take up a `sluice exec` that a host process before this image passed
@@ -331,10 +407,18 @@ pub(crate) fn take_up(
 ) {
     let open = hosting.connections.open();
     let running = hosting.execs.hold();
+    // A run it follows on started before: its client is still to be
+    // answered, from before the host process answers any drain.
+    let stage = Stage::default();
+    if let Ok(PassedDoc { carried, .. }) = &doc {
+        if let crate::exec::At::Running(_) = carried.at {
+            hosting.execs.started(&stage, &hosting.room);
+        }
+    }
     let held = hosting.clone();
     hosting.connected.spawn(move |_| async move {
         let _open = open;
-        if let Err(e) = taken_up(&held, connection, doc, running).await {
+        if let Err(e) = taken_up(&held, connection, doc, running, stage).await {
             super::log(&format!("sluice host: an exec passed on: {e:#}"));
         }
     });
@@ -345,6 +429,7 @@ async fn taken_up(
     connection: OwnedFd,
     doc: std::result::Result<PassedDoc, String>,
     running: RunningExec,
+    stage: Stage,
 ) -> Result<()> {
     let stream = std::os::unix::net::UnixStream::from(connection);
     stream.set_nonblocking(true)?;
@@ -367,6 +452,7 @@ async fn taken_up(
         doc.request,
         Some(doc.carried),
         Some(running),
+        stage,
         lines,
         writer,
     )
@@ -382,6 +468,7 @@ async fn called(
     request: Request,
     carried: Option<crate::exec::Carried>,
     running: Option<RunningExec>,
+    stage: Stage,
     mut lines: super::Lines,
     mut writer: tokio::net::unix::OwnedWriteHalf,
 ) -> Result<()> {
@@ -432,7 +519,7 @@ async fn called(
     // hands over.
     let handing = running.is_some().then(|| hosting.execs.handing.subscribe());
     let call_running = {
-        let (held, stopped) = (hosting.clone(), stopped.clone());
+        let (held, stopped, stage) = (hosting.clone(), stopped.clone(), stage.clone());
         let runtime = tokio::runtime::Handle::current();
         let tasks = hosting.connected.clone();
         hosting.connected.spawn(move |_| async move {
@@ -446,6 +533,7 @@ async fn called(
                         sender,
                         stopped,
                         handing,
+                        stage,
                         runtime,
                     )
                 })
@@ -462,9 +550,13 @@ async fn called(
         super::closed(&mut lines),
         hosting.connected.token(),
         &stopped,
+        &stage,
         json,
     )
-    .await?;
+    .await;
+    // Its client is answered, or gone.
+    stage.to(At::Apart);
+    let relayed = relayed?;
     let Relayed::HandedOver(carried) = relayed else {
         return Ok(());
     };
@@ -507,9 +599,12 @@ enum Relayed {
 /// command's token `stopped` is cancelled, and what it says of its stop
 /// still reaches the client with its `output`. Where the client is gone, or
 /// the host process stops (`stop`, the parent of `stopped`), the command is
-/// stopped and no `output` is sent. Where the command stopped where it had
-/// got as the host process hands over, what it wrote is sent, and no
-/// `output`.
+/// stopped and no `output` is sent. A command whose run waited for room as
+/// the host process stops, at `stage`, is answered [`Answer::NotStarted`]
+/// alone, so its client may ask the next host process. Where the command
+/// stopped where it had got as the host process hands over, what it wrote
+/// is sent, and no `output`.
+#[allow(clippy::too_many_arguments)]
 async fn relay(
     writer: &mut (impl tokio::io::AsyncWrite + Unpin),
     mut sent: mpsc::UnboundedReceiver<Answer>,
@@ -517,6 +612,7 @@ async fn relay(
     closed: impl std::future::Future<Output = ()>,
     stop: &CancellationToken,
     stopped: &CancellationToken,
+    stage: &Stage,
     json: bool,
 ) -> Result<Relayed> {
     tokio::pin!(closed);
@@ -526,6 +622,9 @@ async fn relay(
     let ran = loop {
         tokio::select! {
             answer = sent.recv(), if !drained => match answer {
+                // What a wait that the host process's stop ended says of
+                // that stop is not its client's: it asks again.
+                Some(_) if stop.is_cancelled() && stage.waits() => {}
                 Some(answer) => {
                     if !gone && super::send(writer, &answer).await.is_err() {
                         gone = true;
@@ -544,6 +643,10 @@ async fn relay(
             }
         }
     };
+    if stop.is_cancelled() && stage.waits() && !gone && !shut {
+        super::send(writer, &Answer::NotStarted).await?;
+        return Ok(Relayed::Done);
+    }
     if gone || stopping {
         return Ok(Relayed::Done);
     }
@@ -574,6 +677,7 @@ fn run(
     sender: mpsc::UnboundedSender<Answer>,
     stopped: CancellationToken,
     handing: Option<watch::Receiver<bool>>,
+    stage: Stage,
     runtime: tokio::runtime::Handle,
 ) -> Ran {
     let Call {
@@ -617,7 +721,14 @@ fn run(
                 call.take().expect("the command runs once");
             crate::caller::in_folder(caller, Some(folder.clone()), || {
                 crate::profiles::checks::with_run_env(run_env, || -> Result<i32> {
-                    let bound = bind(hosting, repository, dir, runtime.clone(), stopped.clone())?;
+                    let bound = bind(
+                        hosting,
+                        repository,
+                        dir,
+                        runtime.clone(),
+                        stopped.clone(),
+                        stage.clone(),
+                    )?;
                     let every = match &cli.command {
                         Some(Command::Exec { .. }) => STREAM,
                         command => crate::tick(command.as_ref()),
@@ -690,6 +801,87 @@ pub(crate) fn take_ask(hosting: &Arc<Hosting>, repository: PathBuf, open: super:
     });
 }
 
+/// Acts on the asks of `repository`, which left its drive while a preview
+/// the host made for one stands there: on a call on the pool for blocking
+/// work, bound as an ask's call is, since the repository has no pass any
+/// more ([`super::pass::release_left`]). One call runs at a time for the
+/// repository, which acts once more where it was woken meanwhile; what one
+/// leaves, its branch's lock held or a release refused, the next minute's
+/// reading of the asks wakes again.
+pub(crate) fn release_left(hosting: &Arc<Hosting>, repository: PathBuf) {
+    if !hosting.asks.begin_apart(&repository) {
+        return;
+    }
+    let held = hosting.clone();
+    let tasks = hosting.connected.clone();
+    let stopped = hosting.connected.token().child_token();
+    let runtime = tokio::runtime::Handle::current();
+    hosting.connected.spawn(move |_| async move {
+        loop {
+            let (calling, at) = (held.clone(), repository.clone());
+            let (stopped, runtime) = (stopped.clone(), runtime.clone());
+            let said = tasks
+                .core_caught(move || left(&calling, &at, stopped, runtime))
+                .await
+                .unwrap_or_else(|panicked| Err(format!("the call ended: {panicked}")))
+                .unwrap_or_else(|words| {
+                    vec![format!(
+                        "the previews asked for there could not be acted on, and are again \
+                         within a minute: {words}"
+                    )]
+                });
+            for line in said {
+                super::log(&format!("sluice host: {}: {line}", repository.display()));
+            }
+            if !held.asks.again_apart(&repository) {
+                break;
+            }
+        }
+    });
+}
+
+/// The one call of [`release_left`]: what it says. The binding is dropped
+/// before it returns.
+fn left(
+    hosting: &Arc<Hosting>,
+    repository: &Path,
+    stopped: CancellationToken,
+    runtime: tokio::runtime::Handle,
+) -> std::result::Result<Vec<String>, String> {
+    let dir = super::tasks::open_dir(repository);
+    crate::caller::in_folder(BTreeMap::new(), Some(dir.clone()), || {
+        let bound = bind(
+            hosting,
+            repository,
+            &dir,
+            runtime,
+            stopped,
+            Stage::default(),
+        )
+        .map_err(|e| format!("{e:#}"))?;
+        let clock = sluice_core::SystemClock;
+        let s = sluice_core::Sluice::new(bound.seams(), &clock)
+            .as_peer(crate::exec::Host::peer(&bound));
+        let released = super::pass::release_left(
+            &s,
+            super::pass::Answered {
+                asks: &hosting.asks,
+                repository,
+                answered: bound.branch.holds_back().is_none(),
+            },
+        );
+        let mut said: Vec<u8> = Vec::new();
+        crate::preview::tell_dropped(&mut said, false, &released.previews)
+            .map_err(|e| format!("{e:#}"))?;
+        let said = String::from_utf8_lossy(&said);
+        Ok(said
+            .lines()
+            .map(str::to_owned)
+            .chain(released.refused)
+            .collect())
+    })
+}
+
 /// The ask's one call: bind the repository as the host holds it, from its
 /// own folder, and run `sluice preview`'s code for the ask, its words kept
 /// in a buffer. The binding is dropped before it returns.
@@ -702,8 +894,15 @@ fn take(
 ) -> std::result::Result<crate::preview::Ran, String> {
     let dir = super::tasks::open_dir(repository);
     crate::caller::in_folder(BTreeMap::new(), Some(dir.clone()), || {
-        let bound = bind(hosting, repository, &dir, runtime.clone(), stopped.clone())
-            .map_err(|e| format!("{e:#}"))?;
+        let bound = bind(
+            hosting,
+            repository,
+            &dir,
+            runtime.clone(),
+            stopped.clone(),
+            Stage::default(),
+        )
+        .map_err(|e| format!("{e:#}"))?;
         let pause = Asking {
             stopped,
             every: crate::tick(None),
@@ -768,6 +967,7 @@ fn bind(
     dir: &Path,
     runtime: tokio::runtime::Handle,
     stopped: CancellationToken,
+    stage: Stage,
 ) -> Result<crate::profiles::Bound> {
     // A command reads the host's settings as its command read them as
     // it started.
@@ -796,6 +996,7 @@ fn bind(
             repository: repository.to_path_buf(),
             runtime,
             stopped,
+            stage,
         }),
         ..bound
     })
@@ -883,6 +1084,8 @@ struct Running {
     repository: PathBuf,
     runtime: tokio::runtime::Handle,
     stopped: CancellationToken,
+    /// Where the command is with its run.
+    stage: Stage,
 }
 
 impl HostProcess for Running {
@@ -934,7 +1137,10 @@ impl HostProcess for Running {
         let room = self.hosting.room.clone();
         let waiter = room.lock().wait(&self.repository, Some(&ask.branch));
         let changed = room.subscribe();
+        self.stage.to(At::Waiting);
         Ok(Box::new(Waiting {
+            execs: self.hosting.execs.clone(),
+            stage: self.stage.clone(),
             room,
             repository: self.repository.clone(),
             branch: ask.branch.clone(),
@@ -986,6 +1192,8 @@ impl HostProcess for Running {
 /// lapses, says why it waits once for each change, and lets its wait go
 /// when it is held or dropped.
 struct Waiting {
+    execs: Arc<Execs>,
+    stage: Stage,
     room: Shared,
     repository: PathBuf,
     branch: String,
@@ -1027,6 +1235,7 @@ impl Holding for Waiting {
         );
         match asked {
             Ok(Asked::Held(id)) => {
+                self.execs.started(&self.stage, &self.room);
                 self.let_go();
                 return Ok(Some(Holds::Held(self.room.part(RunKind::Session, id))));
             }
@@ -1108,9 +1317,18 @@ pub(crate) mod tests {
         let stop = CancellationToken::new();
         let stopped = stop.child_token();
         let running = command(sender, stopped.clone());
-        relay(&mut host, sent, running, async {}, &stop, &stopped, false)
-            .await
-            .expect("relayed");
+        relay(
+            &mut host,
+            sent,
+            running,
+            async {},
+            &stop,
+            &stopped,
+            &Stage::default(),
+            false,
+        )
+        .await
+        .expect("relayed");
         drop(host);
         assert!(stopped.is_cancelled());
         let got = read_all(client).await;
@@ -1144,6 +1362,7 @@ pub(crate) mod tests {
             std::future::pending(),
             &stop,
             &stopped,
+            &Stage::default(),
             false,
         )
         .await
@@ -1170,6 +1389,7 @@ pub(crate) mod tests {
             std::future::pending(),
             &stop,
             &stopped,
+            &Stage::default(),
             false,
         )
         .await
@@ -1181,6 +1401,61 @@ pub(crate) mod tests {
             got.iter().all(|a| !matches!(a, Answer::Output(_))),
             "{got:?}"
         );
+    }
+
+    /// A check that waited for room as the host process stopped is told that
+    /// it never started, and none of what it says of its stop; one whose run
+    /// started is sent no such answer, and is counted unanswered until its
+    /// connection ends.
+    #[tokio::test(flavor = "current_thread", start_paused = true)]
+    async fn a_waiting_check_is_told_it_never_started() {
+        let room = Shared::new(super::super::room::Room::new(
+            sluice_seams::Cost {
+                cores: 4,
+                memory: 0,
+            },
+            1,
+            0,
+        ));
+        let execs = Execs::new();
+        for started in [false, true] {
+            let (client, mut host) = tokio::io::duplex(1 << 16);
+            let (sender, sent) = mpsc::unbounded_channel();
+            let stop = CancellationToken::new();
+            let stopped = stop.child_token();
+            let stage = Stage::default();
+            stage.to(At::Waiting);
+            if started {
+                execs.started(&stage, &room);
+                assert_eq!(execs.unanswered(), 1);
+            }
+            let running = command(sender, stopped.clone());
+            stop.cancel();
+            relay(
+                &mut host,
+                sent,
+                running,
+                std::future::pending(),
+                &stop,
+                &stopped,
+                &stage,
+                false,
+            )
+            .await
+            .expect("relayed");
+            drop(host);
+            let got = read_all(client).await;
+            match started {
+                false => assert_eq!(got, [Answer::NotStarted]),
+                true => assert!(!got.contains(&Answer::NotStarted), "{got:?}"),
+            }
+            assert!(
+                got.iter().all(|a| !matches!(a, Answer::Output(_))),
+                "{got:?}"
+            );
+            stage.to(At::Apart);
+            assert_eq!(execs.unanswered(), 0);
+        }
     }
 
     /// Where a `sluice exec` of `unit/a` had got: following its run, part
@@ -1293,6 +1568,7 @@ pub(crate) mod tests {
             std::future::pending(),
             &stop,
             &stopped,
+            &Stage::default(),
             false,
         )
         .await
@@ -1361,6 +1637,8 @@ pub(crate) mod tests {
             let waiter = room.lock().wait(&repository, Some("main"));
             assert_eq!(room.lock().waiting(Instant::now()).sessions, 1);
             let mut waiting = Waiting {
+                execs: Arc::new(Execs::new()),
+                stage: Stage::default(),
                 room: room.clone(),
                 repository: repository.clone(),
                 branch: "main".into(),

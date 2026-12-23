@@ -16,7 +16,7 @@ and timber's alone.
 `.config/timber.toml` SHALL declare two components: `sluice`, prefix `v`,
 whose outputs are `sluice-x86_64-linux.tar.gz` and
 `sluice-aarch64-linux.tar.gz`, each made by `cli:dist-<system>`; and
-`site`, prefix `site-v`, whose output is `site.tar.gz`, made by
+`site`, prefix `site-v`, whose output is `sluice-site.tar.gz`, made by
 `site:archive`. Each output SHALL be packed as `file`, and each
 component's paths SHALL be its tasks' inputs. `root:release` SHALL fail
 naming each break of these.
@@ -158,7 +158,7 @@ require no dist task whose archive the release does not publish.
 
 - **WHEN** `bolt/*` requires no `site:archive`
 - **THEN** `root:release` fails, naming `bolt/*`, `site:archive` and
-  `site.tar.gz`
+  `sluice-site.tar.gz`
 
 #### Scenario: A bolt's archive on no system of its own
 
@@ -203,9 +203,9 @@ the pool has a runner for its system.
 - **THEN** `root:release` fails, naming the pool, `macos-arm64` and
   `nix:build`
 
-### Requirement: The pool's run job pushes each archive's cache entry
+### Requirement: The pool's checks job pushes each archive's cache entry
 
-The run job of sluice's pool SHALL push the cache entries of each build
+The checks job of sluice's pool SHALL push the cache entries of each build
 that its checks left, by the repository's own step after the checks,
 `boomdrivedev/timber-action/push`, given the checkout that sluice's
 action names. Each archive's cache entry is then in timber's store
@@ -213,10 +213,10 @@ before the landing, for the publish to take
 (`a-publish-with-verdicts-asks-the-build-seam-for-nothing@46d5e8f58815`,
 `timbers-action-pushes-a-checks-jobs-cache-entries@537375c8d33a`).
 
-#### Scenario: The run job's own steps
+#### Scenario: The checks job's own steps
 
 - **WHEN** `root:release` reads `.github/workflows/sluice.yml`
-- **THEN** its run job's own steps run `boomdrivedev/timber-action/push`
+- **THEN** its checks job's own steps run `boomdrivedev/timber-action/push`
   with `checkout: ${{ steps.sluice.outputs.checkout }}`
 
 #### Scenario: A push of another checkout
@@ -338,8 +338,8 @@ on Linux.
 
 `.config/timber.toml` SHALL declare the installation `live` of `site`.
 It SHALL follow `beta`, be applied by GitHub Actions with the setup
-`proto`, and deploy through timber's `cloudflare_workers`, with the
-credential `cloudflare-sites`, to the Worker that `site/wrangler.jsonc`
+`proto`, and deploy the archive `sluice-site.tar.gz` through timber's
+`cloudflare_workers`, with the credential `cloudflare-sites`, to the Worker that `site/wrangler.jsonc`
 names, `sluice-site`, whose custom domain is `sluice.boomdrive.dev`
 (`boomdrives-own-sites-deploy-to-cloudflare-workers-through-timber@239a34727949`).
 
@@ -347,7 +347,8 @@ names, `sluice-site`, whose custom domain is `sluice.boomdrive.dev`
 
 - **WHEN** `root:release` reads `.config/timber.toml`
 - **THEN** `live` names `channel = "beta"`, `runs = { ci =
-  "github-actions" }`, and `target.cloudflare_workers` alone
+  "github-actions" }`, and `target.cloudflare_workers` alone, with
+  `archive = "sluice-site.tar.gz"`
 
 ### Requirement: The Linux archives link with the zig that .prototools lists
 
@@ -373,13 +374,6 @@ another release
   would run first
 - **THEN** `dist.sh` exits non-zero, naming both releases, runs no
   cargo, and packs nothing
-
-#### Scenario: The tools of a host that runs the gate
-
-- **WHEN** `moon run root:toolchain` runs in the devenv shell
-- **THEN** it says zig and cargo-zigbuild are the releases
-  `.prototools` lists, and fails naming the tool where either is
-  another release
 
 ### Requirement: The devenv shell gives no musl C compiler
 

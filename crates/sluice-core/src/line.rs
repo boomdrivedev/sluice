@@ -461,9 +461,12 @@ impl Line {
         })
     }
 
-    /// The revision `pick` gives of the log's last line it gives one of, as
-    /// read.
-    fn last_logged(&self, pick: impl Fn(Event) -> Option<Rev>) -> Result<Option<Rev>> {
+    /// What `pick` gives of the log's last line it gives anything of, as
+    /// read: it is asked of each line, the newest first, until it does.
+    pub(crate) fn last_logged<T>(
+        &self,
+        mut pick: impl FnMut(Event) -> Option<T>,
+    ) -> Result<Option<T>> {
         let Some(bytes) = self.original.get(LOG_FILE) else {
             return Ok(None);
         };
@@ -471,8 +474,8 @@ impl Line {
         for l in text.lines().rev().filter(|l| !l.trim().is_empty()) {
             let line: LogLine = serde_json::from_str(l)
                 .with_context(|| format!("reading {}'s {LOG_FILE}", self.branch))?;
-            if let Some(rev) = pick(line.event) {
-                return Ok(Some(rev));
+            if let Some(picked) = pick(line.event) {
+                return Ok(Some(picked));
             }
         }
         Ok(None)
@@ -508,6 +511,18 @@ impl Line {
         }
         if !self.doc.outbox.iter().any(|o| o.id == item.id) {
             self.doc.outbox.push(item);
+        }
+    }
+
+    /// The entries the branch's hold on a key keeps waiting, those it holds
+    /// and each queued after one of them ([`KeyHold::keeps`]); none where
+    /// no hold stands.
+    ///
+    /// [`KeyHold::keeps`]: crate::records::KeyHold::keeps
+    pub fn kept_by_hold(&self) -> std::collections::BTreeSet<u64> {
+        match &self.doc.key_held {
+            Some(h) => h.keeps(self.subs.values()),
+            None => Default::default(),
         }
     }
 
@@ -1276,6 +1291,43 @@ mod tests {
                     by: "confirm".into(),
                 },
             ]
+        );
+    }
+
+    /// satisfies: `a-key-the-tree-does-not-bear-out-holds-the-branch@96f536086318`:
+    /// a hold keeps the entries it holds and each queued after one of them,
+    /// directly or through another; one out of the queue and one that waits
+    /// on neither are not kept.
+    #[test]
+    fn a_hold_keeps_what_is_queued_after_its_entries() {
+        let mut line = reading(
+            &[
+                (1, "waiting"),
+                (2, "queued"),
+                (3, "queued"),
+                (4, "queued"),
+                (5, "withdrawn"),
+                (6, "queued"),
+            ],
+            &[],
+        );
+        assert!(line.kept_by_hold().is_empty(), "no hold stands");
+        line.sub_mut(2).after = vec![1];
+        line.sub_mut(3).after = vec![2];
+        line.sub_mut(5).after = vec![1];
+        line.sub_mut(6).after = vec![4];
+        line.doc.key_held = Some(crate::records::KeyHold {
+            check: "a:test".into(),
+            file: "a/settings".into(),
+            why: "a:test: a/settings is not in the tree".into(),
+            at: Rev::new("b"),
+            ids: vec![1],
+            since: "2026-12-22T10:15:00Z".into(),
+            told: Vec::new(),
+        });
+        assert_eq!(
+            line.kept_by_hold().into_iter().collect::<Vec<_>>(),
+            [1, 2, 3]
         );
     }
 }

@@ -501,6 +501,10 @@ impl Branch for Branches {
         self.local.contains(tip, rev)
     }
 
+    fn lacked(&self, onto: &Rev, head: &Rev) -> Result<Vec<Rev>> {
+        self.local.lacked(onto, head)
+    }
+
     fn merge_base(&self, a: &Rev, b: &Rev) -> Result<Option<Rev>> {
         self.local.merge_base(a, b)
     }

@@ -77,13 +77,18 @@ fn pooled() -> Harness {
 /// Instance `name` of the rig, on its own host, with a lease of five
 /// minutes and a sign of life bound of two.
 fn on<'a>(h: &'a Harness, name: &str) -> Sluice<'a> {
+    signing(h, name, "box")
+}
+
+/// Instance `name`, on a host of its own, that signs as `signer`.
+fn signing<'a>(h: &'a Harness, name: &str, signer: &str) -> Sluice<'a> {
     h.w().be_host(name);
     h.sluice().as_peer(Peer {
         name: name.into(),
         repository: "this-repository".into(),
         lease: Duration::from_secs(300),
         alive: Duration::from_secs(120),
-        signer: Some("box".into()),
+        signer: Some(signer.into()),
         systems: None,
         expire_after: sluice_core::EXPIRE_AFTER,
     })
@@ -278,7 +283,7 @@ fn fail_at(line: &ResultLine, at: &Rev) -> ResultLine {
     }
 }
 
-/// The policy of [`placed`], its `[place]` and all after it as `more`.
+/// The policy of [`placed`], its `[runs_on]` and all after it as `more`.
 fn placed_policy(more: &str) -> String {
     policy(false, "fail", 1).replace(
         "trust = [\"open\", \"sandbox\", \"container\"]\n",
@@ -293,7 +298,7 @@ fn placed_policy(more: &str) -> String {
 
 /// A runner of the pool `forge` for `linux-x64`, and `#e2e` kept to it.
 const E2E_ON_FORGE: &str =
-    "runners = { linux-x64 = \"ubuntu-24.04\" }\n\n[place]\n\"#e2e\" = [\"forge\"]\n";
+    "runners = { linux-x64 = \"ubuntu-24.04\" }\n\n[runs_on]\n\"#e2e\" = [\"forge\"]\n";
 
 /// The bolt with `parallel = 1`, its records on `origin`, hosts of
 /// `linux-x64` signing as `box`, and a pool `forge` under `more`.
@@ -315,12 +320,12 @@ fn run_of(h: &Harness, check: &str) -> SystemRun {
 }
 
 /// satisfies: `sluice-runs-named-checks-at-a-landed-revision-when-asked`,
-/// `a-policy-lists-where-a-check-may-run@45e88444965b`: an asked run is of
+/// `a-policy-lists-where-a-check-may-run@840893b4924b`: an asked run is of
 /// the asked revision's files, whole, under the policy the branch has now;
 /// a tag kept to a pool goes there though no branch requires it, and so does
 /// a task of it left with no result, which no host claims.
 #[test]
-fn an_asked_check_goes_where_place_says() {
+fn an_asked_check_goes_where_runs_on_says() {
     let h = placed("runners = { linux-x64 = \"ubuntu-24.04\" }\n");
     h.w().hold_runs(true);
     let old = h.tip();
@@ -778,9 +783,16 @@ fn a_pools_report_tells_how_its_asked_run_ended() {
         task: "b:e2e".into(),
         by: vec!["b:build".into()],
     }];
+    // `c:lint` is no task of the check and failed none of it: it is left out
+    // (`a-run-whose-executor-stopped-has-no-outcome@3f5937285e61`).
+    by.failed_by.push(FailedBy {
+        task: "c:test".into(),
+        by: vec!["c:lint".into()],
+    });
     let results = [
         signed("a:e2e", Outcome::Pass),
         signed("b:build", Outcome::Fail),
+        signed("c:lint", Outcome::Fail),
     ];
     end(&h, &results, &by);
     let run = run_answer(&h, &tip, "#e2e");
@@ -885,6 +897,77 @@ fn a_move_takes_the_asked_checks_with_it() {
     assert_eq!(only(&h).state, RunState::Running);
 }
 
+/// satisfies: `sluice-runs-named-checks-at-a-landed-revision-when-asked`,
+/// `a-run-counts-only-through-a-signer-the-gate-trusts@0c24660ec0e1`: a pass
+/// counts only from a signer that the check's `[runs_on]` admits, though the
+/// branch trusts the other: a tag's task by the places of its tag.
+#[test]
+fn a_pass_from_outside_a_checks_places_answers_no_ask() {
+    let h = placed(E2E_ON_FORGE);
+    let tip = h.tip();
+    let passed_by = |signer: &str, when: &str| {
+        h.w().signs_as(signer);
+        for (task, hash) in [("a:e2e", "k1"), ("b:e2e", "k2")] {
+            let mut pass = result(&tip, task, hash, Outcome::Pass, when);
+            pass.signer = Some(signer.into());
+            pass.system = Some("linux-x64".into());
+            record(&h, &pass);
+        }
+        h.w().signs_as("box");
+    };
+    passed_by("box", "2026-12-15T09:00:00Z");
+    ask(&h, &tip, &["#e2e"]);
+    assert_eq!(wanted(&h), [(tip.clone(), "#e2e".to_string())]);
+    assert_eq!(run_answer(&h, &tip, "#e2e").state, Stands::Waiting);
+
+    passed_by("forge", "2026-12-15T10:00:00Z");
+    let run = run_answer(&h, &tip, "#e2e");
+    assert_eq!(run.state, Stands::Passed);
+    assert_eq!(run.signer.as_deref(), Some("forge"));
+}
+
+/// satisfies: `sluice-runs-named-checks-at-a-landed-revision-when-asked`,
+/// `a-policy-lists-where-a-check-may-run@840893b4924b`: a check kept to a
+/// pool of hosts is claimed by a host that signs as the pool alone, and waits
+/// with why while none is live.
+#[test]
+fn an_asked_check_kept_to_a_pool_of_hosts_waits_for_one_of_them() {
+    let policy = placed_policy(
+        "runners = { linux-x64 = \"ubuntu-24.04\" }\n\
+         \n[signers.studio]\nssh = \"studio ssh-ed25519 BBBB\"\n\
+         \n[pools.studio]\nhosts = {}\nsigner = \"studio\"\n\
+         \n[runs_on]\n\"a:tools\" = [\"studio\"]\n",
+    )
+    .replace(
+        "trust = [\"box\", \"forge\"]",
+        "trust = [\"box\", \"forge\", \"studio\"]",
+    );
+    let h = asking(&policy);
+    h.w().signs_as("box");
+    h.w().hold_runs(true);
+    let tip = h.tip();
+    ask(&h, &tip, &["a:tools"]);
+    for _ in 0..2 {
+        on(&h, "a").step(BRANCH).unwrap();
+    }
+    let run = run_answer(&h, &tip, "a:tools");
+    assert_eq!(run.state, Stands::Waiting);
+    assert_eq!(
+        run.why.as_deref(),
+        Some(
+            "no machine may run it now: it may run only in the pool studio, \
+             none of whose hosts is live for linux-x64"
+        )
+    );
+    assert!(h.w().started().is_empty() && h.w().launches().is_empty());
+
+    on(&h, "b").step(BRANCH).unwrap();
+    assert_eq!(run_of(&h, "a:tools").holder(), None, "b signs as box");
+    h.w().signs_as("studio");
+    signing(&h, "c", "studio").step(BRANCH).unwrap();
+    assert_eq!(run_of(&h, "a:tools").holder(), Some("c"));
+}
+
 /// satisfies: `sluice-runs-named-checks-at-a-landed-revision-when-asked`: a
 /// check that no machine may run waits, under no time limit, with no result
 /// and with why, and starts once the policy lets a machine take it, with no
@@ -893,7 +976,7 @@ fn a_move_takes_the_asked_checks_with_it() {
 fn a_check_no_machine_may_run_waits_and_never_passes() {
     let arm = |runners: &str| {
         placed_policy(&format!(
-            "runners = {{ {runners} }}\n\n[place]\n\"a:tools\" = [\"forge\"]\n\
+            "runners = {{ {runners} }}\n\n[runs_on]\n\"a:tools\" = [\"forge\"]\n\
              \n[branches.\"bolt/*\".systems_for]\n\"a:tools\" = [\"linux-arm64\"]\n"
         ))
     };
@@ -933,7 +1016,7 @@ fn a_check_no_machine_may_run_waits_and_never_passes() {
 
     // Two keys that leave it no place.
     let h = placed(
-        "runners = { linux-x64 = \"ubuntu-24.04\" }\n\n[place]\n\
+        "runners = { linux-x64 = \"ubuntu-24.04\" }\n\n[runs_on]\n\
          \"a:tools\" = [\"forge\"]\n\"a:*\" = [\"hosts\"]\n",
     );
     let tip = h.tip();
@@ -945,7 +1028,7 @@ fn a_check_no_machine_may_run_waits_and_never_passes() {
     assert_eq!(run.state, Stands::Waiting);
     assert_eq!(
         run.why.as_deref(),
-        Some("its [place] keys have no place in common: a:* and a:tools")
+        Some("its [runs_on] keys have no place in common: a:* and a:tools")
     );
     assert!(h.w().started().is_empty() && h.w().launches().is_empty());
 }

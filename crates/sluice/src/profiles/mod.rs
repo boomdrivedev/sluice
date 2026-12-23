@@ -1093,6 +1093,7 @@ mod tests {
                 &process,
                 kit.tasks(),
                 sluice_store::drive::SPOKEN,
+                crate::store_build(),
             ));
             let bound = Bound::open_holding(
                 repo.path(),
@@ -1130,8 +1131,13 @@ mod tests {
             let process = kit.state().join("attached-host-process");
             std::fs::create_dir_all(&process).unwrap();
             let stores = Arc::new(
-                Stores::new(&process, kit.tasks(), sluice_store::drive::SPOKEN)
-                    .attached(accounts(&folder, keys.clone())),
+                Stores::new(
+                    &process,
+                    kit.tasks(),
+                    sluice_store::drive::SPOKEN,
+                    crate::store_build(),
+                )
+                .attached(accounts(&folder, keys.clone())),
             );
             let pusher = |instance: Instance| {
                 let bound = Bound::open_holding(

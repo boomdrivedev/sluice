@@ -90,7 +90,9 @@ fn asked(request: &Request) -> Vec<(PathBuf, Put)> {
         | Request::Claim { .. }
         | Request::ReleaseClaim { .. }
         | Request::Refresh { .. }
-        | Request::HandOver { .. } => Vec::new(),
+        | Request::HandOver { .. }
+        | Request::Drain { .. }
+        | Request::Undrain { .. } => Vec::new(),
     }
 }
 

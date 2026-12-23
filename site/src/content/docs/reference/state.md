@@ -165,12 +165,21 @@ every repository on the host and never pushed:
                        host process. A host process raises it and never
                        lowers it; one of no version writes it, naming no
                        version, only where it is absent or does not read
+  host/drained         there only while the host is drained: when that was,
+                       and, as the host process starts afresh or ends for
+                       being idle or for a daemon, which boot of the machine
+                       it was in. sluice drain writes it and sluice undrain
+                       removes it. A host process that starts keeps the host
+                       drained only where the file names this boot, and
+                       removes it otherwise, as after a stop, a kill or a
+                       restart of the machine
   host/log             what the host process says: its passes, the branches
                        it passed by, its warnings; the process before's kept
                        as host/log.1
   host/repositories    the repositories the host process finds again when it
                        starts: each repository's git directory, listed by the
-                       first command of sluice's that found it has sluice
+                       first command of sluice's that found it has sluice,
+                       and never because a drive registers it
   host/stores/sluice_<drive>/
                        each drive's store: what the host process wrote to
                        each branch's log for the submissions of that drive,
@@ -381,6 +390,22 @@ to a drive, a host process that is no daemon doesn't end when idle. So
 the cloud's ask of a preview reaches it, and a lease ends on time. It
 ends idle again once no `host.toml` attaches it.
 
+The host process also serves each repository that a `host.toml` registers
+to a drive it names, where the host's clone of it under
+[`[clones] root`](/reference/configuration/#clones) has sluice, though no
+command ran in it. It reads which ones from the files alone:
+`host/repositories` never lists a repository because a drive registers
+it. It reads the files again when one of them or `[clones]` changes, when
+the cloud asks for a preview, and at each minute. A repository that no
+file registers any more is then served only where `host/repositories`
+lists it. What's in play there goes on to its end, and then the host
+process reads it no more. A preview that the cloud asked for there stands
+until its stop or its lease's end, when the host process releases it. A
+new ask there is declined. The clone stays as it was. Where a `host.toml`
+stops reading, the host process goes on serving what the file last registered,
+and `host/log` names the file and why, once. A `host.toml` that's gone
+registers nothing.
+
 The cloud asks a host for a preview through that store. The schema's
 version 3 holds three events. The drive writes the cloud's ask of a
 preview, `v3.PreviewAsked`, and its stop, `v3.PreviewStopAsked`. The
@@ -475,7 +500,18 @@ whether it was confined, and its system. It also holds what the
 executor held the run to, its memory, network and container engine,
 and its grant, each left out where it held none. A statement signed
 before these has neither, and its results are weighed with no new
-run's. A host names its system the same way on each result it signs,
+run's.
+
+A test's result may also name the files the test made, in `files`: each
+file's name, which starts with the test's key, and the SHA-256 of its
+bytes. Each file is one more subject, right after its test's, with that
+SHA-256 as its digest. `pushed` then says whether the run pushed those
+files to the cache. sluice counts the result the same with files or
+without, pushed or not. This version reads both and signs neither yet.
+Where a file, its subject or `pushed` disagrees with the rest of the
+statement, sluice counts none of the run's results.
+
+A host names its system the same way on each result it signs,
 whether `sluice exec` ran it or a combination's run did. That system is
 the one the branch's policy names for the host, or the one the run was
 opened for. Where the policy names no system for the host, the result
@@ -629,6 +665,20 @@ counts that host's runs it touched. A reason leaves the list with its
 `proof-kept` event. No round, gate or landing reads it. The field is
 left out when it is empty, and an older sluice passes over it.
 
+`key_held` holds the branch's hold on a test whose key names a file the
+combination doesn't have as the test read it, while it stands
+([a check that holds the
+branch](/reference/commands/#a-check-that-holds-the-branch)):
+`{"check": "root:format", "file": "src/lib.rs", "why": "root:format:
+src/lib.rs is not what the tree holds", "at": "10e4791a2b", "ids": [12,
+13], "since": "2026-12-22T10:15:00Z", "told": [12, 13, 14]}`. `at` is
+the branch's revision the combination was formed on. The hold ends at a
+revision that changes the test's inputs from it. `ids` lists the
+submissions it holds. `told` lists each submission told of it, those
+submitted `--after` a held one among them, so each is told once. `told`
+is left out while it's empty, and `key_held` while the branch doesn't
+hold.
+
 `start_failures` holds each host whose runs of the branch could not
 start, the queue's own fault, while it stands, one for each host:
 `[{"host": "build-1", "step": "equip", "words": "toolchain: devenv
@@ -658,14 +708,17 @@ stops at any point leaves the next one what to do:
   it as waiting for a host of its system rather than for room.
 - `claimed`, with `claim`: `{"by": "build-1", "at":
   "2026-11-16T09:16:40Z"}`, the host or pool's claim that holds it, and
-  `place`, the checkout it runs in. A pool's claim is `pool/<pool>/<n>`,
-  and it has `dispatched` once its job was asked for.
+  `place`, the checkout it runs in. A pool's claim is
+  `pool/<pool>/<n>-<revision>`, the revision the first 12 characters of
+  the combination's, and it has `dispatched` once its job was asked for.
 - `running`, with `running`, when its tests started, read from the
   run's own start, or, for a pool's run, from its run job's.
 - `ended`, with `ended`: when, and each check's `outcomes`, `passed`,
   `failed`, `unproven` or `{"none": {"why": "..."}}`, with `why` where
   it ended with checks undecided, `timed_out` where its time limit
-  ended it, and `untaken` where nothing could take it.
+  ended it, and `untaken` where nothing could take it. An end with
+  no `outcomes` is a pass only under a runner with tasks, on a branch
+  that requires none; anywhere else its checks are run again.
 - `closed`, with `closed`, once its checkout was released.
 
 A run that ended with checks undecided is followed by a run of those
@@ -744,7 +797,8 @@ refused](/reference/commands/#a-landing-the-forge-refused)).
 ```
 
 `state` is one of `queued`, `waiting` (behind the submissions in
-`after`), `testing`, `passed`, `landing`, `landed`, `failed`,
+`after`, or kept by a [hold on a
+check](/reference/commands/#a-check-that-holds-the-branch)), `testing`, `passed`, `landing`, `landed`, `failed`,
 `conflict`, `withdrawn` and `refused`, a submission whose landing the
 forge refused, held and pushed again by a round once a minute at most
 until the forge takes it or one of its submissions is withdrawn. These ten
@@ -867,7 +921,11 @@ A submission written by an older sluice may hold `delivered` and
 drops them the next time it writes a live submission. An outcome the
 round has yet to push waits in `branch.json`'s `outbox`, each item
 holding it under the key `told`, which an older sluice on another host
-still reads.
+still reads. The notice of a [hold on a
+check](/reference/commands/#a-check-that-holds-the-branch) waits there
+too, though it's no outcome: `{"id": "12:held-20261222T101500Z",
+"submission": 12, "told": {"outcome": "held", "check": "root:format",
+"file": "src/lib.rs"}}`.
 
 A submission that landed beside the queue, because no required check
 reads its changes, has `"beside": true`, and `covered_by`, the result
@@ -1012,7 +1070,10 @@ submissions, every repository's, as events in the store's order
 submission landed, blamed or in conflict records its outcome once, as a
 `v4.Delivery` in the store of its submission's drive. Its key is the
 repository, the branch, the submission and `landed`, `failed` or
-`conflict`. Its number is its place in that store's order, which the
+`conflict`. The notice of a hold on a check is one too, under
+`<id>:held-<start>`, `<start>` being when the hold began, as in
+`12:held-20261222T101500Z`, so a later hold has a key of its own. It's
+handed over only while that hold keeps the submission waiting. Its number is its place in that store's order, which the
 store gives it, and no count of sluice's numbers it again. The outcome
 names the submission's work, the worktree's branch or `pull/<n>`, under
 its repository, as its reader, with the notice as its message, and
@@ -1070,6 +1131,17 @@ revision with `sluice branch accept`:
 ```json
 {"schema":"sluice/log@1","event":"held","read":"10e4791a2b","lacks":"c43609b8e1"}
 {"schema":"sluice/log@1","event":"accepted","revision":"10e4791a2b","lacked":"c43609b8e1"}
+```
+
+`key_held` is logged once as the branch holds on a check, with the file
+its key names, the combination and the submissions it held then.
+`key_hold_ended` is logged as the hold ends, with the revision that
+changed the check's inputs, or with no `revision` where none of its
+submissions was left in the queue:
+
+```json
+{"schema":"sluice/log@1","event":"key_held","check":"root:format","file":"src/lib.rs","combination":"e20a6f9b48","ids":[12,13]}
+{"schema":"sluice/log@1","event":"key_hold_ended","check":"root:format","revision":"8079db3c55"}
 ```
 
 `copy-behind` is logged when a round can't set this host's own branch
@@ -1142,6 +1214,10 @@ of these that holds:
 - `no result of its key is signed by a signer the branch counts`, on a
   branch whose state is on its remote, or `no result of its key is by a
   run the branch trusts`, on a branch in a host's own files;
+- `no result of its key is signed by a signer its [runs_on] admits`, on a
+  branch whose state is on its remote, where the policy's
+  [`[runs_on]`](/reference/configuration/#runs_on-where-a-check-may-run)
+  keeps the test elsewhere than where its key ran;
 - `no result of its key was held to this run's limits`;
 - `no result of its key was run under this run's grant`;
 - `no result the branch counts for its key is a pass`.

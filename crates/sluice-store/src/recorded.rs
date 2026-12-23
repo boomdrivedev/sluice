@@ -577,7 +577,12 @@ mod tests {
         kit::run(Setup::default(), |kit| async move {
             let host = kit.state().join("host");
             std::fs::create_dir_all(&host).unwrap();
-            let stores = Arc::new(Stores::new(&host, kit.tasks(), crate::drive::SPOKEN));
+            let stores = Arc::new(Stores::new(
+                &host,
+                kit.tasks(),
+                crate::drive::SPOKEN,
+                crate::drive::tests::build(),
+            ));
             let fakes = Fakes::new();
             let records = Fakes::of(fakes.world.clone()).state;
             let recorded = Recorded::new(records, "o/r", stores.clone());

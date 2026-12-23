@@ -252,6 +252,19 @@ impl HostCount {
         Ok(out)
     }
 
+    /// The checks running on the host, each as its entry records it, the
+    /// one admitted first before the others.
+    pub fn checks(&self) -> Result<Vec<Entry>> {
+        let mut out = Vec::new();
+        for (name, e) in self.recorded()? {
+            if self.live(&name, &e)? {
+                out.push(e);
+            }
+        }
+        out.sort_by(|a, b| a.admitted.cmp(&b.admitted));
+        Ok(out)
+    }
+
     /// The cores and memory the checks running on the host hold, by kind,
     /// an entry that names no cost holding the even share, `share` cores.
     pub fn holds(&self, share: usize) -> Result<Holds> {

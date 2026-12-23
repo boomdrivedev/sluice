@@ -2,10 +2,10 @@
 
 ## Why
 
-On Willdan's repositories, sluice 0.116.8 could not start the equip
+On a client's repositories, sluice 0.116.8 could not start the equip
 step of a run. After three runs, it posted "sluice: failed on main, #29
 is to blame ... 0 ran, 0 replayed" on cortex-kit #29 (open), cortex-kit
-#31 (merged) and willdan-marketplace #24 (open). afterthought-ops'
+#31 (merged) and client-marketplace #24 (open). afterthought-ops'
 signal `sluice-blames-a-submission-for-a-run-that-never-started`
 (2026-12-05) records it.
 
