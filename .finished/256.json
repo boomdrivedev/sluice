@@ -1,0 +1,29 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 256,
+  "branch": "bolt/a-version-becomes-stable-only-after-its-heavy-tests",
+  "head": "cad1dc58025b1446120f087861108a96d01d9cfb",
+  "from": {
+    "agent": "change/sluice-runs-the-checks-that-a-stable-version-needs",
+    "worktree": "change/sluice-runs-the-checks-that-a-stable-version-needs",
+    "path": "/Users/chuck/.local/share/flume/places/2db1db6f889b/change--sluice-runs-the-checks-that-a-stable-version-needs",
+    "host": "deneb"
+  },
+  "submitted": "2026-12-22T23:45:57Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 1,
+  "state": "landed",
+  "tested": {
+    "combination": "2e3c508464df145cc5d8eac0e40c0c3bc61024ff",
+    "on": "bb95ef9dce675ab698138ed65a92e582d80a0b43",
+    "submissions": [
+      256
+    ]
+  },
+  "result": "passed",
+  "landed_as": "b797130c4f08f836b1092366eb03a03a9d0de621",
+  "drive": "32eaa027-ca86-8bc8-aaa8-f77481c0a7c1",
+  "under_test_ms": 771000,
+  "span": "00-17188caaff6df64e034e799edf542181-56584d371b36cdff-01"
+}

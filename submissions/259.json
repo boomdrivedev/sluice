@@ -1,0 +1,32 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 259,
+  "branch": "bolt/a-version-becomes-stable-only-after-its-heavy-tests",
+  "head": "1ff07bba1b636a9eb0ba71275bd1b4dea4fd304c",
+  "from": {
+    "agent": "main",
+    "worktree": "main",
+    "head": "main",
+    "host": "deneb"
+  },
+  "submitted": "2026-12-23T00:30:00Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 1,
+  "state": "conflict",
+  "conflict": {
+    "paths": [
+      "crates/sluice-core/src/step.rs",
+      "crates/sluice-fakes/src/lib.rs",
+      "crates/sluice/src/host_process/room.rs",
+      "crates/sluice/src/job.rs",
+      "crates/sluice/tests/cli.rs"
+    ],
+    "with": []
+  },
+  "span": "00-53a1ff814efa0eb8d02cd4feefb5d6bc-442d79cd88505336-01",
+  "sent_back": {
+    "name": "conflicting",
+    "at": "2026-12-23T00:30:18Z"
+  }
+}

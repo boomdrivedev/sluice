@@ -1,0 +1,26 @@
+{
+  "schema": "sluice/branch@1",
+  "branch": "bolt/a-version-becomes-stable-only-after-its-heavy-tests",
+  "log": "sluice/log@1",
+  "base": "49b1a0b96365de87e9ff6ad76d03e263f9e47727",
+  "verified": false,
+  "window": 4,
+  "next_place": 7,
+  "next_candidate": 3,
+  "candidates": [],
+  "landing": null,
+  "release": [],
+  "outbox": [],
+  "lead": "deneb",
+  "landed": "49b1a0b96365de87e9ff6ad76d03e263f9e47727",
+  "made_from": "main",
+  "kept": "2026-12-23T03:45:18Z",
+  "pool_starts": {
+    "forge": [
+      6,
+      4,
+      6,
+      3
+    ]
+  }
+}

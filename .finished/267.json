@@ -1,0 +1,29 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 267,
+  "branch": "bolt/a-version-becomes-stable-only-after-its-heavy-tests",
+  "head": "b9baadb7dbaa3d9c8846423114c6b18c12e914ec",
+  "from": {
+    "agent": "fix/a-version-becomes-stable-only-after-its-heavy-tests-1",
+    "worktree": "fix/a-version-becomes-stable-only-after-its-heavy-tests-1",
+    "path": "/Users/chuck/.local/share/flume/places/2db1db6f889b/fix--a-version-becomes-stable-only-after-its-heavy-tests-1",
+    "host": "deneb"
+  },
+  "submitted": "2026-12-23T03:35:18Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 1,
+  "state": "landed",
+  "tested": {
+    "combination": "4f9ef9e836db624d14a31be0f35ac75e06d19fc5",
+    "on": "b797130c4f08f836b1092366eb03a03a9d0de621",
+    "submissions": [
+      267
+    ]
+  },
+  "result": "passed",
+  "landed_as": "49b1a0b96365de87e9ff6ad76d03e263f9e47727",
+  "drive": "local",
+  "under_test_ms": 589000,
+  "span": "00-493bf1b37fe61f219cb0efa5d2973b87-0071a096fce0a01a-01"
+}
