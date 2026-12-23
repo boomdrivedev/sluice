@@ -40,6 +40,8 @@ pub struct Policy {
     /// `[landing] subject`: a landing commit's first line, with `{id}`,
     /// `{from}`, `{agent}` and `{to}` filled in. `{from}` is what lands:
     /// the submit's subject, or the branch submitted where it gave none.
+    /// The default written out reads as the default, [`LANDING_SUBJECT`];
+    /// any other form holds for every subject, a Conventional one too.
     pub landing_subject: String,
     /// `[preview]`: how a preview of this revision is brought up; `None`
     /// when the table is absent.
@@ -330,7 +332,10 @@ pub struct Preview {
     pub timeout: Option<Duration>,
 }
 
-/// A conventional commit's subject by default.
+/// The landing subject by default, a conventional commit's. A submit's own
+/// Conventional subject is the first line whole in its place, whether the
+/// policy writes this form out or leaves it unsaid; a policy's own form
+/// holds for every subject.
 pub const LANDING_SUBJECT: &str = "chore(land): #{id} {from}";
 
 /// How a flaky key reads

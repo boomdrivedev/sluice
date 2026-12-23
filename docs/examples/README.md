@@ -111,8 +111,11 @@ Every result records which executor ran it and what it held.
 ### `[landing]`
 
 `subject` is the first line of a landing commit: `{id}` the submission,
-`{from}` the agent's branch, `{agent}`, `{to}` the branch landed on. The
-default is the conventional `chore(land): #{id} {from}`.
+`{from}` the submit's subject, or the agent's branch with none, `{agent}`,
+`{to}` the branch landed on. The default is the conventional
+`chore(land): #{id} {from}`. Under it, a subject that is a Conventional
+Commit, such as `feat: a place keeps its launch`, is the first line whole, and
+the `Sluice-Submission` trailer holds the number.
 
 ### Services the tests need
 
