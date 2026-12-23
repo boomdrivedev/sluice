@@ -21,7 +21,7 @@ use crate::deliveries::{
 use crate::line::Line;
 use crate::ops::Unread;
 use crate::overview::Here;
-use crate::records::{State, Submission};
+use crate::records::{KeyHold, State, Submission};
 use crate::Sluice;
 
 /// A drive's store that a read could not read, and why, in the store's own
@@ -366,15 +366,20 @@ impl<'a> Sluice<'a> {
                 // A held landing's refusal is owed as an outcome is, and
                 // handed over as one, deciding none
                 // (`a-landing-the-forge-refused-is-held-with-its-words-for-its-submitters`).
-                if !matches!(
-                    s.state,
-                    State::Landed | State::Failed | State::Conflict | State::Refused
-                ) || s.from.worktree != work
-                    || !self.made(here, &s.from)
-                {
+                // So is the notice of a hold, while that hold keeps the
+                // submission waiting, and never after
+                // (`a-key-the-tree-does-not-bear-out-holds-the-branch@96f536086318`).
+                let printed = key.printed();
+                let owed = match KeyHold::is_notice_key(&printed) {
+                    true => standing_hold(line, s.id, &printed).is_some(),
+                    false => matches!(
+                        s.state,
+                        State::Landed | State::Failed | State::Conflict | State::Refused
+                    ),
+                };
+                if !owed || s.from.worktree != work || !self.made(here, &s.from) {
                     continue;
                 }
-                let printed = key.printed();
                 let Some(decided) = decided_of(line, &s, &printed) else {
                     continue;
                 };
@@ -398,9 +403,16 @@ impl<'a> Sluice<'a> {
 /// What submission `s`'s outcome under `key`, `<id>:<outcome>`, decided,
 /// as `line` holds it: its outbox item's while the round has it to push,
 /// else its record's, else a refusal the round has pushed, read from the
-/// landing that holds it, as its outbox item named it.
+/// landing that holds it, as its outbox item named it. A hold's notice is
+/// read from its outbox item or from that hold while it stands, and from
+/// nothing else: it is no outcome of the submission's.
 fn decided_of(line: &Line, s: &Submission, key: &str) -> Option<Decided> {
     let item = line.doc.outbox.iter().find(|o| o.id == key);
+    if KeyHold::is_notice_key(key) {
+        return item
+            .map(|o| o.outcome.to_decided())
+            .or_else(|| standing_hold(line, s.id, key).map(|h| h.told_as().to_decided()));
+    }
     let refused = || {
         line.refusal_of(s.id).map(|r| Decided::Refused {
             words: r.words.clone(),
@@ -409,6 +421,15 @@ fn decided_of(line: &Line, s: &Submission, key: &str) -> Option<Decided> {
     item.map(|o| o.outcome.to_decided())
         .or_else(|| s.decided())
         .or_else(refused)
+}
+
+/// The branch's hold on a key, where it keeps submission `id` waiting and
+/// `key` is of its notice to it.
+fn standing_hold<'a>(line: &'a Line, id: u64, key: &str) -> Option<&'a KeyHold> {
+    line.doc
+        .key_held
+        .as_ref()
+        .filter(|h| h.notice_key(id) == key && line.kept_by_hold().contains(&id))
 }
 
 /// Who confirms: the readers a folder reads as, or the operator, for each
