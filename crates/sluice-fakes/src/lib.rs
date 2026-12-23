@@ -179,6 +179,12 @@ struct Inner {
     // the repository
     commits: BTreeMap<Rev, Commit>,
     refs: BTreeMap<String, Rev>,
+    /// The repository's tags, on its remote where it has one.
+    tags: BTreeMap<String, Rev>,
+    /// The hosts where a combination's run was last refused room.
+    queue_waits: BTreeSet<String>,
+    /// Why no revision that checks are asked for at can be published.
+    asked_unpublished: Option<String>,
     /// The repository's HEAD: the first branch made, as `git init` names it.
     head: Option<String>,
     moves: Vec<MoveRecord>,
@@ -1124,6 +1130,11 @@ impl World {
         });
     }
 
+    /// The tag `name` made, or moved, at `at`.
+    pub fn tag(&self, name: &str, at: &Rev) {
+        self.0.locked().tags.insert(name.into(), at.clone());
+    }
+
     /// A check reading the paths under `prefix`, tagged `tag` alone, so
     /// only a gate requiring `#<tag>` runs it.
     pub fn tagged_task(&self, name: &str, prefix: &str, tag: &str) {
@@ -1661,6 +1672,12 @@ impl World {
     /// From now, this world's host is `host`: what it observes is its own.
     pub fn be_host(&self, host: &str) {
         self.0.locked().host = host.into();
+    }
+
+    /// From now, a push of a revision that checks are asked for at fails
+    /// with `why`; with `None`, it is taken again.
+    pub fn asked_unpublished(&self, why: Option<&str>) {
+        self.0.locked().asked_unpublished = why.map(str::to_string);
     }
 
     /// From now, the host lacks `rev`'s objects, or, with `false`, holds
@@ -3480,6 +3497,31 @@ impl Branch for FakeBranch {
         Ok(inner.commits.contains_key(rev) && !inner.lacking.contains(rev))
     }
 
+    /// A whole commit, a tag, a branch's name or a shortened commit.
+    fn named(&self, _: &str, revision: &str) -> Result<sluice_seams::Named> {
+        use sluice_seams::Named;
+        let inner = self.0 .0.locked();
+        let whole = Rev::new(revision);
+        if inner.commits.contains_key(&whole) {
+            return Ok(Named::Commit(whole));
+        }
+        if let Some(at) = inner.tags.get(revision) {
+            return Ok(Named::Commit(at.clone()));
+        }
+        if inner.refs.contains_key(revision) {
+            return Ok(Named::Branch);
+        }
+        let mut held = inner
+            .commits
+            .keys()
+            .filter(|c| revision.len() >= 4 && c.as_str().starts_with(revision));
+        Ok(match (held.next(), held.next()) {
+            (Some(one), None) => Named::Commit(one.clone()),
+            (Some(_), Some(_)) => Named::NotUnique,
+            _ => Named::Nothing,
+        })
+    }
+
     fn copy(&self, branch: &str) -> Result<HostCopy> {
         Ok(match World::copy_here(&self.0 .0.locked(), branch) {
             Some(at) => HostCopy::At(at),
@@ -4073,10 +4115,22 @@ impl Tests for FakeTests {
         }
         let (allocation, share) = FakeTests::allocation(&inner);
         let cost = sluice_core::costs::resolve(cost, &allocation, share);
-        if !FakeTests::holds(&inner).plus(&cost).fits(&allocation) {
+        let host = inner.host.clone();
+        // A combination's run refused is owed the next room, which an asked
+        // run never takes.
+        if kind == RunKind::Asked && inner.queue_waits.contains(&host) {
             return Ok(None);
         }
-        let host = inner.host.clone();
+        let fits = FakeTests::holds(&inner).plus(&cost).fits(&allocation);
+        if kind == RunKind::Queue {
+            match fits {
+                true => inner.queue_waits.remove(&host),
+                false => inner.queue_waits.insert(host.clone()),
+            };
+        }
+        if !fits {
+            return Ok(None);
+        }
         *inner.parts.entry((host.clone(), kind)).or_default() += 1;
         let held = inner.part_costs.entry(host.clone()).or_default();
         *held = held.plus(&cost);
@@ -4417,30 +4471,44 @@ impl Tests for FakeTests {
         Ok(self.0 .0.locked().one_command.is_some())
     }
 
-    /// Each pair's required checks whose prefix holds a path the
-    /// change alters, as a run's narrowing reads them.
     /// The world's tasks: a task its own one, a tag each task the world
-    /// tags with it, as it defines them now.
-    fn tasks_of(&self, of: &sluice_seams::TasksOf) -> Result<BTreeMap<String, Vec<String>>> {
+    /// tags with it, as it defines them now; of what a run runs alone, a
+    /// name no task of the world has holds none, and one kept out of CI is
+    /// told apart.
+    fn tasks_of(
+        &self,
+        of: &sluice_seams::TasksOf,
+    ) -> Result<BTreeMap<String, sluice_seams::TasksHeld>> {
         let inner = self.0 .0.locked();
         Ok(of
             .required
             .iter()
             .map(|check| {
-                let held = match check.strip_prefix('#') {
+                let named: Vec<String> = match check.strip_prefix('#') {
                     Some(tag) => inner
                         .tasks
                         .iter()
                         .filter(|t| t.tags.contains(tag))
                         .map(|t| t.name.clone())
                         .collect(),
+                    None if of.run_alone => inner
+                        .tasks
+                        .iter()
+                        .filter(|t| t.name == *check)
+                        .map(|t| t.name.clone())
+                        .collect(),
                     None => vec![check.clone()],
                 };
-                (check.clone(), held)
+                let (kept_out, tasks) = named
+                    .into_iter()
+                    .partition(|t| of.run_alone && inner.kept_out.contains(t));
+                (check.clone(), sluice_seams::TasksHeld { tasks, kept_out })
             })
             .collect())
     }
 
+    /// Each pair's required checks whose prefix holds a path the
+    /// change alters, as a run's narrowing reads them.
     fn reads(&self, reading: &Reading) -> Result<Vec<Reads>> {
         let mut inner = self.0 .0.locked();
         inner.read_pairs.extend(reading.pairs.iter().cloned());
@@ -5471,9 +5539,15 @@ impl State for FakeState {
     }
 
     fn publish_candidate(&self, branch: &str, id: &str, rev: &Rev) -> Result<()> {
-        self.0
-             .0
-            .locked()
+        let mut inner = self.0 .0.locked();
+        if let Some(why) = inner
+            .asked_unpublished
+            .as_ref()
+            .filter(|_| id.starts_with('a'))
+        {
+            bail!("pushing refs/sluice/combinations/{branch}/{id}: {why}");
+        }
+        inner
             .candidates
             .insert((branch.into(), id.into()), rev.clone());
         Ok(())

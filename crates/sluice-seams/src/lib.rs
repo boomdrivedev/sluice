@@ -1436,12 +1436,13 @@ pub trait Tests {
     /// holds each task the runner tags with it. A query, as
     /// [`Tests::reads`] is: it takes no place, runs no check and counts
     /// nothing against the host's bound. A runner that cannot say gives
-    /// each check as its own one task.
-    fn tasks_of(&self, of: &TasksOf) -> Result<BTreeMap<String, Vec<String>>> {
+    /// each check as its own one task. An ask for what a run runs
+    /// ([`TasksOf::run_alone`]) reads a name no task has as none.
+    fn tasks_of(&self, of: &TasksOf) -> Result<BTreeMap<String, TasksHeld>> {
         Ok(of
             .required
             .iter()
-            .map(|c| (c.clone(), vec![c.clone()]))
+            .map(|c| (c.clone(), TasksHeld::itself(c)))
             .collect())
     }
 
@@ -1525,14 +1526,38 @@ pub struct Reading {
     pub pairs: Vec<(Rev, Rev)>,
 }
 
-/// What [`Tests::tasks_of`] is asked: the checks a branch's gate requires,
-/// as the policy names them, and the policy's `[tests]` table, both read at
-/// the branch's revision `at`, where the runner reads its tasks.
+/// What [`Tests::tasks_of`] is asked: checks, as a policy names them, and
+/// the policy's `[tests]` table, at the revision `at`, where the runner
+/// reads its tasks.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TasksOf {
     pub required: Vec<String>,
     pub tests: Settings,
     pub at: Rev,
+    /// Only what a run of the checks would run is wanted: a name that no
+    /// task has holds none, and a task the runner keeps out of its CI mode
+    /// is told apart. Where it is not set, a plain name is its own one task
+    /// and a tag holds every task tagged with it.
+    pub run_alone: bool,
+}
+
+/// The tasks a check holds at a revision ([`Tests::tasks_of`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TasksHeld {
+    pub tasks: Vec<String>,
+    /// The tasks it names that the runner keeps out of its CI mode, which
+    /// no run runs; empty unless the ask was for what a run runs alone.
+    pub kept_out: Vec<String>,
+}
+
+impl TasksHeld {
+    /// `check` as its own one task.
+    pub fn itself(check: &str) -> TasksHeld {
+        TasksHeld {
+            tasks: vec![check.to_string()],
+            kept_out: Vec::new(),
+        }
+    }
 }
 
 /// Which required checks one change reads.
@@ -1556,7 +1581,8 @@ impl Reads {
 pub struct Running {
     /// Submissions' runs: combinations under test.
     pub queue: usize,
-    /// Session runs (`sluice exec`) and previews' commands.
+    /// Session runs (`sluice exec`), previews' commands and checks asked
+    /// for at a landed revision: every run but a combination's.
     pub sessions: usize,
 }
 
@@ -1612,7 +1638,8 @@ pub struct HostRoom {
     /// Of `holds`, what the submissions' runs hold, every repository's.
     #[serde(default)]
     pub queue: Cost,
-    /// Of `holds`, what the session runs and previews' commands hold.
+    /// Of `holds`, what the session runs, previews' commands and checks
+    /// asked for at a landed revision hold.
     #[serde(default)]
     pub sessions: Cost,
     /// Whether the host is drained: it starts no run
@@ -1672,6 +1699,10 @@ pub enum RunKind {
     Queue,
     /// A session's run (`sluice exec`) or a preview's command.
     Session,
+    /// A check asked for at a landed revision, which takes only the room
+    /// that the queue and the sessions leave
+    /// (`sluice-runs-named-checks-at-a-landed-revision-when-asked@b46bad36b85c`).
+    Asked,
 }
 
 /// A run's room in the host's bound, held from the count that chose it to
@@ -1803,6 +1834,14 @@ pub struct RunLogs {
 /// How many failed candidates of a branch keep their logs.
 pub const KEPT_LOGS: usize = 20;
 
+/// What kind of run the name `under`, by which its output is kept, is of:
+/// the letter before its number, `c` for a combination and `a` for a check
+/// asked for at a landed revision. Each kind keeps its own [`KEPT_LOGS`],
+/// so no ask drops a combination's.
+pub fn log_kind(under: &str) -> Option<char> {
+    under.chars().next().filter(char::is_ascii_alphabetic)
+}
+
 /// The file a failed run's own output is kept as, beside each task's
 /// `<task>.log`, a name no task's can take.
 pub const RUN_LOG: &str = "run.out";
@@ -1875,6 +1914,19 @@ pub enum Moved {
     Refused(String),
 }
 
+/// What a revision that a person named is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Named {
+    /// A commit, whole or shortened, or the commit of a tag.
+    Commit(Rev),
+    /// A branch, which names another commit tomorrow.
+    Branch,
+    /// A shortened commit that more than one commit begins with.
+    NotUnique,
+    /// No commit this host holds and no tag.
+    Nothing,
+}
+
 /// What this host holds of a branch apart from the branch itself.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HostCopy {
@@ -1937,6 +1989,13 @@ pub trait Branch {
     fn holds(&self, _rev: &Rev) -> Result<bool> {
         Ok(true)
     }
+
+    /// The commit that `revision` names, for an act on `branch`: a whole
+    /// commit; else a tag, asked of the branch's remote by its own ref,
+    /// since a fetch brings none and a host's own may be old, or read from
+    /// the host's refs for a branch kept there; else a shortened commit.
+    /// Commits are read as this host holds them.
+    fn named(&self, branch: &str, revision: &str) -> Result<Named>;
 
     /// What this host holds of the branch apart from it, read on the host
     /// alone, with no fetch.
@@ -3062,7 +3121,8 @@ pub trait State {
     /// task's, readable with no sluice running; the answer says where each
     /// is, in the same shape, and keeps no `run` where `logs` had none. A
     /// failed task with nothing of its own is named by the run's output.
-    /// Only the last `KEPT_LOGS` candidates of a branch keep theirs
+    /// Only the last `KEPT_LOGS` candidates of a branch, and as many
+    /// asked runs of it ([`log_kind`]), keep theirs
     /// (`a-failed-checks-output-is-kept-for-the-last-twenty-failed-combinations`).
     fn keep_logs(&self, branch: &str, candidate: &str, logs: &RunLogs) -> Result<RunLogs>;
 

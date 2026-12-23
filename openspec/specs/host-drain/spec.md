@@ -10,7 +10,7 @@ and no work refused.
 
 ### Requirement: A drained host starts no check
 
-After `sluice drain` closes a host, sluice SHALL start no check there: no combination's run, no `sluice exec` and no preview's command, of any repository. A run that held its room before the drain counts as running. (`a-drained-host-starts-no-run-and-cuts-none@f8d464d8bf22`)
+After `sluice drain` closes a host, sluice SHALL start no check there: no combination's run, no `sluice exec`, no preview's command and no check asked for at a landed revision, of any repository. A run that held its room before the drain counts as running. (`a-drained-host-starts-no-run-and-cuts-none@f8d464d8bf22`)
 
 #### Scenario: A submission on a drained host
 
@@ -38,7 +38,7 @@ A drain SHALL end no check, and SHALL set no limit on the wait for one. A check 
 
 ### Requirement: sluice drain names each check it waits for
 
-`sluice drain` SHALL print each check that still runs on the host: its repository, its branch, its checkout or worktree, whether it is a combination's, an agent's or a preview's, and how long it has run. It SHALL print the checks left each time one ends. When none is left it SHALL say so and exit 0.
+`sluice drain` SHALL print each check that still runs on the host: its repository, its branch, its checkout or worktree, whether it is a combination's, an agent's, a preview's or a check asked for at a landed revision, and how long it has run. It SHALL print the checks left each time one ends. When none is left it SHALL say so and exit 0.
 
 #### Scenario: Two checks
 

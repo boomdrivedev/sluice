@@ -2474,7 +2474,6 @@ mod tests {
                     &claim,
                     &[passed],
                     &[],
-                    None,
                     "nothing signed",
                     sluice_core::Unsigned::Uncounted
                 )
