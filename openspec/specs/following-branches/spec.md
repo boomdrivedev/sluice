@@ -199,10 +199,9 @@ A take SHALL wait, formed into no combination and landed neither in the
 chain nor beside it, while a submission of its own branch to the base,
 by name, from a worktree on the branch or by a pull request opened from
 it, is in the base's queue. A take under test when that submission is
-made SHALL go back to waiting. A take that waits SHALL hold no other
-entry of the branch back. When that submission lands, the take SHALL be
-withdrawn `by` `landing`. When it leaves the queue any other way, the
-take SHALL be formed.
+made SHALL go back to waiting. When that submission lands, the take
+SHALL be withdrawn `by` `landing`. When it leaves the queue any other
+way, the take SHALL be formed.
 
 #### Scenario: The bolt lands into main while its take waits
 
@@ -223,6 +222,16 @@ take SHALL be formed.
 
 - **WHEN** a take of `main` is queued or under test on `bolt/x`, and the pull request from `bolt/x` into `main` meets its conditions
 - **THEN** the pull request is taken into `main`'s queue, and the next round of `bolt/x` leaves the take `waiting`, formed into no combination
+
+### Requirement: A take that waits holds no other entry back
+
+A take that waits while its branch is submitted to its base SHALL hold
+no other entry of the branch back.
+
+#### Scenario: Other work lands beside a take that waits
+
+- **WHEN** `bolt/x`'s take of `main` waits behind the pull request from `bolt/x`, and work that no check of `bolt/x` reads and that conflicts with the take is submitted to `bolt/x`
+- **THEN** the next round of `bolt/x` lands that work beside, and the take goes on waiting
 
 ### Requirement: A round withdraws the takes of a branch that is over
 
