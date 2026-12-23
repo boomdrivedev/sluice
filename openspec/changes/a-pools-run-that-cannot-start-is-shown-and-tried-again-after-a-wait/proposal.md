@@ -36,8 +36,9 @@ Out of scope:
 
 - `boomdrivedev/sluice-action` writes the hand-over of a failed install
   and of a failed `sluice job setup`. Its code is in its own repository.
-  A change there writes the two files that this change's `actions-pool`
-  spec defines. Until the action has it, a failed install leaves no why
+  The change `the-action-hands-over-why-a-setup-failed` there writes the
+  two files that this change's `actions-pool` spec defines. The two may
+  land in either order. Until the action has it, a failed install leaves no why
   and reads as a lapsed claim, as now.
 - Which revision the pool's setup is read from. That is the change
   `a-pools-run-installs-what-the-tree-under-test-names`.
