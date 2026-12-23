@@ -1,0 +1,28 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 263,
+  "branch": "bolt/sluice-tells-a-failure-before-a-hold",
+  "head": "8418ad2239c48cc44c473838eea80019e48a9bce",
+  "from": {
+    "agent": "main",
+    "worktree": "main",
+    "head": "main",
+    "host": "deneb"
+  },
+  "submitted": "2026-12-23T01:06:08Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 1,
+  "state": "landed",
+  "tested": {
+    "combination": "e1dbc1987011c4837b7d2d7dc739ab744560fd8a",
+    "on": "000cbf7a1dde4c9c69a9175b53460df499aa5a2d",
+    "submissions": [
+      263
+    ]
+  },
+  "result": "passed",
+  "landed_as": "152592980b92dfa499a31745a92e79f5c9910682",
+  "under_test_ms": 1274000,
+  "span": "00-457335b148837fff73897b184ccf8a59-d6feabcb18ee16b9-01"
+}

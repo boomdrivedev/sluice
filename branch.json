@@ -1,0 +1,32 @@
+{
+  "schema": "sluice/branch@1",
+  "branch": "bolt/sluice-tells-a-failure-before-a-hold",
+  "log": "sluice/log@1",
+  "base": "152592980b92dfa499a31745a92e79f5c9910682",
+  "verified": true,
+  "covered_by": {
+    "at": "152592980b92dfa499a31745a92e79f5c9910682",
+    "result": "passed",
+    "ran": 5,
+    "replayed": 33
+  },
+  "window": 4,
+  "next_place": 7,
+  "next_candidate": 3,
+  "candidates": [],
+  "landing": null,
+  "release": [],
+  "outbox": [],
+  "lead": "deneb",
+  "landed": "152592980b92dfa499a31745a92e79f5c9910682",
+  "made_from": "main",
+  "kept": "2026-12-23T01:27:50Z",
+  "pool_starts": {
+    "forge": [
+      6,
+      3,
+      5,
+      4
+    ]
+  }
+}

@@ -1,0 +1,29 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 260,
+  "branch": "bolt/sluice-tells-a-failure-before-a-hold",
+  "head": "86eaec627c2ad96af9412db88658f389782e6075",
+  "from": {
+    "agent": "change/sluice-tells-each-waiting-session-of-a-check-that-holds-a-branch",
+    "worktree": "change/sluice-tells-each-waiting-session-of-a-check-that-holds-a-branch",
+    "path": "/Users/chuck/.local/share/flume/places/2db1db6f889b/change--sluice-tells-each-waiting-session-of-a-check-that-holds-a-branch",
+    "host": "deneb"
+  },
+  "submitted": "2026-12-23T00:33:10Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 1,
+  "state": "landed",
+  "tested": {
+    "combination": "0e75f8e910c00980b3adbe5620c86de216b1eeca",
+    "on": "b45b4b83decebd5105d76044342ad48549221e5e",
+    "submissions": [
+      260
+    ]
+  },
+  "result": "passed",
+  "landed_as": "000cbf7a1dde4c9c69a9175b53460df499aa5a2d",
+  "drive": "32eaa027-ca86-8bc8-aaa8-f77481c0a7c1",
+  "under_test_ms": 717000,
+  "span": "00-970d2ea5c1a75df460a60c9a0c161f14-2fe90ef3ed68c5de-01"
+}
