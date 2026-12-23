@@ -491,6 +491,24 @@ runners = { linux-x64 = "ubuntu-24.04", macos-arm64 = "macos-15" }
   a warning. Rename it only once every host that reads the policy runs a
   sluice that reads `[runs_on]`: an older one refuses the whole policy.
 
+A heavy check, such as an end-to-end suite, that is too slow for every
+merge stays out of `require`, and is run at a landed revision when someone
+asks with `sluice check <revision> --check '#check-e2e'`. Give its tasks a
+tag of their own in the runner, and say in the policy where they run,
+though no gate names them:
+
+```toml
+[runs_on]
+"#check-e2e" = ["github"]     # only in the pool, off the agents' machines
+
+[branches.main.systems_for]
+"#check-e2e" = ["linux-x64"]  # each system it must pass on
+```
+
+The pool needs a runner for each of those systems; without one, the check
+waits and `sluice check` says so. The branch's `timeout` bounds the run,
+and `trust` must hold the pool's signer.
+
 After a failure sluice tests fewer at once, halving the number for each
 blamed submission and adding one back per pass; `sluice status <branch>`
 shows `testing N at once (up to M)`. A branch stuck at one is a branch whose

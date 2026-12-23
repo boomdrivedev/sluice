@@ -13,6 +13,7 @@ pub mod branch;
 mod build_revision;
 pub mod caller;
 pub mod cgroups;
+pub mod check;
 pub mod costs;
 pub mod equip;
 pub mod exec;
@@ -183,6 +184,24 @@ Several worktrees are submitted all or none; the exit is 0 when every one
 landed, and otherwise the exit of the first, in the order given, that did not.";
 
 /// `sluice wait --help`'s examples and exits.
+const CHECK_AFTER_HELP: &str = "\
+Examples:
+  $ sluice check v1.4.0 --check '#check-e2e'
+  $ sluice check 4f1c9ae --check cli:e2e --check site:e2e --wait --json
+
+A check that is running there is joined, and one that passed there is
+answered from its record. One that failed runs again. No merge waits for
+any of them, and nothing takes an ask back.
+
+Exit codes:
+  0    asked or answered; with --wait, every check passed
+  1    with --wait, every check ended and one or more failed
+  2    refused: the revision, a check or the branch; nothing was asked for
+  3    sluice itself failed
+  5    --timeout ran out; the checks go on
+  64   a command line sluice cannot read
+  130  the wait was stopped; the checks go on";
+
 const WAIT_AFTER_HELP: &str = "\
 Examples:
   $ sluice wait 12
@@ -346,6 +365,15 @@ impl<T> Locked<T> for std::sync::Mutex<T> {
 /// `--timeout` is read by it too.
 pub fn timeout(text: &str) -> std::result::Result<std::time::Duration, String> {
     sluice_core::policy::parse_duration(text).map_err(|e| format!("{e:#}"))
+}
+
+/// When a wait bounded by `timeout` that starts now runs out.
+pub fn deadline(
+    clock: &dyn Clock,
+    timeout: Option<std::time::Duration>,
+) -> Option<chrono::DateTime<chrono::Utc>> {
+    let long = |t| chrono::Duration::from_std(t).unwrap_or(chrono::Duration::MAX);
+    clock.now().checked_add_signed(long(timeout?))
 }
 
 #[derive(Parser, Debug)]
@@ -659,6 +687,32 @@ pub enum Command {
         #[arg(long, value_name = "NAME")]
         remote: Option<String>,
         /// One JSON document on stdout, whatever the exit.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Run named checks at a revision the branch holds: checks too slow for
+    /// a merge, which nothing runs unless it is asked.
+    #[command(after_help = CHECK_AFTER_HELP)]
+    Check {
+        /// The revision: a commit, whole or shortened, or a tag.
+        revision: String,
+        /// A check to run there, a task or a tag of the runner's; give it
+        /// once for each.
+        #[arg(long = "check", value_name = "NAME", required = true)]
+        checks: Vec<String>,
+        /// The branch that holds the revision; the repository's default
+        /// branch where none is given.
+        #[arg(long)]
+        branch: Option<String>,
+        /// Follow the checks until each has ended, and exit by them; each
+        /// change is said on stderr.
+        #[arg(long)]
+        wait: bool,
+        /// Stop waiting after this long, as `90s`, `9m` or `1h30m`; the
+        /// checks go on.
+        #[arg(long, requires = "wait", value_parser = timeout)]
+        timeout: Option<std::time::Duration>,
+        /// One JSON document on stdout.
         #[arg(long)]
         json: bool,
     },
@@ -2043,6 +2097,7 @@ impl Cli {
                 Command::Status { .. } => "status",
                 Command::Overview { .. } => "overview",
                 Command::Refresh { .. } => "refresh",
+                Command::Check { .. } => "check",
                 Command::Amend { .. } => "amend",
                 Command::Withdraw { .. } => "withdraw",
                 Command::Exec { .. } => "exec",
@@ -2102,6 +2157,7 @@ impl Cli {
                 | Command::Status { json, .. }
                 | Command::Overview { json, .. }
                 | Command::Refresh { json, .. }
+                | Command::Check { json, .. }
                 | Command::Exec { json, .. }
                 | Command::Equip { json, .. }
                 | Command::Costs { json, .. }
@@ -3083,6 +3139,41 @@ fn dispatch(
         }
         .run(&s, out),
         Command::Previews { json } => preview::list(&s, host, json, out),
+        Command::Check {
+            revision,
+            checks,
+            branch,
+            wait,
+            timeout,
+            json,
+        } => {
+            let ask = host_process::protocol::CheckAsk {
+                revision,
+                checks,
+                branch,
+                wait,
+                json,
+            };
+            let deadline = deadline(clock, timeout);
+            let asked = match check::read(&s, host, &ask)? {
+                Ok(asked) => asked,
+                Err(refused) => return refused.say(json, out),
+            };
+            if !wait {
+                let code = check::write(&s, &asked, &ask, out)?;
+                serve();
+                return Ok(code);
+            }
+            let answer = s.ask_checks(&asked)?;
+            serve();
+            let waits = check::Waits {
+                deadline,
+                clock,
+                pause,
+            };
+            let mut step = || s.answer(&asked);
+            check::follow(&ask, answer, &waits, &mut step, &mut telemetry::say, out)
+        }
         Command::Release {
             name: Some(name),
             accept_failure,

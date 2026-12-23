@@ -1025,6 +1025,30 @@ processes once a second and misses a spike shorter than that. A host
 that hides its processes' environments, as macOS does, measures no check
 under moon.
 
+## `[cache]`: the push of a run's files
+
+This table names the one command that pushes the files a run's tests made
+to your cache, for every branch.
+
+```toml
+[cache]
+push = "scripts/push-cache {folder}"
+```
+
+`push` is the table's one key. `{folder}` stands for the folder that holds
+the run's files, so write it where your command takes that folder.
+
+sluice refuses a `[cache]` with no `push`, a `push` that isn't a string or
+has no `{folder}`, and any other key, naming `[cache]` and the key.
+
+This version of sluice reads the table and runs no push. Each branch's
+rules are the same with the table as without it.
+
+A sluice older than the release that reads `[cache]` refuses the whole
+policy for it, as it refuses every table it does not know. Add the table
+only once every host that reads the policy, and any fix build your pool's
+jobs install, runs a newer sluice.
+
 ## The host's config: `~/.config/sluice/config.toml`
 
 The cores and memory a host's runs share, who sluice pushes as, what it signs

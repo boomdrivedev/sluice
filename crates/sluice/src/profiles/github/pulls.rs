@@ -2656,9 +2656,35 @@ fn queued(branch: &str, ahead: &[String], queue: Queue) -> Shown {
     }
 }
 
+/// A pull request whose submission waits while `branch` holds on `check`,
+/// whose key names `file`, which its combination does not have as the check
+/// read it: `queue` is its queue on the host that posts it. Nobody is
+/// blamed, so it is no failure
+/// (`a-key-the-tree-does-not-bear-out-holds-the-branch@96f536086318`).
+fn held_shown(branch: &str, check: &str, file: &str, queue: Queue) -> Shown {
+    Shown {
+        posting: Posting {
+            text: None,
+            status: Status::Queued,
+            summary: summed(
+                &queue,
+                &format!(
+                    "{branch} holds on `{check}`, and nobody is blamed: `{check}` read \
+                     `{file}`, which this pull request's combination does not have as \
+                     `{check}` read it. It is tested again once a revision of {branch} \
+                     changes `{check}`'s inputs."
+                ),
+            ),
+            title: format!("waiting: {branch} holds on {check}, which read {file}"),
+        },
+        lines: Vec::new(),
+    }
+}
+
 /// A submitted pull request's state in the queue, `status` the branch's
-/// queue, whose order names what it is queued behind: `queue` is its queue
-/// on the host that posts it.
+/// queue, whose order names what it is queued behind, and whose hold on a
+/// key says what it waits on where it keeps it: `queue` is its queue on the
+/// host that posts it.
 fn queue_shown(
     branch: &str,
     e: &Submission,
@@ -2666,6 +2692,13 @@ fn queue_shown(
     names: &BTreeMap<u64, String>,
     queue: Queue,
 ) -> Shown {
+    let hold = status
+        .key_held
+        .as_ref()
+        .filter(|h| h.keeps(&status.submissions).contains(&e.id));
+    if let Some(h) = hold {
+        return held_shown(branch, &h.check, &h.file, queue);
+    }
     match (&e.tested, e.state) {
         (Some(t), State::Testing | State::Passed | State::Landing) => {
             let title = format!("testing {}", combination(branch, &t.submissions, names));
@@ -2718,6 +2751,8 @@ enum Outcome {
     },
     /// The forge refused its landing.
     Refused { words: String },
+    /// Its branch holds on a key, and it waits: no outcome of its own.
+    Held { check: String, file: String },
 }
 
 impl Outcome {
@@ -2788,6 +2823,7 @@ impl Outcome {
                 with: with.iter().map(|w| name_of(w.id, &w.from)).collect(),
             },
             Decided::Refused { words } => Outcome::Refused { words },
+            Decided::Held { check, file } => Outcome::Held { check, file },
         }
     }
 
@@ -2798,6 +2834,7 @@ impl Outcome {
             Outcome::Failed { .. } => State::Failed,
             Outcome::Conflict { .. } => State::Conflict,
             Outcome::Refused { .. } => State::Refused,
+            Outcome::Held { .. } => State::Waiting,
         }
     }
 }
@@ -2806,6 +2843,7 @@ impl Outcome {
 /// on the host that posts it.
 fn outcome_shown(branch: &str, o: &Outcome, names: &BTreeMap<u64, String>, queue: Queue) -> Shown {
     let (status, title, summary) = match o {
+        Outcome::Held { check, file } => return held_shown(branch, check, file, queue),
         Outcome::Landed {
             landed_as,
             beside: false,
@@ -2889,7 +2927,8 @@ fn outcome_shown(branch: &str, o: &Outcome, names: &BTreeMap<u64, String>, queue
     }
 }
 
-/// The comment on a pull request sent back; none for a landing. `from` is
+/// The comment on a pull request sent back; none for a landing, and none
+/// for one that waits on a hold, which asks nothing of it. `from` is
 /// the branch a submit's pull request is submitted from: sluice marks it a
 /// draft, and only its submitter's act brings it back.
 fn comment(
@@ -2906,7 +2945,7 @@ fn comment(
             .to_string(),
     };
     match o {
-        Outcome::Landed { .. } => None,
+        Outcome::Landed { .. } | Outcome::Held { .. } => None,
         Outcome::Refused { words } => Some(format!(
             "The forge refused this pull request's landing on {branch}, and it is held: \
              {words}\n\nPush a change that the forge takes, and sluice forms it again; or the \
@@ -3008,6 +3047,10 @@ impl Branch for FetchedOnce<'_> {
 
     fn held(&self, branch: &str) -> Result<Option<Rev>> {
         self.branch.held(branch)
+    }
+
+    fn named(&self, branch: &str, revision: &str) -> Result<sluice_seams::Named> {
+        self.branch.named(branch, revision)
     }
 
     fn copy(&self, branch: &str) -> Result<HostCopy> {
@@ -4228,7 +4271,8 @@ impl Pulls {
             .map(|(id, e)| (*id, format!("#{}", e.number)))
             .collect();
         let outcome = Outcome::decided(&n.decided);
-        // Decided, so out of the queue, with nothing ahead of it.
+        // Decided, so out of the queue, with nothing ahead of it; one that
+        // waits on a hold is shown with what is ahead of it by intake.
         let queue = Queue {
             host: self.peer.name.clone(),
             taken_in: true,
@@ -4260,7 +4304,7 @@ impl Pulls {
                 r,
             )
         })?;
-        if matches!(outcome, Outcome::Landed { .. }) {
+        if matches!(outcome, Outcome::Landed { .. } | Outcome::Held { .. }) {
             return Ok(Delivery::Handed {
                 way: "pull-request".into(),
                 to,
@@ -4643,6 +4687,106 @@ mod tests {
             assert_eq!(check.name, SLUICE_CHECK);
             assert_eq!(check.posting.status, Status::Success);
             assert_eq!(check.posting.text.as_deref(), Some(comment.body.as_str()));
+        })
+    }
+
+    /// satisfies: `a-key-the-tree-does-not-bear-out-holds-the-branch@96f536086318`:
+    /// a pull request whose submission a hold keeps, itself or queued after
+    /// one it holds, shows sluice's check queued, naming the check and the
+    /// file and that nobody is blamed, the same from intake and from the
+    /// hold's notice, which posts no comment, marks no draft and is
+    /// confirmed on receipt; one the hold does not keep shows as queued.
+    #[test]
+    fn a_hold_shows_a_request_waiting() {
+        crate::in_kit(|kit, programs| {
+            let mut after = submitted(13, "pull/42", "waiting");
+            after.after = vec![12];
+            let subs = [
+                submitted(12, "pull/41", "waiting"),
+                after,
+                submitted(14, "pull/43", "queued"),
+            ];
+            let mut status = status_of(&subs);
+            status.key_held = Some(sluice_core::records::KeyHold {
+                check: "a:test".into(),
+                file: "a/settings".into(),
+                why: "a:test: a/settings is not in the tree".into(),
+                at: Rev::new("m0"),
+                ids: vec![12],
+                since: "2026-12-22T10:15:00Z".into(),
+                told: vec![12],
+            });
+            let names = names(&subs);
+            let shown = |e: &Submission| {
+                queue_shown("main", e, &status, &names, queue_at("b", Some(e), &status)).posting
+            };
+            let title = "waiting: main holds on a:test, which read a/settings";
+            for e in &subs[..2] {
+                let posting = shown(e);
+                assert_eq!(
+                    (posting.status, posting.title.as_str()),
+                    (Status::Queued, title)
+                );
+                assert!(
+                    posting.summary.contains("nobody is blamed"),
+                    "{}",
+                    posting.summary
+                );
+            }
+            assert!(shown(&subs[2]).title.starts_with("queued"));
+
+            let dir = kit.state().join("pulls-held");
+            std::fs::create_dir_all(&dir).unwrap();
+            let repo = Repo::from_url("https://github.com/o/r.git").unwrap();
+            let forge = Arc::new(FileForge::new(&dir.join("github.json"), &repo));
+            let pulls = Pulls::new(
+                Arc::new(GitRefs::new(
+                    &dir,
+                    None,
+                    Arc::new(retry::Policy::command()),
+                    programs.clone(),
+                )),
+                &dir,
+                Some(forge.clone()),
+                Kept::new(&dir.join("state")),
+                crate::instance::DISCOVERY,
+                sluice_core::Peer {
+                    name: "b".into(),
+                    ..Default::default()
+                },
+            );
+            pulls.entries.locked().insert(
+                12,
+                Entry {
+                    repo: repo.clone(),
+                    number: 41,
+                    head: "h12".into(),
+                },
+            );
+            let delivery = pulls
+                .notify(&Notification {
+                    id: "12:held-20261222T101500Z".into(),
+                    submission: 12,
+                    branch: "main".into(),
+                    to: subs[0].from.clone(),
+                    decided: Decided::Held {
+                        check: "a:test".into(),
+                        file: "a/settings".into(),
+                    },
+                    report: None,
+                })
+                .unwrap();
+            assert!(
+                matches!(&delivery, Delivery::Handed { confirms: true, .. }),
+                "{delivery:?}"
+            );
+            let held = forge.held().unwrap();
+            let [check] = held.posted["h12"].as_slice() else {
+                panic!("sluice's check alone: {:?}", held.posted["h12"]);
+            };
+            assert_eq!(check.name, SLUICE_CHECK);
+            assert_eq!(check.posting, shown(&subs[0]));
+            assert!(held.comments.values().all(|c| c.is_empty()));
         })
     }
 

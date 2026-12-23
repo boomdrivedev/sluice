@@ -215,7 +215,8 @@ checkout that two hosts' documents both list SHALL count once (123).
 
 A worktree SHALL be forecast once, whichever herdr servers' panes are in
 it, and its count SHALL follow its head within a second of the
-worktree's line that names the new head. The head and the count SHALL
+worktree's line that names the new head, or, where another change came
+in the two seconds before, at the end of those two seconds. The head and the count SHALL
 come from the worktree's line, and the forecast SHALL be asked on the
 source's input; the plugin SHALL start no git for them.
 
@@ -231,7 +232,8 @@ source's input; the plugin SHALL start no git for them.
 - **WHEN** the pane's worktree, `3 ahead · clean`, gets one more commit
   and no document or herdr event follows
 - **THEN** within a second of the worktree's line the forecast is asked
-  again and the token is `4 ahead · clean`, and no git ran
+  again and the token is `4 ahead`, and within two seconds of the
+  forecast's answer it is `4 ahead · clean`, and no git ran
 
 ### Requirement: Every server's panes get their tokens
 
@@ -252,6 +254,13 @@ from every other's.
 - **WHEN** one of two servers stops while their panes show `#95 testing`
 - **THEN** the other server's tokens are set as before, and no call is
   made to the stopped one
+
+#### Scenario: A torn file
+
+- **WHEN** one document, one repository's learned submissions or one
+  check among the files kept is torn or empty
+- **THEN** only the tokens that rest on that file change, and every other
+  token stays right
 
 ### Requirement: A pane's folder and named branch are read at herdr's events
 

@@ -22,7 +22,7 @@
 //! written with none read as the log's; `branch.json` names the log's
 //! too (`log`).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 use sluice_seams::{
@@ -1087,6 +1087,113 @@ impl Candidate {
     }
 }
 
+/// The checks asked for at one landed revision of the branch, apart from
+/// its queue: no combination, no verdict and no landing reads it
+/// (`sluice-runs-named-checks-at-a-landed-revision-when-asked@b46bad36b85c`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AskedChecks {
+    /// `a<n>`, from the branch's count of places.
+    pub id: String,
+    pub revision: Rev,
+    /// Each check asked for, in the order it was first asked.
+    pub checks: Vec<AskedCheck>,
+    /// The runs opened for them, as a combination's are.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub runs: Vec<SystemRun>,
+    /// What failed in each run, by its index.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub failed: BTreeMap<usize, Vec<FailedTask>>,
+    /// Where what each failed run printed is kept, by its index: a path on
+    /// the host that read it, or its pool's job's address.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub run_logs: BTreeMap<usize, String>,
+    /// Its runs in a row that left a check with no result, as a
+    /// combination counts them.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub not_run_runs: u32,
+    /// Its revision is published for every host that may take a run of it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub published: bool,
+    /// What stopped the last round's step of it, until a round takes the
+    /// step whole.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// One check asked for at a revision.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AskedCheck {
+    /// The task or the `#tag`, as asked.
+    pub check: String,
+    /// The tasks it has at the revision.
+    pub tasks: Vec<String>,
+    /// When it was last asked for with something to run.
+    pub at: String,
+    /// The host that asked.
+    pub by: String,
+    /// Asked, and no round of the lead has opened its runs since.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub wanted: bool,
+}
+
+impl AskedChecks {
+    /// The tasks that `name`, a check as a run of it holds one, stands for:
+    /// those of the check asked for by that name, or itself, a single task
+    /// run again.
+    pub fn tasks_of(&self, name: &str) -> BTreeSet<String> {
+        match self.checks.iter().find(|c| c.check == name) {
+            Some(c) => c.tasks.iter().cloned().collect(),
+            None => BTreeSet::from([name.to_string()]),
+        }
+    }
+
+    /// Every task that `names` stand for.
+    pub fn tasks_of_all<'n>(
+        &self,
+        names: impl IntoIterator<Item = &'n String>,
+    ) -> BTreeSet<String> {
+        names.into_iter().flat_map(|n| self.tasks_of(n)).collect()
+    }
+
+    /// The run that run `i` follows up, first of its chain: the one that
+    /// holds the checks by the names they were asked by.
+    pub fn root_of(&self, mut i: usize) -> usize {
+        while let Some(before) = self.runs[i].follows {
+            i = before;
+        }
+        i
+    }
+
+    /// Whether nothing of it is left to run: every run closed, with nothing
+    /// of it to run again, and every ask taken up.
+    pub fn ended(&self) -> bool {
+        self.runs.iter().all(|r| r.state == RunState::Closed)
+            && !self.checks.iter().any(|c| c.wanted)
+            && crate::asked::chains(&self.runs)
+                .iter()
+                .all(|chain| self.left(chain).is_empty())
+    }
+
+    /// Whether a round has something to do for it, or waits on a run of it:
+    /// not where every run left is one that no machine may take.
+    pub fn at_work(&self) -> bool {
+        let idle = |chain: &Vec<usize>| {
+            let last = &self.runs[*chain.last().expect("a chain holds a run")];
+            last.state == RunState::Open && last.no_executor
+        };
+        let every = |r: &SystemRun| r.state == RunState::Closed || r.state == RunState::Open;
+        self.checks.iter().any(|c| c.wanted)
+            || !self.runs.iter().all(every)
+            || crate::asked::chains(&self.runs)
+                .iter()
+                .any(|chain| !idle(chain) && !self.left(chain).is_empty())
+    }
+}
+
+/// How many ended [`AskedChecks`] a branch's records keep, for a wait that
+/// reads its end and for the logs they name.
+pub const KEPT_ASKED: usize = 20;
+
 /// One landing commit of a landing, for the submission it lands.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LandingCommitRecord {
@@ -1168,6 +1275,9 @@ pub enum DecidedRecord {
     },
     /// The forge refused its landing.
     Refused { words: String },
+    /// The branch holds on `check`, whose key names `file`, and the
+    /// submission waits on the hold: it decides nothing.
+    Held { check: String, file: String },
 }
 
 impl DecidedRecord {
@@ -1197,6 +1307,7 @@ impl DecidedRecord {
             },
             DecidedRecord::Conflict { paths, with } => Decided::Conflict { paths, with },
             DecidedRecord::Refused { words } => Decided::Refused { words },
+            DecidedRecord::Held { check, file } => Decided::Held { check, file },
         }
     }
 
@@ -1206,6 +1317,7 @@ impl DecidedRecord {
             DecidedRecord::Failed { .. } => "failed",
             DecidedRecord::Conflict { .. } => "conflict",
             DecidedRecord::Refused { .. } => "refused",
+            DecidedRecord::Held { .. } => "held",
         }
     }
 }
@@ -1314,6 +1426,11 @@ pub struct BranchDoc {
     /// `a-hosts-room-is-counted-in-cores-and-memory-against-declared-costs`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub pool_starts: BTreeMap<String, Vec<u64>>,
+    /// The checks asked for at landed revisions, one entry for each
+    /// revision, the last asked last
+    /// (`sluice-runs-named-checks-at-a-landed-revision-when-asked@b46bad36b85c`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub asked: Vec<AskedChecks>,
 }
 
 /// How many of a pool's starts a branch's records keep.
@@ -1378,6 +1495,63 @@ pub struct KeyHold {
     /// The entries it holds: those of each combination refused so.
     pub ids: Vec<u64>,
     pub since: String,
+    /// The entries told of it, each once; left out while there are none,
+    /// as in a hold recorded before it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub told: Vec<u64>,
+}
+
+/// How the outcome of a hold's notice begins in its key, `<id>:held-<start>`.
+const HELD: &str = "held-";
+
+impl KeyHold {
+    /// The key of the notice that tells submission `id` of this hold,
+    /// `<id>:held-<start>`, its start `since` with no `-` and no `:`. A
+    /// later hold starts later, so its notice has another key.
+    pub fn notice_key(&self, id: u64) -> String {
+        let start: String = self
+            .since
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric())
+            .collect();
+        format!("{id}:{HELD}{start}")
+    }
+
+    /// Whether `key`, `<id>:<outcome>`, is of a hold's notice, this one's
+    /// or another's.
+    pub fn is_notice_key(key: &str) -> bool {
+        key.split_once(':')
+            .is_some_and(|(_, outcome)| outcome.starts_with(HELD))
+    }
+
+    /// The submissions of `subs`, the branch's, that this hold keeps
+    /// waiting: each in the queue that it holds, and each queued after one
+    /// of them, directly or through another.
+    pub fn keeps<'a>(&self, subs: impl IntoIterator<Item = &'a Submission>) -> BTreeSet<u64> {
+        let mut rest: Vec<&Submission> = subs.into_iter().filter(|s| !s.state.is_out()).collect();
+        let mut kept = BTreeSet::new();
+        loop {
+            let before = kept.len();
+            rest.retain(|s| {
+                let keeps = self.ids.contains(&s.id) || s.after.iter().any(|a| kept.contains(a));
+                if keeps {
+                    kept.insert(s.id);
+                }
+                !keeps
+            });
+            if kept.len() == before {
+                return kept;
+            }
+        }
+    }
+
+    /// What its notice says it is.
+    pub fn told_as(&self) -> DecidedRecord {
+        DecidedRecord::Held {
+            check: self.check.clone(),
+            file: self.file.clone(),
+        }
+    }
 }
 
 /// A host's copy of the branch left behind its landing: the value it
@@ -1442,7 +1616,20 @@ impl BranchDoc {
             start_failures: Vec::new(),
             kept: None,
             pool_starts: BTreeMap::new(),
+            asked: Vec::new(),
         }
+    }
+
+    /// Let go of the ended asks before the last [`KEPT_ASKED`]; one with
+    /// anything left to run stays however old it is.
+    pub fn prune_asked(&mut self) {
+        let ended = self.asked.iter().filter(|a| a.ended()).count();
+        let mut over = ended.saturating_sub(KEPT_ASKED);
+        self.asked.retain(|a| {
+            let go = over > 0 && a.ended();
+            over -= usize::from(go);
+            !go
+        });
     }
 
     /// The pool `pool` started a run `seconds` after its dispatch: kept
@@ -2684,6 +2871,59 @@ mod tests {
         assert_eq!(doc.held, None);
         assert!(doc.copies.is_empty());
         assert_eq!(String::from_utf8(to_document(&doc)).unwrap(), old);
+    }
+
+    /// The asked checks read back as written; records written before them
+    /// read as before, and a branch with none writes the same bytes. Only
+    /// the last ended entries are kept, and one still running however old.
+    #[test]
+    fn asked_checks_read_back_and_are_left_out_where_none_are() {
+        let old = r#"{
+  "schema": "sluice/branch@1",
+  "branch": "bolt/x",
+  "log": "sluice/log@1",
+  "base": "c43609b",
+  "verified": true,
+  "window": 4,
+  "next_place": 3,
+  "next_candidate": 5,
+  "candidates": [],
+  "landing": null,
+  "release": [],
+  "outbox": []
+}
+"#;
+        let mut doc: BranchDoc = serde_json::from_str(old).unwrap();
+        assert!(doc.asked.is_empty());
+        assert_eq!(String::from_utf8(to_document(&doc)).unwrap(), old);
+
+        let entry = |n: usize, wanted: bool| AskedChecks {
+            id: format!("a{n}"),
+            revision: Rev::new(format!("r{n}")),
+            checks: vec![AskedCheck {
+                check: "#tools".into(),
+                tasks: vec!["cli:tools".into()],
+                at: "2026-12-22T21:04:11Z".into(),
+                by: "deneb".into(),
+                wanted,
+            }],
+            runs: Vec::new(),
+            failed: BTreeMap::new(),
+            run_logs: BTreeMap::new(),
+            not_run_runs: 0,
+            published: false,
+            error: None,
+        };
+        doc.asked.push(entry(0, true));
+        doc.asked
+            .extend((1..=KEPT_ASKED + 2).map(|n| entry(n, false)));
+        let read: BranchDoc = serde_json::from_slice(&to_document(&doc)).unwrap();
+        assert_eq!(read, doc);
+
+        doc.prune_asked();
+        let ids: Vec<&str> = doc.asked.iter().map(|a| a.id.as_str()).collect();
+        assert_eq!(ids.len(), KEPT_ASKED + 1);
+        assert_eq!(ids[..2], ["a0", "a3"], "the oldest ended go first");
     }
 
     /// A document an earlier sluice wrote with the places whose candidate
@@ -3941,5 +4181,46 @@ mod tests {
             r#"{"task":"root:integration","failed_by":["api:integration"]}"#
         );
         assert_eq!(serde_json::from_str::<FailedTask>(&json).unwrap(), by);
+    }
+
+    /// satisfies: `a-key-the-tree-does-not-bear-out-holds-the-branch@96f536086318`:
+    /// a hold keeps the entries told of it, left out while there are none
+    /// and read as none from a record without them, and keys each entry's
+    /// notice by its start, which a delivery's key in its store reads back.
+    #[test]
+    fn a_hold_keeps_who_was_told_and_keys_its_notices() {
+        let old = r#"{"check":"root:format","file":"src/lib.rs","why":"w","at":"a1",
+            "ids":[12],"since":"2026-12-22T10:15:00Z"}"#;
+        let mut hold: KeyHold = serde_json::from_str(old).unwrap();
+        assert!(hold.told.is_empty());
+        assert!(!serde_json::to_string(&hold).unwrap().contains("told"));
+        hold.told.push(12);
+        let written = serde_json::to_string(&hold).unwrap();
+        assert!(written.contains(r#""told":[12]"#), "{written}");
+        assert_eq!(serde_json::from_str::<KeyHold>(&written).unwrap(), hold);
+
+        let key = hold.notice_key(12);
+        assert_eq!(key, "12:held-20261222T101500Z");
+        assert!(KeyHold::is_notice_key(&key) && !KeyHold::is_notice_key("12:failed"));
+        let stored = crate::deliveries::StoreKey::of("o/r", "main", &key).unwrap();
+        let read = crate::deliveries::StoreKey::read(&stored.to_string());
+        assert_eq!(read.map(|k| k.printed()), Some(key.clone()));
+        let later = KeyHold {
+            since: "2026-12-22T11:00:00Z".into(),
+            ..hold.clone()
+        };
+        assert_ne!(later.notice_key(12), key);
+
+        let item = OutboxItem {
+            id: key,
+            submission: 12,
+            outcome: hold.told_as(),
+        };
+        let doc = serde_json::to_value(&item).unwrap();
+        assert_eq!(
+            doc["told"],
+            serde_json::json!({"outcome": "held", "check": "root:format", "file": "src/lib.rs"})
+        );
+        assert_eq!(serde_json::from_value::<OutboxItem>(doc).unwrap(), item);
     }
 }

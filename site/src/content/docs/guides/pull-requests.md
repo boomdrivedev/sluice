@@ -376,6 +376,7 @@ check reads:
 | `waiting: withdrawn by the operator` | a pull request a person opened, withdrawn with `sluice withdraw` (`by the planner` when a planner withdrew it); sluice takes it again on new commits, or once it is marked a draft and then ready for review |
 | `waiting: needs 1 review, qa/approved` | out of draft, and these are missing on its latest commit; the details add where it would land now: "merges without conflict behind #38, #40" or "conflicts with #40 in plan.py" |
 | `queued behind #38, #40` | in the queue, behind the pull requests it names |
+| `waiting: main holds on root:format, which read src/lib.rs` | in the queue, and nobody is blamed: `main` [holds on that check](/reference/commands/#a-check-that-holds-the-branch), and the pull request is tested again once a revision of `main` changes the check's inputs. sluice posts no comment for it |
 | `testing main + #38 + #40 + #41` | its combination is being tested |
 | `failed: app:test` | its combination failed and it is to blame; the comment names the failed tests and where their logs are |
 | `conflict: plan.py` | it no longer merges with what is ahead of it; the comment names the files and the pull requests |

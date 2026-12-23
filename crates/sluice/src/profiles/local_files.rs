@@ -22,8 +22,8 @@ use std::sync::Mutex;
 use anyhow::{anyhow, bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use sluice_seams::{
-    Changes, Guard, ResultAsk, RunLogs, Snapshot, State, TaskLog, TaskProgress, Written, FINISHED,
-    KEPT_LOGS, RUN_LOG,
+    log_kind, Changes, Guard, ResultAsk, RunLogs, Snapshot, State, TaskLog, TaskProgress, Written,
+    FINISHED, KEPT_LOGS, RUN_LOG,
 };
 
 use crate::runs::flat_name;
@@ -728,11 +728,12 @@ impl State for LocalFiles {
                 text: here.join(&name).display().to_string(),
             });
         }
-        // Only the last KEPT_LOGS candidates keep theirs.
+        // Only the last KEPT_LOGS of this one's kind keep theirs.
         let mut all = Vec::new();
         for e in std::fs::read_dir(&dir)? {
             let e = e?;
-            if e.file_type()?.is_dir() {
+            let kind = log_kind(&e.file_name().to_string_lossy());
+            if e.file_type()?.is_dir() && kind == log_kind(candidate) {
                 all.push((e.metadata()?.modified()?, e.path()));
             }
         }

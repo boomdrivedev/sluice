@@ -66,6 +66,13 @@ pub fn notice(id: u64, branch: &str, decided: &Decided) -> String {
              Withdraw it or submit again from its place, or the operator pushes it again once \
              the forge takes it."
         ),
+        // A hold decides nothing of it and asks no change of its work
+        // (`a-key-the-tree-does-not-bear-out-holds-the-branch@96f536086318`).
+        Decided::Held { check, file } => format!(
+            "[sluice] #{id} waits on {branch}, and nobody is blamed: {check} read {file}, which \
+             its combination does not have as {check} read it. It is tested again once a \
+             revision of {branch} changes {check}'s inputs. sluice status {branch} shows the hold."
+        ),
     }
 }
 
@@ -137,6 +144,24 @@ mod tests {
         assert_eq!(
             notice(14, "main", &with_the_branch),
             "[sluice] #14 conflicts on main in src/lib.rs. sluice wait 14 shows it."
+        );
+    }
+
+    /// satisfies: `a-key-the-tree-does-not-bear-out-holds-the-branch@96f536086318`:
+    /// a hold's notice names the submission, the branch, the check and the
+    /// file, says that nobody is blamed and what ends the hold.
+    #[test]
+    fn a_holds_notice_is_one_line() {
+        let held = Decided::Held {
+            check: "root:format".into(),
+            file: "src/lib.rs".into(),
+        };
+        assert_eq!(held.word(), "held");
+        assert_eq!(
+            notice(12, "main", &held),
+            "[sluice] #12 waits on main, and nobody is blamed: root:format read src/lib.rs, \
+             which its combination does not have as root:format read it. It is tested again once \
+             a revision of main changes root:format's inputs. sluice status main shows the hold."
         );
     }
 }

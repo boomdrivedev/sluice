@@ -90,6 +90,13 @@ pub struct Entry {
     /// for an older sluice's entry, which holds the even share.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cost: Option<Cost>,
+    /// It is a check asked for at a landed revision, whose entry is a
+    /// session's in every other way: it holds none of the combinations'
+    /// reserve, and an older sluice on the host reads it as one. It is left
+    /// out of each repository's share
+    /// (`sluice-runs-named-checks-at-a-landed-revision-when-asked@b46bad36b85c`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub asked: bool,
 }
 
 impl Entry {
@@ -123,7 +130,8 @@ impl BranchRuns {
 pub struct Holds {
     /// Submissions' runs.
     pub queue: Cost,
-    /// Session runs and previews' commands.
+    /// Session runs, previews' commands and checks asked for at a landed
+    /// revision.
     pub sessions: Cost,
 }
 
@@ -269,13 +277,14 @@ impl HostCount {
         Ok(out)
     }
 
-    /// Each repository's checks running on the host, both kinds counted:
-    /// its runs under test, by which the next part of the bound that
-    /// frees goes to the repository with the fewest.
+    /// Each repository's checks running on the host, both kinds counted
+    /// and none that was asked for at a landed revision: its runs under
+    /// test, by which the next part of the bound that frees goes to the
+    /// repository with the fewest.
     pub fn under_test(&self) -> Result<std::collections::BTreeMap<PathBuf, usize>> {
         let mut out = std::collections::BTreeMap::new();
         for (name, e) in self.recorded()? {
-            if self.live(&name, &e)? {
+            if !e.asked && self.live(&name, &e)? {
                 *out.entry(e.repository).or_default() += 1;
             }
         }
@@ -490,6 +499,7 @@ mod tests {
             admitted: "2026-10-23T00:00:00Z".into(),
             branch: None,
             cost: None,
+            asked: false,
         }
     }
 

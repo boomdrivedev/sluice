@@ -227,14 +227,21 @@ pull request it was taken from, or your branch with neither. By default:
   submission's number: `chore(land): #12 Batch review cards`.
 
 A policy's own `[landing] subject` holds for every subject. Trailers record the
-submission's number, who submitted it and what was tested:
+submission's number, who submitted it, what was tested and the revision whose
+gate judged it:
 
 ```
 Sluice-Submission: 12
 Sluice-From: agent-1 (touches)
 Sluice-Tested: 9ab3d07c11
 Sluice-Result: passed (2 run, 31 replayed)
+Sluice-Judged-At: c41e8f2d907a3b5e1c6f84d2a0b9e7c3f5182d6a
 ```
+
+`Sluice-Judged-At` is, in full, the revision of the branch whose checks and
+policy your work was judged by: the one the landing moved the branch from.
+Submissions that landed together name the same one, so read it there and
+never from the commit's first parent.
 
 A change that landed beside the queue names no combination, since none
 was run. Its result is its own, passed with nothing run, followed by the
@@ -245,6 +252,7 @@ branch that result landed as and its own words:
 Sluice-Submission: 15
 Sluice-From: agent-4 (guide)
 Sluice-Result: passed (0 run, 0 replayed) beside the queue: no required check reads its changes; covered by the result at b7d2e94f031c5a8e6d2f40b9a7c3e1d58f6a2b47, passed (2 run, 31 replayed)
+Sluice-Judged-At: b7d2e94f031c5a8e6d2f40b9a7c3e1d58f6a2b47
 ```
 
 A tool that reads a branch's head as passed reads the first word of

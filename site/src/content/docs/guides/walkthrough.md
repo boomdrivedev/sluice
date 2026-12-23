@@ -268,6 +268,7 @@ chore(land): #15 guide
 Sluice-Submission: 15
 Sluice-From: agent-4 (guide)
 Sluice-Result: passed (0 run, 0 replayed) beside the queue: no required check reads its changes; covered by the result at c41e8f2d7a09b3e5f1c6284d0a9e7b3c5f18d2a6, passed (3 run, 28 replayed)
+Sluice-Judged-At: c41e8f2d7a09b3e5f1c6284d0a9e7b3c5f18d2a6
 ```
 
 And before submitting, an agent can ask whether its work would conflict:
@@ -339,6 +340,7 @@ Author: sluice <sluice@localhost>
     Sluice-From: agent-1 (touches)
     Sluice-Tested: 9ab3d07c11
     Sluice-Result: passed (2 run, 31 replayed)
+    Sluice-Judged-At: c41e8f2d7a09b3e5f1c6284d0a9e7b3c5f18d2a6
 ```
 
 ## 9. Reading and changing the queue
