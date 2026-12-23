@@ -46,8 +46,8 @@ jobs:
         id: sluice
       # sluice: your own steps, after the checks, in $SLUICE_CHECKOUT
       # Pushes the builds' cache entries to timber's store, so a publish builds
-      # nothing. timber-action's v1.1.0, by its hash while v1 is stuck; then `@v1`.
-      - uses: boomdrivedev/timber-action/push@80a7b3ab2dbf9746b7fea6bd0ac36c1e24b8348b
+      # nothing.
+      - uses: boomdrivedev/timber-action/push@v1
         if: ${{ !cancelled() && steps.sluice.outputs.checkout != '' }}
         with:
           checkout: ${{ steps.sluice.outputs.checkout }}
