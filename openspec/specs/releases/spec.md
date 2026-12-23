@@ -138,11 +138,10 @@ words of timber's `dist.sh`, and pack nothing.
 
 ### Requirement: Every gate requires the archives, built on the pool
 
-Every branch's gate, `main`'s and each bolt's, SHALL require each
-archive's `cli:dist-<system>` on its own system, `linux-x64`,
-`linux-arm64` or, for the macOS archive, `pool-macos-arm64`, the pool's
-Mac, and `site:archive` on `linux-x64`, which only the pool has runners
-for and deneb's signer does not claim, and SHALL trust `forge`
+Every branch's gate SHALL require each `cli:dist-<system>` on its own
+system, `linux-x64`, `linux-arm64` or `pool-macos-arm64`, and
+`site:archive` on `linux-x64`, which only the pool has runners for and
+deneb's signer does not claim, and SHALL trust `forge`
 (`a-bolts-merge-builds-the-same-files-as-a-merge-into-main@5ae057099787`).
 `main` SHALL run `#check-static` and `#check-fast` on `macos-arm64`, and
 require no dist task whose archive the release does not publish.
