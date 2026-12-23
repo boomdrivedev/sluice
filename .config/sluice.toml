@@ -45,6 +45,7 @@ require = [
   "#check-fast",
   "cli:dist-x86_64-linux",
   "cli:dist-aarch64-linux",
+  "cli:dist-aarch64-darwin",
   "site:archive",
 ]
 systems = ["macos-arm64"]
@@ -55,15 +56,16 @@ remote = "origin"
 [branches."bolt/*".systems_for]
 "cli:dist-x86_64-linux" = ["linux-x64"]
 "cli:dist-aarch64-linux" = ["linux-arm64"]
+"cli:dist-aarch64-darwin" = ["pool-macos-arm64"]
 "site:archive" = ["linux-x64"]
 
-# No gate builds a macOS archive: deneb has no store to push its cache entry to.
 [branches.main]
 require = [
   "#check-static",
   "#check-fast",
   "cli:dist-x86_64-linux",
   "cli:dist-aarch64-linux",
+  "cli:dist-aarch64-darwin",
   "site:archive",
   "nix:build",
 ]
@@ -80,6 +82,7 @@ reviews = 0
 [branches.main.systems_for]
 "cli:dist-x86_64-linux" = ["linux-x64"]
 "cli:dist-aarch64-linux" = ["linux-arm64"]
+"cli:dist-aarch64-darwin" = ["pool-macos-arm64"]
 "site:archive" = ["linux-x64"]
 
 # The slow tiers drive worktrunk and a container engine, which the pool's machines

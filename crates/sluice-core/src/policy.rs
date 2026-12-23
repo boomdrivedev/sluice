@@ -2787,13 +2787,13 @@ hold = "5m"
         // The pool's machines take their tools from .prototools, and no Nix.
         let setup: Vec<&str> = pool.setup.iter().map(|s| s.name).collect();
         assert_eq!(setup, ["proto"]);
-        // Each Linux archive and the site's on its own system, which only
-        // the pool has a runner for and deneb's signer does not claim. No
-        // gate builds a macOS archive, which sluice does not publish
-        // (.config/timber.toml).
+        // Each archive on its own system, which only the pool has a runner
+        // for and deneb's signer does not claim: the macOS one on the
+        // pool's Mac, never on deneb.
         let archives = [
             ("cli:dist-x86_64-linux", "linux-x64"),
             ("cli:dist-aarch64-linux", "linux-arm64"),
+            ("cli:dist-aarch64-darwin", "pool-macos-arm64"),
             ("site:archive", "linux-x64"),
         ];
         let hosts = places(&[HOSTS]);

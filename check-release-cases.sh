@@ -113,28 +113,47 @@ expect "$named" "check-release.sh exits $status" [ "$status" -ne 0 ]
 expect "$named" "it names not sessions and linux-x64: $out" \
   says "$out" "release: sessions claims linux-x64, so deneb could build cli:dist-x86_64-linux"
 
-named="A macOS archive among the outputs"
+named="The macOS archive on deneb's system"
 fresh
-edit .config/timber.toml '
-  /^outputs = \[/ { sub(/^outputs = \[/, "outputs = [\"sluice-aarch64-darwin.tar.gz\", ") }
-  { print }
-'
+edit .config/sluice.toml '{ sub(/^"cli:dist-aarch64-darwin" = \["pool-macos-arm64"\]$/, "\"cli:dist-aarch64-darwin\" = [\"macos-arm64\"]"); print }'
 check
 expect "$named" "check-release.sh exits $status" [ "$status" -ne 0 ]
-expect "$named" "it names not the macOS archive: $out" \
-  says "$out" "release: component sluice: names the output sluice-aarch64-darwin.tar.gz, which is none of its archives"
+expect "$named" "it names not cli:dist-aarch64-darwin and pool-macos-arm64: $out" \
+  says "$out" "release: main: runs cli:dist-aarch64-darwin on macos-arm64, where it runs on pool-macos-arm64"
 
-named="A macOS archive in main's gate"
+named="A bolt's gate without the macOS archive"
 fresh
 edit .config/sluice.toml '
   /^\[/ { table = $0 }
-  table == "[branches.main]" && /^require = \[/ { sub(/^require = \[/, "require = [\"cli:dist-aarch64-darwin\", ") }
+  !(table == "[branches.\"bolt/*\"]" && $0 == "  \"cli:dist-aarch64-darwin\",") { print }
+'
+check
+expect "$named" "check-release.sh exits $status" [ "$status" -ne 0 ]
+expect "$named" "it names not bolt/* and cli:dist-aarch64-darwin: $out" \
+  says "$out" "release: bolt/*: requires no cli:dist-aarch64-darwin, so a merge into bolt/* builds no sluice-aarch64-darwin.tar.gz"
+
+named="An unknown archive among the outputs"
+fresh
+edit .config/timber.toml '
+  { print }
+  $0 == "outputs = [" { print "  \"sluice-x86_64-darwin.tar.gz\"," }
+'
+check
+expect "$named" "check-release.sh exits $status" [ "$status" -ne 0 ]
+expect "$named" "it names not the unknown archive: $out" \
+  says "$out" "release: component sluice: names the output sluice-x86_64-darwin.tar.gz, which is none of its archives"
+
+named="An unpublished archive in main's gate"
+fresh
+edit .config/sluice.toml '
+  /^\[/ { table = $0 }
+  table == "[branches.main]" && /^require = \[/ { sub(/^require = \[/, "require = [\"cli:dist-x86_64-darwin\", ") }
   { print }
 '
 check
 expect "$named" "check-release.sh exits $status" [ "$status" -ne 0 ]
-expect "$named" "it names not the macOS archive's task: $out" \
-  says "$out" "release: main: requires cli:dist-aarch64-darwin, whose archive the release does not publish"
+expect "$named" "it names not the unpublished archive's task: $out" \
+  says "$out" "release: main: requires cli:dist-x86_64-darwin, whose archive the release does not publish"
 
 named="Another workflow as the verdicts' signer"
 fresh
