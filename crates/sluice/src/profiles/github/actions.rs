@@ -41,12 +41,6 @@ impl Actions {
         Repo::from_url(&url).ok_or_else(|| anyhow!("{remote} ({url}) is no repository on GitHub"))
     }
 
-    /// The workflow a `github` table names, as the API names it: its file.
-    fn workflow(kind: &(String, Setting)) -> Result<String> {
-        let path = field(kind, "workflow")?;
-        Ok(path.rsplit('/').next().unwrap_or(&path).to_string())
-    }
-
     /// Start a run of `workflow` on `git_ref`: a call that starts
     /// something, which nothing reads back, so one whose answer was not
     /// read is never sent again and fails [`sluice_seams::Unanswered`] for
@@ -68,7 +62,7 @@ impl Actions {
     /// host keeps (`every-forge-read-is-conditional`); none where no run
     /// bears it.
     fn run_of(&self, repo: &Repo, workflow: &str, claim: &str) -> Result<Option<Value>> {
-        let title = format!("sluice {claim}");
+        let title = run_title(claim);
         let path = format!(
             "/repos/{}/{}/actions/workflows/{workflow}/runs?per_page=100",
             repo.owner, repo.name
@@ -151,6 +145,37 @@ pub(crate) fn branch_of(git_ref: &str) -> &str {
     git_ref.strip_prefix("refs/heads/").unwrap_or(git_ref)
 }
 
+/// The workflow a `github` table names, as the API names it: its file.
+pub(crate) fn workflow(kind: &(String, Setting)) -> Result<String> {
+    let path = field(kind, "workflow")?;
+    Ok(path.rsplit('/').next().unwrap_or(&path).to_string())
+}
+
+/// The title of the run that bears `claim`, by which it is found.
+pub(crate) fn run_title(claim: &str) -> String {
+    format!("sluice {claim}")
+}
+
+/// The name of each input a pool's run is dispatched with.
+pub(crate) fn run_input_names() -> Vec<String> {
+    let blank = Launch {
+        pool: String::new(),
+        kind: (String::new(), Setting::Text(String::new())),
+        signer: (String::new(), Setting::Text(String::new())),
+        runner: String::new(),
+        remote: None,
+        branch: String::new(),
+        candidate: String::new(),
+        combination: sluice_seams::Rev::new(""),
+        system: None,
+        claim: String::new(),
+    };
+    match run_inputs(&blank) {
+        Value::Object(inputs) => inputs.into_iter().map(|(name, _)| name).collect(),
+        _ => Vec::new(),
+    }
+}
+
 /// The inputs a pool's run is dispatched with, each one `sluice.yml`'s
 /// `workflow_dispatch` declares, and every input it requires.
 fn run_inputs(launch: &Launch) -> Value {
@@ -166,7 +191,7 @@ fn run_inputs(launch: &Launch) -> Value {
 impl Launcher for Actions {
     fn launch(&self, launch: &Launch) -> Result<()> {
         let repo = self.repo(launch.remote.as_deref())?;
-        let workflow = Actions::workflow(&launch.kind)?;
+        let workflow = workflow(&launch.kind)?;
         let git_ref = field(&launch.signer, "ref").unwrap_or_else(|_| "refs/heads/main".into());
         self.dispatch(&repo, &workflow, branch_of(&git_ref), run_inputs(launch))
     }
@@ -189,7 +214,7 @@ impl Launcher for Actions {
         remote: Option<&str>,
     ) -> Result<Job> {
         let repo = self.repo(remote)?;
-        let workflow = Actions::workflow(kind)?;
+        let workflow = workflow(kind)?;
         let Some(run) = self.run_of(&repo, &workflow, claim)? else {
             return Ok(Job::None);
         };
@@ -254,7 +279,7 @@ impl Launcher for Actions {
         into: &Path,
     ) -> Result<Option<Handed>> {
         let repo = self.repo(remote)?;
-        let workflow = Actions::workflow(kind)?;
+        let workflow = workflow(kind)?;
         let Some(run) = self.run_of(&repo, &workflow, claim)? else {
             return Ok(None);
         };
@@ -868,8 +893,8 @@ mod tests {
     #[test]
     fn a_github_table_names_its_workflow_file() {
         let kind = github(&[("workflow", ".github/workflows/sluice.yml")]);
-        assert_eq!(Actions::workflow(&kind).unwrap(), "sluice.yml");
-        assert!(Actions::workflow(&("ssh".into(), Setting::Text("k".into()))).is_err());
+        assert_eq!(workflow(&kind).unwrap(), "sluice.yml");
+        assert!(workflow(&("ssh".into(), Setting::Text("k".into()))).is_err());
         assert_eq!(branch_of("refs/heads/main"), "main");
     }
 }

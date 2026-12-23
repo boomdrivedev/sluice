@@ -234,6 +234,30 @@ impl Tests for Roomed<'_> {
         self.inner.tasks_of(of)
     }
 
+    fn workflows(
+        &self,
+        pools: &[sluice_seams::PoolRead],
+        file: &dyn Fn(&str) -> Result<Option<Vec<u8>>>,
+    ) -> Result<Vec<sluice_seams::SettingsRefusal>> {
+        self.inner.workflows(pools, file)
+    }
+
+    fn listed(
+        &self,
+        at: &sluice_seams::Rev,
+        listing: &sluice_seams::Listing,
+    ) -> Result<sluice_seams::Listed> {
+        self.inner.listed(at, listing)
+    }
+
+    fn listed_in(
+        &self,
+        worktree: &Path,
+        listing: &sluice_seams::Listing,
+    ) -> Result<sluice_seams::Listed> {
+        self.inner.listed_in(worktree, listing)
+    }
+
     fn equip(&self, equip: &Equip) -> Result<Equipped> {
         self.inner.equip(equip)
     }

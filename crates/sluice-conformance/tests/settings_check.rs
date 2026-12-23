@@ -1,0 +1,992 @@
+//! The settings check: sluice reads its own settings in each combination
+//! before its checks run, and in each submission before it is queued
+//! (`a-candidate-whose-tree-gives-no-readable-gate-fails-the-settings-check`).
+//! A tree whose policy cannot be read, or that requires a check no task
+//! gives, is blamed on the submission that made it so.
+
+use std::time::Duration;
+
+use sluice_conformance::{policy, Harness, Rig, BRANCH};
+use sluice_core::line::Line;
+use sluice_core::policy::POLICY_PATH;
+use sluice_core::records::{Beside, Event, State, SETTINGS_CHECK};
+use sluice_core::{Peer, Requester, Sluice, SubmitRefusal, Unsigned};
+use sluice_seams::{SettingsRefusal, Written};
+
+/// A policy that does not parse: `requires` is no key of a gate.
+fn unparsed() -> String {
+    policy(false, "fail", 4).replace("require = ", "requires = ")
+}
+
+/// What submission `id`, blamed for the settings check alone, was refused
+/// for.
+fn blamed(h: &Harness, id: u64) -> Vec<SettingsRefusal> {
+    let sub = h.sub(id);
+    assert_eq!(sub.state, State::Failed, "{sub:?}");
+    match &sub.failed[..] {
+        [f] => {
+            assert_eq!((f.task.as_str(), f.hash.as_str()), (SETTINGS_CHECK, ""));
+            f.settings.clone()
+        }
+        failed => panic!("one failure of the settings check, not {failed:?}"),
+    }
+}
+
+/// The head of `unit` with `changes`, queued with no settings check, as a
+/// sluice that makes none at a submit queues it.
+fn queued_unread(h: &Harness, unit: &str, changes: &[(&str, Option<&str>)]) -> u64 {
+    h.work(unit, unit, &[("note", Some(unit))]);
+    let id = h.submit(unit);
+    let head = h.work(unit, unit, changes);
+    let s = h.sluice();
+    let state = s.seams().state;
+    let mut line = Line::load(BRANCH, state.read(BRANCH).unwrap()).unwrap();
+    line.sub_mut(id).head = head;
+    let _lock = state.lock(BRANCH).unwrap().expect("the branch's lock");
+    let wrote = state.write(BRANCH, line.version, line.changes()).unwrap();
+    assert!(matches!(wrote, Written::Written(_)));
+    id
+}
+
+/// The combinations a run was opened for.
+fn opened(h: &Harness) -> Vec<sluice_seams::Rev> {
+    h.events()
+        .into_iter()
+        .filter_map(|e| match e {
+            Event::Opened { combination, .. } => Some(combination),
+            _ => None,
+        })
+        .collect()
+}
+
+/// satisfies: settings-check, "The second of three" and "A policy that does
+/// not parse": of three tested in parallel, the second leaves a policy that
+/// does not parse. It is blamed with no checkout made and no run opened for
+/// it, the first lands, and the third is tested without it and lands.
+#[test]
+fn a_policy_that_does_not_parse_blames_its_submission_and_starts_nothing() {
+    let h = Harness::bolt();
+    let before = h.tip();
+    h.work("unit/1", "agent-1", &[("a/lib", Some("a2"))]);
+    h.work("unit/3", "agent-3", &[("c/lib", Some("c2"))]);
+    let one = h.submit("unit/1");
+    let two = queued_unread(&h, "unit/2", &[(POLICY_PATH, Some(&unparsed()))]);
+    let three = h.submit("unit/3");
+    h.settle();
+
+    let why = blamed(&h, two);
+    assert_eq!(why.len(), 1, "{why:?}");
+    assert_eq!(why[0].file, POLICY_PATH);
+    assert_eq!(why[0].gate.as_deref(), Some("bolt/*"));
+    assert!(why[0].why.contains("requires"), "{why:?}");
+    let tested = h.sub(two).tested.expect("its combination");
+    assert_eq!(tested.submissions, [one, two]);
+    assert!(!opened(&h).contains(&tested.combination));
+    assert!(!h.started().contains(&tested.combination));
+
+    assert_eq!(h.sub(one).state, State::Landed);
+    assert_eq!(h.sub(three).state, State::Landed);
+    assert!(!h.sub(three).tested.unwrap().submissions.contains(&two));
+    // A checkout for each run started, and none for the refused.
+    assert_eq!(h.made_places().len(), h.started().len());
+    assert_ne!(h.tip(), before);
+    let kept = h.file(&h.tip(), POLICY_PATH);
+    assert_eq!(kept, Some(policy(false, "fail", 4)));
+    let told: Vec<_> = h.delivered_to("unit/2");
+    assert_eq!(told.len(), 1, "{told:?}");
+}
+
+/// A rig under `bolt`'s policy, its one submission leaving `content` at
+/// `path`, removed where it is `None`; settled, with the submission.
+fn submitted(h: &Harness, path: &str, content: Option<&str>) -> u64 {
+    let id = queued_unread(h, "unit/bad", &[(path, content)]);
+    h.settle();
+    id
+}
+
+/// A task `task` that a tree has only while it holds `path`.
+fn given_by(h: &Harness, task: &str, tag: &str, path: &'static str) {
+    h.w().tagged_task(task, path, tag);
+    h.w().drops_when(task, move |tree| !tree.contains_key(path));
+}
+
+/// satisfies: settings-check, "No policy", "The branch's table is removed",
+/// "Two patterns that tie for another branch", "An input is removed" and "A
+/// gate that requires nothing": each such tree fails with no run opened,
+/// whatever its gate requires.
+#[test]
+fn a_tree_that_gives_no_gate_fails_whatever_its_gate_requires() {
+    const WORKFLOW: &str = ".github/workflows/sluice.yml";
+    let gated = policy(false, "fail", 4);
+    let open = gated.replace("require = [\"#gate\"]\n", "require = []\n");
+    assert_ne!(gated, open);
+    for own in [&gated, &open] {
+        let renamed = own.replace("\"bolt/*\"", "trunk");
+        let tied = format!("{own}\n[branches.\"release/a*\"]\n\n[branches.\"release/*b\"]\n");
+        let cases: [(&str, Option<&str>, &[&str]); 5] = [
+            (POLICY_PATH, None, &["the tree has no .config/sluice.toml"]),
+            (POLICY_PATH, Some(&unparsed()), &["requires"]),
+            (
+                POLICY_PATH,
+                Some(&renamed),
+                &["no [branches] table names bolt/x"],
+            ),
+            (
+                POLICY_PATH,
+                Some(&tied),
+                &["release/ab", "release/a*", "release/*b"],
+            ),
+            (
+                WORKFLOW,
+                Some("no input"),
+                &["it takes no input combination"],
+            ),
+        ];
+        for (path, content, words) in cases {
+            let h = Harness::new(own);
+            let workflow = SettingsRefusal {
+                file: WORKFLOW.into(),
+                why: "it takes no input combination".into(),
+                ..SettingsRefusal::default()
+            };
+            h.w().refuses_workflow(workflow, "no input");
+            let before = h.tip();
+            let id = submitted(&h, path, content);
+            let why = blamed(&h, id);
+            assert_eq!(why.len(), 1, "{path}: {why:?}");
+            assert_eq!(why[0].file, path);
+            for word in words {
+                assert!(why[0].why.contains(word), "{word}: {why:?}");
+            }
+            assert!(opened(&h).is_empty(), "{path}");
+            assert!(h.made_places().is_empty(), "{path}");
+            assert_eq!(h.tip(), before);
+        }
+    }
+}
+
+/// satisfies: settings-check, "A tag no task carries", "Several refusals",
+/// "The gate and the task land together" and "On a host": the run's own
+/// checkout is asked for every gate's entries, no task of it starts, and
+/// nothing is recorded under a check's key.
+#[test]
+fn a_required_check_no_task_gives_blames_its_submission() {
+    let h = Harness::bolt();
+    let wants = policy(false, "fail", 4).replace(
+        "[\"#gate\"]",
+        "[\"#gate\", \"#check-openspec\", \"z:test\"]",
+    );
+    let id = submitted(&h, POLICY_PATH, Some(&wants));
+    let why = blamed(&h, id);
+    let line = 1 + wants
+        .lines()
+        .position(|l| l.starts_with("require"))
+        .unwrap();
+    let said: Vec<String> = why.iter().map(ToString::to_string).collect();
+    assert_eq!(
+        said,
+        [
+            format!(
+                "{POLICY_PATH} line {line}, the gate of bolt/*, #check-openspec: \
+                 no task of the tree has the tag check-openspec"
+            ),
+            format!(
+                "{POLICY_PATH} line {line}, the gate of bolt/*, z:test: \
+                 the tree has no task z:test"
+            ),
+        ]
+    );
+    let asked = h.w().asked_lists();
+    assert_eq!(asked[0].1.entries, ["#gate", "#check-openspec", "z:test"]);
+    assert!(h.started().is_empty(), "no task of it started");
+    assert!(h.results().is_empty(), "{:?}", h.results());
+    assert_eq!(h.made_places().len(), 1);
+    assert!(h.live_places().is_empty(), "its checkout is released");
+    let refused: Vec<_> = h
+        .events()
+        .into_iter()
+        .filter(|e| matches!(e, Event::Result { failed, .. } if *failed == [SETTINGS_CHECK]))
+        .collect();
+    assert_eq!(refused.len(), 1);
+
+    // With the tasks beside them, it lands.
+    let h = Harness::bolt();
+    given_by(&h, "docs:openspec", "check-openspec", "openspec/ci");
+    let wants = policy(false, "fail", 4).replace("[\"#gate\"]", "[\"#gate\", \"#check-openspec\"]");
+    let both = [
+        (POLICY_PATH, Some(wants.as_str())),
+        ("openspec/ci", Some("1")),
+    ];
+    h.work("unit/both", "agent-both", &both);
+    let id = h.submit("unit/both");
+    h.settle();
+    assert_eq!(h.sub(id).state, State::Landed);
+}
+
+/// satisfies: settings-check, "On a host" and "Another branch's gate": two
+/// submissions whose combination requires a check whose task the first
+/// removed blame the newer, and a task that only another gate requires is
+/// named with that gate.
+#[test]
+fn a_combination_that_removes_anothers_task_blames_the_newest() {
+    let own = policy(false, "fail", 4);
+    let h = Harness::new(&own);
+    h.w().tagged_task("old:test", "old/", "old");
+    h.w()
+        .drops_when("old:test", |tree| tree.contains_key("old/gone"));
+    h.work("unit/removes", "agent-1", &[("old/gone", Some("1"))]);
+    let wants = own.replace("[\"#gate\"]", "[\"#gate\", \"old:test\"]");
+    h.work("unit/wants", "agent-2", &[(POLICY_PATH, Some(&wants))]);
+    let removes = h.submit("unit/removes");
+    let adds = h.submit("unit/wants");
+    h.settle();
+    assert_eq!(h.sub(removes).state, State::Landed);
+    let why = blamed(&h, adds);
+    assert_eq!(why.len(), 1, "{why:?}");
+    assert_eq!(why[0].entry.as_deref(), Some("old:test"));
+    assert_eq!(h.sub(adds).tested.unwrap().submissions, [removes, adds]);
+    // Alone, on the branch as it was, it would have passed.
+    let h = Harness::new(&own);
+    h.w().tagged_task("old:test", "old/", "old");
+    let id = submitted(&h, POLICY_PATH, Some(&wants));
+    assert_eq!(h.sub(id).state, State::Landed);
+
+    // Only the gate of another branch requires it.
+    let other = format!("{own}\n[branches.main]\nrequire = [\"site:archive\"]\n");
+    let h = Harness::new(&other);
+    h.w().tagged_task("site:archive", "site/", "site");
+    h.w()
+        .drops_when("site:archive", |tree| tree.contains_key("site/gone"));
+    let id = submitted(&h, "site/gone", Some("1"));
+    let why = blamed(&h, id);
+    assert_eq!(why.len(), 1, "{why:?}");
+    assert_eq!(why[0].gate.as_deref(), Some("main"));
+    assert_eq!(why[0].entry.as_deref(), Some("site:archive"));
+}
+
+/// satisfies: settings-check, "A project file the runner refuses" and "The
+/// runner is not there".
+#[test]
+fn a_list_the_runner_refuses_is_blamed_and_one_it_cannot_start_is_not() {
+    let h = Harness::bolt();
+    let broken = |tree: &sluice_fakes::Tree| tree.get("a/moon.yml").is_some_and(|t| t == "{");
+    let words = "a/moon.yml: expected a mapping";
+    h.w().refuses_list_when(words, broken);
+    let id = submitted(&h, "a/moon.yml", Some("{"));
+    let why = blamed(&h, id);
+    assert_eq!(why.len(), 1, "{why:?}");
+    assert!(why[0].why.contains(words), "{why:?}");
+    assert!(h.started().is_empty());
+
+    let h = Harness::bolt();
+    h.w().list_fails(Some("no moon on the PATH"));
+    h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+    let id = h.submit("unit/a");
+    for _ in 0..6 {
+        h.step();
+    }
+    let sub = h.sub(id);
+    assert!(!sub.state.is_out() && sub.failed.is_empty(), "{sub:?}");
+    let doc = h.doc();
+    assert_eq!(doc.start_failures.len(), 1, "{:?}", doc.start_failures);
+    assert!(doc.start_failures[0].words.contains("no moon on the PATH"));
+    assert_eq!(doc.candidates[0].not_run_runs, 0);
+    h.w().list_fails(None);
+    h.settle();
+    assert_eq!(h.sub(id).state, State::Landed);
+    assert!(h.doc().start_failures.is_empty());
+}
+
+/// satisfies: settings-check, "One command" and "Its settings are still
+/// read".
+#[test]
+fn a_command_runner_is_asked_for_no_list() {
+    let command = policy(false, "fail", 4).replace("runner = \"fake\"", "runner = \"command\"");
+    let h = Harness::new(&command);
+    let id = submitted(&h, "a/lib", Some("a2"));
+    assert_eq!(h.sub(id).state, State::Landed);
+    assert!(h.w().asked_lists().is_empty());
+    assert_eq!(h.started().len(), 1, "the command runs as before");
+
+    let id = submitted(&h, POLICY_PATH, Some(&unparsed()));
+    let why = blamed(&h, id);
+    assert!(why[0].why.contains("requires"), "{why:?}");
+    assert!(h.w().asked_lists().is_empty());
+}
+
+/// The bolt policy with its records on `origin`, its runs for a system no
+/// host here is, taken by the forge's pool.
+fn on_a_pool() -> String {
+    policy(false, "fail", 4).replace(
+        "trust = [\"open\", \"sandbox\", \"container\"]\n",
+        "trust = [\"box\", \"forge\"]\nremote = \"origin\"\nsystems = [\"linux-x64\"]\n",
+    ) + "\n[signers.box]\nssh = \"box ssh-ed25519 AAAA\"\nsystems = [\"linux-x64\"]\n\
+         \n[signers.forge]\ngithub = { workflow = \".github/workflows/sluice.yml\", ref = \"refs/heads/main\" }\n\
+         \n[pools.forge]\ngithub = { workflow = \".github/workflows/sluice.yml\" }\nsigner = \"forge\"\n\
+         runners = { linux-x64 = \"ubuntu-24.04\" }\n\
+         \n[systems]\nlinux-x64 = { os = \"linux\", arch = \"x86_64\" }\n"
+}
+
+/// The host that leads the branch, signing as `box`, with no room of its
+/// own, so its pool takes the runs.
+fn lead(h: &Harness) -> Sluice<'_> {
+    h.w().no_room();
+    signer(h)
+}
+
+/// This host, `fake-host`, as the signer `box`.
+fn signer(h: &Harness) -> Sluice<'_> {
+    h.w().signs_as("box");
+    h.sluice().as_peer(Peer {
+        name: "fake-host".into(),
+        repository: "this-repository".into(),
+        lease: Duration::from_secs(300),
+        alive: Duration::from_secs(120),
+        signer: Some("box".into()),
+        systems: None,
+        expire_after: sluice_core::EXPIRE_AFTER,
+    })
+}
+
+/// The pool's job of the last launch ends its run for a refusal of
+/// `#gate`, as its record writes it.
+fn job_refuses(h: &Harness) {
+    let claim = h.w().launches().last().expect("a launch").claim.clone();
+    let refused = SettingsRefusal {
+        file: POLICY_PATH.into(),
+        gate: Some("bolt/*".into()),
+        entry: Some("#gate".into()),
+        why: "as the job read it".into(),
+        ..SettingsRefusal::default()
+    };
+    let ended = lead(h)
+        .end_claimed(
+            BRANCH,
+            &claim,
+            &[],
+            &[],
+            "the tree fails the settings check",
+            Unsigned::Settings(vec![refused]),
+        )
+        .unwrap();
+    assert!(ended, "the claim held its run");
+}
+
+/// satisfies: settings-check, "The host reads the same" and "The host reads
+/// otherwise".
+#[test]
+fn a_pools_refusal_blames_only_once_the_leading_host_reads_it() {
+    // The leading host reads the same: its own words are what is blamed.
+    let h = Harness::new(&on_a_pool());
+    for task in ["a:test", "b:test", "c:test"] {
+        h.w().drops_when(task, |tree| tree.contains_key("gone"));
+    }
+    h.work("unit/a", "agent-a", &[("gone", Some("1"))]);
+    let id = h.submit("unit/a");
+    lead(&h).step(BRANCH).unwrap();
+    assert_eq!(h.w().launches().len(), 1);
+    assert!(h.w().asked_lists().is_empty(), "the job asks for the list");
+    job_refuses(&h);
+    assert!(h.sub(id).failed.is_empty(), "its word alone blames nobody");
+    lead(&h).step(BRANCH).unwrap();
+    let why = blamed(&h, id);
+    assert_eq!(why.len(), 1, "{why:?}");
+    assert_eq!(why[0].why, "no task of the tree has the tag gate");
+
+    // It reads otherwise: nobody is blamed, and the run is tried again as
+    // one that ended with no result, up to the bound.
+    let h = Harness::new(&on_a_pool());
+    h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+    let id = h.submit("unit/a");
+    lead(&h).step(BRANCH).unwrap();
+    for n in 1..sluice_core::step::NOT_RUN_BOUND {
+        job_refuses(&h);
+        lead(&h).step(BRANCH).unwrap();
+        let sub = h.sub(id);
+        assert!(!sub.state.is_out() && sub.failed.is_empty(), "{sub:?}");
+        assert_eq!(h.doc().candidates[0].not_run_runs, n);
+        assert_eq!(h.w().launches().len(), 1 + n as usize, "tried again");
+    }
+    job_refuses(&h);
+    lead(&h).step(BRANCH).unwrap();
+    let sub = h.sub(id);
+    assert_eq!(sub.state, State::Failed);
+    let named: Vec<_> = sub.failed.iter().map(|f| f.task.as_str()).collect();
+    assert_eq!(named, ["#gate"], "the bound, and no settings check");
+    assert!(sub.failed[0].not_run.is_some(), "{sub:?}");
+}
+
+/// satisfies: settings-check, "Settings a pool is not needed for".
+#[test]
+fn a_policy_that_does_not_parse_starts_no_pool_job() {
+    let h = Harness::new(&on_a_pool());
+    let unparsed = on_a_pool().replace("require = ", "requires = ");
+    let id = queued_unread(&h, "unit/a", &[(POLICY_PATH, Some(&unparsed))]);
+    for _ in 0..3 {
+        lead(&h).step(BRANCH).unwrap();
+    }
+    let why = blamed(&h, id);
+    assert!(why[0].why.contains("requires"), "{why:?}");
+    assert!(h.w().launches().is_empty(), "no job started");
+}
+
+/// A branch whose gate requires `require`, and `old:test`, a task under
+/// `old/` that a tree has until it holds `old/gone`.
+fn with_old_test(policy: &str, require: &str) -> Harness {
+    let h = Harness::new(&policy.replace("[\"#gate\"]", require));
+    h.w().tagged_task("old:test", "old/", "old");
+    h.w()
+        .drops_when("old:test", |tree| tree.contains_key("old/gone"));
+    h
+}
+
+/// The bolt policy with its records on `origin`, its runs counted through
+/// the signer `box`.
+fn signed() -> String {
+    policy(false, "fail", 4).replace(
+        "trust = [\"open\", \"sandbox\", \"container\"]\n",
+        "trust = [\"box\"]\nremote = \"origin\"\n",
+    ) + "\n[signers.box]\nssh = \"box ssh-ed25519 AAAA\"\n"
+}
+
+/// Step as the signer until a step changes nothing.
+fn settle_signed(h: &Harness) {
+    for _ in 0..64 {
+        let v = h.w().version(BRANCH);
+        let places = h.w().made_places().len();
+        signer(h).step(BRANCH).expect("a step runs");
+        if v == h.w().version(BRANCH) && places == h.w().made_places().len() {
+            return;
+        }
+    }
+    panic!("{BRANCH} never settled");
+}
+
+/// satisfies: settings-check, "The entry and the task leave together": no
+/// result of the dropped check is asked for, the list is asked only for
+/// what the combination drops, and a check that a landing ahead brought
+/// into the gate is left out the same way.
+#[test]
+fn a_check_dropped_with_its_task_asks_for_no_result() {
+    let own = policy(false, "fail", 4);
+    let h = with_old_test(&own, "[\"#gate\", \"old:test\"]");
+    let both = [
+        (POLICY_PATH, Some(own.as_str())),
+        ("old/gone", Some("1")),
+        ("a/lib", Some("a2")),
+    ];
+    h.work("unit/drops", "agent-1", &both);
+    let id = h.submit("unit/drops");
+    h.step();
+    assert_eq!(h.doc().candidates[0].not_asked, ["old:test"]);
+    h.settle();
+    assert_eq!(h.sub(id).state, State::Landed);
+    let asked: Vec<Vec<String>> = h
+        .w()
+        .asked_lists()
+        .into_iter()
+        .map(|(_, listing)| listing.entries)
+        .collect();
+    assert_eq!(asked, [vec!["old:test"], vec!["#gate"]]);
+    let required: Vec<Vec<String>> = h.requests().into_iter().map(|r| r.required).collect();
+    assert_eq!(required, [["#gate"]]);
+    assert!(h.results().iter().all(|r| r.task != "old:test"));
+
+    // #1 brings `new:test` into the gate, and #2, on top of it, drops both.
+    let h = Harness::new(&own);
+    h.w().tagged_task("new:test", "new/", "new");
+    h.w()
+        .drops_when("new:test", |tree| !tree.contains_key("new/lib"));
+    let wants = own.replace("[\"#gate\"]", "[\"#gate\", \"new:test\"]");
+    let brings = [(POLICY_PATH, Some(wants.as_str())), ("new/lib", Some("1"))];
+    let first = h.work("unit/brings", "agent-1", &brings);
+    let drops = [(POLICY_PATH, Some(own.as_str())), ("new/lib", None)];
+    let head = h.w().work(&first, &drops);
+    h.w().session("unit/drops", "agent-2", &head);
+    let one = h.submit("unit/brings");
+    let two = h.submit("unit/drops");
+    h.settle();
+    assert_eq!(h.sub(one).state, State::Landed);
+    assert_eq!(h.sub(two).state, State::Landed, "{:?}", h.sub(two));
+    assert_eq!(h.file(&h.tip(), "new/lib"), None);
+}
+
+/// satisfies: settings-check, "The entry leaves and the task stays" and "The
+/// task leaves and the entry stays".
+#[test]
+fn a_check_dropped_alone_still_needs_its_pass() {
+    let own = policy(false, "fail", 4);
+    let gate = "[\"#gate\", \"old:test\"]";
+    let drops = [(POLICY_PATH, Some(own.as_str())), ("old/lib", Some("bad"))];
+    for fails in [false, true] {
+        let h = with_old_test(&own, gate);
+        if fails {
+            h.fails_with("old:test", "old/lib", "bad");
+        }
+        h.work("unit/drops", "agent-1", &drops);
+        let id = h.submit("unit/drops");
+        h.settle();
+        assert_eq!(h.requests()[0].required, ["#gate", "old:test"]);
+        let sub = h.sub(id);
+        if fails {
+            assert_eq!(sub.state, State::Failed);
+            assert_eq!(sub.failed[0].task, "old:test");
+        } else {
+            assert_eq!(sub.state, State::Landed);
+            let ran = h.results().iter().any(|r| r.task == "old:test");
+            assert!(ran, "its pass was asked for");
+        }
+    }
+
+    let h = with_old_test(&own, gate);
+    let id = submitted(&h, "old/gone", Some("1"));
+    let why = blamed(&h, id);
+    assert_eq!(why.len(), 1, "{why:?}");
+    assert_eq!(why[0].entry.as_deref(), Some("old:test"));
+}
+
+/// satisfies: settings-check, "The entry and the task leave together": a gate
+/// whose one check leaves with its task runs nothing in its place, and a
+/// landing on a signed branch finds nothing unsigned.
+#[test]
+fn a_gate_whose_last_check_leaves_lands_on_a_signed_branch() {
+    for own in [policy(false, "fail", 4), signed()] {
+        let h = with_old_test(&own, "[\"old:test\"]");
+        h.w().signs_as("box");
+        let none = own.replace("[\"#gate\"]", "[]");
+        let both = [(POLICY_PATH, Some(none.as_str())), ("old/gone", Some("1"))];
+        h.work("unit/drops", "agent-1", &both);
+        let id = h.submit("unit/drops");
+        settle_signed(&h);
+        assert_eq!(h.sub(id).state, State::Landed, "{:?}", h.sub(id));
+        for r in h.requests() {
+            assert!(r.required.is_empty(), "{:?}", r.required);
+        }
+        assert!(h.results().is_empty(), "nothing ran in its place");
+        let unsigned = |e: &Event| matches!(e, Event::Unsigned { .. });
+        assert!(!h.events().iter().any(unsigned));
+    }
+}
+
+/// The dropped checks of a combination cannot be read while the runner
+/// cannot be started: it opens no run in that round, blames nobody, keeps
+/// the host's failure to start, and the next round reads it again.
+#[test]
+fn a_dropped_check_that_cannot_be_read_waits() {
+    let own = policy(false, "fail", 4);
+    let h = with_old_test(&own, "[\"#gate\", \"old:test\"]");
+    let both = [(POLICY_PATH, Some(own.as_str())), ("old/gone", Some("1"))];
+    h.work("unit/drops", "agent-1", &both);
+    let id = h.submit("unit/drops");
+    h.w().list_fails(Some("no moon on the PATH"));
+    for n in 1..=2 {
+        h.step();
+        assert!(opened(&h).is_empty());
+        assert_eq!(h.w().asked_lists().len(), n, "read again each round");
+        let sub = h.sub(id);
+        assert!(!sub.state.is_out() && sub.failed.is_empty(), "{sub:?}");
+        let failures = h.doc().start_failures;
+        assert_eq!(failures.len(), 1);
+        assert!(failures[0].words.contains("no moon on the PATH"));
+    }
+    h.w().list_fails(None);
+    h.settle();
+    assert_eq!(h.sub(id).state, State::Landed);
+    assert!(h.doc().start_failures.is_empty());
+}
+
+/// The branch requires `#gone`, which no task has until a tree holds
+/// `gone/task`, as a push past the queue left it.
+fn faulty(entries: &str) -> Harness {
+    let own = policy(false, "fail", 4).replace("[\"#gate\"]", entries);
+    let h = Harness::new(&own);
+    given_by(&h, "gone:test", "gone", "gone/task");
+    given_by(&h, "lost:test", "lost", "lost/task");
+    h
+}
+
+/// Each line of the log that begins or ends the branch's wait: the entries
+/// it names, and the submissions as it begins, or whether it names the
+/// revision that ended it.
+fn waits(h: &Harness) -> Vec<(Vec<String>, Result<Vec<u64>, bool>)> {
+    let names = |entries: Vec<sluice_core::settings::GateEntry>| {
+        entries.into_iter().map(|e| e.entry).collect::<Vec<_>>()
+    };
+    h.events()
+        .into_iter()
+        .filter_map(|e| match e {
+            Event::GateHeld { entries, ids, .. } => Some((names(entries), Ok(ids))),
+            Event::GateHoldEnded { entries, revision } => {
+                Some((names(entries), Err(revision.is_some())))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// A submission from `unit`, changing `path`.
+fn submits(h: &Harness, unit: &str, path: &str, content: &str) -> u64 {
+    h.work(unit, unit, &[(path, Some(content))]);
+    h.submit(unit)
+}
+
+/// The submissions that wait on the branch's own fault, each blamed for
+/// nothing and told of nothing.
+fn waiting(h: &Harness) -> Vec<u64> {
+    let ids = h.doc().gate_held.map(|g| g.ids).unwrap_or_default();
+    for id in &ids {
+        let sub = h.sub(*id);
+        assert_eq!(sub.state, State::Waiting, "{sub:?}");
+        assert!(sub.failed.is_empty(), "{sub:?}");
+    }
+    ids
+}
+
+/// satisfies: settings-check, "A push past the queue": two submissions wait
+/// and nobody is blamed, on a branch that tests each combination and on one
+/// that tests the deepest first, and later rounds start no run for either.
+#[test]
+fn a_branch_that_names_a_check_nothing_gives_blames_no_one() {
+    for batch in [false, true] {
+        let own = policy(batch, "fail", 4).replace("[\"#gate\"]", "[\"#gate\", \"#gone\"]");
+        let h = Harness::new(&own);
+        given_by(&h, "gone:test", "gone", "gone/task");
+        let one = submits(&h, "unit/1", "a/lib", "a2");
+        let two = submits(&h, "unit/2", "b/lib", "b2");
+        let tip = h.tip();
+        h.settle();
+        let mut ids = waiting(&h);
+        ids.sort_unstable();
+        assert_eq!(ids, [one, two], "batch {batch}");
+        let held = h.doc().gate_held.expect("the branch waits");
+        assert_eq!(held.at, tip);
+        let entry = &held.entries[..];
+        assert_eq!(entry.len(), 1);
+        assert_eq!(
+            (entry[0].gate.as_str(), entry[0].entry.as_str()),
+            ("bolt/*", "#gone")
+        );
+        assert!(entry[0].line.is_some());
+        assert!(h.started().is_empty());
+        assert!(h.w().delivered().is_empty(), "nobody is told of a failure");
+        let begins = waits(&h);
+        assert_eq!(begins.len(), 1, "{begins:?}");
+        assert_eq!(begins[0].0, ["#gone"]);
+
+        let runs = opened(&h).len();
+        let version = h.w().version(BRANCH);
+        for _ in 0..4 {
+            h.step();
+        }
+        assert_eq!(opened(&h).len(), runs, "no further run");
+        assert_eq!(h.w().version(BRANCH), version);
+        assert_eq!(h.tip(), tip);
+    }
+}
+
+/// satisfies: settings-check, "A submission that adds a fault of its own".
+#[test]
+fn a_fault_of_its_own_is_blamed_on_a_held_branch() {
+    let h = faulty("[\"#gate\", \"#gone\"]");
+    let one = submits(&h, "unit/1", "a/lib", "a2");
+    h.settle();
+    assert_eq!(waiting(&h), [one]);
+    let wants =
+        policy(false, "fail", 4).replace("[\"#gate\"]", "[\"#gate\", \"#gone\", \"#nope\"]");
+    let two = submits(&h, "unit/2", POLICY_PATH, &wants);
+    h.settle();
+    let why = blamed(&h, two);
+    assert_eq!(why.len(), 1, "its own fault alone: {why:?}");
+    assert_eq!(why[0].entry.as_deref(), Some("#nope"));
+    assert_eq!(waiting(&h), [one]);
+}
+
+/// satisfies: settings-check, "The task is added" and "The entry is
+/// dropped": work that mends the gate lands past what waits, the wait ends,
+/// logged once, and what waited is tested on the new revision.
+#[test]
+fn work_that_mends_the_gate_lands_and_ends_the_hold() {
+    let dropped = policy(false, "fail", 4);
+    for (path, content) in [("gone/task", "1"), (POLICY_PATH, dropped.as_str())] {
+        let h = faulty("[\"#gate\", \"#gone\"]");
+        let seven = submits(&h, "unit/7", "a/lib", "a2");
+        h.settle();
+        assert_eq!(waiting(&h), [seven]);
+        let nine = submits(&h, "unit/9", path, content);
+        h.settle();
+        assert_eq!(h.sub(nine).state, State::Landed, "{path}");
+        let tested = h.sub(nine).tested.unwrap();
+        assert_eq!(tested.submissions, [nine], "without what waits");
+        assert!(h.doc().gate_held.is_none());
+        let gone = vec!["#gone".to_string()];
+        assert_eq!(
+            waits(&h),
+            [(gone.clone(), Ok(vec![seven])), (gone, Err(true))]
+        );
+        assert_eq!(h.sub(seven).state, State::Landed);
+        assert_ne!(h.sub(seven).tested.unwrap().on, tested.on);
+    }
+}
+
+/// satisfies: settings-check, "Work that mends the gate lands and ends the
+/// wait": the wait keeps what nothing gives yet, and what still fails for
+/// it; and it ends once nothing is left to wait.
+#[test]
+fn a_hold_keeps_only_what_nothing_gives() {
+    let h = faulty("[\"#gate\", \"#gone\", \"#lost\"]");
+    let one = submits(&h, "unit/1", "a/lib", "a2");
+    // It gives `#lost` itself, so only `#gone` stands in its way.
+    let two = submits(&h, "unit/2", "lost/task", "1");
+    h.settle();
+    let mut ids = waiting(&h);
+    ids.sort_unstable();
+    assert_eq!(ids, [one, two]);
+    assert_eq!(h.doc().gate_held.unwrap().entries.len(), 2);
+    h.elsewhere(&[("lost/task", Some("0"))]);
+    h.settle();
+    let held = h.doc().gate_held.expect("it waits on the other");
+    let left: Vec<_> = held.entries.iter().map(|e| e.entry.as_str()).collect();
+    assert_eq!(left, ["#gone"]);
+    assert_eq!(held.at, h.tip());
+    assert!(waiting(&h).contains(&one));
+    assert_eq!(waits(&h).len(), 1, "it has not ended");
+    for id in waiting(&h) {
+        h.sluice()
+            .withdraw(id, &Requester::Operator)
+            .unwrap()
+            .unwrap();
+    }
+    h.settle();
+    assert!(h.doc().gate_held.is_none());
+    let all = waits(&h);
+    assert_eq!(all.len(), 2);
+    assert_eq!(all[1], (vec!["#gone".to_string()], Err(false)));
+
+    // The branch mends one of two, and one submission drops the other: it
+    // waits no more, and lands.
+    let h = faulty("[\"#gate\", \"#gone\", \"#lost\"]");
+    let one = submits(&h, "unit/1", "a/lib", "a2");
+    let drops = policy(false, "fail", 4).replace("[\"#gate\"]", "[\"#gate\", \"#gone\"]");
+    let two = submits(&h, "unit/2", POLICY_PATH, &drops);
+    h.settle();
+    let mut ids = waiting(&h);
+    ids.sort_unstable();
+    assert_eq!(ids, [one, two]);
+    h.elsewhere(&[("gone/task", Some("1"))]);
+    h.settle();
+    assert_eq!(h.sub(two).state, State::Landed);
+    assert_eq!(h.sub(one).state, State::Landed, "tested once it landed");
+    assert!(h.doc().gate_held.is_none());
+}
+
+/// `unit`'s worktree at a head with `changes`, which a list asked there
+/// reads.
+fn in_worktree(h: &Harness, unit: &str, changes: &[(&str, Option<&str>)]) -> std::path::PathBuf {
+    let head = h.work(unit, unit, changes);
+    let at = format!("/work/{unit}");
+    h.w().at_path(unit, &at);
+    h.w().worktree_at(&at, &head);
+    at.into()
+}
+
+/// What a submit refused for the settings check named, each as its entry
+/// and why, and whether it said the head lacks the branch's revision.
+fn refused_for(refusal: &SubmitRefusal) -> (Vec<(Option<String>, String)>, bool) {
+    match refusal {
+        SubmitRefusal::Settings { refusals, behind } => {
+            let each = refusals.iter().map(|r| (r.entry.clone(), r.why.clone()));
+            (each.collect(), *behind)
+        }
+        other => panic!("refused for another reason: {other:?}"),
+    }
+}
+
+/// satisfies: settings-check, "Refused in the worktree" and "Two worktrees
+/// in one act": a tree that requires a check no task gives, one the runner
+/// refuses and one whose policy does not parse are refused before the
+/// queue, and the other worktree of the act with them; nothing is queued or
+/// published. The check is made before the runner is asked what it keeps
+/// out of CI.
+#[test]
+fn a_submission_whose_tree_fails_is_refused_before_the_queue() {
+    let h = Harness::bolt();
+    h.w().refuses_list_when("a/moon.yml: not YAML", |tree| {
+        tree.contains_key("a/moon.yml")
+    });
+    let wants = policy(false, "fail", 4).replace("[\"#gate\"]", "[\"#gate\", \"#nope\"]");
+    let nope = in_worktree(&h, "unit/nope", &[(POLICY_PATH, Some(&wants))]);
+    let good = in_worktree(&h, "unit/good", &[("b/lib", Some("b2"))]);
+    let refusal = h.try_submit("unit/nope", &[], 0).unwrap_err();
+    let says = (
+        Some("#nope".to_string()),
+        "no task of the tree has the tag nope".to_string(),
+    );
+    assert_eq!(refused_for(&refusal), (vec![says.clone()], false));
+    let asked: Vec<String> = h.w().asked_lists().into_iter().map(|(at, _)| at).collect();
+    assert_eq!(asked[0], nope.display().to_string());
+    assert!(h.w().asked_kept_out().is_empty());
+
+    let refused = h
+        .try_submit_group(&["unit/good", "unit/nope"], &[], 0)
+        .unwrap_err();
+    let named: Vec<&str> = refused.iter().map(|(w, _)| w.as_str()).collect();
+    assert_eq!(named, ["unit/nope"]);
+    assert_eq!(refused_for(&refused[0].1).0, [says]);
+    let asked: Vec<String> = h.w().asked_lists().into_iter().map(|(at, _)| at).collect();
+    assert!(asked.contains(&good.display().to_string()), "{asked:?}");
+
+    in_worktree(&h, "unit/runner", &[("a/moon.yml", Some("{"))]);
+    let refusal = h.try_submit("unit/runner", &[], 0).unwrap_err();
+    let (why, _) = refused_for(&refusal);
+    assert_eq!((why.len(), &why[0].0), (1, &None));
+    assert!(why[0].1.ends_with("a/moon.yml: not YAML"), "{why:?}");
+
+    in_worktree(&h, "unit/policy", &[(POLICY_PATH, Some(&unparsed()))]);
+    // The branch moves on, which the refusal of a head without it says.
+    h.elsewhere(&[("c/lib", Some("c2"))]);
+    let refusal = h.try_submit("unit/policy", &[], 0).unwrap_err();
+    let (why, behind) = refused_for(&refusal);
+    assert!(why[0].1.contains("requires"), "{why:?}");
+    assert!(behind);
+
+    assert_eq!(h.version(), 0);
+    assert!(h.w().published().is_empty());
+    assert!(h.sluice().status(BRANCH).unwrap().submissions.is_empty());
+    h.try_submit("unit/good", &[], 0).expect("accepted");
+}
+
+/// satisfies: settings-check, "No runner in the worktree", "A branch by
+/// name" and "A submit to such a branch": a runner that cannot be started
+/// takes the submission with a warning that says why; a branch by name has
+/// its settings alone read, no list asked and no warning; and a tree with
+/// only the branch's own fault is taken with a warning that names the gate
+/// and the entry.
+#[test]
+fn a_submission_that_cannot_be_checked_is_taken_with_a_warning() {
+    let h = Harness::bolt();
+    h.w().list_fails(Some("no devenv"));
+    in_worktree(&h, "unit/a", &[("a/lib", Some("a2"))]);
+    let accepted = h.try_submit("unit/a", &[], 0).expect("accepted");
+    match &accepted.warnings[..] {
+        [w] => assert!(w.contains("not read") && w.contains("no devenv"), "{w}"),
+        other => panic!("warned {other:?}"),
+    }
+    in_worktree(&h, "unit/b", &[(POLICY_PATH, Some(&unparsed()))]);
+    let refusal = h.try_submit("unit/b", &[], 0).unwrap_err();
+    assert!(refused_for(&refusal).0[0].1.contains("requires"));
+
+    // By name: the settings alone, whatever the runner would say.
+    let wants = policy(false, "fail", 4).replace("[\"#gate\"]", "[\"#gate\", \"#nope\"]");
+    let asked = h.w().asked_lists().len();
+    h.w().init("bolt/y", &[(POLICY_PATH, &wants)]);
+    let accepted = h.try_submit_by_name("bolt/y").expect("accepted");
+    assert!(accepted.warnings.is_empty(), "{:?}", accepted.warnings);
+    let other = wants.replace("\"bolt/*\"", "\"bolt/z\"");
+    h.w().init("bolt/z", &[(POLICY_PATH, &other)]);
+    let refusal = h.try_submit_by_name("bolt/z").unwrap_err();
+    let (why, behind) = refused_for(&refusal);
+    assert!(
+        why[0].1.contains("no [branches] table names bolt/x"),
+        "{why:?}"
+    );
+    assert!(behind);
+    assert_eq!(h.w().asked_lists().len(), asked);
+
+    let h = faulty("[\"#gate\", \"#gone\"]");
+    in_worktree(&h, "unit/a", &[("a/lib", Some("a2"))]);
+    let accepted = h.try_submit("unit/a", &[], 0).expect("accepted");
+    assert_eq!(
+        accepted.warnings,
+        [
+            "no task of bolt/x has the tag gone, which the gate of bolt/* requires \
+             (.config/sluice.toml line 7): the submission waits until work lands that adds the \
+             task or stops requiring it"
+        ]
+    );
+    // A fault of the work's own beside the branch's is refused alone.
+    let more = policy(false, "fail", 4).replace("[\"#gate\"]", "[\"#gate\", \"#gone\", \"#nope\"]");
+    in_worktree(&h, "unit/c", &[(POLICY_PATH, Some(&more))]);
+    let (why, _) = refused_for(&h.try_submit("unit/c", &[], 0).unwrap_err());
+    let entries: Vec<Option<&str>> = why.iter().map(|(e, _)| e.as_deref()).collect();
+    assert_eq!(entries, [Some("#nope")]);
+}
+
+/// A branch that requires `old:test`'s tag, whose task a tree has until it
+/// holds `docs/gone`, a path no check reads; covered by a result, one
+/// submission having landed through the queue.
+fn covered() -> Harness {
+    const WORKFLOW: &str = ".github/workflows/sluice.yml";
+    let own = policy(false, "fail", 4).replace("[\"#gate\"]", "[\"#gate\", \"#old\"]");
+    let h = Harness::new(&own);
+    h.w().tagged_task("old:test", "old/", "old");
+    h.w()
+        .drops_when("old:test", |tree| tree.contains_key("docs/gone"));
+    let workflow = SettingsRefusal {
+        file: WORKFLOW.into(),
+        why: "it takes no input combination".into(),
+        ..SettingsRefusal::default()
+    };
+    h.w().refuses_workflow(workflow, "no input");
+    submits(&h, "unit/first", "c/lib", "c2");
+    h.settle();
+    assert!(h.doc().verified);
+    h
+}
+
+/// satisfies: landing-beside: work no required check reads, whose tree gives
+/// no task for a required check or whose workflow sluice cannot start, does
+/// not land beside the queue. It takes the queue, where its combination is
+/// refused and it is blamed.
+#[test]
+fn work_whose_tree_fails_takes_the_queue() {
+    for (path, content, why) in [
+        ("docs/gone", "x", "no task of the tree has the tag old"),
+        (
+            ".github/workflows/sluice.yml",
+            "no input",
+            "it takes no input combination",
+        ),
+    ] {
+        let h = covered();
+        let before = h.tip();
+        let id = queued_unread(&h, "unit/docs", &[(path, Some(content))]);
+        h.settle();
+        let refused = blamed(&h, id);
+        assert!(refused[0].why.contains(why), "{refused:?}");
+        assert_eq!(h.sub(id).beside, None);
+        assert_eq!(h.tip(), before);
+        // Docs beside it, whose tree passes, land beside the queue.
+        let docs = submits(&h, "unit/guide", "docs/guide.md", "guide");
+        h.settle();
+        assert_eq!(h.sub(docs).beside, Some(Beside::Landed));
+    }
+}
+
+/// satisfies: landing-beside: docs whose tree passes the settings check land
+/// beside the queue at the first round that reads them, the tasks listed
+/// once, in the checkout the affected reading asks of, with no run and no
+/// place made.
+#[test]
+fn docs_whose_tree_passes_still_land_beside() {
+    let h = covered();
+    let (started, places) = (h.started().len(), h.made_places().len());
+    let (lists, pairs) = (h.w().asked_lists().len(), h.w().read_pairs().len());
+    let docs = submits(&h, "unit/docs", "docs/guide.md", "guide");
+    h.step();
+    let sub = h.sub(docs);
+    assert_eq!(sub.state, State::Landed, "{sub:?}");
+    assert_eq!(sub.beside, Some(Beside::Landed));
+    assert_eq!(
+        (h.started().len(), h.made_places().len()),
+        (started, places)
+    );
+    let read = h.w().read_pairs().split_off(pairs);
+    let listed = h.w().asked_lists().split_off(lists);
+    assert_eq!(read.len(), 1, "{read:?}");
+    assert_eq!(listed.len(), 1, "{listed:?}");
+    assert_eq!(
+        listed[0].0, read[0].1 .0,
+        "the tree read is the tree listed"
+    );
+    assert_eq!(listed[0].1.entries, ["#gate", "#old"]);
+}

@@ -161,7 +161,7 @@ pub fn carry(had: &str, wants: &str) -> Result<Carry> {
 }
 
 /// sluice's action as the templates name it, at its released major.
-const ACTION: &str = "boomdrivedev/sluice-action";
+pub const ACTION: &str = "boomdrivedev/sluice-action";
 const RELEASED: &str = "@v1";
 
 /// `sluice.yml` as this sluice writes it.

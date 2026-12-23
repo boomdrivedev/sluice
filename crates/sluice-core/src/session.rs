@@ -438,6 +438,7 @@ impl Sluice<'_> {
             tests,
             command: work.command().map(str::to_string),
             replay: matches!(work, SessionWork::Checks { .. }),
+            listing: None,
             system: None,
         }
     }

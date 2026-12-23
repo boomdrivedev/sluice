@@ -27,8 +27,10 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use sluice_seams::{
     Contested, CoveringVerdict, Decided, Enforced, NotRun, Outcome, Rev, RunDetail, RunHandle,
-    Submitter, TaskLog,
+    SettingsRefusal, Submitter, TaskLog,
 };
+
+use crate::settings::GateEntry;
 
 pub const SUBMISSION_SCHEMA: &str = "sluice/submission@1";
 pub const BRANCH_SCHEMA: &str = "sluice/branch@1";
@@ -228,6 +230,37 @@ pub struct FailedTask {
     /// for any other check, and in records written before it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unsigned_pass: Option<String>,
+    /// What the settings check refused in the combination's tree, each with
+    /// its file, line, gate, entry and why, where `task` is
+    /// [`SETTINGS_CHECK`]; empty for any other check, and in records written
+    /// before it
+    /// (`a-candidate-whose-tree-gives-no-readable-gate-fails-the-settings-check`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub settings: Vec<SettingsRefusal>,
+}
+
+/// What a combination that fails the settings check names as failed. It
+/// holds a space, which no task of a runner and no tag a policy names does,
+/// so it is taken for no required check.
+pub const SETTINGS_CHECK: &str = "settings check";
+
+impl FailedTask {
+    /// The settings check, failed for `refusals`: under no key, so nothing
+    /// replays it and no run again of unchanged work is offered.
+    pub fn settings_check(refusals: Vec<SettingsRefusal>) -> FailedTask {
+        FailedTask {
+            task: SETTINGS_CHECK.into(),
+            hash: String::new(),
+            log: None,
+            flaky: None,
+            system: None,
+            not_run: None,
+            failed_by: Vec::new(),
+            unsigned: None,
+            unsigned_pass: None,
+            settings: refusals,
+        }
+    }
 }
 
 /// Where what a failed run printed of its own is kept
@@ -840,6 +873,12 @@ pub struct Ended {
     /// is blamed.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub untaken: bool,
+    /// What the run's reading of its tree's own list of tasks refused, no
+    /// task of it started: with [`SETTINGS_CHECK`] failed among `outcomes`
+    /// where a host made the reading, and with each check undecided where a
+    /// pool's job handed it over, until the leading host reads it too.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub settings: Vec<SettingsRefusal>,
 }
 
 /// One check's outcome in a run's end: passed, failed, a replay no counted
@@ -972,6 +1011,11 @@ pub struct Candidate {
     /// (`a-landing-moves-the-branch-only-from-the-revision-it-expects`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub carries: Vec<Rev>,
+    /// The checks the branch's gate requires that this combination's own
+    /// policy drops and no task of its tree gives, as the leading host read
+    /// it: no result of them is asked for.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub not_asked: Vec<String>,
 }
 
 fn is_zero(n: &u32) -> bool {
@@ -1011,6 +1055,8 @@ struct CandidateForm {
     passed_at: Option<String>,
     #[serde(default)]
     carries: Vec<Rev>,
+    #[serde(default)]
+    not_asked: Vec<String>,
 }
 
 impl From<CandidateForm> for Candidate {
@@ -1055,6 +1101,7 @@ impl From<CandidateForm> for Candidate {
             not_run_runs: f.not_run_runs,
             passed_at: f.passed_at,
             carries: f.carries,
+            not_asked: f.not_asked,
         }
     }
 }
@@ -1278,6 +1325,12 @@ pub struct BranchDoc {
     /// changes the check's inputs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key_held: Option<KeyHold>,
+    /// The branch's own policy requires checks that no task of its own tree
+    /// gives, and submissions wait on them, blaming no one, until a
+    /// revision of the branch gives or drops them
+    /// (`a-branch-already-naming-a-check-nothing-gives-blames-no-one`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gate_held: Option<GateHold>,
     /// Each host whose copy of the branch a round could not level to
     /// `landed`, by the instance's name; a host whose copy holds it has no
     /// entry, and each host writes only its own.
@@ -1380,6 +1433,21 @@ pub struct KeyHold {
     pub since: String,
 }
 
+/// Checks a branch's own policy requires that no task of its own tree
+/// gives, and the submissions that wait on them: each failed the settings
+/// check for these alone, so none is blamed, and each is formed again once
+/// a revision of the branch gives or drops them.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GateHold {
+    /// Each check nothing gives, in each gate that requires it.
+    pub entries: Vec<GateEntry>,
+    /// The branch's revision they were last read at.
+    pub at: Rev,
+    /// The submissions that wait.
+    pub ids: Vec<u64>,
+    pub since: String,
+}
+
 /// A host's copy of the branch left behind its landing: the value it
 /// holds, `None` when the host has none, the landing it lacks, why the
 /// levelling failed, and since when it has been behind.
@@ -1436,6 +1504,7 @@ impl BranchDoc {
             owed_takes: Vec::new(),
             held: None,
             key_held: None,
+            gate_held: None,
             copies: BTreeMap::new(),
             refused_writes: Vec::new(),
             proof_missing: Vec::new(),
@@ -1888,6 +1957,29 @@ pub enum Event {
         check: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         revision: Option<Rev>,
+    },
+    /// The branch began to wait on `entries`, checks its own policy requires
+    /// and no task of its own tree gives, found in `combination`; one line
+    /// as the wait begins, naming the submissions that wait.
+    GateHeld {
+        entries: Vec<GateEntry>,
+        combination: Rev,
+        ids: Vec<u64>,
+    },
+    /// The wait ended: at `revision`, a revision of the branch that gives or
+    /// drops each of `entries`, or with no revision where no submission is
+    /// left to wait.
+    GateHoldEnded {
+        entries: Vec<GateEntry>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        revision: Option<Rev>,
+    },
+    /// The checks of the branch's gate that `combination`'s own policy drops
+    /// with their tasks, of which no result is asked for; one line each time
+    /// they are read other than before, with none where it drops none now.
+    NotAsked {
+        combination: Rev,
+        checks: Vec<String>,
     },
     /// The operator accepted the revision a held branch was read at, which
     /// lacked the landing named.
@@ -3431,6 +3523,7 @@ mod tests {
                     failed_by: Vec::new(),
                     unsigned: None,
                     unsigned_pass: None,
+                    settings: Vec::new(),
                 },
                 FailedTask {
                     task: "core:test".into(),
@@ -3442,6 +3535,7 @@ mod tests {
                     failed_by: Vec::new(),
                     unsigned: None,
                     unsigned_pass: None,
+                    settings: Vec::new(),
                 },
             ],
             ..submission(None)
@@ -3753,6 +3847,7 @@ mod tests {
             failed_by: Vec::new(),
             unsigned: Some("a:test: a/x is not in the tree".into()),
             unsigned_pass: None,
+            settings: Vec::new(),
         };
         let json = serde_json::to_string(&unsigned).unwrap();
         assert_eq!(
@@ -3914,6 +4009,51 @@ mod tests {
     /// written back as it was; one failed by a task it depends on names it,
     /// with no key of its own.
     #[test]
+    fn records_without_the_settings_fields_read_as_before() {
+        // Written before the settings check: read with nothing of it, and
+        // written again as they were.
+        let task = r#"{"task":"a:test","hash":"h"}"#;
+        let old: FailedTask = serde_json::from_str(task).unwrap();
+        assert_eq!(old.settings, []);
+        assert_eq!(serde_json::to_string(&old).unwrap(), task);
+        let ended = r#"{"at":"2026-12-22T10:00:00Z","outcomes":{"a:test":"passed"}}"#;
+        let old: Ended = serde_json::from_str(ended).unwrap();
+        assert_eq!(old.settings, []);
+        assert_eq!(serde_json::to_string(&old).unwrap(), ended);
+        let candidate = r#"{"id":"c1","on":"base","submissions":[1],"revision":"rev",
+            "state":"failed","failed":[{"task":"a:test","hash":"h"}]}"#;
+        let old: Candidate = serde_json::from_str(candidate).unwrap();
+        assert_eq!(old.not_asked, Vec::<String>::new());
+        assert!(!serde_json::to_string(&old).unwrap().contains("not_asked"));
+
+        // Written with them, each reads back.
+        let refusal = SettingsRefusal {
+            file: ".config/sluice.toml".into(),
+            line: Some(12),
+            gate: Some("main".into()),
+            entry: Some("#nope".into()),
+            why: "no task of the tree has the tag nope".into(),
+        };
+        let new = Candidate {
+            failed: vec![FailedTask::settings_check(vec![refusal.clone()])],
+            not_asked: vec!["old:test".into()],
+            ..old
+        };
+        let text = serde_json::to_string(&new).unwrap();
+        assert_eq!(serde_json::from_str::<Candidate>(&text).unwrap(), new);
+        let task = &serde_json::to_value(&new).unwrap()["failed"][0];
+        assert_eq!(task["task"], SETTINGS_CHECK);
+        assert_eq!(task["settings"][0]["entry"], "#nope");
+        assert!(task.get("hash").is_none(), "under no key: {task}");
+        let new = Ended {
+            settings: vec![refusal],
+            ..serde_json::from_str(ended).unwrap()
+        };
+        let text = serde_json::to_string(&new).unwrap();
+        assert_eq!(serde_json::from_str::<Ended>(&text).unwrap(), new);
+    }
+
+    #[test]
     fn a_failed_check_written_before_failed_by_reads_as_it_was() {
         for old in [
             r#"{"task":"root:integration"}"#,
@@ -3934,6 +4074,7 @@ mod tests {
             failed_by: vec!["api:integration".into()],
             unsigned: None,
             unsigned_pass: None,
+            settings: Vec::new(),
         };
         let json = serde_json::to_string(&by).unwrap();
         assert_eq!(

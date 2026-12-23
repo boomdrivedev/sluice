@@ -445,7 +445,10 @@ Total time: 4m 12s | Comparison time: 9m 40s | Estimated savings: 5m 28s (56% fa
   trusts. It also says how long it took, how many times your task
   runner tried it, whether it is flaky, and why it could not run. A test
   that failed because the combination's tree doesn't bear out its key
-  says why not.
+  says why not. A combination that failed the settings check has one row,
+  `settings check`, with each file, line, gate and check it refused. A
+  check that the combination drops with its task reads `Not asked for`,
+  and its own check on the pull request is neutral.
 - **The runner's own figures.** The total time, the comparison time and
   the savings come from your task runner, moon today. They decide
   nothing: a test that passed on its second try is a pass, never flaky.

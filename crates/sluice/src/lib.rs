@@ -2678,7 +2678,11 @@ fn dispatch(
                     if sub.state == State::Failed {
                         write_logs(&sub, &mut logs)?;
                     }
-                    let quarantine = quarantine_lines(&s, &sub);
+                    let of_checks: Vec<String> = settings_lines(&sub)
+                        .into_iter()
+                        .chain(not_asked_lines(&s, &sub))
+                        .chain(quarantine_lines(&s, &sub))
+                        .collect();
                     write_status(
                         &status,
                         pusher.as_ref(),
@@ -2689,7 +2693,7 @@ fn dispatch(
                         out,
                     )?;
                     out.write_all(&logs)?;
-                    for line in quarantine {
+                    for line in of_checks {
                         writeln!(out, "{line}")?;
                     }
                     for w in ways {
@@ -3646,6 +3650,9 @@ fn refusal(
             format!("refused: {worktree} is {earlier}'s worktree, named twice")
         }
         SubmitRefusal::KeptOut(kept) => words::kept_out_refusal(branch, named, kept),
+        SubmitRefusal::Settings { refusals, behind } => {
+            words::settings_refusal(branch, named, refusals, *behind)
+        }
         SubmitRefusal::TakeOpen {
             branch: work,
             base,
@@ -3654,10 +3661,32 @@ fn refusal(
     })
 }
 
+/// Say a refused submit's `text`, or with `json` its document, which holds
+/// each thing the settings check refused under `settings`.
+fn tell_refusal(
+    out: &mut dyn Write,
+    json: bool,
+    r: &SubmitRefusal,
+    text: &str,
+    branch: &str,
+) -> Result<()> {
+    let next = refusal_next(r, branch);
+    match r {
+        SubmitRefusal::Settings { refusals, .. } if json => {
+            let mut doc = told::document(Kind::Refused, text, &next);
+            doc["error"]["settings"] = serde_json::json!(refusals);
+            Ok(writeln!(out, "{}", crate::json::line(&doc))?)
+        }
+        _ => told::tell(out, json, Kind::Refused, text, &next),
+    }
+}
+
 /// The commands that move a refused submit on.
 fn refusal_next(r: &SubmitRefusal, branch: &str) -> Vec<String> {
     match r {
-        SubmitRefusal::Dirty(_) => vec![format!("sluice submit {branch}")],
+        SubmitRefusal::Dirty(_) | SubmitRefusal::Settings { .. } => {
+            vec![format!("sluice submit {branch}")]
+        }
         SubmitRefusal::Detached => vec![],
         SubmitRefusal::NoBranch => vec![
             format!("sluice branch create {branch} --from main"),
@@ -3816,8 +3845,7 @@ fn submit(
         Err(r) => {
             let named = head_name(s, &req.head);
             let text = refusal(&r, req.head.name(), &named, &req.branch, pushers)?;
-            let next = refusal_next(&r, &req.branch);
-            told::tell(out, json, Kind::Refused, &text, &next)?;
+            tell_refusal(out, json, &r, &text, &req.branch)?;
             return Ok(Submitted::Done(CONFLICT));
         }
     };
@@ -4112,6 +4140,8 @@ fn refused_group(
     let branch = &req.branch;
     let again = group_again(req);
     let (mut texts, mut next, mut worktrees) = (Vec::new(), Vec::new(), Vec::new());
+    // What the settings check refused, each with its worktree.
+    let mut settings = Vec::new();
     for (w, r) in refused {
         let named = match req.heads.iter().find(|h| h.name() == w) {
             Some(h) => head_name(s, h),
@@ -4134,6 +4164,13 @@ fn refused_group(
         if !worktrees.contains(w) {
             worktrees.push(w.clone());
         }
+        if let SubmitRefusal::Settings { refusals, .. } = r {
+            for refusal in refusals {
+                let mut one = serde_json::to_value(refusal)?;
+                one["worktree"] = serde_json::json!(w);
+                settings.push(one);
+            }
+        }
     }
     if json {
         let message: Vec<&str> = texts
@@ -4142,6 +4179,9 @@ fn refused_group(
             .collect();
         let mut doc = told::document(Kind::Refused, &message.join("\n"), &next);
         doc["error"]["worktrees"] = serde_json::json!(worktrees);
+        if !settings.is_empty() {
+            doc["error"]["settings"] = settings.into();
+        }
         writeln!(out, "{}", crate::json::line(&doc))?;
     } else {
         for t in &texts {
@@ -5132,6 +5172,33 @@ fn quarantine_lines(s: &Sluice<'_>, sub: &Submission) -> Vec<String> {
         .collect()
 }
 
+/// What the settings check refused of `sub`'s combination, each with its
+/// file, its line, its gate, its entry and why, under the check's name; none
+/// for a submission not blamed for it.
+fn settings_lines(sub: &Submission) -> Vec<String> {
+    let mut lines = Vec::new();
+    for f in sub.failed.iter().filter(|f| !f.settings.is_empty()) {
+        lines.push(format!("failed: {}", f.task));
+        lines.extend(f.settings.iter().map(|refusal| format!("  {refusal}")));
+    }
+    lines
+}
+
+/// Each required check that `sub`'s combination drops with its task, and so
+/// was asked for no result, from its report; a report that cannot be read
+/// says nothing of it.
+fn not_asked_lines(s: &Sluice<'_>, sub: &Submission) -> Vec<String> {
+    use sluice_core::verdict_view::RowResult;
+    let Ok(Some(v)) = s.verdict_of(&sub.branch, sub.id) else {
+        return Vec::new();
+    };
+    v.rows
+        .iter()
+        .filter(|r| r.result == RowResult::NotAsked)
+        .map(|r| words::not_asked(&r.task))
+        .collect()
+}
+
 /// `doc`, `sub`'s record, with what its combination under test waits for
 /// and why its last run had no outcome, as [`under_test`] gives them. It
 /// decides nothing, so a read that fails adds nothing.
@@ -5614,7 +5681,9 @@ fn report(
         return Ok(exit_for(sub));
     }
     let log = sluice_core::line::Line::read_log(&sluice_seams::State::read(s_state(s), branch)?)?;
-    if let Some(t) = &sub.tested {
+    // A combination whose tree failed the settings check was not tested.
+    let tested = sub.tested.as_ref();
+    if let Some(t) = tested.filter(|_| settings_lines(sub).is_empty()) {
         // Only its last test: the same head on the same revision is
         // the same combination, tested again on a resubmission.
         let last = log.iter().rposition(|l| {
@@ -5635,6 +5704,9 @@ fn report(
             "testing {} · {ran} tasks to run, {replayed} replayed",
             combination(&t.submissions)
         )?;
+        for line in not_asked_lines(s, sub) {
+            writeln!(out, "{line}")?;
+        }
     }
     match sub.state {
         State::Landed => {
@@ -5670,6 +5742,7 @@ fn report(
                 flaky,
                 could_not,
                 unsigned,
+                settings,
             } = Failure::of(sub);
             if timed_out && cut.is_empty() {
                 writeln!(out, "timed out")?;
@@ -5679,6 +5752,9 @@ fn report(
             if !ran.is_empty() {
                 let named: Vec<String> = ran.iter().map(|f| failed_name(f)).collect();
                 writeln!(out, "failed: {}", named.join(", "))?;
+            }
+            for line in settings_lines(sub) {
+                writeln!(out, "{line}")?;
             }
             // A check passed over its quarantined tests beside the fail, and
             // a list not read, so each failure counted.
@@ -5762,6 +5838,8 @@ fn report(
             let ahead: Vec<u64> = t.submissions.iter().copied().filter(|i| *i != id).collect();
             match ahead.len() {
                 0 => {}
+                // Its tree was read before any check ran.
+                _ if !settings.is_empty() => {}
                 1 => writeln!(
                     out,
                     "  {} passed on its own, so the failure is from this submission",
@@ -5985,6 +6063,9 @@ struct Failure<'a> {
     /// out, each with why, which nothing runs again
     /// (`a-landing-reads-its-verdict-again-from-the-signed-runs`).
     unsigned: Vec<&'a FailedTask>,
+    /// What the settings check refused of the combination's tree, none of
+    /// whose checks ran.
+    settings: Vec<sluice_seams::SettingsRefusal>,
 }
 
 impl<'a> Failure<'a> {
@@ -5997,7 +6078,10 @@ impl<'a> Failure<'a> {
             .collect();
         let timed_out = sub.result.as_deref() == Some("timed out");
         let keyless = |f: &&FailedTask| {
-            f.hash.is_empty() && f.failed_by.is_empty() && f.unsigned_pass.is_none()
+            f.hash.is_empty()
+                && f.failed_by.is_empty()
+                && f.unsigned_pass.is_none()
+                && f.settings.is_empty()
         };
         let cut: Vec<&str> = sub
             .failed
@@ -6033,6 +6117,7 @@ impl<'a> Failure<'a> {
             flaky,
             could_not,
             unsigned,
+            settings: sub.failed.iter().flat_map(|f| f.settings.clone()).collect(),
         }
     }
 }
@@ -6053,6 +6138,9 @@ fn ways_on(s: &Sluice<'_>, sub: &Submission, branch: &str) -> Result<Vec<String>
             if !f.could_not.is_empty() {
                 let tasks: Vec<&str> = f.could_not.iter().map(|f| f.task.as_str()).collect();
                 ways.push(words::could_not_run_way_on(mover, &tasks));
+            }
+            if !f.settings.is_empty() {
+                ways.push(words::settings_way_on(mover, &f.settings));
             }
             if f.timed_out {
                 ways.push(words::timed_out_way_on(mover, &f.cut));
@@ -6876,7 +6964,7 @@ fn submit_pull(
             Err(r) => {
                 let named = head_name(s, head);
                 let text = refusal(&r, worktree, &named, branch, &())?;
-                told::tell(out, json, Kind::Refused, &text, &refusal_next(&r, branch))?;
+                tell_refusal(out, json, &r, &text, branch)?;
                 return Ok(Submitted::Done(CONFLICT));
             }
         },
@@ -8098,6 +8186,9 @@ fn write_status(
     if let Some(hold) = &status.key_held {
         writeln!(out, "{}", words::key_held(&status.branch, hold))?;
     }
+    if let Some(hold) = &status.gate_held {
+        writeln!(out, "{}", words::gate_held(&status.branch, hold))?;
+    }
     // The queue's own fault: runs that could not start, each host's.
     for failure in &status.start_failures {
         writeln!(out, "{}", words::start_failed(&status.branch, failure))?;
@@ -8330,6 +8421,7 @@ fn status_json(
         "stale": status.stale,
         "held": status.held.as_ref().map(held_json),
         "key_held": status.key_held,
+        "gate_held": status.gate_held,
         "start_failures": status.start_failures,
         "held_checkouts": held_checkouts,
         "copy": status.copy,

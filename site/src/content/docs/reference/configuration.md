@@ -506,10 +506,34 @@ every test `suite` requires `#suite`; a slower tag such as `#live` can be
 required on `main` and not on feature branches. With `runner = "command"` the
 command is the only test and `require` is left out.
 
-With `runner = "moon"`, a branch with no `require`, or one whose tags no
-task carries, runs no tests: every submission to it lands untested. The
-[Claude Code plugin](/guides/claude-code/)'s setup skill warns of
-such a branch when it reads the policy back.
+With `runner = "moon"`, a tag that no task carries, or a target that isn't
+a task, fails the settings check, and the submission that made it so is
+blamed. sluice makes the check on every combination before its tests run,
+and `sluice submit` makes it on the worktree
+([refused at submit](/reference/commands/#refused-at-submit)). It reads
+the policy, moon's own list of the tasks and the inputs of each workflow
+that sluice starts, all from the tree about to land. It fails a tree when:
+
+- the policy is missing, doesn't parse, or has no `[branches]` table that
+  names the branch;
+- no task gives a check that any `[branches]` table of the policy
+  requires, the tables of other branches among them;
+- moon refuses to list the tasks;
+- a workflow that sluice starts is missing, or doesn't take the inputs
+  sluice sends it.
+
+No setting turns the check off, and no key names it. A submission that
+removes a task and its entry in `require` together passes it. sluice then
+asks for no result of that check, and the report lists it as `not asked
+for`. When the branch itself already requires a check that nothing gives,
+nobody is blamed: the submissions
+[wait](/reference/commands/#a-required-check-that-no-task-gives) until
+work that mends it lands.
+
+A branch with no `require` passes the settings check and runs no tests, so
+every submission to it lands untested. The [Claude Code
+plugin](/guides/claude-code/)'s setup skill warns of such a branch when it
+reads the policy back.
 
 `required` is the old word for `require`. A table that still writes
 `required` is read as if it wrote `require`, and `sluice status` warns

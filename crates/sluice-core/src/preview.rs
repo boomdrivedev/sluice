@@ -267,6 +267,7 @@ impl Sluice<'_> {
             tests: plan.policy.tests.clone(),
             command: Some(shell_line(&plan.preview.command)),
             replay: false,
+            listing: None,
             system: None,
         }
     }

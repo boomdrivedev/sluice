@@ -7,6 +7,7 @@ use sluice_core::notice::NO_CHECK_READS;
 use sluice_core::records::{BesideWhy, FlakyKey, Recorded};
 use sluice_core::takes::OpenTake;
 use sluice_core::KeptOut;
+use sluice_seams::SettingsRefusal;
 use sluice_seams::{Outcome, Rev, Submitter};
 
 /// `passed` or `failed`.
@@ -133,6 +134,36 @@ pub fn fix_way_on(mover: Mover<'_>) -> String {
             submit_by_name(branch, target)
         ),
     }
+}
+
+/// What mends a tree the settings check refused for `refusals`.
+fn settings_mend(refusals: &[SettingsRefusal]) -> &'static str {
+    match refusals.iter().any(|r| r.entry.is_some()) {
+        true => "adds the task or stops requiring it, in the same work,",
+        false => "mends the settings",
+    }
+}
+
+/// The way on after a submission's combination failed the settings check for
+/// `refusals`, for `mover`: never a run again of unchanged work, which is
+/// refused for the same.
+pub fn settings_way_on(mover: Mover<'_>, refusals: &[SettingsRefusal]) -> String {
+    match mover {
+        Mover::Agent(worktree) => format!(
+            "{} {} and submits again",
+            agent_in(worktree),
+            settings_mend(refusals)
+        ),
+        Mover::ByName { .. } => fix_way_on(mover),
+    }
+}
+
+/// Why no result of a required check was asked for.
+pub const NOT_ASKED: &str = "the tree's policy drops it and no task gives it";
+
+/// A required check of which no result was asked for, and why.
+pub fn not_asked(task: &str) -> String {
+    format!("not asked for: {task}: {NOT_ASKED}")
 }
 
 /// The way on after the host could not run `tasks`, for `mover`.
@@ -339,6 +370,30 @@ pub fn key_held(branch: &str, hold: &sluice_core::records::KeyHold) -> String {
     )
 }
 
+/// A branch whose own policy requires checks that no task of its own tree
+/// gives: each with the gate that requires it, the submissions that wait,
+/// and what lets them land
+/// (`a-branch-already-naming-a-check-nothing-gives-blames-no-one`).
+pub fn gate_held(branch: &str, hold: &sluice_core::records::GateHold) -> String {
+    let entries: Vec<String> = hold
+        .entries
+        .iter()
+        .map(|e| sluice_core::settings::branch_lacks(branch, e))
+        .collect();
+    let ids: Vec<String> = hold.ids.iter().map(|id| format!("#{id}")).collect();
+    let wait = if ids.len() == 1 { "waits" } else { "wait" };
+    let (task, check) = match entries.len() {
+        1 => ("the task", "it"),
+        _ => ("the tasks", "them"),
+    };
+    format!(
+        "held: {}; nobody is blamed and {} {wait}, and work that adds {task} or stops \
+         requiring {check} lands",
+        entries.join(", and "),
+        and_list(&ids),
+    )
+}
+
 /// A submission to a manual branch that waits for an approval of its head,
 /// by its number, its short head and who may approve it: the branch's
 /// approvers, or any member of the drive where it names none
@@ -505,6 +560,32 @@ pub fn kept_out_refusal(branch: &str, worktree: &str, kept: &[KeptOut]) -> Strin
          submission that lets it run, and submits again",
         agent_in(worktree)
     ));
+    s
+}
+
+/// A submission to `branch` refused because the tree of its head fails the
+/// settings check: each thing refused, where it is and why, and the way on
+/// for the agent working in `worktree`; `behind` where the head lacks the
+/// branch's revision, whose settings it may lack alone
+/// (`a-candidate-whose-tree-gives-no-readable-gate-fails-the-settings-check`).
+pub fn settings_refusal(
+    branch: &str,
+    worktree: &str,
+    refusals: &[SettingsRefusal],
+    behind: bool,
+) -> String {
+    let mut s = format!("refused: {worktree} fails the settings check:");
+    for r in refusals {
+        s.push_str(&format!("\n  {r}"));
+    }
+    if behind {
+        s.push_str(&format!(
+            "\n{worktree} lacks the latest of {branch}: take {branch} in first, which may be \
+             all it needs"
+        ));
+    }
+    let way_on = settings_way_on(Mover::Agent(worktree), refusals);
+    s.push_str(&format!("\n{way_on}"));
     s
 }
 

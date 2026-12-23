@@ -17,12 +17,16 @@ const HOST: &str = "this-host";
 
 const LOCK: &str = "git holds the lock on refs/heads/bolt/x";
 
-/// The bolt policy, its branches kept on `origin`.
+/// The table of `main`, the branch a bolt lands on, kept on `origin`. A
+/// tree submitted to `main` holds it, or the settings check refuses it.
+const MAIN: &str = "\n[branches.main]\nrequire = [\"#gate\"]\nremote = \"origin\"\n";
+
+/// The bolt policy, its branches and `main` kept on `origin`.
 fn on_origin() -> String {
     policy(false, "fail", 4).replace(
         "trust = [\"open\", \"sandbox\", \"container\"]\n",
         "trust = [\"open\", \"sandbox\", \"container\"]\nremote = \"origin\"\n",
-    )
+    ) + MAIN
 }
 
 /// A bolt kept on `origin`.
@@ -255,13 +259,7 @@ fn a_led_hosts_copy_follows_the_leads_landings() {
 fn with_main(h: &Harness) {
     h.w().init(
         "main",
-        &[
-            (
-                ".config/sluice.toml",
-                &on_origin().replace("[branches.\"bolt/*\"]", "[branches.main]"),
-            ),
-            ("m/lib", "m1"),
-        ],
+        &[(".config/sluice.toml", &on_origin()), ("m/lib", "m1")],
     );
     h.w().on_remote("main");
 }
@@ -401,7 +399,7 @@ fn a_worktree_on_a_branch_of_its_own_submits_its_head() {
     assert_eq!(h.sub(id).head, head);
     // A bolt in this host's own refs is its own copy: its head is
     // submitted, as before.
-    let h = Harness::bolt();
+    let h = Harness::new(&(policy(false, "fail", 4) + MAIN));
     with_main(&h);
     let tip = h.tip();
     let ahead = h.w().work(&tip, &[("c/lib", Some("here"))]);

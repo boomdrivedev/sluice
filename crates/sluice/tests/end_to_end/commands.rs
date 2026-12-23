@@ -6,7 +6,9 @@ mod moon {
 
     use sha2::{Digest, Sha256};
     use sluice::profiles::moon::file_at;
-    use sluice_seams::{Outcome, Reading, Reads, Rev, RunReport, Setting, Settings, Source, Tests};
+    use sluice_seams::{
+        Listed, Listing, Outcome, Reading, Reads, Rev, RunReport, Setting, Settings, Source, Tests,
+    };
 
     use crate::support::{self, Repo};
 
@@ -100,6 +102,44 @@ mod moon {
         }
     }
 
+    /// Real moon, asked for its own list, gives the settings check's
+    /// answers: a tag no task carries and a task that is not there are named,
+    /// and a project file moon refuses to load is refused in moon's words,
+    /// at a revision and in a worktree; and nothing is left behind.
+    #[test]
+    fn moon_lists_what_no_task_gives() {
+        crate::support::in_kit(|kit| {
+            let repo = support::moon_workspace(&kit, "e2e-moon-list");
+            let checks = support::moon_checks(&kit, &repo.dir().join(".git"));
+            let listing = Listing {
+                entries: ["#check-fast", "#check-nope", "gamma:test", "gamma:gone"]
+                    .map(String::from)
+                    .to_vec(),
+                tests: moon(),
+            };
+            let at = Rev::new(repo.rev("HEAD"));
+            let missing = Listed::Given {
+                missing: vec!["#check-nope".into(), "gamma:gone".into()],
+            };
+            assert_eq!(checks.listed(&at, &listing).unwrap(), missing);
+            assert_eq!(checks.listed_in(repo.dir(), &listing).unwrap(), missing);
+
+            let broken = change(&repo, &[("gamma/moon.yml", "tasks: ['no', 'map']\n")]);
+            for listed in [
+                checks.listed(&Rev::new(broken), &listing).unwrap(),
+                checks.listed_in(repo.dir(), &listing).unwrap(),
+            ] {
+                let Listed::Refused(words) = listed else {
+                    panic!("moon lists a project it cannot load: {listed:?}");
+                };
+                assert!(words.contains("gamma"), "{words}");
+            }
+            let runs = repo.dir().join(".git/sluice/.runs");
+            assert_eq!(left(&runs, "reading-"), Vec::<String>::new());
+            assert_eq!(left(&runs, "kept-out-"), Vec::<String>::new());
+        });
+    }
+
     /// The moon runner's contract with real moon
     /// (`the-moon-runner-runs-the-affected-tasks-in-ci-mode`): moon,
     /// asked as the runner asks it, prints the project graph the runner
@@ -135,6 +175,7 @@ mod moon {
                         (Rev::new(linked), Rev::new(input.clone())),
                         (Rev::new(input), Rev::new(project)),
                     ],
+                    listing: None,
                 })
                 .unwrap();
             assert_eq!(

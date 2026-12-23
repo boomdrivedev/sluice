@@ -2199,6 +2199,50 @@ fn submit_refuses_a_dirty_worktree() {
     });
 }
 
+/// satisfies: settings-check, "A branch that takes pull requests": a
+/// worktree whose tree requires a check no task gives is refused, its branch
+/// not pushed and no request opened, alone and in a group, whose other
+/// worktree is not pushed either.
+#[test]
+fn a_tree_that_fails_the_settings_check_opens_no_request() {
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "");
+        let main = g.f.world.tip("main");
+        let policy = g.f.seams().branch.read_file(&main, POLICY_PATH).unwrap();
+        let policy = String::from_utf8(policy.unwrap()).unwrap();
+        let wants = policy.replace("[\"#gate\"]", "[\"#gate\", \"#nope\"]");
+        assert_ne!(wants, policy);
+        let bad = g.session("bad", &[(POLICY_PATH, &wants)]);
+        let good = g.session("good", &[("good.txt", "x\n")]);
+        for (w, at) in [(&bad, "/work/bad"), (&good, "/work/good")] {
+            let head = g.f.seams().driver.session(w).unwrap().head;
+            g.f.world.at_path(w, at);
+            g.f.world.worktree_at(at, &head);
+        }
+        for (code, said) in [
+            g.submit(&bad, &[]),
+            g.submit_group(&[good.clone(), bad.clone()], &[]),
+        ] {
+            assert_eq!(code, 2, "{said}");
+            assert!(
+                said.starts_with(
+                    "refused: unit/bad fails the settings check:\n  .config/sluice.toml line "
+                ),
+                "{said}"
+            );
+            assert!(
+                said.contains("the gate of main, #nope: no task of the tree has the tag nope"),
+                "{said}"
+            );
+            assert_eq!(g.pushed("unit/bad"), None);
+            assert_eq!(g.pushed("unit/good"), None);
+            assert!(g.forge.held().unwrap().pulls.is_empty());
+        }
+        let (code, said) = g.submit(&good, &["--no-wait"]);
+        assert_eq!(code, 0, "{said}");
+    });
+}
+
 /// `--no-wait` returns once the pull request is open; `--status` later
 /// reports its state.
 #[test]
@@ -6504,15 +6548,22 @@ fn pull_requests_need_records_on_the_remote() {
 }
 
 /// A refused main: main is refused for taking pull requests on records each
-/// host keeps, and a worktree's submission to `bolt/x`, which takes none,
-/// lands as before (`a-branch-that-cannot-be-read-is-refused-alone`).
+/// host keeps, and a worktree's submission to `bolt/x`, whose own tree gives
+/// each branch it names a gate, lands as before
+/// (`a-branch-that-cannot-be-read-is-refused-alone`).
 #[test]
 fn a_refused_main_leaves_a_bolt_landing() {
     support::in_kit(|kit| {
-        let g = OnGitHub::unkept(&kit,
-            "\n[branches.\"bolt/*\"]\nrequire = [\"#gate\"]\nremote = \"origin\"\ntimeout = \"1h\"\n",
-        );
-        g.f.world.set_branch("bolt/x", &g.f.world.tip("main"));
+        let g = OnGitHub::unkept(&kit, "");
+        // The bolt's own policy, whose `main` takes no pull requests: a tree
+        // that held main's faulty table would fail the settings check.
+        let own = "[tests]\nrunner = \"fake\"\n\n\
+             [branches.main]\nrequire = [\"#gate\"]\nremote = \"origin\"\ntimeout = \"1h\"\n\n\
+             [branches.\"bolt/*\"]\nrequire = [\"#gate\"]\nremote = \"origin\"\ntimeout = \"1h\"\n";
+        let bolt =
+            g.f.world
+                .work(&g.f.world.tip("main"), &[(POLICY_PATH, Some(own))]);
+        g.f.world.set_branch("bolt/x", &bolt);
         g.f.world.on_remote("bolt/x");
         let w =
             g.f.world
@@ -6527,6 +6578,8 @@ fn a_refused_main_leaves_a_bolt_landing() {
             let (_, out) = g.sluice(&["status", "bolt/x", "--json", "--all"]);
             let v: Value = serde_json::from_str(&out).unwrap();
             if v["submissions"][0]["state"] == "landed" {
+                let (_, said) = g.sluice(&["step", "main"]);
+                assert!(said.contains(UNKEPT), "{said}");
                 return;
             }
         }

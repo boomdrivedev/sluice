@@ -138,7 +138,12 @@ impl StartFailed {
     /// `e` itself where the core reads it by its type, a start refused at
     /// the bound or an error it passes on.
     pub fn at(step: &str, e: anyhow::Error) -> anyhow::Error {
-        if e.is::<AtBound>() || unanswered(&e) || stopped(&e) || read_refused(&e).is_some() {
+        if e.is::<AtBound>()
+            || unanswered(&e)
+            || stopped(&e)
+            || read_refused(&e).is_some()
+            || settings_refused(&e).is_some()
+        {
             return e;
         }
         StartFailed {
@@ -161,6 +166,76 @@ impl std::error::Error for StartFailed {}
 /// The [`StartFailed`] `e` is, or that caused it.
 pub fn start_failed(e: &anyhow::Error) -> Option<&StartFailed> {
     e.chain().find_map(|c| c.downcast_ref::<StartFailed>())
+}
+
+/// One thing sluice cannot read of its own settings in a tree: the file and
+/// line it is written at, the gate and the entry it is of, and why. What a
+/// failed settings check is told by.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SettingsRefusal {
+    /// The file's path in the tree; empty where the task runner refused to
+    /// list the tree's tasks, whose words name what it refused.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub file: String,
+    /// The line of `file` it is written on, where one is known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<usize>,
+    /// The `[branches]` pattern whose gate it is of, where it is of one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gate: Option<String>,
+    /// The required check, or the key, where it is of one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entry: Option<String>,
+    pub why: String,
+}
+
+/// Where it is, then why: `.config/sluice.toml line 12, the gate of main,
+/// #nope: no task of the tree has the tag nope`.
+impl fmt::Display for SettingsRefusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut at: Vec<String> = Vec::new();
+        match (self.file.is_empty(), self.line) {
+            (true, _) => {}
+            (false, Some(line)) => at.push(format!("{} line {line}", self.file)),
+            (false, None) => at.push(self.file.clone()),
+        }
+        at.extend(self.gate.iter().map(|gate| format!("the gate of {gate}")));
+        at.extend(self.entry.clone());
+        match at.is_empty() {
+            true => f.write_str(&self.why),
+            false => write!(f, "{}: {}", at.join(", "), self.why),
+        }
+    }
+}
+
+/// A run whose tree the settings check refused by the task runner's own
+/// list, before any task of it was planned or started
+/// ([`RunRequest::listing`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SettingsRefused {
+    /// The entries asked about that no task of the tree gives.
+    Missing(Vec<String>),
+    /// The runner ran and refused to list the tree's tasks, in its words.
+    Refused(String),
+}
+
+impl fmt::Display for SettingsRefused {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            SettingsRefused::Missing(entries) => {
+                write!(f, "no task of the tree gives {}", entries.join(", "))
+            }
+            SettingsRefused::Refused(words) => f.write_str(words),
+        }
+    }
+}
+
+impl std::error::Error for SettingsRefused {}
+
+/// The [`SettingsRefused`] `e` is, or that caused it.
+pub fn settings_refused(e: &anyhow::Error) -> Option<&SettingsRefused> {
+    e.chain().find_map(|c| c.downcast_ref::<SettingsRefused>())
 }
 
 /// What a reader of the results log asks for: keys, a check's task and the
@@ -842,6 +917,10 @@ pub struct RunRequest {
     /// a trusted pass recorded for its key, and a run whose replays none
     /// proved runs again without it.
     pub replay: bool,
+    /// What the settings check asks of the tree's own list of tasks, read in
+    /// the run's checkout before any task is planned or started; `None` for
+    /// a run that is no combination's.
+    pub listing: Option<Listing>,
     /// The system the run is for, by the policy's name; `None` when the
     /// gate names none, or the policy no systems.
     pub system: Option<String>,
@@ -1217,7 +1296,9 @@ pub trait Tests {
     /// fails gives it back as the part is dropped. A part the host's room
     /// no longer honours is refused with [`AtBound`] and nothing runs. A
     /// start that failed at a step it can name, equipping the working
-    /// copy, the runner's plan or the executor, is a [`StartFailed`].
+    /// copy, the runner's plan or the executor, is a [`StartFailed`]. One
+    /// whose tree does not pass `request.listing` is a [`SettingsRefused`],
+    /// with nothing planned or started.
     fn start(&self, request: &RunRequest, part: Part) -> Result<RunHandle>;
 
     /// A run's room in the host's allocation, counted and held in one step
@@ -1438,6 +1519,34 @@ pub trait Tests {
             .collect())
     }
 
+    /// What sluice cannot read of the workflows a round relies on, in the
+    /// tree `file` reads: those `pools`, the pools of its policy, launch
+    /// into, and those sluice writes itself. It needs no checkout, runner,
+    /// key or network. A profile that relies on no file of the tree refuses
+    /// nothing.
+    fn workflows(
+        &self,
+        _pools: &[PoolRead],
+        _file: &dyn Fn(&str) -> Result<Option<Vec<u8>>>,
+    ) -> Result<Vec<SettingsRefusal>> {
+        Ok(Vec::new())
+    }
+
+    /// Which of `listing.entries` no task gives at the revision `at`, by the
+    /// runner's own list of the tasks there. A query, as [`Tests::tasks_of`]
+    /// is: it takes no place, runs no check and counts nothing against the
+    /// host's bound. An error is a runner that could not be started, which
+    /// says nothing of the tree.
+    fn listed(&self, _at: &Rev, _listing: &Listing) -> Result<Listed> {
+        Ok(Listed::NotAsked)
+    }
+
+    /// [`Tests::listed`], in `worktree` as it stands, as
+    /// [`Tests::kept_out`] asks there.
+    fn listed_in(&self, _worktree: &Path, _listing: &Listing) -> Result<Listed> {
+        Ok(Listed::NotAsked)
+    }
+
     /// Equip `equip.working_copy` by the runner `equip.tests` names,
     /// through `equip.through`, as the check profile equips every working
     /// copy before it runs anything there: each step run outside any
@@ -1516,6 +1625,53 @@ pub struct Reading {
     /// Each change asked of: from a revision to that revision extended
     /// by the work.
     pub pairs: Vec<(Rev, Rev)>,
+    /// What the settings check asks of the list of tasks at the first
+    /// pair's second revision, read in the same checkout; a tree that does
+    /// not pass fails the reading with [`SettingsRefused`].
+    pub listing: Option<Listing>,
+}
+
+/// What the settings check asks of a tree's own list of tasks: the entries
+/// each gate of its policy requires, and the policy's `[tests]` table, whose
+/// runner lists them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Listing {
+    pub entries: Vec<String>,
+    pub tests: Settings,
+}
+
+/// What a tree's own list of tasks says of a [`Listing`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Listed {
+    /// The runner listed the tasks; these entries, in the order asked, no
+    /// task of them gives.
+    Given { missing: Vec<String> },
+    /// The runner ran and refused to list them, in its words.
+    Refused(String),
+    /// The runner names no checks, so it was not asked: one command.
+    NotAsked,
+}
+
+impl Listed {
+    /// Why the tree does not pass, or `None` where it does.
+    pub fn refused(self) -> Option<SettingsRefused> {
+        match self {
+            Listed::Given { missing } if !missing.is_empty() => {
+                Some(SettingsRefused::Missing(missing))
+            }
+            Listed::Refused(words) => Some(SettingsRefused::Refused(words)),
+            Listed::Given { .. } | Listed::NotAsked => None,
+        }
+    }
+}
+
+/// A pool of a tree's policy, as [`Tests::workflows`] is asked of it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PoolRead {
+    /// Its name, in `[pools.<name>]`.
+    pub name: String,
+    /// Its kind and settings, as [`Launch::kind`] gives them.
+    pub kind: (String, Setting),
 }
 
 /// What [`Tests::tasks_of`] is asked: the checks a branch's gate requires,
@@ -2253,6 +2409,10 @@ pub struct Row {
     /// other row.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unsigned_pass: Option<String>,
+    /// For the settings check, each thing it refused of the combination's
+    /// tree, as its record keeps them; empty for any other row.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub settings: Vec<SettingsRefusal>,
     /// Where what it printed is kept.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub log: Option<String>,
@@ -2267,6 +2427,33 @@ pub struct Row {
     pub figures: CheckFigures,
 }
 
+impl Row {
+    /// The row of `task`, of which no result was asked for.
+    pub fn not_asked(task: &str) -> Row {
+        Row {
+            task: task.into(),
+            system: None,
+            key: None,
+            result: RowResult::NotAsked,
+            replayed: false,
+            host: None,
+            signer: None,
+            executor: None,
+            took_ms: None,
+            attempts: None,
+            flaky: None,
+            not_run: None,
+            failed_by: Vec::new(),
+            unsigned: None,
+            unsigned_pass: None,
+            settings: Vec::new(),
+            log: None,
+            quarantined: Vec::new(),
+            figures: CheckFigures::default(),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum RowResult {
@@ -2276,6 +2463,9 @@ pub enum RowResult {
     Missing,
     TimedOut,
     Passed,
+    /// Required by the branch's gate, and dropped by the combination's own
+    /// policy with its task: no result of it was asked for.
+    NotAsked,
 }
 
 /// The recorded result a flaky reading contradicts.
@@ -3273,5 +3463,94 @@ mod tests {
         assert_eq!(lines(&any).lines().count(), 2, "{}", lines(&any));
         assert_eq!(ResultAsk::every().answer(log), log.to_vec());
         assert!(ResultAsk::default().is_empty() && !ResultAsk::every().is_empty());
+    }
+
+    /// A check seam that takes every default: what a profile with no list of
+    /// tasks and no workflow answers.
+    struct Silent;
+
+    impl Tests for Silent {
+        fn start(&self, _: &RunRequest, _: Part) -> Result<RunHandle> {
+            unreachable!()
+        }
+        fn hold(&self, _: RunKind, _: &str, _: &DeclaredCost) -> Result<Option<Part>> {
+            unreachable!()
+        }
+        fn progress(&self, _: &RunHandle) -> Result<Progress> {
+            unreachable!()
+        }
+        fn found(&self, _: &str) -> Result<Option<Found>> {
+            unreachable!()
+        }
+        fn unmet(&self, _: &Limits) -> Result<Option<String>> {
+            unreachable!()
+        }
+        fn switched(&self, _: &RunHandle) -> Result<Option<String>> {
+            unreachable!()
+        }
+        fn refused(&self, _: &RunHandle) -> Result<Refusals> {
+            unreachable!()
+        }
+        fn bound(&self) -> Result<usize> {
+            unreachable!()
+        }
+        fn platform(&self) -> Result<Platform> {
+            unreachable!()
+        }
+        fn running(&self) -> Result<Running> {
+            unreachable!()
+        }
+        fn host_room(&self) -> Result<HostRoom> {
+            unreachable!()
+        }
+        fn proven(&self, _: &RunHandle, _: &RunReport) -> Result<Proof> {
+            unreachable!()
+        }
+        fn session_runs(&self) -> Result<Vec<HostRun>> {
+            unreachable!()
+        }
+        fn logs(&self, _: &RunHandle, _: &[String]) -> Result<RunLogs> {
+            unreachable!()
+        }
+        fn tasks(&self, _: &RunHandle) -> Result<Vec<TaskProgress>> {
+            unreachable!()
+        }
+        fn timed(&self, _: &RunHandle) -> Result<Vec<TaskProgress>> {
+            unreachable!()
+        }
+    }
+
+    /// A check seam with no list of tasks refuses no workflow and is asked
+    /// for no list, so nothing it serves fails the settings check by one;
+    /// and a refused list is found by its type under a start's error.
+    #[test]
+    fn a_check_seam_with_no_list_refuses_nothing() {
+        let pools = [PoolRead {
+            name: "forge".into(),
+            kind: ("github".into(), Setting::Tables(vec![Settings::new()])),
+        }];
+        let read = |_: &str| -> Result<Option<Vec<u8>>> { panic!("a file was read") };
+        assert_eq!(Silent.workflows(&pools, &read).unwrap(), []);
+        let listing = Listing {
+            entries: vec!["#nope".into()],
+            tests: Settings::new(),
+        };
+        let at = Rev::new("abc");
+        assert_eq!(Silent.listed(&at, &listing).unwrap(), Listed::NotAsked);
+        let there = Silent.listed_in(Path::new("/w"), &listing).unwrap();
+        assert_eq!(there, Listed::NotAsked);
+        assert_eq!(there.refused(), None);
+
+        let given = |missing: &[&str]| {
+            Listed::Given {
+                missing: missing.iter().map(|m| m.to_string()).collect(),
+            }
+            .refused()
+        };
+        assert_eq!(given(&[]), None);
+        let refused = given(&["#nope"]).expect("a refusal");
+        let e = StartFailed::at(StartFailed::RUNNER, refused.clone().into()).context("starting");
+        assert_eq!(settings_refused(&e), Some(&refused));
+        assert_eq!(start_failed(&e), None);
     }
 }

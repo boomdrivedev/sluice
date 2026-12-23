@@ -113,6 +113,7 @@ fn placed(dir: &Path, revision: &str, name: &str, tests: Settings) -> RunRequest
         tests,
         command: None,
         replay: true,
+        listing: None,
         system: None,
     }
 }
