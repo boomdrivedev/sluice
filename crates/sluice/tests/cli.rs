@@ -12860,6 +12860,60 @@ fn job_record(f: &Fakes, claim: &str, bundle: Option<&std::path::Path>) -> (i32,
     sluice(f, &args)
 }
 
+/// run-signing's "A run that names its files counts as the same run without
+/// them": a pool's bundle whose passed check names a file, pushed, ends the
+/// run with the outcomes it holds, and is added to its signer's runs byte
+/// for byte.
+#[test]
+fn job_record_takes_a_run_that_names_its_files() {
+    support::in_kit(|kit| {
+        use base64::Engine as _;
+        use sluice::signing::statement::{Run, Statement};
+        use sluice_core::records::{CheckOutcome, RunState};
+        let base64 = base64::engine::general_purpose::STANDARD;
+        let f = Fakes::new();
+        let claim = pooled(&f, &["a", "b"]);
+        let out = support::folder(&kit, "job-record-files");
+        let ran = job_run(&f, &claim, out.as_path());
+        let mut bundle: serde_json::Value =
+            serde_json::from_str(&job_sign(&f, &claim, &ran, out.as_path())).unwrap();
+        let payload = &mut bundle["dsseEnvelope"]["payload"];
+        let signed = base64.decode(payload.as_str().unwrap()).unwrap();
+        let mut run: Run = serde_json::from_value(
+            serde_json::from_slice::<serde_json::Value>(&signed).unwrap()["predicate"].take(),
+        )
+        .unwrap();
+        for r in &mut run.results {
+            if r.check == "a:test" {
+                r.files.insert(format!("{}.tar.gz", r.key), "e8".repeat(32));
+            } else {
+                r.outcome = sluice_seams::Outcome::Fail;
+            }
+        }
+        run.pushed = Some(true);
+        let statement = Statement::of(run);
+        assert_eq!(statement.subject.len(), 3, "two checks and one file");
+        *payload = base64
+            .encode(serde_json::to_vec(&statement).unwrap())
+            .into();
+        let bytes = serde_json::to_vec_pretty(&bundle).unwrap();
+        let path = out.as_path().join("bundle.json");
+        std::fs::write(&path, &bytes).unwrap();
+
+        let (code, said) = job_record(&f, &claim, Some(&path));
+        assert_eq!(code, 0, "{said}");
+        let adds = f.world.signed_adds();
+        assert_eq!(adds.len(), 1);
+        assert_eq!(adds[0].0, "forge");
+        assert_eq!(adds[0].2, bytes, "byte for byte");
+        let run = pooled_runs(&f)[0].clone();
+        assert_eq!(run.state, RunState::Closed);
+        let ended = run.ended.expect("ended");
+        assert_eq!(ended.outcomes.get("a:test"), Some(&CheckOutcome::Passed));
+        assert_eq!(ended.outcomes.get("b:test"), Some(&CheckOutcome::Failed));
+    });
+}
+
 /// satisfies: `a-claim-lapses-only-when-its-holder-shows-no-sign-of-life`:
 /// a record under a lapsed claim is refused.
 #[test]
