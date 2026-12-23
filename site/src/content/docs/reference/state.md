@@ -165,12 +165,21 @@ every repository on the host and never pushed:
                        host process. A host process raises it and never
                        lowers it; one of no version writes it, naming no
                        version, only where it is absent or does not read
+  host/drained         there only while the host is drained: when that was,
+                       and, as the host process starts afresh or ends for
+                       being idle or for a daemon, which boot of the machine
+                       it was in. sluice drain writes it and sluice undrain
+                       removes it. A host process that starts keeps the host
+                       drained only where the file names this boot, and
+                       removes it otherwise, as after a stop, a kill or a
+                       restart of the machine
   host/log             what the host process says: its passes, the branches
                        it passed by, its warnings; the process before's kept
                        as host/log.1
   host/repositories    the repositories the host process finds again when it
                        starts: each repository's git directory, listed by the
-                       first command of sluice's that found it has sluice
+                       first command of sluice's that found it has sluice,
+                       and never because a drive registers it
   host/stores/sluice_<drive>/
                        each drive's store: what the host process wrote to
                        each branch's log for the submissions of that drive,
@@ -380,6 +389,22 @@ it runs serves the drive with no restart. While a `host.toml` attaches it
 to a drive, a host process that is no daemon doesn't end when idle. So
 the cloud's ask of a preview reaches it, and a lease ends on time. It
 ends idle again once no `host.toml` attaches it.
+
+The host process also serves each repository that a `host.toml` registers
+to a drive it names, where the host's clone of it under
+[`[clones] root`](/reference/configuration/#clones) has sluice, though no
+command ran in it. It reads which ones from the files alone:
+`host/repositories` never lists a repository because a drive registers
+it. It reads the files again when one of them or `[clones]` changes, when
+the cloud asks for a preview, and at each minute. A repository that no
+file registers any more is then served only where `host/repositories`
+lists it. What's in play there goes on to its end, and then the host
+process reads it no more. A preview that the cloud asked for there stands
+until its stop or its lease's end, when the host process releases it. A
+new ask there is declined. The clone stays as it was. Where a `host.toml`
+stops reading, the host process goes on serving what the file last registered,
+and `host/log` names the file and why, once. A `host.toml` that's gone
+registers nothing.
 
 The cloud asks a host for a preview through that store. The schema's
 version 3 holds three events. The drive writes the cloud's ask of a
@@ -658,14 +683,17 @@ stops at any point leaves the next one what to do:
   it as waiting for a host of its system rather than for room.
 - `claimed`, with `claim`: `{"by": "build-1", "at":
   "2026-11-16T09:16:40Z"}`, the host or pool's claim that holds it, and
-  `place`, the checkout it runs in. A pool's claim is `pool/<pool>/<n>`,
-  and it has `dispatched` once its job was asked for.
+  `place`, the checkout it runs in. A pool's claim is
+  `pool/<pool>/<n>-<revision>`, the revision the first 12 characters of
+  the combination's, and it has `dispatched` once its job was asked for.
 - `running`, with `running`, when its tests started, read from the
   run's own start, or, for a pool's run, from its run job's.
 - `ended`, with `ended`: when, and each check's `outcomes`, `passed`,
   `failed`, `unproven` or `{"none": {"why": "..."}}`, with `why` where
   it ended with checks undecided, `timed_out` where its time limit
-  ended it, and `untaken` where nothing could take it.
+  ended it, and `untaken` where nothing could take it. An end with
+  no `outcomes` is a pass only under a runner with tasks, on a branch
+  that requires none; anywhere else its checks are run again.
 - `closed`, with `closed`, once its checkout was released.
 
 A run that ended with checks undecided is followed by a run of those
@@ -1142,6 +1170,10 @@ of these that holds:
 - `no result of its key is signed by a signer the branch counts`, on a
   branch whose state is on its remote, or `no result of its key is by a
   run the branch trusts`, on a branch in a host's own files;
+- `no result of its key is signed by a signer its [runs_on] admits`, on a
+  branch whose state is on its remote, where the policy's
+  [`[runs_on]`](/reference/configuration/#runs_on-where-a-check-may-run)
+  keeps the test elsewhere than where its key ran;
 - `no result of its key was held to this run's limits`;
 - `no result of its key was run under this run's grant`;
 - `no result the branch counts for its key is a pass`.

@@ -725,6 +725,18 @@ impl LocalRefs {
         })
     }
 
+    /// The tree of the commit `rev`.
+    fn tree_of(&self, rev: &Rev) -> Result<ObjectId> {
+        let id = self.id(rev)?;
+        let repo = self.repo();
+        let tree = repo
+            .find_object(id)
+            .map_err(|e| anyhow!("reading {rev}: {e}"))?
+            .peel_to_tree()
+            .map_err(|e| anyhow!("{rev} has no tree: {e}"))?;
+        Ok(tree.id)
+    }
+
     fn candidate(&self, tree: ObjectId, base: ObjectId, top: ObjectId) -> Result<Rev> {
         self.write_commit(
             tree,
@@ -928,10 +940,13 @@ impl Branch for LocalRefs {
     }
 
     /// `git merge-tree --write-tree` as [`Branch::form`] runs it, and no
-    /// commit written: the tree it writes no ref names.
+    /// commit written: the tree it writes no ref names. The merge changes
+    /// nothing where that tree is `onto`'s own.
     fn merges(&self, onto: &Rev, head: &Rev) -> Result<Merges> {
         Ok(match self.merge_tree(onto, head)? {
-            Merged::Clean(_) => Merges::Clean,
+            Merged::Clean(tree) => Merges::Clean {
+                changes: tree != self.tree_of(onto)?,
+            },
             Merged::Conflict(paths) => Merges::Conflict { paths },
         })
     }
@@ -1011,6 +1026,19 @@ impl Branch for LocalRefs {
         // `rev` is in `tip`'s history exactly where it is their best common
         // ancestor, as `git merge-base --is-ancestor` answers it.
         Ok(self.base(rev, tip)? == Some(rev))
+    }
+
+    fn lacked(&self, onto: &Rev, head: &Rev) -> Result<Vec<Rev>> {
+        let (onto_id, head_id) = (self.id(onto)?, self.id(head)?);
+        let failed = |e: &dyn std::fmt::Display| anyhow!("the commits of {head} {onto} lacks: {e}");
+        let repo = self.repo();
+        let walk = repo
+            .rev_walk([head_id])
+            .with_hidden([onto_id])
+            .all()
+            .map_err(|e| failed(&e))?;
+        walk.map(|c| Ok(Rev::new(c.map_err(|e| failed(&e))?.id.to_string())))
+            .collect()
     }
 
     /// As `git merge-base` answers it, read with no process: `None` where
@@ -1708,6 +1736,34 @@ mod tests {
         })
     }
 
+    /// `lacked` lists the commits of a head's history that a revision's
+    /// lacks, as `git rev-list <head> ^<onto>` does, across a merge whose
+    /// second parent the revision holds.
+    #[test]
+    fn lacked_lists_the_commits_the_revision_does_not_hold() {
+        crate::in_kit(|kit, _| {
+            let repo = ScratchRepo::new(kit.state(), "lacked");
+            let root = repo.commit(&[], &[("a", "1")]);
+            let own = repo.commit(&[&root], &[("a", "1"), ("x", "1")]);
+            let moved = repo.commit(&[&root], &[("a", "2")]);
+            let both = [("a", "2"), ("x", "1")];
+            let landed = repo.commit(&[&moved, &own], &both);
+            let take = repo.commit(&[&own, &moved], &both);
+            repo.set_ref("refs/heads/main", &landed);
+            let r = LocalRefs::open(repo.path()).unwrap();
+            assert_eq!(
+                r.lacked(&landed, &take).unwrap(),
+                std::slice::from_ref(&take)
+            );
+            assert_eq!(r.lacked(&landed, &own).unwrap(), []);
+            let mut lacked = r.lacked(&moved, &take).unwrap();
+            lacked.sort();
+            let mut both = vec![own, take];
+            both.sort();
+            assert_eq!(lacked, both);
+        })
+    }
+
     /// conflict-check's "The check merges the head onto the branch as
     /// fetched and changes nothing else": `merges` gives the paths `git
     /// merge-tree --write-tree` contests, as `form` runs it, or that the
@@ -1747,7 +1803,9 @@ mod tests {
                 &x,
                 Answer::code(1).stdout(format!("{empty}\0src/lib.rs\0src/lib.rs\0\0")),
             );
+            let own = r.tree_of(&x).unwrap();
             merge_tree(&x, &main, Answer::code(0).stdout(format!("{empty}\0")));
+            merge_tree(&x, &x, Answer::code(0).stdout(format!("{own}\0")));
             let refs = || r.refs_under("refs/").unwrap();
             let (before, written) = (refs(), objects(&repo));
             assert_eq!(
@@ -1756,7 +1814,15 @@ mod tests {
                     paths: vec!["src/lib.rs".into()]
                 }
             );
-            assert_eq!(r.merges(&x, &main).unwrap(), Merges::Clean);
+            assert_eq!(
+                r.merges(&x, &main).unwrap(),
+                Merges::Clean { changes: true }
+            );
+            assert_eq!(
+                r.merges(&x, &x).unwrap(),
+                Merges::Clean { changes: false },
+                "the merge's tree is the one merged onto"
+            );
             assert_eq!((refs(), objects(&repo)), (before.clone(), written.clone()));
             assert!(matches!(r.form(&x, &main).unwrap(), Formed::Revision(_)));
             assert_eq!(
@@ -1777,7 +1843,14 @@ mod tests {
                     paths: vec!["src/lib.rs".into()]
                 }
             );
-            assert_eq!(f.branch.merges(&ours, &apart).unwrap(), Merges::Clean);
+            assert_eq!(
+                f.branch.merges(&ours, &apart).unwrap(),
+                Merges::Clean { changes: true }
+            );
+            assert_eq!(
+                f.branch.merges(&ours, &tip).unwrap(),
+                Merges::Clean { changes: false }
+            );
             assert_eq!(f.world.forms(), forms, "no form counted");
         })
     }

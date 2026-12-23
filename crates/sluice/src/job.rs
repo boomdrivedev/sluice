@@ -138,7 +138,7 @@ pub fn run(
                 }
                 // A head's run holds only the checks that may run in the
                 // branch's pool on GitHub, the pool `sluice job setup` finds
-                // for it (`a-policy-lists-where-a-check-may-run@45e88444965b`).
+                // for it (`a-policy-lists-where-a-check-may-run@840893b4924b`).
                 (None, Some(head)) => match head_pool(&s, &branch)? {
                     Ok(pool) => {
                         Ok(s.start_head(&branch, &Rev::new(head), system.as_deref(), &pool)?)
@@ -490,6 +490,10 @@ mod entering {
         fn reads(&self, reading: &Reading) -> Result<Vec<Reads>> {
             self.inner.reads(reading)
         }
+
+        fn one_command(&self, tests: &Settings) -> Result<bool> {
+            self.inner.one_command(tests)
+        }
     }
 }
 
@@ -535,7 +539,7 @@ fn pool_signer(s: &Sluice<'_>, branch: &str, at: &Rev, pool: Option<&str>) -> Re
     }
 }
 
-/// The pool a claim names: `<pool>` of `pool/<pool>/<n>`.
+/// The pool a claim names: `<pool>` of `pool/<pool>/<n>-<revision>`.
 fn pool_of_claim(claim: &str) -> Result<&str> {
     claim
         .strip_prefix("pool/")
@@ -753,6 +757,9 @@ fn record(
         None => None,
     };
     let left = kept.as_ref().map(|k| k.left.clone()).unwrap_or_default();
+    let planned_none = kept
+        .as_ref()
+        .is_some_and(|k| passed_with_no_task(&k.report));
     let (signed, why, unsigned) = match bundle {
         Some(path) => {
             let bytes = std::fs::read(path)
@@ -794,6 +801,11 @@ fn record(
             Vec::new(),
             refused.unwrap_or_default().to_string(),
             Unsigned::Uncounted,
+        ),
+        None if planned_none => (
+            Vec::new(),
+            NOTHING_SIGNED.to_string(),
+            Unsigned::PlannedNone,
         ),
         None if ran.is_some() => (Vec::new(), NOTHING_SIGNED.to_string(), Unsigned::Uncounted),
         None => {
@@ -945,6 +957,17 @@ fn actions_run() -> Option<String> {
 
 /// Why a run whose report the sign job signed nothing of ended so.
 const NOTHING_SIGNED: &str = "the sign job signed no key the combination's tree bears out";
+
+/// Whether `report` passed and names no task at all, its runner having
+/// planned none, so there is nothing of it to sign.
+fn passed_with_no_task(report: &RunReport) -> bool {
+    !report.timed_out
+        && report.tasks.is_empty()
+        && report.dependencies.is_empty()
+        && report.missing.is_empty()
+        && report.not_run.is_empty()
+        && report.failed_by.is_empty()
+}
 
 /// Why a check of the run job's report that nothing it handed over proves
 /// was left out, where the check profile gave no why of its own.
@@ -1586,6 +1609,17 @@ mod tests {
     /// The command `words` parse to after `sluice`.
     fn parsed(words: &[&str]) -> crate::Cli {
         crate::Cli::try_parse_from(std::iter::once("sluice").chain(words.iter().copied())).unwrap()
+    }
+
+    /// A claim's pool is all that stands before its last `/`, whether its
+    /// last segment is a number, as an older sluice wrote it, or a number
+    /// and its combination's revision.
+    #[test]
+    fn a_claims_name_gives_its_pool() {
+        for claim in ["pool/forge/8", "pool/forge/8-54675ae01234"] {
+            assert_eq!(pool_of_claim(claim).unwrap(), "forge", "{claim}");
+        }
+        assert!(pool_of_claim("build-1").is_err());
     }
 
     /// `sluice job run --own-machine` binds its instance on the run's own

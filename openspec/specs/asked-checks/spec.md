@@ -139,7 +139,7 @@ SHALL then be answered from the record.
 
 Each run SHALL run in a checkout of the asked revision, and SHALL run every
 check it holds. Its limits, places, systems, setups and trusted signers SHALL
-be those of the branch's policy at the branch's current revision. `[place]`,
+be those of the branch's policy at the branch's current revision. `[runs_on]`,
 `systems` and `systems_for` SHALL be read for each check as for a required one,
 whether or not any branch requires it. A task run again on its own SHALL keep
 the places of the name it was asked by.
@@ -151,7 +151,7 @@ the places of the name it was asked by.
 
 #### Scenario: A heavy tag kept to a pool
 
-- **WHEN** `[place]` gives `"#check-e2e" = ["forge"]`, `systems_for` gives it `linux-x64`, and no branch requires it
+- **WHEN** `[runs_on]` gives `"#check-e2e" = ["forge"]`, `systems_for` gives it `linux-x64`, and no branch requires it
 - **THEN** its run goes to the pool `forge` on `linux-x64`, and no host claims it, nor a run of one of its tasks left with no result
 
 ### Requirement: Each result is signed under the asked revision
@@ -217,7 +217,7 @@ it, and SHALL never show it as passed.
 
 #### Scenario: Two keys that leave no place
 
-- **WHEN** the `[place]` keys that name `app:tools` have no place in common, and no branch requires it
+- **WHEN** the `[runs_on]` keys that name `app:tools` have no place in common, and no branch requires it
 - **THEN** the policy still reads, and an asked `app:tools` waits, naming those keys
 
 #### Scenario: A runner added

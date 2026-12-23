@@ -12,11 +12,12 @@ needs no command run on it (135, 137, C.8; record 0093 as amended
 ### Requirement: sluice daemon is the host process kept running
 
 `sluice daemon` SHALL run as its user's sluice host process, in the
-foreground, moving every repository its index names as the host process
-does. It SHALL never end because no queue has work in play or nothing
-follows it. It SHALL end only when it is stopped, when its state folder
-is gone, or when it cannot take the host's place. sluice SHALL work as
-before with no daemon running (135, 137; rule core.31).
+foreground, moving every repository its index names or the host's drives
+register as the host process does. It SHALL never end because no queue
+has work in play or nothing follows it. It SHALL end only when it is
+stopped, when its state folder is gone, or when it cannot take the
+host's place. sluice SHALL work as before with no daemon running (135,
+137; rule core.31).
 
 #### Scenario: Idle, it keeps running
 
@@ -38,9 +39,9 @@ before with no daemon running (135, 137; rule core.31).
 ### Requirement: A daemon moves what other machines submit
 
 A daemon SHALL move work in play that another machine writes to the
-records of a repository its index names, a branch whose records are on
-its remote among it, with no command run on the daemon's machine (129,
-137).
+records of a repository its index names or the host's drives register, a
+branch whose records are on its remote among it, with no command run on
+the daemon's machine (129, 137).
 
 #### Scenario: A gate box lands another machine's submission
 

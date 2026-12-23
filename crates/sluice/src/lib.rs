@@ -108,6 +108,15 @@ pub const REVISION: &str = env!("SLUICE_REVISION");
 /// The build that made these bytes: the compiler and the target.
 pub const BUILD: &str = env!("SLUICE_BUILD");
 
+/// This binary's build, which weir names each store's tables by, so a
+/// store that another build of sluice filled is filled again from its own
+/// log at its opening
+/// (`every-copy-of-a-stores-tables-names-the-build-that-filled-them`): the
+/// revision and the build that `sluice --version` prints.
+pub fn store_build() -> weir_resident::store::Build {
+    weir_resident::store::Build::new(REVISION, BUILD)
+}
+
 /// What `sluice --version` prints after the name: the revision the binary
 /// was built from and the build that made it, and no version
 /// (`a-build-names-its-revision-and-takes-nothing-from-outside-its-tree`).
@@ -898,6 +907,37 @@ pub enum Command {
     /// sluice, in place of a restart, which would end the runs.
     #[command(after_help = "Example:\n  $ sluice hand-over")]
     HandOver,
+    /// Close this host to new checks before a restart, and wait until each
+    /// check that runs has ended.
+    ///
+    /// Run it before you restart the machine or the service that keeps
+    /// `sluice daemon`; a new sluice needs none, since `sluice hand-over`
+    /// keeps the checks that run. A drain ends no check and has no time
+    /// limit: it names each check it waits for, of every repository on the
+    /// host, and exits 0 once none is left. What is submitted or asked for
+    /// meanwhile waits. Ctrl-C ends the wait alone, and the host stays
+    /// drained. The restart opens the host again; so does `sluice
+    /// undrain`.
+    #[command(after_help = "Examples:\n  $ sluice drain\n  $ sluice drain --no-wait --json")]
+    Drain {
+        /// Close the host, name the checks that run, and exit at once.
+        #[arg(long)]
+        no_wait: bool,
+        /// One JSON document on stdout, once the wait ends.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Open a drained host again: the checks that wait start as room
+    /// allows.
+    ///
+    /// Run it where no restart follows a `sluice drain`; a restart opens
+    /// the host by itself.
+    #[command(after_help = "Example:\n  $ sluice undrain")]
+    Undrain {
+        /// One JSON document on stdout.
+        #[arg(long)]
+        json: bool,
+    },
     /// Install the hook that refuses updates to protected branches by
     /// anything but sluice; `submit`, `step` and `run` install it too.
     #[command(
@@ -1707,7 +1747,7 @@ pub enum JobCommand {
         after_help = "Examples:\n  $ sluice job run --claim pool/forge/3 --branch main --out run --checkout checkout\n  $ sluice job run --claim pool/forge/3 --branch main --out run --checkout checkout --own-machine\n  $ sluice job run --head 4f2c9e1 --branch main --system linux-x64 --out run --checkout checkout"
     )]
     Run {
-        /// The claim the pool's job runs under, `pool/<pool>/<n>`.
+        /// The claim the pool's job runs under, `pool/<pool>/<n>-<revision>`.
         #[arg(long, conflicts_with = "head")]
         claim: Option<String>,
         /// A pull request's head, run with no claim.
@@ -1743,7 +1783,7 @@ pub enum JobCommand {
         /// The branch whose policy names the pool.
         #[arg(long)]
         branch: String,
-        /// The claim the pool's job runs under, `pool/<pool>/<n>`; with
+        /// The claim the pool's job runs under, `pool/<pool>/<n>-<revision>`; with
         /// none, the branch's one pool on GitHub, as for a pull request's
         /// head.
         #[arg(long)]
@@ -2070,6 +2110,8 @@ impl Cli {
                 Command::Host { .. } => "host",
                 Command::Daemon => "daemon",
                 Command::HandOver => "hand-over",
+                Command::Drain { .. } => "drain",
+                Command::Undrain { .. } => "undrain",
                 Command::Protect { .. } => "protect",
                 Command::Hook { .. } => "hook",
                 Command::Guard => "guard",
@@ -2126,6 +2168,8 @@ impl Cli {
                 | Command::Withdraw { json, .. }
                 | Command::Release { json, .. }
                 | Command::Protect { json, .. }
+                | Command::Drain { json, .. }
+                | Command::Undrain { json }
                 | Command::Forge {
                     command: ForgeCommand::Check { json, .. },
                 }
@@ -3195,8 +3239,8 @@ fn dispatch(
             host_process::run(telemetry::Choices::default(), Default::default())
         }
         Command::Daemon => host_process::daemon(telemetry::Choices::default(), Default::default()),
-        // main answers it before any repository is read.
-        Command::HandOver => Ok(0),
+        // main answers each before any repository is read.
+        Command::HandOver | Command::Drain { .. } | Command::Undrain { .. } => Ok(0),
         Command::Protect { remove, json, .. } => {
             let dir = caller::folder()?;
             if remove {

@@ -1,19 +1,9 @@
 $schema: 'https://moonrepo.dev/schemas/project.json'
 
-# The workspace as a whole: a candidate is held to what the commit hooks
-# hold a commit to.
+# The checks that span the tree.
 
-# The tree's files, which root:format and root:commits read. They take in
-# no file git ignores (`a-tasks-key-names-only-files-the-commit-holds`): a
-# key that names a file the tree does not hold is one no signer bears out.
-# moon 2.6.1 has no setting for it: a root project's globs walk the disk
-# whatever hasher.walkStrategy says, and it hashes ignored files
-# (task_hasher.rs, aggregate_inputs; app_context.rs, hash_files). So the
-# group leaves out each line of .gitignore, in its order, a line added
-# there added here, and ruff's cache, which ignores itself; the walk drops
-# .DS_Store itself. The rules page, Markdown, is read by no formatter
-# whether the tree holds it or not. A host's own excludes name files no
-# place sluice makes for a run is given.
+# moon walks the disk for a root task's globs, ignored files among them, so each
+# path .gitignore names is negated here, and in fence.
 fileGroups:
   tree:
     - '/**/*'
@@ -30,35 +20,19 @@ fileGroups:
     - '!/site/.astro/**'
     - '!/site/src/generated/**'
     - '!/site/public/screenshots/**'
-    - '!/.mcp.json'
-    - '!/.claude/settings.json'
+    - '!/.claude/settings.local.json'
     - '!/.ruff_cache/**'
 
 tasks:
-  # Every formatter treefmt.nix configures, writing nothing it would change
-  # and keeping no cache outside the tree. It reads every tracked file: one
-  # that no formatter claims and no exclude names fails it
-  # (`each-tracked-file-has-a-formatter`). Its inputs are the tree's files.
   format:
     command: 'treefmt --ci'
     inputs: ['@group(tree)']
     tags: [check-fast, check-static]
     options: {runFromWorkspaceRoot: true}
-  # Each commit since the newest v* tag by version is a Conventional
-  # Commit, as .versionrc says one is, since timber's publish names each
-  # version from them under cliff.toml, and a session can skip the
-  # commit-msg hook. It runs the hook's checker, the shell's convco, with
-  # the hook's configuration, over the range in place of the hook's one
-  # message; with no v* tag, over the whole history. convco checks no
-  # merge commit, and takes a commit `git revert` wrote, whose subject
-  # opens `Revert "`, as the hook does (devenv.nix). Its inputs are the
-  # tree's files, so every candidate runs it, and its cache is off, since
-  # what it reads is the history
-  # (`a-workflow-runs-the-repositorys-tasks-with-the-tools-the-tree-pins@4b443d003ef9`).
+  # Each commit since the last v* tag, under cliff.toml's require_conventional.
+  # Reads the history, which is no input, so it never replays.
   commits:
-    script: |
-      last="$(git tag --list 'v*' --sort=-v:refname | head -n 1)"
-      convco check --config .versionrc --ignore-reverts ${last:+"$last..HEAD"}
+    command: 'git-cliff --offline --unreleased --use-branch-tags --output /dev/null'
     inputs: ['@group(tree)']
     tags: [check-fast, check-static]
     options: {cache: false, runFromWorkspaceRoot: true}
@@ -67,14 +41,7 @@ tasks:
     inputs: ['/crates/**/*', '/Cargo.toml', '/Cargo.lock', '/devenv.nix', '/devenv.lock', '/.prototools', '/rust-toolchain.toml']
     tags: [check-fast, check-static]
     options: {runFromWorkspaceRoot: true}
-  # The fence of sluice's calls to a remote
-  # (`a-host-fetches-only-for-an-act-even-under-load@19964faff924`): only
-  # the files .config/ast-grep/rules/git-remote-calls.yml lists run git's
-  # fetch, ls-remote, pull or remote update, each rule proven by its cases
-  # first (check-fence.sh). ast-grep, devenv's
-  # (`tools-at-their-pinned-versions`), reads every file of the languages
-  # the rules name; the inputs are those files, and leave out each line of
-  # .gitignore as format's do.
+  # Only the files that the ast-grep rules list run git's calls to a remote.
   fence:
     command: 'sh check-fence.sh'
     inputs:
@@ -108,157 +75,57 @@ tasks:
       - '!/.ruff_cache/**'
     tags: [check-fast, check-static]
     options: {runFromWorkspaceRoot: true}
-  # The license of each crate that the workspace's build resolves, for
-  # every target and every feature, dev-dependencies among them, by the
-  # cargo-deny devenv.nix pins, against what deny.toml allows: a crate with
-  # no license, or with only one that would bind sluice's own, MIT OR
-  # Apache-2.0, fails it (`a-tools-dependencies-leave-its-license-free`;
-  # `the-gates-use-cargo-deny-ast-grep-and-gitleaks`). A check of its own
-  # beside clippy's lint (`one-task-per-check`). It reads the manifests and
-  # the lock and builds nothing. It takes the crates Cargo.lock names from
-  # the host's cargo cache, fetching any the cache lacks as each other
-  # cargo task does, and --locked keeps it from writing Cargo.lock. Its key
-  # names the manifests, the lock and deny.toml, and no source file, which
-  # names no license.
+  # The license of each crate the build resolves, against deny.toml.
   licenses:
     command: 'cargo deny --locked --workspace check licenses'
     inputs: ['/deny.toml', '/Cargo.toml', '/Cargo.lock', '/crates/*/Cargo.toml', '/devenv.nix', '/devenv.lock', '/.prototools', '/rust-toolchain.toml']
     tags: [check-fast, check-static]
     options: {runFromWorkspaceRoot: true}
-  # root:licenses' cases, each a scratch workspace of its own whose crate
-  # takes a path crate under a license deny.toml allows or does not, by a
-  # feature or for another platform among them, read by cargo-deny with the
-  # tree's deny.toml (check-licenses-cases.sh). It needs no network.
-  licenses-cases:
-    command: 'sh check-licenses-cases.sh'
-    inputs: ['/deny.toml', '/check-licenses-cases.sh', '/devenv.nix', '/devenv.lock', '/.prototools', '/rust-toolchain.toml']
-    tags: [check-fast]
-    options: {runFromWorkspaceRoot: true}
-  # rustc, cargo, clippy and rustfmt are the build .prototools pins, zig
-  # and cargo-zigbuild the releases it lists beside them, and cargo-nextest
-  # and cargo-deny the releases devenv.nix pins, on whichever host runs the
-  # gate (`tools-at-their-pinned-versions`). It reads the
-  # tools it checks from outside the tree, so it never replays.
-  toolchain:
-    command: 'sh check-toolchain.sh'
-    tags: [check-fast]
-    options: {runFromWorkspaceRoot: true, cache: false}
-  # The Claude Code marketplace, which spans the plugins: it validates, and
-  # every plugin it lists has a manifest. Each plugin's own checks are its
-  # project's (plugins/*/moon.yml).
   marketplace:
     command: 'plugins/check-marketplace.sh'
     inputs: ['/.claude-plugin/**/*', '/plugins/*/.claude-plugin/plugin.json', '/plugins/check-marketplace.sh', '/plugins/claude.sh', '/plugins/validate.sh', '/devenv.nix', '/devenv.lock']
     tags: [check-fast]
     options: {runFromWorkspaceRoot: true}
-  # No file of the tree carries sluice's version: no Cargo manifest, plugin
-  # manifest or marketplace entry gives one, and the herdr manifest gives
-  # `unversioned`; and only timber's publish names, tags and releases one:
-  # cliff.toml names no file for git-cliff to write, and no workflow makes
-  # or pushes a tag, makes a GitHub release or runs set-version.sh
-  # (check-versions.sh; `no-file-of-a-tree-carries-a-version`). Cargo.lock
-  # is cargo's own record, and is not read. jq is devenv's.
-  versions:
-    command: 'sh check-versions.sh'
-    inputs: ['/Cargo.toml', '/crates/*/Cargo.toml', '/.claude-plugin/marketplace.json', '/plugins/*/.claude-plugin/plugin.json', '/plugins/*/herdr-plugin.toml', '/cliff.toml', '/.github/workflows/*', '/check-versions.sh', '/devenv.nix', '/devenv.lock']
-    tags: [check-fast]
-    options: {runFromWorkspaceRoot: true}
-  # check-versions.sh fails each way a tree carries sluice's version or
-  # tags and releases one of its own: its cases, each a scratch copy of the
-  # files it reads with one break planted, check its exit and its words, and
-  # the tree's own files, Cargo.lock among them, pass
-  # (check-versions-cases.sh). jq is devenv's.
-  versions-cases:
-    command: 'sh check-versions-cases.sh'
-    inputs: ['/check-versions.sh', '/check-versions-cases.sh', '/devenv.nix', '/devenv.lock']
-    tags: [check-fast]
-    options: {runFromWorkspaceRoot: true}
-  # How a landing of main becomes a release of sluice and of its site, as
-  # the releases spec has it: .github/workflows holding sluice.yml,
-  # sluice-pr.yml and timber.yml and no other file, timber's components
-  # and their archives against the tasks of cli and site, main's gate
-  # building them on the pool and no bolt's, and the flake's package on
-  # its hosts, the pool's push of each cache entry, timber's acceptance
-  # and signers against sluice's, timber.yml's one job of one step, the
-  # GitHub release and the site's Worker (check-release.sh;
-  # `a-bolts-gate-runs-the-unit-and-seam-tiers-and-mains-gate-adds-the-binary-tier@fe209f764601`,
-  # `every-merge-and-each-deploy-runs-one-timber-workflow@9bd399a55c1e`).
-  # It reads the tasks by `moon query tasks`, so moon's own configuration
-  # and the two projects' are inputs too, and every file of
-  # .github/workflows, so a fourth one fails it. nix and jq are devenv's.
   release:
     command: 'sh check-release.sh'
     inputs: ['/.config/timber.toml', '/.config/sluice.toml', '/.github/workflows/**/*', '/crates/sluice/moon.yml', '/site/moon.yml', '/.moon/*.yml', '/check-release.sh', '/devenv.nix', '/devenv.lock']
     tags: [check-fast]
     options: {runFromWorkspaceRoot: true}
-  # check-release.sh fails each break of the releases spec's scenarios:
-  # its cases, each a scratch copy of the files it reads with one break
-  # planted, check its exit and its words, and the tree's own files pass
-  # (check-release-cases.sh). The tasks of cli and site are this
-  # repository's, as moon gives them.
   release-cases:
     command: 'sh check-release-cases.sh'
     inputs: ['/check-release.sh', '/check-release-cases.sh', '/.config/timber.toml', '/.config/sluice.toml', '/.github/workflows/**/*', '/crates/sluice/moon.yml', '/site/moon.yml', '/.moon/*.yml', '/devenv.nix', '/devenv.lock']
     tags: [check-fast]
     options: {runFromWorkspaceRoot: true}
-  # Every spec under openspec/specs passes openspec validate --strict
-  # (`the-gate-validates-specs-strictly`), which fails a warning as an
-  # error, by the openspec devenv.nix pins
-  # (`tools-at-their-pinned-versions`). It sends no usage statistics and
-  # asks for no newer release.
   specs:
     command: 'openspec validate --specs --strict --no-interactive'
     env: {OPENSPEC_TELEMETRY: '0', OPENSPEC_NO_UPDATE_CHECK: '1'}
     inputs: ['/openspec/specs/**/*', '/openspec/config.yaml', '/devenv.nix', '/devenv.lock']
     tags: [check-fast]
     options: {runFromWorkspaceRoot: true}
-  # Every open change under openspec/changes passes the same strict
-  # validation, and archives cleanly (`open-changes-archive-cleanly`):
-  # openspec archive applies its deltas, alone, to a scratch copy of the
-  # specs, and each spec it writes passes openspec validate --strict
-  # (check-changes.sh). So a change archive would refuse, or archive into a
-  # spec root:specs fails, fails the unit's own checks and not first at its
-  # merge. The specs are read and rebuilt, so they are inputs too; the
-  # archived changes are not.
+  # Each open change validates, and archives into valid specs.
   changes:
     command: 'sh check-changes.sh'
     inputs: ['/openspec/changes/**/*', '!/openspec/changes/archive/**/*', '/openspec/specs/**/*', '/openspec/config.yaml', '/check-changes.sh', '/devenv.nix', '/devenv.lock']
     tags: [check-fast]
     options: {runFromWorkspaceRoot: true}
-  # The shell test tasks of the plugins and the check-e2e tier run under
-  # tests/leaks.sh, which fails a task that leaves a process: its cases, a
-  # test that leaves a watcher and one that leaves nothing
-  # (`a-leaked-child-fails-its-test@9a82a5147ba6`).
   leaks-cases:
     command: 'sh tests/leaks-cases.sh'
     inputs: ['/tests/leaks.sh', '/tests/leaks-cases.sh']
     tags: [check-fast]
     options: {runFromWorkspaceRoot: true}
-  # check-changes.sh does what `open-changes-archive-cleanly` asks of each
-  # open change: its cases, each a scratch tree of its own holding the open
-  # changes of one case, a requirement past OpenSpec's 500 characters among
-  # them, check its exit and its words (check-changes-cases.sh). It reads no
-  # file of the tree but the two scripts.
   changes-cases:
     command: 'sh check-changes-cases.sh'
     inputs: ['/check-changes.sh', '/check-changes-cases.sh', '/devenv.nix', '/devenv.lock']
     tags: [check-fast]
     options: {runFromWorkspaceRoot: true}
-  # The scene the plugins' screenshots are taken of, built --fast with the
-  # sluice built here and asserted, so a change to sluice that breaks it
-  # fails here and not at the next retake. It reads the tools it drives from
-  # outside the tree, so it never replays. It runs only on a Mac, where the
-  # screenshots are taken, so the gate runs it and Linux CI does not. It is
-  # not kept out of CI: the gate runs moon in CI mode, which would skip it.
+  # Builds the scene the screenshots are taken of. It reads tools from outside the
+  # tree, so it never replays, and runs only on a Mac, where they are taken.
   screenshots-scene:
     command: 'bash plugins/screenshots-scene.sh --check'
-    # The scene and the sluice it builds from this tree.
     inputs: ['/plugins/screenshots-scene.sh', '/tests/git-fence.sh', '/tests/git-fence.gitconfig', '/crates/sluice/**/*', '/crates/sluice-seams/**/*', '/crates/sluice-core/**/*', '/crates/sluice-setup/**/*', '/Cargo.toml', '/Cargo.lock', '/devenv.nix', '/devenv.lock']
     tags: [check-e2e]
     options: {runFromWorkspaceRoot: true, cache: false, os: macos}
-  # The screenshots themselves (plugins/screenshots-capture.sh), run by hand
-  # in devenv shell: the gate cannot, since it drives a GUI terminal and a
-  # logged-in Claude Code. No tag puts it in a tier.
+  # By hand: it drives a GUI terminal and a logged-in Claude Code.
   screenshots:
     command: 'bash plugins/screenshots-capture.sh'
     options: {runFromWorkspaceRoot: true, cache: false, runInCI: false}

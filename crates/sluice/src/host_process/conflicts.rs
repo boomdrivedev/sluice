@@ -8,9 +8,9 @@
 //!
 //! The worktrees it holds are its sessions' places: each worktree that ran
 //! `sluice exec <branch>`, checked against the branch that command named,
-//! until its release. At each interval, one repository of the host's index
-//! after another, the check takes each place whose worktree exists and
-//! whose head, read from the worktree's `HEAD` with no process, the branch's
+//! until its release. At each interval, one repository after another of
+//! those the host serves, its index's and those its drives register, the
+//! check takes each place whose worktree exists and whose head, read from the worktree's `HEAD` with no process, the branch's
 //! revision as the host's copy holds it does not contain. It passes over a
 //! place whose head is the revision of a branch that follows a base, as the
 //! host's copy holds it ([`sluice_core::Sluice::follows`]), since sluice's
@@ -67,11 +67,12 @@ pub(crate) trait Held {
     fn head(&self, worktree: &Path) -> Result<Option<Rev>>;
 }
 
-/// How a repository of the host's index is opened for the check, on a host
+/// How a repository the host serves is opened for the check, on a host
 /// whose settings are the first argument.
 pub(crate) type Bind = Arc<dyn Fn(&Instance, &Path) -> Result<Box<dyn Held>> + Send + Sync>;
 
-/// The repositories of the host's index.
+/// The repositories the host serves: its index's, and those its drives
+/// register.
 pub(crate) type Listed = Arc<dyn Fn() -> Vec<PathBuf> + Send + Sync>;
 
 /// How a repository's readers are woken for a finding that changed.
@@ -157,7 +158,7 @@ impl Check {
         resident.spawn(move |stop| self.keep(tasks, stop));
     }
 
-    /// Each interval while the check is on: each repository of the index
+    /// Each interval while the check is on: each repository the host serves
     /// checked at its start, one after another; while it is off, nothing
     /// but a wait for a change.
     async fn keep(self, resident: Resident, stop: CancellationToken) {
@@ -265,7 +266,7 @@ fn check(
             }
         };
         let (merges, paths) = match seams.branch.merges(&onto, &head)? {
-            Merges::Clean => (true, Vec::new()),
+            Merges::Clean { .. } => (true, Vec::new()),
             Merges::Conflict { paths } => (false, paths),
         };
         // The commits follow from `onto`, `head` and `paths`: where the last

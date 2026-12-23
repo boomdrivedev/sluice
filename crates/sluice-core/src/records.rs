@@ -764,7 +764,7 @@ pub struct SystemRun {
     /// since then.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub opened: Option<String>,
-    /// The instance, or `pool/<pool>/<n>`, whose claim holds it, and when
+    /// The instance, or `pool/<pool>/<n>-<revision>`, whose claim holds it, and when
     /// it claimed; on a branch kept in one host's files, `None`, its lead
     /// every claim holder.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -800,7 +800,7 @@ impl SystemRun {
     }
 }
 
-/// Who holds a run, an instance or a pool's job `pool/<pool>/<n>`, and when
+/// Who holds a run, an instance or a pool's job `pool/<pool>/<n>-<revision>`, and when
 /// it claimed.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Claim {

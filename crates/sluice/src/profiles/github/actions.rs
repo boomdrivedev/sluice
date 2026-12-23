@@ -526,6 +526,10 @@ mod tests {
                 }
             );
             assert_eq!(job("pool/forge/8"), Job::None);
+            // An earlier branch's ended run of the same number is not the
+            // job of a claim that names its own combination.
+            assert_eq!(job("pool/forge/10-c0ffee000000"), Job::None);
+            assert_eq!(job("pool/forge/11-c0ffee000000"), Job::None);
             let sent = api.requests().len();
             pool.wake(&kind, "main", Some("origin")).unwrap();
             assert_eq!(api.requests().len(), sent, "a wake calls nothing");
@@ -664,6 +668,11 @@ mod tests {
             assert_eq!(handed(&signer, "pool/forge/9"), None, "a run still going");
             assert_eq!(handed(&signer, "pool/forge/11"), None, "a sign job failed");
             assert_eq!(handed(&signer, "pool/forge/8"), None, "no run bears it");
+            assert_eq!(
+                handed(&signer, "pool/forge/10-c0ffee000000"),
+                None,
+                "an earlier branch's signed result of the same number"
+            );
 
             let got = handed(&signer, "pool/forge/10").expect("a run that ended signed");
             let at = into.path().join("pool-forge-10");

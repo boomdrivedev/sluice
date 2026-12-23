@@ -84,8 +84,9 @@ operator must still do on GitHub: the app's permission to run workflows.
 
 The lead SHALL start a run no live standing host may take on the first
 pool the policy lists for its system (107) by writing the run `claimed`
-under `pool/<pool>/<n>`, and only then dispatching `sluice.yml` for that
-claim on the runner the pool names for the system. The workflow run,
+under `pool/<pool>/<n>-<revision>`, and only then dispatching
+`sluice.yml` for that claim on the runner the pool names for the system.
+The workflow run,
 titled `sluice <claim>`, SHALL be the dispatch's proof: a round that
 finds one SHALL dispatch nothing more (88; run-life).
 
@@ -93,17 +94,44 @@ finds one SHALL dispatch nothing more (88; run-life).
 
 - **WHEN** a run of `main + #3` needs `macos-arm64`, no live host of it
   has room, and `[pools.forge] runners` names `macos-15` for it
-- **THEN** the run is written `claimed` by `pool/forge/<n>` before one
-  dispatch of `sluice.yml` with that claim and `macos-15`
+- **THEN** the run is written `claimed` by `pool/forge/<n>-<revision>`
+  before one dispatch of `sluice.yml` with that claim and `macos-15`
   (`a_pools_run_is_claimed_before_its_job_is_dispatched` in
   `crates/sluice-conformance/tests/run_life.rs`)
 
 #### Scenario: The dispatch's answer was lost
 
 - **WHEN** the lead wrote the claim and its dispatch went unanswered, and
-  the next round finds a workflow run titled `sluice pool/forge/<n>`
+  the next round finds a workflow run titled
+  `sluice pool/forge/<n>-<revision>`
 - **THEN** nothing is dispatched again
   (`a_pools_dispatch_found_done_is_not_made_again` in
+  `crates/sluice-conformance/tests/run_life.rs`)
+
+### Requirement: A pool's claim names one run of one combination
+
+A pool's claim SHALL be named `pool/<pool>/<n>-<revision>`: `<n>` counts
+within the branch, and `<revision>` is the first 12 characters of the
+combination's revision. A job of another combination SHALL NOT be read as
+the claim's, and a claim SHALL be asked of its pool by its name as the
+records hold it.
+
+#### Scenario: An earlier branch's job of the same number
+
+- **WHEN** the pool holds the ended workflow run of an earlier branch
+  whose claim had this claim's number, with or without a signed result
+- **THEN** the round dispatches a job of its own for the claim, and reads
+  nothing of the earlier run
+  (`an_earlier_branchs_job_of_the_same_number_is_not_this_claims` in
+  `crates/sluice-conformance/tests/run_life.rs`)
+
+#### Scenario: A claim an older sluice wrote
+
+- **WHEN** the records hold a run claimed by `pool/forge/<n>`, a name
+  with no revision, whose job still runs
+- **THEN** the round finds that job by the claim as it is written, and
+  dispatches nothing
+  (`a_claim_an_older_sluice_wrote_finds_its_job` in
   `crates/sluice-conformance/tests/run_life.rs`)
 
 ### Requirement: A pool's run is running from its run job's start
@@ -118,7 +146,7 @@ log, and counts toward the runs in a row (88, 77, 115; run-life).
 
 #### Scenario: A run job starts
 
-- **WHEN** the run job of `pool/forge/<n>`'s workflow run starts on
+- **WHEN** the run job of `pool/forge/<n>-<revision>`'s workflow run starts on
   `macos-15`
 - **THEN** the run reads `running` from that start, and its end is
   written by the host that leads the branch
@@ -127,7 +155,7 @@ log, and counts toward the runs in a row (88, 77, 115; run-life).
 
 #### Scenario: A run job that handed over nothing, run after run
 
-- **WHEN** `pool/forge/<n>`'s run job exits before sluice starts, so it
+- **WHEN** `pool/forge/<n>-<revision>`'s run job exits before sluice starts, so it
   hands over no report and no why, and its sign job's `sluice job record`
   ends the run, three times in a row
 - **THEN** each run counts toward the runs in a row; at the third the
@@ -140,6 +168,18 @@ log, and counts toward the runs in a row (88, 77, 115; run-life).
   `a_pools_runs_recorded_lost_count_toward_the_runs_in_a_row` and
   `a_pools_runs_that_could_not_start_count_toward_nothing` in
   `crates/sluice/tests/cli.rs`)
+
+#### Scenario: A job that signed nothing where the gate names no check
+
+- **WHEN** the gate requires no check by name, and the sign job of
+  `main + #1`'s run signs nothing, the run job having kept no report,
+  handed over one that names a task, or, for a suite of one command, one
+  that names none, three times in a row
+- **THEN** each run ends with no outcome for every check of it and counts
+  toward the runs in a row; at the third the combination reads failed,
+  and no job of it is dispatched again
+  (`a_pools_job_that_signed_nothing_for_an_empty_gate_is_sent_again_up_to_the_bound`
+  in `crates/sluice/tests/cli.rs`)
 
 #### Scenario: A cancelled workflow run
 

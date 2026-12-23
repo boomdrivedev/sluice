@@ -465,7 +465,7 @@ impl Forge for FileForge {
     /// Post the check run `name` on `rev`, or patch the run `existing`. A
     /// completed run, `Failure` or `Success`, patched `Queued` or
     /// `InProgress` stays completed and takes only the posting's title,
-    /// summary and text, as GitHub kept WilldanGroup/switchboard-kit #268's
+    /// summary and text, as GitHub kept client/switchboard-kit #268's
     /// check on `977138a9` failed under `waiting: the next submit`. Any
     /// other posting replaces the run whole. `posts` keeps what sluice sent.
     fn post_named(

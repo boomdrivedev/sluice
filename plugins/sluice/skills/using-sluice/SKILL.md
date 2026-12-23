@@ -382,6 +382,14 @@ and `sluice exec` prints their output as it comes. Ctrl-C on `sluice
 exec`, or the command killed, ends its run, and the run ends if sluice's
 host process stops; nothing of `sluice exec` runs on without it.
 
+`waiting: the host is drained; sluice undrain opens it` means that whoever
+runs this host closed it to new checks before a restart. Nothing is wrong
+with your work. Leave the command running: your check starts by itself once
+the host opens, and where a service manager keeps sluice's host process, the
+command waits through the restart too. A submission made meanwhile is
+queued, and starts the same way. Never run `sluice undrain` unless the user
+asks for it: it starts checks that the restart would then end.
+
 `sluice release` ends what your runs left up and frees the ports; release
 before removing a worktree by hand (`sluice exec <branch> --release` runs
 and releases in one go). See [references/exec.md](references/exec.md).

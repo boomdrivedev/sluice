@@ -133,9 +133,7 @@ pub(crate) fn room_and_process(
     let answered = host.host_process().room(&here).unwrap_or(None);
     Ok(match answered {
         Some((named, view)) => {
-            room["waiting"] = serde_json::to_value(view.waiting)?;
-            room["turn"] = serde_json::to_value(view.turn)?;
-            room["repositories"] = serde_json::to_value(&view.repositories)?;
+            held_by_the_process(&mut room, &view)?;
             let process = serde_json::json!({
                 "version": named.release().map(|v| v.to_string()),
                 "revision": named.revision,
@@ -155,6 +153,22 @@ pub(crate) fn room_and_process(
     })
 }
 
+/// What the host process's room says beside the counts: the runs waiting,
+/// whose turn the next contested run is, each repository's runs, and when
+/// the host was drained, left out while it is not.
+fn held_by_the_process(
+    room: &mut serde_json::Value,
+    view: &crate::host_process::protocol::RoomView,
+) -> Result<()> {
+    room["waiting"] = serde_json::to_value(view.waiting)?;
+    room["turn"] = serde_json::to_value(view.turn)?;
+    room["repositories"] = serde_json::to_value(&view.repositories)?;
+    if let Some(since) = &view.drained {
+        room["drained"] = since.as_str().into();
+    }
+    Ok(())
+}
+
 /// This host's copy of one remote on one line, from an entry of the
 /// overview's `copies`, in [`CopyAge::words`].
 ///
@@ -168,14 +182,16 @@ fn copy_line(copy: &serde_json::Value) -> String {
 /// The host's room on one line, as the overview and `sluice status` say
 /// it, from the room as the overview gives it: the cores and memory held
 /// of the allocation, then the runs that hold them and those waiting by
-/// kind, each left out while none; `None` while nothing runs or waits. It
-/// counts no runs against `[runs] max`, which costs let runs exceed.
+/// kind, each left out while none, then whether the host is drained; `None`
+/// while nothing runs or waits on a host that is not. It counts no runs
+/// against `[runs] max`, which costs let runs exceed.
 pub(crate) fn room_line(room: &serde_json::Value) -> Option<String> {
     let n = |v: &serde_json::Value| v.as_u64().unwrap_or(0);
     let (queue, sessions) = (n(&room["queue"]), n(&room["sessions"]));
     let waiting = &room["waiting"];
     let (wq, ws) = (n(&waiting["queue"]), n(&waiting["sessions"]));
-    if queue + sessions + wq + ws == 0 {
+    let drained = room["drained"].is_string();
+    if queue + sessions + wq + ws == 0 && !drained {
         return None;
     }
     let (cores, memory) = (&room["cores"], &room["memory"]);
@@ -211,6 +227,9 @@ pub(crate) fn room_line(room: &serde_json::Value) -> Option<String> {
         if room["turn"] == "sessions" {
             line.push_str(" · an agent's next");
         }
+    }
+    if drained {
+        line.push_str(" · drained");
     }
     Some(line)
 }
@@ -469,6 +488,8 @@ fn write_overview(
         let cost = |key: &str| serde_json::from_value::<sluice_seams::Cost>(h[key].clone()).ok();
         if h["lapsed"].as_bool() == Some(true) {
             line.push_str(" · lapsed: no sign of life for the bound");
+        } else if h["drained"].as_bool() == Some(true) {
+            line.push_str(" · drained");
         } else if let (Some(holds), Some(allocation)) = (cost("holds"), cost("allocation")) {
             line.push_str(&format!(
                 " · {}",
@@ -845,7 +866,7 @@ fn recent_line(r: &serde_json::Value, names: &Names) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::copy_line;
+    use super::{copy_line, held_by_the_process, room_line};
 
     /// Each remote's copy on a line of its own: when its last answered
     /// fetch began, or that none was, and the first line of a refusal that
@@ -880,5 +901,64 @@ mod tests {
             "refused": null,
         });
         assert_eq!(copy_line(&never), "upstream never fetched on this host");
+    }
+
+    /// The room as `sluice overview --json` counts it, with `sessions` runs
+    /// of agents, and what the host process's room says beside it.
+    fn room(sessions: usize, drained: Option<&str>) -> serde_json::Value {
+        use crate::host_process::protocol::RoomView;
+        use crate::host_process::room::{Turn, Waiting};
+        let mut room = serde_json::json!({
+            "bound": 4,
+            "queue": 0,
+            "sessions": sessions,
+            "reserve": 0,
+            "cores": {
+                "allocation": 16,
+                "queue": 0,
+                "sessions": 4 * sessions,
+                "reserve": 0,
+                "share": 4,
+            },
+            "memory": { "allocation": 0, "queue": 0, "sessions": 0 },
+        });
+        let view = RoomView {
+            bound: 4,
+            reserve: 0,
+            queue: 0,
+            sessions,
+            waiting: Waiting {
+                queue: 0,
+                sessions: 0,
+            },
+            turn: Turn::Queue,
+            drained: drained.map(str::to_string),
+            repositories: Default::default(),
+        };
+        held_by_the_process(&mut room, &view).unwrap();
+        room
+    }
+
+    /// The host line ends with ` · drained` while the host is drained, and
+    /// stands then with nothing running.
+    #[test]
+    fn the_host_line_says_the_host_is_drained() {
+        let since = Some("2026-12-20T12:00:00Z");
+        assert_eq!(room_line(&room(0, None)), None);
+        let idle = room_line(&room(0, since)).expect("a line");
+        assert!(idle.starts_with("host: "), "{idle}");
+        assert!(idle.ends_with(" · drained"), "{idle}");
+        let open = room_line(&room(1, None)).expect("a line");
+        assert!(open.ends_with(" · 1 agent"), "{open}");
+        assert_eq!(room_line(&room(1, since)), Some(open + " · drained"));
+    }
+
+    /// `room.drained` is when the host was drained, and is left out while
+    /// it is not.
+    #[test]
+    fn the_overview_gives_when_the_host_was_drained() {
+        let drained = room(0, Some("2026-12-20T12:00:00Z"));
+        assert_eq!(drained["drained"], "2026-12-20T12:00:00Z");
+        assert!(room(0, None).get("drained").is_none());
     }
 }

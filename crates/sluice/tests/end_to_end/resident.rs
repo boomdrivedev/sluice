@@ -25,7 +25,7 @@
 #![cfg(feature = "tools")]
 
 use std::collections::BTreeSet;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -655,7 +655,7 @@ fn recorded_groups(d: &OnDisk) -> Vec<i32> {
 /// environment, passing at its own tick: served through the kit, with
 /// `sluice host --stop` as its stop command, which the kit runs at its end
 /// where it still runs.
-struct Resident {
+pub(crate) struct Resident {
     child: weir_resident::children::Child,
     /// What it says on stderr before it holds the host.
     err: PathBuf,
@@ -663,9 +663,23 @@ struct Resident {
 
 impl Resident {
     fn start(d: &OnDisk, dir: &Path, role: &str) -> Resident {
-        let err = support::folder(d.kit(), &format!("{role}-err")).join("stderr");
+        Resident::start_with(d, dir, role, &[])
+    }
+
+    /// [`Resident::start`], with `env` in its environment.
+    pub(crate) fn start_with(
+        d: &OnDisk,
+        dir: &Path,
+        role: &str,
+        env: &[(&str, &std::ffi::OsStr)],
+    ) -> Resident {
+        // A test may start one after another, each with its own stderr.
+        static STARTED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = STARTED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let err = support::folder(d.kit(), &format!("{role}-err-{n}")).join("stderr");
         let mut c = d.command(dir);
         c.arg(role)
+            .envs(env.iter().copied())
             .stdout(Stdio::null())
             .stderr(std::fs::File::create(&err).unwrap());
         let mut stop = d.command(dir);
@@ -690,7 +704,7 @@ impl Resident {
 
     /// Signal it with `SIGTERM`, as a service manager stops it, and wait
     /// for its exit.
-    fn stop(&mut self) -> std::process::ExitStatus {
+    pub(crate) fn stop(&mut self) -> std::process::ExitStatus {
         signal(self.pid(), nix::sys::signal::Signal::SIGTERM);
         support::ended(&mut self.child)
     }
@@ -1177,6 +1191,7 @@ fn an_attached_host_process_outlives_its_queue() {
                 drives: vec![weir_attach::Drive {
                     id: "d1".into(),
                     name: None,
+                    stores: vec![sluice_store::drive::STORE.into()],
                 }],
                 tools: Default::default(),
             },
@@ -1333,6 +1348,7 @@ pub(crate) fn drive_store_events(d: &OnDisk, drive: &str) -> Vec<(String, serde_
         &d.state.join("sluice/host"),
         d.kit().tasks(),
         sluice_store::drive::SPOKEN,
+        sluice::store_build(),
     );
     let events = stores
         .events(&sluice_store::drive::Drive::named(drive))
@@ -1356,6 +1372,7 @@ pub(crate) fn host_store_events(d: &OnDisk) -> Vec<(String, serde_json::Value)> 
         &d.state.join("sluice/host"),
         d.kit().tasks(),
         sluice_store::drive::SPOKEN,
+        sluice::store_build(),
     );
     let events = stores
         .host_store()
@@ -2113,6 +2130,255 @@ fn a_daemon_keeps_running_and_lands_what_it_is_given() {
         let status = daemon.stop();
         assert!(status.success(), "{status:?}: {}", host_logs(&d));
         assert!(!paths.socket.exists());
+    });
+}
+
+/// A machine set aside for checks, where no command of sluice's runs
+/// (`one-sluice-serves-every-repository-on-a-host@c122dfd48228`): `sluice
+/// daemon`, started in no repository, with `[clones] root` and the refresh
+/// on, takes up a `host.toml` written while it runs that registers a
+/// repository cloned under the root, runs the checks of what another host
+/// submitted to it, and lands it. The other host passes only when asked and
+/// holds no key the policy trusts, so the checks and the landing are the
+/// daemon's. It is one process throughout, and its index lists no
+/// repository at the end.
+#[test]
+fn a_daemon_takes_the_checks_of_a_repository_its_drive_registers() {
+    support::in_kit(|kit| {
+        let (origin, d) = on_origin(&kit, "registered-elsewhere");
+        let gate = OnDisk::with_repo(
+            &kit,
+            "registered-box",
+            support::Repo::new(&kit, "registered-box"),
+        );
+        // The box's clone, made before the submission: its refresh brings
+        // what the other host submits.
+        let root = support::folder(&kit, "registered-box-clones");
+        support::Repo::bare_clone_of(&kit, &origin, &root.join("acme/atlas/atlas.git"));
+        // The key the policy trusts is the box's alone.
+        let theirs = d.config.join("sluice/config.toml");
+        let signing = std::fs::read_to_string(&theirs).unwrap();
+        std::fs::remove_file(&theirs).unwrap();
+        std::fs::create_dir_all(gate.config.join("sluice")).unwrap();
+        std::fs::write(
+            gate.config.join("sluice/config.toml"),
+            format!(
+                "{signing}\n[clones]\nroot = {:?}\nrefresh = true\nrefresh_interval = \"1m\"\n",
+                root.display().to_string()
+            ),
+        )
+        .unwrap();
+        queued(&d, "a");
+
+        let nowhere = support::folder(&kit, "registered-box-nowhere");
+        let paths = gate.client(&nowhere).paths().clone();
+        let main = origin.join("refs/heads/main");
+        let before = std::fs::read_to_string(&main).unwrap_or_default();
+        let watched = support::Watched::new(&kit);
+        let daemon = Resident::start(&gate, &nowhere, "daemon");
+        watched.until_holds(&paths.log(), " started, pid ");
+        assert_eq!(answering(&gate), Some(daemon.pid()), "{}", daemon.said());
+        assert_eq!(
+            std::fs::read_to_string(&main).unwrap_or_default(),
+            before,
+            "landed before a drive registered it"
+        );
+
+        // Written whole beside its place, then moved there.
+        let written = support::folder(&kit, "registered-box-written").join("host.toml");
+        weir_attach::write_attachment(
+            &written,
+            &weir_attach::Attachment {
+                host_id: "hst-21fe31dfa154a261626bf854046fd227".into(),
+                account_id: "acct-1".into(),
+                cloud_origin: weir_attach::Origin::of_address("http://127.0.0.1:9").unwrap(),
+                drives: vec![weir_attach::Drive {
+                    id: "d1".into(),
+                    name: None,
+                    stores: vec![sluice_store::drive::STORE.into()],
+                }],
+                tools: Default::default(),
+            },
+        )
+        .unwrap();
+        let mut text = std::fs::read_to_string(&written).unwrap();
+        text.push_str("\n[registered_repositories]\nd1 = [\"acme/atlas\"]\n");
+        std::fs::write(&written, text).unwrap();
+        let file = gate.config.join("flume/accounts/acct-1/host.toml");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::rename(&written, &file).unwrap();
+
+        watched.until_other(&main, &before);
+        // Read in the origin itself, so the test calls no remote.
+        let git_dir = format!("--git-dir={}", origin.display());
+        let landed = d.repo.git(&[&git_dir, "ls-tree", "--name-only", "main"]);
+        assert!(landed.lines().any(|f| f == "a.txt"), "{landed}");
+        assert!(alive(daemon.pid()), "{}", daemon.said());
+        assert_eq!(answering(&gate), Some(daemon.pid()));
+        let log = std::fs::read_to_string(paths.log()).unwrap();
+        assert_eq!(log.matches(" started, pid ").count(), 1, "{log}");
+        assert_eq!(paths.index().list().unwrap(), Vec::<PathBuf>::new());
+    });
+}
+
+/// A `sluice` left running, what it prints on both its outputs read from
+/// one pipe as it comes: a file that it keeps open tells the system's file
+/// events nothing on macOS.
+struct Left {
+    child: weir_resident::children::Child,
+    output: BufReader<std::io::PipeReader>,
+    said: String,
+}
+
+impl Left {
+    /// `sluice` with `args`, started in `dir`.
+    fn start(d: &OnDisk, dir: &Path, args: &[&str]) -> Left {
+        let (output, given) = std::io::pipe().unwrap();
+        let mut c = d.command(dir);
+        c.args(args)
+            .stdout(given.try_clone().unwrap())
+            .stderr(given);
+        Left {
+            child: support::started(d.kit(), "sluice", c),
+            output: BufReader::new(output),
+            said: String::new(),
+        }
+    }
+
+    /// Wait until a line it prints from here holds `words`.
+    fn says(&mut self, words: &str) {
+        loop {
+            let mut line = String::new();
+            let read = self.output.read_line(&mut line).unwrap();
+            self.said.push_str(&line);
+            assert!(read > 0, "it never said {words:?}: {}", self.said);
+            if line.contains(words) {
+                return;
+            }
+        }
+    }
+
+    /// Its exit code and all that it printed, once it ended.
+    fn ends(&mut self) -> (Option<i32>, String) {
+        self.output.read_to_string(&mut self.said).unwrap();
+        let status = support::ended(&mut self.child);
+        (status.code(), self.said.clone())
+    }
+}
+
+/// The case of 2026-12-20, against the real `sluice daemon` under a service
+/// manager (`a-drained-host-starts-no-run-and-cuts-none@f8d464d8bf22`): a
+/// submission's check runs, and `sluice drain` names it and waits. A second
+/// submission and a `sluice exec` made meanwhile start nothing. The check
+/// goes to its pass; the drain says that none is left; and the service is
+/// stopped and started. The check ran once and its submission landed; on
+/// the next host process the second lands, and the `sluice exec`, which
+/// waited all through, exits 0.
+#[test]
+fn a_drain_before_the_services_restart_cuts_no_check() {
+    support::in_kit(|kit| {
+        let held = Held::new(&kit, "drained-restart-marks");
+        let d = OnDisk::new(&kit, "drained-restart", &held.policy());
+        let settings = d.config.join("sluice");
+        std::fs::create_dir_all(&settings).unwrap();
+        std::fs::write(
+            settings.join("config.toml"),
+            "[runs]\nmax = 4\ncores = 4\n\n[daemon]\nmanaged = true\n",
+        )
+        .unwrap();
+        let paths = d.client(d.repo.dir()).paths().clone();
+        let mut daemon = Resident::start(&d, d.repo.dir(), "daemon");
+        support::until_path(&kit, &paths.socket, true);
+
+        let first = queued_live(&d, &d.session("a"));
+        held.began();
+        let mut drain = Left::start(&d, d.repo.dir(), &["drain"]);
+        drain.says("sluice/try/main/");
+        let said = &drain.said;
+        assert!(said.contains("waiting for 1 check:"), "{said}");
+        assert!(said.contains("a combination's checks"), "{said}");
+
+        let second = queued_live(&d, &d.session("b"));
+        let c = d.session("c");
+        let mark = held.path("exec-ran");
+        let touch = format!("echo ran > {}", mark.display());
+        let mut exec = Left::start(&d, &c, &["exec", "main", "--", "sh", "-c", &touch]);
+        exec.says("waiting: the host is drained");
+        assert!(overview_of(&d)["room"]["drained"].is_string());
+
+        held.go();
+        lands(&d, d.repo.dir(), first);
+        let (code, said) = drain.ends();
+        assert_eq!(code, Some(0), "{said}{}", host_logs(&d));
+        assert!(said.contains("no check is left on this host"), "{said}");
+        assert_eq!(held.runs(), 1, "the drained host started no check");
+        assert!(!mark.exists(), "the drained host started the exec");
+
+        let status = daemon.stop();
+        assert!(status.success(), "{status:?}: {}", host_logs(&d));
+        exec.says("this check waits for the next one");
+        let _next = d.daemon(d.repo.dir());
+        held.began();
+        assert!(overview_of(&d)["room"].get("drained").is_none());
+        held.go();
+        lands(&d, d.repo.dir(), second);
+        let (code, said) = exec.ends();
+        assert_eq!(code, Some(0), "{said}{}", host_logs(&d));
+        assert!(mark.exists(), "{said}");
+        assert_eq!(held.runs(), 2, "each check ran once");
+    });
+}
+
+/// A hand-over keeps a drained host drained
+/// (`a-newer-command-replaces-an-older-host-process@5e573174d214`): another
+/// sluice hands over while a check runs on a drained host and `sluice
+/// drain` waits. The pid stays and the check runs on; the drain goes on
+/// with the new image, and says that none is left once the check passed;
+/// and a `sluice exec` asked after the hand-over waits until `sluice
+/// undrain`.
+#[test]
+fn a_hand_over_keeps_a_drained_host_drained() {
+    support::in_kit(|kit| {
+        let held = Held::new(&kit, "drained-over-marks");
+        let d = OnDisk::new(&kit, "drained-over", &held.policy());
+        let copy = copied(&support::folder(&kit, "drained-over-bin"));
+        let id = queued_live(&d, &d.session("a"));
+        held.began();
+        let check = held.check().expect("the check runs");
+        let mut drain = Left::start(&d, d.repo.dir(), &["drain"]);
+        drain.says("sluice/try/main/");
+
+        let first = named(&d).expect("the host process answers");
+        let out = hand_over_from(&d, &copy);
+        assert!(out.status.success(), "{}", text(&out));
+        let now = named(&d).expect("it answers");
+        assert_eq!(now.pid, first.pid);
+        assert_ne!(now.since, first.since, "it started afresh");
+        assert!(alive(check), "the check runs on");
+
+        let mark = held.path("exec-ran");
+        let touch = format!("echo ran > {}", mark.display());
+        let mut exec = Left::start(
+            &d,
+            &d.session("b"),
+            &["exec", "main", "--", "sh", "-c", &touch],
+        );
+        exec.says("waiting: the host is drained");
+
+        held.go();
+        lands(&d, d.repo.dir(), id);
+        let (code, said) = drain.ends();
+        assert_eq!(code, Some(0), "{said}{}", host_logs(&d));
+        assert!(said.contains("no check is left on this host"), "{said}");
+        assert_eq!(held.runs(), 1, "the check ran once");
+        assert!(!mark.exists(), "the drained host started the exec");
+
+        let out = d.sluice(&["undrain"]);
+        assert!(out.status.success(), "{}", text(&out));
+        assert!(text(&out).contains("takes checks again"), "{}", text(&out));
+        let (code, said) = exec.ends();
+        assert_eq!(code, Some(0), "{said}{}", host_logs(&d));
+        assert!(mark.exists(), "{said}");
     });
 }
 

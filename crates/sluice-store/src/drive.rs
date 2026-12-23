@@ -13,8 +13,9 @@
 //! whose `client-id` keeps its client id.
 //!
 //! A drive's store syncs with its object in the cloud while an account's
-//! `host.toml` in flume's accounts folder names the drive, and has no
-//! backend otherwise
+//! `host.toml` in flume's accounts folder names the drive and lists
+//! `sluice` among the drive's stores, and has no backend otherwise: a drive
+//! whose table lists no stores keeps its store on the host alone
 //! (`a-store-syncs-with-its-object-while-host-toml-names-its-drive` and
 //! `a-hosts-attachment-lies-in-flumes-configuration-folder`). The first
 //! `host.toml`, in the order of the accounts' ids, that reads and names
@@ -56,7 +57,7 @@ use tokio::runtime::Handle;
 use tokio_util::sync::CancellationToken;
 use weir_attach::{read_attachment, Attachment, CallLabels, HostKey, KeyError, KeyName, KeyStore};
 use weir_resident::check::Spoken;
-use weir_resident::store::{OpenStore, Opening};
+use weir_resident::store::{Build, Folders, OpenStore, Opening};
 use weir_resident::sync::{Attached, AttachedTokens, Backend};
 use weir_resident::tasks::Tasks;
 use weir_resident::wait::{Ended, Watch};
@@ -100,6 +101,19 @@ pub const HOST_CALLS_WORD: &str = "boomdrive";
 /// The scheme of host calls version 1's header, as flume's attach names
 /// it.
 pub const HOST_CALLS_SCHEME: &str = "BoomdriveHost";
+
+/// The folders sluice gives weir at each opening: the host process's folder
+/// `host` as both its data folder and its state folder, so the store of the
+/// host and of every drive, synced or not, lies in `host/stores/`, where
+/// sluice has always kept it. sluice keeps no store in its data folder yet,
+/// as `a-history-that-only-its-host-holds-lives-in-the-data-folder` asks of
+/// a store with no backend.
+pub fn store_folders(host: &Path) -> Folders {
+    Folders {
+        data: host.to_path_buf(),
+        state: host.to_path_buf(),
+    }
+}
 
 /// The file of each account's folder that attaches the host to it.
 pub const HOST_TOML: &str = "host.toml";
@@ -158,11 +172,39 @@ pub struct Holding {
     pub registers: bool,
 }
 
+/// A repository that a `host.toml` registers to a drive its `drives` names.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Registration {
+    /// The file that registers it.
+    pub host_toml: PathBuf,
+    /// Its name now, `<owner>/<name>`.
+    pub name: String,
+    /// Its earlier names, in the file's order.
+    pub was: Vec<String>,
+}
+
+/// A `host.toml` that does not read, and why.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Unread {
+    pub host_toml: PathBuf,
+    pub why: String,
+}
+
+/// Each file of a folder that reads, by its path, beside each that does
+/// not.
+type Files = (Vec<(PathBuf, Attachment)>, Vec<Unread>);
+
 impl Accounts {
     /// Each `<account>/host.toml` of the accounts folder that reads, in the
     /// order of the accounts' ids, by its path, beside the refusals of each
     /// that does not read; none where the folder is not there.
     pub fn attachments(&self) -> Result<(Vec<(PathBuf, Attachment)>, Vec<String>)> {
+        let (read, unread) = self.files()?;
+        Ok((read, unread.into_iter().map(|u| u.why).collect()))
+    }
+
+    /// [`Accounts::attachments`], each refusal with its file's path.
+    fn files(&self) -> Result<Files> {
         let mut folders: Vec<PathBuf> = match std::fs::read_dir(&self.folder) {
             Ok(entries) => entries
                 .filter_map(|entry| entry.ok().map(|entry| entry.path()))
@@ -183,10 +225,33 @@ impl Accounts {
             match read_attachment(&path) {
                 Ok(Some(attachment)) => read.push((path, attachment)),
                 Ok(None) => {}
-                Err(error) => unread.push(error.to_string()),
+                Err(error) => unread.push(Unread {
+                    why: error.to_string(),
+                    host_toml: path,
+                }),
             }
         }
         Ok((read, unread))
+    }
+
+    /// Each repository that a `host.toml` registers to a drive its `drives`
+    /// names, in the order of the accounts' ids, each file's drives and each
+    /// drive's repositories, beside each file that does not read. A drive
+    /// whose repositories the cloud has not sent registers none.
+    pub fn registrations(&self) -> Result<(Vec<Registration>, Vec<Unread>)> {
+        let (read, unread) = self.files()?;
+        let mut all = Vec::new();
+        for (host_toml, attachment) in &read {
+            for drive in &attachment.drives {
+                let given = registered(attachment, &drive.id).unwrap_or_default();
+                all.extend(given.into_iter().map(|(name, was)| Registration {
+                    host_toml: host_toml.clone(),
+                    name,
+                    was,
+                }));
+            }
+        }
+        Ok((all, unread))
     }
 
     /// The `host.toml` whose drive holds `repository`, `<owner>/<name>` in
@@ -205,7 +270,13 @@ impl Accounts {
         for (host_toml, attachment) in read {
             for drive in &attachment.drives {
                 match registered(&attachment, &drive.id) {
-                    Some(names) if names.iter().any(|n| n.eq_ignore_ascii_case(repository)) => {
+                    Some(given)
+                        if given.iter().any(|(name, was)| {
+                            std::iter::once(name)
+                                .chain(was)
+                                .any(|n| n.eq_ignore_ascii_case(repository))
+                        }) =>
+                    {
                         let drive = drive.id.clone();
                         let holding = Holding {
                             host_toml,
@@ -231,10 +302,10 @@ impl Accounts {
     }
 }
 
-/// The names of each repository that `attachment`'s
-/// `registered_repositories` gives the drive `drive`, earlier names among
-/// them; none where the table gives the drive no value it reads.
-fn registered(attachment: &Attachment, drive: &str) -> Option<Vec<String>> {
+/// Each repository that `attachment`'s `registered_repositories` gives the
+/// drive `drive`: its name, and its earlier names; none where the table
+/// gives the drive no value it reads.
+fn registered(attachment: &Attachment, drive: &str) -> Option<Vec<(String, Vec<String>)>> {
     let value = attachment
         .tools
         .get(REGISTERED_REPOSITORIES)?
@@ -243,20 +314,19 @@ fn registered(attachment: &Attachment, drive: &str) -> Option<Vec<String>> {
     if let Some(names) = value.as_array() {
         return names
             .iter()
-            .map(|name| name.as_str().map(str::to_owned))
+            .map(|name| Some((name.as_str()?.to_owned(), Vec::new())))
             .collect();
     }
-    let mut all = Vec::new();
-    for (name, about) in value.as_table()? {
-        all.push(name.clone());
+    let given = value.as_table()?.iter().map(|(name, about)| {
         let was = about.get("was").and_then(|was| was.as_array());
-        all.extend(
-            was.into_iter()
-                .flatten()
-                .filter_map(|earlier| earlier.as_str().map(str::to_owned)),
-        );
-    }
-    Some(all)
+        let was = was
+            .into_iter()
+            .flatten()
+            .filter_map(|earlier| earlier.as_str().map(str::to_owned))
+            .collect();
+        (name.clone(), was)
+    });
+    Some(given.collect())
 }
 
 /// A drive, by its id.
@@ -267,7 +337,7 @@ impl Drive {
     /// The drive of a host that is not attached: the host's own, and the
     /// drive of a submission that names none.
     pub fn local() -> Drive {
-        Drive(weir_resident::store::LOCAL.into())
+        Drive(sluice_core::deliveries::LOCAL.into())
     }
 
     /// The drive `id`, as a submission's record names it.
@@ -447,6 +517,11 @@ pub struct Stores {
     /// against which weir checks each event before it commits it: the
     /// host process gives [`SPOKEN`].
     spoken: Spoken,
+    /// The build of the sluice that opens the stores, which weir names each
+    /// store's tables by, so a store that another build filled is filled
+    /// again from its own log at its opening
+    /// (`every-copy-of-a-stores-tables-names-the-build-that-filled-them`).
+    build: Build,
     say: Box<dyn Fn(&str) + Send + Sync>,
     /// The time a decline or an ask's end names when it is committed.
     clock: Box<dyn Fn() -> chrono::DateTime<chrono::Utc> + Send + Sync>,
@@ -462,10 +537,11 @@ pub struct Stores {
 impl Stores {
     /// The stores kept under `host/stores/`, `host` the host process's
     /// folder, each opened under a scope of `tasks`, the resident's tasks,
-    /// speaking `spoken`, which the host process gives as [`SPOKEN`], on the
-    /// runtime this is called in, reading no `host.toml`: a host that was
+    /// speaking `spoken`, which the host process gives as [`SPOKEN`], their
+    /// tables named by `build`, the build of the sluice that opens them, on
+    /// the runtime this is called in, reading no `host.toml`: a host that was
     /// never attached. What fails of them is said through `tracing::warn!`.
-    pub fn new(host: &Path, tasks: &Tasks, spoken: Spoken) -> Stores {
+    pub fn new(host: &Path, tasks: &Tasks, spoken: Spoken, build: Build) -> Stores {
         Stores {
             host: host.to_path_buf(),
             accounts: None,
@@ -474,6 +550,7 @@ impl Stores {
             scope: Mutex::new(tasks.scope()),
             open: Mutex::default(),
             spoken,
+            build,
             say: Box::new(|line| tracing::warn!("{line}")),
             clock: Box::new(chrono::Utc::now),
             holds: Arc::default(),
@@ -518,7 +595,10 @@ impl Stores {
     }
 
     /// [`Stores::attachment`], beside the backend it gives the drive's
-    /// store: the cloud's object at its `host.toml`'s origin, or none.
+    /// store, as weir gives it: the cloud's object at its `host.toml`'s
+    /// origin where the file lists sluice's store among the drive's, or
+    /// none
+    /// (`a-store-syncs-with-its-object-while-host-toml-names-its-drive`).
     fn attaching(&self, drive: &Drive) -> Result<Option<(Attached, Backend)>> {
         let Some(accounts) = self.accounts.as_ref().filter(|_| *drive != Drive::local()) else {
             return Ok(None);
@@ -529,9 +609,12 @@ impl Stores {
             .find(|(_, attachment)| attachment.drives.iter().any(|d| d.id == drive.id()))
         {
             let tokens = AttachedTokens::new(&path, accounts.keys.clone(), accounts.words.clone());
-            let backend = Backend::Cloud {
-                origin: attachment.cloud_origin,
-                host: attachment.host_id,
+            let backend = match attachment.syncs(STORE, drive.id()) {
+                true => Backend::Cloud {
+                    origin: attachment.cloud_origin,
+                    host: attachment.host_id,
+                },
+                false => Backend::None,
             };
             let attached = Attached {
                 host_toml: path,
@@ -810,7 +893,14 @@ impl Stores {
             let store = open.remove(of).expect("just found");
             self.runtime.block_on(store.shut())?;
         }
-        let mut opening = Opening::new(&self.host, STORE, of.id(), tables::schema(), self.spoken);
+        let mut opening = Opening::new(
+            &store_folders(&self.host),
+            STORE,
+            of.id(),
+            tables::schema(),
+            self.spoken,
+            self.build.clone(),
+        );
         opening.attached = attaching.map(|(attached, _)| attached);
         let scope = self
             .scope
@@ -980,6 +1070,11 @@ pub(crate) mod tests {
         }
     }
 
+    /// The build that opens a test's stores.
+    pub(crate) fn build() -> Build {
+        Build::new("a test", "a test")
+    }
+
     /// An origin of this machine that refuses every connection.
     const REFUSING: &str = "http://127.0.0.1:9";
 
@@ -1012,6 +1107,7 @@ pub(crate) mod tests {
                 .map(|id| weir_attach::Drive {
                     id: id.to_string(),
                     name: None,
+                    stores: vec![STORE.into()],
                 })
                 .collect(),
             tools: Default::default(),
@@ -1023,7 +1119,7 @@ pub(crate) mod tests {
     /// The stores of the host folder `host`, attached through the
     /// accounts folder `accounts`, with keys in memory, on `tasks`.
     fn attached(host: &Path, accounts: &Path, tasks: &Tasks) -> Stores {
-        Stores::new(host, tasks, SPOKEN).attached(Accounts {
+        Stores::new(host, tasks, SPOKEN, build()).attached(Accounts {
             folder: accounts.to_path_buf(),
             keys: Arc::new(MemoryKeys::default()),
             words: host_calls(),
@@ -1064,7 +1160,7 @@ pub(crate) mod tests {
     fn the_store_of_a_drive_is_sluice_and_the_drive_in_the_host_folder() {
         kit::run(Setup::default(), |kit| async move {
             let (host, _) = folders(&kit);
-            let stores = Arc::new(Stores::new(&host, kit.tasks(), SPOKEN));
+            let stores = Arc::new(Stores::new(&host, kit.tasks(), SPOKEN, build()));
             assert_eq!(Drive::local().store(), "sluice_local");
             let (s, at) = (stores.clone(), host.clone());
             kit.tasks()
@@ -1095,7 +1191,7 @@ pub(crate) mod tests {
     fn a_store_reopened_holds_what_was_committed() {
         kit::run(Setup::default(), |kit| async move {
             let (host, _) = folders(&kit);
-            let stores = Arc::new(Stores::new(&host, kit.tasks(), SPOKEN));
+            let stores = Arc::new(Stores::new(&host, kit.tasks(), SPOKEN, build()));
             let s = stores.clone();
             kit.tasks()
                 .core(move || s.commit(&Drive::named("d1"), vec![landed("o/a"), landed("o/b")]))
@@ -1104,7 +1200,7 @@ pub(crate) mod tests {
             stores.shut().await;
             drop(stores);
 
-            let reopened = Arc::new(Stores::new(&host, kit.tasks(), SPOKEN));
+            let reopened = Arc::new(Stores::new(&host, kit.tasks(), SPOKEN, build()));
             let r = reopened.clone();
             let rows = kit
                 .tasks()
@@ -1132,8 +1228,8 @@ pub(crate) mod tests {
     fn a_stores_folder_keeps_its_client_id() {
         kit::run(Setup::default(), |kit| async move {
             let (host, _) = folders(&kit);
-            let stores = Arc::new(Stores::new(&host, kit.tasks(), SPOKEN));
-            let second = Arc::new(Stores::new(&host, kit.tasks(), SPOKEN));
+            let stores = Arc::new(Stores::new(&host, kit.tasks(), SPOKEN, build()));
+            let second = Arc::new(Stores::new(&host, kit.tasks(), SPOKEN, build()));
             let (s, t) = (stores.clone(), second.clone());
             let (file, made) = kit
                 .tasks()
@@ -1198,6 +1294,65 @@ pub(crate) mod tests {
         });
     }
 
+    /// A `host.toml` whose drives give their `stores`, as flume writes it
+    /// from v0.60.1, and one whose drive gives none, as it wrote it before,
+    /// are each read and their drives found and served. The store of a
+    /// drive that lists `sluice` has the cloud's backend. The store of a
+    /// drive that lists other stores, none, or gives no `stores` stays on
+    /// the host: it opens, takes each commit with no opening between them,
+    /// and refuses nothing.
+    #[test]
+    fn a_host_toml_is_read_with_its_drives_stores_and_without() {
+        kit::run(Setup::default(), |kit| async move {
+            let (host, accounts) = folders(&kit);
+            let write = |account: &str, drives: &str| {
+                std::fs::create_dir_all(accounts.join(account)).unwrap();
+                let text = format!(
+                    "format = \"weir-attachment/1\"\nhost_id = \"{HOST_ID}\"\n\
+                     account_id = \"{account}\"\ncloud_origin = \"{REFUSING}\"\n{drives}"
+                );
+                std::fs::write(accounts.join(account).join(HOST_TOML), text).unwrap();
+            };
+            write(
+                "acct-1",
+                "[[drives]]\nid = \"listed\"\nstores = [\"flume\", \"sluice\"]\n\
+                 [[drives]]\nid = \"other\"\nstores = [\"flume\"]\n\
+                 [[drives]]\nid = \"empty\"\nstores = []\n",
+            );
+            write("acct-2", "[[drives]]\nid = \"before\"\n");
+            let stores = Arc::new(attached(&host, &accounts, kit.tasks()));
+            let s = stores.clone();
+            kit.tasks()
+                .core(move || {
+                    let (read, unread) = s.attachments().unwrap();
+                    assert_eq!((read.len(), unread), (2, vec![]));
+                    let served: Vec<String> = s
+                        .serve()
+                        .into_iter()
+                        .map(|served| served.drive.id().to_owned())
+                        .collect();
+                    assert_eq!(served, ["before", "empty", "listed", "other"]);
+                    for (drive, backend) in [
+                        ("listed", cloud(REFUSING)),
+                        ("other", Backend::None),
+                        ("empty", Backend::None),
+                        ("before", Backend::None),
+                    ] {
+                        let drive = Drive::named(drive);
+                        let open = s.store(&Of::Drive(drive.clone())).unwrap();
+                        assert_eq!(*open.backend(), backend, "{drive}");
+                        s.commit(&drive, vec![landed("o/a")]).unwrap();
+                        s.commit(&drive, vec![landed("o/b")]).unwrap();
+                        let still = s.store(&Of::Drive(drive.clone())).unwrap();
+                        assert!(Arc::ptr_eq(&open, &still), "{drive} opened again");
+                        assert_eq!(s.events(&drive).unwrap().len(), 2, "{drive}");
+                    }
+                })
+                .await;
+            stores.shut().await;
+        });
+    }
+
     /// A drive that no account's `host.toml` names, or a host with no
     /// accounts folder, or stores given none, has no backend.
     #[test]
@@ -1208,7 +1363,7 @@ pub(crate) mod tests {
             for stores in [
                 attached(&host, &accounts, kit.tasks()),
                 attached(&host, &accounts.join("none"), kit.tasks()),
-                Stores::new(&host, kit.tasks(), SPOKEN),
+                Stores::new(&host, kit.tasks(), SPOKEN, build()),
             ] {
                 let stores = Arc::new(stores);
                 let s = stores.clone();
@@ -1437,7 +1592,14 @@ pub(crate) mod tests {
             });
             let scope = kit.tasks().scope();
             let earlier = weir_resident::store::open(
-                Opening::new(&host, STORE, "d1", tables::schema_of_version_1(), SPOKEN),
+                Opening::new(
+                    &store_folders(&host),
+                    STORE,
+                    "d1",
+                    tables::schema_of_version_1(),
+                    SPOKEN,
+                    build(),
+                ),
                 scope.tracker(),
                 scope.token().child_token(),
             )
@@ -1451,7 +1613,7 @@ pub(crate) mod tests {
             drop(earlier);
             scope.stop().await;
 
-            let stores = Arc::new(Stores::new(&host, kit.tasks(), SPOKEN));
+            let stores = Arc::new(Stores::new(&host, kit.tasks(), SPOKEN, build()));
             let s = stores.clone();
             let read = kit
                 .tasks()
@@ -1492,7 +1654,14 @@ pub(crate) mod tests {
             });
             let scope = kit.tasks().scope();
             let earlier = weir_resident::store::open(
-                Opening::new(&host, STORE, "d1", tables::schema_of_version_2(), SPOKEN),
+                Opening::new(
+                    &store_folders(&host),
+                    STORE,
+                    "d1",
+                    tables::schema_of_version_2(),
+                    SPOKEN,
+                    build(),
+                ),
                 scope.tracker(),
                 scope.token().child_token(),
             )
@@ -1506,7 +1675,7 @@ pub(crate) mod tests {
             drop(earlier);
             scope.stop().await;
 
-            let stores = Arc::new(Stores::new(&host, kit.tasks(), SPOKEN));
+            let stores = Arc::new(Stores::new(&host, kit.tasks(), SPOKEN, build()));
             let s = stores.clone();
             let read = kit
                 .tasks()
@@ -1538,7 +1707,14 @@ pub(crate) mod tests {
             let (host, _) = folders(&kit);
             let scope = kit.tasks().scope();
             let earlier = weir_resident::store::open(
-                Opening::new(&host, STORE, "d1", tables::schema_of_version_3(), SPOKEN),
+                Opening::new(
+                    &store_folders(&host),
+                    STORE,
+                    "d1",
+                    tables::schema_of_version_3(),
+                    SPOKEN,
+                    build(),
+                ),
                 scope.tracker(),
                 scope.token().child_token(),
             )
@@ -1557,7 +1733,7 @@ pub(crate) mod tests {
                 recorded_at: v4::Time("2026-12-08T10:00:00Z".into()),
                 expires_at: v4::Time("2026-12-15T10:00:00Z".into()),
             };
-            let stores = Arc::new(Stores::new(&host, kit.tasks(), SPOKEN));
+            let stores = Arc::new(Stores::new(&host, kit.tasks(), SPOKEN, build()));
             let s = stores.clone();
             let names = kit
                 .tasks()
@@ -1587,7 +1763,14 @@ pub(crate) mod tests {
             let (host, _) = folders(&kit);
             let scope = kit.tasks().scope();
             let earlier = weir_resident::store::open(
-                Opening::new(&host, STORE, "d1", tables::schema_of_version_4(), SPOKEN),
+                Opening::new(
+                    &store_folders(&host),
+                    STORE,
+                    "d1",
+                    tables::schema_of_version_4(),
+                    SPOKEN,
+                    build(),
+                ),
                 scope.tracker(),
                 scope.token().child_token(),
             )
@@ -1618,7 +1801,7 @@ pub(crate) mod tests {
             drop(earlier);
             scope.stop().await;
 
-            let stores = Arc::new(Stores::new(&host, kit.tasks(), SPOKEN));
+            let stores = Arc::new(Stores::new(&host, kit.tasks(), SPOKEN, build()));
             let s = stores.clone();
             let (counts, names) = kit
                 .tasks()
@@ -1666,7 +1849,14 @@ pub(crate) mod tests {
             let (host, _) = folders(&kit);
             let scope = kit.tasks().scope();
             let earlier = weir_resident::store::open(
-                Opening::new(&host, STORE, "d1", tables::schema_of_version_5(), SPOKEN),
+                Opening::new(
+                    &store_folders(&host),
+                    STORE,
+                    "d1",
+                    tables::schema_of_version_5(),
+                    SPOKEN,
+                    build(),
+                ),
                 scope.tracker(),
                 scope.token().child_token(),
             )
@@ -1700,7 +1890,7 @@ pub(crate) mod tests {
             drop(earlier);
             scope.stop().await;
 
-            let stores = Arc::new(Stores::new(&host, kit.tasks(), SPOKEN));
+            let stores = Arc::new(Stores::new(&host, kit.tasks(), SPOKEN, build()));
             let s = stores.clone();
             let (counts, names) = kit
                 .tasks()
@@ -1775,12 +1965,68 @@ pub(crate) mod tests {
                     ("d2".to_owned(), B.to_owned()),
                 ]
             );
-            assert_eq!(served(Stores::new(&host, kit.tasks(), SPOKEN)), []);
+            assert_eq!(served(Stores::new(&host, kit.tasks(), SPOKEN, build())), []);
             assert_eq!(
                 served(attached(&host, &accounts.join("none"), kit.tasks())),
                 []
             );
         });
+    }
+
+    /// Each repository that a `host.toml` registers to a drive its `drives`
+    /// names is given with the file and its earlier names, from both forms
+    /// of the table; one of a drive the file does not name, or whose
+    /// repositories the cloud has not sent, is not; and a file that does not
+    /// read is given beside them.
+    #[test]
+    fn each_registration_of_the_hosts_drives_is_given() {
+        let scratch = tempfile::tempdir().unwrap();
+        let folder = scratch.path().join("accounts");
+        let accounts = Accounts {
+            folder: folder.clone(),
+            keys: Arc::new(MemoryKeys::default()),
+            words: host_calls(),
+        };
+        assert_eq!(accounts.registrations().unwrap(), (vec![], vec![]));
+        let with = |path: &Path, table: &str| {
+            let mut text = std::fs::read_to_string(path).unwrap();
+            text.push_str(table);
+            std::fs::write(path, text).unwrap();
+        };
+        let a = attach(&folder, "acct-a", REFUSING, &["d1", "unsent"]);
+        with(
+            &a,
+            "\n[registered_repositories]\nd1 = [\"acme/atlas\", \"acme/new\"]\n\
+             unnamed = [\"acme/other\"]\n",
+        );
+        let b = attach(&folder, "acct-b", REFUSING, &["d2"]);
+        with(
+            &b,
+            "\n[registered_repositories.d2]\n\
+             \"acme/charts\" = { id = 7, was = [\"acme/maps\", \"old/maps\"] }\n",
+        );
+        attach(&folder, "acct-c", REFUSING, &["d3"]);
+        let unread = folder.join("acct-d/host.toml");
+        std::fs::create_dir_all(unread.parent().unwrap()).unwrap();
+        std::fs::write(&unread, "not [toml").unwrap();
+
+        let given = |host_toml: &Path, name: &str, was: &[&str]| Registration {
+            host_toml: host_toml.to_path_buf(),
+            name: name.into(),
+            was: was.iter().map(|w| w.to_string()).collect(),
+        };
+        let (registrations, refused) = accounts.registrations().unwrap();
+        assert_eq!(
+            registrations,
+            [
+                given(&a, "acme/atlas", &[]),
+                given(&a, "acme/new", &[]),
+                given(&b, "acme/charts", &["acme/maps", "old/maps"]),
+            ]
+        );
+        assert_eq!(refused.len(), 1, "{refused:?}");
+        assert_eq!(refused[0].host_toml, unread);
+        assert!(!refused[0].why.is_empty());
     }
 
     /// A served drive's store opens with its backend at the serve, with no
@@ -1862,7 +2108,7 @@ pub(crate) mod tests {
     /// naming [`HOST_ID`], and `d1`.
     async fn watching(kit: &Kit) -> (Arc<Stores>, AsksWatch) {
         let (host, _) = folders(kit);
-        let stores = Arc::new(Stores::new(&host, kit.tasks(), SPOKEN));
+        let stores = Arc::new(Stores::new(&host, kit.tasks(), SPOKEN, build()));
         let s = stores.clone();
         let watch = kit
             .tasks()
@@ -1980,7 +2226,8 @@ pub(crate) mod tests {
         kit::run(Setup::default(), |kit| async move {
             let (host, _) = folders(&kit);
             let at: chrono::DateTime<chrono::Utc> = "2026-12-08T10:00:02Z".parse().unwrap();
-            let stores = Arc::new(Stores::new(&host, kit.tasks(), SPOKEN).clocked(move || at));
+            let stores =
+                Arc::new(Stores::new(&host, kit.tasks(), SPOKEN, build()).clocked(move || at));
             let s = stores.clone();
             kit.tasks()
                 .core(move || {
@@ -2009,7 +2256,8 @@ pub(crate) mod tests {
         kit::run(Setup::default(), |kit| async move {
             let (host, _) = folders(&kit);
             let at: chrono::DateTime<chrono::Utc> = "2026-12-08T10:30:01Z".parse().unwrap();
-            let stores = Arc::new(Stores::new(&host, kit.tasks(), SPOKEN).clocked(move || at));
+            let stores =
+                Arc::new(Stores::new(&host, kit.tasks(), SPOKEN, build()).clocked(move || at));
             let s = stores.clone();
             kit.tasks()
                 .core(move || {

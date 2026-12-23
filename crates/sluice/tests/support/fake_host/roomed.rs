@@ -177,6 +177,7 @@ impl Tests for Roomed<'_> {
             holds: seen.holds.plus(&held.total()),
             queue: seen.queue.plus(&held.queue),
             sessions: seen.sessions.plus(&held.sessions),
+            drained: self.room.lock().drained().is_some(),
             ..seen
         })
     }
@@ -226,6 +227,10 @@ impl Tests for Roomed<'_> {
 
     fn reads(&self, reading: &Reading) -> Result<Vec<Reads>> {
         self.inner.reads(reading)
+    }
+
+    fn one_command(&self, tests: &Settings) -> Result<bool> {
+        self.inner.one_command(tests)
     }
 
     fn tasks_of(

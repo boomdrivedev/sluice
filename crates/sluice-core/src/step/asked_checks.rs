@@ -118,7 +118,8 @@ impl Sluice<'_> {
                         continue;
                     }
                     let run = c.placed(i);
-                    let may = self.takeable(&run, home, &rules, listed, &unmet, &pools, &now)?;
+                    let may =
+                        self.takeable(&c.runs, &run, home, &rules, listed, &unmet, &pools, &now)?;
                     let x = line.owner_mut(&c.id).expect("the run's owner");
                     x.runs[i].no_executor = !may;
                 }
@@ -207,7 +208,10 @@ impl Sluice<'_> {
             let mut groups: BTreeMap<Option<BTreeSet<CheckPlace>>, Lacking> = BTreeMap::new();
             for c in entry.checks.iter().filter(|c| c.wanted) {
                 for system in asked_on(rules, &c.check) {
-                    if !matches!(from.standing(&c.tasks, system), Standing::Unanswered(_)) {
+                    if !matches!(
+                        from.standing(&c.check, &c.tasks, system),
+                        Standing::Unanswered(_)
+                    ) {
                         continue;
                     }
                     let (by, any) = groups.entry(rules.places_of(&c.check)).or_default();
@@ -278,18 +282,20 @@ impl Sluice<'_> {
         unmet: &Unmet,
         now: &str,
     ) -> Result<Option<(String, Part)>> {
-        let mine = |run: &SystemRun| self.claimable(run, home, rules, listed, unmet);
+        let mine = |runs: &[SystemRun], run: &SystemRun| {
+            self.claimable(runs, run, home, rules, listed, unmet)
+        };
         if line
             .owners_at_work(false)
             .flat_map(unclaimed)
-            .any(|(c, i)| mine(&c.runs[i]))
+            .any(|(c, i)| mine(&c.runs, &c.runs[i]))
         {
             return Ok(None);
         }
         let next = line
             .owners_at_work(true)
             .flat_map(unclaimed)
-            .find(|(c, i)| mine(&c.placed(*i)));
+            .find(|(c, i)| mine(&c.runs, &c.placed(*i)));
         let Some((c, i)) = next else {
             return Ok(None);
         };
@@ -368,12 +374,13 @@ impl Sluice<'_> {
     pub(super) fn report_asked(
         &self,
         branch: &str,
+        tip: &Rev,
         rules: &Rules,
         home: Option<&str>,
         limits: &Limits,
     ) -> Result<()> {
         self.aside(branch, || {
-            self.report_mine(branch, true, rules, home, limits)
+            self.report_mine(branch, true, tip, rules, home, limits)
         })?;
         Ok(())
     }

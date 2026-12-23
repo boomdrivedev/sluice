@@ -12,6 +12,7 @@ use std::time::Duration;
 use sluice_conformance::{policy, Crash, Harness, Rig, BRANCH};
 use sluice_core::records::{Candidate, CheckOutcome, Event, RunState, State, SystemRun};
 use sluice_core::{Peer, Sluice};
+use sluice_seams::{Changes, Written};
 
 /// A branch whose records are on its remote, trusting the signer `box`.
 #[allow(dead_code)]
@@ -644,6 +645,57 @@ fn a_check_the_report_holds_no_outcome_for_is_never_failed() {
     assert_eq!(h.sub(one).state, State::Landed);
 }
 
+/// satisfies: `a-run-whose-executor-stopped-has-no-outcome@3f5937285e61`: a
+/// task that a host's run reports beyond the checks its tag holds in the
+/// combination's tree has no outcome in the run's end, and no follow-up
+/// holds it; a task that failed a check of the tag, which no tag holds,
+/// keeps its fail, and the submission is told of it.
+#[test]
+fn a_task_reported_beyond_the_runs_checks_has_no_outcome() {
+    for cannot_run in [false, true] {
+        let h = local();
+        h.w().tagged_task("z:dist", "z/", "dist");
+        h.w().reports_too("z:dist");
+        // A check of the tag with no outcome keeps the combination under
+        // test, so its follow-up is read.
+        h.w().skips("b:test");
+        if cannot_run {
+            h.w().cannot_run("z:dist", Some("no such machine"));
+        } else {
+            h.w().fails_when("z:dist", |_| true);
+        }
+        h.work(
+            "unit/a",
+            "agent-a",
+            &[("a/lib", Some("a2")), ("z/lib", Some("z2"))],
+        );
+        let one = h.submit("unit/a");
+        h.step();
+        h.step();
+        let runs = runs_of(&h, &[one]);
+        let ended = runs[0].ended.as_ref().expect("the run ended");
+        assert_eq!(ended.outcomes.get("a:test"), Some(&CheckOutcome::Passed));
+        assert!(!ended.outcomes.contains_key("z:dist"), "{ended:?}");
+        assert_eq!(runs[1].checks, ["b:test"], "the follow-up: {runs:?}");
+        h.w().stops_skipping("b:test");
+        h.settle();
+        assert_eq!(h.sub(one).state, State::Landed);
+    }
+
+    let h = local();
+    h.w().untagged_task("a:install", "a/");
+    h.f.tests.depends_on("a:test", "a:install");
+    h.w().fails_when("a:install", |_| true);
+    h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+    let one = h.submit("unit/a");
+    h.settle();
+    let sub = h.sub(one);
+    assert_eq!(sub.state, State::Failed);
+    let failed: Vec<&str> = sub.failed.iter().map(|f| f.task.as_str()).collect();
+    assert!(failed.contains(&"a:install"), "{failed:?}");
+    assert!(failed.contains(&"a:test"), "{failed:?}");
+}
+
 /// satisfies: `a-check-the-run-did-not-judge-has-no-outcome`,
 /// `a-candidate-with-no-outcome-in-runs-in-a-row-reads-not-passed`: a check
 /// that no report holds an outcome for, three runs in a row, is blamed
@@ -1183,6 +1235,93 @@ fn a_pools_run_is_claimed_before_its_job_is_dispatched() {
     assert!(run.claim.as_ref().unwrap().dispatched.is_some());
 }
 
+/// satisfies: `a-run-is-taken-only-by-a-written-claim@678ec5ad62ac`: a
+/// pool still holds the ended job of an earlier branch whose claim had this
+/// claim's number, one that left no signed result, or one whose sign job
+/// signed a result of that branch's combination. The claim names its own
+/// combination, so the round starts a new job on either pool, and the run
+/// waits for that job.
+#[test]
+fn an_earlier_branchs_job_of_the_same_number_is_not_this_claims() {
+    for (pool, rig) in [
+        ("forge", with_pool as fn() -> Harness),
+        ("codebuild", on_a_fleet),
+    ] {
+        for recorded in [false, true] {
+            let h = rig();
+            for older in [
+                format!("pool/{pool}/1"),
+                format!("pool/{pool}/1-0123456789ab"),
+            ] {
+                h.w().move_job(
+                    &older,
+                    sluice_seams::Job::Ended {
+                        recorded,
+                        why: None,
+                    },
+                );
+            }
+            h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+            h.submit("unit/a");
+            let lead = || match pool {
+                "forge" => lead(&h),
+                _ => leading(&h, "a"),
+            };
+            lead().step(BRANCH).unwrap();
+            let launches = h.w().launches();
+            assert_eq!(launches.len(), 1, "{pool}: a job of its own: {launches:?}");
+            let combination = candidates(&h)[0].revision.clone();
+            let short: String = combination.as_str().chars().take(12).collect();
+            assert_eq!(launches[0].claim, format!("pool/{pool}/1-{short}"));
+            assert_eq!(launches[0].combination, combination);
+            lead().step(BRANCH).unwrap();
+            let runs = candidates(&h)[0].runs.clone();
+            assert_eq!(runs.len(), 1, "no follow-up: {runs:?}");
+            assert_eq!(runs[0].holder(), Some(launches[0].claim.as_str()));
+            assert_eq!(runs[0].state, RunState::Claimed, "its job is queued");
+        }
+    }
+}
+
+/// satisfies: `a-pools-job-start-is-its-claim-and-a-lost-job-lapses`: a
+/// claim an older sluice wrote, its name with no revision, is asked of its
+/// pool as it is written, so its job is found and none is started again.
+#[test]
+fn a_claim_an_older_sluice_wrote_finds_its_job() {
+    let h = with_pool();
+    h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+    h.submit("unit/a");
+    lead(&h).step(BRANCH).unwrap();
+    let old = "pool/forge/1";
+    {
+        let s = h.sluice();
+        let _lock = s.seams().state.wait_lock(BRANCH).unwrap();
+        let snap = s.seams().state.read(BRANCH).unwrap();
+        let text = String::from_utf8(snap.files["branch.json"].clone()).unwrap();
+        let written = text.replace(&pool_run(&h).claim.unwrap().by, old);
+        assert_ne!(written, text);
+        let mut changes = Changes::default();
+        changes
+            .put
+            .insert("branch.json".into(), written.into_bytes());
+        let answer = s.seams().state.write(BRANCH, snap.version, changes);
+        assert!(matches!(answer, Ok(Written::Written(_))), "{answer:?}");
+    }
+    let since = "2026-10-11T09:03:00Z";
+    h.w().move_job(
+        old,
+        sluice_seams::Job::Running {
+            since: since.into(),
+        },
+    );
+    lead(&h).step(BRANCH).unwrap();
+    let run = pool_run(&h);
+    assert_eq!(run.holder(), Some(old));
+    assert_eq!(run.state, RunState::Running);
+    assert_eq!(run.running.as_deref(), Some(since));
+    assert_eq!(h.w().launches().len(), 1, "none started again");
+}
+
 /// satisfies: `a-pools-job-start-is-its-claim-and-a-lost-job-lapses`,
 /// `every-call-to-a-remote-runs-under-one-retry-policy`: a pool's dispatch
 /// found done is not made again.
@@ -1578,4 +1717,195 @@ fn a_pools_figures_are_recorded_and_never_read() {
         assert_eq!(built[0].signer.as_deref(), Some("forge"));
         assert_eq!(built[0].figures, figures);
     }
+}
+
+/// `h`'s policy requiring no check by name, its suite one command, `true`,
+/// where `command`, and else a runner with tasks, which plans none.
+fn requiring_none(policy: String, command: bool) -> Harness {
+    let bare = policy.replace("require = [\"#gate\"]\n", "");
+    assert_ne!(bare, policy, "the policy names its checks as this expects");
+    let h = Harness::new(&bare);
+    h.w().signs_as("box");
+    if command {
+        h.w().runs_one_command("true");
+    }
+    h
+}
+
+/// The policy of [`signed`], requiring no check by name.
+fn signed_requiring_none(command: bool) -> Harness {
+    let p = policy(false, "fail", 4).replace(
+        "trust = [\"open\", \"sandbox\", \"container\"]\n",
+        "trust = [\"box\"]\nremote = \"origin\"\n",
+    ) + "\n[signers.box]\nssh = \"box ssh-ed25519 AAAA\"\n";
+    requiring_none(p, command)
+}
+
+/// Whether the branch's log holds a landing.
+fn landed(h: &Harness) -> bool {
+    h.events().iter().any(|e| matches!(e, Event::Landed { .. }))
+}
+
+/// Host `a` claims the run of one submission and stops; `b` takes the lead
+/// and steps until `a`'s claim has lapsed. The submission.
+fn lapses_on_another_host(h: &Harness) -> u64 {
+    h.w().hold_runs(true);
+    h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+    let one = h.submit("unit/a");
+    on(h, "a").step(BRANCH).unwrap();
+    on(h, "b").step(BRANCH).unwrap();
+    for minutes in [6, 3] {
+        h.w().advance(chrono::Duration::minutes(minutes));
+        on(h, "b").step(BRANCH).unwrap();
+    }
+    assert!(
+        h.events()
+            .iter()
+            .any(|e| matches!(e, Event::Lapsed { host, .. } if host == "a")),
+        "a's claim lapsed"
+    );
+    one
+}
+
+/// satisfies: `a-run-whose-executor-stopped-has-no-outcome@3f5937285e61`,
+/// `the-command-runner-runs-one-command-and-never-replays@ef0f0297f709`:
+/// where a branch requires no check by name, under the command runner and
+/// under one with tasks, a run whose claim another host let lapse has no
+/// outcome: nothing lands, and a follow-up run is given every check. Its
+/// pass lands the work.
+#[test]
+fn a_lapsed_run_of_a_gate_that_names_no_check_is_run_again() {
+    for command in [true, false] {
+        let h = signed_requiring_none(command);
+        let one = lapses_on_another_host(&h);
+        assert!(!landed(&h), "command {command}: nothing tested it");
+        let runs = runs_of(&h, &[one]);
+        assert_eq!(runs.len(), 2, "command {command}: {runs:?}");
+        let ended = runs[0].ended.as_ref().unwrap();
+        assert_eq!(ended.why.as_deref(), Some("a's claim lapsed"));
+        assert!(!ended.outcomes.is_empty());
+        assert_eq!(runs[1].follows, Some(0));
+        assert!(runs[1].checks.is_empty(), "given every check: {runs:?}");
+        for _ in 0..4 {
+            h.w().complete_all();
+            on(&h, "b").step(BRANCH).unwrap();
+        }
+        assert_eq!(h.sub(one).state, State::Landed, "command {command}");
+        assert_eq!(h.w().started().len(), 2, "command {command}");
+    }
+}
+
+/// satisfies: `a-candidate-with-no-outcome-in-runs-in-a-row-reads-not-passed@639a26718cf8`:
+/// a command suite whose claim lapses on one host after another reads not
+/// passed at the third, with why, and runs no more.
+#[test]
+fn a_command_suites_runs_lapsed_in_a_row_read_the_combination_not_passed() {
+    let h = signed_requiring_none(true);
+    let one = lapses_on_another_host(&h);
+    // Each host takes the follow-up of the one before it, and stops.
+    for name in ["c", "d"] {
+        on(&h, name).step(BRANCH).unwrap();
+        for minutes in [6, 3] {
+            h.w().advance(chrono::Duration::minutes(minutes));
+            on(&h, name).step(BRANCH).unwrap();
+        }
+    }
+    assert!(!landed(&h));
+    let sub = h.sub(one);
+    assert_eq!(sub.state, State::Failed);
+    assert_eq!(sub.failed.len(), 1, "{:?}", sub.failed);
+    assert_eq!(sub.failed[0].not_run.as_deref(), Some("c's claim lapsed"));
+    assert_eq!(h.w().started().len(), 3, "no fourth run");
+    assert!(h.results().is_empty(), "nothing recorded under a key");
+}
+
+/// satisfies: `a-verdict-is-the-gate-read-over-the-checks-the-candidate-affects@aff5c2b77526`,
+/// `the-command-runner-runs-one-command-and-never-replays@ef0f0297f709`: on
+/// a branch that requires no check by name, one host's run that passes
+/// lands the work after that one run. A command suite's end names its
+/// command; a run for which the runner plans no task ends with no outcome.
+#[test]
+fn a_pass_on_a_gate_that_names_no_check_lands_after_one_run() {
+    for command in [true, false] {
+        let h = signed_requiring_none(command);
+        h.w().hold_runs(true);
+        h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+        let one = h.submit("unit/a");
+        on(&h, "a").step(BRANCH).unwrap();
+        h.w().complete_all();
+        h.w().crash(Crash::BeforeMove);
+        let _ = on(&h, "a").step(BRANCH);
+        let runs = runs_of(&h, &[one]);
+        assert_eq!(runs.len(), 1, "command {command}");
+        let named = match command {
+            true => [("true".to_string(), CheckOutcome::Passed)].into(),
+            false => std::collections::BTreeMap::new(),
+        };
+        assert_eq!(runs[0].ended.as_ref().unwrap().outcomes, named);
+        for _ in 0..3 {
+            on(&h, "a").step(BRANCH).unwrap();
+        }
+        assert_eq!(h.sub(one).state, State::Landed, "command {command}");
+        assert_eq!(h.w().started().len(), 1, "command {command}: one run");
+    }
+}
+
+/// satisfies: `a-run-whose-executor-stopped-has-no-outcome@3f5937285e61`,
+/// `a-candidate-with-no-outcome-in-runs-in-a-row-reads-not-passed@639a26718cf8`:
+/// a command suite whose pool loses its job is dispatched again, lands
+/// nothing, and reads not passed at the third lost in a row.
+#[test]
+fn a_command_suites_lost_pool_jobs_are_sent_again_up_to_the_bound() {
+    let p = policy(false, "fail", 4).replace(
+        "trust = [\"open\", \"sandbox\", \"container\"]\n",
+        "trust = [\"box\", \"forge\"]\nremote = \"origin\"\n",
+    ) + "\n[signers.box]\nssh = \"box ssh-ed25519 AAAA\"\nsystems = []\n\
+         \n[signers.forge]\ngithub = { workflow = \".github/workflows/sluice.yml\", ref = \"refs/heads/main\" }\n\
+         \n[pools.forge]\ngithub = { workflow = \".github/workflows/sluice.yml\" }\nsigner = \"forge\"\n\
+         runners = { linux-x64 = \"ubuntu-24.04\" }\n\
+         \n[systems]\nlinux-x64 = { os = \"linux\", arch = \"x86_64\" }\n";
+    let h = requiring_none(p, true);
+    h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+    let one = h.submit("unit/a");
+    lead(&h).step(BRANCH).unwrap();
+    for sent in 1..=3 {
+        assert_eq!(h.w().launches().len(), sent, "one job for each run");
+        let claim = pool_run(&h).claim.expect("claimed for the pool").by;
+        h.w().move_job(
+            &claim,
+            sluice_seams::Job::Ended {
+                recorded: false,
+                why: Some("the job was cancelled".into()),
+            },
+        );
+        lead(&h).step(BRANCH).unwrap();
+        assert!(!landed(&h), "job {sent} tested nothing");
+    }
+    lead(&h).step(BRANCH).unwrap();
+    assert_eq!(h.w().launches().len(), 3, "no job past the bound");
+    let sub = h.sub(one);
+    assert_eq!(sub.state, State::Failed);
+    assert_eq!(
+        sub.failed[0].not_run.as_deref(),
+        Some("the job was cancelled")
+    );
+}
+
+/// satisfies: `a-run-whose-gate-never-started-blames-no-one@37faf01a03a0`:
+/// a command suite whose start failed is run again whole, and its pass
+/// lands the work.
+#[test]
+fn a_command_suite_that_could_not_start_is_run_again_whole() {
+    let h = signed_requiring_none(true);
+    h.w()
+        .start_fails(Some("the toolchain could not be entered"));
+    h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+    let one = h.submit("unit/a");
+    on(&h, "a").step(BRANCH).unwrap();
+    assert!(!landed(&h));
+    h.w().start_fails(None);
+    for _ in 0..4 {
+        on(&h, "a").step(BRANCH).unwrap();
+    }
+    assert_eq!(h.sub(one).state, State::Landed, "{:?}", h.sub(one));
 }

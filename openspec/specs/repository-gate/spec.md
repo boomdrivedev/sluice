@@ -230,8 +230,8 @@ changes, and Claude Code's `plugin validate` of each plugin.
 
 - **WHEN** `moon query tasks` runs in the repository
 - **THEN** it lists no `root:adrs`, `root:openspec-claude`,
-  `site:prose` or `site:rules`, and lists `root:specs`, `root:changes`,
-  `root:toolchain` and `root:format`
+  `site:prose` or `site:rules`, and lists `root:specs`, `root:changes`
+  and `root:format`
 
 ### Requirement: Each open change is validated as it would archive
 
@@ -292,12 +292,13 @@ rule core.61).
 
 ### Requirement: Each commit since the last version is a Conventional Commit
 
-The check-static task `root:commits` SHALL fail where a commit since the
-newest `v*` tag by version is no Conventional Commit as `.versionrc`
-says one is, naming the commit, by the convco and the configuration of
-the commit-msg hook. It SHALL check no merge commit, and SHALL take a
-commit that `git revert` wrote, as the hook does. With no `v*` tag, it
-SHALL check the whole history.
+The check-static task `root:commits` SHALL run git-cliff under
+`cliff.toml`, whose `require_conventional` is set, over each commit since
+the newest `v*` tag that `HEAD` reaches, and SHALL fail where one is no
+Conventional Commit, naming it. Parsers of `cliff.toml` SHALL skip a merge
+commit, a commit that `git revert` wrote, and the commit named `sluice
+candidate` in which sluice joins a base and a submission. No git hook
+SHALL check a commit.
 
 #### Scenario: A subject that is no Conventional Commit
 
@@ -309,4 +310,9 @@ SHALL check the whole history.
 
 - **WHEN** a commit since the newest `v*` tag has the subject `Revert
   "fix(cli): a fix"`
+- **THEN** `moon run root:commits` passes it
+
+#### Scenario: sluice's own test commit
+
+- **WHEN** sluice tests a submission in a commit named `sluice candidate`
 - **THEN** `moon run root:commits` passes it

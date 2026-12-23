@@ -103,7 +103,7 @@ fn every_policy_key_is_named_in_the_setup_references() {
     assert!(keys.len() > 20, "too few keys read: {keys:?}");
     // The tables a policy writes beside its branches', each named as the
     // policy writes it.
-    let tables: Vec<&str> = ["[pools]", "[costs]", "[place]"]
+    let tables: Vec<&str> = ["[pools]", "[costs]", "[runs_on]"]
         .into_iter()
         .filter(|t| !refs.contains(t))
         .collect();
@@ -216,7 +216,7 @@ fn both_skills_give_sluice_check() {
     let setting = skill("setting-up-sluice");
     let (_, own) = setting.split_once("### Where a check may run").expect("it");
     let own = own.split_once("\n## ").map_or(own, |(own, _)| own);
-    for told in ["sluice check", "[place]", "systems_for]", "`require`"] {
+    for told in ["sluice check", "[runs_on]", "systems_for]", "`require`"] {
         assert!(own.contains(told), "setting-up-sluice tells of {told}");
     }
 }

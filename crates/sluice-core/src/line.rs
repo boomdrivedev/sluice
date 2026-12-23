@@ -461,9 +461,12 @@ impl Line {
         })
     }
 
-    /// The revision `pick` gives of the log's last line it gives one of, as
-    /// read.
-    fn last_logged(&self, pick: impl Fn(Event) -> Option<Rev>) -> Result<Option<Rev>> {
+    /// What `pick` gives of the log's last line it gives anything of, as
+    /// read: it is asked of each line, the newest first, until it does.
+    pub(crate) fn last_logged<T>(
+        &self,
+        mut pick: impl FnMut(Event) -> Option<T>,
+    ) -> Result<Option<T>> {
         let Some(bytes) = self.original.get(LOG_FILE) else {
             return Ok(None);
         };
@@ -471,8 +474,8 @@ impl Line {
         for l in text.lines().rev().filter(|l| !l.trim().is_empty()) {
             let line: LogLine = serde_json::from_str(l)
                 .with_context(|| format!("reading {}'s {LOG_FILE}", self.branch))?;
-            if let Some(rev) = pick(line.event) {
-                return Ok(Some(rev));
+            if let Some(picked) = pick(line.event) {
+                return Ok(Some(picked));
             }
         }
         Ok(None)
