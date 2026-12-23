@@ -454,11 +454,14 @@ fn result_on(h: &Harness, combination: &sluice_seams::Rev, task: &str) -> bool {
 /// `a-branchs-gate-is-read-from-its-current-revision@a4c8620bb4da`: a
 /// combination formed and tested before a landing ahead of it adds a
 /// required check gets a run of that check before it lands, and the branch
-/// reads covered only by a result whose runs hold it.
+/// reads covered only by a result whose runs hold it. The landing that adds
+/// the check names the revision before it as the one whose gate judged it,
+/// and the combination behind it names that landing.
 #[test]
 fn a_combination_behind_a_landing_that_adds_a_check_runs_it_before_it_lands() {
     let h = Harness::new(&requiring_a(2));
     let wide = requiring_a(2).replace("[\"a:test\"]", "[\"a:test\", \"b:test\"]");
+    let before = h.tip();
     h.w().hold_runs(true);
     h.work(
         "unit/gate",
@@ -504,6 +507,9 @@ fn a_combination_behind_a_landing_that_adds_a_check_runs_it_before_it_lands() {
     h.settle();
     let s = h.sub(two);
     assert_eq!(s.state, State::Landed);
+    let gate = h.sub(one).landed_as.unwrap();
+    assert_eq!(h.judged_at(&gate), before);
+    assert_eq!(h.judged_at(s.landed_as.as_ref().unwrap()), gate);
     // The result that covers the revision it landed as holds b:test.
     assert!(result_on(&h, &c2, "b:test"));
     let doc = h.doc();
@@ -516,6 +522,33 @@ fn a_combination_behind_a_landing_that_adds_a_check_runs_it_before_it_lands() {
     let sd = h.sub(d);
     assert_eq!(sd.beside, Some(Beside::Landed));
     assert_eq!(sd.covered_by.map(|c| c.at), s.landed_as);
+}
+
+/// satisfies: `a-landing-writes-one-commit-per-entry-naming-its-work-and-its-verdict@c52b8da997cc`,
+/// `every-required-check-has-a-verdict-before-the-branch-moves@f2b8c5b43bf7`:
+/// on a branch that tests deepest first, a submission that adds a required
+/// check and one after it land in one push, and both name the revision
+/// before the push, whose gate judged both.
+#[test]
+fn submissions_landed_with_a_gate_change_name_the_revision_before_the_push() {
+    let gate = policy(true, "fail", 4).replace("[\"#gate\"]", "[\"a:test\"]");
+    let wide = gate.replace("[\"a:test\"]", "[\"a:test\", \"b:test\"]");
+    let h = Harness::new(&gate);
+    let before = h.tip();
+    h.work(
+        "unit/gate",
+        "agent-g",
+        &[(".config/sluice.toml", Some(&h.policy_text(&wide)))],
+    );
+    h.work("unit/c", "agent-c", &[("c/lib", Some("c2"))]);
+    let (one, two) = (h.submit("unit/gate"), h.submit("unit/c"));
+    h.settle();
+    assert_eq!(h.tested(), [[one, two]]);
+    assert_eq!(h.moves(), 1, "landed in one push");
+    let (l1, l2) = (h.sub(one).landed_as.unwrap(), h.sub(two).landed_as.unwrap());
+    assert_eq!(h.parents(&l2)[0], l1);
+    assert_eq!(h.judged_at(&l1), before);
+    assert_eq!(h.judged_at(&l2), before);
 }
 
 /// satisfies: `every-required-check-has-a-verdict-before-the-branch-moves@f2b8c5b43bf7`:
