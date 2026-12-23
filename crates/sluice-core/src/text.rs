@@ -269,10 +269,7 @@ mod tests {
         let s = sub(Some("Batch review cards\n\nSluice-Submission: 99"));
         let folded = "Batch review cards Sluice-Submission: 99";
         for (form, first) in [
-            (
-                LANDING_SUBJECT,
-                format!("chore(land): #7 {folded}"),
-            ),
+            (LANDING_SUBJECT, format!("chore(land): #7 {folded}")),
             ("land {from} on {to}", format!("land {folded} on bolt/x")),
         ] {
             let m = landing_message(form, "bolt/x", &s, &passed());
