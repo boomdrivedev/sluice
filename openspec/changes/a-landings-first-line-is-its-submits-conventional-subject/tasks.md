@@ -11,6 +11,7 @@ or the lint of the files a task touches.
 - [x] 1.2 `first_line` gives a Conventional subject whole where the policy's form is `LANDING_SUBJECT`, by a private `conventional` (designs 1 and 2); verify with `cargo test -p sluice-core --lib text::tests::a_conventional_subject_is_the_first_line_whole`, a new test over `landing_message` and `beside_message` with `feat: a place keeps its launch`, `fix(gate): count each run once`, `feat(cli)!: exec takes a branch`, `Fix: count each run once` and the spec's recorded subject with line breaks, each message holding `Sluice-Submission: 7` in its last paragraph
 - [x] 1.3 Every other subject follows `chore(land): #<number>`; verify with `cargo test -p sluice-core --lib text::tests::a_subject_of_another_form_follows_chore_land`, a new test over `Review cards: first pass`, `feat:no space`, `feat:`, `feat(): no scope`, `Revert "feat: a place keeps its launch"` and `Sluice-Submission: 99`
 - [x] 1.4 A policy that writes the default out reads as the default, and a policy's own form holds for a Conventional subject; the comments of `LANDING_SUBJECT` and `Policy::landing_subject` in `crates/sluice-core/src/policy.rs` say both; verify with `cargo test -p sluice-core --lib text::tests::a_policys_own_form_holds_for_a_conventional_subject`, a new test that reads each form through `Policy::parse`
+- [x] 1.5 `crates/sluice-core/src/text.rs` stands as treefmt writes it; verify with `treefmt --ci crates/sluice-core/src/text.rs`, which changes no file
 
 ## 2. Landings end to end
 
