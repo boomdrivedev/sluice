@@ -2119,6 +2119,11 @@ pub enum Decided {
     /// expected it, in the forge's words: no outcome, a hold its
     /// submitter is owed word of.
     Refused { words: String },
+    /// The branch holds on `check`, whose key names `file`, which its
+    /// combination does not have as the check read it, and the submission
+    /// waits on the hold: no outcome, and nobody is blamed
+    /// (`a-key-the-tree-does-not-bear-out-holds-the-branch@96f536086318`).
+    Held { check: String, file: String },
 }
 
 impl Decided {
@@ -2128,6 +2133,7 @@ impl Decided {
             Decided::Failed { .. } => "failed",
             Decided::Conflict { .. } => "conflict",
             Decided::Refused { .. } => "refused",
+            Decided::Held { .. } => "held",
         }
     }
 }

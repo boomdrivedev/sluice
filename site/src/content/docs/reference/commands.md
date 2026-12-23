@@ -1577,6 +1577,50 @@ takes its submission out. The landing is then dropped, no round pushes
 it again, and the rest of its submissions go back to the queue and are
 formed again on the branch.
 
+## A check that holds the branch
+
+A test's key names the files the test read. Where it names a file that
+the combination doesn't have as the test read it, nobody's work is at
+fault: a check that ran before it changed the file, say, or git ignores
+it. sluice keeps no result for that test and blames nobody for it.
+
+A failure comes first. Where another test of the same run failed on
+files the combination has, or the time limit ended the run, sluice
+blames a submission for that failure as for any other, and the branch
+doesn't hold. The submissions behind it are tested again without it.
+
+Where nothing failed so, the branch holds on the test. The combination's
+submissions stay in the queue, `waiting`, and aren't tested again while
+the hold stands. A submission made meanwhile is tested once, so work
+that puts the test right can land. One that meets the same test joins
+the hold, and one submitted `--after` a held one waits with it.
+
+sluice tells the session of each submission the hold keeps waiting, once
+for each hold:
+
+```text
+[sluice] #12 waits on main, and nobody is blamed: root:format read src/lib.rs, which its combination does not have as root:format read it. It is tested again once a revision of main changes root:format's inputs. sluice status main shows the hold.
+```
+
+The notice asks for no change to the submission's work, and it's no
+outcome: a `sluice wait` goes on waiting. While the hold keeps the
+submission, `sluice inbox` in its worktree hands the notice over until
+`sluice confirm` confirms it. With `--json`, the submission's `state` is
+`waiting`, and its `delivery` has the hold's key, such as
+`12:held-20261222T101500Z`. Once the hold ends, no inbox hands the
+notice over. A submission by name has no session, so nobody is told for
+it. A pull request's `sluice` check
+[says it](/guides/pull-requests/#what-sluice-posts).
+
+`sluice host` says each hold once on its log, naming the repository, the
+branch, the test and the file, and `sluice status <branch>` shows the
+hold while it stands.
+
+The hold ends once a revision of the branch changes the test's inputs,
+whether sluice or something else moved the branch there. It ends too
+when none of the submissions it holds is left in the queue. Each
+submission it kept then goes back to the queue and is tested.
+
 ## A submission waiting for an approval
 
 On a branch whose [`policy`](/reference/configuration/#policy) is
@@ -2289,7 +2333,9 @@ request opened from that branch counts as the branch's where no
 lands on, so a pull request from one is no worktree's, and nor is a
 [submission by name](#submitting-a-branch-by-name): no `sluice inbox`
 collects either. A withdrawn submission, and one still queued or under
-test, is not collected. `--worktree <path>` collects for another
+test, is not collected, except the notice of a
+[hold](#a-check-that-holds-the-branch) while it keeps a submission
+waiting. `--worktree <path>` collects for another
 worktree.
 
 In a bare repository or a git directory, which has no files checked

@@ -319,6 +319,66 @@ fn a_landing_the_forge_refused_is_told_with_its_words() {
     assert_eq!(outcomes[0]["delivery"]["key"], "1:refused", "{inbox}");
 }
 
+/// satisfies: `a-key-the-tree-does-not-bear-out-holds-the-branch@96f536086318`:
+/// `sluice inbox --json` gives a submission that a hold keeps, whose session
+/// could not be prompted, `waiting`, with the hold's notice and its delivery
+/// under the hold's key; the inbox's text gives the notice and the command
+/// that confirms it.
+#[test]
+fn a_hold_on_a_key_is_given_by_the_inbox() {
+    let f = Fakes::new();
+    f.world.init(
+        "main",
+        &[
+            (
+                POLICY_PATH,
+                "[tests]\nrunner = \"fake\"\n\n[branches.main]\nrequire = [\"#gate\"]\n\
+                 trust = [\"box\"]\nremote = \"origin\"\n\n\
+                 [signers.box]\nssh = \"box ssh-ed25519 AAAA\"\n",
+            ),
+            ("a/lib", "a1"),
+        ],
+    );
+    f.world.task("a:test", "a/");
+    f.world.signs_as("box");
+    f.world.lacks("a:test", Some("a/settings"));
+    f.world.not_delivering("agent-a");
+    let head = f.world.work(&f.world.tip("main"), &[("a/lib", Some("a2"))]);
+    f.world.session("unit/a", "agent-a", &head);
+    let (code, out) = sluice(&f, &["submit", "main", "--worktree", "unit/a", "--no-wait"]);
+    assert_eq!(code, 0, "{out}");
+    f.world.be_host("a");
+    for _ in 0..4 {
+        pool_lead(&f).step("main").unwrap();
+    }
+
+    let (code, out) = sluice(&f, &["inbox", "--worktree", "unit/a", "--json"]);
+    assert_eq!(code, 0, "{out}");
+    let inbox = json(&out);
+    let outcomes = inbox["outcomes"].as_array().unwrap();
+    assert_eq!(outcomes.len(), 1, "{inbox}");
+    let one = &outcomes[0];
+    assert_eq!(
+        (&one["id"], &one["state"]),
+        (&1.into(), &"waiting".into()),
+        "{one}"
+    );
+    let notice = one["notice"].as_str().unwrap();
+    assert!(
+        notice
+            .starts_with("[sluice] #1 waits on main, and nobody is blamed: a:test read a/settings"),
+        "{notice}"
+    );
+    let key = one["delivery"]["key"].as_str().unwrap();
+    assert!(key.starts_with("1:held-"), "{one}");
+    assert_eq!(one["delivery"]["state"], "owed", "{one}");
+
+    let (code, out) = sluice(&f, &["inbox", "--worktree", "unit/a"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.starts_with(notice), "{out}");
+    assert!(out.contains(&format!("sluice confirm {key}")), "{out}");
+}
+
 /// `doc`, a refused submission's document, as every document of its record
 /// gives it: `state` `refused`, `refused` with the forge's `words` and when,
 /// and the notice of the refusal, naming it and the words.
