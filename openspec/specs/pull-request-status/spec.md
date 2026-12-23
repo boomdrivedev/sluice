@@ -124,38 +124,80 @@ SHALL be in a collapsed section.
 - **WHEN** #12 is blamed on `a:test` under a key whose manifest does not hash to it
 - **THEN** `a:test`'s row reads failed, saying `the combination's tree does not bear its key out: a:test: the manifest under its key does not hash to it`, and its check `sluice / a:test` reads failure with those words in its title and its key in its summary (`a_check_whose_key_the_tree_does_not_bear_out_says_why` in `crates/sluice/src/profiles/github/render.rs`)
 
-### Requirement: sluice posts a check per required check per system
-Beside its `sluice` check, sluice SHALL post on a pull request's head
-one check run per required check per system the branch names, named
-`sluice / <check> (<system>)`, or `sluice / <check>` when the policy
-names no systems. Each SHALL carry the result's outcome, the signer
-that signed it or the host that ran it, and that check's row of the
-report. sluice SHALL update it when a result is recorded for that key,
-and never post one that already reads the same.
+### Requirement: A report too long for GitHub keeps what ended without a pass
+Where the report would pass the length GitHub takes, it SHALL keep as
+many rows that ended without a pass as fit, count the rest of them, and
+say how many others passed, and how many of those ran or were replayed.
+The table of a combination under test SHALL keep to the same length,
+and count the checks it leaves out.
+
+#### Scenario: Too many checks for one report
+- **WHEN** a combination has 2,005 required checks, 3 ended without a pass, and a row for each would pass the length GitHub takes
+- **THEN** the report shows the 3 rows, says that 2,002 others passed and how many ran and were replayed, and names `sluice status <id> --json`, which lists every check
+
+#### Scenario: Too many tasks under test
+- **WHEN** a combination under test has more tasks than one report holds
+- **THEN** the report lists those running first, as many as fit, and counts the rest by their state
+
+### Requirement: sluice posts a check for each required check that ended without a pass
+sluice SHALL post one check run for each required check that failed, was
+flaky, timed out, gave no result or could not run, on each system. Its
+name is `sluice / <check> (<system>)`, or `sluice / <check>` when the
+policy names no systems. It SHALL be a failure carrying the outcome, the
+signer or the host, the key where there is one, and the check's row of
+the report. sluice SHALL post none for a required check that passed, was
+replayed, runs or waits.
+
+#### Scenario: Every check passed
+- **WHEN** a pull request lands and every check of its gate passed, for a gate of 5 tasks or of 450
+- **THEN** sluice posts its `sluice` check and the one report comment, and nothing else (`a_landing_makes_as_many_calls_for_any_gate` in `crates/sluice/src/profiles/github/pulls.rs`)
 
 #### Scenario: A build on three systems
-- **WHEN** `main` needs `cli:build` on three systems and a pull request's combination passed it on two and is running the third
-- **THEN** the pull request's head shows `sluice / cli:build (linux-x64)` and `(linux-arm64)` as success naming their signers, and `(macos-arm64)` in progress
-
-#### Scenario: A result read by key
-- **WHEN** a pull request's combination reads a pass recorded for the same key from an earlier run
-- **THEN** its check run reads success, says it was replayed, and names the signer of that pass
+- **WHEN** `main` needs `cli:build` on three systems and a pull request's combination failed it on `linux-x64`, passed it on `linux-arm64` and is running it on `macos-arm64`
+- **THEN** the pull request's head shows `sluice / cli:build (linux-x64)` as a failure with its key, and no check for the other two
 
 #### Scenario: No systems
-- **WHEN** `main`'s policy names no systems and requires `app:test`
+- **WHEN** `main`'s policy names no systems and requires `app:test`, which failed
 - **THEN** the pull request's head shows `sluice / app:test`
+
+### Requirement: A posted failure follows its check on the same head
+Where the required check of a posted failure passes later on the same
+head, sluice SHALL change the posted check to a success. Where the
+candidate of a posted failure forms again, the check SHALL stay a
+failure, since GitHub takes no completed check back to waiting; its
+title SHALL read `formed again`, and it SHALL name nothing of the old
+candidate.
+
+#### Scenario: Passed later on the same head
+- **WHEN** `sluice / app:test` is posted as a failure, and `app:test` passes in a later combination of the same head
+- **THEN** `sluice / app:test` becomes a success
+
+#### Scenario: Formed again after a failure
+- **WHEN** `sluice / app:test` is posted as a failure, and the pull request's next candidate on the same head forms again
+- **THEN** `sluice / app:test` stays a failure titled `formed again`, with no key, host or blame
+
+### Requirement: A completed check is not posted again for a pass
+sluice SHALL never post a check that already reads the same. One that
+GitHub holds as a success SHALL be posted again only where its task ends
+without a pass. One that reads as running or waiting, which only an
+earlier sluice posted, SHALL be completed once, when its task ends.
+
+#### Scenario: Checks from an earlier sluice
+- **WHEN** an open pull request's head holds 450 checks an earlier sluice posted, 445 completed as successes and 5 reading `testing`, and its combination passes
+- **THEN** sluice completes the 5 once each, and posts nothing on the 445 (`checks_from_before_get_no_call_once_completed` in `crates/sluice/src/profiles/github/pulls.rs`)
 
 ### Requirement: A pull request tested with a blamed one shows no failure
 A pull request whose submission was tested in a combination another
-pull request is blamed for SHALL show its `sluice` check and its
-checks per system as queued, and
-its report SHALL say its combination is formed again. The report's
+pull request is blamed for SHALL show its `sluice` check as queued, and
+its report SHALL say its combination is formed again. sluice SHALL post
+no other check for it, and one posted before as a failure SHALL read
+`formed again`. The report's
 earlier rows SHALL be removed, and the blamed pull request and the
 failed checks SHALL NOT be named (20).
 
 #### Scenario: Behind a blamed pull request
 - **WHEN** #10 is blamed for `app:test` failing on the combination of #10 and #12
-- **THEN** #12's `sluice` check and its `sluice / app:test` check are queued, its report comment says its combination is formed again, and none of them names #10 or `app:test`
+- **THEN** #12's `sluice` check is queued, its report comment says its combination is formed again, neither names #10 or `app:test`, and #12's head has no `sluice / app:test` check
 
 ### Requirement: A failed check's output is posted only as the policy asks
 The end of a failed check's output SHALL be posted in the report only

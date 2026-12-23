@@ -68,9 +68,10 @@ log_lines = 40               # optional: post the end of a failed test's output
   and comments when it sends one back.
 - Once a combination has a result, sluice posts its report: one comment in
   the conversation, edited as it changes, the same text as the `sluice`
-  check's details, and a check per required test per system
-  (`sluice / app:test (linux-x64)`). Don't require these checks in a
-  ruleset.
+  check's details. A required test that ended without a pass also gets a
+  check of its own on each system (`sluice / app:test (linux-x64)`); one
+  that passed, was replayed, runs or waits gets none. Don't require these
+  checks in a ruleset.
 - The app needs Checks and Pull requests read and write; `sluice forge
   check` says so.
 - Pull requests from forks are never taken.
