@@ -58,7 +58,8 @@ fn asked(request: &Request) -> Vec<(PathBuf, Put)> {
         | Request::Home { .. }
         | Request::Forecast { .. }
         | Request::Inbox { .. }
-        | Request::Outcomes { .. } => Vec::new(),
+        | Request::Outcomes { .. }
+        | Request::Checks { .. } => Vec::new(),
         Request::Exec { folder, .. }
         | Request::Preview { folder, .. }
         | Request::Equip { folder, .. }
@@ -67,6 +68,7 @@ fn asked(request: &Request) -> Vec<(PathBuf, Put)> {
         | Request::Withdraw { folder, .. }
         | Request::Confirm { folder, .. }
         | Request::Release { folder, .. }
+        | Request::Check { folder, .. }
         | Request::Branch { folder, .. } => vec![(folder.clone(), Put::Back)],
         Request::Subscribe { folders } => folders
             .iter()

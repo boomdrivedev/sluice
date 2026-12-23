@@ -432,6 +432,9 @@ pub fn run(cli: &Cli, out: &mut dyn Write, err: &mut dyn Write) -> Option<i32> {
     if let Some(code) = asked_change(cli, out, err) {
         return Some(code);
     }
+    if let Some(code) = asked_check(cli, out, err) {
+        return Some(code);
+    }
     // A watch follows sluice's host process on a subscription, and binds
     // no repository either.
     if let Some(code) = asked_watch(cli, out) {
@@ -745,6 +748,90 @@ fn asked_change(cli: &Cli, out: &mut dyn Write, err: &mut dyn Write) -> Option<i
         )
     });
     Some(followed.unwrap_or_else(|e| failed(&e, cli.json(), out, err)))
+}
+
+/// `sluice check`, asked of sluice's host process, started where none
+/// answers: its answer printed, and its exit; `None` for any other
+/// command. With `--wait`, each step then asks where the checks stand,
+/// which asks for none of them again.
+fn asked_check(cli: &Cli, out: &mut dyn Write, err: &mut dyn Write) -> Option<i32> {
+    use crate::host_process::protocol::{CheckAsk, Request};
+    let Some(Command::Check {
+        revision,
+        checks,
+        branch,
+        wait,
+        timeout,
+        json,
+    }) = &cli.command
+    else {
+        return None;
+    };
+    if let Some(code) = settings_read(*json, out, err) {
+        return Some(code);
+    }
+    let ask = CheckAsk {
+        revision: revision.clone(),
+        checks: checks.clone(),
+        branch: branch.clone(),
+        wait: *wait,
+        json: *json,
+    };
+    let (skipped, sleep, skip) = paced(cli);
+    let (clock, pause): (&dyn sluice_core::Clock, &dyn crate::Pause) = match skip {
+        true => (&skipped, &skipped),
+        false => (&sluice_core::SystemClock, &sleep),
+    };
+    let deadline = crate::deadline(clock, *timeout);
+    let folder = match here(cli, out, err) {
+        Ok(folder) => folder,
+        Err(code) => return Some(code),
+    };
+    let caller = crate::caller::traced();
+    let said = Client::host().and_then(|client| {
+        let asked = client.output(&Request::Check {
+            folder: folder.clone(),
+            caller: caller.clone(),
+            check: ask.clone(),
+        })?;
+        Ok((client, asked))
+    });
+    let (client, output) = match said {
+        Ok(said) => said,
+        Err(e) => {
+            let e = e.context("sluice's host process did not answer");
+            return Some(failed(&e, *json, out, err));
+        }
+    };
+    if !*wait || output.code != 0 {
+        return Some(printed(&output, out, err));
+    }
+    for line in &output.stderr {
+        let _ = writeln!(err, "{line}");
+    }
+    let followed = crate::stop_on_interrupt().and_then(|()| {
+        let answer: sluice_core::Answer = serde_json::from_str(output.stdout.trim())?;
+        let step = Request::Checks {
+            folder,
+            caller,
+            asked: answer.asked(),
+        };
+        let mut step = || {
+            let output = client.output(&step)?;
+            anyhow::ensure!(output.code == 0, "{}", output.stderr.join("; "));
+            Ok(serde_json::from_str(output.stdout.trim())?)
+        };
+        let waits = crate::check::Waits {
+            deadline,
+            clock,
+            pause,
+        };
+        let mut say = |line: &str| {
+            let _ = writeln!(err, "{line}");
+        };
+        crate::check::follow(&ask, answer, &waits, &mut step, &mut say, out)
+    });
+    Some(followed.unwrap_or_else(|e| failed(&e, *json, out, err)))
 }
 
 /// A read, asked of sluice's host process where one answers: its output

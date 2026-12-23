@@ -195,9 +195,11 @@ neither holds work the base lacks.
 
 ### Requirement: A take waits while its branch is submitted to its base
 
-A take SHALL wait, formed into no combination, while a submission of
-its own branch's work to the base, by name or from a worktree on the
-branch, is in the base's queue. When that submission lands, the take
+A take SHALL wait, formed into no combination and landed neither in the
+chain nor beside it, while a submission of its own branch to the base,
+by name, from a worktree on the branch or by a pull request opened from
+it, is in the base's queue. A take under test when that submission is
+made SHALL go back to waiting. When that submission lands, the take
 SHALL be withdrawn `by` `landing`. When it leaves the queue any other
 way, the take SHALL be formed.
 
@@ -210,6 +212,26 @@ way, the take SHALL be formed.
 
 - **WHEN** submission 9, `bolt/x` by name, is blamed on `main` while `bolt/x`'s take of `main` waits
 - **THEN** the next round of `bolt/x` forms the take
+
+#### Scenario: The bolt is submitted by its pull request
+
+- **WHEN** `main` takes pull requests, the one from `bolt/x` is under test on `main` as submission 9, and submission 8 lands on `main`
+- **THEN** `bolt/x`'s take of 8's landing waits, whether or not a check of `bolt/x` reads it, `bolt/x` is not moved, 9 stays in the queue, and its pull request stays ready
+
+#### Scenario: A pull request submitted while a take is open
+
+- **WHEN** a take of `main` is queued or under test on `bolt/x`, and the pull request from `bolt/x` into `main` meets its conditions
+- **THEN** the pull request is taken into `main`'s queue, and the next round of `bolt/x` leaves the take `waiting`, formed into no combination
+
+### Requirement: A take that waits holds no other entry back
+
+A take that waits while its branch is submitted to its base SHALL hold
+no other entry of the branch back.
+
+#### Scenario: Other work lands beside a take that waits
+
+- **WHEN** `bolt/x`'s take of `main` waits behind the pull request from `bolt/x`, and work that no check of `bolt/x` reads and that conflicts with the take is submitted to `bolt/x`
+- **THEN** the next round of `bolt/x` lands that work beside, and the take goes on waiting
 
 ### Requirement: A round withdraws the takes of a branch that is over
 

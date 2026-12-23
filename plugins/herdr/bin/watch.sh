@@ -21,7 +21,8 @@
 # tab-bar segment's lines current, until it serves no server.
 # Between changes it waits on its tick's one sleep, and a tick forks
 # nothing unless the shell's own tests find a change; it tests no
-# worktree's head, which moves as a worktree's line.
+# worktree's head, which moves as a worktree's line. Changes that come
+# close together are taken up as one, a run each two seconds at most.
 # `--ticks N` stops it after N ticks, the first at its start (the tests).
 set -u
 . "$(dirname "$0")/../lib/common.sh"
@@ -32,6 +33,8 @@ set -u
 
 lease=$state/watch.lease
 tick=${SLUICE_HERDR_TICK:-15}
+# The seconds from one run's start to the next's, at least (act).
+apart=2
 nl='
 '
 version=$(sed -n 's/^version = "\(.*\)"$/\1/p' "$root/herdr-plugin.toml")
@@ -292,7 +295,7 @@ formers_ended() {
 stop() {
   set +f
   unset IFS
-  [ -n "${timer:-}" ] && kill "$timer" 2>/dev/null
+  for p in ${timer:-} ${pause:-}; do kill "$p" 2>/dev/null; done
   for f in "$runs"/*.pids; do
     [ -e "$f" ] || continue
     for p in $(own_listed "$f"); do kill "$p" 2>/dev/null; done
@@ -400,11 +403,18 @@ tokens_of() {
   case " $* " in *" --read "*) answered "$tk_d" "$tk_st" ;; esac
 }
 
-# Every server's tokens.
+# The tokens of every server, or, with --dirty, of each with a pane in a
+# repository in $dirty_repos, in one tokens.sh, which reads the documents
+# and the checks once for them all.
 each_tokens() {
+  et_dirty=${1:-}
+  set --
   for et_d in "$state"/servers/*; do
-    [ -f "$et_d/socket" ] && tokens_of "$et_d"
+    [ -f "$et_d/socket" ] || continue
+    [ "$et_dirty" != --dirty ] || in_repos "$et_d" || continue
+    set -- "$@" "$et_d"
   done
+  [ $# -eq 0 ] || sh "$root/bin/tokens.sh" "$@"
   return 0
 }
 
@@ -986,8 +996,12 @@ write_segments() {
 # segment line is written; then the tokens of every server where panes
 # changed, else of each with a pane in a repository whose document or line
 # was kept. $ac_all has it do all of these as if every server's panes had
-# changed.
+# changed. A run starts the pause that the next one waits for.
 act() {
+  starting=true
+  sleep "$apart" &
+  pause=$!
+  started
   ac_panes=$ac_all
   ac_ifs=$IFS
   IFS=$nl
@@ -1056,9 +1070,7 @@ act() {
   if [ "$ac_panes" = true ]; then
     each_tokens
   elif [ "$ac_dirty" = true ]; then
-    for ac_d in "$state"/servers/*; do
-      [ -f "$ac_d/socket" ] && in_repos "$ac_d" && tokens_of "$ac_d"
-    done
+    each_tokens --dirty
   fi
   return 0
 }
@@ -1131,27 +1143,41 @@ asked() {
   [ -n "$due" ] || [ "$ak_want" = true ]
 }
 
-# A wake. The servers whose ensure asked are read now, and again at
-# each of the next two ticks, so that what herdr is told of a pane just
-# after it opens is read a whole tick after the ensure however soon the
-# next tick comes; the popup's repository is looked for now; a
-# document or a worktree's line kept has the tokens of the servers with a
-# pane in its repository set, and what moved forecast. A source's end
-# waits for the tick.
-wake() {
-  owned
-  mine
-  rd=
+# Whether anything waits for a run: a server whose ensure asked to be
+# read, in $waiting, or a document or a worktree's line kept.
+changed() {
+  [ -n "$waiting" ] || [ -e "$state/dirty" ] || [ -e "$state/worktrees.new" ]
+}
+
+# Do what waits, in one run, where anything does.
+catch_up() {
+  changed || return 0
+  rd=$waiting
+  waiting=
   shown=
   ac_look=false
   ac_all=false
+  act
+}
+
+# A wake. The popup's repository is looked for now. The servers whose
+# ensure asked are read, and again at each of the next two ticks, so that
+# what herdr is told of a pane just after it opens is read a whole tick
+# after the ensure however soon the next tick comes; a document or a
+# worktree's line kept has the tokens of the servers with a pane in its
+# repository set, and what moved forecast: at once, or, within the pause
+# since the last run, at its end, with whatever else comes by then. A
+# source's end waits for the tick.
+wake() {
+  owned
+  mine
   if asked; then
-    rd=$due
+    waiting="$waiting$due"
     next1="$next1$due"
     next2="$next2$due"
-    ac_look=$ak_want
+    [ "$ak_want" = true ] && look
   fi
-  if [ -n "$rd" ] || [ "$ac_look" = true ] || [ -e "$state/dirty" ] || [ -e "$state/worktrees.new" ]; then act; fi
+  [ -n "$pause" ] || catch_up
 }
 
 # A tick. The shell's own tests read its folder's manifest, the
@@ -1177,7 +1203,9 @@ tock() {
   enough
   # A server read at a tick is read again at the next; one read at a wake,
   # at the next two.
-  rd=$next1
+  # What still waits for a run is taken up in this one.
+  rd=$next1$waiting
+  waiting=
   next1=$next2
   next2=
   # The first tick, at its start, takes nothing as kept: it looks, forecasts
@@ -1214,7 +1242,9 @@ for d in "$state"/servers/*; do
 done
 next1=
 next2=
+waiting=
 timer=
+pause=
 timed=
 found=
 while :; do
@@ -1227,6 +1257,7 @@ while :; do
     # closed; a signal ends the shell's wait, which is taken up again.
     close_inputs
     until wait; do :; done
+    pause=
     each_tokens
     break
   fi
@@ -1241,6 +1272,19 @@ while :; do
     if [ "$woke" = 1 ]; then
       woke=0
       wake
+      enough
+      continue
+    fi
+    # The pause since the last run, waited on first; at its end, what
+    # came meanwhile is done in one run, by the tick itself where the
+    # tick's sleep has ended too, so changes that never stop hold up
+    # neither.
+    if [ -n "$pause" ]; then
+      wait "$pause"
+      [ "$woke" = 1 ] && continue
+      pause=
+      kill -0 "$timer" 2>/dev/null || break
+      catch_up
       enough
       continue
     fi

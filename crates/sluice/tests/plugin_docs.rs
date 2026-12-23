@@ -124,3 +124,99 @@ fn every_policy_key_is_named_in_the_setup_references() {
         "policy keys the setup references never name: {missing:?}"
     );
 }
+
+/// The part of `text`, a Markdown page, under its heading `## <heading>`.
+fn section<'a>(text: &'a str, heading: &str) -> &'a str {
+    let from = text
+        .split_once(&format!("\n## {heading}\n"))
+        .unwrap_or_else(|| panic!("a section {heading}"))
+        .1;
+    from.split_once("\n## ").map_or(from, |(own, _)| own)
+}
+
+/// Every key of `doc`, at any depth.
+fn keys_in(doc: &serde_json::Value, into: &mut std::collections::BTreeSet<String>) {
+    match doc {
+        serde_json::Value::Object(map) => {
+            for (key, value) in map {
+                into.insert(key.clone());
+                keys_in(value, into);
+            }
+        }
+        serde_json::Value::Array(items) => items.iter().for_each(|i| keys_in(i, into)),
+        _ => {}
+    }
+}
+
+/// satisfies: `sluice-runs-named-checks-at-a-landed-revision-when-asked`:
+/// the site's `sluice check` gives every key that the answer's examples
+/// hold in its tables, every flag and exit, and each example as it is.
+#[test]
+fn the_site_gives_each_key_of_a_checks_answer() {
+    let page = root().join("site/src/content/docs/reference/commands.md");
+    let page = std::fs::read_to_string(page).unwrap();
+    let own = section(&page, "`sluice check`");
+    let mut shown: Vec<serde_json::Value> = own
+        .split("```json\n")
+        .skip(1)
+        .map(|b| serde_json::from_str(b.split("```").next().unwrap()).expect("JSON"))
+        .collect();
+    let mut keys = std::collections::BTreeSet::new();
+    let dir = root().join("crates/sluice/tests/docs/check");
+    for state in ["passed", "failed", "running", "waiting"] {
+        let text = std::fs::read_to_string(dir.join(format!("{state}.json"))).unwrap();
+        let example: serde_json::Value = serde_json::from_str(&text).unwrap();
+        keys_in(&example, &mut keys);
+        let at = shown.iter().position(|s| *s == example);
+        shown.remove(at.unwrap_or_else(|| panic!("the page shows the example {state}")));
+    }
+    assert!(shown.is_empty(), "examples of no fixture: {shown:?}");
+
+    // `task` and a task's `log` are told in the row of `failed`.
+    let rows: Vec<&str> = own.lines().filter(|l| l.starts_with("| `")).collect();
+    let first = |r: &&str| r.split(" | ").next().unwrap().to_string();
+    let named: Vec<String> = rows.iter().map(first).collect();
+    let missing: Vec<&String> = keys
+        .iter()
+        .filter(|k| {
+            let key = format!("`{k}`");
+            !named.iter().any(|n| n.contains(&key))
+                && !(*k == "task" && rows.iter().any(|r| r.contains(&key)))
+        })
+        .collect();
+    assert!(missing.is_empty(), "keys no table gives: {missing:?}");
+
+    let check = Cli::command();
+    let check = check.find_subcommand("check").expect("the command").clone();
+    for flag in check.get_arguments().filter_map(|a| a.get_long()) {
+        let told = named.iter().any(|n| n.contains(&format!("`--{flag}")));
+        assert!(told || flag == "help", "no row for --{flag}");
+    }
+    for exit in ["0", "1", "2", "3", "5", "64", "130"] {
+        assert!(named.contains(&format!("| `{exit}`")), "no row for {exit}");
+    }
+    assert!(own.contains("Nothing takes an ask back"));
+}
+
+/// satisfies: `sluice-runs-named-checks-at-a-landed-revision-when-asked`:
+/// the skill for landing work gives the command for a slow check at a
+/// landed revision, and the one for setting up says where a heavy check
+/// is placed.
+#[test]
+fn both_skills_give_sluice_check() {
+    let skill = |name: &str| {
+        let path = root().join(format!("plugins/sluice/skills/{name}/SKILL.md"));
+        std::fs::read_to_string(path).unwrap()
+    };
+    let using = skill("using-sluice");
+    let own = section(&using, "A slow check at a landed revision: `sluice check`");
+    for told in ["--check '#check-e2e'", "--wait", "--timeout", "sluice exec"] {
+        assert!(own.contains(told), "using-sluice tells of {told}");
+    }
+    let setting = skill("setting-up-sluice");
+    let (_, own) = setting.split_once("### Where a check may run").expect("it");
+    let own = own.split_once("\n## ").map_or(own, |(own, _)| own);
+    for told in ["sluice check", "[runs_on]", "systems_for]", "`require`"] {
+        assert!(own.contains(told), "setting-up-sluice tells of {told}");
+    }
+}

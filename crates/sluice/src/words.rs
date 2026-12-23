@@ -823,6 +823,7 @@ mod tests {
             at: sluice_seams::Rev::new("10e4791"),
             ids: vec![5, 6],
             since: "2026-11-24T12:00:00Z".into(),
+            told: Vec::new(),
         };
         assert_eq!(
             key_held("main", &hold),

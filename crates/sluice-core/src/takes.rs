@@ -105,15 +105,33 @@ pub(crate) fn open_takes(line: &Line, base: &str) -> Vec<OpenTake> {
         .collect()
 }
 
-/// Whether `base`, a base's records, holds the own submission of `branch`
-/// not out of its queue: one whose work is `branch`, by name or from a
-/// worktree on it. While it does, the takes of that base on `branch` wait
-/// behind it, and a submission of `branch` that replaces it is taken
+/// Whether `s` is `branch`'s own submission, however it was made: its head
+/// is `branch`, by name, from a worktree on it, or by a pull request opened
+/// from it. The takes' wait and their withdrawal at the landing both read
+/// it
 /// (`a-branchs-submission-to-its-base-and-a-take-into-it-never-run-at-once@1b6be39ada65`).
-pub(crate) fn submitted_to_base(base: &Line, branch: &str) -> bool {
+fn is_own_of(s: &Submission, branch: &str) -> bool {
+    s.from.head.as_deref().unwrap_or(&s.from.worktree) == branch
+}
+
+/// Whether `base`, a base's records, holds `branch`'s own submission
+/// ([`is_own_of`]) not out of its queue. While it does, the takes of that
+/// base on `branch` wait behind it
+/// (`a-branchs-submission-to-its-base-and-a-take-into-it-never-run-at-once@1b6be39ada65`).
+fn submitted_to_base(base: &Line, branch: &str) -> bool {
     base.subs
         .values()
-        .any(|s| s.from.worktree == branch && !s.state.is_out())
+        .any(|s| is_own_of(s, branch) && !s.state.is_out())
+}
+
+/// Whether `base`, a base's records, holds a submission from the place
+/// `work` not out of its queue: one that a submission of `work`, by name or
+/// from a worktree on it, replaces. A pull request's place is its own, so
+/// its submission is never one.
+fn replaced_by(base: &Line, work: &str) -> bool {
+    base.subs
+        .values()
+        .any(|s| s.from.worktree == work && !s.state.is_out())
 }
 
 /// Whether `line` holds a take of `base` at `head`, in any state.
@@ -291,9 +309,9 @@ impl Sluice<'_> {
     /// The takes of `base` open on `work` that refuse `work`'s own
     /// submission to `base`: where `work` follows `base`
     /// ([`Sluice::follows`]) and holds a take of it open ([`open_takes`]),
-    /// unless `base`'s records hold `work`'s own submission already, which
+    /// unless `base`'s records hold a submission from `work` already, which
     /// the takes wait behind and which a submission of `work` replaces
-    /// ([`submitted_to_base`]). Empty otherwise. It reads the records as
+    /// ([`replaced_by`]). Empty otherwise. It reads the records as
     /// this sluice reads them, `base`'s only where a take is open, and
     /// fetches nothing
     /// (`a-branchs-submission-to-its-base-and-a-take-into-it-never-run-at-once@1b6be39ada65`).
@@ -308,7 +326,7 @@ impl Sluice<'_> {
             return Ok(Vec::new());
         }
         let takes = open_takes(&line, base);
-        if takes.is_empty() || submitted_to_base(&self.read_line(base)?, work) {
+        if takes.is_empty() || replaced_by(&self.read_line(base)?, work) {
             return Ok(Vec::new());
         }
         Ok(takes)
@@ -376,19 +394,20 @@ impl Sluice<'_> {
         }
     }
 
-    /// Once `base` lands work of a branch that follows it, by name or from a
-    /// worktree on it, each take of `base` still queued or waiting on that
+    /// Once `base` lands the own submission of a branch that follows it
+    /// ([`is_own_of`]), each take of `base` still queued or waiting on that
     /// branch is withdrawn `by` `landing`: the branch holds nothing `base`
-    /// lacks, so no take moves it past `base`. `works` are the branches
-    /// the landed submissions' work came from. A branch another step holds,
-    /// or whose records cannot be read, is passed over, and its own round
-    /// withdraws them ([`Sluice::withdraw_held_takes`])
+    /// lacks, so no take moves it past `base`. `landed` are the submissions
+    /// landed. A branch another step holds, or whose records cannot be
+    /// read, is passed over, and its own round withdraws them
+    /// ([`Sluice::withdraw_held_takes`])
     /// (`sluice-takes-each-landing-into-each-branch-that-follows-its-base@19c074ecf19a`).
-    pub(crate) fn withdraw_landed_takes(&self, base: &str, works: &[String]) {
+    pub(crate) fn withdraw_landed_takes(&self, base: &str, landed: &[&Submission]) {
         let Ok(branches) = self.seams.state.branches() else {
             return;
         };
-        for work in works.iter().filter(|w| branches.contains(w)) {
+        let own = |b: &&String| landed.iter().any(|s| is_own_of(s, b));
+        for work in branches.iter().filter(own) {
             if let Err(e) = self.withdraw_takes_of(work, base) {
                 warn!(
                     sluice.branch = %work,

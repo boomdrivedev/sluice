@@ -32,6 +32,9 @@ readable with plain tools whether or not sluice is running.
   .logs/feature/concurrent-units/<candidate>/<task>.log
                        beside it, what each failed test printed of its own; a
                        failed test that printed nothing of its own is named by run.out
+  .logs/feature/concurrent-units/<asked>-<n>/
+                       the same of a run that `sluice check` asked for, by its
+                       ask's id and the run's number, for the last 20 such runs
   .refused/feature/concurrent-units.json
                        while this host's rounds can't read the branch's remote:
                        what they couldn't read, since when, for how many rounds,
@@ -445,7 +448,8 @@ refs/sluice/combinations/<branch>/<id>
                                  a combination open to any host with room
 refs/sluice/logs/<branch>/<id>   what a failed combination's run printed, run.out,
                                  beside what each of its tests printed, <task>.log,
-                                 for the last 20
+                                 for the last 20; an asked run's, by its id
+                                 and its number, a4-0, for the last 20 more
 refs/sluice/hosts/<host>         a host's sign of life and the room it has, rewritten
                                  by that host alone
 refs/sluice/set-aside            results an older sluice set aside, which nothing
@@ -458,8 +462,9 @@ across hosts. A signer's results are added on top of whatever its ref
 holds, so two hosts that sign as one signer never lose each other's.
 What only this host keeps, its locks, its runs' tasks and copies of the
 logs it kept, is in `.git/sluice-remote/<remote>/`. A result moon
-replayed is kept there too: a replay is nobody's observation, so nobody
-signs it. Beside them, `refused/<branch>.json` holds what this host's
+replayed is signed as a replay, with `replayed` set, and counts only
+through a pass that a signer the branch trusts ran for the same key.
+Beside them, `refused/<branch>.json` holds what this host's
 rounds couldn't read of the remote while that lasts, as `.refused/` does
 for a branch whose state is on the host, and `intake/<branch>.json` what
 this host couldn't take in of the branch's pull requests on GitHub, as
@@ -495,7 +500,18 @@ whether it was confined, and its system. It also holds what the
 executor held the run to, its memory, network and container engine,
 and its grant, each left out where it held none. A statement signed
 before these has neither, and its results are weighed with no new
-run's. A host names its system the same way on each result it signs,
+run's.
+
+A test's result may also name the files the test made, in `files`: each
+file's name, which starts with the test's key, and the SHA-256 of its
+bytes. Each file is one more subject, right after its test's, with that
+SHA-256 as its digest. `pushed` then says whether the run pushed those
+files to the cache. sluice counts the result the same with files or
+without, pushed or not. This version reads both and signs neither yet.
+Where a file, its subject or `pushed` disagrees with the rest of the
+statement, sluice counts none of the run's results.
+
+A host names its system the same way on each result it signs,
 whether `sluice exec` ran it or a combination's run did. That system is
 the one the branch's policy names for the host, or the one the run was
 opened for. Where the policy names no system for the host, the result
@@ -649,6 +665,20 @@ counts that host's runs it touched. A reason leaves the list with its
 `proof-kept` event. No round, gate or landing reads it. The field is
 left out when it is empty, and an older sluice passes over it.
 
+`key_held` holds the branch's hold on a test whose key names a file the
+combination doesn't have as the test read it, while it stands
+([a check that holds the
+branch](/reference/commands/#a-check-that-holds-the-branch)):
+`{"check": "root:format", "file": "src/lib.rs", "why": "root:format:
+src/lib.rs is not what the tree holds", "at": "10e4791a2b", "ids": [12,
+13], "since": "2026-12-22T10:15:00Z", "told": [12, 13, 14]}`. `at` is
+the branch's revision the combination was formed on. The hold ends at a
+revision that changes the test's inputs from it. `ids` lists the
+submissions it holds. `told` lists each submission told of it, those
+submitted `--after` a held one among them, so each is told once. `told`
+is left out while it's empty, and `key_held` while the branch doesn't
+hold.
+
 `start_failures` holds each host whose runs of the branch could not
 start, the queue's own fault, while it stands, one for each host:
 `[{"host": "build-1", "step": "equip", "words": "toolchain: devenv
@@ -695,6 +725,42 @@ A run that ended with checks undecided is followed by a run of those
 checks alone, whose `follows` names the run's number among the
 combination's runs.
 
+## The checks asked for
+
+`asked` in `branch.json` holds what
+[`sluice check`](/reference/commands/#sluice-check) asked for, one ask
+for each revision of the branch. It is left out where nothing was asked.
+Each ask has:
+
+- `id`, `a` and a number, such as `a4`, which names its runs' logs.
+- `revision`, the commit the checks run at. The branch holds it already,
+  and nothing lands from an ask.
+- `checks`, each with `check`, the task or tag asked for, `tasks`, what
+  it stood for at that revision, `at`, when it was asked for, and `by`,
+  the host that asked. `wanted` is `true` until a round opens its runs.
+- `runs`, the runs of those checks, in the form and the states of a
+  combination's runs. The `follows` of a later run names the run it
+  follows up, by its number among the ask's runs.
+- `failed`, what failed in each run by the run's number, and `run_logs`,
+  where what the run printed is kept: a log of sluice's own, or the
+  address of a pool's job.
+- `not_run_runs`, how many runs in a row gave a check no result. At
+  three, the check reads failed, with no result.
+- `published`, `true` once every host can fetch the revision, on a branch
+  whose state is on its remote.
+- `error`, what stopped the last round from going on with the ask.
+
+A run of an ask never holds up a combination or a landing. A host
+starts one only with the room that the queue leaves. The branch keeps
+each ask with a run still to end, and the last 20 whose runs all
+ended. The results stay as every result does, under each check's key.
+
+A queue that moves to another home takes its asks with it, and waits
+for none of their runs. A run that the old home alone could read ends
+with no result, and runs again in the new one.
+
+## A landing the forge refused
+
 A landing the forge refused stays in `landing`, with `refused`:
 `{"words": "remote: error: GH013: Repository rule violations found for
 refs/heads/main.", "at": "2026-11-16T09:16:40Z"}`, the forge's words
@@ -731,7 +797,8 @@ refused](/reference/commands/#a-landing-the-forge-refused)).
 ```
 
 `state` is one of `queued`, `waiting` (behind the submissions in
-`after`), `testing`, `passed`, `landing`, `landed`, `failed`,
+`after`, or kept by a [hold on a
+check](/reference/commands/#a-check-that-holds-the-branch)), `testing`, `passed`, `landing`, `landed`, `failed`,
 `conflict`, `withdrawn` and `refused`, a submission whose landing the
 forge refused, held and pushed again by a round once a minute at most
 until the forge takes it or one of its submissions is withdrawn. These ten
@@ -854,7 +921,11 @@ A submission written by an older sluice may hold `delivered` and
 drops them the next time it writes a live submission. An outcome the
 round has yet to push waits in `branch.json`'s `outbox`, each item
 holding it under the key `told`, which an older sluice on another host
-still reads.
+still reads. The notice of a [hold on a
+check](/reference/commands/#a-check-that-holds-the-branch) waits there
+too, though it's no outcome: `{"id": "12:held-20261222T101500Z",
+"submission": 12, "told": {"outcome": "held", "check": "root:format",
+"file": "src/lib.rs"}}`.
 
 A submission that landed beside the queue, because no required check
 reads its changes, has `"beside": true`, and `covered_by`, the result
@@ -999,7 +1070,10 @@ submissions, every repository's, as events in the store's order
 submission landed, blamed or in conflict records its outcome once, as a
 `v4.Delivery` in the store of its submission's drive. Its key is the
 repository, the branch, the submission and `landed`, `failed` or
-`conflict`. Its number is its place in that store's order, which the
+`conflict`. The notice of a hold on a check is one too, under
+`<id>:held-<start>`, `<start>` being when the hold began, as in
+`12:held-20261222T101500Z`, so a later hold has a key of its own. It's
+handed over only while that hold keeps the submission waiting. Its number is its place in that store's order, which the
 store gives it, and no count of sluice's numbers it again. The outcome
 names the submission's work, the worktree's branch or `pull/<n>`, under
 its repository, as its reader, with the notice as its message, and
@@ -1057,6 +1131,17 @@ revision with `sluice branch accept`:
 ```json
 {"schema":"sluice/log@1","event":"held","read":"10e4791a2b","lacks":"c43609b8e1"}
 {"schema":"sluice/log@1","event":"accepted","revision":"10e4791a2b","lacked":"c43609b8e1"}
+```
+
+`key_held` is logged once as the branch holds on a check, with the file
+its key names, the combination and the submissions it held then.
+`key_hold_ended` is logged as the hold ends, with the revision that
+changed the check's inputs, or with no `revision` where none of its
+submissions was left in the queue:
+
+```json
+{"schema":"sluice/log@1","event":"key_held","check":"root:format","file":"src/lib.rs","combination":"e20a6f9b48","ids":[12,13]}
+{"schema":"sluice/log@1","event":"key_hold_ended","check":"root:format","revision":"8079db3c55"}
 ```
 
 `copy-behind` is logged when a round can't set this host's own branch
@@ -1264,7 +1349,14 @@ Author: sluice <sluice@localhost>
     Sluice-From: agent-1 (touches)
     Sluice-Tested: 9ab3d07c11
     Sluice-Result: passed (2 run, 31 replayed)
+    Sluice-Judged-At: c41e8f2d907a3b5e1c6f84d2a0b9e7c3f5182d6a
 ```
+
+`Sluice-Judged-At` names, in full, the revision of the branch whose
+checks and policy judged the submission, which is the revision the
+landing moved the branch from. Submissions that landed together name
+the same one. For all but the first of them, the commit's first parent
+is another commit: the landing before it.
 
 On a branch sluice pushes to GitHub as
 [its app](/guides/github-app/), the landing and the commits that
@@ -1282,6 +1374,7 @@ chore(land): #15 guide
 Sluice-Submission: 15
 Sluice-From: agent-4 (guide)
 Sluice-Result: passed (0 run, 0 replayed) beside the queue: no required check reads its changes; covered by the result at b7d2e94f031c5a8e6d2f40b9a7c3e1d58f6a2b47, passed (2 run, 31 replayed)
+Sluice-Judged-At: b7d2e94f031c5a8e6d2f40b9a7c3e1d58f6a2b47
 ```
 
 The first word of `Sluice-Result` is the landing's own result. It is
