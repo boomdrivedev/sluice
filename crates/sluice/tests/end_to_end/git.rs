@@ -51,7 +51,8 @@ fn conflict(f: Formed) -> Vec<String> {
 /// tree is `git merge-tree`'s, of both parents, and git merges onto it;
 /// each kind of conflict git reports names every path; unrelated histories
 /// are an error; a landing's trailers read to git as sluice writes them, a
-/// landing beside the queue's as passed; and the commit that landed a head
+/// landing beside the queue's as passed, and no line of a subject as one of
+/// them; and the commit that landed a head
 /// is read from git's walk of the branch's line.
 #[test]
 fn the_local_refs_against_real_git() {
@@ -199,6 +200,54 @@ fn the_local_refs_against_real_git() {
             beside.as_str(),
         ]);
         assert_eq!(tested, "");
+
+        // A subject that reads as the trailer, on its first line or after a
+        // blank one, is none to git: the submission's own number alone is.
+        let verdict: sluice_core::records::Candidate = serde_json::from_value(serde_json::json!({
+            "id": "c1", "on": "base", "submissions": [13], "revision": candidate.as_str(),
+            "state": "passed", "ran": 2,
+        }))
+        .unwrap();
+        for (subject, first) in [
+            (
+                "Sluice-Submission: 99",
+                "chore(land): #13 Sluice-Submission: 99",
+            ),
+            (
+                "feat: a place keeps its launch\n\nSluice-Submission: 99",
+                "feat: a place keeps its launch Sluice-Submission: 99",
+            ),
+        ] {
+            let mut named = sub.clone();
+            named.subject = Some(subject.into());
+            let commit = r
+                .commit(
+                    "bolt/x",
+                    &LandingCommit {
+                        tree_of: candidate.clone(),
+                        parent: rev(&onto),
+                        head: rev(&head),
+                        message: sluice_core::text::landing_message(
+                            sluice_core::policy::LANDING_SUBJECT,
+                            "bolt/x",
+                            &named,
+                            &verdict,
+                        ),
+                    },
+                )
+                .unwrap();
+            assert_eq!(
+                repo.git(&["log", "-1", "--format=%s", commit.as_str()]),
+                first
+            );
+            let number = repo.git(&[
+                "log",
+                "-1",
+                "--format=%(trailers:key=Sluice-Submission,valueonly)",
+                commit.as_str(),
+            ]);
+            assert_eq!(number, "13", "{subject:?}");
+        }
 
         // The head is landed by the landing that merged it; the branch's
         // revision before it is on the landing's own line, and so landed

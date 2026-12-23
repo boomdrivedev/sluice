@@ -218,10 +218,16 @@ passed · landed as b7d2e94
 ## Landing commits
 
 One merge commit per submission: first parent the branch, second parent your
-head. Its first line names the work, `chore(land): #12 Batch review cards` by
-default: the submit's `--subject`, the title of the pull request it was taken
-from, or your branch with neither. Trailers record who submitted it and what
-was tested:
+head. Its first line names the work: the submit's `--subject`, the title of the
+pull request it was taken from, or your branch with neither. By default:
+
+- A Conventional Commit, such as `feat: batch review cards`, is the first line
+  whole. Give one where the landing is to read as a feature or a fix.
+- Any other subject, and a branch's name, follows `chore(land)` and the
+  submission's number: `chore(land): #12 Batch review cards`.
+
+A policy's own `[landing] subject` holds for every subject. Trailers record the
+submission's number, who submitted it and what was tested:
 
 ```
 Sluice-Submission: 12
