@@ -422,7 +422,8 @@ bindgen SHALL take the runner's libclang.
 
 Every branch's gate SHALL require `#check-static` and `#check-fast`, and
 no gate SHALL require `#check-tools` or `#check-e2e`, which agents and
-people run by hand with `sluice exec`
+people run by hand, outside `sluice exec`, since a run of sluice's reaches
+no container engine
 (`each-gate-requires-the-layers-that-the-changes-risk-tier-asks-for@635eacb32908`).
 `root:release` SHALL fail naming each branch whose gate lacks either
 tier or requires a slow one.
