@@ -2429,6 +2429,13 @@ impl RepositoryWorker {
     }
 }
 
+impl Drop for RepositoryWorker {
+    /// No round of the repository asks for room once its worker is let go.
+    fn drop(&mut self) {
+        self.room.task_ended(&self.common);
+    }
+}
+
 impl Worker for RepositoryWorker {
     fn in_play(&mut self) -> bool {
         let clock: &dyn Clock = match self.asked_only {
@@ -2447,6 +2454,7 @@ impl Worker for RepositoryWorker {
         at: Option<chrono::DateTime<chrono::Utc>>,
         tick: Duration,
     ) -> Result<Report, String> {
+        let _passing = self.room.passing(&self.common);
         self.bind_afresh();
         // The pass's time is its asker's where it names one, so two
         // waits asking passes move it no faster than one; else it moves on
@@ -2518,6 +2526,7 @@ impl Worker for RepositoryWorker {
     }
 
     fn step(&mut self, branch: &str) -> (Result<serde_json::Value, String>, bool) {
+        let _stepping = self.room.stepping(&self.common);
         self.bind_afresh();
         let clock: &dyn Clock = match self.asked_only {
             true => &self.skipped,
@@ -3510,6 +3519,72 @@ mod tests {
             );
             drop(check);
         });
+    }
+
+    /// A repository's worker marks each of its passes and steps in the
+    /// host's room, and its own end: with nothing in play, a step leaves the
+    /// wait of a branch, a pass, which asks for no room, ends it, and so
+    /// does the worker let go.
+    #[test]
+    fn a_repositorys_worker_ends_its_waits_with_its_pass_and_its_end() {
+        use super::super::room::Room;
+        use sluice_seams::{DeclaredCost, RunKind};
+        crate::in_kit(|kit, programs| {
+            let policy = "[tests]\nrunner = \"command\"\ncommand = \"true\"\n\n[branches.main]\n";
+            let repo = crate::scratch_repo::ScratchRepo::new(kit.state(), "worker-waits");
+            let head = repo.commit(&[], &[(".config/sluice.toml", policy)]);
+            repo.set_ref("refs/heads/main", &head);
+            let process = kit.state().join("worker-waits-process");
+            std::fs::create_dir_all(&process).unwrap();
+            let stores = Arc::new(Stores::new(
+                &process,
+                kit.tasks(),
+                sluice_store::drive::SPOKEN,
+                crate::store_build(),
+            ));
+            let instance = Instance::from_file(None, 8).unwrap();
+            let named: Named = serde_json::from_value(
+                serde_json::json!({"version": "1.0.0", "pid": 1, "since": "now"}),
+            )
+            .unwrap();
+            let one = sluice_seams::Cost {
+                cores: 4,
+                memory: 0,
+            };
+            let room = Shared::new(Room::new(one, 1, 0));
+            let common = repo.git_dir();
+            let ask = |repository: &Path| {
+                room.hold(
+                    RunKind::Queue,
+                    repository,
+                    "main",
+                    &DeclaredCost::EVEN_SHARE,
+                )
+                .unwrap()
+            };
+            let _held = ask(Path::new("/host/other.git")).expect("room");
+            let mut worker = RepositoryWorker::open(
+                &common,
+                room.clone(),
+                true,
+                named,
+                Settings::new(instance),
+                Tokens::default(),
+                stores,
+                programs.clone(),
+                None,
+                None,
+            )
+            .unwrap();
+            assert!(ask(&common).is_none());
+            let _ = worker.step("main");
+            assert!(room.lock().busy() && room.lock().waiting().queue == 1);
+            worker.pass(None, tick(false)).unwrap();
+            assert_eq!(room.lock().waiting().queue, 0, "its pass asked nothing");
+            assert!(ask(&common).is_none());
+            drop(worker);
+            assert_eq!(room.lock().waiting().queue, 0, "its worker is let go");
+        })
     }
 
     /// `a-freed-part-goes-to-the-repository-with-the-fewest-runs-under-test`:
