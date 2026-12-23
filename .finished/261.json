@@ -1,0 +1,29 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 261,
+  "branch": "bolt/each-landing-names-the-revision-whose-gate-judged-it",
+  "head": "bbd06b6056c7f7b62cec54b29ecbb489ec1d6161",
+  "from": {
+    "agent": "change/a-landing-commit-names-the-revision-whose-gate-judged-it",
+    "worktree": "change/a-landing-commit-names-the-revision-whose-gate-judged-it",
+    "path": "/Users/chuck/.local/share/flume/places/2db1db6f889b/change--a-landing-commit-names-the-revision-whose-gate-judged-it",
+    "host": "deneb"
+  },
+  "submitted": "2026-12-23T00:58:53Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 1,
+  "state": "landed",
+  "tested": {
+    "combination": "7697e91ca87dc32882a39fef57c67e5034565c03",
+    "on": "ea25c304f37bac64787bd8a63c30c4ed330ab1f1",
+    "submissions": [
+      261
+    ]
+  },
+  "result": "passed",
+  "landed_as": "99002670b29dd799d695b42e5864dd56ce439f0f",
+  "drive": "32eaa027-ca86-8bc8-aaa8-f77481c0a7c1",
+  "under_test_ms": 849000,
+  "span": "00-b2211b98a652dbbdbd4e3b098d806f8b-ebfbafa4e6546337-01"
+}

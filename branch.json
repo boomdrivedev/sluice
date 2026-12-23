@@ -1,0 +1,36 @@
+{
+  "schema": "sluice/branch@1",
+  "branch": "bolt/each-landing-names-the-revision-whose-gate-judged-it",
+  "log": "sluice/log@1",
+  "base": "36b703e963cfa37ae586f1ec5353f7022f7c5316",
+  "verified": true,
+  "covered_by": {
+    "at": "36b703e963cfa37ae586f1ec5353f7022f7c5316",
+    "result": "passed",
+    "ran": 1,
+    "replayed": 16
+  },
+  "window": 4,
+  "next_place": 13,
+  "next_candidate": 5,
+  "candidates": [],
+  "landing": null,
+  "release": [],
+  "outbox": [],
+  "lead": "deneb",
+  "landed": "36b703e963cfa37ae586f1ec5353f7022f7c5316",
+  "made_from": "main",
+  "kept": "2026-12-23T04:51:26Z",
+  "pool_starts": {
+    "forge": [
+      6,
+      6,
+      5,
+      3,
+      6,
+      3,
+      7,
+      3
+    ]
+  }
+}

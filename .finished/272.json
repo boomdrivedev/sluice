@@ -1,0 +1,28 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 272,
+  "branch": "bolt/each-landing-names-the-revision-whose-gate-judged-it",
+  "head": "d44a49bae5b8033c71cd9f21692e5b2c77333f82",
+  "from": {
+    "agent": "main",
+    "worktree": "main",
+    "head": "main",
+    "host": "deneb"
+  },
+  "submitted": "2026-12-23T04:34:39Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 3,
+  "state": "landed",
+  "tested": {
+    "combination": "702ac0d5b7e9d0e314a5a7df671dc455da8a738d",
+    "on": "020dbb00135d0e8acdd5e6a47ff389e754ce61a9",
+    "submissions": [
+      272
+    ]
+  },
+  "result": "passed",
+  "landed_as": "36b703e963cfa37ae586f1ec5353f7022f7c5316",
+  "under_test_ms": 933000,
+  "span": "00-96b44869acaba57ce599e8baf3a05547-725525d34270af12-01"
+}
