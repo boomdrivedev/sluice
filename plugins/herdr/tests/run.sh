@@ -1232,7 +1232,9 @@ panes_at p3 "$scratch/home" p1 "$work"
 sh "$plugin/bin/watch.sh" --ensure &
 ensured $!
 within 10 'grep -q "\"folder\":\"$work\"" "$FAKE/worktree-lines"' || fail "no line of work came: $(cat "$FAKE/stdin-lines")"
-within 5 'grep -q "pane report-metadata p1 .*--token sluice=3 ahead · clean" "$FAKE/herdr-calls"' ||
+# The line, the repository's first document and the forecast's answer each
+# follow from the one before, and each waits two seconds at most.
+within 10 'grep -q "pane report-metadata p1 .*--token sluice=3 ahead · clean" "$FAKE/herdr-calls"' ||
   fail "the new pane's token is not about its repository: $(calls)"
 [ "$(grep -c " worktree $work\$" "$FAKE/stdin-lines")" = 1 ] || fail "not one worktree line for work: $(cat "$FAKE/stdin-lines")"
 [ "$(adds_of "$work")" = 1 ] || fail "its repository is not added once: $(cat "$FAKE/stdin-lines")"

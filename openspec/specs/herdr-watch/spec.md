@@ -274,7 +274,7 @@ The watcher SHALL write `worktree <folder>` on its source's input for each folde
 #### Scenario: A new pane with no git
 
 - **WHEN** a pane is created in a worktree of a repository with sluice's records
-- **THEN** within two seconds of the worktree's line the pane's token is about that repository, and the source's input got one `worktree <folder>` line
+- **THEN** the repository is added within two seconds of the worktree's line, the pane's token is about that repository within two seconds of its first document, and the source's input got one `worktree <folder>` line
 
 #### Scenario: The last pane in a folder closes
 
