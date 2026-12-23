@@ -1,11 +1,13 @@
 # root:release holds this file to cli's and site's tasks and to .config/sluice.toml.
 
-# The paths are the inputs of the tasks that build the archives. sluice publishes no
-# macOS archive: deneb, the Mac that would build it, has no store to push its cache
-# entry to.
+# The paths are the inputs of the tasks that build the archives.
 [[component]]
 name = "sluice"
-outputs = ["sluice-x86_64-linux.tar.gz", "sluice-aarch64-linux.tar.gz"]
+outputs = [
+  "sluice-x86_64-linux.tar.gz",
+  "sluice-aarch64-linux.tar.gz",
+  "sluice-aarch64-darwin.tar.gz",
+]
 paths = [
   "crates/**",
   "Cargo.toml",
@@ -21,7 +23,7 @@ paths = [
   "nix/**",
 ]
 prefix = "v"
-projections = { "sluice-x86_64-linux.tar.gz" = "file", "sluice-aarch64-linux.tar.gz" = "file" }
+projections = { "sluice-x86_64-linux.tar.gz" = "file", "sluice-aarch64-linux.tar.gz" = "file", "sluice-aarch64-darwin.tar.gz" = "file" }
 
 # The paths are site:archive's inputs. The archive is named for its tool: the drive's
 # repositories publish files under one space of names, and GitHub lets only the first
@@ -48,6 +50,9 @@ task = "cli:dist-x86_64-linux"
 [build.outputs."sluice-aarch64-linux.tar.gz"]
 task = "cli:dist-aarch64-linux"
 
+[build.outputs."sluice-aarch64-darwin.tar.gz"]
+task = "cli:dist-aarch64-darwin"
+
 [build.outputs."sluice-site.tar.gz"]
 task = "site:archive"
 
@@ -55,7 +60,12 @@ task = "site:archive"
 [signers.forge]
 workflow = "https://github.com/boomdrivedev/sluice/.github/workflows/sluice.yml@refs/heads/main"
 kinds = ["verdict"]
-checks = ["cli:dist-x86_64-linux", "cli:dist-aarch64-linux", "site:archive"]
+checks = [
+  "cli:dist-x86_64-linux",
+  "cli:dist-aarch64-linux",
+  "cli:dist-aarch64-darwin",
+  "site:archive",
+]
 
 [signers.main]
 workflow = "https://github.com/boomdrivedev/sluice/.github/workflows/timber.yml@refs/heads/main"
@@ -74,6 +84,9 @@ require = [
   { kind = "verdict", check = "cli:dist-aarch64-linux", signers = [
     "forge",
   ] },
+  { kind = "verdict", check = "cli:dist-aarch64-darwin", signers = [
+    "forge",
+  ] },
   { kind = "verdict", check = "site:archive", signers = [
     "forge",
   ] },
@@ -87,6 +100,7 @@ runs = { ci = "github-actions" }
 target.github_release = { credential = "sluice-releases", assets = [
   "sluice-x86_64-linux.tar.gz",
   "sluice-aarch64-linux.tar.gz",
+  "sluice-aarch64-darwin.tar.gz",
 ] }
 
 # A token that deploys Workers in the account of boomdrive.dev, a line of the secret
