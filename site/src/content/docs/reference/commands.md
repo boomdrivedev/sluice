@@ -177,8 +177,8 @@ taken with a warning saying why, and `--json --no-wait` carries it as
 `warnings`.
 
 Before that, `sluice submit` makes the settings check. It reads the
-policy at the worktree's head, and the inputs of each workflow sluice
-starts. It then asks the task runner, in the worktree, for a task for
+policy at the worktree's head, and each workflow in
+`.github/workflows`. It then asks the task runner, in the worktree, for a task for
 each check that the policy requires. It exits `2` when the policy
 doesn't parse, when no `[branches]` table names the branch, or when no
 task gives a required check:
@@ -191,11 +191,27 @@ the agent working in export adds the task or stops requiring it, in the same wor
 ```
 
 Each line names the file and its line, the gate, the required check and
-why. When the head lacks the branch's latest revision, the refusal says
+why. A line that ends with a name in parentheses breaks one of sluice's
+rules for a release, and the name is the rule's. A workflow breaks one
+when a step of it [runs a
+check](/guides/pools/#no-workflow-runs-a-check-of-its-own), or when it
+isn't what `sluice init actions` writes. A gate breaks one when its
+[`trust`](/reference/configuration/#trust) leaves out who gives its
+checks:
+
+```console
+$ sluice submit main
+refused: export fails the settings check:
+  .config/sluice.toml, the gate of bolt/*, trust: it lists no forge, the signer of the pool forge, where [place] sends cli:dist-x86_64-linux (a-run-counts-only-through-a-signer-the-gate-trusts)
+  .github/workflows/ci.yml, jobs.test.steps[2]: it runs moon run, a check by a step of its own; a check runs in the gate, on the hosts or in a pool (a-workflow-runs-the-repositorys-tasks-with-the-tools-the-tree-pins)
+the agent working in export mends the settings and submits again
+```
+
+When the head lacks the branch's latest revision, the refusal says
 to take the branch in first, since the table or the task may have landed
 since. Under `--json`, `error.settings` lists each refusal with its
-`file`, `line`, `gate`, `entry` and `why`, and its `worktree` in an act
-of several. To a branch with pull requests, nothing is pushed or opened.
+`file`, `line`, `gate`, `entry` and `why`, its `rule` where it breaks
+one, and its `worktree` in an act of several. To a branch with pull requests, nothing is pushed or opened.
 
 Two kinds of submission are taken with a warning, which `--json
 --no-wait` carries under `warnings`. The combination is checked either
