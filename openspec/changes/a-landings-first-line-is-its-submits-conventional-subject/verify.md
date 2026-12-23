@@ -1,52 +1,32 @@
 # Verify: a-landings-first-line-is-its-submits-conventional-subject
 
 Branch `change/a-landings-first-line-is-its-submits-conventional-subject`
-at `eb391e657`, cut from
+at `644e78231`, cut from
 `bolt/a-merges-first-line-is-the-title-of-its-work` at `b45b4b83d`.
-Verified 2026-12-22.
+Verified 2026-12-23.
 
-**Outcome: not archived.** The gate fails on `root:format`. Every
-requirement is otherwise met.
+**Outcome: the checks pass and every requirement is met.**
 
 ## The gate's checks
 
 `sluice exec bolt/a-merges-first-line-is-the-title-of-its-work`, run once
-in the place with no command, exited 1: 16 tasks completed and 1 failed.
+in the place with no command, exited 0: 17 tasks passed.
 
-`root:format` failed:
+They are `root:format`, `root:lint`, `root:fence`, `root:changes`,
+`root:commits`, `nix:typecheck`, `plugin-sluice:validate`, `core:test`
+(351 tests), `core:count`, `cli:test` (1706 tests), `cli:count`,
+`cli:aws`, `forge:test`, `forge-fake:test`, `fakes:test`, `store:test` and
+`conformance:test` (519 tests).
 
-```
-ERRO file has changed path=crates/sluice-core/src/text.rs
-formatted 643 files (1 changed) in 7.561s
-Error: unexpected changes detected, --fail-on-change is enabled
-```
-
-The formatter's one change is in the test
-`no_line_of_a_subject_counts_as_a_trailer`, whose first tuple fits on one
-line:
-
-```diff
--            (
--                LANDING_SUBJECT,
--                format!("chore(land): #7 {folded}"),
--            ),
-+            (LANDING_SUBJECT, format!("chore(land): #7 {folded}")),
-```
-
-That edit was taken back out of the worktree, and is the apply stage's to
-make.
-
-These passed: `root:lint`, `root:fence`, `root:changes`, `root:commits`,
-`nix:typecheck`, `plugin-sluice:validate`, `core:test`, `core:count`,
-`cli:test` (1706 tests), `cli:count`, `cli:aws`, `forge:test`,
-`forge-fake:test`, `fakes:test`, `store:test` and `conformance:test`.
+The run left out `cli:dist-x86_64-linux`, `cli:dist-aarch64-linux` and
+`site:archive`, which run only in the forge.
 
 ## OpenSpec
 
 With the repository's pinned OpenSpec, 1.14.3:
 
 - `openspec validate <change> --strict`: the change is valid.
-- `openspec instructions apply --change <change> --json`: 11 of 11 tasks
+- `openspec instructions apply --change <change> --json`: 12 of 12 tasks
   done, state `all_done`.
 - In a scratch copy of `openspec`, `openspec archive <change> --yes`, then
   `openspec validate landing-subject --type spec --strict`, pass.
@@ -105,5 +85,6 @@ each shape, read one `Sluice-Submission`, `7`. The extended
 
 The site's three pages, the `using-sluice` skill with its
 `references/submit.md`, and `docs/examples/README.md` say what the default
-gives for each kind of subject. `vale` on the three site pages: 0 errors,
-0 warnings.
+gives for each kind of subject. They were read against the spec here.
+`vale` was not run again: it found 0 errors and 0 warnings on the three site
+pages on 2026-12-22, and they have not changed since.
