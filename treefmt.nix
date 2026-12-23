@@ -69,6 +69,9 @@ _: {
     # dash, and a parse error fails it.
     "plugins/herdr/lib/*.awk"
     "plugins/herdr/lib/*.jq"
+    # The line the herdr plugin puts between the files one jq reads, compared
+    # byte for byte.
+    "plugins/herdr/lib/between.txt"
     # The design model, in Allium: Allium has no formatter; models:typecheck
     # runs its checker over each model.
     "*.allium"

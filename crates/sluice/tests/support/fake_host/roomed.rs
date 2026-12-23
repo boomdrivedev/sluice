@@ -100,6 +100,7 @@ impl Tests for Roomed<'_> {
             RunKind::Queue => {
                 self.ask(&Asker::Queue(self.repository.clone()), Some(branch), cost)?
             }
+            RunKind::Asked => self.ask(&Asker::Asked, Some(branch), cost)?,
             RunKind::Session => {
                 let waiter = self.room.lock().wait(&self.repository, Some(branch));
                 let asked = self.ask(&Asker::Session(waiter), Some(branch), cost);
@@ -228,10 +229,14 @@ impl Tests for Roomed<'_> {
         self.inner.reads(reading)
     }
 
+    fn one_command(&self, tests: &Settings) -> Result<bool> {
+        self.inner.one_command(tests)
+    }
+
     fn tasks_of(
         &self,
         of: &sluice_seams::TasksOf,
-    ) -> Result<std::collections::BTreeMap<String, Vec<String>>> {
+    ) -> Result<std::collections::BTreeMap<String, sluice_seams::TasksHeld>> {
         self.inner.tasks_of(of)
     }
 

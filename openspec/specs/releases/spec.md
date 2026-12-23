@@ -203,9 +203,9 @@ the pool has a runner for its system.
 - **THEN** `root:release` fails, naming the pool, `macos-arm64` and
   `nix:build`
 
-### Requirement: The pool's run job pushes each archive's cache entry
+### Requirement: The pool's checks job pushes each archive's cache entry
 
-The run job of sluice's pool SHALL push the cache entries of each build
+The checks job of sluice's pool SHALL push the cache entries of each build
 that its checks left, by the repository's own step after the checks,
 `boomdrivedev/timber-action/push`, given the checkout that sluice's
 action names. Each archive's cache entry is then in timber's store
@@ -213,10 +213,10 @@ before the landing, for the publish to take
 (`a-publish-with-verdicts-asks-the-build-seam-for-nothing@46d5e8f58815`,
 `timbers-action-pushes-a-checks-jobs-cache-entries@537375c8d33a`).
 
-#### Scenario: The run job's own steps
+#### Scenario: The checks job's own steps
 
 - **WHEN** `root:release` reads `.github/workflows/sluice.yml`
-- **THEN** its run job's own steps run `boomdrivedev/timber-action/push`
+- **THEN** its checks job's own steps run `boomdrivedev/timber-action/push`
   with `checkout: ${{ steps.sluice.outputs.checkout }}`
 
 #### Scenario: A push of another checkout

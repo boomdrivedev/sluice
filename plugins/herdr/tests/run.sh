@@ -1232,7 +1232,9 @@ panes_at p3 "$scratch/home" p1 "$work"
 sh "$plugin/bin/watch.sh" --ensure &
 ensured $!
 within 10 'grep -q "\"folder\":\"$work\"" "$FAKE/worktree-lines"' || fail "no line of work came: $(cat "$FAKE/stdin-lines")"
-within 5 'grep -q "pane report-metadata p1 .*--token sluice=3 ahead · clean" "$FAKE/herdr-calls"' ||
+# The line, the repository's first document and the forecast's answer each
+# follow from the one before, and each waits two seconds at most.
+within 10 'grep -q "pane report-metadata p1 .*--token sluice=3 ahead · clean" "$FAKE/herdr-calls"' ||
   fail "the new pane's token is not about its repository: $(calls)"
 [ "$(grep -c " worktree $work\$" "$FAKE/stdin-lines")" = 1 ] || fail "not one worktree line for work: $(cat "$FAKE/stdin-lines")"
 [ "$(adds_of "$work")" = 1 ] || fail "its repository is not added once: $(cat "$FAKE/stdin-lines")"
@@ -3136,8 +3138,11 @@ git -C "$work" commit -q --allow-empty -m w4
 head=$(git -C "$work" rev-parse HEAD)
 : >"$FAKE/moved"
 within 10 'grep -q "\"head\":\"$head\"" "$FAKE/worktree-lines"' || fail "no line of the new head came: $(cat "$FAKE/worktree-lines")"
-within 1 'grep -q "pane report-metadata p1 .*--token sluice=4 ahead · clean" "$FAKE/herdr-calls"' ||
+within 1 'grep -q "pane report-metadata p1 .*--token sluice=4 ahead" "$FAKE/herdr-calls"' ||
   fail "the token did not follow the line within a second: $(calls)"
+# The forecast's answer comes close behind and waits for the next run.
+within 3 'grep -q "pane report-metadata p1 .*--token sluice=4 ahead · clean" "$FAKE/herdr-calls"' ||
+  fail "the token did not say the forecast: $(calls)"
 settled
 [ "$(forecasts_of "$work")" = 1 ] || fail "not one forecast: $(cat "$FAKE/stdin-lines")"
 rm -f "$FAKE/hold"
@@ -3242,6 +3247,202 @@ tokens
 hasnt 'report-metadata'
 tokens --refresh
 has '--ttl-ms 120000 --token sluice=#95 testing'
+pass
+
+# The state of three hosts' documents: repo's on two, plain's on one, with
+# their learned submissions and two forecasts, and nine panes that show
+# each kind of token.
+many_docs() {
+  # Four worktrees by name alone: the panes' kept file gives their tops.
+  md_n=0
+  for d in \
+    "$(doc ".host = \"deneb\" | .at = \"x\" | .branches[0].depth = 2 | .branches[0].submissions = [$(sub 95 '"/w/a"' testing), $(sub 96 '"/w/b"' queued)]
+      | .branches[0].candidates = [{id: \"c1\", submissions: [95], state: \"testing\", started: \"2026-10-16T19:42:00Z\", limit: 900,
+          tasks: [{target: \"a:test\", state: \"passed\"}, {target: \"b:test\", state: \"running\"}]}]
+      | .branches[0].recent = [{at: \"2026-10-16T19:44:00Z\", event: \"blamed\", id: 87}, {at: \"2026-10-16T19:33:10Z\", event: \"landed\", ids: [94], to: \"46cc\"}]
+      | .branches[0].recent_failed = {\"87\": [\"tests:t-cards\"]}
+      | .sessions = [{worktree: \"/w/f\", branch: \"main\", run: {started: \"2026-10-16T19:43:10Z\", command: \"make\"}}] | $held48")" \
+    "$(doc ".host = \"vega\" | .branches[0].recent = [{at: \"2026-10-16T19:44:30Z\", event: \"conflict\", id: 53, paths: [\"docs/a \\\\ b.md\"]}] | $release_busy | $held48")" \
+    "$(doc ".repository = \"$plain_common\" | .branches[0].depth = 1")"; do
+    md_n=$((md_n + 1))
+    printf '%s\n' "$d" >"$S/docs/h$md_n--x-1.json"
+  done
+  echo '{"95":{"path":"/w/a","branch":"main"},"87":{"path":"/w/c","branch":"main"}}' >"$S/docs/h1--x-1.paths"
+  echo '{"94":{"path":"/w/d","branch":"main"},"53":{"path":"/w/e","branch":"main"}}' >"$S/docs/h2--x-1.paths"
+  echo '{}' >"$S/docs/h3--x-1.paths"
+  mkdir -p "$S/checks"
+  echo '{"path":"/w/g","branch":"main","count":3,"result":"conflicts","with":[95],"paths":["docs/b.md","c"]}' >"$S/checks/1"
+  echo '{"path":"/w/h","branch":"main","count":2,"result":"clean","with":[],"paths":[]}' >"$S/checks/2"
+}
+# The panes kept in the server in the environment: each of the letters $@ a
+# pane p<letter> in the worktree /w/<letter> of repo, in the workspace w1,
+# beside one in plain, in w2, and one in no repository, in w3.
+many_panes() {
+  mkdir -p "$(folder_of "$1")"
+  printf '%s\n' "$HERDR_SOCKET_PATH" >"$(folder_of "$1")/socket"
+  mp_s=$1
+  shift
+  printf '%s\n' "$@" | jq -R -s -c --arg r "$common" --arg p "$plain_common" '
+    [splits("\n") | select(length > 0) | {pane_id: "p\(.)", workspace_id: "w1", cwd: "/w/\(.)", top: "/w/\(.)", repo: $r,
+      named: (if . == "n" then "release" else null end)}]
+    + [{pane_id: "q", workspace_id: "w2", cwd: "/p", top: "/p", repo: $p, named: "next"},
+       {pane_id: "z", workspace_id: "w3", cwd: "/z", top: null, repo: null, named: null}]' >"$(folder_of "$mp_s")/panes.json"
+}
+# What was set by the herdr calls logged, a line each: the socket, the
+# pane or workspace and the token, sorted.
+set_of() {
+  sed -n -e 's/^\([a-z]*\).sock: [a-z]* report-metadata \([^ ]*\) .*--token \(.*\)$/\1 \2 \3/p' \
+    -e 's/^\([a-z]*\).sock: [a-z]* report-metadata \([^ ]*\) .*--clear-token \(.*\)$/\1 \2 no \3/p' "$FAKE/herdr-calls" | LC_ALL=C sort
+}
+# The words of many_docs, as the script that read each file by itself set
+# them.
+many_words='herdr pa sluice=#95 testing 1/2 ▓▓▓▓▓░░░░░ 3m/15m
+herdr pb sluice=#96 queued
+herdr pc sluice=#87 BLAMED · tests:t-cards
+herdr pd sluice=#94 landed 12m
+herdr pe sluice=#53 CONFLICT · docs/a \\ b.md
+herdr pf sluice=checking 2m
+herdr pg sluice=3 ahead · conflicts #95 in b.md +1
+herdr ph sluice=2 ahead · clean
+herdr pn sluice=release · 3 queued · #12 testing 3/8 · 2 checking
+herdr q sluice=next · no records
+herdr w1 sluice_q=6 submissions · 1 held: release failed
+herdr w2 sluice_q=1 submission'
+
+fresh 'sidebar: every kind of token from one reading'
+many_docs
+many_panes herdr a b c d e f g h i n
+sh "$plugin/bin/tokens.sh"
+[ "$(set_of)" = "$many_words" ] || fail "set: $(set_of)"
+pass
+
+fresh 'sidebar: a torn file costs its own entry alone'
+many_docs
+many_panes herdr a b c d e f g h i n
+# h1's learned submissions cut inside a character, its last newline gone;
+# an empty check among good ones; a document cut short, one empty and one
+# of another shape.
+printf '{"95":{"path":"/w/\342' >"$S/docs/h1--x-1.paths"
+: >"$S/checks/1"
+printf '{"schema":"sluice/overview@1","repository":"' >"$S/docs/h0--x-1.json"
+: >"$S/docs/h2--w-1.json"
+echo '{"repository":"/r"}' >"$S/docs/h4--x-1.json"
+sh "$plugin/bin/tokens.sh"
+# #87's worktree was in the torn file and /w/g's count in the empty check.
+[ "$(set_of)" = "$(printf '%s\n' "$many_words" | grep -v -e '^herdr pc ' -e '^herdr pg ')" ] || fail "set: $(set_of)"
+# A server's own file torn: its tokens are set again, whole.
+: >"$FAKE/herdr-calls"
+printf '{"panes":{"pa' >"$(folder_of herdr)/tokens.json"
+sh "$plugin/bin/tokens.sh"
+[ "$(set_of | grep -c .)" = 10 ] || fail "set after its tokens' file was torn: $(set_of)"
+jq -e '.panes.pa' "$(folder_of herdr)/tokens.json" >/dev/null || fail "the torn file was not replaced"
+pass
+
+fresh 'sidebar: two servers from one reading'
+many_docs
+serve one
+many_panes one a h
+serve two
+many_panes two c
+L=$(logging jq)
+PATH="$L:$PATH" sh "$plugin/bin/tokens.sh" "$(folder_of one)" "$(folder_of two)"
+[ "$(set_of)" = "$(
+  printf '%s\n' "$many_words" | grep -e ' pa ' -e ' ph ' -e ' q ' -e ' w' | sed 's/^herdr/one/'
+  printf '%s\n' "$many_words" | grep -e ' pc ' -e ' q ' -e ' w' | sed 's/^herdr/two/'
+)" ] || fail "set: $(set_of)"
+[ "$(grep -c . "$FAKE/jq-calls")" = 1 ] || fail "the documents were read more than once: $(cat "$FAKE/jq-calls")"
+[ "$(jq -c '.panes | keys' "$(folder_of one)/tokens.json")" = '["pa","ph","q"]' ] || fail "server one keeps: $(cat "$(folder_of one)/tokens.json")"
+[ "$(jq -c '.panes | keys' "$(folder_of two)/tokens.json")" = '["pc","q"]' ] || fail "server two keeps: $(cat "$(folder_of two)/tokens.json")"
+# Only the server whose panes changed is called after.
+: >"$FAKE/herdr-calls"
+many_panes two c b
+sh "$plugin/bin/tokens.sh" "$(folder_of one)" "$(folder_of two)"
+[ "$(set_of)" = 'two pb sluice=#96 queued' ] || fail "set after one server's panes changed: $(set_of)"
+pass
+
+fresh 'sidebar: forty documents and checks cost what one does'
+# Every tool the script may run, logged, beside the stand-in herdr.
+L=$(logging sh jq git mv rm cat cksum cut basename dirname mkdir date sed awk grep head tail tr sort touch ln wc)
+started() { cat "$FAKE"/*-calls | grep -c .; }
+many_docs
+rm -f "$S"/docs/h[23]--* "$S/checks/2"
+many_panes herdr a g
+for f in "$FAKE"/*-calls; do : >"$f"; done
+PATH="$L:$PATH" sh "$plugin/bin/tokens.sh"
+one=$(started)
+set_of >"$t/one"
+rm -f "$(folder_of herdr)/tokens.json"
+i=1
+while [ "$i" -lt 40 ]; do
+  jq -c --arg r "/r$i" '.repository = $r' "$S/docs/h1--x-1.json" >"$S/docs/r$i--x-1.json"
+  cp "$S/docs/h1--x-1.paths" "$S/docs/r$i--x-1.paths"
+  jq -c --arg p "/r$i" '.path = $p' "$S/checks/1" >"$S/checks/r$i"
+  i=$((i + 1))
+done
+[ "$(find "$S/docs" -name '*.json' | wc -l)" -eq 40 ] && [ "$(find "$S/checks" -type f | wc -l)" -eq 40 ] || fail "not forty of each"
+for f in "$FAKE"/*-calls; do : >"$f"; done
+PATH="$L:$PATH" sh "$plugin/bin/tokens.sh"
+forty=$(started)
+set_of >"$t/forty"
+cmp -s "$t/one" "$t/forty" || fail "the tokens differ: $(cat "$t/one" "$t/forty")"
+[ -s "$t/one" ] || fail "no token was set"
+[ "$one" -gt 0 ] && [ "$forty" = "$one" ] || fail "forty started $forty processes, one $one: $(cat "$FAKE"/*-calls)"
+pass
+
+fresh 'watch: twenty changes in a second make two runs at most'
+doc >"$FAKE/watch-work.jsonl"
+touch "$FAKE/hold"
+L=$(logging sh)
+# A tick of a minute: whatever follows came from a wake.
+PATH="$L:$PATH" SLUICE_HERDR_TICK=60 sh "$plugin/bin/watch.sh" --ticks 60 2>"$t/log" &
+w=$!
+within 15 'grep -q "pane report-metadata p1 .*--token sluice=3 ahead · clean" "$FAKE/herdr-calls"' || fail "no token: $(calls)"
+settled
+: >"$FAKE/sh-calls"
+: >"$FAKE/herdr-calls"
+# Twenty documents kept as the reader keeps them, each waking the watcher.
+f=$(ls "$S"/docs/*.json)
+i=1
+while [ "$i" -le 20 ]; do
+  printf '%s\n' "$testing95" | jq -c --argjson n "$i" '.branches[0].candidates[0].tasks = [range(20) | {target: "t\(.)", state: (if . < $n then "passed" else "running" end)}]' >"$t/doc$i"
+  i=$((i + 1))
+done
+i=1
+while [ "$i" -le 20 ]; do
+  mv "$t/doc$i" "$f"
+  printf '%s\n' "$common" >>"$S/dirty"
+  kill -USR1 "$w"
+  sleep 0.03
+  i=$((i + 1))
+done
+within 4 'grep -q "pane report-metadata p1 .*--token sluice=#95 testing 20/20" "$FAKE/herdr-calls"' || fail "the last change is not shown: $(calls)"
+settled
+runs=$(grep -c 'bin/tokens.sh' "$FAKE/sh-calls")
+[ "$runs" -ge 1 ] && [ "$runs" -le 2 ] || fail "$runs runs: $(cat "$FAKE/sh-calls")"
+rm -f "$FAKE/hold"
+kill "$w" 2>/dev/null
+wait "$w" 2>/dev/null
+pass
+
+fresh 'watch: changes that never stop hold up no tick'
+printf '%s\n' "$testing95" >"$FAKE/watch-work.jsonl"
+touch "$FAKE/hold"
+SLUICE_HERDR_TICK=1 sh "$plugin/bin/watch.sh" --ticks 60 2>"$t/log" &
+w=$!
+within 15 'grep -q "pane report-metadata p1 .*--token sluice=#95 testing" "$FAKE/herdr-calls"' || fail "no token: $(calls)"
+: >"$FAKE/herdr-calls"
+i=0
+while [ "$i" -lt 60 ]; do
+  printf '%s\n' "$common" >>"$S/dirty"
+  kill -USR1 "$w"
+  sleep 0.2
+  i=$((i + 1))
+done
+# Nothing changed the token, so only a minute's pass, four ticks, sets it.
+grep -q "pane report-metadata p1 .*--token sluice=#95 testing" "$FAKE/herdr-calls" || fail "no minute's pass in twelve seconds of changes: $(calls)"
+rm -f "$FAKE/hold"
+kill "$w" 2>/dev/null
+wait "$w" 2>/dev/null
 pass
 
 echo

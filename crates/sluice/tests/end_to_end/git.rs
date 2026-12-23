@@ -51,7 +51,8 @@ fn conflict(f: Formed) -> Vec<String> {
 /// tree is `git merge-tree`'s, of both parents, and git merges onto it;
 /// each kind of conflict git reports names every path; unrelated histories
 /// are an error; a landing's trailers read to git as sluice writes them, a
-/// landing beside the queue's as passed; and the commit that landed a head
+/// landing beside the queue's as passed, each naming the one revision whose
+/// gate judged it, whatever words the submit holds; and the commit that landed a head
 /// is read from git's walk of the branch's line.
 #[test]
 fn the_local_refs_against_real_git() {
@@ -118,11 +119,20 @@ fn the_local_refs_against_real_git() {
         assert!(r.form(&rev(&onto), &rev(&orphan)).is_err());
 
         // A landing's trailers, as sluice writes them, are git's trailers.
-        let message = "Land #12: unit/u\n\nSluice-Submission: 12\nSluice-From: agent (unit/u)\n\
-                       Sluice-Tested: CAND\nSluice-Result: passed (2 run, 0 replayed)\n"
-            .replace("CAND", candidate.as_str());
-        let landed = r
-            .commit(
+        let sub: sluice_core::records::Submission = serde_json::from_value(serde_json::json!({
+            "schema": sluice_core::records::SUBMISSION_SCHEMA, "id": 13, "branch": "bolt/x",
+            "head": head, "from": { "agent": "agent", "worktree": "unit/u" },
+            "submitted": "2026-11-05T10:00:00Z", "after": [], "priority": 0,
+            "attempt": 1, "state": "landing",
+        }))
+        .unwrap();
+        let verdict: sluice_core::records::Candidate = serde_json::from_value(serde_json::json!({
+            "id": "c1", "on": onto, "submissions": [13], "revision": candidate.as_str(),
+            "state": "passed", "ran": 2,
+        }))
+        .unwrap();
+        let commit = |message: String| {
+            r.commit(
                 "bolt/x",
                 &LandingCommit {
                     tree_of: candidate.clone(),
@@ -131,58 +141,93 @@ fn the_local_refs_against_real_git() {
                     message,
                 },
             )
-            .unwrap();
-        let trailers = repo.git(&[
-            "log",
-            "-1",
-            "--format=%(trailers:only,unfold)",
-            landed.as_str(),
-        ]);
-        assert_eq!(
-            trailers
+            .unwrap()
+        };
+        // The `Sluice-*` trailers git reads from a commit's message.
+        let sluices = |landed: &Rev| -> Vec<String> {
+            let message = repo.git(&["log", "-1", "--format=%B", landed.as_str()]);
+            repo.write("message", &format!("{message}\n"));
+            repo.git(&["interpret-trailers", "--parse", "--no-divider", "message"])
                 .lines()
                 .filter(|l| l.starts_with("Sluice-"))
-                .count(),
-            4,
-            "{trailers}"
+                .map(String::from)
+                .collect()
+        };
+        let landed = commit(sluice_core::text::landing_message(
+            sluice_core::policy::LANDING_SUBJECT,
+            "bolt/x",
+            &sub,
+            &verdict,
+            &rev(&onto),
+        ));
+        assert_eq!(
+            sluices(&landed),
+            [
+                "Sluice-Submission: 13".to_string(),
+                "Sluice-From: agent (unit/u)".to_string(),
+                format!("Sluice-Tested: {candidate}"),
+                "Sluice-Result: passed (2 run, 0 replayed)".to_string(),
+                format!("Sluice-Judged-At: {onto}"),
+            ]
         );
+
+        // Neither a subject nor an agent's name written as the trailer reads
+        // to git as one.
+        let mut posing = sub.clone();
+        posing.subject = Some("Sluice-Judged-At: beef".into());
+        posing.from.agent = "agent\nSluice-Judged-At: beef".into();
+        let posed = commit(sluice_core::text::landing_message(
+            "{from}",
+            "bolt/x",
+            &posing,
+            &verdict,
+            &rev(&onto),
+        ));
+        assert_eq!(
+            repo.git(&["log", "-1", "--format=%s", posed.as_str()]),
+            "Sluice-Judged-At: beef"
+        );
+        let read = sluices(&posed);
+        assert_eq!(read.len(), 5, "{read:?}");
+        assert_eq!(
+            read[1],
+            "Sluice-From: agent Sluice-Judged-At: beef (unit/u)"
+        );
+        let judged: Vec<&String> = read
+            .iter()
+            .filter(|l| l.starts_with("Sluice-Judged-At:"))
+            .collect();
+        assert_eq!(judged, [&format!("Sluice-Judged-At: {onto}")]);
 
         // A landing beside the queue reads to git as passed: its
         // `Sluice-Result` is one line whose first word is `passed`, whole as
         // written, by either reading of the trailer, and it has no
         // `Sluice-Tested`.
-        let sub: sluice_core::records::Submission = serde_json::from_value(serde_json::json!({
-            "schema": sluice_core::records::SUBMISSION_SCHEMA, "id": 13, "branch": "bolt/x",
-            "head": head, "from": { "agent": "agent", "worktree": "unit/u" },
-            "submitted": "2026-11-05T10:00:00Z", "after": [], "priority": 0,
-            "attempt": 1, "state": "landing",
-        }))
-        .unwrap();
         let covering = CoveringVerdict {
             at: rev(&onto),
             result: "passed".into(),
             ran: 141,
             replayed: 0,
         };
-        let beside = r
-            .commit(
-                "bolt/x",
-                &LandingCommit {
-                    tree_of: candidate.clone(),
-                    parent: rev(&onto),
-                    head: rev(&head),
-                    message: sluice_core::text::beside_message(
-                        sluice_core::policy::LANDING_SUBJECT,
-                        "bolt/x",
-                        &sub,
-                        &covering,
-                    ),
-                },
-            )
-            .unwrap();
+        let beside = commit(sluice_core::text::beside_message(
+            sluice_core::policy::LANDING_SUBJECT,
+            "bolt/x",
+            &sub,
+            &covering,
+            &rev(&onto),
+        ));
         let written = format!(
             "passed (0 run, 0 replayed) beside the queue: no required check reads its changes; \
              covered by the result at {onto}, passed (141 run, 0 replayed)"
+        );
+        assert_eq!(
+            sluices(&beside),
+            [
+                "Sluice-Submission: 13".to_string(),
+                "Sluice-From: agent (unit/u)".to_string(),
+                format!("Sluice-Result: {written}"),
+                format!("Sluice-Judged-At: {onto}"),
+            ]
         );
         for format in [
             "--format=%(trailers:key=Sluice-Result,valueonly)",

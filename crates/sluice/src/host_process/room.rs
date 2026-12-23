@@ -45,13 +45,20 @@
 //!   what the reserve keeps, and less what the combinations waiting are
 //!   owed while the turn is theirs, what the reserve keeps counted toward
 //!   what they are owed. Held, the turn becomes the queue's.
-//! - A refusal records or renews the run's wait and its cost, and a hold
+//! - A part for a check asked for at a landed revision is held where its
+//!   cost fits the room left less what the reserve keeps and less what
+//!   every combination and every session waiting is owed, whosever the turn
+//!   is, of any repository. Refused, it records no wait and is owed nothing;
+//!   held, it moves no turn, and the share never counts it
+//!   (`sluice-runs-named-checks-at-a-landed-revision-when-asked@b46bad36b85c`).
+//! - A combination's or a session's refusal records or renews the run's wait and its cost, and a hold
 //!   removes it. A combination's wait counts within thirty seconds of its
 //!   round's last ask; a session's or a preview's while its asker waits.
 //! - The allocation changes from the next ask; a part held or a run going
 //!   keeps the cost it was held at
 //!   (`host-settings-apply-from-the-next-round@a3d1a59d18de`).
 //! - While the host is drained, every ask is refused with its wait recorded,
+//!   but for a check asked for at a landed revision, which records none,
 //!   the turn stays as it is, and no part that frees is owed to anyone. A
 //!   part held before is still taken by its run
 //!   (`a-drained-host-starts-no-run-and-cuts-none@f8d464d8bf22`).
@@ -152,6 +159,9 @@ pub struct Share {
 pub enum Asker {
     Queue(PathBuf),
     Session(u64),
+    /// A check asked for at a landed revision, whose round asks again and
+    /// waits for nothing.
+    Asked,
 }
 
 impl Asker {
@@ -159,6 +169,7 @@ impl Asker {
         match self {
             Asker::Queue(_) => RunKind::Queue,
             Asker::Session(_) => RunKind::Session,
+            Asker::Asked => RunKind::Asked,
         }
     }
 }
@@ -353,12 +364,11 @@ impl Room {
     }
 
     /// The part of the allocation a run of `kind` may take: all of it for
-    /// a combination's, and for a session's or a preview's all of it but
-    /// the reserve.
+    /// a combination's, and for any other all of it but the reserve.
     fn allocation_for(&self, kind: RunKind) -> Cost {
         match kind {
             RunKind::Queue => self.allocation,
-            RunKind::Session => self.allocation.less(&self.reserve()),
+            RunKind::Session | RunKind::Asked => self.allocation.less(&self.reserve()),
         }
     }
 
@@ -381,7 +391,7 @@ impl Room {
         for kind in self.held.values().map(|h| h.kind).chain(going) {
             match kind {
                 RunKind::Queue => out.queue += 1,
-                RunKind::Session => out.sessions += 1,
+                RunKind::Session | RunKind::Asked => out.sessions += 1,
             }
         }
         Ok(out)
@@ -428,20 +438,20 @@ impl Room {
     }
 
     /// Each repository's runs under test: its runs going and its parts
-    /// held, of any kind.
+    /// held, of any kind but those asked for at a landed revision.
     fn under_test(&self) -> Result<BTreeMap<PathBuf, usize>> {
         let mut out: BTreeMap<PathBuf, usize> = match &self.count {
             // The registry holds the room's own parts among its entries.
             Count::Registry(r) => return r.under_test(),
             Count::Own(going) => {
                 let mut out = BTreeMap::new();
-                for g in going.values() {
+                for g in going.values().filter(|g| g.kind != RunKind::Asked) {
                     *out.entry(g.repository.clone()).or_default() += 1;
                 }
                 out
             }
         };
-        for h in self.held.values() {
+        for h in self.held.values().filter(|h| h.kind != RunKind::Asked) {
             *out.entry(h.repository.clone()).or_default() += 1;
         }
         Ok(out)
@@ -653,7 +663,7 @@ impl Room {
                 .iter()
                 .find(|w| w.id == *id)
                 .and_then(|w| w.branch.clone()),
-            Asker::Queue(_) => None,
+            Asker::Queue(_) | Asker::Asked => None,
         });
         let kind = asker.kind();
         let cost = self.cost_of(kind, declared);
@@ -664,6 +674,7 @@ impl Room {
                     self.branch_wait(repo, branch.as_deref(), now);
                 }
                 Asker::Session(id) => self.session_wait(*id, repository, branch, cost, now),
+                Asker::Asked => {}
             }
             return Ok(Asked::Refused(Why::Drained));
         }
@@ -719,6 +730,12 @@ impl Room {
                     None
                 }
             }
+            Asker::Asked => {
+                let combinations = self.owed_to_combinations(free)?;
+                let sessions = self.owed_to_sessions(free, kept);
+                let left = Room::sessions_room(free, kept, combinations).less(&sessions);
+                (!cost.fits(&left)).then_some(Why::Full)
+            }
         };
         if let Some(why) = refused {
             return Ok(Asked::Refused(why));
@@ -732,6 +749,7 @@ impl Room {
             admitted: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
             branch: branch.clone(),
             cost: Some(cost),
+            asked: kind == RunKind::Asked,
         };
         let admission = match &self.count {
             Count::Registry(r) => {
@@ -759,12 +777,16 @@ impl Room {
                 .remove(&(repo.clone(), branch.clone()))
                 .map(|w| w.since),
             Asker::Session(_) => session_since,
+            Asker::Asked => None,
         };
-        self.waits.push(Wait {
-            repository: repository.to_path_buf(),
-            branch: branch.clone(),
-            waited: since.map_or(Duration::ZERO, |s| now.saturating_duration_since(s)),
-        });
+        // A run that is owed no room waited for none.
+        if *asker != Asker::Asked {
+            self.waits.push(Wait {
+                repository: repository.to_path_buf(),
+                branch: branch.clone(),
+                waited: since.map_or(Duration::ZERO, |s| now.saturating_duration_since(s)),
+            });
+        }
         let id = self.id();
         self.held.insert(
             id,
@@ -930,7 +952,7 @@ impl Room {
 fn entry_kind(kind: RunKind) -> host_count::Kind {
     match kind {
         RunKind::Queue => host_count::Kind::Queue,
-        RunKind::Session => host_count::Kind::Session,
+        RunKind::Session | RunKind::Asked => host_count::Kind::Session,
     }
 }
 
@@ -1025,6 +1047,13 @@ impl Shared {
         let asked = match kind {
             RunKind::Queue => room.ask(
                 &Asker::Queue(repository.to_path_buf()),
+                repository,
+                Some(branch),
+                declared,
+                Instant::now(),
+            )?,
+            RunKind::Asked => room.ask(
+                &Asker::Asked,
                 repository,
                 Some(branch),
                 declared,
@@ -1162,6 +1191,91 @@ mod tests {
         let id = held(room, asker, now);
         room.started(id);
         id
+    }
+
+    /// satisfies: `sluice-runs-named-checks-at-a-landed-revision-when-asked`:
+    /// a check asked for at a landed revision takes only the room that the
+    /// combinations, the sessions and the reserve leave, of any repository;
+    /// refused, it is owed nothing; and the share never counts it.
+    #[test]
+    fn an_asked_run_takes_only_what_the_queue_leaves() {
+        let now = Instant::now();
+        let other = PathBuf::from("/host/other.git");
+        let elsewhere = Asker::Queue(other.clone());
+
+        // The reserve is kept from it, and the rest is its to take.
+        let mut room = Room::new(runs(2), 2, 1);
+        let asked = go(&mut room, &Asker::Asked, now);
+        assert_eq!(refused(&mut room, &Asker::Asked, now), Why::Full);
+        let holds = room.holds().unwrap();
+        assert_eq!((holds.queue.cores, holds.sessions.cores), (0, 4));
+        // It took none of what a combination may take first.
+        let queued = go(&mut room, &queue(), now);
+        room.ended(asked);
+        room.ended(queued);
+
+        // The room that a waiting combination is owed, whichever repository
+        // it is of, is never an asked run's, though the run would fit and
+        // the turn is the sessions'.
+        let two = DeclaredCost {
+            cores: 2,
+            memory: 0,
+            undeclared: false,
+        };
+        let mut room = Room::new(runs(2), 2, 0);
+        let first = go(&mut room, &queue(), now);
+        let half = room.ask(&queue(), &repo(), None, &two, now).unwrap();
+        assert!(matches!(half, Asked::Held(_)));
+        assert_eq!(
+            refused_for(&mut room, &elsewhere, &other, now),
+            Why::Full,
+            "two cores are left of the four it needs"
+        );
+        for turn in [Turn::Queue, Turn::Sessions] {
+            room.turn = turn;
+            let small = room.ask(&Asker::Asked, &repo(), None, &two, now).unwrap();
+            assert_eq!(small, Asked::Refused(Why::Full), "{turn:?}");
+            assert_eq!(room.turn(), turn);
+        }
+        // Refused, it is owed nothing: the room that frees is the
+        // combination's, and nothing of the ask waits.
+        assert_eq!(room.waiting(now).queue, 1);
+        assert_eq!(room.waiting(now).sessions, 0);
+        room.ended(first);
+        held_for(&mut room, &elsewhere, &other, now);
+
+        // Nor is what a waiting session is owed.
+        let mut room = Room::new(runs(1), 1, 0);
+        let going = go(&mut room, &queue(), now);
+        let agent = room.wait(&repo(), None);
+        assert_eq!(refused(&mut room, &Asker::Session(agent), now), Why::Full);
+        room.ended(going);
+        assert_eq!(refused(&mut room, &Asker::Asked, now), Why::Full);
+        held(&mut room, &Asker::Session(agent), now);
+
+        // The share puts first the repository with the fewest runs, and an
+        // asked run is none of them.
+        let mut room = Room::new(runs(3), 3, 0);
+        let asked = go(&mut room, &Asker::Asked, now);
+        let theirs = held_for(&mut room, &elsewhere, &other, now);
+        room.started(theirs);
+        let shares = room.repositories(now).unwrap();
+        assert_eq!(shares.get(&repo()), None);
+        assert_eq!(shares[&other].under_test, 1);
+        assert!(room.waits().iter().all(|w| w.repository == other));
+        room.ended(asked);
+
+        // Two repositories' combinations wait for one place: the one that
+        // waited longer comes first, though it has an asked run going.
+        let later = now + Duration::from_secs(1);
+        let mut room = Room::new(runs(2), 2, 0);
+        go(&mut room, &Asker::Asked, now);
+        let waited = room.wait(&repo(), None);
+        let session = go(&mut room, &Asker::Session(waited), now);
+        assert_eq!(refused(&mut room, &queue(), now), Why::Full);
+        assert_eq!(refused_for(&mut room, &elsewhere, &other, later), Why::Full);
+        room.ended(session);
+        assert_eq!(room.owed(later).unwrap(), Some(repo()));
     }
 
     /// Where a combination's run and a session's both wait for one free
@@ -1339,7 +1453,7 @@ mod tests {
             assert_eq!(room.freed(now).unwrap(), None, "a freed part is owed none");
             assert_eq!(room.owed(now).unwrap(), None);
         }
-        for kind in [RunKind::Queue, RunKind::Session] {
+        for kind in [RunKind::Queue, RunKind::Session, RunKind::Asked] {
             assert!(room.hold(kind, &repo(), "main", &EVEN).unwrap().is_none());
         }
         assert!(told.lock().unwrap().is_empty());

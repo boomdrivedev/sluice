@@ -95,4 +95,4 @@ target.github_release = { credential = "sluice-releases", assets = [
 channel = "beta"
 runs = { ci = "github-actions" }
 setup = "proto"
-target.cloudflare_workers = { archive = "sluice-site.tar.gz", credentials = { CLOUDFLARE_API_TOKEN = "cloudflare-sites" } }
+target.cloudflare_workers = { archive = "sluice-site.tar.gz", folder = "site", credentials = { CLOUDFLARE_API_TOKEN = "cloudflare-sites" } }

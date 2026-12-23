@@ -170,11 +170,39 @@ pub struct Holding {
     pub registers: bool,
 }
 
+/// A repository that a `host.toml` registers to a drive its `drives` names.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Registration {
+    /// The file that registers it.
+    pub host_toml: PathBuf,
+    /// Its name now, `<owner>/<name>`.
+    pub name: String,
+    /// Its earlier names, in the file's order.
+    pub was: Vec<String>,
+}
+
+/// A `host.toml` that does not read, and why.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Unread {
+    pub host_toml: PathBuf,
+    pub why: String,
+}
+
+/// Each file of a folder that reads, by its path, beside each that does
+/// not.
+type Files = (Vec<(PathBuf, Attachment)>, Vec<Unread>);
+
 impl Accounts {
     /// Each `<account>/host.toml` of the accounts folder that reads, in the
     /// order of the accounts' ids, by its path, beside the refusals of each
     /// that does not read; none where the folder is not there.
     pub fn attachments(&self) -> Result<(Vec<(PathBuf, Attachment)>, Vec<String>)> {
+        let (read, unread) = self.files()?;
+        Ok((read, unread.into_iter().map(|u| u.why).collect()))
+    }
+
+    /// [`Accounts::attachments`], each refusal with its file's path.
+    fn files(&self) -> Result<Files> {
         let mut folders: Vec<PathBuf> = match std::fs::read_dir(&self.folder) {
             Ok(entries) => entries
                 .filter_map(|entry| entry.ok().map(|entry| entry.path()))
@@ -195,10 +223,33 @@ impl Accounts {
             match read_attachment(&path) {
                 Ok(Some(attachment)) => read.push((path, attachment)),
                 Ok(None) => {}
-                Err(error) => unread.push(error.to_string()),
+                Err(error) => unread.push(Unread {
+                    why: error.to_string(),
+                    host_toml: path,
+                }),
             }
         }
         Ok((read, unread))
+    }
+
+    /// Each repository that a `host.toml` registers to a drive its `drives`
+    /// names, in the order of the accounts' ids, each file's drives and each
+    /// drive's repositories, beside each file that does not read. A drive
+    /// whose repositories the cloud has not sent registers none.
+    pub fn registrations(&self) -> Result<(Vec<Registration>, Vec<Unread>)> {
+        let (read, unread) = self.files()?;
+        let mut all = Vec::new();
+        for (host_toml, attachment) in &read {
+            for drive in &attachment.drives {
+                let given = registered(attachment, &drive.id).unwrap_or_default();
+                all.extend(given.into_iter().map(|(name, was)| Registration {
+                    host_toml: host_toml.clone(),
+                    name,
+                    was,
+                }));
+            }
+        }
+        Ok((all, unread))
     }
 
     /// The `host.toml` whose drive holds `repository`, `<owner>/<name>` in
@@ -217,7 +268,13 @@ impl Accounts {
         for (host_toml, attachment) in read {
             for drive in &attachment.drives {
                 match registered(&attachment, &drive.id) {
-                    Some(names) if names.iter().any(|n| n.eq_ignore_ascii_case(repository)) => {
+                    Some(given)
+                        if given.iter().any(|(name, was)| {
+                            std::iter::once(name)
+                                .chain(was)
+                                .any(|n| n.eq_ignore_ascii_case(repository))
+                        }) =>
+                    {
                         let drive = drive.id.clone();
                         let holding = Holding {
                             host_toml,
@@ -243,10 +300,10 @@ impl Accounts {
     }
 }
 
-/// The names of each repository that `attachment`'s
-/// `registered_repositories` gives the drive `drive`, earlier names among
-/// them; none where the table gives the drive no value it reads.
-fn registered(attachment: &Attachment, drive: &str) -> Option<Vec<String>> {
+/// Each repository that `attachment`'s `registered_repositories` gives the
+/// drive `drive`: its name, and its earlier names; none where the table
+/// gives the drive no value it reads.
+fn registered(attachment: &Attachment, drive: &str) -> Option<Vec<(String, Vec<String>)>> {
     let value = attachment
         .tools
         .get(REGISTERED_REPOSITORIES)?
@@ -255,20 +312,19 @@ fn registered(attachment: &Attachment, drive: &str) -> Option<Vec<String>> {
     if let Some(names) = value.as_array() {
         return names
             .iter()
-            .map(|name| name.as_str().map(str::to_owned))
+            .map(|name| Some((name.as_str()?.to_owned(), Vec::new())))
             .collect();
     }
-    let mut all = Vec::new();
-    for (name, about) in value.as_table()? {
-        all.push(name.clone());
+    let given = value.as_table()?.iter().map(|(name, about)| {
         let was = about.get("was").and_then(|was| was.as_array());
-        all.extend(
-            was.into_iter()
-                .flatten()
-                .filter_map(|earlier| earlier.as_str().map(str::to_owned)),
-        );
-    }
-    Some(all)
+        let was = was
+            .into_iter()
+            .flatten()
+            .filter_map(|earlier| earlier.as_str().map(str::to_owned))
+            .collect();
+        (name.clone(), was)
+    });
+    Some(given.collect())
 }
 
 /// A drive, by its id.
@@ -1902,6 +1958,62 @@ pub(crate) mod tests {
                 []
             );
         });
+    }
+
+    /// Each repository that a `host.toml` registers to a drive its `drives`
+    /// names is given with the file and its earlier names, from both forms
+    /// of the table; one of a drive the file does not name, or whose
+    /// repositories the cloud has not sent, is not; and a file that does not
+    /// read is given beside them.
+    #[test]
+    fn each_registration_of_the_hosts_drives_is_given() {
+        let scratch = tempfile::tempdir().unwrap();
+        let folder = scratch.path().join("accounts");
+        let accounts = Accounts {
+            folder: folder.clone(),
+            keys: Arc::new(MemoryKeys::default()),
+            words: host_calls(),
+        };
+        assert_eq!(accounts.registrations().unwrap(), (vec![], vec![]));
+        let with = |path: &Path, table: &str| {
+            let mut text = std::fs::read_to_string(path).unwrap();
+            text.push_str(table);
+            std::fs::write(path, text).unwrap();
+        };
+        let a = attach(&folder, "acct-a", REFUSING, &["d1", "unsent"]);
+        with(
+            &a,
+            "\n[registered_repositories]\nd1 = [\"acme/atlas\", \"acme/new\"]\n\
+             unnamed = [\"acme/other\"]\n",
+        );
+        let b = attach(&folder, "acct-b", REFUSING, &["d2"]);
+        with(
+            &b,
+            "\n[registered_repositories.d2]\n\
+             \"acme/charts\" = { id = 7, was = [\"acme/maps\", \"old/maps\"] }\n",
+        );
+        attach(&folder, "acct-c", REFUSING, &["d3"]);
+        let unread = folder.join("acct-d/host.toml");
+        std::fs::create_dir_all(unread.parent().unwrap()).unwrap();
+        std::fs::write(&unread, "not [toml").unwrap();
+
+        let given = |host_toml: &Path, name: &str, was: &[&str]| Registration {
+            host_toml: host_toml.to_path_buf(),
+            name: name.into(),
+            was: was.iter().map(|w| w.to_string()).collect(),
+        };
+        let (registrations, refused) = accounts.registrations().unwrap();
+        assert_eq!(
+            registrations,
+            [
+                given(&a, "acme/atlas", &[]),
+                given(&a, "acme/new", &[]),
+                given(&b, "acme/charts", &["acme/maps", "old/maps"]),
+            ]
+        );
+        assert_eq!(refused.len(), 1, "{refused:?}");
+        assert_eq!(refused[0].host_toml, unread);
+        assert!(!refused[0].why.is_empty());
     }
 
     /// A served drive's store opens with its backend at the serve, with no
