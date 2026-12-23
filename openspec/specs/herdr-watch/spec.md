@@ -177,23 +177,53 @@ again. Its tick SHALL test no worktree's head.
 
 #### Scenario: A change wakes it
 
-- **WHEN** a source prints a document in which `#95`, from a pane's
-  worktree, starts testing
+- **WHEN** no change came in the last two seconds, and a source prints a
+  document in which `#95`, from a pane's worktree, starts testing
 - **THEN** within a second the pane's token says `#95 testing`, without
   waiting for a tick
 
+### Requirement: Changes that come close together make one run
+
+The watcher SHALL start at most one run for changes each two seconds,
+and SHALL show the last change at most two seconds late. Changes that
+never stop SHALL hold up no tick. One run SHALL read the documents and
+the checks once for every server, with the same number of processes
+however many documents and checks the host keeps, beside one herdr call
+for each token that changed.
+
+#### Scenario: Twenty changes in one second
+
+- **WHEN** a source prints twenty documents within one second
+- **THEN** the watcher sets the tokens in at most two runs, and the
+  pane's token says what the twentieth document says
+
+#### Scenario: Forty documents
+
+- **WHEN** the host keeps forty documents and forty checks, and one run
+  sets the same tokens as with one document and one check
+- **THEN** the two runs start the same number of processes
+
+#### Scenario: Two servers
+
+- **WHEN** a document changes in a repository that two herdr servers
+  have panes in
+- **THEN** one `jq` reads the documents and the checks, and each server's
+  panes get their own tokens
+
 ### Requirement: The host runs one watcher and two processes for each source
 
-The watcher SHALL run as one process beside its tick's sleep, and each
-source as its command and one reader of its lines, whatever the number
-of herdr servers it serves.
+The watcher SHALL run as one process beside its tick's sleep, and, for
+two seconds from each run's start, the sleep that the next run waits for,
+and each source as its command and one reader of its lines, whatever the
+number of herdr servers it serves.
 
 #### Scenario: Three servers, two repositories
 
 - **WHEN** three herdr servers have panes in two repositories with
   sluice's records, and the sources have run for a tick
 - **THEN** the plugin's processes on the host are the watcher, its
-  sleep, and the command and reader of each of the two sources: six
+  sleep, and the command and reader of each of the two sources: six,
+  once two seconds have passed since a run
 
 ### Requirement: The watcher ends with the herdr server that started it
 
@@ -244,7 +274,7 @@ The watcher SHALL write `worktree <folder>` on its source's input for each folde
 #### Scenario: A new pane with no git
 
 - **WHEN** a pane is created in a worktree of a repository with sluice's records
-- **THEN** within a second of the worktree's line the pane's token is about that repository, and the source's input got one `worktree <folder>` line
+- **THEN** within two seconds of the worktree's line the pane's token is about that repository, and the source's input got one `worktree <folder>` line
 
 #### Scenario: The last pane in a folder closes
 
