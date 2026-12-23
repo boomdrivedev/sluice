@@ -305,6 +305,7 @@ fn the_check_seam_counts_the_hosts_running_checks() {
             admitted: "2026-10-23T09:00:00Z".into(),
             branch: None,
             cost: None,
+            asked: false,
         };
         checks
             .host_count()
@@ -329,5 +330,18 @@ fn the_check_seam_counts_the_hosts_running_checks() {
         );
         drop(a);
         assert_eq!(checks.running().unwrap(), Running::default());
+    })
+}
+
+/// `the-command-runner-runs-one-command-and-never-replays@ef0f0297f709`: a
+/// suite is one command where `[tests] runner` says `command`, and no one
+/// command under moon.
+#[test]
+fn a_suite_is_one_command_under_the_command_runner_alone() {
+    crate::in_kit(|kit, _| {
+        let checks = profile(&Scratch::new(&kit, "one-command"));
+        let moon = Settings::from([("runner".into(), Setting::Text("moon".into()))]);
+        assert!(checks.one_command(&command("true")).unwrap());
+        assert!(!checks.one_command(&moon).unwrap());
     })
 }

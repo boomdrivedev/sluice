@@ -71,6 +71,23 @@ keeps a release build off the machines your agents work on:
 A run whose checks may run only in pools that have no runner for its
 system waits, as any run nothing can take waits.
 
+A pool takes a check you ask for with
+[`sluice check`](/reference/commands/#sluice-check) in the same way: at
+a revision the branch already holds, in a job of its own, signed by the
+pool's signer. It suits a heavy check, such as an end-to-end suite,
+that no branch requires and that you want on a revision before you
+release it. Say where that check runs in the policy, though no
+`require` lists it: the pool in `[runs_on]`, and its systems in
+[`systems_for`](/reference/configuration/#branchespatternsystems_for).
+
+```toml
+[runs_on]
+"#check-e2e" = ["github"]
+
+[branches.main.systems_for]
+"#check-e2e" = ["linux-x64"]
+```
+
 A pool's usual start is the median time from dispatch to start of its
 last twenty runs on the branch. The branch's state keeps those twenty
 times, each written as the host that runs the queue sees the pool's job
@@ -89,7 +106,7 @@ to take it, the combination is not passed: no one is blamed, and the
 combination is formed again.
 
 sluice claims the run, writes the claim in the branch's state, and then
-starts the pool's job, under the claim, `pool/github/12`. The next round
+starts the pool's job, under the claim, `pool/github/12-4f2c9e1b7a30`. The next round
 starts a claim written and not started, and never starts one twice.
 The host that runs the queue reads the run as running from the job's
 own start, and its time limit counts from there.

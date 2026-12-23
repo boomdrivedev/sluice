@@ -1795,8 +1795,9 @@ impl Sluice<'_> {
     }
 
     /// Whether `branch`'s records hold a submission not out, a combination
-    /// under test, a checkout to release, one a round left untried among
-    /// them, or a take owed to a branch that follows it, the question `sluice run` asks
+    /// under test, a check asked for that a machine may take, a checkout to
+    /// release, one a round left untried among them, or a take owed to a
+    /// branch that follows it, the question `sluice run` asks
     /// of each branch on every pass, read from the records alone: no
     /// revision of the branch and no policy, so a branch with nothing in
     /// play costs its pass the records' read. A run goes on after its queue
@@ -1820,9 +1821,11 @@ impl Sluice<'_> {
             .as_ref()
             .is_some_and(|l| l.refused.is_some())
         {
-            return Ok(!line.doc.release.is_empty() || self.left_in_play(&line)?);
+            let asked = line.doc.asked.iter().any(|a| a.at_work());
+            return Ok(asked || !line.doc.release.is_empty() || self.left_in_play(&line)?);
         }
         Ok(line.subs.values().any(|s| !s.state.is_out())
+            || line.doc.asked.iter().any(|a| a.at_work())
             || line.doc.candidates.iter().any(|c| c.state.under_test())
             || !line.doc.release.is_empty()
             || self.left_in_play(&line)?)
@@ -2460,6 +2463,10 @@ mod tests {
             Ok((branch == BRANCH).then(|| Rev::new("tip")))
         }
 
+        fn named(&self, _: &str, _: &str) -> Result<sluice_seams::Named> {
+            unreachable!("a submit names no revision")
+        }
+
         fn copy(&self, _: &str) -> Result<HostCopy> {
             Ok(HostCopy::Itself)
         }
@@ -2495,6 +2502,10 @@ mod tests {
         }
 
         fn contains(&self, _: &Rev, _: &Rev) -> Result<bool> {
+            unreachable!("a submit reads no history")
+        }
+
+        fn lacked(&self, _: &Rev, _: &Rev) -> Result<Vec<Rev>> {
             unreachable!("a submit reads no history")
         }
 
@@ -2777,6 +2788,9 @@ mod tests {
             unreachable!("a submit runs nothing")
         }
 
+        fn one_command(&self, _: &sluice_seams::Settings) -> Result<bool> {
+            unimplemented!()
+        }
         fn session_runs(&self) -> Result<Vec<HostRun>> {
             unreachable!("a submit runs nothing")
         }

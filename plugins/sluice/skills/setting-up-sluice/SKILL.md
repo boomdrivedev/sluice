@@ -27,18 +27,15 @@ or older than 0.12, install or upgrade it. Pick the first that fits:
 |---|---|---|
 | sluice from a flake input or home-manager (path under `/nix/store` or `/etc/profiles`) | bump the input in the user's own flake and rebuild; it is their config, so tell them, don't edit it unasked | same |
 | nix | `nix profile install github:agentplot/sluice`, a sluice of no version | `nix profile upgrade --all` (or its name in `nix profile list`) |
-| neither, Linux x86-64/ARM | the release tarball, below | the same command again |
+| neither, on Linux x86-64/ARM or an Apple-silicon Mac | the release tarball, below | the same command again |
 | Rust 1.99+ | `cargo install --locked --git https://github.com/agentplot/sluice sluice`, a sluice of no version | the same with `--force` |
-
-sluice publishes no macOS archive. On a Mac with neither nix nor Rust,
-say so, and propose installing nix first, then the nix row.
 
 The release tarball comes from the latest release's tag, and the install
 writes that tag's version, with no `v`, to `sluice.version` beside the
 binaries: a sluice reads its version there.
 
 ```sh
-# targets: x86_64-linux, aarch64-linux
+# targets: x86_64-linux, aarch64-linux, aarch64-darwin
 mkdir -p ~/.local/bin
 tag=$(curl -fsSLI -o /dev/null -w '%{url_effective}' https://github.com/agentplot/sluice/releases/latest | sed 's|.*/tag/||')
 curl -fsSL "https://github.com/agentplot/sluice/releases/download/$tag/sluice-x86_64-linux.tar.gz" \
@@ -54,7 +51,7 @@ has no version: its package writes no `sluice.version`. It runs every
 command but two: `sluice init codebuild` and `sluice pool check` write
 or read what downloads the release of the writing sluice's version, and
 refuse a sluice of no version. For those, install from the release
-tarball on Linux, or a flake input's `withVersion`.
+tarball, or a flake input's `withVersion`.
 
 After an upgrade, run `sluice hand-over`. Where sluice's host process
 runs an older sluice, it starts afresh as the new one and keeps the tests
@@ -490,6 +487,24 @@ runners = { linux-x64 = "ubuntu-24.04", macos-arm64 = "macos-15" }
 - A policy that writes the table's old name, `[place]`, reads the same with
   a warning. Rename it only once every host that reads the policy runs a
   sluice that reads `[runs_on]`: an older one refuses the whole policy.
+
+A heavy check, such as an end-to-end suite, that is too slow for every
+merge stays out of `require`, and is run at a landed revision when someone
+asks with `sluice check <revision> --check '#check-e2e'`. Give its tasks a
+tag of their own in the runner, and say in the policy where they run,
+though no gate names them:
+
+```toml
+[runs_on]
+"#check-e2e" = ["github"]     # only in the pool, off the agents' machines
+
+[branches.main.systems_for]
+"#check-e2e" = ["linux-x64"]  # each system it must pass on
+```
+
+The pool needs a runner for each of those systems; without one, the check
+waits and `sluice check` says so. The branch's `timeout` bounds the run,
+and `trust` must hold the pool's signer.
 
 After a failure sluice tests fewer at once, halving the number for each
 blamed submission and adding one back per pass; `sluice status <branch>`

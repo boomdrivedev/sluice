@@ -266,7 +266,7 @@ fn check(
             }
         };
         let (merges, paths) = match seams.branch.merges(&onto, &head)? {
-            Merges::Clean => (true, Vec::new()),
+            Merges::Clean { .. } => (true, Vec::new()),
             Merges::Conflict { paths } => (false, paths),
         };
         // The commits follow from `onto`, `head` and `paths`: where the last

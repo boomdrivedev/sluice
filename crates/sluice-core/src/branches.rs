@@ -48,7 +48,7 @@ pub enum RemoveRefusal {
     Queued(Vec<u64>),
     /// A landing on it was left unrecorded: the next round settles it.
     LandingUnfinished,
-    /// Its revision is not contained in the branch named.
+    /// The branch named does not hold its work.
     NotLanded(Rev),
     /// It moved after it was read.
     Elsewhere(Option<Rev>),
@@ -185,8 +185,9 @@ impl Sluice<'_> {
     }
 
     /// Remove `branch` from the revision read, when nothing on it is still
-    /// in a chain, no landing on it is unrecorded, and that revision is
-    /// contained in `into`'s current one
+    /// in a chain, no landing on it is unrecorded, and `into` holds its
+    /// work: `into`'s current revision contains the one read, or the branch
+    /// is over for it ([`Sluice::over`])
     /// (`sluice-removes-a-branch-only-once-its-work-landed-elsewhere`). Its
     /// records stay.
     pub fn remove_branch(&self, branch: &str, into: &str) -> Result<Result<Rev, RemoveRefusal>> {
@@ -196,7 +197,8 @@ impl Sluice<'_> {
         let Some(tip) = self.seams.branch.fetch(branch)? else {
             return Ok(Err(RemoveRefusal::Absent));
         };
-        if self.read_line(branch)?.doc.landing.is_some() {
+        let line = self.read_line(branch)?;
+        if line.doc.landing.is_some() {
             return Ok(Err(RemoveRefusal::LandingUnfinished));
         }
         let queued = self.in_chain(branch)?;
@@ -206,7 +208,7 @@ impl Sluice<'_> {
         let Some(target) = self.seams.branch.fetch(into)? else {
             return Ok(Err(RemoveRefusal::NoInto));
         };
-        if !self.seams.branch.contains(&target, &tip)? {
+        if !self.seams.branch.contains(&target, &tip)? && !self.over(&line, &tip, into, &target)? {
             return Ok(Err(RemoveRefusal::NotLanded(tip)));
         }
         Ok(match self.seams.branch.remove(branch, &tip)? {
