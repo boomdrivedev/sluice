@@ -1,0 +1,30 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 282,
+  "branch": "bolt/a-merges-first-line-is-the-title-of-its-work",
+  "head": "dd28800c9231feb7858e296b89dd84c34603ff05",
+  "from": {
+    "agent": "change/a-landings-first-line-is-its-submits-conventional-subject",
+    "worktree": "change/a-landings-first-line-is-its-submits-conventional-subject",
+    "path": "/Users/chuck/.local/share/flume/places/2db1db6f889b/change--a-landings-first-line-is-its-submits-conventional-subject",
+    "host": "deneb"
+  },
+  "submitted": "2026-12-23T07:52:29Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 1,
+  "state": "landed",
+  "tested": {
+    "combination": "2e485dc84d26b1e32c65996829de6f0d55a46612",
+    "on": "b45b4b83decebd5105d76044342ad48549221e5e",
+    "submissions": [
+      282
+    ]
+  },
+  "result": "passed",
+  "landed_as": "928e02b857aeadd3b81057c2ecfb5a7328990436",
+  "drive": "32eaa027-ca86-8bc8-aaa8-f77481c0a7c1",
+  "under_test_ms": 772000,
+  "runs_with_no_outcome": 1,
+  "span": "00-4812fc961208ee3eb9412ee5aa9b40df-ac34342e4870fcbe-01"
+}

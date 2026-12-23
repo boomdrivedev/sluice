@@ -1,0 +1,29 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 285,
+  "branch": "bolt/a-merges-first-line-is-the-title-of-its-work",
+  "head": "bae6d96319cc5935943dfd89e8017007914ffaea",
+  "from": {
+    "agent": "main",
+    "worktree": "main",
+    "head": "main",
+    "host": "deneb"
+  },
+  "submitted": "2026-12-23T14:01:50Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 1,
+  "state": "landed",
+  "tested": {
+    "combination": "8ce753d4086adcc807c6246048bcd9be35f68d7e",
+    "on": "75074d375d6edd7ab0f54a0aff86547fb323e7b1",
+    "submissions": [
+      285
+    ]
+  },
+  "result": "passed",
+  "landed_as": "08f05b6d3b9dc8b956582951d9b500f0b82d623a",
+  "under_test_ms": 939000,
+  "runs_with_no_outcome": 2,
+  "span": "00-bf2399c4dab2c4b698518d78e7067c93-91cf2a17e944a51c-01"
+}

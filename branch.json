@@ -1,0 +1,37 @@
+{
+  "schema": "sluice/branch@1",
+  "branch": "bolt/a-merges-first-line-is-the-title-of-its-work",
+  "log": "sluice/log@1",
+  "base": "08f05b6d3b9dc8b956582951d9b500f0b82d623a",
+  "verified": true,
+  "covered_by": {
+    "at": "08f05b6d3b9dc8b956582951d9b500f0b82d623a",
+    "result": "passed",
+    "ran": 3,
+    "replayed": 2
+  },
+  "window": 4,
+  "next_place": 13,
+  "next_candidate": 4,
+  "candidates": [],
+  "landing": null,
+  "release": [],
+  "outbox": [],
+  "lead": "deneb",
+  "landed": "08f05b6d3b9dc8b956582951d9b500f0b82d623a",
+  "made_from": "main",
+  "kept": "2026-12-23T14:18:17Z",
+  "pool_starts": {
+    "forge": [
+      6,
+      8,
+      6,
+      11,
+      4,
+      6,
+      4,
+      6,
+      3
+    ]
+  }
+}
