@@ -1,0 +1,36 @@
+{
+  "schema": "sluice/branch@1",
+  "branch": "bolt/sluice-builds-its-store-from-the-pinned-set",
+  "log": "sluice/log@1",
+  "base": "7f04e7443f0820ef4f9ba04c5607c6a718caefa0",
+  "verified": true,
+  "covered_by": {
+    "at": "7f04e7443f0820ef4f9ba04c5607c6a718caefa0",
+    "result": "passed",
+    "ran": 5,
+    "replayed": 0
+  },
+  "window": 4,
+  "next_place": 14,
+  "next_candidate": 5,
+  "candidates": [],
+  "landing": null,
+  "release": [],
+  "outbox": [],
+  "lead": "deneb",
+  "landed": "7f04e7443f0820ef4f9ba04c5607c6a718caefa0",
+  "made_from": "main",
+  "kept": "2026-12-23T14:16:23Z",
+  "pool_starts": {
+    "forge": [
+      6,
+      5,
+      6,
+      4,
+      6,
+      3,
+      6,
+      5
+    ]
+  }
+}

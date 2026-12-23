@@ -1,0 +1,28 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 276,
+  "branch": "bolt/sluice-builds-its-store-from-the-pinned-set",
+  "head": "69f7cbc1578181e93914ac8e2bb4de0006b38cbc",
+  "from": {
+    "agent": "main",
+    "worktree": "main",
+    "head": "main",
+    "host": "deneb"
+  },
+  "submitted": "2026-12-23T05:19:41Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 1,
+  "state": "landed",
+  "tested": {
+    "combination": "635a9448684ac85e66ecb3febeec145b34ba2867",
+    "on": "4a3eb89f6fa2643f6c0793c5f061c93238884119",
+    "submissions": [
+      276
+    ]
+  },
+  "result": "passed",
+  "landed_as": "8ae7570af2e39ae977289746b838be17e4b70c01",
+  "under_test_ms": 878000,
+  "span": "00-04941d3eaf15cc51efc690d2cd0db4ef-c10006a3f092febc-01"
+}

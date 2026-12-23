@@ -1,0 +1,29 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 273,
+  "branch": "bolt/sluice-builds-its-store-from-the-pinned-set",
+  "head": "986ddc2e1ff2945d8b301e0f84f1b6a5db54e680",
+  "from": {
+    "agent": "change/sluice-builds-its-store-from-the-pinned-set",
+    "worktree": "change/sluice-builds-its-store-from-the-pinned-set",
+    "path": "/Users/chuck/.local/share/flume/places/2db1db6f889b/change--sluice-builds-its-store-from-the-pinned-set",
+    "host": "deneb"
+  },
+  "submitted": "2026-12-23T04:48:07Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 1,
+  "state": "landed",
+  "tested": {
+    "combination": "21cbb2366f65661ca84ab93b20a86d5a767708ee",
+    "on": "0cf9b0d68aa25e5bf5dc851d53a17a09c5034a21",
+    "submissions": [
+      273
+    ]
+  },
+  "result": "passed",
+  "landed_as": "4a3eb89f6fa2643f6c0793c5f061c93238884119",
+  "drive": "32eaa027-ca86-8bc8-aaa8-f77481c0a7c1",
+  "under_test_ms": 262000,
+  "span": "00-6c35ab1e08f6f4619d3bc92d55f154d0-1560287674ef9c63-01"
+}
