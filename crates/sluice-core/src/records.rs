@@ -825,7 +825,8 @@ impl Claim {
 
 /// A run's end: when, each check it was given with its outcome, whether its
 /// time limit ended it, and, for a run that ended with nothing run, why (a
-/// lapsed claim, a run no executor took).
+/// lapsed claim, a run no executor took, checks that its combination cannot
+/// change).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Ended {
     pub at: String,
@@ -950,8 +951,9 @@ pub struct Candidate {
     /// order they were read.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub run_logs: Vec<RunLog>,
-    /// Started on a revision covered by no verdict: every required check
-    /// had to run.
+    /// Its runs run every check they hold, and narrow them by no reading:
+    /// it was started on a revision covered by no verdict, or the reading of
+    /// what it affects failed before a pool's job of it started.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub every_check: bool,
     #[serde(default)]

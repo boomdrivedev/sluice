@@ -6,7 +6,8 @@
 
 use sluice_conformance::{policy, Harness, Rig, BRANCH};
 use sluice_core::records::{Candidate, CheckOutcome, Ended, Event, RunState, State, SystemRun};
-use sluice_seams::{Launch, RunRequest};
+use sluice_core::{JobRead, SignedResult, Unsigned};
+use sluice_seams::{Launch, Outcome, RunReport, RunRequest};
 
 use super::{candidates, forge_job, lead};
 
@@ -368,4 +369,264 @@ fn a_pass_written_for_a_check_the_combination_affects_lands_nothing() {
     run_jobs(&h, two);
     round(&h);
     blamed_for_unsigned(&h, two, "b:test", &tip);
+}
+
+/// satisfies: `a-landing-reads-its-verdict-again-from-the-signed-runs@0abb63a3b98c`,
+/// `a-pass-no-signed-result-bears-out-blames-its-entry-once-with-why@243197fb1de2`:
+/// a run ended with no job rests on the landing's own reading. Where that
+/// fails, nothing lands, and the submission is blamed once, with the check
+/// unsigned.
+#[test]
+fn a_landing_whose_reading_fails_passes_no_unsigned_check() {
+    let h = pooled(&APART);
+    covered(&h);
+    let two = submit(&h, "unit/a", &[("a/lib", Some("a2"))]);
+    round(&h);
+    let tip = h.tip();
+    ended_with_no_job(&holding(&h, two), "b:test");
+    h.w().reads_fail(Some("moon could not be equipped"));
+    run_jobs(&h, two);
+    round(&h);
+    blamed_for_unsigned(&h, two, "b:test", &tip);
+}
+
+/// satisfies: `a-run-runs-the-checks-its-candidate-affects@e25bf2350d01`: of
+/// two checks on one system, the pool's job holds the one that the
+/// combination affects. The other ends passed in a run of its own of that
+/// system, opened and ended in the log, and no run is opened for it again.
+#[test]
+fn a_pools_job_holds_only_the_checks_its_combination_affects() {
+    let h = pooled(&TOGETHER);
+    covered(&h);
+    let before = h.w().launches().len();
+    let two = submit(&h, "unit/a", &[("a/lib", Some("a2"))]);
+    round(&h);
+    let c = holding(&h, two);
+    let held: Vec<&[String]> = c.runs.iter().map(|r| r.checks.as_slice()).collect();
+    assert_eq!(held, [["a:test"], ["b:test"]]);
+    assert_eq!(c.runs[0].state, RunState::Claimed);
+    let own = ended_with_no_job(&c, "b:test");
+    assert_eq!(own.follows, None);
+    assert_eq!(own.system.as_deref(), Some(MACOS));
+
+    see_through(&h, two);
+    assert_eq!(h.sub(two).state, State::Landed, "{:?}", h.sub(two));
+    assert_eq!(jobs_since(&h, before).len(), 1, "no second job");
+    let requests = requests_of(&h, two);
+    assert_eq!(requests.len(), 1, "{requests:?}");
+    assert_eq!(requests[0].required, ["a:test"]);
+    let combination = &c.revision;
+    let of = |event: &Event| match event {
+        Event::Opened {
+            combination: c,
+            run,
+            ..
+        } if c == combination => Some(("opened", *run)),
+        Event::Ended {
+            combination: c,
+            run,
+            ..
+        } if c == combination => Some(("ended", *run)),
+        _ => None,
+    };
+    let mut life: Vec<(&str, usize)> = h.events().iter().filter_map(of).collect();
+    life.sort_unstable();
+    assert_eq!(
+        life,
+        [("ended", 0), ("ended", 1), ("opened", 0), ("opened", 1)],
+        "each run opened once and ended once"
+    );
+    assert_eq!(unsigned_reads(&h), 0, "{:?}", h.events());
+}
+
+/// satisfies: `a-run-runs-the-checks-its-candidate-affects@e25bf2350d01`,
+/// `a-verdict-is-the-gate-read-over-the-checks-the-candidate-affects@aff5c2b77526`:
+/// a tag none of whose tasks the combination can change starts no job, and
+/// lands beside one that it can, on their own systems and on one.
+#[test]
+fn a_tag_its_combination_cannot_change_lands_with_no_job() {
+    for lint in [LINUX, MACOS] {
+        let h = pooled(&[("#gate", MACOS), ("#lint", lint)]);
+        h.w().tagged_task("d:lint", "d/", "lint");
+        covered(&h);
+        let before = h.w().launches().len();
+        let two = submit(&h, "unit/a", &[("a/lib", Some("a2"))]);
+        round(&h);
+        assert_eq!(systems(&jobs_since(&h, before)), [MACOS]);
+        ended_with_no_job(&holding(&h, two), "#lint");
+        see_through(&h, two);
+        assert_eq!(h.sub(two).state, State::Landed, "{:?}", h.sub(two));
+        assert_eq!(jobs_since(&h, before).len(), 1, "one job, for #gate");
+        assert!(signed_result(&h, two, "a:test"));
+        assert!(!signed_result(&h, two, "d:lint"));
+        assert_eq!(unsigned_reads(&h), 0, "{:?}", h.events());
+    }
+}
+
+/// The run of `check` that a job holds for `id`, ended by its job's record
+/// with `signed`, and nothing else, signed.
+fn end_job(h: &Harness, id: u64, check: &str, signed: &[SignedResult]) {
+    let run = waiting(h, id)
+        .into_iter()
+        .find(|r| r.checks.iter().any(|c| c == check))
+        .unwrap_or_else(|| panic!("a job holds {check}: {:?}", holding(h, id)));
+    assert!(lead(h)
+        .end_claimed(
+            BRANCH,
+            &claim(&run),
+            signed,
+            &[],
+            "its job signed nothing of it",
+            Unsigned::Uncounted,
+        )
+        .unwrap());
+}
+
+/// On a branch a verdict covers, `#1`, which changes `b/lib`, landed ahead
+/// of `#2`, which changes `a/lib`, with each job of `#2`'s combination,
+/// formed on `#1`'s, still to end.
+/// Returns `#2` and the jobs started by then.
+fn work_ahead_landed(h: &Harness) -> (u64, usize) {
+    covered(h);
+    let one = submit(h, "unit/b", &[("b/lib", Some("b2"))]);
+    let two = submit(h, "unit/a", &[("a/lib", Some("a2"))]);
+    round(h);
+    run_jobs(h, one);
+    for _ in 0..3 {
+        round(h);
+    }
+    assert_eq!(h.sub(one).state, State::Landed, "{:?}", h.sub(one));
+    assert!(h.doc().verified);
+    let c = holding(h, two);
+    assert_eq!(c.submissions, [two], "#1 left it as it landed");
+    assert_eq!(c.on, h.tip(), "its combination stands on what #1 landed");
+    (two, h.w().launches().len())
+}
+
+/// satisfies: `a-run-runs-the-checks-its-candidate-affects@e25bf2350d01`: a
+/// follow-up of checks that only work ahead changed, once that work has
+/// landed, ends with no job. One that holds a check the combination still
+/// affects is claimed whole, and its job runs every check it holds.
+#[test]
+fn a_follow_up_its_combination_cannot_change_starts_no_job() {
+    let h = pooled(&APART);
+    let (two, before) = work_ahead_landed(&h);
+    end_job(&h, two, "b:test", &[]);
+    round(&h);
+    round(&h);
+    let c = holding(&h, two);
+    let follow = ended_with_no_job(&c, "b:test");
+    assert!(follow.follows.is_some(), "{follow:?}");
+    see_through(&h, two);
+    assert_eq!(h.sub(two).state, State::Landed, "{:?}", h.sub(two));
+    assert_eq!(jobs_since(&h, before).len(), 0, "no job for it");
+    assert!(!signed_result(&h, two, "b:test"));
+    assert_eq!(unsigned_reads(&h), 0, "{:?}", h.events());
+
+    let h = pooled(&TOGETHER);
+    let (two, before) = work_ahead_landed(&h);
+    end_job(&h, two, "b:test", &[]);
+    round(&h);
+    round(&h);
+    let held = waiting(&h, two);
+    assert_eq!(held.len(), 1, "{held:?}");
+    assert!(held[0].follows.is_some());
+    assert_eq!(held[0].checks, ["a:test", "b:test"], "claimed whole");
+    see_through(&h, two);
+    assert_eq!(h.sub(two).state, State::Landed, "{:?}", h.sub(two));
+    assert_eq!(jobs_since(&h, before).len(), 1);
+    assert!(signed_result(&h, two, "a:test") && signed_result(&h, two, "b:test"));
+}
+
+/// satisfies: `a-replay-counts-only-through-a-trusted-pass-for-its-key`: a
+/// follow-up that holds a check for a replay nothing proved keeps its job,
+/// though its combination no longer changes the check, and that job runs it
+/// with no replay.
+#[test]
+fn a_follow_up_of_an_unproven_replay_keeps_its_job() {
+    let h = pooled(&APART);
+    let (two, before) = work_ahead_landed(&h);
+    let replayed = SignedResult {
+        check: "b:test".into(),
+        outcome: Outcome::Pass,
+        replayed: true,
+    };
+    end_job(&h, two, "b:test", &[replayed]);
+    round(&h);
+    round(&h);
+    let jobs = jobs_since(&h, before);
+    assert_eq!(systems(&jobs), [LINUX], "a job for the follow-up");
+    see_through(&h, two);
+    assert_eq!(h.sub(two).state, State::Landed, "{:?}", h.sub(two));
+    let again = requests_of(&h, two)
+        .into_iter()
+        .rfind(|r| r.required == ["b:test"])
+        .expect("b:test run");
+    assert!(!again.replay, "{again:?}");
+    assert!(signed_result(&h, two, "b:test"));
+}
+
+/// satisfies: `a-run-whose-executor-stopped-has-no-outcome@3f5937285e61`,
+/// `a-run-counts-only-through-a-signer-the-gate-trusts@0c24660ec0e1`: a run
+/// job's report that passed, names no task and has nothing signed says
+/// nothing of the check that the run was given: it has no outcome, a job of
+/// a follow-up holds it, and nothing lands before it passes signed.
+#[test]
+fn a_run_jobs_report_never_passes_an_unsigned_check() {
+    let h = pooled(&[("a:test", MACOS)]);
+    covered(&h);
+    let tip = h.tip();
+    let before = h.w().launches().len();
+    let two = submit(&h, "unit/a", &[("a/lib", Some("a2"))]);
+    round(&h);
+    let report = RunReport {
+        detail: None,
+        kept_out: Vec::new(),
+        tasks: Vec::new(),
+        executor: sluice_seams::Enforced {
+            kind: "open".into(),
+            confined: false,
+            processors: None,
+            memory: None,
+            network: None,
+            docker: false,
+            grant: None,
+        },
+        missing: Vec::new(),
+        not_run: Vec::new(),
+        dependencies: Vec::new(),
+        failed_by: Vec::new(),
+        timed_out: false,
+        refusals_unread: None,
+        refused: None,
+    };
+    let why = "its run named no check";
+    let job = claim(&waiting(&h, two)[0]);
+    let read = JobRead {
+        report: Some(&report),
+        at: None,
+    };
+    assert!(lead(&h)
+        .end_read(BRANCH, &job, &[], &[], why, Unsigned::PlannedNone, read)
+        .unwrap());
+    let c = holding(&h, two);
+    let ended = c.runs[0].ended.as_ref().expect("ended");
+    assert_eq!(
+        ended.outcomes.get("a:test"),
+        Some(&CheckOutcome::None { why: why.into() })
+    );
+
+    for _ in 0..4 {
+        round(&h);
+    }
+    let held = waiting(&h, two);
+    assert_eq!(held.len(), 1, "a job of a follow-up holds it: {held:?}");
+    assert_eq!(held[0].follows, Some(0));
+    assert_eq!(held[0].checks, ["a:test"]);
+    assert_eq!(jobs_since(&h, before).len(), 2);
+    assert_eq!(h.tip(), tip, "nothing lands");
+
+    see_through(&h, two);
+    assert_eq!(h.sub(two).state, State::Landed, "{:?}", h.sub(two));
+    assert!(signed_result(&h, two, "a:test"));
 }
