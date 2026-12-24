@@ -57,7 +57,8 @@ use sluice_seams::{
 
 use super::app::Repo;
 use super::forge::{
-    approvals, Check, Forge, Posted, Posting, Pull, Request, Review, Standing, Status, SLUICE_CHECK,
+    approvals, Check, Forge, Lists, Posted, Posting, Pull, Request, Review, Standing, Status,
+    SLUICE_CHECK,
 };
 use super::kept::{Follow, Kept, Reading, Readings};
 use super::render;
@@ -949,6 +950,15 @@ impl Pulls {
                     for q in &read {
                         if let Some(r) = work.get_mut(&q.pull.number) {
                             read_whole(r, q, &t.conditions);
+                            if let Lists::Refused(why) = &q.lists {
+                                self.met(
+                                    &place(q.pull.number),
+                                    format!(
+                                        "GitHub refused the rest of its checks and reviews, so \
+                                         it is read alone this pass: {why}"
+                                    ),
+                                );
+                            }
                         }
                     }
                 }
@@ -995,6 +1005,7 @@ impl Pulls {
                 let r = work
                     .get_mut(&p.number)
                     .expect("a reading of each open request");
+                left_for_the_next(r)?;
                 let c = self.consider(
                     s,
                     forge,
@@ -1014,6 +1025,7 @@ impl Pulls {
                         Some(e) if e.head.0 == p.head => s.verdict_of(branch, e.id)?,
                         _ => None,
                     };
+                    self.before_making(&t.repo, branch, p.number, report.as_ref(), r)?;
                     self.show_report(
                         forge,
                         &t.repo,
@@ -1197,6 +1209,39 @@ impl Pulls {
             kept.version = Some(version);
             kept.requests = work;
         })
+    }
+
+    /// Before `view` is shown on pull request `number` of `branch`, where
+    /// that makes a check `r` holds none of: the host's kept reading of its
+    /// head is let go, and whether it was is returned. What is made is kept
+    /// only once the round or the delivery ends, so one that ends before
+    /// then leaves the host with no reading of the head: the next reads back
+    /// what GitHub holds and makes no name again
+    /// (`a-forge-write-that-makes-something-is-read-back-before-it-is-made-again`).
+    /// It takes the readings' lock, so no caller holds it.
+    fn before_making(
+        &self,
+        repo: &Repo,
+        branch: &str,
+        number: u64,
+        view: Option<&VerdictView>,
+        r: &Reading,
+    ) -> Result<bool> {
+        let makes = view.is_some_and(|v| {
+            v.rows.iter().any(|row| {
+                let name = super::forge::check_name(&row.task, row.system.as_deref());
+                !render::passed(row) && !r.posted.contains_key(&name)
+            })
+        });
+        if !makes || r.posted_on.is_none() {
+            return Ok(false);
+        }
+        self.kept.change_readings(repo, branch, |kept| {
+            if let Some(k) = kept.requests.get_mut(&number) {
+                k.posted_on = None;
+            }
+        })?;
+        Ok(true)
     }
 
     /// Post what pull request `p` shows of its submission: its `sluice`
@@ -1575,6 +1620,7 @@ impl Pulls {
         p: &Pull,
         r: &mut Reading,
     ) -> Result<Vec<String>> {
+        left_for_the_next(r)?;
         if let Some(met) = r.missing.as_ref().filter(|m| r.whole || m.is_empty()) {
             return Ok(met.clone());
         }
@@ -2026,17 +2072,37 @@ fn waits(p: &Pull, latest: Option<&Submission>, r: &Reading) -> bool {
     latest.is_none_or(|e| e.head.0 != p.head) && r.missing.as_ref().is_none_or(|m| !m.is_empty())
 }
 
-/// Fill `r` from `q`, the pull request as the one query read it whole, when
-/// it is at the head the list gave: what it lacks of `conditions`, its
-/// ready marks, and sluice's check runs on its head, so nothing of it is
-/// read alone this pass.
+/// A request whose head moved while this pass read it is left for the next:
+/// what was read is of two heads, and says nothing of either.
+fn left_for_the_next(r: &Reading) -> Result<()> {
+    if r.moved {
+        bail!("its head moved while its checks and reviews were read, so the next pass reads it");
+    }
+    Ok(())
+}
+
+/// Fill `r` from `q`, the pull request as the one query read it, when it is
+/// at the head the list gave: its ready marks, and, where each of its lists
+/// was read to its end, what it lacks of `conditions` and sluice's check
+/// runs on its head, so nothing of it is read alone this pass. Of a list not
+/// read to its end nothing is taken: what the host keeps as posted stands,
+/// and a request out of draft is read alone, or left where its head moved.
 fn read_whole(r: &mut Reading, q: &Request, conditions: &Conditions) {
     if r.head != q.pull.head || r.draft != q.pull.draft {
         return;
     }
-    r.missing = Some(lacks(conditions, &q.pull, &q.reviews, &q.checks));
     r.readied = Some(q.readied.clone());
-    r.posted = q
+    let whole = match &q.lists {
+        Lists::Whole(whole) => whole,
+        Lists::Unread | Lists::Refused(_) => return,
+        Lists::Moved => {
+            r.missing = None;
+            r.moved = true;
+            return;
+        }
+    };
+    r.missing = Some(lacks(conditions, &q.pull, &whole.reviews, &whole.checks));
+    r.posted = whole
         .posted
         .iter()
         .map(|p| (p.name.clone(), p.clone()))
@@ -4313,7 +4379,19 @@ impl Pulls {
                 f(kept.requests.entry(e.number).or_default())
             })?
         };
+        let before = self
+            .kept
+            .readings(&e.repo, &n.branch)
+            .requests
+            .remove(&e.number)
+            .unwrap_or_default();
+        let let_go =
+            self.before_making(&e.repo, &n.branch, e.number, n.report.as_ref(), &before)?;
         reading(&mut |r| {
+            // This delivery still holds the reading it let go.
+            if let_go {
+                r.posted_on = before.posted_on.clone();
+            }
             self.show_report(
                 forge,
                 &e.repo,
@@ -4363,6 +4441,9 @@ impl Pulls {
 fn lock_name(branch: &str) -> String {
     crate::runs::shortened(branch, branch.replace('/', "__"), "~", 250)
 }
+
+#[cfg(test)]
+mod long_lists;
 
 #[cfg(test)]
 mod tests {
