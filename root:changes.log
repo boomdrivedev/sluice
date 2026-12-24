@@ -1,0 +1,8 @@
+--- stderr ---
+changes: the-gate-runs-in-five-minutes would not archive cleanly: the spec exec-checks it writes fails openspec validate --strict:
+  Specification 'exec-checks' has issues
+  ⚠ [WARNING] requirements[1]: Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.
+  Next steps:
+    - Ensure spec includes ## Purpose and ## Requirements sections
+    - Each requirement MUST include at least one #### Scenario: block
+    - Re-run with --json to see structured report
