@@ -145,21 +145,12 @@ fn row(check: &CheckAnswer, run: &RunAnswer) -> [String; 5] {
         run.system.clone().unwrap_or_default(),
         machine(run).unwrap_or_default(),
         match (run.flaky, run.replayed) {
-            (true, _) => format!("{}, flaky", word(run.state)),
-            (_, true) => format!("{}, replayed", word(run.state)),
-            _ => word(run.state).to_string(),
+            (true, _) => format!("{}, flaky", run.state.word()),
+            (_, true) => format!("{}, replayed", run.state.word()),
+            _ => run.state.word().to_string(),
         },
         took.unwrap_or_default(),
     ]
-}
-
-fn word(state: Stands) -> &'static str {
-    match state {
-        Stands::Passed => "passed",
-        Stands::Failed => "failed",
-        Stands::Running => "running",
-        Stands::Waiting => "waiting",
-    }
 }
 
 /// The pool or the host that has `run`, or ran it.
@@ -199,7 +190,7 @@ fn changed(before: Option<&Answer>, now: &Answer) -> Vec<String> {
                 "{}{} is {}{}{}",
                 check.check,
                 on.unwrap_or_default(),
-                word(run.state),
+                run.state.word(),
                 by.unwrap_or_default(),
                 why.unwrap_or_default()
             ));
