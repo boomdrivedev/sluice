@@ -60,6 +60,20 @@ Before: a host process that was no daemon started a detached successor and ended
 - **WHEN** a host process took a run in a hand-over, and it then receives `SIGTERM`
 - **THEN** the run's process group has ended when the host process exits
 
+### Requirement: A hand-over leaves no run that is still starting
+
+A host process that hands over SHALL first wait until no run's supervisor is still starting, inside the one time that it gives its rounds, requests and execs to finish. It SHALL end a supervisor that has not taken its run by then. That run SHALL give its room back and have no result. (`the-hosts-bound-is-one-count-that-sluice-host-keeps@4502b07d8c28`)
+
+#### Scenario: A supervisor takes its run in time
+
+- **WHEN** a command asks a host process to hand over while the supervisor of a combination's run is starting, and the supervisor takes the run in time
+- **THEN** the run continues, and the next host process counts it
+
+#### Scenario: A supervisor does not take its run in time
+
+- **WHEN** the supervisor of a combination's run has not taken the run at the end of the hand-over's time
+- **THEN** the supervisor is ended, the run's room is free, and the next host process starts the combination's checks again
+
 ### Requirement: A hand-over passes a session's exec on
 
 A host process that hands over while it runs a `sluice exec` SHALL pass it to the next host process from where it had got. Its command SHALL continue, its client SHALL read the rest of the command's output and its exit on the connection it opened, and its run SHALL count toward the next host process's bound. The client SHALL not run the exec again, and the hand-over SHALL wait for no run to end. (`sluices-runs-end-with-its-host-process@8c04415934c9`)
