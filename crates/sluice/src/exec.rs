@@ -917,13 +917,16 @@ impl Exec<'_> {
             pulls: &(),
             clock: self.clock,
         };
+        // The run counts for its whole worktree in the host's line, whichever
+        // of its folders it is asked from; everything else keeps the folder.
+        let top = self.host.working_copy(worktree)?;
         // Kept until the run has started, so a refused start waits where it
-        // stood in the host's line.
+        // stood in the line.
         let mut holding = self.host.host_process().hold(
             &here,
             &crate::host_process::protocol::PartAsk {
                 kind: sluice_seams::RunKind::Session,
-                place: worktree.to_string(),
+                place: top.unwrap_or_else(|| worktree.to_string()),
                 branch: self.branch.clone(),
                 cost: plan.cost_of(work),
             },

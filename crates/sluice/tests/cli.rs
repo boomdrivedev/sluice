@@ -4232,12 +4232,14 @@ impl Beside {
         // The room is made by the first command that asks for it.
         let bound = sluice_seams::Tests::bound(&f.tests).unwrap();
         let room = support::fake_room(bound, 0);
+        let tops = support::TOPS.with(|t| t.borrow().clone());
         let world = f.world.clone();
         let args = [BRANCH, "--worktree", worktree].map(str::to_string);
         let (go, gone) = std::sync::mpsc::channel();
         let (pauses, paused) = std::sync::mpsc::channel();
         let thread = std::thread::spawn(move || {
             support::ROOM.with(|r| *r.borrow_mut() = Some(room));
+            support::TOPS.with(|t| *t.borrow_mut() = tops);
             let stands = Stands {
                 go: gone,
                 paused: pauses,
@@ -4257,7 +4259,8 @@ impl Beside {
 
     /// It looks until it ends: its exit and what it said.
     fn ends(self) -> (i32, String) {
-        while self.looks() {}
+        let looks = (0..50).take_while(|_| self.looks()).count();
+        assert!(looks < 50, "waited too long");
         self.thread.join().expect("the exec beside")
     }
 }
@@ -4600,6 +4603,111 @@ fn exec_waits_on_a_start_refused_at_the_bound() {
     assert_eq!(code, LANDED, "{out}");
     assert_eq!(f.world.started().len(), 2);
     assert_eq!(places().last().unwrap(), "session/unit/b");
+}
+
+/// `room.in_line` of a document of `sluice <args>`, the worktree and the
+/// branch of each run in it.
+fn in_line(f: &Fakes, args: &[&str]) -> Vec<(String, String)> {
+    let (code, out) = sluice(f, args);
+    assert_eq!(code, 0, "{out}");
+    let doc = json(&out);
+    let runs = doc["room"]["in_line"].as_array().expect("a list").clone();
+    runs.iter()
+        .map(|run| {
+            assert_eq!(run["repository"], "/fake/repo.git", "{run}");
+            let of = |key: &str| run[key].as_str().unwrap().to_string();
+            (of("worktree"), of("branch"))
+        })
+        .collect()
+}
+
+/// `sluice status` lists the runs that wait for room, the first to start
+/// first, and `sluice status --json` and `sluice overview --json` give the
+/// same: after a run of a worktree starts, its next stands behind another
+/// worktree's.
+#[test]
+fn the_status_lists_the_line_in_its_order() {
+    let f = setup();
+    f.world.host_limit(1);
+    f.world.session_run("/w/other", true);
+    f.world.hold_runs(true);
+    for (worktree, agent) in [("/w/a", "agent-a"), ("/w/b", "agent-b")] {
+        work(&f, worktree, agent, &[("plugin/lib/plan.py", Some(agent))]);
+    }
+    let listed = || -> Vec<String> {
+        let (_, text) = sluice(&f, &["status"]);
+        let lines = text.lines().skip_while(|l| !l.starts_with("host: "));
+        lines.skip(1).map(str::to_string).collect()
+    };
+    assert!(listed().is_empty(), "none waits");
+    assert!(in_line(&f, &["status", "--json"]).is_empty());
+    let [first, second, other] = ["/w/a", "/w/a", "/w/b"].map(|w| Beside::exec(&f, w));
+    f.world.kill_session("/w/other");
+    assert!(first.looks());
+    assert_eq!(f.world.started().len(), 1);
+    assert_eq!(
+        listed(),
+        [
+            format!("waiting 1: /w/b → {BRANCH}"),
+            format!("waiting 2: /w/a → {BRANCH}"),
+        ]
+    );
+    let left = [("/w/b", BRANCH), ("/w/a", BRANCH)];
+    let left = left.map(|(w, b)| (w.to_string(), b.to_string()));
+    assert_eq!(in_line(&f, &["status", "--json"]), left);
+    assert_eq!(in_line(&f, &["overview", "--json"]), left);
+    f.world.hold_runs(false);
+    f.world.complete_all();
+    for exec in [first, other, second] {
+        let (code, out) = exec.ends();
+        assert_eq!(code, LANDED, "{out}");
+    }
+    assert!(listed().is_empty(), "none waits");
+}
+
+/// Two runs asked from two folders of one worktree are that worktree's in
+/// the host's line: another worktree's run starts between them.
+#[test]
+fn execs_of_two_folders_of_a_worktree_count_as_one() {
+    let f = setup();
+    f.world.host_limit(1);
+    f.world.session_run("/w/other", true);
+    f.world.hold_runs(true);
+    support::TOPS.with(|t| {
+        for folder in ["/w/a/app", "/w/a/lib"] {
+            t.borrow_mut().insert(folder.into(), "/w/a".into());
+        }
+    });
+    let folders = ["/w/a/app", "/w/a/lib", "/w/b"];
+    for folder in folders {
+        work(&f, folder, folder, &[("plugin/lib/plan.py", Some(folder))]);
+    }
+    let [app, lib, other] = folders.map(|w| Beside::exec(&f, w));
+    let waiting = in_line(&f, &["status", "--json"]);
+    let worktrees: Vec<&str> = waiting.iter().map(|(w, _)| w.as_str()).collect();
+    assert_eq!(worktrees, ["/w/a", "/w/a", "/w/b"]);
+    let last = || f.world.requests().pop().unwrap().place.name;
+
+    f.world.kill_session("/w/other");
+    assert!(lib.looks() && other.looks());
+    assert!(f.world.started().is_empty(), "the first asked is first");
+    assert!(app.looks());
+    // Everything but the line keeps the folder.
+    assert_eq!(last(), "session//w/a/app");
+    f.world.complete_all();
+    assert_eq!(app.ends().0, LANDED);
+
+    assert!(lib.looks());
+    assert_eq!(f.world.started().len(), 1, "the other worktree is next");
+    assert!(other.looks());
+    assert_eq!(last(), "session//w/b");
+    f.world.complete_all();
+    assert_eq!(other.ends().0, LANDED);
+
+    assert!(lib.looks());
+    assert_eq!(last(), "session//w/a/lib");
+    f.world.complete_all();
+    assert_eq!(lib.ends().0, LANDED);
 }
 
 /// A session run never uses what the reserve keeps; stopped while waiting,

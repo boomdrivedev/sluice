@@ -12,7 +12,7 @@ use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 
 use super::pass::Report;
-use super::room::{Share, Turn, Waiting};
+use super::room::{InLine, Share, Turn, Waiting};
 use super::version::naming;
 use crate::version::Version;
 
@@ -879,10 +879,13 @@ pub struct Reading {
 }
 
 /// A session's or a preview's ask for its part of the host's room, for the
-/// place `place`, held for `branch`, the branch its run is held to: what
-/// its run's checks declare, `cost`, which the room resolves on the host's
-/// allocation, and answers with the cost it held. An ask that carries no
-/// cost, as an older command's, holds the even share
+/// place `place`, held for `branch`, the branch its run is held to. The
+/// place is the one its run counts for in the host's line: for a session,
+/// the top of the worktree that holds the folder it is asked from, and for
+/// a preview, the preview's name. It says what its run's checks declare,
+/// `cost`, which the room resolves on the host's allocation, and answers
+/// with the cost it held. An ask that carries no cost, as an older
+/// command's, holds the even share
 /// (`each-run-gets-the-cores-of-its-cost@8dc90c05b3bb`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PartAsk {
@@ -909,6 +912,10 @@ pub struct RoomView {
     /// git directory.
     #[serde(default)]
     pub repositories: BTreeMap<PathBuf, Share>,
+    /// The sessions' and previews' runs that wait, the first to start
+    /// first; empty from a host process that gives none.
+    #[serde(default)]
+    pub in_line: Vec<InLine>,
 }
 
 /// A read's answer: what the command prints on standard output, the lines

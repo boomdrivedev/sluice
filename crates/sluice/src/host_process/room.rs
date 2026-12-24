@@ -163,6 +163,18 @@ pub struct Waiting {
     pub sessions: usize,
 }
 
+/// A session's or a preview's run in the host's line.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InLine {
+    /// Its repository, by its common git directory.
+    pub repository: PathBuf,
+    /// The worktree it is asked from, or its preview's name.
+    pub worktree: String,
+    /// The branch its run is held to, where its ask names one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+}
+
 /// One repository's share of the host's bound: its runs under test, a part
 /// of any kind held for each, and its runs waiting.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -504,6 +516,19 @@ impl Room {
             queue: self.queueing().len(),
             sessions: self.session_waits.len(),
         }
+    }
+
+    /// The sessions' and previews' runs that wait, the first to start first.
+    /// A combination that waits is in no line: the share orders it.
+    pub fn in_line(&self) -> Vec<InLine> {
+        self.session_waits
+            .iter()
+            .map(|w| InLine {
+                repository: w.repository.clone(),
+                worktree: w.worktree.clone(),
+                branch: w.branch.clone(),
+            })
+            .collect()
     }
 
     /// The runs the room counts against its allocation, by repository and
