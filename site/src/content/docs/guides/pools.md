@@ -71,6 +71,18 @@ keeps a release build off the machines your agents work on:
 A run whose checks may run only in pools that have no runner for its
 system waits, as any run nothing can take waits.
 
+Before a pool's job starts, sluice reads which of the run's tests the
+combination can change, from the files it changed and the files each test
+reads. The job holds those tests alone. The rest pass with nothing run,
+and where there are no others, no job starts. As the combination lands,
+sluice makes the same reading again for each test with no signed result.
+
+A test stays in the job wherever sluice can't rule it out:
+
+- That reading fails. The job then runs every test of the run.
+- The branch's revision has no result yet, so every test runs.
+- No task in the combination's files gives the test.
+
 A pool takes a check you ask for with
 [`sluice check`](/reference/commands/#sluice-check) in the same way: at
 a revision the branch already holds, in a job of its own, signed by the
