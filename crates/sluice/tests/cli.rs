@@ -13215,45 +13215,54 @@ fn in_a_workflow_run(id: &str) -> std::collections::BTreeMap<String, String> {
 
 /// `rounds` rounds of a pool's run of `main`'s one submission whose sign
 /// job, in the workflow run `<n>` of the `n`th dispatch, records its run
-/// from a run job's directory holding `why`, or nothing; the lead steps
-/// after each record. The claims dispatched, in order.
+/// from a run job's directory holding `why` and `step`, or nothing; the
+/// lead steps after each record, once any wait the record began is over.
+/// The claims dispatched, in order.
 fn records_with_no_report(
     f: &Fakes,
     kit: &weir_resident::kit::Kit,
     why: Option<&str>,
+    step: Option<&str>,
     rounds: usize,
 ) -> Vec<String> {
     pooled(f, &["a"]);
-    for round in 0..rounds {
-        let claim = f.world.launches().last().expect("dispatched").claim.clone();
-        let from = support::folder(kit, &format!("job-record-{round}"));
-        if let Some(why) = why {
-            let ran = from.join("sluice-run");
-            std::fs::create_dir_all(&ran).unwrap();
-            std::fs::write(ran.join("why"), why).unwrap();
-        }
-        let n = f.world.launches().len().to_string();
-        let (code, said) = sluice::caller::as_caller(in_a_workflow_run(&n), || {
-            sluice(
-                f,
-                &[
-                    "job",
-                    "record",
-                    "--claim",
-                    &claim,
-                    "--branch",
-                    "main",
-                    "--from",
-                    from.to_str().unwrap(),
-                ],
-            )
-        });
-        assert_eq!(code, 0, "{said}");
-        f.world.be_host("a");
-        pool_lead(f).step("main").unwrap();
-        f.world.be_host("runner");
+    for _ in 0..rounds {
+        records_one(f, kit, why, step);
+        lead_steps_past_the_wait(f);
     }
     f.world.launches().into_iter().map(|l| l.claim).collect()
+}
+
+/// The run of the pool's newest job recorded, as [`records_with_no_report`]
+/// has it, with no round of the lead after it.
+fn records_one(f: &Fakes, kit: &weir_resident::kit::Kit, why: Option<&str>, step: Option<&str>) {
+    let n = f.world.launches().len().to_string();
+    let claim = f.world.launches().last().expect("dispatched").claim.clone();
+    // Each record's own, whatever other world of the test has its own first.
+    static RECORDS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let nth = RECORDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let from = support::folder(kit, &format!("job-record-{nth}"));
+    let ran = from.join("sluice-run");
+    for (file, words) in [("why", why), ("step", step)] {
+        if let Some(words) = words {
+            std::fs::create_dir_all(&ran).unwrap();
+            std::fs::write(ran.join(file), words).unwrap();
+        }
+    }
+    let from = from.to_str().unwrap();
+    let args = [
+        "job", "record", "--claim", &claim, "--branch", "main", "--from", from,
+    ];
+    let (code, said) = sluice::caller::as_caller(in_a_workflow_run(&n), || sluice(f, &args));
+    assert_eq!(code, 0, "{said}");
+}
+
+/// A round of `main`'s lead, once the pool's wait is over.
+fn lead_steps_past_the_wait(f: &Fakes) {
+    support::pass_waits(f, "main");
+    f.world.be_host("a");
+    pool_lead(f).step("main").unwrap();
+    f.world.be_host("runner");
 }
 
 /// `main`'s submission `id`, as its records hold it.
@@ -13302,7 +13311,7 @@ fn reads_failed_at_the_bound(f: &Fakes, claims: &[String], said: &str) {
 fn a_pools_runs_recorded_with_no_report_count_toward_the_runs_in_a_row() {
     support::in_kit(|kit| {
         let f = Fakes::new();
-        let claims = records_with_no_report(&f, &kit, None, 3);
+        let claims = records_with_no_report(&f, &kit, None, None, 3);
         reads_failed_at_the_bound(&f, &claims, "the run job kept no report");
     });
 }
@@ -13316,7 +13325,7 @@ fn a_pools_runs_recorded_lost_count_toward_the_runs_in_a_row() {
     support::in_kit(|kit| {
         let f = Fakes::new();
         let lost = "the run's executor stopped before it reported";
-        let claims = records_with_no_report(&f, &kit, Some(lost), 3);
+        let claims = records_with_no_report(&f, &kit, Some(lost), None, 3);
         reads_failed_at_the_bound(&f, &claims, lost);
     });
 }
@@ -13324,13 +13333,15 @@ fn a_pools_runs_recorded_lost_count_toward_the_runs_in_a_row() {
 /// satisfies: `a-run-whose-gate-never-started-blames-no-one`,
 /// `a-candidate-with-no-outcome-in-runs-in-a-row-reads-not-passed`: a
 /// pool's run whose run job says its tests could not start counts toward
-/// nothing, round after round, and blames no one, as a host's does.
+/// nothing, round after round, and blames no one, as a host's does. It is
+/// the pool's fault, logged once, with the step and the words it handed
+/// over.
 #[test]
 fn a_pools_runs_that_could_not_start_count_toward_nothing() {
     support::in_kit(|kit| {
         let f = Fakes::new();
-        let why = "could not start: equip: the toolchain could not be entered";
-        let claims = records_with_no_report(&f, &kit, Some(why), 5);
+        let why = format!("could not start: {PROTO_FAILS}");
+        let claims = records_with_no_report(&f, &kit, Some(&why), Some("equip"), 5);
         assert!(claims.len() > 5, "tried past the runs in a row: {claims:?}");
         let sub = main_sub(&f, 1);
         assert_ne!(sub.state, sluice_core::records::State::Failed);
@@ -13346,9 +13357,303 @@ fn a_pools_runs_that_could_not_start_count_toward_nothing() {
         let ended = doc.candidates[0].runs[4].ended.clone().expect("ended");
         assert_eq!(
             ended.outcomes["#gate"],
-            sluice_core::records::CheckOutcome::None { why: why.into() },
+            sluice_core::records::CheckOutcome::None { why },
             "the record keeps why it had no outcome"
         );
+        let [fault] = &doc.start_failures[..] else {
+            panic!("{:?}", doc.start_failures)
+        };
+        assert_eq!(
+            (fault.host.as_str(), fault.system.as_deref()),
+            ("pool/forge", Some("macos-arm64"))
+        );
+        assert_eq!(
+            (fault.step.as_str(), fault.words.as_str(), fault.runs),
+            ("equip", PROTO_FAILS, 5)
+        );
+        assert_eq!(start_failed_lines(&f), 1, "logged once");
+    });
+}
+
+/// What `proto install` says on a pool's machine that lacks it.
+const PROTO_FAILS: &str = "proto install: could not be run: No such file or directory";
+
+/// How many `start-failed` lines `main`'s log holds.
+fn start_failed_lines(f: &Fakes) -> usize {
+    let snapshot = sluice_seams::State::read(&f.state, "main").unwrap();
+    let log = sluice_core::line::Line::read_log(&snapshot).unwrap();
+    let failed = |e| matches!(e, sluice_core::records::Event::StartFailed { .. });
+    log.into_iter().filter(|l| failed(l.event.clone())).count()
+}
+
+/// actions-pool's "A setup's archive has another digest" and "A job that
+/// stopped before it could say why": a run job that hands over the step
+/// `setup` could not start its run, time after time, so nobody is blamed
+/// and the status names the pool, the step and its words; one that hands
+/// over neither is a lapsed claim, which counts.
+#[test]
+fn a_setup_that_could_not_be_installed_is_a_run_that_could_not_start() {
+    support::in_kit(|kit| {
+        let doc = |f: &Fakes| {
+            let snap = f.sluice().seams().state.read("main").unwrap();
+            sluice_core::line::Line::load("main", snap).unwrap().doc
+        };
+        let f = Fakes::new();
+        let digest = "the archive of proto 0.64.2 has another SHA-256";
+        let why = format!("could not start: {digest}");
+        records_with_no_report(&f, &kit, Some(&why), Some("setup"), 4);
+        let (code, said) = sluice(&f, &["status", "main"]);
+        assert_eq!(code, 0, "{said}");
+        let line = said
+            .lines()
+            .find(|l| l.starts_with("could not start: 4 runs of main on pool/forge "))
+            .unwrap_or_else(|| panic!("{said}"));
+        assert!(line.contains("its setup failing"), "{line}");
+        assert!(line.ends_with(digest), "{line}");
+        assert!(main_sub(&f, 1).failed.is_empty(), "nobody is blamed");
+        assert_eq!(doc(&f).candidates[0].not_run_runs, 0);
+
+        let f = Fakes::new();
+        records_with_no_report(&f, &kit, None, None, 1);
+        assert!(doc(&f).start_failures.is_empty(), "a lapsed claim");
+        assert_eq!(doc(&f).candidates[0].not_run_runs, 1);
+        let ended = doc(&f).candidates[0].runs[0].ended.clone().unwrap();
+        assert!(format!("{ended:?}").contains("the run job kept no report"));
+    });
+}
+
+/// actions-pool's "Equipping fails in the run job" and "The checkout cannot
+/// be made", and a machine with no room: the run job's directory names the
+/// step its start failed at beside why, and it exits 3.
+#[test]
+fn job_run_hands_over_the_step_its_start_failed_at() {
+    support::in_kit(|kit| {
+        let lacks = "fatal: invalid reference: 05b3ce00";
+        type Fails<'a> = &'a dyn Fn(&Fakes);
+        let cases: [(&str, String, Fails<'_>); 3] = [
+            ("equip", format!("could not start: {PROTO_FAILS}"), &|f| {
+                f.world.start_fails(Some(PROTO_FAILS))
+            }),
+            ("checkout", format!("could not start: {lacks}"), &|f| {
+                f.world.checkout_fails(Some(lacks))
+            }),
+            ("room", "the runner had no room for the run".into(), &|f| {
+                f.world.refuse_next_start()
+            }),
+        ];
+        for (step, why, fails) in cases {
+            let f = Fakes::new();
+            let claim = pooled(&f, &["a"]);
+            fails(&f);
+            let out = support::folder(&kit, &format!("job-run-{step}"));
+            let dir = out.join("sluice-run");
+            let checkout = out.join("sluice-checkout");
+            let args = [
+                "job",
+                "run",
+                "--claim",
+                &claim,
+                "--branch",
+                "main",
+                "--out",
+                dir.to_str().unwrap(),
+                "--checkout",
+                checkout.to_str().unwrap(),
+            ];
+            let (code, said) = sluice(&f, &args);
+            assert_eq!(code, 3, "{step}: {said}");
+            let read = |file: &str| std::fs::read_to_string(dir.join(file)).unwrap();
+            assert_eq!(read("step"), format!("{step}\n"));
+            assert_eq!(read("why").trim_end(), why, "{step}");
+            assert!(!dir.join("report.json").exists(), "{step}");
+        }
+    });
+}
+
+/// `main`'s one fault, as `sluice status main --json` gives it, and its
+/// line in words, which ends its wait at `next`.
+fn the_fault(f: &Fakes) -> (serde_json::Value, String) {
+    let doc = json(&sluice(f, &["status", "main", "--json"]).1);
+    let all = doc["start_failures"].as_array().expect("its faults");
+    assert_eq!(all.len(), 1, "{doc}");
+    let of = |key: &str| all[0][key].as_str().unwrap().to_string();
+    let runs = all[0]["runs"].as_u64().unwrap();
+    let many = if runs == 1 { "run" } else { "runs" };
+    let system = all[0]["system"].as_str();
+    let on = system.map(|s| format!(" ({s})")).unwrap_or_default();
+    let line = format!(
+        "could not start: {runs} {many} of main on {}{on} since {}, its {} failing, so nobody is \
+         blamed and its submissions wait to be tried again at {}: {}",
+        of("host"),
+        of("since"),
+        of("step"),
+        of("next"),
+        of("words"),
+    );
+    (all[0].clone(), line)
+}
+
+/// The run of the pool's newest job recorded as one that `proto install`
+/// kept from starting.
+fn proto_fails(f: &Fakes, kit: &weir_resident::kit::Kit) {
+    let why = format!("could not start: {PROTO_FAILS}");
+    records_one(f, kit, Some(&why), Some("equip"));
+}
+
+/// run-outcome's "The operator's words": `sluice status <branch>` says a
+/// pool's fault with its system, its step, its words and its next try, and
+/// `--json` gives them with no wait of its own; a host's too, and with no
+/// time once its wait is over.
+#[test]
+fn status_says_a_pools_fault_and_its_next_try() {
+    support::in_kit(|kit| {
+        let f = Fakes::new();
+        let why = format!("could not start: {PROTO_FAILS}");
+        records_with_no_report(&f, &kit, Some(&why), Some("equip"), 4);
+        proto_fails(&f, &kit);
+        let (fault, line) = the_fault(&f);
+        assert_eq!(fault["host"], "pool/forge");
+        assert_eq!(fault["system"], "macos-arm64");
+        assert_eq!(fault["step"], "equip");
+        assert_eq!(fault["words"], PROTO_FAILS);
+        assert_eq!(fault["runs"], 5);
+        for key in ["wait", "first", "asked"] {
+            assert!(fault.get(key).is_none(), "{key}: {fault}");
+        }
+        let (code, said) = sluice(&f, &["status", "main"]);
+        assert_eq!(code, 0, "{said}");
+        assert!(said.lines().any(|l| l == line), "{line}\n{said}");
+    });
+
+    let f = setup();
+    f.world.start_fails(Some(PROTO_FAILS));
+    work(&f, "unit/a", "agent-a", &[("plugin/a", Some("a"))]);
+    sluice(&f, &["submit", BRANCH, "--worktree", "unit/a", "--no-wait"]);
+    sluice(&f, &["step", BRANCH]);
+    let doc = json(&sluice(&f, &["status", BRANCH, "--json"]).1);
+    let fault = &doc["start_failures"][0];
+    assert!(fault.get("system").is_none(), "{fault}");
+    let next = fault["next"].as_str().unwrap();
+    let ends = |at: &str| format!("wait to be tried again{at}: {PROTO_FAILS}");
+    let said = sluice(&f, &["status", BRANCH]).1;
+    assert!(said.contains(&ends(&format!(" at {next}"))), "{said}");
+    support::pass_waits(&f, BRANCH);
+    let doc = json(&sluice(&f, &["status", BRANCH, "--json"]).1);
+    assert!(doc["start_failures"][0].get("next").is_none(), "{doc}");
+    let said = sluice(&f, &["status", BRANCH]).1;
+    assert!(said.contains(&ends("")), "{said}");
+}
+
+/// run-outcome's "A submission that waits for a fault names it": the
+/// submission under test and the one behind it, with no combination yet,
+/// each name the fault under their own line, and under `start_failures` in
+/// `--json`, which is left out where there is none.
+#[test]
+fn a_submissions_status_names_the_fault_it_waits_for() {
+    support::in_kit(|kit| {
+        let f = Fakes::new();
+        pooled(&f, &["a"]);
+        let doc = json(&sluice(&f, &["status", "1", "--json"]).1);
+        assert!(doc.get("start_failures").is_none(), "{doc}");
+        proto_fails(&f, &kit);
+        let head = f.world.work(&f.world.tip("main"), &[("b/lib", Some("b2"))]);
+        f.world.session("unit/b", "agent-b", &head);
+        f.world.be_host("a");
+        let asked = sluice_core::SubmitRequest {
+            head: sluice_core::SubmitHead::Worktree("unit/b".into()),
+            branch: "main".into(),
+            after: Vec::new(),
+            priority: 0,
+            subject: None,
+            trace: None,
+            drive: None,
+        };
+        pool_lead(&f).submit(&asked).unwrap().expect("accepted");
+        f.world.be_host("runner");
+        let (fault, line) = the_fault(&f);
+        for id in ["1", "2"] {
+            let (code, said) = sluice(&f, &["status", id]);
+            assert_eq!(code, 0, "{said}");
+            let lines: Vec<&str> = said.lines().collect();
+            let own = lines.iter().position(|l| l.contains(&format!("#{id} ")));
+            let named = lines.iter().position(|l| *l == line);
+            assert!(own.is_some() && own < named, "#{id}: {said}");
+            let count = lines.iter().filter(|l| **l == line).count();
+            assert_eq!(count, 1, "#{id}: {said}");
+            let doc = json(&sluice(&f, &["status", id, "--json"]).1);
+            assert_eq!(doc["start_failures"], serde_json::json!([fault]));
+        }
+    });
+}
+
+/// submission-wait's "The fault begins and is tried again", "Out of time"
+/// and "The pool starts a run": a wait prints the fault its submission waits
+/// for once for each next try, and goes on waiting; out of time under
+/// `--json`, its document carries the fault; and it ends with the
+/// submission landed, its document naming none.
+#[test]
+fn a_wait_names_the_fault_and_goes_on_waiting() {
+    support::in_kit(|kit| {
+        for as_json in [false, true] {
+            let kit = &kit;
+            let f = Fakes::new();
+            // Its run plans no task here, so it lands with nothing signed.
+            pooled_as(&f, &pooled_requiring_none(), &["a"]);
+            let lines = std::cell::RefCell::new(Vec::new());
+            let each = |n: usize| {
+                match n {
+                    1 => {
+                        proto_fails(&f, kit);
+                        lines.borrow_mut().push(the_fault(&f).1);
+                    }
+                    // The wait over and nothing tried yet: no line more.
+                    3 => support::pass_waits(&f, "main"),
+                    5 => {
+                        lead_steps_past_the_wait(&f);
+                        proto_fails(&f, kit);
+                        lines.borrow_mut().push(the_fault(&f).1);
+                    }
+                    8 => {
+                        lead_steps_past_the_wait(&f);
+                        let name = format!("a-wait-{as_json}");
+                        records_signing_nothing(&f, kit, &name, HandedOver::Report);
+                        for _ in 0..3 {
+                            lead_steps_past_the_wait(&f);
+                        }
+                    }
+                    _ => {}
+                }
+                true
+            };
+            let pause = Meanwhile(Cell::new(0), each);
+            let mut args = vec!["wait", "1"];
+            if as_json {
+                args.push("--json");
+            }
+            let (code, said) = sluice_with(&f, &pause, &args);
+            assert_eq!(code, LANDED, "{said}");
+            let expected = lines.into_inner();
+            assert_eq!(expected.len(), 2);
+            assert_ne!(expected[0], expected[1]);
+            if as_json {
+                assert!(json(&said).get("start_failures").is_none(), "{said}");
+                continue;
+            }
+            let faults: Vec<&str> = said
+                .lines()
+                .filter(|l| l.starts_with("could not start: "))
+                .collect();
+            assert_eq!(faults, expected, "{said}");
+        }
+
+        let f = Fakes::new();
+        pooled(&f, &["a"]);
+        proto_fails(&f, &kit);
+        let (code, said) = sluice(&f, &["wait", "1", "--timeout", "2s", "--json"]);
+        assert_eq!(code, sluice::WAITING, "{said}");
+        let (fault, _) = the_fault(&f);
+        assert!(fault["next"].is_string(), "{fault}");
+        assert_eq!(json(&said)["start_failures"], serde_json::json!([fault]));
     });
 }
 
@@ -15528,6 +15833,7 @@ fn job_ends(f: &Fakes, results: &[(&str, bool)], why: &str, timed_out: bool) {
     let read = sluice_core::JobRead {
         report: Some(&report),
         at: Some("https://github.com/acme/widget/actions/runs/18234567890"),
+        start: sluice_core::JobStart::Started,
     };
     let uncounted = sluice_core::Unsigned::Uncounted;
     assert!(pool_lead(f)

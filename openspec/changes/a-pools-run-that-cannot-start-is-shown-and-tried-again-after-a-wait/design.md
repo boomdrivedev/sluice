@@ -137,7 +137,8 @@ claimed at or before the time the standing wait began (`next` less
 `wait`) counts in `runs` and leaves the wait as it is, so four jobs sent
 together count as one try. A run with no claim of its own, on a branch
 whose records are the host's files, is read by the time of its failure:
-before `next` it leaves the wait as it is.
+before `next`, with `first` still the first combination, it leaves the
+wait as it is. A run tried after `first` changed began a try of its own.
 
 `start_failures::waits(standing, who, system, asked, first, now)` is the
 one reader of the rule. It answers the time of the next try, or `None`

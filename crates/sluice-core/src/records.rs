@@ -1405,11 +1405,13 @@ pub struct BranchDoc {
     /// round, gate or landing reads it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub proof_missing: Vec<ProofMissing>,
-    /// Each host whose runs of the branch could not start, the queue's own
-    /// fault: one entry per host, standing until that host starts a run of
-    /// the branch, each host's written by its own rounds. Nobody is blamed
-    /// for it, and no round, gate or landing reads it
-    /// (`a-run-whose-gate-never-started-blames-no-one`).
+    /// Each host or pool whose runs of the branch could not start, the
+    /// queue's own fault, for each system: standing until that host starts
+    /// a run of the branch, or a run of that pool on that system starts.
+    /// Nobody is blamed for it. A round reads only its wait, by which the
+    /// host or pool takes no run of the branch on that system
+    /// ([`crate::start_failures::waits`];
+    /// `a-run-whose-gate-never-started-blames-no-one`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub start_failures: Vec<StartFailure>,
     /// The lead's own time of its last write of the branch, by its own
@@ -1455,17 +1457,36 @@ pub struct ProofMissing {
     pub runs: u64,
 }
 
-/// A host whose runs of the branch could not start: the step of the
-/// start that failed last, [`sluice_seams::StartFailed`]'s, and its words,
-/// since the first run that could not start and over how many runs
-/// (`a-run-whose-gate-never-started-blames-no-one`).
+/// A host or pool whose runs of the branch on one system could not start:
+/// the step of the start that failed last, [`sluice_seams::StartFailed`]'s,
+/// and its words, since the first run that could not start and over how
+/// many runs (`a-run-whose-gate-never-started-blames-no-one`), and how long
+/// it waits before it tries the branch there again. One an older sluice
+/// wrote has no wait.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StartFailure {
+    /// The host's name, or `pool/<pool>`.
     pub host: String,
+    /// The system of its runs, where the policy names one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub system: Option<String>,
+    /// Its runs were an asked check's, and no combination's.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub asked: bool,
     pub step: String,
     pub words: String,
     pub since: String,
     pub runs: u64,
+    /// How long it waits, in seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wait: Option<u64>,
+    /// When it may try again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next: Option<String>,
+    /// The first combination in the queue when the wait began, whose change
+    /// ends the wait; `None` where the queue had none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first: Option<Rev>,
 }
 
 /// A branch read at a revision that lacks the landing its records say it
@@ -1588,6 +1609,15 @@ pub struct RefusedWrite {
 }
 
 impl BranchDoc {
+    /// The first combination in the branch's queue, by its revision: the
+    /// one every other extends. `None` where none is formed.
+    pub fn first_combination(&self) -> Option<&Rev> {
+        self.candidates
+            .iter()
+            .min_by_key(|c| c.submissions.len())
+            .map(|c| &c.revision)
+    }
+
     pub fn new(branch: &str) -> Self {
         BranchDoc {
             schema: BRANCH_SCHEMA.into(),
@@ -2155,23 +2185,28 @@ pub enum Event {
         stood: u64,
         runs: u64,
     },
-    /// A run on `host` could not start, failing at `step` with `words`
-    /// before any check ran: the queue's own fault, which blames nobody.
-    /// Logged once as the host's failure begins, and again where its step
-    /// changes, never once per run
+    /// A run on `host`, a host or `pool/<pool>`, for `system` could not
+    /// start, failing at `step` with `words` before any check ran: the
+    /// queue's own fault, which blames nobody. Logged once as the failure
+    /// begins, and again where its step changes, never once per run
     /// (`a-run-whose-gate-never-started-blames-no-one`).
     #[serde(rename = "start-failed")]
     StartFailed {
         host: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        system: Option<String>,
         step: String,
         words: String,
     },
-    /// The first run on `host` that started after runs that could not,
-    /// ending its failure: the step that failed last, when the failure
-    /// began, how many seconds it stood and how many runs could not start.
+    /// The first run on `host` that started after runs for `system` that
+    /// could not, ending that failure: the step that failed last, when the
+    /// failure began, how many seconds it stood and how many runs could not
+    /// start.
     #[serde(rename = "started-again")]
     StartedAgain {
         host: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        system: Option<String>,
         step: String,
         since: String,
         stood: u64,
@@ -2537,6 +2572,47 @@ mod tests {
             subject.map_or(String::new(), |s| format!(",\"subject\":{s:?}"))
         );
         serde_json::from_str(&doc).unwrap()
+    }
+
+    /// A `start_failures` entry and its two log lines, as an older sluice
+    /// wrote them, read with no system and no wait, and are written back
+    /// as they were.
+    #[test]
+    fn a_start_failure_of_an_older_sluice_reads_with_no_wait() {
+        let entry = serde_json::json!({
+            "host": "build-1", "step": "equip", "words": "no such file",
+            "since": "2026-12-05T10:00:00Z", "runs": 7,
+        });
+        let read: StartFailure = serde_json::from_value(entry.clone()).unwrap();
+        assert_eq!((read.system.as_ref(), read.asked), (None, false));
+        assert_eq!((read.wait, read.next.as_ref()), (None, None));
+        assert_eq!(read.first, None);
+        assert_eq!(serde_json::to_value(&read).unwrap(), entry);
+        let now = "2026-12-05T10:00:01Z";
+        let standing = [read];
+        assert_eq!(
+            crate::start_failures::waits(&standing, "build-1", None, false, None, now),
+            None
+        );
+
+        for line in [
+            serde_json::json!({
+                "event": "start-failed", "host": "build-1", "step": "equip",
+                "words": "no such file",
+            }),
+            serde_json::json!({
+                "event": "started-again", "host": "build-1", "step": "equip",
+                "since": "2026-12-05T10:00:00Z", "stood": 1800, "runs": 7,
+            }),
+        ] {
+            let read: Event = serde_json::from_value(line.clone()).unwrap();
+            let (Event::StartFailed { system, .. } | Event::StartedAgain { system, .. }) = &read
+            else {
+                panic!("{read:?}");
+            };
+            assert_eq!(system, &None);
+            assert_eq!(serde_json::to_value(&read).unwrap(), line);
+        }
     }
 
     /// A submission is named by its subject, or by the branch it was

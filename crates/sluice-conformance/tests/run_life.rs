@@ -311,6 +311,7 @@ fn a_checkout_is_released_only_once_its_run_is_written_ended() {
 
         h.w().start_fails(None);
         h.w().checkout_fails(None);
+        h.pass_waits();
         h.step();
         let run = &runs_of(&h, &[one])[0];
         assert_eq!(run.state, RunState::Closed, "{how:?}");
@@ -1132,6 +1133,74 @@ fn a_waiting_run_reads_whether_a_live_executor_may_take_it() {
     assert_eq!(read(&h), format!("waiting for room since {opened}"));
 }
 
+/// run-outcome's "A wait longer than the time limit": a run that waits
+/// longer than the branch's time limit, since the one host or the one pool
+/// that may take it waits after starts that failed, is not ended as
+/// untaken, and starts once the wait is over.
+#[test]
+fn a_run_that_waits_to_be_tried_again_is_not_untaken() {
+    let last = |h: &Harness| candidates(h)[0].runs.last().unwrap().clone();
+    // Its six failures leave a wait of 30 minutes, past the limit of 20.
+    let waits_out = |h: &Harness, round: &dyn Fn(), tries: &dyn Fn() -> usize| {
+        assert_eq!(tries(), 6);
+        assert_eq!(h.doc().start_failures[0].wait, Some(1800));
+        round();
+        for _ in 0..4 {
+            h.w().advance(chrono::Duration::minutes(6));
+            round();
+            let run = last(h);
+            assert_eq!(run.state, RunState::Open, "{run:?}");
+            assert!(!run.no_executor, "{run:?}");
+        }
+        assert_eq!(tries(), 6, "none while it waits");
+        h.pass_waits();
+        round();
+        assert_eq!(tries(), 7, "one once the wait is over");
+    };
+
+    // One host.
+    let h = signed();
+    h.w()
+        .start_fails(Some("the toolchain could not be entered"));
+    h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+    h.submit("unit/a");
+    let round = || {
+        on(&h, "a").step(BRANCH).unwrap();
+    };
+    for _ in 0..6 {
+        h.pass_waits();
+        round();
+    }
+    waits_out(&h, &round, &|| h.w().made_places().len());
+
+    // One pool.
+    let h = with_pool();
+    h.w().hold_runs(true);
+    h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+    h.submit("unit/a");
+    let round = || {
+        lead(&h).step(BRANCH).unwrap();
+    };
+    for n in 0..6 {
+        h.pass_waits();
+        round();
+        let failed = sluice_seams::StartFailed {
+            step: sluice_seams::StartFailed::EQUIP.into(),
+            words: "proto install: could not be run".into(),
+        };
+        let read = sluice_core::JobRead {
+            start: sluice_core::JobStart::Failed(&failed),
+            ..Default::default()
+        };
+        let claim = h.w().launches()[n].claim.clone();
+        let uncounted = sluice_core::Unsigned::Uncounted;
+        assert!(on(&h, "a")
+            .end_read(BRANCH, &claim, &[], &[], "no outcome", uncounted, read)
+            .unwrap());
+    }
+    waits_out(&h, &round, &|| h.w().launches().len());
+}
+
 /// satisfies: `a-run-is-taken-only-by-its-system-and-a-listed-key`,
 /// `a-check-the-run-did-not-judge-has-no-outcome`: a run that no live
 /// executor may take ends with no outcome, and a combination whose run no
@@ -1904,6 +1973,7 @@ fn a_command_suite_that_could_not_start_is_run_again_whole() {
     on(&h, "a").step(BRANCH).unwrap();
     assert!(!landed(&h));
     h.w().start_fails(None);
+    h.pass_waits();
     for _ in 0..4 {
         on(&h, "a").step(BRANCH).unwrap();
     }

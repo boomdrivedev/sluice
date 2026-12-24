@@ -495,6 +495,20 @@ impl Harness {
         &self.f.world
     }
 
+    /// The clock moves past each wait of the branch before a host or pool
+    /// tries it again after a start that failed.
+    pub fn pass_waits(&self) {
+        let waits = self.doc().start_failures;
+        let Some(next) = waits.iter().filter_map(|f| f.next.as_deref()).max() else {
+            return;
+        };
+        let next = chrono::DateTime::parse_from_rfc3339(next).expect("a time");
+        let left = next.signed_duration_since(self.w().now());
+        if left > chrono::Duration::zero() {
+            self.w().advance(left);
+        }
+    }
+
     /// The same rig, each sluice it makes naming the repository
     /// `repository`, as a binding gives it.
     pub fn of_repository(self, repository: &str) -> Harness {

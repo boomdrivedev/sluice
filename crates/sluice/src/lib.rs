@@ -60,6 +60,7 @@ use anyhow::Result;
 use clap::{Parser, Subcommand};
 use sluice_core::overview::{in_queue, BranchView, CandidateView, Held};
 use sluice_core::records::{Beside, BranchHold, CopyBehind, Event, FailedTask, State, Submission};
+use sluice_core::start_failures::StartFailureView;
 use sluice_core::{
     Accepted, AmendRefusal, Clock, Collect, CopyDiffers, Forecast, Forecasted, GroupRequest,
     Lookup, Owed, Requester, Seams, Several, Sluice, Status, SubmitHead, SubmitRefusal,
@@ -1741,8 +1742,10 @@ pub enum JobCommand {
     /// its first line, its place's name on its second; `sluice job release`
     /// releases it after those steps. Where it made no checkout it writes
     /// no file; stopped, by Ctrl-C or SIGTERM, it releases the checkout at
-    /// once and writes none. Exits 0 once the report is kept, and 3 with
-    /// why where the run reported nothing.
+    /// once and writes none. Exits 0 once the report is kept, and 3 where
+    /// the run reported nothing, with why in --out's `why` and, where the
+    /// run could not start, the step it failed at in --out's `step`: equip,
+    /// runner, executor, checkout, room, setup or start.
     #[command(
         after_help = "Examples:\n  $ sluice job run --claim pool/forge/3 --branch main --out run --checkout checkout\n  $ sluice job run --claim pool/forge/3 --branch main --out run --checkout checkout --own-machine\n  $ sluice job run --head 4f2c9e1 --branch main --system linux-x64 --out run --checkout checkout"
     )]
@@ -1853,7 +1856,9 @@ pub enum JobCommand {
     /// run ended with no outcome. A run whose run job handed over no
     /// report and no why, or says its run was lost, counts toward the runs
     /// in a row, naming the workflow run where GitHub keeps its log; one
-    /// whose tests never began counts toward nothing. Refused, exit 1 with
+    /// whose tests never began counts toward nothing, and is kept as the
+    /// pool's fault at the step that --from's `step` names, `setup` where
+    /// the machine's setup could not be installed. Refused, exit 1 with
     /// nothing written, where the claim no longer holds the run. With
     /// --head, a pull request's head run's bundle is added, under no claim,
     /// writing no state.
@@ -2760,7 +2765,11 @@ fn dispatch(
                     let branch = sub.branch.clone();
                     let pusher = pushers.pusher(&branch)?;
                     let room = s.room(host.reserved())?;
-                    let status = s.status(&branch)?;
+                    let mut status = s.status(&branch)?;
+                    // Of the queue's faults, those it waits for, under its
+                    // own line.
+                    let faults = faults_of(&s, &sub);
+                    status.start_failures.clear();
                     let names = status_names(&status, std::slice::from_ref(&sub));
                     let testing =
                         progress::lines(&s, &branch, Some(sub.id), clock.now(), Some(&names))?;
@@ -2788,6 +2797,9 @@ fn dispatch(
                         Some(&room),
                         out,
                     )?;
+                    for fault in &faults {
+                        writeln!(out, "{}", words::start_failed(&branch, fault))?;
+                    }
                     out.write_all(&logs)?;
                     for line in quarantine {
                         writeln!(out, "{line}")?;
@@ -3616,6 +3628,50 @@ fn tell_hold(
     Ok(())
 }
 
+/// Say each of `faults`, the queue's faults that the submission a wait
+/// follows waits for, once: when they begin, and again once one of them,
+/// its step, its words or its next try changes. `said` holds them as last
+/// said; more runs of a fault alone say nothing, nor does a wait that is
+/// over, whose try is under way.
+fn tell_faults(
+    out: &mut dyn Write,
+    branch: &str,
+    faults: Vec<StartFailureView>,
+    said: &mut Vec<StartFailureView>,
+) -> Result<()> {
+    let same = |now: &StartFailureView, before: &StartFailureView| {
+        let next = now.next.clone().or_else(|| before.next.clone());
+        let now = StartFailureView {
+            next,
+            runs: before.runs,
+            ..now.clone()
+        };
+        now == *before
+    };
+    if faults.len() != said.len() || !faults.iter().zip(&*said).all(|(f, s)| same(f, s)) {
+        for fault in &faults {
+            writeln!(out, "{}", words::start_failed(branch, fault))?;
+        }
+    }
+    *said = faults;
+    Ok(())
+}
+
+/// The queue's faults that `sub` waits for, as its branch's view gives
+/// them. They decide nothing, so a read that fails gives none.
+fn faults_of(s: &Sluice<'_>, sub: &Submission) -> Vec<StartFailureView> {
+    let view = s.branch_view_of(&sub.branch).ok();
+    view.map(|v| v.faults_of(sub.id)).unwrap_or_default()
+}
+
+/// `doc`, a submission's document, with the queue's faults that it waits
+/// for under `start_failures`, where there are any.
+fn with_faults(doc: &mut serde_json::Value, faults: &[StartFailureView]) {
+    if !faults.is_empty() {
+        doc["start_failures"] = serde_json::json!(faults);
+    }
+}
+
 /// Say that `sluice run` passed `branch` by, its status read or round
 /// failing with `words`, once while those words stand: when it begins,
 /// and again for other words. `said` holds the words each branch was last
@@ -4197,8 +4253,17 @@ fn group_end(
     }
     if waiting.json {
         let mut submissions = Vec::new();
+        let view = s.branch_view_of(branch).ok();
         for (item, sub, by) in &ended {
             let mut record = with_carried(serde_json::to_value(sub)?, by.as_ref());
+            // One that still waits names the faults it waits for.
+            let follows = match by {
+                Some(CarriedBy::Entry(e)) => e.id,
+                _ => sub.id,
+            };
+            if let Some(v) = &view {
+                with_faults(&mut record, &v.faults_of(follows));
+            }
             record["worktree"] = serde_json::json!(item.worktree);
             submissions.push(with_copy(record, item.copy.as_ref())?);
         }
@@ -4366,12 +4431,18 @@ fn with_copy(mut doc: serde_json::Value, copy: Option<&CopyDiffers>) -> Result<s
 }
 
 /// A submission's record as a `--json` document, with `copy` as
-/// [`with_copy`] adds it.
-fn record_json(sub: &Submission, copy: Option<&CopyDiffers>) -> Result<String> {
-    Ok(match copy {
-        Some(_) => crate::json::pretty(&with_copy(serde_json::to_value(sub)?, copy)?)?,
-        None => serde_json::to_string_pretty(sub)?,
-    })
+/// [`with_copy`] adds it, and `faults`, those it waits for.
+fn record_json(
+    sub: &Submission,
+    copy: Option<&CopyDiffers>,
+    faults: &[StartFailureView],
+) -> Result<String> {
+    if copy.is_none() && faults.is_empty() {
+        return Ok(serde_json::to_string_pretty(sub)?);
+    }
+    let mut doc = with_copy(serde_json::to_value(sub)?, copy)?;
+    with_faults(&mut doc, faults);
+    Ok(crate::json::pretty(&doc)?)
 }
 
 /// How a command waits on a submission.
@@ -4791,6 +4862,8 @@ pub fn follow_waiting<'a>(
         tell_released(&waiter.came(), &own.branch, ask.json, out)?;
     }
     let mut said_before = said_before;
+    // The queue's faults as last said, whatever the wait follows.
+    let mut said_faults = Vec::new();
     let mut stepped = wait_ask(
         process,
         here,
@@ -4812,6 +4885,7 @@ pub fn follow_waiting<'a>(
                     &folder,
                     &mut ask,
                     &mut waiter,
+                    &mut said_faults,
                     deadline,
                     clock,
                     pause,
@@ -4827,6 +4901,7 @@ pub fn follow_waiting<'a>(
                     &folder,
                     &mut ask,
                     &mut waiter,
+                    &mut said_faults,
                     None,
                     clock,
                     pause,
@@ -4844,6 +4919,7 @@ pub fn follow_waiting<'a>(
                     &mut waiter,
                     (own, follows),
                     said_before.take(),
+                    &mut said_faults,
                     deadline,
                     clock,
                     pause,
@@ -4929,6 +5005,7 @@ fn follow_pull(
     folder: &std::path::Path,
     ask: &mut host_process::protocol::WaitAsk,
     waiter: &mut subscriber::Waiter<'_>,
+    said_faults: &mut Vec<StartFailureView>,
     deadline: Option<chrono::DateTime<chrono::Utc>>,
     clock: &dyn Clock,
     pause: &dyn Pause,
@@ -4958,12 +5035,19 @@ fn follow_pull(
     let reports = waiter.tick(clock);
     tell_released(&reports, &branch, json, out)?;
     if !json {
-        tell_hold(
-            out,
-            &branch,
-            hold_in(waiter.document(), &branch).as_ref(),
-            &mut said_hold,
-        )?;
+        let view = waiter.document().and_then(|doc| branch_in(doc, &branch));
+        let hold = view.as_ref().and_then(|v| v.held.as_ref());
+        tell_hold(out, &branch, hold, &mut said_hold)?;
+        // The faults of what the requests were taken in as.
+        if let Some(view) = &view {
+            let mut faults: Vec<StartFailureView> = Vec::new();
+            for fault in taken_in(ask).into_iter().flat_map(|id| view.faults_of(id)) {
+                if !faults.contains(&fault) {
+                    faults.push(fault);
+                }
+            }
+            tell_faults(out, &branch, faults, said_faults)?;
+        }
     }
     if INTERRUPTED.load(Ordering::SeqCst) || !pause.pause() {
         return stop(STOPPED, ask, out);
@@ -4983,6 +5067,7 @@ fn follow_submission(
     waiter: &mut subscriber::Waiter<'_>,
     followed: (Submission, Submission),
     said_before: Option<State>,
+    said_faults: &mut Vec<StartFailureView>,
     deadline: Option<chrono::DateTime<chrono::Utc>>,
     clock: &dyn Clock,
     pause: &dyn Pause,
@@ -5104,6 +5189,7 @@ fn follow_submission(
             }
             if let Some(v) = &view {
                 tell_hold(out, &branch, v.held.as_ref(), &mut said_hold)?;
+                tell_faults(out, &branch, v.faults_of(id), said_faults)?;
             }
         }
         // As it stands when its time ran out or it was stopped: its own
@@ -5122,6 +5208,9 @@ fn follow_submission(
                 let mut doc = with_carried(doc, by.as_ref());
                 if let Some(c) = view.as_ref().and_then(|v| progress::own(v, id)) {
                     under_test(&mut doc, c);
+                }
+                if let Some(v) = &view {
+                    with_faults(&mut doc, &v.faults_of(id));
                 }
                 writeln!(out, "{}", crate::json::pretty(&doc)?)?;
             } else {
@@ -5268,13 +5357,17 @@ fn quarantine_lines(s: &Sluice<'_>, sub: &Submission) -> Vec<String> {
 }
 
 /// `doc`, `sub`'s record, with what its combination under test waits for
-/// and why its last run had no outcome, as [`under_test`] gives them. It
-/// decides nothing, so a read that fails adds nothing.
+/// and why its last run had no outcome, as [`under_test`] gives them, and
+/// the queue's faults that it waits for. It decides nothing, so a read that
+/// fails adds nothing.
 fn with_waiting(s: &Sluice<'_>, sub: &Submission, mut doc: serde_json::Value) -> serde_json::Value {
-    let view = s.branch_view_of(&sub.branch).ok();
-    if let Some(c) = view.as_ref().and_then(|v| progress::own(v, sub.id)) {
+    let Ok(view) = s.branch_view_of(&sub.branch) else {
+        return doc;
+    };
+    if let Some(c) = progress::own(&view, sub.id) {
         under_test(&mut doc, c);
     }
+    with_faults(&mut doc, &view.faults_of(sub.id));
     doc
 }
 
@@ -5645,10 +5738,13 @@ fn tell_released(
     Ok(())
 }
 
-/// `branch`'s hold, as the last document `sluice host` sent the
-/// wait has it; `None` where it has none or none came.
-fn hold_in(doc: Option<&serde_json::Value>, branch: &str) -> Option<BranchHold> {
-    branch_in(doc?, branch)?.held
+/// The submissions that the pull request `ask` follows, or the act's, were
+/// last read taken in as and still wait.
+fn taken_in(ask: &host_process::protocol::WaitAsk) -> Vec<u64> {
+    let one = ask.pull.iter().filter_map(|p| p.taken);
+    let act = ask.pulls.iter().flat_map(|g| &g.items);
+    one.chain(act.filter(|i| i.decided.is_none()).filter_map(|i| i.id))
+        .collect()
 }
 
 /// Submission `id`'s record, from the records of `branch` alone, whatever
@@ -7411,7 +7507,7 @@ fn pull_still(
     }
     if let Some(sub) = sub {
         if json {
-            writeln!(out, "{}", record_json(&sub, copy)?)?;
+            writeln!(out, "{}", record_json(&sub, copy, &faults_of(s, &sub))?)?;
         } else {
             writeln!(out, "still waiting: sluice wait {}", sub.id)?;
         }
@@ -8233,7 +8329,8 @@ fn write_status(
     if let Some(hold) = &status.key_held {
         writeln!(out, "{}", words::key_held(&status.branch, hold))?;
     }
-    // The queue's own fault: runs that could not start, each host's.
+    // The queue's own fault: runs that could not start, each host's or
+    // pool's, with its next try.
     for failure in &status.start_failures {
         writeln!(out, "{}", words::start_failed(&status.branch, failure))?;
     }

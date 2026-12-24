@@ -10,12 +10,12 @@ use sluice_core::records::{
 };
 use sluice_core::step::Wait;
 use sluice_core::{
-    Answer, AskRefusal, Asked, Cause, JobRead, Peer, RunAnswer, SignedResult, Sluice, Stands,
-    Started, Step, Unsigned,
+    Answer, AskRefusal, Asked, Cause, JobRead, JobStart, Peer, RunAnswer, SignedResult, Sluice,
+    Stands, Started, Step, Unsigned,
 };
 use sluice_seams::{
     Enforced, FailedBy, Job, NotRun, Outcome, QuarantineRow, QuarantineState, Rev, RunReport,
-    TaskTests,
+    StartFailed, TaskTests,
 };
 
 /// The rig with checks no branch requires: `a:tools`, and `a:e2e` and
@@ -757,6 +757,7 @@ fn a_pools_report_tells_how_its_asked_run_ended() {
         let read = JobRead {
             report: Some(report),
             at: Some("https://example.com/runs/7"),
+            start: JobStart::Started,
         };
         let why = "the sign job signed no outcome for it";
         let uncounted = Unsigned::Uncounted;
@@ -1327,6 +1328,72 @@ mod walks {
         assert_eq!(launches.len(), 1);
         assert_eq!(launches[0].claim, claim.by);
         assert!(only(&h).claim.unwrap().dispatched.is_some());
+    }
+
+    /// run-outcome's "A check asked for at an old revision" and "The queue's
+    /// own wait": an asked run that could not start holds the pool's asked
+    /// runs alone, and a combination's holds the asked runs of its system
+    /// too.
+    #[test]
+    fn an_asked_run_that_could_not_start_holds_no_combination() {
+        let failed = StartFailed {
+            step: StartFailed::EQUIP.into(),
+            words: "proto install: could not be run".into(),
+        };
+        let could_not = |h: &Harness, claim: &str| {
+            let read = JobRead {
+                start: JobStart::Failed(&failed),
+                ..JobRead::default()
+            };
+            let uncounted = Unsigned::Uncounted;
+            assert!(on(h, "a")
+                .end_read(BRANCH, claim, &[], &[], "no outcome", uncounted, read)
+                .unwrap());
+        };
+        let revisions = |h: &Harness| -> Vec<Rev> {
+            let launches = h.w().launches();
+            launches.into_iter().map(|l| l.combination).collect()
+        };
+        let submitted = |h: &Harness, place: &str, file: &str| {
+            h.w().hold_runs(true);
+            h.work(place, place, &[(file, Some("two"))]);
+            h.submit(place);
+        };
+        let combination = |h: &Harness, n: usize| h.doc().candidates[n].revision.clone();
+
+        let h = pooled();
+        let tip = h.tip();
+        ask(&h, &tip, &["a:tools"]);
+        lead(&h).step(BRANCH).unwrap();
+        submitted(&h, "unit/a", "a/lib");
+        lead(&h).step(BRANCH).unwrap();
+        let mut given = vec![tip.clone(), combination(&h, 0)];
+        assert_eq!(revisions(&h), given);
+        could_not(&h, &h.w().launches()[0].claim);
+        assert!(h.doc().start_failures[0].asked);
+        submitted(&h, "unit/b", "b/lib");
+        lead(&h).step(BRANCH).unwrap();
+        given.push(combination(&h, 1));
+        assert_eq!(revisions(&h), given, "the queue's run, and no asked one");
+        h.pass_waits();
+        lead(&h).step(BRANCH).unwrap();
+        given.push(tip);
+        assert_eq!(revisions(&h), given);
+
+        let h = pooled();
+        let tip = h.tip();
+        submitted(&h, "unit/a", "a/lib");
+        lead(&h).step(BRANCH).unwrap();
+        let combination = combination(&h, 0);
+        could_not(&h, &h.w().launches()[0].claim);
+        ask(&h, &tip, &["a:tools"]);
+        for _ in 0..2 {
+            lead(&h).step(BRANCH).unwrap();
+        }
+        assert_eq!(revisions(&h), std::slice::from_ref(&combination));
+        h.pass_waits();
+        lead(&h).step(BRANCH).unwrap();
+        assert_eq!(revisions(&h)[1..], [combination, tip]);
     }
 
     /// `start_claimed` and `end_claimed`: a pool's job starts the asked run

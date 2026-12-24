@@ -24,6 +24,7 @@ use crate::records::{
     parse_lines, BranchHold, CandidateState, Event, FailedRelease, FailedTask, LogLine, LostRun,
     RefusedWrite, RunState, Submission, LOG_FILE,
 };
+use crate::start_failures::StartFailureView;
 use crate::Sluice;
 
 pub const OVERVIEW_SCHEMA: &str = "sluice/overview@1";
@@ -47,6 +48,8 @@ pub struct BranchRead {
     pub executor: Option<String>,
     /// Each candidate's tasks as last kept beside the records.
     pub progress: BTreeMap<String, Vec<TaskProgress>>,
+    /// The time of the read, by which a wait that is over is left out.
+    pub now: String,
 }
 
 /// One branch's part of the overview: read back from a reader's document
@@ -139,6 +142,13 @@ pub struct BranchView {
     /// (`a-refused-write-is-logged-once-per-cause-and-counted-in-the-live-records`).
     #[serde(default)]
     pub refused_writes: Vec<RefusedWrite>,
+    /// Each host or pool whose runs of the branch could not start, the
+    /// queue's own fault, with when it tries again while it waits, as
+    /// `sluice status <branch> --json` lists them; left out where there is
+    /// none, and in a document from before it
+    /// (`a-run-whose-gate-never-started-blames-no-one`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub start_failures: Vec<StartFailureView>,
     /// What refused this host's read of the branch, its policy, its
     /// revision or its records, in the words it was refused with. Nothing
     /// else of the branch is read, and no other branch is hidden
@@ -241,10 +251,40 @@ impl BranchView {
             held: None,
             held_checkouts: Vec::new(),
             refused_writes: Vec::new(),
+            start_failures: Vec::new(),
             unread: Some(format!("{why:#}")),
             stale: None,
             home: None,
         }
+    }
+
+    /// Submission `id`'s combination under test: the one whose last
+    /// submission it is, else any that holds it.
+    pub fn combination_of(&self, id: u64) -> Option<&CandidateView> {
+        let testing = || self.candidates.iter().filter(|c| c.state.under_test());
+        testing()
+            .find(|c| c.submissions.last() == Some(&id))
+            .or_else(|| testing().find(|c| c.submissions.contains(&id)))
+    }
+
+    /// The queue's faults that submission `id` waits for: each on a system
+    /// where its combination under test has no run under way and none that
+    /// passed, and every one while no combination of it is under test. None
+    /// once it is decided, and none of an asked check's runs, for which no
+    /// submission waits (`a-run-whose-gate-never-started-blames-no-one`).
+    pub fn faults_of(&self, id: u64) -> Vec<StartFailureView> {
+        if !self.submissions.iter().any(|s| s.id == id) {
+            return Vec::new();
+        }
+        let combination = self.combination_of(id);
+        let goes_on = |system: &Option<String>| {
+            combination.is_some_and(|c| c.runs.iter().any(|r| r.system == *system && r.goes_on()))
+        };
+        self.start_failures
+            .iter()
+            .filter(|f| !f.asked && !goes_on(&f.system))
+            .cloned()
+            .collect()
     }
 }
 
@@ -364,6 +404,12 @@ impl RunView {
             no_executor: r.state == RunState::Open && r.no_executor,
         }
     }
+
+    /// Whether it is under way, claimed or running, or ended with nothing
+    /// left undecided.
+    fn goes_on(&self) -> bool {
+        self.state.held() || (self.state.done() && self.why.is_none())
+    }
 }
 
 /// A combination's time as a person reads it: its longest running run's
@@ -446,6 +492,7 @@ pub fn branch_view(read: BranchRead) -> Result<BranchView> {
         rules,
         executor,
         mut progress,
+        now,
     } = read;
     let log = snapshot.files.get(LOG_FILE).cloned().unwrap_or_default();
     let line = Line::load(&branch, snapshot)?;
@@ -553,6 +600,7 @@ pub fn branch_view(read: BranchRead) -> Result<BranchView> {
         held: line.doc.held.clone(),
         held_checkouts: line.doc.failed_releases.clone(),
         refused_writes: line.doc.refused_writes.clone(),
+        start_failures: crate::start_failures::views(&line.doc, &now),
         unread: None,
         stale: None,
         home: HomeView::of(&line),
@@ -741,6 +789,7 @@ impl Sluice<'_> {
             branch: branch.to_string(),
             snapshot,
             rules,
+            now: self.now(),
         })?;
         let stale = self.seams.state.stale(branch);
         view.revision = match &stale {
@@ -1161,6 +1210,7 @@ mod tests {
             held: None,
             held_checkouts: Vec::new(),
             refused_writes: Vec::new(),
+            start_failures: Vec::new(),
             unread: None,
             stale: None,
             home: None,
@@ -1187,8 +1237,118 @@ mod tests {
             rules,
             executor: None,
             progress: BTreeMap::new(),
+            now: "2026-12-23T13:19:00Z".into(),
         })
         .unwrap()
+    }
+
+    /// A submission under test is given the faults on the systems its
+    /// combination has no run under way and no result on, one behind it
+    /// every fault, and a decided one none; none is given an asked run's.
+    #[test]
+    fn a_submission_is_given_the_faults_it_waits_for() {
+        const GATE: &str = "[branches.main]\nrequire = []\n";
+        let subs = [
+            submission(1, "unit/a", "testing"),
+            submission(2, "unit/b", "queued"),
+            submission(3, "unit/c", "landed"),
+        ];
+        let fault = |system: &str, asked: bool, next: &str| {
+            serde_json::json!({
+                "host": "pool/forge", "system": system, "asked": asked, "step": "equip",
+                "words": "proto install: could not be run", "since": "2026-12-23T12:37:10Z",
+                "runs": 5, "wait": 960, "next": next, "first": "c1r",
+            })
+        };
+        let ended = |none: bool| {
+            let outcome = match none {
+                true => crate::records::CheckOutcome::None {
+                    why: "could not start".into(),
+                },
+                false => crate::records::CheckOutcome::Passed,
+            };
+            crate::records::Ended {
+                at: "2026-12-23T12:40:00Z".into(),
+                outcomes: BTreeMap::from([("a:test".to_string(), outcome)]),
+                timed_out: false,
+                why: none.then(|| "could not start".to_string()),
+                untaken: false,
+            }
+        };
+        let run = |state: RunState, end: Option<bool>| {
+            let mut run: crate::records::SystemRun = serde_json::from_value(serde_json::json!({
+                "system": "linux-x64", "checks": ["a:test"], "state": "open",
+            }))
+            .unwrap();
+            run.state = state;
+            run.ended = end.map(ended);
+            run
+        };
+        // The view with the runs `runs` of #1's combination on `linux-x64`.
+        let seen = |runs: Vec<crate::records::SystemRun>| {
+            let mut doc = crate::records::BranchDoc::new("main");
+            doc.candidates = vec![serde_json::from_value(serde_json::json!({
+                "id": "c1", "on": "r0", "submissions": [1], "revision": "c1r",
+                "state": "testing",
+            }))
+            .unwrap()];
+            doc.candidates[0].runs = runs;
+            doc.start_failures = [
+                fault("linux-x64", false, "2026-12-23T13:20:00Z"),
+                fault("linux-arm64", false, "2026-12-23T13:18:00Z"),
+                fault("linux-x64", true, "2026-12-23T13:20:00Z"),
+            ]
+            .into_iter()
+            .map(|f| serde_json::from_value(f).unwrap())
+            .collect();
+            let doc = String::from_utf8(crate::records::to_document(&doc)).unwrap();
+            let mut files: Vec<(&str, String)> =
+                subs.iter().map(|(p, d)| (p.as_str(), d.clone())).collect();
+            files.push((crate::records::BRANCH_FILE, doc));
+            read(GATE, &files)
+        };
+        let given = |v: &BranchView, id: u64| -> Vec<(String, Option<String>)> {
+            v.faults_of(id)
+                .into_iter()
+                .map(|f| (f.system.unwrap(), f.next))
+                .collect()
+        };
+        let x64 = (
+            "linux-x64".to_string(),
+            Some("2026-12-23T13:20:00Z".to_string()),
+        );
+        // Its wait is over, so it names no next try.
+        let arm64 = ("linux-arm64".to_string(), None);
+
+        // Under test, its last run could not start and the next is open.
+        let v = seen(vec![
+            run(RunState::Closed, Some(true)),
+            run(RunState::Open, None),
+        ]);
+        assert_eq!(v.start_failures.len(), 3);
+        assert_eq!(given(&v, 1), [x64.clone(), arm64.clone()]);
+        // Behind it, and decided.
+        assert_eq!(given(&v, 2), [x64.clone(), arm64.clone()]);
+        assert!(given(&v, 3).is_empty(), "decided");
+        // Its run goes on elsewhere, or passed there.
+        for goes_on in [
+            run(RunState::Claimed, None),
+            run(RunState::Running, None),
+            run(RunState::Closed, Some(false)),
+        ] {
+            let v = seen(vec![run(RunState::Closed, Some(true)), goes_on]);
+            assert_eq!(given(&v, 1), [arm64.clone()]);
+            assert_eq!(given(&v, 2), [x64.clone(), arm64.clone()]);
+        }
+
+        // As a reader's document gives it, and one from before it.
+        let mut json = serde_json::to_value(&v).unwrap();
+        let entry = &json["start_failures"][0];
+        assert_eq!(entry["next"], "2026-12-23T13:20:00Z");
+        assert!(entry.get("wait").is_none() && entry.get("first").is_none());
+        json.as_object_mut().unwrap().remove("start_failures");
+        let before: BranchView = serde_json::from_value(json).unwrap();
+        assert!(before.start_failures.is_empty());
     }
 
     /// A branch names the remote its policy lands it on, and a branch kept

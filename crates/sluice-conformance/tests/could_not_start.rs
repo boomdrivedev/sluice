@@ -15,9 +15,9 @@
 use std::time::Duration;
 
 use sluice_conformance::{policy, Harness, Rig, BRANCH};
-use sluice_core::records::{Event, RunState, State, SystemRun};
-use sluice_core::{Peer, Sluice, Started};
-use sluice_seams::State as _;
+use sluice_core::records::{Event, RunState, StartFailure, State, SystemRun};
+use sluice_core::{JobRead, JobStart, Peer, Requester, Sluice, Started, Unsigned};
+use sluice_seams::{Job, StartFailed, State as _};
 
 /// What a toolchain that fails to enter says.
 const TOOLCHAIN: &str =
@@ -100,7 +100,7 @@ fn a_run_whose_toolchain_fails_to_enter_is_recorded_with_its_words() {
     assert_eq!(r.state, RunState::Closed);
     assert!(h.doc().release.is_empty(), "nothing left to release");
     // Its follow-up, open to any host, holds its checks.
-    h.w().start_fails(Some(TOOLCHAIN));
+    h.pass_waits();
     h.step();
     let follow = &runs(&h)[1];
     assert_eq!(
@@ -109,6 +109,7 @@ fn a_run_whose_toolchain_fails_to_enter_is_recorded_with_its_words() {
     );
 
     h.w().start_fails(None);
+    h.pass_waits();
     h.settle();
     assert_eq!(h.sub(one).state, State::Landed);
 }
@@ -141,6 +142,7 @@ fn a_run_whose_checkout_cannot_be_made_is_recorded_with_why() {
     assert_eq!(in_a_row(&h), 0, "it counts toward nothing");
 
     h.w().checkout_fails(None);
+    h.pass_waits();
     h.settle();
     assert_eq!(h.sub(one).state, State::Landed);
 }
@@ -158,6 +160,7 @@ fn checkouts_that_cannot_be_made_run_after_run_blame_no_one() {
     let one = h.submit("unit/a");
     for _ in 0..5 {
         h.step();
+        h.pass_waits();
     }
     assert_eq!(not_run(&h).len(), 5, "each run that never began says why");
     assert_eq!(in_a_row(&h), 0, "none counts toward the runs in a row");
@@ -411,7 +414,9 @@ fn start_failed_lines(h: &Harness) -> Vec<(String, String, String)> {
     h.events()
         .into_iter()
         .filter_map(|e| match e {
-            Event::StartFailed { host, step, words } => Some((host, step, words)),
+            Event::StartFailed {
+                host, step, words, ..
+            } => Some((host, step, words)),
             _ => None,
         })
         .collect()
@@ -431,9 +436,11 @@ fn an_equip_that_fails_run_after_run_blames_no_one_and_names_equip() {
     h.work("unit/b", "agent-b", &[("b/lib", Some("b2"))]);
     let one = h.submit("unit/a");
     let two = h.submit("unit/b");
-    // A round starts nothing after a start that failed, so each round makes
-    // one checkout.
+    // A round starts nothing after a start that failed, and the host waits
+    // before it tries the branch again, so each round past a wait makes one
+    // checkout.
     for _ in 0..=2 * sluice_core::step::NOT_RUN_BOUND {
+        h.pass_waits();
         h.step();
     }
     for id in [one, two] {
@@ -465,6 +472,14 @@ fn an_equip_that_fails_run_after_run_blames_no_one_and_names_equip() {
     let f = &failures[0];
     assert_eq!((f.step.as_str(), f.words.as_str()), ("equip", TOOLCHAIN));
     assert_eq!(f.runs as usize, h.w().made_places().len());
+    assert_eq!((f.system.as_deref(), f.asked), (None, false));
+    assert_eq!(
+        f.wait,
+        Some(1800),
+        "the longest wait, after {} runs",
+        f.runs
+    );
+    assert_eq!(f.first.as_ref(), Some(&h.doc().candidates[0].revision));
     let lines = start_failed_lines(&h);
     assert_eq!(
         lines,
@@ -473,6 +488,7 @@ fn an_equip_that_fails_run_after_run_blames_no_one_and_names_equip() {
     );
 
     h.w().start_fails(None);
+    h.pass_waits();
     h.settle();
     assert_eq!(h.sub(one).state, State::Landed);
     assert_eq!(h.sub(two).state, State::Landed);
@@ -500,6 +516,7 @@ fn starts_that_fail_count_toward_nothing_beside_checks_that_could_not_run() {
 
     // The second run starts, and leaves its check not run.
     h.w().start_fails(None);
+    h.pass_waits();
     h.w().cannot_run("a:test", Some(NOT_RUN));
     h.step();
     assert_eq!(h.w().requests().len(), 1);
@@ -520,6 +537,7 @@ fn starts_that_fail_count_toward_nothing_beside_checks_that_could_not_run() {
 
     // Its starts succeed, and the check cannot run twice more.
     h.w().start_fails(None);
+    h.pass_waits();
     h.settle();
     let sub = h.sub(one);
     assert_eq!(sub.state, State::Failed);
@@ -534,4 +552,298 @@ fn starts_that_fail_count_toward_nothing_beside_checks_that_could_not_run() {
         "named with the reason of the run that ended it"
     );
     assert_eq!(h.w().requests().len(), 3, "three runs of its check started");
+}
+
+/// The queue's faults of the branch.
+fn faults(h: &Harness) -> Vec<StartFailure> {
+    h.doc().start_failures
+}
+
+/// What the end of the pool's job of `claim` says of its run's start,
+/// recorded as the lead records it.
+fn ends(h: &Harness, claim: &str, start: JobStart<'_>, unsigned: Unsigned) {
+    let read = JobRead {
+        start,
+        ..JobRead::default()
+    };
+    let ended = keeper(h)
+        .end_read(BRANCH, claim, &[], &[], "no outcome", unsigned, read)
+        .unwrap();
+    assert!(ended, "{claim} held its run");
+}
+
+/// The pool's job of `claim` could not start its run.
+fn could_not(h: &Harness, claim: &str) {
+    let failed = StartFailed {
+        step: StartFailed::EQUIP.into(),
+        words: "proto install: could not be run".into(),
+    };
+    ends(h, claim, JobStart::Failed(&failed), Unsigned::Uncounted);
+}
+
+/// Each job the pools were given: its pool, its system and its claim.
+fn jobs(h: &Harness) -> Vec<(String, String, String)> {
+    h.w()
+        .launches()
+        .into_iter()
+        .map(|l| (l.pool, l.system.expect("a system"), l.claim))
+        .collect()
+}
+
+/// Rounds of `round` go on until the one wait's next try, each finding what
+/// `holds` says; how many did.
+fn while_it_waits(h: &Harness, round: impl Fn(), holds: impl Fn()) -> usize {
+    let next = faults(h)[0].next.clone().expect("a wait");
+    let next = chrono::DateTime::parse_from_rfc3339(&next).unwrap();
+    for rounds in 0.. {
+        round();
+        if h.w().now() >= next {
+            return rounds;
+        }
+        holds();
+    }
+    unreachable!()
+}
+
+/// run-outcome's "A run that started and failed", "A job that starts and
+/// cannot start its run" and "A job that says nothing": a pool's fault
+/// begins at the end of a job whose run could not start, stands through the
+/// next job's own start and through a job that says nothing, and ends with
+/// one whose run started, whatever it came to.
+#[test]
+fn a_pools_fault_stands_until_a_run_of_it_starts() {
+    let h = with_pool();
+    let (first, ..) = launched(&h);
+    could_not(&h, &first);
+    let stands = |runs: u64| {
+        let all = faults(&h);
+        assert_eq!(all.len(), 1, "{all:?}");
+        let f = &all[0];
+        assert_eq!(
+            (f.host.as_str(), f.system.as_deref()),
+            ("pool/forge", Some("linux-x64"))
+        );
+        assert_eq!((f.step.as_str(), f.runs), ("equip", runs));
+    };
+    stands(1);
+
+    // The next job of the pool, once its wait and its usual start, which
+    // the lead waits too where it is only full, have passed.
+    let next = || {
+        h.pass_waits();
+        let given = jobs(&h).len();
+        for _ in 0..9 {
+            keeper(&h).step(BRANCH).unwrap();
+            if let Some((.., claim)) = jobs(&h).get(given) {
+                return claim.clone();
+            }
+            h.w().advance(chrono::Duration::minutes(1));
+        }
+        panic!("no job was given to the pool");
+    };
+
+    // The next job's machine starts, and its run then cannot.
+    let second = next();
+    let since = h.w().now().to_rfc3339();
+    h.w().move_job(&second, Job::Running { since });
+    keeper(&h).step(BRANCH).unwrap();
+    assert_eq!(runs(&h)[1].state, RunState::Running, "from the job's start");
+    stands(1);
+    could_not(&h, &second);
+    stands(2);
+    assert_eq!(in_a_row(&h), 0, "neither counts toward the runs in a row");
+
+    // A job that hands over nothing is a lapsed claim.
+    let third = next();
+    ends(&h, &third, JobStart::Unsaid, Unsigned::Lost);
+    stands(2);
+    let fourth = next();
+    assert_eq!(in_a_row(&h), 1, "it counts toward the runs in a row");
+
+    ends(&h, &fourth, JobStart::Started, Unsigned::Lost);
+    assert!(faults(&h).is_empty(), "{:?}", faults(&h));
+    let again: Vec<_> = h
+        .events()
+        .into_iter()
+        .filter_map(|e| match e {
+            Event::StartedAgain {
+                host,
+                system,
+                step,
+                runs,
+                ..
+            } => Some((host, system, step, runs)),
+            _ => None,
+        })
+        .collect();
+    let line = ("pool/forge", "linux-x64", "equip", 2);
+    let (host, system, step, runs) = line;
+    assert_eq!(
+        again,
+        [(host.into(), Some(system.into()), step.into(), runs)]
+    );
+    assert_eq!(start_failed_lines(&h).len(), 1, "it was logged once");
+}
+
+/// run-outcome's "A host", "A later combination" and "Another host": a host
+/// whose toolchain fails to enter makes no checkout for the branch until a
+/// minute has passed, though a later combination's run is open too, and
+/// then makes one; while it waits, another host claims the run.
+#[test]
+fn a_host_waits_before_it_tries_a_branch_again() {
+    let h = peers();
+    h.w().hold_runs(true);
+    h.w().host_limit(1);
+    h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+    h.work("unit/b", "agent-b", &[("b/lib", Some("b2"))]);
+    h.submit("unit/a");
+    h.submit("unit/b");
+    keeper(&h).step(BRANCH).unwrap();
+    assert_eq!(h.doc().candidates.len(), 2, "a later combination's run");
+    h.w().start_fails(Some(TOOLCHAIN));
+    let a = || {
+        on(&h, "a", Some("box")).step(BRANCH).unwrap();
+    };
+    a();
+    assert_eq!(h.w().made_places().len(), 1);
+    assert_eq!(faults(&h)[0].host, "a");
+    keeper(&h).step(BRANCH).unwrap();
+    let round = || {
+        keeper(&h).step(BRANCH).unwrap();
+        a();
+    };
+    let waited = while_it_waits(&h, a, || {
+        assert_eq!(h.w().made_places().len(), 1, "no checkout while it waits");
+    });
+    assert!(waited > 0, "a round found it waiting");
+    round();
+    assert_eq!(h.w().made_places().len(), 2, "one more once it has passed");
+    assert_eq!((faults(&h)[0].runs, faults(&h)[0].wait), (2, Some(120)));
+
+    // Another host takes the run that waits.
+    keeper(&h).step(BRANCH).unwrap();
+    h.w().start_fails(None);
+    on(&h, "b", Some("box")).step(BRANCH).unwrap();
+    let held: Vec<_> = runs(&h)
+        .iter()
+        .filter(|r| r.state == RunState::Running)
+        .map(|r| r.holder().unwrap().to_string())
+        .collect();
+    assert!(
+        !held.is_empty() && held.iter().all(|by| by == "b"),
+        "{held:?}"
+    );
+    assert_eq!(faults(&h)[0].host, "a", "a's fault stands");
+}
+
+/// [`with_pool`], with a runner of `linux-arm64` too, and `[pools.github]`
+/// after `[pools.forge]`, which runs `linux-x64` alone.
+fn with_two_pools() -> Harness {
+    let p = policy(false, "fail", 4).replace(
+        "trust = [\"open\", \"sandbox\", \"container\"]\n",
+        "trust = [\"box\", \"forge\"]\nremote = \"origin\"\nsystems = [\"linux-x64\", \"linux-arm64\"]\n",
+    ) + "\n[signers.box]\nssh = \"box ssh-ed25519 AAAA\"\n\
+         \n[signers.forge]\ngithub = { workflow = \".github/workflows/sluice.yml\", ref = \"refs/heads/main\" }\n\
+         \n[pools.forge]\ngithub = { workflow = \".github/workflows/sluice.yml\" }\nsigner = \"forge\"\n\
+         runners = { linux-x64 = \"ubuntu-24.04\", linux-arm64 = \"ubuntu-24.04-arm\" }\n\
+         \n[pools.github]\ngithub = { workflow = \".github/workflows/sluice.yml\" }\nsigner = \"forge\"\n\
+         runners = { linux-x64 = \"ubuntu-24.04\" }\n\
+         \n[systems]\nlinux-x64 = { os = \"linux\", arch = \"x86_64\" }\n\
+         linux-arm64 = { os = \"linux\", arch = \"aarch64\" }\n";
+    let h = Harness::new(&p);
+    h.w().signs_as("box");
+    h
+}
+
+/// run-claims' "A second pool" and "One pool alone", and run-outcome's "The
+/// waits in a row" and "Another system": a pool alone is given one job
+/// after each wait and none between, twice as long each time; the next pool
+/// that may take the run is given it at once; and a run on another system
+/// goes to the pool that waits on the first.
+#[test]
+fn a_pool_waits_before_it_gets_a_branchs_run_again() {
+    let h = with_pool();
+    launched(&h);
+    for (n, wait) in [60, 120, 240, 480, 960, 1800, 1800].into_iter().enumerate() {
+        assert_eq!(jobs(&h).len(), n + 1);
+        could_not(&h, &jobs(&h)[n].2);
+        assert_eq!(faults(&h)[0].wait, Some(wait));
+        let round = || {
+            keeper(&h).step(BRANCH).unwrap();
+        };
+        for _ in 0..2 {
+            round();
+            assert_eq!(jobs(&h).len(), n + 1, "none while it waits {wait}");
+        }
+        assert_eq!(runs(&h).last().unwrap().state, RunState::Open);
+        h.pass_waits();
+        round();
+    }
+
+    let h = with_two_pools();
+    h.w().hold_runs(true);
+    h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+    h.submit("unit/a");
+    keeper(&h).step(BRANCH).unwrap();
+    let to = |h: &Harness| -> Vec<(String, String)> {
+        jobs(h).into_iter().map(|(p, s, _)| (p, s)).collect()
+    };
+    let job = |pool: &str, system: &str| (pool.to_string(), system.to_string());
+    let forge = [job("forge", "linux-arm64"), job("forge", "linux-x64")];
+    assert_eq!(to(&h), forge);
+    could_not(&h, &jobs(&h)[1].2);
+    keeper(&h).step(BRANCH).unwrap();
+    assert_eq!(to(&h)[2..], [job("github", "linux-x64")]);
+    // A later combination's run on the other system goes to forge.
+    h.work("unit/b", "agent-b", &[("b/lib", Some("b2"))]);
+    h.submit("unit/b");
+    keeper(&h).step(BRANCH).unwrap();
+    assert_eq!(
+        to(&h)[3..],
+        [job("forge", "linux-arm64"), job("github", "linux-x64")]
+    );
+}
+
+/// run-outcome's "The first submission is withdrawn" and "A submission joins
+/// behind": a submission behind the first leaves a pool's wait as it is, and
+/// once the first is withdrawn the new first combination's run goes to the
+/// pool at the next round, the fault standing and its next failure one more
+/// in a row.
+#[test]
+fn a_change_of_the_first_combination_ends_the_wait() {
+    let h = with_pool();
+    launched(&h);
+    let round = || {
+        keeper(&h).step(BRANCH).unwrap();
+    };
+    for n in 0..4 {
+        h.pass_waits();
+        round();
+        could_not(&h, &jobs(&h)[n].2);
+    }
+    assert_eq!((faults(&h)[0].runs, faults(&h)[0].wait), (4, Some(480)));
+
+    h.work("unit/b", "agent-b", &[("b/lib", Some("b2"))]);
+    let two = h.submit("unit/b");
+    for _ in 0..2 {
+        round();
+    }
+    assert_eq!(h.doc().candidates.len(), 2);
+    assert_eq!(jobs(&h).len(), 4, "the wait goes on");
+
+    let one = h.doc().candidates[0].submissions[0];
+    let withdrawn = h.sluice().withdraw(one, &Requester::Operator).unwrap();
+    withdrawn.expect("a queued submission");
+    for _ in 0..2 {
+        round();
+    }
+    let c = h.doc().candidates[0].clone();
+    assert_eq!(c.submissions, [two]);
+    assert_eq!(jobs(&h).len(), 5, "the new first combination's run");
+    assert_eq!(c.runs[0].holder(), Some(jobs(&h)[4].2.as_str()));
+    assert_eq!(faults(&h)[0].runs, 4, "the fault stands");
+    could_not(&h, &jobs(&h)[4].2);
+    let f = &faults(&h)[0];
+    assert_eq!((f.runs, f.wait), (5, Some(960)), "one more in a row");
+    assert_eq!(f.first.as_ref(), Some(&c.revision));
 }
