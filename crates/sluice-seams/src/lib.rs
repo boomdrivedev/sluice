@@ -2228,8 +2228,7 @@ pub struct VerdictView {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tasks: Vec<TaskProgress>,
     /// While its combination is under test, the checks of its runs not
-    /// yet finished, each on its system: what a check per check shows in
-    /// progress.
+    /// yet finished, each on its system.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pending: Vec<(String, Option<String>)>,
     /// Why the gate could not read the list of quarantined tests when it

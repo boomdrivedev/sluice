@@ -15,6 +15,7 @@
 use std::time::Duration;
 
 use sluice_conformance::{policy, Harness, Rig, BRANCH};
+use sluice_core::policy::POLICY_PATH;
 use sluice_core::records::{Event, RunState, State, SystemRun};
 use sluice_core::{Peer, Sluice, Started};
 use sluice_seams::State as _;
@@ -229,16 +230,20 @@ fn on<'a>(h: &'a Harness, name: &str, signer: Option<&str>) -> Sluice<'a> {
 
 /// The bolt policy with its records on `origin`, its runs taken by the
 /// signer `box` or launched on the forge's pool.
-fn with_pool() -> Harness {
-    let p = policy(false, "fail", 4).replace(
+fn pool_policy() -> String {
+    policy(false, "fail", 4).replace(
         "trust = [\"open\", \"sandbox\", \"container\"]\n",
         "trust = [\"box\", \"forge\"]\nremote = \"origin\"\nsystems = [\"linux-x64\"]\n",
     ) + "\n[signers.box]\nssh = \"box ssh-ed25519 AAAA\"\nsystems = [\"linux-x64\"]\n\
          \n[signers.forge]\ngithub = { workflow = \".github/workflows/sluice.yml\", ref = \"refs/heads/main\" }\n\
          \n[pools.forge]\ngithub = { workflow = \".github/workflows/sluice.yml\" }\nsigner = \"forge\"\n\
          runners = { linux-x64 = \"ubuntu-24.04\" }\n\
-         \n[systems]\nlinux-x64 = { os = \"linux\", arch = \"x86_64\" }\n";
-    let h = Harness::new(&p);
+         \n[systems]\nlinux-x64 = { os = \"linux\", arch = \"x86_64\" }\n"
+}
+
+/// A world under [`pool_policy`], its host signing as `box`.
+fn with_pool() -> Harness {
+    let h = Harness::new(&pool_policy());
     h.w().signs_as("box");
     h
 }
@@ -534,4 +539,116 @@ fn starts_that_fail_count_toward_nothing_beside_checks_that_could_not_run() {
         "named with the reason of the run that ended it"
     );
     assert_eq!(h.w().requests().len(), 3, "three runs of its check started");
+}
+
+/// [`pool_policy`], its pool on GitHub named `github` with `setup`.
+fn setup_policy(setup: &str) -> String {
+    let table = format!("[pools.github]\nsetup = \"{setup}\"\n");
+    pool_policy().replace("[pools.forge]\n", &table)
+}
+
+/// satisfies: `a-run-whose-gate-never-started-blames-no-one@37faf01a03a0`,
+/// `a-pool-names-the-setup-of-its-machines@6ba3a963658c`, point 12: a
+/// combination whose tree names a setup sluice does not list, or no such
+/// pool, gets no job on GitHub, round after round: its run ends with no
+/// outcome, counts toward no runs in a row and blames nobody, and the queue
+/// keeps the fault for the pool, at `setup`, with the words, logged once.
+/// The round goes on: a check asked for at the landed revision, whose tree
+/// names a setup sluice knows, gets its job of the same pool.
+#[test]
+fn a_tree_whose_setup_sluice_does_not_list_starts_no_job() {
+    let landed = setup_policy("proto");
+    for (tree, says) in [
+        (
+            setup_policy("bun"),
+            "is refused: [pools.github] setup names bun, which sluice does not know; the \
+             setups sluice knows are proto, nix and devenv",
+        ),
+        (
+            landed.replace("[pools.github]", "[pools.actions]"),
+            "names no pool github",
+        ),
+    ] {
+        let h = Harness::new(&landed);
+        h.w().signs_as("box");
+        h.w().tagged_task("a:tools", "a/", "tools");
+        h.w().hold_runs(true);
+        let base = h.tip();
+        h.work("unit/a", "agent-a", &[(POLICY_PATH, Some(tree.as_str()))]);
+        let one = h.submit("unit/a");
+        let asked = h
+            .sluice()
+            .read_ask(BRANCH, base.as_str(), &["a:tools".to_string()])
+            .unwrap()
+            .expect("the ask is taken");
+        h.sluice().ask_checks(&asked).unwrap();
+
+        keeper(&h).step(BRANCH).unwrap();
+        let launches = h.w().launches();
+        assert_eq!(launches.len(), 1, "the asked check's job alone");
+        assert_eq!(launches[0].combination, base);
+        let combination = h.doc().candidates[0].revision.clone();
+        let why = format!("the policy at {combination} {says}");
+        let fault = |runs| {
+            let failures = h.doc().start_failures;
+            assert_eq!(failures.len(), 1, "{failures:?}");
+            let f = &failures[0];
+            assert_eq!(
+                (f.host.as_str(), f.step.as_str(), f.words.as_str(), f.runs),
+                ("pool/github", "setup", why.as_str(), runs)
+            );
+        };
+        fault(1);
+        assert!(ended_with_none(
+            &runs(&h)[0],
+            "#gate",
+            &could_not_start(&why)
+        ));
+
+        // Tried again, by a follow-up that starts no job either.
+        keeper(&h).step(BRANCH).unwrap();
+        fault(2);
+        assert_eq!(runs(&h)[1].follows, Some(0));
+        assert_eq!(h.w().launches().len(), 1, "no job started for it");
+        assert_eq!(
+            start_failed_lines(&h),
+            [("pool/github".to_string(), "setup".to_string(), why.clone())],
+            "logged once"
+        );
+        assert_eq!(in_a_row(&h), 0, "it counts toward nothing");
+        assert!(h.w().delivered().is_empty(), "nobody is blamed");
+        assert_ne!(h.sub(one).state, State::Failed);
+    }
+}
+
+/// satisfies: `a-pool-names-the-setup-of-its-machines@6ba3a963658c`: only a
+/// pool on GitHub has a setup, so a CodeBuild pool's job starts with
+/// nothing read of the combination's tree, which names no pool of its name.
+#[test]
+fn a_codebuild_pools_job_reads_no_setup_of_the_tree() {
+    let p = policy(false, "fail", 4).replace(
+        "trust = [\"open\", \"sandbox\", \"container\"]\n",
+        "trust = [\"box\", \"fleet\"]\nremote = \"origin\"\nsystems = [\"linux-x64\"]\n",
+    ) + "\n[signers.box]\nssh = \"box ssh-ed25519 AAAA\"\nsystems = [\"linux-x64\"]\n\
+         \n[signers.fleet]\nkms = { key = \"arn:aws:kms:us-east-1:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab\", public = \"MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEg44RRacS1htcK8s6X92E7lTYn8f6s5LC4GIxCQv+9fg1UWxDvETlpCR7yLWZ337t0Q/nT0nGEvEP5rLDBHhtTg==\" }\n\
+         systems = [\"linux-x64\"]\n\
+         \n[pools.fleet]\ncodebuild = { region = \"us-east-1\", sign = \"sluice-sign\" }\nsigner = \"fleet\"\n\
+         runners = { linux-x64 = \"sluice-run-linux-x64\" }\n\
+         \n[systems]\nlinux-x64 = { os = \"linux\", arch = \"x86_64\" }\n";
+    let h = Harness::new(&p);
+    h.w().signs_as("box");
+    h.w().hold_runs(true);
+    let renamed = p.replace("[pools.fleet]", "[pools.builds]");
+    h.work(
+        "unit/a",
+        "agent-a",
+        &[(POLICY_PATH, Some(renamed.as_str()))],
+    );
+    h.submit("unit/a");
+    keeper(&h).step(BRANCH).unwrap();
+    let launches = h.w().launches();
+    assert_eq!(launches.len(), 1, "its job starts");
+    assert_eq!(launches[0].pool, "fleet");
+    assert_eq!(launches[0].combination, h.doc().candidates[0].revision);
+    assert!(h.doc().start_failures.is_empty());
 }

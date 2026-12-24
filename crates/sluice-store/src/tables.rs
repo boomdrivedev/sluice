@@ -647,9 +647,7 @@ mod tests {
     }
 
     fn example_of<T: serde::de::DeserializeOwned>(version: u32, event: &str, n: usize) -> T {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join(format!("../../schema/v{version}/{event}.schema.json"));
-        let file: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        let file = crate::published::file(version, event);
         serde_json::from_value(file["examples"][n].clone()).unwrap()
     }
 

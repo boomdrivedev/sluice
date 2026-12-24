@@ -1316,6 +1316,39 @@ fn a_subject_on_a_branch_with_no_pull_requests_names_its_landing() {
 }
 
 /// `a-landing-writes-one-commit-per-entry-naming-its-work-and-its-verdict`:
+/// a Conventional subject is its landing's first line whole, and the
+/// trailers hold the submission's number.
+#[test]
+fn a_conventional_subject_is_its_landings_first_line() {
+    let f = setup();
+    work(
+        &f,
+        "unit/review",
+        "agent",
+        &[("tests/t_cards.py", Some("x"))],
+    );
+    let (code, out) = sluice(
+        &f,
+        &[
+            "submit",
+            BRANCH,
+            "--worktree",
+            "unit/review",
+            "--subject",
+            "feat: a place keeps its launch",
+        ],
+    );
+    assert_eq!(code, LANDED, "{out}");
+    let m = landing_message(&f, 1);
+    assert_eq!(m.lines().next(), Some("feat: a place keeps its launch"));
+    let (_, trailers) = m.trim_end().rsplit_once("\n\n").unwrap();
+    assert!(
+        trailers.starts_with("Sluice-Submission: 1\nSluice-From: agent (unit/review)\n"),
+        "{m}"
+    );
+}
+
+/// `a-landing-writes-one-commit-per-entry-naming-its-work-and-its-verdict`:
 /// with no subject, a landing commit is named by its branch.
 #[test]
 fn with_no_subject_a_landing_is_named_by_its_branch() {
@@ -11609,14 +11642,31 @@ fn pooled_as(f: &Fakes, policy: &str, projects: &[&str]) -> String {
         .map(|(p, c)| (p.as_str(), Some(c.as_str())))
         .collect();
     let head = f.world.work(&f.world.tip("main"), &changes);
-    f.world.session("unit/a", "agent-a", &head);
+    pooled_head(f, "main", &head).claim
+}
+
+/// `head` submitted to `branch`, whose run the lead, host `a` with no room
+/// of its own, claimed for the pool and dispatched; the world's host is
+/// then `runner`, the pool's job's. The one job launched is answered.
+fn pooled_head(f: &Fakes, branch: &str, head: &Rev) -> sluice_seams::Launch {
+    submit_pooled(f, branch, head);
+    let launches = f.world.launches();
+    assert_eq!(launches.len(), 1, "the pool's job dispatched");
+    f.world.be_host("runner");
+    launches[0].clone()
+}
+
+/// `head` submitted to `branch`, and one round of its lead, host `a` with
+/// no room of its own, on it.
+fn submit_pooled(f: &Fakes, branch: &str, head: &Rev) {
+    f.world.session("unit/a", "agent-a", head);
     f.world.be_host("a");
     f.world.signs_as("box");
     f.world.no_room();
     let lead = pool_lead(f);
     lead.submit(&sluice_core::SubmitRequest {
         head: sluice_core::SubmitHead::Worktree("unit/a".into()),
-        branch: "main".into(),
+        branch: branch.into(),
         after: Vec::new(),
         priority: 0,
         subject: None,
@@ -11625,11 +11675,7 @@ fn pooled_as(f: &Fakes, policy: &str, projects: &[&str]) -> String {
     })
     .unwrap()
     .expect("accepted");
-    lead.step("main").unwrap();
-    let launches = f.world.launches();
-    assert_eq!(launches.len(), 1, "the pool's job dispatched");
-    f.world.be_host("runner");
-    launches[0].claim.clone()
+    lead.step(branch).unwrap();
 }
 
 /// Host `a`, which leads `main` and has no room of its own.
@@ -11647,8 +11693,13 @@ fn pool_lead(f: &Fakes) -> sluice_core::Sluice<'_> {
 
 /// The runs of `main`'s first combination, as its records hold them.
 fn pooled_runs(f: &Fakes) -> Vec<sluice_core::records::SystemRun> {
-    let snap = f.sluice().seams().state.read("main").unwrap();
-    let doc = sluice_core::line::Line::load("main", snap).unwrap().doc;
+    runs_on(f, "main")
+}
+
+/// The runs of `branch`'s first combination, as its records hold them.
+fn runs_on(f: &Fakes, branch: &str) -> Vec<sluice_core::records::SystemRun> {
+    let snap = f.sluice().seams().state.read(branch).unwrap();
+    let doc = sluice_core::line::Line::load(branch, snap).unwrap().doc;
     doc.candidates[0].runs.clone()
 }
 
@@ -11747,36 +11798,22 @@ fn setup_on_github(setup: &str) -> String {
     )
 }
 
-/// satisfies: `a-pool-names-the-setup-of-its-machines@0f8ba9b0548e`:
-/// `sluice job setup` answers each setup the claim's pool, or the branch's
-/// one pool on GitHub, names, from the branch's policy at its current
-/// revision, in order, with each release it installs, its archives and
-/// their SHA-256 as sluice's setup crate holds them, the command that
-/// enters it, or the earlier setup that gives it, and writes nothing; a
-/// pool the policy does not name on GitHub prints nothing on standard
-/// output, says why and exits 1.
+/// satisfies: `a-pool-names-the-setup-of-its-machines@6ba3a963658c`:
+/// `sluice job setup` answers each setup that the combination its claim
+/// holds names for the claim's pool, in order, with each release it
+/// installs, its archives and their SHA-256 as sluice's setup crate holds
+/// them, the command that enters it, or the earlier setup that gives it,
+/// and writes nothing; a pool the branch's policy does not name on GitHub,
+/// and a claim that holds no run, each print nothing on standard output,
+/// say why and exit 1.
 #[test]
 fn job_setup_names_the_pools_setup() {
     let on_github = setup_on_github;
     let f = Fakes::new();
-    f.world.init(
-        "main",
-        &[(POLICY_PATH, &on_github("setup = [\"nix\", \"proto\"]\n"))],
-    );
+    let claim = pooled_as(&f, &on_github("setup = [\"nix\", \"proto\"]\n"), &["a"]);
     let version = f.world.version("main");
     let results = f.world.results_log();
-    let (code, said) = sluice(
-        &f,
-        &[
-            "job",
-            "setup",
-            "--claim",
-            "pool/github/4",
-            "--branch",
-            "main",
-            "--json",
-        ],
-    );
+    let (code, said) = job_setup(&f, "main", &["--claim", &claim, "--json"]);
     assert_eq!(code, 0, "{said}");
     assert_eq!(said.lines().count(), 1, "one JSON document: {said}");
     let answer: serde_json::Value = serde_json::from_str(&said).unwrap();
@@ -11831,7 +11868,7 @@ fn job_setup_names_the_pools_setup() {
         answer["setup"],
         serde_json::to_value(sluice_setup::resolve(&["nix", "proto"], |_| None).unwrap()).unwrap()
     );
-    let (code, said) = sluice(&f, &["job", "setup", "--branch", "main"]);
+    let (code, said) = job_setup(&f, "main", &["--claim", &claim]);
     assert_eq!(code, 0, "{said}");
     assert_eq!(
         said, "nix 2.36.0\nproto 0.64.2\n",
@@ -11843,11 +11880,8 @@ fn job_setup_names_the_pools_setup() {
     // A setup that an earlier one gives: devenv installs Nix and itself,
     // and its shell gives proto.
     let f = Fakes::new();
-    f.world.init(
-        "main",
-        &[(POLICY_PATH, &on_github("setup = [\"devenv\", \"proto\"]\n"))],
-    );
-    let (code, said) = sluice(&f, &["job", "setup", "--branch", "main", "--json"]);
+    let claim = pooled_as(&f, &on_github("setup = [\"devenv\", \"proto\"]\n"), &["a"]);
+    let (code, said) = job_setup(&f, "main", &["--claim", &claim, "--json"]);
     assert_eq!(code, 0, "{said}");
     let answer: serde_json::Value = serde_json::from_str(&said).unwrap();
     let setup = answer["setup"].as_array().unwrap();
@@ -11879,124 +11913,144 @@ fn job_setup_names_the_pools_setup() {
             "entering": null,
         })
     );
-    let (code, said) = sluice(&f, &["job", "setup", "--branch", "main"]);
+    let (code, said) = job_setup(&f, "main", &["--claim", &claim]);
     assert_eq!(code, 0, "{said}");
     assert_eq!(
         said,
         "devenv 2.4.0, with nix 2.36.0\nproto, given by devenv\n"
     );
 
-    // A pull request's head: the branch's one pool on GitHub, naming none.
+    // A combination that names no setup.
     let f = Fakes::new();
-    f.world.init("main", &[(POLICY_PATH, &on_github(""))]);
-    let (code, said) = sluice(&f, &["job", "setup", "--branch", "main", "--json"]);
+    let claim = pooled_as(&f, &on_github(""), &["a"]);
+    let (code, said) = job_setup(&f, "main", &["--claim", &claim, "--json"]);
     assert_eq!(code, 0, "{said}");
     assert_eq!(said, "{\"pool\":\"github\",\"setup\":[]}\n");
-    let (code, said) = sluice(&f, &["job", "setup", "--branch", "main"]);
+    let (code, said) = job_setup(&f, "main", &["--claim", &claim]);
     assert_eq!((code, said.as_str()), (0, ""), "no setup, no line");
 
-    // A claim of a pool the policy does not name on GitHub.
-    let ((code, said), lines) = sluice::telemetry::capturing(|| {
-        sluice(
-            &f,
-            &[
-                "job",
-                "setup",
-                "--claim",
-                "pool/other/4",
-                "--branch",
-                "main",
-                "--json",
-            ],
-        )
-    });
-    assert_eq!(code, sluice::FAILED, "{said}");
-    assert_eq!(said, "", "nothing on standard output");
-    assert!(
-        lines
-            .iter()
-            .any(|l| l.contains("main's policy names no pool other on GitHub")),
-        "{lines:?}"
-    );
+    // A claim of a pool the policy does not name on GitHub, and a claim
+    // that holds no run of the branch.
+    for (claim, why) in [
+        (
+            "pool/other/4",
+            "main's policy names no pool other on GitHub",
+        ),
+        (
+            "pool/github/9",
+            "no run of main is held under pool/github/9",
+        ),
+    ] {
+        let ((code, said), lines) =
+            sluice::telemetry::capturing(|| job_setup(&f, "main", &["--claim", claim, "--json"]));
+        assert_eq!(code, sluice::FAILED, "{said}");
+        assert_eq!(said, "", "nothing on standard output");
+        assert!(lines.iter().any(|l| l.contains(why)), "{lines:?}");
+    }
 }
 
-/// satisfies: `a-pool-names-the-setup-of-its-machines@0f8ba9b0548e`, point
-/// 6: where the branch's tree at its current revision names a version of a
-/// setup the pool installs that sluice's setup crate holds no release of,
-/// `sluice job setup` prints nothing on standard output, says which setup,
-/// version and file, and the version the crate holds, and exits 1, so
-/// sluice's action installs nothing; a setup an earlier one gives reads no
-/// version.
+/// satisfies: `a-pool-names-the-setup-of-its-machines@6ba3a963658c`, point
+/// 12: a pull request's head names its own job's setup, whatever the
+/// branch names: `--head`'s, or with neither `--head` nor `--claim` the
+/// commit checked out where the command runs, as sluice's action makes it.
+/// The two are never given together.
+#[test]
+fn job_setup_of_a_head_reads_the_heads_tree() {
+    let proto = setup_on_github("setup = \"proto\"\n");
+    let none = setup_on_github("");
+    for (branch, head, lines, document) in [
+        (
+            &proto,
+            &none,
+            "",
+            Some("{\"pool\":\"github\",\"setup\":[]}\n"),
+        ),
+        (&none, &proto, "proto 0.64.2\n", None),
+    ] {
+        let f = Fakes::new();
+        let base = f.world.init("main", &[(POLICY_PATH, branch.as_str())]);
+        let head = f.world.work(&base, &[(POLICY_PATH, Some(head.as_str()))]);
+        let named = job_setup(&f, "main", &["--head", head.as_str()]);
+        assert_eq!(named, (0, lines.to_string()));
+        if let Some(document) = document {
+            let said = job_setup(&f, "main", &["--head", head.as_str(), "--json"]);
+            assert_eq!(said, (0, document.to_string()));
+        }
+        f.world.session(".", "agent-a", &head);
+        assert_eq!(job_setup(&f, "main", &[]), named, "the commit checked out");
+    }
+    let both = ["--head", "c1", "--claim", "pool/github/4"];
+    let args = [&["sluice", "job", "setup", "--branch", "main"], &both[..]].concat();
+    assert!(Cli::try_parse_from(args).is_err(), "one or the other");
+}
+
+/// satisfies: `a-pool-names-the-setup-of-its-machines@6ba3a963658c`, points
+/// 6 and 12: where the tree under test names a version of a setup the pool
+/// installs that sluice's setup crate holds no release of, `sluice job
+/// setup` prints nothing on standard output, says which setup, version and
+/// file, the tree's revision and the version the crate holds, and exits 1,
+/// so sluice's action installs nothing; a setup an earlier one gives reads
+/// no version, and the branch's own `.prototools` decides nothing.
 #[test]
 fn job_setup_refuses_a_version_the_setup_crate_does_not_hold() {
-    let older = (".prototools", "proto = \"0.63.1\"\n");
-    let f = Fakes::new();
-    f.world.init(
-        "main",
-        &[
-            (POLICY_PATH, &setup_on_github("setup = \"proto\"\n")),
-            older,
-        ],
-    );
+    // A combination whose tree names `tree`'s version of proto, on a
+    // branch that names `branch`'s.
+    let claimed = |setup: &str, branch: &str, tree: &str| {
+        let f = Fakes::new();
+        let names = |version: &str| format!("proto = \"{version}\"\n");
+        f.world.init(
+            "main",
+            &[
+                (POLICY_PATH, setup_on_github(setup).as_str()),
+                (".prototools", names(branch).as_str()),
+                ("a/lib", "a1"),
+            ],
+        );
+        f.world.task("a:test", "a/");
+        let head = f.world.work(
+            &f.world.tip("main"),
+            &[
+                (".prototools", Some(names(tree).as_str())),
+                ("a/lib", Some("a2")),
+            ],
+        );
+        let launch = pooled_head(&f, "main", &head);
+        (f, launch)
+    };
+    let (f, launch) = claimed("setup = \"proto\"\n", "0.64.2", "0.63.1");
     let version = f.world.version("main");
     let ((code, said), lines) = sluice::telemetry::capturing(|| {
-        sluice(
-            &f,
-            &[
-                "job",
-                "setup",
-                "--claim",
-                "pool/github/4",
-                "--branch",
-                "main",
-                "--json",
-            ],
-        )
+        job_setup(&f, "main", &["--claim", &launch.claim, "--json"])
     });
     assert_eq!(code, sluice::FAILED, "{said}");
     assert_eq!(said, "", "nothing on standard output");
+    let tree = format!("the tree at {}", launch.combination);
     assert!(
-        lines
-            .iter()
-            .any(|l| l.contains(".prototools names proto 0.63.1")
-                && l.contains("sluice holds proto 0.64.2")),
+        lines.iter().any(|l| l.contains(&tree)
+            && l.contains(".prototools names proto 0.63.1")
+            && l.contains("sluice holds proto 0.64.2")),
         "{lines:?}"
     );
     assert_eq!(f.world.version("main"), version, "no state written");
 
+    // The branch's own version, which sluice does not hold, decides nothing.
+    let (f, launch) = claimed("setup = \"proto\"\n", "0.63.1", "0.64.2");
+    let said = job_setup(&f, "main", &["--claim", &launch.claim]);
+    assert_eq!(said, (0, "proto 0.64.2\n".to_string()));
+
     // The same version, of a proto that devenv gives.
-    let f = Fakes::new();
-    f.world.init(
-        "main",
-        &[
-            (
-                POLICY_PATH,
-                &setup_on_github("setup = [\"devenv\", \"proto\"]\n"),
-            ),
-            older,
-        ],
-    );
-    let (code, said) = sluice(
-        &f,
-        &[
-            "job",
-            "setup",
-            "--claim",
-            "pool/github/4",
-            "--branch",
-            "main",
-            "--json",
-        ],
-    );
+    let (f, launch) = claimed("setup = [\"devenv\", \"proto\"]\n", "0.64.2", "0.63.1");
+    let (code, said) = job_setup(&f, "main", &["--claim", &launch.claim, "--json"]);
     assert_eq!(code, 0, "{said}");
     let answer: serde_json::Value = serde_json::from_str(&said).unwrap();
     assert_eq!(answer["setup"][1]["name"], "proto", "{said}");
     assert_eq!(answer["setup"][1]["given_by"], "devenv", "{said}");
 }
 
-/// satisfies: `a-pool-names-the-setup-of-its-machines@0f8ba9b0548e`: on a
-/// pool on GitHub, `sluice job run` starts its run with the pool's setups
-/// in place of `[tests] toolchain`, the claim's or a head's, each entered
+/// satisfies: `a-pool-names-the-setup-of-its-machines@6ba3a963658c`: on a
+/// pool on GitHub, `sluice job run` starts its run with the setups that the
+/// tree under test names, the claim's combination or a head, whatever the
+/// branch names, in place of `[tests] toolchain`, each entered
 /// inside the ones before it by the setup crate's one command for the
 /// chain; a pool that names `proto`, or no setup, has no toolchain step,
 /// one that names `devenv`, alone or with `proto` before or after it,
@@ -12017,20 +12071,6 @@ fn job_run_on_a_pool_on_github_enters_its_setup_in_place_of_the_toolchain() {
                     &format!("signer = \"forge\"\n{setup}"),
                 )
         };
-        let toolchain = |f: &Fakes| -> Option<sluice_seams::Setting> {
-            let requests = f.world.requests();
-            requests
-                .last()
-                .expect("a run started")
-                .tests
-                .get("toolchain")
-                .cloned()
-        };
-        let list = |argv: &[&str]| {
-            Some(sluice_seams::Setting::List(
-                argv.iter().map(|w| w.to_string()).collect(),
-            ))
-        };
         let devenv = "[\"devenv\", \"print-dev-env\"]";
         for (n, (toolchain_is, setup, entered)) in [
             (devenv, "setup = \"proto\"\n", None),
@@ -12038,17 +12078,17 @@ fn job_run_on_a_pool_on_github_enters_its_setup_in_place_of_the_toolchain() {
             (
                 "[\"direnv\", \"export\", \"bash\"]",
                 "setup = \"devenv\"\n",
-                list(&["devenv", "print-dev-env"]),
+                words(&["devenv", "print-dev-env"]),
             ),
             (
                 "[\"direnv\", \"export\", \"bash\"]",
                 "setup = [\"devenv\", \"proto\"]\n",
-                list(&["devenv", "print-dev-env"]),
+                words(&["devenv", "print-dev-env"]),
             ),
             (
                 "[\"direnv\", \"export\", \"bash\"]",
                 "setup = [\"proto\", \"devenv\"]\n",
-                list(&["devenv", "print-dev-env"]),
+                words(&["devenv", "print-dev-env"]),
             ),
         ]
         .into_iter()
@@ -12059,29 +12099,41 @@ fn job_run_on_a_pool_on_github_enters_its_setup_in_place_of_the_toolchain() {
             assert!(claim.starts_with("pool/github/"), "{claim}");
             let out = support::folder(&kit, &format!("job-run-setup-{n}"));
             job_run(&f, &claim, out.as_path());
-            assert_eq!(toolchain(&f), entered, "{setup:?}");
+            assert_eq!(last_toolchain(&f), entered, "{setup:?}");
 
             // A pull request's head on the branch's one pool on GitHub.
             let head = f.world.tip("main");
-            let (code, said) = sluice(
-                &f,
-                &[
-                    "job",
-                    "run",
-                    "--head",
-                    head.as_str(),
-                    "--branch",
-                    "main",
-                    "--system",
-                    "macos-arm64",
-                    "--out",
-                    out.as_path().join("head-run").to_str().unwrap(),
-                    "--checkout",
-                    out.as_path().join("head-checkout").to_str().unwrap(),
-                ],
-            );
+            let (code, said) = head_run(&f, &head, &out.as_path().join("head"));
             assert_eq!(code, 0, "{said}");
-            assert_eq!(toolchain(&f), entered, "a head, {setup:?}");
+            assert_eq!(last_toolchain(&f), entered, "a head, {setup:?}");
+        }
+
+        // A tree that names devenv, on a branch that names proto or none:
+        // a submission's combination, and a pull request's head.
+        for (n, branch) in ["setup = \"proto\"\n", ""].into_iter().enumerate() {
+            let direnv = "[\"direnv\", \"export\", \"bash\"]";
+            let brings = policy(direnv, "setup = \"devenv\"\n");
+            let f = Fakes::new();
+            let branch = policy(direnv, branch);
+            let base = f
+                .world
+                .init("main", &[(POLICY_PATH, branch.as_str()), ("a/lib", "a1")]);
+            f.world.task("a:test", "a/");
+            let changes = [(POLICY_PATH, Some(brings.as_str())), ("a/lib", Some("a2"))];
+            let head = f.world.work(&base, &changes);
+            let out = support::folder(&kit, &format!("job-run-brings-{n}"));
+            let launch = pooled_head(&f, "main", &head);
+            assert_eq!(
+                job_setup(&f, "main", &["--claim", &launch.claim]),
+                (0, "devenv 2.4.0, with nix 2.36.0\n".to_string())
+            );
+            job_run(&f, &launch.claim, out.as_path());
+            assert_eq!(last_toolchain(&f), words(&["devenv", "print-dev-env"]));
+
+            let (code, said) = head_run(&f, &head, &out.as_path().join("head"));
+            assert_eq!(code, 0, "{said}");
+            assert_eq!(last_toolchain(&f), words(&["devenv", "print-dev-env"]));
+            assert_eq!(f.world.started().last(), Some(&head));
         }
 
         // A CodeBuild pool's run keeps `[tests]` as the policy writes it.
@@ -12095,7 +12147,280 @@ fn job_run_on_a_pool_on_github_enters_its_setup_in_place_of_the_toolchain() {
         let claim = pooled_as(&f, &on_codebuild, &["a"]);
         let out = support::folder(&kit, "job-run-setup-codebuild");
         job_run(&f, &claim, out.as_path());
-        assert_eq!(toolchain(&f), list(&["devenv", "print-dev-env"]));
+        assert_eq!(last_toolchain(&f), words(&["devenv", "print-dev-env"]));
+    });
+}
+
+/// What the last run started has for `[tests] toolchain`.
+fn last_toolchain(f: &Fakes) -> Option<sluice_seams::Setting> {
+    let requests = f.world.requests();
+    let request = requests.last().expect("a run started");
+    request.tests.get("toolchain").cloned()
+}
+
+/// `[tests] toolchain` as a list of words.
+fn words(argv: &[&str]) -> Option<sluice_seams::Setting> {
+    Some(sluice_seams::Setting::List(
+        argv.iter().map(|w| w.to_string()).collect(),
+    ))
+}
+
+/// `sluice job setup` on `branch` with `args` after it.
+fn job_setup(f: &Fakes, branch: &str, args: &[&str]) -> (i32, String) {
+    sluice(f, &[&["job", "setup", "--branch", branch], args].concat())
+}
+
+/// `sluice job run` of the pull request's head `head` on `main`, its
+/// report and its checkout's name under `out`.
+fn head_run(f: &Fakes, head: &Rev, out: &std::path::Path) -> (i32, String) {
+    sluice(
+        f,
+        &[
+            "job",
+            "run",
+            "--head",
+            head.as_str(),
+            "--branch",
+            "main",
+            "--system",
+            "macos-arm64",
+            "--out",
+            out.join("sluice-run").to_str().unwrap(),
+            "--checkout",
+            out.join("sluice-checkout").to_str().unwrap(),
+        ],
+    )
+}
+
+/// [`setup_on_github`] with `[tests] toolchain` of devenv's shell.
+fn setup_beside_toolchain(setup: &str) -> String {
+    setup_on_github(setup).replace(
+        "runner = \"fake\"\n",
+        "runner = \"fake\"\ntoolchain = [\"devenv\", \"print-dev-env\"]\n",
+    )
+}
+
+/// satisfies: `a-run-whose-gate-never-started-blames-no-one@37faf01a03a0`,
+/// `a-pool-names-the-setup-of-its-machines@6ba3a963658c`: where the tree
+/// under test names a setup sluice does not know, `sluice job setup` prints
+/// nothing on standard output, names it and the setups sluice knows, and
+/// exits 1, and `sluice job run` starts nothing and hands over why its run
+/// could not start, for a pull request's head and for a claim's run.
+#[test]
+fn a_pools_job_says_why_its_trees_setup_cannot_be_read() {
+    support::in_kit(|kit| {
+        let policy = setup_on_github("setup = \"proto\"\n");
+        let f = Fakes::new();
+        let base = f
+            .world
+            .init("main", &[(POLICY_PATH, policy.as_str()), ("a/lib", "a1")]);
+        f.world.task("a:test", "a/");
+        let head = f.world.work(&base, &[("a/lib", Some("a2"))]);
+        let launch = pooled_head(&f, "main", &head);
+        let unknown = setup_on_github("setup = \"bun\"\n");
+        let bun = f
+            .world
+            .work(&head, &[(POLICY_PATH, Some(unknown.as_str()))]);
+        let why = format!(
+            "the policy at {bun} is refused: [pools.github] setup names bun, which sluice does \
+             not know; the setups sluice knows are proto, nix and devenv"
+        );
+        // The claim's run, of a combination that a newer sluice, which
+        // knows the setup, started the job of.
+        {
+            let state = f.seams().state;
+            let _lock = state.wait_lock("main").unwrap();
+            let snap = state.read("main").unwrap();
+            let mut line = sluice_core::line::Line::load("main", snap).unwrap();
+            line.doc.candidates[0].revision = bun.clone();
+            assert!(matches!(
+                state.write("main", line.version, line.changes()).unwrap(),
+                sluice_seams::Written::Written(_)
+            ));
+        }
+        let version = f.world.version("main");
+
+        for under_test in [["--head", bun.as_str()], ["--claim", &launch.claim]] {
+            let ((code, said), lines) =
+                sluice::telemetry::capturing(|| job_setup(&f, "main", &under_test));
+            assert_eq!(code, sluice::FAILED, "{said}");
+            assert_eq!(said, "", "nothing on standard output");
+            assert!(lines.iter().any(|l| l.contains(&why)), "{lines:?}");
+
+            let out = support::folder(&kit, &format!("job-run-bun{}", under_test[0]));
+            let dir = out.as_path().join("sluice-run");
+            let mut args = vec!["job", "run", "--branch", "main"];
+            args.extend(under_test);
+            let file = out.as_path().join("sluice-checkout");
+            args.extend(["--out", dir.to_str().unwrap()]);
+            args.extend(["--checkout", file.to_str().unwrap()]);
+            let (code, said) = sluice(&f, &args);
+            assert_eq!(code, sluice::INTERNAL, "{said}");
+            assert_eq!(
+                std::fs::read_to_string(dir.join("why")).unwrap(),
+                format!("could not start: {why}")
+            );
+            assert!(!dir.join("report.json").exists(), "no report kept");
+            assert!(!file.exists(), "no checkout made");
+        }
+        assert!(f.world.requests().is_empty(), "no check ran");
+        assert_eq!(f.world.version("main"), version, "no state written");
+    });
+}
+
+/// Each warning that `run` gave the operator, in its words.
+fn warnings(run: impl FnOnce()) -> Vec<String> {
+    use tracing_subscriber::layer::{Context, SubscriberExt as _};
+    #[derive(Clone, Default)]
+    struct Warned(std::sync::Arc<std::sync::Mutex<Vec<String>>>);
+    struct Words(String);
+    impl tracing::field::Visit for Words {
+        fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+            if field.name() == "message" {
+                self.0 = format!("{value:?}");
+            }
+        }
+    }
+    impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Warned {
+        fn on_event(&self, event: &tracing::Event<'_>, _: Context<'_, S>) {
+            if *event.metadata().level() == tracing::Level::WARN {
+                let mut words = Words(String::new());
+                event.record(&mut words);
+                self.0.lock().unwrap().push(words.0);
+            }
+        }
+    }
+    let warned = Warned::default();
+    let subscriber = tracing_subscriber::registry().with(warned.clone());
+    tracing::subscriber::with_default(subscriber, run);
+    let said = warned.0.lock().unwrap().clone();
+    said
+}
+
+/// satisfies: `a-run-whose-gate-never-started-blames-no-one@37faf01a03a0`:
+/// `sluice status main` names the fault of a combination whose tree names a
+/// setup sluice does not list: the pool, the step `setup`, the setup and
+/// those sluice knows, blaming nobody; the operator was warned of it.
+#[test]
+fn status_names_a_setup_that_sluice_does_not_list() {
+    let policy = setup_on_github("setup = \"proto\"\n");
+    let f = Fakes::new();
+    let base = f
+        .world
+        .init("main", &[(POLICY_PATH, policy.as_str()), ("a/lib", "a1")]);
+    f.world.task("a:test", "a/");
+    let brings = setup_on_github("setup = \"bun\"\n");
+    let changes = [(POLICY_PATH, Some(brings.as_str())), ("a/lib", Some("a2"))];
+    let head = f.world.work(&base, &changes);
+    let warned = warnings(|| submit_pooled(&f, "main", &head));
+    assert!(f.world.launches().is_empty(), "no job started");
+    let names = "[pools.github] setup names bun, which sluice does not know; the setups \
+                 sluice knows are proto, nix and devenv";
+
+    let (code, out) = sluice(&f, &["status", "main"]);
+    assert_eq!(code, 0, "{out}");
+    let line = out
+        .lines()
+        .find(|l| l.contains("could not start: 1 run of main on pool/github"))
+        .unwrap_or_else(|| panic!("{out}"));
+    assert!(
+        line.contains("its setup failing, so nobody is blamed") && line.contains(names),
+        "{line}"
+    );
+    let v = json(&sluice(&f, &["status", "main", "--json"]).1);
+    assert_eq!(v["start_failures"][0]["host"], "pool/github", "{v}");
+    assert_eq!(v["start_failures"][0]["step"], "setup", "{v}");
+    let v = json(&sluice(&f, &["status", "1", "--json"]).1);
+    assert_ne!(v["state"], "failed", "{v}");
+    assert!(f.world.delivered().is_empty(), "nobody is told");
+    assert!(
+        warned
+            .iter()
+            .any(|w| w.contains("could not start on pool/github") && w.contains(names)),
+        "{warned:?}"
+    );
+}
+
+/// satisfies: `a-branchs-gate-is-read-from-its-current-revision@53ce3bf5686b`,
+/// `a-pool-names-the-setup-of-its-machines@6ba3a963658c`, point 12: a tree
+/// that names a new setup, and also another `require` and another runner,
+/// gets that setup alone: its job starts on the branch's runner, and its
+/// run is given the checks the branch requires.
+#[test]
+fn a_tree_that_brings_a_setup_changes_no_part_of_its_gate() {
+    support::in_kit(|kit| {
+        let policy = setup_on_github("");
+        let brings = setup_on_github("setup = \"devenv\"\n")
+            .replace("require = [\"#gate\"]", "require = [\"a:other\"]")
+            .replace("macos-15", "macos-26");
+        let f = Fakes::new();
+        let base = f
+            .world
+            .init("main", &[(POLICY_PATH, policy.as_str()), ("a/lib", "a1")]);
+        f.world.task("a:test", "a/");
+        f.world.untagged_task("a:other", "a/");
+        let changes = [(POLICY_PATH, Some(brings.as_str())), ("a/lib", Some("a2"))];
+        let head = f.world.work(&base, &changes);
+        let launch = pooled_head(&f, "main", &head);
+        assert_eq!(launch.runner, "macos-15", "the branch's runner");
+        let out = support::folder(&kit, "job-run-own-gate");
+        job_run(&f, &launch.claim, out.as_path());
+        assert_eq!(last_toolchain(&f), words(&["devenv", "print-dev-env"]));
+        let requests = f.world.requests();
+        assert_eq!(requests.last().unwrap().required, ["#gate"]);
+    });
+}
+
+/// satisfies: `a-pool-names-the-setup-of-its-machines@6ba3a963658c`, point
+/// 12: a bolt whose policy names its pool with no setup takes in a `main`
+/// that names proto, and the first job of that combination starts, is
+/// answered proto, and starts its run with no toolchain step, with no run
+/// before it that could not start.
+#[test]
+fn an_older_branch_takes_in_a_setup_and_its_first_run_starts() {
+    support::in_kit(|kit| {
+        let with_bolts = |setup: &str| {
+            let policy = setup_beside_toolchain(setup);
+            let at = policy.find("[branches.main]").unwrap();
+            let end = at + policy[at..].find("\n\n").unwrap() + 2;
+            let bolts = policy[at..end].replace("branches.main", "branches.\"bolt/*\"");
+            format!("{}{bolts}{}", &policy[..end], &policy[end..])
+        };
+        let f = Fakes::new();
+        let older = f.world.init(
+            "main",
+            &[
+                (POLICY_PATH, with_bolts("").as_str()),
+                ("a/lib", "a1"),
+                ("b/lib", "b1"),
+            ],
+        );
+        f.world.task("a:test", "a/");
+        f.world.set_branch("bolt/x", &older);
+        let brings = with_bolts("setup = \"proto\"\n");
+        let newer = f.world.hand_commit(
+            "main",
+            &[(POLICY_PATH, Some(brings.as_str())), ("a/lib", Some("a2"))],
+        );
+        f.world.set_branch("unit/takes-main", &older);
+        let head = f
+            .world
+            .merge_onto("unit/takes-main", &newer, "take main in");
+
+        let launch = pooled_head(&f, "bolt/x", &head);
+        let (code, said) = job_setup(&f, "bolt/x", &["--claim", &launch.claim]);
+        assert_eq!((code, said.as_str()), (0, "proto 0.64.2\n"));
+        let out = support::folder(&kit, "job-run-older-branch");
+        let ran = job_run_on(&f, "bolt/x", &launch.claim, out.as_path());
+        assert!(ran.join("report.json").exists());
+        assert_eq!(last_toolchain(&f), None, "no toolchain step");
+
+        let runs = runs_on(&f, "bolt/x");
+        assert_eq!(runs.len(), 1, "no run before it: {runs:?}");
+        assert_eq!(runs[0].ended, None);
+        let snap = f.sluice().seams().state.read("bolt/x").unwrap();
+        let doc = sluice_core::line::Line::load("bolt/x", snap).unwrap().doc;
+        assert!(doc.start_failures.is_empty(), "{:?}", doc.start_failures);
     });
 }
 
@@ -12697,6 +13022,11 @@ fn job_record_build_ends_the_run_with_what_the_key_signed() {
 
 /// `sluice job run` under `claim` on `main`, its directory under `out`.
 fn job_run(f: &Fakes, claim: &str, out: &std::path::Path) -> std::path::PathBuf {
+    job_run_on(f, "main", claim, out)
+}
+
+/// `sluice job run` under `claim` on `branch`, its directory under `out`.
+fn job_run_on(f: &Fakes, branch: &str, claim: &str, out: &std::path::Path) -> std::path::PathBuf {
     let dir = out.join("sluice-run");
     let (code, said) = sluice(
         f,
@@ -12706,7 +13036,7 @@ fn job_run(f: &Fakes, claim: &str, out: &std::path::Path) -> std::path::PathBuf 
             "--claim",
             claim,
             "--branch",
-            "main",
+            branch,
             "--out",
             dir.to_str().unwrap(),
             "--checkout",

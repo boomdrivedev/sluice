@@ -1,0 +1,18 @@
+# sluice keeps no schema of its own: each file of an event in a store's
+# schema names its permission by the key `x-permission`, which weir refuses
+# the file without, so the key marks one whatever its folder is called. The
+# cases are under tests/.
+id: own-store-schema
+language: Json
+severity: error
+message: an event's file of a store's schema is in sluice's repository
+note: |-
+  sluice builds its store's events only from the published set that devenv.yaml
+  pins (`a-tool-builds-each-schema-only-from-its-pinned-set`). A new event is a
+  change of the cloud's schema, in boomdrive-cloud, which publishes it to
+  boomdrivedev/schemas; sluice then takes it by a move of the pin.
+rule:
+  kind: pair
+  has:
+    field: key
+    regex: '^"x-permission"$'

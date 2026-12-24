@@ -8,7 +8,7 @@ sidebar:
 | Command | |
 |---|---|
 | `sluice` | Where this worktree stands: its submission, each branch's queue, its place, and what to run next. `--json` for a status line. |
-| `sluice submit <branch>` | Queue this worktree's head and wait for the outcome; to a branch with pull requests, open one for it instead. `--no-wait` returns once queued or opened; `--status` reports where the last submission from this worktree stands; `--check` only reports whether it would conflict, and `--check --head <branch>` whether a branch no worktree holds would; `--after 2,5` lands it after those; `--json` for scripts. `--head <branch>` without `--check` submits that branch, one sluice lands on, in place of this worktree's head, from anywhere in the repository ([below](#submitting-a-branch-by-name)). `--subject <text>`, one line saying what lands, titles the pull request it opens and names its landing commit. `--drive <id>` names the drive that the submission's work belongs to, as its caller names it, and the submission keeps it; with no `--drive`, it has none, and `--drive host` is refused ([the drive's store](/reference/state/#the-drives-store)). `--worktree <path>` given more than once submits each worktree's head as one act, in that order, with one `--subject` per `--worktree` or none ([below](#submitting-several-worktrees-as-one-act)). |
+| `sluice submit <branch>` | Queue this worktree's head and wait for the outcome; to a branch with pull requests, open one for it instead. `--no-wait` returns once queued or opened; `--status` reports where the last submission from this worktree stands; `--check` only reports whether it would conflict, and `--check --head <branch>` whether a branch no worktree holds would; `--after 2,5` lands it after those; `--json` for scripts. `--head <branch>` without `--check` submits that branch, one sluice lands on, in place of this worktree's head, from anywhere in the repository ([below](#submitting-a-branch-by-name)). `--subject <text>`, one line saying what lands, titles the pull request it opens and names its landing commit. Under the default [landing subject](/reference/configuration/#landing), a Conventional Commit, such as `feat: batch review cards`, is the commit's first line whole. Any other subject follows `chore(land): #<number>`. `--drive <id>` names the drive that the submission's work belongs to, as its caller names it, and the submission keeps it; with no `--drive`, it has none, and `--drive host` is refused ([the drive's store](/reference/state/#the-drives-store)). `--worktree <path>` given more than once submits each worktree's head as one act, in that order, with one `--subject` per `--worktree` or none ([below](#submitting-several-worktrees-as-one-act)). |
 | `sluice wait <id>` | Wait for a submission's outcome, following sluice's host process, which runs the rounds, as a waiting submit does; `sluice wait <branch>` for this worktree's last submission to it. It runs no round of its own. `--timeout 9m` returns after that long with the submission as it stands, and exits `5`; however short the time, the wait first reads what one pass of the host process left; `--json` prints its record. sluice's host process reads the queue of every repository it holds, and every wait and watch follows what it read ([below](#who-runs-the-rounds)). |
 | `sluice inbox` | Hand over every outcome still owed to this worktree's submissions, printing each with the key to confirm it by. Each is handed over again by every inbox until it, or a later outcome of the worktree in the same store, is confirmed. Run once when a session starts again, or by a tool that submits without waiting. `--confirm` confirms each on receipt, `--new` hands over only what nothing has yet, and `--json` is for scripts ([below](#sluice-inbox)). |
 | `sluice outcomes` | Every outcome of this repository in one drive's store past a position, for a tool that keeps its own position in a store of its own, such as flume host: the outcomes in the store's order, and the position, one number, to save with what it does with them. `--drive <id>` names the drive, `local` where none is given, and `--drive host` is refused ([the drive's store](/reference/state/#the-drives-store)); `--after <number>` reads past the position an earlier read gave, and `--json` is for scripts. It records nothing ([below](#sluice-outcomes)). |
@@ -1047,7 +1047,7 @@ line or a script. Fields are only ever added to it.
 | `sessions[].run` | while a `sluice exec` runs in the worktree: `started`, `command` for a run of a command, and `tasks`, as a combination's, while the moon runner says them |
 | `previews[]` | the previews on the host, as `sluice previews --json` lists them |
 | `set_up` | `false` on a watch's last line, where the repository has no sluice: no branch has state, and no branch here or a remote's as last fetched holds `.config/sluice.toml`. Left out otherwise |
-| `room` | the host's room: `bound` (`[runs] max`), `queue` (the combinations under test, and those about to start), `sessions` (every `sluice exec` and preview command running on the host) and `reserve` (the even shares of cores `[runs] reserved` keeps from `sluice exec` and previews). `cores` gives the host's cores: `allocation` (the cores sluice may use), `queue` and `sessions` (the cores those runs hold, each at its cost), `reserve` (the cores kept from `sluice exec` and previews) and `share` (the even share, the cores a check with no cost takes). `memory` gives its memory in bytes: `allocation`, `queue` and `sessions`. A host process older than costs gives neither. `waiting` gives the runs waiting for room by kind, as sluice's host process holds them: `queue`, combinations whose round asked for room within thirty seconds, and `sessions`, every `sluice exec` and preview command waiting. `turn` is whose the next run a combination and an agent's check both want is: `queue` or `sessions`. `repositories` gives each repository on the host with a run under test or waiting, by its git directory: `under_test`, its runs holding room of any kind, and `waiting`, its runs waiting. A run that frees goes to the repository with a combination waiting and the fewest under test. `drained` is when the host was [drained](#sluice-drain), left out while it's not. Where no host process answers, nothing waits, `turn` is `queue` and `repositories` is empty |
+| `room` | the host's room: `bound` (`[runs] max`), `queue` (the combinations under test, and those about to start), `sessions` (every `sluice exec` and preview command running on the host) and `reserve` (the even shares of cores `[runs] reserved` keeps from `sluice exec` and previews). `cores` gives the host's cores: `allocation` (the cores sluice may use), `queue` and `sessions` (the cores those runs hold, each at its cost), `reserve` (the cores kept from `sluice exec` and previews) and `share` (the even share, the cores a check with no cost takes). `memory` gives its memory in bytes: `allocation`, `queue` and `sessions`. A host process older than costs gives neither. `waiting` gives the runs waiting for room by kind, as sluice's host process holds them: `queue`, the repositories with a combination that asked for room and has not started, until a pass of its repository no longer asks for it, and `sessions`, every `sluice exec` and preview command waiting. `turn` is whose the next run a combination and an agent's check both want is: `queue` or `sessions`. `repositories` gives each repository on the host with a run under test or waiting, by its git directory: `under_test`, its runs holding room of any kind, and `waiting`, its runs waiting. A run that frees goes to the repository with a combination waiting and the fewest under test. Among equals it goes to the one that has waited longest, and so it does among the branches of one repository. `drained` is when the host was [drained](#sluice-drain), left out while it's not. Where no host process answers, nothing waits, `turn` is `queue` and `repositories` is empty |
 | `hosts[]` | for a repository whose state is on its remote, each host serving it, by its last sign of life: `host`, `signer`, `system`, `held` (the runs it holds), `room` (the runs of its `[runs] max` it has room for), `allocation` and `holds` (its gate's allocation and what its runs hold of it, each `{cores, memory}`, memory in bytes), `drained` (`true` while it's [drained](#sluice-drain), when it gives no `allocation` or `holds` and has room for no run; left out otherwise), `lapsed` (its sign of life has stood still past `alive`, so none of its room is free) and `at` (when it wrote its sign of life). An older host's sign of life gives no `allocation` or `holds`, and the host that runs the queue counts it as having no room |
 | `copies[]` | this host's copy of each of the repository's remotes, which sluice host fetches only when an act needs it: `remote`, and `began` and `ended`, when its last answered fetch began and ended, `null` where none is kept. The copy's age is the time since `began`. `refused` holds the remote's words while a later fetch's refusal stands, and is `null` otherwise. sluice host keeps them in its own state, so a restart keeps them |
 | `host_process` | sluice's host process that answers, which runs the rounds and holds the room: its `version`, `null` where its package names none; the `revision` and the `build` it names in [`--version`](#sluice---version); its `pid` and `since`, when it started; and `daemon`, `true` where it is [`sluice daemon`](#sluice-daemon). `null` where none answers. `host` stays the host's name |
@@ -2135,18 +2135,22 @@ run them yourself.
 - `sluice job setup --branch <branch> --claim <claim>`, before the
   checks, prints each
   [setup](/reference/configuration/#setup-the-tools-on-a-pools-machine)
-  that the claim's pool names, in the order of their install, each on
-  its own line. It reads them from the branch's policy and tree at its
-  current revision. Each line names the release the setup installs, with
-  each setup it needs that no earlier one gives, or the earlier setup
-  that gives it. With no
-  `--claim`, as for a pull request's head, it prints the branch's one
-  pool on GitHub's. A pool that names no setup prints no line, and exits
-  `0`. It reads no state and no combination, and writes nothing. sluice's
-  action runs it to learn what to install, and reads no policy itself.
+  that the tree under test names for the claim's pool, in the order of
+  their install, each on its own line. The tree is the combination of the
+  run the claim holds, and it names each setup's version too. Which pool
+  it is, and the checks, come from the branch's current revision. Each
+  line names the release the setup installs, with each setup it needs
+  that no earlier one gives, or the earlier setup that gives it.
+
+  `--head <revision>`, in place of `--claim`, reads a pull request's head,
+  for the branch's one pool on GitHub. With neither, it reads the commit
+  checked out in the folder it runs in, which in a pull request's job is
+  that head. A tree that names no setup prints no line, and exits `0`. It
+  writes nothing. sluice's action runs it to learn what to install, and
+  reads no policy itself.
 
   ```console
-  $ sluice job setup --claim pool/github/3 --branch main
+  $ sluice job setup --claim pool/github/3-4f2c9e1 --branch main
   devenv 2.4.0, with nix 2.36.0
   proto, given by devenv
   ```
@@ -2157,23 +2161,29 @@ run them yourself.
   `archives`, and `entering`, the command that enters it or `null`. Each
   archive names its system by `os` and `arch`, where to get it, a `url`
   or a Nix `store_path`, and its `sha256`. Every setup has each key. A
-  pool that names no setup prints `{"pool":"github","setup":[]}`.
+  tree that names no setup prints `{"pool":"github","setup":[]}`.
 
   ```console
-  $ sluice job setup --claim pool/github/3 --branch main --json
+  $ sluice job setup --claim pool/github/3-4f2c9e1 --branch main --json
   {"pool":"github","setup":[{"name":"proto","given_by":null,"installs":[{"name":"proto","version":"0.64.2","archives":[{"os":"linux","arch":"x86_64","url":"https://github.com/moonrepo/proto/releases/download/v0.64.2/proto_cli-x86_64-unknown-linux-gnu.tar.xz","sha256":"2148571ecd36f85fb76a671515dccd73d187cc628c487d987b27f645d964c8a2"},{"os":"linux","arch":"aarch64","url":"https://github.com/moonrepo/proto/releases/download/v0.64.2/proto_cli-aarch64-unknown-linux-gnu.tar.xz","sha256":"9259e0b72944ab1780fcbe9149dc806865e85b857e83332d7e8442e0f5409aa1"},{"os":"macos","arch":"aarch64","url":"https://github.com/moonrepo/proto/releases/download/v0.64.2/proto_cli-aarch64-apple-darwin.tar.xz","sha256":"5bbcae319320c61aecf4a3a2f448b30e86b239ba4bca256677262048846e1fab"}]}],"entering":null}]}
   ```
 
-  Where the policy names no such pool on GitHub, it prints nothing on
-  its standard output, says why and exits `1`. It does the same where the
-  pool installs proto and the branch's `.prototools` names a version of
+  Where the branch's policy names no such pool on GitHub, it prints
+  nothing on its standard output, says why and exits `1`. It does the
+  same where no run is held under the claim, and where the tree names no
+  such pool or a setup sluice does not know. It does so too where the
+  pool installs proto and the tree's `.prototools` names a version of
   proto that sluice holds no release of.
 
   ```console
-  $ sluice job setup --claim pool/other/3 --branch main
+  $ sluice job setup --claim pool/other/3-4f2c9e1 --branch main
   sluice: main's policy names no pool other on GitHub
-  $ sluice job setup --claim pool/github/3 --branch main
-  sluice: main's tree at c41e8f2a9d0b6e3f7a1c5d8e2b4f6a0c9e7d1b3a: .prototools names proto 0.63.1, and sluice holds proto 0.64.2 alone; name 0.64.2 there, or no version
+  $ sluice job setup --claim pool/github/9-4f2c9e1 --branch main
+  sluice: no run of main is held under pool/github/9-4f2c9e1
+  $ sluice job setup --head c41e8f2a9d0b6e3f7a1c5d8e2b4f6a0c9e7d1b3a --branch main
+  sluice: the policy at c41e8f2a9d0b6e3f7a1c5d8e2b4f6a0c9e7d1b3a is refused: [pools.github] setup names bun, which sluice does not know; the setups sluice knows are proto, nix and devenv
+  $ sluice job setup --head 7d2f90c1b8e4a63f5d0c9b7e2a1f8d6c4b3e5a90 --branch main
+  sluice: the tree at 7d2f90c1b8e4a63f5d0c9b7e2a1f8d6c4b3e5a90: .prototools names proto 0.63.1, and sluice holds proto 0.64.2 alone; name 0.64.2 there, or no version
   ```
 
 A job's machine runs no `sluice host`, and its checkout holds none of
@@ -2199,10 +2209,14 @@ the fetch fails the command, with exit `3`.
   writes no file, and says a release that failed in its output and in
   `<dir>`'s `why`. It exits `0` once the report is kept, and `3` with why where
   the run reported nothing. On a pool on GitHub, the run enters the
-  pool's setup in place of `[tests] toolchain`: `devenv` by
-  `devenv print-dev-env`, and `proto` and `nix` by no command, with the
-  job's `PATH` and `PROTO_HOME` kept. A pool that names no setup runs
-  its checks in the job's own environment, with no toolchain step. A
+  setup that the tree under test names for the pool, in place of
+  `[tests] toolchain`. That tree is the claim's combination or the head.
+  It enters `devenv` by `devenv print-dev-env`, and `proto` and `nix` by
+  no command, with the job's `PATH` and `PROTO_HOME` kept. A tree that names no setup runs
+  its checks in the job's own environment, with no toolchain step. Where
+  the tree names no such pool, or a setup sluice does not know, the run
+  starts nothing: `<dir>`'s `why` says that it could not start, with the
+  same words as `sluice job setup`, and nobody is blamed. A
   CodeBuild pool's run, and every host's, keep `[tests] toolchain`.
 
   `--own-machine` says the machine was made for this one run and is gone

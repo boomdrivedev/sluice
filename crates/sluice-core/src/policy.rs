@@ -40,6 +40,8 @@ pub struct Policy {
     /// `[landing] subject`: a landing commit's first line, with `{id}`,
     /// `{from}`, `{agent}` and `{to}` filled in. `{from}` is what lands:
     /// the submit's subject, or the branch submitted where it gave none.
+    /// The default written out reads as the default, [`LANDING_SUBJECT`];
+    /// any other form holds for every subject, a Conventional one too.
     pub landing_subject: String,
     /// `[preview]`: how a preview of this revision is brought up; `None`
     /// when the table is absent.
@@ -252,7 +254,9 @@ pub struct Pool {
     pub runners: BTreeMap<String, String>,
     /// `setup`: the setups of a pool on GitHub's machines in the order of
     /// their install, as sluice's setup crate holds them, none where it
-    /// names none (`a-pool-names-the-setup-of-its-machines@0f8ba9b0548e`).
+    /// names none. A run's machine takes the setup of the tree under test,
+    /// which [`setup_in`] reads
+    /// (`a-pool-names-the-setup-of-its-machines@6ba3a963658c`).
     pub setup: Vec<&'static sluice_setup::Setup>,
 }
 
@@ -261,18 +265,6 @@ impl Pool {
     /// but a pool of hosts, whose machines claim runs themselves.
     pub fn starts_jobs(&self) -> bool {
         self.kind.0 != HOSTS
-    }
-
-    /// The command a run on this pool's machine enters its setups by, in
-    /// place of `[tests] toolchain`: the setup crate's one command for the
-    /// chain, each setup entered inside the ones before it, several in the
-    /// bash that `bash` names, or none, where the run keeps the job's own
-    /// environment.
-    pub fn entering<E>(
-        &self,
-        bash: impl FnOnce() -> Result<std::path::PathBuf, E>,
-    ) -> Result<Option<Vec<String>>, E> {
-        sluice_setup::entering(&self.setup, bash)
     }
 }
 
@@ -316,6 +308,29 @@ fn setups(value: toml::Value, at: &str) -> Result<Vec<&'static sluice_setup::Set
     Ok(setup)
 }
 
+/// `[pools.<pool>] setup` of the policy `text`, and nothing else of it: the
+/// setups of the machine that runs the checks of the tree holding `text`,
+/// none where the table names none
+/// (`a-pool-names-the-setup-of-its-machines@6ba3a963658c`, point 12). No
+/// other key is judged, so one this sluice does not know, elsewhere in the
+/// file, stops no run: whether a tree gives a readable gate is its settings
+/// check's question. An error's words follow the policy's name: it "names
+/// no pool github".
+pub fn setup_in(text: &str, pool: &str) -> Result<Vec<&'static sluice_setup::Setup>> {
+    let mut file: toml::Table = toml::from_str(text).context("is no TOML")?;
+    let table = match file.remove("pools") {
+        Some(toml::Value::Table(mut pools)) => pools.remove(pool),
+        _ => None,
+    };
+    let Some(toml::Value::Table(mut table)) = table else {
+        bail!("names no pool {pool}");
+    };
+    match table.remove("setup") {
+        None => Ok(Vec::new()),
+        Some(v) => setups(v, &format!("[pools.{pool}]")).context("is refused"),
+    }
+}
+
 /// `[preview]`: what brings a preview of the revision up, and the
 /// addresses a person opens.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -330,7 +345,10 @@ pub struct Preview {
     pub timeout: Option<Duration>,
 }
 
-/// A conventional commit's subject by default.
+/// The landing subject by default, a conventional commit's. A submit's own
+/// Conventional subject is the first line whole in its place, whether the
+/// policy writes this form out or leaves it unsaid; a policy's own form
+/// holds for every subject.
 pub const LANDING_SUBJECT: &str = "chore(land): #{id} {from}";
 
 /// How a flaky key reads
@@ -484,7 +502,7 @@ pub struct PullRequests {
 }
 
 /// The name of the check sluice posts on a request's head, and the prefix
-/// of its checks of each task, `sluice / <task>`, which the pull request
+/// of its checks of a task, `sluice / <task>`, which the pull request
 /// driver posts under.
 pub const OWN_CHECK: &str = "sluice";
 
@@ -2787,13 +2805,13 @@ hold = "5m"
         // The pool's machines take their tools from .prototools, and no Nix.
         let setup: Vec<&str> = pool.setup.iter().map(|s| s.name).collect();
         assert_eq!(setup, ["proto"]);
-        // Each Linux archive and the site's on its own system, which only
-        // the pool has a runner for and deneb's signer does not claim. No
-        // gate builds a macOS archive, which sluice does not publish
-        // (.config/timber.toml).
+        // Each archive on its own system, which only the pool has a runner
+        // for and deneb's signer does not claim: the macOS one on the
+        // pool's Mac, never on deneb.
         let archives = [
             ("cli:dist-x86_64-linux", "linux-x64"),
             ("cli:dist-aarch64-linux", "linux-arm64"),
+            ("cli:dist-aarch64-darwin", "pool-macos-arm64"),
             ("site:archive", "linux-x64"),
         ];
         let hosts = places(&[HOSTS]);
@@ -3858,11 +3876,54 @@ checks = ["codeql"]
             }
             let none = || -> Result<std::path::PathBuf, ()> { panic!("no bash is asked for") };
             assert_eq!(
-                pool.entering(none),
+                sluice_setup::entering(&pool.setup, none),
                 Ok(entering.map(|c| c.into_iter().map(String::from).collect())),
                 "{setup:?}"
             );
         }
+    }
+
+    /// satisfies: `a-pool-names-the-setup-of-its-machines@6ba3a963658c`,
+    /// point 12: a tree's setup is read alone. A chain is read in its
+    /// order, a pool that names none has none, and a key sluice does not
+    /// know elsewhere in the file refuses nothing; a setup sluice does not
+    /// know, a pool the file does not name and a file that is no TOML each
+    /// say why.
+    #[test]
+    fn a_trees_setup_is_read_alone() {
+        let read = |text: &str| -> std::result::Result<Vec<&str>, String> {
+            setup_in(text, "github")
+                .map(|setup| setup.iter().map(|s| s.name).collect())
+                .map_err(|e| format!("{e:#}"))
+        };
+        for (setup, names) in [
+            (None, vec![]),
+            (Some("[]"), vec![]),
+            (Some("\"proto\""), vec!["proto"]),
+            (Some("[\"nix\", \"proto\"]"), vec!["nix", "proto"]),
+            (Some("[\"proto\", \"nix\"]"), vec!["proto", "nix"]),
+        ] {
+            assert_eq!(read(&with_setup(setup)), Ok(names), "{setup:?}");
+        }
+        // Another part of the file that this sluice cannot read.
+        let newer = with_setup(Some("\"proto\"")) + "\n[from_a_newer_sluice]\nkey = 1\n";
+        assert!(Policy::parse(&newer).is_err());
+        assert_eq!(read(&newer), Ok(vec!["proto"]));
+
+        let e = read(&with_setup(Some("\"bun\""))).unwrap_err();
+        assert_eq!(
+            e,
+            format!(
+                "is refused: [pools.github] setup names bun, which sluice does not know; the \
+                 setups sluice knows are {}",
+                sluice_setup::known()
+            )
+        );
+        for text in ["", "[pools.actions]\nsetup = \"proto\"\n", "pools = 1\n"] {
+            assert_eq!(read(text).unwrap_err(), "names no pool github", "{text:?}");
+        }
+        let e = read("[pools.github\n").unwrap_err();
+        assert!(e.starts_with("is no TOML: "), "{e}");
     }
 
     #[test]

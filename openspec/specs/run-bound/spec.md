@@ -279,9 +279,9 @@ it or more, the room that frees SHALL go by the turn (150).
   1`, no cost declared, a combination's run holds four cores, the
   branch's next combination can't start while its window is full, and
   seven agents' checks wait
-- **THEN** once no round has asked room for a combination for thirty
-  seconds, the first agent's check starts in the four free cores and the
-  other six wait
+- **THEN** once a pass of the repository ends without asking room for a
+  combination, the first agent's check starts in the four free cores and
+  the other six wait
   (`a_combination_that_cannot_start_keeps_no_room_from_the_sessions` in
   `crates/sluice/src/host_process/room.rs`)
 
@@ -321,11 +321,13 @@ waits (150).
 
 ### Requirement: A run waits only while it is asked for
 
-A combination's run SHALL count as waiting only within thirty seconds of
-its branch's round last asking room for it. A session's or a preview's
-SHALL count only while the command that asked for it waits, and SHALL
-stop counting once that command ends, however it ends (150; rule
-core.49).
+A combination's run SHALL count as waiting, by no clock, until it starts,
+until a pass of its repository ends without asking room for its branch, or
+until its repository's task ends; a step of one branch SHALL end no wait. A
+session's or a preview's SHALL count only while the command that asked for
+it waits, and SHALL stop counting once that command ends, however it ends
+(150; rule core.49;
+`a-candidates-run-starts-first-and-takes-turns-with-sessions-runs@4a62f61f7359`).
 
 #### Scenario: An agent's check stopped while it waits
 
@@ -334,12 +336,31 @@ core.49).
 - **THEN** the next agent's check that waits starts in it, and the stopped
   one is counted nowhere
 
-#### Scenario: A queue whose rounds stopped
+#### Scenario: A queue whose rounds ask no more
 
-- **WHEN** a combination's run waited for room and no round has asked for
-  it for thirty seconds
+- **WHEN** a combination's run waited for room and a pass of its repository
+  ends without asking for it
 - **THEN** an agent's check that asks for room starts in the next free
   run
+  (`a_combinations_wait_ends_with_the_pass_that_does_not_ask` in
+  `crates/sluice/src/host_process/room.rs`)
+
+### Requirement: A long pass loses the room kept for it, never its place
+
+A combination's wait SHALL keep the moment it began through every pass that
+asks again. A pass or a step of a repository that has run for five minutes
+SHALL keep no room from another repository, a session or a preview, and the
+waits of its branches SHALL keep their moments
+(`a-candidates-run-starts-first-and-takes-turns-with-sessions-runs@4a62f61f7359`).
+
+#### Scenario: A pass that has run for five minutes
+
+- **WHEN** a part is free and owed to repository A, whose pass has run for
+  five minutes, and repository B's combination waits behind it
+- **THEN** B's combination's run starts in the part, and A's, whose wait
+  keeps its moment, comes first again at its next ask
+  (`a_pass_of_five_minutes_keeps_no_part` in
+  `crates/sluice/src/host_process/room.rs`)
 
 ### Requirement: A check waiting for room says why
 
@@ -375,9 +396,9 @@ drained.
 A part of the bound that frees SHALL go to a repository with a
 combination's run ready that has the fewest runs under test on the host,
 its runs holding a part of any kind, and among equals to the one whose
-ready run has waited longest; within a repository its own order of runs
-SHALL stand (71, 13; record 0123). No run under test SHALL be stopped to
-make room.
+ready run has waited longest. Within a branch its own order of
+runs SHALL stand (71, 13; record 0123). No run under test SHALL be stopped
+to make room.
 
 #### Scenario: One waiting beside a busy repository
 
@@ -397,6 +418,15 @@ make room.
   (`among_equals_the_longest_waiting_goes_first` in
   `crates/sluice/src/host_process/room.rs`)
 
+#### Scenario: A repository whose pass takes longer than the others'
+
+- **WHEN** the bound is held, repositories A and B each have as many runs
+  under test, A's passes ask for its combination at 0 s and at 40 s, B's
+  at 20 s, 35 s and 50 s, and a part frees at 45 s
+- **THEN** A's combination's run starts in it, and B's waits
+  (`a_repository_whose_pass_is_long_keeps_its_place_in_the_line` in
+  `crates/sluice/src/host_process/room.rs`)
+
 #### Scenario: Nothing is stopped
 
 - **WHEN** repository A holds every run of the bound and repository B's
@@ -404,6 +434,21 @@ make room.
 - **THEN** each of A's runs goes on to its end, and B's starts in the
   first part that frees
   (`nothing_under_test_is_stopped_for_the_share` in
+  `crates/sluice/src/host_process/room.rs`)
+
+### Requirement: Among a repository's branches the longest waiting goes first
+
+A part that goes to a repository SHALL go to the branch of it whose ready
+run has waited longest, whichever branch its pass asks for first
+(`a-freed-part-goes-to-the-repository-with-the-fewest-runs-under-test@71463377c673`).
+
+#### Scenario: Two branches of one repository
+
+- **WHEN** `bolt/a` and `main` of one repository each have a combination
+  waiting, `main`'s for longer, a part frees, and the repository's pass
+  asks for `bolt/a` first
+- **THEN** `main`'s combination's run starts in it, and `bolt/a`'s waits
+  (`among_a_repositorys_branches_the_longest_waiting_goes_first` in
   `crates/sluice/src/host_process/room.rs`)
 
 ### Requirement: The repository a freed part is owed to takes it at once

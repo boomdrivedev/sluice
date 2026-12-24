@@ -280,17 +280,16 @@ impl sluice::host_process::HostProcess for FakeProcess {
     > {
         let roomed = self.roomed(here)?;
         let running = sluice_seams::Tests::running(&roomed)?;
-        let mut room = roomed.room.lock();
-        let now = tokio::time::Instant::now();
+        let room = roomed.room.lock();
         let view = sluice::host_process::protocol::RoomView {
             bound: roomed.bound,
             reserve: room.reserved(),
             queue: running.queue,
             sessions: running.sessions,
-            waiting: room.waiting(now),
+            waiting: room.waiting(),
             turn: room.turn(),
             drained: room.drained().map(str::to_string),
-            repositories: room.repositories(now)?,
+            repositories: room.repositories()?,
         };
         let named = sluice::host_process::protocol::Named {
             version: here
@@ -575,9 +574,16 @@ impl sluice::exec::Host for FakeHost {
         Ok(())
     }
 
-    /// The fakes' revisions are named whole.
+    /// The fakes' revisions are named whole, and `HEAD` is the head of the
+    /// session a test puts at `.`, the folder each command runs in.
     fn revision(&self, rev: &str) -> anyhow::Result<Option<String>> {
-        Ok(Some(rev.to_string()))
+        let here = match rev {
+            "HEAD" => self.world.head_of("."),
+            _ => None,
+        };
+        Ok(Some(
+            here.map_or_else(|| rev.to_string(), |h| h.to_string()),
+        ))
     }
 
     fn name(&self) -> String {
