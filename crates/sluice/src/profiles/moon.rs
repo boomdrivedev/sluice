@@ -4765,6 +4765,37 @@ mod tests {
             })
         }
 
+        /// A replay whose manifest is gone from the store is no pass the run
+        /// kept no proof of: it is said apart, with why, the missing
+        /// manifest's key and what the store says of itself.
+        #[test]
+        fn a_replay_whose_manifest_is_gone_is_said_apart_naming_the_store() {
+            crate::in_kit(|kit, _| {
+                let r = Run::new(&kit, "moon-unkept-replay");
+                let mut report = r.report();
+                for t in &mut report.tasks {
+                    t.source = Source::Replayed { from_run_at: None };
+                }
+                std::fs::remove_file(blob(&r.own(), &r.alpha)).unwrap();
+                let proof = r.checks.proven(&r.handle(), &report).unwrap();
+                assert_eq!(proof.proven, ["beta:test"]);
+                assert_eq!((proof.unkept, proof.refused), (vec![], vec![]));
+                assert_eq!(
+                    proof.unkept_replays,
+                    [NotRun {
+                        task: "alpha:test".into(),
+                        reason: format!(
+                            "it was replayed, but nothing the run kept proves its key: \
+                             moon's manifest of it is not in {}, \
+                             where moon kept others of the run's manifests",
+                            r.own().display()
+                        ),
+                        key: Some(r.alpha.clone()),
+                    }]
+                );
+            })
+        }
+
         /// Only a pass is unkept. A check that failed and whose
         /// manifest is gone from the store is named neither proven nor
         /// unkept, read as before.

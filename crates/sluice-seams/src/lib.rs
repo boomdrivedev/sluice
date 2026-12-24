@@ -1025,7 +1025,10 @@ pub struct NotRun {
 /// whose keys the candidate's tree bears out, its checks and the tasks a
 /// check was failed by alike. `unkept` holds each ran check that passed
 /// whose proof the run kept none of, with why: it has no outcome, never a
-/// fail. A task in neither list is no pass. `refused` holds, with why,
+/// fail. `unkept_replays` holds each replayed check whose proof the run
+/// kept none of, with why: it is a replay as any other, and what stands for
+/// it is read from the signed results. A task in no list is no pass.
+/// `refused` holds, with why,
 /// each ran task the check profile read a record of and found its key not
 /// borne out by the tree for any cause but a missing record: it is in
 /// neither other list, and the submission blamed for it says why.
@@ -1033,6 +1036,7 @@ pub struct NotRun {
 pub struct Proof {
     pub proven: Vec<String>,
     pub unkept: Vec<NotRun>,
+    pub unkept_replays: Vec<NotRun>,
     pub refused: Vec<Refused>,
 }
 
@@ -1351,8 +1355,9 @@ pub trait Tests {
     /// only these, so no check signs a pass under a key it does not hold.
     /// `unkept` names each ran check that passed whose proof the run kept
     /// none of, with why read from that fact, in the profile's words: it
-    /// has no outcome. A fail, a task a check was failed by and a replay
-    /// are never unkept, and a task in neither list is no pass.
+    /// has no outcome. `unkept_replays` names each replayed check it kept
+    /// none of alike. A fail and a task a check was failed by are in neither,
+    /// and a task in no list is no pass.
     fn proven(&self, run: &RunHandle, report: &RunReport) -> Result<Proof>;
 
     /// Keep in `dir` what proves the keys of `report`, run `run`'s, in the

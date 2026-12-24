@@ -213,6 +213,21 @@ fn work_the_branch_already_holds_lands_with_nothing_run() {
     assert_eq!(landed.state, State::Landed, "{landed:?}");
 }
 
+/// A run that named no task passes with no follow-up: no result is asked of
+/// it at its end, since the gate reads nothing of what its combination
+/// changes.
+#[test]
+fn a_run_that_named_no_task_passes_with_no_follow_up() {
+    let h = signed();
+    let (_, two, before) = second_run_after_the_first_lands(&h, |a, tip| merged(&h, a, tip));
+    assert_eq!(h.sub(two).state, State::Landed, "{:?}", h.sub(two));
+    assert_eq!(h.started().len(), before + 2, "run once each");
+    assert!(!h
+        .events()
+        .iter()
+        .any(|e| matches!(e, Event::Opened { run, .. } if *run > 0)));
+}
+
 /// satisfies: `a-landing-reads-its-verdict-again-from-the-signed-runs`,
 /// `a-run-runs-the-checks-its-candidate-affects`: an entry that adds to
 /// work the branch already holds only a file no required check reads,

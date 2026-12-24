@@ -590,6 +590,44 @@ fn a_never_cached_asked_check_reads_at_its_revision_alone() {
     assert_eq!(reads("fail", true, &[Fail, Pass]), (Stands::Failed, true));
 }
 
+/// satisfies: `a-replay-counts-only-through-a-trusted-pass-for-its-key`: an
+/// asked run's end reads what stands for each check as a combination's does.
+/// A replay whose manifest is gone runs again with no replay, though its key
+/// passed at another revision, so the answer is a signed result there.
+#[test]
+fn an_asked_replay_whose_manifest_is_gone_runs_again_with_no_replay() {
+    let h = signed("");
+    let settle = || {
+        for _ in 0..12 {
+            on(&h, "a").step(BRANCH).unwrap();
+        }
+    };
+    let first = h.tip();
+    ask(&h, &first, &["a:tools"]);
+    settle();
+    assert_eq!(run_answer(&h, &first, "a:tools").state, Stands::Passed);
+    h.work("unit/b", "agent-b", &[("b/lib", Some("b2"))]);
+    let id = h.submit("unit/b");
+    settle();
+    assert_eq!(h.sub(id).state, State::Landed);
+
+    let second = h.tip();
+    let before = h.w().requests().len();
+    h.w().record_gone(&["a:tools"], "a:tools");
+    ask(&h, &second, &["a:tools"]);
+    settle();
+    let replays: Vec<bool> = h.w().requests()[before..]
+        .iter()
+        .map(|r| r.replay)
+        .collect();
+    assert_eq!(replays, [true, false]);
+    assert_eq!(run_answer(&h, &second, "a:tools").state, Stands::Passed);
+    assert!(h.results().iter().any(|r| r.task == "a:tools"
+        && r.combination == second
+        && r.kind == ResultKind::Ran
+        && r.signer.as_deref() == Some("box")));
+}
+
 /// satisfies: `sluice-runs-named-checks-at-a-landed-revision-when-asked`,
 /// `a-run-counts-only-through-a-signer-the-gate-trusts`: a check reads as
 /// passed only by a pass the gate counts, and as failed with why where its

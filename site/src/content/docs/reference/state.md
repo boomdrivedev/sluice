@@ -1230,6 +1230,12 @@ of these that holds:
 - `no result of its key was run under this run's grant`;
 - `no result the branch counts for its key is a pass`.
 
+On a branch whose state is on its remote, a replay whose key is proven
+still needs a result of its own on the combination, as its landing asks
+for one. A replay with none is named here too, and `why` says what the run
+lacked: moon's manifest of the test, or of a task it depends on, or a key
+that the combination's tree doesn't bear out.
+
 A line written by an older sluice has no `keys`:
 
 ```json
@@ -1237,7 +1243,8 @@ A line written by an older sluice has no `keys`:
 ```
 
 `proof-missing` is logged when a run on a branch whose state is on its
-remote passed a test and kept no proof of it, so the pass has no result.
+remote passed a test, or replayed one, and kept no proof of it, so the pass has
+no result.
 It names the host that read the run and why. The reason names whose
 manifest is missing, the test's own or one of a task it depends on, and
 the store it was looked for in. It also says what that store shows of
