@@ -1,0 +1,24 @@
+{
+  "schema": "sluice/branch@1",
+  "branch": "bolt/sluice-says-where-an-asked-check-stands",
+  "log": "sluice/log@1",
+  "base": "5d85d86435a594031e6a57ee10bb7e6c541d87aa",
+  "verified": false,
+  "window": 4,
+  "next_place": 4,
+  "next_candidate": 2,
+  "candidates": [],
+  "landing": null,
+  "release": [],
+  "outbox": [],
+  "lead": "deneb",
+  "landed": "5d85d86435a594031e6a57ee10bb7e6c541d87aa",
+  "made_from": "main",
+  "kept": "2026-12-24T13:15:41Z",
+  "pool_starts": {
+    "forge": [
+      6,
+      3
+    ]
+  }
+}

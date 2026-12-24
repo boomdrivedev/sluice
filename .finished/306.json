@@ -1,0 +1,29 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 306,
+  "branch": "bolt/sluice-says-where-an-asked-check-stands",
+  "head": "a888a5d50c0b3a92a418b9e7b2a03e0b214f6121",
+  "from": {
+    "agent": "change/sluice-check-says-where-a-check-stands",
+    "worktree": "change/sluice-check-says-where-a-check-stands",
+    "path": "/Users/chuck/.local/share/flume/places/2db1db6f889b/change--sluice-check-says-where-a-check-stands",
+    "host": "deneb"
+  },
+  "submitted": "2026-12-24T11:44:32Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 1,
+  "state": "landed",
+  "tested": {
+    "combination": "f5dc4ddba511ca89855a9e3e6bca78b7a709a904",
+    "on": "bae6d96319cc5935943dfd89e8017007914ffaea",
+    "submissions": [
+      306
+    ]
+  },
+  "result": "passed",
+  "landed_as": "5d85d86435a594031e6a57ee10bb7e6c541d87aa",
+  "drive": "32eaa027-ca86-8bc8-aaa8-f77481c0a7c1",
+  "under_test_ms": 663000,
+  "span": "00-98cffae1a958ed9943b04dd4f95e1221-214228876e93e177-01"
+}

@@ -1,0 +1,22 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 314,
+  "branch": "bolt/sluice-says-where-an-asked-check-stands",
+  "head": "97fe0a713ac13afda789836218766615fd673e0d",
+  "from": {
+    "agent": "main",
+    "worktree": "main",
+    "head": "main",
+    "host": "deneb"
+  },
+  "submitted": "2026-12-24T12:58:03Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 1,
+  "state": "withdrawn",
+  "withdrawn": {
+    "by": "landing",
+    "at": "2026-12-24T13:15:41Z"
+  },
+  "span": "00-cdcde041a89f00123396ae772014112c-82d992e9046d9ffb-01"
+}
