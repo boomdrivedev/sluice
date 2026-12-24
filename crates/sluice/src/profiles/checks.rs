@@ -193,6 +193,9 @@ pub struct Plan {
     /// Targets the runner keeps out of its CI mode, so never runs (moon's
     /// `runInCI: false`); each reads missing.
     pub kept_out: Vec<String>,
+    /// The targets, and the tasks they depend on, that the runner never
+    /// caches: moon's with `cache: false`, and the command runner's one.
+    pub never_cached: Vec<String>,
     /// Whether the run holds a test `[tests] cold` names, so is given none
     /// of the host's caches.
     pub cold: bool,
@@ -225,6 +228,9 @@ struct Meta {
     /// `Plan::kept_out`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     kept_out: Vec<String>,
+    /// `Plan::never_cached`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    never_cached: Vec<String>,
     /// `Plan::deps`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     deps: BTreeMap<String, Vec<String>>,
@@ -2364,6 +2370,8 @@ impl Tests for Checks {
                     targets: vec![command.to_string()],
                     holds_processors: false,
                     kept_out: Vec::new(),
+                    // Its key is the commit, and it is never replayed.
+                    never_cached: vec![command.to_string()],
                     deps: BTreeMap::new(),
                     reports: BTreeMap::new(),
                     // The command is the runner's one test.
@@ -2534,6 +2542,7 @@ impl Tests for Checks {
             started_ms,
             not_run,
             kept_out: plan.kept_out,
+            never_cached: plan.never_cached,
             deps: plan.deps,
             reports: plan.reports,
             store,
@@ -2719,6 +2728,7 @@ impl Tests for Checks {
         let report = RunReport {
             detail,
             kept_out: meta.kept_out,
+            never_cached: meta.never_cached,
             tasks,
             executor: meta.executor,
             missing,
@@ -3607,6 +3617,7 @@ mod tests {
             timed_out: false,
             detail: None,
             kept_out: vec!["d:e2e".into()],
+            never_cached: Vec::new(),
             refusals_unread: None,
             refused: None,
         };
@@ -5538,6 +5549,34 @@ mod tests {
                 other => panic!("{other:?}"),
             }
         })
+    }
+
+    /// The command runner's report names its one check as never cached; a
+    /// run started before its request held the names reads with none.
+    #[test]
+    fn a_command_runners_check_is_never_cached() {
+        crate::in_kit(|kit, _| {
+            use crate::runs::fake::{Script, Supervises};
+            let host = Host::new(kit.state(), "command-never-cached");
+            let fake = crate::runs::fake::Host::new();
+            fake.supervising(Supervises::Runs(vec![Script::exits(
+                std::time::Duration::ZERO,
+                0,
+            )]));
+            let checks = faked(&host, Vec::new(), fake);
+            let run = started(&checks, &placed(&host, "p1", command_tests("make test")));
+            match checks.progress(&run).unwrap() {
+                Progress::Finished(report) => {
+                    assert_eq!(report.tasks[0].task, "make test", "{report:?}");
+                    assert_eq!(report.never_cached, ["make test"]);
+                }
+                other => panic!("{other:?}"),
+            }
+        });
+        let before = meta(&["make test"], &[]);
+        assert!(before.never_cached.is_empty());
+        let written = serde_json::to_value(&before).unwrap();
+        assert!(written.get("never_cached").is_none(), "{written}");
     }
 
     /// What `moon query tasks` answers: one task, `app:test`, run in CI.

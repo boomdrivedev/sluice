@@ -752,6 +752,7 @@ fn a_verdict_the_state_alone_holds_lands_nothing() {
                 timed_out: false,
                 why: None,
                 untaken: false,
+                never_cached: Vec::new(),
             });
             r.place = None;
             r.run = None;

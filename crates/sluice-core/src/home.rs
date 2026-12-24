@@ -351,6 +351,7 @@ fn carry_asked(
                 timed_out: false,
                 why: Some(why.clone()),
                 untaken: false,
+                never_cached: Vec::new(),
             });
         }
         // Its checkout is left to the host that made it, which releases

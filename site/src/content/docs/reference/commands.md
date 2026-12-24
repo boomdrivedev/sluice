@@ -401,7 +401,10 @@ combination's run. Such a replay stands only where sluice holds a pass
 the branch's gate counts for the test's key, held to the run's limits,
 grant and system, as a combination's replay is. A test sluice passed on
 the same files is so replayed, and the pass line counts it: `passed: 2
-tasks (1 replayed)`. Where the runner replays a test sluice holds no
+tasks (1 replayed)`. A test its runner never caches, such as a moon task
+with `cache: false`, counts
+[only on the commit it ran on](/reference/configuration/#flaky), so a
+submission runs it again. Where the runner replays a test sluice holds no
 such pass for, as one a run of an unclean worktree passed, exec says
 `replayed with no result sluice recorded: <test>, …; running them
 again`. It then runs those tests again in the worktree, with no replay,
@@ -779,7 +782,7 @@ release one with: sluice release --worktree <worktree>
 | `outcome` | `pass`, `fail`, `timed_out`, `lost` (the run stopped without saying how it ended) or `stopped` (ended by its caller) |
 | `recorded` | its results are kept for their keys, so a submission of `head` reuses them. Never true for a command, or for a run with files changed and not committed. Never true when a commit or an edit was made while it ran: it names the commit it started on. Never true for a run that timed out, was lost or was stopped |
 | `tasks` | for a run of the checks that reported, each task as it ended: `target` and `state`, `passed`, `failed` or `replayed` |
-| `reused` | for a run of the checks that reported: true when `recorded` is, every check passed, and the branch's gate trusts the executor it ran under. A submission of `head` then replays its results rather than running them again |
+| `reused` | for a run of the checks that reported: true when `recorded` is, every check passed, the branch's gate trusts the executor it ran under, and the runner caches at least one of the tests that passed. A submission of `head` then replays the results of its cached tests rather than running them again. It runs a test the runner never caches again, so `reused` is false when every test that passed is one |
 
 The next run replaces it, and `sluice release` removes it with the rest.
 A worktree's head is ready to submit when `kind` is `checks`, `outcome`
@@ -1206,7 +1209,8 @@ the checks run to their end, whether or not anyone waits.
 Nothing runs twice. A check that is running at the revision is joined,
 and one with a trusted pass there is answered from its record. One that
 failed runs again when you ask again. A wait asks once, so a check that
-fails while you wait isn't run again.
+fails while you wait isn't run again. A test its runner never caches is
+answered [only from its results at the revision](/reference/configuration/#flaky).
 
 A check that no machine may run now is answered as waiting, with why:
 

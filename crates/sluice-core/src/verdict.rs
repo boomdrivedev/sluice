@@ -2,7 +2,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use sluice_seams::{Enforced, NotRun, Outcome, QuarantineRow, QuarantineState, RunReport, Source};
+use sluice_seams::{
+    Enforced, NotRun, Outcome, QuarantineRow, QuarantineState, Rev, RunReport, Source,
+};
 
 use crate::policy::{Flaky, Rules};
 use crate::records::{
@@ -119,8 +121,11 @@ pub const NO_OUTCOME: &str = "the run's report holds no outcome for it";
 /// of a pass with one, a fail under one grant nothing of a pass under
 /// another, and a result recorded with no grant is weighed only with
 /// others recorded with none
-/// (`a-keys-results-are-weighed-only-under-one-grant`). A run that hit its
-/// time limit reads as failed
+/// (`a-keys-results-are-weighed-only-under-one-grant`). A task the report
+/// names as never cached may read more than its key holds, so only its
+/// results on `revision`, the commit the run tested, are read
+/// (`a-never-cached-tasks-result-counts-for-the-revision-it-ran-on`). A run
+/// that hit its time limit reads as failed
 /// (`a-run-past-its-time-limit-ends-and-reads-as-failed`), and so does one
 /// that left a required check without a result.
 ///
@@ -132,7 +137,9 @@ pub const NO_OUTCOME: &str = "the run's report holds no outcome for it";
 /// and otherwise is unproven, for the round to run again with no replay.
 /// An unproven replay is named with its key and why no counted pass
 /// proves it, the first that holds of: no run of its key is recorded; its
-/// key ran only on another system; no result of its key is by a signer
+/// runner never caches it, and no run of its key is recorded on
+/// `revision`, whose results alone the rest are read of; its key ran only
+/// on another system; no result of its key is by a signer
 /// the branch counts, on a branch whose records are on its remote, or by
 /// a run the branch trusts, on one in a host's own files; no such result
 /// of its key was held to this run's limits; none so held was run under
@@ -197,6 +204,7 @@ pub const NO_OUTCOME: &str = "the run's report holds no outcome for it";
 #[allow(clippy::too_many_arguments)]
 pub fn read(
     report: &RunReport,
+    revision: &Rev,
     results: &[ResultLine],
     rules: &Rules,
     system: Option<&str>,
@@ -237,6 +245,9 @@ pub fn read(
                 .as_ref()
                 .is_some_and(|e| same_limits(e, &report.executor))
     };
+    // A result of a task never cached counts for its own commit alone.
+    let on_commit =
+        |r: &ResultLine| r.combination == *revision || !report.never_cached.contains(&r.task);
     // Why no counted pass proves a replay of `task` at `key`.
     let why_unproven = |task: &str, key: &str| -> &'static str {
         let ran: Vec<&ResultLine> = results
@@ -245,6 +256,10 @@ pub fn read(
             .collect();
         if ran.is_empty() {
             return "no run of its key is recorded";
+        }
+        let ran: Vec<&ResultLine> = ran.into_iter().filter(|r| on_commit(r)).collect();
+        if ran.is_empty() {
+            return "its runner never caches it, and no run of it on this commit is recorded";
         }
         let here: Vec<&ResultLine> = ran.into_iter().filter(|r| on_system(r)).collect();
         if here.is_empty() {
@@ -298,6 +313,7 @@ pub fn read(
         let recorded: Vec<&ResultLine> = results
             .iter()
             .filter(|r| r.task == t.task && r.hash == t.hash && r.kind == ResultKind::Ran)
+            .filter(|r| on_commit(r))
             .filter(|r| on_system(r))
             .filter(|r| counts(r))
             .collect();
@@ -536,6 +552,7 @@ mod tests {
     fn read(report: &RunReport, results: &[ResultLine], rules: &Rules) -> Verdict {
         super::read(
             report,
+            &Rev::new("c"),
             results,
             rules,
             None,
@@ -558,6 +575,7 @@ mod tests {
         let run = RunReport {
             missing: vec!["b:test".into(), "k:test".into()],
             kept_out: vec!["k:test".into()],
+            never_cached: Vec::new(),
             ..pass
         };
         let given: Vec<String> = ["a:test", "b:test", "c:test", "k:test", "#gate"]
@@ -566,6 +584,7 @@ mod tests {
             .collect();
         let v = super::read(
             &run,
+            &Rev::new("c"),
             &[],
             &rules(&["open"]),
             None,
@@ -595,6 +614,7 @@ mod tests {
         let whole = report(Source::Ran { host: "h".into() }, enforced("open", false));
         let v = super::read(
             &whole,
+            &Rev::new("c"),
             &[],
             &rules(&["open"]),
             None,
@@ -684,6 +704,7 @@ mod tests {
         RunReport {
             detail: None,
             kept_out: Vec::new(),
+            never_cached: Vec::new(),
             tasks: vec![TaskResult {
                 took_ms: None,
                 attempts: None,
@@ -768,6 +789,7 @@ mod tests {
         line.tests = tests;
         super::read(
             &run,
+            &Rev::new("c"),
             &[line],
             &rules(&["open"]),
             None,
@@ -886,11 +908,33 @@ mod tests {
         };
         let results = [fail, pass];
         let list = quarantined("a:test", &[REFUND]);
-        let v = super::read(&run, &results, &r, None, None, None, &[], &[], &list);
+        let v = super::read(
+            &run,
+            &Rev::new("c"),
+            &results,
+            &r,
+            None,
+            None,
+            None,
+            &[],
+            &[],
+            &list,
+        );
         assert!(v.passed, "{v:?}");
         assert!(v.failed.iter().all(|f| f.flaky.is_none()));
         assert_eq!(v.quarantined[0].tests, [REFUND]);
-        let before = super::read(&run, &results, &r, None, None, None, &[], &[], &List::Off);
+        let before = super::read(
+            &run,
+            &Rev::new("c"),
+            &results,
+            &r,
+            None,
+            None,
+            None,
+            &[],
+            &[],
+            &List::Off,
+        );
         assert!(!before.passed && before.failed[0].flaky.is_some());
     }
 
@@ -913,6 +957,7 @@ mod tests {
         );
         let v = super::read(
             &run,
+            &Rev::new("c"),
             &[pass],
             &rules(&["open"]),
             None,
@@ -1060,6 +1105,7 @@ mod tests {
         // A branch in a host's own files.
         let v = super::read(
             &run,
+            &Rev::new("c"),
             &results,
             &rules(&["open"]),
             Some("linux"),
@@ -1103,6 +1149,7 @@ mod tests {
         results[2] = line("d:test", enforced("open", false), "linux", Outcome::Pass);
         let v = super::read(
             &run,
+            &Rev::new("c"),
             &results,
             &signed,
             Some("linux"),
@@ -1138,6 +1185,7 @@ mod tests {
         };
         let v = super::read(
             &run,
+            &Rev::new("c"),
             &results,
             &kept,
             Some("linux"),
@@ -1205,6 +1253,7 @@ mod tests {
             let held = [held.to_string()];
             super::read(
                 &run,
+                &Rev::new("c"),
                 &[line],
                 &rules,
                 None,
@@ -1581,6 +1630,7 @@ mod tests {
         let r = rules(&["open"]);
         let v = super::read(
             &replay,
+            &Rev::new("c"),
             &[on(Some("linux-x64"))],
             &r,
             Some("macos-arm64"),
@@ -1593,6 +1643,7 @@ mod tests {
         assert_eq!(unproven(&v), ["a:test"]);
         let v = super::read(
             &replay,
+            &Rev::new("c"),
             &[on(Some("linux-x64"))],
             &r,
             Some("linux-x64"),
@@ -1606,6 +1657,7 @@ mod tests {
         // An old line is the host's own system.
         let v = super::read(
             &replay,
+            &Rev::new("c"),
             &[on(None)],
             &r,
             Some("linux-x64"),
@@ -1618,6 +1670,7 @@ mod tests {
         assert!(v.passed);
         let v = super::read(
             &replay,
+            &Rev::new("c"),
             &[on(None)],
             &r,
             Some("macos-arm64"),
@@ -1639,6 +1692,7 @@ mod tests {
         };
         let v = super::read(
             &fail,
+            &Rev::new("c"),
             &[],
             &r,
             Some("linux-arm64"),
@@ -1813,7 +1867,18 @@ mod tests {
         assert_eq!(v.missing, ["api:integration"]);
         assert!(v.failed.is_empty() && v.unjudged.is_empty());
 
-        let v = super::read(&run, &[], &r, None, None, Some(&[]), &[], &[], &List::Off);
+        let v = super::read(
+            &run,
+            &Rev::new("c"),
+            &[],
+            &r,
+            None,
+            None,
+            Some(&[]),
+            &[],
+            &[],
+            &List::Off,
+        );
         assert!(v.missing.is_empty());
         assert_eq!(
             (v.failed[0].task.as_str(), v.failed[0].hash.as_str()),
@@ -1870,5 +1935,156 @@ mod tests {
         assert_eq!((check.hash.as_str(), check.flaky.as_ref()), ("", None));
         assert_eq!(check.failed_by, ["api:integration"]);
         assert_eq!(v.ran, 1);
+    }
+
+    /// `a:test`, ran to `outcome`, under a report that names it never
+    /// cached.
+    fn live(outcome: Outcome) -> RunReport {
+        let mut run = report(Source::Ran { host: "h".into() }, enforced("open", false));
+        run.tasks[0].outcome = outcome;
+        run.never_cached = vec!["a:test".into()];
+        run
+    }
+
+    /// A result of `a:test`'s key recorded on the commit `on`.
+    fn on_commit(on: &str, outcome: Outcome) -> ResultLine {
+        ResultLine {
+            combination: Rev::new(on),
+            ..recorded(ResultKind::Ran, Some(enforced("open", false)), outcome)
+        }
+    }
+
+    /// A branch whose records are on its remote, counting `box`'s signed
+    /// results.
+    fn signed_by_the_box() -> Rules {
+        Rules {
+            trust: vec!["box".into()],
+            signed: true,
+            claims: [("box".to_string(), (false, None))].into_iter().collect(),
+            ..Rules::default()
+        }
+    }
+
+    /// run-outcome's "A result of a test its runner never caches counts for
+    /// its commit alone": two commits' results read apart, one commit's
+    /// read as `flaky` says, and a cached test's are weighed across commits
+    /// (`a-never-cached-tasks-result-counts-for-the-revision-it-ran-on`).
+    #[test]
+    fn a_never_cached_check_is_weighed_within_its_commit() {
+        for (ran, other) in [
+            (Outcome::Pass, Outcome::Fail),
+            (Outcome::Fail, Outcome::Pass),
+        ] {
+            for says in [Flaky::Fail, Flaky::Pass] {
+                let rules = flaky(&["open"], says);
+                let run = live(ran);
+
+                let apart = read(&run, &[on_commit("earlier", other)], &rules);
+                assert_eq!(apart.passed, ran == Outcome::Pass, "{ran:?} {says:?}");
+                assert!(apart.failed.iter().all(|f| f.flaky.is_none()));
+
+                // The same two on one commit, and of a test that is cached.
+                let cached = RunReport {
+                    never_cached: vec!["b:test".into()],
+                    ..run.clone()
+                };
+                for (run, on) in [(&run, "c"), (&cached, "earlier")] {
+                    let v = read(run, &[on_commit(on, other)], &rules);
+                    assert_eq!(v.passed, says == Flaky::Pass, "{ran:?} {says:?} {on}");
+                    if says == Flaky::Fail {
+                        let k = v.failed[0].flaky.clone().expect("read as flaky");
+                        assert_eq!((k.here, k.other.outcome), (ran, other));
+                        assert_eq!(k.other.combination, Rev::new(on));
+                    }
+                }
+            }
+        }
+    }
+
+    /// run-signing's "A replay that only another commit's pass would prove
+    /// says so": after a key no run is recorded of, and before every other
+    /// why, which read the results on the run's commit alone.
+    #[test]
+    fn a_replay_of_a_never_cached_check_is_proven_on_its_commit_alone() {
+        let rules = rules(&["open"]);
+        let mut run = live(Outcome::Pass);
+        run.tasks[0].source = Source::Replayed { from_run_at: None };
+        let why = |results: &[ResultLine]| -> Vec<String> {
+            let v = super::read(
+                &run,
+                &Rev::new("c"),
+                results,
+                &rules,
+                Some("linux"),
+                Some("linux"),
+                None,
+                &[],
+                &[],
+                &List::Off,
+            );
+            assert_eq!(v.passed, v.unproven.is_empty());
+            v.unproven.into_iter().map(|u| u.why).collect()
+        };
+        let elsewhere = on_commit("earlier", Outcome::Pass);
+        let on_macos = |r: ResultLine| ResultLine {
+            system: Some("macos".into()),
+            ..r
+        };
+        let own_commit = "its runner never caches it, and no run of it on this commit is recorded";
+        assert_eq!(why(&[]), ["no run of its key is recorded"]);
+        assert_eq!(why(std::slice::from_ref(&elsewhere)), [own_commit]);
+        assert_eq!(why(&[on_macos(elsewhere.clone())]), [own_commit]);
+        assert_eq!(
+            why(&[elsewhere.clone(), on_macos(on_commit("c", Outcome::Pass))]),
+            ["its key ran only on another system"]
+        );
+        assert_eq!(
+            why(&[elsewhere.clone(), on_commit("c", Outcome::Fail)]),
+            ["no result the branch counts for its key is a pass"]
+        );
+        assert!(why(&[elsewhere, on_commit("c", Outcome::Pass)]).is_empty());
+    }
+
+    /// run-outcome's "A run whose own result does not count": a counted
+    /// pass on another commit leaves the test missing, and one on the run's
+    /// own settles it.
+    #[test]
+    fn a_never_cached_checks_counted_pass_on_another_commit_leaves_it_missing() {
+        let by = |signer: &str, on: &str| ResultLine {
+            signer: Some(signer.into()),
+            ..on_commit(on, Outcome::Pass)
+        };
+        let rules = signed_by_the_box();
+        let run = live(Outcome::Pass);
+        let v = read(&run, &[by("stranger", "c"), by("box", "earlier")], &rules);
+        assert!(!v.passed && v.failed.is_empty(), "{v:?}");
+        assert_eq!(v.missing, ["a:test"]);
+        let v = read(&run, &[by("stranger", "c"), by("box", "c")], &rules);
+        assert!(v.passed && v.missing.is_empty(), "{v:?}");
+    }
+
+    /// failed-dependency's "A dependency never cached that passed on
+    /// another commit": the pass is not weighed, so the check is failed by
+    /// it under `flaky = "pass"`; one on the run's commit is.
+    #[test]
+    fn a_never_cached_dependencys_pass_on_another_commit_is_not_weighed() {
+        let open = enforced("open", false);
+        let run = RunReport {
+            never_cached: vec!["api:integration".into()],
+            ..failed_by(open.clone())
+        };
+        let pass = |on: &str| ResultLine {
+            combination: Rev::new(on),
+            ..at("api:integration", "d", open.clone(), Outcome::Pass)
+        };
+        let rules = flaky(&["open"], Flaky::Pass);
+        let v = read(&run, &[pass("earlier")], &rules);
+        assert_eq!(v.failed.len(), 2, "{v:?}");
+        assert!(v.failed[0].flaky.is_none());
+        assert_eq!(v.failed[1].failed_by, ["api:integration"]);
+        assert!(v.unjudged.is_empty());
+        let v = read(&run, &[pass("c")], &rules);
+        assert!(v.failed.is_empty(), "{v:?}");
+        assert_eq!(v.unjudged.len(), 1);
     }
 }
