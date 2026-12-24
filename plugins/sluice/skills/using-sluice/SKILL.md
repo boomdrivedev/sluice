@@ -415,6 +415,7 @@ tag, by a commit or a tag of git's:
 ```sh
 sluice check v0.42.0 --check '#check-e2e'                       # ask, and see where it stands
 sluice check v0.42.0 --check '#check-e2e' --wait --timeout 9m   # follow it; 5 while it goes on
+sluice check v0.42.0 --check '#check-e2e' --status              # where it stands, asking for nothing
 ```
 
 - It is for landed revisions only. For work in your worktree, use
@@ -427,6 +428,11 @@ sluice check v0.42.0 --check '#check-e2e' --wait --timeout 9m   # follow it; 5 w
   when `--timeout` ran out, the checks still going. `--json` gives one
   document for a tool, whose keys are in
   <https://agentplot.github.io/sluice/reference/commands/#sluice-check>.
+- To only know where a check stands, use `--status`: it starts nothing
+  and exits `0` wherever the check stands. `not asked` means no result of
+  it counts there and no ask for it stands. A tag nobody asked for there
+  reads so even where its tasks passed, so name the tasks. It asks no
+  remote: where it refuses a tag, name the commit.
 - `waiting` comes with why. One that says no machine may run it needs the
   policy or a machine changed, so tell the user rather than ask again.
 

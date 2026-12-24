@@ -28,7 +28,7 @@ sidebar:
 | `sluice exec <branch>` | Run the tests the worktree's own changes affect since it left the branch, its uncommitted and untracked files included, in the worktree, counting its cost against the host's allocation, with the worktree's ports and the branch's limits. `-- <command>` runs a command instead. `--json` for scripts. |
 | `sluice equip <branch>` | Make this worktree ready for the branch's runner, as sluice makes every checkout ready before it runs anything there: the toolchain, then under moon the tool versions `.prototools` lists installed, moon's version checked and `moon setup`. It holds nothing. `--at <revision>` reads the policy at that revision; `--json` for scripts ([below](#sluice-equip)). |
 | `sluice release` | Release this worktree: run the policy's release command, end what its runs left running, and free its ports. The worktree stays. In a worktree sluice holds nothing for, it runs the default branch's release command all the same ([below](#worktrees-sluice-holds)). Where no host process answers, it frees nothing, says so and exits `0`. `--accept-failure` frees its ports and ends its runs without running the release command. `--json` for scripts. |
-| `sluice check <revision> --check <name>` | Run named checks at a revision a branch has landed, when you ask: a slow check that no gate requires, on a version before you release it. `--check` is given once for each task or tag. `--branch <branch>` names the branch, the repository's default branch where it is left out. `--wait` follows the checks to their end and exits by them, `--timeout 9m` stops that wait, and `--json` is for tools ([below](#sluice-check)). |
+| `sluice check <revision> --check <name>` | Run named checks at a revision a branch has landed, when you ask: a slow check that no gate requires, on a version before you release it. `--check` is given once for each task or tag. `--branch <branch>` names the branch, the repository's default branch where it is left out. `--wait` follows the checks to their end and exits by them, `--timeout 9m` stops that wait, and `--json` is for tools. `--status` says where the checks stand and asks for none ([below](#sluice-check)). |
 | `sluice preview <branch> <revision>` | Bring up a revision the branch has landed in a checkout of its own, at addresses a person opens, until it is released. `--drive <id>` names the drive that the preview belongs to, and its events go to that drive's store; with no `--drive`, it has none, and `--drive host` is refused ([the drive's store](/reference/state/#the-drives-store)). `--wait` returns once its command has ended; `--json` for scripts. |
 | `sluice previews` | Every preview on the host, with its addresses and state, as sluice's host process answers it ([below](#changes)). In a repository with no queue on this host, it says so and starts none. `--json` for scripts. |
 | `sluice release <name>` | Release a preview, by its name or its revision: its release command runs, its checkout goes, its ports and names are free. Given a checkout held because its release failed, `sluice/try/<branch>/<n>`, run its release once more. `--accept-failure` frees either without running the release command. `--json` for scripts. |
@@ -1189,6 +1189,7 @@ v0.42.0 is 4f1c9ae, landed on main
 | `--branch <branch>` | The branch that holds the revision. Left out, it's the repository's default branch. |
 | `--wait` | Follow the checks until each has ended, and exit by them. Each change is said on stderr. |
 | `--timeout <time>` | With `--wait`, stop waiting after this long, as `90s`, `9m` or `1h30m`. The checks go on. |
+| `--status` | Say where each check stands there, and ask for none. It takes no `--wait` and no `--timeout` ([below](#where-a-check-stands)). |
 | `--json` | Print one document, in the form below. |
 
 The ask is written to the branch's state, and the host that runs the
@@ -1221,14 +1222,45 @@ sluice refuses a revision the branch doesn't hold, the name of a branch
 in place of a revision, and a name that no task of the revision has. It
 asks for nothing then, not even the other checks named.
 
+### Where a check stands
+
+With `--status`, `sluice check` says where each check stands at the
+revision and asks for none. It's a [one-shot read](#one-shot-reads): it
+starts no run and no host process, and asks no remote and no task runner.
+
+```console
+$ sluice check 4f1c9ae --check '#check-tools' --check '#check-e2e' --status
+4f1c9ae, landed on main
+  #check-tools  linux-x64  pool forge  passed     6m12s
+  #check-e2e    linux-x64              not asked
+```
+
+It reads the results that count for the branch and the asks in its state.
+A task with a trusted pass or fail at the revision reads as `passed` or
+`failed`, even though nobody asked for it. A check with neither a result
+nor an ask that stands reads as `not asked`.
+
+Only the task runner knows which tasks a tag has, so sluice knows them
+once the tag was asked for at the revision. A tag never asked for there
+reads as `not asked`, with no tasks, even where each of its tasks passed.
+Name the tasks to read those. A name that no task has reads as `not
+asked` too, so check how you spelled it. Without `--status`, sluice
+refuses such a name.
+
+A status reads the branch and its tags as this host holds them. It
+refuses a tag that only the remote has: name the commit instead. A
+revision that landed since the host last asked the remote is refused too,
+until [`sluice refresh`](#sluice-refresh) brings the host's copy of the
+branch up.
+
 | exit | meaning |
 |---|---|
-| `0` | asked or answered; with `--wait`, every check passed |
+| `0` | asked or answered; with `--wait`, every check passed; with `--status`, wherever the checks stand |
 | `1` | with `--wait`, every check ended and one or more failed |
 | `2` | refused: the revision, a check or the branch; nothing was asked for |
-| `3` | sluice itself failed |
+| `3` | sluice itself failed; with `--status`, or no host process answers |
 | `5` | `--timeout` ran out; the checks go on |
-| `64` | a command line sluice can't read, such as one with no `--check` |
+| `64` | a command line sluice can't read, such as one with no `--check`, or `--status` with `--wait` |
 | `130` | the wait was stopped with Ctrl-C; the checks go on |
 
 With `--json`, the output is one document on one line. A refusal prints
@@ -1245,8 +1277,8 @@ Each entry of `checks`:
 | Key | What it holds |
 |---|---|
 | `check` | The task or tag, as asked. |
-| `tasks` | The tasks it has at the revision, sorted. The signed records name these and never a tag. |
-| `state` | `passed`, `failed`, `running` or `waiting`: `failed` where any of its runs failed, else `running` where one runs, else `waiting` where one waits, else `passed`. |
+| `tasks` | The tasks it has at the revision, sorted. The signed records name these and never a tag. Empty for a tag that is `not_asked` because nobody asked for it there. |
+| `state` | `passed`, `failed`, `running`, `waiting` or, with `--status` alone, `not_asked`: `failed` where any of its runs failed, else `running` where one runs, else `waiting` where one waits, else `not_asked` where one is, else `passed`. |
 | `why` | Why it waits or failed, in words: that of the first of its runs in its state. |
 | `cause` | How it failed, as a word, from that same run. |
 | `runs` | One entry for each system the policy asks the check on, or one where it names none. |
@@ -1256,7 +1288,7 @@ Each entry of `runs`:
 | Key | What it holds | When it is there |
 |---|---|---|
 | `system` | The system, by the policy's name. | The policy names one. |
-| `state` | Where this run stands, by the same four words. | Always |
+| `state` | Where this run stands, by the same words. `not_asked`: no result of the check counts at the revision, and no ask for it stands. | Always |
 | `why` | Why it waits or failed, in words. | `waiting`, `failed` |
 | `cause` | `failed`: a task failed, as a signed record says. `time_limit`: the branch's `timeout` ended the run. `no_result`: the run gave no result as often as sluice tries one again. | `failed` |
 | `asked_at` | When it was asked for. | `waiting`, `running` |
@@ -1384,6 +1416,28 @@ Waiting:
       "state": "waiting",
       "tasks": ["cli:e2e", "site:e2e"],
       "why": "no machine may run it now: it may run only in the pool forge, which has no runner for linux-arm64"
+    }
+  ],
+  "revision": "4f1c9ae2b7d05c3e8a61f94d20b8e7c3a5d6f018"
+}
+```
+
+Not asked for, which only `--status` answers:
+
+```json
+{
+  "branch": "main",
+  "checks": [
+    {
+      "check": "#check-e2e",
+      "runs": [
+        {
+          "state": "not_asked",
+          "system": "linux-x64"
+        }
+      ],
+      "state": "not_asked",
+      "tasks": []
     }
   ],
   "revision": "4f1c9ae2b7d05c3e8a61f94d20b8e7c3a5d6f018"
@@ -3218,8 +3272,8 @@ when one failed, and `2` on a refusal.
 
 `sluice status` in each form, `sluice overview` without `--watch`,
 `sluice` with no command, a forecast, `sluice submit --status`,
-`sluice inbox` and `sluice outcomes` are answered by sluice's host
-process. The command sends
+`sluice inbox`, `sluice outcomes` and `sluice check --status` are
+answered by sluice's host process. The command sends
 its folder and its arguments to the host process, and prints what the
 host process answers, with its exit code. It runs no git, and reads no
 record and no result. The answer holds every change that a command of
@@ -3313,7 +3367,8 @@ read answers with an error that names its version and the sluice to run.
 sluice's host process makes each change: a submit, `sluice amend`,
 `sluice withdraw`, `sluice confirm`, `sluice release` of a preview or of
 a checkout held because its release failed, `sluice branch create`,
-`accept` and `delete`, `sluice check`, and `sluice protect`. It answers `sluice
+`accept` and `delete`, `sluice check` without `--status`, and
+`sluice protect`. It answers `sluice
 previews` the same way, since listing the previews frees each one whose
 checkout is gone. Neither `sluice previews` nor `sluice wait` starts a
 queue. In a repository whose queue the host process doesn't hold, the
