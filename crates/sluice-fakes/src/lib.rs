@@ -183,6 +183,10 @@ struct Inner {
     refs: BTreeMap<String, Rev>,
     /// The repository's tags, on its remote where it has one.
     tags: BTreeMap<String, Rev>,
+    /// The tags every host's own refs hold.
+    host_tags: BTreeMap<String, Rev>,
+    /// How many times the runner was asked which tasks a check has.
+    tasks_asked: usize,
     /// The hosts where a combination's run was last refused room.
     queue_waits: BTreeSet<String>,
     /// Why no revision that checks are asked for at can be published.
@@ -1133,9 +1137,22 @@ impl World {
         });
     }
 
-    /// The tag `name` made, or moved, at `at`.
+    /// The tag `name` made, or moved, at `at`, on the remote and in every
+    /// host's own refs.
     pub fn tag(&self, name: &str, at: &Rev) {
+        self.tag_on_remote(name, at);
+        self.0.locked().host_tags.insert(name.into(), at.clone());
+    }
+
+    /// The tag `name` made, or moved, at `at` on the remote alone, the
+    /// hosts' own refs left as they are.
+    pub fn tag_on_remote(&self, name: &str, at: &Rev) {
         self.0.locked().tags.insert(name.into(), at.clone());
+    }
+
+    /// How many times the runner was asked which tasks a check has.
+    pub fn tasks_asked(&self) -> usize {
+        self.0.locked().tasks_asked
     }
 
     /// A check reading the paths under `prefix`, tagged `tag` alone, so
@@ -1843,6 +1860,34 @@ impl World {
         let key = (inner.host.clone(), branch.to_string());
         let doc = inner.refusals.get(&key)?;
         Some(String::from_utf8(doc.clone()).expect("a refusal is JSON"))
+    }
+
+    /// What `revision` names, a tag being one of `tags`.
+    fn named_by(
+        inner: &Inner,
+        tags: &BTreeMap<String, Rev>,
+        revision: &str,
+    ) -> sluice_seams::Named {
+        use sluice_seams::Named;
+        let whole = Rev::new(revision);
+        if inner.commits.contains_key(&whole) {
+            return Named::Commit(whole);
+        }
+        if let Some(at) = tags.get(revision) {
+            return Named::Commit(at.clone());
+        }
+        if inner.refs.contains_key(revision) {
+            return Named::Branch;
+        }
+        let mut held = inner
+            .commits
+            .keys()
+            .filter(|c| revision.len() >= 4 && c.as_str().starts_with(revision));
+        match (held.next(), held.next()) {
+            (Some(one), None) => Named::Commit(one.clone()),
+            (Some(_), Some(_)) => Named::NotUnique,
+            _ => Named::Nothing,
+        }
     }
 
     /// A fetch of the remote by this world's host: counted, and a call
@@ -3526,29 +3571,25 @@ impl Branch for FakeBranch {
         Ok(inner.commits.contains_key(rev) && !inner.lacking.contains(rev))
     }
 
-    /// A whole commit, a tag, a branch's name or a shortened commit.
-    fn named(&self, _: &str, revision: &str) -> Result<sluice_seams::Named> {
-        use sluice_seams::Named;
+    /// A whole commit, a tag, a branch's name or a shortened commit. A tag
+    /// is the remote's where the branch is kept on one, and the ask of it
+    /// counts as a fetch.
+    fn named(&self, branch: &str, revision: &str) -> Result<sluice_seams::Named> {
+        let mut inner = self.0 .0.locked();
+        if !inner.remote.contains_key(branch) {
+            return Ok(World::named_by(&inner, &inner.host_tags, revision));
+        }
+        if !inner.commits.contains_key(&Rev::new(revision)) {
+            inner.fetches += 1;
+        }
+        Ok(World::named_by(&inner, &inner.tags, revision))
+    }
+
+    /// [`FakeBranch::named`], a tag read from the hosts' own refs and
+    /// nothing fetched.
+    fn named_here(&self, _: &str, revision: &str) -> Result<sluice_seams::Named> {
         let inner = self.0 .0.locked();
-        let whole = Rev::new(revision);
-        if inner.commits.contains_key(&whole) {
-            return Ok(Named::Commit(whole));
-        }
-        if let Some(at) = inner.tags.get(revision) {
-            return Ok(Named::Commit(at.clone()));
-        }
-        if inner.refs.contains_key(revision) {
-            return Ok(Named::Branch);
-        }
-        let mut held = inner
-            .commits
-            .keys()
-            .filter(|c| revision.len() >= 4 && c.as_str().starts_with(revision));
-        Ok(match (held.next(), held.next()) {
-            (Some(one), None) => Named::Commit(one.clone()),
-            (Some(_), Some(_)) => Named::NotUnique,
-            _ => Named::Nothing,
-        })
+        Ok(World::named_by(&inner, &inner.host_tags, revision))
     }
 
     fn copy(&self, branch: &str) -> Result<HostCopy> {
@@ -4508,7 +4549,8 @@ impl Tests for FakeTests {
         &self,
         of: &sluice_seams::TasksOf,
     ) -> Result<BTreeMap<String, sluice_seams::TasksHeld>> {
-        let inner = self.0 .0.locked();
+        let mut inner = self.0 .0.locked();
+        inner.tasks_asked += 1;
         Ok(of
             .required
             .iter()

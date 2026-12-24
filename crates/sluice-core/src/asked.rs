@@ -10,7 +10,7 @@ use serde::Serialize;
 use sluice_seams::{Named, Outcome, ResultAsk, Rev, TasksOf};
 
 use crate::line::Line;
-use crate::policy::{CheckPlace, Flaky, Pool, Rules};
+use crate::policy::{CheckPlace, Flaky, Policy, Pool, Rules};
 use crate::records::{
     AskedCheck, AskedChecks, CheckOutcome, Ended, FailedTask, ResultKind, ResultLine, RunState,
     SystemRun, HERE,
@@ -46,6 +46,9 @@ pub enum AskRefusal {
     NotUnique(String),
     /// It names no commit and no tag.
     NoCommit { revision: String, branch: String },
+    /// This host holds no commit and no tag of that name, and a status asks
+    /// no remote for one.
+    NotHere { revision: String },
     /// The branch does not hold the commit; these branches do.
     NotHeld {
         named: String,
@@ -85,6 +88,11 @@ impl std::fmt::Display for AskRefusal {
             AskRefusal::NoCommit { revision, branch } => write!(
                 f,
                 "{revision} names no commit that {branch} holds, and no tag"
+            ),
+            AskRefusal::NotHere { revision } => write!(
+                f,
+                "this host holds no commit and no tag {revision}, and a status asks no remote: \
+                 name the commit"
             ),
             AskRefusal::NotHeld {
                 named,
@@ -128,6 +136,8 @@ pub enum Stands {
     Failed,
     Running,
     Waiting,
+    /// No result of it counts and no ask of it stands: a status's alone.
+    NotAsked,
 }
 
 impl Stands {
@@ -137,6 +147,7 @@ impl Stands {
             Stands::Failed => "failed",
             Stands::Running => "running",
             Stands::Waiting => "waiting",
+            Stands::NotAsked => "not asked",
         }
     }
 
@@ -268,10 +279,16 @@ impl Answer {
 
 impl CheckAnswer {
     fn of(asked: &AskedFor, runs: Vec<RunAnswer>) -> CheckAnswer {
-        // Failed where any run failed, else running, else waiting.
-        let first = [Stands::Failed, Stands::Running, Stands::Waiting]
-            .into_iter()
-            .find_map(|s| runs.iter().find(|r| r.state == s));
+        // Failed where any run failed, else running, else waiting, else not
+        // asked.
+        let first = [
+            Stands::Failed,
+            Stands::Running,
+            Stands::Waiting,
+            Stands::NotAsked,
+        ]
+        .into_iter()
+        .find_map(|s| runs.iter().find(|r| r.state == s));
         CheckAnswer {
             cause: first.and_then(|r| r.cause),
             check: asked.check.clone(),
@@ -722,17 +739,37 @@ pub(crate) fn asked_on<'r>(rules: &'r Rules, check: &str) -> Vec<Option<&'r str>
     }
 }
 
+/// `checks` in the order given, each once.
+fn each_once(checks: &[String]) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    for c in checks {
+        if !names.contains(c) {
+            names.push(c.clone());
+        }
+    }
+    names
+}
+
+/// Whom an answer is for: what it says of a check that nothing answers and
+/// no ask stands for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum For {
+    /// An ask, or a step of its wait: the check was asked for.
+    Ask,
+    /// A status, which asks for nothing.
+    Status,
+}
+
 impl Sluice<'_> {
-    /// What `sluice check` names, read: the commit `revision` names, held
-    /// by `branch`, and the tasks each of `checks` has there. Writes
-    /// nothing, and holds no lock while the runner is asked.
-    pub fn read_ask(
+    /// The commit that `revision` names, held by `branch`, and the branch's
+    /// policy: read afresh for an ask, and as the host holds them, with no
+    /// fetch, where this sluice reads held.
+    fn read_revision(
         &self,
         branch: &str,
         revision: &str,
-        checks: &[String],
-    ) -> Result<Result<Asked, AskRefusal>> {
-        let Some(tip) = self.seams.branch.fetch(branch)? else {
+    ) -> Result<Result<(Rev, Policy), AskRefusal>> {
+        let Some(tip) = self.branch_read(branch)? else {
             return Ok(Err(AskRefusal::NoBranch(branch.into())));
         };
         let Some(policy) = self.policy_at(&tip)? else {
@@ -741,10 +778,19 @@ impl Sluice<'_> {
         if policy.rules_for(branch)?.is_none() {
             return Ok(Err(AskRefusal::NotManaged(branch.into())));
         }
-        let rev = match self.seams.branch.named(branch, revision)? {
+        let named = match self.is_held() {
+            true => self.seams.branch.named_here(branch, revision)?,
+            false => self.seams.branch.named(branch, revision)?,
+        };
+        let rev = match named {
             Named::Commit(rev) => rev,
             Named::Branch => return Ok(Err(AskRefusal::BranchNamed(revision.into()))),
             Named::NotUnique => return Ok(Err(AskRefusal::NotUnique(revision.into()))),
+            Named::Nothing if self.is_held() => {
+                return Ok(Err(AskRefusal::NotHere {
+                    revision: revision.into(),
+                }))
+            }
             Named::Nothing => {
                 return Ok(Err(AskRefusal::NoCommit {
                     revision: revision.into(),
@@ -760,12 +806,23 @@ impl Sluice<'_> {
                 branch: branch.into(),
             }));
         }
-        let mut names: Vec<String> = Vec::new();
-        for c in checks {
-            if !names.contains(c) {
-                names.push(c.clone());
-            }
-        }
+        Ok(Ok((rev, policy)))
+    }
+
+    /// What `sluice check` names, read: the commit `revision` names, held
+    /// by `branch`, and the tasks each of `checks` has there. Writes
+    /// nothing, and holds no lock while the runner is asked.
+    pub fn read_ask(
+        &self,
+        branch: &str,
+        revision: &str,
+        checks: &[String],
+    ) -> Result<Result<Asked, AskRefusal>> {
+        let (rev, policy) = match self.read_revision(branch, revision)? {
+            Ok(read) => read,
+            Err(refusal) => return Ok(Err(refusal)),
+        };
+        let names = each_once(checks);
         let held = self.seams.tests.tasks_of(&TasksOf {
             required: names.clone(),
             tests: policy.tests.clone(),
@@ -902,7 +959,56 @@ impl Sluice<'_> {
     /// Where each check of `asked` stands, from the branch's records and the
     /// results at the revision. Asks for nothing.
     pub fn answer(&self, asked: &Asked) -> Result<Answer> {
-        let line = self.read_line(&asked.branch)?;
+        self.answer_from(&self.read_line(&asked.branch)?, asked, For::Ask)
+    }
+
+    /// Where each of `checks` stands at the commit that `revision` names,
+    /// asked for or not: read as the host holds the branch, with no fetch,
+    /// no runner asked and nothing written
+    /// (`a-read-of-sluice-changes-nothing@0da3064ddbf7`). A sluice that does
+    /// not read held refuses it ([`Sluice::holding`]).
+    pub fn checks_status(
+        &self,
+        branch: &str,
+        revision: &str,
+        checks: &[String],
+    ) -> Result<Result<Answer, AskRefusal>> {
+        anyhow::ensure!(
+            self.is_held(),
+            "a status of checks reads {branch} as the host holds it"
+        );
+        let rev = match self.read_revision(branch, revision)? {
+            Ok((rev, _)) => rev,
+            Err(refusal) => return Ok(Err(refusal)),
+        };
+        let line = self.read_line(branch)?;
+        let entry = line.doc.asked.iter().find(|a| a.revision == rev);
+        // The tasks of a tag are those its ask recorded: only the runner
+        // knows them otherwise.
+        let tasks = |check: &String| {
+            let asked = entry.and_then(|e| e.checks.iter().find(|x| x.check == *check));
+            match asked {
+                Some(asked) => asked.tasks.clone(),
+                None if check.starts_with('#') => Vec::new(),
+                None => vec![check.clone()],
+            }
+        };
+        let asked = Asked {
+            branch: branch.into(),
+            checks: each_once(checks)
+                .into_iter()
+                .map(|check| AskedFor {
+                    tasks: tasks(&check),
+                    check,
+                })
+                .collect(),
+            revision: rev,
+        };
+        self.answer_from(&line, &asked, For::Status).map(Ok)
+    }
+
+    /// Where each check of `asked` stands, `line` the branch's records.
+    fn answer_from(&self, line: &Line, asked: &Asked, to: For) -> Result<Answer> {
         let (tip, rules, home) = self.asked_rules(&asked.branch)?;
         let pools = self.policy_at(&tip)?.map(|p| p.pools).unwrap_or_default();
         let results = self.asked_results(&asked.branch, &asked.revision)?;
@@ -916,14 +1022,14 @@ impl Sluice<'_> {
             entry,
             host: &self.peer.name,
         };
-        let unled = self.unled(&line, &tip, &rules)?;
+        let unled = self.unled(line, &tip, &rules)?;
         let checks = asked
             .checks
             .iter()
             .map(|c| {
                 let runs = asked_on(&rules, &c.check)
                     .into_iter()
-                    .map(|system| self.run_answer(&from, c, system, unled, &pools))
+                    .map(|system| self.run_answer(&from, c, system, unled, &pools, to))
                     .collect();
                 CheckAnswer::of(c, runs)
             })
@@ -943,10 +1049,24 @@ impl Sluice<'_> {
         system: Option<&str>,
         unled: bool,
         pools: &[Pool],
+        to: For,
     ) -> RunAnswer {
-        let asked = from
-            .entry
-            .and_then(|e| e.checks.iter().find(|x| x.check == check.check));
+        // The tasks of a tag never asked for are not known, and every run
+        // holds all of none.
+        if to == For::Status && check.tasks.is_empty() {
+            return RunAnswer::of(Stands::NotAsked, system);
+        }
+        let asks = || from.entry.into_iter().flat_map(|e| &e.checks);
+        let named = asks().find(|x| x.check == check.check);
+        let asked = match (to, named) {
+            // An ask that waits for a tag stands for each of its tasks, on
+            // the systems it is for.
+            (For::Status, named) if !named.is_some_and(|x| x.wanted) => asks()
+                .filter(|x| x.wanted && check.tasks.iter().all(|t| x.tasks.contains(t)))
+                .find(|x| system.is_none() || asked_on(from.rules, &x.check).contains(&system))
+                .or(named),
+            (_, named) => named,
+        };
         let no_lead = || format!("no host leads {}", from.branch);
         match from.standing(&check.check, &check.tasks, system) {
             Standing::Settled(run) => run,
@@ -1007,6 +1127,7 @@ impl Sluice<'_> {
                     ..RunAnswer::of(Stands::Waiting, system)
                 },
                 (_, Some(failed)) => failed,
+                (_, None) if to == For::Status => RunAnswer::of(Stands::NotAsked, system),
                 (_, None) => RunAnswer {
                     why: Some(format!(
                         "no result of it counts for {} as its policy stands now: ask for it again",
@@ -1043,7 +1164,8 @@ impl Sluice<'_> {
     /// Whether no host leads the branch: its records are on its remote, no
     /// lead stands in them or the one that does has shown no sign of life
     /// for the lease by this host's own observation, and this host may not
-    /// lead it.
+    /// lead it. A sluice that reads held notes no observation, and takes a
+    /// lead with none, or with one of another marker, as alive.
     fn unled(&self, line: &Line, tip: &Rev, rules: &Rules) -> Result<bool> {
         let remote = match &line.home {
             Some(h) => h.at != HERE,
@@ -1061,6 +1183,7 @@ impl Sluice<'_> {
         match self.seams.state.observed_beat(lead)? {
             Some((seen, since)) if seen == marker => Ok(crate::step::seconds_since(&since, &now)
                 .is_some_and(|s| s >= self.peer.lease.as_secs_f64())),
+            _ if self.is_held() => Ok(false),
             _ => {
                 self.seams.state.observe_beat(lead, marker, &now)?;
                 Ok(false)
