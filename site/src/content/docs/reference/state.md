@@ -737,7 +737,9 @@ stops at any point leaves the next one what to do:
   run's own start, or, for a pool's run, from its run job's.
 - `ended`, with `ended`: when, and each check's `outcomes`, `passed`,
   `failed`, `unproven` or `{"none": {"why": "..."}}`, with `why` where
-  it ended with checks undecided, `timed_out` where its time limit
+  it ended with checks undecided, or with each passed and no job started
+  for it, since its combination changes nothing they read and nothing
+  ran, `timed_out` where its time limit
   ended it, and `untaken` where nothing could take it. An end with
   no `outcomes` is a pass only under a runner with tasks, on a branch
   that requires none; anywhere else its checks are run again.
@@ -884,7 +886,10 @@ trusts. sluice doesn't test that combination again for it. A run runs
 no test of a combination that changes nothing the gate's tests read
 from the branch's revision, so there is no signed result to read. That
 combination lands with nothing run where the landing asks again what it
-changes, and no test reads it. A record written by an older sluice has
+changes, and no test reads it. So does one test, named by itself or by a
+tag, that no signed result is there for: it passes only where the landing
+reads that the combination can't change it. What the state says of the
+test's run counts for nothing. A record written by an older sluice has
 no `unsigned_pass`:
 
 ```json
@@ -1044,8 +1049,8 @@ forge's distinct words, `forge_refused`, however many rounds push it:
 Each state a run is written in is logged with it, naming its
 combination and its system: `claimed` with the claim's holder as
 `host`, and `opened`, `running`, `ended`, with `why` where it ended
-with checks undecided, and `closed`, each with its number among the
-combination's runs:
+with checks undecided or with nothing run, and `closed`, each with its
+number among the combination's runs:
 
 ```json
 {"schema":"sluice/log@1","event":"opened","combination":"9ab3d07c11","system":"macos-arm64","run":1}

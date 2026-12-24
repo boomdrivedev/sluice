@@ -269,7 +269,7 @@ impl BranchView {
 
     /// The queue's faults that submission `id` waits for: each on a system
     /// where its combination under test has no run under way and none that
-    /// passed, and every one while no combination of it is under test. None
+    /// passed, unless it changes nothing its checks there read, and every one while no combination of it is under test. None
     /// once it is decided, and none of an asked check's runs, for which no
     /// submission waits (`a-run-whose-gate-never-started-blames-no-one`).
     pub fn faults_of(&self, id: u64) -> Vec<StartFailureView> {
@@ -278,7 +278,11 @@ impl BranchView {
         }
         let combination = self.combination_of(id);
         let goes_on = |system: &Option<String>| {
-            combination.is_some_and(|c| c.runs.iter().any(|r| r.system == *system && r.goes_on()))
+            combination.is_some_and(|c| {
+                let mut on = c.runs.iter().filter(|r| r.system == *system).peekable();
+                let ran_nothing = on.peek().is_some() && on.clone().all(RunView::ran_nothing);
+                ran_nothing || on.any(RunView::goes_on)
+            })
         };
         self.start_failures
             .iter()
@@ -409,6 +413,12 @@ impl RunView {
     /// left undecided.
     fn goes_on(&self) -> bool {
         self.state.held() || (self.state.done() && self.why.is_none())
+    }
+
+    /// Whether it ended passed with no job, since its combination changes
+    /// nothing it reads.
+    fn ran_nothing(&self) -> bool {
+        self.state.done() && self.why.as_deref() == Some(crate::step::NOTHING_READ)
     }
 }
 
@@ -1339,6 +1349,17 @@ mod tests {
             let v = seen(vec![run(RunState::Closed, Some(true)), goes_on]);
             assert_eq!(given(&v, 1), std::slice::from_ref(&arm64));
             assert_eq!(given(&v, 2), [x64.clone(), arm64.clone()]);
+        }
+
+        // Its checks there passed with no job, which settles the system
+        // alone, and not beside a run that still waits.
+        let mut no_job = run(RunState::Closed, Some(false));
+        no_job.ended.as_mut().unwrap().why = Some(crate::step::NOTHING_READ.into());
+        let v = seen(vec![no_job.clone()]);
+        assert_eq!(given(&v, 1), std::slice::from_ref(&arm64));
+        for waits in [run(RunState::Closed, Some(true)), run(RunState::Open, None)] {
+            let v = seen(vec![waits, no_job.clone()]);
+            assert_eq!(given(&v, 1), [x64.clone(), arm64.clone()]);
         }
 
         // As a reader's document gives it, and one from before it.

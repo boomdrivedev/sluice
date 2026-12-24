@@ -25,7 +25,7 @@ use anyhow::{anyhow, bail, Context as _, Result};
 use sluice_seams::{
     read_refused, AtBound, Contested, CoveringVerdict, Delivery, FailedBy, Formed, HostCopy, Job,
     LandingCommit, Limits, Moved, NotRun, Notification, Outcome, Part, Progress, ReadRefused,
-    Reading, Refusals, Rev, RunHandle, RunKind, RunLogs, RunReport, RunRequest, Source,
+    Reading, Reads, Refusals, Rev, RunHandle, RunKind, RunLogs, RunReport, RunRequest, Source,
     StartFailed, Submitter, TaskLog, TasksHeld, TasksOf, Written,
 };
 use tracing::{info, info_span, warn};
@@ -2360,9 +2360,10 @@ impl Sluice<'_> {
         // follows left undecided, which that run's reading chose: it runs
         // each of them and reads no change again, since the branch may have
         // moved under its candidate since.
-        // An asked run reads no change at all.
+        // An asked run reads no change at all, and a candidate whose runs
+        // run every check they hold gives no revision to narrow them by.
         let gate = r.follows.is_none() || r.checks.is_empty();
-        let since = (gate && from.verified)
+        let since = (gate && from.verified && !c.every_check)
             .then(|| c.on.clone())
             .flatten()
             .filter(|on| *on == from.base);
@@ -5125,44 +5126,55 @@ impl Sluice<'_> {
         Ok(true)
     }
 
-    /// Whether the gate's checks read nothing of what `c`'s combination
-    /// changes from the branch's revision `base`, which a verdict covers,
-    /// by the check's affected reading asked here, as the work of an entry
-    /// that lands beside the chain is read
-    /// (`work-no-required-check-reads-lands-beside-the-chain`). A run of
-    /// such a combination runs nothing, since its candidate affects no
-    /// check (`a-run-runs-the-checks-its-candidate-affects`), so no signed
-    /// result can bear its pass out, and none is needed: it stands with
-    /// nothing run. A candidate tested on another revision, a revision no
-    /// verdict covers, one that holds no policy (`tests`, its `[tests]`
-    /// table) and a reading that fails each read something.
-    fn reads_nothing(
+    /// The required checks that `c`'s combination cannot change from the
+    /// branch's revision `base`, by the check's affected reading asked
+    /// here, as the work of an entry that lands beside the chain is read
+    /// (`a-run-runs-the-checks-its-candidate-affects@e25bf2350d01`). It
+    /// rules out none, asking nothing, on a revision that no verdict
+    /// covers, for a candidate formed on another revision, and where the
+    /// policy there names no tests (`tests`, its `[tests]` table). It rules
+    /// out none where the reading names every check, and never a check that
+    /// no task of the combination's own tree gives, since the reading does
+    /// not name a task that the tree lacks. A reading that fails is an
+    /// error, which its caller reads as ruling out none.
+    fn unaffected(
         &self,
         line: &Line,
         c: &Candidate,
         base: &Rev,
         rules: &Rules,
         tests: Option<&sluice_seams::Settings>,
-    ) -> bool {
+    ) -> Result<Unaffected> {
         let Some(tests) = tests.filter(|_| line.doc.verified && c.on == *base) else {
-            return false;
+            return Ok(Unaffected::default());
         };
-        match self.seams.tests.reads(&Reading {
+        let reads = self.seams.tests.reads(&Reading {
             required: rules.require.clone(),
             tests: tests.clone(),
             pairs: vec![(base.clone(), c.revision.clone())],
-        }) {
-            Ok(reads) => matches!(reads.as_slice(), [r] if r.none()),
-            Err(e) => {
-                warn!(
-                    sluice.branch = %line.branch,
-                    sluice.candidate = %c.revision,
-                    "the affected reading failed; a pass its runs named no task of \
-                     stays unsigned: {e:#}"
-                );
-                false
-            }
-        }
+        })?;
+        let [Reads::Checks(affected)] = reads.as_slice() else {
+            return Ok(Unaffected::default());
+        };
+        let held = self.seams.tests.tasks_of(&TasksOf {
+            required: rules.require.clone(),
+            tests: tests.clone(),
+            at: c.revision.clone(),
+            run_alone: true,
+        })?;
+        let given = |check: &String| {
+            held.get(check).is_some_and(|h| {
+                let mut tasks = h.tasks.iter().chain(&h.kept_out).peekable();
+                // A runner that cannot say which tasks a tag holds gives the
+                // tag as its own one task, which no reading names.
+                tasks.peek().is_some()
+                    && tasks.all(|t| !t.starts_with('#') && !affected.contains(t))
+            })
+        };
+        Ok(Unaffected {
+            checks: rules.require.iter().filter(|c| given(c)).cloned().collect(),
+            nothing_read: affected.is_empty(),
+        })
     }
 
     /// How `sub`'s work is read on the branch's revision as it would be
@@ -5306,13 +5318,19 @@ impl Sluice<'_> {
                 let mut unsigned = Vec::new();
                 for id in judged {
                     let c = line.candidate(id).expect("a chain's candidate");
-                    // Asked once, and only of a candidate whose runs named
-                    // no task.
-                    let read = std::cell::OnceCell::new();
-                    let reads_nothing = || {
-                        *read.get_or_init(|| {
-                            self.reads_nothing(line, c, &base, rules, tests.as_ref())
-                        })
+                    // This host's own reading, whatever the records say. One
+                    // that fails rules out nothing.
+                    let unaffected = || {
+                        self.unaffected(line, c, &base, rules, tests.as_ref())
+                            .unwrap_or_else(|e| {
+                                warn!(
+                                    sluice.branch = %line.branch,
+                                    sluice.candidate = %c.revision,
+                                    "the affected reading failed; a pass that no signed \
+                                     result bears out stays unsigned: {e:#}"
+                                );
+                                Unaffected::default()
+                            })
                     };
                     let missing = unsigned_checks(
                         c,
@@ -5321,7 +5339,7 @@ impl Sluice<'_> {
                         &policy,
                         home.as_deref(),
                         &list,
-                        &reads_nothing,
+                        &unaffected,
                     );
                     if !missing.is_empty() {
                         unsigned.push((c.id.clone(), c.revision.clone(), missing));
@@ -5932,7 +5950,11 @@ impl Sluice<'_> {
     /// (`a-pool-gets-a-run-only-when-no-live-host-has-room`); its job is
     /// dispatched by [`Sluice::perform_dispatches`]. A pool that waits to
     /// try the branch on the run's system again after a start that failed
-    /// is passed over, and so is the room of a host that waits.
+    /// is passed over, and so is the room of a host that waits. Of the pool
+    /// then chosen, the claim holds only the checks that the combination can
+    /// change ([`Sluice::spared`]); where there are none the run is ended
+    /// with no claim, which is no start of the pool and leaves its fault as
+    /// it stands (`a-run-runs-the-checks-its-candidate-affects@e25bf2350d01`).
     #[allow(clippy::too_many_arguments)]
     fn launch_on_pools(
         &self,
@@ -6006,6 +6028,8 @@ impl Sluice<'_> {
         let mut waits = self.seams.state.pool_waits(branch)?;
         let kept = waits.clone();
         let mut seen = BTreeSet::new();
+        // What each combination cannot change, read once for the call.
+        let mut read: BTreeMap<String, Unaffected> = BTreeMap::new();
         for (c, i) in open {
             // Placed and costed by the names an asked run was asked by.
             let (id, runs, run) = (&c.id, &c.runs, &c.placed(i));
@@ -6093,6 +6117,10 @@ impl Sluice<'_> {
                 }
             }
             waits.remove(&key);
+            let spared = self.spared(line, &base, rules, &policy.tests, id, i, &mut read);
+            if !spared.is_empty() && end_spared(line, id, i, &spared, now) {
+                continue;
+            }
             let place = self.next_place(line);
             let claim = pool_claim(&pool.name, line.doc.next_place - 1, &c.revision);
             // The claim is written first; the job is dispatched by the
@@ -6111,6 +6139,61 @@ impl Sluice<'_> {
             self.seams.state.keep_pool_waits(branch, &waits)?;
         }
         Ok(())
+    }
+
+    /// The checks of run `i` of `id`, bound for a pool, that no job need
+    /// start for, since its combination cannot change them: what the reading
+    /// of [`Sluice::unaffected`] rules out, asked once for each combination
+    /// and kept in `read`. A follow-up is spared whole or not at all, since
+    /// it runs every check it holds. None, asking nothing, for an asked
+    /// run, a run given no check by name, one that a replay nothing proved
+    /// left to run again, and one of a candidate whose runs run every check.
+    /// Where the reading fails the candidate becomes such a one, so that its
+    /// jobs narrow nothing by a reading of their own
+    /// (`a-run-runs-the-checks-its-candidate-affects@e25bf2350d01`).
+    #[allow(clippy::too_many_arguments)]
+    fn spared(
+        &self,
+        line: &mut Line,
+        base: &Rev,
+        rules: &Rules,
+        tests: &sluice_seams::Settings,
+        id: &str,
+        i: usize,
+        read: &mut BTreeMap<String, Unaffected>,
+    ) -> Vec<String> {
+        let Some(c) = line.candidate(id) else {
+            return Vec::new();
+        };
+        let run = &c.runs[i];
+        if c.every_check || run.checks.is_empty() || run.no_replay {
+            return Vec::new();
+        }
+        if !read.contains_key(id) {
+            match self.unaffected(line, c, base, rules, Some(tests)) {
+                Ok(unaffected) => {
+                    read.insert(id.to_string(), unaffected);
+                }
+                Err(e) => {
+                    warn!(
+                        sluice.branch = %line.branch,
+                        sluice.candidate = %c.revision,
+                        "the affected reading failed; a pool's job runs every check: {e:#}"
+                    );
+                    line.candidate_mut(id).expect("read above").every_check = true;
+                    return Vec::new();
+                }
+            }
+        }
+        let checks = run.checks.iter();
+        let spared: Vec<String> = checks
+            .filter(|check| read[id].checks.contains(*check))
+            .cloned()
+            .collect();
+        match run.follows.is_some() && spared.len() < run.checks.len() {
+            true => Vec::new(),
+            false => spared,
+        }
     }
 
     /// Each run of `branch` written claimed by a pool's claim whose job is
@@ -7360,6 +7443,19 @@ struct RunsRead {
     follow: Vec<(usize, Vec<String>, bool)>,
 }
 
+/// What an affected reading rules out for one combination
+/// ([`Sluice::unaffected`]); nothing by default.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Unaffected {
+    /// The required checks that the combination cannot change.
+    checks: BTreeSet<String>,
+    /// The reading named no required check at all.
+    nothing_read: bool,
+}
+
+/// Why a run bound for a pool ended with no job, each of its checks passed.
+pub(crate) const NOTHING_READ: &str = "its combination changes nothing it reads, so nothing ran";
+
 /// Whether `ended` holds no outcome at all and says neither that its time
 /// limit ended it nor that nothing took it.
 fn empty(ended: &Ended) -> bool {
@@ -7486,6 +7582,58 @@ fn end_run(l: &mut Line, cand: &str, i: usize, ended: Ended, now: &str) {
             },
         );
     }
+}
+
+/// Run `i` of `id` in `line`, open, with the checks `spared` of it ended
+/// passed with no job, saying that nothing ran and why. Where they are
+/// all it holds, the run itself is ended, and `true` returned: no job
+/// starts for it. Otherwise it keeps the rest, for its job, and they are
+/// ended in a run of their own, of the same system.
+fn end_spared(line: &mut Line, id: &str, i: usize, spared: &[String], now: &str) -> bool {
+    let x = line.candidate_mut(id).expect("an open run's candidate");
+    let whole = spared.len() == x.runs[i].checks.len();
+    let n = match whole {
+        true => i,
+        false => {
+            let run = &mut x.runs[i];
+            run.checks.retain(|check| !spared.contains(check));
+            let own = SystemRun {
+                checks: spared.to_vec(),
+                opened: Some(now.to_string()),
+                declined: BTreeMap::new(),
+                lost: None,
+                ..run.clone()
+            };
+            let (combination, system) = (x.revision.clone(), own.system.clone());
+            x.runs.push(own);
+            let n = x.runs.len() - 1;
+            line.log(
+                now,
+                Event::Opened {
+                    combination,
+                    system,
+                    run: n,
+                },
+            );
+            n
+        }
+    };
+    let run = &mut line.candidate_mut(id).expect("read above").runs[n];
+    // Why the run before it had no outcome is said no more, as once a
+    // report is read.
+    run.lost = None;
+    let ended = Ended {
+        at: now.to_string(),
+        outcomes: spared
+            .iter()
+            .map(|check| (check.clone(), CheckOutcome::Passed))
+            .collect(),
+        timed_out: false,
+        why: Some(NOTHING_READ.into()),
+        untaken: false,
+    };
+    end_run(line, id, n, ended, now);
+    whole
 }
 
 /// Each of `checks` with no outcome for `why`, the run having ended before
@@ -8051,6 +8199,17 @@ impl Sluice<'_> {
     }
 }
 
+/// What bears out a task's pass as a landing reads it again.
+enum Borne {
+    /// A signed result that the gate counts.
+    Signed,
+    /// This host's own reading that the combination cannot change it, with
+    /// nothing signed that the gate would count.
+    Unaffected,
+    /// Nothing, with why.
+    Not(String),
+}
+
 /// The checks of `c` the signed results do not bear out, by the last run of
 /// each run and its follow-ups that read them passed, each as a failed
 /// check saying why under `unsigned_pass`: a check passes only through a
@@ -8061,14 +8220,20 @@ impl Sluice<'_> {
 /// (`a-run-counts-only-through-a-signer-the-gate-trusts@0c24660ec0e1`), each
 /// result on the system [`ResultLine::system_as_read`] reads for
 /// `home`, the host's own, as a run's end reads it.
+/// A required check by name with no result by a signer the gate trusts and
+/// its places admit passes only where `unaffected`, this host's own reading,
+/// asked then and at most once, says that the combination cannot change it:
+/// nothing ran of it, so nothing is signed, and nothing needs to be. A
+/// signed fail and an unproven replay ask nothing. What the records say of
+/// why a run ran nothing is never read.
 /// A tag passes through each task its own runs named, as such a check, of
-/// which there is one at least: a result of a task they never named, from
-/// another test of the same combination, weighs nothing, as a task a check
-/// depends on that failed there and passed unnamed here. A tag whose runs
-/// named no task at all passes only where `reads_nothing`, asked then and
-/// at most once, says the gate reads nothing of what the combination
-/// changes from the revision it was tested on: its runs ran nothing, so
-/// nothing is signed, and nothing needs to be. `policy` names the branch
+/// which a signed result bears out one at least: a result of a task they
+/// never named, from another test of the same combination, weighs nothing,
+/// as a task a check depends on that failed there and passed unnamed here;
+/// and a required check that passed by the reading alone is no such task.
+/// Where there is none, the tag passes only where that reading says that
+/// the combination cannot change it, or names no required check at all.
+/// `policy` names the branch
 /// and the revision its gate was read at, `<branch>'s policy at
 /// <revision>`, for why. Empty where they bear out every pass.
 fn unsigned_checks(
@@ -8078,7 +8243,7 @@ fn unsigned_checks(
     policy: &str,
     home: Option<&str>,
     list: &verdict::List,
-    reads_nothing: &dyn Fn() -> bool,
+    unaffected: &dyn Fn() -> Unaffected,
 ) -> Vec<FailedTask> {
     use crate::records::ResultKind;
     type Places<'p> = Option<&'p BTreeSet<CheckPlace>>;
@@ -8115,6 +8280,8 @@ fn unsigned_checks(
         }
     };
     let trust = rules.trust.join(", ");
+    let read = std::cell::OnceCell::new();
+    let unaffected = || read.get_or_init(unaffected);
     let mut unsigned = Vec::new();
     for root in (0..c.runs.len()).filter(|n| c.runs[*n].follows.is_none()) {
         let system = c.runs[root].system.clone();
@@ -8135,11 +8302,10 @@ fn unsigned_checks(
             .filter(|r| r.combination == c.revision)
             .filter(|r| system.is_none() || r.system_as_read(home) == system.as_deref())
             .collect();
-        // Why no signed result the gate counts bears out a task's pass;
-        // `None` where one does. Its places are read from the checks the
-        // run was given, as at the run's end.
+        // What bears out a task's pass. Its places are read from the checks
+        // the run was given, as at the run's end.
         let held = given_checks(&c.runs[root], rules);
-        let task_why = |task: &str| -> Option<String> {
+        let borne = |task: &str| -> Borne {
             let places = rules.places_of_task(task, &held);
             let places = places.as_ref();
             let of: Vec<&&ResultLine> = on.iter().filter(|r| r.task == task).collect();
@@ -8150,13 +8316,17 @@ fn unsigned_checks(
                 .filter(|r| admitted(r, places))
                 .collect();
             if mine.iter().any(|r| counted(r, places)) {
-                return None;
+                return Borne::Signed;
+            }
+            let required = rules.require.iter().any(|c| c == task);
+            if mine.is_empty() && required && unaffected().checks.contains(task) {
+                return Borne::Unaffected;
             }
             let signers = |of: &[&&ResultLine]| {
                 let by: BTreeSet<&str> = of.iter().filter_map(|r| r.signer.as_deref()).collect();
                 by.into_iter().collect::<Vec<_>>().join(", ")
             };
-            Some(if mine.iter().any(|r| r.kind == ResultKind::Replayed) {
+            Borne::Not(if mine.iter().any(|r| r.kind == ResultKind::Replayed) {
                 "its signed result on this combination is a replay that no pass a signer \
                  it trusts signed for its key proves"
                     .to_string()
@@ -8195,25 +8365,33 @@ fn unsigned_checks(
             .collect();
         let why = |check: &str| -> Option<String> {
             if !check.starts_with('#') {
-                return task_why(check);
+                return match borne(check) {
+                    Borne::Not(why) => Some(why),
+                    Borne::Signed | Borne::Unaffected => None,
+                };
             }
-            if named.is_empty() {
-                if reads_nothing() {
-                    return None;
+            let mut signed = false;
+            let mut unborne: Vec<String> = Vec::new();
+            for t in &named {
+                match borne(t) {
+                    Borne::Signed => signed = true,
+                    Borne::Unaffected => {}
+                    Borne::Not(why) => unborne.push(format!("{t}: {why}")),
                 }
-                return Some(match on.iter().any(|r| trusted(r)) {
-                    true => "its runs named no task of it".to_string(),
-                    false => format!(
-                        "no result of it on this combination is signed by a signer {policy} \
-                         trusts ({trust})"
-                    ),
-                });
             }
-            let unborne: Vec<String> = named
-                .iter()
-                .filter_map(|t| task_why(t).map(|why| format!("{t}: {why}")))
-                .collect();
-            (!unborne.is_empty()).then(|| unborne.join("; "))
+            if !unborne.is_empty() {
+                return Some(unborne.join("; "));
+            }
+            if signed || unaffected().nothing_read || unaffected().checks.contains(check) {
+                return None;
+            }
+            Some(match on.iter().any(|r| trusted(r)) {
+                true => "its runs named no task of it".to_string(),
+                false => format!(
+                    "no result of it on this combination is signed by a signer {policy} \
+                     trusts ({trust})"
+                ),
+            })
         };
         for (check, o) in &last {
             if **o != CheckOutcome::Passed {
@@ -8635,7 +8813,11 @@ mod tests {
             tests: None,
             figures: Default::default(),
         };
+        // The landing's reading of what the combination changes, which rules
+        // out no check, and how many times it is asked.
+        let asked = std::cell::Cell::new(0);
         let whys = |results: &[ResultLine]| -> BTreeMap<String, String> {
+            asked.set(0);
             unsigned_checks(
                 &c,
                 results,
@@ -8643,7 +8825,10 @@ mod tests {
                 "bolt/x's policy at base",
                 home,
                 &verdict::List::Off,
-                &|| panic!("asked of a candidate whose runs named tasks"),
+                &|| {
+                    asked.set(asked.get() + 1);
+                    Unaffected::default()
+                },
             )
             .into_iter()
             .map(|f| (f.task, f.unsigned_pass.unwrap()))
@@ -8666,6 +8851,7 @@ mod tests {
                 ("b:test".to_string(), outside.to_string()),
             ])
         );
+        assert_eq!(asked.get(), 1, "a:test has no result its places admit");
         // Each kept check's by studio.
         let inside = [
             ran("a:test", "studio"),
@@ -8673,6 +8859,7 @@ mod tests {
             ran("c:test", "sessions"),
         ];
         assert_eq!(whys(&inside), BTreeMap::new());
+        assert_eq!(asked.get(), 0, "every pass is signed where it may run");
 
         // A replay on studio of a key that only sessions passed.
         let replay = line(ResultKind::Replayed, "combination", "a:test", "studio");
@@ -8688,6 +8875,7 @@ mod tests {
             why["a:test"].contains("a replay that no pass a signer it trusts signed"),
             "{why:?}"
         );
+        assert_eq!(asked.get(), 0, "an unproven replay asks nothing");
     }
 
     /// `every-required-check-has-a-verdict-before-the-branch-moves@f2b8c5b43bf7`:
@@ -8795,11 +8983,149 @@ mod tests {
         assert!(!judged_under(&[], &intent, Some(&new)));
     }
 
+    /// `main` requiring `required`, with `a:test`, tagged `gate`, reading
+    /// `a/`, `b:lint`, tagged `lint`, reading `b/`, and `k:dist`, which the
+    /// runner keeps out of its CI mode, reading `k/`: its line, its rules,
+    /// and its revision.
+    fn requiring(f: &Fakes, required: &str) -> (Line, Rules, Rev) {
+        let text = format!("[tests]\nrunner = \"fake\"\n\n[branches.main]\nrequire = {required}\n");
+        let base = f.world.init(
+            "main",
+            &[
+                (POLICY_PATH, text.as_str()),
+                ("a/lib", "1"),
+                ("b/lib", "1"),
+                ("k/lib", "1"),
+            ],
+        );
+        f.world.task("a:test", "a/");
+        f.world.tagged_task("b:lint", "b/", "lint");
+        f.world.untagged_task("k:dist", "k/");
+        f.world.keeps_out("k:dist");
+        let policy = Policy::parse(&text).unwrap();
+        let rules = policy.rules_for("main").unwrap().unwrap().clone();
+        let mut line = Line::load("main", f.seams().state.read("main").unwrap()).unwrap();
+        line.doc.base = Some(base.clone());
+        line.doc.verified = true;
+        (line, rules, base)
+    }
+
+    /// A combination formed on `on` as `revision`.
+    fn formed(on: &Rev, revision: Rev) -> Candidate {
+        Candidate {
+            id: "c1".into(),
+            on: on.clone(),
+            submissions: vec![1],
+            revision,
+            state: CandidateState::Testing,
+            runs: Vec::new(),
+            opened: None,
+            failed: Vec::new(),
+            run_logs: Vec::new(),
+            every_check: false,
+            ran: 0,
+            replayed: 0,
+            not_run_runs: 0,
+            passed_at: None,
+            carries: Vec::new(),
+        }
+    }
+
+    /// The `[tests]` table of a policy over the fake runner.
+    fn fake_tests() -> sluice_seams::Settings {
+        Policy::parse("[tests]\nrunner = \"fake\"\n").unwrap().tests
+    }
+
+    /// `a-run-runs-the-checks-its-candidate-affects@e25bf2350d01`,
+    /// `an-uncovered-revision-runs-every-required-check@77cc01a1885f`: the
+    /// checks that a combination cannot change are read for each required
+    /// check, by name and by tag. Nothing is asked, and nothing ruled out,
+    /// on a revision that no verdict covers or for a candidate formed on
+    /// another; a runner that cannot narrow the change rules out nothing;
+    /// and a reading that fails is an error.
+    #[test]
+    fn the_checks_a_combination_cannot_change_are_read_by_name_and_by_tag() {
+        let f = Fakes::new();
+        let s = sluice(&f);
+        let (mut line, rules, base) =
+            requiring(&f, "[\"a:test\", \"b:lint\", \"#gate\", \"#lint\"]");
+        let tests = fake_tests();
+        let read = |line: &Line, c: &Candidate| s.unaffected(line, c, &base, &rules, Some(&tests));
+        let named = |checks: &[&str]| checks.iter().map(|c| c.to_string()).collect();
+        let on = |changes: &[(&str, Option<&str>)]| formed(&base, f.world.work(&base, changes));
+
+        let a = on(&[("a/lib", Some("2"))]);
+        let b = on(&[("b/lib", Some("2"))]);
+        let none = on(&[("notes.md", Some("why"))]);
+        for (c, checks, nothing_read) in [
+            (&a, named(&["b:lint", "#lint"]), false),
+            (&b, named(&["a:test", "#gate"]), false),
+            (&none, named(&["a:test", "b:lint", "#gate", "#lint"]), true),
+        ] {
+            assert_eq!(
+                read(&line, c).unwrap(),
+                Unaffected {
+                    checks,
+                    nothing_read
+                }
+            );
+        }
+
+        // Nothing is asked where no verdict covers what it was formed on,
+        // or where the policy there names no tests.
+        let asked = f.world.read_pairs().len();
+        assert_eq!(asked, 3, "asked once each");
+        let elsewhere = formed(&b.revision, a.revision.clone());
+        assert_eq!(read(&line, &elsewhere).unwrap(), Unaffected::default());
+        let unnamed = s.unaffected(&line, &a, &base, &rules, None).unwrap();
+        assert_eq!(unnamed, Unaffected::default());
+        line.doc.verified = false;
+        assert_eq!(read(&line, &a).unwrap(), Unaffected::default());
+        assert_eq!(f.world.read_pairs().len(), asked, "nothing asked");
+        line.doc.verified = true;
+
+        f.world.reads_every(true);
+        assert_eq!(read(&line, &a).unwrap(), Unaffected::default());
+        f.world.reads_every(false);
+        f.world.reads_fail(Some("moon could not be equipped"));
+        assert!(read(&line, &a).is_err());
+    }
+
+    /// `a-gate-never-passes-on-a-check-that-nothing-gives@a785fedf622d`,
+    /// `a-run-runs-the-checks-its-candidate-affects@e25bf2350d01`: a check
+    /// that no task of the combination's tree gives, by name or by tag, is
+    /// never read as one the combination cannot change, whatever it
+    /// changes. One whose only task is kept out of the runner's CI mode is,
+    /// where the reading does not name that task.
+    #[test]
+    fn a_check_no_task_gives_is_never_unaffected() {
+        let f = Fakes::new();
+        let s = sluice(&f);
+        let (line, rules, base) = requiring(&f, "[\"a:test\", \"z:test\", \"#none\", \"k:dist\"]");
+        let tests = fake_tests();
+        for (path, checks) in [
+            ("a/lib", vec!["k:dist"]),
+            ("k/lib", vec!["a:test"]),
+            ("z/lib", vec!["a:test", "k:dist"]),
+        ] {
+            let c = formed(&base, f.world.work(&base, &[(path, Some("2"))]));
+            let read = s
+                .unaffected(&line, &c, &base, &rules, Some(&tests))
+                .unwrap();
+            let checks: BTreeSet<String> = checks.into_iter().map(String::from).collect();
+            assert_eq!(read.checks, checks, "{path}");
+        }
+    }
+
     /// `a-landing-reads-its-verdict-again-from-the-signed-runs`: a landing
     /// reads each check by name through a counted result a trusted signer
     /// signed for the combination, and a tag through each task its runs
     /// named. Each check not borne out says why; a fail of a task no run
     /// of it named, from another test of the combination, weighs nothing.
+    /// `a-verdict-is-the-gate-read-over-the-checks-the-candidate-affects@aff5c2b77526`:
+    /// a check, by name or by tag, with no signed result passes where the
+    /// landing's own reading, asked once, says that the combination cannot
+    /// change it.
     #[test]
     fn a_landing_says_why_each_pass_is_not_signed() {
         let policy = crate::policy::Policy::parse(
@@ -8867,7 +9193,7 @@ mod tests {
         ];
         // Its runs named tasks, so what the combination changes is never
         // asked.
-        let named = || -> bool { panic!("asked of a candidate whose runs named tasks") };
+        let named = || -> Unaffected { panic!("asked of a candidate whose runs named tasks") };
         let why: BTreeMap<String, String> = unsigned_checks(
             &c,
             &results,
@@ -8933,10 +9259,13 @@ mod tests {
             ..c
         };
         let asked = &std::cell::Cell::new(0);
-        let reads = |nothing: bool| {
+        let reads = |nothing_read: bool| {
             move || {
                 asked.set(asked.get() + 1);
-                nothing
+                Unaffected {
+                    checks: BTreeSet::new(),
+                    nothing_read,
+                }
             }
         };
         let why = unsigned_checks(
@@ -8971,6 +9300,97 @@ mod tests {
         );
         assert!(none.is_empty(), "{none:?}");
         assert_eq!(asked.get(), 2, "asked once a reading");
+
+        // A gate that names checks beside its tags, each of which the
+        // records say passed.
+        let mut rules = rules;
+        rules.require = ["#lint", "a:test", "b:test", "c:test"]
+            .map(String::from)
+            .to_vec();
+        let judged = |held: &[&str], results: &[ResultLine], checks: &[&str]| {
+            asked.set(0);
+            let c = Candidate {
+                runs: vec![run_ended(held, passed(held), None)],
+                ..c.clone()
+            };
+            let reading = || {
+                asked.set(asked.get() + 1);
+                Unaffected {
+                    checks: checks.iter().map(|c| c.to_string()).collect(),
+                    nothing_read: false,
+                }
+            };
+            let list = verdict::List::Off;
+            let why = unsigned_checks(&c, results, &rules, "p", None, &list, &reading);
+            let why: BTreeMap<String, String> = why
+                .into_iter()
+                .map(|f| (f.task, f.unsigned_pass.unwrap()))
+                .collect();
+            (why, asked.get())
+        };
+        let unsigned = "no result of it on this combination is signed by a signer p trusts (box)";
+        let left = |checks: &[(&str, &str)]| -> BTreeMap<String, String> {
+            checks
+                .iter()
+                .map(|(c, why)| (c.to_string(), why.to_string()))
+                .collect()
+        };
+        let a = line("a:test", Outcome::Pass, "box");
+
+        // By name, with nothing signed: only those the reading rules out,
+        // asked once for them all.
+        let held = ["a:test", "b:test", "c:test"];
+        assert_eq!(
+            judged(&held, std::slice::from_ref(&a), &["b:test"]),
+            (left(&[("c:test", unsigned)]), 1)
+        );
+        // A result by a signer the gate does not trust is none.
+        let foreign = line("b:test", Outcome::Pass, "other");
+        assert_eq!(judged(&["b:test"], &[foreign], &["b:test"]).0, left(&[]));
+        // Every check signed: nothing is asked.
+        assert_eq!(
+            judged(&["a:test"], std::slice::from_ref(&a), &[]),
+            (left(&[]), 0)
+        );
+        // A signed fail and a replay nothing proves stay unsigned, whatever
+        // the reading would say, and ask nothing.
+        let fail = line("b:test", Outcome::Fail, "box");
+        let replay = ResultLine {
+            kind: ResultKind::Replayed,
+            ..line("b:test", Outcome::Pass, "box")
+        };
+        for (signed, why) in [
+            (fail, failed),
+            (
+                replay,
+                "its signed result on this combination is a replay that no pass a signer it \
+                 trusts signed for its key proves",
+            ),
+        ] {
+            assert_eq!(
+                judged(&["b:test"], &[signed], &["b:test"]),
+                (left(&[("b:test", why)]), 0)
+            );
+        }
+        // A task that the gate does not name is no check the reading speaks
+        // of.
+        assert_eq!(
+            judged(&["d:test"], &[], &["d:test"]),
+            (left(&[("d:test", unsigned)]), 0)
+        );
+
+        // A tag beside an unaffected check: a check with nothing signed
+        // bears out no tag, which passes only as it is itself unaffected.
+        let held = ["#lint", "b:test"];
+        assert_eq!(
+            judged(&held, &[], &["b:test"]),
+            (left(&[("#lint", unsigned)]), 1)
+        );
+        assert_eq!(judged(&held, &[], &["#lint", "b:test"]), (left(&[]), 1));
+        // Beside a task its runs named that a signed result bears out, it
+        // passes as it did.
+        let held = ["#lint", "a:test", "b:test"];
+        assert_eq!(judged(&held, &[a], &["b:test"]), (left(&[]), 1));
     }
 
     /// `a-replay-counts-only-through-a-trusted-pass-for-its-key`: a run's
