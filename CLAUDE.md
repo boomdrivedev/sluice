@@ -61,7 +61,8 @@ is `#check-static`, each project's format, lint and typecheck,
 `#check-fast`, each crate's tests over the fakes and the tree's fast
 checks (`.config/sluice.toml`). No workflow runs them. The slow
 tiers, `#check-tools` and `#check-e2e`, are in no gate and run nowhere
-but by hand. With `<base>` that branch:
+but by hand, outside `sluice exec`, since a run of sluice's reaches no
+container engine. With `<base>` that branch:
 
 - once your work is committed and before it is submitted to `<base>`,
   the gate's checks: `sluice exec <base>`;

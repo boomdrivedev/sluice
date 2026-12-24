@@ -195,10 +195,13 @@ updates the same pull request and marks it ready for review.
 A later submit with a subject retitles a pull request sluice opened,
 and one with none leaves its title as it stands. A pull request a
 person opened keeps the title they gave it, whatever the subject. When
-a pull request lands, its landing commit names it by its title,
-`chore(land): #12 Batch review cards` under the default landing
-subject, and its `Sluice-From` trailer names the agent and the pull
-request.
+a pull request lands, its landing commit names it by its title. Under
+the default [landing subject](/reference/configuration/#landing), a title
+that is a Conventional Commit, such as `feat: batch review cards`, is the
+commit's first line whole. Any other title follows `chore(land)` and the
+submission's number, as in `chore(land): #12 Batch review cards`. Either
+way, the `Sluice-Submission` trailer holds the number, and the
+`Sluice-From` trailer names the agent and the pull request.
 
 GitHub holds 65,536 characters in a description. When a branch's
 messages pass that, as a long-lived feature branch's can, the description holds as many
@@ -353,15 +356,20 @@ are never taken.
 
 ## What sluice posts
 
-sluice posts three things on a pull request, all as its app:
+sluice posts these on a pull request, all as its app:
 
 - a check named `sluice` on its latest commit, saying where it stands;
 - once its combination has a result, a report in its conversation, one
   comment edited as the result changes, and the same report as the
   `sluice` check's details;
-- a check for each required test on each system, such as
+- a check for each required test that failed, was flaky, timed out, gave
+  no result or could not run, on each system, such as
   `sluice / app:test (linux-x64)`, or `sluice / app:test` when the
-  policy names no systems.
+  policy names no systems. It becomes a success if the test passes later
+  on the same commit.
+
+A test that passed, was replayed, runs or waits gets no check of its own:
+the report lists it.
 
 It also comments once when it sends a pull request back. The `sluice`
 check reads:
@@ -452,15 +460,21 @@ Total time: 4m 12s | Comparison time: 9m 40s | Estimated savings: 5m 28s (56% fa
   nothing: a test that passed on its second try is a pass, never flaky.
 - **Long reports.** Past 20 rows the rest fold away, and collapsed
   sections list the executor, the changed files and, with `log_lines`,
-  the failed tests' output.
+  the failed tests' output. Where the report is longer than GitHub
+  takes, it keeps the rows of tests that ended without a pass, as many
+  as fit, and counts the rest; `sluice status <id> --json` lists every
+  test.
 
 While a combination is tested, the report shows each test as it starts
 and ends. An ended test shows no result until the combination's results
 are read.
 
 A pull request tested together with one that is blamed sees none of
-that failure. Its checks go back to queued, and its report says its
-combination is formed again. Only the blamed pull request is told.
+that failure. Its `sluice` check goes back to queued, and its report says
+its combination is formed again. A test's check that an earlier failure
+left on the same commit stays red, since GitHub takes no completed check
+back to waiting, and reads `formed again`. Only the blamed pull request
+is told.
 
 ## The QA example, start to finish
 

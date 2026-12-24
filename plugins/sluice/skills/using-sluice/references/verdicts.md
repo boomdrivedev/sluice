@@ -325,9 +325,11 @@ submission. A pull request a person opened is tested again only on new
 commits, or once it is marked a draft and then ready for review.
 
 On GitHub, the pull request carries the same verdict as a report: one
-comment in its conversation, the `sluice` check's details, and a check per
-required test on each system (`sluice / app:test (linux-x64)`). Each test's
-row says whether it ran or was replayed, where, how long it took and how
+comment in its conversation, and the `sluice` check's details. A required
+test that ended without a pass also gets a check of its own on each system
+(`sluice / app:test (linux-x64)`), with its key; one that passed gets none,
+so read it in the report or in `sluice status <id> --json`. Each test's row
+says whether it ran or was replayed, where, how long it took and how
 many tries; a failed test's output is posted only when the branch's policy
 sets `log_lines`. A pull request tested together with a blamed one shows
 none of that failure: its report says its combination is formed again.
