@@ -1316,6 +1316,39 @@ fn a_subject_on_a_branch_with_no_pull_requests_names_its_landing() {
 }
 
 /// `a-landing-writes-one-commit-per-entry-naming-its-work-and-its-verdict`:
+/// a Conventional subject is its landing's first line whole, and the
+/// trailers hold the submission's number.
+#[test]
+fn a_conventional_subject_is_its_landings_first_line() {
+    let f = setup();
+    work(
+        &f,
+        "unit/review",
+        "agent",
+        &[("tests/t_cards.py", Some("x"))],
+    );
+    let (code, out) = sluice(
+        &f,
+        &[
+            "submit",
+            BRANCH,
+            "--worktree",
+            "unit/review",
+            "--subject",
+            "feat: a place keeps its launch",
+        ],
+    );
+    assert_eq!(code, LANDED, "{out}");
+    let m = landing_message(&f, 1);
+    assert_eq!(m.lines().next(), Some("feat: a place keeps its launch"));
+    let (_, trailers) = m.trim_end().rsplit_once("\n\n").unwrap();
+    assert!(
+        trailers.starts_with("Sluice-Submission: 1\nSluice-From: agent (unit/review)\n"),
+        "{m}"
+    );
+}
+
+/// `a-landing-writes-one-commit-per-entry-naming-its-work-and-its-verdict`:
 /// with no subject, a landing commit is named by its branch.
 #[test]
 fn with_no_subject_a_landing_is_named_by_its_branch() {
@@ -4172,6 +4205,66 @@ fn exec(f: &Fakes, args: &[&str]) -> (i32, String) {
     exec_with(f, 0, &Rounds(Cell::new(0)), args)
 }
 
+/// A `sluice exec` beside the test, on a thread of its own over the same
+/// world and room: it stands at a pause until the test has it look again.
+struct Beside {
+    go: std::sync::mpsc::Sender<()>,
+    paused: std::sync::mpsc::Receiver<()>,
+    thread: std::thread::JoinHandle<(i32, String)>,
+}
+
+/// The pause of a [`Beside`]: it says that it pauses, and is stopped where
+/// its test ends.
+struct Stands {
+    go: std::sync::mpsc::Receiver<()>,
+    paused: std::sync::mpsc::Sender<()>,
+}
+
+impl Pause for Stands {
+    fn pause(&self) -> bool {
+        self.paused.send(()).is_ok() && self.go.recv().is_ok()
+    }
+}
+
+impl Beside {
+    /// `sluice exec <branch> --worktree <worktree>`, up to its first pause.
+    fn exec(f: &Fakes, worktree: &str) -> Beside {
+        // The room is made by the first command that asks for it.
+        let bound = sluice_seams::Tests::bound(&f.tests).unwrap();
+        let room = support::fake_room(bound, 0);
+        let tops = support::TOPS.with(|t| t.borrow().clone());
+        let world = f.world.clone();
+        let args = [BRANCH, "--worktree", worktree].map(str::to_string);
+        let (go, gone) = std::sync::mpsc::channel();
+        let (pauses, paused) = std::sync::mpsc::channel();
+        let thread = std::thread::spawn(move || {
+            support::ROOM.with(|r| *r.borrow_mut() = Some(room));
+            support::TOPS.with(|t| *t.borrow_mut() = tops);
+            let stands = Stands {
+                go: gone,
+                paused: pauses,
+            };
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            exec_with(&Fakes::of(world), 0, &stands, &args)
+        });
+        let beside = Beside { go, paused, thread };
+        assert!(beside.paused.recv().is_ok(), "it ended before a pause");
+        beside
+    }
+
+    /// It looks once more, up to its next pause: whether it still runs.
+    fn looks(&self) -> bool {
+        self.go.send(()).is_ok() && self.paused.recv().is_ok()
+    }
+
+    /// It looks until it ends: its exit and what it said.
+    fn ends(self) -> (i32, String) {
+        let looks = (0..50).take_while(|_| self.looks()).count();
+        assert!(looks < 50, "waited too long");
+        self.thread.join().expect("the exec beside")
+    }
+}
+
 /// The arguments: a branch, and a command after `--`.
 #[test]
 fn exec_takes_a_branch_and_a_command() {
@@ -4466,25 +4559,155 @@ fn the_overview_names_the_runs_waiting_and_the_turn() {
 /// A start the check seam refuses at the host's bound, another
 /// repository's run having taken the last one after the count was read,
 /// waits as one the count refused, says so once, and starts on the next
-/// try.
+/// try, before another worktree's that came to wait at the refusal.
 #[test]
 fn exec_waits_on_a_start_refused_at_the_bound() {
     let f = setup();
-    work(
-        &f,
-        "unit/a",
-        "agent-a",
-        &[("plugin/lib/plan.py", Some("p2"))],
-    );
+    f.world.host_limit(1);
+    f.world.hold_runs(true);
+    for (worktree, agent) in [("unit/a", "agent-a"), ("unit/b", "agent-b")] {
+        work(&f, worktree, agent, &[("plugin/lib/plan.py", Some(agent))]);
+    }
     f.world.refuse_next_start();
-    let (code, out) = exec(&f, &[BRANCH, "--worktree", "unit/a"]);
+    let other: RefCell<Option<Beside>> = RefCell::new(None);
+    let places = || -> Vec<String> {
+        let requests = f.world.requests();
+        requests.into_iter().map(|r| r.place.name).collect()
+    };
+    let pause = Then(Cell::new(0), |n| {
+        match n {
+            1 => {
+                assert!(f.world.started().is_empty(), "its start was refused");
+                *other.borrow_mut() = Some(Beside::exec(&f, "unit/b"));
+                assert!(f.world.started().is_empty(), "it goes behind");
+            }
+            2 => {
+                assert!(other.borrow().as_ref().unwrap().looks());
+                assert_eq!(f.world.started().len(), 1);
+                assert_eq!(places().last().unwrap(), "session/unit/a");
+                f.world.complete_all();
+            }
+            _ => {}
+        }
+        true
+    });
+    let (code, out) = exec_with(&f, 0, &pause, &[BRANCH, "--worktree", "unit/a"]);
     assert_eq!(code, LANDED, "{out}");
     assert_eq!(
         out.matches("waiting: the host is full\n").count(),
         1,
         "{out}"
     );
+    f.world.hold_runs(false);
+    let (code, out) = other.take().expect("the other's exec").ends();
+    assert_eq!(code, LANDED, "{out}");
+    assert_eq!(f.world.started().len(), 2);
+    assert_eq!(places().last().unwrap(), "session/unit/b");
+}
+
+/// `room.in_line` of a document of `sluice <args>`, the worktree and the
+/// branch of each run in it.
+fn in_line(f: &Fakes, args: &[&str]) -> Vec<(String, String)> {
+    let (code, out) = sluice(f, args);
+    assert_eq!(code, 0, "{out}");
+    let doc = json(&out);
+    let runs = doc["room"]["in_line"].as_array().expect("a list").clone();
+    runs.iter()
+        .map(|run| {
+            assert_eq!(run["repository"], "/fake/repo.git", "{run}");
+            let of = |key: &str| run[key].as_str().unwrap().to_string();
+            (of("worktree"), of("branch"))
+        })
+        .collect()
+}
+
+/// `sluice status` lists the runs that wait for room, the first to start
+/// first, and `sluice status --json` and `sluice overview --json` give the
+/// same: after a run of a worktree starts, its next stands behind another
+/// worktree's.
+#[test]
+fn the_status_lists_the_line_in_its_order() {
+    let f = setup();
+    f.world.host_limit(1);
+    f.world.session_run("/w/other", true);
+    f.world.hold_runs(true);
+    for (worktree, agent) in [("/w/a", "agent-a"), ("/w/b", "agent-b")] {
+        work(&f, worktree, agent, &[("plugin/lib/plan.py", Some(agent))]);
+    }
+    let listed = || -> Vec<String> {
+        let (_, text) = sluice(&f, &["status"]);
+        let lines = text.lines().skip_while(|l| !l.starts_with("host: "));
+        lines.skip(1).map(str::to_string).collect()
+    };
+    assert!(listed().is_empty(), "none waits");
+    assert!(in_line(&f, &["status", "--json"]).is_empty());
+    let [first, second, other] = ["/w/a", "/w/a", "/w/b"].map(|w| Beside::exec(&f, w));
+    f.world.kill_session("/w/other");
+    assert!(first.looks());
     assert_eq!(f.world.started().len(), 1);
+    assert_eq!(
+        listed(),
+        [
+            format!("waiting 1: /w/b → {BRANCH}"),
+            format!("waiting 2: /w/a → {BRANCH}"),
+        ]
+    );
+    let left = [("/w/b", BRANCH), ("/w/a", BRANCH)];
+    let left = left.map(|(w, b)| (w.to_string(), b.to_string()));
+    assert_eq!(in_line(&f, &["status", "--json"]), left);
+    assert_eq!(in_line(&f, &["overview", "--json"]), left);
+    f.world.hold_runs(false);
+    f.world.complete_all();
+    for exec in [first, other, second] {
+        let (code, out) = exec.ends();
+        assert_eq!(code, LANDED, "{out}");
+    }
+    assert!(listed().is_empty(), "none waits");
+}
+
+/// Two runs asked from two folders of one worktree are that worktree's in
+/// the host's line: another worktree's run starts between them.
+#[test]
+fn execs_of_two_folders_of_a_worktree_count_as_one() {
+    let f = setup();
+    f.world.host_limit(1);
+    f.world.session_run("/w/other", true);
+    f.world.hold_runs(true);
+    support::TOPS.with(|t| {
+        for folder in ["/w/a/app", "/w/a/lib"] {
+            t.borrow_mut().insert(folder.into(), "/w/a".into());
+        }
+    });
+    let folders = ["/w/a/app", "/w/a/lib", "/w/b"];
+    for folder in folders {
+        work(&f, folder, folder, &[("plugin/lib/plan.py", Some(folder))]);
+    }
+    let [app, lib, other] = folders.map(|w| Beside::exec(&f, w));
+    let waiting = in_line(&f, &["status", "--json"]);
+    let worktrees: Vec<&str> = waiting.iter().map(|(w, _)| w.as_str()).collect();
+    assert_eq!(worktrees, ["/w/a", "/w/a", "/w/b"]);
+    let last = || f.world.requests().pop().unwrap().place.name;
+
+    f.world.kill_session("/w/other");
+    assert!(lib.looks() && other.looks());
+    assert!(f.world.started().is_empty(), "the first asked is first");
+    assert!(app.looks());
+    // Everything but the line keeps the folder.
+    assert_eq!(last(), "session//w/a/app");
+    f.world.complete_all();
+    assert_eq!(app.ends().0, LANDED);
+
+    assert!(lib.looks());
+    assert_eq!(f.world.started().len(), 1, "the other worktree is next");
+    assert!(other.looks());
+    assert_eq!(last(), "session//w/b");
+    f.world.complete_all();
+    assert_eq!(other.ends().0, LANDED);
+
+    assert!(lib.looks());
+    assert_eq!(last(), "session//w/a/lib");
+    f.world.complete_all();
+    assert_eq!(lib.ends().0, LANDED);
 }
 
 /// A session run never uses what the reserve keeps; stopped while waiting,
@@ -4713,7 +4936,7 @@ fn overview_shows_an_agents_check_and_the_hosts_room() {
         serde_json::json!({
             "bound": 3, "queue": 0, "sessions": 1, "reserve": 1,
             "waiting": {"queue": 0, "sessions": 0}, "turn": "queue",
-            "repositories": {},
+            "repositories": {}, "in_line": [],
         })
     );
     assert_eq!(

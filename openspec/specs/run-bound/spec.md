@@ -279,9 +279,9 @@ it or more, the room that frees SHALL go by the turn (150).
   1`, no cost declared, a combination's run holds four cores, the
   branch's next combination can't start while its window is full, and
   seven agents' checks wait
-- **THEN** once no round has asked room for a combination for thirty
-  seconds, the first agent's check starts in the four free cores and the
-  other six wait
+- **THEN** once a pass of the repository ends without asking room for a
+  combination, the first agent's check starts in the four free cores and
+  the other six wait
   (`a_combination_that_cannot_start_keeps_no_room_from_the_sessions` in
   `crates/sluice/src/host_process/room.rs`)
 
@@ -306,12 +306,14 @@ it or more, the room that frees SHALL go by the turn (150).
   (`the_reserve_the_combinations_do_not_hold_is_never_a_sessions` in
   `crates/sluice/src/host_process/room.rs`)
 
-### Requirement: Sessions' and previews' runs start in the order they came to wait
+### Requirement: Worktrees take turns in the line of sessions' and previews' runs
 
-Among runs a session or a preview asks for, the one that has waited
-longest SHALL start first, whatever repository or branch it is for, and
-no such run SHALL start while one that came to wait before it still
-waits (150).
+The runs that sessions and previews ask for SHALL wait in one line on each
+host, whatever repository or branch they are for, and the first in the
+line SHALL start first. A run SHALL join the end of the line when it first
+waits. After a run starts, the other waiting runs of its worktree SHALL go
+to the end of the line and keep their order
+(`a-candidates-run-starts-first-and-takes-turns-with-sessions-runs@4a62f61f7359`).
 
 #### Scenario: Two agents wait
 
@@ -319,13 +321,48 @@ waits (150).
   repository A starts waiting, and then one in repository B
 - **THEN** when the run ends, A's check starts and B's goes on waiting
 
+#### Scenario: Six runs of one worktree and one each of two others
+
+- **WHEN** the bound is one and held, and six runs of worktree A wait,
+  then one of worktree B, then one of worktree C
+- **THEN** as each run ends, the runs start in the order A's first, B's,
+  C's, then A's other five in the order they came to wait
+  (`worktrees_take_turns_in_the_line` in
+  `crates/sluice/src/host_process/room.rs`)
+
+#### Scenario: Two runs end at once
+
+- **WHEN** the allocation holds two runs of the even share, both are free,
+  and two runs of worktree A wait before one of worktree B
+- **THEN** A's first run and B's run start, and A's second waits, though
+  it asks for room before B's
+  (`the_line_gives_two_free_runs_to_two_worktrees` in
+  `crates/sluice/src/host_process/room.rs`)
+
+#### Scenario: A worktree that comes to wait after another's turn
+
+- **WHEN** two runs of worktree A wait, A's first starts, and then a run
+  of worktree B comes to wait
+- **THEN** A's second run starts before B's
+  (`the_line_puts_a_later_worktree_behind` in
+  `crates/sluice/src/host_process/room.rs`)
+
+#### Scenario: One worktree waits alone
+
+- **WHEN** three runs of one worktree wait and no other worktree's does
+- **THEN** they start one after the other, in the order they came to wait
+  (`the_line_keeps_one_worktrees_order` in
+  `crates/sluice/src/host_process/room.rs`)
+
 ### Requirement: A run waits only while it is asked for
 
-A combination's run SHALL count as waiting only within thirty seconds of
-its branch's round last asking room for it. A session's or a preview's
-SHALL count only while the command that asked for it waits, and SHALL
-stop counting once that command ends, however it ends (150; rule
-core.49).
+A combination's run SHALL count as waiting, by no clock, until it starts,
+until a pass of its repository ends without asking room for its branch, or
+until its repository's task ends; a step of one branch SHALL end no wait. A
+session's or a preview's SHALL count only while the command that asked for
+it waits, and SHALL stop counting once that command ends, however it ends
+(150; rule core.49;
+`a-candidates-run-starts-first-and-takes-turns-with-sessions-runs@4a62f61f7359`).
 
 #### Scenario: An agent's check stopped while it waits
 
@@ -334,12 +371,31 @@ core.49).
 - **THEN** the next agent's check that waits starts in it, and the stopped
   one is counted nowhere
 
-#### Scenario: A queue whose rounds stopped
+#### Scenario: A queue whose rounds ask no more
 
-- **WHEN** a combination's run waited for room and no round has asked for
-  it for thirty seconds
+- **WHEN** a combination's run waited for room and a pass of its repository
+  ends without asking for it
 - **THEN** an agent's check that asks for room starts in the next free
   run
+  (`a_combinations_wait_ends_with_the_pass_that_does_not_ask` in
+  `crates/sluice/src/host_process/room.rs`)
+
+### Requirement: A long pass loses the room kept for it, never its place
+
+A combination's wait SHALL keep the moment it began through every pass that
+asks again. A pass or a step of a repository that has run for five minutes
+SHALL keep no room from another repository, a session or a preview, and the
+waits of its branches SHALL keep their moments
+(`a-candidates-run-starts-first-and-takes-turns-with-sessions-runs@4a62f61f7359`).
+
+#### Scenario: A pass that has run for five minutes
+
+- **WHEN** a part is free and owed to repository A, whose pass has run for
+  five minutes, and repository B's combination waits behind it
+- **THEN** B's combination's run starts in the part, and A's, whose wait
+  keeps its moment, comes first again at its next ask
+  (`a_pass_of_five_minutes_keeps_no_part` in
+  `crates/sluice/src/host_process/room.rs`)
 
 ### Requirement: A check waiting for room says why
 
@@ -375,9 +431,9 @@ drained.
 A part of the bound that frees SHALL go to a repository with a
 combination's run ready that has the fewest runs under test on the host,
 its runs holding a part of any kind, and among equals to the one whose
-ready run has waited longest; within a repository its own order of runs
-SHALL stand (71, 13; record 0123). No run under test SHALL be stopped to
-make room.
+ready run has waited longest. Within a branch its own order of
+runs SHALL stand (71, 13; record 0123). No run under test SHALL be stopped
+to make room.
 
 #### Scenario: One waiting beside a busy repository
 
@@ -397,6 +453,15 @@ make room.
   (`among_equals_the_longest_waiting_goes_first` in
   `crates/sluice/src/host_process/room.rs`)
 
+#### Scenario: A repository whose pass takes longer than the others'
+
+- **WHEN** the bound is held, repositories A and B each have as many runs
+  under test, A's passes ask for its combination at 0 s and at 40 s, B's
+  at 20 s, 35 s and 50 s, and a part frees at 45 s
+- **THEN** A's combination's run starts in it, and B's waits
+  (`a_repository_whose_pass_is_long_keeps_its_place_in_the_line` in
+  `crates/sluice/src/host_process/room.rs`)
+
 #### Scenario: Nothing is stopped
 
 - **WHEN** repository A holds every run of the bound and repository B's
@@ -404,6 +469,21 @@ make room.
 - **THEN** each of A's runs goes on to its end, and B's starts in the
   first part that frees
   (`nothing_under_test_is_stopped_for_the_share` in
+  `crates/sluice/src/host_process/room.rs`)
+
+### Requirement: Among a repository's branches the longest waiting goes first
+
+A part that goes to a repository SHALL go to the branch of it whose ready
+run has waited longest, whichever branch its pass asks for first
+(`a-freed-part-goes-to-the-repository-with-the-fewest-runs-under-test@71463377c673`).
+
+#### Scenario: Two branches of one repository
+
+- **WHEN** `bolt/a` and `main` of one repository each have a combination
+  waiting, `main`'s for longer, a part frees, and the repository's pass
+  asks for `bolt/a` first
+- **THEN** `main`'s combination's run starts in it, and `bolt/a`'s waits
+  (`among_a_repositorys_branches_the_longest_waiting_goes_first` in
   `crates/sluice/src/host_process/room.rs`)
 
 ### Requirement: The repository a freed part is owed to takes it at once
@@ -515,10 +595,11 @@ preview's.
 
 ### Requirement: No run passes the one room is owed to
 
-Where the run that the turn, the share between repositories and the
-order of waiting put first does not fit the room left, no run behind it
-SHALL start in that room. It SHALL start once runs that end leave room
-for its cost, and no run under test SHALL be stopped to make room.
+Where the run that the turn, the share between repositories and the line
+of sessions' and previews' runs put first does not fit the room left, no
+run behind it SHALL start in that room. It SHALL start once runs that end
+leave room for its cost, and no run under test SHALL be stopped to make
+room.
 
 #### Scenario: A release build waits first
 
@@ -577,3 +658,68 @@ the limit the host gives sluice.
   host's settings set `memory = "16G"`
 - **THEN** sluice refuses, saying the host already gives sluice 32G and
   that `memory` is for a host that gives none
+
+### Requirement: A run counts for the worktree whose folder it is asked from
+
+A run that `sluice exec` asks for in any folder of a worktree SHALL count
+in the host's line as a run of that worktree. Each preview SHALL count as
+a worktree of its own.
+
+#### Scenario: Two folders of one worktree
+
+- **WHEN** the bound is one and held, a `sluice exec` in folder `app` of
+  worktree A waits, then one in folder `lib` of A, then one in worktree B
+- **THEN** the run asked from `app` starts first, B's second and the run
+  asked from `lib` third
+  (`execs_of_two_folders_of_a_worktree_count_as_one` in
+  `crates/sluice/tests/cli.rs`)
+
+#### Scenario: Two previews of one repository
+
+- **WHEN** the bound is one and held, two runs of worktree A wait, then
+  the commands of two previews of A's repository
+- **THEN** A's first run starts, then each preview's, then A's second
+  (`the_line_gives_each_preview_a_turn` in
+  `crates/sluice/src/host_process/room.rs`)
+
+### Requirement: A run whose start is refused keeps its place in the line
+
+Where the host gives a session's or a preview's run its room and then
+refuses its start at the bound, the run SHALL wait again in the place it
+had in the line, before each run that stood behind it. Once its command
+ends, the run SHALL stand in the line no longer.
+
+#### Scenario: A start refused at the bound
+
+- **WHEN** a run of worktree A stands first in the line, another of A and
+  one of worktree B stand behind it, and the host refuses the start of
+  A's first run
+- **THEN** A's first run starts next, before B's, and A's other run after
+  B's
+  (`a_refused_start_keeps_its_place_in_the_line` in
+  `crates/sluice/src/host_process/room.rs`)
+
+#### Scenario: Its command stopped after the refusal
+
+- **WHEN** the host refuses the start of a run, and its `sluice exec` is
+  stopped with Ctrl-C before it asks again
+- **THEN** the next run in the line starts, and the stopped one is counted
+  nowhere
+  (`a_refused_start_whose_command_ends_leaves_the_line` in
+  `crates/sluice/src/host_process/room.rs`)
+
+### Requirement: The turns of worktrees change no combination's order
+
+The turns that worktrees take SHALL change neither when a combination's
+run starts beside sessions' runs nor the order of a branch's combinations
+(`a-freed-part-goes-to-the-repository-with-the-fewest-runs-under-test@71463377c673`).
+
+#### Scenario: Combinations wait beside two worktrees
+
+- **WHEN** the bound is one and held, a repository always has a
+  combination waiting, and two runs of worktree A wait before one of
+  worktree B
+- **THEN** as each run ends, a combination's run starts, then A's first, a
+  combination's, then B's, a combination's, then A's second
+  (`combinations_take_turns_with_the_line_as_before` in
+  `crates/sluice/src/host_process/room.rs`)
