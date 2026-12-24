@@ -4936,7 +4936,7 @@ fn overview_shows_an_agents_check_and_the_hosts_room() {
         serde_json::json!({
             "bound": 3, "queue": 0, "sessions": 1, "reserve": 1,
             "waiting": {"queue": 0, "sessions": 0}, "turn": "queue",
-            "repositories": {},
+            "repositories": {}, "in_line": [],
         })
     );
     assert_eq!(
