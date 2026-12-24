@@ -7,9 +7,10 @@ use anyhow::{anyhow, Context, Result};
 use sluice_seams::{Changes, Rev, Snapshot};
 
 use crate::records::{
-    finished_file, parse_lines, submission_file, to_document, to_line, BranchDoc, Candidate, Ended,
-    Event, FinishedLine, HomeDoc, InStep, LogLine, OutboxItem, QueueStep, RefusedWrite, State,
-    Submission, WayBack, BRANCH_FILE, FINISHED_INDEX, HOME_FILE, LOG_FILE,
+    finished_file, parse_lines, submission_file, to_document, to_line, AskedChecks, BranchDoc,
+    Candidate, Ended, Event, FailedTask, FinishedLine, HomeDoc, InStep, LogLine, OutboxItem,
+    QueueStep, RefusedWrite, RunLog, RunState, State, Submission, SystemRun, WayBack, BRANCH_FILE,
+    FINISHED_INDEX, HOME_FILE, LOG_FILE,
 };
 use crate::refused_writes::{command_of, ends, stands, STANDING};
 
@@ -36,6 +37,104 @@ pub struct Line {
     steps_ended: Vec<EndedStep>,
     original: BTreeMap<String, Vec<u8>>,
     appended: Vec<u8>,
+}
+
+/// What owns runs, as a round reads it: a combination, or a landed revision
+/// that checks are asked for at
+/// (`sluice-runs-named-checks-at-a-landed-revision-when-asked@b46bad36b85c`).
+#[derive(Clone, Debug)]
+pub struct RunOwner {
+    pub id: String,
+    /// What its runs are made at.
+    pub revision: Rev,
+    /// The submissions a combination holds; none for an asked revision.
+    pub submissions: Vec<u64>,
+    /// The revision a combination was formed on; `None` for an asked one.
+    pub on: Option<Rev>,
+    pub runs: Vec<SystemRun>,
+    pub opened: Option<String>,
+    /// Whether its runs run every check they hold.
+    pub every_check: bool,
+    /// Each check asked for, with its tasks; empty for a combination.
+    names: BTreeMap<String, BTreeSet<String>>,
+}
+
+impl From<&Candidate> for RunOwner {
+    fn from(c: &Candidate) -> RunOwner {
+        RunOwner {
+            id: c.id.clone(),
+            revision: c.revision.clone(),
+            submissions: c.submissions.clone(),
+            on: Some(c.on.clone()),
+            runs: c.runs.clone(),
+            opened: c.opened.clone(),
+            every_check: c.every_check,
+            names: BTreeMap::new(),
+        }
+    }
+}
+
+impl From<&AskedChecks> for RunOwner {
+    fn from(a: &AskedChecks) -> RunOwner {
+        RunOwner {
+            id: a.id.clone(),
+            revision: a.revision.clone(),
+            submissions: Vec::new(),
+            on: None,
+            runs: a.runs.clone(),
+            opened: None,
+            every_check: true,
+            names: a
+                .checks
+                .iter()
+                .map(|c| (c.check.clone(), c.tasks.iter().cloned().collect()))
+                .collect(),
+        }
+    }
+}
+
+impl RunOwner {
+    /// Whether its runs were asked for, and are no combination's.
+    pub fn asked(&self) -> bool {
+        self.on.is_none()
+    }
+
+    /// Run `i` as the policy places and costs it. A combination's is itself.
+    /// An asked one that follows up another holds single tasks, and is
+    /// placed by the names they were asked by, so a task under a tag kept to
+    /// a pool never starts on a host.
+    pub fn placed(&self, i: usize) -> SystemRun {
+        let run = self.runs[i].clone();
+        let mut root = i;
+        while let Some(before) = self.runs[root].follows {
+            root = before;
+        }
+        if !self.asked() || root == i {
+            return run;
+        }
+        let of = |name: &String| match self.names.get(name) {
+            Some(tasks) => tasks.clone(),
+            None => BTreeSet::from([name.clone()]),
+        };
+        let held: BTreeSet<String> = run.checks.iter().flat_map(of).collect();
+        let checks: Vec<String> = self.runs[root]
+            .checks
+            .iter()
+            .filter(|n| !of(n).is_disjoint(&held))
+            .cloned()
+            .collect();
+        match checks.is_empty() {
+            true => run,
+            false => SystemRun { checks, ..run },
+        }
+    }
+}
+
+/// [`RunOwner`], to change its runs.
+pub struct OwnerMut<'l> {
+    pub revision: Rev,
+    pub runs: &'l mut Vec<SystemRun>,
+    pub not_run_runs: &'l mut u32,
 }
 
 impl Line {
@@ -415,6 +514,18 @@ impl Line {
         }
     }
 
+    /// The entries the branch's hold on a key keeps waiting, those it holds
+    /// and each queued after one of them ([`KeyHold::keeps`]); none where
+    /// no hold stands.
+    ///
+    /// [`KeyHold::keeps`]: crate::records::KeyHold::keeps
+    pub fn kept_by_hold(&self) -> std::collections::BTreeSet<u64> {
+        match &self.doc.key_held {
+            Some(h) => h.keeps(self.subs.values()),
+            None => Default::default(),
+        }
+    }
+
     pub fn sub(&self, id: u64) -> Result<&Submission> {
         self.subs
             .get(&id)
@@ -467,6 +578,93 @@ impl Line {
         self.subs
             .get_mut(&id)
             .unwrap_or_else(|| panic!("no submission {id} to {branch}"))
+    }
+
+    /// Every run's owner: each combination, then each revision that checks
+    /// are asked for at.
+    pub fn owners(&self) -> impl Iterator<Item = RunOwner> + '_ {
+        let combinations = self.doc.candidates.iter().map(RunOwner::from);
+        combinations.chain(self.doc.asked.iter().map(RunOwner::from))
+    }
+
+    /// The owners whose runs may still be opened, claimed or read: each
+    /// combination under test where `asked` is not set, and each revision
+    /// that checks are asked for at where it is.
+    pub fn owners_at_work(&self, asked: bool) -> impl Iterator<Item = RunOwner> + '_ {
+        let testing = move |c: &&Candidate| !asked && c.state.under_test();
+        let combinations = self.doc.candidates.iter().filter(testing);
+        let revisions = self.doc.asked.iter().filter(move |_| asked);
+        combinations
+            .map(RunOwner::from)
+            .chain(revisions.map(RunOwner::from))
+    }
+
+    /// Every run, with where it is reached: its owner's id and its index.
+    pub fn runs(&self) -> impl Iterator<Item = (&str, usize, &SystemRun)> {
+        let combinations = self.doc.candidates.iter().map(|c| (c.id.as_str(), &c.runs));
+        let revisions = self.doc.asked.iter().map(|a| (a.id.as_str(), &a.runs));
+        combinations
+            .chain(revisions)
+            .flat_map(|(id, runs)| runs.iter().enumerate().map(move |(i, r)| (id, i, r)))
+    }
+
+    /// The runs a round has something to do for or waits on: every run of a
+    /// combination under test, and every asked run but one that no machine
+    /// may take, which is looked at once a minute and keeps nothing busy.
+    pub fn runs_at_work(&self) -> impl Iterator<Item = &SystemRun> {
+        let testing = self.doc.candidates.iter().filter(|c| c.state.under_test());
+        testing.flat_map(|c| &c.runs).chain(
+            self.doc
+                .asked
+                .iter()
+                .flat_map(|a| &a.runs)
+                .filter(|r| !(r.state == RunState::Open && r.no_executor)),
+        )
+    }
+
+    /// The owner of the runs under `id`.
+    pub fn owner(&self, id: &str) -> Option<RunOwner> {
+        self.owners().find(|o| o.id == id)
+    }
+
+    /// The owner of the runs under `id`, to change them.
+    pub fn owner_mut(&mut self, id: &str) -> Option<OwnerMut<'_>> {
+        if let Some(c) = self.doc.candidates.iter_mut().find(|c| c.id == id) {
+            return Some(OwnerMut {
+                revision: c.revision.clone(),
+                runs: &mut c.runs,
+                not_run_runs: &mut c.not_run_runs,
+            });
+        }
+        let a = self.doc.asked.iter_mut().find(|a| a.id == id)?;
+        Some(OwnerMut {
+            revision: a.revision.clone(),
+            runs: &mut a.runs,
+            not_run_runs: &mut a.not_run_runs,
+        })
+    }
+
+    /// `failed` added to what failed under `id`, in its run `run`.
+    pub fn add_failed(&mut self, id: &str, run: usize, failed: Vec<FailedTask>) {
+        if failed.is_empty() {
+            return;
+        }
+        if let Some(c) = self.candidate_mut(id) {
+            c.failed.extend(failed);
+        } else if let Some(a) = self.doc.asked.iter_mut().find(|a| a.id == id) {
+            a.failed.entry(run).or_default().extend(failed);
+        }
+    }
+
+    /// Where what run `run` under `id` printed is kept.
+    pub fn add_run_log(&mut self, id: &str, run: usize, log: RunLog) {
+        if let Some(c) = self.candidate_mut(id) {
+            c.run_logs.push(log);
+        } else if let Some(a) = self.doc.asked.iter_mut().find(|a| a.id == id) {
+            if let Some(at) = log.log {
+                a.run_logs.insert(run, at);
+            }
+        }
     }
 
     pub fn candidate(&self, id: &str) -> Option<&Candidate> {
@@ -1094,6 +1292,43 @@ mod tests {
                     by: "confirm".into(),
                 },
             ]
+        );
+    }
+
+    /// satisfies: `a-key-the-tree-does-not-bear-out-holds-the-branch@96f536086318`:
+    /// a hold keeps the entries it holds and each queued after one of them,
+    /// directly or through another; one out of the queue and one that waits
+    /// on neither are not kept.
+    #[test]
+    fn a_hold_keeps_what_is_queued_after_its_entries() {
+        let mut line = reading(
+            &[
+                (1, "waiting"),
+                (2, "queued"),
+                (3, "queued"),
+                (4, "queued"),
+                (5, "withdrawn"),
+                (6, "queued"),
+            ],
+            &[],
+        );
+        assert!(line.kept_by_hold().is_empty(), "no hold stands");
+        line.sub_mut(2).after = vec![1];
+        line.sub_mut(3).after = vec![2];
+        line.sub_mut(5).after = vec![1];
+        line.sub_mut(6).after = vec![4];
+        line.doc.key_held = Some(crate::records::KeyHold {
+            check: "a:test".into(),
+            file: "a/settings".into(),
+            why: "a:test: a/settings is not in the tree".into(),
+            at: Rev::new("b"),
+            ids: vec![1],
+            since: "2026-12-22T10:15:00Z".into(),
+            told: Vec::new(),
+        });
+        assert_eq!(
+            line.kept_by_hold().into_iter().collect::<Vec<_>>(),
+            [1, 2, 3]
         );
     }
 }

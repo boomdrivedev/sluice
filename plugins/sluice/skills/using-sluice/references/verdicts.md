@@ -5,7 +5,7 @@
 | state | meaning |
 |---|---|
 | `queued` | in the queue, not under test |
-| `waiting` | an `--after` submission is neither landed nor ahead of it |
+| `waiting` | an `--after` submission is neither landed nor ahead of it, or a hold on a check keeps it (below) |
 | `testing` | in a combination under test |
 | `passed` | its combination passed; it lands next |
 | `landing` | its landing is written and the branch is being moved |
@@ -34,6 +34,24 @@ your worktree and submit again: the new submission takes the held one
 out, and the rest of the landing goes back to the queue. `sluice
 withdraw <id>` takes it out too. `sluice status <id>` shows the forge's
 newest words.
+
+## A check that holds the branch
+
+A check's key can name a file that the combination does not have as the
+check read it. Nobody's work is at fault, so sluice blames nobody and
+holds the branch on that check. Each submission the hold keeps is
+`waiting`, and so is one queued after it. A failure in the same run is
+reported first, and then the branch does not hold for that run.
+
+Its session is told once: `[sluice] #12 waits on main, and nobody is
+blamed: ...`, naming the check and the file. The notice asks for no
+change to your work: do not edit, withdraw or resubmit for it. It is no
+outcome either, so keep your `sluice wait`, or look in `sluice inbox`
+later. Confirm the notice with the `sluice confirm` it ends with.
+
+The hold ends once a revision of the branch changes the check's inputs,
+and your submission is then tested again with no step of yours. `sluice
+status <branch>` shows the hold while it stands.
 
 ## Reading a failure
 
@@ -307,9 +325,11 @@ submission. A pull request a person opened is tested again only on new
 commits, or once it is marked a draft and then ready for review.
 
 On GitHub, the pull request carries the same verdict as a report: one
-comment in its conversation, the `sluice` check's details, and a check per
-required test on each system (`sluice / app:test (linux-x64)`). Each test's
-row says whether it ran or was replayed, where, how long it took and how
+comment in its conversation, and the `sluice` check's details. A required
+test that ended without a pass also gets a check of its own on each system
+(`sluice / app:test (linux-x64)`), with its key; one that passed gets none,
+so read it in the report or in `sluice status <id> --json`. Each test's row
+says whether it ran or was replayed, where, how long it took and how
 many tries; a failed test's output is posted only when the branch's policy
 sets `log_lines`. A pull request tested together with a blamed one shows
 none of that failure: its report says its combination is formed again.

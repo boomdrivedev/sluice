@@ -14,8 +14,8 @@
 #   `sluice-runs-in-a-workflow-by-its-own-action@e0bc9dd12448`), so no
 #   change puts a workflow of its own back;
 # - the components `sluice`, prefix `v`, whose outputs are the two Linux
-#   archives, and `site`, prefix `site-v`, whose output is the site's
-#   archive, and no other: each output packed as `file`, made by its task,
+#   archives and the macOS one, and `site`, prefix `site-v`, whose output
+#   is the site's archive, and no other: each output packed as `file`, made by its task,
 #   and each input of that task among its component's paths;
 # - every branch's gate requires #check-static and #check-fast, main's on
 #   macos-arm64, and none requires a slow tier, check-tools or check-e2e
@@ -29,7 +29,7 @@
 #   publish;
 #   main's gate requires nix:build, on its hosts alone, on a system the
 #   pool has no runner for;
-# - the pool's run job pushes each build's cache entry as the
+# - the pool's checks job pushes each build's cache entry as the
 #   repository's own step, timber's action's push given the checkout that
 #   sluice's action names
 #   (`timbers-action-pushes-a-checks-jobs-cache-entries@537375c8d33a`);
@@ -136,11 +136,12 @@ printf '%s\n' "$held" | while read -r name; do
 done >"$scratch/held"
 said "$scratch/held"
 
-# The archives: each `<component> <output> <task> <system>`. sluice
-# publishes no macOS archive: deneb, the Mac that would build it, has no
-# store to push its cache entry to (.config/timber.toml).
+# The archives: each `<component> <output> <task> <system>`. The macOS
+# one is built on the pool's Mac, pool-macos-arm64, never on deneb, which
+# is macos-arm64.
 archives='sluice sluice-x86_64-linux.tar.gz cli:dist-x86_64-linux linux-x64
 sluice sluice-aarch64-linux.tar.gz cli:dist-aarch64-linux linux-arm64
+sluice sluice-aarch64-darwin.tar.gz cli:dist-aarch64-darwin pool-macos-arm64
 site sluice-site.tar.gz site:archive linux-x64'
 
 # The components: each `<name> <prefix>`.
@@ -321,19 +322,19 @@ jobs() {
   ' "$1"
 }
 
-# The pool's run job, by the name deneb's sluice reads: its own step
+# The pool's checks job, by the name sluice reads: its own step
 # pushes each build's cache entry, by timber's action's push given the
 # checkout that sluice's action names.
 if [ -f "$pool" ]; then
-  own=$(job "$pool" run | awk '
+  own=$(job "$pool" checks | awk '
     /# sluice: your own steps/ { on = 1; next }
     /# sluice: end of your own steps/ { exit }
     on { print }
   ')
   printf '%s\n' "$own" | grep -Eq '^ *- uses: boomdrivedev/timber-action/push@[^ ]+$' ||
-    fail "sluice.yml: the run job's own steps run no boomdrivedev/timber-action/push"
+    fail "sluice.yml: the checks job's own steps run no boomdrivedev/timber-action/push"
   printf '%s\n' "$own" | grep -Fq 'checkout: ${{ steps.sluice.outputs.checkout }}' ||
-    fail "sluice.yml: the run job's push is given no checkout of sluice's action, steps.sluice.outputs.checkout"
+    fail "sluice.yml: the checks job's push is given no checkout of sluice's action, steps.sluice.outputs.checkout"
 fi
 
 # timber.yml: one job, run on each push of main, whose one step is

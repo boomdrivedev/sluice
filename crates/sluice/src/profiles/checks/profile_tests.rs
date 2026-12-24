@@ -305,6 +305,7 @@ fn the_check_seam_counts_the_hosts_running_checks() {
             admitted: "2026-10-23T09:00:00Z".into(),
             branch: None,
             cost: None,
+            asked: false,
         };
         checks
             .host_count()

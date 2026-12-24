@@ -123,10 +123,11 @@ impl Costs<'_> {
             required: required.clone(),
             tests: plan.policy.tests.clone(),
             at: plan.base.clone(),
+            run_alone: false,
         })?;
         let room = s.seams().tests.host_room()?;
         let share = room.share;
-        let every: BTreeSet<String> = tasks_of.values().flatten().cloned().collect();
+        let every: BTreeSet<String> = tasks_of.values().flat_map(|h| &h.tasks).cloned().collect();
         let measured = self
             .host
             .host_process()
@@ -157,7 +158,7 @@ impl Costs<'_> {
                     tasks: tasks_of
                         .get(check)
                         .into_iter()
-                        .flatten()
+                        .flat_map(|h| &h.tasks)
                         .map(|task| task_cost(task, measured.get(task)))
                         .collect(),
                 }

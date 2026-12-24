@@ -9,7 +9,8 @@ A branch held on a check whose key names a file the combination's tree does not 
 
 Where a check's key names a file the combination's tree does not hold,
 nothing SHALL be recorded under the key and no submission SHALL be
-blamed. The branch SHALL hold on the check, the file named, its records
+blamed for it. Where no check of its run failed on files the combination
+has, the branch SHALL hold on the check, the file named, its records
 keeping the hold as `key_held` and its log one `key_held` line. The
 combination's submissions SHALL stay queued, waiting, and SHALL NOT be
 run again while it holds (C.6, 17, 20).
@@ -69,8 +70,9 @@ on the branch (10, 140).
 
 While the branch holds, a submission that was in no combination refused
 so SHALL be formed and tested as any is, so work that changes the
-check's inputs lands and ends the hold. One refused alike SHALL join the
-hold, blamed for nothing (6, 10).
+check's inputs lands and ends the hold. One refused alike, with no check
+of its run failed on files its combination has, SHALL join the hold,
+blamed for nothing (6, 10).
 
 #### Scenario: Work that changes its inputs
 
@@ -86,6 +88,15 @@ hold, blamed for nothing (6, 10).
   holds on #1
 - **THEN** #2 is tested once, blamed for nothing, and joins the hold
   (`an_entry_refused_alike_joins_the_hold` in
+  `crates/sluice-conformance/tests/key_hold.rs`)
+
+#### Scenario: Work that fails while the branch holds
+
+- **WHEN** #2, which breaks `b:test`, is submitted while the branch
+  holds on #1, and its run also reports `a:test` under a key that names
+  `a/settings`
+- **THEN** #2 is blamed for `b:test` alone, and the hold keeps #1 alone
+  (`an_entry_that_fails_while_the_branch_holds_is_blamed` in
   `crates/sluice-conformance/tests/key_hold.rs`)
 
 ### Requirement: A held submission stays its submitter's
@@ -120,3 +131,147 @@ hold as `key_held` (26).
   `crates/sluice/src/words.rs`;
   `a_key_naming_a_file_the_tree_lacks_blames_no_one_and_holds_the_branch`
   in `crates/sluice-conformance/tests/key_hold.rs`)
+
+### Requirement: A failure is reported before a hold
+
+Where a run holds a check that failed on files its combination has, or
+its time limit ended it, sluice SHALL report that failure to the
+submission it blames, as any failure, whatever other check of the run
+has a key that names a file the combination's tree does not hold. That
+other check SHALL have no outcome, and the branch SHALL NOT hold for the
+run (`a-key-the-tree-does-not-bear-out-holds-the-branch@96f536086318`).
+
+#### Scenario: A failed format check beside a check that read a changed file
+
+- **WHEN** a signed run of #1 fails `a:format`, and reports `a:test`
+  under a key that names `a/settings`, which the tree does not hold
+- **THEN** #1 is blamed for `a:format` alone, its session is told
+  `1:failed` naming `a:format`, nothing is recorded under `a:test`'s
+  key, and the log holds no `key_held` line
+  (`a_failure_beside_a_key_the_tree_lacks_is_told_and_holds_nothing` in
+  `crates/sluice-conformance/tests/key_hold.rs`)
+
+#### Scenario: The work behind the one blamed
+
+- **WHEN** #1 breaks `a:format`, #2 does not, both are tested, and each
+  run reports `a:test` under a key that names `a/settings`
+- **THEN** #1 is blamed for `a:format`, #2 is tested again without #1
+  and blamed for nothing, and the branch then holds with #2 alone
+  (`the_work_behind_a_failure_holds_alone` in
+  `crates/sluice-conformance/tests/key_hold.rs`)
+
+#### Scenario: A run past its time limit
+
+- **WHEN** the time limit ends a run of #1 that reports `a:test` under a
+  key that names `a/settings`
+- **THEN** #1 is blamed as timed out, and the branch does not hold
+  (`a_run_past_its_time_limit_holds_nothing` in
+  `crates/sluice-conformance/tests/key_hold.rs`)
+
+### Requirement: Each waiting submission's session is told once of a hold
+
+Once for each hold, sluice SHALL tell the session of each submission the
+hold keeps waiting, one queued after a held one among them. The notice
+SHALL name the submission, the branch, the check and the file, SHALL say
+that nobody is blamed and what ends the hold, and SHALL be told as an
+outcome is, under a key of that hold. It SHALL decide no outcome
+(`a-key-the-tree-does-not-bear-out-holds-the-branch@96f536086318`).
+
+#### Scenario: Three waiting sessions
+
+- **WHEN** #1, #2 and #3, each from its own session, are held on
+  `a:test` and `a/settings`, and five more rounds run
+- **THEN** each of the three sessions is told once, its notice naming
+  its own submission, `a:test` and `a/settings`, and all three are
+  waiting and blamed for nothing
+  (`a_hold_is_told_once_to_each_waiting_session` in
+  `crates/sluice-conformance/tests/key_hold.rs`)
+
+#### Scenario: A submission that joins the hold
+
+- **WHEN** #2 is refused alike while the branch holds on #1, whose
+  session was told
+- **THEN** #2's session is told once, and #1's is told nothing more
+  (`an_entry_that_joins_a_hold_is_told_alone` in
+  `crates/sluice-conformance/tests/key_hold.rs`)
+
+#### Scenario: A submission queued after a held one
+
+- **WHEN** #2 is submitted after #1, which the branch holds on
+- **THEN** #2 is not tested, and its session is told once of the hold
+  (`an_entry_queued_after_a_held_one_is_told` in
+  `crates/sluice-conformance/tests/key_hold.rs`)
+
+#### Scenario: A second hold
+
+- **WHEN** the hold on #1 ends, #1 is tested again, and a second hold
+  takes it
+- **THEN** #1's session is told once of the second hold, under another
+  key (`a_second_hold_is_told_again` in
+  `crates/sluice-conformance/tests/key_hold.rs`)
+
+#### Scenario: The words
+
+- **WHEN** #12 waits on `main` while it holds on `root:format`, whose
+  key names `src/lib.rs`
+- **THEN** its notice is `[sluice] #12 waits on main, and nobody is
+  blamed: root:format read src/lib.rs, which its combination does not
+  have as root:format read it. It is tested again once a revision of
+  main changes root:format's inputs. sluice status main shows the hold.`
+  (`a_holds_notice_is_one_line` in `crates/sluice-core/src/notice.rs`)
+
+### Requirement: A hold's notice is collected while the hold keeps its submission
+
+`sluice inbox` in the worktree of a submission that a hold keeps waiting
+SHALL hand over the hold's notice, its record as it stands, until its
+reader confirms it. Once the hold ends or the submission leaves it, no
+inbox and no wait SHALL hand the notice over, and it SHALL never be
+given as the submission's outcome (50, 51).
+
+#### Scenario: A session that could not be prompted
+
+- **WHEN** #1 is held, the push of its notice is refused, and `sluice
+  inbox --json` runs in its worktree
+- **THEN** it gives #1 with `state` `waiting`, a `notice` naming
+  `a:test` and `a/settings`, and a `delivery` under the hold's key
+  (`a_holds_notice_is_collected_while_it_stands` in
+  `crates/sluice-conformance/tests/key_hold.rs`;
+  `a_hold_on_a_key_is_given_by_the_inbox` in `crates/sluice/tests/cli.rs`)
+
+#### Scenario: The hold has ended
+
+- **WHEN** #1's session never confirmed the hold's notice, the hold
+  ends, and #1 lands
+- **THEN** its inbox gives its landing under `1:landed` and nothing
+  under the hold's key (`an_ended_holds_notice_is_handed_over_no_more`
+  in `crates/sluice-conformance/tests/key_hold.rs`)
+
+### Requirement: The operator is told once of a hold
+
+`sluice host` SHALL say each hold once on its log, naming the
+repository, the branch, the check and the file, and that nobody is
+blamed, whichever host's run opened the hold
+(`a-key-the-tree-does-not-bear-out-holds-the-branch@96f536086318`).
+
+#### Scenario: The host's log
+
+- **WHEN** the branch holds on `a:test` and `a/settings` with #1, #2
+  joins the hold, and five more rounds run
+- **THEN** the host's log has one line naming the branch, `a:test` and
+  `a/settings` (`a_hold_is_said_once_on_the_hosts_log` in
+  `crates/sluice-conformance/tests/key_hold.rs`)
+
+### Requirement: A pull request's check says that it waits on a hold
+
+Where a hold keeps a pull request's submission waiting, its `sluice`
+check SHALL read as queued, name the check and the file, and say that
+nobody is blamed. sluice SHALL post no comment for the hold and SHALL
+NOT mark the request a draft (C.5).
+
+#### Scenario: A held request
+
+- **WHEN** the submission of pull request 41 is held on `a:test` and
+  `a/settings`
+- **THEN** 41's `sluice` check is queued and names both, and 41 has no
+  new comment (`a_hold_shows_a_request_waiting` in
+  `crates/sluice/src/profiles/github/pulls.rs`)

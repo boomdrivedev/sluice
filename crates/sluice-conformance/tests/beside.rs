@@ -60,7 +60,9 @@ fn two_under_test(h: &Harness) -> (u64, u64) {
 /// `a-landing-beside-names-its-own-verdict-passed-with-nothing-run`,
 /// `a-landing-moves-the-branch-only-from-the-revision-it-expects`: the docs
 /// name the result that covers them, the combination's landing its own, and
-/// docs after it are covered by the combination's.
+/// docs after it are covered by the combination's. The docs name the
+/// revision before them as the one whose gate judged them, and both of the
+/// combination's commits, landed in one push, name the docs' landing.
 #[test]
 fn docs_land_beside_two_code_submissions_under_test_and_they_land_carrying_them() {
     let h = verified();
@@ -88,6 +90,7 @@ fn docs_land_beside_two_code_submissions_under_test_and_they_land_carrying_them(
     assert_eq!(h.sub(a).state, State::Testing);
     assert_eq!(h.sub(b).state, State::Testing);
     assert_eq!(result_of(&h, &docs), covered_by(&h, &before));
+    assert_eq!(h.judged_at(&docs), before);
     assert_eq!(h.sub(d).covered_by.as_ref(), Some(&covering));
     assert_eq!(
         h.w().delivered_to("agent-d")[0].decided,
@@ -104,6 +107,7 @@ fn docs_land_beside_two_code_submissions_under_test_and_they_land_carrying_them(
 
     // The combination passes and lands from the docs' revision, carrying
     // them, nothing tested again.
+    let moves = h.moves();
     h.w().complete_all();
     h.settle();
     assert_eq!(h.sub(a).state, State::Landed);
@@ -119,8 +123,11 @@ fn docs_land_beside_two_code_submissions_under_test_and_they_land_carrying_them(
     assert_eq!(h.file(&la, "docs/guide.md").as_deref(), Some("guide"));
     // Named as the docs' revision extended by its entries.
     assert_eq!(h.sub(b).tested.unwrap().on, docs);
-    // Each names its own combination and its own result.
+    // Each names its own combination and its own result, and the docs'
+    // landing, which the one push moved the branch from.
+    assert_eq!(h.moves(), moves + 1, "one push lands both");
     for l in [&la, &lb] {
+        assert_eq!(h.judged_at(l), docs);
         assert!(
             h.message(l).contains("\nSluice-Tested: "),
             "{}",
@@ -235,7 +242,8 @@ fn forget_covering(h: &Harness) {
 
 /// satisfies: `work-no-required-check-reads-lands-beside-the-chain`,
 /// `a-landing-beside-names-its-own-verdict-passed-with-nothing-run`: both
-/// name the one result that covers them, never the landing beside before.
+/// name the one result that covers them, never the landing beside before,
+/// which the second names only as the revision whose gate judged it.
 #[test]
 fn two_landings_beside_in_a_row_both_land_with_the_combination() {
     let h = verified();
@@ -254,7 +262,9 @@ fn two_landings_beside_in_a_row_both_land_with_the_combination() {
     assert_eq!(h.parents(&le)[0], ld);
     assert_eq!(result_of(&h, &ld), covered_by(&h, &l));
     assert_eq!(result_of(&h, &le), covered_by(&h, &l));
-    assert!(!h.message(&le).contains(ld.as_str()), "{}", h.message(&le));
+    let words = result_of(&h, &le);
+    assert!(!words.contains(ld.as_str()), "{words}");
+    assert_eq!(h.judged_at(&le), ld);
     h.w().complete_all();
     h.settle();
     let lb = h.sub(b).landed_as.unwrap();
@@ -421,13 +431,16 @@ fn a_reading_that_fails_takes_the_chain_and_the_round_goes_on() {
 }
 
 /// satisfies: `work-no-required-check-reads-lands-beside-the-chain`,
-/// `several-heads-submitted-as-one-act-are-taken-all-or-none`
+/// `several-heads-submitted-as-one-act-are-taken-all-or-none`: both land in
+/// one push, and each names the revision before it as the one whose gate
+/// judged it.
 #[test]
 fn a_groups_leading_docs_heads_land_beside_in_the_acts_order() {
     let h = verified();
     h.work("unit/d1", "agent-d", &[("docs/one.md", Some("one"))]);
     h.work("unit/d2", "agent-d", &[("docs/two.md", Some("two"))]);
     let ids = h.submit_group(&["unit/d1", "unit/d2"]);
+    let (before, moves) = (h.tip(), h.moves());
     h.step();
     let (l1, l2) = (
         h.sub(ids[0]).landed_as.unwrap(),
@@ -435,6 +448,9 @@ fn a_groups_leading_docs_heads_land_beside_in_the_acts_order() {
     );
     assert_eq!(h.parents(&l2)[0], l1);
     assert_eq!(h.tip(), l2);
+    assert_eq!(h.moves(), moves + 1, "landed in one push");
+    assert_eq!(h.judged_at(&l1), before);
+    assert_eq!(h.judged_at(&l2), before);
     assert!(h.tested().iter().all(|t| !t.contains(&ids[0])));
 }
 

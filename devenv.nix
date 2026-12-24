@@ -2,6 +2,7 @@
   pkgs,
   lib,
   config,
+  inputs,
   ...
 }:
 
@@ -313,6 +314,9 @@ in
   env.SLUICE_FLAKE_INPUTS = builtins.toJSON (import ./nix/inputs.nix { }).paths;
   env.SLUICE_GIT_TREES = builtins.toJSON (import ./nix/git-trees.nix { });
 
+  # sluice's store is its stores/sluice/, which sluice-store's tests read.
+  env.SLUICE_PUBLISHED_SCHEMAS = "${inputs.schemas}";
+
   env.PLAYWRIGHT_BROWSERS_PATH = "${pkgs.playwright-driver.browsers-chromium}";
 
   # Naming a server replaces devenv's default list, so devenv's own is named.
@@ -368,7 +372,8 @@ in
     if [ -n "''${SLUICE_JOBS:-}" ]; then
       CARGO_BUILD_JOBS="$SLUICE_JOBS"
       RUST_TEST_THREADS="$SLUICE_JOBS"
-      export CARGO_BUILD_JOBS RUST_TEST_THREADS
+      NEXTEST_TEST_THREADS="$SLUICE_JOBS"
+      export CARGO_BUILD_JOBS RUST_TEST_THREADS NEXTEST_TEST_THREADS
     fi
     # Only a session's own shell runs rustc under sccache; a gate's run and CI
     # build unwrapped.

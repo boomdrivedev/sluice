@@ -1,0 +1,268 @@
+//! `sluice check`: named checks run at a revision the branch holds, when
+//! asked (`sluice-runs-named-checks-at-a-landed-revision-when-asked@b46bad36b85c`).
+//!
+//! The ask is made in two parts, so that no round waits for a runner that
+//! is asked which tasks a revision has: [`read`], with no lock held, and
+//! [`write`], the change. A wait follows them by [`follow`], whose every
+//! step only reads.
+
+use std::io::Write;
+
+use anyhow::Result;
+use sluice_core::{Answer, AskRefusal, Asked, CheckAnswer, Clock, RunAnswer, Sluice, Stands};
+
+use crate::exec::Host;
+use crate::host_process::protocol::CheckAsk;
+use crate::told::{self, Kind};
+use crate::{Pause, CONFLICT, FAILED, LANDED, STOPPED, WAITING};
+
+/// Why `sluice check` asked for nothing: its words, and the commands that
+/// would ask.
+pub struct Refused {
+    words: String,
+    next: Vec<String>,
+}
+
+impl Refused {
+    fn of(refusal: &AskRefusal, ask: &CheckAsk) -> Refused {
+        let branches: &[String] = match refusal {
+            AskRefusal::NotHeld { held_by, .. } => held_by,
+            _ => &[],
+        };
+        let checks: String = ask
+            .checks
+            .iter()
+            .map(|c| format!(" --check '{c}'"))
+            .collect();
+        let next = branches
+            .iter()
+            .map(|b| format!("sluice check {}{checks} --branch {b}", ask.revision))
+            .collect();
+        Refused {
+            words: format!("refused: {refusal}"),
+            next,
+        }
+    }
+
+    /// The refusal said on `out`, and its exit.
+    pub fn say(&self, json: bool, out: &mut dyn Write) -> Result<i32> {
+        told::tell(out, json, Kind::Refused, &self.words, &self.next)?;
+        Ok(CONFLICT)
+    }
+}
+
+/// What `ask` names, read: its branch, the repository's default where it
+/// names none, its commit, and the tasks of each check there. It writes
+/// nothing, and may ask the branch's remote and the runner.
+pub fn read(
+    s: &Sluice<'_>,
+    host: &dyn Host,
+    ask: &CheckAsk,
+) -> Result<std::result::Result<Asked, Refused>> {
+    let branch = match &ask.branch {
+        Some(branch) => branch.clone(),
+        None => match host.default_branch()? {
+            Some(from) => from.branch,
+            None => {
+                return Ok(Err(Refused {
+                    words: "refused: this host knows no default branch of the repository: name \
+                            the branch with --branch"
+                        .into(),
+                    next: Vec::new(),
+                }))
+            }
+        },
+    };
+    let read = s.read_ask(&branch, &ask.revision, &ask.checks)?;
+    Ok(read.map_err(|refusal| Refused::of(&refusal, ask)))
+}
+
+/// `asked` written as `ask` asked for it, and what it says: the answer, or
+/// for a wait its document, which the wait follows on from.
+pub fn write(s: &Sluice<'_>, asked: &Asked, ask: &CheckAsk, out: &mut dyn Write) -> Result<i32> {
+    let answer = s.ask_checks(asked)?;
+    let said = said(&answer, &ask.revision, ask.json || ask.wait)?;
+    out.write_all(said.as_bytes())?;
+    Ok(LANDED)
+}
+
+/// What a wait asks at each of its steps: where `asked` stands, as its
+/// document. It asks for nothing, so a check that failed is not run again.
+pub fn stands(s: &Sluice<'_>, asked: &Asked, out: &mut dyn Write) -> Result<i32> {
+    out.write_all(said(&s.answer(asked)?, "", true)?.as_bytes())?;
+    Ok(LANDED)
+}
+
+/// `answer` as the command prints it: its document on one line, or each
+/// check on each system, one line each, with why beneath one that waits or
+/// failed. `named` is the revision as the caller named it.
+pub fn said(answer: &Answer, named: &str, json: bool) -> Result<String> {
+    if json {
+        let doc = serde_json::to_value(answer)?;
+        return Ok(format!("{}\n", crate::json::line(&doc)));
+    }
+    let short = answer.revision.short();
+    let head = match named.is_empty() || answer.revision.as_str().starts_with(named) {
+        true => format!("{short}, landed on {}\n", answer.branch),
+        false => format!("{named} is {short}, landed on {}\n", answer.branch),
+    };
+    let rows: Vec<([String; 5], &RunAnswer)> = answer
+        .checks
+        .iter()
+        .flat_map(|c| c.runs.iter().map(move |r| (row(c, r), r)))
+        .collect();
+    let width = |n: usize| rows.iter().map(|(r, _)| r[n].chars().count()).max();
+    let widths: Vec<usize> = (0..5).map(|n| width(n).unwrap_or(0)).collect();
+    let mut text = head;
+    for (row, run) in &rows {
+        let cells: Vec<String> = row
+            .iter()
+            .zip(&widths)
+            .enumerate()
+            .filter(|(_, (_, width))| **width > 0)
+            .map(|(n, (cell, width))| match n {
+                4 => format!("{cell:>width$}"),
+                _ => format!("{cell:<width$}"),
+            })
+            .collect();
+        text += &format!("  {}\n", cells.join("  ").trim_end());
+        for line in beneath(run) {
+            text += &format!("    {line}\n");
+        }
+    }
+    Ok(text)
+}
+
+/// A check on one system: its name, the system, the machine, where it
+/// stands and how long it took.
+fn row(check: &CheckAnswer, run: &RunAnswer) -> [String; 5] {
+    let took = run.took_ms.map(|ms| {
+        let seconds = i64::try_from(ms / 1000).unwrap_or(i64::MAX);
+        sluice_core::overview::duration(seconds)
+    });
+    [
+        check.check.clone(),
+        run.system.clone().unwrap_or_default(),
+        machine(run).unwrap_or_default(),
+        match (run.flaky, run.replayed) {
+            (true, _) => format!("{}, flaky", word(run.state)),
+            (_, true) => format!("{}, replayed", word(run.state)),
+            _ => word(run.state).to_string(),
+        },
+        took.unwrap_or_default(),
+    ]
+}
+
+fn word(state: Stands) -> &'static str {
+    match state {
+        Stands::Passed => "passed",
+        Stands::Failed => "failed",
+        Stands::Running => "running",
+        Stands::Waiting => "waiting",
+    }
+}
+
+/// The pool or the host that has `run`, or ran it.
+fn machine(run: &RunAnswer) -> Option<String> {
+    let pool = run.pool.as_ref().map(|p| format!("pool {p}"));
+    pool.or_else(|| run.host.as_ref().map(|h| format!("host {h}")))
+}
+
+/// Why a run waits or failed, and where what it printed is kept.
+fn beneath(run: &RunAnswer) -> Vec<String> {
+    let mut lines: Vec<String> = run.why.iter().cloned().collect();
+    let logs = run.failed.iter().filter_map(|f| {
+        let log = f.log.as_ref()?;
+        Some(format!("{}: {log}", f.task))
+    });
+    lines.extend(logs);
+    lines.extend(run.log.iter().map(|log| format!("its log: {log}")));
+    lines
+}
+
+/// The lines a wait says of each run of `now` that stands otherwise than in
+/// `before`.
+fn changed(before: Option<&Answer>, now: &Answer) -> Vec<String> {
+    let mut lines = Vec::new();
+    for (n, check) in now.checks.iter().enumerate() {
+        let was = before.and_then(|b| b.checks.get(n));
+        for run in &check.runs {
+            let same = |r: &&RunAnswer| r.system == run.system;
+            let was = was.and_then(|c| c.runs.iter().find(same));
+            if was.is_some_and(|w| w.state == run.state && w.why == run.why) {
+                continue;
+            }
+            let on = run.system.as_ref().map(|s| format!(" on {s}"));
+            let by = machine(run).map(|m| format!(", {m}"));
+            let why = run.why.as_ref().map(|w| format!(": {w}"));
+            lines.push(format!(
+                "{}{} is {}{}{}",
+                check.check,
+                on.unwrap_or_default(),
+                word(run.state),
+                by.unwrap_or_default(),
+                why.unwrap_or_default()
+            ));
+        }
+    }
+    lines
+}
+
+/// How a wait goes on: until when, by which clock, and with which pause
+/// between two steps.
+pub struct Waits<'a> {
+    pub deadline: Option<chrono::DateTime<chrono::Utc>>,
+    pub clock: &'a dyn Clock,
+    pub pause: &'a dyn Pause,
+}
+
+/// Follow the checks of `answer`, by `step`, which reads where they stand,
+/// until each has ended or the wait runs out, `say` given a line for each
+/// change; then the answer on `out`, as `ask` asked for it, and the wait's
+/// exit. A step that fails is tried again, until none succeeded for
+/// [`crate::UNANSWERED_FOR`]; what it could not read decides nothing.
+pub fn follow(
+    ask: &CheckAsk,
+    mut answer: Answer,
+    waits: &Waits<'_>,
+    step: &mut dyn FnMut() -> Result<Answer>,
+    say: &mut dyn FnMut(&str),
+    out: &mut dyn Write,
+) -> Result<i32> {
+    let mut before: Option<Answer> = None;
+    let mut unread: Option<chrono::DateTime<chrono::Utc>> = None;
+    let code = loop {
+        for line in changed(before.as_ref(), &answer) {
+            say(&line);
+        }
+        let failed = |c: &CheckAnswer| c.state == Stands::Failed;
+        if answer.checks.iter().all(CheckAnswer::ended) {
+            break match answer.checks.iter().any(failed) {
+                true => FAILED,
+                false => LANDED,
+            };
+        }
+        if waits.deadline.is_some_and(|d| waits.clock.now() >= d) {
+            break WAITING;
+        }
+        if !waits.pause.pause() {
+            break STOPPED;
+        }
+        before = Some(answer.clone());
+        match step() {
+            Ok(now) => {
+                answer = now;
+                unread = None;
+            }
+            Err(e) => {
+                let now = waits.clock.now();
+                if now - *unread.get_or_insert(now) >= crate::UNANSWERED_FOR {
+                    return Err(e);
+                }
+            }
+        }
+    };
+    out.write_all(said(&answer, &ask.revision, ask.json)?.as_bytes())?;
+    out.flush()?;
+    Ok(code)
+}

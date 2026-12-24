@@ -1,5 +1,5 @@
-# Written by `timber init actions`; `--force` writes it again. Two lines are by
-# hand, the action's hash and `registry`.
+# Written by `timber init actions`; `--force` writes it again. One line is by
+# hand, `registry`.
 name: timber
 on:
   push:
@@ -28,8 +28,7 @@ jobs:
       id-token: write
       packages: write
     steps:
-      # timber-action's v1.1.0, by its hash while v1 is stuck; then `@v1`.
-      - uses: boomdrivedev/timber-action@80a7b3ab2dbf9746b7fea6bd0ac36c1e24b8348b
+      - uses: boomdrivedev/timber-action@v1
         with:
           # The action requires it until timber learns the registry from the cloud at
           # sign-in.

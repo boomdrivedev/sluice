@@ -21,7 +21,8 @@ use anyhow::{anyhow, bail, Context, Result};
 use chrono::{DateTime, TimeDelta, Utc};
 use serde::{Deserialize, Serialize};
 use sluice_forge::{
-    Check, Comment, Forge, Posted, Posting, Pull, Repo, Request, Review, Standing, Status,
+    Check, Comment, Forge, Lists, Posted, Posting, Pull, Repo, Request, Review, Standing, Status,
+    Whole,
 };
 
 /// Each reviewer's latest review that decides anything, in the order
@@ -36,6 +37,19 @@ pub fn latest_opinionated(reviews: &[Review]) -> Vec<Review> {
     out
 }
 
+/// The newest run of each name among `runs`, oldest first: what a system
+/// that ran a check again stands at.
+fn latest_runs(runs: &[Check]) -> Vec<Check> {
+    let mut out: Vec<Check> = Vec::new();
+    for r in runs {
+        match out.iter_mut().find(|o| o.name == r.name) {
+            Some(o) => *o = r.clone(),
+            None => out.push(r.clone()),
+        }
+    }
+    out
+}
+
 /// The author this fake gives every pull request sluice opens.
 pub const LOGIN: &str = "sluice";
 
@@ -44,8 +58,12 @@ pub struct Held {
     pub next: u64,
     pub pulls: Vec<Pull>,
     pub reviews: BTreeMap<u64, Vec<Review>>,
-    /// Other systems' checks, by revision.
+    /// Other systems' check runs, by revision, oldest first: several of
+    /// one name where a system ran it again.
     pub checks: BTreeMap<String, Vec<Check>>,
+    /// Other systems' commit statuses, by revision, one of each name.
+    #[serde(default)]
+    pub statuses: BTreeMap<String, Vec<Check>>,
     /// sluice's check runs, by revision.
     pub posted: BTreeMap<String, Vec<Posted>>,
     /// Every post of sluice's check runs, in order: the revision, the
@@ -56,6 +74,16 @@ pub struct Held {
     /// Every edit of a comment, in order: its id and new body.
     #[serde(default)]
     pub edits: Vec<(u64, String)>,
+}
+
+impl Held {
+    /// What other systems say of `rev`: the newest check run of each name,
+    /// and the commit statuses.
+    fn said_of(&self, rev: &str) -> Vec<Check> {
+        let mut out = latest_runs(self.checks.get(rev).map_or(&[], Vec::as_slice));
+        out.extend(self.statuses.get(rev).cloned().unwrap_or_default());
+        out
+    }
 }
 
 pub struct FileForge {
@@ -91,6 +119,8 @@ struct Failing {
     query: bool,
     /// Each post of a check run or a comment, and each edit of one.
     posts: bool,
+    /// The pull requests whose head moves while the query reads them.
+    moving: std::collections::BTreeSet<u64>,
 }
 
 /// GitHub's words for a request its app may not make.
@@ -185,6 +215,16 @@ impl FileForge {
     /// each edit of one, as GitHub answers 422 to one it will not take.
     pub fn refuse_posts(&self, refuse: bool) {
         self.failing.lock().unwrap().posts = refuse;
+    }
+
+    /// The head of pull request `n` moves while the query of every pull
+    /// request reads its lists, or stands again.
+    pub fn moves_while_read(&self, n: u64, moves: bool) {
+        let mut f = self.failing.lock().unwrap();
+        match moves {
+            true => f.moving.insert(n),
+            false => f.moving.remove(&n),
+        };
     }
 
     fn posting(&self) -> Result<()> {
@@ -372,6 +412,31 @@ impl FileForge {
         })
     }
 
+    /// Another system runs the check `name` on `rev` again: its earlier
+    /// runs stay on the revision, as GitHub keeps them.
+    pub fn check_again(&self, rev: &str, name: &str, standing: Standing) -> Result<()> {
+        self.change(|h| {
+            h.checks.entry(rev.into()).or_default().push(Check {
+                name: name.into(),
+                standing,
+            });
+            Ok(())
+        })
+    }
+
+    /// Another system sets the commit status `name` on `rev`.
+    pub fn status(&self, rev: &str, name: &str, standing: Standing) -> Result<()> {
+        self.change(|h| {
+            let on = h.statuses.entry(rev.into()).or_default();
+            on.retain(|c| c.name != name);
+            on.push(Check {
+                name: name.into(),
+                standing,
+            });
+            Ok(())
+        })
+    }
+
     /// The pull request from `head_ref`, open or closed, the latest.
     pub fn by_ref(&self, head_ref: &str) -> Result<Option<Pull>> {
         Ok(self
@@ -403,12 +468,13 @@ impl Forge for FileForge {
     /// and the last ten ready marks.
     fn requests(&self, _: &Repo, base: &str) -> Result<Vec<Request>> {
         self.called(format!("query/{base}"));
-        {
+        let moving = {
             let f = self.failing.lock().unwrap();
             if f.query || !f.reviews.is_empty() {
                 bail!("GitHub could not answer the query of {base}'s pull requests");
             }
-        }
+            f.moving.clone()
+        };
         let mut held = self.held()?;
         let pulls: Vec<Pull> = held
             .pulls
@@ -421,12 +487,18 @@ impl Forge for FileForge {
             .map(|p| {
                 let mut readied = held.readied.remove(&p.number).unwrap_or_default();
                 readied.drain(..readied.len().saturating_sub(10));
-                Request {
+                let whole = Whole {
                     reviews: latest_opinionated(
                         &held.reviews.remove(&p.number).unwrap_or_default(),
                     ),
-                    checks: held.checks.get(&p.head).cloned().unwrap_or_default(),
+                    checks: held.said_of(&p.head),
                     posted: held.posted.get(&p.head).cloned().unwrap_or_default(),
+                };
+                Request {
+                    lists: match moving.contains(&p.number) {
+                        true => Lists::Moved,
+                        false => Lists::Whole(whole),
+                    },
                     readied,
                     pull: p,
                 }
@@ -449,7 +521,7 @@ impl Forge for FileForge {
 
     fn checks(&self, _: &Repo, rev: &str) -> Result<Vec<Check>> {
         self.called(format!("checks/{rev}"));
-        Ok(self.held()?.checks.remove(rev).unwrap_or_default())
+        Ok(self.held()?.said_of(rev))
     }
 
     fn readied(&self, _: &Repo, number: u64) -> Result<Vec<DateTime<Utc>>> {
@@ -657,12 +729,15 @@ mod tests {
         assert_eq!(rs.len(), 1);
         let r = &rs[0];
         assert_eq!(r.pull, f.pull(&repo, a).unwrap().unwrap());
+        let Lists::Whole(whole) = &r.lists else {
+            panic!("{:?}", r.lists);
+        };
         assert_eq!(
-            approvals(&r.reviews, "aaa"),
+            approvals(&whole.reviews, "aaa"),
             approvals(&f.reviews(&repo, a).unwrap(), "aaa")
         );
-        assert_eq!(r.checks, f.checks(&repo, "aaa").unwrap());
-        assert_eq!(r.posted, f.posted_all(&repo, "aaa").unwrap());
+        assert_eq!(whole.checks, f.checks(&repo, "aaa").unwrap());
+        assert_eq!(whole.posted, f.posted_all(&repo, "aaa").unwrap());
         assert_eq!(r.readied, f.readied(&repo, a).unwrap());
         let _ = std::fs::remove_dir_all(dir);
     }

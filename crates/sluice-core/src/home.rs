@@ -15,8 +15,8 @@ use sluice_seams::{Carried, Rev, Snapshot, Written};
 use crate::line::Line;
 use crate::policy::Rules;
 use crate::records::{
-    finished_name, CameFrom, CarriedTo, Closed, Event, FinishedLine, HomeDoc, HomeState,
-    OutboxItem, Submission, HERE,
+    finished_name, AskedCheck, AskedChecks, CameFrom, CarriedTo, CheckOutcome, Closed, Ended,
+    Event, FinishedLine, HomeDoc, HomeState, OutboxItem, RunState, Submission, HERE,
 };
 
 /// The home the rules at a branch's head name for its queue: a branch
@@ -112,6 +112,13 @@ pub enum Owed {
 /// The target's write logs `carried` there, with each number as it was and
 /// as it is, so the line is written once with what it names.
 ///
+/// The checks asked for at a landed revision go too, with the runs and
+/// claims they have, and no carry waits for one
+/// (`sluice-runs-named-checks-at-a-landed-revision-when-asked@b46bad36b85c`).
+/// A run held under no claim that the new home could read by ends with no
+/// result and is opened again there, counted toward nothing. With
+/// [`Owed::Mine`], an entry is that of the host that first asked for it.
+///
 /// Each write reads its target first and writes only what is not there, so
 /// a carry stopped between its two writes is finished by the next, which
 /// carries nothing twice (`a-stopped-lead-loses-no-entry`). With
@@ -150,7 +157,12 @@ pub fn carry(
         Some(h) => h.state != HomeState::Closed,
         None => true,
     };
-    if carrying.is_empty() && !closing {
+    let first_asked = |a: &AskedChecks| a.checks.first().map(|c| c.by.clone());
+    let (asked, left): (Vec<AskedChecks>, Vec<AskedChecks>) = std::mem::take(&mut source.doc.asked)
+        .into_iter()
+        .partition(|a| owed == Owed::All || first_asked(a).as_deref() == Some(me));
+    source.doc.asked = left;
+    if carrying.is_empty() && asked.is_empty() && !closing {
         return Ok(Carried::default());
     }
     let mut target = Line::load(branch, to.read()?)
@@ -180,8 +192,23 @@ pub fn carry(
         given.insert(s.id, to.next_number()?);
     }
 
+    // An entry the target holds with each of the checks as they were asked
+    // came by a carry that stopped.
+    let came = |a: &AskedChecks| {
+        let there = target.doc.asked.iter().find(|t| t.revision == a.revision);
+        there.is_some_and(|t| {
+            let holds = |c: &AskedCheck| {
+                t.checks
+                    .iter()
+                    .any(|x| (&x.check, &x.at) == (&c.check, &c.at))
+            };
+            a.checks.iter().all(holds)
+        })
+    };
+    let asked: Vec<AskedChecks> = asked.into_iter().filter(|a| !came(a)).collect();
+
     // 3. The target's write.
-    if !fresh.is_empty() || target.home.as_ref().is_none_or(|h| !h.is_live()) {
+    if !fresh.is_empty() || !asked.is_empty() || target.home.as_ref().is_none_or(|h| !h.is_live()) {
         for s in &fresh {
             let n = given[&s.id];
             let mut carried = (*s).clone();
@@ -208,6 +235,9 @@ pub fn carry(
             if !target.doc.outbox.iter().any(|o| o.id == item.id) {
                 target.doc.outbox.push(item);
             }
+        }
+        for a in asked {
+            carry_asked(&mut target, a, source.doc.next_place, &to_name, me, now);
         }
         if target.home.as_ref().is_none_or(|h| !h.is_live()) {
             // A home opened by this carry, or opened again: no lead or
@@ -284,6 +314,54 @@ pub fn carry(
         to: Some(to_name),
         numbers,
     })
+}
+
+/// `asked` put into `target`, the queue in the home `to`, in place of what
+/// a closed queue there held at its revision. It keeps its id where none
+/// there has it, and `target` gives no place a number under `places`, by
+/// which a run going names its own.
+fn carry_asked(
+    target: &mut Line,
+    mut asked: AskedChecks,
+    places: u64,
+    to: &str,
+    me: &str,
+    now: &str,
+) {
+    let doc = &mut target.doc;
+    doc.asked.retain(|a| a.revision != asked.revision);
+    doc.next_place = doc.next_place.max(places);
+    if doc.asked.iter().any(|a| a.id == asked.id) {
+        asked.id = format!("a{}", doc.next_place);
+        doc.next_place += 1;
+    }
+    // Published by its new id, in its new home.
+    asked.published = false;
+    let why = format!("the queue moved to {} while it ran", describe(to));
+    for r in &mut asked.runs {
+        let kept = r.claim.as_ref().is_some_and(|k| to != HERE || k.by == me);
+        if kept || r.state == RunState::Open || r.state == RunState::Closed {
+            continue;
+        }
+        if r.state.held() {
+            let none = |check: &String| (check.clone(), CheckOutcome::None { why: why.clone() });
+            r.ended = Some(Ended {
+                at: now.to_string(),
+                outcomes: r.checks.iter().map(none).collect(),
+                timed_out: false,
+                why: Some(why.clone()),
+                untaken: false,
+                never_cached: Vec::new(),
+            });
+        }
+        // Its checkout is left to the host that made it, which releases
+        // each that no claim of its own holds.
+        r.state = RunState::Closed;
+        r.closed = Some(now.to_string());
+        r.place = None;
+        r.run = None;
+    }
+    doc.asked.push(asked);
 }
 
 /// The number `target` holds `s` under, carried by an earlier carry that

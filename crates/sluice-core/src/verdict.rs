@@ -531,7 +531,7 @@ pub fn read(
 /// recorded with no grant are under one, and a result with none is under
 /// no grant a run records. The cores a run was given vary with the
 /// instance's load, so they are not one of them.
-fn same_limits(a: &Enforced, b: &Enforced) -> bool {
+pub(crate) fn same_limits(a: &Enforced, b: &Enforced) -> bool {
     held_alike(a, b) && a.grant == b.grant
 }
 

@@ -199,6 +199,7 @@ pub fn s9_deepest_first_finds_the_culprit_by_testing_what_it_skipped(h: &impl Ri
 /// A landing names its verdict, and sluice releases its own place, never
 /// the session's.
 pub fn s11_a_landing_names_its_verdict_and_leaves_the_session_place(h: &impl Rig) {
+    let before = h.tip();
     let head = h.work("unit/touches", "crw-1-unit-1", &[("a/lib", Some("a2"))]);
     let id = h.submit("unit/touches");
     h.settle();
@@ -206,16 +207,18 @@ pub fn s11_a_landing_names_its_verdict_and_leaves_the_session_place(h: &impl Rig
     let s = h.sub(id);
     let landed = s.landed_as.clone().unwrap();
     assert_eq!(h.tip(), landed);
-    assert_eq!(h.parents(&landed)[1], head);
+    assert_eq!(h.parents(&landed), [before.clone(), head]);
     let tested = s.tested.unwrap().combination;
     assert_eq!(
         h.message(&landed),
         format!(
             "chore(land): #{id} unit/touches\n\nSluice-Submission: {id}\n\
              Sluice-From: crw-1-unit-1 (unit/touches)\nSluice-Tested: {tested}\n\
-             Sluice-Result: passed (3 run, 0 replayed)\n"
+             Sluice-Result: passed (3 run, 0 replayed)\n\
+             Sluice-Judged-At: {before}\n"
         )
     );
+    assert_eq!(h.judged_at(&landed), before);
     // The branch had no verdict, so every required check ran.
     // The landed tree is the tested tree.
     assert_eq!(h.tree(&landed), h.tree(&tested));
@@ -737,9 +740,11 @@ pub fn a_landed_change_to_the_gate_runs_every_check_it_now_requires(h: &impl Rig
     assert_eq!(h.sub(two).failed[0].task, "b:test");
 }
 
-/// Deepest first, the longest passes and all land on its verdict. The
-/// rig's policy batches.
+/// Deepest first, the longest passes and all land on its verdict, each
+/// naming the revision the one push moved the branch from, never the commit
+/// before it. The rig's policy batches.
 pub fn deepest_first_the_longest_passes_and_all_land_on_its_verdict(h: &impl Rig) {
+    let before = h.tip();
     h.work("unit/1", "agent-1", &[("a/one", Some("1"))]);
     h.work("unit/2", "agent-2", &[("a/two", Some("2"))]);
     h.work("unit/3", "agent-3", &[("a/three", Some("3"))]);
@@ -749,10 +754,15 @@ pub fn deepest_first_the_longest_passes_and_all_land_on_its_verdict(h: &impl Rig
     assert_eq!(h.tested(), vec![ids.to_vec()]);
     assert_eq!(h.moves(), 1);
     let deepest = h.sub(ids[2]).tested.unwrap().combination;
+    let mut parent = before.clone();
     for id in ids {
         let s = h.sub(id);
         assert_eq!(s.state, State::Landed);
-        let message = h.message(&s.landed_as.unwrap());
+        let landed = s.landed_as.unwrap();
+        assert_eq!(h.parents(&landed)[0], parent);
+        assert_eq!(h.judged_at(&landed), before, "#{id}");
+        let message = h.message(&landed);
+        parent = landed;
         assert!(
             message.contains(&format!("Sluice-Tested: {deepest}\n")),
             "#{id}: {message}"

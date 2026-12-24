@@ -40,6 +40,8 @@ pub struct Policy {
     /// `[landing] subject`: a landing commit's first line, with `{id}`,
     /// `{from}`, `{agent}` and `{to}` filled in. `{from}` is what lands:
     /// the submit's subject, or the branch submitted where it gave none.
+    /// The default written out reads as the default, [`LANDING_SUBJECT`];
+    /// any other form holds for every subject, a Conventional one too.
     pub landing_subject: String,
     /// `[preview]`: how a preview of this revision is brought up; `None`
     /// when the table is absent.
@@ -70,6 +72,11 @@ pub struct Policy {
     /// (`a-policy-lists-where-a-check-may-run@840893b4924b`). The table's
     /// old name `[place]` is read as it, with a warning.
     pub runs_on: BTreeMap<String, Vec<CheckPlace>>,
+    /// `[cache]`: the push of a run's files, for every branch; `None` where
+    /// the table is absent. It is on no branch's [`Rules`], since no gate
+    /// reads it, and nothing runs it yet
+    /// (`a-run-ends-with-the-push-of-its-cache-entries@ee8b1cb91132`).
+    pub cache: Option<Cache>,
     /// What the policy says that sluice reads differently than it is
     /// written, for `sluice status` to show.
     pub warnings: Vec<String>,
@@ -96,6 +103,32 @@ pub struct QuarantineGate {
     /// `passes_to_release`: the runs of the default branch in a row that a
     /// quarantined test passes before its entry closes, 1 or more.
     pub passes_to_release: u64,
+}
+
+/// `[cache]`: how a run's files reach the cache.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Cache {
+    /// `push`: the command that pushes a run's files, as written, with
+    /// `{folder}` where it takes the folder of those files.
+    pub push: String,
+}
+
+/// `[cache]` as written: refused, naming the table and the key, with no
+/// `push`, a `push` that is no command or takes no folder, or another key.
+fn cache(mut table: BTreeMap<String, toml::Value>) -> Result<Cache> {
+    let push = match table.remove("push") {
+        Some(toml::Value::String(push)) if push.contains("{folder}") => push,
+        Some(toml::Value::String(push)) => bail!(
+            "[cache] push is {push:?}, which holds no {{folder}}; write {{folder}} where the \
+             command takes the folder of a run's files"
+        ),
+        Some(v) => bail!("[cache] push is {v}; it is one command, written as a string"),
+        None => bail!("[cache] has no push; push is the command that pushes a run's files"),
+    };
+    if let Some(key) = table.keys().next() {
+        bail!("[cache] takes no {key}; its one key is push");
+    }
+    Ok(Cache { push })
 }
 
 /// The keys `[quarantine]` takes.
@@ -299,7 +332,10 @@ pub struct Preview {
     pub timeout: Option<Duration>,
 }
 
-/// A conventional commit's subject by default.
+/// The landing subject by default, a conventional commit's. A submit's own
+/// Conventional subject is the first line whole in its place, whether the
+/// policy writes this form out or leaves it unsaid; a policy's own form
+/// holds for every subject.
 pub const LANDING_SUBJECT: &str = "chore(land): #{id} {from}";
 
 /// How a flaky key reads
@@ -453,7 +489,7 @@ pub struct PullRequests {
 }
 
 /// The name of the check sluice posts on a request's head, and the prefix
-/// of its checks of each task, `sluice / <task>`, which the pull request
+/// of its checks of a task, `sluice / <task>`, which the pull request
 /// driver posts under.
 pub const OWN_CHECK: &str = "sluice";
 
@@ -681,6 +717,9 @@ struct FileForm {
     runs_on: Option<BTreeMap<String, toml::Value>>,
     /// The table's old name, read as `[runs_on]` with a warning.
     place: Option<BTreeMap<String, toml::Value>>,
+    /// Read by hand, so a key or value it does not take is refused naming
+    /// it in `[cache]`.
+    cache: Option<BTreeMap<String, toml::Value>>,
 }
 
 /// What [`Policy::guarding`] reads, every other table passed over.
@@ -1184,6 +1223,7 @@ impl Policy {
         for (_, rules) in &mut branches {
             rules.quarantine = quarantine.is_some();
         }
+        let cache = form.cache.map(cache).transpose()?;
         let costs = costs(form.costs)?;
         for (_, rules) in &mut branches {
             rules.costs = costs.clone();
@@ -1233,6 +1273,7 @@ impl Policy {
             quarantine,
             costs,
             runs_on,
+            cache,
             warnings,
         })
     }
@@ -1302,6 +1343,7 @@ impl Policy {
             quarantine: None,
             costs: BTreeMap::new(),
             runs_on: BTreeMap::new(),
+            cache: None,
             warnings: Vec::new(),
         })
     }
@@ -2025,6 +2067,80 @@ hold = "5m"
         )
     }
 
+    /// cache-push's "The policy names the push to the cache in [cache]"
+    /// (`a-run-ends-with-the-push-of-its-cache-entries@ee8b1cb91132`): the
+    /// table's one key is read as written, and a table with no push, a push
+    /// that is no string or takes no folder, and any other key are refused,
+    /// naming `[cache]` and the key.
+    #[test]
+    fn reads_and_refuses_the_cache_table() {
+        let p =
+            Policy::parse("[branches.main]\n\n[cache]\npush = \"scripts/push-cache {folder}\"\n")
+                .unwrap();
+        assert_eq!(
+            p.cache,
+            Some(Cache {
+                push: "scripts/push-cache {folder}".into()
+            })
+        );
+        assert_eq!(Policy::parse("[branches.main]\n").unwrap().cache, None);
+        for (table, words) in [
+            ("", &["[cache]", "push"][..]),
+            (
+                "push = \"scripts/push-cache\"",
+                &["[cache] push", "{folder}"],
+            ),
+            ("push = true", &["[cache] push", "string"]),
+            (
+                "push = [\"scripts/push-cache\", \"{folder}\"]",
+                &["[cache] push", "string"],
+            ),
+            (
+                "push = \"scripts/push-cache {folder}\"\npull = \"x\"",
+                &["[cache] takes no pull"],
+            ),
+        ] {
+            let said = match Policy::parse(&format!("[branches.main]\n\n[cache]\n{table}\n")) {
+                Ok(_) => panic!("{table:?} was read"),
+                Err(e) => format!("{e:#}"),
+            };
+            for w in words {
+                assert!(said.contains(w), "{table:?}: {said}");
+            }
+        }
+    }
+
+    /// cache-push's "A policy that names a push gates as one that names
+    /// none": but for the push itself, the policy reads the same, its
+    /// branches' gates, systems, signers, pools and warnings.
+    #[test]
+    fn a_policy_that_names_a_push_gates_as_one_that_names_none() {
+        let without = "[branches.main]\nrequired = [\"#gate\", \"cli:dist\"]\n\
+             trust = [\"box\", \"forge\"]\nremote = \"origin\"\nsystems = [\"macos-arm64\"]\n\
+             \n[branches.\"bolt/*\"]\nrequire = [\"#gate\"]\ntrust = [\"box\"]\n\
+             remote = \"origin\"\nparallel = 2\n\
+             \n[signers.box]\nssh = \"box ssh-ed25519 AAAA\"\n\
+             \n[signers.forge]\n\
+             github = { workflow = \".github/workflows/sluice.yml\", ref = \"refs/heads/main\" }\n\
+             \n[pools.forge]\ngithub = { workflow = \".github/workflows/sluice.yml\" }\n\
+             signer = \"forge\"\nrunners = { macos-arm64 = \"macos-15\" }\n\
+             \n[runs_on]\n\"cli:dist\" = [\"forge\"]\n\
+             \n[systems]\nmacos-arm64 = { os = \"macos\", arch = \"aarch64\" }\n";
+        let with = format!("{without}\n[cache]\npush = \"scripts/push-cache {{folder}}\"\n");
+        let without = Policy::parse(without).unwrap();
+        let mut with = Policy::parse(&with).unwrap();
+        assert!(with.cache.is_some());
+        assert_eq!(with.branches.len(), 2);
+        assert!(!with.warnings.is_empty(), "a warning to compare");
+        assert_eq!(with.branches, without.branches);
+        assert_eq!(with.systems, without.systems);
+        assert_eq!(with.signers, without.signers);
+        assert_eq!(with.pools, without.pools);
+        assert_eq!(with.warnings, without.warnings);
+        with.cache = None;
+        assert_eq!(with, without, "nothing else of the policy differs");
+    }
+
     /// check-places' "The policy lists where a check may run in [runs_on]"
     /// and "A [runs_on] list that names no place sluice knows is refused"
     /// (`a-policy-lists-where-a-check-may-run@840893b4924b`): each key a
@@ -2676,13 +2792,13 @@ hold = "5m"
         // The pool's machines take their tools from .prototools, and no Nix.
         let setup: Vec<&str> = pool.setup.iter().map(|s| s.name).collect();
         assert_eq!(setup, ["proto"]);
-        // Each Linux archive and the site's on its own system, which only
-        // the pool has a runner for and deneb's signer does not claim. No
-        // gate builds a macOS archive, which sluice does not publish
-        // (.config/timber.toml).
+        // Each archive on its own system, which only the pool has a runner
+        // for and deneb's signer does not claim: the macOS one on the
+        // pool's Mac, never on deneb.
         let archives = [
             ("cli:dist-x86_64-linux", "linux-x64"),
             ("cli:dist-aarch64-linux", "linux-arm64"),
+            ("cli:dist-aarch64-darwin", "pool-macos-arm64"),
             ("site:archive", "linux-x64"),
         ];
         let hosts = places(&[HOSTS]);

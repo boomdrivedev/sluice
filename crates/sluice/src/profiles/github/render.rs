@@ -1,5 +1,6 @@
 //! A submission's report as a pull request shows it: one comment, the
-//! `sluice` check's text, and a check per required check per system. Drawn
+//! `sluice` check's text, and a check for each required check that ended
+//! without a pass. Drawn
 //! from the core's [`VerdictView`] alone, the same whatever task runner
 //! wrote the results, in the layout CI reports on pull requests have taught
 //! their readers: a head line, the totals, and one row per check.
@@ -10,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use sluice_core::verdict_view::{Row, RowResult, Standing, VerdictView};
 use sluice_seams::{Enforced, TaskProgress, TaskState};
 
-use super::forge::{check_name, Posting, Status};
+use super::forge::{Posting, Status};
 use crate::scrub::{last_lines, Scrub};
 
 /// GitHub's most for a comment's body or a check's text.
@@ -125,7 +126,33 @@ pub fn report(view: &VerdictView, cx: &Context) -> String {
     if lean.len() <= MOST {
         return lean;
     }
-    draw(view, cx, Fit::Rows)
+    // As many rows as fit: every one without the passed, or the most that
+    // stay within the length, by halving.
+    let most = if view.rows.is_empty() {
+        view.tasks.len()
+    } else {
+        view.rows.iter().filter(|r| !passed(r)).count()
+    };
+    let all = draw(view, cx, Fit::Rows(most));
+    if all.len() <= MOST {
+        return all;
+    }
+    let (mut fits, mut over) = (0, most);
+    while over - fits > 1 {
+        let n = fits + (over - fits) / 2;
+        if draw(view, cx, Fit::Rows(n)).len() <= MOST {
+            fits = n;
+        } else {
+            over = n;
+        }
+    }
+    draw(view, cx, Fit::Rows(fits))
+}
+
+/// Whether `r` passed, run or replayed: every other result ended without a
+/// pass.
+pub fn passed(r: &Row) -> bool {
+    r.result == RowResult::Passed
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -133,8 +160,9 @@ enum Fit {
     Whole,
     /// Without the output and the changed files.
     NoOutput,
-    /// Only the first rows.
-    Rows,
+    /// Only so many rows that ended without a pass, or so many tasks of a
+    /// combination under test, and a count of the rest.
+    Rows(usize),
 }
 
 fn draw(view: &VerdictView, cx: &Context, fit: Fit) -> String {
@@ -213,10 +241,14 @@ fn draw(view: &VerdictView, cx: &Context, fit: Fit) -> String {
             .unwrap_or_default();
         s.push_str(&format!("\n{on}{}\n", parts.join(" | ")));
     }
+    let shown: Vec<&Row> = match fit {
+        Fit::Rows(n) => view.rows.iter().filter(|r| !passed(r)).take(n).collect(),
+        _ => view.rows.iter().collect(),
+    };
     if !view.rows.is_empty() {
-        s.push_str(&table(&view.rows, fit));
+        s.push_str(&table(view, &shown, fit));
     } else if !view.tasks.is_empty() {
-        s.push_str(&live(&view.tasks));
+        s.push_str(&live(view, fit));
     }
     let executors: BTreeSet<String> = view
         .rows
@@ -242,34 +274,61 @@ fn draw(view: &VerdictView, cx: &Context, fit: Fit) -> String {
             }
             s.push_str(&details("Changed files", &list.join("\n")));
         }
-        s.push_str(&outputs(&view.rows, cx));
+        s.push_str(&outputs(&shown, cx));
     }
-    s.push_str(&kept(&view.rows, cx));
+    s.push_str(&kept(&shown, cx));
     s
 }
 
-/// The rows, failed first, the first [`SHOWN`] open and the rest folded.
-fn table(rows: &[Row], fit: Fit) -> String {
-    let header = "\n|  | Check | Time | Result | Info |\n|---|---|---|---|---|\n";
-    let mut s = String::from(header);
-    for r in rows.iter().take(SHOWN) {
-        s.push_str(&row_line(r));
+/// The rows `shown` of `view`'s, failed first, the first [`SHOWN`] open and
+/// the others folded, then a count of those left out for length.
+fn table(view: &VerdictView, shown: &[&Row], fit: Fit) -> String {
+    let header = "|  | Check | Time | Result | Info |\n|---|---|---|---|---|\n";
+    let mut s = String::new();
+    let (open, folded) = shown.split_at(shown.len().min(SHOWN));
+    if !open.is_empty() {
+        s.push_str(&format!("\n{header}"));
+        s.extend(open.iter().map(|r| row_line(r)));
     }
-    let rest = rows.len().saturating_sub(SHOWN);
-    if rest > 0 {
-        if fit == Fit::Rows {
-            s.push_str(&format!(
-                "\n{rest} more checks, every one shown by `sluice status`.\n"
-            ));
-        } else {
-            let mut more = String::from(header.trim_start());
-            for r in rows.iter().skip(SHOWN) {
-                more.push_str(&row_line(r));
-            }
-            s.push_str(&details(&format!("Every check ({rest} more)"), &more));
+    if !folded.is_empty() {
+        let mut more = String::from(header);
+        more.extend(folded.iter().map(|r| row_line(r)));
+        let what = match fit {
+            Fit::Rows(_) => "More checks that ended without a pass",
+            _ => "Every check",
+        };
+        s.push_str(&details(&format!("{what} ({} more)", folded.len()), &more));
+    }
+    if let Fit::Rows(_) = fit {
+        let passes = view.rows.iter().filter(|r| passed(r)).count();
+        let replayed = view.rows.iter().filter(|r| r.replayed && passed(r)).count();
+        let left = view.rows.len() - passes - shown.len();
+        let mut parts = Vec::new();
+        if left > 0 {
+            parts.push(format!("{left} more ended without a pass"));
         }
+        if passes > 0 {
+            let others = if passes == 1 { "other" } else { "others" };
+            parts.push(format!(
+                "{passes} {others} passed ({} ran, {replayed} replayed)",
+                passes - replayed
+            ));
+        }
+        s.push_str(&left_out(view, &parts));
     }
     s
+}
+
+/// What a report too long for the forge leaves out, and where it all is.
+fn left_out(view: &VerdictView, parts: &[String]) -> String {
+    if parts.is_empty() {
+        return String::new();
+    }
+    format!(
+        "\nNot listed here, for length: {}. `sluice status {} --json` lists every check.\n",
+        parts.join(", "),
+        view.id
+    )
 }
 
 fn row_line(r: &Row) -> String {
@@ -375,24 +434,45 @@ fn info(r: &Row, markdown: bool) -> String {
 /// no outcome until the combination's results are read, so no pull request
 /// is told of a failure before it is attributed
 /// (`only-the-culprits-session-is-told-of-a-failure`).
-fn live(tasks: &[TaskProgress]) -> String {
+fn live(view: &VerdictView, fit: Fit) -> String {
     let mut s = String::from("\n|  | Check | Time | State |\n|---|---|---|---|\n");
-    let mut ordered: Vec<&TaskProgress> = tasks.iter().collect();
+    let mut ordered: Vec<&TaskProgress> = view.tasks.iter().collect();
     ordered.sort_by_key(|t| (rank(t.state), t.target.clone()));
-    for t in ordered {
-        let (icon, word) = match t.state {
-            TaskState::Running => ("🔄", "Running"),
-            TaskState::Waiting => ("⏳", "Waiting"),
-            TaskState::Passed | TaskState::Failed => ("⬜", "Ended"),
-            TaskState::Replayed => ("🟪", "Replayed"),
-        };
+    let shown = match fit {
+        Fit::Rows(n) => n.min(ordered.len()),
+        _ => ordered.len(),
+    };
+    let (listed, left) = ordered.split_at(shown);
+    for t in listed {
+        let (icon, word) = state_word(t.state);
         let took = match (&t.started, &t.ended) {
             (Some(a), Some(b)) => between(a, b).map(time).unwrap_or_default(),
             _ => String::new(),
         };
         s.push_str(&format!("| {icon} | `{}` | {took} | {word} |\n", t.target));
     }
+    let parts: Vec<String> = ["Running", "Waiting", "Ended", "Replayed"]
+        .iter()
+        .filter_map(|word| {
+            let n = left
+                .iter()
+                .filter(|t| state_word(t.state).1 == *word)
+                .count();
+            (n > 0).then(|| format!("{n} {}", word.to_lowercase()))
+        })
+        .collect();
+    s.push_str(&left_out(view, &parts));
     s
+}
+
+/// A task's icon and word while its combination is under test.
+fn state_word(s: TaskState) -> (&'static str, &'static str) {
+    match s {
+        TaskState::Running => ("🔄", "Running"),
+        TaskState::Waiting => ("⏳", "Waiting"),
+        TaskState::Passed | TaskState::Failed => ("⬜", "Ended"),
+        TaskState::Replayed => ("🟪", "Replayed"),
+    }
 }
 
 fn rank(s: TaskState) -> u8 {
@@ -429,7 +509,7 @@ fn executor(e: &Enforced) -> String {
 }
 
 /// What failed checks printed, as the policy asks, scrubbed.
-fn outputs(rows: &[Row], cx: &Context) -> String {
+fn outputs(rows: &[&Row], cx: &Context) -> String {
     let Some(n) = cx.log_lines else {
         return String::new();
     };
@@ -448,7 +528,7 @@ fn outputs(rows: &[Row], cx: &Context) -> String {
 }
 
 /// Where each failed check's output is kept, when it is not posted.
-fn kept(rows: &[Row], cx: &Context) -> String {
+fn kept(rows: &[&Row], cx: &Context) -> String {
     if cx.log_lines.is_some() {
         return String::new();
     }
@@ -501,11 +581,12 @@ pub fn time(ms: u64) -> String {
     }
 }
 
-/// The check of one row, `sluice / <check> (<system>)`, as posted.
-pub fn row_check(r: &Row, cx: &Context) -> (String, Posting) {
-    let status = match r.result {
-        RowResult::Passed => Status::Success,
-        _ => Status::Failure,
+/// The check of one row, as posted.
+pub fn row_check(r: &Row, cx: &Context) -> Posting {
+    let status = if passed(r) {
+        Status::Success
+    } else {
+        Status::Failure
     };
     let mut title = result_word(r).to_lowercase();
     let i = info(r, false);
@@ -519,24 +600,21 @@ pub fn row_check(r: &Row, cx: &Context) -> (String, Posting) {
     if let Some(k) = &r.key {
         summary.push_str(&format!("\nKey `{k}`.\n"));
     }
-    let text = Some(outputs(std::slice::from_ref(r), cx)).filter(|t| !t.is_empty());
-    (
-        check_name(&r.task, r.system.as_deref()),
-        Posting {
-            status,
-            title,
-            summary,
-            text,
-        },
-    )
-}
-
-/// A check per check while its combination is still under test, or after
-/// it was formed again: no outcome yet.
-pub fn pending_check(status: Status, word: &str) -> Posting {
+    let text = Some(outputs(&[r], cx)).filter(|t| !t.is_empty());
     Posting {
         status,
-        title: word.into(),
+        title,
+        summary,
+        text,
+    }
+}
+
+/// A posted failure once its combination formed again: a failure still, as
+/// GitHub keeps a completed check, with nothing of the old combination.
+pub fn formed_again() -> Posting {
+    Posting {
+        status: Status::Failure,
+        title: "formed again".into(),
         summary: String::new(),
         text: None,
     }
@@ -741,12 +819,11 @@ mod tests {
         );
         assert!(!s.contains("- `root:integration`:"), "{s}");
 
-        let (name, posting) = with(None, |cx| row_check(&v.rows[1], cx));
-        assert_eq!(name, check_name("root:integration", None));
+        let posting = with(None, |cx| row_check(&v.rows[1], cx));
         assert_eq!(posting.status, Status::Failure);
         assert_eq!(posting.title, "failed · failed by api:integration");
         assert!(!posting.summary.contains("Key "), "{}", posting.summary);
-        let (_, posting) = with(None, |cx| row_check(&v.rows[0], cx));
+        let posting = with(None, |cx| row_check(&v.rows[0], cx));
         assert!(
             posting.summary.contains("\nKey `api:integration-key`.\n"),
             "{}",
@@ -783,7 +860,7 @@ mod tests {
             "{s}"
         );
 
-        let (_, posting) = with(None, |cx| row_check(&v.rows[0], cx));
+        let posting = with(None, |cx| row_check(&v.rows[0], cx));
         assert_eq!(posting.status, Status::Failure);
         assert_eq!(
             posting.title,
@@ -946,7 +1023,75 @@ mod tests {
         huge.rows.extend(rows);
         let s = with(Some(40), |cx| report(&huge, cx));
         assert!(s.len() <= MOST, "{}", s.len());
-        assert!(s.contains("more checks, every one shown by `sluice status`"));
+        assert_eq!(s.matches("| 🟩 |").count(), 0);
+        for failed in ["`app:test`", "`app:e2e`", "`site:check`"] {
+            assert!(s.contains(&format!("| {failed} |")), "{failed}: {s}");
+        }
+        assert!(
+            s.contains(
+                "Not listed here, for length: 2002 others passed (2001 ran, 1 replayed). \
+                 `sluice status 12 --json` lists every check."
+            ),
+            "{s}"
+        );
+    }
+
+    /// Too many rows ended without a pass for one report: as many as fit
+    /// are listed, one more would not fit, and the rest are counted.
+    #[test]
+    fn a_report_too_long_keeps_the_failures_that_fit() {
+        let mut rows: Vec<Row> = (0..3_000)
+            .map(|i| {
+                let mut r = row(&format!("project-{i:04}:test"), RowResult::Failed);
+                r.log = Some(format!("/kept/project-{i:04}.log"));
+                r
+            })
+            .collect();
+        rows.push(row("app:lint", RowResult::Passed));
+        let v = view(Standing::Blamed { timed_out: false }, rows);
+        let s = with(None, |cx| report(&v, cx));
+        let listed = s.matches("| 🟥 |").count();
+        assert!(s.len() <= MOST, "{}", s.len());
+        assert!((SHOWN..3_000).contains(&listed), "{listed}");
+        let more = with(None, |cx| draw(&v, cx, Fit::Rows(listed + 1)));
+        assert!(more.len() > MOST, "one more fits: {}", more.len());
+        assert_eq!(s.matches("- `project-").count(), listed);
+        assert!(
+            s.contains(&format!(
+                "{} more ended without a pass, 1 other passed (1 ran, 0 replayed)",
+                3_000 - listed
+            )),
+            "{s}"
+        );
+    }
+
+    /// The table of a run under test keeps to the same length, those under
+    /// way first, and counts the tasks it leaves out.
+    #[test]
+    fn a_long_run_under_test_is_cut_to_length() {
+        let mut v = view(Standing::Testing, Vec::new());
+        v.tasks = (0..3_000)
+            .map(|i| TaskProgress {
+                target: format!("project-{i:04}:test"),
+                state: if i == 2_999 {
+                    TaskState::Running
+                } else {
+                    TaskState::Waiting
+                },
+                started: None,
+                ended: None,
+                exit: None,
+            })
+            .collect();
+        let s = with(None, |cx| report(&v, cx));
+        assert!(s.len() <= MOST, "{}", s.len());
+        assert!(s.contains("| 🔄 | `project-2999:test` |"), "{s}");
+        let waiting = 2_999 - s.matches("| ⏳ |").count();
+        assert!(waiting > 0);
+        assert!(
+            s.contains(&format!("Not listed here, for length: {waiting} waiting.")),
+            "{s}"
+        );
     }
 
     #[test]
@@ -954,16 +1099,15 @@ mod tests {
         let mut r = row("cli:build", RowResult::Passed);
         r.system = Some("linux-x64".into());
         r.signer = Some("box".into());
-        let (name, p) = with(None, |cx| row_check(&r, cx));
-        assert_eq!(name, "sluice / cli:build (linux-x64)");
+        let p = with(None, |cx| row_check(&r, cx));
         assert_eq!(p.status, Status::Success);
         assert_eq!(p.title, "passed · sandbox on h1 · signed by box");
         r.took_ms = Some(SLOW_MS + 1);
-        let (_, p) = with(None, |cx| row_check(&r, cx));
+        let p = with(None, |cx| row_check(&r, cx));
         assert_eq!(p.title, "passed · sandbox on h1 · signed by box · slow");
         assert!(p.summary.contains("· **slow** |"), "{}", p.summary);
         let f = row("app:test", RowResult::Failed);
-        assert_eq!(with(None, |cx| row_check(&f, cx)).1.status, Status::Failure);
+        assert_eq!(with(None, |cx| row_check(&f, cx)).status, Status::Failure);
     }
 
     #[test]

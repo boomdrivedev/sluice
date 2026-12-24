@@ -156,6 +156,18 @@ pub trait Rig {
     fn message(&self, rev: &Rev) -> String;
     fn tree(&self, rev: &Rev) -> String;
 
+    /// The revision whose gate judged what landed as `rev`: the one
+    /// `Sluice-Judged-At` its message holds.
+    fn judged_at(&self, rev: &Rev) -> Rev {
+        let m = self.message(rev);
+        let named: Vec<&str> = m
+            .lines()
+            .filter_map(|l| l.strip_prefix("Sluice-Judged-At: "))
+            .collect();
+        assert_eq!(named.len(), 1, "{m}");
+        Rev::new(named[0])
+    }
+
     /// The branch's first-parent history, newest first.
     fn first_parents(&self) -> Vec<Rev> {
         let mut out = Vec::new();

@@ -75,7 +75,7 @@ use sluice_seams::{
     log_tail, AtBound, Enforced, Equip, EquipStep, Equipped, Found, HostRun, KeptOutTask, Limits,
     Network, NotRun, Outcome, Part, Place, Progress, Proof, Reading, Reads, Refusals, Rev,
     RunHandle, RunKind, RunLogs, RunReport, RunRequest, Running, Setting, Settings, Source,
-    StartFailed, TaskLog, TaskProgress, TaskResult, TaskState, TasksOf, Tests, Through,
+    StartFailed, TaskLog, TaskProgress, TaskResult, TaskState, TasksHeld, TasksOf, Tests, Through,
 };
 
 use super::moon::{self, Moon};
@@ -3196,12 +3196,12 @@ impl Tests for Checks {
     /// moon's tasks of each required check, read in a tree of `of.at`
     /// equipped through `Reading`, as the affected reading reads them; each
     /// check its own one task under another runner.
-    fn tasks_of(&self, of: &TasksOf) -> Result<BTreeMap<String, Vec<String>>> {
+    fn tasks_of(&self, of: &TasksOf) -> Result<BTreeMap<String, TasksHeld>> {
         if text(&of.tests, "runner")? != Some("moon") {
             return Ok(of
                 .required
                 .iter()
-                .map(|c| (c.clone(), vec![c.clone()]))
+                .map(|c| (c.clone(), TasksHeld::itself(c)))
                 .collect());
         }
         let scratch = Scratch::make(&self.runs, "reading")?;
@@ -3235,7 +3235,7 @@ impl Tests for Checks {
         let script = scratch.0.join("toolchain.sh");
         let mut equipping = Equipping::new(&request, &env, jobs, &script, self.runs.programs())?;
         equipping.ready(Through::Reading)?;
-        Moon.tasks_of(&equipping.context(), &of.required)
+        Moon.tasks_of(&equipping.context(), &of.required, of.run_alone)
     }
 
     /// `equip.working_copy` equipped through `equip.through` in a scratch

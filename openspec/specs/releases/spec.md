@@ -14,10 +14,10 @@ and timber's alone.
 ### Requirement: sluice and its site are the components of timber's policy
 
 `.config/timber.toml` SHALL declare two components: `sluice`, prefix `v`,
-whose outputs are `sluice-x86_64-linux.tar.gz` and
-`sluice-aarch64-linux.tar.gz`, each made by `cli:dist-<system>`; and
-`site`, prefix `site-v`, whose output is `sluice-site.tar.gz`, made by
-`site:archive`. Each output SHALL be packed as `file`, and each
+whose outputs are `sluice-x86_64-linux.tar.gz`,
+`sluice-aarch64-linux.tar.gz` and `sluice-aarch64-darwin.tar.gz`, each
+made by `cli:dist-<system>`; and `site`, prefix `site-v`, whose output
+is `sluice-site.tar.gz`, made by `site:archive`. Each output SHALL be packed as `file`, and each
 component's paths SHALL be its tasks' inputs. `root:release` SHALL fail
 naming each break of these.
 
@@ -37,9 +37,9 @@ naming each break of these.
 
 #### Scenario: An input outside the component
 
-- **WHEN** a dist task reads `schema/**` and the component's paths leave
+- **WHEN** a dist task reads `plugins/**` and the component's paths leave
   it out
-- **THEN** `root:release` fails, naming the task and `schema/**`
+- **THEN** `root:release` fails, naming the task and `plugins/**`
 
 #### Scenario: An input outside the site
 
@@ -48,9 +48,9 @@ naming each break of these.
 - **THEN** `root:release` fails, naming the task, the diagram and the
   component `site`
 
-#### Scenario: A macOS archive among the outputs
+#### Scenario: An unknown archive among the outputs
 
-- **WHEN** the component's outputs name `sluice-aarch64-darwin.tar.gz`
+- **WHEN** the component's outputs name `sluice-x86_64-darwin.tar.gz`
 - **THEN** `root:release` fails, naming it as none of the release's
   archives
 
@@ -138,11 +138,10 @@ words of timber's `dist.sh`, and pack nothing.
 
 ### Requirement: Every gate requires the archives, built on the pool
 
-Every branch's gate, `main`'s and each bolt's, SHALL require each
-archive's `cli:dist-<system>` on its own system, `linux-x64` or
-`linux-arm64`, and `site:archive` on `linux-x64`, which only the pool
-has runners for and deneb's signer does not claim, and SHALL trust
-`forge`
+Every branch's gate SHALL require each `cli:dist-<system>` on its own
+system, `linux-x64`, `linux-arm64` or `pool-macos-arm64`, and
+`site:archive` on `linux-x64`, which only the pool has runners for and
+deneb's signer does not claim, and SHALL trust `forge`
 (`a-bolts-merge-builds-the-same-files-as-a-merge-into-main@5ae057099787`).
 `main` SHALL run `#check-static` and `#check-fast` on `macos-arm64`, and
 require no dist task whose archive the release does not publish.
@@ -176,9 +175,22 @@ require no dist task whose archive the release does not publish.
 - **WHEN** `[signers.sessions]` claims every system
 - **THEN** `root:release` fails, naming `sessions` and `linux-x64`
 
-#### Scenario: A macOS archive in main's gate
+#### Scenario: The macOS archive on deneb's system
 
-- **WHEN** `main` requires `cli:dist-aarch64-darwin`
+- **WHEN** `main` sends `cli:dist-aarch64-darwin` to `macos-arm64`,
+  which is deneb
+- **THEN** `root:release` fails, naming `main`,
+  `cli:dist-aarch64-darwin` and `pool-macos-arm64`
+
+#### Scenario: A bolt's gate without the macOS archive
+
+- **WHEN** `bolt/*` requires no `cli:dist-aarch64-darwin`
+- **THEN** `root:release` fails, naming `bolt/*`,
+  `cli:dist-aarch64-darwin` and `sluice-aarch64-darwin.tar.gz`
+
+#### Scenario: An unpublished archive in main's gate
+
+- **WHEN** `main` requires `cli:dist-x86_64-darwin`
 - **THEN** `root:release` fails, naming it as a task whose archive the
   release does not publish
 
@@ -203,9 +215,9 @@ the pool has a runner for its system.
 - **THEN** `root:release` fails, naming the pool, `macos-arm64` and
   `nix:build`
 
-### Requirement: The pool's run job pushes each archive's cache entry
+### Requirement: The pool's checks job pushes each archive's cache entry
 
-The run job of sluice's pool SHALL push the cache entries of each build
+The checks job of sluice's pool SHALL push the cache entries of each build
 that its checks left, by the repository's own step after the checks,
 `boomdrivedev/timber-action/push`, given the checkout that sluice's
 action names. Each archive's cache entry is then in timber's store
@@ -213,10 +225,10 @@ before the landing, for the publish to take
 (`a-publish-with-verdicts-asks-the-build-seam-for-nothing@46d5e8f58815`,
 `timbers-action-pushes-a-checks-jobs-cache-entries@537375c8d33a`).
 
-#### Scenario: The run job's own steps
+#### Scenario: The checks job's own steps
 
 - **WHEN** `root:release` reads `.github/workflows/sluice.yml`
-- **THEN** its run job's own steps run `boomdrivedev/timber-action/push`
+- **THEN** its checks job's own steps run `boomdrivedev/timber-action/push`
   with `checkout: ${{ steps.sluice.outputs.checkout }}`
 
 #### Scenario: A push of another checkout
@@ -323,9 +335,10 @@ the three that is missing
 `.config/timber.toml` SHALL declare the installation `github` of
 `sluice`. It SHALL follow `beta`, be applied by GitHub Actions, and
 target `github_release`, with the credential `sluice-releases` and the
-two Linux archives as its assets. So each version that `beta` takes, and
-each `stable` version after it, has the archives that the pools download
-on Linux.
+two Linux archives and the macOS one as its assets. So each version that
+`beta` takes, and each `stable` version after it, has the archives that
+the pools download on Linux and on macOS, and that a person installs on
+a Mac.
 
 #### Scenario: The installation
 
@@ -409,7 +422,8 @@ bindgen SHALL take the runner's libclang.
 
 Every branch's gate SHALL require `#check-static` and `#check-fast`, and
 no gate SHALL require `#check-tools` or `#check-e2e`, which agents and
-people run by hand with `sluice exec`
+people run by hand, outside `sluice exec`, since a run of sluice's reaches
+no container engine
 (`each-gate-requires-the-layers-that-the-changes-risk-tier-asks-for@635eacb32908`).
 `root:release` SHALL fail naming each branch whose gate lacks either
 tier or requires a slow one.

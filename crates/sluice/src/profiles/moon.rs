@@ -40,7 +40,7 @@ use anyhow::{anyhow, bail, Context as _, Result};
 use serde_json::Value;
 use sluice_seams::{
     CheckFigures, EquipStep, FailedBy, KeptOutTask, NotRun, Outcome, Reads, Rev, RunDetail, Source,
-    TaskProgress, TaskResult, TaskState, Through,
+    TaskProgress, TaskResult, TaskState, TasksHeld, Through,
 };
 
 use super::checks::{cold_tests, failed, judged, not_run_reason, printed, Context, Plan};
@@ -258,13 +258,15 @@ impl Moon {
 
     /// The tasks each of `required` holds in the place `cx` is equipped
     /// in: a task its own one, a tag each task moon tags with it, in
-    /// moon's order.
+    /// moon's order; of what a run runs alone, those moon has and does not
+    /// keep out of its CI mode.
     pub fn tasks_of(
         &self,
         cx: &Context,
         required: &[String],
-    ) -> Result<BTreeMap<String, Vec<String>>> {
-        self.tasks_of_by(&InPlace(cx), required)
+        run_alone: bool,
+    ) -> Result<BTreeMap<String, TasksHeld>> {
+        self.tasks_of_by(&InPlace(cx), required, run_alone)
     }
 
     /// [`Moon::tasks_of`], moon asked through `asks`.
@@ -272,20 +274,25 @@ impl Moon {
         &self,
         asks: &dyn Asks,
         required: &[String],
-    ) -> Result<BTreeMap<String, Vec<String>>> {
+        run_alone: bool,
+    ) -> Result<BTreeMap<String, TasksHeld>> {
         let tasks = self.tasks(asks, Affected::All)?;
         Ok(required
             .iter()
             .map(|check| {
-                let held = match check.strip_prefix('#') {
+                let named: Vec<String> = match check.strip_prefix('#') {
                     Some(tag) => tasks
                         .iter()
                         .filter(|(_, task)| task.tags.iter().any(|t| t == tag))
                         .map(|(t, _)| t.clone())
                         .collect(),
+                    None if run_alone && !tasks.contains_key(check) => Vec::new(),
                     None => vec![check.clone()],
                 };
-                (check.clone(), held)
+                let (kept_out, tasks) = named
+                    .into_iter()
+                    .partition(|t| run_alone && tasks.get(t).is_some_and(|t| !t.in_ci));
+                (check.clone(), TasksHeld { tasks, kept_out })
             })
             .collect())
     }
@@ -1967,6 +1974,70 @@ mod tests {
                     "root:integration".to_string()
                 ),
             ]
+        );
+    }
+
+    /// Of what a run runs alone, a name no task has holds none, and one
+    /// whose every task moon keeps out of its CI mode holds none and names
+    /// them; a tag of both kinds holds those a run runs. Any other ask
+    /// reads a plain name as its own one task and a tag as every task
+    /// tagged with it, as `sluice costs` does.
+    #[test]
+    fn a_name_no_run_runs_has_no_tasks() {
+        struct Tasks;
+        impl Asks for Tasks {
+            fn moon(&self, args: &[&str], _: &[(&str, &str)], _: Option<&[u8]>) -> Result<Vec<u8>> {
+                assert_eq!(args, ["query", "tasks"]);
+                Ok(br##"{"tasks":{"app":{
+                  "test":{"target":"app:test","tags":["fast"],"options":{"runInCI":true},"deps":[]},
+                  "serve":{"target":"app:serve","tags":["fast","serve"],"options":{"runInCI":false},"deps":[]}
+                }}}"##
+                .to_vec())
+            }
+
+            fn changed(&self, _: &str, _: &str) -> Result<Vec<String>> {
+                unreachable!("no change is asked of")
+            }
+        }
+        let names = [
+            "app:test",
+            "app:gone",
+            "app:serve",
+            "#fast",
+            "#serve",
+            "#gone",
+        ]
+        .map(String::from);
+        let held = |run_alone| {
+            let of = Moon.tasks_of_by(&Tasks, &names, run_alone).unwrap();
+            names
+                .iter()
+                .map(|n| (of[n].tasks.join(" "), of[n].kept_out.join(" ")))
+                .collect::<Vec<_>>()
+        };
+        let of =
+            |pairs: [(&str, &str); 6]| pairs.map(|(a, b)| (a.to_string(), b.to_string())).to_vec();
+        assert_eq!(
+            held(true),
+            of([
+                ("app:test", ""),
+                ("", ""),
+                ("", "app:serve"),
+                ("app:test", "app:serve"),
+                ("", "app:serve"),
+                ("", ""),
+            ])
+        );
+        assert_eq!(
+            held(false),
+            of([
+                ("app:test", ""),
+                ("app:gone", ""),
+                ("app:serve", ""),
+                ("app:serve app:test", ""),
+                ("app:serve", ""),
+                ("", ""),
+            ])
         );
     }
 
