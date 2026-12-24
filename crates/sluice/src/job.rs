@@ -16,10 +16,10 @@ use std::io::Write;
 use std::path::Path;
 
 use anyhow::{bail, Context, Result};
-use sluice_core::{Clock, Seams, Sluice, Started, Unsigned};
+use sluice_core::{Clock, JobStart, Seams, Sluice, Started, Unsigned};
 use sluice_seams::{
     Carried, Changes, Guard, Progress, ReadRefused, ResultAsk, Rev, RunHandle, RunLogs, RunReport,
-    Snapshot, State, TaskProgress, Written,
+    Snapshot, StartFailed, State, TaskProgress, Written,
 };
 
 use crate::profiles::checks::Handed;
@@ -36,6 +36,30 @@ pub const PROOF: &str = "proof";
 
 /// The file of a run job's directory saying why it holds no report.
 pub const WHY: &str = "why";
+
+/// The file of a run job's directory naming the step its run's start failed
+/// at, on one line, beside [`WHY`], where the run could not start.
+pub const STEP: &str = "step";
+
+/// What the words of a start that failed begin with in [`WHY`].
+const COULD_NOT_START: &str = "could not start: ";
+
+/// The start that failed which `dir`, a run job's directory whose `why`
+/// says that its run could not start, names: the step in `step`, or `start`
+/// where it names none that sluice knows, as an older sluice's job, and
+/// the step's own words.
+fn failed_start(dir: &Path, why: &str) -> StartFailed {
+    let named = std::fs::read_to_string(dir.join(STEP)).unwrap_or_default();
+    let step = StartFailed::OF_A_JOB
+        .into_iter()
+        .find(|step| *step == named.trim())
+        .unwrap_or(StartFailed::START);
+    let why = why.trim();
+    StartFailed {
+        step: step.into(),
+        words: why.strip_prefix(COULD_NOT_START).unwrap_or(why).into(),
+    }
+}
 
 /// Why a run job's run that started holds no report: its executor stopped
 /// before it reported, or its job was stopped before the run ended. Each is
@@ -116,7 +140,8 @@ pub fn run(
                 Toolchain::Policy => None,
                 Toolchain::Setup(argv) => Some(entering::Entering::new(seams.tests, argv)),
                 Toolchain::Unread(why) => {
-                    return no_report(&dir, &format!("could not start: {why}"), out)
+                    let why = format!("{COULD_NOT_START}{why}");
+                    return no_report(&dir, &why, Some(StartFailed::SETUP), out);
                 }
             };
             let seams = Seams {
@@ -157,23 +182,27 @@ pub fn run(
             let run = match started {
                 Ok(Started::Running(run)) => run,
                 Ok(Started::AtBound) => {
-                    return no_report(&dir, "the runner had no room for the run", out)
+                    let why = "the runner had no room for the run";
+                    return no_report(&dir, why, Some(StartFailed::ROOM), out);
                 }
-                Ok(Started::NotRun(why) | Started::Unmade(why)) => {
-                    return no_report(&dir, &why, out)
+                Ok(Started::NotRun { why, failed }) => {
+                    return no_report(&dir, &why, Some(&failed.step), out)
                 }
-                Err(why) => return no_report(&dir, &why, out),
+                Ok(Started::Unmade(why)) => {
+                    return no_report(&dir, &why, Some(StartFailed::CHECKOUT), out)
+                }
+                Err(why) => return no_report(&dir, &why, Some(StartFailed::START), out),
             };
             let ended = (|| loop {
                 match tests.progress(&run)? {
                     Progress::Running => {
                         if !pause.pause() {
                             stopped.set(true);
-                            no_report(&dir, JOB_STOPPED, out)?;
+                            no_report(&dir, JOB_STOPPED, None, out)?;
                             return Ok(STOPPED);
                         }
                     }
-                    Progress::Lost => return no_report(&dir, EXECUTOR_STOPPED, out),
+                    Progress::Lost => return no_report(&dir, EXECUTOR_STOPPED, None, out),
                     Progress::Finished(report) => {
                         return hand_over(&dir, tests, &run, &report, out);
                     }
@@ -817,6 +846,7 @@ fn record_head(
 /// its words naming where the pool keeps its log
 /// (`a-pools-job-start-is-its-claim-and-a-lost-job-lapses`); one whose why
 /// says its tests never began counts toward nothing
+/// and is kept as the pool's fault, with the step the job names in `step`
 /// (`a-run-whose-gate-never-started-blames-no-one`). Where the claim no
 /// longer holds the run, nothing is written and the record is refused
 /// (`a-claim-lapses-only-when-its-holder-shows-no-sign-of-life`); where it
@@ -856,6 +886,7 @@ fn record(
     let planned_none = kept
         .as_ref()
         .is_some_and(|k| passed_with_no_task(&k.report));
+    let start = handed_start(bundle.is_some() || ran.is_some(), from);
     let (signed, why, unsigned) = match bundle {
         Some(path) => {
             let bytes = std::fs::read(path)
@@ -905,10 +936,7 @@ fn record(
         ),
         None if ran.is_some() => (Vec::new(), NOTHING_SIGNED.to_string(), Unsigned::Uncounted),
         None => {
-            let why = from
-                .map(handed_dir)
-                .and_then(|d| std::fs::read_to_string(d.join(WHY)).ok())
-                .filter(|why| !why.trim().is_empty());
+            let why = from.map(handed_dir).and_then(|d| handed_why(&d));
             let unsigned = match why.as_deref() {
                 None => Unsigned::Lost,
                 Some(why) if lost(why) => Unsigned::Lost,
@@ -925,6 +953,7 @@ fn record(
     let read = sluice_core::JobRead {
         report: kept.as_ref().map(|k| &k.report),
         at: handed.at.as_deref(),
+        start: start.as_start(),
     };
     if !s.end_read(branch, claim, &signed, &left, &why, unsigned, read)? {
         writeln!(
@@ -947,6 +976,49 @@ fn record(
         writeln!(out, "left without a result: {}: {}", n.task, n.reason)?;
     }
     Ok(0)
+}
+
+/// The `why` of a run job's directory, where it says one.
+fn handed_why(dir: &Path) -> Option<String> {
+    let why = std::fs::read_to_string(dir.join(WHY)).ok()?;
+    (!why.trim().is_empty()).then_some(why)
+}
+
+/// What a run job's hand-over says of its run's start, as [`JobStart`]
+/// holds it for the record.
+#[derive(Debug, PartialEq, Eq)]
+enum HandedStart {
+    Unsaid,
+    Started,
+    Failed(StartFailed),
+}
+
+impl HandedStart {
+    fn as_start(&self) -> JobStart<'_> {
+        match self {
+            HandedStart::Unsaid => JobStart::Unsaid,
+            HandedStart::Started => JobStart::Started,
+            HandedStart::Failed(failed) => JobStart::Failed(failed),
+        }
+    }
+}
+
+/// What the run job that handed over `from`, where it did, says of its
+/// run's start: it started where it reported or its results were signed,
+/// `ran`, or its `why` says that it was lost, and could not start for any
+/// other why. With neither, nothing says.
+fn handed_start(ran: bool, from: Option<&Path>) -> HandedStart {
+    if ran {
+        return HandedStart::Started;
+    }
+    let Some(dir) = from.map(handed_dir) else {
+        return HandedStart::Unsaid;
+    };
+    match handed_why(&dir) {
+        None => HandedStart::Unsaid,
+        Some(why) if lost(&why) => HandedStart::Started,
+        Some(why) => HandedStart::Failed(failed_start(&dir, &why)),
+    }
 }
 
 /// The host that leads `branch` records each run of it that a pool's job
@@ -1452,11 +1524,15 @@ fn release(
 }
 
 /// A run job whose run reported nothing says why in `dir`, which the sign
-/// job records as a run that ended with no outcome.
-fn no_report(dir: &Path, why: &str, out: &mut dyn Write) -> Result<i32> {
+/// job records as a run that ended with no outcome, and beside it `step`,
+/// the step its start failed at, where it could not start.
+fn no_report(dir: &Path, why: &str, step: Option<&str>, out: &mut dyn Write) -> Result<i32> {
     std::fs::create_dir_all(dir)
         .with_context(|| format!("making the job's directory {}", dir.display()))?;
     std::fs::write(dir.join(WHY), why)?;
+    if let Some(step) = step {
+        std::fs::write(dir.join(STEP), format!("{step}\n"))?;
+    }
     writeln!(out, "sluice job run: no report: {why}")?;
     Ok(INTERNAL)
 }
@@ -1718,6 +1794,73 @@ mod tests {
             assert_eq!(pool_of_claim(claim).unwrap(), "forge", "{claim}");
         }
         assert!(pool_of_claim("build-1").is_err());
+    }
+
+    /// What a run job hands over says whether its run started, for each row
+    /// of the table that the record reads by: the step is the one it names,
+    /// `start` where it names none or one that is not in the list, and the
+    /// words those of `why` alone.
+    #[test]
+    fn a_hand_over_says_whether_its_run_started() {
+        let words = "proto install: could not be run: No such file or directory";
+        let not = format!("{COULD_NOT_START}{words}");
+        let failed = |step: &str, words: &str| {
+            HandedStart::Failed(StartFailed {
+                step: step.into(),
+                words: words.into(),
+            })
+        };
+        let lost = |why: &str| format!("{why}\nits checkout p was not released: no such place");
+        let rows = [
+            (true, None, None, HandedStart::Started),
+            (true, Some(not.clone()), Some("equip"), HandedStart::Started),
+            (
+                false,
+                Some(EXECUTOR_STOPPED.into()),
+                None,
+                HandedStart::Started,
+            ),
+            (false, Some(lost(JOB_STOPPED)), None, HandedStart::Started),
+            (
+                false,
+                Some(not.clone()),
+                Some("equip\n"),
+                failed("equip", words),
+            ),
+            (
+                false,
+                Some("the runner had no room for the run".into()),
+                Some("room"),
+                failed("room", "the runner had no room for the run"),
+            ),
+            (
+                false,
+                Some(not.clone()),
+                Some("setup"),
+                failed("setup", words),
+            ),
+            (false, Some(not.clone()), None, failed("start", words)),
+            (false, Some(not), Some("dispatch"), failed("start", words)),
+            (false, None, None, HandedStart::Unsaid),
+            (
+                false,
+                Some(" \n".into()),
+                Some("equip"),
+                HandedStart::Unsaid,
+            ),
+        ];
+        for (ran, why, step, says) in rows {
+            let dir = tempfile::tempdir().unwrap();
+            if let Some(why) = &why {
+                std::fs::write(dir.path().join(WHY), why).unwrap();
+            }
+            if let Some(step) = step {
+                std::fs::write(dir.path().join(STEP), step).unwrap();
+            }
+            let read = handed_start(ran, Some(dir.path()));
+            assert_eq!(read, says, "{ran} {why:?} {step:?}");
+        }
+        assert_eq!(handed_start(false, None), HandedStart::Unsaid);
     }
 
     /// `sluice job run --own-machine` binds its instance on the run's own

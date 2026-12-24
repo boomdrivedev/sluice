@@ -259,6 +259,7 @@ fn a_stale_checkout_whose_release_fails_has_its_run_opened_again() {
     assert_eq!(held.len(), 1, "{held:?}");
     assert_eq!((held[0].place.as_str(), held[0].tries), (stale.as_str(), 1));
     assert!(h.w().requests().is_empty(), "nothing started");
+    h.pass_waits();
     h.step();
     let started: Vec<String> = h.w().requests().into_iter().map(|r| r.place.name).collect();
     assert_eq!(started.len(), 1);

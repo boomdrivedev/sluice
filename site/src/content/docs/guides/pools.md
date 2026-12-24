@@ -125,6 +125,47 @@ own start, and its time limit counts from there.
 A job that ends with nothing recorded is a claim that lapsed: its checks
 run again in a run of their own.
 
+### A run the pool couldn't start
+
+A run whose tests never began on the pool's machine is the queue's own
+fault. Its checkout couldn't be equipped, for one, or the forge refused
+the job. No submission is blamed, and the run counts toward no runs in
+a row. `sluice status <branch>` names the pool, the system, the step
+that failed and its words:
+
+```
+could not start: 5 runs of main on pool/forge (linux-x64) since 2026-12-23T12:37:10Z, its equip failing, so nobody is blamed and its submissions wait to be tried again at 2026-12-23T13:20:00Z: proto install: could not be run: No such file or directory
+```
+
+The pool then waits before it gets a run of that branch on that system
+again: one minute after the first failure, and twice as long after each
+further one in a row, up to thirty minutes. While it waits:
+
+- The next pool in the policy's order that may take the run gets it, and
+  so does a host that may take it.
+- Runs on another system and runs of another branch go on.
+- The run stays open, however long the wait, past the branch's `timeout`
+  too.
+
+A change of the branch's first combination ends the wait at once: its
+first submission withdrawn, or a landing. The fault itself stands until
+a job of the pool on that system starts its run, whatever the run comes
+to. A host that couldn't start a run waits in the same way.
+
+The run job hands over two files that say this, in the directory
+`sluice job run --out` names:
+
+- `why` says why the run has no report, as `could not start: proto
+  install: could not be run`.
+- `step` names the step that failed, on one line: `equip`, `runner`,
+  `executor`, `checkout`, `room`, `setup` or `start`. With no `step`, or
+  another word in it, sluice reads `start`.
+
+`setup` is a setup of the machine that couldn't be installed, or one the
+tree under test names that sluice can't read. The step that installs a
+setup writes both files itself, since `sluice job run` never ran. A job that leaves no report and no `why` is a claim that lapsed,
+and counts toward the runs in a row.
+
 ## A pool of your own hosts
 
 A pool can also be some of your own hosts, such as a Mac set aside for
@@ -286,8 +327,10 @@ jobs:
 The host that runs the branch's queue reads the tree's setup before it
 starts the workflow. Where the tree names a
 [setup sluice does not know](/reference/configuration/#setup-the-tools-on-a-pools-machine),
-or no pool of that name, no job starts. `sluice status` says why, and
-nobody is blamed.
+or no pool of that name, no job starts. It's a
+[run the pool couldn't start](#a-run-the-pool-couldnt-start), at the step
+`setup`, and the host reads the tree again only once the pool's wait is
+over.
 
 That host records the run. Once the workflow run
 has completed and its sign job is done, the host downloads what the two

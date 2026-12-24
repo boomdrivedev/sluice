@@ -282,20 +282,20 @@ impl Sluice<'_> {
         unmet: &Unmet,
         now: &str,
     ) -> Result<Option<(String, Part)>> {
-        let mine = |runs: &[SystemRun], run: &SystemRun| {
-            self.claimable(runs, run, home, rules, listed, unmet)
+        let mine = |asked: bool, runs: &[SystemRun], run: &SystemRun| {
+            self.claimable(line, asked, runs, run, home, rules, listed, unmet, now)
         };
         if line
             .owners_at_work(false)
             .flat_map(unclaimed)
-            .any(|(c, i)| mine(&c.runs, &c.runs[i]))
+            .any(|(c, i)| mine(false, &c.runs, &c.runs[i]))
         {
             return Ok(None);
         }
         let next = line
             .owners_at_work(true)
             .flat_map(unclaimed)
-            .find(|(c, i)| mine(&c.runs, &c.placed(*i)));
+            .find(|(c, i)| mine(true, &c.runs, &c.placed(*i)));
         let Some((c, i)) = next else {
             return Ok(None);
         };

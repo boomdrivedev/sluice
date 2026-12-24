@@ -60,7 +60,7 @@ pub use owed::{
     Collect, ConfirmAs, Confirmation, Confirmations, DeliveryView, OutcomesRead, Owed, OwedOutcome,
     OwedView, ReadOutcome, ReaderView, UnreadStore,
 };
-pub use step::{JobRead, Round, SignedResult, Started, Step, Unsigned};
+pub use step::{JobRead, JobStart, Round, SignedResult, Started, Step, Unsigned};
 
 /// The `tracing` target of a failure's output, one event per failed task
 /// with the output as its message: telemetry sends it as its level says,

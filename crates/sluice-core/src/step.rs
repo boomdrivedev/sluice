@@ -143,9 +143,10 @@ pub enum Started {
     /// The host had no room for it: it is open again, counting
     /// toward nothing.
     AtBound,
-    /// Its tests did not run, for this reason: the run is recorded as one
-    /// whose tests could not run.
-    NotRun(String),
+    /// Its tests did not run, for `why`: the run is recorded as one whose
+    /// tests could not run. `failed` is the step its start failed at, with
+    /// that step's words.
+    NotRun { why: String, failed: StartFailed },
     /// Its place could not be made, for this reason: the run never began,
     /// so it is open again with no outcome, its record saying why, and it
     /// counts toward no runs in a row.
@@ -241,6 +242,22 @@ pub struct JobRead<'a> {
     pub report: Option<&'a RunReport>,
     /// Where the pool keeps the job's log.
     pub at: Option<&'a str>,
+    /// What it says of its run's start.
+    pub start: JobStart<'a>,
+}
+
+/// What a pool's run job says of its run's start, by which the pool's fault
+/// begins, goes on or ends (`a-run-whose-gate-never-started-blames-no-one`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum JobStart<'a> {
+    /// Nothing says: a job that handed over no report and no why, a lapsed
+    /// claim. No fault begins or ends.
+    #[default]
+    Unsaid,
+    /// The run started, whatever it came to.
+    Started,
+    /// The run could not start.
+    Failed(&'a StartFailed),
 }
 
 impl JobRead<'_> {
@@ -1959,7 +1976,10 @@ impl Sluice<'_> {
     /// it, a check failed by a task it depends on, and the job's address
     /// where a check failed. Nothing of the revision changes between two of
     /// its runs, so each check a reported one leaves with no outcome counts
-    /// toward the runs in a row, whatever it was left out for.
+    /// toward the runs in a row, whatever it was left out for. A run that
+    /// could not start is the pool's fault on its system, kept in the write
+    /// that ends the run, and one that started ends that fault there; the
+    /// job's own start does not, since the machine's setup follows it.
     #[allow(clippy::too_many_arguments)]
     pub fn end_read(
         &self,
@@ -2007,16 +2027,36 @@ impl Sluice<'_> {
             .filter(|s| of_run(&s.check) || (failed_by.is_none() && s.outcome == Outcome::Fail))
             .collect();
         let left: Vec<&NotRun> = left.iter().filter(|n| of_run(&n.task)).collect();
-        self.update(branch, |l| {
+        let pool = start_failures::pool_of(claim);
+        let unstarted = match read.start {
+            JobStart::Failed(failed) => Some(StartFailed {
+                step: failed.step.clone(),
+                words: capped(&failed.words),
+            }),
+            JobStart::Unsaid | JobStart::Started => None,
+        };
+        let (ended, begun) = self.update(branch, |l| {
             let now = self.now();
             let held = l
                 .runs()
                 .find(|(_, _, r)| r.holder() == Some(claim) && r.state.held())
                 .map(|(id, i, _)| (id.to_string(), i));
             let Some((cand, i)) = held else {
-                return Ok(false);
+                return Ok((false, false));
             };
             let owner = l.owner(&cand).expect("the run's owner");
+            let begun = match (&pool, &unstarted) {
+                (Some(pool), Some(failed)) => note_unstarted(l, pool, &owner, i, failed, &now),
+                (Some(pool), None) if read.start == JobStart::Started => {
+                    let system = owner.runs[i].system.as_deref();
+                    let standing = &mut l.doc.start_failures;
+                    for line in start_failures::end(standing, pool, system, &now) {
+                        l.log(&now, line);
+                    }
+                    false
+                }
+                _ => false,
+            };
             let mut outcomes: BTreeMap<String, CheckOutcome> = signed
                 .iter()
                 .map(|s| {
@@ -2131,8 +2171,12 @@ impl Sluice<'_> {
                 untaken: false,
             };
             end_run(l, &cand, i, ended, &now);
-            Ok(true)
-        })
+            Ok((true, begun))
+        })?;
+        if let (true, Some(pool), Some(failed)) = (begun, &pool, &unstarted) {
+            warn_unstarted(branch, pool, failed);
+        }
+        Ok(ended)
     }
 
     /// Start a run of `head`, a pull request's head onto `branch`, as
@@ -2149,7 +2193,7 @@ impl Sluice<'_> {
     /// (`a-pull-requests-head-run-counts-by-its-key`). A checkout that
     /// cannot be made is [`Started::Unmade`], and a start that fails, or
     /// a gate that has no check for `pool` on `system`,
-    /// [`Started::NotRun`].
+    /// [`Started::NotRun`], and keeps no fault of the pool's.
     pub fn start_head(
         &self,
         branch: &str,
@@ -2176,9 +2220,12 @@ impl Sluice<'_> {
             .collect();
         if required.is_empty() {
             let on = system.map(|s| format!(" on {s}")).unwrap_or_default();
-            return Ok(Started::NotRun(format!(
-                "no required check of {branch} may run in the pool {pool}{on}"
-            )));
+            let why = format!("no required check of {branch} may run in the pool {pool}{on}");
+            let failed = StartFailed {
+                step: StartFailed::START.into(),
+                words: why.clone(),
+            };
+            return Ok(Started::NotRun { why, failed });
         }
         let cost = rules.cost_of(&required);
         let Some(part) = self.seams.tests.hold(RunKind::Queue, branch, &cost)? else {
@@ -2211,7 +2258,10 @@ impl Sluice<'_> {
             Ok(run) => Ok(Started::Running(run)),
             Err(e) if e.downcast_ref::<AtBound>().is_some() => Ok(Started::AtBound),
             Err(e) if passes_through(&e) => Err(e),
-            Err(e) => Ok(Started::NotRun(could_not_start(&e))),
+            Err(e) => Ok(Started::NotRun {
+                why: could_not_start(&e),
+                failed: failed_step(&e),
+            }),
         }
     }
 
@@ -2301,7 +2351,7 @@ impl Sluice<'_> {
                 words: why.clone(),
             };
             self.not_started(branch, c, i, &name, &report, &failed, releases)?;
-            return Ok(Started::NotRun(why));
+            return Ok(Started::NotRun { why, failed });
         }
         // A run of the gate, a candidate's first or a follow-up given every
         // check, runs the checks its combination affects since the branch's
@@ -2378,19 +2428,9 @@ impl Sluice<'_> {
         };
         let why = could_not_start(&e);
         let report = unstarted(&checks, kind, why.clone());
-        // The step the check seam names, or its start as a whole.
-        let failed = match sluice_seams::start_failed(&e) {
-            Some(f) => StartFailed {
-                step: f.step.clone(),
-                words: capped(&f.words),
-            },
-            None => StartFailed {
-                step: START.into(),
-                words: capped(&format!("{e:#}")),
-            },
-        };
+        let failed = failed_step(&e);
         self.not_started(branch, c, i, &name, &report, &failed, releases)?;
-        Ok(Started::NotRun(why))
+        Ok(Started::NotRun { why, failed })
     }
 
     /// Run `i` of candidate `cand`, claimed into `place`, written running
@@ -2439,7 +2479,8 @@ impl Sluice<'_> {
             );
             // A run started here ends this host's failure to start one
             // (`a-run-whose-gate-never-started-blames-no-one`).
-            for line in start_failures::end(&mut l.doc.start_failures, &self.peer.name, &now) {
+            let standing = &mut l.doc.start_failures;
+            for line in start_failures::end(standing, &self.peer.name, None, &now) {
                 l.log(&now, line);
             }
             Ok(())
@@ -2492,9 +2533,10 @@ impl Sluice<'_> {
     /// as a run whose checkout could not be made, it has no outcome, counts
     /// toward no runs in a row and blames nobody, and its follow-up is open
     /// for any host, its record saying why until its next run has a result.
-    /// It is the queue's own fault, kept for this host with the step and
-    /// its words until the host starts a run of the branch, and the
-    /// operator is told as the host's failure begins
+    /// It is the queue's own fault, kept for this host and the run's system
+    /// with the step and its words until the host starts a run of the
+    /// branch, and the operator is told as the host's failure begins. The
+    /// host waits before it tries the branch on that system again
     /// (`a-run-whose-gate-never-started-blames-no-one`). Its checkout,
     /// where one was made, is released only once that end is written, as a
     /// run refused at the bound has its released ([`Sluice::release_ended`]).
@@ -2536,24 +2578,15 @@ impl Sluice<'_> {
                     not_run: report.not_run.clone(),
                 },
             );
-            let lines = start_failures::note(
-                &mut l.doc.start_failures,
-                host,
-                &failed.step,
-                &failed.words,
-                &now,
-            );
-            let begun = !lines.is_empty();
-            for line in lines {
-                l.log(&now, line);
-            }
+            let owner = l.owner(&c.id).expect("the run's owner");
+            let begun = note_unstarted(l, host, &owner, i, failed, &now);
             // Ended with no outcome, counting toward nothing, its follow-up
             // holding its checks.
             end_run(l, &c.id, i, with_none(&report.not_run, &now), &now);
             Ok(begun)
         })?;
         if begun {
-            warn_not_started(branch, host, &failed.step, &failed.words);
+            warn_unstarted(branch, host, failed);
         }
         if made {
             self.release_ended(branch, &c.id, i, place, releases)?;
@@ -5479,7 +5512,9 @@ impl Sluice<'_> {
                 c.runs
                     .iter()
                     .enumerate()
-                    .filter(|(_, r)| self.claimable(&c.runs, r, home, rules, listed, unmet))
+                    .filter(|(_, r)| {
+                        self.claimable(line, false, &c.runs, r, home, rules, listed, unmet, now)
+                    })
                     .map(|(i, _)| (c.id.clone(), i))
                     .collect::<Vec<_>>()
             })
@@ -5578,9 +5613,9 @@ impl Sluice<'_> {
         let every_known = line.doc.verified;
         for id in start {
             let mut runs = open_runs(rules, home);
-            let mine = runs
-                .iter()
-                .position(|r| self.claimable(&runs, r, home, rules, listed, unmet));
+            let mine = runs.iter().position(|r| {
+                self.claimable(line, false, &runs, r, home, rules, listed, unmet, now)
+            });
             // A candidate this host would run starts only with room held
             // for it. On a branch whose records are on its remote, a lead
             // with no room opens it all the same, its runs open to every
@@ -5692,19 +5727,29 @@ impl Sluice<'_> {
         run.holder().is_none_or(|h| h == self.peer.name)
     }
 
-    /// Whether this instance takes `run`: one it may take, on a host that
-    /// meets what the branch's runs ask of it, which is looked at only
-    /// here, once a round.
+    /// Whether this instance takes `run`, one of `runs`, of a combination
+    /// of `line` or `asked` for: one it may take, on a host that does not
+    /// wait to try the branch on that system again after a start that
+    /// failed, and that meets what the branch's runs ask of it, which is
+    /// looked at only here, once a round. A host that waits may take the
+    /// run all the same ([`Sluice::may_claim`]), so its wait ends no run as
+    /// untaken, and it turns none down.
+    #[allow(clippy::too_many_arguments)]
     fn claimable(
         &self,
+        line: &Line,
+        asked: bool,
         runs: &[SystemRun],
         run: &SystemRun,
         home: Option<&str>,
         rules: &Rules,
         listed: bool,
         unmet: &Unmet,
+        now: &str,
     ) -> bool {
-        self.may_claim(runs, run, home, rules, listed) && self.meets(unmet)
+        self.may_claim(runs, run, home, rules, listed)
+            && !waits_there(line, &self.peer.name, run, asked, now)
+            && self.meets(unmet)
     }
 
     /// Whether this host meets what `unmet`'s limits ask of it, what its
@@ -5903,10 +5948,13 @@ impl Sluice<'_> {
     /// live instance able to take it has room for by its last sign of
     /// life, the policy's pools tried in order
     /// (`a-pool-gets-a-run-only-when-no-live-host-has-room`); its job is
-    /// dispatched by [`Sluice::perform_dispatches`]. The claim holds only
-    /// the checks that the combination can change ([`Sluice::spared`]);
-    /// where there are none the run is ended with no claim
-    /// (`a-run-runs-the-checks-its-candidate-affects@e25bf2350d01`).
+    /// dispatched by [`Sluice::perform_dispatches`]. A pool that waits to
+    /// try the branch on the run's system again after a start that failed
+    /// is passed over, and so is the room of a host that waits. Of the pool
+    /// then chosen, the claim holds only the checks that the combination can
+    /// change ([`Sluice::spared`]); where there are none the run is ended
+    /// with no claim, which is no start of the pool and leaves its fault as
+    /// it stands (`a-run-runs-the-checks-its-candidate-affects@e25bf2350d01`).
     #[allow(clippy::too_many_arguments)]
     fn launch_on_pools(
         &self,
@@ -5939,6 +5987,7 @@ impl Sluice<'_> {
         // own room (design 8 of
         // `a-hosts-room-is-counted-in-cores-and-memory-against-declared-costs`).
         let mut rooms: Vec<(
+            String,
             Option<String>,
             Option<String>,
             Option<sluice_seams::HostRoom>,
@@ -5952,6 +6001,7 @@ impl Sluice<'_> {
             }
             let v: serde_json::Value = serde_json::from_slice(&beat).unwrap_or_default();
             rooms.push((
+                host,
                 v["signer"].as_str().map(str::to_string),
                 v["system"].as_str().map(str::to_string),
                 serde_json::from_value::<sluice_seams::HostRoom>(v.clone()).ok(),
@@ -5993,7 +6043,8 @@ impl Sluice<'_> {
             // (`a-pool-gets-a-run-only-when-no-live-host-has-room@2ae0b07cff0f`).
             let checks = placed_checks(runs, run, rules);
             let cost = rules.cost_of(&given_checks(run, rules));
-            let mut could = self.claimable(runs, run, home, rules, listed, unmet);
+            let mut could =
+                self.claimable(line, c.asked(), runs, run, home, rules, listed, unmet, now);
             if could {
                 // An asked run this host has room for was offered to it
                 // before the pools were asked, and refused for the queue.
@@ -6007,10 +6058,11 @@ impl Sluice<'_> {
             // A live host that may take it, with room for its cost there,
             // the even share of that host where a check declares none.
             let mut taker = None;
-            for (signer, system, room) in rooms.iter_mut() {
+            for (host, signer, system, room) in rooms.iter_mut() {
                 let may = signer.as_deref().is_some_and(|s| {
                     trusted(s, run.system.as_deref()) && rules.may_run_on(&checks, Some(s))
-                }) && (run.system.is_none() || *system == run.system);
+                }) && (run.system.is_none() || *system == run.system)
+                    && !waits_there(line, host, run, c.asked(), now);
                 if !may {
                     continue;
                 }
@@ -6030,7 +6082,7 @@ impl Sluice<'_> {
             }
             // The first pool that starts jobs with a runner of the run's
             // system, whose signer the gate trusts, where every check of it
-            // may run.
+            // may run, and that does not wait to try the branch there again.
             let pool = policy.pools.iter().find(|p| {
                 p.starts_jobs()
                     && trusted(&p.signer, run.system.as_deref())
@@ -6039,6 +6091,13 @@ impl Sluice<'_> {
                         None => !p.runners.is_empty(),
                     }
                     && rules.may_run_in_pool(&checks, &p.name)
+                    && !waits_there(
+                        line,
+                        &start_failures::pool_name(&p.name),
+                        run,
+                        c.asked(),
+                        now,
+                    )
             });
             let Some(pool) = pool else {
                 continue;
@@ -6144,10 +6203,10 @@ impl Sluice<'_> {
     /// logged with it, carrying the forge's words where the dispatch's
     /// answer was not read, which is never sent again. A dispatch the forge
     /// refused ends the run with no outcome, naming the refusal, closed,
-    /// its follow-up the lead's to open, and fails the round with the
-    /// forge's words. A run whose tree names no setup that sluice can read
-    /// for its pool on GitHub gets no job, and the round goes on
-    /// ([`Sluice::setup_unread`]).
+    /// its follow-up the lead's to open, is kept as the pool's fault, and
+    /// fails the round with the forge's words. A run whose tree names no
+    /// setup that sluice can read for its pool on GitHub gets no job, and
+    /// the round goes on ([`Sluice::setup_unread`]).
     fn perform_dispatches(&self, branch: &str, asked: bool) -> Result<()> {
         let line = self.read_line(branch)?;
         let undispatched: Vec<(RunOwner, usize)> = line
@@ -6239,20 +6298,29 @@ impl Sluice<'_> {
                         Err(e) if sluice_seams::stopped(&e) => return Err(e),
                         Err(e) => {
                             let why = format!("the forge refused its dispatch: {e:#}");
-                            self.update(branch, |l| {
+                            let host = start_failures::pool_name(&pool.name);
+                            let failed = StartFailed {
+                                step: StartFailed::DISPATCH.into(),
+                                words: capped(&format!("{e:#}")),
+                            };
+                            let begun = self.update(branch, |l| {
                                 let now = self.now();
                                 let Some(xr) = l.owner_mut(&c.id).and_then(|x| x.runs.get_mut(i))
                                 else {
-                                    return Ok(());
+                                    return Ok(false);
                                 };
                                 if xr.state != RunState::Claimed || xr.holder() != Some(&claim) {
-                                    return Ok(());
+                                    return Ok(false);
                                 }
                                 xr.place = None;
                                 let none = lost(&given_checks(xr, &rules), &why);
+                                let begun = note_unstarted(l, &host, &c, i, &failed, &now);
                                 end_run(l, &c.id, i, with_none(&none, &now), &now);
-                                Ok(())
+                                Ok(begun)
                             })?;
+                            if begun {
+                                warn_unstarted(branch, &host, &failed);
+                            }
                             return Err(e);
                         }
                     }
@@ -6293,8 +6361,10 @@ impl Sluice<'_> {
     /// machine could install nothing for the tree. As a run whose tests
     /// could not start, it ends with no outcome, counts toward no runs in a
     /// row and blames nobody, its follow-up the lead's to open; the queue
-    /// keeps the fault for the pool, at the step `setup`, in the same
-    /// write, and the operator is told as it begins
+    /// keeps the fault for the pool and the run's system, at the step
+    /// `setup`, in the same write, and the operator is told as it begins.
+    /// The pool waits before it gets a run of the branch on that system
+    /// again, and the tree is read again only then
     /// (`a-run-whose-gate-never-started-blames-no-one@37faf01a03a0`,
     /// `a-pool-names-the-setup-of-its-machines@6ba3a963658c`, point 12).
     #[allow(clippy::too_many_arguments)]
@@ -6308,7 +6378,11 @@ impl Sluice<'_> {
         rules: &Rules,
         why: &str,
     ) -> Result<()> {
-        let host = format!("pool/{pool}");
+        let host = start_failures::pool_name(pool);
+        let failed = StartFailed {
+            step: StartFailed::SETUP.into(),
+            words: capped(why),
+        };
         let begun = self.update(branch, |l| {
             let now = self.now();
             let Some(xr) = l.owner_mut(&c.id).and_then(|x| x.runs.get_mut(i)) else {
@@ -6319,16 +6393,12 @@ impl Sluice<'_> {
             }
             xr.place = None;
             let none = lost(&given_checks(xr, rules), &format!("could not start: {why}"));
-            let lines = start_failures::note(&mut l.doc.start_failures, &host, SETUP, why, &now);
-            let begun = !lines.is_empty();
-            for line in lines {
-                l.log(&now, line);
-            }
+            let begun = note_unstarted(l, &host, c, i, &failed, &now);
             end_run(l, &c.id, i, with_none(&none, &now), &now);
             Ok(begun)
         })?;
         if begun {
-            warn_not_started(branch, &host, SETUP, why);
+            warn_unstarted(branch, &host, &failed);
         }
         Ok(())
     }
@@ -6615,7 +6685,7 @@ impl Sluice<'_> {
         let mut parts = Parts::new();
         // The next run this host may claim, earliest first, and what its
         // checks declare.
-        let next_of = |l: &Line| {
+        let next_of = |l: &Line, now: &str| {
             l.doc
                 .candidates
                 .iter()
@@ -6625,14 +6695,24 @@ impl Sluice<'_> {
                         .iter()
                         .enumerate()
                         .find(|(_, r)| {
-                            self.claimable(&c.runs, r, home.as_deref(), &rules, listed, &unmet)
+                            self.claimable(
+                                l,
+                                false,
+                                &c.runs,
+                                r,
+                                home.as_deref(),
+                                &rules,
+                                listed,
+                                &unmet,
+                                now,
+                            )
                         })
                         .map(|(i, r)| (c.id.clone(), i, rules.cost_of(&given_checks(r, &rules))))
                 })
                 .next()
         };
         loop {
-            let Some((_, _, cost)) = next_of(&self.read_line(branch)?) else {
+            let Some((_, _, cost)) = next_of(&self.read_line(branch)?, &self.now()) else {
                 break;
             };
             let Some(part) = self.seams.tests.hold(RunKind::Queue, branch, &cost)? else {
@@ -6643,7 +6723,7 @@ impl Sluice<'_> {
                 let now = self.now();
                 // The run claimed is the one costed, unless another took it
                 // meanwhile; the next is costed afresh.
-                let Some((id, i, _)) = next_of(l).filter(|(_, _, c)| *c == cost) else {
+                let Some((id, i, _)) = next_of(l, &now).filter(|(_, _, c)| *c == cost) else {
                     return Ok(false);
                 };
                 let place = self.next_place(l);
@@ -7175,25 +7255,72 @@ fn capped(text: &str) -> String {
     }
 }
 
-/// The step a start that failed is kept at where the check seam named
-/// none: the start as a whole.
-const START: &str = "start";
+/// The step the check seam names of `e`, a start that failed, or its start
+/// as a whole, with its words.
+fn failed_step(e: &anyhow::Error) -> StartFailed {
+    match sluice_seams::start_failed(e) {
+        Some(f) => StartFailed {
+            step: f.step.clone(),
+            words: capped(&f.words),
+        },
+        None => StartFailed {
+            step: StartFailed::START.into(),
+            words: capped(&format!("{e:#}")),
+        },
+    }
+}
 
-/// The step a pool's run that could not start is kept at where the setup
-/// that its tree names for the pool cannot be read.
-const SETUP: &str = "setup";
+/// Run `i` of `owner`, which could not start on `host`, a host or
+/// `pool/<pool>`, at the step `failed` names, noted in `l` as the queue's
+/// own fault with the wait it begins; whether there is one more line of it
+/// to tell the operator, as it begins or its step changes
+/// (`a-run-whose-gate-never-started-blames-no-one`).
+fn note_unstarted(
+    l: &mut Line,
+    host: &str,
+    owner: &RunOwner,
+    i: usize,
+    failed: &StartFailed,
+    now: &str,
+) -> bool {
+    let run = &owner.runs[i];
+    let first = l.doc.first_combination().cloned();
+    let unstarted = start_failures::Unstarted {
+        host,
+        system: run.system.as_deref(),
+        asked: owner.asked(),
+        step: &failed.step,
+        words: &failed.words,
+        claimed: run.claim.as_ref().map(|c| c.at.as_str()),
+        first: first.as_ref(),
+    };
+    let lines = start_failures::note(&mut l.doc.start_failures, &unstarted, now);
+    let begun = !lines.is_empty();
+    for line in lines {
+        l.log(now, line);
+    }
+    begun
+}
 
-/// The operator told that runs of `branch` cannot start on `host`, a host
-/// or `pool/<pool>`, as the fault begins, with the step that failed and its
-/// words.
-fn warn_not_started(branch: &str, host: &str, step: &str, words: &str) {
+/// Tell the operator of what [`note_unstarted`] noted.
+fn warn_unstarted(branch: &str, host: &str, failed: &StartFailed) {
     warn!(
         sluice.branch = branch,
         sluice.host = %host,
-        sluice.step = %step,
-        "a run of {branch} could not start on {host}: {step} failed: {words}; \
+        sluice.step = %failed.step,
+        "a run of {branch} could not start on {host}: {} failed: {}; \
          nobody is blamed, and its submissions wait to be tried again",
+        failed.step,
+        failed.words
     );
+}
+
+/// Whether `host`, a host or `pool/<pool>`, waits at `now` to try `line`'s
+/// branch again on the system of `run`, a combination's or `asked` for.
+fn waits_there(line: &Line, host: &str, run: &SystemRun, asked: bool, now: &str) -> bool {
+    let first = line.doc.first_combination();
+    let standing = &line.doc.start_failures;
+    start_failures::waits(standing, host, run.system.as_deref(), asked, first, now).is_some()
 }
 
 /// What a run whose tests never started is named by where neither it nor
@@ -7327,7 +7454,7 @@ struct Unaffected {
 }
 
 /// Why a run bound for a pool ended with no job, each of its checks passed.
-const NOTHING_READ: &str = "its combination changes nothing it reads, so nothing ran";
+pub(crate) const NOTHING_READ: &str = "its combination changes nothing it reads, so nothing ran";
 
 /// Whether `ended` holds no outcome at all and says neither that its time
 /// limit ended it nor that nothing took it.

@@ -6,8 +6,8 @@
 
 use sluice_conformance::{policy, Harness, Rig, BRANCH};
 use sluice_core::records::{Candidate, CheckOutcome, Ended, Event, RunState, State, SystemRun};
-use sluice_core::{JobRead, SignedResult, Unsigned};
-use sluice_seams::{Launch, Outcome, RunReport, RunRequest};
+use sluice_core::{JobRead, JobStart, SignedResult, Unsigned};
+use sluice_seams::{Launch, Outcome, RunReport, RunRequest, StartFailed};
 
 use super::{candidates, forge_job, lead};
 
@@ -538,6 +538,78 @@ fn a_follow_up_its_combination_cannot_change_starts_no_job() {
     assert!(signed_result(&h, two, "a:test") && signed_result(&h, two, "b:test"));
 }
 
+/// satisfies: `a-run-whose-gate-never-started-blames-no-one@37faf01a03a0`,
+/// `a-run-runs-the-checks-its-candidate-affects@e25bf2350d01`: a pool that
+/// waits after a start that failed is passed over before anything reads what
+/// the combination changes. Once the wait is over, the run whose checks it
+/// cannot change ends with no job, which ends no fault of the pool and
+/// begins none.
+#[test]
+fn a_run_that_ends_with_no_job_leaves_the_pools_fault() {
+    let h = pooled(&APART);
+    let (two, before) = work_ahead_landed(&h);
+    let failed = StartFailed {
+        step: StartFailed::EQUIP.into(),
+        words: "proto install: could not be run".into(),
+    };
+    let run = waiting(&h, two)
+        .into_iter()
+        .find(|r| r.checks == ["b:test"])
+        .expect("a job holds b:test");
+    let read = JobRead {
+        start: JobStart::Failed(&failed),
+        ..JobRead::default()
+    };
+    let uncounted = Unsigned::Uncounted;
+    assert!(lead(&h)
+        .end_read(
+            BRANCH,
+            &claim(&run),
+            &[],
+            &[],
+            "no outcome",
+            uncounted,
+            read
+        )
+        .unwrap());
+    let begun = h.doc().start_failures;
+    assert_eq!(begun.len(), 1, "{begun:?}");
+    assert_eq!(
+        (begun[0].host.as_str(), begun[0].system.as_deref()),
+        ("pool/forge", Some(LINUX))
+    );
+
+    let asked = h.w().read_pairs().len();
+    for _ in 0..2 {
+        round(&h);
+        let c = holding(&h, two);
+        let follow = c.runs.last().expect("its follow-up");
+        assert_eq!(follow.checks, ["b:test"]);
+        assert_eq!(follow.state, RunState::Open, "the pool waits: {follow:?}");
+    }
+    assert_eq!(h.w().read_pairs().len(), asked, "nothing is read for it");
+
+    h.pass_waits();
+    round(&h);
+    ended_with_no_job(&holding(&h, two), "b:test");
+    assert!(
+        h.w().read_pairs().len() > asked,
+        "read once the pool is chosen"
+    );
+    assert_eq!(h.doc().start_failures, begun, "no start, and no failure");
+    see_through(&h, two);
+    assert_eq!(h.sub(two).state, State::Landed, "{:?}", h.sub(two));
+    assert_eq!(jobs_since(&h, before).len(), 0, "no job for it");
+    assert_eq!(h.doc().start_failures, begun, "it stands past the landing");
+    assert!(
+        !h.events()
+            .iter()
+            .any(|e| matches!(e, Event::StartedAgain { .. })),
+        "{:?}",
+        h.events()
+    );
+}
+
 /// satisfies: `a-replay-counts-only-through-a-trusted-pass-for-its-key`: a
 /// follow-up that holds a check for a replay nothing proved keeps its job,
 /// though its combination no longer changes the check, and that job runs it
@@ -605,6 +677,7 @@ fn a_run_jobs_report_never_passes_an_unsigned_check() {
     let read = JobRead {
         report: Some(&report),
         at: None,
+        start: JobStart::Started,
     };
     assert!(lead(&h)
         .end_read(BRANCH, &job, &[], &[], why, Unsigned::PlannedNone, read)
