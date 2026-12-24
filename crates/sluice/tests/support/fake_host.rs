@@ -87,8 +87,9 @@ thread_local! {
     pub static ENDS: Cell<bool> = const { Cell::new(false) };
     /// The room of the fakes' host process on this thread, which outlives
     /// each command a test runs, as sluice's host process outlives the
-    /// commands that reach it.
-    static ROOM: RefCell<Option<sluice::host_process::room::Shared>> = const { RefCell::new(None) };
+    /// commands that reach it. A test gives it to another thread for a
+    /// command that runs beside its own.
+    pub static ROOM: RefCell<Option<sluice::host_process::room::Shared>> = const { RefCell::new(None) };
 }
 
 /// The fakes' host's room on this thread, bounded as the check seam and

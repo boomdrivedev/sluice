@@ -4205,6 +4205,63 @@ fn exec(f: &Fakes, args: &[&str]) -> (i32, String) {
     exec_with(f, 0, &Rounds(Cell::new(0)), args)
 }
 
+/// A `sluice exec` beside the test, on a thread of its own over the same
+/// world and room: it stands at a pause until the test has it look again.
+struct Beside {
+    go: std::sync::mpsc::Sender<()>,
+    paused: std::sync::mpsc::Receiver<()>,
+    thread: std::thread::JoinHandle<(i32, String)>,
+}
+
+/// The pause of a [`Beside`]: it says that it pauses, and is stopped where
+/// its test ends.
+struct Stands {
+    go: std::sync::mpsc::Receiver<()>,
+    paused: std::sync::mpsc::Sender<()>,
+}
+
+impl Pause for Stands {
+    fn pause(&self) -> bool {
+        self.paused.send(()).is_ok() && self.go.recv().is_ok()
+    }
+}
+
+impl Beside {
+    /// `sluice exec <branch> --worktree <worktree>`, up to its first pause.
+    fn exec(f: &Fakes, worktree: &str) -> Beside {
+        // The room is made by the first command that asks for it.
+        let bound = sluice_seams::Tests::bound(&f.tests).unwrap();
+        let room = support::fake_room(bound, 0);
+        let world = f.world.clone();
+        let args = [BRANCH, "--worktree", worktree].map(str::to_string);
+        let (go, gone) = std::sync::mpsc::channel();
+        let (pauses, paused) = std::sync::mpsc::channel();
+        let thread = std::thread::spawn(move || {
+            support::ROOM.with(|r| *r.borrow_mut() = Some(room));
+            let stands = Stands {
+                go: gone,
+                paused: pauses,
+            };
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            exec_with(&Fakes::of(world), 0, &stands, &args)
+        });
+        let beside = Beside { go, paused, thread };
+        assert!(beside.paused.recv().is_ok(), "it ended before a pause");
+        beside
+    }
+
+    /// It looks once more, up to its next pause: whether it still runs.
+    fn looks(&self) -> bool {
+        self.go.send(()).is_ok() && self.paused.recv().is_ok()
+    }
+
+    /// It looks until it ends: its exit and what it said.
+    fn ends(self) -> (i32, String) {
+        while self.looks() {}
+        self.thread.join().expect("the exec beside")
+    }
+}
+
 /// The arguments: a branch, and a command after `--`.
 #[test]
 fn exec_takes_a_branch_and_a_command() {
@@ -4499,25 +4556,50 @@ fn the_overview_names_the_runs_waiting_and_the_turn() {
 /// A start the check seam refuses at the host's bound, another
 /// repository's run having taken the last one after the count was read,
 /// waits as one the count refused, says so once, and starts on the next
-/// try.
+/// try, before another worktree's that came to wait at the refusal.
 #[test]
 fn exec_waits_on_a_start_refused_at_the_bound() {
     let f = setup();
-    work(
-        &f,
-        "unit/a",
-        "agent-a",
-        &[("plugin/lib/plan.py", Some("p2"))],
-    );
+    f.world.host_limit(1);
+    f.world.hold_runs(true);
+    for (worktree, agent) in [("unit/a", "agent-a"), ("unit/b", "agent-b")] {
+        work(&f, worktree, agent, &[("plugin/lib/plan.py", Some(agent))]);
+    }
     f.world.refuse_next_start();
-    let (code, out) = exec(&f, &[BRANCH, "--worktree", "unit/a"]);
+    let other: RefCell<Option<Beside>> = RefCell::new(None);
+    let places = || -> Vec<String> {
+        let requests = f.world.requests();
+        requests.into_iter().map(|r| r.place.name).collect()
+    };
+    let pause = Then(Cell::new(0), |n| {
+        match n {
+            1 => {
+                assert!(f.world.started().is_empty(), "its start was refused");
+                *other.borrow_mut() = Some(Beside::exec(&f, "unit/b"));
+                assert!(f.world.started().is_empty(), "it goes behind");
+            }
+            2 => {
+                assert!(other.borrow().as_ref().unwrap().looks());
+                assert_eq!(f.world.started().len(), 1);
+                assert_eq!(places().last().unwrap(), "session/unit/a");
+                f.world.complete_all();
+            }
+            _ => {}
+        }
+        true
+    });
+    let (code, out) = exec_with(&f, 0, &pause, &[BRANCH, "--worktree", "unit/a"]);
     assert_eq!(code, LANDED, "{out}");
     assert_eq!(
         out.matches("waiting: the host is full\n").count(),
         1,
         "{out}"
     );
-    assert_eq!(f.world.started().len(), 1);
+    f.world.hold_runs(false);
+    let (code, out) = other.take().expect("the other's exec").ends();
+    assert_eq!(code, LANDED, "{out}");
+    assert_eq!(f.world.started().len(), 2);
+    assert_eq!(places().last().unwrap(), "session/unit/b");
 }
 
 /// A session run never uses what the reserve keeps; stopped while waiting,
