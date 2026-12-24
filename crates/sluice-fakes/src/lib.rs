@@ -407,6 +407,11 @@ struct Inner {
     /// Where the run's record of a pass is looked for and not found:
     /// while set, every ran pass is unkept.
     no_proof: Option<String>,
+    /// Replayed tasks whose proof lacks a record, by task: the task whose
+    /// record is gone, itself or one it depends on.
+    records_gone: BTreeMap<String, String>,
+    /// Tasks whose ran results the records take and never answer.
+    results_unread: BTreeSet<String>,
     /// What each host last saw of each branch, by host and branch.
     seen: BTreeMap<(String, String), (u64, String)>,
     /// The host that made each candidate's place.
@@ -2039,6 +2044,26 @@ impl World {
     /// neither. `None` keeps proof again.
     pub fn keeps_no_proof(&self, store: Option<&str>) {
         self.0.locked().no_proof = store.map(str::to_string);
+    }
+
+    /// From now, each replay of a task of `tasks` is unkept, the record of
+    /// `whose`, itself or a task it depends on, gone from the store; a run
+    /// of the task writes it again, so its ran pass is proven as before.
+    pub fn record_gone(&self, tasks: &[&str], whose: &str) {
+        let mut inner = self.0.locked();
+        for t in tasks {
+            inner.records_gone.insert(t.to_string(), whose.into());
+        }
+    }
+
+    /// From now, the records take each ran result of `task` and answer
+    /// none of them, or, with `false`, answer the later ones again.
+    pub fn results_unread(&self, task: &str, unread: bool) {
+        let mut inner = self.0.locked();
+        match unread {
+            true => inner.results_unread.insert(task.into()),
+            false => inner.results_unread.remove(task),
+        };
     }
 
     /// The system the host's executor is, as `(os, arch)`: `linux` on
@@ -4345,6 +4370,21 @@ impl Tests for FakeTests {
                 proof.refused.push(r);
                 continue;
             }
+            let gone = inner
+                .records_gone
+                .get(&t.task)
+                .filter(|_| matches!(t.source, Source::Replayed { .. }));
+            if let Some(whose) = gone {
+                proof.unkept_replays.push(NotRun {
+                    task: t.task.clone(),
+                    reason: format!(
+                        "it was replayed, but nothing the run kept proves its key: \
+                         the record of {whose} is gone"
+                    ),
+                    key: Some(t.hash.clone()),
+                });
+                continue;
+            }
             match unkept(t) {
                 Some(store) => proof.unkept.push(NotRun {
                     task: t.task.clone(),
@@ -5866,6 +5906,11 @@ impl State for FakeState {
         // As the remote refs profile reads a run back: signed by the host's
         // signer, a replay as a replay.
         for mut l in sluice_core::records::parse_lines::<sluice_core::records::ResultLine>(lines)? {
+            if l.kind == sluice_core::records::ResultKind::Ran
+                && inner.results_unread.contains(&l.task)
+            {
+                continue;
+            }
             l.signer = Some(signer.clone());
             inner.results.extend(sluice_core::records::to_line(&l));
         }

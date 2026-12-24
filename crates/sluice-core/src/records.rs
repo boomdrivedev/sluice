@@ -247,7 +247,8 @@ pub struct RunLog {
 /// A replay no counted pass proves, with its key and why none does: the
 /// first that holds of no run of its key recorded, none on the run's
 /// system, none by a signer or executor the branch counts, none held to
-/// this run's limits, and no counted result that is a pass
+/// this run's limits, and no counted result that is a pass; or one that has
+/// no result on its run's combination, with why the run kept none
 /// (`a-replay-counts-only-through-a-trusted-pass-for-its-key`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UnprovenKey {

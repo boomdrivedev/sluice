@@ -182,6 +182,50 @@ be run again for it.
 - **WHEN** a host writes a passing verdict for a combination into `main`'s state with no signed results behind it
 - **THEN** the lead reads the combination's checks as missing, does not land it, and blames its newest submission once, running nothing again (`a_verdict_the_state_alone_holds_lands_nothing` in `crates/sluice-conformance/tests/peers.rs`)
 
+### Requirement: A run's end asks what its landing asks
+On a branch whose records are on its remote, a run's end SHALL read each
+check that reads passed as the landing does: by what the signed records
+hold for it on the run's combination. A check with a counted result there
+SHALL pass. One with results there only by signers the gate does not count
+SHALL pass on to the landing, which blames the entry with why. A
+worktree's run SHALL be read as before, and a tag whose run named no task
+SHALL be asked for no result.
+
+#### Scenario: Each answer
+- **WHEN** a check passes at a run's end by a counted result, by a replay with no result on the combination, and by a pass that ran and was not read back
+- **THEN** the first passes, the others run again, and the landing that follows finds nothing missing (`what_passes_at_a_runs_end_has_what_its_landing_asks_for` in `crates/sluice-conformance/tests/runs_end.rs`)
+
+#### Scenario: A signer the gate does not count
+- **WHEN** the run's replays are signed by a signer that the policy does not trust, or that `[runs_on]` does not admit, and their keys have counted passes
+- **THEN** nothing runs again, and the landing blames the entry with why (`a_result_by_a_signer_the_gate_does_not_count_is_blamed_at_the_landing_with_why` in `crates/sluice-conformance/tests/runs_end.rs`)
+
+#### Scenario: A run asked for
+- **WHEN** an asked run replays `a:tools`, whose key passed at another revision, and its manifest is gone
+- **THEN** it runs again with no replay, and the answer is its signed result at the revision asked for (`an_asked_replay_whose_manifest_is_gone_runs_again_with_no_replay` in `crates/sluice-conformance/tests/asked.rs`)
+
+#### Scenario: A worktree's run
+- **WHEN** a worktree's run replays a check whose key has a counted pass, and its manifest is gone
+- **THEN** the check is not run again (`a_worktrees_replay_with_a_counted_pass_of_its_key_is_not_run_again` in `crates/sluice-conformance/tests/runs_end.rs`)
+
+### Requirement: A pass that nothing stands for runs again
+A check that passes at a run's end, and that no result on the combination
+stands for, SHALL run again with nobody blamed. A replay SHALL be
+unproven, its follow-up run with no replay. A check that ran, or that was
+replayed in a run asked for no replay, SHALL be not run with why, and
+count toward the runs in a row with no outcome.
+
+#### Scenario: A manifest gone under a replay
+- **WHEN** the gate's run replays `a:test`, a counted pass of its key is recorded, and `a:test`'s manifest, or that of a task it depends on, is gone
+- **THEN** the run ends with `a:test` unproven, one follow-up runs it with no replay, and the change lands (`a_replay_whose_manifest_is_gone_runs_again_with_no_replay_and_lands` and `one_missing_manifest_of_a_shared_dependency_runs_each_replay_of_it_again` in `crates/sluice-conformance/tests/runs_end.rs`)
+
+#### Scenario: Proof that never comes
+- **WHEN** the follow-ups of such a replay keep no proof either, or its key is refused each time with no file named
+- **THEN** the combination ends after four runs, one unproven and three counted, as not passed, naming the check and why (`a_replay_whose_manifest_stays_missing_ends_after_four_runs` and `a_replay_whose_key_stays_refused_ends_at_the_bound_with_why` in `crates/sluice-conformance/tests/runs_end.rs`)
+
+#### Scenario: A pass never read back
+- **WHEN** `a:test` runs and passes, a counted pass of its key is recorded on another commit, and the run's own result is never read back
+- **THEN** it is not run at each run's end, and the third run in a row ends the combination as not passed (`a_pass_never_read_back_is_noticed_at_the_runs_end_and_ends_at_the_bound` in `crates/sluice-conformance/tests/runs_end.rs`)
+
 ### Requirement: A run's end is judged on its signer's runs as new as the end
 A round that reads a run's end SHALL read the runs of the signer that
 signs it as one fetch of the remote gave them at the moment it fetched
@@ -219,7 +263,8 @@ the key.
 Where a run replays checks that no counted pass proves, the branch's
 log SHALL record, beside the combination and its tasks, each replay's
 task, key and why no counted pass proves it, as `keys` on the
-`unproven` line. A line written before `keys` SHALL read with none
+`unproven` line. A replay with no result on the combination SHALL be
+named there alike, with why the run kept no proof of it. A line written before `keys` SHALL read with none
 (108, 19, 78, 79, 83; rule core.41).
 
 #### Scenario: Each why

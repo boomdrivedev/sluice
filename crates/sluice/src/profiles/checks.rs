@@ -2849,7 +2849,9 @@ impl Tests for Checks {
     /// names the missing manifest's key, and its reason whose manifest is
     /// missing, the record's store and what that store says of itself, read
     /// from the store with nothing run, never from what moon printed. A
-    /// fail, a task a check was failed by and a replay are never unkept.
+    /// replay whose manifest is missing is said so apart, among
+    /// `unkept_replays`. A fail and a task a check was failed by are in
+    /// neither.
     ///
     /// Every other key the check refuses is one the tree does not bear out,
     /// in neither list and warned of; one refused for a cause other than a
@@ -2892,9 +2894,8 @@ impl Tests for Checks {
                 }
                 Err(e) => e,
             };
-            let ran_pass =
-                check && matches!(t.source, Source::Ran { .. }) && t.outcome == Outcome::Pass;
-            let missing = e.downcast_ref::<moon::NoManifest>().filter(|_| ran_pass);
+            let passed = check && t.outcome == Outcome::Pass;
+            let missing = e.downcast_ref::<moon::NoManifest>().filter(|_| passed);
             if let Some(missing) = missing {
                 let whose = if missing.task == t.task {
                     "it".to_string()
@@ -2910,11 +2911,20 @@ impl Tests for Checks {
                         .count()
                 });
                 let fact = super::moon::store_fact(&store, &missing.key, kept);
-                proof.unkept.push(NotRun {
+                let (among, said) = match t.source {
+                    Source::Ran { .. } => (
+                        &mut proof.unkept,
+                        "it passed, but nothing the run kept proves it ran",
+                    ),
+                    Source::Replayed { .. } => (
+                        &mut proof.unkept_replays,
+                        "it was replayed, but nothing the run kept proves its key",
+                    ),
+                };
+                among.push(NotRun {
                     task: t.task.clone(),
                     reason: format!(
-                        "it passed, but nothing the run kept proves it ran: \
-                         moon's manifest of {whose} is not in {}, {fact}",
+                        "{said}: moon's manifest of {whose} is not in {}, {fact}",
                         store.display()
                     ),
                     key: Some(missing.key.clone()),
