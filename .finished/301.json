@@ -1,0 +1,33 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 301,
+  "branch": "bolt/sluice-counts-a-pull-requests-signed-run",
+  "head": "f43923129c26d7c60dbafeface5725c2837568ee",
+  "from": {
+    "agent": "change/sluice-counts-an-uncached-tasks-result-for-its-commit-alone",
+    "worktree": "change/sluice-counts-an-uncached-tasks-result-for-its-commit-alone",
+    "path": "/Users/chuck/.local/share/flume/places/2db1db6f889b/change--sluice-counts-an-uncached-tasks-result-for-its-commit-alone",
+    "host": "deneb"
+  },
+  "submitted": "2026-12-24T04:04:06Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 1,
+  "state": "withdrawn",
+  "conflict": {
+    "paths": [
+      "openspec/specs/run-signing/spec.md"
+    ],
+    "with": []
+  },
+  "withdrawn": {
+    "by": "resubmission",
+    "at": "2026-12-24T04:54:51Z"
+  },
+  "drive": "32eaa027-ca86-8bc8-aaa8-f77481c0a7c1",
+  "span": "00-39d512eac1f519a1dafe77134cd8f81a-e488b11828f11ebf-01",
+  "sent_back": {
+    "name": "conflicting",
+    "at": "2026-12-24T04:04:11Z"
+  }
+}

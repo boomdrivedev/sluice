@@ -1,0 +1,31 @@
+{
+  "schema": "sluice/branch@1",
+  "branch": "bolt/sluice-counts-a-pull-requests-signed-run",
+  "log": "sluice/log@1",
+  "base": "f000cfd25d58e6c7f7acecc77d5dbaf3a49e440b",
+  "verified": true,
+  "covered_by": {
+    "at": "f000cfd25d58e6c7f7acecc77d5dbaf3a49e440b",
+    "result": "passed",
+    "ran": 22,
+    "replayed": 16
+  },
+  "window": 4,
+  "next_place": 5,
+  "next_candidate": 2,
+  "candidates": [],
+  "landing": null,
+  "release": [],
+  "outbox": [],
+  "lead": "deneb",
+  "landed": "f000cfd25d58e6c7f7acecc77d5dbaf3a49e440b",
+  "made_from": "main",
+  "kept": "2026-12-24T13:15:38Z",
+  "pool_starts": {
+    "forge": [
+      6,
+      3,
+      3
+    ]
+  }
+}

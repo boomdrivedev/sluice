@@ -1,0 +1,29 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 302,
+  "branch": "bolt/sluice-counts-a-pull-requests-signed-run",
+  "head": "c4f0a8fa44008735f77321ac648aafef6ff0e591",
+  "from": {
+    "agent": "change/sluice-counts-an-uncached-tasks-result-for-its-commit-alone",
+    "worktree": "change/sluice-counts-an-uncached-tasks-result-for-its-commit-alone",
+    "path": "/Users/chuck/.local/share/flume/places/2db1db6f889b/change--sluice-counts-an-uncached-tasks-result-for-its-commit-alone",
+    "host": "deneb"
+  },
+  "submitted": "2026-12-24T04:54:51Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 2,
+  "state": "landed",
+  "tested": {
+    "combination": "c49fa9a6761b85ba5d00d0d9d49a848ad3aabc80",
+    "on": "f5228ce55672d5144526035f283a9b5fd3514ba9",
+    "submissions": [
+      302
+    ]
+  },
+  "result": "passed",
+  "landed_as": "f000cfd25d58e6c7f7acecc77d5dbaf3a49e440b",
+  "drive": "32eaa027-ca86-8bc8-aaa8-f77481c0a7c1",
+  "under_test_ms": 814000,
+  "span": "00-b08fb02b39e4791dc4d9ffd19cb707b8-a7055d8fbd30acf7-01"
+}

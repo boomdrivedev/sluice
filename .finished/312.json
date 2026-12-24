@@ -1,0 +1,22 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 312,
+  "branch": "bolt/sluice-counts-a-pull-requests-signed-run",
+  "head": "97fe0a713ac13afda789836218766615fd673e0d",
+  "from": {
+    "agent": "main",
+    "worktree": "main",
+    "head": "main",
+    "host": "deneb"
+  },
+  "submitted": "2026-12-24T12:57:55Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 1,
+  "state": "withdrawn",
+  "withdrawn": {
+    "by": "landing",
+    "at": "2026-12-24T13:15:38Z"
+  },
+  "span": "00-f16dee20e1317490998b6ffda8b8fe52-cec0f8490ce0e8a8-01"
+}
