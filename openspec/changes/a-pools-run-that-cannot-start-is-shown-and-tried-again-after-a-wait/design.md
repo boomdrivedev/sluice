@@ -137,7 +137,9 @@ would need the second path anyway.
   start does not end it, because the setup and the equipping follow. An
   asked run that starts ends the queue's fault at `setup` too, and the
   queue's next try begins that fault again, at one minute, with one more
-  line to the operator.
+  line to the operator. A run that ends with no job, since its
+  combination changes nothing it reads, is no start: it writes no fault
+  and ends none.
 
 ### 6. The wait
 
@@ -183,7 +185,9 @@ which each host keeps for itself. A new lead would start at once, and
   pool, and leaves out a live host that waits as it counts rooms. The
   next pool in the policy's order gets the run. Where this host waits,
   `could` is false for it, so the pool's usual start is not waited for on
-  its account.
+  its account. Only for the pool then chosen does it read which checks
+  the combination cannot change (`Sluice::spared`), so a run that waits
+  costs no reading.
 - The wait is by branch and system, so it holds each later combination of
   the branch on that system without a rule of its own.
 
@@ -195,7 +199,8 @@ entry as a view: `host`, `system`, `asked`, `step`, `words`, `since`,
 `branch.json`. One function picks a submission's: of the entries with no
 `asked`, each whose system has no run of the submission's combination
 claimed, running or passed; all of them where no combination of it is
-under test; none once it is decided.
+under test; none once it is decided. Checks that passed with nothing run
+settle a system only where no other run of the combination is on it.
 
 `words::start_failed` says all of them, with the next try:
 

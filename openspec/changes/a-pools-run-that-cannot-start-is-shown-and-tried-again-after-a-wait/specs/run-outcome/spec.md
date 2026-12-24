@@ -82,7 +82,9 @@ A pool's fault on a system SHALL stand until the end of a job of that
 pool on that system says that its run started, whatever the run came to.
 The start of the job SHALL NOT end the fault, since the machine's setup
 follows it. A job that hands over no report and no why SHALL neither
-begin nor end a fault. It is a lapsed claim.
+begin nor end a fault. It is a lapsed claim. A run that ends with no
+job, since its combination changes nothing it reads, SHALL neither begin
+nor end one.
 
 #### Scenario: A run that started and failed
 
@@ -109,6 +111,14 @@ begin nor end a fault. It is a lapsed claim.
 - **WHEN** a job of `forge` hands over no report and no why
 - **THEN** no fault begins or ends, and the run counts toward the runs in
   a row
+
+#### Scenario: A run that ends with no job
+
+- **WHEN** `pool/forge`'s fault on `linux-x64` stands, its wait is over,
+  and the open run there holds only `b:test`, which the combination
+  cannot change
+- **THEN** the run ends passed with no job, and the fault stands as it
+  was, with no `started-again` line
 
 ### Requirement: A host or pool waits before it tries a branch again
 
@@ -233,7 +243,7 @@ step `setup`, since each tree names its own setup.
 
 `sluice status <n>` SHALL name, for an undecided submission, each of the
 queue's faults on a system where its combination has no run under way
-and no result, with the step, its words and the next try. For one with
+and no result, a pass with nothing run among them, with the step, its words and the next try. For one with
 no combination under test, it SHALL name each. Its `--json` SHALL carry
 them under `start_failures`, each entry as `sluice status <branch>
 --json` gives it, with the next try's time under `next` while a wait
@@ -257,6 +267,12 @@ stands.
 
 - **WHEN** #1 needs `linux-x64` alone, `forge`'s fault on `linux-x64`
   stands, and a host runs #1's combination
+- **THEN** `sluice status 1` names no fault
+
+#### Scenario: A submission whose checks there have nothing to run
+
+- **WHEN** #1 changes nothing that its checks on `linux-x64` read, so
+  they passed with no job, and `forge`'s fault on `linux-x64` stands
 - **THEN** `sluice status 1` names no fault
 
 #### Scenario: Decided
