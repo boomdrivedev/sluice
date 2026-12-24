@@ -2467,6 +2467,10 @@ mod tests {
             unreachable!("a submit names no revision")
         }
 
+        fn named_here(&self, _: &str, _: &str) -> Result<sluice_seams::Named> {
+            unreachable!("a submit names no revision")
+        }
+
         fn copy(&self, _: &str) -> Result<HostCopy> {
             Ok(HostCopy::Itself)
         }

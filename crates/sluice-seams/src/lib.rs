@@ -1997,6 +1997,12 @@ pub trait Branch {
     /// Commits are read as this host holds them.
     fn named(&self, branch: &str, revision: &str) -> Result<Named>;
 
+    /// The commit that `revision` names, as [`Branch::named`] reads it, with
+    /// no fetch: a tag is read from the host's own tags, and one that only
+    /// the branch's remote holds is [`Named::Nothing`]. A read's, which asks
+    /// no remote (`a-read-of-sluice-changes-nothing`).
+    fn named_here(&self, branch: &str, revision: &str) -> Result<Named>;
+
     /// What this host holds of the branch apart from it, read on the host
     /// alone, with no fetch.
     fn copy(&self, branch: &str) -> Result<HostCopy>;
