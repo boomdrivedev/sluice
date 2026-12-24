@@ -144,6 +144,16 @@ it is. Under the wait it SHALL take no later combination either
 - **THEN** the fault counts 2 runs, and the next try is one minute after
   the first failure
 
+#### Scenario: A tree whose setup cannot be read
+
+- **WHEN** #1's tree names `setup = "bun"` for the pool `github`, which
+  sluice does not list, and the host that leads `main` reaches its run on
+  `linux-x64`
+- **THEN** the fault of `pool/github` on `linux-x64` has the step `setup`
+  and a wait of one minute, no round claims the run for the pool or reads
+  the tree's setup before that minute has passed, and the round after it
+  counts a second run and begins a wait of two minutes
+
 ### Requirement: A change of the first combination ends the wait
 
 A change of the first combination in the branch's queue SHALL end each

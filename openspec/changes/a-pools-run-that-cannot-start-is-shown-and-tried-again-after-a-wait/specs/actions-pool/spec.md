@@ -24,6 +24,13 @@ that is not in the list, sluice SHALL take the step as `start`.
   machine
 - **THEN** `step` holds `checkout`, and `why` holds the error's words
 
+#### Scenario: The setup of the tree cannot be read
+
+- **WHEN** `sluice job run` starts the run of a tree that names `setup =
+  "bun"` for the pool, which sluice does not list
+- **THEN** `step` holds `setup`, `why` begins "could not start: " and
+  names `bun`, and it exits 3
+
 #### Scenario: A run job of an older sluice
 
 - **WHEN** a run job hands over `why` alone, saying that it could not

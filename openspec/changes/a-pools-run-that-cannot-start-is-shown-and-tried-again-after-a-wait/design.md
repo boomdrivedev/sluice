@@ -96,12 +96,19 @@ A refused dispatch is a run that the pool could not start, so
 that ends that run. The round still fails with the forge's words. A
 dispatch whose answer was not read notes nothing, since the job may run.
 
+A combination whose tree names a setup that sluice does not list, or no
+such pool, gets no job (`Sluice::setup_unread`). It is a run that the
+pool could not start too, noted by the same `note_unstarted` with the
+step `setup`, so it has the run's system and the wait, and the tree is
+read again at the next try. The round goes on.
+
 ### 3. The step crosses in a file of its own
 
 `Started::NotRun` carries the `StartFailed`, `no_report` takes a step,
 and `sluice job run` writes `step` beside `why`. A checkout that could
-not be made is `checkout`, and a machine with no room is `room`: on a
-pool nothing else would show either, and each start costs a job. `why`
+not be made is `checkout`, a machine with no room is `room`, and a tree
+whose setup cannot be read is `setup`: on a pool nothing else would show
+them, and each start costs a job. `why`
 keeps its form, so an older host reads a newer job, and a newer host
 reads an older job as `start`.
 
