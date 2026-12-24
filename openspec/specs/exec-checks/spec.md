@@ -37,9 +37,12 @@ today. Keeping them SHALL write nothing to any branch's records.
 `sluice overview --json` SHALL give each entry of `sessions[]` whose
 worktree has a session run going a `run`, `{started, command?, tasks[]}`:
 when it started, the command of a run of a command, and the tasks kept
-for it, absent when none were. An entry with no run going SHALL have no
-`run`. The text form SHALL list each such run as `checking <worktree> →
-<branch>` with its count of ended tasks and when it started.
+for it, absent when none were. A run is going from its start, while its
+supervisor has not yet taken it, and the start of another run SHALL NOT
+remove its record. A run whose start failed is not going. An entry with
+no run going SHALL have no `run`. The text form SHALL list each such run
+as `checking <worktree> → <branch>` with its count of ended tasks and
+when it started.
 
 #### Scenario: A check under way
 
@@ -47,6 +50,12 @@ for it, absent when none were. An entry with no run going SHALL have no
   `main`, three of eight tasks ended
 - **THEN** its `sessions[]` entry has `run.started`, and `run.tasks` lists
   eight tasks, three of them ended
+
+#### Scenario: Another check starts while a check is starting
+
+- **WHEN** the supervisor of one worktree's run has not yet taken its
+  run, and another worktree's run starts
+- **THEN** the `sessions[]` entry of each of the two has a `run`
 
 #### Scenario: A command
 

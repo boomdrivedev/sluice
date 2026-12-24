@@ -1,7 +1,6 @@
 //! The host's session runs on a real filesystem: records beside the
-//! host's blocks of ports, live while a supervisor holds their run
-//! directory, begun under the host's lock. It needs no tool, so it is in
-//! the fast tier.
+//! host's blocks of ports, live while their run is under way, begun under
+//! the host's lock. It needs no tool, so it is in the fast tier.
 
 /// The parts of the tests' support that these tests take.
 mod support {
@@ -15,7 +14,14 @@ mod support {
 use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
 
+use sluice::runs::DirectSupervisors;
 use sluice::sessions::{SessionRun, Sessions};
+
+/// The session runs kept under `dir`, in a process that is starting none.
+fn sessions(dir: &Path) -> Sessions {
+    let supervisors = std::sync::Arc::new(DirectSupervisors::new(dir.join("direct")));
+    Sessions::new(dir.join("sessions"), supervisors)
+}
 
 fn run(worktree: &str, run_dir: &Path) -> SessionRun {
     SessionRun {
@@ -52,7 +58,7 @@ fn supervised(dir: &Path, name: &str) -> (PathBuf, File) {
 fn a_session_run_is_written_read_and_ended() {
     support::in_kit(|kit| {
         let dir = support::folder(&kit, "sessions");
-        let s = Sessions::new(dir.as_path().join("sessions"));
+        let s = sessions(dir.as_path());
         assert!(s.running().unwrap().is_empty());
         let (da, _la) = supervised(dir.as_path(), "run-a");
         let (db, _lb) = supervised(dir.as_path(), "run-b");
@@ -64,9 +70,7 @@ fn a_session_run_is_written_read_and_ended() {
             s.begin(&held, &b).unwrap();
         }
         assert_eq!(
-            Sessions::new(dir.as_path().join("sessions"))
-                .running()
-                .unwrap(),
+            sessions(dir.as_path()).running().unwrap(),
             vec![a.clone(), b.clone()]
         );
         let file = dir.as_path().join("sessions/%2Fwork%2Fa.json");
@@ -87,7 +91,7 @@ fn a_session_runs_tasks_are_kept_on_its_record() {
     support::in_kit(|kit| {
         use sluice_seams::{TaskProgress, TaskState};
         let dir = support::folder(&kit, "sessions");
-        let s = Sessions::new(dir.as_path().join("sessions"));
+        let s = sessions(dir.as_path());
         let (da, _la) = supervised(dir.as_path(), "run-a");
         let mut a = run("/work/a", &da);
         a.command = Some("make e2e".into());
@@ -116,7 +120,7 @@ fn a_session_runs_tasks_are_kept_on_its_record() {
 fn a_session_run_whose_supervisor_is_gone_is_dropped() {
     support::in_kit(|kit| {
         let dir = support::folder(&kit, "sessions-dead");
-        let s = Sessions::new(dir.as_path().join("sessions"));
+        let s = sessions(dir.as_path());
         let (dead_dir, dead) = supervised(dir.as_path(), "run-dead");
         s.begin(&s.lock().unwrap(), &run("/work/dead", &dead_dir))
             .unwrap();
@@ -146,12 +150,12 @@ fn a_session_run_whose_supervisor_is_gone_is_dropped() {
 fn a_session_run_is_begun_under_the_hosts_lock() {
     support::in_kit(|kit| {
         let dir = support::folder(&kit, "sessions-lock");
-        let first = Sessions::new(dir.as_path().join("sessions"));
+        let first = sessions(dir.as_path());
         let held = first.lock().unwrap();
         let path = dir.clone();
         let waiter = std::thread::spawn(move || {
             let (run_dir, lock) = supervised(&path, "run-b");
-            let s = Sessions::new(path.join("sessions"));
+            let s = sessions(&path);
             s.begin(&s.lock().unwrap(), &run("/work/b", &run_dir))
                 .unwrap();
             let n = s.running().unwrap().len();

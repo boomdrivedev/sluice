@@ -302,8 +302,9 @@ pub struct Checks {
     /// The pools this host can start runs on, by their kind, as the binding
     /// gave them.
     pools: BTreeMap<String, Box<dyn Launcher>>,
-    /// The host's session runs, when not the host's own directory.
-    sessions: Option<Sessions>,
+    /// Where the host's session runs are kept, when not the host's own
+    /// directory.
+    sessions: Option<PathBuf>,
     /// The host's running checks, when not the host's own directory.
     running: Option<HostCount>,
     /// How its runs hold their parts of the host's bound, once reached.
@@ -366,7 +367,7 @@ impl Checks {
     /// The same profile, keeping the host's session runs under `dir`.
     #[cfg(test)]
     pub fn with_sessions(mut self, dir: PathBuf) -> Self {
-        self.sessions = Some(Sessions::new(dir));
+        self.sessions = Some(dir);
         self
     }
 
@@ -460,9 +461,10 @@ impl Checks {
     /// The host's session runs, with what each `sluice exec` keeps of
     /// its run.
     pub fn host_sessions(&self) -> Result<Sessions> {
+        let supervisors = self.runs.programs().supervisors().clone();
         match &self.sessions {
-            Some(s) => Ok(s.clone()),
-            None => Sessions::host(),
+            Some(dir) => Ok(Sessions::new(dir.clone(), supervisors)),
+            None => Sessions::host(supervisors),
         }
     }
 
