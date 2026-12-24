@@ -99,6 +99,8 @@ pub(crate) mod figures;
 pub use figures::{Figures, Measured, HIDDEN};
 use figures::{Measures, Seen};
 
+use crate::host_process::room::Holding;
+
 /// What a supervisor runs: `request.json`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Request {
@@ -249,7 +251,11 @@ pub trait Supervisors: Send + Sync {
     /// Start `call`, the supervisor of the run `name` in `dir`, which has
     /// `within` to hold the run, on the clock of `processes`. Fails where
     /// the start fails, or, where it waits, where the supervisor ends first
-    /// or never holds the run, in the words a run's start gives.
+    /// or never holds the run, in the words a run's start gives. `holding`
+    /// is the run's room, which it owns from here: let go once the
+    /// supervisor holds the run, and given back where the start ended
+    /// without one, however it ended
+    /// (`the-hosts-bound-is-one-count-that-sluice-host-keeps@4502b07d8c28`).
     fn start(
         &self,
         name: &str,
@@ -257,6 +263,7 @@ pub trait Supervisors: Send + Sync {
         call: Call,
         within: Duration,
         processes: &dyn Processes,
+        holding: Holding,
     ) -> Result<()>;
     /// Whether the supervisor of the run in `dir` is still starting: its
     /// start not yet heard.
@@ -334,6 +341,8 @@ impl Supervisors for DirectSupervisors {
     /// so no later read takes a supervisor still starting for a lost one.
     /// One that ends first fails the start, as one that never holds the
     /// run does once `within` passes on the clock of `processes`, ended.
+    /// The run's room is let go once the wait has succeeded, and given back
+    /// where it fails.
     fn start(
         &self,
         name: &str,
@@ -341,12 +350,14 @@ impl Supervisors for DirectSupervisors {
         call: Call,
         within: Duration,
         processes: &dyn Processes,
+        holding: Holding,
     ) -> Result<()> {
         let mut child = direct_on(&self.state)?.start(call.with_grace(STOP_GRACE))?;
         let until = processes.now() + within;
         loop {
             if supervised(dir)? || read_ended(dir)?.is_some() {
                 self.held().insert(dir.to_path_buf(), child);
+                holding.started();
                 return Ok(());
             }
             if let Some(status) = child.try_wait()? {
@@ -354,6 +365,7 @@ impl Supervisors for DirectSupervisors {
                 // read above and this one: its supervisor wrote the end
                 // and exited, which is the run's end, not a lost start.
                 if read_ended(dir)?.is_some() {
+                    holding.started();
                     return Ok(());
                 }
                 bail!(ended_first(name, status));
@@ -502,12 +514,23 @@ enum Heard<C> {
     /// (`sluices-runs-end-with-its-host-process@e814b716f3b1`).
     Stopped,
     /// Its end was asked while it started: ended with its grace, and the
-    /// run's end is its asker's.
+    /// run's end is its asker's. So too one that a hand-over ended, or did
+    /// not start: its run has no result, and starts again under the next
+    /// host process.
     Ended,
 }
 
+/// Whether the run in `dir` was taken by its supervisor: held by it, or
+/// ended already, its end written.
+fn taken(dir: &Path) -> bool {
+    supervised(dir).unwrap_or(false) || read_ended(dir).ok().flatten().is_some()
+}
+
 /// The start of the supervisor `call` of the run `name` in `dir`, which
-/// has `within` to hold its run, through `starts`, its end asked by `end`.
+/// has `within` to hold its run, through `starts`, its end asked by `end`,
+/// which `leaving`, the host's hand-over past its time, cancels too: that
+/// starts none, and lets be one that holds its run though its word is not
+/// yet read.
 async fn hear<S: Starts>(
     starts: &S,
     call: Call,
@@ -515,8 +538,14 @@ async fn hear<S: Starts>(
     dir: &Path,
     within: Duration,
     end: &tokio_util::sync::CancellationToken,
+    leaving: &tokio_util::sync::CancellationToken,
 ) -> Heard<S::Child> {
-    let mut child = match starts.start(call).await {
+    let started = tokio::select! {
+        biased;
+        () = leaving.cancelled() => return Heard::Ended,
+        started = starts.start(call) => started,
+    };
+    let mut child = match started {
         Ok(child) => child,
         Err(_) if starts.stopping() => return Heard::Stopped,
         Err(e) => return Heard::Failed(format!("starting {name}'s supervisor: {e}")),
@@ -528,7 +557,7 @@ async fn hear<S: Starts>(
         () = tokio::time::sleep(within) => {
             // A supervisor whose word did not come, though it holds its
             // run, is let be.
-            if supervised(dir).unwrap_or(false) || read_ended(dir).ok().flatten().is_some() {
+            if taken(dir) {
                 return Heard::Held(child);
             }
             let _ = child.end().await;
@@ -537,6 +566,9 @@ async fn hear<S: Starts>(
     };
     match said {
         None => {
+            if leaving.is_cancelled() && taken(dir) {
+                return Heard::Held(child);
+            }
             let _ = child.end().await;
             Heard::Ended
         }
@@ -574,15 +606,24 @@ struct Starting {
 /// The supervisors of `sluice host`: the core gives each call to the edge
 /// and returns at once. A task of the host's `runs` scope starts it through
 /// `starts`, with the grace [`STOP_GRACE`], and hears its start once it
-/// says that it holds its run. It tells the run's scheduler how the start
-/// went, and holds the supervisor for its whole run. A run whose supervisor
-/// failed to start ends with the words of its start; one whose supervisor
-/// the host's stop ended has no result.
+/// says that it holds its run. The task owns the run's room meanwhile: it
+/// lets it go once the supervisor holds the run, and gives it back where
+/// the start ended without one. Then it tells the run's scheduler how the
+/// start went, and holds the supervisor for its whole run. A run whose
+/// supervisor failed to start ends with the words of its start; one whose
+/// supervisor the host's stop ended has no result.
 pub struct EdgeSupervisors<S: Starts = HostChildren> {
     starts: Arc<S>,
     runs: weir_resident::tasks::Tasks,
     told: Arc<dyn Fn(&Path, std::result::Result<(), String>) + Send + Sync>,
     starting: Arc<std::sync::Mutex<BTreeMap<PathBuf, Starting>>>,
+    /// Each start not yet heard to its end, its room let go or given back
+    /// and its outcome told; closed from the first, so a wait on it ends
+    /// once there is none.
+    hearing: tokio_util::task::TaskTracker,
+    /// Cancelled where the host process leaves its image: each start's own
+    /// end is a child of it.
+    leaving: std::sync::Mutex<tokio_util::sync::CancellationToken>,
     runtime: tokio::runtime::Handle,
 }
 
@@ -595,13 +636,45 @@ impl<S: Starts> EdgeSupervisors<S> {
         runs: weir_resident::tasks::Tasks,
         told: Arc<dyn Fn(&Path, std::result::Result<(), String>) + Send + Sync>,
     ) -> EdgeSupervisors<S> {
+        let hearing = tokio_util::task::TaskTracker::new();
+        hearing.close();
         EdgeSupervisors {
             starts: Arc::new(starts),
             runs,
             told,
             starting: Arc::default(),
+            hearing,
+            leaving: std::sync::Mutex::default(),
             runtime: tokio::runtime::Handle::current(),
         }
+    }
+
+    fn leaving(&self) -> std::sync::MutexGuard<'_, tokio_util::sync::CancellationToken> {
+        self.leaving
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Before the host process replaces its image: once `finishing`, the
+    /// end of what may start a run, is done, waits until no supervisor is
+    /// still starting, both within `within`. At that time each still
+    /// starting is ended with its grace, its run left with no result and
+    /// its room given back, and none is started from here, so none lives on
+    /// that the next image would not count: the hold of a starting run's
+    /// room does not outlive the image.
+    pub async fn leave(&self, finishing: impl std::future::Future<Output = ()>, within: Duration) {
+        let _ = tokio::time::timeout(within, async {
+            finishing.await;
+            self.hearing.wait().await;
+        })
+        .await;
+        self.leaving().cancel();
+        self.hearing.wait().await;
+    }
+
+    /// The host process goes on in its image: supervisors start again.
+    pub fn stay(&self) {
+        *self.leaving() = tokio_util::sync::CancellationToken::new();
     }
 }
 
@@ -621,6 +694,7 @@ impl<S: Starts> Supervisors for EdgeSupervisors<S> {
         call: Call,
         within: Duration,
         _: &dyn Processes,
+        holding: Holding,
     ) -> Result<()> {
         let call = call.with_grace(STOP_GRACE);
         let (starts, told, starting) = (
@@ -629,24 +703,39 @@ impl<S: Starts> Supervisors for EdgeSupervisors<S> {
             self.starting.clone(),
         );
         let (name, folder) = (name.to_string(), dir.to_path_buf());
-        let end = tokio_util::sync::CancellationToken::new();
+        // Heard under the lock a hand-over cancels under, so it waits for
+        // this start, or this start finds it cancelled.
+        let (leaving, hearing) = {
+            let leaving = self.leaving();
+            (leaving.clone(), self.hearing.token())
+        };
+        let end = leaving.child_token();
         let ending = end.clone();
         // The table holds the run as starting from before its task runs.
         let mut table = locked_table(&self.starting);
         let task = self.runs.spawn(move |_| async move {
-            let heard = hear(&*starts, call, &name, &folder, within, &ending).await;
+            let heard = hear(&*starts, call, &name, &folder, within, &ending, &leaving).await;
+            // Its end is written while it still reads as starting, so no one
+            // finds it with neither.
+            if let Heard::Failed(words) = &heard {
+                let _ = unstarted(&folder, words);
+            }
             locked_table(&starting).remove(&folder);
+            // The run's room, let go or given back before its scheduler is
+            // told, so the pass it makes finds it.
+            match &heard {
+                Heard::Held(_) => holding.heard(&folder),
+                Heard::Ran | Heard::Failed(_) | Heard::Stopped | Heard::Ended => drop(holding),
+            }
             match heard {
                 Heard::Held(mut child) => {
                     told(&folder, Ok(()));
+                    drop(hearing);
                     // Held for its whole run: its end ends the supervisor.
                     let _ = child.ended().await;
                 }
                 Heard::Ran => told(&folder, Ok(())),
-                Heard::Failed(words) => {
-                    let _ = unstarted(&folder, &words);
-                    told(&folder, Err(words));
-                }
+                Heard::Failed(words) => told(&folder, Err(words)),
                 Heard::Stopped | Heard::Ended => {}
             }
         });
@@ -837,8 +926,10 @@ impl Runs {
     /// (`workers-end-with-their-owner@292e869158d6`), and the run reads as
     /// starting until its start is heard. A pool's job starts it through
     /// its `Direct`, and never in a session of its own
-    /// (`nothing-detached@f807c7f5fcea`).
-    pub fn start(&self, name: &str, request: &Request) -> Result<()> {
+    /// (`nothing-detached@f807c7f5fcea`). `holding` is the run's room, which
+    /// goes with the start: let go once its supervisor holds the run, and
+    /// given back where the start fails here or ends without one.
+    pub fn start(&self, name: &str, request: &Request, holding: Holding) -> Result<()> {
         let dir = self.dir(name);
         if session_run(name).is_none() && dir.join("request.json").exists() {
             self.clear(name)?;
@@ -859,6 +950,7 @@ impl Runs {
                 Call::new("supervisor", cmd),
                 self.start_within,
                 &*self.processes,
+                holding,
             )
             .with_context(|| format!("starting {} supervise", self.program.display()))
     }
@@ -906,12 +998,12 @@ impl Runs {
         if !dir.join("request.json").exists() {
             return Ok(RunState::Lost);
         }
-        if self.supervised(&dir)? {
-            return Ok(RunState::Running);
-        }
         // A start not yet heard: the run's files are read once it is.
-        if self.programs.supervisors().starting(&dir) {
-            return Ok(RunState::Starting);
+        if under_way(&**self.programs.supervisors(), &dir)? {
+            return Ok(match self.supervised(&dir)? {
+                true => RunState::Running,
+                false => RunState::Starting,
+            });
         }
         if let Some(ended) = read_ended(&dir)? {
             self.programs.supervisors().ended(&dir);
@@ -1213,6 +1305,14 @@ pub fn supervised(dir: &Path) -> Result<bool> {
         Err(std::fs::TryLockError::WouldBlock) => Ok(true),
         Err(std::fs::TryLockError::Error(e)) => Err(e.into()),
     }
+}
+
+/// Whether the run in `dir` goes: its supervisor, one of `supervisors`, is
+/// still starting, or holds it. The start is asked first: once it is no
+/// longer starting, a supervisor that took the run holds its lock, so a run
+/// between the two is never missed.
+pub fn under_way(supervisors: &dyn Supervisors, dir: &Path) -> Result<bool> {
+    Ok(supervisors.starting(dir) || supervised(dir)?)
 }
 
 /// Set when a supervisor that is a worker of `sluice host` is asked to
@@ -2153,6 +2253,12 @@ pub(crate) mod fake {
         }
     }
 
+    /// The room of a run that a unit starts of no room: it holds none.
+    pub(crate) fn unroomed() -> Holding {
+        use crate::host_process::room::{Room, Shared};
+        Shared::new(Room::new(sluice_seams::Cost::default(), 1, 0)).holding(0)
+    }
+
     /// The supervisors of a unit that starts no run: a start fails the
     /// test, naming the run, as a unit starts no supervisor it did not
     /// script.
@@ -2172,6 +2278,7 @@ pub(crate) mod fake {
             _: Call,
             _: Duration,
             _: &dyn Processes,
+            _: Holding,
         ) -> Result<()> {
             panic!("a unit started the supervisor of {name} with none scripted");
         }
@@ -2307,6 +2414,7 @@ pub(crate) mod fake {
             call: Call,
             _: Duration,
             _: &dyn Processes,
+            holding: Holding,
         ) -> Result<()> {
             let command = call.command();
             assert_eq!(
@@ -2333,11 +2441,14 @@ pub(crate) mod fake {
                     state.next += 1;
                     write_atomic(&dir.join("pgid"), format!("{pgid}\n").as_bytes())?;
                     state.held.insert(pgid, (dir, lock));
+                    holding.started();
                     Ok(())
                 }
                 Supervises::Runs(scripts) => {
                     drop(state);
-                    hold(&dir, &mut Supervisor::new(scripts))
+                    hold(&dir, &mut Supervisor::new(scripts))?;
+                    holding.started();
+                    Ok(())
                 }
             }
         }
@@ -2465,7 +2576,7 @@ pub(crate) mod fake {
 
 #[cfg(test)]
 mod tests {
-    use super::fake::{append, Host, Script, Supervises, Supervisor};
+    use super::fake::{append, unroomed, Host, Script, Supervises, Supervisor};
     use super::{
         dir_name, flat_name, hold, read_ended, write_atomic, Ended, ReleaseWith, Request, RunState,
         Runs,
@@ -2683,8 +2794,12 @@ mod tests {
                     Arc::new(super::DirectSupervisors::new(kit.state())),
                 ),
             );
-            runs.start("p1", &request(&kit.state().join("place"), "true", None))
-                .unwrap();
+            runs.start(
+                "p1",
+                &request(&kit.state().join("place"), "true", None),
+                unroomed(),
+            )
+            .unwrap();
             let records = kit.state().join(weir_resident::children::record::FOLDER);
             let named = || std::fs::read_dir(&records).unwrap().count();
             assert_eq!(named(), 1, "the supervisor runs, recorded");
@@ -2783,7 +2898,11 @@ mod tests {
             )
             .with_processes(host.clone());
             let e = runs
-                .start("p1", &request(&kit.state().join("place"), "true", None))
+                .start(
+                    "p1",
+                    &request(&kit.state().join("place"), "true", None),
+                    unroomed(),
+                )
                 .unwrap_err();
             assert!(format!("{e:#}").contains("did not start"), "{e:#}");
             assert!(host.waited() >= runs.start_within, "{:?}", host.waited());
@@ -3308,6 +3427,7 @@ mod tests {
                 _: weir_resident::children::Call,
                 _: Duration,
                 _: &dyn super::Processes,
+                _: super::Holding,
             ) -> anyhow::Result<()> {
                 self.0.store(true, std::sync::atomic::Ordering::SeqCst);
                 Ok(())
@@ -3325,8 +3445,12 @@ mod tests {
                 "sluice".into(),
                 crate::programs::Programs::new(programs.run().clone(), None, answering.clone()),
             );
-            runs.start("p1", &request(&kit.state().join("place"), "true", None))
-                .unwrap();
+            runs.start(
+                "p1",
+                &request(&kit.state().join("place"), "true", None),
+                unroomed(),
+            )
+            .unwrap();
             assert_eq!(runs.state("p1").unwrap(), RunState::Starting);
             assert_eq!(runs.state("p1").unwrap(), RunState::Starting, "never lost");
             // The supervisor holds its run, and its start is heard.
@@ -3370,7 +3494,7 @@ mod tests {
             let place = root.join("place");
             let (runs, host) = faked(&root);
             let req = releasing(&place, "true", "echo released >> log; test -f ok");
-            runs.start("p1", &req).unwrap();
+            runs.start("p1", &req, unroomed()).unwrap();
             assert!(matches!(runs.state("p1").unwrap(), RunState::Finished(_)));
             host.answering(1, "no ok here");
             let e = runs.remove("p1").unwrap_err();
@@ -3400,13 +3524,21 @@ mod tests {
             let (runs, host) = faked(&root);
             let name = "session//work/agent-a";
             let first = runs.next_run(name).unwrap();
-            runs.start(&first, &releasing(&place, "echo one", "echo released"))
-                .unwrap();
+            runs.start(
+                &first,
+                &releasing(&place, "echo one", "echo released"),
+                unroomed(),
+            )
+            .unwrap();
             let second = runs.next_run(name).unwrap();
             assert_ne!(first, second);
             host.supervising(Supervises::Holds);
-            runs.start(&second, &releasing(&place, "sleep 300", "echo released"))
-                .unwrap();
+            runs.start(
+                &second,
+                &releasing(&place, "sleep 300", "echo released"),
+                unroomed(),
+            )
+            .unwrap();
             assert!(host.released().is_empty(), "a new run released the last");
             assert!(matches!(runs.state(&first).unwrap(), RunState::Finished(_)));
             assert_eq!(runs.state(&second).unwrap(), RunState::Running);
@@ -3439,7 +3571,7 @@ mod tests {
             let name = "session//work/agent-fresh";
             let req = releasing(&place, "true", "echo old");
             let first = runs.next_run(name).unwrap();
-            runs.start(&first, &req).unwrap();
+            runs.start(&first, &req, unroomed()).unwrap();
             let fresh = releasing(&place, "true", "echo new");
             runs.remove_all_with(name, ReleaseWith::Fresh(Some(fresh.clone())))
                 .unwrap();
@@ -3449,7 +3581,7 @@ mod tests {
             assert!(!runs.dir(&first).exists());
 
             let second = runs.next_run(name).unwrap();
-            runs.start(&second, &req).unwrap();
+            runs.start(&second, &req, unroomed()).unwrap();
             runs.remove_all_with(name, ReleaseWith::Fresh(None))
                 .unwrap();
             assert_eq!(host.released().len(), 1, "a release ran");
@@ -3470,7 +3602,7 @@ mod tests {
             let req = releasing(&place, "sleep 300", "echo released");
 
             host.supervising(Supervises::Holds);
-            runs.start("p1", &req).unwrap();
+            runs.start("p1", &req, unroomed()).unwrap();
             let going = pgid(&runs, "p1");
             runs.release_keeping("p1").unwrap();
             assert!(
@@ -3485,7 +3617,7 @@ mod tests {
             assert!(!runs.dir("p1").exists());
 
             host.supervising(Supervises::Holds);
-            runs.start("p2", &req).unwrap();
+            runs.start("p2", &req, unroomed()).unwrap();
             let going = pgid(&runs, "p2");
             runs.end_keeping("p2").unwrap();
             assert!(
@@ -3677,8 +3809,11 @@ mod tests {
 /// the core answers that a run's supervisor starts, and the edge starts
 /// it.
 #[cfg(test)]
-mod edge {
-    use super::{read_ended, EdgeSupervisors, Started, Starts, Supervisors};
+pub(crate) mod edge {
+    use super::fake::unroomed;
+    use super::{read_ended, under_way, EdgeSupervisors, Started, Starts, Supervisors};
+    use crate::host_count::HostCount;
+    use crate::host_process::room::{Asked, Asker, Holding, Room, Shared};
     use std::collections::VecDeque;
     use std::os::unix::process::ExitStatusExt;
     use std::path::{Path, PathBuf};
@@ -3693,9 +3828,14 @@ mod edge {
 
     /// What a fake supervisor does once it is started.
     #[derive(Clone, Copy)]
-    enum Does {
+    pub(crate) enum Does {
         /// It says that it holds its run, and runs until its stop.
         Holds,
+        /// It takes its run's lock after this long, says so, and runs until
+        /// its stop.
+        Takes(Duration),
+        /// It writes its run's end and exits before it says anything.
+        Ran,
         /// It exits with `code` before it says anything.
         EndsFirst(i32),
         /// It says nothing, and runs until it is ended.
@@ -3706,17 +3846,32 @@ mod edge {
 
     /// What the edge starts: each start does as the next [`Does`] says,
     /// and one with none left is refused. What it ends is logged.
-    struct Fake {
+    pub(crate) struct Fake {
         does: Mutex<VecDeque<Does>>,
         stopping: AtomicBool,
         stop: CancellationToken,
         log: Arc<Mutex<Vec<&'static str>>>,
     }
 
-    struct Child {
+    pub(crate) struct Child {
         does: Does,
+        /// The run's folder, where its call names one.
+        dir: Option<PathBuf>,
+        lock: Option<std::fs::File>,
         stop: CancellationToken,
         log: Arc<Mutex<Vec<&'static str>>>,
+    }
+
+    impl Fake {
+        /// A fake that does `does`, whose supervisors run until `stop`.
+        pub(crate) fn doing(does: &[Does], stop: CancellationToken) -> Fake {
+            Fake {
+                does: Mutex::new(does.to_vec().into()),
+                stopping: AtomicBool::new(false),
+                stop,
+                log: Arc::default(),
+            }
+        }
     }
 
     fn exit(status: i32, stopped: Option<Stopped>) -> Exit {
@@ -3730,6 +3885,19 @@ mod edge {
         async fn held(&mut self) -> bool {
             match self.does {
                 Does::Holds => true,
+                Does::Takes(after) => {
+                    tokio::time::sleep(after).await;
+                    let dir = self.dir.as_ref().expect("a call that names its run");
+                    let lock = std::fs::File::create(dir.join("lock")).unwrap();
+                    lock.try_lock().unwrap();
+                    self.lock = Some(lock);
+                    true
+                }
+                Does::Ran => {
+                    let dir = self.dir.as_ref().expect("a call that names its run");
+                    super::unstarted(dir, "the run's own end").unwrap();
+                    false
+                }
                 Does::EndsFirst(_) | Does::Stopped => false,
                 Does::Never => std::future::pending().await,
             }
@@ -3737,9 +3905,10 @@ mod edge {
 
         async fn ended(&mut self) -> std::io::Result<Exit> {
             match self.does {
+                Does::Ran => Ok(exit(0, None)),
                 Does::EndsFirst(code) => Ok(exit(code << 8, None)),
                 Does::Stopped => Ok(exit(libc::SIGTERM, Some(Stopped::Halted))),
-                Does::Holds | Does::Never => {
+                Does::Holds | Does::Takes(_) | Does::Never => {
                     self.stop.cancelled().await;
                     Ok(exit(libc::SIGTERM, Some(Stopped::Halted)))
                 }
@@ -3755,11 +3924,13 @@ mod edge {
     impl Starts for Fake {
         type Child = Child;
 
-        async fn start(&self, _: Call) -> std::io::Result<Child> {
+        async fn start(&self, call: Call) -> std::io::Result<Child> {
             let does = self.does.lock().unwrap().pop_front();
             match does {
                 Some(does) => Ok(Child {
                     does,
+                    dir: call.command().get_args().nth(1).map(PathBuf::from),
+                    lock: None,
                     stop: self.stop.clone(),
                     log: self.log.clone(),
                 }),
@@ -3827,7 +3998,7 @@ mod edge {
     #[test]
     fn a_supervisor_that_holds_its_run_is_heard_started() {
         edge(&[Does::Holds], false, async |edge, dir, told, log, _| {
-            edge.start("p1", &dir, call(), WITHIN, &super::System)
+            edge.start("p1", &dir, call(), WITHIN, &super::System, unroomed())
                 .unwrap();
             assert!(edge.starting(&dir), "starting until it is heard");
             assert_eq!(told.recv().await.unwrap(), (dir.clone(), Ok(())));
@@ -3845,7 +4016,7 @@ mod edge {
             &[Does::EndsFirst(1)],
             false,
             async |edge, dir, told, _, _| {
-                edge.start("p1", &dir, call(), WITHIN, &super::System)
+                edge.start("p1", &dir, call(), WITHIN, &super::System, unroomed())
                     .unwrap();
                 let (_, outcome) = told.recv().await.unwrap();
                 let words = outcome.unwrap_err();
@@ -3863,7 +4034,7 @@ mod edge {
     fn a_supervisor_that_never_holds_its_run_is_ended_at_its_time() {
         edge(&[Does::Never], false, async |edge, dir, told, log, _| {
             let began = tokio::time::Instant::now();
-            edge.start("p1", &dir, call(), WITHIN, &super::System)
+            edge.start("p1", &dir, call(), WITHIN, &super::System, unroomed())
                 .unwrap();
             let (_, outcome) = told.recv().await.unwrap();
             assert!(began.elapsed() >= WITHIN, "{:?}", began.elapsed());
@@ -3880,7 +4051,7 @@ mod edge {
     #[test]
     fn a_supervisor_that_the_stop_ends_leaves_its_run_with_no_result() {
         edge(&[Does::Stopped], true, async |edge, dir, told, _, _| {
-            edge.start("p1", &dir, call(), WITHIN, &super::System)
+            edge.start("p1", &dir, call(), WITHIN, &super::System, unroomed())
                 .unwrap();
             // The host's stop returns once the edge's task of the start
             // has ended.
@@ -3896,7 +4067,7 @@ mod edge {
     #[test]
     fn a_start_that_the_stop_refuses_leaves_its_run_with_no_result() {
         edge(&[], true, async |edge, dir, told, _, _| {
-            edge.start("p1", &dir, call(), WITHIN, &super::System)
+            edge.start("p1", &dir, call(), WITHIN, &super::System, unroomed())
                 .unwrap();
             // The host's stop returns once the edge's task of the start
             // has ended.
@@ -3913,7 +4084,7 @@ mod edge {
     #[test]
     fn a_supervisor_ended_while_it_starts_is_ended_with_its_grace() {
         edge(&[Does::Never], false, async |edge, dir, told, log, kit| {
-            edge.start("p1", &dir, call(), WITHIN, &super::System)
+            edge.start("p1", &dir, call(), WITHIN, &super::System, unroomed())
                 .unwrap();
             let (ending, at) = (edge.clone(), dir.clone());
             // The end returns once the edge's task of the start has ended.
@@ -3922,6 +4093,311 @@ mod edge {
             assert!(!edge.starting(&dir));
             assert!(told.try_recv().is_err(), "an outcome was told");
             assert_eq!(read_ended(&dir).unwrap(), None);
+        });
+    }
+
+    /// A call of `sluice supervise <dir>`, which the fake never runs.
+    fn supervising(dir: &Path) -> Call {
+        let mut command = Command::new("sluice");
+        command.arg("supervise").arg(dir);
+        Call::new("supervisor", command)
+    }
+
+    /// A room of one run, which a run of one repository holds, and which a
+    /// combination of another waits for.
+    struct Contested {
+        room: Shared,
+        count: HostCount,
+        other: PathBuf,
+        /// Each repository told that it is owed the room.
+        owed: Arc<Mutex<Vec<PathBuf>>>,
+    }
+
+    const ONE: sluice_seams::Cost = sluice_seams::Cost {
+        cores: 4,
+        memory: 0,
+    };
+
+    impl Contested {
+        /// The room, and the part of it that the run in `dir` holds.
+        fn by(dir: &Path, kit: &weir_resident::kit::Kit) -> (Contested, Holding) {
+            let count = HostCount::new(kit.state().join("running"));
+            let contested = Contested {
+                room: Shared::new(Room::over(count.clone(), ONE, 1, 0)),
+                count,
+                other: kit.state().join("other.git"),
+                owed: Arc::default(),
+            };
+            let Asked::Held(id) = contested.ask(&kit.state().join("repo.git")) else {
+                panic!("an empty host has room");
+            };
+            let holding = contested.room.holding(id);
+            holding.begin("p1", dir).unwrap();
+            assert!(!contested.other_starts(), "the room is the run's");
+            let owed = contested.owed.clone();
+            contested
+                .room
+                .on_free(move |r| owed.lock().unwrap().push(r.to_path_buf()));
+            (contested, holding)
+        }
+
+        fn ask(&self, repository: &Path) -> Asked {
+            let asker = Asker::Queue(repository.to_path_buf());
+            let even = sluice_seams::DeclaredCost::EVEN_SHARE;
+            let now = tokio::time::Instant::now();
+            let mut room = self.room.lock();
+            room.ask(&asker, repository, None, &even, now).unwrap()
+        }
+
+        /// Whether the other repository's combination gets the room.
+        fn other_starts(&self) -> bool {
+            matches!(self.ask(&self.other), Asked::Held(_))
+        }
+
+        /// The run still holds the room, and nobody was told otherwise.
+        fn is_held(&self) {
+            assert_eq!(self.count.checks().unwrap().len(), 1);
+            assert!(!self.other_starts(), "the room was given away");
+            assert!(self.owed.lock().unwrap().is_empty());
+        }
+
+        /// The room was given back once: its entry counts no more, and the
+        /// other repository was told once, and takes it.
+        fn is_free(&self) {
+            assert!(self.count.checks().unwrap().is_empty());
+            assert_eq!(
+                *self.owed.lock().unwrap(),
+                std::slice::from_ref(&self.other)
+            );
+            assert!(self.other_starts(), "the room is not free");
+        }
+    }
+
+    /// A supervisor that never takes its lock keeps its run's room for its
+    /// time to start, and gives it back once, as its start fails: the
+    /// combination that waits is told before the start's outcome is.
+    #[test]
+    fn a_start_that_fails_gives_its_room_back_once() {
+        edge(&[Does::Never], false, async |edge, dir, told, _, kit| {
+            let (room, holding) = Contested::by(&dir, kit);
+            edge.start(
+                "p1",
+                &dir,
+                supervising(&dir),
+                WITHIN,
+                &super::System,
+                holding,
+            )
+            .unwrap();
+            tokio::time::sleep(WITHIN - Duration::from_secs(1)).await;
+            room.is_held();
+            assert!(told.recv().await.unwrap().1.is_err());
+            room.is_free();
+        });
+    }
+
+    /// Where a run ended before its word was read, or as it was, or its
+    /// supervisor exited at once, the combination that waits is told at
+    /// once, once, with no look of the minute's.
+    #[test]
+    fn a_run_that_ended_as_it_started_frees_its_room_at_once() {
+        // `Holds` takes no lock: the run ended between its word and the
+        // edge's look.
+        for does in [Does::Ran, Does::Holds, Does::EndsFirst(1)] {
+            edge(&[does], false, async |edge, dir, told, _, kit| {
+                let (room, holding) = Contested::by(&dir, kit);
+                let began = tokio::time::Instant::now();
+                edge.start(
+                    "p1",
+                    &dir,
+                    supervising(&dir),
+                    WITHIN,
+                    &super::System,
+                    holding,
+                )
+                .unwrap();
+                let _ = told.recv().await.unwrap().1;
+                assert!(began.elapsed() < Duration::from_secs(1));
+                room.is_free();
+            });
+        }
+    }
+
+    /// A run that its supervisor holds keeps its room once it was heard, and
+    /// its end, whenever it comes after, is found by the next look.
+    #[test]
+    fn a_run_that_ends_after_it_was_heard_is_found_by_the_next_look() {
+        edge(&[Does::Holds], false, async |edge, dir, told, _, kit| {
+            let (room, holding) = Contested::by(&dir, kit);
+            let lock = std::fs::File::create(dir.join("lock")).unwrap();
+            lock.lock().unwrap();
+            edge.start(
+                "p1",
+                &dir,
+                supervising(&dir),
+                WITHIN,
+                &super::System,
+                holding,
+            )
+            .unwrap();
+            assert_eq!(told.recv().await.unwrap().1, Ok(()));
+            room.is_held();
+            drop(lock);
+            let now = tokio::time::Instant::now();
+            assert_eq!(
+                room.room.lock().freed(now).unwrap(),
+                Some(room.other.clone())
+            );
+        });
+    }
+
+    /// A start whose end is asked gives its room back before the end
+    /// returns.
+    #[test]
+    fn a_start_that_is_ended_gives_its_room_back() {
+        edge(&[Does::Never], false, async |edge, dir, _, _, kit| {
+            let (room, holding) = Contested::by(&dir, kit);
+            edge.start(
+                "p1",
+                &dir,
+                supervising(&dir),
+                WITHIN,
+                &super::System,
+                holding,
+            )
+            .unwrap();
+            let (ending, at) = (edge.clone(), dir.clone());
+            kit.tasks().core(move || ending.end(&at)).await;
+            room.is_free();
+        });
+    }
+
+    /// A start that the host's stop ended, or refused, gives its room back.
+    #[test]
+    fn a_start_that_the_stop_ended_gives_its_room_back() {
+        for does in [&[Does::Stopped][..], &[]] {
+            edge(does, true, async |edge, dir, _, _, kit| {
+                let (room, holding) = Contested::by(&dir, kit);
+                edge.start(
+                    "p1",
+                    &dir,
+                    supervising(&dir),
+                    WITHIN,
+                    &super::System,
+                    holding,
+                )
+                .unwrap();
+                edge.runs.stop().await;
+                room.is_free();
+            });
+        }
+    }
+
+    /// How long a hand-over in place has for all that it waits for.
+    const FINISH: Duration = crate::host_process::tasks::FINISH_FOR;
+
+    /// A hand-over in place waits for a supervisor that takes its lock in
+    /// time, and no longer: the room of the next image, over the same
+    /// registry, counts its run.
+    #[test]
+    fn a_hand_over_waits_for_a_supervisor_that_takes_its_run() {
+        let takes = Does::Takes(Duration::from_secs(20));
+        edge(&[takes], false, async |edge, dir, told, log, kit| {
+            let (room, holding) = Contested::by(&dir, kit);
+            edge.start(
+                "p1",
+                &dir,
+                supervising(&dir),
+                WITHIN,
+                &super::System,
+                holding,
+            )
+            .unwrap();
+            let began = tokio::time::Instant::now();
+            edge.leave(async {}, FINISH).await;
+            assert_eq!(began.elapsed().as_secs(), 20);
+            assert_eq!(told.recv().await.unwrap().1, Ok(()));
+            assert!(log.lock().unwrap().is_empty(), "nothing ended");
+            room.is_held();
+            let next = Room::over(room.count.clone(), ONE, 1, 0);
+            assert_eq!(next.running().unwrap().queue, 1);
+        });
+    }
+
+    /// A hand-over in place ends a supervisor that has not taken its lock
+    /// at the one deadline of all it waits for, though its run's own time to
+    /// start is not over: its room is free, its run has no result and no
+    /// outcome is told, so it starts again. Nothing starts from then, until
+    /// the host process goes on in its image.
+    #[test]
+    fn a_hand_over_ends_a_supervisor_that_does_not_take_its_run() {
+        let does = [Does::Never, Does::Takes(Duration::ZERO)];
+        edge(&does, false, async |edge, dir, told, log, kit| {
+            let (room, holding) = Contested::by(&dir, kit);
+            let began = tokio::time::Instant::now();
+            // The last round, half the time in, starts the run.
+            let finishing = async {
+                tokio::time::sleep(FINISH / 2).await;
+                edge.start(
+                    "p1",
+                    &dir,
+                    supervising(&dir),
+                    WITHIN,
+                    &super::System,
+                    holding,
+                )
+                .unwrap();
+            };
+            edge.leave(finishing, FINISH).await;
+            assert_eq!(began.elapsed().as_secs(), FINISH.as_secs());
+            assert_eq!(*log.lock().unwrap(), ["ended with its grace"]);
+            room.is_free();
+
+            let start = || {
+                edge.start(
+                    "p1",
+                    &dir,
+                    supervising(&dir),
+                    WITHIN,
+                    &super::System,
+                    unroomed(),
+                )
+                .unwrap()
+            };
+            start();
+            edge.hearing.wait().await;
+            assert!(!under_way(&*edge, &dir).unwrap(), "started past the end");
+            assert_eq!(read_ended(&dir).unwrap(), None);
+            assert!(told.try_recv().is_err(), "an outcome was told");
+
+            edge.stay();
+            start();
+            assert_eq!(told.recv().await.unwrap().1, Ok(()));
+            assert!(under_way(&*edge, &dir).unwrap(), "it starts again");
+        });
+    }
+
+    /// A supervisor that holds its run at a hand-over's deadline, its word
+    /// not yet read, is let be, and its run counts by its lock.
+    #[test]
+    fn a_hand_over_lets_a_supervisor_that_holds_its_run_be() {
+        edge(&[Does::Never], false, async |edge, dir, told, log, kit| {
+            let (room, holding) = Contested::by(&dir, kit);
+            let lock = std::fs::File::create(dir.join("lock")).unwrap();
+            lock.lock().unwrap();
+            edge.start(
+                "p1",
+                &dir,
+                supervising(&dir),
+                WITHIN,
+                &super::System,
+                holding,
+            )
+            .unwrap();
+            edge.leave(async {}, WITHIN / 2).await;
+            assert_eq!(told.recv().await.unwrap().1, Ok(()));
+            assert!(log.lock().unwrap().is_empty(), "nothing ended");
+            room.is_held();
         });
     }
 }

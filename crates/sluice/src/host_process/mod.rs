@@ -478,6 +478,9 @@ pub(crate) struct Hosting {
     /// The child call each program of its bindings runs through, and its
     /// name, which each git command of theirs carries to the git hook.
     pub programs: crate::programs::Programs,
+    /// What starts each run's supervisor, which a start afresh waits for
+    /// until none is still starting.
+    pub supervisors: Arc<crate::runs::EdgeSupervisors>,
     /// Its children: each worker it starts, a run's supervisor and each
     /// core call's child, and the count of those that run, which its idle
     /// check reads and its loop wakes on.
@@ -1432,7 +1435,7 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
         let programs = crate::programs::Programs::new(
             Arc::new(children.clone()),
             Some(crate::protect::host_name(owner.pid, owner.start)),
-            supervisors,
+            supervisors.clone(),
         );
         let looked_with = settings.clone();
         let looked_holding = tokens.clone();
@@ -1529,6 +1532,7 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
             asks: asks.clone(),
             accounts,
             programs: programs.clone(),
+            supervisors,
             children,
         });
         // An ask is taken on a call of its own, as `sluice host` runs a
@@ -1880,17 +1884,19 @@ fn flush(telemetry: Option<&crate::telemetry::Telemetry>) {
 /// keeps its pid, so its workers stay its children, and whatever keeps it
 /// running keeps the image started afresh
 /// (`sluices-runs-end-with-its-host-process@e814b716f3b1`). Every scheduler
-/// finishes its reading and lets its worker go, each request it took in
-/// is answered, and each `sluice exec` stops where it had got, its run
-/// going on, within [`tasks::FINISH_FOR`]; its telemetry sends what it
-/// holds. Then, under the start lock, it replaces its image, the start
-/// lock, its socket and the host's lock each handed to the image started
-/// afresh by its descriptor, so no other process takes the host's lock
-/// between the two images. Each exec's client's connection is handed so
-/// too, named in a document of where each had got, which the image
+/// finishes its reading and lets its worker go, each request it took in is
+/// answered, and each `sluice exec` stops where it had got, its run going
+/// on, and each run's supervisor that is starting holds its run, within
+/// [`tasks::FINISH_FOR`] in all; one that is still starting then is ended,
+/// and its run starts again under the image started afresh. Its telemetry
+/// sends what it holds. Then, under the start lock, it replaces its image,
+/// the start lock, its socket and the host's lock each handed to the image
+/// started afresh by its descriptor, so no other process takes the host's
+/// lock between the two images. Each exec's client's connection is handed
+/// so too, named in a document of where each had got, which the image
 /// started afresh follows each on from. A command that connects meanwhile
-/// waits in the socket's queue for the new image. It returns only where
-/// the start failed: its schedulers and its execs going on, and why.
+/// waits in the socket's queue for the new image. It returns only where the
+/// start failed: its schedulers and its execs going on, and why.
 async fn start_afresh(
     hosting: &Arc<Hosting>,
     listener: &UnixListener,
@@ -1914,16 +1920,21 @@ async fn start_afresh(
     // The edge accepts no connection from here. Each request it took in
     // is answered meanwhile, from the last reading where its scheduler has
     // stopped, and each `sluice exec` stops where it had got at its next
-    // pause, so the new image cuts no command off.
+    // pause, so the new image cuts no command off. Then no supervisor is
+    // still starting: the hold of its run's room closes with this image,
+    // and the new one counts a run by its supervisor's lock alone.
     hosting.execs.hand_over();
-    let _ = tokio::time::timeout(tasks::FINISH_FOR, async {
+    let finishing = async {
         tokio::join!(
             hosting.tasks.stop_all(),
             hosting.unanswered.answered(),
             hosting.execs.settled()
-        )
-    })
-    .await;
+        );
+    };
+    hosting
+        .supervisors
+        .leave(finishing, tasks::FINISH_FOR)
+        .await;
     flush(telemetry);
     // Every task has had its last round: each drive's store it opened is
     // shut before the image is replaced, so the newer sluice finds every
@@ -2000,6 +2011,7 @@ async fn start_afresh(
         let _ = inherit(*fd, nix::fcntl::FdFlag::FD_CLOEXEC);
     }
     drop(execs);
+    hosting.supervisors.stay();
     // Each exec it passed on, and each that stops where it had got from
     // here, is followed on in place.
     for p in passed.into_iter().chain(hosting.execs.held()) {

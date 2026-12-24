@@ -86,6 +86,7 @@ use sluice_seams::{Part, RunKind, Running};
 
 use crate::host_count::{self, Admission, HostCount};
 pub use crate::host_count::{BranchRuns, Holds};
+use crate::runs::supervised;
 
 /// How long a pass, or a step, of a repository keeps the room owed to it: one
 /// that has run longer keeps none, and its waits keep their moments.
@@ -948,8 +949,9 @@ impl Room {
         Ok(())
     }
 
-    /// The part `id`'s run's supervisor holds its run directory, which
-    /// keeps it counted from now: the part is the room's no longer.
+    /// The part `id`'s run's supervisor holds its run directory, or held it
+    /// and has ended, so its lock alone counts the run from now: the part is
+    /// the room's no longer.
     pub fn started(&mut self, id: u64) {
         if let Some(held) = self.held.remove(&id) {
             if let Some(a) = held.admission {
@@ -976,6 +978,21 @@ impl Room {
     pub fn give_back(&mut self, id: u64) -> Option<PathBuf> {
         self.held.remove(&id)?;
         self.last = self.running().ok().map(|r| r.total());
+        self.owed(Instant::now()).ok().flatten()
+    }
+
+    /// The run in `run_dir`, whose part was just let go, looked at once
+    /// more: one that ended while the part was still held freed no room as
+    /// it ended, so the repository the room is owed to is answered, where
+    /// one waits. One still supervised is among the runs of the last look
+    /// from here, so [`Room::freed`] finds its end.
+    fn look_again(&mut self, run_dir: &Path) -> Option<PathBuf> {
+        // Counted first: a run supervised after the count was in it.
+        let total = self.running().ok().map(|r| r.total());
+        self.last = self.last.max(total);
+        if supervised(run_dir).unwrap_or(false) {
+            return None;
+        }
         self.owed(Instant::now()).ok().flatten()
     }
 
@@ -1258,11 +1275,26 @@ impl Holding {
         self.room.lock().begin(self.id, place, run_dir)
     }
 
-    /// Its run's supervisor holds the run directory.
+    /// Its run's supervisor holds the run directory, or held it and has
+    /// ended: the part is let go, and each session that waits asks again. No
+    /// waiting combination is told.
     pub fn started(mut self) {
         self.room.lock().started(self.id);
         self.done = true;
         self.room.changed();
+    }
+
+    /// The start of its run in `run_dir` was heard, later than the call that
+    /// asked for it: the part is let go as [`Holding::started`] lets it go,
+    /// and the repository the room is owed to is told where the run has
+    /// ended meanwhile.
+    pub fn heard(self, run_dir: &Path) {
+        let room = self.room.clone();
+        self.started();
+        let owed = room.lock().look_again(run_dir);
+        if let Some(repository) = owed {
+            room.tell(&repository);
+        }
     }
 }
 

@@ -34,9 +34,11 @@
 //!
 //! The hold is what keeps the lock short: a starter takes `.lock`, counts,
 //! locks its hold, writes its entry and lets `.lock` go, then sets up and
-//! starts its run, which may take minutes; once the run's supervisor holds
-//! the run directory, the starter lets the hold go and the supervisor's own
-//! lock keeps the entry counted. Two starters, of any repositories, never
+//! starts its run, which may take minutes. The hold goes with the start of
+//! the run's supervisor, which in `sluice host` outlasts the call that asks
+//! for it: it is let go once the supervisor holds the run directory, whose
+//! lock keeps the entry counted from then, and a start that ends without
+//! one removes the entry. Two starters, of any repositories, never
 //! both take the bound's last run.
 //!
 //! Nothing but the entries and the limit decides an admission: no load or
@@ -361,8 +363,8 @@ impl HostCount {
     }
 
     /// Whether the entry `name` counts. The hold is read first: it is let
-    /// go only once the supervisor holds the run directory, so a run
-    /// between the two is never missed.
+    /// go only once the supervisor holds the run directory, or has ended, so
+    /// a run between the two is never missed.
     fn live(&self, name: &str, entry: &Entry) -> Result<bool> {
         Ok(held(&self.dir.join(format!("{name}.hold")))? || supervised(&entry.run_dir)?)
     }
@@ -391,8 +393,10 @@ impl Admission {
         std::fs::rename(&tmp, &path).with_context(|| format!("writing {}", path.display()))
     }
 
-    /// The run's supervisor holds its run directory, which keeps the
-    /// entry counted from now: let the hold go.
+    /// The run's supervisor holds its run directory, or held it and has
+    /// ended, so its lock alone keeps the entry counted from now: let the
+    /// hold go. Called before the supervisor holds it, the next admission
+    /// removes the entry of a run that goes on.
     pub fn started(mut self) {
         self.hold = None;
     }
