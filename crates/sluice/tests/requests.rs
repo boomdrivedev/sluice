@@ -6221,6 +6221,31 @@ fn a_refused_query_falls_back_to_the_reads_per_pull_request() {
     });
 }
 
+/// A pull request whose head moves while its checks and reviews are read is
+/// left for the next round, though nothing is missing on the head that was
+/// listed: it is not submitted there, nothing is posted on it, and none of
+/// it is read alone; another into main is submitted in the same round, and
+/// the next submits the first
+/// (`what-sluice-reads-of-one-pull-request-decides-that-request-alone`).
+#[test]
+fn a_request_whose_head_moves_while_it_is_read_waits_for_the_next_round() {
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "reviews = 0");
+        g.f.world.hold_runs(true);
+        let (one, one_head) = g.by_hand("unit/moving", &[("1.txt", Some("1\n"))], false);
+        let (two, _) = g.by_hand("unit/standing", &[("2.txt", Some("2\n"))], false);
+        g.forge.moves_while_read(one, true);
+        let warned = g.round().join("\n");
+        assert!(warned.contains("its head moved while"), "{warned}");
+        assert_eq!((g.of(one).len(), g.of(two).len()), (0, 1), "{:?}", g.subs());
+        assert_eq!(g.beside_reads(one, &one_head), 0);
+        assert!(g.posted(&one_head).is_none());
+        g.forge.moves_while_read(one, false);
+        g.round();
+        assert_eq!(g.of(one).len(), 1, "{:?}", g.subs());
+    });
+}
+
 // ---------------------------------------------------------------------------
 // a branch submitted by name
 // ---------------------------------------------------------------------------
