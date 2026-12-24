@@ -48,7 +48,8 @@ branch's policy names no such pool on GitHub.
   setup, and `sluice job setup --head <the head> --branch main --json`
   runs
 - **THEN** it prints `{"pool":"github","setup":[]}` and exits 0
-  (`job_setup_names_the_pools_setup` in `crates/sluice/tests/cli.rs`)
+  (`job_setup_of_a_head_reads_the_heads_tree` in
+  `crates/sluice/tests/cli.rs`)
 
 #### Scenario: Neither a claim nor a head
 
