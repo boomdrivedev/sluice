@@ -52,9 +52,12 @@ sluice submit main --subject "Batch review cards"   # one line saying what lands
 ```
 
 `--subject` titles the pull request a submit opens, on a branch that takes
-pull requests, and names the landing commit on any branch:
-`chore(land): #12 Batch review cards`. Without it, both are named by your
-branch.
+pull requests, and names the landing commit on any branch. Give a
+Conventional Commit, such as `feat: batch review cards`, where the landing is
+to read as a feature or a fix: by default it is the commit's first line whole.
+Any other subject follows the submission's number,
+`chore(land): #12 Batch review cards`. Without `--subject`, both are named by
+your branch.
 
 `--head` without `--check` submits a branch sluice lands on, such as a
 feature branch, by name, in place of your worktree's head. `feature/x`

@@ -52,7 +52,8 @@ fn conflict(f: Formed) -> Vec<String> {
 /// each kind of conflict git reports names every path; unrelated histories
 /// are an error; a landing's trailers read to git as sluice writes them, a
 /// landing beside the queue's as passed, each naming the one revision whose
-/// gate judged it, whatever words the submit holds; and the commit that landed a head
+/// gate judged it, whatever words the submit holds, and no line of a subject
+/// as one of them; and the commit that landed a head
 /// is read from git's walk of the branch's line.
 #[test]
 fn the_local_refs_against_real_git() {
@@ -244,6 +245,40 @@ fn the_local_refs_against_real_git() {
             beside.as_str(),
         ]);
         assert_eq!(tested, "");
+
+        // A subject that reads as the trailer, on its first line or after a
+        // blank one, is none to git: the submission's own number alone is.
+        for (subject, first) in [
+            (
+                "Sluice-Submission: 99",
+                "chore(land): #13 Sluice-Submission: 99",
+            ),
+            (
+                "feat: a place keeps its launch\n\nSluice-Submission: 99",
+                "feat: a place keeps its launch Sluice-Submission: 99",
+            ),
+        ] {
+            let mut named = sub.clone();
+            named.subject = Some(subject.into());
+            let landed = commit(sluice_core::text::landing_message(
+                sluice_core::policy::LANDING_SUBJECT,
+                "bolt/x",
+                &named,
+                &verdict,
+                &rev(&onto),
+            ));
+            assert_eq!(
+                repo.git(&["log", "-1", "--format=%s", landed.as_str()]),
+                first
+            );
+            let number = repo.git(&[
+                "log",
+                "-1",
+                "--format=%(trailers:key=Sluice-Submission,valueonly)",
+                landed.as_str(),
+            ]);
+            assert_eq!(number, "13", "{subject:?}");
+        }
 
         // The head is landed by the landing that merged it; the branch's
         // revision before it is on the landing's own line, and so landed
