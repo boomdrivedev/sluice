@@ -9,7 +9,7 @@
 
 use chrono::{DateTime, SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
-use sluice_seams::Rev;
+use sluice_seams::{Rev, StartFailed};
 
 use crate::records::{BranchDoc, Event, StartFailure};
 
@@ -140,9 +140,12 @@ fn stands<'f>(f: &'f StartFailure, first: Option<&Rev>, now: &str) -> Option<&'f
 
 /// When `host`, a host or `pool/<pool>`, may next take a run of the branch
 /// for `system`, while it waits after a start that failed; `None` where it
-/// does not wait. An asked run waits for either kind of failure, and a
-/// combination's for a combination's alone, since no merge waits for an
-/// asked check. The one reader of the wait
+/// does not wait. A combination's run waits for a combination's failure
+/// alone, since no merge waits for an asked check. An asked run waits for
+/// either kind, but for a combination's whose step is `setup` now: each
+/// tree names its own setup, so that failure says nothing of the asked
+/// run's (`a-pool-names-the-setup-of-its-machines@6ba3a963658c`, point 12).
+/// The one reader of the wait
 /// (`a-run-whose-gate-never-started-blames-no-one`).
 pub fn waits<'f>(
     standing: &'f [StartFailure],
@@ -154,7 +157,11 @@ pub fn waits<'f>(
 ) -> Option<&'f str> {
     standing
         .iter()
-        .filter(|f| f.host == host && f.system.as_deref() == system && (asked || !f.asked))
+        .filter(|f| f.host == host && f.system.as_deref() == system)
+        .filter(|f| match asked {
+            true => f.asked || f.step != StartFailed::SETUP,
+            false => !f.asked,
+        })
         .filter_map(|f| stands(f, first, now))
         .max_by_key(|next| time(next))
 }
@@ -478,5 +485,41 @@ mod tests {
             read(&standing, "pool/forge", x64, true, Some(&one), &now),
             None
         );
+    }
+
+    /// run-outcome's "The setup of the queue's own tree": a combination's
+    /// failure at `setup` holds combinations alone, for as long as that is
+    /// its step, and an asked run's own holds asked runs.
+    #[test]
+    fn a_combinations_failure_at_setup_holds_no_asked_run() {
+        let setup = Unstarted {
+            step: StartFailed::SETUP,
+            ..equip("pool/forge")
+        };
+        let held = |standing: &[StartFailure], asked| {
+            waits(
+                standing,
+                "pool/forge",
+                setup.system,
+                asked,
+                None,
+                &at(0, 59),
+            )
+            .is_some()
+        };
+        let mut standing = Vec::new();
+        note(&mut standing, &setup, &at(0, 0));
+        assert!(held(&standing, false));
+        assert!(!held(&standing, true), "its tree names its own setup");
+        note(&mut standing, &equip("pool/forge"), &at(0, 1));
+        assert!(held(&standing, true), "its step is equip now");
+
+        let mut standing = Vec::new();
+        let asked = Unstarted {
+            asked: true,
+            ..setup
+        };
+        note(&mut standing, &asked, &at(0, 0));
+        assert!(held(&standing, true) && !held(&standing, false));
     }
 }

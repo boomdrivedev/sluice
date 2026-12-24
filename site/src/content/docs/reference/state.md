@@ -699,7 +699,9 @@ directory", "since": "2026-12-23T12:37:10Z", "runs": 5, "wait": 960,
 
 A round reads `next` and `first`: it gives the host or pool no run of the
 branch on that system before `next`, while the first combination is
-still `first`. A wait with `asked` holds only checks asked for. A fault
+still `first`. A wait with `asked` holds only checks asked for. One
+without it holds them too, unless its `step` is `setup`, since each tree
+names its own setup. A fault
 an older sluice wrote has no `next`, and holds nothing.
 No gate or landing reads the list, and nobody is blamed for it.
 

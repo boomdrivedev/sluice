@@ -945,6 +945,39 @@ fn a_tree_whose_setup_sluice_does_not_list_starts_no_job() {
     }
 }
 
+/// run-outcome's "The setup of the queue's own tree": a check asked for
+/// while the pool waits after a combination's tree named a setup sluice
+/// does not list gets its job at the next round, the combination waiting.
+#[test]
+fn a_check_asked_for_while_a_trees_setup_waits_gets_its_job() {
+    let landed = setup_policy("proto");
+    let brings = setup_policy("bun");
+    let h = Harness::new(&landed);
+    h.w().signs_as("box");
+    h.w().tagged_task("a:tools", "a/", "tools");
+    h.w().hold_runs(true);
+    let base = h.tip();
+    h.work("unit/a", "agent-a", &[(POLICY_PATH, Some(brings.as_str()))]);
+    h.submit("unit/a");
+    keeper(&h).step(BRANCH).unwrap();
+    let begun = faults(&h);
+    assert_eq!((begun.len(), begun[0].step.as_str()), (1, "setup"));
+    assert!(h.w().launches().is_empty(), "no job for the combination");
+
+    let asked = h
+        .sluice()
+        .read_ask(BRANCH, base.as_str(), &["a:tools".to_string()])
+        .unwrap()
+        .expect("the ask is taken");
+    h.sluice().ask_checks(&asked).unwrap();
+    keeper(&h).step(BRANCH).unwrap();
+    let launches = h.w().launches();
+    assert_eq!(launches.len(), 1, "the asked check's job");
+    assert_eq!(launches[0].combination, base);
+    assert_eq!(faults(&h), begun, "the combination still waits");
+    assert_eq!(runs(&h).last().unwrap().state, RunState::Open);
+}
+
 /// satisfies: `a-pool-names-the-setup-of-its-machines@6ba3a963658c`: only a
 /// pool on GitHub has a setup, so a CodeBuild pool's job starts with
 /// nothing read of the combination's tree, which names no pool of its name.

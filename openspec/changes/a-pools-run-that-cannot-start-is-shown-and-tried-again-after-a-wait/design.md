@@ -134,7 +134,10 @@ would need the second path anyway.
   the claim says and `write_running` does now.
 - A pool's: `end_read` with `start` as started, for that pool and system,
   asked or not. The `running` that the lead writes from the job's own
-  start does not end it, because the setup and the equipping follow.
+  start does not end it, because the setup and the equipping follow. An
+  asked run that starts ends the queue's fault at `setup` too, and the
+  queue's next try begins that fault again, at one minute, with one more
+  line to the operator.
 
 ### 6. The wait
 
@@ -152,7 +155,11 @@ one reader of the rule. It answers the time of the next try, or `None`
 where:
 
 - no entry has that `host` and `system`. For a combination's run, only an
-  entry with no `asked` counts. For an asked run, either does.
+  entry with no `asked` counts. For an asked run, either does, but for an
+  entry with no `asked` whose step is `setup` now: each tree names its own
+  setup, so the fault says nothing of the asked run's tree. A setup that
+  could not be installed has the same step, so an asked run then costs one
+  job before its own fault makes it wait.
 - `now` has reached `next`, or `next` cannot be read.
 - `first` differs from the revision of the queue's first combination now.
 

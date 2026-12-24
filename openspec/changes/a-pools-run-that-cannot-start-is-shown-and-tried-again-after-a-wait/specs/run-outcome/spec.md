@@ -204,7 +204,8 @@ one that no live executor may take.
 
 A wait that an asked check's run began SHALL hold asked runs alone, since
 no merge waits for an asked check. A wait that a combination's run began
-SHALL hold the branch's asked runs on that system too.
+SHALL hold the branch's asked runs on that system too, but for one at the
+step `setup`, since each tree names its own setup.
 
 #### Scenario: A check asked for at an old revision
 
@@ -217,8 +218,16 @@ SHALL hold the branch's asked runs on that system too.
 #### Scenario: The queue's own wait
 
 - **WHEN** `main + #1`'s run could not start in `forge` on `linux-x64`,
-  and an asked run for `forge` on `linux-x64` is open
+  at the step `equip`, and an asked run for `forge` on `linux-x64` is open
 - **THEN** no job starts for the asked run until the wait ends
+
+#### Scenario: The setup of the queue's own tree
+
+- **WHEN** `main + #1`'s run could not start in `github` on `linux-x64`,
+  at the step `setup`, since its tree names `bun`, and an asked run for
+  `github` on `linux-x64` is open
+- **THEN** the asked run's job starts at the next round, while the run of
+  `main + #1` waits
 
 ### Requirement: A submission that waits for a fault names it
 
