@@ -8686,7 +8686,11 @@ mod tests {
             tests: None,
             figures: Default::default(),
         };
+        // The landing's reading of what the combination changes, which rules
+        // out no check, and how many times it is asked.
+        let asked = std::cell::Cell::new(0);
         let whys = |results: &[ResultLine]| -> BTreeMap<String, String> {
+            asked.set(0);
             unsigned_checks(
                 &c,
                 results,
@@ -8694,7 +8698,10 @@ mod tests {
                 "bolt/x's policy at base",
                 home,
                 &verdict::List::Off,
-                &|| panic!("asked of a candidate whose runs named tasks"),
+                &|| {
+                    asked.set(asked.get() + 1);
+                    Unaffected::default()
+                },
             )
             .into_iter()
             .map(|f| (f.task, f.unsigned_pass.unwrap()))
@@ -8717,6 +8724,7 @@ mod tests {
                 ("b:test".to_string(), outside.to_string()),
             ])
         );
+        assert_eq!(asked.get(), 1, "a:test has no result its places admit");
         // Each kept check's by studio.
         let inside = [
             ran("a:test", "studio"),
@@ -8724,6 +8732,7 @@ mod tests {
             ran("c:test", "sessions"),
         ];
         assert_eq!(whys(&inside), BTreeMap::new());
+        assert_eq!(asked.get(), 0, "every pass is signed where it may run");
 
         // A replay on studio of a key that only sessions passed.
         let replay = line(ResultKind::Replayed, "combination", "a:test", "studio");
@@ -8739,6 +8748,7 @@ mod tests {
             why["a:test"].contains("a replay that no pass a signer it trusts signed"),
             "{why:?}"
         );
+        assert_eq!(asked.get(), 0, "an unproven replay asks nothing");
     }
 
     /// `every-required-check-has-a-verdict-before-the-branch-moves@f2b8c5b43bf7`:
