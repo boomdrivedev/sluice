@@ -840,8 +840,9 @@ pub struct Ended {
     /// is blamed.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub untaken: bool,
-    /// The tests the run reported that its runner never caches: a landing
-    /// takes a result of one from the run's own combination alone
+    /// The tests the run reported that its runner never caches: a landing,
+    /// and the answer to an ask for checks, take a result of one from the
+    /// run's own commit alone
     /// (`a-never-cached-tasks-result-counts-for-the-revision-it-ran-on`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub never_cached: Vec<String>,

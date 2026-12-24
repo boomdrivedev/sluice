@@ -719,9 +719,9 @@ stops at any point leaves the next one what to do:
   ended it, and `untaken` where nothing could take it. `never_cached`
   lists the tests the run reported that their runner never caches, such
   as `["root:commits"]`. A landing takes a result of one only from this
-  combination. It is left out when there are none, and an end written by
-  an older sluice has none. An end with
-  no `outcomes` is a pass only under a runner with tasks, on a branch
+  combination, and `sluice check` only from its revision. It is left out
+  when there are none, and an end written by an older sluice has none. An
+  end with no `outcomes` is a pass only under a runner with tasks, on a branch
   that requires none; anywhere else its checks are run again.
 - `closed`, with `closed`, once its checkout was released.
 

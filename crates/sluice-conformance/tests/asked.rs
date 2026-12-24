@@ -538,6 +538,58 @@ fn run_answer(h: &Harness, at: &Rev, check: &str) -> RunAnswer {
     answer.checks[0].runs[0].clone()
 }
 
+/// satisfies: `a-never-cached-tasks-result-counts-for-the-revision-it-ran-on@5ef2c0fd8f59`,
+/// `a-flaky-key-reads-as-the-policy-says-whatever-came-first@7671dffad8d1`:
+/// an asked check that its runner never caches reads by its results at the
+/// revision alone, whatever its key came to at another, and a pass and a
+/// fail there read as the policy says; a cached one reads across both.
+#[test]
+fn a_never_cached_asked_check_reads_at_its_revision_alone() {
+    use Outcome::{Fail, Pass};
+    // The check at a first revision ends in `outcomes[0]`, and at a second,
+    // which gives it the same key, in each of the rest, asked for once each.
+    let reads = |flaky: &str, cached: bool, outcomes: &[Outcome]| {
+        let h = asking(&policy(false, flaky, 4));
+        if !cached {
+            h.w().never_caches("a:tools");
+        }
+        h.w().flaky("a:tools", outcomes);
+        let first = h.tip();
+        ask(&h, &first, &["a:tools"]);
+        h.settle();
+        h.work("unit/b", "agent-b", &[("b/lib", Some("b2"))]);
+        let id = h.submit("unit/b");
+        h.settle();
+        assert_eq!(h.sub(id).state, State::Landed);
+        let second = h.tip();
+        for _ in &outcomes[1..] {
+            ask(&h, &second, &["a:tools"]);
+            h.settle();
+        }
+        let bytes = h.sluice().seams().state;
+        let lines = bytes
+            .results_for(BRANCH, &sluice_seams::ResultAsk::default().task("a:tools"))
+            .unwrap();
+        let lines: Vec<ResultLine> = sluice_core::records::parse_lines(&lines).unwrap();
+        let ran: Vec<(&Rev, Outcome)> = lines.iter().map(|l| (&l.combination, l.outcome)).collect();
+        let mut expected = vec![(&first, outcomes[0])];
+        expected.extend(outcomes[1..].iter().map(|o| (&second, *o)));
+        assert_eq!(ran, expected);
+        assert!(lines.iter().all(|l| l.hash == lines[0].hash), "one key");
+        let run = run_answer(&h, &second, "a:tools");
+        (run.state, run.flaky)
+    };
+    assert_eq!(reads("pass", false, &[Pass, Fail]), (Stands::Failed, false));
+    assert_eq!(reads("fail", false, &[Fail, Pass]), (Stands::Passed, false));
+    // Both at one revision.
+    let both = [Pass, Fail, Pass];
+    assert_eq!(reads("pass", false, &both), (Stands::Passed, true));
+    assert_eq!(reads("fail", false, &both), (Stands::Failed, true));
+    // One its runner caches.
+    assert_eq!(reads("pass", true, &[Pass, Fail]), (Stands::Passed, true));
+    assert_eq!(reads("fail", true, &[Fail, Pass]), (Stands::Failed, true));
+}
+
 /// satisfies: `sluice-runs-named-checks-at-a-landed-revision-when-asked`,
 /// `a-run-counts-only-through-a-signer-the-gate-trusts`: a check reads as
 /// passed only by a pass the gate counts, and as failed with why where its
@@ -801,6 +853,26 @@ fn a_pools_report_tells_how_its_asked_run_ended() {
     assert_eq!(tasks(&run), ["b:build", "b:e2e"]);
     assert_eq!(run.log.as_deref(), Some("https://example.com/runs/7"));
     assert_eq!(h.w().launches().len(), 1);
+
+    // The end keeps which of its checks the runner never caches.
+    let (h, _) = start();
+    let mut live = report();
+    live.tasks = vec![sluice_seams::TaskResult {
+        task: "a:e2e".into(),
+        hash: "k1".into(),
+        outcome: Outcome::Pass,
+        source: sluice_seams::Source::Ran {
+            host: "forge".into(),
+        },
+        took_ms: None,
+        attempts: None,
+        tests: None,
+        figures: Default::default(),
+    }];
+    live.never_cached = vec!["a:e2e".into()];
+    end(&h, &[signed("a:e2e", Outcome::Pass)], &live);
+    let ended = asked(&h)[0].runs[0].ended.clone().expect("it ended");
+    assert_eq!(ended.never_cached, ["a:e2e"]);
 
     let (h, tip) = start();
     let mut late = report();

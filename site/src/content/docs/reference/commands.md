@@ -1209,7 +1209,8 @@ the checks run to their end, whether or not anyone waits.
 Nothing runs twice. A check that is running at the revision is joined,
 and one with a trusted pass there is answered from its record. One that
 failed runs again when you ask again. A wait asks once, so a check that
-fails while you wait isn't run again.
+fails while you wait isn't run again. A test its runner never caches is
+answered [only from its results at the revision](/reference/configuration/#flaky).
 
 A check that no machine may run now is answered as waiting, with why:
 

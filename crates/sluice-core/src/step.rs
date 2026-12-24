@@ -234,7 +234,8 @@ pub enum Unsigned {
 
 /// What a pool's run job handed over beside what its sign job signed. A
 /// combination is read by what was signed, and by the report only for which
-/// tasks failed its checks; an asked run by the whole of it.
+/// tasks failed its checks and which its runner never caches; an asked run
+/// by the whole of it.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct JobRead<'a> {
     /// The run's report, where it kept one.
@@ -276,6 +277,16 @@ impl JobRead<'_> {
         }
         report.timed_out
     }
+}
+
+/// The tests of `report` that its runner never caches, as a run's end keeps
+/// them (`a-never-cached-tasks-result-counts-for-the-revision-it-ran-on`).
+fn reported_never_cached(report: &RunReport) -> Vec<String> {
+    let tasks = report.tasks.iter().map(|t| &t.task);
+    tasks
+        .filter(|t| report.never_cached.contains(t))
+        .cloned()
+        .collect()
 }
 
 /// Each run of `c` that is open and unclaimed, by its index.
@@ -2129,7 +2140,7 @@ impl Sluice<'_> {
                 timed_out,
                 why: undecided.then(|| why.to_string()),
                 untaken: false,
-                never_cached: Vec::new(),
+                never_cached: read.report.map(reported_never_cached).unwrap_or_default(),
             };
             end_run(l, &cand, i, ended, &now);
             Ok(true)
@@ -4367,13 +4378,7 @@ impl Sluice<'_> {
             timed_out: v.timed_out,
             why: why.filter(|_| !v.timed_out && v.failed.is_empty()),
             untaken: false,
-            never_cached: report
-                .tasks
-                .iter()
-                .map(|t| &t.task)
-                .filter(|t| report.never_cached.contains(t))
-                .cloned()
-                .collect(),
+            never_cached: reported_never_cached(&report),
         };
         let ended_why = ended.why.clone();
         // A run that decided nothing counts on each submission it held.

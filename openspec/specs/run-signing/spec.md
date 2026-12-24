@@ -531,6 +531,14 @@ are gone. An end that an older sluice wrote SHALL read with none
   (`an_end_keeps_its_tests_never_cached_and_an_older_one_has_none` in
   `crates/sluice-core/src/records.rs`)
 
+#### Scenario: A pool's run
+
+- **WHEN** a pool's run job hands over a report that names `a:e2e` as
+  never cached, and the run is written ended
+- **THEN** the run's `ended` has `never_cached` `["a:e2e"]`
+  (`a_pools_report_tells_how_its_asked_run_ended` in
+  `crates/sluice-conformance/tests/asked.rs`)
+
 ### Requirement: A replay that only another commit's pass would prove says so
 
 A replay of a test that its runner never caches SHALL be unproven where no

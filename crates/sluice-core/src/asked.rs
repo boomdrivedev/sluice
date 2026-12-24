@@ -405,7 +405,10 @@ impl ReadFrom<'_> {
     /// `task`, of a check that may run in `places`, on `system` by the
     /// results at the revision, each read as its key reads across every
     /// trusted one
-    /// (`a-flaky-key-reads-as-the-policy-says-whatever-came-first`).
+    /// (`a-flaky-key-reads-as-the-policy-says-whatever-came-first`), or
+    /// across those at the revision alone where a run of the entry says its
+    /// runner never caches it
+    /// (`a-never-cached-tasks-result-counts-for-the-revision-it-ran-on`).
     fn task(
         &self,
         task: &str,
@@ -420,12 +423,17 @@ impl ReadFrom<'_> {
             .filter(|r| self.trusted(r, places))
             .collect();
         here.sort_by(|a, b| b.at.cmp(&a.at));
+        let ends = self.entry.iter().flat_map(|e| &e.runs);
+        let never_cached = ends
+            .filter_map(|r| r.ended.as_ref())
+            .any(|e| e.never_cached.iter().any(|t| t == task));
         let mut read = TaskReads::Nothing;
         for line in here {
             let of_key: Vec<&ResultLine> = self
                 .results
                 .iter()
                 .filter(|r| r.kind == ResultKind::Ran && r.task == task && r.hash == line.hash)
+                .filter(|r| !never_cached || r.combination == *self.revision)
                 .filter(|r| r.system_as_read(self.home) == system && self.trusted(r, places))
                 .collect();
             let alike = |a: &ResultLine, b: &ResultLine| match (&a.executor, &b.executor) {
