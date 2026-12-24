@@ -1772,26 +1772,37 @@ pub enum JobCommand {
         #[command(flatten)]
         machine: JobMachine,
     },
-    /// Print the setup that the claim's pool, or with no claim the
-    /// branch's one pool on GitHub, names for its machines, in the order
-    /// of their install, read from the branch's policy at its current
-    /// revision: one name to a line, none where it names none. Reads no
-    /// record and no combination, and writes nothing. Where the policy
-    /// names no such pool on GitHub it prints nothing, says why and exits
-    /// 1.
+    // The setup is the tree's under test, and the gate the branch's
+    // (`a-pool-names-the-setup-of-its-machines@6ba3a963658c`,
+    // `a-branchs-gate-is-read-from-its-current-revision@53ce3bf5686b`).
+    /// Print the setups that the tree under test names for the claim's
+    /// pool, or with no claim for the branch's one pool on GitHub, in the
+    /// order of their install: each on its own line with the releases it
+    /// installs, or the earlier setup that gives it, and no line where the
+    /// tree names none. The tree is the combination of the run --claim
+    /// holds, --head's, or with neither the commit checked out in this
+    /// folder. Which pool it is, and the checks, are read from the branch's
+    /// current revision. Writes nothing. Where the branch's policy names no such pool on
+    /// GitHub, no run is held under the claim, or the tree's setup cannot
+    /// be read, it prints nothing, says why and exits 1.
     #[command(
-        after_help = "Examples:\n  $ sluice job setup --claim pool/github/3 --branch main --json\n  {\"pool\":\"github\",\"setup\":[\"proto\"]}\n  $ sluice job setup --branch main\n  proto"
+        after_help = "Examples:\n  $ sluice job setup --claim pool/github/3-4f2c9e1 --branch main\n  proto 0.64.2\n  $ sluice job setup --head 4f2c9e1 --branch main\n  devenv 2.4.0, with nix 2.36.0\n  proto, given by devenv\n  $ sluice job setup --branch main --json\n  {\"pool\":\"github\",\"setup\":[]}"
     )]
     Setup {
         /// The branch whose policy names the pool.
         #[arg(long)]
         branch: String,
-        /// The claim the pool's job runs under, `pool/<pool>/<n>-<revision>`; with
-        /// none, the branch's one pool on GitHub, as for a pull request's
-        /// head.
-        #[arg(long)]
+        /// The claim the pool's job runs under, `pool/<pool>/<n>-<revision>`,
+        /// whose run's combination names the setup.
+        #[arg(long, conflicts_with = "head")]
         claim: Option<String>,
-        /// Print `{"pool":"<name>","setup":[...]}`.
+        /// A pull request's head, which names the setup, for the branch's
+        /// one pool on GitHub; with no --claim either, the commit checked
+        /// out in this folder.
+        #[arg(long)]
+        head: Option<String>,
+        /// Print `{"pool":"<name>","setup":[...]}`, each setup with its
+        /// releases, archives and SHA-256.
         #[arg(long)]
         json: bool,
     },

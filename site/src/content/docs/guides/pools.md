@@ -295,11 +295,11 @@ jobs:
 ```
 
 - **checks**, on the system's runner. The action installs sluice, then
-  the setup the pool names, which
+  the setup that the tree under test names for the pool, which
   [`sluice job setup`](/reference/commands/#sluice-job) reads
-  from the branch's policy. It starts the claimed run as a host would,
-  with the pool's setup in place of `[tests] toolchain`, so the job
-  installs no Nix unless the pool names `nix` or `devenv`, and keeps the
+  from the combination. It starts the claimed run as a host would,
+  with that setup in place of `[tests] toolchain`, so the job
+  installs no Nix unless the tree names `nix` or `devenv`, and keeps the
   run's report. It keeps the checkout the checks ran in for
   [your own steps](#your-own-steps-after-the-checks); the action's last
   step releases it after them, whatever they came to, and hands the
@@ -312,7 +312,13 @@ jobs:
   identity through GitHub's attestations, and leaves them on the
   workflow run. It holds no key of the app's and names no environment.
 
-The host that runs the branch's queue records the run. Once the workflow run
+The host that runs the branch's queue reads the tree's setup before it
+starts the workflow. Where the tree names a
+[setup sluice does not know](/reference/configuration/#setup-the-tools-on-a-pools-machine),
+or no pool of that name, no job starts. `sluice status` says why, and
+nobody is blamed.
+
+That host records the run. Once the workflow run
 has completed and its sign job is done, the host downloads what the two
 jobs left on it, checks the signed result against the pool's signer,
 and writes the run's end, before the branch's next round reads it. A

@@ -452,6 +452,23 @@ each runs with what the commands before it printed in effect. A pool
 that names no setup, or `setup = []`, runs its checks in the job's own
 environment, with no toolchain step.
 
+A run takes its pool's `setup` from the tree it tests, a combination or
+a pull request's head, and the version `.prototools` names from the same
+tree. Every other key of the pool, and the checks, come from the branch's
+current revision. So one submission can bring a setup together with the
+work that needs it, and no submission changes the checks that judge it.
+
+Where a tree names a setup sluice does not know, or no pool of that name,
+sluice starts no job on GitHub for its combination. Nobody is blamed, and
+the submission waits. [`sluice status`](/reference/commands/) names the
+pool, the step `setup` and why. Correct the setup, or run a newer sluice
+that knows it.
+
+To rename a pool, add the new table beside the old one and land it. Then
+remove the old table in a later submission. A tree that drops a table
+the branch still uses names no setup for that pool, so its job can't
+start.
+
 A setup that an earlier one gives is entered, and the action doesn't
 install it again. devenv's install gives Nix, and its shell gives proto.
 With `setup = ["devenv", "proto"]` the action installs Nix and devenv,

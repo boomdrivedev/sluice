@@ -6121,7 +6121,9 @@ impl Sluice<'_> {
     /// answer was not read, which is never sent again. A dispatch the forge
     /// refused ends the run with no outcome, naming the refusal, closed,
     /// its follow-up the lead's to open, is kept as the pool's fault, and
-    /// fails the round with the forge's words.
+    /// fails the round with the forge's words. A run whose tree names no
+    /// setup that sluice can read for its pool on GitHub gets no job, and
+    /// the round goes on ([`Sluice::setup_unread`]).
     fn perform_dispatches(&self, branch: &str, asked: bool) -> Result<()> {
         let line = self.read_line(branch)?;
         let undispatched: Vec<(RunOwner, usize)> = line
@@ -6174,6 +6176,15 @@ impl Sluice<'_> {
                     continue;
                 }
             };
+            // A pool on GitHub alone has a setup; for any other, nothing of
+            // the tree is read.
+            if matches!(job, Job::None) && pool.kind.0 == "github" {
+                self.fetch_lacking(branch, &c)?;
+                if let Err(why) = self.setup_at(&c.revision, &pool.name)? {
+                    self.setup_unread(branch, &c, i, &claim, &pool.name, &rules, &why)?;
+                    continue;
+                }
+            }
             let unanswered = match job {
                 Job::None => {
                     let runner = match &run.system {
@@ -6258,6 +6269,53 @@ impl Sluice<'_> {
                 );
                 Ok(())
             })?;
+        }
+        Ok(())
+    }
+
+    /// Run `i` of `c`, claimed for `pool` by `claim`, whose tree's setup
+    /// cannot be read, for `why`: no job is started for it, since the job's
+    /// machine could install nothing for the tree. As a run whose tests
+    /// could not start, it ends with no outcome, counts toward no runs in a
+    /// row and blames nobody, its follow-up the lead's to open; the queue
+    /// keeps the fault for the pool and the run's system, at the step
+    /// `setup`, in the same write, and the operator is told as it begins.
+    /// The pool waits before it gets a run of the branch on that system
+    /// again, and the tree is read again only then
+    /// (`a-run-whose-gate-never-started-blames-no-one@37faf01a03a0`,
+    /// `a-pool-names-the-setup-of-its-machines@6ba3a963658c`, point 12).
+    #[allow(clippy::too_many_arguments)]
+    fn setup_unread(
+        &self,
+        branch: &str,
+        c: &RunOwner,
+        i: usize,
+        claim: &str,
+        pool: &str,
+        rules: &Rules,
+        why: &str,
+    ) -> Result<()> {
+        let host = start_failures::pool_name(pool);
+        let failed = StartFailed {
+            step: StartFailed::SETUP.into(),
+            words: capped(why),
+        };
+        let begun = self.update(branch, |l| {
+            let now = self.now();
+            let Some(xr) = l.owner_mut(&c.id).and_then(|x| x.runs.get_mut(i)) else {
+                return Ok(false);
+            };
+            if xr.state != RunState::Claimed || xr.holder() != Some(claim) {
+                return Ok(false);
+            }
+            xr.place = None;
+            let none = lost(&given_checks(xr, rules), &format!("could not start: {why}"));
+            let begun = note_unstarted(l, &host, c, i, &failed, &now);
+            end_run(l, &c.id, i, with_none(&none, &now), &now);
+            Ok(begun)
+        })?;
+        if begun {
+            warn_unstarted(branch, &host, &failed);
         }
         Ok(())
     }

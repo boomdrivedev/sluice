@@ -124,8 +124,9 @@ pub fn run(
             machine: _,
         } => {
             let unwritten = Unwritten::over(seams.state);
-            // On a pool on GitHub, the run enters the pool's setup in place
-            // of `[tests] toolchain` (`a-pool-names-the-setup-of-its-machines`).
+            // On a pool on GitHub, the run enters the setup that its tree
+            // names for the pool, in place of `[tests] toolchain`
+            // (`a-pool-names-the-setup-of-its-machines@6ba3a963658c`).
             let reading = Sluice::new(
                 Seams {
                     state: &unwritten,
@@ -134,8 +135,15 @@ pub fn run(
                 clock,
             )
             .as_peer(host.peer());
-            let entering = pool_toolchain(&reading, host, &branch, claim.as_deref())?
-                .map(|toolchain| entering::Entering::new(seams.tests, toolchain));
+            let under_test = UnderTest::of(claim.as_deref(), head.as_deref());
+            let entering = match pool_toolchain(&reading, host, &branch, under_test)? {
+                Toolchain::Policy => None,
+                Toolchain::Setup(argv) => Some(entering::Entering::new(seams.tests, argv)),
+                Toolchain::Unread(why) => {
+                    let why = format!("{COULD_NOT_START}{why}");
+                    return no_report(&dir, &why, Some(StartFailed::SETUP), out);
+                }
+            };
             let seams = Seams {
                 tests: entering
                     .as_ref()
@@ -234,6 +242,7 @@ pub fn run(
         JobCommand::Setup {
             branch,
             claim,
+            head,
             json,
         } => {
             let unwritten = Unwritten::over(seams.state);
@@ -245,7 +254,8 @@ pub fn run(
                 clock,
             )
             .as_peer(host.peer());
-            setup(&s, &branch, claim.as_deref(), json, out)
+            let under_test = UnderTest::of(claim.as_deref(), head.as_deref());
+            setup(&s, host, &branch, under_test, json, out)
         }
         JobCommand::Release {
             checkout: kept,
@@ -326,38 +336,115 @@ pub fn run(
     }
 }
 
-/// What a run of `branch` on a pool on GitHub, the claim's pool or with no
-/// claim the branch's one pool on GitHub, is equipped by in place of
-/// `[tests] toolchain`: the setup crate's one command for the pool's chain
-/// of setups, each entered inside the ones before it, or none where no
-/// setup of it has a command or the pool names no setup. `None` where the run is
-/// no pool on GitHub's: a CodeBuild pool's run keeps `[tests]` as the
-/// policy writes it. Read as `sluice job setup` reads it, so the run
-/// enters the setup the action installed.
+/// What a pool's job on GitHub runs, whose tree names the job's setup
+/// (`a-pool-names-the-setup-of-its-machines@6ba3a963658c`, point 12).
+#[derive(Clone, Copy)]
+enum UnderTest<'a> {
+    /// The combination of the run this claim holds, or the landed revision
+    /// that checks are asked for at.
+    Claim(&'a str),
+    /// A pull request's head.
+    Head(&'a str),
+    /// The commit checked out in the folder the command runs in, where
+    /// sluice's action checks a pull request's head out.
+    Here,
+}
+
+impl<'a> UnderTest<'a> {
+    fn of(claim: Option<&'a str>, head: Option<&'a str>) -> Self {
+        match (claim, head) {
+            (Some(claim), _) => Self::Claim(claim),
+            (None, Some(head)) => Self::Head(head),
+            (None, None) => Self::Here,
+        }
+    }
+
+    /// The name of the claim's pool, or none for a head, whose pool is the
+    /// branch's one pool on GitHub.
+    fn pool(self) -> Result<Option<&'a str>> {
+        match self {
+            Self::Claim(claim) => pool_of_claim(claim).map(Some),
+            Self::Head(_) | Self::Here => Ok(None),
+        }
+    }
+
+    /// The revision of the tree, a claim's combination fetched by its own
+    /// ref where this machine lacks it; or why there is none.
+    fn tree(
+        self,
+        s: &Sluice<'_>,
+        host: &dyn crate::exec::Host,
+        branch: &str,
+    ) -> Result<std::result::Result<Rev, String>> {
+        match self {
+            Self::Claim(claim) => {
+                let state = s.seams().state;
+                let line = sluice_core::line::Line::load(branch, state.read(branch)?)?;
+                let Some((c, _)) = held_under(&line, claim) else {
+                    return Ok(Err(format!("no run of {branch} is held under {claim}")));
+                };
+                if !s.seams().branch.holds(&c.revision)? {
+                    state.fetch_candidate(branch, &c.id)?;
+                }
+                Ok(Ok(c.revision))
+            }
+            Self::Head(head) => Ok(Ok(Rev::new(head))),
+            Self::Here => Ok(host
+                .revision("HEAD")?
+                .map(Rev::new)
+                .ok_or_else(|| "no commit is checked out here; give --claim or --head".into())),
+        }
+    }
+}
+
+/// What equips a job's run.
+enum Toolchain {
+    /// `[tests] toolchain`, as the branch's policy writes it.
+    Policy,
+    /// The setup crate's one command for the tree's chain of setups, each
+    /// entered inside the ones before it, or none where no setup of it has
+    /// a command or the tree names no setup.
+    Setup(Option<Vec<String>>),
+    /// Nothing: the tree's setup cannot be read, and why.
+    Unread(String),
+}
+
+/// What a run of `branch` is equipped by: on a pool on GitHub, the claim's
+/// pool or for a head the branch's one pool on GitHub, the setup that the
+/// tree under test names for it, in place of `[tests] toolchain`. A
+/// CodeBuild pool's run keeps `[tests]` as the policy writes it, with
+/// nothing read of its tree, and so does a claim that holds no run, which
+/// the run's start then refuses. Read as `sluice job setup` reads it, so
+/// the run enters the setup the action installed.
 fn pool_toolchain(
     s: &Sluice<'_>,
     host: &dyn crate::exec::Host,
     branch: &str,
-    claim: Option<&str>,
-) -> Result<Option<Option<Vec<String>>>> {
-    let name = match claim.map(pool_of_claim) {
-        Some(Err(_)) => return Ok(None),
-        Some(Ok(name)) => Some(name),
-        None => None,
+    under_test: UnderTest<'_>,
+) -> Result<Toolchain> {
+    let Ok(name) = under_test.pool() else {
+        return Ok(Toolchain::Policy);
     };
     let at = base_of(s, branch)?;
     let Some(policy) = s.policy_at(&at)? else {
-        return Ok(None);
+        return Ok(Toolchain::Policy);
     };
     let Ok(pool) = pool_on_github(&policy, branch, name) else {
-        return Ok(None);
+        return Ok(Toolchain::Policy);
+    };
+    let Ok(tree) = under_test.tree(s, host, branch)? else {
+        return Ok(Toolchain::Policy);
+    };
+    let setup = match s.setup_at(&tree, &pool.name)? {
+        Ok(setup) => setup,
+        Err(why) => return Ok(Toolchain::Unread(why)),
     };
     // A chain of several commands runs in the bash that sources the run's
     // toolchain, named on the PATH the run keeps, the job's.
     let bash = || -> Result<std::path::PathBuf> {
         Ok(crate::profiles::checks::runs_bash(&host.programs()?)?)
     };
-    Ok(Some(pool.entering(bash)?))
+    Ok(Toolchain::Setup(sluice_setup::entering(&setup, bash)?))
 }
 
 mod entering {
@@ -612,28 +699,32 @@ fn pool_on_github<'p>(
     }
 }
 
-/// `sluice job setup`: the setups the pool of `claim`, or `branch`'s one
-/// pool on GitHub, names, read from `branch`'s policy at its current
-/// revision and resolved by sluice's setup crate with the tree of that
-/// revision, so sluice's action installs each from the release and digest
-/// the crate holds before the checks, and reads no policy itself
+/// `sluice job setup`: the setups that the tree under test names for the
+/// pool of its claim, or for `branch`'s one pool on GitHub, resolved by
+/// sluice's setup crate with that same tree, so sluice's action installs
+/// each from the release and digest the crate holds before the checks, and
+/// reads no policy itself
 /// (`a-tools-action-reads-the-policy-from-the-tool`,
-/// `a-pool-names-the-setup-of-its-machines@0f8ba9b0548e`). Each setup is
+/// `a-pool-names-the-setup-of-its-machines@6ba3a963658c`). Each setup is
 /// answered in order, with each release it installs, the command that
-/// enters it, or the earlier setup that gives it. It reads no record and
-/// no combination, whose tree a submission writes
-/// (`a-branchs-gate-is-read-from-its-current-revision@69972742d595`).
-/// Where the policy names no such pool, or the tree names a version the
-/// crate holds no release of, it prints nothing, says why and exits 1.
+/// enters it, or the earlier setup that gives it. Which pool it is, and
+/// every other part of the pool, stays `branch`'s current revision's, so no
+/// submission changes the checks that judge it
+/// (`a-branchs-gate-is-read-from-its-current-revision@53ce3bf5686b`).
+/// Where the policy names no such pool, the claim holds no run, the tree's
+/// setup cannot be read, or the tree names a version the crate holds no
+/// release of, it prints nothing, says why and exits 1.
 fn setup(
     s: &Sluice<'_>,
+    host: &dyn crate::exec::Host,
     branch: &str,
-    claim: Option<&str>,
+    under_test: UnderTest<'_>,
     json: bool,
     out: &mut dyn Write,
 ) -> Result<i32> {
-    let found = (|| -> Result<std::result::Result<(sluice_core::policy::Pool, Rev), String>> {
-        let name = match claim.map(pool_of_claim).transpose() {
+    type Found = (String, Rev, Vec<&'static sluice_setup::Setup>);
+    let found = (|| -> Result<std::result::Result<Found, String>> {
+        let name = match under_test.pool() {
             Ok(name) => name,
             Err(e) => return Ok(Err(format!("{e:#}"))),
         };
@@ -641,37 +732,43 @@ fn setup(
         let Some(policy) = s.policy_at(&at)? else {
             return Ok(Err(format!("{branch}'s revision {at} has no policy")));
         };
-        Ok(pool_on_github(&policy, branch, name)
-            .cloned()
-            .map(|pool| (pool, at)))
+        let pool = match pool_on_github(&policy, branch, name) {
+            Ok(pool) => pool.name.clone(),
+            Err(why) => return Ok(Err(why)),
+        };
+        let tree = match under_test.tree(s, host, branch)? {
+            Ok(tree) => tree,
+            Err(why) => return Ok(Err(why)),
+        };
+        Ok(s.setup_at(&tree, &pool)?.map(|setup| (pool, tree, setup)))
     })()?;
-    let (pool, at) = match found {
+    let (pool, tree, setup) = match found {
         Ok(found) => found,
         Err(why) => {
             crate::telemetry::error(&format!("sluice: {why}"));
             return Ok(FAILED);
         }
     };
-    // A file of the tree at the branch's revision, the one whose policy
-    // names the setup. A read the branch seam could not make is kept, and
-    // fails the command once the crate is done.
+    // A file of the tree under test, the one whose policy names the setup.
+    // A read the branch seam could not make is kept, and fails the command
+    // once the crate is done.
     let unread = RefCell::new(None);
-    let read = |path: &str| match s.seams().branch.read_file(&at, path) {
+    let read = |path: &str| match s.seams().branch.read_file(&tree, path) {
         Ok(bytes) => bytes.map(|b| String::from_utf8_lossy(&b).into_owned()),
         Err(e) => {
             unread.borrow_mut().get_or_insert(e);
             None
         }
     };
-    let names: Vec<&str> = pool.setup.iter().map(|s| s.name).collect();
+    let names: Vec<&str> = setup.iter().map(|s| s.name).collect();
     let resolved = sluice_setup::resolve(&names, read);
     if let Some(e) = unread.into_inner() {
-        return Err(e.context(format!("reading {branch}'s tree at {at}")));
+        return Err(e.context(format!("reading the tree at {tree}")));
     }
     let resolved = match resolved {
         Ok(resolved) => resolved,
         Err(why) => {
-            crate::telemetry::error(&format!("sluice: {branch}'s tree at {at}: {why}"));
+            crate::telemetry::error(&format!("sluice: the tree at {tree}: {why}"));
             return Ok(FAILED);
         }
     };
@@ -683,7 +780,7 @@ fn setup(
             setup: &'a [sluice_setup::Resolved],
         }
         let answer = Answer {
-            pool: &pool.name,
+            pool: &pool,
             setup: &resolved,
         };
         writeln!(out, "{}", serde_json::to_string(&answer)?)?;
