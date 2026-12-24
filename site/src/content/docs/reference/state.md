@@ -679,16 +679,36 @@ submitted `--after` a held one among them, so each is told once. `told`
 is left out while it's empty, and `key_held` while the branch doesn't
 hold.
 
-`start_failures` holds each host whose runs of the branch could not
-start, the queue's own fault, while it stands, one for each host:
-`[{"host": "build-1", "step": "equip", "words": "toolchain: devenv
-print-dev-env exited 1: error: no such file", "since":
-"2026-12-05T10:00:00Z", "runs": 7}]`. `step` and `words` are the last
-such run's, `since` is when the first failed, and `runs` counts them.
-`sluice status <branch>` shows each. A host leaves the list with its
-`started-again` event, when it starts a run of the branch. No round,
-gate or landing reads it, and nobody is blamed for it. The field is
-left out when it is empty, and an older sluice passes over it.
+`start_failures` holds each host and pool whose runs of the branch could
+not start, the queue's own fault, while it stands, one for each host or
+pool and system: `[{"host": "pool/forge", "system": "linux-x64", "step":
+"equip", "words": "proto install: could not be run: No such file or
+directory", "since": "2026-12-23T12:37:10Z", "runs": 5, "wait": 960,
+"next": "2026-12-23T13:20:00Z", "first": "10e4791a2b"}]`.
+
+| Field | What it holds |
+|---|---|
+| `host` | The host's name, or `pool/<pool>` for a pool |
+| `system` | The runs' system. Left out where the policy names none |
+| `asked` | `true` where the runs were of checks [asked for](/reference/commands/#sluice-check), kept apart from the queue's runs. Left out otherwise |
+| `step`, `words` | The step the last such run failed at, and what it said |
+| `since`, `runs` | When the first failed, and how many have |
+| `wait` | How long the host or pool waits before it tries the branch on that system again, in seconds: 60 at first, twice as long after each further failure, 1800 at most |
+| `next` | When it tries again |
+| `first` | The revision of the branch's first combination when the wait began. Left out where there was none |
+
+A round reads `next` and `first`: it gives the host or pool no run of the
+branch on that system before `next`, while the first combination is
+still `first`. A wait with `asked` holds only checks asked for. A fault
+an older sluice wrote has no `next`, and holds nothing.
+No gate or landing reads the list, and nobody is blamed for it.
+
+A host leaves the list, on every system, when it starts a run of the
+branch. A pool leaves it on one system, at the end of a job there that
+started its run, whatever the run came to. The job's own start isn't
+enough, since the machine's setup follows it. Each logs `started-again`.
+`sluice status <branch>` shows each. The field is left out when it
+is empty, and an older sluice passes over it.
 
 ## A combination and its runs
 
@@ -1248,20 +1268,24 @@ nothing:
 {"schema":"sluice/log@1","event":"proof-kept","host":"build-1","why":"it passed, but nothing the run kept proves it ran: moon's manifest of it is not in /home/me/app/.moon/cache, where moon kept none of the run's manifests","since":"2026-11-09T09:16:40Z","stood":1800,"runs":3}
 ```
 
-`start-failed` is logged when a host could not start a run of the
+`start-failed` is logged when a host or pool could not start a run of the
 branch: its tests' start failed before any test ran. It names the host,
-the step that failed (`equip`, the runner, the executor, or `start`
-where the step isn't known) and what the step said. Nobody is blamed
-for it, and the run counts toward no runs in a row. It's logged once
-when the host's runs begin failing, and again when the failing step
-changes, never once a run. The first run that host starts logs
-`started-again`, with the step that failed last, `since` when the first
-such run failed, `stood` how many seconds since then, and `runs` how
-many of that host's runs could not start:
+or `pool/<pool>`, the run's `system` where the policy names one, the step
+that failed and what the step said. The step is `equip`, `runner`,
+`executor`, `checkout`, `room`, `setup` or `dispatch`, the forge's
+refusal of the pool's job, or `start` where it isn't known. Nobody is
+blamed for it, and the run counts toward no runs in a row. It's logged
+once when the runs on that system begin failing, and again when the
+failing step changes, never once a run. The first run that host starts,
+or that pool on that system, logs `started-again`, with the same
+`system`, the step that failed last, `since` when the first such run
+failed, `stood` how many seconds since then, and `runs` how many of the
+runs could not start:
 
 ```json
 {"schema":"sluice/log@1","event":"start-failed","host":"build-1","step":"equip","words":"toolchain: devenv print-dev-env exited 1: error: no such file"}
 {"schema":"sluice/log@1","event":"started-again","host":"build-1","step":"equip","since":"2026-12-05T10:00:00Z","stood":1800,"runs":7}
+{"schema":"sluice/log@1","event":"start-failed","host":"pool/forge","system":"linux-x64","step":"equip","words":"proto install: could not be run: No such file or directory"}
 ```
 
 `protected` is logged once for each command a host's protection

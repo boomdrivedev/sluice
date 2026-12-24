@@ -592,7 +592,8 @@ other. A combination whose checkout could not be
 equipped could not start: its tests are not run, each named with the
 step and what it printed, and nobody is blamed. It counts toward no
 runs in a row, and `sluice status <branch>` names the host and the
-step until that host starts a run of the branch.
+step until that host starts a run of the branch
+([below](#runs-that-could-not-start)).
 
 `sluice equip <branch>` runs those steps, through `moon setup`, in the
 worktree it runs in, and nothing else. Where the policy it reads says
@@ -2197,8 +2198,11 @@ the fetch fails the command, with exit `3`.
   second. Where it made no checkout it writes no file. Stopped, by
   Ctrl-C or by the pool's SIGTERM, it releases the checkout at once,
   writes no file, and says a release that failed in its output and in
-  `<dir>`'s `why`. It exits `0` once the report is kept, and `3` with why where
-  the run reported nothing. On a pool on GitHub, the run enters the
+  `<dir>`'s `why`. It exits `0` once the report is kept, and `3` where
+  the run reported nothing, with why in `<dir>`'s `why`. Where the run
+  could not start, `<dir>`'s `step` names the step that failed, on one
+  line: `equip`, `runner`, `executor`, `checkout`, `room`, `setup` or
+  `start`. On a pool on GitHub, the run enters the
   pool's setup in place of `[tests] toolchain`: `devenv` by
   `devenv print-dev-env`, and `proto` and `nix` by no command, with the
   job's `PATH` and `PROTO_HOME` kept. A pool that names no setup runs
@@ -2238,7 +2242,11 @@ the fetch fails the command, with exit `3`.
   the run ended and closed. A test of the run job's report in `<dir>`
   that the sign job left out has no result, and runs again. Where the
   claim no longer holds the run, it writes nothing and exits `1`. With
-  no bundle, the run ends with no outcome. `--head <revision>` adds a
+  no bundle, the run ends with no outcome. Where `<dir>`'s `why` says the
+  run could not start, it's kept as the pool's fault, at the step
+  `<dir>`'s `step` names, or `start` where it names none of the list, and
+  counts toward no runs in a row
+  ([below](#runs-that-could-not-start)). `--head <revision>` adds a
   pull request's head run's bundle, writing no state.
 - `sluice job sign --build <arn> --out <dir>`, in a CodeBuild pool's
   sign build, reads the run build from CodeBuild, its claim and branch
@@ -2254,6 +2262,35 @@ the fetch fails the command, with exit `3`.
 
 `sluice job setup`, `sluice job sign` and `sluice job record` take no
 `--own-machine`, since none runs a check or a release command.
+
+## Runs that could not start
+
+A host or pool that couldn't start a run of a branch is the queue's own
+fault, and nobody is blamed. It waits before it tries the branch on that
+system again: a minute at first, then twice as long after each further
+failure, up to thirty minutes. `sluice status <branch>` says each such
+fault above the queue: how many runs, on which host or pool and system,
+since when, the step that failed, when the next try is, and the step's
+words:
+
+```
+could not start: 5 runs of main on pool/forge (linux-x64) since 2026-12-23T12:37:10Z, its equip failing, so nobody is blamed and its submissions wait to be tried again at 2026-12-23T13:20:00Z: proto install: could not be run: No such file or directory
+```
+
+Once the wait is over, and until the next try, status gives no time.
+`--json` carries the faults under `start_failures`, each with `host`,
+`step`, `words`, `since` and `runs`. It has `system` where the policy
+names one, `asked` where the runs were of checks asked for, and `next`,
+the time of the next try, while the wait stands.
+
+`sluice status <id>` prints the faults its submission waits for under the
+submission's own line: those on a system where its combination has no
+run under way and no pass, or every one while no combination of it is
+under test. A submission already decided waits for none. A waiting submit
+and `sluice wait` print them too, once, and again when a fault, its step,
+its words or its next try changes, and they go on waiting. Under
+`--json`, the submission's document carries them as `start_failures`, and
+leaves it out where there are none.
 
 ## `sluice wait`
 
