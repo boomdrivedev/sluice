@@ -17,4 +17,4 @@ reading SHALL say that the combination cannot change a check.
 - **THEN** `a:test` has no outcome, a job of a follow-up run holds it,
   and nothing lands before `a:test` passes signed
   (`a_run_jobs_report_never_passes_an_unsigned_check` in
-  `crates/sluice-conformance/tests/pool_reading.rs`)
+  `crates/sluice-conformance/tests/run_life/pool_reading.rs`)

@@ -39,7 +39,7 @@ that no counted pass proved SHALL keep its job.
 - **THEN** no job starts for the follow-up, it ends with `b:test` passed
   and nothing run, and #2 lands
   (`a_follow_up_its_combination_cannot_change_starts_no_job` in
-  `crates/sluice-conformance/tests/pool_reading.rs`)
+  `crates/sluice-conformance/tests/run_life/pool_reading.rs`)
 
 #### Scenario: A replay that nothing proved
 
@@ -47,4 +47,4 @@ that no counted pass proved SHALL keep its job.
   was unproven
 - **THEN** a job starts for it and runs `b:test` with no replay
   (`a_follow_up_of_an_unproven_replay_keeps_its_job` in
-  `crates/sluice-conformance/tests/pool_reading.rs`)
+  `crates/sluice-conformance/tests/run_life/pool_reading.rs`)

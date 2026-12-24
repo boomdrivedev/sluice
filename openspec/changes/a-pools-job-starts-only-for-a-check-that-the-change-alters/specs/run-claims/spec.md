@@ -20,7 +20,7 @@ nothing ran and why
   `b:test` passed and nothing run, no result of `b:test` is signed for
   the combination, and `#2` lands once `a:test` passes
   (`an_unaffected_check_lands_with_no_job` in
-  `crates/sluice-conformance/tests/pool_reading.rs`)
+  `crates/sluice-conformance/tests/run_life/pool_reading.rs`)
 
 #### Scenario: A system whose check the combination can change
 
@@ -28,7 +28,7 @@ nothing ran and why
 - **THEN** a job starts on each system, and `#2` lands only once both
   checks have passed
   (`an_affected_check_never_lands_without_its_job` in
-  `crates/sluice-conformance/tests/pool_reading.rs`)
+  `crates/sluice-conformance/tests/run_life/pool_reading.rs`)
 
 #### Scenario: A tag whose tasks the combination cannot change
 
@@ -38,7 +38,7 @@ nothing ran and why
 - **THEN** no job starts on `linux-x64`, and `#2` lands once `#gate`
   passes
   (`a_tag_its_combination_cannot_change_lands_with_no_job` in
-  `crates/sluice-conformance/tests/pool_reading.rs`)
+  `crates/sluice-conformance/tests/run_life/pool_reading.rs`)
 
 ### Requirement: A pool's job holds only the checks that its combination can change
 
@@ -56,7 +56,7 @@ own, of the same system, ended with no job.
   in a run of its own with nothing run, no second job starts, and `#2`
   lands
   (`a_pools_job_holds_only_the_checks_its_combination_affects` in
-  `crates/sluice-conformance/tests/pool_reading.rs`)
+  `crates/sluice-conformance/tests/run_life/pool_reading.rs`)
 
 ### Requirement: A pool's job runs every check where the reading rules none out
 
@@ -75,7 +75,7 @@ reading of its own.
 - **THEN** a job starts on each system, each runs its check, and `#2`
   lands on their signed results
   (`a_reading_that_fails_runs_every_check` in
-  `crates/sluice-conformance/tests/pool_reading.rs`)
+  `crates/sluice-conformance/tests/run_life/pool_reading.rs`)
 
 #### Scenario: A revision that no verdict covers
 
@@ -83,7 +83,7 @@ reading of its own.
 - **THEN** a job starts on each system, and nothing asks what the
   combination affects
   (`an_uncovered_revision_runs_every_check` in
-  `crates/sluice-conformance/tests/pool_reading.rs`)
+  `crates/sluice-conformance/tests/run_life/pool_reading.rs`)
 
 ### Requirement: A check that no task of the tree gives is never read as unaffected
 

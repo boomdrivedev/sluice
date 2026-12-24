@@ -14,6 +14,11 @@ use sluice_core::records::{Candidate, CheckOutcome, Event, RunState, State, Syst
 use sluice_core::{Peer, Sluice};
 use sluice_seams::{Changes, Written};
 
+/// What a combination affects, read before a pool's job starts for it and
+/// again as it lands.
+#[path = "run_life/pool_reading.rs"]
+mod pool_reading;
+
 /// A branch whose records are on its remote, trusting the signer `box`.
 #[allow(dead_code)]
 fn signed() -> Harness {
