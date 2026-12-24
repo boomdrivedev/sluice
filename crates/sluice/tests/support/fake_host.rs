@@ -280,17 +280,16 @@ impl sluice::host_process::HostProcess for FakeProcess {
     > {
         let roomed = self.roomed(here)?;
         let running = sluice_seams::Tests::running(&roomed)?;
-        let mut room = roomed.room.lock();
-        let now = tokio::time::Instant::now();
+        let room = roomed.room.lock();
         let view = sluice::host_process::protocol::RoomView {
             bound: roomed.bound,
             reserve: room.reserved(),
             queue: running.queue,
             sessions: running.sessions,
-            waiting: room.waiting(now),
+            waiting: room.waiting(),
             turn: room.turn(),
             drained: room.drained().map(str::to_string),
-            repositories: room.repositories(now)?,
+            repositories: room.repositories()?,
         };
         let named = sluice::host_process::protocol::Named {
             version: here

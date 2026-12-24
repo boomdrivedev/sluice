@@ -29,5 +29,5 @@ tasks:
     script: |
       out=$(nix --extra-experimental-features "nix-command flakes" build --no-link --print-out-paths --print-build-logs .#default)
       "$out/bin/sluice" --help >/dev/null
-    inputs: ['/crates/**/*', '!/crates/sluice/dist/**/*', '/schema/**/*', '/Cargo.toml', '/Cargo.lock', '/rust-toolchain.toml', '/.prototools', '/devenv.nix', '/devenv.lock', '/plugins/**/*', '/.claude-plugin/**/*', '/flake.nix', '/flake.lock', '/nix/**/*']
+    inputs: ['/crates/**/*', '!/crates/sluice/dist/**/*', '/Cargo.toml', '/Cargo.lock', '/rust-toolchain.toml', '/.prototools', '/devenv.nix', '/devenv.lock', '/plugins/**/*', '/.claude-plugin/**/*', '/flake.nix', '/flake.lock', '/nix/**/*']
     options: {runFromWorkspaceRoot: true, cache: false}
