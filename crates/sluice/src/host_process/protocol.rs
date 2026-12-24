@@ -748,6 +748,23 @@ pub enum Request {
         caller: BTreeMap<String, String>,
         asked: sluice_core::Asked,
     },
+    /// `sluice check --status`: where named checks stand at a revision, a
+    /// read that asks for none. A request of its own, so a `sluice host`
+    /// that does not know it answers with an error and asks for no check.
+    /// Answered with `output`.
+    CheckStatus {
+        folder: PathBuf,
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        caller: BTreeMap<String, String>,
+        /// The branch, the repository's default where the command names
+        /// none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        branch: Option<String>,
+        revision: String,
+        checks: Vec<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        json: bool,
+    },
     /// `sluice refresh`: each remote's copy, or `remote`'s, brought up
     /// through the repository's one fetcher; with `branch`, the head of the
     /// branch as its remote holds it now. Answered with `output`, with no

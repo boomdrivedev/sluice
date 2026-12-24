@@ -1,0 +1,17 @@
+{
+  "branch": "main",
+  "checks": [
+    {
+      "check": "#check-e2e",
+      "runs": [
+        {
+          "state": "not_asked",
+          "system": "linux-x64"
+        }
+      ],
+      "state": "not_asked",
+      "tasks": []
+    }
+  ],
+  "revision": "4f1c9ae2b7d05c3e8a61f94d20b8e7c3a5d6f018"
+}

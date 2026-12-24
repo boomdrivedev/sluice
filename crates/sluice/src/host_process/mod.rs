@@ -2921,6 +2921,7 @@ async fn answer(hosting: &Arc<Hosting>, stream: UnixStream, asking: Asking) -> R
         | Request::Protect { .. }
         | Request::Check { .. }
         | Request::Checks { .. }
+        | Request::CheckStatus { .. }
         | Request::Guard { .. }
         | Request::Protected { .. }
         | Request::ForgeCheck { .. }

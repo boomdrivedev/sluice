@@ -4,7 +4,7 @@
 //! The ask is made in two parts, so that no round waits for a runner that
 //! is asked which tasks a revision has: [`read`], with no lock held, and
 //! [`write`], the change. A wait follows them by [`follow`], whose every
-//! step only reads.
+//! step only reads. A [`status`] says where they stand and asks for none.
 
 use std::io::Write;
 
@@ -24,7 +24,9 @@ pub struct Refused {
 }
 
 impl Refused {
-    fn of(refusal: &AskRefusal, ask: &CheckAsk) -> Refused {
+    /// `refusal` of `ask`; each command it names is a status where `status`
+    /// is, so that following one asks for nothing.
+    fn of(refusal: &AskRefusal, ask: &CheckAsk, status: bool) -> Refused {
         let branches: &[String] = match refusal {
             AskRefusal::NotHeld { held_by, .. } => held_by,
             _ => &[],
@@ -34,9 +36,10 @@ impl Refused {
             .iter()
             .map(|c| format!(" --check '{c}'"))
             .collect();
+        let flag = if status { " --status" } else { "" };
         let next = branches
             .iter()
-            .map(|b| format!("sluice check {}{checks} --branch {b}", ask.revision))
+            .map(|b| format!("sluice check {}{checks} --branch {b}{flag}", ask.revision))
             .collect();
         Refused {
             words: format!("refused: {refusal}"),
@@ -51,30 +54,52 @@ impl Refused {
     }
 }
 
-/// What `ask` names, read: its branch, the repository's default where it
-/// names none, its commit, and the tasks of each check there. It writes
-/// nothing, and may ask the branch's remote and the runner.
+/// The branch that `ask` names, the repository's default where it names
+/// none.
+fn branch_of(host: &dyn Host, ask: &CheckAsk) -> Result<std::result::Result<String, Refused>> {
+    if let Some(branch) = &ask.branch {
+        return Ok(Ok(branch.clone()));
+    }
+    let unknown = || Refused {
+        words: "refused: this host knows no default branch of the repository: name the branch \
+                with --branch"
+            .into(),
+        next: Vec::new(),
+    };
+    let from = host.default_branch()?;
+    Ok(from.map(|from| from.branch).ok_or_else(unknown))
+}
+
+/// What `ask` names, read: its branch, its commit, and the tasks of each
+/// check there. It writes nothing, and may ask the branch's remote and the
+/// runner.
 pub fn read(
     s: &Sluice<'_>,
     host: &dyn Host,
     ask: &CheckAsk,
 ) -> Result<std::result::Result<Asked, Refused>> {
-    let branch = match &ask.branch {
-        Some(branch) => branch.clone(),
-        None => match host.default_branch()? {
-            Some(from) => from.branch,
-            None => {
-                return Ok(Err(Refused {
-                    words: "refused: this host knows no default branch of the repository: name \
-                            the branch with --branch"
-                        .into(),
-                    next: Vec::new(),
-                }))
-            }
-        },
+    let branch = match branch_of(host, ask)? {
+        Ok(branch) => branch,
+        Err(refused) => return Ok(Err(refused)),
     };
     let read = s.read_ask(&branch, &ask.revision, &ask.checks)?;
-    Ok(read.map_err(|refusal| Refused::of(&refusal, ask)))
+    Ok(read.map_err(|refusal| Refused::of(&refusal, ask, false)))
+}
+
+/// `sluice check --status`: where the checks that `ask` names stand, from
+/// the records as the host holds them. It asks for none, and exits by none.
+pub fn status(s: &Sluice<'_>, host: &dyn Host, ask: &CheckAsk, out: &mut dyn Write) -> Result<i32> {
+    let branch = match branch_of(host, ask)? {
+        Ok(branch) => branch,
+        Err(refused) => return refused.say(ask.json, out),
+    };
+    match s.checks_status(&branch, &ask.revision, &ask.checks)? {
+        Ok(answer) => {
+            out.write_all(said(&answer, &ask.revision, ask.json)?.as_bytes())?;
+            Ok(LANDED)
+        }
+        Err(refusal) => Refused::of(&refusal, ask, true).say(ask.json, out),
+    }
 }
 
 /// `asked` written as `ask` asked for it, and what it says: the answer, or
