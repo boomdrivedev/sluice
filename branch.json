@@ -1,0 +1,24 @@
+{
+  "schema": "sluice/branch@1",
+  "branch": "bolt/work-takes-turns-on-a-busy-computer",
+  "log": "sluice/log@1",
+  "base": "7d69ff03346c4f8436fe0c8c25b304ba771c372e",
+  "verified": false,
+  "window": 4,
+  "next_place": 4,
+  "next_candidate": 2,
+  "candidates": [],
+  "landing": null,
+  "release": [],
+  "outbox": [],
+  "lead": "deneb",
+  "landed": "7d69ff03346c4f8436fe0c8c25b304ba771c372e",
+  "made_from": "main",
+  "kept": "2026-12-24T13:15:46Z",
+  "pool_starts": {
+    "forge": [
+      7,
+      4
+    ]
+  }
+}

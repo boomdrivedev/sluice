@@ -1,0 +1,22 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 316,
+  "branch": "bolt/work-takes-turns-on-a-busy-computer",
+  "head": "97fe0a713ac13afda789836218766615fd673e0d",
+  "from": {
+    "agent": "main",
+    "worktree": "main",
+    "head": "main",
+    "host": "deneb"
+  },
+  "submitted": "2026-12-24T12:58:11Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 1,
+  "state": "withdrawn",
+  "withdrawn": {
+    "by": "landing",
+    "at": "2026-12-24T13:15:46Z"
+  },
+  "span": "00-b62e4a3d5e68f70c1dce1eba527a8513-9df0e13a9374f67b-01"
+}

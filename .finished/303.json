@@ -1,0 +1,29 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 303,
+  "branch": "bolt/work-takes-turns-on-a-busy-computer",
+  "head": "18c33424b9eb63a7479bbb77d3d32fcfd1bbefb7",
+  "from": {
+    "agent": "change/worktrees-take-turns-in-the-line-of-agents-runs",
+    "worktree": "change/worktrees-take-turns-in-the-line-of-agents-runs",
+    "path": "/Users/chuck/.local/share/flume/places/2db1db6f889b/change--worktrees-take-turns-in-the-line-of-agents-runs",
+    "host": "deneb"
+  },
+  "submitted": "2026-12-24T10:41:49Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 1,
+  "state": "landed",
+  "tested": {
+    "combination": "fde2963580eaf1ab70b3e592bc0216fcae4c56d2",
+    "on": "bae6d96319cc5935943dfd89e8017007914ffaea",
+    "submissions": [
+      303
+    ]
+  },
+  "result": "passed",
+  "landed_as": "7d69ff03346c4f8436fe0c8c25b304ba771c372e",
+  "drive": "32eaa027-ca86-8bc8-aaa8-f77481c0a7c1",
+  "under_test_ms": 770000,
+  "span": "00-7e3f38f52ae2f7813728e16a08a9ebef-b15f3121d2e6c156-01"
+}
