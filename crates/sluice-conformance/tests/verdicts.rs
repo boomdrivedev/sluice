@@ -1446,6 +1446,69 @@ fn a_never_cached_checks_pass_on_another_commit_saves_no_fail() {
     assert_eq!(live[0].2, live[1].2, "one key");
 }
 
+/// satisfies: `a-never-cached-tasks-result-counts-for-the-revision-it-ran-on@5ef2c0fd8f59`,
+/// `a-flaky-key-reads-as-the-policy-says-whatever-came-first@7671dffad8d1`:
+/// under `flaky = "pass"`, `main`'s candidate that fails a never cached
+/// check fails, though the bolt's run passed it under the same key; the same
+/// commit that then passes it holds both, and reads as `main`'s policy says.
+#[test]
+fn a_never_cached_checks_pass_on_another_branch_saves_no_fail() {
+    for (flaky, lands) in [("pass", true), ("fail", false)] {
+        let main_policy = format!(
+            "{}\n[branches.main]\nrequire = [\"#gate\"]\nparallel = 4\nbatch = false\n\
+             flaky = \"{flaky}\"\ntimeout = \"20m\"\ntrust = [\"open\", \"sandbox\", \"container\"]\n",
+            policy(false, "fail", 4)
+        );
+        let h = with_a_live_check("fail", &[Outcome::Pass, Outcome::Fail, Outcome::Pass]);
+        h.w().init(
+            "main",
+            &[
+                (".config/sluice.toml", &main_policy),
+                ("a/lib", "a1"),
+                ("b/lib", "b1"),
+                ("c/lib", "c1"),
+            ],
+        );
+        h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+        let one = h.submit("unit/a");
+        h.settle();
+        assert_eq!(h.sub(one).state, State::Landed, "it passed on the bolt");
+
+        let before = h.w().tip("main");
+        let head = h.w().work(&before, &[("a/lib", Some("a2"))]);
+        h.w().session("unit/m", "agent-m", &head);
+        let s = h.sluice();
+        let submit = || {
+            s.submit(&sluice_core::SubmitRequest {
+                head: sluice_core::SubmitHead::Worktree("unit/m".into()),
+                branch: "main".into(),
+                after: vec![],
+                priority: 0,
+                subject: None,
+                trace: None,
+                drive: None,
+            })
+            .unwrap()
+            .unwrap();
+            for _ in 0..6 {
+                s.step("main").unwrap();
+            }
+        };
+        submit();
+        assert_eq!(h.w().tip("main"), before, "its fail stands");
+        let live = live_results(&h);
+        assert_eq!((live[0].0, live[1].0), (Outcome::Pass, Outcome::Fail));
+        assert_ne!(live[0].1, live[1].1, "two commits");
+        assert_eq!(live[0].2, live[1].2, "one key");
+
+        submit();
+        let live = live_results(&h);
+        assert_eq!(live.len(), 3, "{live:?}");
+        assert_eq!((live[2].0, &live[2].1), (Outcome::Pass, &live[1].1));
+        assert_eq!(h.w().tip("main") != before, lands, "flaky = {flaky}");
+    }
+}
+
 /// satisfies: `a-result-belongs-to-its-key-and-its-system`,
 /// `a-signers-run-records-are-only-added-to`: a bolt's passes, recorded
 /// under their keys, still count for `main`'s gate once the bolt landed and

@@ -680,6 +680,15 @@ that its runner caches SHALL be weighed across commits, as before
   (`a_never_cached_checks_pass_on_another_commit_saves_no_fail` in
   `crates/sluice-conformance/tests/verdicts.rs`)
 
+#### Scenario: An earlier pass on another branch
+
+- **WHEN** `a:live` passed for a bolt's combination, fails under the same
+  key for `main`'s, and `main` has `flaky = "pass"`
+- **THEN** `main`'s submission fails, and where the same commit then
+  passes it, the two read as `main`'s `flaky` says
+  (`a_never_cached_checks_pass_on_another_branch_saves_no_fail` in
+  `crates/sluice-conformance/tests/verdicts.rs`)
+
 #### Scenario: Both on one commit
 
 - **WHEN** `a:live` failed and passed on one commit
