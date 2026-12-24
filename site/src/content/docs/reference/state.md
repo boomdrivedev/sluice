@@ -1273,7 +1273,9 @@ branch: its tests' start failed before any test ran. It names the host,
 or `pool/<pool>`, the run's `system` where the policy names one, the step
 that failed and what the step said. The step is `equip`, `runner`,
 `executor`, `checkout`, `room`, `setup` or `dispatch`, the forge's
-refusal of the pool's job, or `start` where it isn't known. Nobody is
+refusal of the pool's job, or `start` where it isn't known. A pool's step
+is `setup` where the machine's setup couldn't be installed, or where the
+tree under test names none that sluice can read. Nobody is
 blamed for it, and the run counts toward no runs in a row. It's logged
 once when the runs on that system begin failing, and again when the
 failing step changes, never once a run. The first run that host starts,
