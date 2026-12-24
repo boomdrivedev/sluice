@@ -1337,7 +1337,7 @@ mod tests {
             run(RunState::Closed, Some(false)),
         ] {
             let v = seen(vec![run(RunState::Closed, Some(true)), goes_on]);
-            assert_eq!(given(&v, 1), [arm64.clone()]);
+            assert_eq!(given(&v, 1), std::slice::from_ref(&arm64));
             assert_eq!(given(&v, 2), [x64.clone(), arm64.clone()]);
         }
 

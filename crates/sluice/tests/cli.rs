@@ -8523,8 +8523,8 @@ fn status_and_overview_show_a_hold_while_it_lasts() {
             // #1's landing, which nobody confirmed.
             "OWED".to_string(),
             "  unit/a · never confirmed".to_string(),
-            "    1:landed #1  owed until 2026-10-18T09:00:18Z · handed over by notice at \
-             2026-10-11T09:00:19Z, wait at 2026-10-11T09:00:23Z"
+            "    1:landed #1  owed until 2026-10-18T09:00:20Z · handed over by notice at \
+             2026-10-11T09:00:21Z, wait at 2026-10-11T09:00:26Z"
                 .to_string(),
             "confirm one with: sluice confirm <key>, in its worktree, or sluice confirm <key> \
              --as operator"
