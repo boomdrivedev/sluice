@@ -1135,7 +1135,9 @@ impl HostProcess for Running {
         ask: &super::protocol::PartAsk,
     ) -> Result<Box<dyn Holding + 'a>> {
         let room = self.hosting.room.clone();
-        let waiter = room.lock().wait(&self.repository, Some(&ask.branch));
+        let waiter = room
+            .lock()
+            .wait(&self.repository, &ask.place, Some(&ask.branch));
         let changed = room.subscribe();
         self.stage.to(At::Waiting);
         Ok(Box::new(Waiting {
@@ -1630,7 +1632,7 @@ pub(crate) mod tests {
                 0,
             ));
             let repository = PathBuf::from("/host/r.git");
-            let waiter = room.lock().wait(&repository, Some("main"));
+            let waiter = room.lock().wait(&repository, "/w/a", Some("main"));
             assert_eq!(room.lock().waiting().sessions, 1);
             let mut waiting = Waiting {
                 execs: Arc::new(Execs::new()),

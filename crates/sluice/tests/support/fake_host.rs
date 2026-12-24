@@ -259,7 +259,7 @@ impl sluice::host_process::HostProcess for FakeProcess {
         let waiter = roomed
             .room
             .lock()
-            .wait(&roomed.repository, Some(&ask.branch));
+            .wait(&roomed.repository, &ask.place, Some(&ask.branch));
         Ok(Box::new(FakeHolding {
             roomed,
             waiter,
