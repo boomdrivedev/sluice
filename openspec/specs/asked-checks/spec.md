@@ -135,6 +135,24 @@ SHALL then be answered from the record.
 - **WHEN** the same happens and `main` has `flaky = "pass"`
 - **THEN** it is shown as passed and flaky
 
+### Requirement: An asked check never cached reads at its revision alone
+
+A check that a run of the ask reported as never cached SHALL be answered
+from its results at the asked revision alone. A pass or a fail of its key
+at another revision SHALL change nothing of the answer
+(`a-never-cached-tasks-result-counts-for-the-revision-it-ran-on@5ef2c0fd8f59`).
+A check that its runner caches SHALL read across revisions, by its key.
+
+#### Scenario: A pass at another revision
+
+- **WHEN** `app:tools` is never cached, passed at `9b0e4d1`, fails at `4f1c9ae` under the same key, and `main` has `flaky = "pass"`
+- **THEN** it is shown as failed at `4f1c9ae`, and not as flaky (`a_never_cached_asked_check_reads_at_its_revision_alone` in `crates/sluice-conformance/tests/asked.rs`)
+
+#### Scenario: A pass and a fail there
+
+- **WHEN** it is asked for again at `4f1c9ae` and passes
+- **THEN** it is shown as flaky, and as passed or failed as `main`'s `flaky` says (`a_never_cached_asked_check_reads_at_its_revision_alone`)
+
 ### Requirement: Asked checks run where the policy lets them
 
 Each run SHALL run in a checkout of the asked revision, and SHALL run every

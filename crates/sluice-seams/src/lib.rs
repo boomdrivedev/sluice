@@ -1087,6 +1087,12 @@ pub struct RunReport {
     /// Required checks the runner keeps out of its CI mode, so never runs
     /// (moon's `runInCI: false`); each is also in `missing`.
     pub kept_out: Vec<String>,
+    /// The run's checks, and the tasks they depend on, that the runner never
+    /// caches (moon's `cache: false`, the command runner's one check): a
+    /// result of one counts for the commit it ran on alone
+    /// (`a-never-cached-tasks-result-counts-for-the-revision-it-ran-on`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub never_cached: Vec<String>,
     /// Why the executor could not read its own report of what it refused
     /// the run, in the words of what failed; the run is read as one refused
     /// nothing. `None` where it read it, and wherever it was not asked.
@@ -3244,6 +3250,7 @@ mod tests {
             timed_out: false,
             detail: None,
             kept_out: vec![],
+            never_cached: Vec::new(),
             refusals_unread: None,
             refused: None,
         }
