@@ -1045,7 +1045,10 @@ pub struct NotRun {
 /// whose keys the candidate's tree bears out, its checks and the tasks a
 /// check was failed by alike. `unkept` holds each ran check that passed
 /// whose proof the run kept none of, with why: it has no outcome, never a
-/// fail. A task in neither list is no pass. `refused` holds, with why,
+/// fail. `unkept_replays` holds each replayed check whose proof the run
+/// kept none of, with why: it is a replay as any other, and what stands for
+/// it is read from the signed results. A task in no list is no pass.
+/// `refused` holds, with why,
 /// each ran task the check profile read a record of and found its key not
 /// borne out by the tree for any cause but a missing record: it is in
 /// neither other list, and the submission blamed for it says why.
@@ -1053,6 +1056,7 @@ pub struct NotRun {
 pub struct Proof {
     pub proven: Vec<String>,
     pub unkept: Vec<NotRun>,
+    pub unkept_replays: Vec<NotRun>,
     pub refused: Vec<Refused>,
 }
 
@@ -1107,6 +1111,12 @@ pub struct RunReport {
     /// Required checks the runner keeps out of its CI mode, so never runs
     /// (moon's `runInCI: false`); each is also in `missing`.
     pub kept_out: Vec<String>,
+    /// The run's checks, and the tasks they depend on, that the runner never
+    /// caches (moon's `cache: false`, the command runner's one check): a
+    /// result of one counts for the commit it ran on alone
+    /// (`a-never-cached-tasks-result-counts-for-the-revision-it-ran-on`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub never_cached: Vec<String>,
     /// Why the executor could not read its own report of what it refused
     /// the run, in the words of what failed; the run is read as one refused
     /// nothing. `None` where it read it, and wherever it was not asked.
@@ -1365,8 +1375,9 @@ pub trait Tests {
     /// only these, so no check signs a pass under a key it does not hold.
     /// `unkept` names each ran check that passed whose proof the run kept
     /// none of, with why read from that fact, in the profile's words: it
-    /// has no outcome. A fail, a task a check was failed by and a replay
-    /// are never unkept, and a task in neither list is no pass.
+    /// has no outcome. `unkept_replays` names each replayed check it kept
+    /// none of alike. A fail and a task a check was failed by are in neither,
+    /// and a task in no list is no pass.
     fn proven(&self, run: &RunHandle, report: &RunReport) -> Result<Proof>;
 
     /// Keep in `dir` what proves the keys of `report`, run `run`'s, in the
@@ -2016,6 +2027,12 @@ pub trait Branch {
     /// the host's refs for a branch kept there; else a shortened commit.
     /// Commits are read as this host holds them.
     fn named(&self, branch: &str, revision: &str) -> Result<Named>;
+
+    /// The commit that `revision` names, as [`Branch::named`] reads it, with
+    /// no fetch: a tag is read from the host's own tags, and one that only
+    /// the branch's remote holds is [`Named::Nothing`]. A read's, which asks
+    /// no remote (`a-read-of-sluice-changes-nothing`).
+    fn named_here(&self, branch: &str, revision: &str) -> Result<Named>;
 
     /// What this host holds of the branch apart from it, read on the host
     /// alone, with no fetch.
@@ -3264,6 +3281,7 @@ mod tests {
             timed_out: false,
             detail: None,
             kept_out: vec![],
+            never_cached: Vec::new(),
             refusals_unread: None,
             refused: None,
         }

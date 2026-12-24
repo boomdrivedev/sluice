@@ -68,6 +68,7 @@ pub fn is_read(request: &Request) -> bool {
             | Request::Inbox { .. }
             | Request::Outcomes { .. }
             | Request::Checks { .. }
+            | Request::CheckStatus { .. }
     )
 }
 
@@ -79,7 +80,8 @@ fn folder_of(request: &Request) -> (PathBuf, bool) {
         | Request::Home { folder, json, .. }
         | Request::Forecast { folder, json, .. }
         | Request::Inbox { folder, json, .. }
-        | Request::Outcomes { folder, json, .. } => (folder.clone(), *json),
+        | Request::Outcomes { folder, json, .. }
+        | Request::CheckStatus { folder, json, .. } => (folder.clone(), *json),
         Request::Checks { folder, .. } => (folder.clone(), true),
         _ => (PathBuf::new(), false),
     }
@@ -94,7 +96,8 @@ fn caller_of(request: &Request) -> std::collections::BTreeMap<String, String> {
         | Request::Forecast { caller, .. }
         | Request::Inbox { caller, .. }
         | Request::Outcomes { caller, .. }
-        | Request::Checks { caller, .. } => caller.clone(),
+        | Request::Checks { caller, .. }
+        | Request::CheckStatus { caller, .. } => caller.clone(),
         _ => Default::default(),
     }
 }
@@ -226,7 +229,7 @@ pub(crate) async fn document(
 
 /// The command a read runs, as `sluice` parses it from its client's
 /// arguments; `None` for a request that is no read.
-fn cli_of(request: Request) -> Option<Cli> {
+pub(crate) fn cli_of(request: Request) -> Option<Cli> {
     let path = |p: PathBuf| p.to_string_lossy().into_owned();
     let (command, json, worktree) = match request {
         // A number more than one branch holds is read on the one the
@@ -305,6 +308,25 @@ fn cli_of(request: Request) -> Option<Cli> {
             drive, after, json, ..
         } => (
             Some(Command::Outcomes { drive, after, json }),
+            false,
+            ".".to_string(),
+        ),
+        Request::CheckStatus {
+            branch,
+            revision,
+            checks,
+            json,
+            ..
+        } => (
+            Some(Command::Check {
+                revision,
+                checks,
+                branch,
+                wait: false,
+                timeout: None,
+                status: true,
+                json,
+            }),
             false,
             ".".to_string(),
         ),

@@ -235,7 +235,8 @@ pub enum Unsigned {
 
 /// What a pool's run job handed over beside what its sign job signed. A
 /// combination is read by what was signed, and by the report only for which
-/// tasks failed its checks; an asked run by the whole of it.
+/// tasks failed its checks and which its runner never caches; an asked run
+/// by the whole of it.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct JobRead<'a> {
     /// The run's report, where it kept one.
@@ -293,6 +294,16 @@ impl JobRead<'_> {
         }
         report.timed_out
     }
+}
+
+/// The tests of `report` that its runner never caches, as a run's end keeps
+/// them (`a-never-cached-tasks-result-counts-for-the-revision-it-ran-on`).
+fn reported_never_cached(report: &RunReport) -> Vec<String> {
+    let tasks = report.tasks.iter().map(|t| &t.task);
+    tasks
+        .filter(|t| report.never_cached.contains(t))
+        .cloned()
+        .collect()
 }
 
 /// Each run of `c` that is open and unclaimed, by its index.
@@ -2169,6 +2180,7 @@ impl Sluice<'_> {
                 timed_out,
                 why: undecided.then(|| why.to_string()),
                 untaken: false,
+                never_cached: read.report.map(reported_never_cached).unwrap_or_default(),
             };
             end_run(l, &cand, i, ended, &now);
             Ok((true, begun))
@@ -3375,6 +3387,7 @@ impl Sluice<'_> {
                             r.state = RunState::Closed;
                             r.ended = Some(Ended {
                                 untaken: true,
+                                never_cached: Vec::new(),
                                 ..with_none(&lost(&checks, &why), now)
                             });
                             r.closed = Some(now.to_string());
@@ -4000,6 +4013,7 @@ impl Sluice<'_> {
         );
         let mut results = self.results_for(&line.branch, &ask)?;
         let mut fresh = Vec::new();
+        let mut unkept_replays: Vec<NotRun> = Vec::new();
         // On a branch whose records are on its remote, a result is recorded
         // signed, and only for a key the candidate's tree bears out, a task
         // a check was failed by as a check.
@@ -4018,10 +4032,17 @@ impl Sluice<'_> {
                     && t.outcome == Outcome::Pass
                     && proof.proven.contains(&t.task)
             });
+            // A replay whose proof is missing is noted beside them, and
+            // stays among the run's checks: the reading below says what
+            // stands for it.
+            unkept_replays = proof.unkept_replays;
+            let noted: Vec<NotRun> = (proof.unkept.iter().chain(&unkept_replays))
+                .cloned()
+                .collect();
             for event in proof::note(
                 &mut line.doc.proof_missing,
                 &self.peer.name,
-                &proof.unkept,
+                &noted,
                 proved,
                 now,
             ) {
@@ -4155,6 +4176,7 @@ impl Sluice<'_> {
         };
         let mut v = verdict::read(
             &report,
+            &c.revision,
             &results,
             rules,
             system,
@@ -4164,6 +4186,70 @@ impl Sluice<'_> {
             &placed_checks(&c.runs, r, rules),
             &list,
         );
+        // What the landing asks of each check that reads passed is asked
+        // here first, so a pass that nothing stands for on this combination
+        // is run again rather than blamed on an entry there
+        // (`a-check-the-run-did-not-judge-has-no-outcome`). A replay is
+        // unproven, once: its follow-up runs with no replay. A pass that ran,
+        // or a replay the runner answered though asked for none, is not run,
+        // so it counts toward the runs in a row. One by a signer the gate
+        // does not count passes on, for the landing to say why.
+        let unproven_by_key = !v.unproven.is_empty();
+        if rules.signed {
+            let signed = SignedResults {
+                results: &results,
+                combination: &c.revision,
+                rules,
+                home,
+                list: &list,
+            };
+            let on = signed.on(r.system.as_deref());
+            let (first, mut never_cached) = first_run(&c.runs, r);
+            never_cached.extend(report.never_cached.iter().map(String::as_str));
+            let held = given_checks(first, rules);
+            let mut not_borne = Vec::new();
+            for t in &report.tasks {
+                if v.failed.iter().any(|f| f.task == t.task)
+                    || v.unproven.iter().any(|u| u.task == t.task)
+                    || v.missing.contains(&t.task)
+                {
+                    continue;
+                }
+                let places = rules.places_of_task(&t.task, &held);
+                let never_cached = never_cached.contains(t.task.as_str());
+                if !signed
+                    .stands(&on, &t.task, places.as_ref(), never_cached)
+                    .runs_again()
+                {
+                    continue;
+                }
+                let refusal = refused
+                    .iter()
+                    .find(|r| r.task == t.task && r.key == t.hash)
+                    .map(|r| (r.why.clone(), Some(r.key.clone())));
+                let (why, key) = refusal
+                    .or_else(|| {
+                        let n = unkept_replays.iter().find(|n| n.task == t.task)?;
+                        Some((n.reason.clone(), n.key.clone()))
+                    })
+                    .unwrap_or_else(|| (NOT_BORNE_OUT.into(), None));
+                v.passed = false;
+                if matches!(t.source, Source::Replayed { .. }) && !r.no_replay {
+                    v.unproven.push(crate::records::UnprovenKey {
+                        task: t.task.clone(),
+                        key: t.hash.clone(),
+                        why,
+                    });
+                } else {
+                    not_borne.push(NotRun {
+                        task: t.task.clone(),
+                        reason: why,
+                        key,
+                    });
+                }
+            }
+            report.not_run.extend(not_borne);
+        }
         // Each check passed over names its quarantined tests, and a list not
         // read says why, on the branch's log, which a report reads.
         for q in &v.quarantined {
@@ -4208,13 +4294,17 @@ impl Sluice<'_> {
                 f.unsigned = Some(r.why.clone());
             }
         }
-        // A replay no trusted pass proved counts for nothing
+        // A replay no trusted pass proved, or that has no result on this
+        // combination, counts for nothing
         // (`a-replay-counts-only-through-a-trusted-pass-for-its-key`): the
         // run ends with it unproven, every other outcome kept, and its
         // follow-up runs it again with no replay.
         let mut why: Option<String> = None;
         if !v.unproven.is_empty() {
-            why = Some(UNPROVEN.into());
+            why = Some(match unproven_by_key {
+                true => UNPROVEN.into(),
+                false => v.unproven[0].why.clone(),
+            });
             line.log(
                 now,
                 Event::Unproven {
@@ -4390,6 +4480,7 @@ impl Sluice<'_> {
             timed_out: v.timed_out,
             why: why.filter(|_| !v.timed_out && v.failed.is_empty()),
             untaken: false,
+            never_cached: reported_never_cached(&report),
         };
         let ended_why = ended.why.clone();
         // A run that decided nothing counts on each submission it held.
@@ -7360,6 +7451,7 @@ fn unstarted(checks: &[String], kind: &str, reason: String) -> RunReport {
         timed_out: false,
         detail: None,
         kept_out: Vec::new(),
+        never_cached: Vec::new(),
         refusals_unread: None,
         refused: None,
     }
@@ -7401,6 +7493,20 @@ fn given_checks(r: &SystemRun, rules: &Rules) -> Vec<String> {
     }
 }
 
+/// The run that `r`, one of `runs`, first follows, itself where it follows
+/// none, and the tasks that the ends of the runs before it name as never
+/// cached.
+fn first_run<'r>(runs: &'r [SystemRun], r: &'r SystemRun) -> (&'r SystemRun, BTreeSet<&'r str>) {
+    let mut first = r;
+    let mut never_cached = BTreeSet::new();
+    while let Some(before) = first.follows.and_then(|n| runs.get(n)) {
+        first = before;
+        let ended = first.ended.iter().flat_map(|e| &e.never_cached);
+        never_cached.extend(ended.map(String::as_str));
+    }
+    (first, never_cached)
+}
+
 /// The checks whose places `r`, one of a candidate's `runs`, is held to:
 /// those it was given, where the run it first follows was given each of
 /// them, else that run's. A follow-up names the tasks left undecided, which
@@ -7409,11 +7515,7 @@ fn given_checks(r: &SystemRun, rules: &Rules) -> Vec<String> {
 /// (`a-policy-lists-where-a-check-may-run@840893b4924b`).
 fn placed_checks(runs: &[SystemRun], r: &SystemRun, rules: &Rules) -> Vec<String> {
     let given = given_checks(r, rules);
-    let mut first = r;
-    while let Some(before) = first.follows.and_then(|n| runs.get(n)) {
-        first = before;
-    }
-    let first = given_checks(first, rules);
+    let first = given_checks(first_run(runs, r).0, rules);
     match given.iter().all(|c| first.contains(c)) {
         true => given,
         false => first,
@@ -7631,6 +7733,7 @@ fn end_spared(line: &mut Line, id: &str, i: usize, spared: &[String], now: &str)
         timed_out: false,
         why: Some(NOTHING_READ.into()),
         untaken: false,
+        never_cached: Vec::new(),
     };
     end_run(line, id, n, ended, now);
     whole
@@ -7715,6 +7818,7 @@ fn with_none(none: &[NotRun], now: &str) -> Ended {
         timed_out: false,
         why: none.first().map(|n| n.reason.clone()),
         untaken: false,
+        never_cached: Vec::new(),
     }
 }
 
@@ -7729,12 +7833,17 @@ fn failing(named: &[FailedTask], now: &str) -> Ended {
         timed_out: false,
         why: None,
         untaken: false,
+        never_cached: Vec::new(),
     }
 }
 
 /// Why a run whose replays no counted pass proved ended with
 /// checks undecided.
 const UNPROVEN: &str = "a replay no counted pass proved";
+
+/// Why a check that passed has no outcome, where the check profile gives no
+/// words of its own for it.
+const NOT_BORNE_OUT: &str = "it passed, but no signed result on this combination bears it out";
 
 /// The decision `a-key-the-tree-does-not-bear-out-holds-the-branch`: why a
 /// check whose key names a file the combination's tree does not hold has no
@@ -8199,6 +8308,197 @@ impl Sluice<'_> {
     }
 }
 
+/// What stands, on one combination, for a check that its run passed, as
+/// [`SignedResults::stands`] reads it. The end of a run and the landing both
+/// ask it, and each takes its own step on the answer.
+enum Stands<'r> {
+    /// A result the gate counts.
+    Counted,
+    /// Results by these signers alone, none of whom the policy lists.
+    NotTrusted(BTreeSet<&'r str>),
+    /// Results by these signers alone, whom the policy lists and the places
+    /// of the task do not admit.
+    NotAdmitted(BTreeSet<&'r str>),
+    /// A counted signer's replay that no counted pass of its key proves.
+    UnprovenReplay,
+    /// A counted signer's fail alone.
+    Failed,
+    /// No result at all.
+    None,
+}
+
+impl Stands<'_> {
+    /// Whether a run's end runs the check again: nothing here stands for its
+    /// pass, and another run may record what does. A result by a signer the
+    /// gate does not count is no reason to, since the same host would sign
+    /// the next one alike
+    /// (`a-pass-no-signed-result-bears-out-blames-its-entry-once-with-why`).
+    fn runs_again(&self) -> bool {
+        match self {
+            Stands::Counted | Stands::NotTrusted(_) | Stands::NotAdmitted(_) => false,
+            Stands::UnprovenReplay | Stands::Failed | Stands::None => true,
+        }
+    }
+
+    /// Why a landing counts no pass of the check; `None` where it counts
+    /// one. `policy` names the branch and the revision its gate was read at,
+    /// which trusts `trust`, and `places` are the task's.
+    fn why_not(
+        &self,
+        policy: &str,
+        trust: &str,
+        places: Option<&BTreeSet<CheckPlace>>,
+    ) -> Option<String> {
+        let names = |by: &BTreeSet<&str>| by.iter().copied().collect::<Vec<_>>().join(", ");
+        Some(match self {
+            Stands::Counted => return None,
+            Stands::UnprovenReplay => {
+                "its signed result on this combination is a replay that no pass a signer \
+                 it trusts signed for its key proves"
+                    .to_string()
+            }
+            Stands::Failed => "its signed result on this combination failed".to_string(),
+            Stands::NotAdmitted(by) => {
+                let runs_in: Vec<String> = places
+                    .into_iter()
+                    .flatten()
+                    .map(|p| p.to_string())
+                    .collect();
+                format!(
+                    "its results on this combination are signed by {}, which its [runs_on] \
+                     does not admit: it runs only in {}",
+                    names(by),
+                    runs_in.join(", ")
+                )
+            }
+            Stands::NotTrusted(by) => format!(
+                "its results on this combination are signed by {}, which {policy} \
+                 does not trust: it trusts {trust}",
+                names(by)
+            ),
+            Stands::None => format!(
+                "no result of it on this combination is signed by a signer {policy} \
+                 trusts ({trust})"
+            ),
+        })
+    }
+}
+
+/// The signed results that the checks of one combination are read against,
+/// under the branch's `rules` and its `list` of quarantined tests; `home` is
+/// the host's own system, which a result that names none is read on.
+struct SignedResults<'r> {
+    results: &'r [ResultLine],
+    combination: &'r Rev,
+    rules: &'r Rules,
+    home: Option<&'r str>,
+    list: &'r verdict::List,
+}
+
+impl<'r> SignedResults<'r> {
+    /// Whether the places of a result's task admit its signer.
+    fn admitted(&self, r: &ResultLine, places: Option<&BTreeSet<CheckPlace>>) -> bool {
+        r.signer
+            .as_deref()
+            .is_some_and(|s| self.rules.admits(places, s))
+    }
+
+    fn trusted(&self, r: &ResultLine) -> bool {
+        r.signer.as_deref().is_some_and(|s| {
+            let confined = r.executor.as_ref().is_some_and(|e| e.confined);
+            self.rules
+                .trusts_signed(s, confined, r.system_as_read(self.home))
+        })
+    }
+
+    /// Whether a counted pass of `r`'s key is recorded, on this combination
+    /// alone where its runner never caches it.
+    fn proven(
+        &self,
+        r: &ResultLine,
+        places: Option<&BTreeSet<CheckPlace>>,
+        never_cached: bool,
+    ) -> bool {
+        self.results.iter().any(|p| {
+            p.kind == ResultKind::Ran
+                && p.outcome == Outcome::Pass
+                && p.task == r.task
+                && p.hash == r.hash
+                && p.system_as_read(self.home) == r.system_as_read(self.home)
+                && (!never_cached || p.combination == *self.combination)
+                && self.trusted(p)
+                && self.admitted(p, places)
+        })
+    }
+
+    fn counted(
+        &self,
+        r: &ResultLine,
+        places: Option<&BTreeSet<CheckPlace>>,
+        never_cached: bool,
+    ) -> bool {
+        match (r.kind, r.outcome) {
+            (ResultKind::Replayed, _) => self.proven(r, places, never_cached),
+            (ResultKind::Ran, Outcome::Pass) => true,
+            // A fail whose report names quarantined tests alone counts as a
+            // pass, as the run's end read it.
+            (ResultKind::Ran, Outcome::Fail) => {
+                self.list.excuses(&r.task, r.tests.as_ref()).is_some()
+                    || (self.rules.flaky == crate::policy::Flaky::Pass
+                        && self.proven(r, places, never_cached))
+            }
+        }
+    }
+
+    /// The results of this combination on a run's `system`, every one where
+    /// the run names none.
+    fn on(&self, system: Option<&str>) -> Vec<&'r ResultLine> {
+        self.results
+            .iter()
+            .filter(|r| r.combination == *self.combination)
+            .filter(|r| system.is_none() || r.system_as_read(self.home) == system)
+            .collect()
+    }
+
+    /// What of `on`, this combination's results on the run's system, stands
+    /// for a pass of `task`, which runs in `places`.
+    fn stands(
+        &self,
+        on: &[&'r ResultLine],
+        task: &str,
+        places: Option<&BTreeSet<CheckPlace>>,
+        never_cached: bool,
+    ) -> Stands<'r> {
+        let signers = |of: &[&'r ResultLine]| -> BTreeSet<&'r str> {
+            of.iter().filter_map(|r| r.signer.as_deref()).collect()
+        };
+        let of: Vec<&'r ResultLine> = on.iter().copied().filter(|r| r.task == task).collect();
+        let signed: Vec<&'r ResultLine> = of.iter().copied().filter(|r| self.trusted(r)).collect();
+        let mut mine = signed
+            .iter()
+            .filter(|r| self.admitted(r, places))
+            .peekable();
+        if mine.peek().is_none() {
+            return match (signed.is_empty(), of.is_empty()) {
+                (false, _) => Stands::NotAdmitted(signers(&signed)),
+                (true, false) => Stands::NotTrusted(signers(&of)),
+                (true, true) => Stands::None,
+            };
+        }
+        let mut replayed = false;
+        for r in mine {
+            if self.counted(r, places, never_cached) {
+                return Stands::Counted;
+            }
+            replayed |= r.kind == ResultKind::Replayed;
+        }
+        match replayed {
+            true => Stands::UnprovenReplay,
+            false => Stands::Failed,
+        }
+    }
+}
+
 /// What bears out a task's pass as a landing reads it again.
 enum Borne {
     /// A signed result that the gate counts.
@@ -8219,7 +8519,12 @@ enum Borne {
 /// and either only where the places of its task admit the signer
 /// (`a-run-counts-only-through-a-signer-the-gate-trusts@0c24660ec0e1`), each
 /// result on the system [`ResultLine::system_as_read`] reads for
-/// `home`, the host's own, as a run's end reads it.
+/// `home`, the host's own, as a run's end reads it. The pass that proves a
+/// replay, or that a fail is read passed for under `flaky = "pass"`, may be
+/// on another commit, but for a task that an end of the run or of its
+/// follow-ups names as never cached
+/// (`a-never-cached-tasks-result-counts-for-the-revision-it-ran-on`).
+///
 /// A required check by name with no result by a signer the gate trusts and
 /// its places admit passes only where `unaffected`, this host's own reading,
 /// asked then and at most once, says that the combination cannot change it:
@@ -8245,39 +8550,12 @@ fn unsigned_checks(
     list: &verdict::List,
     unaffected: &dyn Fn() -> Unaffected,
 ) -> Vec<FailedTask> {
-    use crate::records::ResultKind;
-    type Places<'p> = Option<&'p BTreeSet<CheckPlace>>;
-    // Whether the places of a result's task admit its signer.
-    let admitted = |r: &ResultLine, places: Places| {
-        r.signer.as_deref().is_some_and(|s| rules.admits(places, s))
-    };
-    let trusted = |r: &ResultLine| {
-        r.signer.as_deref().is_some_and(|s| {
-            let confined = r.executor.as_ref().is_some_and(|e| e.confined);
-            rules.trusts_signed(s, confined, r.system_as_read(home))
-        })
-    };
-    let proven = |task: &str, hash: &str, system: Option<&str>, places: Places| {
-        results.iter().any(|p| {
-            p.kind == ResultKind::Ran
-                && p.outcome == sluice_seams::Outcome::Pass
-                && p.task == task
-                && p.hash == hash
-                && p.system_as_read(home) == system
-                && trusted(p)
-                && admitted(p, places)
-        })
-    };
-    let counted = |r: &ResultLine, places: Places| match (r.kind, r.outcome) {
-        (ResultKind::Replayed, _) => proven(&r.task, &r.hash, r.system_as_read(home), places),
-        (ResultKind::Ran, sluice_seams::Outcome::Pass) => true,
-        // A fail whose report names quarantined tests alone counts as a
-        // pass, as the run's end read it.
-        (ResultKind::Ran, sluice_seams::Outcome::Fail) => {
-            list.excuses(&r.task, r.tests.as_ref()).is_some()
-                || (rules.flaky == crate::policy::Flaky::Pass
-                    && proven(&r.task, &r.hash, r.system_as_read(home), places))
-        }
+    let signed = SignedResults {
+        results,
+        combination: &c.revision,
+        rules,
+        home,
+        list,
     };
     let trust = rules.trust.join(", ");
     let read = std::cell::OnceCell::new();
@@ -8292,70 +8570,33 @@ fn unsigned_checks(
             cur = next;
         }
         let mut last: BTreeMap<&String, &CheckOutcome> = BTreeMap::new();
+        let mut never_cached: BTreeSet<&str> = BTreeSet::new();
         for &n in &chain {
             if let Some(e) = &c.runs[n].ended {
                 last.extend(e.outcomes.iter());
+                never_cached.extend(e.never_cached.iter().map(String::as_str));
             }
         }
-        let on: Vec<&ResultLine> = results
-            .iter()
-            .filter(|r| r.combination == c.revision)
-            .filter(|r| system.is_none() || r.system_as_read(home) == system.as_deref())
-            .collect();
+        let on = signed.on(system.as_deref());
         // What bears out a task's pass. Its places are read from the checks
         // the run was given, as at the run's end.
         let held = given_checks(&c.runs[root], rules);
         let borne = |task: &str| -> Borne {
             let places = rules.places_of_task(task, &held);
             let places = places.as_ref();
-            let of: Vec<&&ResultLine> = on.iter().filter(|r| r.task == task).collect();
-            let signed: Vec<&&ResultLine> = of.iter().copied().filter(|r| trusted(r)).collect();
-            let mine: Vec<&&ResultLine> = signed
-                .iter()
-                .copied()
-                .filter(|r| admitted(r, places))
-                .collect();
-            if mine.iter().any(|r| counted(r, places)) {
+            let stands = signed.stands(&on, task, places, never_cached.contains(task));
+            let Some(why) = stands.why_not(policy, &trust, places) else {
                 return Borne::Signed;
-            }
+            };
+            let none_counts = matches!(
+                stands,
+                Stands::None | Stands::NotTrusted(_) | Stands::NotAdmitted(_)
+            );
             let required = rules.require.iter().any(|c| c == task);
-            if mine.is_empty() && required && unaffected().checks.contains(task) {
+            if none_counts && required && unaffected().checks.contains(task) {
                 return Borne::Unaffected;
             }
-            let signers = |of: &[&&ResultLine]| {
-                let by: BTreeSet<&str> = of.iter().filter_map(|r| r.signer.as_deref()).collect();
-                by.into_iter().collect::<Vec<_>>().join(", ")
-            };
-            Borne::Not(if mine.iter().any(|r| r.kind == ResultKind::Replayed) {
-                "its signed result on this combination is a replay that no pass a signer \
-                 it trusts signed for its key proves"
-                    .to_string()
-            } else if !mine.is_empty() {
-                "its signed result on this combination failed".to_string()
-            } else if !signed.is_empty() {
-                let runs_in: Vec<String> = places
-                    .into_iter()
-                    .flatten()
-                    .map(|p| p.to_string())
-                    .collect();
-                format!(
-                    "its results on this combination are signed by {}, which its [runs_on] \
-                     does not admit: it runs only in {}",
-                    signers(&signed),
-                    runs_in.join(", ")
-                )
-            } else if !of.is_empty() {
-                format!(
-                    "its results on this combination are signed by {}, which {policy} \
-                     does not trust: it trusts {trust}",
-                    signers(&of)
-                )
-            } else {
-                format!(
-                    "no result of it on this combination is signed by a signer {policy} \
-                     trusts ({trust})"
-                )
-            })
+            Borne::Not(why)
         };
         // A tag, through each task its runs named that passed.
         let named: Vec<&String> = last
@@ -8370,11 +8611,11 @@ fn unsigned_checks(
                     Borne::Signed | Borne::Unaffected => None,
                 };
             }
-            let mut signed = false;
+            let mut by_signed = false;
             let mut unborne: Vec<String> = Vec::new();
             for t in &named {
                 match borne(t) {
-                    Borne::Signed => signed = true,
+                    Borne::Signed => by_signed = true,
                     Borne::Unaffected => {}
                     Borne::Not(why) => unborne.push(format!("{t}: {why}")),
                 }
@@ -8382,10 +8623,10 @@ fn unsigned_checks(
             if !unborne.is_empty() {
                 return Some(unborne.join("; "));
             }
-            if signed || unaffected().nothing_read || unaffected().checks.contains(check) {
+            if by_signed || unaffected().nothing_read || unaffected().checks.contains(check) {
                 return None;
             }
-            Some(match on.iter().any(|r| trusted(r)) {
+            Some(match on.iter().any(|r| signed.trusted(r)) {
                 true => "its runs named no task of it".to_string(),
                 false => format!(
                     "no result of it on this combination is signed by a signer {policy} \
@@ -8770,6 +9011,7 @@ mod tests {
                     timed_out: false,
                     why: None,
                     untaken: false,
+                    never_cached: Vec::new(),
                 },
                 None,
             )
@@ -8927,6 +9169,7 @@ mod tests {
             timed_out: false,
             why: None,
             untaken: false,
+            never_cached: Vec::new(),
         };
         let on = |system: &str, run: SystemRun| SystemRun {
             system: Some(system.into()),
@@ -9145,6 +9388,7 @@ mod tests {
             timed_out: false,
             why: None,
             untaken: false,
+            never_cached: Vec::new(),
         };
         let checks = ["#gate", "a:test", "b:test", "c:test"];
         let c = Candidate {
@@ -9393,6 +9637,102 @@ mod tests {
         assert_eq!(judged(&held, &[a], &["b:test"]), (left(&[]), 1));
     }
 
+    /// run-signing's "Only another commit's pass is left": a landing takes
+    /// for a test that an end of the run, or of a follow-up of it, names as
+    /// never cached a pass on the combination alone, for a replay and for a
+    /// fail under `flaky = "pass"`; one it does not name is read as before.
+    #[test]
+    fn a_landing_takes_no_never_cached_pass_of_another_commit() {
+        let policy = crate::policy::Policy::parse(
+            "[tests]\nrunner = \"fake\"\n\n[branches.\"bolt/*\"]\nrequire = [\"a:live\"]\n\
+             trust = [\"box\"]\nremote = \"origin\"\nflaky = \"pass\"\n\n[signers.box]\n\
+             ssh = \"box ssh-ed25519 AAAA\"\n",
+        )
+        .unwrap();
+        let rules = policy.rules_for("bolt/x").unwrap().unwrap().clone();
+        let end = |outcome: CheckOutcome, never_cached: &[&str]| Ended {
+            at: "t".into(),
+            outcomes: BTreeMap::from([("a:live".to_string(), outcome)]),
+            timed_out: false,
+            why: None,
+            untaken: false,
+            never_cached: never_cached.iter().map(|t| t.to_string()).collect(),
+        };
+        let candidate = |runs: Vec<SystemRun>| Candidate {
+            id: "c1".into(),
+            on: Rev::new("base"),
+            submissions: vec![1],
+            revision: Rev::new("combination"),
+            state: CandidateState::Passed,
+            runs,
+            opened: None,
+            failed: Vec::new(),
+            run_logs: Vec::new(),
+            every_check: false,
+            ran: 1,
+            replayed: 0,
+            not_run_runs: 0,
+            passed_at: None,
+            carries: Vec::new(),
+        };
+        let line = |kind, combination: &str, outcome: Outcome| ResultLine {
+            schema: crate::records::RESULT_SCHEMA.into(),
+            at: "t".into(),
+            kind,
+            task: "a:live".into(),
+            hash: "live-k".into(),
+            outcome,
+            host: Some("h".into()),
+            executor: None,
+            branch: "bolt/x".into(),
+            combination: Rev::new(combination),
+            worktree: None,
+            system: None,
+            signer: Some("box".into()),
+            took_ms: None,
+            attempts: None,
+            tests: None,
+            figures: Default::default(),
+        };
+        let why = |c: &Candidate, results: &[ResultLine]| -> Vec<String> {
+            unsigned_checks(c, results, &rules, "p", None, &verdict::List::Off, &|| {
+                panic!("asked of a candidate whose runs named a task")
+            })
+            .into_iter()
+            .map(|f| f.unsigned_pass.unwrap())
+            .collect()
+        };
+        let one = |never_cached: &[&str]| {
+            candidate(vec![run_ended(
+                &["a:live"],
+                end(CheckOutcome::Passed, never_cached),
+                None,
+            )])
+        };
+        // Named by the first end alone, whose follow-up passed it.
+        let followed = candidate(vec![
+            run_ended(&["a:live"], end(CheckOutcome::Unproven, &["a:live"]), None),
+            run_ended(&["a:live"], end(CheckOutcome::Passed, &[]), Some(0)),
+        ]);
+        let failed = "its signed result on this combination failed";
+        let replayed = "its signed result on this combination is a replay that no pass a \
+                        signer it trusts signed for its key proves";
+        for (own, said) in [
+            (line(ResultKind::Ran, "combination", Outcome::Fail), failed),
+            (
+                line(ResultKind::Replayed, "combination", Outcome::Pass),
+                replayed,
+            ),
+        ] {
+            let elsewhere = [own.clone(), line(ResultKind::Ran, "other", Outcome::Pass)];
+            assert_eq!(why(&one(&["a:live"]), &elsewhere), [said]);
+            assert_eq!(why(&followed, &elsewhere), [said]);
+            assert!(why(&one(&[]), &elsewhere).is_empty(), "a cached test");
+            let here = [own, line(ResultKind::Ran, "combination", Outcome::Pass)];
+            assert!(why(&one(&["a:live"]), &here).is_empty());
+        }
+    }
+
     /// `a-replay-counts-only-through-a-trusted-pass-for-its-key`: a run's
     /// end and the landing of the same combination give one verdict on a
     /// replay that only a worktree's signed pass can prove: proven where
@@ -9424,6 +9764,7 @@ mod tests {
         let report = RunReport {
             detail: None,
             kept_out: Vec::new(),
+            never_cached: Vec::new(),
             tasks: vec![sluice_seams::TaskResult {
                 took_ms: None,
                 attempts: None,
@@ -9449,6 +9790,7 @@ mod tests {
             timed_out: false,
             why: None,
             untaken: false,
+            never_cached: Vec::new(),
         };
         let c = Candidate {
             id: "c1".into(),
@@ -9493,6 +9835,7 @@ mod tests {
             let results = vec![line(ResultKind::Ran, "head", pass_on), replay.clone()];
             let end = crate::verdict::read(
                 &report,
+                &c.revision,
                 &results,
                 &rules,
                 home,
@@ -9540,6 +9883,7 @@ mod tests {
             timed_out: false,
             why: None,
             untaken: false,
+            never_cached: Vec::new(),
         };
         let read = read_runs(&[lost_run, run_ended(&[], passed, Some(0))], true);
         assert!(!read.waiting && !read.failed && read.follow.is_empty());

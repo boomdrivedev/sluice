@@ -54,10 +54,15 @@ pub trait Subscription {
     fn next(&mut self, wait: Duration) -> Result<Option<SubscriptionLine>>;
 }
 
-/// A session's or a preview's ask for room, while it lives.
+/// A session's or a preview's ask for room, while it lives: one wait in the
+/// host's line, from the ask until its run has started or its command ends.
+/// Its asker keeps it past the part it holds, and asks it again where the
+/// run's start is refused, so the run waits where it stood in the line; its
+/// wait is let go when it drops.
 pub trait Holding {
     /// What it is told next, waiting up to `wait`; `None` where nothing
-    /// changed. An error where the host process ended under it.
+    /// changed. Asked after it held a part, that part given back, it waits
+    /// again. An error where the host process ended under it.
     fn next(&mut self, wait: Duration) -> Result<Option<Holds>>;
 }
 

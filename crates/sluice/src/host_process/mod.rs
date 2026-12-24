@@ -2933,6 +2933,7 @@ async fn answer(hosting: &Arc<Hosting>, stream: UnixStream, asking: Asking) -> R
         | Request::Protect { .. }
         | Request::Check { .. }
         | Request::Checks { .. }
+        | Request::CheckStatus { .. }
         | Request::Guard { .. }
         | Request::Protected { .. }
         | Request::ForgeCheck { .. }
@@ -3353,6 +3354,7 @@ pub(crate) fn view_of(room: &Shared) -> Result<RoomView> {
         turn: room.turn(),
         drained: room.drained().map(str::to_string),
         repositories: room.repositories()?,
+        in_line: room.in_line(),
     })
 }
 

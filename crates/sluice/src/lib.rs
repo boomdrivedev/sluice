@@ -189,16 +189,22 @@ const CHECK_AFTER_HELP: &str = "\
 Examples:
   $ sluice check v1.4.0 --check '#check-e2e'
   $ sluice check 4f1c9ae --check cli:e2e --check site:e2e --wait --json
+  $ sluice check 4f1c9ae --check '#check-e2e' --status
 
 A check that is running there is joined, and one that passed there is
 answered from its record. One that failed runs again. No merge waits for
 any of them, and nothing takes an ask back.
 
+With --status it asks for none: it says where each check stands, from the
+records as this host holds them, and starts no sluice host. A tag nobody
+asked for there, and a name no task has, read as not asked.
+
 Exit codes:
-  0    asked or answered; with --wait, every check passed
+  0    asked or answered; with --wait, every check passed; with --status,
+       wherever the checks stand
   1    with --wait, every check ended and one or more failed
   2    refused: the revision, a check or the branch; nothing was asked for
-  3    sluice itself failed
+  3    sluice itself failed; with --status, or no sluice host answers
   5    --timeout ran out; the checks go on
   64   a command line sluice cannot read
   130  the wait was stopped; the checks go on";
@@ -713,6 +719,10 @@ pub enum Command {
         /// checks go on.
         #[arg(long, requires = "wait", value_parser = timeout)]
         timeout: Option<std::time::Duration>,
+        /// Say where each check stands there and ask for none: a read, which
+        /// starts nothing.
+        #[arg(long, conflicts_with_all = ["wait", "timeout"])]
+        status: bool,
         /// One JSON document on stdout.
         #[arg(long)]
         json: bool,
@@ -2467,8 +2477,8 @@ fn dispatch(
         command => Cli { command, ..cli },
     };
     let s = Sluice::new(seams, clock).as_peer(host.peer());
-    // A one-shot read, a status in each form, a one-shot overview, the home
-    // view and a forecast, asks sluice's host process for a reading of the
+    // A one-shot read, a status in each form, one of named checks among
+    // them, a one-shot overview, the home view and a forecast, asks sluice's host process for a reading of the
     // repository current within its tick, starting it where none answers,
     // and then reads every branch as the host holds it, fetching nothing of
     // its own (`reads-go-through-the-resident`): a forecast beside a reader
@@ -2479,6 +2489,7 @@ fn dispatch(
         None | Some(Command::Status { .. })
             | Some(Command::Overview { watch: false, .. })
             | Some(Command::Submit { check: true, .. })
+            | Some(Command::Check { status: true, .. })
     );
     let (s, _reading) = match one_shot {
         true => {
@@ -2713,6 +2724,9 @@ fn dispatch(
                 write_worktrees(&places, out)?;
                 write_held(&held, out)?;
                 if let Some(line) = overview::room_line(&room) {
+                    writeln!(out, "{line}")?;
+                }
+                for line in overview::line_of_runs(&room) {
                     writeln!(out, "{line}")?;
                 }
             }
@@ -3168,6 +3182,7 @@ fn dispatch(
             branch,
             wait,
             timeout,
+            status,
             json,
         } => {
             let ask = host_process::protocol::CheckAsk {
@@ -3177,6 +3192,9 @@ fn dispatch(
                 wait,
                 json,
             };
+            if status {
+                return check::status(&s, host, &ask, out);
+            }
             let deadline = deadline(clock, timeout);
             let asked = match check::read(&s, host, &ask)? {
                 Ok(asked) => asked,

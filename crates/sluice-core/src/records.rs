@@ -247,7 +247,8 @@ pub struct RunLog {
 /// A replay no counted pass proves, with its key and why none does: the
 /// first that holds of no run of its key recorded, none on the run's
 /// system, none by a signer or executor the branch counts, none held to
-/// this run's limits, and no counted result that is a pass
+/// this run's limits, and no counted result that is a pass; or one that has
+/// no result on its run's combination, with why the run kept none
 /// (`a-replay-counts-only-through-a-trusted-pass-for-its-key`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UnprovenKey {
@@ -841,6 +842,12 @@ pub struct Ended {
     /// is blamed.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub untaken: bool,
+    /// The tests the run reported that its runner never caches: a landing,
+    /// and the answer to an ask for checks, take a result of one from the
+    /// run's own commit alone
+    /// (`a-never-cached-tasks-result-counts-for-the-revision-it-ran-on`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub never_cached: Vec<String>,
 }
 
 /// One check's outcome in a run's end: passed, failed, a replay no counted
@@ -3871,6 +3878,22 @@ mod tests {
         let written = serde_json::to_string(&new).unwrap();
         assert!(written.ends_with(r#""handed_over_to":"b"}"#), "{written}");
         assert_eq!(serde_json::from_str::<LogLine>(&written).unwrap(), new);
+    }
+
+    /// run-signing's "The end keeps the names": an end written with
+    /// `never_cached` reads and writes it, and one an older sluice wrote
+    /// reads with none and is written again without it.
+    #[test]
+    fn an_end_keeps_its_tests_never_cached_and_an_older_one_has_none() {
+        let written = r#"{"at":"t","outcomes":{"a:live":"passed"},"never_cached":["a:live"]}"#;
+        let ended: Ended = serde_json::from_str(written).unwrap();
+        assert_eq!(ended.never_cached, ["a:live"]);
+        assert_eq!(serde_json::to_string(&ended).unwrap(), written);
+
+        let older = r#"{"at":"t","outcomes":{"a:live":"passed"}}"#;
+        let ended: Ended = serde_json::from_str(older).unwrap();
+        assert!(ended.never_cached.is_empty());
+        assert_eq!(serde_json::to_string(&ended).unwrap(), older);
     }
 
     /// A run with every field of its life reads as written and writes back

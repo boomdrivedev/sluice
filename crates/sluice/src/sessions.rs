@@ -1,6 +1,6 @@
 //! The host's session runs: each run a session asked for in its own
-//! place, counting against the host's bound for as long as its supervisor
-//! holds its run directory.
+//! place, listed from its start until its supervisor lets go of its run
+//! directory.
 //!
 //! A session run is a fact about this host, never about a branch, so it
 //! is kept beside the host's blocks of ports and never in the records, whose
@@ -12,10 +12,10 @@
 //!   <worktree, flat>.json  one running session run
 //! ```
 //!
-//! A record is live while a supervisor holds the lock of its run
-//! directory (`crate::runs`). One whose lock nobody holds is a run that
-//! ended, or a starter that died: it is never counted, and the next start
-//! drops it.
+//! A record is live while its run is under way (`crate::runs::under_way`):
+//! its supervisor is still starting, or holds the lock of its run
+//! directory. Any other is a run that ended, or whose start failed: it is
+//! never listed, and the next start drops it.
 //!
 //! While its run goes, the `sluice exec` that started it keeps on it the
 //! run's tasks, for a person to read: no round, gate or replay reads
@@ -24,13 +24,14 @@
 use std::fs::File;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
 use sluice_seams::TaskProgress;
 
-use crate::runs::{flat_name, supervised};
+use crate::runs::{flat_name, under_way, Supervisors};
 
 /// One session run on the host.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -45,8 +46,8 @@ pub struct SessionRun {
     pub pid: u32,
     /// When it started, RFC 3339.
     pub started: String,
-    /// Its run directory: the run counts against the bound while a
-    /// supervisor holds this directory's lock.
+    /// Its run directory, by which its supervisor is known: the run is
+    /// listed while that supervisor starts, or holds this directory's lock.
     pub run_dir: PathBuf,
     /// The command of a run of a command; `None` for a run of the checks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -60,20 +61,24 @@ pub struct SessionRun {
 pub struct SessionsLock(#[allow(dead_code)] File);
 
 /// The session runs of the host whose state is under `dir`.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Sessions {
     dir: PathBuf,
+    /// What starts each run's supervisor in this process, which knows the
+    /// runs that are still starting.
+    supervisors: Arc<dyn Supervisors>,
 }
 
 impl Sessions {
-    pub fn new(dir: PathBuf) -> Self {
-        Sessions { dir }
+    pub fn new(dir: PathBuf, supervisors: Arc<dyn Supervisors>) -> Self {
+        Sessions { dir, supervisors }
     }
 
     /// This host's: `$XDG_STATE_HOME/sluice/sessions`.
-    pub fn host() -> Result<Self> {
+    pub fn host(supervisors: Arc<dyn Supervisors>) -> Result<Self> {
         Ok(Sessions::new(
             crate::instance::state_dir()?.join("sessions"),
+            supervisors,
         ))
     }
 
@@ -124,12 +129,12 @@ impl Sessions {
         Ok(out)
     }
 
-    /// The session runs running on the host: those whose run directory a
-    /// supervisor holds.
+    /// The session runs under way on the host: those whose supervisor is
+    /// starting, or holds the run directory.
     pub fn running(&self) -> Result<Vec<SessionRun>> {
         let mut out = Vec::new();
         for (_, run) in self.recorded()? {
-            if supervised(&run.run_dir)? {
+            if under_way(&*self.supervisors, &run.run_dir)? {
                 out.push(run);
             }
         }
@@ -137,11 +142,12 @@ impl Sessions {
     }
 
     /// Record `run` as running, under the host's lock, dropping every
-    /// record whose run has ended. Its run is started first, so its
-    /// supervisor already holds the run directory.
+    /// record whose run is no longer under way. Its run is started first; in
+    /// `sluice host` its supervisor may take the run directory later than
+    /// this.
     pub fn begin(&self, _held: &SessionsLock, run: &SessionRun) -> Result<()> {
         for (path, old) in self.recorded()? {
-            if !supervised(&old.run_dir)? {
+            if !under_way(&*self.supervisors, &old.run_dir)? {
                 remove(&path)?;
             }
         }

@@ -740,8 +740,12 @@ stops at any point leaves the next one what to do:
   it ended with checks undecided, or with each passed and no job started
   for it, since its combination changes nothing they read and nothing
   ran, `timed_out` where its time limit
-  ended it, and `untaken` where nothing could take it. An end with
-  no `outcomes` is a pass only under a runner with tasks, on a branch
+  ended it, and `untaken` where nothing could take it. `never_cached`
+  lists the tests the run reported that their runner never caches, such
+  as `["root:commits"]`. A landing takes a result of one only from this
+  combination, and `sluice check` only from its revision. It is left out
+  when there are none, and an end written by an older sluice has none. An
+  end with no `outcomes` is a pass only under a runner with tasks, on a branch
   that requires none; anywhere else its checks are run again.
 - `closed`, with `closed`, once its checkout was released.
 
@@ -1237,6 +1241,10 @@ them. `keys` names each with its `task`, its `key` and `why`, the first
 of these that holds:
 
 - `no run of its key is recorded`;
+- `its runner never caches it, and no run of it on this commit is
+  recorded`, for a test whose results count
+  [only on the commit they ran on](/reference/configuration/#flaky). The
+  reasons after this one read its results on this commit alone;
 - `its key ran only on another system`;
 - `no result of its key is signed by a signer the branch counts`, on a
   branch whose state is on its remote, or `no result of its key is by a
@@ -1249,6 +1257,12 @@ of these that holds:
 - `no result of its key was run under this run's grant`;
 - `no result the branch counts for its key is a pass`.
 
+On a branch whose state is on its remote, a replay whose key is proven
+still needs a result of its own on the combination, as its landing asks
+for one. A replay with none is named here too, and `why` says what the run
+lacked: moon's manifest of the test, or of a task it depends on, or a key
+that the combination's tree doesn't bear out.
+
 A line written by an older sluice has no `keys`:
 
 ```json
@@ -1256,7 +1270,8 @@ A line written by an older sluice has no `keys`:
 ```
 
 `proof-missing` is logged when a run on a branch whose state is on its
-remote passed a test and kept no proof of it, so the pass has no result.
+remote passed a test, or replayed one, and kept no proof of it, so the pass has
+no result.
 It names the host that read the run and why. The reason names whose
 manifest is missing, the test's own or one of a task it depends on, and
 the store it was looked for in. It also says what that store shows of

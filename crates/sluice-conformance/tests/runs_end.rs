@@ -1,0 +1,452 @@
+//! What passes at a run's end has what its landing asks for: on a branch
+//! whose records are on its remote, the end of a run reads what stands for
+//! each check that passed on its very combination, as the landing does. A
+//! check that nothing stands for runs again, a replay once with no replay
+//! and a pass that ran within the bound on runs in a row, and nobody is
+//! blamed for it (`a-check-the-run-did-not-judge-has-no-outcome`,
+//! `a-replay-counts-only-through-a-trusted-pass-for-its-key`,
+//! `a-pass-no-signed-result-bears-out-blames-its-entry-once-with-why`,
+//! `a-candidate-with-no-outcome-in-runs-in-a-row-reads-not-passed`).
+//!
+//! The gate's run replays a check where the agent's own run in its worktree
+//! passed the same key before.
+
+use std::time::Duration;
+
+use sluice_conformance::{policy, Harness, Rig, BRANCH};
+use sluice_core::records::{Event, ResultKind, State, UnprovenKey};
+use sluice_core::Peer;
+
+/// What the fakes say of a ran pass whose record is not in their store.
+const UNKEPT: &str = "it passed, but nothing the run kept proves it ran: \
+                      its record is not in /the/store";
+
+/// What a run's end says of a pass with no result to read back.
+const NOT_BORNE_OUT: &str = "it passed, but no signed result on this combination bears it out";
+
+/// What the fakes say of a replay that lacks the record of `whose`.
+fn gone(whose: &str) -> String {
+    format!(
+        "it was replayed, but nothing the run kept proves its key: \
+         the record of {whose} is gone"
+    )
+}
+
+/// `bolt/x` on its remote, trusting `trust`, its policy ending in `more`;
+/// this host signs as `signer`.
+fn signed_by(trust: &str, signer: &str, more: &str) -> Harness {
+    let p = policy(false, "fail", 4).replace(
+        "trust = [\"open\", \"sandbox\", \"container\"]\n",
+        &format!("trust = {trust}\nremote = \"origin\"\n"),
+    ) + "\n[signers.box]\nssh = \"box ssh-ed25519 AAAA\"\n\
+         \n[signers.other]\nssh = \"other ssh-ed25519 BBBB\"\n"
+        + more;
+    let h = Harness::new(&p).as_peer(Peer {
+        name: "a".into(),
+        repository: "this-repository".into(),
+        lease: Duration::from_secs(300),
+        alive: Duration::from_secs(120),
+        signer: Some(signer.into()),
+        systems: None,
+        expire_after: sluice_core::EXPIRE_AFTER,
+    });
+    h.w().be_host("a");
+    h.w().signs_as(signer);
+    h
+}
+
+fn signed() -> Harness {
+    signed_by("[\"box\"]", "box", "")
+}
+
+/// Work on each project that passed in its own worktree, so the gate's run
+/// replays every check.
+fn passed_before(h: &Harness) {
+    h.work(
+        "unit/a",
+        "agent-a",
+        &[
+            ("a/lib", Some("a2")),
+            ("b/lib", Some("b2")),
+            ("c/lib", Some("c2")),
+        ],
+    );
+    h.session_run("unit/a");
+}
+
+/// The runs of the gate, by whether each may replay.
+fn gate_runs(h: &Harness, before: usize) -> Vec<bool> {
+    h.w().requests()[before..]
+        .iter()
+        .map(|r| r.replay)
+        .collect()
+}
+
+/// Each `unproven` line's keys, by task and why.
+fn unproven(h: &Harness) -> Vec<Vec<(String, String)>> {
+    h.events()
+        .into_iter()
+        .filter_map(|e| match e {
+            Event::Unproven { keys, .. } => Some(
+                keys.into_iter()
+                    .map(|UnprovenKey { task, why, .. }| (task, why))
+                    .collect(),
+            ),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The checks each run left not run, with why.
+fn not_run(h: &Harness) -> Vec<Vec<(String, String)>> {
+    h.events()
+        .into_iter()
+        .filter_map(|e| match e {
+            Event::Lost { not_run, .. } if !not_run.is_empty() => {
+                Some(not_run.into_iter().map(|n| (n.task, n.reason)).collect())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// How many times a landing read a combination unsigned.
+fn unsigned(h: &Harness) -> usize {
+    h.events()
+        .iter()
+        .filter(|e| matches!(e, Event::Unsigned { .. }))
+        .count()
+}
+
+fn pair(task: &str, why: &str) -> (String, String) {
+    (task.to_string(), why.to_string())
+}
+
+/// Submission `id` is not passed, naming `task` as not run for `why`.
+fn ends_not_run(h: &Harness, id: u64, task: &str, why: &str) {
+    let sub = h.sub(id);
+    assert_eq!(sub.state, State::Failed, "{sub:?}");
+    let named: Vec<(String, Option<String>)> = sub
+        .failed
+        .iter()
+        .map(|f| (f.task.clone(), f.not_run.clone()))
+        .collect();
+    assert_eq!(named, [(task.to_string(), Some(why.to_string()))]);
+    assert_eq!(unsigned(h), 0, "never read at a landing");
+}
+
+/// satisfies: `a-check-the-run-did-not-judge-has-no-outcome`,
+/// `a-replay-counts-only-through-a-trusted-pass-for-its-key`: whatever
+/// stands for a check at a run's end, a counted result, none of a replay or
+/// none of a pass that ran, the landing that follows finds nothing missing.
+#[test]
+fn what_passes_at_a_runs_end_has_what_its_landing_asks_for() {
+    type Arrange = fn(&Harness);
+    let cases: [(&str, Arrange, usize); 3] = [
+        ("counted", |_| {}, 1),
+        (
+            "a replay with none",
+            |h| h.w().record_gone(&["a:test"], "a:test"),
+            2,
+        ),
+        (
+            "a pass that ran with none",
+            |h| {
+                // Run again, not replayed, its first result not read back.
+                h.w().record_gone(&["a:test"], "a:test");
+                h.w().results_unread("a:test", true);
+            },
+            3,
+        ),
+    ];
+    for (case, arrange, runs) in cases {
+        let h = signed();
+        passed_before(&h);
+        let before = h.w().requests().len();
+        arrange(&h);
+        let one = h.submit("unit/a");
+        for _ in 0..24 {
+            if !not_run(&h).is_empty() {
+                h.w().results_unread("a:test", false);
+            }
+            h.step();
+        }
+        assert_eq!(h.sub(one).state, State::Landed, "{case}: {:?}", h.events());
+        assert_eq!(unsigned(&h), 0, "{case}: {:?}", h.events());
+        assert_eq!(gate_runs(&h, before).len(), runs, "{case}");
+    }
+}
+
+/// satisfies: `a-replay-counts-only-through-a-trusted-pass-for-its-key`: a
+/// replay whose manifest is gone is unproven, said in the branch's log with
+/// its task and why, and only it runs again, with no replay; the change
+/// lands and nobody is blamed.
+#[test]
+fn a_replay_whose_manifest_is_gone_runs_again_with_no_replay_and_lands() {
+    let h = signed();
+    passed_before(&h);
+    let before = h.w().requests().len();
+    h.w().record_gone(&["a:test"], "a:test");
+    let one = h.submit("unit/a");
+    h.settle();
+    assert_eq!(h.sub(one).state, State::Landed, "{:?}", h.sub(one));
+    assert_eq!(gate_runs(&h, before), [true, false]);
+    assert_eq!(h.w().requests()[before + 1].required, ["a:test"]);
+    assert_eq!(unproven(&h), [vec![pair("a:test", &gone("a:test"))]]);
+    assert!(h.events().iter().any(|e| matches!(
+        e,
+        Event::ProofMissing { why, .. } if *why == gone("a:test")
+    )));
+    assert!(!h
+        .events()
+        .iter()
+        .any(|e| matches!(e, Event::Blamed { .. } | Event::Unsigned { .. })));
+}
+
+/// satisfies: `a-replay-counts-only-through-a-trusted-pass-for-its-key`: one
+/// manifest gone, of a task that two replays depend on, leaves both
+/// unproven, and one follow-up runs both.
+#[test]
+fn one_missing_manifest_of_a_shared_dependency_runs_each_replay_of_it_again() {
+    let h = signed();
+    passed_before(&h);
+    let before = h.w().requests().len();
+    h.w().record_gone(&["a:test", "b:test"], "root:install");
+    let one = h.submit("unit/a");
+    h.settle();
+    assert_eq!(h.sub(one).state, State::Landed, "{:?}", h.sub(one));
+    assert_eq!(gate_runs(&h, before), [true, false]);
+    let why = gone("root:install");
+    assert_eq!(
+        unproven(&h),
+        [vec![pair("a:test", &why), pair("b:test", &why)]]
+    );
+    assert_eq!(unsigned(&h), 0);
+}
+
+/// satisfies: `a-replay-counts-only-through-a-trusted-pass-for-its-key`,
+/// `a-candidate-with-no-outcome-in-runs-in-a-row-reads-not-passed`: a replay
+/// whose key is refused with no file named runs again with no replay, and
+/// where its key stays refused its runs end at the bound with why, though an
+/// older pass of the key is counted.
+#[test]
+fn a_replay_whose_key_stays_refused_ends_at_the_bound_with_why() {
+    let h = signed();
+    passed_before(&h);
+    let before = h.w().requests().len();
+    h.w().forges("a:test");
+    let one = h.submit("unit/a");
+    h.settle();
+    let why = "a:test: the manifest under its key does not hash to it";
+    assert_eq!(unproven(&h), [vec![pair("a:test", why)]]);
+    assert_eq!(gate_runs(&h, before), [true, false, false, false]);
+    ends_not_run(&h, one, "a:test", why);
+}
+
+/// satisfies: `a-candidate-with-no-outcome-in-runs-in-a-row-reads-not-passed`:
+/// a replay whose manifest stays missing ends after four runs, one unproven
+/// and three counted, as not passed, naming the check and why.
+#[test]
+fn a_replay_whose_manifest_stays_missing_ends_after_four_runs() {
+    let h = signed();
+    passed_before(&h);
+    let before = h.w().requests().len();
+    h.w().record_gone(&["a:test"], "a:test");
+    h.w().keeps_no_proof(Some("/the/store"));
+    let one = h.submit("unit/a");
+    h.settle();
+    assert_eq!(gate_runs(&h, before), [true, false, false, false]);
+    assert_eq!(unproven(&h).len(), 1);
+    assert_eq!(not_run(&h), vec![vec![pair("a:test", UNKEPT)]; 2]);
+    ends_not_run(&h, one, "a:test", UNKEPT);
+}
+
+/// satisfies: `a-candidate-with-no-outcome-in-runs-in-a-row-reads-not-passed`:
+/// a replay that the runner answers though its run asks for none counts
+/// toward the runs in a row, so it too ends at the bound.
+#[test]
+fn a_replay_answered_where_none_was_asked_for_ends_at_the_bound() {
+    let h = signed();
+    passed_before(&h);
+    let before = h.w().requests().len();
+    h.w().replays("a:test");
+    h.w().record_gone(&["a:test"], "a:test");
+    let one = h.submit("unit/a");
+    h.settle();
+    assert_eq!(gate_runs(&h, before), [true, false, false, false]);
+    ends_not_run(&h, one, "a:test", &gone("a:test"));
+}
+
+/// satisfies: `a-check-the-run-did-not-judge-has-no-outcome`,
+/// `a-candidate-with-no-outcome-in-runs-in-a-row-reads-not-passed`: the
+/// record of a pass that ran is not read back, while an older pass of its
+/// key is counted. It is noticed at the run's end and not at the landing,
+/// and where it is never read back the candidate ends at three runs in a
+/// row.
+#[test]
+fn a_pass_never_read_back_is_noticed_at_the_runs_end_and_ends_at_the_bound() {
+    let h = signed();
+    passed_before(&h);
+    // The runner holds no pass to replay, so the gate's run runs it.
+    h.w().flaky("a:test", &[sluice_seams::Outcome::Pass; 3]);
+    h.w().results_unread("a:test", true);
+    let before = h.w().requests().len();
+    let one = h.submit("unit/a");
+    h.settle();
+    assert!(unproven(&h).is_empty(), "no replay of it");
+    assert_eq!(gate_runs(&h, before).len(), 3);
+    assert_eq!(not_run(&h), vec![vec![pair("a:test", NOT_BORNE_OUT)]; 2]);
+    ends_not_run(&h, one, "a:test", NOT_BORNE_OUT);
+}
+
+/// satisfies: `a-pass-no-signed-result-bears-out-blames-its-entry-once-with-why`,
+/// `a-run-counts-only-through-a-signer-the-gate-trusts`: a replay signed by
+/// a signer that the policy does not trust, or by one that `[runs_on]` does
+/// not admit for its task, of a key with a counted pass, is not run again:
+/// the run's end passes it on, and the landing blames the entry with why.
+#[test]
+fn a_result_by_a_signer_the_gate_does_not_count_is_blamed_at_the_landing_with_why() {
+    let runs_on = "\n[pools.kept]\nhosts = {}\nsigner = \"box\"\n\
+                   \n[runs_on]\n\"#gate\" = [\"kept\"]\n";
+    for (trust, more, said) in [
+        ("[\"box\"]", "", "does not trust: it trusts box"),
+        (
+            "[\"box\", \"other\"]",
+            runs_on,
+            "which its [runs_on] does not admit",
+        ),
+    ] {
+        let h = signed_by(trust, "box", more);
+        passed_before(&h);
+        let before = h.w().requests().len();
+        h.w().signs_as("other");
+        let one = h.submit("unit/a");
+        h.settle();
+        assert_eq!(gate_runs(&h, before), [true], "{said}: run once");
+        let sub = h.sub(one);
+        assert_eq!(sub.state, State::Failed, "{said}: {sub:?}");
+        for task in ["a:test", "b:test"] {
+            let why = sub
+                .failed
+                .iter()
+                .find(|f| f.task == task)
+                .and_then(|f| f.unsigned_pass.clone())
+                .unwrap_or_else(|| panic!("{task} says why: {sub:?}"));
+            assert!(
+                why.contains("signed by other") && why.contains(said),
+                "{why}"
+            );
+        }
+        assert_eq!(unsigned(&h), 1);
+    }
+}
+
+/// satisfies: `a-run-counts-only-through-a-signer-the-gate-trusts`: a result
+/// signed by an unlisted signer, with no counted pass of its key, leaves the
+/// run open for a host whose results count, and nobody is blamed.
+#[test]
+fn an_unlisted_signers_result_with_no_counted_pass_leaves_the_run_open() {
+    let h = signed();
+    h.w().signs_as("other");
+    h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+    let one = h.submit("unit/a");
+    for _ in 0..8 {
+        if h.events()
+            .iter()
+            .any(|e| matches!(e, Event::Uncounted { .. }))
+        {
+            break;
+        }
+        h.step();
+    }
+    let events = h.events();
+    assert!(
+        events.iter().any(
+            |e| matches!(e, Event::Uncounted { tasks, .. } if tasks.contains(&"a:test".to_string()))
+        ),
+        "{events:?}"
+    );
+    assert!(not_run(&h).is_empty() && unproven(&h).is_empty());
+    assert_eq!(h.sub(one).state, State::Testing);
+    assert!(!events.iter().any(|e| matches!(e, Event::Blamed { .. })));
+    // Its follow-up is there for a host whose results count.
+    let doc = h.doc();
+    let follow = doc.candidates[0].runs.last().expect("a follow-up");
+    assert_eq!(follow.follows, Some(0));
+    assert!(follow.ended.is_none(), "{follow:?}");
+}
+
+/// A worktree's replay with a counted pass of its key is not run again,
+/// though the run kept no manifest of it: a worktree's run is of no
+/// combination.
+#[test]
+fn a_worktrees_replay_with_a_counted_pass_of_its_key_is_not_run_again() {
+    let h = signed();
+    passed_before(&h);
+    h.w().record_gone(&["a:test", "b:test"], "root:install");
+    let s = h.sluice();
+    let plan = s.session_plan(BRANCH).unwrap().unwrap();
+    let session = s.seams().driver.session("unit/a").unwrap();
+    let work = s.session_work(&plan, &session, None).unwrap();
+    let part = sluice_conformance::shared::session_part(&s);
+    let started = s
+        .start_session(&plan, "unit/a", &session.head, &work, part)
+        .unwrap();
+    let sluice_seams::Progress::Finished(report) = s.seams().tests.progress(&started.run).unwrap()
+    else {
+        panic!("finished")
+    };
+    let finished = s
+        .finish_session(&plan, &session, &started, false, &report)
+        .unwrap();
+    assert!(report
+        .tasks
+        .iter()
+        .all(|t| matches!(t.source, sluice_seams::Source::Replayed { .. })));
+    assert_eq!(report.tasks.len(), 3);
+    assert!(finished.unproven.is_empty(), "{:?}", finished.unproven);
+}
+
+/// A run whose every manifest is there has no follow-up, whether its checks
+/// ran or were replayed.
+#[test]
+fn a_run_whose_every_manifest_is_there_has_no_follow_up() {
+    for replayed in [false, true] {
+        let h = signed();
+        h.work(
+            "unit/a",
+            "agent-a",
+            &[("a/lib", Some("a2")), ("b/lib", Some("b2"))],
+        );
+        if replayed {
+            h.session_run("unit/a");
+        }
+        let before = h.w().requests().len();
+        let one = h.submit("unit/a");
+        h.settle();
+        assert_eq!(h.sub(one).state, State::Landed);
+        assert_eq!(gate_runs(&h, before), [true]);
+        let replays = h
+            .results()
+            .iter()
+            .filter(|r| r.kind == ResultKind::Replayed)
+            .count();
+        assert_eq!(replays, if replayed { 2 } else { 0 });
+    }
+}
+
+/// On a branch whose results are not signed, a missing manifest changes
+/// nothing: the replays pass by the counted pass of their key.
+#[test]
+fn a_missing_manifest_changes_nothing_on_a_branch_whose_results_are_not_signed() {
+    let h = Harness::bolt();
+    passed_before(&h);
+    let before = h.w().requests().len();
+    h.w().record_gone(&["a:test", "b:test"], "root:install");
+    let one = h.submit("unit/a");
+    h.settle();
+    assert_eq!(h.sub(one).state, State::Landed);
+    assert_eq!(gate_runs(&h, before), [true]);
+    assert!(unproven(&h).is_empty() && not_run(&h).is_empty());
+    assert!(h.doc().proof_missing.is_empty());
+}
