@@ -534,6 +534,18 @@ A `sluice exec` or a `sluice preview` that waits for room says why, once:
   closed to new tests before a restart, by [`sluice
   drain`](#sluice-drain). It starts by itself once the host opens.
 
+The runs that wait for room, of every repository on the host, wait in one
+order, and the first starts first. Worktrees take turns. A run goes last
+when it first waits, and once a run of a worktree starts, the worktree's
+other waiting runs go last, in their own order. So a worktree with six
+runs waiting starts one, and then each other worktree that waits starts
+one before its second. A run asked for in any folder of a worktree is
+that worktree's, and each preview takes a turn of its own. A run that got
+its room and could not start, because another run had taken that room,
+keeps its place. A combination's run is not among them: it starts first,
+and takes turns with them. [`sluice status`](#worktrees-sluice-holds)
+lists the runs that wait, in their order.
+
 Where the host's settings say
 [`[daemon] managed = true`](/reference/configuration/#daemon), a command
 that waits for room as sluice's host process stops waits for the next one
@@ -771,6 +783,22 @@ worktrees held until released:
   /home/me/wt/unit-b  feature/concurrent-units  last run 2026-10-11T16:03:05Z  last result command failed on 5d6e7f8  SLUICE_PORT_DB=20003 SLUICE_PORT_WEB=20002  no longer merges with feature/concurrent-units at 9a8b7c6: src/lib.rs, README.md, by 3c4d5e6, 7f8a9b0
 release one with: sluice release --worktree <worktree>
 ```
+
+After the worktrees come the `host:` line, as [`sluice
+overview`](#sluice-overview) prints it, and each `sluice exec` and
+preview that waits for room on the host, of any repository, the first to
+start first:
+
+```console
+host: 16 of 16 cores held, memory not declared · 4 agents · waiting: 3 agents
+waiting 1: /home/me/wt/unit-b → feature/concurrent-units
+waiting 2: preview/2eb676c8e45d of /home/me/shop/.git → main
+waiting 3: /home/me/wt/unit-a → feature/concurrent-units
+```
+
+Each names the worktree that asked, or the preview and its repository,
+and the branch. `--json` gives them as `room.in_line`, with the fields
+of [`sluice overview --json`](#sluice-overview).
 
 `last_result` says how the last `sluice exec` in the worktree ended:
 
@@ -1050,7 +1078,7 @@ line or a script. Fields are only ever added to it.
 | `sessions[].run` | while a `sluice exec` runs in the worktree: `started`, `command` for a run of a command, and `tasks`, as a combination's, while the moon runner says them |
 | `previews[]` | the previews on the host, as `sluice previews --json` lists them |
 | `set_up` | `false` on a watch's last line, where the repository has no sluice: no branch has state, and no branch here or a remote's as last fetched holds `.config/sluice.toml`. Left out otherwise |
-| `room` | the host's room: `bound` (`[runs] max`), `queue` (the combinations under test, and those about to start), `sessions` (every `sluice exec` and preview command running on the host) and `reserve` (the even shares of cores `[runs] reserved` keeps from `sluice exec` and previews). `cores` gives the host's cores: `allocation` (the cores sluice may use), `queue` and `sessions` (the cores those runs hold, each at its cost), `reserve` (the cores kept from `sluice exec` and previews) and `share` (the even share, the cores a check with no cost takes). `memory` gives its memory in bytes: `allocation`, `queue` and `sessions`. A host process older than costs gives neither. `waiting` gives the runs waiting for room by kind, as sluice's host process holds them: `queue`, the repositories with a combination that asked for room and has not started, until a pass of its repository no longer asks for it, and `sessions`, every `sluice exec` and preview command waiting. `turn` is whose the next run a combination and an agent's check both want is: `queue` or `sessions`. `repositories` gives each repository on the host with a run under test or waiting, by its git directory: `under_test`, its runs holding room of any kind, and `waiting`, its runs waiting. A run that frees goes to the repository with a combination waiting and the fewest under test. Among equals it goes to the one that has waited longest, and so it does among the branches of one repository. `drained` is when the host was [drained](#sluice-drain), left out while it's not. Where no host process answers, nothing waits, `turn` is `queue` and `repositories` is empty |
+| `room` | the host's room: `bound` (`[runs] max`), `queue` (the combinations under test, and those about to start), `sessions` (every `sluice exec` and preview command running on the host) and `reserve` (the even shares of cores `[runs] reserved` keeps from `sluice exec` and previews). `cores` gives the host's cores: `allocation` (the cores sluice may use), `queue` and `sessions` (the cores those runs hold, each at its cost), `reserve` (the cores kept from `sluice exec` and previews) and `share` (the even share, the cores a check with no cost takes). `memory` gives its memory in bytes: `allocation`, `queue` and `sessions`. A host process older than costs gives neither. `waiting` gives the runs waiting for room by kind, as sluice's host process holds them: `queue`, the repositories with a combination that asked for room and has not started, until a pass of its repository no longer asks for it, and `sessions`, every `sluice exec` and preview command waiting. `turn` is whose the next run a combination and an agent's check both want is: `queue` or `sessions`. `repositories` gives each repository on the host with a run under test or waiting, by its git directory: `under_test`, its runs holding room of any kind, and `waiting`, its runs waiting. `in_line` lists every `sluice exec` and preview command that waits, the first to start first, each with its `repository`, by its git directory, its `worktree`, or its preview's name, and its `branch`. A run that frees goes to the repository with a combination waiting and the fewest under test. Among equals it goes to the one that has waited longest, and so it does among the branches of one repository. `drained` is when the host was [drained](#sluice-drain), left out while it's not. Where no host process answers, nothing waits, `turn` is `queue`, and `repositories` and `in_line` are empty |
 | `hosts[]` | for a repository whose state is on its remote, each host serving it, by its last sign of life: `host`, `signer`, `system`, `held` (the runs it holds), `room` (the runs of its `[runs] max` it has room for), `allocation` and `holds` (its gate's allocation and what its runs hold of it, each `{cores, memory}`, memory in bytes), `drained` (`true` while it's [drained](#sluice-drain), when it gives no `allocation` or `holds` and has room for no run; left out otherwise), `lapsed` (its sign of life has stood still past `alive`, so none of its room is free) and `at` (when it wrote its sign of life). An older host's sign of life gives no `allocation` or `holds`, and the host that runs the queue counts it as having no room |
 | `copies[]` | this host's copy of each of the repository's remotes, which sluice host fetches only when an act needs it: `remote`, and `began` and `ended`, when its last answered fetch began and ended, `null` where none is kept. The copy's age is the time since `began`. `refused` holds the remote's words while a later fetch's refusal stands, and is `null` otherwise. sluice host keeps them in its own state, so a restart keeps them |
 | `host_process` | sluice's host process that answers, which runs the rounds and holds the room: its `version`, `null` where its package names none; the `revision` and the `build` it names in [`--version`](#sluice---version); its `pid` and `since`, when it started; and `daemon`, `true` where it is [`sluice daemon`](#sluice-daemon). `null` where none answers. `host` stays the host's name |

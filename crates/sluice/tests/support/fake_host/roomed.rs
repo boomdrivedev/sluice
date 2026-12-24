@@ -102,7 +102,7 @@ impl Tests for Roomed<'_> {
             }
             RunKind::Asked => self.ask(&Asker::Asked, Some(branch), cost)?,
             RunKind::Session => {
-                let waiter = self.room.lock().wait(&self.repository, Some(branch));
+                let waiter = self.room.lock().wait(&self.repository, "", Some(branch));
                 let asked = self.ask(&Asker::Session(waiter), Some(branch), cost);
                 self.room.lock().let_go(waiter);
                 asked?

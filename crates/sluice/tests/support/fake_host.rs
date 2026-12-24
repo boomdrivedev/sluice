@@ -78,6 +78,10 @@ thread_local! {
     pub static SENDS: RefCell<Option<serde_json::Value>> = const { RefCell::new(None) };
     /// The last document the fakes' host process on this thread sent.
     pub static SENT: RefCell<Option<serde_json::Value>> = const { RefCell::new(None) };
+    /// The top of the worktree that holds each folder a test on this thread
+    /// names, by the folder: any other folder is its worktree's top.
+    pub static TOPS: RefCell<std::collections::BTreeMap<String, String>> =
+        const { RefCell::new(std::collections::BTreeMap::new()) };
     /// How many passes the fakes' host process on this thread made: its
     /// document is read again after each, as `sluice host` reads it
     /// after each reading.
@@ -87,8 +91,9 @@ thread_local! {
     pub static ENDS: Cell<bool> = const { Cell::new(false) };
     /// The room of the fakes' host process on this thread, which outlives
     /// each command a test runs, as sluice's host process outlives the
-    /// commands that reach it.
-    static ROOM: RefCell<Option<sluice::host_process::room::Shared>> = const { RefCell::new(None) };
+    /// commands that reach it. A test gives it to another thread for a
+    /// command that runs beside its own.
+    pub static ROOM: RefCell<Option<sluice::host_process::room::Shared>> = const { RefCell::new(None) };
 }
 
 /// The fakes' host's room on this thread, bounded as the check seam and
@@ -259,7 +264,7 @@ impl sluice::host_process::HostProcess for FakeProcess {
         let waiter = roomed
             .room
             .lock()
-            .wait(&roomed.repository, Some(&ask.branch));
+            .wait(&roomed.repository, &ask.place, Some(&ask.branch));
         Ok(Box::new(FakeHolding {
             roomed,
             waiter,
@@ -290,6 +295,7 @@ impl sluice::host_process::HostProcess for FakeProcess {
             turn: room.turn(),
             drained: room.drained().map(str::to_string),
             repositories: room.repositories()?,
+            in_line: room.in_line(),
         };
         let named = sluice::host_process::protocol::Named {
             version: here
@@ -531,6 +537,11 @@ impl sluice::exec::Host for FakeHost {
 
     fn worktree(&self, dir: &str) -> anyhow::Result<String> {
         Ok(dir.to_string())
+    }
+
+    fn working_copy(&self, dir: &str) -> anyhow::Result<Option<String>> {
+        let top = TOPS.with(|t| t.borrow().get(dir).cloned());
+        Ok(Some(top.unwrap_or_else(|| dir.to_string())))
     }
 
     fn lock_sessions(&self) -> anyhow::Result<Box<dyn std::any::Any>> {

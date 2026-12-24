@@ -2710,6 +2710,9 @@ fn dispatch(
                 if let Some(line) = overview::room_line(&room) {
                     writeln!(out, "{line}")?;
                 }
+                for line in overview::line_of_runs(&room) {
+                    writeln!(out, "{line}")?;
+                }
             }
             Ok(0)
         }

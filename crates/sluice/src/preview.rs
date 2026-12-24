@@ -242,7 +242,7 @@ impl Ask<'_> {
             // Its room asked of the host process, which holds the host's
             // bound for every repository, waiting in its order while it
             // says why, never in the reserve; a start refused at the bound
-            // asks again.
+            // asks again, in the place it had.
             let here = crate::host_process::Here {
                 s,
                 host: self.host,
@@ -261,17 +261,19 @@ impl Ask<'_> {
                 )?;
                 Ok(Ran::code(STOPPED))
             };
+            // Kept until the command has started, so a refused start waits
+            // where it stood in the host's line. A preview's command is one
+            // check with no declared cost.
+            let mut holding = self.host.host_process().hold(
+                &here,
+                &crate::host_process::protocol::PartAsk {
+                    kind: sluice_seams::RunKind::Session,
+                    place: preview.name.clone(),
+                    branch: self.branch.clone(),
+                    cost: sluice_seams::DeclaredCost::EVEN_SHARE,
+                },
+            )?;
             'start: loop {
-                // A preview's command is one check with no declared cost.
-                let mut holding = self.host.host_process().hold(
-                    &here,
-                    &crate::host_process::protocol::PartAsk {
-                        kind: sluice_seams::RunKind::Session,
-                        place: preview.name.clone(),
-                        branch: self.branch.clone(),
-                        cost: sluice_seams::DeclaredCost::EVEN_SHARE,
-                    },
-                )?;
                 let part = loop {
                     match holding.next(std::time::Duration::from_millis(100))? {
                         Some(crate::host_process::Holds::Held(part)) => break part,
@@ -286,7 +288,6 @@ impl Ask<'_> {
                         return stopped(out);
                     }
                 };
-                drop(holding);
                 let _guard = seams.state.wait_lock(&self.branch)?;
                 match s.start_preview(&plan, place.clone(), part) {
                     Ok(run) => {

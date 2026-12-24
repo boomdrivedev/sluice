@@ -1126,16 +1126,18 @@ impl HostProcess for Running {
         Err(anyhow!("a session's command asks no reading"))
     }
 
-    /// A slot of the host's own room, in the order of the run bound: its
-    /// wait counted from this ask, and let go where it is held, or where
-    /// the call stops.
+    /// A slot of the host's own room, in the order of the host's line: its
+    /// wait counted from this ask, and let go once its run has started, or
+    /// where the call stops.
     fn hold<'a>(
         &'a self,
         _: &Here<'a, '_>,
         ask: &super::protocol::PartAsk,
     ) -> Result<Box<dyn Holding + 'a>> {
         let room = self.hosting.room.clone();
-        let waiter = room.lock().wait(&self.repository, Some(&ask.branch));
+        let waiter = room
+            .lock()
+            .wait(&self.repository, &ask.place, Some(&ask.branch));
         let changed = room.subscribe();
         self.stage.to(At::Waiting);
         Ok(Box::new(Waiting {
@@ -1188,8 +1190,9 @@ impl HostProcess for Running {
 }
 
 /// A session's or a preview's wait for a slot of the host's room: it asks
-/// the room again each time the room changes, says why it waits once for each change, and lets its wait go
-/// when it is held or dropped.
+/// the room again each time the room changes, and says why it waits once for
+/// each change. It keeps its wait past the slot it holds, so a slot given
+/// back is asked for again in its place, and lets it go when it is dropped.
 struct Waiting {
     execs: Arc<Execs>,
     stage: Stage,
@@ -1198,7 +1201,7 @@ struct Waiting {
     branch: String,
     /// What the run's checks declare.
     cost: sluice_seams::DeclaredCost,
-    /// Its wait in the room, until it is held.
+    /// Its wait in the room, until it is let go.
     waiter: Option<u64>,
     said: Option<Why>,
     changed: tokio::sync::watch::Receiver<u64>,
@@ -1218,8 +1221,11 @@ impl Waiting {
 impl Holding for Waiting {
     fn next(&mut self, wait: Duration) -> Result<Option<Holds>> {
         let Some(waiter) = self.waiter else {
-            bail!("the slot was held already");
+            bail!("the wait for the slot was let go");
         };
+        // Asked again after a slot it held was given back, its run has not
+        // started after all.
+        self.stage.to(At::Waiting);
         if self.stopped.is_cancelled() {
             self.let_go();
             return Ok(None);
@@ -1235,7 +1241,9 @@ impl Holding for Waiting {
         match asked {
             Ok(Asked::Held(id)) => {
                 self.execs.started(&self.stage, &self.room);
-                self.let_go();
+                self.said = None;
+                // Another wait is first in the line now.
+                self.room.changed();
                 return Ok(Some(Holds::Held(self.room.part(RunKind::Session, id))));
             }
             Ok(Asked::Refused(why)) => {
@@ -1616,39 +1624,89 @@ pub(crate) mod tests {
         });
     }
 
+    /// A wait for a slot of `room`, asked from `worktree`.
+    fn waiting(room: &Shared, worktree: &str) -> Waiting {
+        let repository = PathBuf::from("/host/r.git");
+        let waiter = room.lock().wait(&repository, worktree, Some("main"));
+        Waiting {
+            execs: Arc::new(Execs::new()),
+            stage: Stage::default(),
+            room: room.clone(),
+            repository,
+            branch: "main".into(),
+            cost: sluice_seams::DeclaredCost::EVEN_SHARE,
+            waiter: Some(waiter),
+            said: None,
+            changed: room.subscribe(),
+            runtime: tokio::runtime::Handle::current(),
+            stopped: CancellationToken::new(),
+        }
+    }
+
+    /// A room of one run.
+    fn room_of_one() -> Shared {
+        Shared::new(super::super::room::Room::new(
+            sluice_seams::Cost {
+                cores: 4,
+                memory: 0,
+            },
+            1,
+            0,
+        ))
+    }
+
+    /// A slot whose run's start was refused is asked for again by the same
+    /// wait, where it stood: another worktree's wait, asking between the
+    /// two, is refused. Its command waits again meanwhile, and its wait goes
+    /// with it.
+    #[test]
+    fn a_slot_given_back_is_asked_for_again_in_its_place() {
+        weir_resident::kit::run(crate::kit_setup(), |_kit| async move {
+            let room = room_of_one();
+            let mut first = waiting(&room, "/w/a");
+            let mut second = waiting(&room, "/w/b");
+            let mut changed = room.subscribe();
+            let Ok(Some(Holds::Held(part))) = first.next(Duration::ZERO) else {
+                panic!("the first in the line holds the slot");
+            };
+            assert!(changed.has_changed().unwrap(), "another is first now");
+            changed.borrow_and_update();
+            assert!(!first.stage.waits());
+            assert_eq!(first.execs.unanswered(), 1);
+            drop(part);
+            assert!(matches!(
+                second.next(Duration::ZERO),
+                Ok(Some(Holds::Waiting(Why::Full)))
+            ));
+            // Refused, it waits as it did before it held the slot.
+            room.drain("2026-12-20T09:00:00Z".into());
+            assert!(matches!(
+                first.next(Duration::ZERO),
+                Ok(Some(Holds::Waiting(Why::Drained)))
+            ));
+            assert!(first.stage.waits());
+            assert_eq!(first.execs.unanswered(), 0);
+            room.open();
+            let Ok(Some(Holds::Held(_part))) = first.next(Duration::ZERO) else {
+                panic!("it holds the slot again");
+            };
+            assert_eq!(room.lock().waiting().sessions, 1);
+            drop(first);
+            assert_eq!(room.lock().waiting().sessions, 1, "the second's alone");
+            drop(second);
+            assert_eq!(room.lock().waiting().sessions, 0);
+        });
+    }
+
     /// A session's wait for a slot whose client stopped it lets its wait go
     /// at its next look, so it is counted nowhere.
     #[test]
     fn a_stopped_wait_for_a_slot_lets_its_wait_go() {
         weir_resident::kit::run(crate::kit_setup(), |_kit| async move {
-            let room = Shared::new(super::super::room::Room::new(
-                sluice_seams::Cost {
-                    cores: 4,
-                    memory: 0,
-                },
-                1,
-                0,
-            ));
-            let repository = PathBuf::from("/host/r.git");
-            let waiter = room.lock().wait(&repository, Some("main"));
+            let room = room_of_one();
+            let mut waiting = waiting(&room, "/w/a");
             assert_eq!(room.lock().waiting().sessions, 1);
-            let mut waiting = Waiting {
-                execs: Arc::new(Execs::new()),
-                stage: Stage::default(),
-                room: room.clone(),
-                repository: repository.clone(),
-                branch: "main".into(),
-                cost: sluice_seams::DeclaredCost::EVEN_SHARE,
-                waiter: Some(waiter),
-                said: None,
-                changed: room.subscribe(),
-                runtime: tokio::runtime::Handle::current(),
-                stopped: {
-                    let stopped = CancellationToken::new();
-                    stopped.cancel();
-                    stopped
-                },
-            };
+            waiting.stopped.cancel();
             assert!(matches!(waiting.next(Duration::ZERO), Ok(None)));
             assert_eq!(room.lock().waiting().sessions, 0, "counted nowhere");
             assert!(waiting.next(Duration::ZERO).is_err(), "its wait is gone");
