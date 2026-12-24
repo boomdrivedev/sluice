@@ -1,13 +1,14 @@
-// Written by `weir schema gen` from versions 1, 2, 3, 4, 5 and 7 of the store's schema. Do not edit it by hand.
+// Written by `weir schema gen` from versions 1, 2, 3, 4, 5, 6 and 7 of the store's schema. Do not edit it by hand.
 #![allow(dead_code, missing_docs, clippy::all, clippy::pedantic, clippy::nursery)]
 pub mod v1;
 pub mod v2;
 pub mod v3;
 pub mod v4;
 pub mod v5;
+pub mod v6;
 pub mod v7;
 /// The number of each version of the schema, in order.
-pub const VERSIONS: &[u32] = &[1, 2, 3, 4, 5, 7];
+pub const VERSIONS: &[u32] = &[1, 2, 3, 4, 5, 6, 7];
 /// The name `v<N>.<Name>` of each event or body, by version and
 /// then by name.
 pub const NAMES: &[&str] = &[
@@ -28,6 +29,9 @@ pub const NAMES: &[&str] = &[
     "v4.Known",
     "v5.WorktreeClaimed",
     "v5.WorktreeReleased",
+    "v6.HostAlive",
+    "v6.RecordsWritten",
+    "v6.RunsSigned",
     "v7.GatesRecorded",
     "v7.QuarantinedTestRan",
     "v7.TestFlaky",
@@ -41,6 +45,7 @@ const SCHEMA: &[::weir_instance::Version<'static>] = &[
     v3::SCHEMA,
     v4::SCHEMA,
     v5::SCHEMA,
+    v6::SCHEMA,
     v7::SCHEMA,
 ];
 /// Holds `args` to the file of `name`, `v<N>.<Name>`, as weir's one
@@ -73,6 +78,9 @@ pub enum Event {
     Known(v4::Known),
     WorktreeClaimed(v5::WorktreeClaimed),
     WorktreeReleased(v5::WorktreeReleased),
+    HostAlive(v6::HostAlive),
+    RecordsWritten(v6::RecordsWritten),
+    RunsSigned(v6::RunsSigned),
     GatesRecorded(v7::GatesRecorded),
     QuarantinedTestRan(v7::QuarantinedTestRan),
     TestFlaky(v7::TestFlaky),
@@ -164,6 +172,21 @@ impl ::std::convert::From<v5::WorktreeReleased> for Event {
         Event::WorktreeReleased(event)
     }
 }
+impl ::std::convert::From<v6::HostAlive> for Event {
+    fn from(event: v6::HostAlive) -> Self {
+        Event::HostAlive(event)
+    }
+}
+impl ::std::convert::From<v6::RecordsWritten> for Event {
+    fn from(event: v6::RecordsWritten) -> Self {
+        Event::RecordsWritten(event)
+    }
+}
+impl ::std::convert::From<v6::RunsSigned> for Event {
+    fn from(event: v6::RunsSigned) -> Self {
+        Event::RunsSigned(event)
+    }
+}
 impl ::std::convert::From<v7::GatesRecorded> for Event {
     fn from(event: v7::GatesRecorded) -> Self {
         Event::GatesRecorded(event)
@@ -213,6 +236,9 @@ impl Event {
             Event::Known(_) => "v4.Known",
             Event::WorktreeClaimed(_) => "v5.WorktreeClaimed",
             Event::WorktreeReleased(_) => "v5.WorktreeReleased",
+            Event::HostAlive(_) => "v6.HostAlive",
+            Event::RecordsWritten(_) => "v6.RecordsWritten",
+            Event::RunsSigned(_) => "v6.RunsSigned",
             Event::GatesRecorded(_) => "v7.GatesRecorded",
             Event::QuarantinedTestRan(_) => "v7.QuarantinedTestRan",
             Event::TestFlaky(_) => "v7.TestFlaky",
@@ -240,6 +266,9 @@ impl Event {
             Event::Known(_) => 4,
             Event::WorktreeClaimed(_) => 5,
             Event::WorktreeReleased(_) => 5,
+            Event::HostAlive(_) => 6,
+            Event::RecordsWritten(_) => 6,
+            Event::RunsSigned(_) => 6,
             Event::GatesRecorded(_) => 7,
             Event::QuarantinedTestRan(_) => 7,
             Event::TestFlaky(_) => 7,
@@ -268,6 +297,9 @@ impl Event {
             Event::Known(event) => ::serde_json::to_value(event),
             Event::WorktreeClaimed(event) => ::serde_json::to_value(event),
             Event::WorktreeReleased(event) => ::serde_json::to_value(event),
+            Event::HostAlive(event) => ::serde_json::to_value(event),
+            Event::RecordsWritten(event) => ::serde_json::to_value(event),
+            Event::RunsSigned(event) => ::serde_json::to_value(event),
             Event::GatesRecorded(event) => ::serde_json::to_value(event),
             Event::QuarantinedTestRan(event) => ::serde_json::to_value(event),
             Event::TestFlaky(event) => ::serde_json::to_value(event),
@@ -363,6 +395,21 @@ impl Event {
                     .map(Event::WorktreeReleased)
                     .map_err(|_| unread())
             }
+            "v6.HostAlive" => {
+                ::serde_json::from_value(args)
+                    .map(Event::HostAlive)
+                    .map_err(|_| unread())
+            }
+            "v6.RecordsWritten" => {
+                ::serde_json::from_value(args)
+                    .map(Event::RecordsWritten)
+                    .map_err(|_| unread())
+            }
+            "v6.RunsSigned" => {
+                ::serde_json::from_value(args)
+                    .map(Event::RunsSigned)
+                    .map_err(|_| unread())
+            }
             "v7.GatesRecorded" => {
                 ::serde_json::from_value(args)
                     .map(Event::GatesRecorded)
@@ -454,6 +501,15 @@ impl Event {
                     ::livestore_schema::EventInput::from(event.clone())
                 }
                 Event::WorktreeReleased(event) => {
+                    ::livestore_schema::EventInput::from(event.clone())
+                }
+                Event::HostAlive(event) => {
+                    ::livestore_schema::EventInput::from(event.clone())
+                }
+                Event::RecordsWritten(event) => {
+                    ::livestore_schema::EventInput::from(event.clone())
+                }
+                Event::RunsSigned(event) => {
                     ::livestore_schema::EventInput::from(event.clone())
                 }
                 Event::GatesRecorded(event) => {

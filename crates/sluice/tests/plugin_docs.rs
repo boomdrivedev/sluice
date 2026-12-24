@@ -163,7 +163,7 @@ fn the_site_gives_each_key_of_a_checks_answer() {
         .collect();
     let mut keys = std::collections::BTreeSet::new();
     let dir = root().join("crates/sluice/tests/docs/check");
-    for state in ["passed", "failed", "running", "waiting"] {
+    for state in ["passed", "failed", "running", "waiting", "not_asked"] {
         let text = std::fs::read_to_string(dir.join(format!("{state}.json"))).unwrap();
         let example: serde_json::Value = serde_json::from_str(&text).unwrap();
         keys_in(&example, &mut keys);
@@ -210,7 +210,13 @@ fn both_skills_give_sluice_check() {
     };
     let using = skill("using-sluice");
     let own = section(&using, "A slow check at a landed revision: `sluice check`");
-    for told in ["--check '#check-e2e'", "--wait", "--timeout", "sluice exec"] {
+    for told in [
+        "--check '#check-e2e'",
+        "--wait",
+        "--timeout",
+        "--check '#check-e2e' --status",
+        "sluice exec",
+    ] {
         assert!(own.contains(told), "using-sluice tells of {told}");
     }
     let setting = skill("setting-up-sluice");

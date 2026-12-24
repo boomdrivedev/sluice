@@ -79,18 +79,16 @@ pub const HOST: &str = "host";
 /// sluice's store as the cloud speaks it, against which weir checks each
 /// event before it commits it: the versions of the schema it offers, the
 /// check weir writes for them, and no event that names its maker
-/// (`a-tool-opens-its-store-for-a-drive-through-weir-resident`). It names
-/// each version that boomdrive-cloud's pin on main marks spoken, and no
-/// other (`each-tool-offers-only-schema-versions-the-cloud-speaks`,
-/// `a-tools-store-schema-is-spoken-once-the-clouds-pin-on-main-marks-it`):
-/// versions 1 to 5, version 4 a delivery's four events and version 5 a
-/// worktree's claim and its release, and version 7, a quarantine's four
-/// events and the record of each branch's gates, as `stores/sluice/v7/` of
-/// boomdrivedev/schemas holds it and its `marks.json` marks it stable.
-/// The cloud's version 6, records written, a host alive and runs signed,
-/// is no version of sluice's folder, so sluice offers none of it.
+/// (`a-tool-opens-its-store-for-a-drive-through-weir-resident`). The
+/// versions are those of the published set that `devenv.yaml` pins, as the
+/// Rust weir writes from it lists them
+/// (`a-tool-builds-each-schema-only-from-its-pinned-set`): each is one the
+/// cloud speaks (`each-tool-offers-only-schema-versions-the-cloud-speaks`),
+/// since the set's `marks.json` marks it stable. Version 6, a shared
+/// branch's records, a host's sign of life and its signed runs, is among
+/// them, and sluice does not write it yet.
 pub const SPOKEN: Spoken = Spoken {
-    versions: &[1, 2, 3, 4, 5, 7],
+    versions: crate::events::VERSIONS,
     check: crate::events::check,
     makers: &[],
 };
@@ -1776,13 +1774,8 @@ pub(crate) mod tests {
             )
             .await
             .unwrap();
-            let example = |version: u32, event: &str| -> serde_json::Value {
-                let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-                    .join(format!("../../schema/v{version}/{event}.schema.json"));
-                let file: serde_json::Value =
-                    serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
-                file["examples"][0].clone()
-            };
+            let example =
+                |version, event| crate::published::file(version, event)["examples"][0].clone();
             let started: v2::PreviewStarted =
                 serde_json::from_value(example(2, "PreviewStarted")).unwrap();
             let asked: v3::PreviewAsked =
@@ -1841,10 +1834,9 @@ pub(crate) mod tests {
 
     /// A store that a sluice of versions 1 to 5 made opens with the table of
     /// the quarantine: it keeps the rows and the events it held, and its
-    /// `quarantine` is empty; the versions spoken are 1 to 5 and 7.
+    /// `quarantine` is empty.
     #[test]
     fn a_store_of_versions_1_to_5_opens_with_the_quarantine_table() {
-        assert_eq!(SPOKEN.versions, [1, 2, 3, 4, 5, 7]);
         kit::run(Setup::default(), |kit| async move {
             let (host, _) = folders(&kit);
             let scope = kit.tasks().scope();
@@ -1862,13 +1854,8 @@ pub(crate) mod tests {
             )
             .await
             .unwrap();
-            let example = |version: u32, event: &str| -> serde_json::Value {
-                let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-                    .join(format!("../../schema/v{version}/{event}.schema.json"));
-                let file: serde_json::Value =
-                    serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
-                file["examples"][0].clone()
-            };
+            let example =
+                |version, event| crate::published::file(version, event)["examples"][0].clone();
             let started: v2::PreviewStarted =
                 serde_json::from_value(example(2, "PreviewStarted")).unwrap();
             let asked: v3::PreviewAsked =

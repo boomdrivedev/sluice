@@ -57,7 +57,8 @@ use sluice_seams::{
 
 use super::app::Repo;
 use super::forge::{
-    approvals, Check, Forge, Posted, Posting, Pull, Request, Review, Standing, Status, SLUICE_CHECK,
+    approvals, Check, Forge, Lists, Posted, Posting, Pull, Request, Review, Standing, Status,
+    SLUICE_CHECK,
 };
 use super::kept::{Follow, Kept, Reading, Readings};
 use super::render;
@@ -65,7 +66,7 @@ use super::request_refs::{RemoteRefs, RequestRefs};
 use crate::retry;
 use crate::Locked as _;
 use crate::{Across, AcrossRow, Ahead, Followed, GroupRefused, Opened, Queue, Short, TakenInBy};
-use sluice_core::verdict_view::{Standing as Stands, VerdictView};
+use sluice_core::verdict_view::{Row, Standing as Stands, VerdictView};
 
 /// The place a pull request's entry is submitted from.
 pub fn place(number: u64) -> String {
@@ -949,6 +950,15 @@ impl Pulls {
                     for q in &read {
                         if let Some(r) = work.get_mut(&q.pull.number) {
                             read_whole(r, q, &t.conditions);
+                            if let Lists::Refused(why) = &q.lists {
+                                self.met(
+                                    &place(q.pull.number),
+                                    format!(
+                                        "GitHub refused the rest of its checks and reviews, so \
+                                         it is read alone this pass: {why}"
+                                    ),
+                                );
+                            }
                         }
                     }
                 }
@@ -995,6 +1005,7 @@ impl Pulls {
                 let r = work
                     .get_mut(&p.number)
                     .expect("a reading of each open request");
+                left_for_the_next(r)?;
                 let c = self.consider(
                     s,
                     forge,
@@ -1014,6 +1025,7 @@ impl Pulls {
                         Some(e) if e.head.0 == p.head => s.verdict_of(branch, e.id)?,
                         _ => None,
                     };
+                    self.before_making(&t.repo, branch, p.number, report.as_ref(), r)?;
                     self.show_report(
                         forge,
                         &t.repo,
@@ -1199,10 +1211,43 @@ impl Pulls {
         })
     }
 
+    /// Before `view` is shown on pull request `number` of `branch`, where
+    /// that makes a check `r` holds none of: the host's kept reading of its
+    /// head is let go, and whether it was is returned. What is made is kept
+    /// only once the round or the delivery ends, so one that ends before
+    /// then leaves the host with no reading of the head: the next reads back
+    /// what GitHub holds and makes no name again
+    /// (`a-forge-write-that-makes-something-is-read-back-before-it-is-made-again`).
+    /// It takes the readings' lock, so no caller holds it.
+    fn before_making(
+        &self,
+        repo: &Repo,
+        branch: &str,
+        number: u64,
+        view: Option<&VerdictView>,
+        r: &Reading,
+    ) -> Result<bool> {
+        let makes = view.is_some_and(|v| {
+            v.rows.iter().any(|row| {
+                let name = super::forge::check_name(&row.task, row.system.as_deref());
+                !render::passed(row) && !r.posted.contains_key(&name)
+            })
+        });
+        if !makes || r.posted_on.is_none() {
+            return Ok(false);
+        }
+        self.kept.change_readings(repo, branch, |kept| {
+            if let Some(k) = kept.requests.get_mut(&number) {
+                k.posted_on = None;
+            }
+        })?;
+        Ok(true)
+    }
+
     /// Post what pull request `p` shows of its submission: its `sluice`
     /// check, with the report as its text once a result touches it; the
     /// report as one comment in its conversation, edited in place; and a
-    /// check per required check per system.
+    /// check for each required check that ended without a pass.
     #[allow(clippy::too_many_arguments)]
     fn show_report(
         &self,
@@ -1266,55 +1311,77 @@ impl Pulls {
             None => {}
         }
 
-        // A landing beside had no check run or replayed on its head, so no
-        // check per required check says one was.
+        // A landing beside had no check run or replayed on its head, so
+        // nothing is posted for one.
         if matches!(view.standing, Stands::Landed { beside: true, .. }) {
             return Ok(());
         }
 
-        // A check per required check per system, posted only where it differs
-        // from what was last posted or read back.
-        let mut named = Vec::new();
-        for row in &view.rows {
-            let (name, posting) = render::row_check(row, &cx);
-            named.push(name.clone());
-            post_check(forge, repo, head, &name, &posting, r)?;
-        }
-        for (task, system) in &view.pending {
-            let name = super::forge::check_name(task, system.as_deref());
-            if !named.contains(&name) {
-                named.push(name.clone());
-                let posting = render::pending_check(Status::InProgress, "testing");
-                post_check(forge, repo, head, &name, &posting, r)?;
+        self.show_rows(forge, repo, head, view, &cx, r)
+    }
+
+    /// Post a check for each of `view`'s required checks that ended without
+    /// a pass, and bring those already on `head` up to date: the calls
+    /// follow what failed, never how many tasks the gate has
+    /// (`a-pull-request-shows-one-check-and-one-for-each-that-ended-without-a-pass`).
+    fn show_rows(
+        &self,
+        forge: &dyn Forge,
+        repo: &Repo,
+        head: &str,
+        view: &VerdictView,
+        cx: &render::Context,
+        r: &mut Reading,
+    ) -> Result<()> {
+        let rows: BTreeMap<String, &Row> = view
+            .rows
+            .iter()
+            .map(|row| {
+                (
+                    super::forge::check_name(&row.task, row.system.as_deref()),
+                    row,
+                )
+            })
+            .collect();
+        // Only a sluice that posted a check for each task left one open, and
+        // it may have sent "formed again" to one GitHub keeps completed. What
+        // GitHub holds is read once, so none that is completed gets a call.
+        let open = |p: &Posted| matches!(p.posting.status, Status::Queued | Status::InProgress);
+        let unsure = rows
+            .iter()
+            .any(|(name, row)| render::passed(row) && r.posted.get(name).is_some_and(open));
+        if unsure {
+            for p in forge.posted_all(repo, head)? {
+                if p.name != SLUICE_CHECK {
+                    r.posted.insert(p.name.clone(), p);
+                }
             }
         }
-        // One this pull request's combination left shows no outcome of it;
-        // a check no longer among the rows waits again.
-        let waits = if view.standing == Stands::FormedAgain {
-            "formed again"
-        } else {
-            "testing"
-        };
-        let status = if view.standing == Stands::FormedAgain {
-            Status::Queued
-        } else {
-            Status::InProgress
-        };
-        let left: Vec<String> = r
+        for (name, row) in &rows {
+            // A pass is posted only over a check that says otherwise.
+            let says_otherwise = r
+                .posted
+                .get(name)
+                .is_some_and(|p| p.posting.status != Status::Success);
+            if !render::passed(row) || says_otherwise {
+                post_check(forge, repo, head, name, &render::row_check(row, cx), r)?;
+            }
+        }
+        // A posted failure with no result in this candidate is of one that
+        // formed again. GitHub takes no completed check back to waiting, so
+        // it stays a failure and says so, naming nothing of the old one.
+        let stale: Vec<String> = r
             .posted
-            .keys()
-            .filter(|name| *name != SLUICE_CHECK && !named.contains(name))
-            .cloned()
+            .iter()
+            .filter(|(name, p)| {
+                *name != SLUICE_CHECK
+                    && p.posting.status == Status::Failure
+                    && !rows.contains_key(*name)
+            })
+            .map(|(name, _)| name.clone())
             .collect();
-        for name in left {
-            post_check(
-                forge,
-                repo,
-                head,
-                &name,
-                &render::pending_check(status, waits),
-                r,
-            )?;
+        for name in stale {
+            post_check(forge, repo, head, &name, &render::formed_again(), r)?;
         }
         Ok(())
     }
@@ -1553,6 +1620,7 @@ impl Pulls {
         p: &Pull,
         r: &mut Reading,
     ) -> Result<Vec<String>> {
+        left_for_the_next(r)?;
         if let Some(met) = r.missing.as_ref().filter(|m| r.whole || m.is_empty()) {
             return Ok(met.clone());
         }
@@ -2004,17 +2072,37 @@ fn waits(p: &Pull, latest: Option<&Submission>, r: &Reading) -> bool {
     latest.is_none_or(|e| e.head.0 != p.head) && r.missing.as_ref().is_none_or(|m| !m.is_empty())
 }
 
-/// Fill `r` from `q`, the pull request as the one query read it whole, when
-/// it is at the head the list gave: what it lacks of `conditions`, its
-/// ready marks, and sluice's check runs on its head, so nothing of it is
-/// read alone this pass.
+/// A request whose head moved while this pass read it is left for the next:
+/// what was read is of two heads, and says nothing of either.
+fn left_for_the_next(r: &Reading) -> Result<()> {
+    if r.moved {
+        bail!("its head moved while its checks and reviews were read, so the next pass reads it");
+    }
+    Ok(())
+}
+
+/// Fill `r` from `q`, the pull request as the one query read it, when it is
+/// at the head the list gave: its ready marks, and, where each of its lists
+/// was read to its end, what it lacks of `conditions` and sluice's check
+/// runs on its head, so nothing of it is read alone this pass. Of a list not
+/// read to its end nothing is taken: what the host keeps as posted stands,
+/// and a request out of draft is read alone, or left where its head moved.
 fn read_whole(r: &mut Reading, q: &Request, conditions: &Conditions) {
     if r.head != q.pull.head || r.draft != q.pull.draft {
         return;
     }
-    r.missing = Some(lacks(conditions, &q.pull, &q.reviews, &q.checks));
     r.readied = Some(q.readied.clone());
-    r.posted = q
+    let whole = match &q.lists {
+        Lists::Whole(whole) => whole,
+        Lists::Unread | Lists::Refused(_) => return,
+        Lists::Moved => {
+            r.missing = None;
+            r.moved = true;
+            return;
+        }
+    };
+    r.missing = Some(lacks(conditions, &q.pull, &whole.reviews, &whole.checks));
+    r.posted = whole
         .posted
         .iter()
         .map(|p| (p.name.clone(), p.clone()))
@@ -3051,6 +3139,10 @@ impl Branch for FetchedOnce<'_> {
 
     fn named(&self, branch: &str, revision: &str) -> Result<sluice_seams::Named> {
         self.branch.named(branch, revision)
+    }
+
+    fn named_here(&self, branch: &str, revision: &str) -> Result<sluice_seams::Named> {
+        self.branch.named_here(branch, revision)
     }
 
     fn copy(&self, branch: &str) -> Result<HostCopy> {
@@ -4291,7 +4383,19 @@ impl Pulls {
                 f(kept.requests.entry(e.number).or_default())
             })?
         };
+        let before = self
+            .kept
+            .readings(&e.repo, &n.branch)
+            .requests
+            .remove(&e.number)
+            .unwrap_or_default();
+        let let_go =
+            self.before_making(&e.repo, &n.branch, e.number, n.report.as_ref(), &before)?;
         reading(&mut |r| {
+            // This delivery still holds the reading it let go.
+            if let_go {
+                r.posted_on = before.posted_on.clone();
+            }
             self.show_report(
                 forge,
                 &e.repo,
@@ -4341,6 +4445,9 @@ impl Pulls {
 fn lock_name(branch: &str) -> String {
     crate::runs::shortened(branch, branch.replace('/', "__"), "~", 250)
 }
+
+#[cfg(test)]
+mod long_lists;
 
 #[cfg(test)]
 mod tests {
@@ -4414,7 +4521,7 @@ mod tests {
     }
     use crate::profiles::github::fake::FileForge;
     use crate::PullRequests as _;
-    use sluice_core::verdict_view::{Row, RowResult};
+    use sluice_core::verdict_view::RowResult;
 
     fn row(system: &str, replayed: bool) -> Row {
         Row {
@@ -4439,12 +4546,22 @@ mod tests {
         }
     }
 
-    /// A check per required check per system, for a build on three systems
-    /// and a result read by key.
-    #[test]
-    fn a_check_per_required_check_per_system() {
-        crate::in_kit(|kit, programs| {
-            let dir = kit.state().join("pulls-checks");
+    /// Pull request 12 on a GitHub of its own, shown one report after
+    /// another on one head, as rounds show it.
+    struct Showing {
+        pulls: Pulls,
+        forge: Arc<FileForge>,
+        repo: Repo,
+        reading: Reading,
+    }
+
+    impl Showing {
+        fn new(
+            kit: &weir_resident::kit::Kit,
+            programs: &crate::programs::Programs,
+            name: &str,
+        ) -> Self {
+            let dir = kit.state().join(name);
             std::fs::create_dir_all(&dir).unwrap();
             let repo = Repo::from_url("https://github.com/o/r.git").unwrap();
             let forge = Arc::new(FileForge::new(&dir.join("github.json"), &repo));
@@ -4461,92 +4578,247 @@ mod tests {
                 crate::instance::DISCOVERY,
                 sluice_core::Peer::default(),
             );
-            let mut reading = Reading::default();
-            let view = VerdictView {
-                branch: "main".into(),
-                id: 12,
-                standing: Stands::Testing,
-                combination: Some(Rev::new("c1")),
-                on: Some(Rev::new("m0")),
-                submissions: vec![12],
-                runs: Vec::new(),
-                rows: vec![row("linux-x64", false), row("linux-arm64", true)],
-                tasks: Vec::new(),
-                pending: vec![("cli:build".into(), Some("macos-arm64".into()))],
-                quarantine_unread: None,
+            Showing {
+                pulls,
+                forge,
+                repo,
+                reading: Reading::default(),
+            }
+        }
+
+        /// Show `view`; how many writes to GitHub it took, and the names of
+        /// the checks beside `sluice` among them.
+        fn show(&mut self, view: &VerdictView) -> (usize, Vec<String>) {
+            let writes = |h: &crate::profiles::github::fake::Held| {
+                let comments: usize = h.comments.values().map(Vec::len).sum();
+                h.posts.len() + h.edits.len() + comments
             };
-            let names = BTreeMap::from([(12, "#12".to_string())]);
+            let before = self.forge.held().unwrap();
             let shown = queued("main", &[], queue_at("b", None, &status_of(&[])));
-            let mut post = |v: &VerdictView| {
-                pulls
-                    .show_report(
-                        &*forge,
-                        &repo,
-                        12,
-                        "head",
-                        None,
-                        &names,
-                        shown.clone(),
-                        Some(v),
-                        &mut reading,
-                    )
-                    .unwrap()
-            };
-            post(&view);
-            let held = forge.held().unwrap();
-            let by = |name: &str| {
-                held.posted["head"]
-                    .iter()
-                    .find(|p| p.name == name)
-                    .map(|p| (p.posting.status, p.posting.title.clone()))
-                    .unwrap()
-            };
-            assert_eq!(
-                by("sluice / cli:build (linux-x64)"),
-                (Status::Success, "passed · on box-1 · signed by box".into())
-            );
-            assert_eq!(
-                by("sluice / cli:build (linux-arm64)"),
-                (
-                    Status::Success,
-                    "replayed · from a pass the gate trusts · signed by earlier".into()
+            self.pulls
+                .show_report(
+                    &*self.forge,
+                    &self.repo,
+                    12,
+                    "head",
+                    None,
+                    &BTreeMap::from([(12, "#12".to_string())]),
+                    shown,
+                    Some(view),
+                    &mut self.reading,
                 )
-            );
-            assert_eq!(by("sluice / cli:build (macos-arm64)").0, Status::InProgress);
-            // Posted again unchanged: nothing.
-            let posts = held.posts.len();
-            post(&view);
-            assert_eq!(forge.held().unwrap().posts.len(), posts);
-            // Formed again: every check waits, none shows an outcome.
-            let formed = VerdictView {
-                standing: Stands::FormedAgain,
-                rows: Vec::new(),
-                pending: Vec::new(),
-                ..view
+                .unwrap();
+            let after = self.forge.held().unwrap();
+            let named = after.posts[before.posts.len()..]
+                .iter()
+                .map(|(_, name, _)| name.clone())
+                .filter(|name| name != SLUICE_CHECK)
+                .collect();
+            (writes(&after) - writes(&before), named)
+        }
+
+        /// The check `name` on the head, as GitHub holds it.
+        fn check(&self, name: &str) -> Option<Posting> {
+            let held = self.forge.held().unwrap();
+            held.posted["head"]
+                .iter()
+                .find(|p| p.name == name)
+                .map(|p| p.posting.clone())
+        }
+
+        /// A check a sluice from before posted for `task`, sent as each of
+        /// `sent` in turn, and kept by the host as it was last sent.
+        fn posted_before(&mut self, task: &str, sent: &[(Status, &str)]) {
+            let name = format!("sluice / {task}");
+            for (status, title) in sent {
+                let posting = Posting {
+                    status: *status,
+                    title: (*title).into(),
+                    summary: String::new(),
+                    text: None,
+                };
+                post_check(
+                    &*self.forge,
+                    &self.repo,
+                    "head",
+                    &name,
+                    &posting,
+                    &mut self.reading,
+                )
+                .unwrap();
+            }
+        }
+    }
+
+    fn view_of(standing: Stands, rows: Vec<Row>) -> VerdictView {
+        VerdictView {
+            branch: "main".into(),
+            id: 12,
+            standing,
+            combination: Some(Rev::new("c1")),
+            on: Some(Rev::new("m0")),
+            submissions: vec![12],
+            runs: Vec::new(),
+            rows,
+            tasks: Vec::new(),
+            pending: Vec::new(),
+            quarantine_unread: None,
+        }
+    }
+
+    fn landed() -> Stands {
+        Stands::Landed {
+            landed_as: Rev::new("0cef58d1234"),
+            beside: false,
+            covered_by: None,
+        }
+    }
+
+    /// `n` required checks that passed, every other one replayed, on no
+    /// system the policy names.
+    fn passes(n: usize) -> Vec<Row> {
+        (0..n)
+            .map(|i| Row {
+                task: format!("p{i:03}:test"),
+                system: None,
+                ..row("", i % 2 == 1)
+            })
+            .collect()
+    }
+
+    /// satisfies: `a-pull-request-shows-one-check-and-one-for-each-that-ended-without-a-pass@b53b878a8954`:
+    /// a landing whose every required check passed posts the `sluice` check
+    /// and the one comment, for a gate of 5 tasks and of 450 alike, and
+    /// nothing while its tasks run and wait.
+    #[test]
+    fn a_landing_makes_as_many_calls_for_any_gate() {
+        crate::in_kit(|kit, programs| {
+            for n in [5, 450] {
+                let mut on = Showing::new(&kit, &programs, &format!("pulls-landing-{n}"));
+                assert_eq!(on.show(&view_of(landed(), passes(n))), (2, vec![]), "{n}");
+                assert_eq!(on.show(&view_of(landed(), passes(n))), (0, vec![]), "{n}");
+
+                let mut on = Showing::new(&kit, &programs, &format!("pulls-tested-{n}"));
+                let mut testing = view_of(Stands::Testing, passes(1));
+                testing.pending = passes(n).into_iter().map(|r| (r.task, None)).collect();
+                assert_eq!(on.show(&testing), (2, vec![]), "{n}");
+                // The check's text and the comment, each brought up to date.
+                assert_eq!(on.show(&view_of(landed(), passes(n))), (2, vec![]), "{n}");
+            }
+        })
+    }
+
+    /// Each required check that ended without a pass gets its own check,
+    /// with its key, by its system; one that passed or runs gets none. It
+    /// stays a failure that says "formed again" while its candidate forms
+    /// again and is tested, naming nothing of the old one, and becomes a
+    /// success where the check passes later on the same head.
+    #[test]
+    fn a_check_for_each_that_ended_without_a_pass() {
+        crate::in_kit(|kit, programs| {
+            let mut on = Showing::new(&kit, &programs, "pulls-checks");
+            let ended = [
+                ("linux-x64", RowResult::Failed, "failed"),
+                ("linux-arm64", RowResult::Flaky, "flaky"),
+                ("macos-arm64", RowResult::TimedOut, "timed out"),
+                ("macos-x64", RowResult::Missing, "missing"),
+                ("windows-x64", RowResult::NotRun, "could not run"),
+            ];
+            let mut rows: Vec<Row> = ended
+                .iter()
+                .map(|(system, result, _)| Row {
+                    result: *result,
+                    ..row(system, false)
+                })
+                .collect();
+            rows.extend(passes(3));
+            let mut blamed = view_of(Stands::Blamed { timed_out: false }, rows);
+            blamed.pending = vec![("cli:lint".into(), None)];
+            let (calls, named) = on.show(&blamed);
+            assert_eq!((calls, named.len()), (7, 5), "{named:?}");
+            for (system, _, word) in ended {
+                let own = on.check(&format!("sluice / cli:build ({system})")).unwrap();
+                assert_eq!(own.status, Status::Failure);
+                assert!(own.title.starts_with(word), "{}", own.title);
+                assert!(own.summary.contains("\nKey `k`.\n"), "{}", own.summary);
+            }
+            assert_eq!(on.show(&blamed), (0, vec![]));
+
+            let again = VerdictView {
+                combination: None,
+                on: None,
+                submissions: Vec::new(),
+                ..view_of(Stands::FormedAgain, Vec::new())
             };
-            post(&formed);
-            // GitHub keeps a completed run completed, so a check that waits
-            // again is read by its title, as any host reads it now; what
-            // sluice sent for each is queued.
-            let held = forge.held().unwrap();
-            let per_check: Vec<&Posted> = held.posted["head"]
+            assert_eq!(on.show(&again).1.len(), 5);
+            for (system, ..) in ended {
+                let own = on.check(&format!("sluice / cli:build ({system})"));
+                assert_eq!(own, Some(render::formed_again()), "{system}");
+            }
+            assert_eq!(on.show(&again), (0, vec![]));
+
+            // Under test again, then passed on one system.
+            let mut testing = view_of(Stands::Testing, passes(1));
+            testing.pending = vec![("cli:build".into(), Some("linux-x64".into()))];
+            assert_eq!(on.show(&testing).1, Vec::<String>::new());
+            let passed = view_of(Stands::Passed, vec![row("linux-x64", false)]);
+            assert_eq!(on.show(&passed).1, ["sluice / cli:build (linux-x64)"]);
+            let own = on.check("sluice / cli:build (linux-x64)").unwrap();
+            assert_eq!(
+                (own.status, own.title.as_str()),
+                (Status::Success, "passed · on box-1 · signed by box")
+            );
+        })
+    }
+
+    /// A pull request with 450 checks a sluice from before posted: none
+    /// that is completed gets a call, also where its candidate forms again
+    /// or that sluice sent it "formed again", which GitHub keeps a success;
+    /// one that still reads "testing" is completed once, as its task ends.
+    #[test]
+    fn checks_from_before_get_no_call_once_completed() {
+        crate::in_kit(|kit, programs| {
+            let mut on = Showing::new(&kit, &programs, "pulls-before");
+            for (i, r) in passes(450).iter().enumerate() {
+                let sent: &[(Status, &str)] = match i {
+                    0..=9 => &[(Status::InProgress, "testing")],
+                    10..=99 => &[
+                        (Status::Success, "passed · on box-1"),
+                        (Status::Queued, "formed again"),
+                    ],
+                    _ => &[(Status::Success, "passed · on box-1")],
+                };
+                on.posted_before(&r.task, sent);
+            }
+            let none = Vec::<String>::new();
+            assert_eq!(on.show(&view_of(Stands::FormedAgain, vec![])).1, none);
+
+            // Five of the ten open ones end; the others still run.
+            let mut testing = view_of(Stands::Testing, passes(5));
+            testing.pending = passes(450)[5..]
+                .iter()
+                .map(|r| (r.task.clone(), None))
+                .collect();
+            let ended = |range: std::ops::Range<usize>| -> Vec<String> {
+                range.map(|i| format!("sluice / p{i:03}:test")).collect()
+            };
+            assert_eq!(on.show(&testing).1, ended(0..5));
+            assert_eq!(on.show(&testing), (0, vec![]));
+            let (calls, named) = on.show(&view_of(landed(), passes(450)));
+            assert_eq!((calls, named), (7, ended(5..10)));
+            assert_eq!(on.show(&view_of(landed(), passes(450))), (0, vec![]));
+            let held = on.forge.held().unwrap();
+            assert!(held.posted["head"]
                 .iter()
                 .filter(|p| p.name != SLUICE_CHECK)
-                .collect();
-            assert_eq!(per_check.len(), 3);
-            assert!(per_check.iter().all(|p| p.posting.title == "formed again"));
-            assert!(per_check.iter().all(|p| held
-                .posts
-                .iter()
-                .rfind(|(rev, name, _)| rev == "head" && *name == p.name)
-                .is_some_and(|(_, _, sent)| sent.status == Status::Queued)));
+                .all(|p| p.posting.status == Status::Success));
         })
     }
 
     /// A request's earlier report is brought up to date: a request whose
     /// earlier head was blamed, and whose new head lands beside the queue,
     /// has its one report comment edited to the landing beside's, which is
-    /// also its `sluice` check's text, and no check per required check on
+    /// also its `sluice` check's text, and no check for a required check on
     /// its new head, since none was run or replayed there.
     #[test]
     fn a_landing_beside_edits_the_requests_report() {

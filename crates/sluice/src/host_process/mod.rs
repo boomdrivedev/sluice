@@ -2062,7 +2062,7 @@ fn afresh_command(
 /// the host process waits on events, not on a poll.
 #[derive(Debug, Default)]
 pub struct EdgeWakes {
-    /// The minute's backstop, or the room's next lapse.
+    /// The minute's backstop, or a long pass that keeps its part no more.
     pub timers: std::sync::atomic::AtomicU64,
     /// A connection, a signal, a file event, a binding's answer or a
     /// connection's close.
@@ -2171,7 +2171,7 @@ async fn serve(
                 drop(start);
             }
         }
-        let lapse = hosting.room.lock().next_lapse();
+        let let_go = hosting.room.lock().next_let_go();
         let again = take_up.again;
         let ending = ends_at.filter(|at| *at > Instant::now());
         tokio::select! {
@@ -2299,9 +2299,9 @@ async fn serve(
                 upkeep.runs();
                 send_room(hosting, telemetry, &mut sent, &mut names);
             }
-            () = tokio::time::sleep_until(lapse.unwrap_or(far)), if lapse.is_some() => {
+            () = tokio::time::sleep_until(let_go.unwrap_or(far)), if let_go.is_some() => {
                 count(&EDGE.timers);
-                hosting.room.changed();
+                hosting.room.let_go_long_passes();
             }
             _ = backstop.tick() => {
                 count(&EDGE.timers);
@@ -2373,7 +2373,7 @@ fn idle(hosting: &Hosting) -> bool {
     *hosting.children.count().borrow() == 0
         && !hosting.tasks.any()
         && hosting.connections.none()
-        && !hosting.room.lock().busy(Instant::now())
+        && !hosting.room.lock().busy()
         && !attached(&hosting.stores)
 }
 
@@ -2921,6 +2921,7 @@ async fn answer(hosting: &Arc<Hosting>, stream: UnixStream, asking: Asking) -> R
         | Request::Protect { .. }
         | Request::Check { .. }
         | Request::Checks { .. }
+        | Request::CheckStatus { .. }
         | Request::Guard { .. }
         | Request::Protected { .. }
         | Request::ForgeCheck { .. }
@@ -3330,18 +3331,17 @@ pub(crate) fn watch_files(hosting: &Hosting, repository: &Path) {
 
 /// `room` as a person reads it.
 pub(crate) fn view_of(room: &Shared) -> Result<RoomView> {
-    let mut room = room.lock();
+    let room = room.lock();
     let running = room.running()?;
-    let now = Instant::now();
     Ok(RoomView {
         bound: room.bound(),
         reserve: room.reserved(),
         queue: running.queue,
         sessions: running.sessions,
-        waiting: room.waiting(now),
+        waiting: room.waiting(),
         turn: room.turn(),
         drained: room.drained().map(str::to_string),
-        repositories: room.repositories(now)?,
+        repositories: room.repositories()?,
     })
 }
 

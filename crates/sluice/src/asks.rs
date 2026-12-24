@@ -103,6 +103,21 @@ pub fn read_request(cli: &Cli, folder: &Path) -> Option<crate::host_process::pro
             confirm: *confirm,
             new: *new,
         },
+        Some(Command::Check {
+            revision,
+            checks,
+            branch,
+            status: true,
+            json,
+            ..
+        }) => Request::CheckStatus {
+            folder: folder.to_path_buf(),
+            caller: crate::caller::here(),
+            branch: branch.clone(),
+            revision: revision.clone(),
+            checks: checks.clone(),
+            json: *json,
+        },
         Some(Command::Outcomes { drive, after, json }) => Request::Outcomes {
             folder: folder.to_path_buf(),
             caller: crate::caller::here(),
@@ -752,8 +767,9 @@ fn asked_change(cli: &Cli, out: &mut dyn Write, err: &mut dyn Write) -> Option<i
 
 /// `sluice check`, asked of sluice's host process, started where none
 /// answers: its answer printed, and its exit; `None` for any other
-/// command. With `--wait`, each step then asks where the checks stand,
-/// which asks for none of them again.
+/// command, and for `--status`, a read ([`asked_read`]). With `--wait`,
+/// each step then asks where the checks stand, which asks for none of them
+/// again.
 fn asked_check(cli: &Cli, out: &mut dyn Write, err: &mut dyn Write) -> Option<i32> {
     use crate::host_process::protocol::{CheckAsk, Request};
     let Some(Command::Check {
@@ -762,6 +778,7 @@ fn asked_check(cli: &Cli, out: &mut dyn Write, err: &mut dyn Write) -> Option<i3
         branch,
         wait,
         timeout,
+        status: false,
         json,
     }) = &cli.command
     else {
@@ -1224,6 +1241,70 @@ mod tests {
                 remote: None,
                 json: true,
             }
+        );
+    }
+
+    /// satisfies: `a-read-of-sluice-changes-nothing`: `sluice check
+    /// --status` is sent as a read of its own, which starts no `sluice host`
+    /// and which one that does not know it refuses, asking for no check; it
+    /// reads back as it was sent. `sluice check` without it is no read, and
+    /// its ask is written as it was.
+    #[test]
+    fn a_status_of_checks_is_sent_as_a_read() {
+        let folder = Path::new("/work/repo");
+        let line = cli(&[
+            "check",
+            "v0.42.0",
+            "--check",
+            "cli:e2e",
+            "--check",
+            "#check-e2e",
+            "--branch",
+            "main",
+            "--status",
+            "--json",
+        ]);
+        let asked = read_request(&line, folder).expect("a read");
+        assert_eq!(
+            asked,
+            Request::CheckStatus {
+                folder: folder.into(),
+                caller: crate::caller::here(),
+                branch: Some("main".into()),
+                revision: "v0.42.0".into(),
+                checks: vec!["cli:e2e".into(), "#check-e2e".into()],
+                json: true,
+            }
+        );
+        assert!(crate::host_process::reads::is_read(&asked));
+        assert!(!crate::host_process::changes::is_change(&asked));
+        assert!(change_request(&line, folder).is_none(), "no change");
+        assert!(session_request(&line, folder).is_none());
+        let sent = serde_json::to_value(&asked).unwrap();
+        assert_eq!(sent["ask"], "check-status");
+        assert_eq!(serde_json::from_value::<Request>(sent).unwrap(), asked);
+        // The command that `sluice host` runs for it is the one given.
+        let run = crate::host_process::reads::cli_of(asked).expect("a command");
+        assert_eq!(format!("{:?}", run.command), format!("{:?}", line.command),);
+
+        let ask = cli(&["check", "v0.42.0", "--check", "cli:e2e"]);
+        assert!(read_request(&ask, folder).is_none(), "an ask is no read");
+        let sent = Request::Check {
+            folder: folder.into(),
+            caller: Default::default(),
+            check: crate::host_process::protocol::CheckAsk {
+                revision: "v0.42.0".into(),
+                checks: vec!["cli:e2e".into()],
+                ..Default::default()
+            },
+        };
+        assert_eq!(
+            serde_json::to_value(sent).unwrap(),
+            serde_json::json!({
+                "ask": "check",
+                "folder": "/work/repo",
+                "check": { "revision": "v0.42.0", "checks": ["cli:e2e"] },
+            })
         );
     }
 

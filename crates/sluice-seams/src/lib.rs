@@ -1997,6 +1997,12 @@ pub trait Branch {
     /// Commits are read as this host holds them.
     fn named(&self, branch: &str, revision: &str) -> Result<Named>;
 
+    /// The commit that `revision` names, as [`Branch::named`] reads it, with
+    /// no fetch: a tag is read from the host's own tags, and one that only
+    /// the branch's remote holds is [`Named::Nothing`]. A read's, which asks
+    /// no remote (`a-read-of-sluice-changes-nothing`).
+    fn named_here(&self, branch: &str, revision: &str) -> Result<Named>;
+
     /// What this host holds of the branch apart from it, read on the host
     /// alone, with no fetch.
     fn copy(&self, branch: &str) -> Result<HostCopy>;
@@ -2228,8 +2234,7 @@ pub struct VerdictView {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tasks: Vec<TaskProgress>,
     /// While its combination is under test, the checks of its runs not
-    /// yet finished, each on its system: what a check per check shows in
-    /// progress.
+    /// yet finished, each on its system.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pending: Vec<(String, Option<String>)>,
     /// Why the gate could not read the list of quarantined tests when it

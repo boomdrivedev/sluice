@@ -2202,7 +2202,7 @@ mod reads {
         "[tests]\nrunner = \"command\"\ncommand = \"true\"\n\n[branches.main]\ntimeout = \"1m\"\n";
 
     /// Each read of a person or a session, as its command line gives it.
-    const READS: [&[&str]; 15] = [
+    const READS: [&[&str]; 16] = [
         &[],
         &["status"],
         &["status", "main", "--json"],
@@ -2218,7 +2218,16 @@ mod reads {
         &["protect", "--list", "--json"],
         &["forge", "check", "main"],
         &["pool", "check", "main"],
+        STATUS_OF_CHECKS,
     ];
+
+    /// A status of a named check, at the tag that [`tagged`] makes.
+    const STATUS_OF_CHECKS: &[&str] = &["check", "v0.42.0", "--check", "true", "--status"];
+
+    /// The repository's `main` tagged, so a read can name it by its tag.
+    fn tagged(d: &OnDisk) {
+        d.repo.git(&["tag", "v0.42.0", "main"]);
+    }
 
     /// Every file under `dir`, walked whole, by its path relative to `dir`,
     /// with what it holds; a folder by its path alone.
@@ -2268,6 +2277,7 @@ mod reads {
         crate::support::in_kit(|kit| {
             let d = OnDisk::new(&kit, "e2e-reads-no-host", POLICY);
             let w = d.session("a");
+            tagged(&d);
             let hooks = hooked(&d);
             let scratch = support::folder(&kit, "e2e-reads-no-host-marks").join("scratch");
             let (state, hooked, refs_before) = (files(&d.state), files(&hooks), refs(&d));
@@ -2322,6 +2332,7 @@ mod reads {
         crate::support::in_kit(|kit| {
             let d = OnDisk::new(&kit, "e2e-reads-host", POLICY);
             let w = d.session("a");
+            tagged(&d);
             let plain = support::folder(&kit, "e2e-reads-host-plain");
             let _daemon = d.daemon(&plain);
             let hooks = hooked(&d);
@@ -2343,6 +2354,10 @@ mod reads {
                     "{line:?}: {}",
                     text(&out)
                 );
+                if line == STATUS_OF_CHECKS {
+                    assert_eq!(out.status.code(), Some(0), "{line:?}: {}", text(&out));
+                    assert!(text(&out).contains("not asked"), "{}", text(&out));
+                }
             }
             let folder = std::fs::canonicalize(&w).unwrap();
             let mut sub = d

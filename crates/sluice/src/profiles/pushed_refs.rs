@@ -1307,6 +1307,17 @@ impl Branch for PushedRefs {
         )
     }
 
+    /// The host's own tag, in place of the remote's.
+    fn named_here(&self, _: &str, revision: &str) -> Result<sluice_seams::Named> {
+        self.local.named_by(
+            revision,
+            &|tag| self.local.read_ref(&format!("refs/tags/{tag}")),
+            &|branch| {
+                Ok(Branch::held(self, branch)?.is_some() || self.local.held(branch)?.is_some())
+            },
+        )
+    }
+
     /// The host's `refs/heads/<branch>`, sluice's copy of the remote's
     /// branch, read with no fetch.
     fn copy(&self, branch: &str) -> Result<HostCopy> {
@@ -3202,6 +3213,51 @@ mod tests {
             assert_eq!(named(&"0".repeat(40)), Is::Nothing);
             assert_eq!(named("v9"), Is::Nothing);
             assert_eq!(named("no:such *"), Is::Nothing);
+        })
+    }
+
+    /// satisfies: `a-read-of-sluice-changes-nothing`: a revision read on the
+    /// host alone names a commit, a tag of the host's own and a branch, and
+    /// nothing for a tag that only the remote holds. It calls no remote, and
+    /// leaves the host's refs as they were.
+    #[test]
+    fn a_tag_only_the_remote_holds_is_not_named_here() {
+        crate::in_kit(|kit, _| {
+            let remote = ScratchRepo::new(kit.state(), "remote");
+            let one = remote.commit(&[], &[("README", "one\n")]);
+            let last = remote.commit(&[&one], &[("README", "two\n")]);
+            remote.set_ref("refs/heads/main", &last);
+            remote.set_ref("refs/tags/v0.42.0", &one);
+            remote.set_ref("refs/tags/moved", &last);
+
+            let copy = ScratchRepo::new(kit.state(), "copy");
+            copy.config(&format!(
+                "[remote \"origin\"]\n\turl = {}\n",
+                remote.path().display()
+            ));
+            let way = super::fake::Remotes::new();
+            let p = super::PushedRefs::open_through(
+                copy.path(),
+                "origin",
+                None,
+                std::sync::Arc::new(crate::retry::Policy::round()),
+                way.clone(),
+                crate::kit_programs(&kit),
+            )
+            .unwrap();
+            p.fetch("main").unwrap();
+            copy.set_ref("refs/tags/moved", &one);
+
+            let (calls, refs) = (way.calls().len(), p.local.refs_under("refs/").unwrap());
+            let named = |revision: &str| p.named_here("main", revision).unwrap();
+            assert_eq!(named("v0.42.0"), Is::Nothing);
+            assert_eq!(named("refs/tags/v0.42.0"), Is::Nothing);
+            assert_eq!(named("moved"), Is::Commit(one.clone()), "the host's own");
+            assert_eq!(named(one.as_str()), Is::Commit(one.clone()));
+            assert_eq!(named(&last.as_str()[..12]), Is::Commit(last.clone()));
+            assert_eq!(named("main"), Is::Branch);
+            assert_eq!(way.calls().len(), calls, "the remote was asked");
+            assert_eq!(p.local.refs_under("refs/").unwrap(), refs);
         })
     }
 }

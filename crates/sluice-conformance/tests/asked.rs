@@ -1107,6 +1107,306 @@ fn another_host_asks_and_another_runs_it() {
     assert_eq!(run_answer(&h, &tip, "a:tools").state, Stands::Passed);
 }
 
+/// What a status of `checks` reads at `revision`, as the host holds the
+/// branch.
+fn status(h: &Harness, revision: &str, checks: &[&str]) -> Result<Answer, AskRefusal> {
+    let checks: Vec<String> = checks.iter().map(|c| c.to_string()).collect();
+    h.sluice()
+        .holding()
+        .checks_status(BRANCH, revision, &checks)
+        .expect("the status reads")
+}
+
+/// The one check's status, its state that of its one run.
+fn run_status(h: &Harness, at: &Rev, check: &str) -> RunAnswer {
+    let answer = status(h, at.as_str(), &[check]).expect("a status");
+    assert_eq!(answer.checks[0].runs.len(), 1);
+    assert_eq!(answer.checks[0].state, answer.checks[0].runs[0].state);
+    answer.checks[0].runs[0].clone()
+}
+
+/// satisfies: `a-read-of-sluice-changes-nothing`: a status refuses a
+/// revision that the branch does not hold as this host last read it, a
+/// branch's name, and a tag that this host lacks, asking the remote for
+/// none; an ask reads the remote's tag as before.
+#[test]
+fn a_status_refuses_a_revision_the_branch_does_not_hold() {
+    let h = signed("");
+    h.w().on_remote(BRANCH);
+    let tip = h.tip();
+    let head = h.work("unit/1", "agent-1", &[("a/one", Some("1"))]);
+    h.w().tag_on_remote("v0.42.0", &tip);
+    let version = h.version();
+    let fetches = h.w().fetches();
+
+    let refused = status(&h, head.as_str(), &["a:tools"]).unwrap_err();
+    assert!(matches!(refused, AskRefusal::NotHeld { .. }), "{refused}");
+    assert!(
+        refused
+            .to_string()
+            .starts_with(&format!("{BRANCH} does not hold {head}")),
+        "{refused}"
+    );
+    assert_eq!(
+        status(&h, BRANCH, &["a:tools"]),
+        Err(AskRefusal::BranchNamed(BRANCH.into()))
+    );
+    let refused = status(&h, "v0.42.0", &["a:tools"]).unwrap_err();
+    assert_eq!(
+        refused.to_string(),
+        "this host holds no commit and no tag v0.42.0, and a status asks no remote: name the \
+         commit"
+    );
+    assert_eq!(h.w().fetches(), fetches, "the remote was asked");
+    assert_eq!(h.version(), version);
+
+    // An ask reads the tag of the remote, and a status the host's own.
+    assert_eq!(read(&h, "v0.42.0", &["a:tools"]).unwrap().revision, tip);
+    assert!(h.w().fetches() > fetches);
+    h.w().tag("v0.42.0", &tip);
+    assert_eq!(status(&h, "v0.42.0", &["a:tools"]).unwrap().revision, tip);
+
+    // A commit that landed and that this host has not fetched is one the
+    // branch does not hold here yet.
+    let landed = h.elsewhere(&[("a/lib", Some("a9"))]);
+    assert!(matches!(
+        status(&h, landed.as_str(), &["a:tools"]),
+        Err(AskRefusal::NotHeld { .. })
+    ));
+    h.tip();
+    assert_eq!(
+        status(&h, landed.as_str(), &["a:tools"]).unwrap().revision,
+        landed
+    );
+}
+
+/// satisfies: `a-read-of-sluice-changes-nothing`,
+/// `a-run-counts-only-through-a-signer-the-gate-trusts`: a status says where
+/// each check stands from the results that count and the asks in the
+/// records, whether or not anyone asked: passed, failed, running, waiting
+/// with why, or not asked, where neither a result nor an ask is.
+#[test]
+fn a_status_says_where_each_check_stands() {
+    // Nobody asked, and nothing ran.
+    let h = placed(E2E_ON_FORGE);
+    let tip = h.tip();
+    let answer = status(&h, tip.as_str(), &["a:tools", "#e2e", "a:tools", "a:gone"]).unwrap();
+    let read: Vec<(&str, Stands, usize)> = answer
+        .checks
+        .iter()
+        .map(|c| (c.check.as_str(), c.state, c.tasks.len()))
+        .collect();
+    assert_eq!(
+        read,
+        [
+            ("a:tools", Stands::NotAsked, 1),
+            ("#e2e", Stands::NotAsked, 0),
+            ("a:gone", Stands::NotAsked, 1),
+        ]
+    );
+    assert_eq!(answer.checks[0].tasks, ["a:tools"]);
+    assert_eq!(answer.checks[0].why, None);
+    assert_eq!(
+        answer.checks[0].runs[0].system.as_deref(),
+        Some("linux-x64")
+    );
+
+    // A pass that nobody asked for: by a signer the branch trusts, and by
+    // one it does not.
+    let passed_by = |h: &Harness, task: &str, system: &str, signer: &str| {
+        h.w().signs_as(signer);
+        let when = "2026-12-15T09:00:00Z";
+        let mut pass = result(&h.tip(), task, "k1", Outcome::Pass, when);
+        pass.signer = Some(signer.into());
+        pass.system = Some(system.into());
+        record(h, &pass);
+        h.w().signs_as("box");
+    };
+    passed_by(&h, "a:tools", "linux-x64", "stranger");
+    assert_eq!(run_status(&h, &tip, "a:tools").state, Stands::NotAsked);
+    passed_by(&h, "a:tools", "linux-x64", "forge");
+    let run = run_status(&h, &tip, "a:tools");
+    assert_eq!(run.state, Stands::Passed);
+    assert_eq!(run.signer.as_deref(), Some("forge"));
+    assert_eq!(run.host.as_deref(), Some("a-host"));
+    assert_eq!(run.ended_at.as_deref(), Some("2026-12-15T09:00:00Z"));
+
+    // Every task of a tag passed: each reads so, and the tag, whose tasks
+    // no ask recorded, does not. Once asked for, it does.
+    passed_by(&h, "a:e2e", "linux-x64", "forge");
+    passed_by(&h, "b:e2e", "linux-x64", "forge");
+    assert_eq!(run_status(&h, &tip, "#e2e").state, Stands::NotAsked);
+    assert_eq!(run_status(&h, &tip, "a:e2e").state, Stands::Passed);
+    assert_eq!(run_status(&h, &tip, "b:e2e").state, Stands::Passed);
+
+    // A tag that was asked for: its tasks wait with it before a round takes
+    // the ask up, run with it, and pass with it.
+    let h = asking(&policy(false, "fail", 4));
+    let tip = h.tip();
+    h.w().hold_runs(true);
+    ask(&h, &tip, &["#e2e"]);
+    let run = run_status(&h, &tip, "a:e2e");
+    assert_eq!(run.state, Stands::Waiting);
+    assert_eq!(
+        run.why.as_deref(),
+        Some("the next round of bolt/x opens its run")
+    );
+    assert!(run.asked_at.is_some());
+    assert_eq!(run_status(&h, &tip, "a:tools").state, Stands::NotAsked);
+    h.step();
+    assert_eq!(run_status(&h, &tip, "a:e2e").state, Stands::Running);
+    assert_eq!(run_status(&h, &tip, "#e2e").state, Stands::Running);
+    h.w().complete_all();
+    h.settle();
+    let answer = status(&h, tip.as_str(), &["#e2e"]).unwrap();
+    assert_eq!(answer.checks[0].state, Stands::Passed);
+    assert_eq!(answer.checks[0].tasks, ["a:e2e", "b:e2e"]);
+
+    // One runs in the pool and one waits for a machine, in the order named.
+    let h = placed(
+        "runners = { linux-x64 = \"ubuntu-24.04\" }\n\n[runs_on]\n\
+         \"a:tools\" = [\"forge\"]\n\"#e2e\" = [\"forge\"]\n\
+         \n[branches.\"bolt/*\".systems_for]\n\"#e2e\" = [\"linux-arm64\"]\n",
+    );
+    let tip = h.tip();
+    ask(&h, &tip, &["a:tools", "#e2e"]);
+    on(&h, "a").step(BRANCH).unwrap();
+    let since = "2026-12-15T09:00:00Z".to_string();
+    h.w()
+        .move_job(&h.w().launches()[0].claim, Job::Running { since });
+    on(&h, "a").step(BRANCH).unwrap();
+    let answer = status(&h, tip.as_str(), &["a:tools", "#e2e"]).unwrap();
+    assert_eq!(answer.checks[0].state, Stands::Running);
+    assert_eq!(answer.checks[0].runs[0].pool.as_deref(), Some("forge"));
+    assert_eq!(answer.checks[1].state, Stands::Waiting);
+    assert_eq!(
+        answer.checks[1].why.as_deref(),
+        Some(
+            "no machine may run it now: it may run only in the pool forge, \
+             which has no runner for linux-arm64"
+        )
+    );
+
+    // One that failed reads so each time, and runs once.
+    let h = asking(&policy(false, "fail", 4));
+    let tip = h.tip();
+    h.w().flaky("a:tools", &[Outcome::Fail]);
+    ask(&h, &tip, &["a:tools"]);
+    h.settle();
+    for _ in 0..2 {
+        let run = run_status(&h, &tip, "a:tools");
+        assert_eq!(run.state, Stands::Failed);
+        assert_eq!(run.why.as_deref(), Some("a:tools failed"));
+        assert!(run.failed[0].log.is_some());
+        h.settle();
+    }
+    assert_eq!(h.w().started().len(), 1);
+
+    // It passed on one system of two.
+    let h = placed(
+        "runners = { linux-x64 = \"ubuntu-24.04\" }\n\
+         \n[branches.\"bolt/*\".systems_for]\n\"a:tools\" = [\"linux-x64\", \"linux-arm64\"]\n",
+    );
+    passed_by(&h, "a:tools", "linux-x64", "forge");
+    let answer = status(&h, h.tip().as_str(), &["a:tools"]).unwrap();
+    let one = &answer.checks[0];
+    assert_eq!(one.state, Stands::NotAsked);
+    let runs: Vec<(Option<&str>, Stands)> = one
+        .runs
+        .iter()
+        .map(|r| (r.system.as_deref(), r.state))
+        .collect();
+    assert_eq!(
+        runs,
+        [
+            (Some("linux-x64"), Stands::Passed),
+            (Some("linux-arm64"), Stands::NotAsked)
+        ]
+    );
+}
+
+/// satisfies: `a-read-of-sluice-changes-nothing`: a status over a branch on
+/// a remote that another host leads leaves the records and this host's note
+/// of the lead's sign of life as they were, fetches nothing and asks the
+/// runner nothing; and the lead's round after it opens no run.
+#[test]
+fn a_status_changes_nothing() {
+    let h = signed("");
+    h.w().on_remote(BRANCH);
+    let tip = h.tip();
+    lead(&h).step(BRANCH).unwrap();
+    // The machine that reads may not lead, so it reads the lead's sign of
+    // life.
+    let reader = || {
+        h.w().be_host("d");
+        h.sluice()
+            .as_peer(Peer {
+                signer: None,
+                name: "d".into(),
+                repository: "this-repository".into(),
+                lease: Duration::from_secs(300),
+                alive: Duration::from_secs(120),
+                systems: None,
+                expire_after: sluice_core::EXPIRE_AFTER,
+            })
+            .holding()
+    };
+    let stands = |check: &str| {
+        let checks = [check.to_string()];
+        let answer = reader().checks_status(BRANCH, tip.as_str(), &checks);
+        answer.unwrap().unwrap().checks[0].clone()
+    };
+    let noted = || {
+        let s = reader();
+        let beat = s.seams().state.observed_beat("a").unwrap();
+        (h.files(), h.version(), beat)
+    };
+
+    // One that never ran, with no note of the lead yet.
+    let before = noted();
+    assert_eq!(before.2, None);
+    let (fetches, runner) = (h.w().fetches(), h.w().tasks_asked());
+    assert_eq!(stands("a:tools").state, Stands::NotAsked);
+    assert_eq!(stands("#e2e").state, Stands::NotAsked);
+    assert_eq!(
+        (h.w().fetches(), h.w().tasks_asked()),
+        (fetches, runner),
+        "a status asked the remote or the runner"
+    );
+    assert_eq!(noted(), before);
+    lead(&h).step(BRANCH).unwrap();
+    assert!(asked(&h).is_empty() && h.w().started().is_empty());
+
+    // One that waits, its lead quiet since: with no note it is taken as
+    // alive, and with one of an older sign of life too.
+    let asks = read(&h, tip.as_str(), &["a:tools"]).unwrap();
+    on(&h, "c").ask_checks(&asks).unwrap();
+    lead(&h).step(BRANCH).unwrap();
+    h.w().advance(chrono::Duration::minutes(6));
+    let no_lead = Some(format!("no host leads {BRANCH}"));
+    for note in [None, Some("an older one")] {
+        if let Some(marker) = note {
+            let s = reader();
+            let at = "2026-01-01T00:00:00Z";
+            s.seams().state.observe_beat("a", marker, at).unwrap();
+        }
+        let before = noted();
+        let (fetches, runner) = (h.w().fetches(), h.w().tasks_asked());
+        let waits = stands("a:tools");
+        assert_eq!(waits.state, Stands::Waiting);
+        assert_ne!(waits.why, no_lead);
+        assert_eq!((h.w().fetches(), h.w().tasks_asked()), (fetches, runner));
+        assert_eq!(noted(), before);
+    }
+
+    // Noted by a command that may, the quiet lead is said.
+    let s = reader();
+    let marker = s.seams().state.beats().unwrap()["a"].0.clone();
+    let at = "2026-01-01T00:00:00Z";
+    s.seams().state.observe_beat("a", &marker, at).unwrap();
+    assert_eq!(stands("a:tools").why, no_lead);
+}
+
 /// One test for each walk that is about runs, each with an asked run and no
 /// submission: a walk that finds a combination's runs alone would miss it.
 mod walks {
