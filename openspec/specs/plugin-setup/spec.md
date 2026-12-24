@@ -10,17 +10,16 @@ Installing sluice and setting a repository up for it from Claude Code.
 The setup skill SHALL check `sluice --version` first and, when sluice is
 missing or older than 0.12, SHALL propose an install or upgrade fit for the
 host and run it only on the user's word. A sluice from the user's own flake
-or Home Manager SHALL be left for the user to update. sluice publishes no
-macOS archive, so on a Mac with neither nix nor Rust the skill SHALL say
-so and propose installing nix first.
+or Home Manager SHALL be left for the user to update. On an
+Apple-silicon Mac with no nix, as on Linux, the skill SHALL propose the
+install from the latest release's archive.
 
 #### Scenario: No sluice on a Mac without nix
 
 - **WHEN** a user asks to set up sluice on an Apple-silicon Mac where
   `sluice`, `nix` and `cargo` are not found
-- **THEN** the skill says that sluice publishes no macOS archive,
-  proposes installing nix and then sluice with it, and asks before
-  running either
+- **THEN** the skill proposes the install from the latest release's
+  archive, `sluice-aarch64-darwin.tar.gz`, and asks before running it
 
 ### Requirement: An upgrade moves the plugins to its version's tag
 
@@ -724,8 +723,10 @@ check` need.
 
 - **WHEN** a user asks to set up sluice on an Apple-silicon Mac where
   `sluice` and `nix` are not found
-- **THEN** the skill shows no install from a release's archive, since
-  sluice publishes no macOS archive
+- **THEN** the skill shows the install of `sluice-aarch64-darwin.tar.gz`
+  from the latest release's tag into `~/.local/bin`, with that tag's
+  version written to `~/.local/bin/sluice.version`, and asks before
+  running it
 
 #### Scenario: A Linux host without nix
 

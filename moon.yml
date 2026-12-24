@@ -41,13 +41,15 @@ tasks:
     inputs: ['/crates/**/*', '/Cargo.toml', '/Cargo.lock', '/devenv.nix', '/devenv.lock', '/.prototools', '/rust-toolchain.toml']
     tags: [check-fast, check-static]
     options: {runFromWorkspaceRoot: true}
-  # Only the files that the ast-grep rules list run git's calls to a remote.
+  # Only the files that the ast-grep rules list run git's calls to a remote, and
+  # no file is an event's of a store's schema.
   fence:
     command: 'sh check-fence.sh'
     inputs:
       - '/check-fence.sh'
       - '/.config/sgconfig.yml'
       - '/.config/ast-grep/**/*'
+      - '/**/*.json'
       - '/**/*.rs'
       - '/**/*.sh'
       - '/**/*.yml'
@@ -72,6 +74,7 @@ tasks:
       - '!/site/.astro/**'
       - '!/site/src/generated/**'
       - '!/site/public/screenshots/**'
+      - '!/.claude/settings.local.json'
       - '!/.ruff_cache/**'
     tags: [check-fast, check-static]
     options: {runFromWorkspaceRoot: true}

@@ -1414,7 +1414,7 @@ fn withdrawn_by_the_operator_then_a_new_commit() {
 }
 
 /// Edited, not repeated: one report comment, edited from testing to landed,
-/// its check passed; a further round, nothing reading differently, posts
+/// its check passed and given none of its own; a further round posts
 /// and edits nothing.
 #[test]
 fn one_report_comment_edited_until_landed() {
@@ -1439,8 +1439,7 @@ fn one_report_comment_edited_until_landed() {
             reports[0]
         );
         assert!(reports[0].contains("| 🟩 | `app:test` |"), "{}", reports[0]);
-        let own = g.check(&head, "sluice / app:test").unwrap();
-        assert_eq!(own.0, Status::Success);
+        assert_eq!(g.check(&head, "sluice / app:test"), None);
         let before = g.posts();
         let edits = g.forge.held().unwrap().edits.len();
         g.step();
@@ -1465,9 +1464,7 @@ fn behind_a_blamed_pull_request_no_failure_is_shown() {
         if let Some((status, _, _)) = g.posted(&head) {
             assert_ne!(status, Status::Failure);
         }
-        if let Some(own) = g.check(&head, "sluice / app:test") {
-            assert_ne!(own.0, Status::Failure, "{own:?}");
-        }
+        assert_eq!(g.check(&head, "sluice / app:test"), None);
         g.step_until("landed", |g| {
             g.of(two).iter().any(|s| s["state"] == "landed")
         });
@@ -1958,6 +1955,26 @@ fn a_request_a_person_opened_lands_named_by_its_title() {
         assert_eq!(
             m.lines().next(),
             Some(format!("chore(land): #{} Review cards, first pass", sub["id"]).as_str()),
+            "{m}"
+        );
+    });
+}
+
+/// A pull request titled by a Conventional Commit lands with its title as
+/// the first line whole, and its number in `Sluice-Submission`.
+#[test]
+fn a_request_titled_by_a_conventional_commit_lands_with_that_line() {
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "");
+        let (n, _) = g.by_hand("unit/hand", &[("h.txt", Some("h\n"))], false);
+        g.gh()
+            .edit(&repo(), n, Some("feat: batch review cards"), "Hand work.")
+            .unwrap();
+        let sub = landed(&g, n);
+        let m = landing_message(&g, &sub);
+        assert_eq!(m.lines().next(), Some("feat: batch review cards"), "{m}");
+        assert!(
+            m.contains(&format!("\n\nSluice-Submission: {}\n", sub["id"])),
             "{m}"
         );
     });
@@ -6200,6 +6217,31 @@ fn a_refused_query_falls_back_to_the_reads_per_pull_request() {
         assert!(!warned.contains(warning), "{warned}");
         assert_eq!(g.calls("query/main"), 2);
         assert_eq!(g.calls(&format!("reviews/{one}")), 1);
+        assert_eq!(g.of(one).len(), 1, "{:?}", g.subs());
+    });
+}
+
+/// A pull request whose head moves while its checks and reviews are read is
+/// left for the next round, though nothing is missing on the head that was
+/// listed: it is not submitted there, nothing is posted on it, and none of
+/// it is read alone; another into main is submitted in the same round, and
+/// the next submits the first
+/// (`what-sluice-reads-of-one-pull-request-decides-that-request-alone`).
+#[test]
+fn a_request_whose_head_moves_while_it_is_read_waits_for_the_next_round() {
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "reviews = 0");
+        g.f.world.hold_runs(true);
+        let (one, one_head) = g.by_hand("unit/moving", &[("1.txt", Some("1\n"))], false);
+        let (two, _) = g.by_hand("unit/standing", &[("2.txt", Some("2\n"))], false);
+        g.forge.moves_while_read(one, true);
+        let warned = g.round().join("\n");
+        assert!(warned.contains("its head moved while"), "{warned}");
+        assert_eq!((g.of(one).len(), g.of(two).len()), (0, 1), "{:?}", g.subs());
+        assert_eq!(g.beside_reads(one, &one_head), 0);
+        assert!(g.posted(&one_head).is_none());
+        g.forge.moves_while_read(one, false);
+        g.round();
         assert_eq!(g.of(one).len(), 1, "{:?}", g.subs());
     });
 }
