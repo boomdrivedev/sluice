@@ -39,7 +39,7 @@ A measure SHALL count the processes started each minute on deneb under one agent
 
 ### Requirement: A read starts no sluice host
 
-The home view, `sluice status`, `sluice overview` with or without `--watch`, `sluice submit --check`, `sluice submit --status`, `sluice inbox`, `sluice protect --list`, `sluice forge check` and `sluice pool check` SHALL reach `sluice host` only where one answers. Where none answers, each SHALL start none, SHALL make no folder of the host's state, and SHALL exit 3. (`a-read-of-sluice-changes-nothing`, `the-service-manager-starts-each-resident`)
+The home view, `sluice status`, `sluice overview` with or without `--watch`, `sluice submit --check`, `sluice submit --status`, `sluice inbox`, `sluice protect --list`, `sluice check --status`, `sluice forge check` and `sluice pool check` SHALL reach `sluice host` only where one answers. Where none answers, each SHALL start none, SHALL make no folder of the host's state, and SHALL exit 3. (`a-read-of-sluice-changes-nothing`, `the-service-manager-starts-each-resident`)
 
 #### Scenario: Each read with no host
 
