@@ -1188,8 +1188,7 @@ impl HostProcess for Running {
 }
 
 /// A session's or a preview's wait for a slot of the host's room: it asks
-/// the room again each time the room changes and when a combination's wait
-/// lapses, says why it waits once for each change, and lets its wait go
+/// the room again each time the room changes, says why it waits once for each change, and lets its wait go
 /// when it is held or dropped.
 struct Waiting {
     execs: Arc<Execs>,
@@ -1250,13 +1249,10 @@ impl Holding for Waiting {
                 return Err(e);
             }
         }
-        let lapse = self.room.lock().next_lapse();
-        let now = Instant::now();
-        let until = lapse.map_or(wait, |l| wait.min(l.saturating_duration_since(now)));
         let (mut changed, stopped) = (self.changed.clone(), self.stopped.clone());
         self.runtime.block_on(async {
             tokio::select! {
-                _ = tokio::time::timeout(until, changed.changed()) => {}
+                _ = tokio::time::timeout(wait, changed.changed()) => {}
                 () = stopped.cancelled() => {}
             }
         });
@@ -1635,7 +1631,7 @@ pub(crate) mod tests {
             ));
             let repository = PathBuf::from("/host/r.git");
             let waiter = room.lock().wait(&repository, Some("main"));
-            assert_eq!(room.lock().waiting(Instant::now()).sessions, 1);
+            assert_eq!(room.lock().waiting().sessions, 1);
             let mut waiting = Waiting {
                 execs: Arc::new(Execs::new()),
                 stage: Stage::default(),
@@ -1654,11 +1650,7 @@ pub(crate) mod tests {
                 },
             };
             assert!(matches!(waiting.next(Duration::ZERO), Ok(None)));
-            assert_eq!(
-                room.lock().waiting(Instant::now()).sessions,
-                0,
-                "counted nowhere"
-            );
+            assert_eq!(room.lock().waiting().sessions, 0, "counted nowhere");
             assert!(waiting.next(Duration::ZERO).is_err(), "its wait is gone");
         });
     }

@@ -176,7 +176,8 @@ weir-delivery = { git = "https://github.com/boomdrivedev/weir", rev = "d9d6029e0
 weir-pack = { git = "https://github.com/boomdrivedev/weir", rev = "d9d6029e01f858e326396da167ea8517b31f0780" }
 weir-bounded = { git = "https://github.com/boomdrivedev/weir", rev = "d9d6029e01f858e326396da167ea8517b31f0780" }
 # The check that the store's committed Rust is what weir's generator writes
-# from `schema/`, with no weir binary and no Node.
+# from the published schema that devenv.yaml pins, with no weir binary and no
+# Node.
 weir-schema = { git = "https://github.com/boomdrivedev/weir", rev = "d9d6029e01f858e326396da167ea8517b31f0780" }
 # Each drive's store, opened through weir's one way for a tool to open its
 # store and synced while an account's `host.toml` names its drive and lists

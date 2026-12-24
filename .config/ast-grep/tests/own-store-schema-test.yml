@@ -1,0 +1,8 @@
+# An event's file of a store's schema, and JSON that is none.
+id: own-store-schema
+invalid:
+  - '{"type": "object", "x-permission": "sluice.submit", "properties": {}}'
+  - '{"x-permission": null}'
+valid:
+  - '{"type": "object", "properties": {}}'
+  - '{"description": "x-permission", "keys": ["x-permission"]}'

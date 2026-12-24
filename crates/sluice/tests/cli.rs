@@ -1316,6 +1316,39 @@ fn a_subject_on_a_branch_with_no_pull_requests_names_its_landing() {
 }
 
 /// `a-landing-writes-one-commit-per-entry-naming-its-work-and-its-verdict`:
+/// a Conventional subject is its landing's first line whole, and the
+/// trailers hold the submission's number.
+#[test]
+fn a_conventional_subject_is_its_landings_first_line() {
+    let f = setup();
+    work(
+        &f,
+        "unit/review",
+        "agent",
+        &[("tests/t_cards.py", Some("x"))],
+    );
+    let (code, out) = sluice(
+        &f,
+        &[
+            "submit",
+            BRANCH,
+            "--worktree",
+            "unit/review",
+            "--subject",
+            "feat: a place keeps its launch",
+        ],
+    );
+    assert_eq!(code, LANDED, "{out}");
+    let m = landing_message(&f, 1);
+    assert_eq!(m.lines().next(), Some("feat: a place keeps its launch"));
+    let (_, trailers) = m.trim_end().rsplit_once("\n\n").unwrap();
+    assert!(
+        trailers.starts_with("Sluice-Submission: 1\nSluice-From: agent (unit/review)\n"),
+        "{m}"
+    );
+}
+
+/// `a-landing-writes-one-commit-per-entry-naming-its-work-and-its-verdict`:
 /// with no subject, a landing commit is named by its branch.
 #[test]
 fn with_no_subject_a_landing_is_named_by_its_branch() {
