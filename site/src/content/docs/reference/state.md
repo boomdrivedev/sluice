@@ -684,7 +684,7 @@ not start, the queue's own fault, while it stands, one for each host or
 pool and system: `[{"host": "pool/forge", "system": "linux-x64", "step":
 "equip", "words": "proto install: could not be run: No such file or
 directory", "since": "2026-12-23T12:37:10Z", "runs": 5, "wait": 960,
-"next": "2026-12-23T13:20:00Z", "first": "10e4791a2b"}]`.
+"next_at": "2026-12-23T13:20:00Z", "first": "10e4791a2b"}]`.
 
 | Field | What it holds |
 |---|---|
@@ -694,15 +694,15 @@ directory", "since": "2026-12-23T12:37:10Z", "runs": 5, "wait": 960,
 | `step`, `words` | The step the last such run failed at, and what it said |
 | `since`, `runs` | When the first failed, and how many have |
 | `wait` | How long the host or pool waits before it tries the branch on that system again, in seconds: 60 at first, twice as long after each further failure, 1800 at most |
-| `next` | When it tries again |
+| `next_at` | When it tries again |
 | `first` | The revision of the branch's first combination when the wait began. Left out where there was none |
 
-A round reads `next` and `first`: it gives the host or pool no run of the
-branch on that system before `next`, while the first combination is
+A round reads `next_at` and `first`: it gives the host or pool no run of the
+branch on that system before `next_at`, while the first combination is
 still `first`. A wait with `asked` holds only checks asked for. One
 without it holds them too, unless its `step` is `setup`, since each tree
 names its own setup. A fault
-an older sluice wrote has no `next`, and holds nothing.
+an older sluice wrote has no `next_at`, and holds nothing.
 No gate or landing reads the list, and nobody is blamed for it.
 
 A host leaves the list, on every system, when it starts a run of the

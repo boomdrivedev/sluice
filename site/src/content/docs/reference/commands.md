@@ -2295,7 +2295,7 @@ could not start: 5 runs of main on pool/forge (linux-x64) since 2026-12-23T12:37
 Once the wait is over, and until the next try, status gives no time.
 `--json` carries the faults under `start_failures`, each with `host`,
 `step`, `words`, `since` and `runs`. It has `system` where the policy
-names one, `asked` where the runs were of checks asked for, and `next`,
+names one, `asked` where the runs were of checks asked for, and `next_at`,
 the time of the next try, while the wait stands.
 
 `sluice status <id>` prints the faults its submission waits for under the

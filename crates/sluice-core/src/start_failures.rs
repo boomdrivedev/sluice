@@ -76,7 +76,7 @@ pub fn note(standing: &mut Vec<StartFailure>, run: &Unstarted<'_>, now: &str) ->
             since: now.into(),
             runs: 1,
             wait: None,
-            next: None,
+            next_at: None,
             first: None,
         };
         lengthen(&mut begun, run.first, now);
@@ -103,7 +103,7 @@ fn on_its_way(f: &StartFailure, run: &Unstarted<'_>, now: &str) -> bool {
     let Some(claimed) = run.claimed else {
         return stands(f, run.first, now).is_some();
     };
-    let next = f.next.as_deref().and_then(time);
+    let next = f.next_at.as_deref().and_then(time);
     let (Some(next), Some(wait), Some(claimed)) = (next, f.wait, time(claimed)) else {
         return false;
     };
@@ -118,7 +118,7 @@ fn lengthen(f: &mut StartFailure, first: Option<&Rev>, now: &str) {
         None => FIRST_WAIT,
     };
     f.wait = Some(wait);
-    f.next = time(now).map(|at| {
+    f.next_at = time(now).map(|at| {
         (at + chrono::Duration::seconds(wait as i64)).to_rfc3339_opts(SecondsFormat::Secs, true)
     });
     f.first = first.cloned();
@@ -134,7 +134,7 @@ fn time(at: &str) -> Option<DateTime<Utc>> {
 /// combination in the queue, is no longer the one the wait began at, and
 /// for a time that cannot be read.
 fn stands<'f>(f: &'f StartFailure, first: Option<&Rev>, now: &str) -> Option<&'f str> {
-    let next = f.next.as_deref()?;
+    let next = f.next_at.as_deref()?;
     (time(now)? < time(next)? && f.first.as_ref() == first).then_some(next)
 }
 
@@ -212,7 +212,7 @@ pub struct StartFailureView {
     pub runs: u64,
     /// When it tries again, while its wait stands.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub next: Option<String>,
+    pub next_at: Option<String>,
 }
 
 /// The failures that stand in `doc`, as a reader is shown them at `now`.
@@ -228,7 +228,7 @@ pub fn views(doc: &BranchDoc, now: &str) -> Vec<StartFailureView> {
             words: f.words.clone(),
             since: f.since.clone(),
             runs: f.runs,
-            next: stands(f, first, now).map(str::to_string),
+            next_at: stands(f, first, now).map(str::to_string),
         })
         .collect()
 }
@@ -360,7 +360,7 @@ mod tests {
             };
             said += note(&mut standing, &one, &failed).len();
             let f = &standing[0];
-            let next = time(f.next.as_deref().unwrap()).unwrap();
+            let next = time(f.next_at.as_deref().unwrap()).unwrap();
             assert_eq!((next - now).num_seconds(), f.wait.unwrap() as i64);
             assert_eq!(f.first.as_ref(), Some(&first));
             waited.push(f.wait.unwrap());
@@ -380,14 +380,14 @@ mod tests {
         note(&mut standing, &one, &at(0, 50));
         assert_eq!(standing[0].runs, 2);
         assert_eq!(standing[0].wait, Some(60));
-        assert_eq!(standing[0].next.as_deref(), Some(at(1, 20).as_str()));
+        assert_eq!(standing[0].next_at.as_deref(), Some(at(1, 20).as_str()));
 
         // With no claim, a failure while the wait stands is such a run's,
         // and one after a change of the first combination is not.
         let mut standing = Vec::new();
         note(&mut standing, &base, &at(0, 0));
         note(&mut standing, &base, &at(0, 30));
-        assert_eq!(standing[0].next.as_deref(), Some(at(1, 0).as_str()));
+        assert_eq!(standing[0].next_at.as_deref(), Some(at(1, 0).as_str()));
         let moved = Rev::new("c2");
         let behind = Unstarted {
             first: Some(&moved),
@@ -395,7 +395,7 @@ mod tests {
         };
         note(&mut standing, &behind, &at(0, 40));
         assert_eq!((standing[0].wait, standing[0].runs), (Some(120), 3));
-        assert_eq!(standing[0].next.as_deref(), Some(at(2, 40).as_str()));
+        assert_eq!(standing[0].next_at.as_deref(), Some(at(2, 40).as_str()));
     }
 
     /// A pool's failure on one system stands while a run of it on another
@@ -480,7 +480,7 @@ mod tests {
         assert_eq!(of(false), None, "no combination waits for an asked check");
 
         // A time that cannot be read holds nothing.
-        standing[0].next = Some("soon".into());
+        standing[0].next_at = Some("soon".into());
         assert_eq!(
             read(&standing, "pool/forge", x64, true, Some(&one), &now),
             None

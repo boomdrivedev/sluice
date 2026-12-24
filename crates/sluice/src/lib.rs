@@ -3651,9 +3651,9 @@ fn tell_faults(
     said: &mut Vec<StartFailureView>,
 ) -> Result<()> {
     let same = |now: &StartFailureView, before: &StartFailureView| {
-        let next = now.next.clone().or_else(|| before.next.clone());
+        let next_at = now.next_at.clone().or_else(|| before.next_at.clone());
         let now = StartFailureView {
-            next,
+            next_at,
             runs: before.runs,
             ..now.clone()
         };

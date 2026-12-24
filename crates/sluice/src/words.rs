@@ -435,7 +435,7 @@ pub fn start_failed(
     failure: &sluice_core::start_failures::StartFailureView,
 ) -> String {
     let on = failure.system.as_ref();
-    let next = failure.next.as_ref();
+    let next = failure.next_at.as_ref();
     format!(
         "could not start: {runs} {of} {branch} on {host}{on} since {since}, its {step} failing, \
          so nobody is blamed and its {who} wait to be tried again{next}: {words}",
@@ -861,7 +861,7 @@ mod tests {
             words: "toolchain: devenv print-dev-env exited 1".into(),
             since: "2026-12-05T10:00:00Z".into(),
             runs: 3,
-            next: None,
+            next_at: None,
         };
         assert_eq!(
             start_failed("main", &failure),
@@ -876,7 +876,7 @@ mod tests {
             words: "proto install: could not be run: No such file or directory".into(),
             since: "2026-12-23T12:37:10Z".into(),
             runs: 5,
-            next: Some("2026-12-23T13:20:00Z".into()),
+            next_at: Some("2026-12-23T13:20:00Z".into()),
             ..failure
         };
         assert_eq!(

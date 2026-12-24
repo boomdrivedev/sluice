@@ -598,7 +598,7 @@ fn jobs(h: &Harness) -> Vec<(String, String, String)> {
 /// Rounds of `round` go on until the one wait's next try, each finding what
 /// `holds` says; how many did.
 fn while_it_waits(h: &Harness, round: impl Fn(), holds: impl Fn()) -> usize {
-    let next = faults(h)[0].next.clone().expect("a wait");
+    let next = faults(h)[0].next_at.clone().expect("a wait");
     let next = chrono::DateTime::parse_from_rfc3339(&next).unwrap();
     for rounds in 0.. {
         round();

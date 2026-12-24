@@ -499,7 +499,7 @@ impl Harness {
     /// tries it again after a start that failed.
     pub fn pass_waits(&self) {
         let waits = self.doc().start_failures;
-        let Some(next) = waits.iter().filter_map(|f| f.next.as_deref()).max() else {
+        let Some(next) = waits.iter().filter_map(|f| f.next_at.as_deref()).max() else {
             return;
         };
         let next = chrono::DateTime::parse_from_rfc3339(next).expect("a time");

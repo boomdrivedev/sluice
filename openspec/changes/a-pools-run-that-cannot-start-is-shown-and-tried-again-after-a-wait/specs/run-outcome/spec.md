@@ -246,7 +246,7 @@ queue's faults on a system where its combination has no run under way
 and no result, a pass with nothing run among them, with the step, its words and the next try. For one with
 no combination under test, it SHALL name each. Its `--json` SHALL carry
 them under `start_failures`, each entry as `sluice status <branch>
---json` gives it, with the next try's time under `next` while a wait
+--json` gives it, with the next try's time under `next_at` while a wait
 stands.
 
 #### Scenario: A submission under test
@@ -256,7 +256,7 @@ stands.
 - **THEN** it names `pool/forge` (`linux-x64`), the step, its words and
   13:20Z, and `sluice status 1 --json` carries an entry under
   `start_failures` with `host`, `system`, `step`, `words`, `since`,
-  `runs` and `next`
+  `runs` and `next_at`
 
 #### Scenario: A submission behind it
 

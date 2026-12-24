@@ -1312,7 +1312,7 @@ fn an_equip_that_fails_blames_no_one_and_posts_nothing() {
         assert_eq!(failures[0]["step"], "equip", "{doc}");
         assert_eq!(failures[0]["words"], EQUIP_FAILS, "{doc}");
         assert!(failures[0]["runs"].as_u64().unwrap() > 3, "{doc}");
-        assert!(failures[0]["next"].is_string(), "{doc}");
+        assert!(failures[0]["next_at"].is_string(), "{doc}");
         let words = g.status_words();
         assert!(
             words.contains("its equip failing, so nobody is blamed"),

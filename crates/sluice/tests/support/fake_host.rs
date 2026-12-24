@@ -633,7 +633,7 @@ pub fn pass_waits(f: &sluice_fakes::Fakes, branch: &str) {
     let snap = sluice_seams::State::read(&f.state, branch).unwrap();
     let line = sluice_core::line::Line::load(branch, snap).unwrap();
     let waits = &line.doc.start_failures;
-    let Some(next) = waits.iter().filter_map(|w| w.next.as_deref()).max() else {
+    let Some(next) = waits.iter().filter_map(|w| w.next_at.as_deref()).max() else {
         return;
     };
     let next = chrono::DateTime::parse_from_rfc3339(next).unwrap();

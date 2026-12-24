@@ -62,7 +62,7 @@ with a default, so an entry of an older sluice reads as one with no wait:
 | `system` | the run's system, left out where the policy names none |
 | `asked` | `true` where an asked check's run failed, else left out |
 | `wait` | the length of the wait, in seconds |
-| `next` | the time of the next try |
+| `next_at` | the time of the next try |
 | `first` | the revision of the first combination in the queue when the wait began, left out where the queue had none |
 
 An entry's key is `host`, `system` and `asked`. `pool/` is the prefix a
@@ -145,11 +145,11 @@ would need the second path anyway.
 
 `start_failures::note` sets it. The first failure waits 60 seconds. A
 further one waits twice the last `wait`, 1800 seconds at most. A run
-claimed at or before the time the standing wait began (`next` less
+claimed at or before the time the standing wait began (`next_at` less
 `wait`) counts in `runs` and leaves the wait as it is, so four jobs sent
 together count as one try. A run with no claim of its own, on a branch
 whose records are the host's files, is read by the time of its failure:
-before `next`, with `first` still the first combination, it leaves the
+before `next_at`, with `first` still the first combination, it leaves the
 wait as it is. A run tried after `first` changed began a try of its own.
 
 `start_failures::waits(standing, who, system, asked, first, now)` is the
@@ -162,7 +162,7 @@ where:
   setup, so the fault says nothing of the asked run's tree. A setup that
   could not be installed has the same step, so an asked run then costs one
   job before its own fault makes it wait.
-- `now` has reached `next`, or `next` cannot be read.
+- `now` has reached `next_at`, or `next_at` cannot be read.
 - `first` differs from the revision of the queue's first combination now.
 
 The first combination is the first of the branch's chain, by its
@@ -195,7 +195,7 @@ which each host keeps for itself. A new lead would start at once, and
 
 `Status::start_failures` and a new `BranchView::start_failures` give each
 entry as a view: `host`, `system`, `asked`, `step`, `words`, `since`,
-`runs`, and `next` only while the wait stands. `wait` and `first` stay in
+`runs`, and `next_at` only while the wait stands. `wait` and `first` stay in
 `branch.json`. One function picks a submission's: of the entries with no
 `asked`, each whose system has no run of the submission's combination
 claimed, running or passed; all of them where no combination of it is
@@ -211,7 +211,7 @@ could not start: 5 runs of main on pool/forge (linux-x64) since 2026-12-23T12:37
 With no wait it says "wait to be tried again", as now. `sluice status
 <n>` and `sluice wait` print the line under the submission's own.
 `sluice wait` prints it again only when the set of entries, a step, words
-or `next` changes, held beside `said_hold`.
+or `next_at` changes, held beside `said_hold`.
 
 ## Risks / Trade-offs
 

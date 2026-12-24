@@ -12345,10 +12345,10 @@ fn status_names_a_setup_that_sluice_does_not_list() {
             .unwrap()
             .timestamp()
     };
-    assert_eq!(time("next") - time("since"), 60, "a minute's wait");
+    assert_eq!(time("next_at") - time("since"), 60, "a minute's wait");
     let v = json(&sluice(&f, &["status", "1", "--json"]).1);
     assert_ne!(v["state"], "failed", "{v}");
-    assert_eq!(v["start_failures"][0]["next"], fault["next"], "{v}");
+    assert_eq!(v["start_failures"][0]["next_at"], fault["next_at"], "{v}");
     assert!(f.world.delivered().is_empty(), "nobody is told");
     assert!(
         warned
@@ -13785,7 +13785,7 @@ fn job_run_hands_over_the_step_its_start_failed_at() {
 }
 
 /// `main`'s one fault, as `sluice status main --json` gives it, and its
-/// line in words, which ends its wait at `next`.
+/// line in words, which ends its wait at `next_at`.
 fn the_fault(f: &Fakes) -> (serde_json::Value, String) {
     let doc = json(&sluice(f, &["status", "main", "--json"]).1);
     let all = doc["start_failures"].as_array().expect("its faults");
@@ -13801,7 +13801,7 @@ fn the_fault(f: &Fakes) -> (serde_json::Value, String) {
         of("host"),
         of("since"),
         of("step"),
-        of("next"),
+        of("next_at"),
         of("words"),
     );
     (all[0].clone(), line)
@@ -13847,13 +13847,13 @@ fn status_says_a_pools_fault_and_its_next_try() {
     let doc = json(&sluice(&f, &["status", BRANCH, "--json"]).1);
     let fault = &doc["start_failures"][0];
     assert!(fault.get("system").is_none(), "{fault}");
-    let next = fault["next"].as_str().unwrap();
+    let next = fault["next_at"].as_str().unwrap();
     let ends = |at: &str| format!("wait to be tried again{at}: {PROTO_FAILS}");
     let said = sluice(&f, &["status", BRANCH]).1;
     assert!(said.contains(&ends(&format!(" at {next}"))), "{said}");
     support::pass_waits(&f, BRANCH);
     let doc = json(&sluice(&f, &["status", BRANCH, "--json"]).1);
-    assert!(doc["start_failures"][0].get("next").is_none(), "{doc}");
+    assert!(doc["start_failures"][0].get("next_at").is_none(), "{doc}");
     let said = sluice(&f, &["status", BRANCH]).1;
     assert!(said.contains(&ends("")), "{said}");
 }
@@ -13966,7 +13966,7 @@ fn a_wait_names_the_fault_and_goes_on_waiting() {
         let (code, said) = sluice(&f, &["wait", "1", "--timeout", "2s", "--json"]);
         assert_eq!(code, sluice::WAITING, "{said}");
         let (fault, _) = the_fault(&f);
-        assert!(fault["next"].is_string(), "{fault}");
+        assert!(fault["next_at"].is_string(), "{fault}");
         assert_eq!(json(&said)["start_failures"], serde_json::json!([fault]));
     });
 }

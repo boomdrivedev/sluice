@@ -22,7 +22,7 @@ fault. Under `--json` its document SHALL carry `start_failures` as
 
 - **WHEN** `sluice wait 1 --timeout 2s --json` runs while the fault
   stands
-- **THEN** it exits 5, and its document carries the fault and its `next`
+- **THEN** it exits 5, and its document carries the fault and its `next_at`
   under `start_failures`
 
 #### Scenario: The pool starts a run

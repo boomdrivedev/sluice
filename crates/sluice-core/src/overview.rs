@@ -1267,7 +1267,7 @@ mod tests {
             serde_json::json!({
                 "host": "pool/forge", "system": system, "asked": asked, "step": "equip",
                 "words": "proto install: could not be run", "since": "2026-12-23T12:37:10Z",
-                "runs": 5, "wait": 960, "next": next, "first": "c1r",
+                "runs": 5, "wait": 960, "next_at": next, "first": "c1r",
             })
         };
         let ended = |none: bool| {
@@ -1320,7 +1320,7 @@ mod tests {
         let given = |v: &BranchView, id: u64| -> Vec<(String, Option<String>)> {
             v.faults_of(id)
                 .into_iter()
-                .map(|f| (f.system.unwrap(), f.next))
+                .map(|f| (f.system.unwrap(), f.next_at))
                 .collect()
         };
         let x64 = (
@@ -1365,7 +1365,7 @@ mod tests {
         // As a reader's document gives it, and one from before it.
         let mut json = serde_json::to_value(&v).unwrap();
         let entry = &json["start_failures"][0];
-        assert_eq!(entry["next"], "2026-12-23T13:20:00Z");
+        assert_eq!(entry["next_at"], "2026-12-23T13:20:00Z");
         assert!(entry.get("wait").is_none() && entry.get("first").is_none());
         json.as_object_mut().unwrap().remove("start_failures");
         let before: BranchView = serde_json::from_value(json).unwrap();

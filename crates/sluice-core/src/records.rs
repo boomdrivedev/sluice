@@ -1484,7 +1484,7 @@ pub struct StartFailure {
     pub wait: Option<u64>,
     /// When it may try again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub next: Option<String>,
+    pub next_at: Option<String>,
     /// The first combination in the queue when the wait began, whose change
     /// ends the wait; `None` where the queue had none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2587,7 +2587,7 @@ mod tests {
         });
         let read: StartFailure = serde_json::from_value(entry.clone()).unwrap();
         assert_eq!((read.system.as_ref(), read.asked), (None, false));
-        assert_eq!((read.wait, read.next.as_ref()), (None, None));
+        assert_eq!((read.wait, read.next_at.as_ref()), (None, None));
         assert_eq!(read.first, None);
         assert_eq!(serde_json::to_value(&read).unwrap(), entry);
         let now = "2026-12-05T10:00:01Z";
