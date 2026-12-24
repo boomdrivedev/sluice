@@ -1,0 +1,813 @@
+  Compiling croner v4.0.3
+        cli:test |         PASS [   0.101s] (1581/1785) sluice::reader_tick a_branch_whose_records_cannot_be_read_is_refused_alone
+        cli:test |         PASS [   0.038s] (1582/1785) sluice::reader_tick a_held_landing_is_pushed_once_a_minute
+        cli:test |         PASS [   0.015s] (1583/1785) sluice::reader_tick an_idle_pass_reads_no_branchs_view
+        cli:test |         PASS [   0.243s] (1584/1785) sluice::requests a_blamed_pull_request_lets_the_take_form
+         cli:aws |    Compiling rustls-native-certs v0.8.5
+        cli:test |         PASS [   0.025s] (1585/1785) sluice::requests a_bolt_submitted_with_no_subject_is_titled_by_its_branch
+        cli:test |         PASS [   0.029s] (1586/1785) sluice::requests a_bolt_too_long_for_one_description
+         cli:aws |    Compiling signature v2.2.0
+        cli:test |         PASS [   0.025s] (1587/1785) sluice::requests a_conflict_seen_early
+         cli:aws |    Compiling crypto-bigint v0.5.5
+        cli:test |         PASS [   0.025s] (1588/1785) sluice::requests a_draft_is_read_from_the_list_alone
+        cli:test |         PASS [   0.027s] (1589/1785) sluice::requests a_draft_waits
+         cli:aws |    Compiling arc-swap v1.9.2
+        cli:test |         PASS [   0.026s] (1590/1785) sluice::requests a_draft_whose_head_cannot_be_fetched_is_only_a_draft
+        cli:test |         PASS [   0.034s] (1591/1785) sluice::requests a_failed_list_ends_intake_and_the_queue_still_lands
+        cli:test |         PASS [   0.026s] (1592/1785) sluice::requests a_forks_pull_request_is_never_submitted
+         cli:aws |    Compiling pkcs8 v0.10.2
+        cli:test |         PASS [   0.036s] (1593/1785) sluice::requests a_group_act_names_each_pull_requests_wait
+        cli:test |         PASS [   0.038s] (1594/1785) sluice::requests a_group_act_stopped_names_each_open_pull_requests_wait
+        cli:test |         PASS [   0.027s] (1595/1785) sluice::requests a_group_submit_answers_with_each_submission_in_json
+         cli:aws |    Compiling aws-credential-types v1.3.1
+        cli:test |         PASS [   0.028s] (1596/1785) sluice::requests a_group_submit_leaves_a_forks_pull_request_alone
+        cli:test |         PASS [   0.047s] (1597/1785) sluice::requests a_group_submit_one_short_of_a_review_is_refused
+        cli:test |         PASS [   0.028s] (1598/1785) sluice::requests a_group_submit_opens_every_pull_request_marked
+         cli:aws |    Compiling aws-types v1.7.0
+         cli:aws |    Compiling hmac v0.12.1
+        cli:test |         PASS [   0.082s] (1599/1785) sluice::requests a_group_submit_queues_three_pull_requests_in_order
+         cli:aws |    Compiling vcpkg v0.2.15
+        cli:test |         PASS [   0.034s] (1600/1785) sluice::requests a_group_submit_refused_then_reviewed_is_taken
+        cli:test |         PASS [   0.075s] (1601/1785) sluice::requests a_group_submit_takes_a_pull_request_held_as_a_draft
+         cli:aws |    Compiling regex-lite v0.1.9
+        cli:test |         PASS [   0.017s] (1602/1785) sluice::requests a_group_submit_with_a_dirty_worktree_pushes_nothing
+         cli:aws |    Compiling cfg_aliases v0.2.2
+        cli:test |         PASS [   0.047s] (1603/1785) sluice::requests a_groups_requests_keep_its_priority
+        cli:test |         PASS [   0.043s] (1604/1785) sluice::requests a_landing_asks_at_once
+         cli:aws |    Compiling elliptic-curve v0.13.8
+        cli:test |         PASS [   0.039s] (1605/1785) sluice::requests a_landing_stands_when_its_release_then_fails
+        cli:test |         PASS [   0.029s] (1606/1785) sluice::requests a_new_commit_submitted_again_is_described
+         cli:aws |    Compiling libsqlite3-sys v0.35.0
+         cli:aws |    Compiling hyper-rustls v0.27.10
+        cli:test |         PASS [   0.031s] (1607/1785) sluice::requests a_new_commit_while_queued
+         cli:aws |    Compiling weir-cadence v0.0.0 (https://github.com/boomdrivedev/weir?rev=9485643a3366cf0215df4f05cbd8b484aa65cbf6#9485643a)
+        cli:test |         PASS [   0.025s] (1608/1785) sluice::requests a_new_head_is_read_again
+        cli:test |         PASS [   0.033s] (1609/1785) sluice::requests a_new_head_no_submit_pushed
+        cli:test |         PASS [   0.031s] (1610/1785) sluice::requests a_new_head_submitted_while_queued
+        cli:test |         PASS [   0.029s] (1611/1785) sluice::requests a_new_head_with_a_subject_retitles_it
+        cli:test |         PASS [   0.027s] (1612/1785) sluice::requests a_new_head_with_no_subject_keeps_the_title
+        cli:test |         PASS [   0.035s] (1613/1785) sluice::requests a_one_shot_overview_lists_requests_taken_in_elsewhere
+        cli:test |         PASS [   0.026s] (1614/1785) sluice::requests a_pull_request_opened_by_hand
+        cli:test |         PASS [   0.027s] (1615/1785) sluice::requests a_pull_request_waiting_on_a_check_is_read_at_each_asking
+         cli:aws |    Compiling gix-commitgraph v0.41.0
+         cli:aws |    Compiling aws-smithy-observability v0.3.0
+        cli:test |         PASS [   0.078s] (1616/1785) sluice::requests a_pull_requests_landing_withdraws_the_take_that_waits
+         cli:aws |    Compiling curve25519-dalek v4.1.3
+        cli:test |         PASS [   0.071s] (1617/1785) sluice::requests a_pushed_commit_withdraws_a_request_a_take_waits_behind
+         cli:aws |    Compiling pem v4.0.0
+        cli:test |         PASS [   0.032s] (1618/1785) sluice::requests a_queued_pull_request_that_stands_is_read_by_the_list_alone
+        cli:test |         PASS [   0.031s] (1619/1785) sluice::requests a_queued_request_submitted_at_another_priority_takes_it
+        cli:test |         PASS [   0.024s] (1620/1785) sluice::requests a_refused_main_leaves_a_bolt_landing
+         cli:aws |    Compiling hmac v0.13.0
+        cli:test |         PASS [   0.028s] (1621/1785) sluice::requests a_refused_query_falls_back_to_the_reads_per_pull_request
+        cli:test |         PASS [   0.048s] (1622/1785) sluice::requests a_repositorys_branches_share_one_list_each_interval
+        cli:test |         PASS [   0.038s] (1623/1785) sluice::requests a_request_a_person_opened_lands_named_by_its_title
+         cli:aws |    Compiling tls_codec_derive v0.4.2
+         cli:aws |    Compiling hashbrown v0.16.1
+        cli:test |         PASS [   0.050s] (1624/1785) sluice::requests a_request_by_name_is_collected_by_no_worktree
+       nix:build | sluice>    Compiling encoding_rs v0.8.42
+        cli:test |         PASS [   0.031s] (1625/1785) sluice::requests a_request_closed_under_test_drops_its_combination
+        cli:test |         PASS [   0.025s] (1626/1785) sluice::requests a_request_is_taken_in_at_its_apis_head_while_its_pull_ref_lags
+         cli:aws |    Compiling foldhash v0.1.5
+        cli:test |         PASS [   0.063s] (1627/1785) sluice::requests a_request_keeps_one_number_while_other_hosts_pass
+        cli:test |         PASS [   0.032s] (1628/1785) sluice::requests a_request_naming_no_priority_is_queued_at_0
+         cli:aws |    Compiling hashbrown v0.15.5
+        cli:test |         PASS [   0.027s] (1629/1785) sluice::requests a_request_opened_before_titles_changed_is_retitled
+        cli:test |         PASS [   0.042s] (1630/1785) sluice::requests a_request_sluice_opened_with_a_subject_lands_named_by_it
+        cli:test |         PASS [   0.039s] (1631/1785) sluice::requests a_request_titled_by_a_conventional_commit_lands_with_that_line
+        cli:test |         PASS [   0.022s] (1632/1785) sluice::requests a_request_whose_branch_moved_on_is_taken_in_at_its_apis_head
+        cli:test |         PASS [   0.036s] (1633/1785) sluice::requests a_request_whose_head_moves_while_it_is_read_waits_for_the_next_round
+         cli:aws |    Compiling tls_codec v0.4.2
+        cli:test |         PASS [   0.073s] (1634/1785) sluice::requests a_requests_post_confirms_its_outcome_on_receipt
+         cli:aws |    Compiling aws-sigv4 v1.6.3
+        cli:test |         PASS [   0.084s] (1635/1785) sluice::requests a_round_between_a_groups_opens_submits_none
+        cli:test |         PASS [   0.032s] (1636/1785) sluice::requests a_round_lands_through_the_pause_and_says_it_once
+        cli:test |         PASS [   0.027s] (1637/1785) sluice::requests a_run_github_keeps_completed_reads_by_its_block
+         cli:aws |    Compiling aws-smithy-runtime v1.16.1
+        cli:test |         PASS [   0.022s] (1638/1785) sluice::requests a_session_submitted_with_a_subject_is_titled_by_it
+        cli:test |         PASS [   0.035s] (1639/1785) sluice::requests a_status_says_a_merged_request_landed_once
+        cli:test |         PASS [   0.024s] (1640/1785) sluice::requests a_subject_on_a_request_opened_by_hand_leaves_its_title
+        cli:test |         PASS [   0.023s] (1641/1785) sluice::requests a_submit_by_name_names_its_pull_requests_wait
+        cli:test |         PASS [   0.030s] (1642/1785) sluice::requests a_submit_by_name_opens_the_request_from_the_branch
+        cli:test |         PASS [   0.042s] (1643/1785) sluice::requests a_submit_leaves_a_request_queued_on_another_host
+        cli:test |         PASS [   0.061s] (1644/1785) sluice::requests a_submit_marks_ready_a_request_another_host_sent_back_not_a_draft
+        cli:test |         PASS [   0.025s] (1645/1785) sluice::requests a_submit_on_the_host_asks_at_once
+         cli:aws |    Compiling gix-revwalk v0.37.0
+        cli:test |         PASS [   0.021s] (1646/1785) sluice::requests a_submit_that_does_not_wait_fails_at_once_on_the_pause
+        cli:test |         PASS [   0.054s] (1647/1785) sluice::requests a_submits_pull_request_sent_back_says_so
+         cli:aws |    Compiling weir-policy v0.0.0 (https://github.com/boomdrivedev/weir?rev=9485643a3366cf0215df4f05cbd8b484aa65cbf6#9485643a)
+        cli:test |         PASS [   0.118s] (1648/1785) sluice::requests a_take_that_waits_holds_no_other_entry_back
+        cli:test |         PASS [   0.333s] (1649/1785) sluice::requests a_take_waits_while_its_branchs_pull_request_is_queued
+        cli:test |         PASS [   0.041s] (1650/1785) sluice::requests a_wait_across_hosts_reads_at_its_pace
+         cli:aws |    Compiling rfc6979 v0.4.0
+▮▮▮▮ cli:test (running for 270s)
+         cli:aws |    Compiling tower-http v0.6.11
+        cli:test |         PASS [   0.035s] (1651/1785) sluice::requests a_wait_beside_a_driver_reads_a_request_another_queue_landed_from_the_branch
+        cli:test |         PASS [   0.054s] (1652/1785) sluice::requests a_wait_by_another_worktrees_pull_request_hands_nothing_over
+         cli:aws |    Compiling gix-attributes v0.37.0
+        cli:test |         PASS [   0.027s] (1653/1785) sluice::requests a_wait_by_pull_request_from_the_main_checkout_follows_it_on_another_host
+        cli:test |         PASS [   0.020s] (1654/1785) sluice::requests a_wait_by_pull_request_into_another_branch_is_not_found
+        cli:test |         PASS [   0.037s] (1655/1785) sluice::requests a_wait_by_pull_request_taken_in_here_prints_its_record
+        cli:test |         PASS [   0.037s] (1656/1785) sluice::requests a_wait_exits_withdrawn_when_the_request_carrying_its_work_closes
+         cli:aws |    Compiling inout v0.1.4
+        cli:test |         PASS [   0.050s] (1657/1785) sluice::requests a_wait_follows_the_new_head_its_submit_withdrew_it_for
+        cli:test |         PASS [   0.025s] (1658/1785) sluice::requests a_wait_on_a_request_taken_in_here_out_of_time_prints_its_record
+         cli:aws |    Compiling toml_datetime v0.7.5+spec-1.1.0
+        cli:test |         PASS [   0.050s] (1659/1785) sluice::requests a_wait_on_a_request_the_operator_withdrew_exits_withdrawn
+        cli:test |         PASS [   0.041s] (1660/1785) sluice::requests a_wait_on_an_older_hand_over_follows_its_pull_request
+        cli:test |         PASS [   0.036s] (1661/1785) sluice::requests a_wait_reads_its_pull_request_once_in_a_quarter_of_the_interval
+        cli:test |         PASS [   0.083s] (1662/1785) sluice::requests a_waiting_group_submit_follows_each_pull_request
+         cli:aws |    Compiling gix-sec v0.16.0
+         cli:aws |    Compiling aws-lc-rs v1.19.0
+        cli:test |         PASS [   0.057s] (1663/1785) sluice::requests a_waiting_submit_ends_with_its_own_submission_when_the_branch_moves_under_it
+         cli:aws |    Compiling xmlparser v0.13.6
+        cli:test |         PASS [   0.051s] (1664/1785) sluice::requests a_waits_words_across_hosts
+        cli:test |         PASS [   0.029s] (1665/1785) sluice::requests a_withdrawn_submission_whose_work_landed_is_reported_landed
+       nix:build | sluice>    Compiling ssh-encoding v0.2.0
+         cli:aws |    Compiling toml v0.9.12+spec-1.1.0
+         cli:aws |    Compiling cipher v0.4.4
+        cli:test |         PASS [   0.151s] (1666/1785) sluice::requests an_equip_that_fails_blames_no_one_and_posts_nothing
+        cli:test |         PASS [   0.027s] (1667/1785) sluice::requests an_older_hand_over_carried_onto_the_remote_is_taken_in_again
+         cli:aws |    Compiling ecdsa v0.16.9
+        cli:test |         PASS [   0.037s] (1668/1785) sluice::requests an_urgent_fix_sent_after_a_bolt_is_tested_first
+        cli:test |         PASS [   0.018s] (1669/1785) sluice::requests another_host_keeps_main_and_this_hosts_step_takes_nothing_in
+        cli:test |         PASS [   0.059s] (1670/1785) sluice::requests behind_a_blamed_pull_request_no_failure_is_shown
+         cli:aws |    Compiling weir-capture v0.0.0 (https://github.com/boomdrivedev/weir?rev=9485643a3366cf0215df4f05cbd8b484aa65cbf6#9485643a)
+        cli:test |         PASS [   0.049s] (1671/1785) sluice::requests blamed_and_left_alone
+        cli:test |         PASS [   0.042s] (1672/1785) sluice::requests blamed_on_another_host
+        cli:test |         PASS [   0.043s] (1673/1785) sluice::requests blamed_then_retried
+         cli:aws |    Compiling aws-runtime v1.10.2
+        cli:test |         PASS [   0.090s] (1674/1785) sluice::requests blamed_then_submitted_again_on_the_same_head
+        cli:test |         PASS [   0.028s] (1675/1785) sluice::requests closed_while_queued
+        cli:test |         PASS [   0.038s] (1676/1785) sluice::requests held_then_marked_ready_by_a_person
+        cli:test |         PASS [   0.053s] (1677/1785) sluice::requests held_then_marked_ready_waits_to_be_taken_in
+        cli:test |         PASS [   0.034s] (1678/1785) sluice::requests held_when_github_refuses_the_draft
+         cli:aws |    Compiling x509-cert v0.2.5
+        cli:test |         PASS [   0.038s] (1679/1785) sluice::requests landed_and_merged_by_landing
+        cli:test |         PASS [   0.031s] (1680/1785) sluice::requests landed_by_another_queue_while_queued
+        cli:test |         PASS [   0.042s] (1681/1785) sluice::requests landed_on_another_host
+        cli:test |         PASS [   0.029s] (1682/1785) sluice::requests no_check_on_its_head_yet
+        cli:test |         PASS [   0.024s] (1683/1785) sluice::requests no_repeated_posts
+        cli:test |         PASS [   0.039s] (1684/1785) sluice::requests no_wait_answers_with_its_submission
+         cli:aws |    Compiling hashlink v0.10.0
+        cli:test |         PASS [   0.044s] (1685/1785) sluice::requests no_wait_on_a_host_that_does_not_take_it_in_names_its_wait
+        cli:test |         PASS [   0.022s] (1686/1785) sluice::requests no_wait_says_its_submission
+        cli:test |         PASS [   0.022s] (1687/1785) sluice::requests no_wait_then_status
+        cli:test |         PASS [   0.022s] (1688/1785) sluice::requests no_wait_waiting_for_a_review_answers_with_the_pull_request
+         cli:aws |    Compiling sigstore-types v0.15.1
+         cli:aws |    Compiling primeorder v0.13.6
+        cli:test |         PASS [   0.023s] (1689/1785) sluice::requests no_wait_waiting_for_a_review_names_its_wait_in_words
+        cli:test |         PASS [   0.026s] (1690/1785) sluice::requests not_yet_taken_in_across_hosts
+        cli:test |         PASS [   0.034s] (1691/1785) sluice::requests nothing_moved_asks_once_a_minute
+        cli:test |         PASS [   0.020s] (1692/1785) sluice::requests one_message_longer_than_github_holds
+         cli:aws |    Compiling ed25519 v2.2.3
+        cli:test |         PASS [   0.044s] (1693/1785) sluice::requests one_of_a_group_closed_holds_the_rest
+         cli:aws |    Compiling futures v0.3.34
+        cli:test |         PASS [   0.128s] (1694/1785) sluice::requests one_of_a_group_on_a_new_head_is_withdrawn_alone
+         cli:aws |    Compiling gix-ref v0.69.0
+        cli:test |         PASS [   0.046s] (1695/1785) sluice::requests one_report_comment_edited_until_landed
+        cli:test |         PASS [   0.028s] (1696/1785) sluice::requests out_of_time_queued_on_the_other_host
+        cli:test |         PASS [   0.022s] (1697/1785) sluice::requests out_of_time_waiting_for_a_review_names_its_wait
+         cli:aws |    Compiling rustls-platform-verifier v0.7.1
+        cli:test |         PASS [   0.020s] (1698/1785) sluice::requests pull_requests_need_records_on_the_remote
+        cli:test |         PASS [   0.027s] (1699/1785) sluice::requests queued_on_the_other_host
+        cli:test |         PASS [   0.034s] (1700/1785) sluice::requests records_on_the_remote_only_the_lead_asks
+        cli:test |         PASS [   0.024s] (1701/1785) sluice::requests reviews_on_an_older_head_do_not_count
+         cli:aws |    Compiling aws-smithy-json v0.65.0
+        cli:test |         PASS [   0.032s] (1702/1785) sluice::requests reviews_that_cannot_be_read_hold_no_other
+        cli:test |         PASS [   0.045s] (1703/1785) sluice::requests run_again_marks_a_draft_ready
+         cli:aws |    Compiling encoding_rs v0.8.42
+        cli:test |         PASS [   0.060s] (1704/1785) sluice::requests run_again_marks_ready_a_draft_another_host_sent_back
+       nix:build | sluice>    Compiling sha1 v0.11.0
+        cli:test |         PASS [   0.083s] (1705/1785) sluice::requests s56_a_refused_request_opened_by_hand_is_taken_again_once_reviewed
+         cli:aws |    Compiling ssh-encoding v0.2.0
+        cli:test |         PASS [   0.095s] (1706/1785) sluice::requests s56_a_refused_request_waits_for_its_submitter
+         cli:aws |    Compiling sha1 v0.11.0
+        cli:test |         PASS [   0.044s] (1707/1785) sluice::requests s56_a_request_the_operator_withdrew_waits_for_a_new_head
+         cli:aws |    Compiling gix-config-value v0.21.0
+         cli:aws |    Compiling livestore-core v0.0.0 (https://github.com/afterthought/livestore-contrib?rev=fc59ceea48433714d97ba23bd27273d40aac11a2#fc59ceea)
+        cli:test |         PASS [   0.053s] (1708/1785) sluice::requests s63_a_request_sluice_cannot_fetch_holds_no_other
+        cli:test |         PASS [   0.024s] (1709/1785) sluice::requests status_names_a_draft
+        cli:test |         PASS [   0.025s] (1710/1785) sluice::requests status_names_the_head_waiting_for_a_review
+         cli:aws |    Compiling livestore-macros v0.0.0 (https://github.com/afterthought/livestore-contrib?rev=fc59ceea48433714d97ba23bd27273d40aac11a2#fc59ceea)
+        cli:test |         PASS [   0.051s] (1711/1785) sluice::requests status_of_a_request_another_host_sent_back
+         cli:aws |    Compiling fallible-streaming-iterator v0.1.9
+        cli:test |         PASS [   0.035s] (1712/1785) sluice::requests status_shows_this_hosts_standing_intake_refusal
+        cli:test |         PASS [   0.028s] (1713/1785) sluice::requests submit_opens_then_updates_a_pull_request
+        cli:test |         PASS [   0.017s] (1714/1785) sluice::requests submit_refuses_a_dirty_worktree
+         cli:aws |    Compiling untrusted v0.7.1
+        cli:test |         PASS [   0.017s] (1715/1785) sluice::requests submit_refuses_a_gate_requiring_a_task_kept_out_of_ci
+        cli:test |         PASS [   0.023s] (1716/1785) sluice::requests submitted_again_at_the_same_head_edits_nothing
+         cli:aws |    Compiling fallible-iterator v0.3.0
+        cli:test |         PASS [   0.067s] (1717/1785) sluice::requests submitted_by_the_operators_ops
+        cli:test |         PASS [   0.025s] (1718/1785) sluice::requests submitted_here_taken_in_there
+         cli:aws |    Compiling ssh-cipher v0.2.0
+         cli:aws |    Compiling livestore-schema v0.0.0 (https://github.com/afterthought/livestore-contrib?rev=fc59ceea48433714d97ba23bd27273d40aac11a2#fc59ceea)
+         cli:aws |    Compiling rusqlite v0.37.0
+        cli:test |         PASS [   0.089s] (1719/1785) sluice::requests taken_in_again_while_github_keeps_the_check_failed
+        cli:test |         PASS [   0.040s] (1720/1785) sluice::requests the_check_names_its_host_and_queue
+         cli:aws |    Compiling reqwest v0.13.5
+        cli:test |         PASS [   0.020s] (1721/1785) sluice::requests the_check_names_what_is_missing
+        cli:test |         PASS [   0.019s] (1722/1785) sluice::requests the_description_still_carries_the_commits
+        cli:test |         PASS [   0.034s] (1723/1785) sluice::requests the_host_sets_the_interval
+▮▮▮▮ cli:aws (running for 30s)
+        cli:test |         PASS [   0.029s] (1724/1785) sluice::requests the_keeper_and_the_check_name_different_hosts
+        cli:test |         PASS [   0.029s] (1725/1785) sluice::requests the_overview_a_watch_gets_carries_a_followed_request_as_kept
+        cli:test |         PASS [   0.028s] (1726/1785) sluice::requests the_querys_reviews_count_as_before
+        cli:test |         PASS [   0.044s] (1727/1785) sluice::requests the_queue_block_follows_the_queues_order
+       nix:build | sluice>    Compiling livestore-core v0.0.0 (https://github.com/afterthought/livestore-contrib?rev=fc59ceea48433714d97ba23bd27273d40aac11a2#fc59ceea)
+        cli:test |         PASS [   0.043s] (1728/1785) sluice::requests the_queue_block_moves_with_the_queue_ahead
+        cli:test |         PASS [   0.029s] (1729/1785) sluice::requests the_state_moves_and_is_posted_unread
+        cli:test |         PASS [   0.025s] (1730/1785) sluice::requests the_status_a_submit_reads_across_hosts
+        cli:test |         PASS [   0.022s] (1731/1785) sluice::requests three_pull_requests_one_query
+        cli:test |         PASS [   0.069s] (1732/1785) sluice::requests timed_out_then_submitted_again_on_the_same_head
+        cli:test |         PASS [   0.085s] (1733/1785) sluice::requests two_of_a_group_ready_submits_none
+        cli:test |         PASS [   0.027s] (1734/1785) sluice::requests two_requests_no_subjects
+        cli:test |         PASS [   0.033s] (1735/1785) sluice::requests two_requests_two_subjects
+        cli:test |         PASS [   0.044s] (1736/1785) sluice::requests wait_follows_a_pull_request
+        cli:test |         PASS [   0.026s] (1737/1785) sluice::requests wait_follows_a_pull_requests_submission
+         cli:aws |    Compiling ed25519-dalek v2.2.0
+        cli:test |         PASS [   0.032s] (1738/1785) sluice::requests waiting_for_a_review_there
+        cli:test |         PASS [   0.028s] (1739/1785) sluice::requests waiting_for_qa
+        cli:test |         PASS [   0.032s] (1740/1785) sluice::requests withdrawn_by_the_operator
+         cli:aws |    Compiling p256 v0.13.2
+        cli:test |         PASS [   0.037s] (1741/1785) sluice::requests withdrawn_by_the_operator_opened_by_hand
+        cli:test |         PASS [   0.042s] (1742/1785) sluice::requests withdrawn_by_the_operator_then_a_new_commit
+        cli:test |         PASS [   0.039s] (1743/1785) sluice::requests withdrawn_by_the_operator_then_retried_by_its_author
+         cli:aws |    Compiling weir-delivery v0.0.0 (https://github.com/boomdrivedev/weir?rev=9485643a3366cf0215df4f05cbd8b484aa65cbf6#9485643a)
+        cli:test |         PASS [   0.053s] (1744/1785) sluice::sessions a_session_run_is_begun_under_the_hosts_lock
+        cli:test |         PASS [   0.013s] (1745/1785) sluice::sessions a_session_run_is_written_read_and_ended
+        cli:test |         PASS [   0.014s] (1746/1785) sluice::sessions a_session_run_whose_supervisor_is_gone_is_dropped
+         cli:aws |    Compiling sluice-setup v0.0.0 (/Users/chuck/.local/share/boomdrive/repositories/boomdrivedev/sluice/sluice.git/sluice/.places/sluice+2Ftry+2Fmain+2F577/crates/sluice-setup)
+        cli:test |         PASS [   0.013s] (1747/1785) sluice::sessions a_session_runs_tasks_are_kept_on_its_record
+        cli:test |         PASS [   0.145s] (1748/1785) sluice::telemetry a_conflict_is_counted
+       nix:build | sluice>    Compiling gix-config-value v0.21.0
+        cli:test |         PASS [   0.030s] (1749/1785) sluice::telemetry a_failure_reports_its_culprit
+         cli:aws |    Compiling gix-traverse v0.63.0
+        cli:test |         PASS [   0.023s] (1750/1785) sluice::telemetry a_landing_reports_its_round_verdict_and_landing
+        cli:test |         PASS [   0.021s] (1751/1785) sluice::telemetry a_refused_landing_is_counted
+        cli:test |         PASS [   0.041s] (1752/1785) sluice::telemetry a_replay_counts_the_time_it_saved
+        cli:test |         PASS [   0.042s] (1753/1785) sluice::telemetry a_replay_is_counted
+▮▮▮▮ nix:build (running for 360s)
+        cli:test |         PASS [   0.037s] (1754/1785) sluice::telemetry a_submission_s_end_is_measured
+         cli:aws |    Compiling sluice-seams v0.0.0 (/Users/chuck/.local/share/boomdrive/repositories/boomdrivedev/sluice/sluice.git/sluice/.places/sluice+2Ftry+2Fmain+2F577/crates/sluice-seams)
+         cli:aws |    Compiling gix-packetline v0.24.0
+         cli:aws |    Compiling opentelemetry v0.33.1
+         cli:aws |    Compiling gix-bitmap v0.6.0
+         cli:aws |    Compiling chacha20 v0.10.2
+         cli:aws |    Compiling filetime v0.2.29
+         cli:aws |    Compiling crossbeam-epoch v0.9.21
+         cli:aws |    Compiling multiversion_no_op v1.0.0
+         cli:aws |    Compiling zlib-rs v0.6.8
+         cli:aws |    Compiling camino v1.2.6
+         cli:aws |    Compiling simdutf8 v0.1.5
+       nix:build | sluice>    Compiling livestore-macros v0.0.0 (https://github.com/afterthought/livestore-contrib?rev=fc59ceea48433714d97ba23bd27273d40aac11a2#fc59ceea)
+         cli:aws |    Compiling sluice-core v0.0.0 (/Users/chuck/.local/share/boomdrive/repositories/boomdrivedev/sluice/sluice.git/sluice/.places/sluice+2Ftry+2Fmain+2F577/crates/sluice-core)
+         cli:aws |    Compiling gix-index v0.57.0
+        cli:test |         PASS [   1.803s] (1755/1785) sluice::telemetry_logs a_collector_out_of_reach_fails_nothing
+       nix:build | sluice>    Compiling untrusted v0.7.1
+         cli:aws |    Compiling rand v0.10.4
+         cli:aws |    Compiling livestore-sqlite v0.0.0 (https://github.com/afterthought/livestore-contrib?rev=fc59ceea48433714d97ba23bd27273d40aac11a2#fc59ceea)
+         cli:aws |    Compiling ssh-key v0.6.7
+       nix:build | sluice>    Compiling fallible-streaming-iterator v0.1.9
+         cli:aws |    Compiling gix-pathspec v0.22.0
+       nix:build | sluice>    Compiling regex-lite v0.1.9
+         cli:aws |    Compiling nix v0.32.0
+       nix:build | sluice>    Compiling fallible-iterator v0.3.0
+         cli:aws |    Compiling nix v0.31.3
+         cli:aws |    Compiling gix-ignore v0.24.0
+         cli:aws |    Compiling rand_core v0.9.5
+         cli:aws |    Compiling ppv-lite86 v0.2.21
+         cli:aws |    Compiling half v2.7.1
+         cli:aws |    Compiling objc2-core-foundation v0.3.2
+       nix:build | sluice>    Compiling rusqlite v0.37.0
+         cli:aws |    Compiling crossbeam-deque v0.8.8
+         cli:aws |    Compiling rand_chacha v0.9.0
+         cli:aws |    Compiling gix-worktree v0.58.0
+         cli:aws |    Compiling livestore-sync v0.0.0 (https://github.com/afterthought/livestore-contrib?rev=fc59ceea48433714d97ba23bd27273d40aac11a2#fc59ceea)
+         cli:aws |    Compiling weir-sign v0.0.0 (https://github.com/boomdrivedev/weir?rev=9485643a3366cf0215df4f05cbd8b484aa65cbf6#9485643a)
+         cli:aws |    Compiling tungstenite v0.30.0
+        cli:test |         PASS [   1.909s] (1756/1785) sluice::telemetry_logs a_command_nests_under_its_caller_s_trace
+        cli:test |         PASS [   0.022s] (1757/1785) sluice::telemetry_logs a_failed_preview_s_output_is_sent_when_it_is_released
+         cli:aws |    Compiling aws-smithy-xml v0.64.0
+         cli:aws |    Compiling webpki-roots v0.26.11
+         cli:aws |    Compiling itertools v0.14.0
+         cli:aws |    Compiling cargo-platform v0.3.3
+         cli:aws |    Compiling gix-url v0.40.0
+         cli:aws |    Compiling arrayvec v0.7.8
+         cli:aws |    Compiling utf8parse v0.2.2
+         cli:aws |    Compiling ciborium-io v0.2.2
+         cli:aws |    Compiling lazy_static v1.5.1
+         cli:aws |    Compiling sharded-slab v0.1.7
+         cli:aws |    Compiling ciborium-ll v0.2.2
+         cli:aws |    Compiling anstyle-parse v1.0.0
+         cli:aws |    Compiling uluru v3.1.0
+         cli:aws |    Compiling cargo_metadata v0.23.1
+         cli:aws |    Compiling prost-derive v0.14.4
+        cli:test |         PASS [   1.810s] (1758/1785) sluice::telemetry_logs a_failure_s_output_is_sent_under_its_verdict_scrubbed
+         cli:aws |    Compiling tokio-tungstenite v0.30.0
+         cli:aws |    Compiling weir-drive-id v0.0.0 (https://github.com/boomdrivedev/weir?rev=9485643a3366cf0215df4f05cbd8b484aa65cbf6#9485643a)
+         cli:aws |    Compiling rand v0.9.5
+         cli:aws |    Compiling gix-filter v0.36.0
+         cli:aws |    Compiling gix-zlib v0.3.0
+         cli:aws |    Compiling gix-discover v0.57.0
+       nix:build | sluice>    Compiling livestore-schema v0.0.0 (https://github.com/afterthought/livestore-contrib?rev=fc59ceea48433714d97ba23bd27273d40aac11a2#fc59ceea)
+         cli:aws |    Compiling weir-instance v0.0.0 (https://github.com/boomdrivedev/weir?rev=9485643a3366cf0215df4f05cbd8b484aa65cbf6#9485643a)
+         cli:aws |    Compiling clru v0.6.3
+         cli:aws |    Compiling gix-imara-diff v0.3.1
+         cli:aws |    Compiling weir-bounded v0.0.0 (https://github.com/boomdrivedev/weir?rev=9485643a3366cf0215df4f05cbd8b484aa65cbf6#9485643a)
+         cli:aws |    Compiling backon v1.6.0
+         cli:aws |    Compiling thread_local v1.1.10
+         cli:aws |    Compiling anstyle v1.0.14
+         cli:aws |    Compiling anstyle-query v1.1.5
+       nix:build | sluice>    Compiling ssh-cipher v0.2.0
+         cli:aws |    Compiling spin v0.10.1
+         cli:aws |    Compiling urlencoding v2.1.3
+        cli:test |         PASS [   1.888s] (1759/1785) sluice::telemetry_logs a_round_is_one_trace_rooted_at_sluice_round
+         cli:aws |    Compiling diff v0.1.13
+         cli:aws |    Compiling colorchoice v1.0.5
+         cli:aws |    Compiling yansi v1.0.1
+         cli:aws |    Compiling separator v0.4.1
+         cli:aws |    Compiling is_terminal_polyfill v1.70.2
+         cli:aws |    Compiling bs58 v0.5.1
+         cli:aws |    Compiling anstream v1.0.0
+         cli:aws |    Compiling cbor-diag v0.1.12
+       nix:build | sluice>    Compiling reqwest v0.13.5
+         cli:aws |    Compiling pretty_assertions v1.4.1
+         cli:aws |    Compiling aws-smithy-query v0.64.0
+         cli:aws |    Compiling crc-fast v1.10.0
+       cli:count |         PASS [  37.513s] (31/31) sluice profiles::records::tests::reads_call_no_remote
+       cli:count | ────────────
+       cli:count |      Summary [  38.110s] 31 tests run: 31 passed, 1097 skipped
+▮▮▮▮ cli:count (3m 29s 628ms, 8e35e09c)
+         cli:aws |    Compiling tracing-subscriber v0.3.23
+         cli:aws |    Compiling weir-attach v0.0.0 (https://github.com/boomdrivedev/weir?rev=9485643a3366cf0215df4f05cbd8b484aa65cbf6#9485643a)
+         cli:aws |    Compiling gix-diff v0.69.0
+        cli:test |         PASS [   1.667s] (1760/1785) sluice::telemetry_logs a_round_links_to_the_trace_its_work_was_submitted_under
+         cli:aws |    Compiling gix-pack v0.76.0
+        cli:test |         PASS [  37.436s] (1761/1785) sluice profiles::records::tests::reads_call_no_remote
+         cli:aws |    Compiling gix-dir v0.31.0
+         cli:aws |    Compiling opentelemetry_sdk v0.33.1
+         cli:aws |    Compiling process-wrap v11.0.0
+         cli:aws |    Compiling livestore-sync-cf v0.0.0 (https://github.com/afterthought/livestore-contrib?rev=fc59ceea48433714d97ba23bd27273d40aac11a2#fc59ceea)
+         cli:aws |    Compiling octocrab v0.54.9
+         cli:aws |    Compiling prost v0.14.4
+        cli:test |         PASS [   1.820s] (1762/1785) sluice::telemetry_logs a_round_s_spans_carry_what_they_are_of
+         cli:aws |    Compiling ciborium v0.2.2
+        cli:test |         PASS [   1.721s] (1763/1785) sluice::telemetry_logs a_submission_s_life_is_a_span_in_the_trace_it_was_submitted_under
+         cli:aws |    Compiling gix-transport v0.61.0
+         cli:aws |    Compiling livestore v0.0.0 (https://github.com/afterthought/livestore-contrib?rev=fc59ceea48433714d97ba23bd27273d40aac11a2#fc59ceea)
+         cli:aws |    Compiling objc2-core-services v0.3.2
+         cli:aws |    Compiling gix-config v0.62.0
+         cli:aws |    Compiling cms v0.2.3
+         cli:aws |    Compiling roxmltree v0.14.1
+         cli:aws |    Compiling gix-shallow v0.15.0
+         cli:aws |    Compiling gix-refspec v0.47.0
+         cli:aws |    Compiling snafu-derive v0.8.9
+         cli:aws |    Compiling md-5 v0.11.0
+         cli:aws |    Compiling http v0.2.12
+         cli:aws |    Compiling assert-json-diff v2.0.2
+        cli:test |         PASS [   1.820s] (1764/1785) sluice::telemetry_logs a_submission_s_steps_are_spans_beneath_its_life
+         cli:aws |    Compiling notify-types v2.3.1
+        cli:test |         PASS [   0.023s] (1765/1785) sluice::telemetry_logs an_exec_s_command_is_one_check_named_scrubbed
+        cli:test |         PASS [   0.021s] (1766/1785) sluice::telemetry_logs an_exec_s_span_holds_each_check_it_ran
+         cli:aws |    Compiling async-trait v0.1.92
+         cli:aws |    Compiling pin-project-internal v1.2.0
+        cli:test |         PASS [   1.783s] (1767/1785) sluice::telemetry_logs a_summary_says_where_the_output_is_kept_and_a_warning_is_sent_whole
+        cli:test |         PASS [   0.023s] (1768/1785) sluice::telemetry_logs with_the_sdk_disabled_nothing_is_sent
+         cli:aws |    Compiling gix-macros v0.2.0
+         cli:aws |    Compiling clap_lex v1.1.0
+         cli:aws |    Compiling rlimit v0.11.0
+         cli:aws |    Compiling ryu-js v1.0.3
+         cli:aws |    Compiling gix-protocol v0.67.0
+         cli:aws |    Compiling serde_json_canonicalizer v0.4.1
+         cli:aws |    Compiling weir-resident v0.0.0 (https://github.com/boomdrivedev/weir?rev=9485643a3366cf0215df4f05cbd8b484aa65cbf6#9485643a)
+         cli:aws |    Compiling clap_builder v4.6.6
+         cli:aws |    Compiling pin-project v1.2.0
+         cli:aws |    Compiling opentelemetry-http v0.33.1
+         cli:aws |    Compiling aws-smithy-protocol-test v0.64.0
+         cli:aws |    Compiling notify v8.2.2
+         cli:aws |    Compiling snafu v0.8.9
+         cli:aws |    Compiling aws-smithy-checksums v0.65.0
+        cli:test |         PASS [   1.837s] (1769/1785) sluice::telemetry_logs at_off_no_log_record_is_sent
+        cli:test |         PASS [   0.047s] (1770/1785) sluice::usage a_command_still_takes_the_telemetry_flags
+        cli:test |         PASS [   0.015s] (1771/1785) sluice::usage a_drive_with_check_or_status_is_refused
+         cli:aws |    Compiling gix-submodule v0.36.0
+        cli:test |         PASS [   0.013s] (1772/1785) sluice::usage a_missing_argument_is_refused
+        cli:test |         PASS [   0.012s] (1773/1785) sluice::usage a_subject_with_check_or_status_is_refused
+        cli:test |         PASS [   0.012s] (1774/1785) sluice::usage an_unknown_command_is_refused
+        cli:test |         PASS [   0.014s] (1775/1785) sluice::usage branch_accept_help_has_an_example
+        cli:test |         PASS [   0.015s] (1776/1785) sluice::usage only_the_root_help_names_the_telemetry_flags
+        cli:test |         PASS [   0.012s] (1777/1785) sluice::usage preview_help_names_its_drive
+        cli:test |         PASS [   0.014s] (1778/1785) sluice::usage submit_help_lists_the_exits_and_not_the_telemetry_flags
+        cli:test |         PASS [   1.879s] (1779/1785) sluice::telemetry_logs with_traces_off_a_failure_s_record_names_no_span
+        cli:test |         PASS [   0.014s] (1780/1785) sluice::usage the_root_help_names_opentelemetrys_off_switches
+        cli:test |         PASS [   0.016s] (1781/1785) sluice::usage the_root_help_names_the_hosts_telemetry_table
+        cli:test |         PASS [   0.019s] (1782/1785) sluice::usage the_telemetry_flags_and_variables_choose_for_the_command_alone
+        cli:test |         PASS [   0.014s] (1783/1785) sluice::usage wait_help_lists_the_exits_and_a_bad_timeout_is_refused
+         cli:aws |    Compiling opentelemetry-proto v0.33.1
+         cli:aws |    Compiling gix-status v0.36.0
+         cli:aws |    Compiling gix-odb v0.86.0
+         cli:aws |    Compiling aws-sdk-sts v1.122.0
+         cli:aws |    Compiling sluice-forge v0.0.0 (/Users/chuck/.local/share/boomdrive/repositories/boomdrivedev/sluice/sluice.git/sluice/.places/sluice+2Ftry+2Fmain+2F577/crates/sluice-forge)
+         cli:aws |    Compiling objc2-io-kit v0.3.2
+         cli:aws |    Compiling flate2 v1.1.11
+         cli:aws |    Compiling sigstore-bundle v0.15.1
+         cli:aws |    Compiling aws-sdk-ssooidc v1.119.0
+         cli:aws |    Compiling aws-sdk-sso v1.117.0
+         cli:aws |    Compiling gix-revision v0.51.0
+         cli:aws |    Compiling hashlink v0.11.1
+         cli:aws |    Compiling ureq-proto v0.6.4
+         cli:aws |    Compiling pem v3.0.6
+         cli:aws |    Compiling simple_asn1 v0.6.4
+         cli:aws |    Compiling serde_urlencoded v0.7.1
+         cli:aws |    Compiling clap_derive v4.6.4
+         cli:aws |    Compiling sha1 v0.10.7
+         cli:aws |    Compiling http-serde v2.1.1
+         cli:aws |    Compiling serde_path_to_error v0.1.20
+         cli:aws |    Compiling secrecy v0.10.3
+         cli:aws |    Compiling lru v0.18.5
+         cli:aws |    Compiling utf8-zero v0.8.1
+         cli:aws |    Compiling sluice v0.0.0 (/Users/chuck/.local/share/boomdrive/repositories/boomdrivedev/sluice/sluice.git/sluice/.places/sluice+2Ftry+2Fmain+2F577/crates/sluice)
+         cli:aws |    Compiling typed-path v0.13.0
+         cli:aws |    Compiling httpdate v1.0.3
+         cli:aws |    Compiling web-time v1.1.0
+         cli:aws |    Compiling file-id v0.2.3
+         cli:aws |    Compiling arraydeque v0.5.1
+         cli:aws |    Compiling notify-debouncer-full v0.6.0
+         cli:aws |    Compiling yaml-rust2 v0.11.1
+         cli:aws |    Compiling opentelemetry-otlp v0.33.1
+         cli:aws |    Compiling clap v4.6.6
+         cli:aws |    Compiling zip v9.2.1
+         cli:aws |    Compiling ureq v3.4.2
+         cli:aws |    Compiling aws-sdk-s3 v1.155.0
+         cli:aws |    Compiling jsonwebtoken v9.3.1
+         cli:aws |    Compiling aws-config v1.13.0
+         cli:aws |    Compiling gix v0.89.0
+▮▮▮▮ cli:test (running for 300s)
+         cli:aws |    Compiling sysinfo v0.37.2
+         cli:aws |    Compiling sluice-store v0.0.0 (/Users/chuck/.local/share/boomdrive/repositories/boomdrivedev/sluice/sluice.git/sluice/.places/sluice+2Ftry+2Fmain+2F577/crates/sluice-store)
+▮▮▮▮ cli:aws (running for 60s)
+▮▮▮▮ nix:build (running for 390s)
+         cli:aws |    Compiling aws-smithy-http-client v1.5.1
+         cli:aws |    Compiling opentelemetry-appender-tracing v0.33.1
+         cli:aws |    Compiling tracing-opentelemetry v0.34.0
+         cli:aws |    Compiling aws-sdk-codebuild v1.143.0
+         cli:aws |    Compiling aws-sdk-kms v1.126.0
+         cli:aws |    Compiling sigstore-crypto v0.15.1
+         cli:aws |    Compiling sigstore-merkle v0.15.1
+         cli:aws |    Compiling sigstore-rekor v0.15.1
+        cli:test |         SLOW [> 60.000s] (─────────) sluice::end_to_end processes::a_real_supervisor_is_heard_by_its_word_and_a_host_stop_leaves_no_result
+         cli:aws |    Compiling sigstore-tsa v0.15.1
+         cli:aws |    Compiling sigstore-trust-root v0.15.1
+         cli:aws |    Compiling sigstore-verify v0.15.1
+         cli:aws |    Compiling tokio-stream v0.1.19
+        cli:test |         SLOW [> 60.000s] (─────────) sluice::end_to_end processes::the_run_supervisor_against_real_processes
+         cli:aws |    Compiling sluice-fakes v0.0.0 (/Users/chuck/.local/share/boomdrive/repositories/boomdrivedev/sluice/sluice.git/sluice/.places/sluice+2Ftry+2Fmain+2F577/crates/sluice-fakes)
+         cli:aws |    Compiling yasna v0.6.0
+         cli:aws |    Compiling rcgen v0.14.10
+         cli:aws |    Compiling sluice-conformance v0.0.0 (/Users/chuck/.local/share/boomdrive/repositories/boomdrivedev/sluice/sluice.git/sluice/.places/sluice+2Ftry+2Fmain+2F577/crates/sluice-conformance)
+         cli:aws |    Compiling sluice-forge-fake v0.0.0 (/Users/chuck/.local/share/boomdrive/repositories/boomdrivedev/sluice/sluice.git/sluice/.places/sluice+2Ftry+2Fmain+2F577/crates/sluice-forge-fake)
+▮▮▮▮ cli:test (running for 330s)
+▮▮▮▮ cli:aws (running for 90s)
+▮▮▮▮ nix:build (running for 420s)
+       nix:build | sluice>    Compiling ed25519-dalek v2.2.0
+       nix:build | sluice>    Compiling p256 v0.13.2
+       nix:build | sluice>    Compiling weir-cadence v0.0.0 (https://github.com/boomdrivedev/weir?rev=9485643a3366cf0215df4f05cbd8b484aa65cbf6#9485643a)
+       nix:build | sluice>    Compiling gix-traverse v0.63.0
+       nix:build | sluice>    Compiling gix-packetline v0.24.0
+       nix:build | sluice>    Compiling opentelemetry v0.33.1
+       nix:build | sluice>    Compiling gix-bitmap v0.6.0
+       nix:build | sluice>    Compiling chacha20 v0.10.2
+       nix:build | sluice>    Compiling filetime v0.2.29
+       nix:build | sluice>    Compiling zlib-rs v0.6.8
+       nix:build | sluice>    Compiling multiversion_no_op v1.0.0
+       nix:build | sluice>    Compiling camino v1.2.6
+       nix:build | sluice>    Compiling xmlparser v0.13.6
+         cli:aws |     Finished `test` profile [unoptimized + debuginfo] target(s) in 1m 55s
+▮▮▮▮ cli:test (running for 360s)
+       nix:build | sluice>    Compiling crossbeam-epoch v0.9.21
+       nix:build | sluice>    Compiling simdutf8 v0.1.5
+         cli:aws | ────────────
+         cli:aws |  Nextest run ID 65203b77-7f3b-4084-a813-b0174df4d9c7 with nextest profile: default
+         cli:aws |     Starting 2 tests across 1 binary (97 tests skipped)
+         cli:aws |         PASS [   0.156s] (1/2) sluice::end_to_end aws::the_aws_calls_over_http
+       nix:build | sluice>    Compiling gix-index v0.57.0
+▮▮▮▮ cli:aws (running for 120s)
+▮▮▮▮ nix:build (running for 450s)
+       nix:build | sluice>    Compiling rand v0.10.4
+       nix:build | sluice>    Compiling weir-policy v0.0.0 (https://github.com/boomdrivedev/weir?rev=9485643a3366cf0215df4f05cbd8b484aa65cbf6#9485643a)
+       nix:build | sluice>    Compiling ssh-key v0.6.7
+       nix:build | sluice>    Compiling livestore-sqlite v0.0.0 (https://github.com/afterthought/livestore-contrib?rev=fc59ceea48433714d97ba23bd27273d40aac11a2#fc59ceea)
+       nix:build | sluice>    Compiling gix-pathspec v0.22.0
+        cli:test |         SLOW [>120.000s] (─────────) sluice::end_to_end processes::a_real_supervisor_is_heard_by_its_word_and_a_host_stop_leaves_no_result
+       nix:build | sluice>    Compiling nix v0.31.3
+       nix:build | sluice>    Compiling nix v0.32.0
+        cli:test |         SLOW [>120.000s] (─────────) sluice::end_to_end processes::the_run_supervisor_against_real_processes
+       nix:build | sluice>    Compiling gix-ignore v0.24.0
+       nix:build | sluice>    Compiling ppv-lite86 v0.2.21
+       nix:build | sluice>    Compiling rand_core v0.9.5
+       nix:build | sluice>    Compiling iana-time-zone v0.1.65
+       nix:build | sluice>    Compiling objc2-core-foundation v0.3.2
+       nix:build | sluice>    Compiling toml_datetime v0.7.5+spec-1.1.0
+       nix:build | sluice>    Compiling crossbeam-deque v0.8.8
+       nix:build | sluice>    Compiling toml v0.9.12+spec-1.1.0
+       nix:build | sluice>    Compiling rand_chacha v0.9.0
+       nix:build | sluice>    Compiling chrono v0.4.45
+       nix:build | sluice>    Compiling gix-worktree v0.58.0
+       nix:build | sluice>    Compiling livestore-sync v0.0.0 (https://github.com/afterthought/livestore-contrib?rev=fc59ceea48433714d97ba23bd27273d40aac11a2#fc59ceea)
+       nix:build | sluice>    Compiling weir-sign v0.0.0 (https://github.com/boomdrivedev/weir?rev=9485643a3366cf0215df4f05cbd8b484aa65cbf6#9485643a)
+       nix:build | sluice>    Compiling weir-capture v0.0.0 (https://github.com/boomdrivedev/weir?rev=9485643a3366cf0215df4f05cbd8b484aa65cbf6#9485643a)
+▮▮▮▮ cli:test (running for 390s)
+       nix:build | sluice>    Compiling tungstenite v0.30.0
+▮▮▮▮ cli:aws (running for 150s)
+▮▮▮▮ nix:build (running for 480s)
+       nix:build | sluice>    Compiling aws-smithy-xml v0.64.0
+       nix:build | sluice>    Compiling webpki-roots v0.26.11
+       nix:build | sluice>    Compiling itertools v0.14.0
+       nix:build | sluice>    Compiling cargo-platform v0.3.3
+       nix:build | sluice>    Compiling gix-url v0.40.0
+       nix:build | sluice>    Compiling utf8parse v0.2.2
+       nix:build | sluice>    Compiling lazy_static v1.5.1
+       nix:build | sluice>    Compiling arrayvec v0.7.8
+       nix:build | sluice>    Compiling uluru v3.1.0
+       nix:build | sluice>    Compiling sharded-slab v0.1.7
+       nix:build | sluice>    Compiling anstyle-parse v1.0.0
+       nix:build | sluice>    Compiling prost-derive v0.14.4
+       nix:build | sluice>    Compiling cargo_metadata v0.23.1
+       nix:build | sluice>    Compiling tokio-tungstenite v0.30.0
+       nix:build | sluice>    Compiling weir-delivery v0.0.0 (https://github.com/boomdrivedev/weir?rev=9485643a3366cf0215df4f05cbd8b484aa65cbf6#9485643a)
+       nix:build | sluice>    Compiling weir-drive-id v0.0.0 (https://github.com/boomdrivedev/weir?rev=9485643a3366cf0215df4f05cbd8b484aa65cbf6#9485643a)
+       nix:build | sluice>    Compiling sluice-seams v0.0.0 (/nix/var/nix/builds/nix-24513-2829614082/source/crates/sluice-seams)
+       nix:build | sluice>    Compiling sluice-setup v0.0.0 (/nix/var/nix/builds/nix-24513-2829614082/source/crates/sluice-setup)
+       nix:build | sluice>    Compiling rand v0.9.5
+       nix:build | sluice>    Compiling gix-filter v0.36.0
+▮▮▮▮ cli:test (running for 420s)
+       nix:build | sluice>    Compiling gix-zlib v0.3.0
+         cli:aws |         SLOW [> 60.000s] (───) sluice::end_to_end aws::pool_check_reads_aws_as_the_callers_profile
+       nix:build | sluice>    Compiling gix-discover v0.57.0
+▮▮▮▮ cli:aws (running for 180s)
+       nix:build | sluice>    Compiling weir-instance v0.0.0 (https://github.com/boomdrivedev/weir?rev=9485643a3366cf0215df4f05cbd8b484aa65cbf6#9485643a)
+▮▮▮▮ nix:build (running for 510s)
+       nix:build | sluice>    Compiling clru v0.6.3
+       nix:build | sluice>    Compiling gix-imara-diff v0.3.1
+        cli:test |         SLOW [>180.000s] (─────────) sluice::end_to_end processes::a_real_supervisor_is_heard_by_its_word_and_a_host_stop_leaves_no_result
+       nix:build | sluice>    Compiling weir-bounded v0.0.0 (https://github.com/boomdrivedev/weir?rev=9485643a3366cf0215df4f05cbd8b484aa65cbf6#9485643a)
+       nix:build | sluice>    Compiling backon v1.6.0
+        cli:test |         SLOW [>180.000s] (─────────) sluice::end_to_end processes::the_run_supervisor_against_real_processes
+       nix:build | sluice>    Compiling thread_local v1.1.10
+       nix:build | sluice>    Compiling urlencoding v2.1.3
+       nix:build | sluice>    Compiling spin v0.10.1
+       nix:build | sluice>    Compiling is_terminal_polyfill v1.70.2
+       nix:build | sluice>    Compiling anstyle v1.0.14
+       nix:build | sluice>    Compiling anstyle-query v1.1.5
+       nix:build | sluice>    Compiling colorchoice v1.0.5
+       nix:build | sluice>    Compiling anstream v1.0.0
+       nix:build | sluice>    Compiling crc-fast v1.10.0
+       nix:build | sluice>    Compiling tracing-subscriber v0.3.23
+       nix:build | sluice>    Compiling aws-smithy-query v0.64.0
+       nix:build | sluice>    Compiling weir-attach v0.0.0 (https://github.com/boomdrivedev/weir?rev=9485643a3366cf0215df4f05cbd8b484aa65cbf6#9485643a)
+       nix:build | sluice>    Compiling gix-diff v0.69.0
+▮▮▮▮ cli:test (running for 450s)
+▮▮▮▮ cli:aws (running for 210s)
+       nix:build | sluice>    Compiling gix-pack v0.76.0
+▮▮▮▮ nix:build (running for 540s)
+       nix:build | sluice>    Compiling gix-dir v0.31.0
+       nix:build | sluice>    Compiling opentelemetry_sdk v0.33.1
+       nix:build | sluice>    Compiling sluice-core v0.0.0 (/nix/var/nix/builds/nix-24513-2829614082/source/crates/sluice-core)
+       nix:build | sluice>    Compiling process-wrap v11.0.0
+       nix:build | sluice>    Compiling prost v0.14.4
+       nix:build | sluice>    Compiling livestore-sync-cf v0.0.0 (https://github.com/afterthought/livestore-contrib?rev=fc59ceea48433714d97ba23bd27273d40aac11a2#fc59ceea)
+▮▮▮▮ cli:test (running for 480s)
+       nix:build | sluice>    Compiling octocrab v0.54.9
+       nix:build | sluice>    Compiling gix-transport v0.61.0
+         cli:aws |         SLOW [>120.000s] (───) sluice::end_to_end aws::pool_check_reads_aws_as_the_callers_profile
+       nix:build | sluice>    Compiling livestore v0.0.0 (https://github.com/afterthought/livestore-contrib?rev=fc59ceea48433714d97ba23bd27273d40aac11a2#fc59ceea)
+▮▮▮▮ cli:aws (running for 240s)
+▮▮▮▮ nix:build (running for 570s)
+       nix:build | sluice>    Compiling objc2-core-services v0.3.2
+       nix:build | sluice>    Compiling gix-config v0.62.0
+       nix:build | sluice>    Compiling cms v0.2.3
+        cli:test |         SLOW [>240.000s] (─────────) sluice::end_to_end processes::a_real_supervisor_is_heard_by_its_word_and_a_host_stop_leaves_no_result
+       nix:build | sluice>    Compiling gix-shallow v0.15.0
+       nix:build | sluice>    Compiling snafu-derive v0.8.9
+        cli:test |         SLOW [>240.000s] (─────────) sluice::end_to_end processes::the_run_supervisor_against_real_processes
+       nix:build | sluice>    Compiling gix-refspec v0.47.0
+       nix:build | sluice>    Compiling md-5 v0.11.0
+       nix:build | sluice>    Compiling notify-types v2.3.1
+       nix:build | sluice>    Compiling async-trait v0.1.92
+       nix:build | sluice>    Compiling pin-project-internal v1.2.0
+       nix:build | sluice>    Compiling gix-macros v0.2.0
+       nix:build | sluice>    Compiling rlimit v0.11.0
+       nix:build | sluice>    Compiling clap_lex v1.1.0
+       nix:build | sluice>    Compiling ryu-js v1.0.3
+       nix:build | sluice>    Compiling clap_builder v4.6.6
+       nix:build | sluice>    Compiling serde_json_canonicalizer v0.4.1
+       nix:build | sluice>    Compiling gix-protocol v0.67.0
+       nix:build | sluice>    Compiling weir-resident v0.0.0 (https://github.com/boomdrivedev/weir?rev=9485643a3366cf0215df4f05cbd8b484aa65cbf6#9485643a)
+▮▮▮▮ cli:test (running for 510s)
+       nix:build | sluice>    Compiling pin-project v1.2.0
+       nix:build | sluice>    Compiling opentelemetry-http v0.33.1
+▮▮▮▮ cli:aws (running for 270s)
+▮▮▮▮ nix:build (running for 600s)
+       nix:build | sluice>    Compiling notify v8.2.2
+       nix:build | sluice>    Compiling aws-smithy-checksums v0.65.0
+       nix:build | sluice>    Compiling snafu v0.8.9
+       nix:build | sluice>    Compiling gix-submodule v0.36.0
+       nix:build | sluice>    Compiling opentelemetry-proto v0.33.1
+       nix:build | sluice>    Compiling gix-status v0.36.0
+       nix:build | sluice>    Compiling gix-odb v0.86.0
+       nix:build | sluice>    Compiling aws-sdk-sts v1.122.0
+       nix:build | sluice>    Compiling objc2-io-kit v0.3.2
+       nix:build | sluice>    Compiling flate2 v1.1.11
+       nix:build | sluice>    Compiling aws-sdk-ssooidc v1.119.0
+       nix:build | sluice>    Compiling aws-sdk-sso v1.117.0
+       nix:build | sluice>    Compiling sigstore-bundle v0.15.1
+       nix:build | sluice>    Compiling gix-revision v0.51.0
+▮▮▮▮ cli:test (running for 540s)
+       nix:build | sluice>    Compiling hashlink v0.11.1
+       nix:build | sluice>    Compiling simple_asn1 v0.6.4
+         cli:aws |         SLOW [>180.000s] (───) sluice::end_to_end aws::pool_check_reads_aws_as_the_callers_profile
+       nix:build | sluice>    Compiling pem v3.0.6
+       nix:build | sluice>    Compiling ureq-proto v0.6.4
+▮▮▮▮ cli:aws (running for 300s)
+▮▮▮▮ nix:build (running for 630s)
+       nix:build | sluice>    Compiling serde_urlencoded v0.7.1
+       nix:build | sluice>    Compiling clap_derive v4.6.4
+       nix:build | sluice>    Compiling sigstore-crypto v0.15.1
+       nix:build | sluice>    Compiling sha1 v0.10.7
+       nix:build | sluice>    Compiling sigstore-merkle v0.15.1
+       nix:build | sluice>    Compiling sigstore-rekor v0.15.1
+       nix:build | sluice>    Compiling sigstore-trust-root v0.15.1
+       nix:build | sluice>    Compiling sigstore-tsa v0.15.1
+       nix:build | sluice>    Compiling http-serde v2.1.1
+       nix:build | sluice>    Compiling lru v0.18.5
+       nix:build | sluice>    Compiling secrecy v0.10.3
+       nix:build | sluice>    Compiling serde_path_to_error v0.1.20
+       nix:build | sluice>    Compiling utf8-zero v0.8.1
+       nix:build | sluice>    Compiling typed-path v0.13.0
+       nix:build | sluice>    Compiling sluice v0.0.0 (/nix/var/nix/builds/nix-24513-2829614082/source/crates/sluice)
+       nix:build | sluice>    Compiling file-id v0.2.3
+       nix:build | sluice>    Compiling httpdate v1.0.3
+       nix:build | sluice>    Compiling web-time v1.1.0
+       nix:build | sluice>    Compiling arraydeque v0.5.1
+       nix:build | sluice>    Compiling yaml-rust2 v0.11.1
+       nix:build | sluice>    Compiling zip v9.2.1
+       nix:build | sluice>    Compiling opentelemetry-otlp v0.33.1
+       nix:build | sluice>    Compiling notify-debouncer-full v0.6.0
+       nix:build | sluice>    Compiling ureq v3.4.2
+       nix:build | sluice>    Compiling aws-sdk-s3 v1.155.0
+        cli:test |         SLOW [>300.000s] (─────────) sluice::end_to_end processes::a_real_supervisor_is_heard_by_its_word_and_a_host_stop_leaves_no_result
+       nix:build | sluice>    Compiling sigstore-verify v0.15.1
+        cli:test |         SLOW [>300.000s] (─────────) sluice::end_to_end processes::the_run_supervisor_against_real_processes
+       nix:build | sluice>    Compiling aws-config v1.13.0
+       nix:build | sluice>    Compiling clap v4.6.6
+       nix:build | sluice>    Compiling jsonwebtoken v9.3.1
+       nix:build | sluice>    Compiling gix v0.89.0
+▮▮▮▮ cli:test (running for 570s)
+▮▮▮▮ cli:aws (running for 330s)
+▮▮▮▮ nix:build (running for 660s)
+       nix:build | sluice>    Compiling sysinfo v0.37.2
+       nix:build | sluice>    Compiling sluice-store v0.0.0 (/nix/var/nix/builds/nix-24513-2829614082/source/crates/sluice-store)
+       nix:build | sluice>    Compiling sluice-forge v0.0.0 (/nix/var/nix/builds/nix-24513-2829614082/source/crates/sluice-forge)
+       nix:build | sluice>    Compiling tracing-opentelemetry v0.34.0
+       nix:build | sluice>    Compiling opentelemetry-appender-tracing v0.33.1
+       nix:build | sluice>    Compiling roxmltree v0.14.1
+       nix:build | sluice>    Compiling aws-sdk-codebuild v1.143.0
+▮▮▮▮ cli:test (running for 600s)
+         cli:aws |         SLOW [>240.000s] (───) sluice::end_to_end aws::pool_check_reads_aws_as_the_callers_profile
+▮▮▮▮ cli:aws (running for 360s)
+▮▮▮▮ nix:build (running for 690s)
+       nix:build | sluice>    Compiling aws-sdk-kms v1.126.0
+        cli:test |         SLOW [>360.000s] (─────────) sluice::end_to_end processes::a_real_supervisor_is_heard_by_its_word_and_a_host_stop_leaves_no_result
+        cli:test |         SLOW [>360.000s] (─────────) sluice::end_to_end processes::the_run_supervisor_against_real_processes
+       nix:build | sluice>    Compiling aws-smithy-http-client v1.5.1
+▮▮▮▮ cli:test (running for 630s)
+▮▮▮▮ cli:aws (running for 390s)
+▮▮▮▮ nix:build (running for 720s)
+       nix:build | sluice>    Compiling tokio-stream v0.1.19
+▮▮▮▮ cli:test (running for 660s)
+         cli:aws |         SLOW [>300.000s] (───) sluice::end_to_end aws::pool_check_reads_aws_as_the_callers_profile
+▮▮▮▮ cli:aws (running for 420s)
+▮▮▮▮ nix:build (running for 750s)
+        cli:test |         SLOW [>420.000s] (─────────) sluice::end_to_end processes::a_real_supervisor_is_heard_by_its_word_and_a_host_stop_leaves_no_result
+        cli:test |         SLOW [>420.000s] (─────────) sluice::end_to_end processes::the_run_supervisor_against_real_processes
+▮▮▮▮ cli:test (running for 690s)
+▮▮▮▮ cli:aws (running for 450s)
+▮▮▮▮ nix:build (running for 780s)
+▮▮▮▮ cli:test (running for 720s)
+         cli:aws |         SLOW [>360.000s] (───) sluice::end_to_end aws::pool_check_reads_aws_as_the_callers_profile
+▮▮▮▮ cli:aws (running for 480s)
+▮▮▮▮ nix:build (running for 810s)
+       nix:build | sluice>     Finished `release` profile [optimized] target(s) in 13m 15s
+        cli:test |         SLOW [>480.000s] (─────────) sluice::end_to_end processes::a_real_supervisor_is_heard_by_its_word_and_a_host_stop_leaves_no_result
+       nix:build | sluice> Executing cargoInstallPostBuildHook
+       nix:build | sluice> Finished cargoInstallPostBuildHook
+       nix:build | sluice> Finished cargoBuildHook
+       nix:build | sluice> buildPhase completed in 13 minutes 17 seconds
+       nix:build | sluice> Running phase: installPhase
+       nix:build | sluice> Executing cargoInstallHook
+        cli:test |         SLOW [>480.000s] (─────────) sluice::end_to_end processes::the_run_supervisor_against_real_processes
+       nix:build | sluice> Finished cargoInstallHook
+       nix:build | sluice> Running phase: fixupPhase
+       nix:build | sluice> checking for references to /nix/var/nix/builds/nix-24513-2829614082/ in /nix/store/k0zl6acblakada9bi3irfrm6xxry4sz0-sluice...
+       nix:build | sluice> patching script interpreter paths in /nix/store/k0zl6acblakada9bi3irfrm6xxry4sz0-sluice
+       nix:build | sluice> stripping (with command strip and flags -S) in /nix/store/k0zl6acblakada9bi3irfrm6xxry4sz0-sluice/bin
+▮▮▮▮ nix:build (13m 53s 981ms, 02dbad41)
+▮▮▮▮ cli:test (running for 750s)
+▮▮▮▮ cli:aws (running for 510s)
+▮▮▮▮ cli:test (running for 780s)
+         cli:aws |         SLOW [>420.000s] (───) sluice::end_to_end aws::pool_check_reads_aws_as_the_callers_profile
+▮▮▮▮ cli:aws (running for 540s)
+        cli:test |         SLOW [>540.000s] (─────────) sluice::end_to_end processes::a_real_supervisor_is_heard_by_its_word_and_a_host_stop_leaves_no_result
+        cli:test |         SLOW [>540.000s] (─────────) sluice::end_to_end processes::the_run_supervisor_against_real_processes
+▮▮▮▮ cli:test (running for 810s)
+▮▮▮▮ cli:aws (running for 570s)
+▮▮▮▮ cli:test (running for 840s)
+         cli:aws |         SLOW [>480.000s] (───) sluice::end_to_end aws::pool_check_reads_aws_as_the_callers_profile
+▮▮▮▮ cli:aws (running for 600s)
+        cli:test |         SLOW [>600.000s] (─────────) sluice::end_to_end processes::a_real_supervisor_is_heard_by_its_word_and_a_host_stop_leaves_no_result
+        cli:test |         FAIL [ 600.052s] (1784/1785) sluice::end_to_end processes::a_real_supervisor_is_heard_by_its_word_and_a_host_stop_leaves_no_result
+        cli:test |   stdout ───
+        cli:test | 
+        cli:test |     running 1 test
+        cli:test |     test processes::a_real_supervisor_is_heard_by_its_word_and_a_host_stop_leaves_no_result has been running for over 60 seconds
+        cli:test |     test processes::a_real_supervisor_is_heard_by_its_word_and_a_host_stop_leaves_no_result ... FAILED
+        cli:test | 
+        cli:test |     failures:
+        cli:test | 
+        cli:test |     failures:
+        cli:test |         processes::a_real_supervisor_is_heard_by_its_word_and_a_host_stop_leaves_no_result
+        cli:test | 
+        cli:test |     test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 8 filtered out; finished in 600.04s
+        cli:test | 
+        cli:test |   stderr ───
+        cli:test | 
+        cli:test |     thread 'processes::a_real_supervisor_is_heard_by_its_word_and_a_host_stop_leaves_no_result' (412428360) panicked at /Users/chuck/.cargo/git/checkouts/weir-a609498a09e99006/9485643/crates/weir-resident/src/kit/mod.rs:175:9:
+        cli:test |     the test was still running at its limit of 600s
+        cli:test |     note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+        cli:test | 
+        cli:test |   Cancelling due to test failure: 1 test still running
+        cli:test |         SLOW [>600.000s] (─────────) sluice::end_to_end processes::the_run_supervisor_against_real_processes
+        cli:test |         FAIL [ 600.049s] (1785/1785) sluice::end_to_end processes::the_run_supervisor_against_real_processes
+        cli:test |   stdout ───
+        cli:test | 
+        cli:test |     running 1 test
+        cli:test |     test processes::the_run_supervisor_against_real_processes has been running for over 60 seconds
+        cli:test |     test processes::the_run_supervisor_against_real_processes ... FAILED
+        cli:test | 
+        cli:test |     failures:
+        cli:test | 
+        cli:test |     failures:
+        cli:test |         processes::the_run_supervisor_against_real_processes
+        cli:test | 
+        cli:test |     test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 8 filtered out; finished in 600.04s
+        cli:test | 
+        cli:test |   stderr ───
+        cli:test | 
+        cli:test |     thread 'processes::the_run_supervisor_against_real_processes' (412433084) panicked at /Users/chuck/.cargo/git/checkouts/weir-a609498a09e99006/9485643/crates/weir-resident/src/kit/mod.rs:175:9:
+        cli:test |     the test was still running at its limit of 600s
+        cli:test |     note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+        cli:test | 
+        cli:test | ────────────
+        cli:test |      Summary [ 626.532s] 1785 tests run: 1783 passed, 2 failed, 0 skipped
+        cli:test |         FAIL [ 600.052s] (1784/1785) sluice::end_to_end processes::a_real_supervisor_is_heard_by_its_word_and_a_host_stop_leaves_no_result
+        cli:test |         FAIL [ 600.049s] (1785/1785) sluice::end_to_end processes::the_run_supervisor_against_real_processes
+        cli:test | error: test run failed
+▮▮▮▮ cli:test (14m 17s 837ms, a0d9302e)
+▮▮▮▮ cli:aws (running for 630s)
+         cli:aws |         SLOW [>540.000s] (───) sluice::end_to_end aws::pool_check_reads_aws_as_the_callers_profile
+▮▮▮▮ cli:aws (running for 660s)
+▮▮▮▮ cli:aws (running for 690s)
+         cli:aws |         SLOW [>600.000s] (───) sluice::end_to_end aws::pool_check_reads_aws_as_the_callers_profile
+▮▮▮▮ cli:aws (running for 720s)
+         cli:aws |         FAIL [ 602.685s] (2/2) sluice::end_to_end aws::pool_check_reads_aws_as_the_callers_profile
+         cli:aws |   stdout ───
+         cli:aws | 
+         cli:aws |     running 1 test
+         cli:aws |     test aws::pool_check_reads_aws_as_the_callers_profile has been running for over 60 seconds
+         cli:aws |     test aws::pool_check_reads_aws_as_the_callers_profile ... FAILED
+         cli:aws | 
+         cli:aws |     failures:
+         cli:aws | 
+         cli:aws |     failures:
+         cli:aws |         aws::pool_check_reads_aws_as_the_callers_profile
+         cli:aws | 
+         cli:aws |     test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 98 filtered out; finished in 602.67s
+         cli:aws | 
+         cli:aws |   stderr ───
+         cli:aws | 
+         cli:aws |     thread 'aws::pool_check_reads_aws_as_the_callers_profile' (412603643) panicked at /Users/chuck/.cargo/git/checkouts/weir-a609498a09e99006/9485643/crates/weir-resident/src/kit/mod.rs:175:9:
+         cli:aws |     the test was still running at its limit of 600s
+         cli:aws |     note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+         cli:aws | 
+         cli:aws |   Cancelling due to test failure: 
+         cli:aws | ────────────
+         cli:aws |      Summary [ 602.686s] 2 tests run: 1 passed, 1 failed, 97 skipped
+         cli:aws |         FAIL [ 602.685s] (2/2) sluice::end_to_end aws::pool_check_reads_aws_as_the_callers_profile
+         cli:aws | error: test run failed
+▮▮▮▮ cli:aws (12m 1s 418ms, 97ae2d84)
+
+Tasks: 19 completed (4 cached), 2 failed
+ Time: 17m 30s 341ms
+
