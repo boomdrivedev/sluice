@@ -520,11 +520,6 @@ impl Begun {
     fn begin(&mut self, place: &str, run_dir: &Path) -> Result<()> {
         self.0.begin(place, run_dir)
     }
-
-    /// The run's supervisor holds its run directory.
-    fn started(self) {
-        self.0.started()
-    }
 }
 
 /// The executors this host has.
@@ -2546,7 +2541,10 @@ impl Tests for Checks {
             mark,
         };
         let meta = serde_json::to_value(&meta)?;
-        // The executor's supervisor, which holds the run, could not start.
+        // The room goes with the start, which lets it go once the run's
+        // supervisor holds the run directory, and gives it back where it
+        // ends without one. In `sluice host` that is later than this call.
+        // An error is the executor's: its supervisor could not start.
         self.runs
             .start(
                 name,
@@ -2563,10 +2561,9 @@ impl Tests for Checks {
                     check_variable,
                     cgroup: crate::cgroups::Held::here(request.limits.memory),
                 },
+                begun.0,
             )
             .map_err(|e| StartFailed::at(StartFailed::EXECUTOR, e))?;
-        // Its supervisor holds the run directory, which keeps it counted.
-        begun.started();
         Ok(RunHandle(name.clone()))
     }
 

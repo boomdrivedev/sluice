@@ -41,6 +41,12 @@ fn runs(kit: &Kit, common: &Path) -> Runs {
     Runs::new(common, support::kit_sluice(kit), support::programs(kit))
 }
 
+/// The room of a run started of no room: it holds none.
+fn unroomed() -> sluice::host_process::room::Holding {
+    use sluice::host_process::room::{Room, Shared};
+    Shared::new(Room::new(sluice_seams::Cost::default(), 1, 0)).holding(0)
+}
+
 /// `script` run under `sh` in `place`, with `limit`, given a second's grace.
 fn request(place: &Path, script: &str, limit: Option<u64>) -> Request {
     Request {
@@ -143,7 +149,7 @@ fn a_real_supervisor_is_heard_by_its_word_and_a_host_stop_leaves_no_result() {
             .tasks()
             .core(move || {
                 let req = request(&place, "echo $$ > began; exec sleep 600", None);
-                starting.start("p1", &req).unwrap();
+                starting.start("p1", &req, unroomed()).unwrap();
                 let outcome = told.blocking_recv().expect("the start's outcome");
                 support::until_path(&watching, &began, true);
                 support::until_path(&watching, &at.join("pgid"), true);
@@ -191,7 +197,7 @@ fn the_run_supervisor_against_real_processes() {
             "env > seen.part && mv seen.part seen; exec sleep 300",
         );
         req.env.insert("SLUICE_TMP".into(), "/scratch".into());
-        r.start("p1", &req).unwrap();
+        r.start("p1", &req, unroomed()).unwrap();
         let run = r.dir("p1");
         support::until_path(&kit, &run.join("pgid"), true);
         support::until_path(&kit, &place.join("seen"), true);
@@ -213,8 +219,12 @@ fn the_run_supervisor_against_real_processes() {
         assert!(!seen.contains("SLUICE_TEST_LEAK"), "{seen}");
 
         // A command that leaves a process behind and exits 0.
-        r.start("p2", &watched(&place, "sleep 300 & echo $! > left; exit 0"))
-            .unwrap();
+        r.start(
+            "p2",
+            &watched(&place, "sleep 300 & echo $! > left; exit 0"),
+            unroomed(),
+        )
+        .unwrap();
         let e = finished(&r, "p2");
         assert!(e.passed(), "{e:?}");
         let left = Pid::from_raw(number(&place.join("left")));
@@ -228,7 +238,8 @@ fn the_run_supervisor_against_real_processes() {
 
         // A run over its limit, every member of it ignoring `SIGTERM`.
         let ignores = "trap '' TERM; sleep 300 & sleep 300; wait";
-        r.start("p3", &request(&place, ignores, Some(1))).unwrap();
+        r.start("p3", &request(&place, ignores, Some(1)), unroomed())
+            .unwrap();
         let e = finished(&r, "p3");
         assert!(e.timed_out && !e.passed(), "{e:?}");
         assert_eq!(e.signal, Some(libc::SIGKILL), "{e:?}");
