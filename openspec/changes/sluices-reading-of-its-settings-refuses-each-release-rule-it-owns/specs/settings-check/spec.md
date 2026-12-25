@@ -268,7 +268,8 @@ A refusal of a rule of a release that sluice owns SHALL name the file,
 the entry and the rule, by the name of the rule's claim, wherever the
 settings check is reported: the submit, the waiting submit,
 `sluice status`, the pull request's report, and their JSON as `rule`.
-Any other refusal SHALL name no rule.
+Any other refusal SHALL name no rule. A pool's job SHALL refuse no tree
+by such a rule, since the hosts judge them before it starts.
 
 #### Scenario: At the submit
 
@@ -282,6 +283,13 @@ Any other refusal SHALL name no rule.
 - **WHEN** the same worktree is submitted with `--json`
 - **THEN** its entry of `error.settings` holds `file`, `entry`, `why`
   and `rule`
+
+#### Scenario: Another sluice in the pool's job
+
+- **WHEN** the hosts pass a combination whose `sluice.yml` is as their
+  sluice writes it, and the sluice in the pool's job writes a line of it
+  otherwise
+- **THEN** the job runs the combination's checks
 
 #### Scenario: What mends it
 
