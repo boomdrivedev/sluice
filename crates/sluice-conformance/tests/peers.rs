@@ -1370,6 +1370,44 @@ fn a_run_goes_to_the_pool_at_once_with_no_host_or_no_start() {
 }
 
 /// satisfies: `a-pool-gets-a-run-only-when-no-live-host-has-room@2ae0b07cff0f`,
+/// run-claims' "A host with room that waits": the box, with room, could not
+/// start a run on `linux-x64`, and waits. The lead counts none of its room
+/// for the run, and starts it on `forge` at its next round, with no wait of
+/// the pool's usual start of 90 seconds.
+#[test]
+fn a_host_that_waits_to_try_again_holds_no_run_from_the_pool() {
+    let h = with_pool();
+    // The lead is on macOS, where its signer may claim nothing.
+    let lead = || {
+        h.w().platform("macos", "aarch64");
+        keeper(&h).step(BRANCH).unwrap();
+        h.w().platform("linux", "x86_64");
+    };
+    h.w().hold_runs(true);
+    h.work("unit/first", "agent-f", &[("b/lib", Some("b2"))]);
+    h.submit("unit/first");
+    lead();
+    jobs_start_in_90(&h);
+    lead();
+    assert_eq!(h.doc().usual_start("forge"), Some(90));
+
+    signer(&h, "box", "box").step(BRANCH).unwrap();
+    box_holding(&h, 0);
+    h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+    h.submit("unit/a");
+    lead();
+    assert_eq!(pooled_on(&h, "linux-x64"), 1, "the box has room");
+    h.w().start_fails(Some("moon setup exited 1"));
+    signer(&h, "box", "box").step(BRANCH).unwrap();
+    let faults = h.doc().start_failures;
+    assert_eq!(faults.len(), 1, "{faults:?}");
+    assert_eq!(faults[0].host, "box");
+    box_holding(&h, 0);
+    lead();
+    assert_eq!(pooled_on(&h, "linux-x64"), 2, "at the next round");
+}
+
+/// satisfies: `a-pool-gets-a-run-only-when-no-live-host-has-room@2ae0b07cff0f`,
 /// `a-taker-measures-the-lease-by-its-own-observation@03b43dc96d51`,
 /// run-claims' "A new lead": host `b` takes the branch from the lead while
 /// a run waits for the pool's usual start of 90 seconds, its box full, and
@@ -1779,6 +1817,22 @@ fn a_refused_launch_fails_the_round_with_nothing_claimed() {
     let why = refused.ended.as_ref().and_then(|e| e.why.clone()).unwrap();
     assert!(why.contains("the forge refused its dispatch"), "{why}");
     assert!(why.contains("404 Not Found"), "{why}");
+
+    // It is the pool's fault, on that run's system alone.
+    let faults = h.doc().start_failures;
+    assert_eq!(faults.len(), 1, "{faults:?}");
+    let f = &faults[0];
+    assert_eq!(
+        (f.host.as_str(), f.step.as_str()),
+        ("pool/forge", "dispatch")
+    );
+    assert_eq!((&f.system, f.runs), (&refused.system, 1));
+    assert!(f.words.contains("404 Not Found"), "{}", f.words);
+
+    // A dispatch whose answer was not read may have a job, and is none.
+    h.w().fail_next_launch(true);
+    keeper(&h).step(BRANCH).unwrap();
+    assert_eq!(h.doc().start_failures, faults);
 }
 
 /// satisfies: `a-run-counts-only-through-a-signer-the-gate-trusts`,
@@ -2118,7 +2172,7 @@ fn a_heads_run_holds_only_the_checks_its_pool_may_run() {
         .start_head(BRANCH, &head, Some("linux-x64"), "forge")
         .unwrap();
     assert!(
-        matches!(&started, sluice_core::Started::NotRun(why) if why.contains("forge")),
+        matches!(&started, sluice_core::Started::NotRun { why, .. } if why.contains("forge")),
         "{started:?}"
     );
     assert!(h.w().requests().is_empty());
@@ -2170,7 +2224,7 @@ fn a_heads_run_holds_only_the_checks_the_gate_asks_of_its_system() {
     }
     let (started, request) = held(archives, Some("macos-arm64"));
     assert!(
-        matches!(&started, sluice_core::Started::NotRun(why) if why.contains("macos-arm64")),
+        matches!(&started, sluice_core::Started::NotRun { why, .. } if why.contains("macos-arm64")),
         "{started:?}"
     );
     assert!(request.is_none());

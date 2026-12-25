@@ -1288,7 +1288,11 @@ fn an_equip_that_fails_blames_no_one_and_posts_nothing() {
         g.f.world.start_fails(Some(EQUIP_FAILS));
         let (one, first) = g.by_hand("unit/equip-a", &[("a.txt", Some("a\n"))], false);
         let (two, second) = g.by_hand("unit/equip-b", &[("b.txt", Some("b\n"))], false);
-        for _ in 0..6 {
+        // Each round past a wait tries the branch once more.
+        for round in 0..6 {
+            if round > 0 {
+                support::pass_waits(&g.f, "main");
+            }
             g.step();
         }
         for (n, head) in [(one, &first), (two, &second)] {
@@ -1308,13 +1312,22 @@ fn an_equip_that_fails_blames_no_one_and_posts_nothing() {
         assert_eq!(failures[0]["step"], "equip", "{doc}");
         assert_eq!(failures[0]["words"], EQUIP_FAILS, "{doc}");
         assert!(failures[0]["runs"].as_u64().unwrap() > 3, "{doc}");
+        assert!(failures[0]["next_at"].is_string(), "{doc}");
         let words = g.status_words();
         assert!(
             words.contains("its equip failing, so nobody is blamed"),
             "{words}"
         );
+        // A wait on a pull request says it once, and goes on waiting.
+        let n = one.to_string();
+        let args = ["wait", "main", "--pull-request", &n, "--timeout", "10s"];
+        let (code, said) = g.sluice(&args);
+        assert_eq!(code, sluice::WAITING, "{said}");
+        let line = |l: &&str| l.starts_with("could not start: ") && l.contains(EQUIP_FAILS);
+        assert_eq!(said.lines().filter(line).count(), 1, "{said}");
 
         g.f.world.start_fails(None);
+        support::pass_waits(&g.f, "main");
         g.step_until("both landed", |g| {
             [one, two]
                 .iter()

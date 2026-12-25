@@ -16,10 +16,10 @@ use std::io::Write;
 use std::path::Path;
 
 use anyhow::{bail, Context, Result};
-use sluice_core::{Clock, Seams, Sluice, Started, Unsigned};
+use sluice_core::{Clock, JobStart, Seams, Sluice, Started, Unsigned};
 use sluice_seams::{
     Carried, Changes, Guard, Progress, ReadRefused, ResultAsk, Rev, RunHandle, RunLogs, RunReport,
-    Snapshot, State, TaskProgress, Written,
+    Snapshot, StartFailed, State, TaskProgress, Written,
 };
 
 use crate::profiles::checks::Handed;
@@ -36,6 +36,30 @@ pub const PROOF: &str = "proof";
 
 /// The file of a run job's directory saying why it holds no report.
 pub const WHY: &str = "why";
+
+/// The file of a run job's directory naming the step its run's start failed
+/// at, on one line, beside [`WHY`], where the run could not start.
+pub const STEP: &str = "step";
+
+/// What the words of a start that failed begin with in [`WHY`].
+const COULD_NOT_START: &str = "could not start: ";
+
+/// The start that failed which `dir`, a run job's directory whose `why`
+/// says that its run could not start, names: the step in `step`, or `start`
+/// where it names none that sluice knows, as an older sluice's job, and
+/// the step's own words.
+fn failed_start(dir: &Path, why: &str) -> StartFailed {
+    let named = std::fs::read_to_string(dir.join(STEP)).unwrap_or_default();
+    let step = StartFailed::OF_A_JOB
+        .into_iter()
+        .find(|step| *step == named.trim())
+        .unwrap_or(StartFailed::START);
+    let why = why.trim();
+    StartFailed {
+        step: step.into(),
+        words: why.strip_prefix(COULD_NOT_START).unwrap_or(why).into(),
+    }
+}
 
 /// Why a run job's run that started holds no report: its executor stopped
 /// before it reported, or its job was stopped before the run ended. Each is
@@ -100,8 +124,9 @@ pub fn run(
             machine: _,
         } => {
             let unwritten = Unwritten::over(seams.state);
-            // On a pool on GitHub, the run enters the pool's setup in place
-            // of `[tests] toolchain` (`a-pool-names-the-setup-of-its-machines`).
+            // On a pool on GitHub, the run enters the setup that its tree
+            // names for the pool, in place of `[tests] toolchain`
+            // (`a-pool-names-the-setup-of-its-machines@6ba3a963658c`).
             let reading = Sluice::new(
                 Seams {
                     state: &unwritten,
@@ -110,8 +135,15 @@ pub fn run(
                 clock,
             )
             .as_peer(host.peer());
-            let entering = pool_toolchain(&reading, host, &branch, claim.as_deref())?
-                .map(|toolchain| entering::Entering::new(seams.tests, toolchain));
+            let under_test = UnderTest::of(claim.as_deref(), head.as_deref());
+            let entering = match pool_toolchain(&reading, host, &branch, under_test)? {
+                Toolchain::Policy => None,
+                Toolchain::Setup(argv) => Some(entering::Entering::new(seams.tests, argv)),
+                Toolchain::Unread(why) => {
+                    let why = format!("{COULD_NOT_START}{why}");
+                    return no_report(&dir, &why, Some(StartFailed::SETUP), out);
+                }
+            };
             let seams = Seams {
                 tests: entering
                     .as_ref()
@@ -150,23 +182,27 @@ pub fn run(
             let run = match started {
                 Ok(Started::Running(run)) => run,
                 Ok(Started::AtBound) => {
-                    return no_report(&dir, "the runner had no room for the run", out)
+                    let why = "the runner had no room for the run";
+                    return no_report(&dir, why, Some(StartFailed::ROOM), out);
                 }
-                Ok(Started::NotRun(why) | Started::Unmade(why)) => {
-                    return no_report(&dir, &why, out)
+                Ok(Started::NotRun { why, failed }) => {
+                    return no_report(&dir, &why, Some(&failed.step), out)
                 }
-                Err(why) => return no_report(&dir, &why, out),
+                Ok(Started::Unmade(why)) => {
+                    return no_report(&dir, &why, Some(StartFailed::CHECKOUT), out)
+                }
+                Err(why) => return no_report(&dir, &why, Some(StartFailed::START), out),
             };
             let ended = (|| loop {
                 match tests.progress(&run)? {
                     Progress::Running => {
                         if !pause.pause() {
                             stopped.set(true);
-                            no_report(&dir, JOB_STOPPED, out)?;
+                            no_report(&dir, JOB_STOPPED, None, out)?;
                             return Ok(STOPPED);
                         }
                     }
-                    Progress::Lost => return no_report(&dir, EXECUTOR_STOPPED, out),
+                    Progress::Lost => return no_report(&dir, EXECUTOR_STOPPED, None, out),
                     Progress::Finished(report) => {
                         return hand_over(&dir, tests, &run, &report, out);
                     }
@@ -206,6 +242,7 @@ pub fn run(
         JobCommand::Setup {
             branch,
             claim,
+            head,
             json,
         } => {
             let unwritten = Unwritten::over(seams.state);
@@ -217,7 +254,8 @@ pub fn run(
                 clock,
             )
             .as_peer(host.peer());
-            setup(&s, &branch, claim.as_deref(), json, out)
+            let under_test = UnderTest::of(claim.as_deref(), head.as_deref());
+            setup(&s, host, &branch, under_test, json, out)
         }
         JobCommand::Release {
             checkout: kept,
@@ -298,38 +336,115 @@ pub fn run(
     }
 }
 
-/// What a run of `branch` on a pool on GitHub, the claim's pool or with no
-/// claim the branch's one pool on GitHub, is equipped by in place of
-/// `[tests] toolchain`: the setup crate's one command for the pool's chain
-/// of setups, each entered inside the ones before it, or none where no
-/// setup of it has a command or the pool names no setup. `None` where the run is
-/// no pool on GitHub's: a CodeBuild pool's run keeps `[tests]` as the
-/// policy writes it. Read as `sluice job setup` reads it, so the run
-/// enters the setup the action installed.
+/// What a pool's job on GitHub runs, whose tree names the job's setup
+/// (`a-pool-names-the-setup-of-its-machines@6ba3a963658c`, point 12).
+#[derive(Clone, Copy)]
+enum UnderTest<'a> {
+    /// The combination of the run this claim holds, or the landed revision
+    /// that checks are asked for at.
+    Claim(&'a str),
+    /// A pull request's head.
+    Head(&'a str),
+    /// The commit checked out in the folder the command runs in, where
+    /// sluice's action checks a pull request's head out.
+    Here,
+}
+
+impl<'a> UnderTest<'a> {
+    fn of(claim: Option<&'a str>, head: Option<&'a str>) -> Self {
+        match (claim, head) {
+            (Some(claim), _) => Self::Claim(claim),
+            (None, Some(head)) => Self::Head(head),
+            (None, None) => Self::Here,
+        }
+    }
+
+    /// The name of the claim's pool, or none for a head, whose pool is the
+    /// branch's one pool on GitHub.
+    fn pool(self) -> Result<Option<&'a str>> {
+        match self {
+            Self::Claim(claim) => pool_of_claim(claim).map(Some),
+            Self::Head(_) | Self::Here => Ok(None),
+        }
+    }
+
+    /// The revision of the tree, a claim's combination fetched by its own
+    /// ref where this machine lacks it; or why there is none.
+    fn tree(
+        self,
+        s: &Sluice<'_>,
+        host: &dyn crate::exec::Host,
+        branch: &str,
+    ) -> Result<std::result::Result<Rev, String>> {
+        match self {
+            Self::Claim(claim) => {
+                let state = s.seams().state;
+                let line = sluice_core::line::Line::load(branch, state.read(branch)?)?;
+                let Some((c, _)) = held_under(&line, claim) else {
+                    return Ok(Err(format!("no run of {branch} is held under {claim}")));
+                };
+                if !s.seams().branch.holds(&c.revision)? {
+                    state.fetch_candidate(branch, &c.id)?;
+                }
+                Ok(Ok(c.revision))
+            }
+            Self::Head(head) => Ok(Ok(Rev::new(head))),
+            Self::Here => Ok(host
+                .revision("HEAD")?
+                .map(Rev::new)
+                .ok_or_else(|| "no commit is checked out here; give --claim or --head".into())),
+        }
+    }
+}
+
+/// What equips a job's run.
+enum Toolchain {
+    /// `[tests] toolchain`, as the branch's policy writes it.
+    Policy,
+    /// The setup crate's one command for the tree's chain of setups, each
+    /// entered inside the ones before it, or none where no setup of it has
+    /// a command or the tree names no setup.
+    Setup(Option<Vec<String>>),
+    /// Nothing: the tree's setup cannot be read, and why.
+    Unread(String),
+}
+
+/// What a run of `branch` is equipped by: on a pool on GitHub, the claim's
+/// pool or for a head the branch's one pool on GitHub, the setup that the
+/// tree under test names for it, in place of `[tests] toolchain`. A
+/// CodeBuild pool's run keeps `[tests]` as the policy writes it, with
+/// nothing read of its tree, and so does a claim that holds no run, which
+/// the run's start then refuses. Read as `sluice job setup` reads it, so
+/// the run enters the setup the action installed.
 fn pool_toolchain(
     s: &Sluice<'_>,
     host: &dyn crate::exec::Host,
     branch: &str,
-    claim: Option<&str>,
-) -> Result<Option<Option<Vec<String>>>> {
-    let name = match claim.map(pool_of_claim) {
-        Some(Err(_)) => return Ok(None),
-        Some(Ok(name)) => Some(name),
-        None => None,
+    under_test: UnderTest<'_>,
+) -> Result<Toolchain> {
+    let Ok(name) = under_test.pool() else {
+        return Ok(Toolchain::Policy);
     };
     let at = base_of(s, branch)?;
     let Some(policy) = s.policy_at(&at)? else {
-        return Ok(None);
+        return Ok(Toolchain::Policy);
     };
     let Ok(pool) = pool_on_github(&policy, branch, name) else {
-        return Ok(None);
+        return Ok(Toolchain::Policy);
+    };
+    let Ok(tree) = under_test.tree(s, host, branch)? else {
+        return Ok(Toolchain::Policy);
+    };
+    let setup = match s.setup_at(&tree, &pool.name)? {
+        Ok(setup) => setup,
+        Err(why) => return Ok(Toolchain::Unread(why)),
     };
     // A chain of several commands runs in the bash that sources the run's
     // toolchain, named on the PATH the run keeps, the job's.
     let bash = || -> Result<std::path::PathBuf> {
         Ok(crate::profiles::checks::runs_bash(&host.programs()?)?)
     };
-    Ok(Some(pool.entering(bash)?))
+    Ok(Toolchain::Setup(sluice_setup::entering(&setup, bash)?))
 }
 
 mod entering {
@@ -584,28 +699,32 @@ fn pool_on_github<'p>(
     }
 }
 
-/// `sluice job setup`: the setups the pool of `claim`, or `branch`'s one
-/// pool on GitHub, names, read from `branch`'s policy at its current
-/// revision and resolved by sluice's setup crate with the tree of that
-/// revision, so sluice's action installs each from the release and digest
-/// the crate holds before the checks, and reads no policy itself
+/// `sluice job setup`: the setups that the tree under test names for the
+/// pool of its claim, or for `branch`'s one pool on GitHub, resolved by
+/// sluice's setup crate with that same tree, so sluice's action installs
+/// each from the release and digest the crate holds before the checks, and
+/// reads no policy itself
 /// (`a-tools-action-reads-the-policy-from-the-tool`,
-/// `a-pool-names-the-setup-of-its-machines@0f8ba9b0548e`). Each setup is
+/// `a-pool-names-the-setup-of-its-machines@6ba3a963658c`). Each setup is
 /// answered in order, with each release it installs, the command that
-/// enters it, or the earlier setup that gives it. It reads no record and
-/// no combination, whose tree a submission writes
-/// (`a-branchs-gate-is-read-from-its-current-revision@69972742d595`).
-/// Where the policy names no such pool, or the tree names a version the
-/// crate holds no release of, it prints nothing, says why and exits 1.
+/// enters it, or the earlier setup that gives it. Which pool it is, and
+/// every other part of the pool, stays `branch`'s current revision's, so no
+/// submission changes the checks that judge it
+/// (`a-branchs-gate-is-read-from-its-current-revision@53ce3bf5686b`).
+/// Where the policy names no such pool, the claim holds no run, the tree's
+/// setup cannot be read, or the tree names a version the crate holds no
+/// release of, it prints nothing, says why and exits 1.
 fn setup(
     s: &Sluice<'_>,
+    host: &dyn crate::exec::Host,
     branch: &str,
-    claim: Option<&str>,
+    under_test: UnderTest<'_>,
     json: bool,
     out: &mut dyn Write,
 ) -> Result<i32> {
-    let found = (|| -> Result<std::result::Result<(sluice_core::policy::Pool, Rev), String>> {
-        let name = match claim.map(pool_of_claim).transpose() {
+    type Found = (String, Rev, Vec<&'static sluice_setup::Setup>);
+    let found = (|| -> Result<std::result::Result<Found, String>> {
+        let name = match under_test.pool() {
             Ok(name) => name,
             Err(e) => return Ok(Err(format!("{e:#}"))),
         };
@@ -613,37 +732,43 @@ fn setup(
         let Some(policy) = s.policy_at(&at)? else {
             return Ok(Err(format!("{branch}'s revision {at} has no policy")));
         };
-        Ok(pool_on_github(&policy, branch, name)
-            .cloned()
-            .map(|pool| (pool, at)))
+        let pool = match pool_on_github(&policy, branch, name) {
+            Ok(pool) => pool.name.clone(),
+            Err(why) => return Ok(Err(why)),
+        };
+        let tree = match under_test.tree(s, host, branch)? {
+            Ok(tree) => tree,
+            Err(why) => return Ok(Err(why)),
+        };
+        Ok(s.setup_at(&tree, &pool)?.map(|setup| (pool, tree, setup)))
     })()?;
-    let (pool, at) = match found {
+    let (pool, tree, setup) = match found {
         Ok(found) => found,
         Err(why) => {
             crate::telemetry::error(&format!("sluice: {why}"));
             return Ok(FAILED);
         }
     };
-    // A file of the tree at the branch's revision, the one whose policy
-    // names the setup. A read the branch seam could not make is kept, and
-    // fails the command once the crate is done.
+    // A file of the tree under test, the one whose policy names the setup.
+    // A read the branch seam could not make is kept, and fails the command
+    // once the crate is done.
     let unread = RefCell::new(None);
-    let read = |path: &str| match s.seams().branch.read_file(&at, path) {
+    let read = |path: &str| match s.seams().branch.read_file(&tree, path) {
         Ok(bytes) => bytes.map(|b| String::from_utf8_lossy(&b).into_owned()),
         Err(e) => {
             unread.borrow_mut().get_or_insert(e);
             None
         }
     };
-    let names: Vec<&str> = pool.setup.iter().map(|s| s.name).collect();
+    let names: Vec<&str> = setup.iter().map(|s| s.name).collect();
     let resolved = sluice_setup::resolve(&names, read);
     if let Some(e) = unread.into_inner() {
-        return Err(e.context(format!("reading {branch}'s tree at {at}")));
+        return Err(e.context(format!("reading the tree at {tree}")));
     }
     let resolved = match resolved {
         Ok(resolved) => resolved,
         Err(why) => {
-            crate::telemetry::error(&format!("sluice: {branch}'s tree at {at}: {why}"));
+            crate::telemetry::error(&format!("sluice: the tree at {tree}: {why}"));
             return Ok(FAILED);
         }
     };
@@ -655,7 +780,7 @@ fn setup(
             setup: &'a [sluice_setup::Resolved],
         }
         let answer = Answer {
-            pool: &pool.name,
+            pool: &pool,
             setup: &resolved,
         };
         writeln!(out, "{}", serde_json::to_string(&answer)?)?;
@@ -721,6 +846,7 @@ fn record_head(
 /// its words naming where the pool keeps its log
 /// (`a-pools-job-start-is-its-claim-and-a-lost-job-lapses`); one whose why
 /// says its tests never began counts toward nothing
+/// and is kept as the pool's fault, with the step the job names in `step`
 /// (`a-run-whose-gate-never-started-blames-no-one`). Where the claim no
 /// longer holds the run, nothing is written and the record is refused
 /// (`a-claim-lapses-only-when-its-holder-shows-no-sign-of-life`); where it
@@ -760,6 +886,7 @@ fn record(
     let planned_none = kept
         .as_ref()
         .is_some_and(|k| passed_with_no_task(&k.report));
+    let start = handed_start(bundle.is_some() || ran.is_some(), from);
     let (signed, why, unsigned) = match bundle {
         Some(path) => {
             let bytes = std::fs::read(path)
@@ -809,10 +936,7 @@ fn record(
         ),
         None if ran.is_some() => (Vec::new(), NOTHING_SIGNED.to_string(), Unsigned::Uncounted),
         None => {
-            let why = from
-                .map(handed_dir)
-                .and_then(|d| std::fs::read_to_string(d.join(WHY)).ok())
-                .filter(|why| !why.trim().is_empty());
+            let why = from.map(handed_dir).and_then(|d| handed_why(&d));
             let unsigned = match why.as_deref() {
                 None => Unsigned::Lost,
                 Some(why) if lost(why) => Unsigned::Lost,
@@ -829,6 +953,7 @@ fn record(
     let read = sluice_core::JobRead {
         report: kept.as_ref().map(|k| &k.report),
         at: handed.at.as_deref(),
+        start: start.as_start(),
     };
     if !s.end_read(branch, claim, &signed, &left, &why, unsigned, read)? {
         writeln!(
@@ -851,6 +976,49 @@ fn record(
         writeln!(out, "left without a result: {}: {}", n.task, n.reason)?;
     }
     Ok(0)
+}
+
+/// The `why` of a run job's directory, where it says one.
+fn handed_why(dir: &Path) -> Option<String> {
+    let why = std::fs::read_to_string(dir.join(WHY)).ok()?;
+    (!why.trim().is_empty()).then_some(why)
+}
+
+/// What a run job's hand-over says of its run's start, as [`JobStart`]
+/// holds it for the record.
+#[derive(Debug, PartialEq, Eq)]
+enum HandedStart {
+    Unsaid,
+    Started,
+    Failed(StartFailed),
+}
+
+impl HandedStart {
+    fn as_start(&self) -> JobStart<'_> {
+        match self {
+            HandedStart::Unsaid => JobStart::Unsaid,
+            HandedStart::Started => JobStart::Started,
+            HandedStart::Failed(failed) => JobStart::Failed(failed),
+        }
+    }
+}
+
+/// What the run job that handed over `from`, where it did, says of its
+/// run's start: it started where it reported or its results were signed,
+/// `ran`, or its `why` says that it was lost, and could not start for any
+/// other why. With neither, nothing says.
+fn handed_start(ran: bool, from: Option<&Path>) -> HandedStart {
+    if ran {
+        return HandedStart::Started;
+    }
+    let Some(dir) = from.map(handed_dir) else {
+        return HandedStart::Unsaid;
+    };
+    match handed_why(&dir) {
+        None => HandedStart::Unsaid,
+        Some(why) if lost(&why) => HandedStart::Started,
+        Some(why) => HandedStart::Failed(failed_start(&dir, &why)),
+    }
 }
 
 /// The host that leads `branch` records each run of it that a pool's job
@@ -1356,11 +1524,15 @@ fn release(
 }
 
 /// A run job whose run reported nothing says why in `dir`, which the sign
-/// job records as a run that ended with no outcome.
-fn no_report(dir: &Path, why: &str, out: &mut dyn Write) -> Result<i32> {
+/// job records as a run that ended with no outcome, and beside it `step`,
+/// the step its start failed at, where it could not start.
+fn no_report(dir: &Path, why: &str, step: Option<&str>, out: &mut dyn Write) -> Result<i32> {
     std::fs::create_dir_all(dir)
         .with_context(|| format!("making the job's directory {}", dir.display()))?;
     std::fs::write(dir.join(WHY), why)?;
+    if let Some(step) = step {
+        std::fs::write(dir.join(STEP), format!("{step}\n"))?;
+    }
     writeln!(out, "sluice job run: no report: {why}")?;
     Ok(INTERNAL)
 }
@@ -1622,6 +1794,73 @@ mod tests {
             assert_eq!(pool_of_claim(claim).unwrap(), "forge", "{claim}");
         }
         assert!(pool_of_claim("build-1").is_err());
+    }
+
+    /// What a run job hands over says whether its run started, for each row
+    /// of the table that the record reads by: the step is the one it names,
+    /// `start` where it names none or one that is not in the list, and the
+    /// words those of `why` alone.
+    #[test]
+    fn a_hand_over_says_whether_its_run_started() {
+        let words = "proto install: could not be run: No such file or directory";
+        let not = format!("{COULD_NOT_START}{words}");
+        let failed = |step: &str, words: &str| {
+            HandedStart::Failed(StartFailed {
+                step: step.into(),
+                words: words.into(),
+            })
+        };
+        let lost = |why: &str| format!("{why}\nits checkout p was not released: no such place");
+        let rows = [
+            (true, None, None, HandedStart::Started),
+            (true, Some(not.clone()), Some("equip"), HandedStart::Started),
+            (
+                false,
+                Some(EXECUTOR_STOPPED.into()),
+                None,
+                HandedStart::Started,
+            ),
+            (false, Some(lost(JOB_STOPPED)), None, HandedStart::Started),
+            (
+                false,
+                Some(not.clone()),
+                Some("equip\n"),
+                failed("equip", words),
+            ),
+            (
+                false,
+                Some("the runner had no room for the run".into()),
+                Some("room"),
+                failed("room", "the runner had no room for the run"),
+            ),
+            (
+                false,
+                Some(not.clone()),
+                Some("setup"),
+                failed("setup", words),
+            ),
+            (false, Some(not.clone()), None, failed("start", words)),
+            (false, Some(not), Some("dispatch"), failed("start", words)),
+            (false, None, None, HandedStart::Unsaid),
+            (
+                false,
+                Some(" \n".into()),
+                Some("equip"),
+                HandedStart::Unsaid,
+            ),
+        ];
+        for (ran, why, step, says) in rows {
+            let dir = tempfile::tempdir().unwrap();
+            if let Some(why) = &why {
+                std::fs::write(dir.path().join(WHY), why).unwrap();
+            }
+            if let Some(step) = step {
+                std::fs::write(dir.path().join(STEP), step).unwrap();
+            }
+            let read = handed_start(ran, Some(dir.path()));
+            assert_eq!(read, says, "{ran} {why:?} {step:?}");
+        }
+        assert_eq!(handed_start(false, None), HandedStart::Unsaid);
     }
 
     /// `sluice job run --own-machine` binds its instance on the run's own

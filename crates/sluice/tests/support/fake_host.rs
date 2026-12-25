@@ -585,9 +585,16 @@ impl sluice::exec::Host for FakeHost {
         Ok(())
     }
 
-    /// The fakes' revisions are named whole.
+    /// The fakes' revisions are named whole, and `HEAD` is the head of the
+    /// session a test puts at `.`, the folder each command runs in.
     fn revision(&self, rev: &str) -> anyhow::Result<Option<String>> {
-        Ok(Some(rev.to_string()))
+        let here = match rev {
+            "HEAD" => self.world.head_of("."),
+            _ => None,
+        };
+        Ok(Some(
+            here.map_or_else(|| rev.to_string(), |h| h.to_string()),
+        ))
     }
 
     fn name(&self) -> String {
@@ -627,5 +634,22 @@ impl sluice::exec::Host for FakeHost {
             .world
             .head()
             .map(|(branch, local)| sluice_core::overview::OrderFrom { branch, local }))
+    }
+}
+
+/// The clock moves past each wait of `branch` before a host or pool tries it
+/// again after a start that failed.
+#[allow(dead_code)]
+pub fn pass_waits(f: &sluice_fakes::Fakes, branch: &str) {
+    let snap = sluice_seams::State::read(&f.state, branch).unwrap();
+    let line = sluice_core::line::Line::load(branch, snap).unwrap();
+    let waits = &line.doc.start_failures;
+    let Some(next) = waits.iter().filter_map(|w| w.next_at.as_deref()).max() else {
+        return;
+    };
+    let next = chrono::DateTime::parse_from_rfc3339(next).unwrap();
+    let left = next.signed_duration_since(f.world.now());
+    if left > chrono::Duration::zero() {
+        f.world.advance(left);
     }
 }

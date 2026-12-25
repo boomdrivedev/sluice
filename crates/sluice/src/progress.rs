@@ -87,9 +87,7 @@ fn under_test(view: &BranchView) -> impl Iterator<Item = &CandidateView> {
 /// Submission `id`'s combination under test: the one whose last
 /// submission it is, else any that holds it.
 pub fn own(view: &BranchView, id: u64) -> Option<&CandidateView> {
-    under_test(view)
-        .find(|c| c.submissions.last() == Some(&id))
-        .or_else(|| under_test(view).find(|c| c.submissions.contains(&id)))
+    view.combination_of(id)
 }
 
 /// What a waiting command prints a line again for: the combination, how

@@ -267,12 +267,20 @@ branch's policy states. Nothing runs and nothing is recorded: the
 checkout is released, and any host, this one included, may take the
 combination again. Such a run counts toward no runs in a row, so however
 often it is tried nobody is blamed and no session is told. The
-submissions wait, and `sluice status <branch>` names the host, the step
-that failed and its words:
+submissions wait, and `sluice status <branch>` names the host or pool, its
+system where the policy names one, the step that failed, its words and
+the next try:
 
 ```
+could not start: 5 runs of main on pool/forge (linux-x64) since 2026-12-23T12:37:10Z, its equip failing, so nobody is blamed and its submissions wait to be tried again at 2026-12-23T13:20:00Z: proto install: could not be run: No such file or directory
 could not start: 4 runs of main on build-1 since 2026-12-05T10:00:00Z, its equip failing, so nobody is blamed and its submissions wait to be tried again: toolchain: devenv print-dev-env exited 1: error: flake.lock is not up to date
 ```
+
+`sluice status <id>` and `sluice wait` name the same line for a submission
+that waits for it. Your submission waits with no act of yours: don't
+withdraw it or submit it again. The host or pool tries again at the time
+the line gives, one to thirty minutes apart, and `sluice wait` goes on
+until then.
 
 The cure is the host's or the branch's, so tell the user what the words
 name: a tool the host lacks, a full disk, or a toolchain the branch no

@@ -468,10 +468,11 @@ pub struct Status {
     /// the branch held on a check whose key names a file the tree does not
     /// hold, and the entries it holds.
     pub key_held: Option<crate::records::KeyHold>,
-    /// Each host whose runs of the branch could not start, the queue's own
-    /// fault, with the step that failed and its words
+    /// Each host or pool whose runs of the branch could not start, the
+    /// queue's own fault, for each system, with the step that failed, its
+    /// words and when it tries again
     /// (`a-run-whose-gate-never-started-blames-no-one`).
-    pub start_failures: Vec<crate::records::StartFailure>,
+    pub start_failures: Vec<crate::start_failures::StartFailureView>,
     /// This host's copy of the branch, while a round could not level it to
     /// the landing (`a-remote-branchs-host-ref-is-a-copy-sluice-levels-and-never-reads`).
     pub copy: Option<crate::records::CopyBehind>,
@@ -1989,7 +1990,7 @@ impl Sluice<'_> {
             parallel,
             held: line.doc.held.clone(),
             key_held: line.doc.key_held.clone(),
-            start_failures: line.doc.start_failures.clone(),
+            start_failures: crate::start_failures::views(&line.doc, &self.now()),
             landing_refused: line
                 .doc
                 .landing

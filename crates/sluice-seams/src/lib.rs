@@ -115,10 +115,10 @@ pub fn read_refused(e: &anyhow::Error) -> Option<&ReadRefused> {
     e.chain().find_map(|c| c.downcast_ref::<ReadRefused>())
 }
 
-/// A start of a run that failed before any check ran, at the step named:
-/// [`StartFailed::EQUIP`], [`StartFailed::RUNNER`] or
-/// [`StartFailed::EXECUTOR`]. Its words are the step's, as a start that
-/// failed says them.
+/// A start of a run that failed before any check ran, at the step named: in
+/// the check seam [`StartFailed::EQUIP`], [`StartFailed::RUNNER`] or
+/// [`StartFailed::EXECUTOR`], and on a pool another of the steps below. Its
+/// words are the step's, as a start that failed says them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StartFailed {
     pub step: String,
@@ -133,6 +133,26 @@ impl StartFailed {
     pub const RUNNER: &'static str = "runner";
     /// The executor, refusing the run or failing to start it.
     pub const EXECUTOR: &'static str = "executor";
+    /// The run's checkout, which a pool's machine could not make.
+    pub const CHECKOUT: &'static str = "checkout";
+    /// A pool's machine, with no room for the run.
+    pub const ROOM: &'static str = "room";
+    /// The setup of a pool's machine, which could not be installed.
+    pub const SETUP: &'static str = "setup";
+    /// The start as a whole, where nothing names the step.
+    pub const START: &'static str = "start";
+    /// The dispatch of a pool's job, which its forge refused.
+    pub const DISPATCH: &'static str = "dispatch";
+    /// The steps a pool's run job may hand over.
+    pub const OF_A_JOB: [&'static str; 7] = [
+        StartFailed::EQUIP,
+        StartFailed::RUNNER,
+        StartFailed::EXECUTOR,
+        StartFailed::CHECKOUT,
+        StartFailed::ROOM,
+        StartFailed::SETUP,
+        StartFailed::START,
+    ];
 
     /// A start that failed at `step` with `e`, its words `e`'s whole chain;
     /// `e` itself where the core reads it by its type, a start refused at
