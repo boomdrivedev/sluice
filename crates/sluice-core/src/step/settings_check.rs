@@ -6,15 +6,15 @@
 use std::collections::BTreeSet;
 
 use anyhow::Result;
-use sluice_seams::{Listed, Listing, Rev, SettingsRefusal, SettingsRefused};
+use sluice_seams::{Listed, Listing, Rev, SettingsRefusal, SettingsRefused, StartFailed};
 use tracing::{info, warn};
 
 use super::{
-    add_failed, count_not_run, end_run, failed_step, failing, given_checks, lacking_runs, lost,
-    passes_through, with_none, Releases,
+    capped, end_run, failed_step, given_checks, lacking_runs, lost, note_unstarted, passes_through,
+    warn_unstarted, with_none, Releases,
 };
 use crate::line::{Line, RunOwner};
-use crate::policy::Rules;
+use crate::policy::{Policy, Rules};
 use crate::records::{
     Candidate, CandidateState, CheckOutcome, Ended, Event, FailedTask, GateHold, RunState,
     SETTINGS_CHECK,
@@ -310,7 +310,10 @@ impl Sluice<'_> {
     /// (`a-pool-names-the-setup-of-its-machines@6ba3a963658c`). A tree that
     /// this sluice refuses, as where one that knew its setup opened the run,
     /// is refused in those words, so a fault the branch has too is known for
-    /// it; any other names no such pool.
+    /// it; any other names no such pool. Where the branch's own fault makes
+    /// that pool unusable ([`Sluice::unusable_pools`]), the run ends with no
+    /// outcome and blames no one, its follow-up open for a host.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn refused_dispatch(
         &self,
         branch: &str,
@@ -319,13 +322,22 @@ impl Sluice<'_> {
         claim: &str,
         pool: &str,
         why: String,
+        rules: &Rules,
     ) -> Result<()> {
+        let base = self.read_line(branch)?.doc.base.clone();
+        let unusable = match (&base, self.settings_at(branch, &c.revision)?) {
+            (Some(base), SettingsRead::Read(_)) => match self.policy_at(base)? {
+                Some(policy) => self.unusable_pools(branch, &policy, c)?.contains(pool),
+                None => false,
+            },
+            _ => false,
+        };
         let refused = match self.settings_at(branch, &c.revision)? {
             SettingsRead::Refused(refused) => refused,
             SettingsRead::Read(_) => vec![SettingsRefusal {
                 file: crate::policy::POLICY_PATH.into(),
                 entry: Some(format!("[pools.{pool}]")),
-                why,
+                why: why.clone(),
                 sluice: self.peer.version.clone(),
                 ..SettingsRefusal::default()
             }],
@@ -336,11 +348,45 @@ impl Sluice<'_> {
                 return Ok(());
             };
             if r.state == RunState::Claimed && r.holder() == Some(claim) {
+                let end = match unusable {
+                    true => {
+                        let given = given_checks(c, r, rules);
+                        with_none(&lost(&given, &format!("could not start: {why}")), &now)
+                    }
+                    false => refused_end(refused.clone(), &now),
+                };
                 r.place = None;
-                end_run(l, &c.id, i, refused_end(refused.clone(), &now), &now);
+                end_run(l, &c.id, i, end, &now);
             }
             Ok(())
         })
+    }
+
+    /// The pools of `policy`, the branch's own, that its own fault makes
+    /// unusable for the runs of `c`: each whose setup there sluice does not
+    /// know, where the tree of `c` gives that pool no setup either, as one
+    /// that mends the branch by removing or renaming the pool. Such a run
+    /// waits for a host that may take it, and blames no one.
+    pub(super) fn unusable_pools(
+        &self,
+        branch: &str,
+        policy: &Policy,
+        c: &RunOwner,
+    ) -> Result<BTreeSet<String>> {
+        let mut unusable = BTreeSet::new();
+        if c.asked() || policy.faults.is_empty() {
+            return Ok(unusable);
+        }
+        for pool in &policy.pools {
+            if !policy.setup_unread(&pool.name) {
+                continue;
+            }
+            self.fetch_lacking(branch, c)?;
+            if self.setup_at(&c.revision, &pool.name)?.is_err() {
+                unusable.insert(pool.name.clone());
+            }
+        }
+        Ok(unusable)
     }
 
     /// Run `i` of candidate `c`, claimed into `place`, whose tree fails the
@@ -380,8 +426,12 @@ impl Sluice<'_> {
     /// Each run of candidate `id` that a pool's job ended for a refusal it
     /// read, read here, since the job's word is unsigned: ended failed by
     /// the settings check for this host's own refusals where it reads one
-    /// too, and otherwise lost, which counts toward the runs in a row
-    /// (`a-candidate-with-no-outcome-in-runs-in-a-row-reads-not-passed`).
+    /// too. Otherwise the tree has no fault, and what refused it is outside
+    /// the tree, as an older sluice in the job that does not know a setup:
+    /// the run is one that could not start, which blames no one, and its
+    /// pool waits before it is tried again, its fault holding what the job
+    /// refused and the version of the sluice that did
+    /// (`a-run-whose-gate-never-started-blames-no-one@37faf01a03a0`).
     /// Whether each was read: one this host could not read, its runner not
     /// started, stands as the job ended it, for the next round to read.
     pub(super) fn confirm_refusals(
@@ -389,7 +439,6 @@ impl Sluice<'_> {
         line: &mut Line,
         id: &str,
         rules: &Rules,
-        home: Option<&str>,
         now: &str,
     ) -> Result<bool> {
         let c = line.candidate(id).expect("a polled candidate").clone();
@@ -409,26 +458,14 @@ impl Sluice<'_> {
             };
             self.read_again(line, now);
             let end = if read.is_empty() {
-                let why = ended.why.clone().unwrap_or_default();
-                let reason = format!("{why}; the leading host read no such fault");
-                let none = lost(&given_checks(&c, r, rules), &reason);
-                line.log(
-                    now,
-                    Event::Lost {
-                        combination: c.revision.clone(),
-                        not_run: none.clone(),
-                    },
-                );
-                let system = r.system.as_deref().or(home);
-                let host = r.holder().unwrap_or(&self.peer.name).to_string();
-                match count_not_run(line, &RunOwner::from(&c), i, &none, false, system, &host) {
-                    Some(named) => {
-                        let end = failing(&named, now);
-                        add_failed(line, id, i, named);
-                        end
-                    }
-                    None => with_none(&none, now),
+                let failed = refused_elsewhere(&ended.settings);
+                let holder = r.holder().unwrap_or(&self.peer.name);
+                let host = start_failures::pool_of(holder).unwrap_or_else(|| holder.into());
+                if note_unstarted(line, &host, &RunOwner::from(&c), i, &failed, now) {
+                    warn_unstarted(&line.branch, &host, &failed);
                 }
+                let why = format!("could not start: {}", failed.words);
+                with_none(&lost(&given_checks(&c, r, rules), &why), now)
             } else {
                 refused_end(read, now)
             };
@@ -700,6 +737,24 @@ fn refused_end(why: Vec<SettingsRefusal>, now: &str) -> Ended {
         untaken: false,
         never_cached: Vec::new(),
         settings: why,
+    }
+}
+
+/// What a pool's job refused in a tree that has no fault, as a start that
+/// failed: at the step `setup` where it is a pool's setup.
+fn refused_elsewhere(refused: &[SettingsRefusal]) -> StartFailed {
+    let of_setup = |r: &SettingsRefusal| {
+        let entry = r.entry.as_deref().unwrap_or_default();
+        entry.starts_with("[pools.") && entry.ends_with("] setup")
+    };
+    let step = match refused.iter().any(of_setup) {
+        true => StartFailed::SETUP,
+        false => StartFailed::START,
+    };
+    let words: Vec<String> = refused.iter().map(ToString::to_string).collect();
+    StartFailed {
+        step: step.into(),
+        words: capped(&words.join("; ")),
     }
 }
 

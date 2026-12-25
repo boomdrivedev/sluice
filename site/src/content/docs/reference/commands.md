@@ -2067,7 +2067,9 @@ its `gate`, `entry` and `line`, and the submissions that wait under
 The same holds for a `setup` of the branch's own policy that sluice does
 not know: work without a mend waits, and work that names a setup sluice
 knows lands. `sluice status` names it above the queue until then, and its
-entry under `gate_held` has `why` and an empty `gate`.
+entry under `gate_held` has `why` and an empty `gate`. Work that removes
+or renames the pool instead isn't blamed, but no job of that pool can test
+it: its run waits for a host that the policy lets take it.
 
 A submission that adds the task or stops requiring it is tested and
 lands as any other. The wait ends at the branch's first revision that

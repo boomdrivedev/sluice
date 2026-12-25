@@ -17,7 +17,7 @@ use crate::overview::{after_landed, BranchView};
 use crate::records::{
     CandidateState, Event, InStep, QueueStep, State, Submission, Withdrawal, SUBMISSION_SCHEMA,
 };
-use crate::settings::{branch_lacks, SettingsRead};
+use crate::settings::{branch_lacks, mended_by, unread_keys, GateEntry, SettingsRead};
 use crate::step::passes_through;
 use crate::takes::OpenTake;
 use crate::{Found, Sluice};
@@ -1051,17 +1051,13 @@ impl Sluice<'_> {
             let behind = !self.seams.branch.contains(head, tip)?;
             Ok(Err(SubmitRefusal::Settings { refusals, behind }))
         };
-        let waits = |held: Vec<crate::settings::GateEntry>| -> Vec<String> {
-            let until = |e: &crate::settings::GateEntry| match e.why {
-                None => "adds the task or stops requiring it",
-                Some(_) => "mends it",
-            };
+        let waits = |held: Vec<GateEntry>| -> Vec<String> {
             held.iter()
                 .map(|e| {
                     format!(
                         "{}: the submission waits until work lands that {}",
                         branch_lacks(branch, e),
-                        until(e)
+                        mended_by(e)
                     )
                 })
                 .collect()
@@ -1996,8 +1992,15 @@ impl Sluice<'_> {
         let parallel = rules.as_ref().map(|r| r.parallel);
         // The branch's own faults first: nobody is blamed for one, and work
         // that mends it lands.
-        let faults = policy.iter().flat_map(crate::settings::unread_keys);
-        let mut warnings: Vec<String> = faults.map(|e| branch_lacks(branch, &e)).collect();
+        let faults = policy.iter().flat_map(unread_keys);
+        let says = |e: GateEntry| {
+            format!(
+                "{}; work that {} lands",
+                branch_lacks(branch, &e),
+                mended_by(&e)
+            )
+        };
+        let mut warnings: Vec<String> = faults.map(says).collect();
         warnings.extend(policy.map(|p| p.warnings).unwrap_or_default());
         warnings.extend(kept_out.iter().map(|t| kept_out_warning(branch, t)));
         let refused = self

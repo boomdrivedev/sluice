@@ -132,6 +132,16 @@ pub fn unread_keys(policy: &Policy) -> Vec<GateEntry> {
     policy.faults.iter().map(key).collect()
 }
 
+/// What work does to `entry` of the branch's own policy to land: a setup
+/// comes from the tree under test, so work that names a known one always
+/// can.
+pub fn mended_by(entry: &GateEntry) -> &'static str {
+    match entry.why {
+        None => "adds the task or stops requiring it",
+        Some(_) => "names a setup that sluice knows",
+    }
+}
+
 /// That no task of `branch` itself gives `entry`, a check one of its own
 /// gates requires, and where that is written; or why sluice cannot read
 /// `entry`, a key of its own policy.

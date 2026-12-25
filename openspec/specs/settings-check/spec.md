@@ -340,8 +340,10 @@ entry and why, and the version of the sluice that judged it.
 A pool's job that finds a required check no task gives SHALL hand over
 what it read. The host that leads the branch SHALL make the reading
 itself, in that combination, and SHALL blame a submission only where it
-reads the same. Where it does not, the run SHALL count as one that ended
-with no result, up to the bound on such runs.
+reads the same. Where it does not, the tree has no fault: the run SHALL
+be one that could not start, which blames no one, counts toward no bound
+and is tried again once the pool's wait is over. The fault of the pool
+SHALL hold what the job refused and the version of the sluice that did.
 
 #### Scenario: The host reads the same
 
@@ -353,8 +355,15 @@ with no result, up to the bound on such runs.
 
 - **WHEN** a pool's job hands over such a refusal and the leading host's
   reading finds a task for each required check
-- **THEN** nobody is blamed for a settings check, and the run is tried
-  again as one with no result
+- **THEN** nobody is blamed, however often it happens, and the pool gets
+  the run again after waits of 1, 2, 4, 8, 16 and 30 minutes
+
+#### Scenario: An older sluice in the pool's job
+
+- **WHEN** a combination names `setup = "nix"` for the pool `forge`,
+  which the leading host's sluice knows and the job's, 0.9.1, does not
+- **THEN** nobody is blamed, and `sluice status main` names `pool/forge`,
+  the step `setup`, `nix` and sluice 0.9.1
 
 ### Requirement: A check dropped with its task asks for no result
 
@@ -465,6 +474,21 @@ SHALL be tested on it.
   in its place
 - **THEN** #9 is tested and lands without #7, the wait ends, and #7 is
   tested on the new revision
+
+### Requirement: A mend that drops the pool waits for a host
+
+Where the branch's own policy names, for a pool, a setup that sluice does
+not know, a combination whose tree gives that pool no setup either SHALL
+send no run to that pool. Its run SHALL blame no one and SHALL stay open
+for a host that the branch's policy lets take it. `sluice status` SHALL
+say that work which names a setup sluice knows lands.
+
+#### Scenario: The pool is removed or renamed
+
+- **WHEN** `main` names `setup = "bun"` for the pool `github`, and #9
+  removes `[pools.github]` or renames it to `[pools.actions]`
+- **THEN** no job starts for #9, it is not blamed, and its run waits for
+  a host, from which it lands
 
 ### Requirement: Work beside the queue is checked in the tree it makes
 

@@ -387,7 +387,7 @@ pub fn gate_held(branch: &str, hold: &sluice_core::records::GateHold) -> String 
     let mends = match (checks, entries.len() - checks) {
         (1, 0) => "adds the task or stops requiring it",
         (_, 0) => "adds the tasks or stops requiring them",
-        (0, _) => "mends it",
+        (0, _) => "names a setup that sluice knows",
         (_, _) => "mends each",
     };
     format!(

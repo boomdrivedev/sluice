@@ -12612,22 +12612,32 @@ fn warnings(run: impl FnOnce()) -> Vec<String> {
 }
 
 /// satisfies: `a-run-whose-gate-never-started-blames-no-one@37faf01a03a0`:
-/// `sluice status main` names the fault of a combination whose tree names a
-/// setup sluice does not list: the pool, the step `setup`, the setup and
+/// `sluice status main` names the fault of a check asked for at a landed
+/// revision whose tree names a setup sluice does not list: the pool, the step `setup`, the setup and
 /// those sluice knows, blaming nobody, and when the pool tries again, a
 /// minute after it; the operator was warned of it.
 #[test]
 fn status_names_a_setup_that_sluice_does_not_list() {
     let policy = setup_on_github("setup = \"proto\"\n");
     let f = Fakes::new();
-    let base = f
+    let named = setup_on_github("setup = \"bun\"\n");
+    let landed = f
         .world
-        .init("main", &[(POLICY_PATH, policy.as_str()), ("a/lib", "a1")]);
+        .init("main", &[(POLICY_PATH, named.as_str()), ("a/lib", "a1")]);
     f.world.task("a:test", "a/");
-    let brings = setup_on_github("setup = \"bun\"\n");
-    let changes = [(POLICY_PATH, Some(brings.as_str())), ("a/lib", Some("a2"))];
-    let head = f.world.work(&base, &changes);
-    let warned = warnings(|| submit_pooled(&f, "main", &head));
+    f.world
+        .hand_commit("main", &[(POLICY_PATH, Some(policy.as_str()))]);
+    f.world.be_host("a");
+    f.world.signs_as("box");
+    f.world.no_room();
+    let lead = pool_lead(&f);
+    let checks = ["#gate".to_string()];
+    let asked = lead
+        .read_ask("main", landed.as_str(), &checks)
+        .unwrap()
+        .expect("the ask is taken");
+    lead.ask_checks(&asked).unwrap();
+    let warned = warnings(|| lead.step("main").map(|_| ()).unwrap());
     assert!(f.world.launches().is_empty(), "no job started");
     let names = "[pools.github] setup names bun, which sluice does not know; the setups \
                  sluice knows are proto, nix and devenv";
@@ -12647,6 +12657,7 @@ fn status_names_a_setup_that_sluice_does_not_list() {
     assert_eq!(v["start_failures"][0]["step"], "setup", "{v}");
     let (fault, says) = the_fault(&f);
     assert_eq!(fault["system"], "macos-arm64", "{fault}");
+    let says = says.replace("its submissions wait", "its asked checks wait");
     assert_eq!(line, says, "its system and its next try");
     let time = |key: &str| {
         let at = fault[key].as_str().expect("a time");
@@ -12655,9 +12666,6 @@ fn status_names_a_setup_that_sluice_does_not_list() {
             .timestamp()
     };
     assert_eq!(time("next_at") - time("since"), 60, "a minute's wait");
-    let v = json(&sluice(&f, &["status", "1", "--json"]).1);
-    assert_ne!(v["state"], "failed", "{v}");
-    assert_eq!(v["start_failures"][0]["next_at"], fault["next_at"], "{v}");
     assert!(f.world.delivered().is_empty(), "nobody is told");
     assert!(
         warned

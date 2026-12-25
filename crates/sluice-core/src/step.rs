@@ -3386,12 +3386,12 @@ impl Sluice<'_> {
         now: &str,
     ) -> Result<()> {
         let limits = &unmet.limits;
-        let pools = match &line.doc.base {
-            Some(base) if rules.signed => {
-                self.policy_at(base)?.map(|p| p.pools).unwrap_or_default()
-            }
-            _ => Vec::new(),
+        let policy = match &line.doc.base {
+            Some(base) if rules.signed => self.policy_at(base)?,
+            _ => None,
         };
+        let pools = policy.as_ref().map(|p| p.pools.clone());
+        let pools = pools.unwrap_or_default();
         let waits = self.open_lacking_runs(line, rules, home, now)?;
         let testing: Vec<RunOwner> = line.owners_at_work(false).collect();
         for c in testing {
@@ -3407,13 +3407,18 @@ impl Sluice<'_> {
             // it, so a status reads it waiting for room or for a host of its
             // system, from the records alone.
             let x = line.owner(&c.id).expect("a polled run's owner");
+            let mut may_take = pools.clone();
+            if let Some(policy) = &policy {
+                let unusable = self.unusable_pools(&line.branch, policy, &x)?;
+                may_take.retain(|p| !unusable.contains(&p.name));
+            }
             let mut ending = BTreeSet::new();
             let mut marked = Vec::new();
             for (n, r) in x.runs.iter().enumerate() {
                 if r.state != RunState::Open {
                     continue;
                 }
-                let takeable = self.takeable(&x, r, home, rules, listed, unmet, &pools, now)?;
+                let takeable = self.takeable(&x, r, home, rules, listed, unmet, &may_take, now)?;
                 if r.no_executor == takeable {
                     marked.push((n, !takeable));
                 }
@@ -3480,7 +3485,7 @@ impl Sluice<'_> {
                     }
                 }
             }
-            let read = self.confirm_refusals(line, &c.id, rules, home, now)?;
+            let read = self.confirm_refusals(line, &c.id, rules, now)?;
             if read && !waits.contains(&c.id) {
                 self.judge(line, &c.id, rules, now)?;
             }
@@ -6236,7 +6241,9 @@ impl Sluice<'_> {
             }
             // The first pool that starts jobs with a runner of the run's
             // system, whose signer the gate trusts, where every check of it
-            // may run, and that does not wait to try the branch there again.
+            // may run, that the branch's own fault does not make unusable,
+            // and that does not wait to try the branch there again.
+            let unusable = self.unusable_pools(branch, &policy, &c)?;
             let pool = policy.pools.iter().find(|p| {
                 p.starts_jobs()
                     && trusted(&p.signer, run.system.as_deref())
@@ -6245,6 +6252,7 @@ impl Sluice<'_> {
                         None => !p.runners.is_empty(),
                     }
                     && rules.may_run_in_pool(&checks, &p.name)
+                    && !unusable.contains(&p.name)
                     && !waits_there(
                         line,
                         &start_failures::pool_name(&p.name),
@@ -6429,7 +6437,7 @@ impl Sluice<'_> {
                     // A combination's own tree, so its fault to be blamed
                     // for, unless the branch has the same.
                     if !c.asked() {
-                        self.refused_dispatch(branch, &c, i, &claim, &pool.name, why)?;
+                        self.refused_dispatch(branch, &c, i, &claim, &pool.name, why, &rules)?;
                         continue;
                     }
                     self.setup_unread(branch, &c, i, &claim, &pool.name, &rules, &why)?;

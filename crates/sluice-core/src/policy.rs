@@ -827,6 +827,13 @@ struct PullRequestsForm {
 }
 
 impl Policy {
+    /// Whether sluice cannot read the setup this policy names for the pool
+    /// `pool`.
+    pub fn setup_unread(&self, pool: &str) -> bool {
+        let key = format!("[pools.{pool}] setup");
+        self.faults.iter().any(|f| f.key == key)
+    }
+
     /// The policy its file's `bytes` hold: what a round reads of a revision
     /// and what the settings check reads of a tree, each fault that stops
     /// neither kept in `faults`.

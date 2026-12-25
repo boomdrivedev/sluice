@@ -162,7 +162,9 @@ The run job hands over two files that say this, in the directory
   another word in it, sluice reads `start`.
 
 `setup` is a setup of the machine that couldn't be installed, or one the
-tree under test names that sluice can't read. The step that installs a
+tree under test names that sluice can't read. That can be an older sluice
+in the job, which refuses a setup that the host running the queue knows:
+the fault then gives the version that refused it. The step that installs a
 setup writes both files itself, since `sluice job run` never ran. A job that leaves no report and no `why` is a claim that lapsed,
 and counts toward the runs in a row.
 
