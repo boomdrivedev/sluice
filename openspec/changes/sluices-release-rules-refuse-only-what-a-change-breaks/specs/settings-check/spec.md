@@ -30,12 +30,13 @@ warn for what another workflow holds or runs.
 
 ### Requirement: A tree is compared with what has landed
 
-Where the settings check compares a tree with what has landed, it SHALL
-read the current revision of the branch the work lands on and, where
-that branch follows another, that one's current revision as the host
-holds it. A followed branch that cannot be read SHALL count for nothing,
-and the branch's own revision alone counts. sluice SHALL compare again
-once either revision moves.
+The settings check SHALL compare a tree with the current revisions of
+the branch the work lands on and, as the host holds it, of the branch
+that one follows, and compare again once either moves. At a submit, a
+pull request's too, it SHALL also count the newest revision of the
+branch that the head holds, their merge base, as the branch's own. A
+combination SHALL be compared with the current ones alone. One that is
+missing or cannot be read SHALL count for nothing.
 
 #### Scenario: The followed branch cannot be read
 
@@ -50,15 +51,6 @@ once either revision moves.
   holds, and `main` then takes in a rewritten `sluice.yml` before the
   same combination is read again
 - **THEN** the combination is compared with `main`'s new revision
-
-### Requirement: A submit counts the revision its head was cut from
-
-At a submit, a pull request's among them, the settings check SHALL count
-as a revision of the branch's own, beside the current one, the one that
-the head was cut from: where the head's history and the branch's part.
-Where the two share no commit, or that revision cannot be read, the
-current ones alone count. A combination SHALL be compared with the
-current revisions alone.
 
 #### Scenario: Work cut before the workflows were written again
 
@@ -82,13 +74,32 @@ current revisions alone.
   a run, and the work is submitted
 - **THEN** the submit takes it with no warning
 
-#### Scenario: Work cut before, with a change of its own
+#### Scenario: Work cut before, with an edit of its own
 
 - **WHEN** work cut from `main` before `main` wrote its workflows again
   changes one line of `sluice.yml` outside the repository's own steps,
   and is submitted
 - **THEN** the submit is refused, naming `.github/workflows/sluice.yml`
   and `sluice init actions --force`
+
+#### Scenario: The old text written back
+
+- **WHEN** that work takes `main` with its new `sluice.yml` in, then
+  writes the old text back, and is submitted
+- **THEN** the submit is refused, naming `.github/workflows/sluice.yml`
+  and `sluice init actions --force`
+
+#### Scenario: A pull request's submit
+
+- **WHEN** `main` takes pull requests, and work cut before it wrote its
+  workflows again, which leaves them alone, is submitted
+- **THEN** its pull request is opened
+
+#### Scenario: No commit in common
+
+- **WHEN** a head that shares no commit with `main` holds a `sluice.yml`
+  that neither landed revision holds and that sluice does not write
+- **THEN** the submit is refused, naming that file
 
 #### Scenario: A combination
 
@@ -285,6 +296,44 @@ start no run of that branch in that pool.
   `cli:dist-x86_64-linux`
 - **THEN** its combination fails the settings check, naming the gate
   `bolt/*`, `trust`, `cli:dist-x86_64-linux` and `forge`
+
+### Requirement: Only a fault the branch holds now makes its work wait
+
+A submission SHALL wait, blamed for nothing, on a required check that no
+task gives, or on a policy that sluice cannot read, only where the
+branch's own current revision holds that fault. The warning at the
+submit and `sluice status` SHALL name the fault, and what ends it where
+work can. One whose own tree brings the fault in SHALL be refused at the
+submit, and blamed in the queue.
+
+#### Scenario: The branch holds the fault
+
+- **WHEN** `main` requires `#gone`, which no task gives, and work that
+  leaves that alone is submitted
+- **THEN** it is taken with a warning that names `#gone` and says that it
+  waits until work lands that adds the task or stops requiring it
+
+#### Scenario: The work brings the fault
+
+- **WHEN** `main` has no such fault, and work requires `#nope`, which no
+  task gives, or leaves a policy that does not parse
+- **THEN** the submit is refused, naming the fault, and the same work
+  already in the queue is blamed for it
+
+#### Scenario: The branch held it when the work was cut
+
+- **WHEN** work cut from `main` while it required `#gone` leaves that
+  alone, `main` then drops `#gone`, and the work is submitted
+- **THEN** the submit is refused, naming `#gone`, and says to take `main`
+  in first
+
+#### Scenario: The branch's own policy does not parse
+
+- **WHEN** #7 is queued, and a push past the queue leaves `main` a policy
+  that does not parse
+- **THEN** `sluice status main` is refused with what the policy fails to
+  parse for, #7 is blamed for nothing, and it is tested once a push mends
+  the policy
 
 ## MODIFIED Requirements
 

@@ -22,13 +22,13 @@ See proposal.md for why. The ruling this builds is boomdrive-design's of 2026-12
 **Non-Goals:**
 
 - To tell a repository that its workflows are older than its sluice. `sluice forge check` and `sluice init actions` say so already.
-- To soften a tree with no readable gate, a check that no task gives, or a key of the policy that this sluice cannot read. They are no rules of a release, and stay as they are: where the branch has the last two already, its submissions wait with a warning.
+- To soften a tree with no readable gate, a check that no task gives, or a policy, or a key of one, that this sluice cannot read. They are no rules of a release, and stay as they are (D10).
 
 ## Decisions
 
 ### D1. The reading is given what has landed
 
-`settings::read` takes the landed trees beside the tree: the branch's own revision, then the followed branch's. It reads each one's policy by the same `Policy::read`; one that is missing or does not parse has no pools and no gaps. The check seam gets them in the same form as the tree:
+`settings::read` takes the landed trees beside the tree: the branch's own current revision, at a submit the revision the head was cut from (D9), then the followed branch's current one. It reads each one's policy by the same `Policy::read`; one that is missing or does not parse has no pools and no gaps. The check seam gets them in the same form as the tree:
 
 ```rust
 pub struct WorkflowsOf<'a> {
@@ -119,12 +119,20 @@ The combination that the queue forms holds the branch's file wherever the head l
 
 Alternative: read the combination of the head and the tip, formed at the submit. Its lines and files are not those of the worktree that the refusal tells an agent to mend, the task runner lists the worktree's tasks and not the combination's, and a head that conflicts has none. Alternative: leave the refusal, since taking the branch in mends it. Then a repository that merged under an older sluice has its open work refused for a file that no one of it touched, which the brief rules out.
 
+### D10. Only the branch's own current revision makes work wait
+
+A required check that no task gives, and a setup that this sluice does not know, are parted by `part_refusals`, which reads the branch's tip alone. `cut_from` and the followed branch never reach it. So a head brings such a fault in wherever the tip does not hold it, and is refused at the submit or blamed in the queue (Boom `a-candidate-whose-tree-gives-no-readable-gate-fails-the-settings-check@61672927766c`). A head cut while the branch held a fault that has been mended since is refused too, and told to take the branch in.
+
+A policy of the branch's own that does not parse, or that sluice refuses whole, stops that branch alone (Boom `a-branch-that-cannot-be-read-is-refused-alone@c8d236d40181`). No round runs, so nothing in its queue is blamed; the submit and `sluice status` are refused with the fault. No work can mend it through the queue, whose gate is read from that policy, so a push past the queue ends it.
+
+Read in the code and its tests, the build does all of this already. `a_submission_that_cannot_be_checked_is_taken_with_a_warning`, `a_setup_the_branch_itself_names_unknown_blames_no_one_and_is_mended` and their neighbours hold most of it. No test holds a head cut before the mend, or queued work under a policy that stops parsing. One test holds both sides of each fault, and what it finds otherwise is mended.
+
 ## Risks / Trade-offs
 
 - [An older host refuses a file that a newer one wrote, until it has landed] → A repository writes its workflows again only once every host of the branch runs the newer sluice. Nothing waits on that. The guide says so.
 - [A submission puts back the text that the branch's current revision holds, behind one that rewrites it, and passes] → It is what the branch runs already. The ruling accepts it.
 - [Two hosts hold different revisions of the followed branch, and one refuses a take that the other passes] → The next take brings the newer file. The branch's own revision is the same for both.
-- [A take of `main` at an older revision than the host holds brings a file that neither landed revision has] → It is judged by what sluice writes, and the take of `main`'s newer revision passes.
+- [Work on a bolt took `main` at one text, an older sluice wrote it, and `main` has another since] → It is judged by what sluice writes, and refused. Taking `main` again mends it. The ruling accepts it.
 - [`main` holds a pool's workflow that cannot take a run, and each take of it is refused by a branch that does not hold it so] → The refusal names the file. The branch takes `main` once work that mends the file lands on `main`.
 - [Work passes the submit by the revision it was cut from, and its combination fails] → The round blames it with the same words. That takes an edit of its own that meets the branch's newer file or policy.
 - [Two histories part at more than one revision, and the seam names one] → The other can refuse at the submit, and taking the branch in mends it. The round judges either way.
