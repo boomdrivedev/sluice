@@ -6,6 +6,7 @@ See proposal.md for why. The ruling this builds is boomdrive-design's of 2026-12
 
 - `settings::read` (`crates/sluice-core/src/settings.rs`) reads one tree. `Sluice::settings_at` (`lib.rs`) keeps each reading by revision and branch. It is asked by the submit (`check_settings` in `ops.rs`, which `pulls.rs` calls too), by each round (`read_gate`, `refusals_at` and `refused_dispatch` in `step/settings_check.rs`), by the work beside the queue (`read_beside`) and by the start of a run (`start_run`), a pool's job among them.
 - Each of those has the branch's current revision at hand: the submit's `tip`, the records' `doc.base`, `StartFrom::base`.
+- The submit reads the head as it stands in its worktree. Each other reads a tree that holds the branch's landings already, since it was formed on them. So a head cut before a landing holds files that the branch held then and holds no more.
 - `Sluice::follows` (`takes.rs`) names the branch that a branch follows, from the records and revisions as the host holds them, and asks no remote.
 - `part_refusals` parts a check nothing gives, and a setup sluice does not know, from the tree's own faults. Such a fault makes the branch wait. A fault of this change makes nothing wait, so it does not pass through there.
 - `workflows::read(had, wants)` compares a file with a text, each room's lines and `packages: write` aside, and tells a room whose lines leave their job.
@@ -21,7 +22,7 @@ See proposal.md for why. The ruling this builds is boomdrive-design's of 2026-12
 **Non-Goals:**
 
 - To tell a repository that its workflows are older than its sluice. `sluice forge check` and `sluice init actions` say so already.
-- To soften a tree with no readable gate, or a check that no task gives. They stay as they are.
+- To soften a tree with no readable gate, a check that no task gives, or a key of the policy that this sluice cannot read. They are no rules of a release, and stay as they are: where the branch has the last two already, its submissions wait with a warning.
 
 ## Decisions
 
@@ -34,6 +35,8 @@ pub struct WorkflowsOf<'a> {
     pub tree: TreeRead<'a>,
     /// The branch's own current revision, where it has one.
     pub own: Option<TreeRead<'a>>,
+    /// The branch's own revision that a submitted head was cut from.
+    pub cut_from: Option<TreeRead<'a>>,
     /// That of the branch it follows, where the host can read it.
     pub followed: Option<TreeRead<'a>>,
 }
@@ -45,7 +48,7 @@ pub struct TreeRead<'a> {
 
 `Tree` keeps `file` alone. `Tree::names`, `Branch::names_in` and `WorkflowsOf::tests` go with what read by them.
 
-`settings_at(branch, rev, own)` takes the branch's current revision, `None` where the branch has none, and finds the followed branch's by `follows` and the branch seam's `held`. An error of either is a followed branch that cannot be read: logged at debug, and passed. The kept readings are keyed by the tree's revision, the branch and both landed revisions, so none outlives a move of either.
+`settings_at(branch, rev, own, cut_from)` takes the branch's current revision, `None` where the branch has none, and the one of D9, `None` but at a submit. It finds the followed branch's by `follows` and the branch seam's `held`. An error of either is a followed branch that cannot be read: logged at debug, and passed. The kept readings are keyed by the tree's revision, the branch and each landed revision, so none outlives a move of one, and a round never takes a submit's reading for its own.
 
 Alternative: part the refusals afterwards, as `part_refusals` does. A refusal holds words and a line, which say too little to tell one fault from another. Alternative: compare with the revision that the combination was formed on. In a chain that is a combination that has not landed.
 
@@ -74,7 +77,7 @@ A file that is not YAML and is not passed is refused once, by the form, with the
 
 ### D4. A pool's workflow
 
-The refusals of `of_a_pool`, a missing file and one that is not YAML are passed for a pool where the branch's own revision has a GitHub pool that names the same path, and the file is the same (D2). A pool whose table names no workflow that sluice can read is passed where that revision has the same table under the same name. `WorkflowsOf` so tells the branch's own tree from the followed one's.
+The refusals of `of_a_pool`, a missing file and one that is not YAML are passed for a pool where a revision of the branch's own, `own` or `cut_from`, has a GitHub pool that names the same path, and the file is the same (D2). A pool whose table names no workflow that sluice can read is passed where such a revision has the same table under the same name. `WorkflowsOf` so tells the branch's own trees from the followed one's.
 
 The followed branch counts for nothing here, as the ruling has it: a take that brings a broken workflow into a branch that holds a working one makes it unreadable there, and is refused.
 
@@ -106,6 +109,16 @@ Each refusal of the form ends by naming the command, and `SettingsRefusal`'s `Di
 | own steps that leave their job | `move it between that job's # sluice: lines; sluice init actions --force then writes the rest again` |
 | a policy the command refuses | the command's words, then `once that is mended, sluice init actions --force writes it again` |
 
+### D9. A submit counts where its head was cut
+
+`check_settings` alone, which `pulls.rs` calls too, gives `settings_at` a `cut_from`: the branch seam's `merge_base(head, tip)`. It is `None` where that is the tip itself, where the two share no commit, and where the seam errors, which is logged at debug and passed, so no submit that is taken today fails for it. D3, D4 and D5 treat it as they treat `own`: D3 and D5 as one more landed tree, D4 as one more of the branch's own.
+
+The combination that the queue forms holds the branch's file wherever the head left it alone, and a round judges that with the current revisions. So the submit passes nothing that a round does not read again.
+
+`cut_from` covers the branch that the work lands on, and not the followed one. A head that took an older `main` in brings that file into the combination, where a round refuses it.
+
+Alternative: read the combination of the head and the tip, formed at the submit. Its lines and files are not those of the worktree that the refusal tells an agent to mend, the task runner lists the worktree's tasks and not the combination's, and a head that conflicts has none. Alternative: leave the refusal, since taking the branch in mends it. Then a repository that merged under an older sluice has its open work refused for a file that no one of it touched, which the brief rules out.
+
 ## Risks / Trade-offs
 
 - [An older host refuses a file that a newer one wrote, until it has landed] → A repository writes its workflows again only once every host of the branch runs the newer sluice. Nothing waits on that. The guide says so.
@@ -113,6 +126,8 @@ Each refusal of the form ends by naming the command, and `SettingsRefusal`'s `Di
 - [Two hosts hold different revisions of the followed branch, and one refuses a take that the other passes] → The next take brings the newer file. The branch's own revision is the same for both.
 - [A take of `main` at an older revision than the host holds brings a file that neither landed revision has] → It is judged by what sluice writes, and the take of `main`'s newer revision passes.
 - [`main` holds a pool's workflow that cannot take a run, and each take of it is refused by a branch that does not hold it so] → The refusal names the file. The branch takes `main` once work that mends the file lands on `main`.
+- [Work passes the submit by the revision it was cut from, and its combination fails] → The round blames it with the same words. That takes an edit of its own that meets the branch's newer file or policy.
+- [Two histories part at more than one revision, and the seam names one] → The other can refuse at the submit, and taking the branch in mends it. The round judges either way.
 - [A stale workflow stays for good, since nothing asks for it] → `sluice forge check` reports it.
 
 ## Migration Plan

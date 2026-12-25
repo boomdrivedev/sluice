@@ -46,10 +46,55 @@ once either revision moves.
 
 #### Scenario: The branch moves
 
-- **WHEN** a tree passes since its `sluice.yml` is the one `main` holds,
-  and `main` then takes in a rewritten `sluice.yml` before the same tree
-  is read again
-- **THEN** the tree is compared with `main`'s new revision
+- **WHEN** a combination passes since its `sluice.yml` is the one `main`
+  holds, and `main` then takes in a rewritten `sluice.yml` before the
+  same combination is read again
+- **THEN** the combination is compared with `main`'s new revision
+
+### Requirement: A submit counts the revision its head was cut from
+
+At a submit, a pull request's among them, the settings check SHALL count
+as a revision of the branch's own, beside the current one, the one that
+the head was cut from: where the head's history and the branch's part.
+Where the two share no commit, or that revision cannot be read, the
+current ones alone count. A combination SHALL be compared with the
+current revisions alone.
+
+#### Scenario: Work cut before the workflows were written again
+
+- **WHEN** an older sluice wrote `main`'s `sluice.yml`, work cut from
+  `main` changes another file, `main` then lands both workflows as the
+  judging sluice writes them, and the work is submitted
+- **THEN** the submit takes it with no warning, and it lands with
+  `main`'s `sluice.yml` as `main` holds it
+
+#### Scenario: Work cut before a gap was mended
+
+- **WHEN** `main`'s gate has a check that no trusted signer can give,
+  work cut from `main` changes another file, `main` then lands the
+  signer in `trust`, and the work is submitted
+- **THEN** the submit takes it with no warning
+
+#### Scenario: Work cut before a pool's workflow was mended
+
+- **WHEN** `main`'s pool names a workflow that is not YAML, work cut
+  from `main` changes another file, `main` then lands one that can take
+  a run, and the work is submitted
+- **THEN** the submit takes it with no warning
+
+#### Scenario: Work cut before, with a change of its own
+
+- **WHEN** work cut from `main` before `main` wrote its workflows again
+  changes one line of `sluice.yml` outside the repository's own steps,
+  and is submitted
+- **THEN** the submit is refused, naming `.github/workflows/sluice.yml`
+  and `sluice init actions --force`
+
+#### Scenario: A combination
+
+- **WHEN** `main` holds the workflows as the judging sluice writes them,
+  and a combination holds the `sluice.yml` that `main` held before
+- **THEN** the combination fails the settings check
 
 ### Requirement: A workflow of sluice's is refused only where a change touches it
 
@@ -146,9 +191,9 @@ differs, and one whose own steps leave their job.
 ### Requirement: A pool's workflow the branch holds broken blames no one
 
 The settings check SHALL not fail a tree for a pool's workflow that
-cannot take a run where, at the branch's own current revision, a GitHub
-pool of the policy names the same workflow and the file is the same, the
-repository's own steps aside. A submission that makes such a file
+cannot take a run where, at a landed revision of the branch's own, a
+GitHub pool of the policy names the same workflow and the file is the
+same, the repository's own steps aside. A submission that makes such a file
 unable to take a run, or changes one and leaves it so, SHALL fail.
 
 #### Scenario: Another file is changed

@@ -7,7 +7,7 @@ The bolt's settings check refuses a tree for a rule of a release whether or not 
 ## What Changes
 
 - sluice reads `sluice.yml`, `sluice-pr.yml` and each workflow that a pool names, and leaves every other workflow of a repository alone. The refusals of a check run by a workflow's own step, and of another workflow that is not YAML, go. The rule on a family repository's workflows (Boom `a-workflow-runs-the-repositorys-tasks-with-the-tools-the-tree-pins@007084705ab0`) is `timber check`'s, where the repository asks for it.
-- The settings check compares a tree with what has landed: the branch's current revision, and that of the branch it follows.
+- The settings check compares a tree with what has landed: the branch's current revision, and that of the branch it follows. A submit reads the head alone, so it counts the revision that the head was cut from too: work cut before a landing is refused for nothing that it left alone.
   - `sluice.yml` or `sluice-pr.yml` is refused only where the submission edits it, or the settings it is written from, and it is then not what sluice writes.
   - A check that no trusted signer can give is refused only where the submission brings that gap.
   - A pool's workflow that cannot take a run, and that the branch's own revision holds so, blames no submission that leaves it as it was.
@@ -37,7 +37,7 @@ None.
 ## Impact
 
 - `crates/sluice-seams`: the check seam is given the landed trees beside the tree it reads, and no longer the policy's `[tests]`; the tree and the branch seam list no folder.
-- `crates/sluice-core`: `settings.rs`, the reading of a revision's settings and each place that asks for it.
+- `crates/sluice-core`: `settings.rs`, the reading of a revision's settings and each place that asks for it, the submit's among them, which a pull request's shares.
 - `crates/sluice`: the GitHub profile's reading of the workflows, `own_steps.rs`, and the end of `profiles/github/steps.rs`.
 - `crates/sluice-fakes` and the tests of the settings check.
 - The site's pools, configuration and commands pages, and the plugin's two skills.
