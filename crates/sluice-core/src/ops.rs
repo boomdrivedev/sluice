@@ -9,6 +9,7 @@ use std::path::Path;
 use anyhow::{anyhow, bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use sluice_seams::{Contested, Formed, HostCopy, Rev, Session, SettingsRefusal, Submitter};
+use tracing::debug;
 
 use crate::deliveries::{confirmed_line, store_name, DriveStore, StoreReader};
 use crate::line::Line;
@@ -1039,6 +1040,8 @@ impl Sluice<'_> {
     /// settings alone read. What the branch's own revision fails for too is
     /// no refusal but a warning, since the submission waits on the branch
     /// (`a-branch-already-naming-a-check-nothing-gives-blames-no-one`).
+    /// Since the head may lack what the branch has landed, it is read beside
+    /// the revision it was cut from too, which no round's reading is.
     /// Writes nothing.
     pub fn check_settings(
         &self,
@@ -1068,7 +1071,8 @@ impl Sluice<'_> {
                  requires has a task was not read: {e:#}"
             )]
         };
-        let settings = match self.settings_at(branch, head, Some(tip))? {
+        let cut_from = self.cut_from(head, branch, tip);
+        let settings = match self.settings_at(branch, head, Some(tip), cut_from.as_ref())? {
             SettingsRead::Refused(why) => {
                 return match self.part_refusals(tip, &why) {
                     Ok((own, held)) if own.is_empty() => Ok(Ok(waits(held))),
@@ -1100,6 +1104,23 @@ impl Sluice<'_> {
             return refused(own);
         }
         Ok(Ok(waits(held)))
+    }
+
+    /// The revision of `branch` that `head` was cut from, its merge base with
+    /// the branch's revision `tip`; `None` where that is `tip` itself, where
+    /// the two share no commit, and where it cannot be read, which then
+    /// counts for nothing.
+    fn cut_from(&self, head: &Rev, branch: &str, tip: &Rev) -> Option<Rev> {
+        match self.seams.branch.merge_base(head, tip) {
+            Ok(base) => base.filter(|base| base != tip),
+            Err(e) => {
+                debug!(
+                    sluice.branch = branch,
+                    "the revision of {branch} that {head} was cut from could not be read: {e:#}"
+                );
+                None
+            }
+        }
     }
 
     /// Refuse `session`'s submission to `branch`, whose revision is `tip`,
@@ -2625,8 +2646,9 @@ mod tests {
             unreachable!("a submit reads no history")
         }
 
+        /// No head here shares a commit with a branch.
         fn merge_base(&self, _: &Rev, _: &Rev) -> Result<Option<Rev>> {
-            unreachable!("a submit reads no history")
+            Ok(None)
         }
 
         fn move_to(&self, _: &str, _: &Rev, _: &Rev) -> Result<Moved> {

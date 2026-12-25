@@ -198,11 +198,13 @@ pub fn no_task_gives(entry: &str, of: &str) -> String {
 }
 
 /// What has landed where a tree is to land, which it is compared with: the
-/// current revision of its branch, where that has one, and of the branch
-/// that one follows, where the host can read it.
+/// current revision of its branch, where that has one, at a submit the
+/// branch's revision that the head was cut from, and the current one of the
+/// branch that one follows, where the host can read it.
 #[derive(Clone, Copy, Default)]
 pub struct Landed<'a> {
     pub own: Option<&'a dyn Tree>,
+    pub cut_from: Option<&'a dyn Tree>,
     pub followed: Option<&'a dyn Tree>,
 }
 
@@ -310,8 +312,12 @@ pub fn read(
         }
     }
     let own_landed = LandedTree::of(landed.own)?;
+    let cut_from_landed = LandedTree::of(landed.cut_from)?;
     let followed_landed = LandedTree::of(landed.followed)?;
-    let policies = own_landed.iter().chain(&followed_landed);
+    let policies = own_landed
+        .iter()
+        .chain(&cut_from_landed)
+        .chain(&followed_landed);
     refused.extend(untrusted(
         &policy,
         policies.filter_map(|landed| landed.policy.as_ref()),
@@ -322,6 +328,7 @@ pub fn read(
             tree,
         },
         own: own_landed.as_ref().map(LandedTree::read),
+        cut_from: cut_from_landed.as_ref().map(LandedTree::read),
         followed: followed_landed.as_ref().map(LandedTree::read),
     })?);
     Ok(match refused.is_empty() {
@@ -518,24 +525,24 @@ mod tests {
 
     /// The refusals of a tree whose policy is `policy`, for `branch`.
     fn refused(branch: &str, policy: Option<&str>) -> Vec<SettingsRefusal> {
-        refused_beside(branch, policy, None, None)
+        refused_beside(branch, policy, [None; 3])
     }
 
     /// The refusals of a tree whose policy is `policy`, for `branch`, beside
-    /// the landed policies of the branch's `own` revision and the `followed`
-    /// one's.
+    /// the `landed` policies: of the branch's own revision, of the one the
+    /// head was cut from and of the followed branch's.
     fn refused_beside(
         branch: &str,
         policy: Option<&str>,
-        own: Option<&str>,
-        followed: Option<&str>,
+        landed: [Option<&str>; 3],
     ) -> Vec<SettingsRefusal> {
         let f = Fakes::new();
         let tree_of = |policy: &str| Files::from([(POLICY_PATH, policy)]);
         let tree: Files = policy.map(|p| (POLICY_PATH, p)).into_iter().collect();
-        let (own, followed) = (own.map(tree_of), followed.map(tree_of));
+        let [own, cut_from, followed] = landed.map(|p| p.map(tree_of));
         let landed = Landed {
             own: own.as_ref().map(|t| t as &dyn Tree),
+            cut_from: cut_from.as_ref().map(|t| t as &dyn Tree),
             followed: followed.as_ref().map(|t| t as &dyn Tree),
         };
         match read(branch, &tree, landed, &f.tests).unwrap() {
@@ -682,9 +689,9 @@ mod tests {
 
     /// satisfies: settings-check, "A gap in a gate's trust that has landed
     /// blames no one": a gap is its gate, check and system. One that the
-    /// branch's own revision or the followed branch's has is refused in no
-    /// tree, whatever else its policy changes; each other is, naming none
-    /// that has landed.
+    /// branch's own revision, the one the head was cut from or the followed
+    /// branch's has is refused in no tree, whatever else its policy changes;
+    /// each other is, naming none that has landed.
     #[test]
     fn a_landed_gap_blames_no_one() {
         // `main` trusts hosts on macOS alone, so nothing gives its checks
@@ -698,16 +705,19 @@ mod tests {
         let had = gate("\"#suite\"", "");
         assert_eq!(refused("main", Some(&had)).len(), 1);
         // What is refused of `tree` where `landed` is the policy of the
-        // branch's own revision, the same where it is the followed one's.
+        // branch's own revision, the same where it is that of the one the
+        // head was cut from or the followed one's.
         let beside = |tree: &str, landed: &str| -> Vec<String> {
-            let by = |own, followed| -> Vec<String> {
-                let refused = refused_beside("main", Some(tree), own, followed);
+            let by = |landed| -> Vec<String> {
+                let refused = refused_beside("main", Some(tree), landed);
                 refused.iter().map(ToString::to_string).collect()
             };
-            let own = by(Some(landed), None);
-            let bare = "[branches.main]\n";
-            assert_eq!(by(Some(bare), Some(landed)), own);
-            assert_eq!(by(None, Some(landed)), own);
+            let landed = Some(landed);
+            let own = by([landed, None, None]);
+            for bare in [Some("[branches.main]\n"), None] {
+                assert_eq!(by([bare, landed, None]), own);
+                assert_eq!(by([bare, None, landed]), own);
+            }
             own
         };
         let none = Vec::<String>::new();
@@ -882,7 +892,7 @@ mod tests {
 
     /// The check seam is given the tree and each landed tree with the pools
     /// of its own policy, none where that is missing or cannot be read, and
-    /// passes over a refusal of a workflow whose content either landed tree
+    /// passes over a refusal of a workflow whose content any landed tree
     /// holds.
     #[test]
     fn a_reading_is_given_what_has_landed() {
@@ -906,9 +916,10 @@ mod tests {
             ..SettingsRefusal::default()
         };
         f.world.refuses_workflow(refusal, "jobs: [");
-        let passes = |own: Option<&Files>, followed: Option<&Files>| {
+        let passes = |own: Option<&Files>, cut_from: Option<&Files>, followed: Option<&Files>| {
             let landed = Landed {
                 own: own.map(|t| t as &dyn Tree),
+                cut_from: cut_from.map(|t| t as &dyn Tree),
                 followed: followed.map(|t| t as &dyn Tree),
             };
             let tree = tree_of(&pool("here"), "jobs: [");
@@ -916,32 +927,37 @@ mod tests {
             let given = f.world.workflow_asks().pop().expect("an ask");
             (matches!(read, SettingsRead::Read(_)), given)
         };
-        let given = |own: Option<&[&str]>, followed: Option<&[&str]>| {
+        let given = |landed: [Option<&[&str]>; 3]| {
             let names = |pools: &[&str]| pools.iter().map(|p| p.to_string()).collect::<Vec<_>>();
-            [Some(names(&["here"])), own.map(names), followed.map(names)]
+            let [own, cut_from, followed] = landed.map(|pools| pools.map(names));
+            [Some(names(&["here"])), own, cut_from, followed]
         };
 
-        assert_eq!(passes(None, None), (false, given(None, None)));
+        assert_eq!(passes(None, None, None), (false, given([None; 3])));
         let same = tree_of(&pool("own"), "jobs: [");
         let other = tree_of(&pool("base"), "jobs: {}");
         assert_eq!(
-            passes(Some(&same), Some(&other)),
-            (true, given(Some(&["own"]), Some(&["base"])))
+            passes(Some(&same), None, Some(&other)),
+            (true, given([Some(&["own"]), None, Some(&["base"])]))
         );
         assert_eq!(
-            passes(Some(&other), Some(&same)),
-            (true, given(Some(&["base"]), Some(&["own"])))
+            passes(Some(&other), None, Some(&same)),
+            (true, given([Some(&["base"]), None, Some(&["own"])]))
         );
         assert_eq!(
-            passes(Some(&other), None),
-            (false, given(Some(&["base"]), None))
+            passes(Some(&other), Some(&same), None),
+            (true, given([Some(&["base"]), Some(&["own"]), None]))
+        );
+        assert_eq!(
+            passes(Some(&other), None, None),
+            (false, given([Some(&["base"]), None, None]))
         );
         // A policy that does not parse, and none, give no pools.
         let unparsed = tree_of("[branches.main", "jobs: {}");
         let none = Files::from([(AT, "jobs: [")]);
         assert_eq!(
-            passes(Some(&unparsed), Some(&none)),
-            (true, given(Some(&[]), Some(&[])))
+            passes(Some(&unparsed), None, Some(&none)),
+            (true, given([Some(&[]), None, Some(&[])]))
         );
     }
 

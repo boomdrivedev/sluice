@@ -1352,6 +1352,7 @@ fn refuse_workflow(f: &Fakes, path: &str, text: &str) {
             tree: &tree,
         },
         own: None,
+        cut_from: None,
         followed: None,
     };
     let refused = sluice::profiles::github::readable::refusals(&of).unwrap();

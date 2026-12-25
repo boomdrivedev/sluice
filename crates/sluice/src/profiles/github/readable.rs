@@ -28,14 +28,15 @@ const WRITES_IT: &str = "sluice init actions --force writes it again and keeps y
 /// pool names that is missing, is not YAML, or lacks what a round needs of
 /// it to start a run there and find its result; and `sluice.yml` or
 /// `sluice-pr.yml` where it is not what `sluice init actions` writes from
-/// the tree's policy. What the branch's own revision holds so already is
-/// refused in no tree that leaves it, and neither is a file of sluice's that
-/// the followed branch holds so.
+/// the tree's policy. What a revision of the branch's own holds so already,
+/// its current one or the one a submitted head was cut from, is refused in no
+/// tree that leaves it, and neither is a file of sluice's that the followed
+/// branch holds so.
 pub fn refusals(of: &WorkflowsOf) -> Result<Vec<SettingsRefusal>> {
     let tree = Held::of(&of.tree)?;
-    let own = of.own.as_ref().map(Held::of).transpose()?;
-    let landed: Vec<Held> = of.followed.iter().map(Held::of).collect::<Result<_>>()?;
-    let landed: Vec<&Held> = own.iter().chain(&landed).collect();
+    let own: Vec<Held> = of.branchs_own().map(Held::of).collect::<Result<_>>()?;
+    let followed = of.followed.as_ref().map(Held::of).transpose()?;
+    let landed: Vec<&Held> = own.iter().chain(&followed).collect();
 
     let paths = [SLUICE, SLUICE_PR].map(|name| format!("{DIR}/{name}"));
     let mut off_form = Vec::new();
@@ -59,7 +60,7 @@ pub fn refusals(of: &WorkflowsOf) -> Result<Vec<SettingsRefusal>> {
             Ok(path) => path,
             Err(e) => {
                 let same = |p: &PoolRead| p.name == pool.name && p.kind == pool.kind;
-                if !own.as_ref().is_some_and(|own| own.github().any(same)) {
+                if !own.iter().any(|own| own.github().any(same)) {
                     refused.push(SettingsRefusal {
                         file: POLICY_PATH.into(),
                         entry: Some("workflow".into()),
@@ -70,7 +71,7 @@ pub fn refusals(of: &WorkflowsOf) -> Result<Vec<SettingsRefusal>> {
                 continue;
             }
         };
-        let stands = own.as_ref().is_some_and(|own| {
+        let stands = own.iter().any(|own| {
             let names = |p: &PoolRead| path_of(p).is_ok_and(|p| p == path);
             own.github().any(names) && tree.beside(own, &path) == Beside::Same
         });
@@ -448,28 +449,26 @@ mod tests {
     /// What a tree of `files`, its policy among them, is refused for, its
     /// policy's `pools` read.
     fn refused(pools: &[PoolRead], files: &[(&str, &str)]) -> Vec<SettingsRefusal> {
-        beside((pools, files), None, None)
+        beside((pools, files), [None; 3])
     }
 
     /// A tree, by the pools of its policy and its files.
     type Holds<'a> = (&'a [PoolRead], &'a [(&'a str, &'a str)]);
 
-    /// What `tree` is refused for beside what has landed: the branch's `own`
-    /// revision, and the `followed` branch's.
-    fn beside(
-        tree: Holds<'_>,
-        own: Option<Holds<'_>>,
-        followed: Option<Holds<'_>>,
-    ) -> Vec<SettingsRefusal> {
+    /// What `tree` is refused for beside what has `landed`: the branch's own
+    /// revision, the one the head was cut from, and the followed branch's.
+    fn beside(tree: Holds<'_>, landed: [Option<Holds<'_>>; 3]) -> Vec<SettingsRefusal> {
         let files = |of: Option<Holds<'_>>| -> Files {
             let files = of.map(|(_, files)| files).unwrap_or_default();
             files.iter().copied().collect()
         };
-        let held = (files(Some(tree)), files(own), files(followed));
+        let (held, theirs) = (files(Some(tree)), landed.map(files));
+        let landed = |n: usize| landed[n].map(|of| read(of, &theirs[n]));
         let of = WorkflowsOf {
-            tree: read(tree, &held.0),
-            own: own.map(|own| read(own, &held.1)),
-            followed: followed.map(|followed| read(followed, &held.2)),
+            tree: read(tree, &held),
+            own: landed(0),
+            cut_from: landed(1),
+            followed: landed(2),
         };
         refusals(&of).unwrap()
     }
@@ -502,7 +501,7 @@ mod tests {
         // as sluice writes it.
         let had = [(POLICY_PATH, policy.as_str()), (PR, &pr), (AT, &written)];
         let refused = |pools: &[PoolRead], files: &[(&str, &str)]| {
-            beside((pools, files), Some((pools, &had)), None)
+            beside((pools, files), [Some((pools, &had)), None, None])
         };
         let of = |text: &str| {
             let files = [(POLICY_PATH, policy.as_str()), (PR, &pr), (AT, text)];
@@ -726,8 +725,8 @@ mod tests {
 
     /// satisfies: settings-check, "A workflow of sluice's is refused only
     /// where a change touches it", each scenario over the files an earlier
-    /// sluice wrote, landed at the branch's own revision and at that of the
-    /// branch it follows.
+    /// sluice wrote, landed at the branch's own revision, at the one the head
+    /// was cut from and at that of the branch it follows.
     #[test]
     fn a_workflow_is_refused_only_where_a_change_touches_it() {
         let pools = [pool(AT)];
@@ -767,9 +766,10 @@ mod tests {
         let room = format!("      {}\n", workflows::ROOM_OPEN);
         let own = |lines: &str| EARLIER.replacen(&room, &format!("{room}{lines}"), 1);
 
-        for follows in [false, true] {
+        for at in 0..3 {
             // Landed at the branch's own revision, or, on a branch that
-            // holds this sluice's files, at the followed one's.
+            // holds this sluice's files, at the one the head was cut from
+            // or at the followed one's.
             let judged = |pools: &[PoolRead], files: &[(String, String)]| {
                 let files: Vec<(&str, &str)> = files
                     .iter()
@@ -777,10 +777,9 @@ mod tests {
                     .collect();
                 let old: Holds<'_> = (&[pool(AT)], &old);
                 let new: Holds<'_> = (&[pool(AT)], &new);
-                of_form(match follows {
-                    false => beside((pools, &files), Some(old), None),
-                    true => beside((pools, &files), Some(new), Some(old)),
-                })
+                let mut landed = [Some(new), None, None];
+                landed[at] = Some(old);
+                of_form(beside((pools, &files), landed))
             };
             // A host takes a newer sluice, and an older file is written again.
             assert_eq!(judged(&pools, &with("", "")), []);
@@ -826,31 +825,32 @@ mod tests {
         let main = [(POLICY_PATH, policy.as_str()), (AT, &mains), (PR, new[2].1)];
         let landed = |files| Some((&pools[..], files));
         assert_eq!(
-            beside((&pools, &main), landed(&old[..]), landed(&main[..])),
+            beside((&pools, &main), [landed(&old[..]), None, landed(&main[..])]),
             []
         );
-        let r = beside((&pools, &main), landed(&old[..]), None);
+        let r = beside((&pools, &main), [landed(&old[..]), None, None]);
         one(r, AT, &["sluice init actions --force"]);
 
         // A pool added beside a file that sluice did not hold.
         let none = "[systems]\nlinux-x64 = { os = \"linux\", arch = \"x86_64\" }\n";
         let bare = [(POLICY_PATH, none)];
-        let r = beside((&pools, &new[..2]), Some((&[], &bare)), None);
+        let r = beside((&pools, &new[..2]), [Some((&[], &bare)), None, None]);
         one(r, PR, &["the tree does not hold it"]);
 
         // A policy sluice writes no workflow from: the same words.
         let short = super::tests::policy(", action = \"1d8f0b5\"");
         let refused = [(POLICY_PATH, short.as_str()), new[1], new[2]];
-        assert_eq!(beside((&pools, &refused), landed(&refused), None), []);
+        let held = [landed(&refused), None, None];
+        assert_eq!(beside((&pools, &refused), held), []);
         let other = super::tests::policy(", action = \"2d8f0b5\"");
         let other = [(POLICY_PATH, other.as_str()), new[1], new[2]];
-        assert_eq!(beside((&pools, &other), landed(&refused), None).len(), 2);
+        assert_eq!(beside((&pools, &other), held).len(), 2);
     }
 
     /// satisfies: settings-check, "A pool's workflow the branch holds broken
     /// blames no one", each scenario: what a pool's workflow lacks is passed
-    /// where the branch's own revision has a pool that names the same file as
-    /// it was, and nowhere else.
+    /// where the branch's own revision, or the one the head was cut from, has
+    /// a pool that names the same file as it was, and nowhere else.
     #[test]
     fn a_pools_workflow_the_branch_holds_broken_blames_no_one() {
         const OURS: &str = ".github/workflows/ours.yml";
@@ -858,26 +858,22 @@ mod tests {
         let works = workflows::sluice();
         let broken = works.replace("jobs:\n", "jobs: [\n");
         let lacks = works.replace("      claim:\n", "      claims:\n");
-        // Work that leaves `text` in the pool's file, on a branch that holds
-        // `own` there.
-        let judged = |text: Option<&str>, own: Option<&str>, followed: Option<&str>| {
-            let files = |text: Option<&str>| -> Vec<(&str, String)> {
-                text.map(|t| (OURS, t.to_string())).into_iter().collect()
-            };
-            let (tree, own) = (files(text), files(own));
-            let followed = followed.map(|f| files(Some(f)));
-            let of = |files: &[(&'static str, String)]| -> Vec<(&'static str, &'static str)> {
-                files
-                    .iter()
-                    .map(|(p, t)| (*p, &*t.clone().leak()))
-                    .collect()
-            };
-            let followed = followed.map(|f| of(&f));
+        // Work that leaves `text` in the pool's file, beside landed trees
+        // that each hold there what `landed` gives it.
+        let judged_beside = |text: Option<&str>, landed: [Option<Option<&str>>; 3]| {
+            fn files(text: Option<&str>) -> Vec<(&str, &str)> {
+                text.map(|t| (OURS, t)).into_iter().collect()
+            }
+            let landed = landed.map(|l| l.map(files));
+            let landed = landed.each_ref().map(|l| l.as_deref());
             beside(
-                (&pools, &of(&tree)),
-                Some((&pools, &of(&own))),
-                followed.as_deref().map(|f| (&pools[..], f)),
+                (&pools, &files(text)),
+                landed.map(|l| l.map(|f| (&pools[..], f))),
             )
+        };
+        // The same, on a branch that holds `own` there.
+        let judged = |text: Option<&str>, own: Option<&str>, followed: Option<&str>| {
+            judged_beside(text, [Some(own), None, followed.map(Some)])
         };
         let one = |r: Vec<SettingsRefusal>, word: &str| {
             assert!(!r.is_empty(), "{word}");
@@ -910,9 +906,21 @@ mod tests {
         let take = judged(Some(&broken), Some(&works), Some(&broken));
         one(take, "not YAML");
 
+        // Broken where the head was cut and mended since: left alone, and
+        // changed but left broken.
+        let since = |text: Option<&str>, cut_from: Option<&str>| {
+            judged_beside(text, [Some(Some(&works)), Some(cut_from), None])
+        };
+        for held in [&broken, &lacks] {
+            assert_eq!(since(Some(held), Some(held)), []);
+        }
+        assert_eq!(since(None, None), []);
+        one(since(Some(&more), Some(&lacks)), "the input claim,");
+        one(since(Some(&broken), Some(&lacks)), "not YAML");
+
         // A pool turned to such a file.
         let files = [(OURS, broken.as_str())];
-        let turned = beside((&pools, &files), Some((&[], &files)), None);
+        let turned = beside((&pools, &files), [Some((&[], &files)), None, None]);
         one(turned, "not YAML");
 
         // sluice's own file, which the form passes and the pool's does not.
@@ -920,7 +928,7 @@ mod tests {
         let files = |sluice| [(POLICY_PATH, policy.as_str()), (AT, sluice)];
         let (bad, good) = (files(&broken), files(&works));
         let at = [pool(AT)];
-        let r = beside((&at, &bad), Some((&at, &good)), Some((&at, &bad)));
+        let r = beside((&at, &bad), [Some((&at, &good)), None, Some((&at, &bad))]);
         let of_at: Vec<_> = r.iter().filter(|r| r.file == AT).collect();
         assert_eq!(of_at.len(), 1, "{r:?}");
         assert!(of_at[0].rule.is_none() && of_at[0].why.contains("not YAML"));
@@ -932,9 +940,13 @@ mod tests {
             runners: BTreeMap::new(),
         };
         let (forge, other) = ([unnamed("forge")], [unnamed("other")]);
-        assert_eq!(beside((&forge, &[]), Some((&forge, &[])), None), []);
+        let of_forge: Holds<'_> = (&forge, &[]);
+        assert_eq!(beside(of_forge, [Some(of_forge), None, None]), []);
         for own in [&other[..], &pools, &[]] {
-            let r = beside((&forge, &[]), Some((own, &[])), Some((&forge, &[])));
+            let own = Some((own, &[][..]));
+            // At the revision the head was cut from alone.
+            assert_eq!(beside(of_forge, [own, Some(of_forge), None]), []);
+            let r = beside(of_forge, [own, None, Some(of_forge)]);
             assert_eq!(r.len(), 1, "{r:?}");
             assert_eq!(r[0].file, POLICY_PATH);
         }
@@ -970,6 +982,7 @@ mod tests {
                     tree: &tree,
                 },
                 own: None,
+                cut_from: None,
                 followed: None,
             };
             assert_eq!(refusals(&of).unwrap(), []);

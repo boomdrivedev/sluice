@@ -2085,6 +2085,7 @@ mod tests {
         let of = sluice_seams::WorkflowsOf {
             tree: read.clone(),
             own: Some(read),
+            cut_from: None,
             followed: None,
         };
         let refused = pool.workflows(&of).unwrap();

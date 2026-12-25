@@ -75,7 +75,7 @@ impl Sluice<'_> {
         rules: &Rules,
         now: &str,
     ) -> Result<GateRead> {
-        let settings = match self.settings_at(&line.branch, rev, line.doc.base.as_ref())? {
+        let settings = match self.settings_at(&line.branch, rev, line.doc.base.as_ref(), None)? {
             SettingsRead::Refused(why) => return Ok(GateRead::Refused(why)),
             SettingsRead::Read(settings) => settings,
         };
@@ -325,7 +325,7 @@ impl Sluice<'_> {
         rules: &Rules,
     ) -> Result<()> {
         let base = self.read_line(branch)?.doc.base.clone();
-        let read = self.settings_at(branch, &c.revision, base.as_ref())?;
+        let read = self.settings_at(branch, &c.revision, base.as_ref(), None)?;
         let unusable = match (&base, &read) {
             (Some(base), SettingsRead::Read(_)) => match self.policy_at(base)? {
                 Some(policy) => self.unusable_pools(branch, &policy, c)?.contains(pool),
@@ -484,7 +484,7 @@ impl Sluice<'_> {
         rev: &Rev,
         own: Option<&Rev>,
     ) -> Result<Vec<SettingsRefusal>> {
-        let settings = match self.settings_at(branch, rev, own)? {
+        let settings = match self.settings_at(branch, rev, own, None)? {
             SettingsRead::Refused(why) => return Ok(why),
             SettingsRead::Read(settings) => settings,
         };

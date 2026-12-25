@@ -299,9 +299,10 @@ struct Inner {
     /// where the file it names holds this text.
     refused_workflows: Vec<(SettingsRefusal, String)>,
     /// Each time the check seam read a tree's workflows, the names of the
-    /// pools it was given: the tree's, then the branch's own landed tree's
-    /// and the followed branch's, `None` for one it was not given.
-    workflow_asks: Vec<[Option<Vec<String>>; 3]>,
+    /// pools it was given: the tree's, then the branch's own landed tree's,
+    /// that of the revision a submitted head was cut from and the followed
+    /// branch's, `None` for one it was not given.
+    workflow_asks: Vec<[Option<Vec<String>>; 4]>,
     /// Every tree the runner was asked to list the tasks of, in order: a
     /// revision, or a worktree's path, with what was asked of it.
     asked_lists: Vec<(String, Listing)>,
@@ -315,6 +316,8 @@ struct Inner {
     one_command: Option<String>,
     /// Asking the runner's affected reading fails, with why.
     reads_fail: Option<String>,
+    /// Why the branch seam cannot say where two revisions part.
+    merge_base_fails: Option<String>,
     /// Every change the runner's affected reading was asked of.
     read_pairs: Vec<(Rev, Rev)>,
     /// Every working copy the check seam was asked to equip, in order.
@@ -1400,9 +1403,10 @@ impl World {
     }
 
     /// Each ask of a tree's workflows, in order, as the names of the pools
-    /// it gave: the tree's, then the branch's own landed tree's and the
-    /// followed branch's, `None` for a tree it did not give.
-    pub fn workflow_asks(&self) -> Vec<[Option<Vec<String>>; 3]> {
+    /// it gave: the tree's, then the branch's own landed tree's, that of
+    /// the revision a submitted head was cut from and the followed branch's,
+    /// `None` for a tree it did not give.
+    pub fn workflow_asks(&self) -> Vec<[Option<Vec<String>>; 4]> {
         self.0.locked().workflow_asks.clone()
     }
 
@@ -1443,6 +1447,12 @@ impl World {
     /// `why`; `None` lets it answer again.
     pub fn reads_fail(&self, why: Option<&str>) {
         self.0.locked().reads_fail = why.map(String::from);
+    }
+
+    /// Asking the branch seam where two revisions part fails from now, for
+    /// `why`; `None` lets it answer again.
+    pub fn merge_base_fails(&self, why: Option<&str>) {
+        self.0.locked().merge_base_fails = why.map(String::from);
     }
 
     /// Every change the runner's affected reading was asked of, in order.
@@ -3947,7 +3957,11 @@ impl Branch for FakeBranch {
     }
 
     fn merge_base(&self, a: &Rev, b: &Rev) -> Result<Option<Rev>> {
-        Ok(World::merge_base(&self.0 .0.locked(), a, b))
+        let inner = self.0 .0.locked();
+        if let Some(why) = &inner.merge_base_fails {
+            bail!("{why}");
+        }
+        Ok(World::merge_base(&inner, a, b))
     }
 
     /// Down `tip`'s first parents to the oldest that holds `rev`.
@@ -4807,6 +4821,7 @@ impl Tests for FakeTests {
             inner.workflow_asks.push([
                 Some(names(&of.tree)),
                 of.own.as_ref().map(names),
+                of.cut_from.as_ref().map(names),
                 of.followed.as_ref().map(names),
             ]);
             inner.refused_workflows.clone()
@@ -6284,6 +6299,7 @@ mod tests {
             let of = WorkflowsOf {
                 tree: read(&tree),
                 own: None,
+                cut_from: None,
                 followed: landed.then(|| read(&tree)),
             };
             f.tests.workflows(&of).unwrap()

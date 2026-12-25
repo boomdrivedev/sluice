@@ -1736,14 +1736,22 @@ pub struct WorkflowsOf<'a> {
     pub tree: TreeRead<'a>,
     /// The branch's own current revision, where it has one.
     pub own: Option<TreeRead<'a>>,
+    /// The branch's own revision that a submitted head was cut from.
+    pub cut_from: Option<TreeRead<'a>>,
     /// That of the branch it follows, where the host can read it.
     pub followed: Option<TreeRead<'a>>,
 }
 
 impl<'a> WorkflowsOf<'a> {
-    /// What has landed: the branch's own tree, then the followed branch's.
+    /// The landed trees of the branch's own: its current one, then the one
+    /// a submitted head was cut from.
+    pub fn branchs_own(&self) -> impl Iterator<Item = &TreeRead<'a>> {
+        self.own.iter().chain(&self.cut_from)
+    }
+
+    /// What has landed: the branch's own trees, then the followed branch's.
     pub fn landed(&self) -> impl Iterator<Item = &TreeRead<'a>> {
-        self.own.iter().chain(&self.followed)
+        self.branchs_own().chain(&self.followed)
     }
 }
 
@@ -3716,6 +3724,7 @@ mod tests {
                 tree: &Unread,
             },
             own: None,
+            cut_from: None,
             followed: None,
         };
         assert_eq!(Silent.workflows(&of).unwrap(), []);
