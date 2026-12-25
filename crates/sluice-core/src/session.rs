@@ -14,7 +14,8 @@ use sluice_seams::{
 };
 
 use crate::policy::{CheckPlace, Policy, Rules};
-use crate::records::{Event, ResultLine, UnprovenKey};
+use crate::records::{ResultLine, UnprovenKey};
+use crate::release::Releasing;
 use crate::Sluice;
 
 /// What a session run is held to: the branch's revision and the policy
@@ -975,7 +976,8 @@ impl Sluice<'_> {
             false => Some(self.seams.state.wait_lock(&adopted.branch)?),
         };
         self.seams.checkout.free(&adopted.name)?;
-        self.log_accepted(&adopted.branch, &adopted.name, Some(worktree), failed)?;
+        let how = Releasing::Accepted(failed);
+        self.say_released(&adopted.branch, &adopted.name, Some(worktree), how)?;
         Ok(true)
     }
 
@@ -1031,19 +1033,11 @@ impl Sluice<'_> {
                     sluice.branch = %p.branch,
                 );
                 if !p.branch.is_empty() {
-                    let now = self.now();
-                    let logged = self.update(&p.branch, |l| {
-                        l.log(
-                            &now,
-                            Event::Gone {
-                                place: p.name.clone(),
-                                worktree: Some(worktree.clone()),
-                                ran: gone.ran,
-                                failed: gone.failed.clone(),
-                            },
-                        );
-                        Ok(())
-                    });
+                    let how = Releasing::Gone {
+                        ran: gone.ran,
+                        failed: gone.failed.clone(),
+                    };
+                    let logged = self.say_released(&p.branch, &p.name, Some(&worktree), how);
                     // A `gone` line that cannot be written leaves the place
                     // freed all the same: the profile let it go.
                     if let Err(e) = logged {

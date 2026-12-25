@@ -426,7 +426,7 @@ pub(crate) async fn answer(
             let held = hosting.clone();
             let opened = hosting
                 .connected
-                .core_caught(move || held.drain.open())
+                .core_caught(move |_| held.drain.open())
                 .await
                 .unwrap_or_else(|panicked| Err(anyhow::anyhow!("{panicked}")));
             if matches!(opened, Ok(true)) {
@@ -440,7 +440,7 @@ pub(crate) async fn answer(
         let held = hosting.clone();
         let closed = hosting
             .connected
-            .core_caught(move || held.drain.close(Utc::now()))
+            .core_caught(move |_| held.drain.close(Utc::now()))
             .await
             .unwrap_or_else(|panicked| Err(anyhow::anyhow!("{panicked}")));
         if let Err(e) = closed {
@@ -515,7 +515,7 @@ async fn follow(
         let (looked, reading) = (room.clone(), reads.clone());
         let again = said.clone();
         let look = tasks
-            .core_caught(move || {
+            .core_caught(move |_| {
                 let seen = Seen::look(&looked, &reading)?;
                 let ends = seen.drained.is_none() || !wait || seen.none();
                 // What is said of this look, read here since it reads the

@@ -209,12 +209,22 @@ pub fn end(
 /// failing at: that failure ends, with a `started-again` line, where no run
 /// that could not start began a wait of it.
 pub fn end_unread(standing: &mut Vec<StartFailure>, host: &str, now: &str) -> Vec<Event> {
-    let unread =
-        |f: &StartFailure| f.host == host && f.system.is_none() && !f.asked && f.wait.is_none();
-    let (ended, kept) = std::mem::take(standing).into_iter().partition(unread);
+    let (ended, kept) = std::mem::take(standing)
+        .into_iter()
+        .partition(|f| is_unread(f, host));
     *standing = kept;
     let ended: Vec<StartFailure> = ended;
     ended.iter().map(|f| started_again(f, now)).collect()
+}
+
+/// Whether a failure stands that [`note_unread`] kept of `host`, and that
+/// no run that could not start began a wait of.
+pub fn unread(standing: &[StartFailure], host: &str) -> bool {
+    standing.iter().any(|f| is_unread(f, host))
+}
+
+fn is_unread(f: &StartFailure, host: &str) -> bool {
+    f.host == host && f.system.is_none() && !f.asked && f.wait.is_none()
 }
 
 /// The line that says the failure `f` is over at `now`.

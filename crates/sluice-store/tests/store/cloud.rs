@@ -30,8 +30,7 @@ use sluice_store::{tables, Recorded};
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 use weir_attach::{
-    attach, key_for_attach, write_attachment, CallError, HostKey, KeyError, KeyName, KeyStore,
-    SyncToken,
+    attach, write_attachment, CallError, HostKey, KeyError, KeyName, KeyStore, SyncToken,
 };
 use weir_bounded::Halt;
 use weir_resident::store::{open, Build, OpenStore, Opening};
@@ -167,7 +166,8 @@ fn attached_host(code: &str, machine: &str) -> Host {
     let host_toml = accounts.path().join("account").join(HOST_TOML);
     std::fs::create_dir_all(host_toml.parent().unwrap()).unwrap();
     let keys = Arc::new(MemoryKeys::default());
-    let key = key_for_attach(&host_toml, keys.as_ref(), false).unwrap();
+    let key = HostKey::make().unwrap();
+    keys.keep(&KeyName::of(&host_toml).unwrap(), &key).unwrap();
     let attachment = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()

@@ -330,7 +330,7 @@ pub(crate) async fn answer(
         let runtime = tokio::runtime::Handle::current();
         let read = hosting
             .connected
-            .core_caught(move || read_check(&held, &read_in, folder, caller, &check, runtime))
+            .core_caught(move |_| read_check(&held, &read_in, folder, caller, &check, runtime))
             .await
             .unwrap_or_else(|panicked| Err(failed(&format!("the ask ended: {panicked}"), json)));
         match read {
@@ -345,7 +345,7 @@ pub(crate) async fn answer(
     let changing = hosting.tasks.changing(&repository);
     let made = hosting
         .connected
-        .core_caught(move || {
+        .core_caught(move |_| {
             // The repository's pass in flight ends first, and none begins
             // until the change is made.
             let _whole = changing.write().unwrap_or_else(|e| e.into_inner());
@@ -393,7 +393,7 @@ async fn claimed(
     let (claims, at, named) = (hosting.claims.clone(), folder.to_path_buf(), asked.clone());
     let gathered = hosting
         .connected
-        .core(move || {
+        .core(move |_| {
             claims
                 .standing_now()
                 .map(|standing| super::claims::gathered(&standing, &at, &named))

@@ -13,7 +13,8 @@
 use anyhow::{bail, Result};
 use sluice_seams::{Moved, Rev};
 
-use crate::records::Event;
+use crate::machine::facts::{Accept, Made};
+use crate::machine::Request;
 use crate::Sluice;
 
 /// Why a branch was not made
@@ -116,18 +117,11 @@ impl Sluice<'_> {
         }
         let now = self.now();
         self.update(branch, |l| {
-            if l.doc.held.as_ref() != Some(&hold) {
-                bail!("{branch}'s hold changed while its revision was accepted");
-            }
-            l.doc.landed = Some(read.clone());
-            l.doc.held = None;
-            l.log(
-                &now,
-                Event::Accepted {
-                    revision: read.clone(),
-                    lacked: hold.lacks.clone(),
-                },
-            );
+            let accept = Accept {
+                revision: read.clone(),
+                lacked: hold.lacks.clone(),
+            };
+            self.settle(l, &now, Request::Accept(accept))?;
             Ok(())
         })?;
         Ok(Ok(Acceptance {
@@ -171,9 +165,11 @@ impl Sluice<'_> {
                 // landing, whatever a branch of its name removed before
                 // had landed.
                 self.update(branch, |l| {
-                    l.doc.landed = Some(at.clone());
-                    l.doc.made_from = Some(from.to_string());
-                    l.doc.held = None;
+                    let made = Made {
+                        from: from.to_string(),
+                        at: at.clone(),
+                    };
+                    self.settle(l, &self.now(), Request::Made(made))?;
                     Ok(())
                 })?;
                 Ok(at)
@@ -216,7 +212,7 @@ impl Sluice<'_> {
                 // No reader sees a hold on a branch that is gone.
                 if self.read_line(branch)?.doc.held.is_some() {
                     self.update(branch, |l| {
-                        l.doc.held = None;
+                        self.settle(l, &self.now(), Request::Removed)?;
                         Ok(())
                     })?;
                 }

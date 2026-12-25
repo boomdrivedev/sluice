@@ -1,0 +1,537 @@
+//! Landings: what stands between a branch and its next landing, which work
+//! lands beside the queue, which combinations land together, and what the
+//! push of a landing came to.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use sluice_seams::{CoveringVerdict, Rev};
+
+use super::checks::{held, judged_under, landable, Unaffected};
+use super::forming::Gate;
+use super::signed::unsigned_checks;
+use super::{Change, Draft, Landed, Refusal, WhyDropped};
+use crate::line::Line;
+use crate::policy::Rules;
+use crate::records::{
+    BesideWhy, Candidate, CandidateState, Held, LandingCommitRecord, LandingIntent, ResultLine,
+    State, Submission,
+};
+use crate::verdict;
+
+#[cfg(test)]
+mod tests;
+
+/// The submissions that wait for an approval of their head, as the forge
+/// gives it.
+#[derive(Clone, Debug, Default)]
+pub struct Clear {
+    /// Those submissions.
+    pub awaiting: BTreeSet<u64>,
+}
+
+/// A landing that the forge refused goes once one of its submissions has
+/// left the queue. A combination under test goes once one of its submissions
+/// was withdrawn or waits for an approval.
+pub(super) fn clear(draft: &mut Draft, clear: &Clear) {
+    if draft.line.left_landing().is_some() {
+        draft.change(Change::LandingDropped(WhyDropped::Left));
+    }
+    let line = &draft.line;
+    let gone = |id: &u64| {
+        clear.awaiting.contains(id)
+            || line
+                .subs
+                .get(id)
+                .is_some_and(|s| s.state == State::Withdrawn)
+    };
+    let obsolete: Vec<String> = line
+        .doc
+        .candidates
+        .iter()
+        .filter(|c| c.state.under_test() && c.submissions.iter().any(gone))
+        .map(|c| c.id.clone())
+        .collect();
+    for combination in obsolete {
+        draft.change(Change::CombinationDropped { combination });
+    }
+}
+
+/// The branch was read.
+#[derive(Clone, Debug)]
+pub struct BranchRead {
+    /// What it holds.
+    pub tip: Rev,
+    /// It holds the last landing that the branch must contain.
+    pub holds_last: bool,
+}
+
+/// A branch read at a revision that lacks its last landing is held, and
+/// nothing is formed, started or landed on it; its combinations stand, so
+/// that a landing put back keeps each of them
+/// (`a-round-forms-nothing-on-a-revision-that-lacks-the-last-landing`). One
+/// that something else moved has each combination formed again.
+pub(super) fn branch_read(draft: &mut Draft, read: &BranchRead) {
+    let landed = draft.line.doc.landed.clone();
+    if let Some(lacks) = landed.filter(|l| *l != read.tip && !read.holds_last) {
+        let hold = draft.line.doc.held.as_ref();
+        if hold.is_none_or(|h| h.read != read.tip || h.lacks != lacks) {
+            draft.change(Change::BranchHeld {
+                read: read.tip.clone(),
+                lacks,
+            });
+        }
+        return;
+    }
+    if draft.line.doc.held.is_some() {
+        draft.change(Change::BranchReleased);
+    }
+    if draft.line.doc.base.as_ref() != Some(&read.tip) {
+        draft.change(Change::BranchMoved {
+            from: draft.line.doc.base.clone(),
+            to: read.tip.clone(),
+        });
+    }
+}
+
+/// The work of submissions that the branch was found to hold already.
+#[derive(Clone, Debug)]
+pub struct FoundLanded {
+    /// The branch's revision that it was read at.
+    pub at: Rev,
+    /// Each submission, with the commit that landed it.
+    pub landed: Vec<(u64, Rev)>,
+}
+
+/// The submissions that are read for that: those in the queue that no
+/// combination on the branch's revision `at` holds.
+pub fn unformed(line: &Line, at: &Rev) -> Vec<(u64, Rev)> {
+    line.subs
+        .values()
+        .filter(|s| !s.state.is_out() && s.state != State::Landing)
+        .filter(|s| !formed(line, at, s.id))
+        .map(|s| (s.id, s.head.clone()))
+        .collect()
+}
+
+/// Whether a combination on `at` holds submission `id`.
+fn formed(line: &Line, at: &Rev, id: u64) -> bool {
+    let combinations = &line.doc.candidates;
+    combinations
+        .iter()
+        .any(|c| c.on == *at && c.submissions.contains(&id))
+}
+
+pub(super) fn found_landed(draft: &mut Draft, found: &FoundLanded) -> Result<(), Refusal> {
+    if draft.line.doc.base.as_ref() != Some(&found.at) {
+        return Err(Refusal::ReadAgain);
+    }
+    let unformed: BTreeSet<u64> = unformed(&draft.line, &found.at)
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect();
+    let mut by: BTreeMap<&Rev, Vec<u64>> = BTreeMap::new();
+    for (id, to) in found.landed.iter().filter(|(id, _)| unformed.contains(id)) {
+        by.entry(to).or_default().push(*id);
+    }
+    for (to, submissions) in by {
+        draft.change(Change::FoundLanded {
+            submissions,
+            to: to.clone(),
+        });
+    }
+    Ok(())
+}
+
+/// Work that no required check reads lands beside the queue, with nothing
+/// run. Its submissions are read one at a time, each on what those before it
+/// make of the branch.
+#[derive(Clone, Debug)]
+pub struct BesideRead {
+    /// The gate in force.
+    pub gate: Gate,
+    /// The submissions that are not read so: those that wait for an approval
+    /// of their head, and the takes that wait.
+    pub passed_over: BTreeSet<u64>,
+    /// Each submission read so far, in order.
+    pub read: Vec<(u64, BesideFound)>,
+}
+
+/// How the work of a submission was read beside the queue.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BesideFound {
+    /// Some required check reads it at the branch's revision, or it cannot
+    /// be read: it takes the queue as any submission.
+    Queue,
+    /// It takes the queue behind that submission, for that.
+    Behind(u64, BesideWhy),
+    /// It lands beside the queue.
+    Lands {
+        /// The branch's revision with it.
+        formed: Rev,
+        /// Its landing commit.
+        commit: Rev,
+    },
+}
+
+/// The next submission to read beside the queue.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NextBeside {
+    /// Its number.
+    pub submission: u64,
+    /// The submissions ahead of it in the queue, whose work it meets first.
+    pub ahead: Vec<u64>,
+}
+
+/// Which submission of `line` is read next beside the queue; none where each
+/// was, where none may land so, and on a revision that no named verdict
+/// covers, whose work takes the queue, for a landing that names one
+/// (`a-landing-beside-names-its-own-verdict-passed-with-nothing-run`).
+pub fn next_beside(line: &Line, read: &BesideRead) -> Option<NextBeside> {
+    let at = &read.gate.at;
+    if !line.doc.verified || line.doc.covered_by.is_none() {
+        return None;
+    }
+    let landed = line.landed();
+    let live: Vec<&Submission> = line
+        .subs
+        .values()
+        .filter(|s| !s.state.is_out() && s.state != State::Landing)
+        .filter(|s| !read.passed_over.contains(&s.id))
+        .collect();
+    let lands: BTreeSet<u64> = read
+        .read
+        .iter()
+        .filter(|(_, r)| matches!(r, BesideFound::Lands { .. }))
+        .map(|(id, _)| *id)
+        .collect();
+    let after = read.read.last().map_or(0, |(id, _)| *id);
+    let next = live.iter().find(|s| {
+        // An entry whose after-entries have not landed waits; and of an
+        // act's heads only the leading ones land beside, each after the one
+        // before it.
+        let act = line
+            .subs
+            .values()
+            .filter(|o| s.act.is_some() && o.act == s.act && o.id < s.id)
+            .map(|o| o.id);
+        let clear = |id: u64| landed.contains(&id) || lands.contains(&id);
+        s.id > after
+            && s.beside.is_none()
+            && !formed(line, at, s.id)
+            && s.after.iter().copied().chain(act).all(clear)
+    })?;
+    let ahead = live
+        .iter()
+        .filter(|a| a.id != next.id && !lands.contains(&a.id))
+        .filter(|a| a.priority > next.priority || (a.priority == next.priority && a.id < next.id))
+        .map(|a| a.id)
+        .collect();
+    Some(NextBeside {
+        submission: next.id,
+        ahead,
+    })
+}
+
+pub(super) fn beside(draft: &mut Draft, read: &BesideRead) -> Result<(), Refusal> {
+    read.gate.check(&draft.line)?;
+    let Some(covering) = draft.line.doc.covered_by.clone() else {
+        return Ok(());
+    };
+    // Each is taken in the order it is asked for in, so none lands that a
+    // change since its reading put behind another.
+    let mut so_far = BesideRead {
+        read: Vec::new(),
+        ..read.clone()
+    };
+    let mut commits = Vec::new();
+    for (id, found) in &read.read {
+        if next_beside(&draft.line, &so_far).is_none_or(|next| next.submission != *id) {
+            return Err(Refusal::ReadAgain);
+        }
+        so_far.read.push((*id, found.clone()));
+        if let BesideFound::Lands { formed, commit } = found {
+            commits.push(LandingCommitRecord {
+                id: *id,
+                commit: commit.clone(),
+                tested: formed.clone(),
+            });
+        }
+    }
+    for (submission, found) in &read.read {
+        if let BesideFound::Behind(behind, why) = found {
+            draft.change(Change::WaitsBehind {
+                submission: *submission,
+                behind: *behind,
+                why: *why,
+            });
+        }
+    }
+    let Some(to) = commits.last().map(|c| c.commit.clone()) else {
+        return Ok(());
+    };
+    draft.change(Change::LandingStarted(Box::new(LandingIntent {
+        ids: commits.iter().map(|c| c.id).collect(),
+        from: read.gate.at.clone(),
+        to,
+        commits,
+        beside: true,
+        // The branch it lands as is covered by the verdict that covered the
+        // revision it landed on.
+        covering: Some(covering),
+        refused: None,
+    })));
+    Ok(())
+}
+
+/// The combinations at the front of the queue that may land.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Ready {
+    /// None may.
+    Nothing,
+    /// These passed, and wait for a deeper one under test.
+    Waits {
+        /// The newest submission of each.
+        submissions: Vec<u64>,
+        /// For what, and until when.
+        held: Held,
+    },
+    /// These land together, in order.
+    Lands(Vec<Candidate>),
+}
+
+/// The combinations of `chain`, the queue in order, that may land at `now`
+/// under `rules`.
+pub fn ready(line: &Line, rules: &Rules, chain: &[String], now: &str) -> Ready {
+    let mut combinations: Vec<Candidate> = chain
+        .iter()
+        .filter_map(|id| line.candidate(id).cloned())
+        .collect();
+    let n = landable(&combinations, rules.batch);
+    if n == 0 {
+        return Ready::Nothing;
+    }
+    if let Some(held) = held(&combinations, n, rules.hold, now) {
+        let passed = |c: &&Candidate| c.state == CandidateState::Passed;
+        return Ready::Waits {
+            submissions: combinations[..n]
+                .iter()
+                .filter(passed)
+                .map(Candidate::newest)
+                .collect(),
+            held,
+        };
+    }
+    combinations.truncate(n);
+    Ready::Lands(combinations)
+}
+
+/// The combination of `landing`, those that land together, whose verdict
+/// `c`, one of them, lands on: its own, or, deepest first, the deepest's.
+pub fn verdict_of<'c>(landing: &'c [Candidate], c: &'c Candidate) -> &'c Candidate {
+    match (c.state, landing.last()) {
+        (CandidateState::Passed, _) | (_, None) => c,
+        (_, Some(deepest)) => deepest,
+    }
+}
+
+/// The signed results on the combinations that are ready to land, read again
+/// (`a-landing-reads-its-verdict-again-from-the-signed-runs`).
+#[derive(Clone, Debug)]
+pub struct Prove {
+    /// The gate in force.
+    pub gate: Gate,
+    /// The queue in order.
+    pub chain: Vec<String>,
+    /// The results on those combinations, and of each key that they
+    /// replayed or failed.
+    pub results: Vec<ResultLine>,
+    /// What says which gate it is: `<branch>'s policy at <revision>`.
+    pub policy: String,
+    /// The list of quarantined tests.
+    pub list: verdict::List,
+    /// The checks that each combination cannot change, by its id, by this
+    /// host's own reading, where a pass is signed by nobody.
+    pub unaffected: BTreeMap<String, Unaffected>,
+}
+
+impl Prove {
+    /// The passes that no signed result bears out, by the combination whose
+    /// verdict each is of. The turn is at `now`.
+    pub fn unsigned(
+        &self,
+        line: &Line,
+        now: &str,
+    ) -> Vec<(String, Vec<crate::records::FailedTask>)> {
+        let rules = &self.gate.rules;
+        let Ready::Lands(landing) = ready(line, rules, &self.chain, now) else {
+            return Vec::new();
+        };
+        let mut judged: Vec<&Candidate> = Vec::new();
+        for c in &landing {
+            let verdict = verdict_of(&landing, c);
+            if !judged.iter().any(|j| j.id == verdict.id) {
+                judged.push(verdict);
+            }
+        }
+        let mut unsigned = Vec::new();
+        for c in judged {
+            let unaffected = || self.unaffected.get(&c.id).cloned().unwrap_or_default();
+            let missing = unsigned_checks(
+                c,
+                &self.results,
+                rules,
+                &self.policy,
+                self.gate.home.as_deref(),
+                &self.list,
+                &unaffected,
+            );
+            if !missing.is_empty() {
+                unsigned.push((c.id.clone(), missing));
+            }
+        }
+        unsigned
+    }
+}
+
+/// A combination whose pass no signed result bears out is read failed for
+/// each such check, with why. Its runs stand as written: testing it again
+/// signs nothing new, so nothing runs again, and its newest submission is
+/// blamed once
+/// (`a-pass-no-signed-result-bears-out-blames-its-entry-once-with-why`).
+pub(super) fn prove(draft: &mut Draft, prove: &Prove) -> Result<(), Refusal> {
+    prove.gate.check(&draft.line)?;
+    for (combination, failed) in prove.unsigned(&draft.line, &draft.turn.at) {
+        draft.change(Change::PassUnsigned {
+            combination,
+            failed,
+        });
+    }
+    Ok(())
+}
+
+/// The combinations that are ready land, by their commits, which the clone
+/// alone holds until the branch moves.
+#[derive(Clone, Debug)]
+pub struct Land {
+    /// The gate in force.
+    pub gate: Gate,
+    /// The queue in order.
+    pub chain: Vec<String>,
+    /// Each submission that lands, with its commit, in order.
+    pub commits: Vec<(u64, Rev)>,
+}
+
+pub(super) fn land(draft: &mut Draft, land: &Land) -> Result<(), Refusal> {
+    land.gate.check(&draft.line)?;
+    if draft.line.doc.landing.is_some() {
+        return Err(Refusal::ReadAgain);
+    }
+    let landing = match ready(&draft.line, &land.gate.rules, &land.chain, &draft.turn.at) {
+        Ready::Lands(landing) => landing,
+        Ready::Nothing | Ready::Waits { .. } => return Err(Refusal::ReadAgain),
+    };
+    let ids: Vec<u64> = landing.iter().map(Candidate::newest).collect();
+    let (Some(deepest), Some((_, to))) = (landing.last(), land.commits.last()) else {
+        return Err(Refusal::ReadAgain);
+    };
+    if !ids.iter().eq(land.commits.iter().map(|(id, _)| id)) {
+        return Err(Refusal::ReadAgain);
+    }
+    let commits = landing
+        .iter()
+        .zip(&land.commits)
+        .map(|(c, (id, commit))| LandingCommitRecord {
+            id: *id,
+            commit: commit.clone(),
+            tested: verdict_of(&landing, c).revision.clone(),
+        })
+        .collect();
+    draft.change(Change::LandingStarted(Box::new(LandingIntent {
+        ids,
+        from: land.gate.at.clone(),
+        to: to.clone(),
+        commits,
+        beside: false,
+        // The branch it lands as is covered by the verdict its last commit
+        // names, the deepest combination's, at that commit.
+        covering: Some(CoveringVerdict {
+            at: to.clone(),
+            result: deepest.result_word().into(),
+            ran: deepest.ran as u64,
+            replayed: deepest.replayed as u64,
+        }),
+        refused: None,
+    })));
+    Ok(())
+}
+
+/// What the push of a landing came to.
+#[derive(Clone, Debug)]
+pub struct Pushed {
+    /// The landing, by the revision that it was decided on.
+    pub from: Rev,
+    /// The revision that it lands.
+    pub to: Rev,
+    /// What it came to.
+    pub came: Came,
+}
+
+/// What the push of a landing can come to.
+#[derive(Clone, Debug)]
+pub enum Came {
+    /// The branch holds it.
+    Holds {
+        /// The gate at the revision that landed.
+        gate: Option<Box<Rules>>,
+        /// It is the gate of the revision that it landed on.
+        same_gate: bool,
+        /// Each branch that follows this one, and is owed the landing.
+        followed_by: Vec<String>,
+    },
+    /// The forge refused it, with the branch where it was expected.
+    Refused(String),
+    /// The branch was found elsewhere, or gone.
+    Elsewhere(Option<Rev>),
+}
+
+pub(super) fn pushed(draft: &mut Draft, pushed: &Pushed) {
+    let landing = draft.line.doc.landing.clone();
+    let Some(landing) = landing.filter(|l| l.from == pushed.from && l.to == pushed.to) else {
+        return;
+    };
+    match &pushed.came {
+        Came::Holds {
+            gate,
+            same_gate,
+            followed_by,
+        } => {
+            // The branch is covered by the landing's verdict only where that
+            // was judged under the gate that the landed revision carries: the
+            // revision it landed onto carries the same gate, and the
+            // verdict's runs hold a result for every check on every system
+            // it requires
+            // (`every-required-check-has-a-verdict-before-the-branch-moves@f2b8c5b43bf7`).
+            // A landing beside keeps the policy and runs nothing: the
+            // verdict it names covered the revision it landed on.
+            let judged = || judged_under(&draft.line.doc.candidates, &landing, gate.as_deref());
+            let covered = *same_gate && (landing.beside || judged());
+            draft.change(Change::Landed(Box::new(Landed {
+                covering: landing.covering.filter(|_| covered),
+                covered,
+                commits: landing.commits,
+                from: landing.from,
+                to: landing.to,
+                beside: landing.beside,
+                followed_by: followed_by.clone(),
+            })));
+        }
+        Came::Refused(words) => draft.change(Change::LandingRefused {
+            words: words.clone(),
+        }),
+        Came::Elsewhere(found) => {
+            draft.change(Change::LandingDropped(WhyDropped::Moved {
+                found: found.clone(),
+            }));
+        }
+    }
+}

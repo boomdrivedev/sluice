@@ -1,0 +1,87 @@
+//! Takes: each landing of a branch's base, brought into the branch through
+//! its own queue
+//! (`sluice-takes-each-landing-into-each-branch-that-follows-its-base@19c074ecf19a`).
+
+use std::collections::BTreeSet;
+
+use sluice_seams::{Rev, Submitter};
+
+use super::{Change, Draft, NewSubmission};
+use crate::line::Line;
+use crate::records::State;
+use crate::takes::{holds_take, is_take_of};
+
+/// A landing of the base to take in.
+#[derive(Clone, Debug)]
+pub struct Take {
+    /// The number that it takes.
+    pub number: u64,
+    /// The branch's base.
+    pub base: String,
+    /// The base's landing.
+    pub head: Rev,
+    /// The trace context of the submission's own span.
+    pub span: Option<String>,
+}
+
+/// A branch holds one take of its base that waits, at most: the newest
+/// landing takes the place of those before it, and the one under test stays
+/// as it is.
+pub(super) fn take(draft: &mut Draft, take: &Take) {
+    if holds_take(&draft.line, &take.base, &take.head) {
+        return;
+    }
+    withdraw_waiting(draft, &take.base, "resubmission");
+    let attempt = draft.line.from_worktree(&take.base) as u32 + 1;
+    draft.change(Change::Submitted(Box::new(NewSubmission {
+        submission: take.number,
+        head: take.head.clone(),
+        from: Submitter {
+            agent: take.base.clone(),
+            worktree: take.base.clone(),
+            path: None,
+            head: Some(take.base.clone()),
+            host: Some(draft.turn.host.clone()),
+            session: None,
+        },
+        attempt,
+        after: Vec::new(),
+        priority: 0,
+        subject: None,
+        group: None,
+        trace: None,
+        span: take.span.clone(),
+        drive: None,
+    })));
+}
+
+/// The base holds the branch's work, so that no take moves the branch past
+/// it.
+pub(super) fn drop_takes(draft: &mut Draft, base: &str) {
+    withdraw_waiting(draft, base, "landing");
+}
+
+/// The takes of `base` that wait and that no combination holds.
+fn waiting(line: &Line, base: &str) -> Vec<u64> {
+    let combinations = line.doc.candidates.iter();
+    let held: BTreeSet<u64> = combinations
+        .flat_map(|c| c.submissions.iter().copied())
+        .collect();
+    line.subs
+        .values()
+        .filter(|s| is_take_of(s, base))
+        .filter(|s| matches!(s.state, State::Queued | State::Waiting))
+        .filter(|s| !held.contains(&s.id))
+        .map(|s| s.id)
+        .collect()
+}
+
+fn withdraw_waiting(draft: &mut Draft, base: &str, by: &str) {
+    for submission in waiting(&draft.line, base) {
+        draft.change(Change::Withdrawn {
+            submission,
+            by: by.into(),
+            handed_over_to: None,
+        });
+    }
+}

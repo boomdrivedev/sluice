@@ -1,12 +1,13 @@
 //! What the signed results on one combination say of a check that its run
 //! passed: the end of a run and the landing ask the same question here.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use sluice_seams::{Outcome, Rev};
 
+use super::checks::{gate_of, given_checks, Unaffected};
 use crate::policy::{CheckPlace, Rules};
-use crate::records::{ResultKind, ResultLine};
+use crate::records::{Candidate, CheckOutcome, FailedTask, ResultKind, ResultLine};
 use crate::verdict;
 
 /// What stands, on one combination, for a check that its run passed, as
@@ -198,4 +199,164 @@ impl<'r> SignedResults<'r> {
             false => Stands::Failed,
         }
     }
+}
+
+/// What bears out a task's pass as a landing reads it again.
+enum Borne {
+    /// A signed result that the gate counts.
+    Signed,
+    /// This host's own reading that the combination cannot change it, with
+    /// nothing signed that the gate would count.
+    Unaffected,
+    /// Nothing, with why.
+    Not(String),
+}
+
+/// The checks of `c` the signed results do not bear out, by the last run of
+/// each run and its follow-ups that read them passed, each as a failed
+/// check saying why under `unsigned_pass`: a check passes only through a
+/// result a signer the gate trusts signed for this very combination, read
+/// as passing, a replay only through a trusted pass signed for its key on
+/// its system (`a-replay-counts-only-through-a-trusted-pass-for-its-key`),
+/// and either only where the places of its task admit the signer
+/// (`a-run-counts-only-through-a-signer-the-gate-trusts@0c24660ec0e1`), each
+/// result on the system [`ResultLine::system_as_read`] reads for
+/// `home`, the host's own, as a run's end reads it. The pass that proves a
+/// replay, or that a fail is read passed for under `flaky = "pass"`, may be
+/// on another commit, but for a task that an end of the run or of its
+/// follow-ups names as never cached
+/// (`a-never-cached-tasks-result-counts-for-the-revision-it-ran-on`).
+///
+/// A required check by name with no result by a signer the gate trusts and
+/// its places admit passes only where `unaffected`, this host's own reading,
+/// asked then and at most once, says that the combination cannot change it:
+/// nothing ran of it, so nothing is signed, and nothing needs to be. A
+/// signed fail and an unproven replay ask nothing. What the records say of
+/// why a run ran nothing is never read.
+/// A tag passes through each task its own runs named, as such a check, of
+/// which a signed result bears out one at least: a result of a task they
+/// never named, from another test of the same combination, weighs nothing,
+/// as a task a check depends on that failed there and passed unnamed here;
+/// and a required check that passed by the reading alone is no such task.
+/// Where there is none, the tag passes only where that reading says that
+/// the combination cannot change it, or names no required check at all.
+/// `policy` names the branch
+/// and the revision its gate was read at, `<branch>'s policy at
+/// <revision>`, for why. Empty where they bear out every pass.
+pub(crate) fn unsigned_checks(
+    c: &Candidate,
+    results: &[ResultLine],
+    rules: &Rules,
+    policy: &str,
+    home: Option<&str>,
+    list: &verdict::List,
+    unaffected: &dyn Fn() -> Unaffected,
+) -> Vec<FailedTask> {
+    // A check the combination drops with its task is asked of no one.
+    let rules = &gate_of(c, rules);
+    let signed = SignedResults {
+        results,
+        combination: &c.revision,
+        rules,
+        home,
+        list,
+    };
+    let trust = rules.trust.join(", ");
+    let read = std::cell::OnceCell::new();
+    let unaffected = || read.get_or_init(unaffected);
+    let mut unsigned = Vec::new();
+    for root in (0..c.runs.len()).filter(|n| c.runs[*n].follows.is_none()) {
+        let system = c.runs[root].system.clone();
+        let mut chain = vec![root];
+        let mut cur = root;
+        while let Some(next) = c.runs.iter().position(|r| r.follows == Some(cur)) {
+            chain.push(next);
+            cur = next;
+        }
+        let mut last: BTreeMap<&String, &CheckOutcome> = BTreeMap::new();
+        let mut never_cached: BTreeSet<&str> = BTreeSet::new();
+        for &n in &chain {
+            if let Some(e) = &c.runs[n].ended {
+                last.extend(e.outcomes.iter());
+                never_cached.extend(e.never_cached.iter().map(String::as_str));
+            }
+        }
+        let on = signed.on(system.as_deref());
+        // What bears out a task's pass. Its places are read from the checks
+        // the run was given, as at the run's end.
+        let held = given_checks(c, &c.runs[root], rules);
+        let borne = |task: &str| -> Borne {
+            let places = rules.places_of_task(task, &held);
+            let places = places.as_ref();
+            let stands = signed.stands(&on, task, places, never_cached.contains(task));
+            let Some(why) = stands.why_not(policy, &trust, places) else {
+                return Borne::Signed;
+            };
+            let none_counts = matches!(
+                stands,
+                Stands::None | Stands::NotTrusted(_) | Stands::NotAdmitted(_)
+            );
+            let required = rules.require.iter().any(|c| c == task);
+            if none_counts && required && unaffected().checks.contains(task) {
+                return Borne::Unaffected;
+            }
+            Borne::Not(why)
+        };
+        // A tag, through each task its runs named that passed.
+        let named: Vec<&String> = last
+            .iter()
+            .filter(|(check, o)| !check.starts_with('#') && ***o == CheckOutcome::Passed)
+            .map(|(check, _)| *check)
+            .collect();
+        let why = |check: &str| -> Option<String> {
+            if !check.starts_with('#') {
+                return match borne(check) {
+                    Borne::Not(why) => Some(why),
+                    Borne::Signed | Borne::Unaffected => None,
+                };
+            }
+            let mut by_signed = false;
+            let mut unborne: Vec<String> = Vec::new();
+            for t in &named {
+                match borne(t) {
+                    Borne::Signed => by_signed = true,
+                    Borne::Unaffected => {}
+                    Borne::Not(why) => unborne.push(format!("{t}: {why}")),
+                }
+            }
+            if !unborne.is_empty() {
+                return Some(unborne.join("; "));
+            }
+            if by_signed || unaffected().nothing_read || unaffected().checks.contains(check) {
+                return None;
+            }
+            Some(match on.iter().any(|r| signed.trusted(r)) {
+                true => "its runs named no task of it".to_string(),
+                false => format!(
+                    "no result of it on this combination is signed by a signer {policy} \
+                     trusts ({trust})"
+                ),
+            })
+        };
+        for (check, o) in &last {
+            if **o != CheckOutcome::Passed {
+                continue;
+            }
+            if let Some(why) = why(check) {
+                unsigned.push(FailedTask {
+                    task: (*check).clone(),
+                    hash: String::new(),
+                    log: None,
+                    flaky: None,
+                    system: system.clone(),
+                    not_run: None,
+                    failed_by: Vec::new(),
+                    unsigned: None,
+                    unsigned_pass: Some(why),
+                    settings: Vec::new(),
+                });
+            }
+        }
+    }
+    unsigned
 }

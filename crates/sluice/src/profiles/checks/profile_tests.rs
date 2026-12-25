@@ -380,7 +380,7 @@ fn a_starting_run_keeps_its_room_until_its_supervisor_holds_it() {
             .with_running(dir.path().join("running"))
             .with_room(RoomHandle::Here(room.clone()));
         kit.tasks()
-            .core(move || {
+            .core(move |_| {
                 let at = "0123456789abcdef0123456789abcdef01234567";
                 let request = placed(dir.path(), at, "p1", command("true"));
                 let run = start(&checks, &request).unwrap();
@@ -453,7 +453,7 @@ fn a_starting_session_run_stays_in_the_list() {
         let mut dir = Scratch::new(&kit, "sessions-starting");
         dir.programs = crate::programs::Programs::new(Arc::new(kit.scripted()), None, edge);
         kit.tasks()
-            .core(move || {
+            .core(move |_| {
                 let checks = profile(&dir).with_sessions(dir.path().join("sessions"));
                 let at = "0123456789abcdef0123456789abcdef01234567";
                 let request = placed(dir.path(), at, "p1", command("true"));
@@ -500,7 +500,7 @@ fn a_session_run_whose_start_failed_leaves_the_list() {
         let checks = profile(&dir).with_sessions(dir.path().join("sessions"));
         let (dir, checks) = kit
             .tasks()
-            .core(move || {
+            .core(move |_| {
                 let at = "0123456789abcdef0123456789abcdef01234567";
                 let request = placed(dir.path(), at, "p1", command("true"));
                 let run = start(&checks, &request).unwrap();
@@ -510,7 +510,7 @@ fn a_session_run_whose_start_failed_leaves_the_list() {
             .await;
         told.recv().await.unwrap().expect_err("the start failed");
         kit.tasks()
-            .core(move || {
+            .core(move |_| {
                 assert!(listed(&checks).is_empty(), "a failed start is listed");
                 let (run_dir, _b) = supervised(dir.path(), "run-b");
                 begin(&checks, &session_of("/work/b", run_dir));

@@ -139,7 +139,7 @@ pub(crate) async fn resolved(hosting: &Hosting, folder: &Path) -> Result<PathBuf
         .folders
         .ask(folder.to_path_buf(), None, None, move || async move {
             tasks
-                .core_caught(move || resolve(&resolving))
+                .core_caught(move |_| resolve(&resolving))
                 .await
                 .unwrap_or_else(|panicked| Err(format!("resolving the folder: {panicked}")))
         })
@@ -178,7 +178,9 @@ pub(crate) async fn answer(hosting: &Arc<Hosting>, request: Request) -> Output {
             let runtime = tokio::runtime::Handle::current();
             let tasks = held.connected.clone();
             tasks
-                .core_caught(move || render(&held, &repository, &folder, request, reading, runtime))
+                .core_caught(move |_| {
+                    render(&held, &repository, &folder, request, reading, runtime)
+                })
                 .await
                 .unwrap_or_else(|panicked| failed(&format!("the read ended: {panicked}"), json))
         })
@@ -219,7 +221,9 @@ pub(crate) async fn document(
             let runtime = tokio::runtime::Handle::current();
             let tasks = held.connected.clone();
             tasks
-                .core_caught(move || render(&held, &repository, &folder, request, reading, runtime))
+                .core_caught(move |_| {
+                    render(&held, &repository, &folder, request, reading, runtime)
+                })
                 .await
                 .unwrap_or_else(|panicked| failed(&format!("the read ended: {panicked}"), true))
         })
@@ -528,7 +532,7 @@ pub(crate) async fn wait(
     let at = hosting.named.asked_only.then_some(ask.at);
     let tasks = held.connected.clone();
     let stepped = tasks
-        .core_caught(move || {
+        .core_caught(move |_| {
             let (ran, stderr) = crate::telemetry::capturing(|| {
                 let within = Some(folder.clone());
                 crate::caller::in_folder(

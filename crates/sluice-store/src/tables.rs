@@ -44,7 +44,7 @@ use livestore_schema::{
 };
 use serde_json::{json, Value};
 
-use crate::events::{v1, v2, v3, v4, v5, v7};
+use sluice_events::{v1, v2, v3, v4, v5, v7};
 
 /// Each submission, by its repository, branch and number.
 pub static SUBMISSIONS: LazyLock<Table> = LazyLock::new(|| {
@@ -633,8 +633,8 @@ mod tests {
     use weir_resident::kit::{self, Setup};
     use weir_resident::store::OpenStore;
 
-    use crate::events::{v1, v2, v3, v5};
     use crate::written::Event;
+    use sluice_events::{v1, v2, v3, v5};
 
     /// `events` committed to `store`, once its leader holds them.
     async fn commit(store: &OpenStore, events: Vec<Event>) {

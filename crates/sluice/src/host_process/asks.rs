@@ -632,7 +632,7 @@ async fn follow(
         served.drive.clone(),
         served.host.clone(),
     );
-    let watched = tasks.core(move || stores.open_asks(&drive, &host)).await;
+    let watched = tasks.core(move |_| stores.open_asks(&drive, &host)).await;
     let mut watch = match watched {
         Ok(watch) => watch,
         Err(e) => {
@@ -649,7 +649,7 @@ async fn follow(
             let rows = watch.seen();
             let (reading, drive, finding) = (asks.clone(), served.drive.clone(), find.clone());
             let woken = tasks
-                .core(move || reading.read(&drive, rows, &finding))
+                .core(move |_| reading.read(&drive, rows, &finding))
                 .await;
             for repository in &woken {
                 wake(repository);
@@ -681,14 +681,14 @@ async fn follow(
             }
         }
     }
-    let _ = tasks.core(move || drop(watch)).await;
+    let _ = tasks.core(move |_| drop(watch)).await;
 }
 
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
 
-    use sluice_store::events::{v2, v3};
+    use sluice_events::{v2, v3};
     use sluice_store::written::Event;
     use weir_resident::kit::Kit;
 
@@ -765,7 +765,7 @@ mod tests {
         async fn commit(&self, kit: &Kit, events: Vec<Event>) {
             let stores = self.stores.clone();
             kit.tasks()
-                .core(move || stores.commit(&Drive::named("d1"), events))
+                .core(move |_| stores.commit(&Drive::named("d1"), events))
                 .await
                 .unwrap();
             // The watch reads the commit, and its task acts on it.
@@ -779,7 +779,7 @@ mod tests {
         async fn events(&self, kit: &Kit) -> Vec<(String, serde_json::Value)> {
             let stores = self.stores.clone();
             kit.tasks()
-                .core(move || stores.events(&Drive::named("d1")))
+                .core(move |_| stores.events(&Drive::named("d1")))
                 .await
                 .unwrap()
         }

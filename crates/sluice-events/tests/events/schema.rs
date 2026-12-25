@@ -8,12 +8,11 @@ use std::path::{Path, PathBuf};
 
 use livestore_schema::Event;
 use serde_json::Value;
-use sluice_store::drive::SPOKEN;
-use sluice_store::events::{v1, v2, v3, v4, v5, v6, v7};
+use sluice_events::{v1, v2, v3, v4, v5, v6, v7};
 use weir_schema::{check, Difference, Form, How, Outputs};
 
 fn events() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("src/events")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("src/generated")
 }
 
 fn checked(schema: &Path) -> Vec<Difference> {
@@ -51,7 +50,7 @@ fn the_generated_rust_is_what_weir_writes() {
     let differences = checked(&published::store());
     assert!(
         differences.is_empty(),
-        "the committed Rust is not what `weir schema gen \"$SLUICE_PUBLISHED_SCHEMAS/stores/sluice\" --rust crates/sluice-store/src/events` writes:\n{}",
+        "the committed Rust is not what `weir schema gen \"$SLUICE_PUBLISHED_SCHEMAS/stores/sluice\" --rust crates/sluice-events/src/generated` writes:\n{}",
         differences
             .iter()
             .map(Difference::to_string)
@@ -82,7 +81,7 @@ fn sluice_speaks_each_event_of_the_pinned_set() {
     }
     names.sort_unstable();
     assert!(names.iter().any(|n| n == "v6.HostAlive"), "{names:?}");
-    let mut spoken = SPOKEN.names.to_vec();
+    let mut spoken = sluice_events::NAMES.to_vec();
     spoken.sort_unstable();
     assert_eq!(spoken, names);
 }

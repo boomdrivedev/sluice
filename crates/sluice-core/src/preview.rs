@@ -17,7 +17,7 @@ use sluice_seams::{
 };
 
 use crate::policy::{Policy, Preview};
-use crate::records::Event;
+use crate::release::Releasing;
 use crate::{Sluice, OUTPUT};
 
 /// The names of a preview begin so.
@@ -381,7 +381,7 @@ impl Sluice<'_> {
         // Where its branch keeps a log, as its release is logged.
         if self.seams.state.branches()?.contains(&p.branch) {
             let failed = p.release_failed.map(|f| f.failed);
-            self.log_accepted(&p.branch, name, None, failed)?;
+            self.say_released(&p.branch, name, None, Releasing::Accepted(failed))?;
         }
         Ok(true)
     }
@@ -525,35 +525,23 @@ impl Sluice<'_> {
                     output
                 );
             }
-            let event = match (&failed, &kept) {
-                (_, Some(f)) => Some(Event::ReleaseFailed {
-                    place: p.name.clone(),
-                    failed: f.failed.clone(),
-                    tries: f.tries,
-                    held: f.stopped,
-                }),
+            let how = match (&failed, &kept) {
+                (_, Some(f)) => Some(Err(f.clone())),
                 _ if !released => None,
                 (None, None) => {
                     let g = gone.clone().unwrap_or_default();
-                    Some(Event::Gone {
-                        place: p.name.clone(),
-                        worktree: None,
+                    Some(Ok(Releasing::Gone {
                         ran: g.ran,
                         failed: g.failed,
-                    })
+                    }))
                 }
-                (Some(_), None) => Some(Event::Released {
-                    place: p.name.clone(),
-                    worktree: None,
-                    accepted: None,
-                }),
+                (Some(_), None) => Some(Ok(Releasing::Released)),
             };
-            if let Some(event) = event.filter(|_| logged) {
-                let now = self.now();
-                let written = self.update(&p.branch, |l| {
-                    l.log(&now, event.clone());
-                    Ok(())
-                });
+            if let Some(how) = how.filter(|_| logged) {
+                let written = match how {
+                    Ok(how) => self.say_released(&p.branch, &p.name, None, how),
+                    Err(failed) => self.say_kept(&p.branch, &p.name, &failed),
+                };
                 // Released all the same; the profile let it go.
                 if let Err(e) = written {
                     tracing::warn!(

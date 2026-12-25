@@ -599,7 +599,7 @@ mod tests {
             let releasing = held.clone();
             let released = kit
                 .tasks()
-                .core(move || {
+                .core(move |_| {
                     let f = Fakes::new();
                     f.world.init("main", &[(".config/sluice.toml", POLICY)]);
                     let s = Sluice::new(f.seams(), &f.clock);
@@ -613,7 +613,7 @@ mod tests {
             let read = stores.clone();
             let events = kit
                 .tasks()
-                .core(move || read.host_store().events())
+                .core(move |_| read.host_store().events())
                 .await
                 .unwrap();
             let (name, args) = events.last().unwrap();

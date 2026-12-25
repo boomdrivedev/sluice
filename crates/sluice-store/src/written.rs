@@ -20,7 +20,7 @@ use sluice_core::records::{
 };
 use sluice_seams::{Changes, Rev};
 
-use crate::events::{v1, v2, v3, v4, v5, v7};
+use sluice_events::{v1, v2, v3, v4, v5, v7};
 
 /// One event of the store: the five of a branch's records, of version 1
 /// of its schema; the three of a preview, of version 2; the ask of a

@@ -3,7 +3,6 @@
 ///A reader's confirmation of the last delivery it took, by its key, in weir's form weir-confirmation/3. The reader's position in the store moves to that delivery's number.
 #[derive(::livestore_schema::Event, ::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
 #[event(name = "v4.Confirmation")]
-#[serde(deny_unknown_fields)]
 pub struct Confirmation {
     ///When the reader confirmed it.
     pub at: Time,
@@ -23,7 +22,6 @@ pub enum ConfirmationFormat {
 ///A submission's outcome, recorded once under its key for the reader it is owed to, with its notice and when it expires, in weir's form weir-delivery/3. Its number is its place in the store's order.
 #[derive(::livestore_schema::Event, ::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
 #[event(name = "v4.Delivery")]
-#[serde(deny_unknown_fields)]
 pub struct Delivery {
     ///When the outcome expires, fixed when it was recorded: the host's span after it.
     pub expires_at: Time,
@@ -47,7 +45,6 @@ pub enum DeliveryFormat {
 ///A delivery handed over to one of its readers, by a way and when, in weir's form weir-handover/1. It moves no reader's position.
 #[derive(::livestore_schema::Event, ::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
 #[event(name = "v4.Handover")]
-#[serde(deny_unknown_fields)]
 pub struct Handover {
     ///When it was handed over.
     pub at: Time,
@@ -89,7 +86,6 @@ impl ::std::convert::From<::std::string::String> for Key {
 ///A name a reader has confirmed under, and when it first did, in weir's form weir-known/1.
 #[derive(::livestore_schema::Event, ::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
 #[event(name = "v4.Known")]
-#[serde(deny_unknown_fields)]
 pub struct Known {
     ///The form of the event, weir-known/1.
     pub format: KnownFormat,

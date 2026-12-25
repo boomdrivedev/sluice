@@ -22,6 +22,7 @@ sluice-core = { path = "../sluice-core" }
 sluice-setup = { path = "../sluice-setup" }
 # The drive's store, which sluice host commits each write's events to (the
 # change `sluice-keeps-a-store-for-each-drive-its-host-serves`).
+sluice-events = { path = "../sluice-events" }
 sluice-store = { path = "../sluice-store" }
 # What the pull request driver asks of GitHub, a crate of its own so that
 # the fake GitHub, which only tests take, is one crate for the units and

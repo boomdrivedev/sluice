@@ -68,9 +68,9 @@ use weir_resident::sync::{Attached, AttachedTokens, Backend};
 use weir_resident::tasks::Tasks;
 use weir_resident::wait::{Ended, Watch};
 
-use crate::events::{v2, v3};
 use crate::tables;
 use crate::written::Event;
+use sluice_events::{v2, v3};
 
 /// The name of sluice's store, which each drive's store is named by.
 pub const STORE: &str = "sluice";
@@ -97,8 +97,8 @@ pub const HOST: &str = "host";
 /// branch's records, a host's sign of life and its signed runs, is among
 /// them, and sluice does not write it yet.
 pub const SPOKEN: Spoken = Spoken {
-    names: crate::events::NAMES,
-    check: crate::events::check,
+    names: sluice_events::NAMES,
+    check: sluice_events::check,
     makers: &[],
 };
 
@@ -1083,7 +1083,7 @@ pub(crate) mod tests {
     use weir_resident::kit::{self, Kit, Setup};
 
     use super::*;
-    use crate::events::{v1, v2, v3, v4, v5};
+    use sluice_events::{v1, v2, v3, v4, v5};
 
     /// A store of hosts' keys in memory, so no test reads the host's
     /// credential store.
@@ -1199,7 +1199,7 @@ pub(crate) mod tests {
             assert_eq!(Drive::local().store(), "sluice_local");
             let (s, at) = (stores.clone(), host.clone());
             kit.tasks()
-                .core(move || {
+                .core(move |_| {
                     for drive in [Drive::local(), Drive::named("d1")] {
                         let folder = at.join(format!("stores/sluice_{drive}"));
                         assert_eq!(s.folder(&drive), folder);
@@ -1213,7 +1213,7 @@ pub(crate) mod tests {
             stores.shut().await;
             let s = stores.clone();
             kit.tasks()
-                .core(move || s.commit(&Drive::local(), vec![landed("o/r")]))
+                .core(move |_| s.commit(&Drive::local(), vec![landed("o/r")]))
                 .await
                 .expect("a shut store opens again at its next commit");
             stores.shut().await;
@@ -1229,7 +1229,7 @@ pub(crate) mod tests {
             let stores = Arc::new(Stores::new(&host, kit.tasks(), SPOKEN, build()));
             let s = stores.clone();
             kit.tasks()
-                .core(move || s.commit(&Drive::named("d1"), vec![landed("o/a"), landed("o/b")]))
+                .core(move |_| s.commit(&Drive::named("d1"), vec![landed("o/a"), landed("o/b")]))
                 .await
                 .unwrap();
             stores.shut().await;
@@ -1239,7 +1239,7 @@ pub(crate) mod tests {
             let r = reopened.clone();
             let rows = kit
                 .tasks()
-                .core(move || {
+                .core(move |_| {
                     r.rows(
                         &Drive::named("d1"),
                         "select repository from landings order by repository",
@@ -1268,7 +1268,7 @@ pub(crate) mod tests {
             let (s, t) = (stores.clone(), second.clone());
             let (file, made) = kit
                 .tasks()
-                .core(move || {
+                .core(move |_| {
                     s.commit(&Drive::local(), vec![landed("o/r")]).unwrap();
                     let file = s.folder(&Drive::local()).join("client-id");
                     let made = std::fs::read_to_string(&file).unwrap();
@@ -1283,7 +1283,7 @@ pub(crate) mod tests {
             let t = second.clone();
             let kept = kit
                 .tasks()
-                .core(move || {
+                .core(move |_| {
                     t.commit(&Drive::local(), vec![landed("o/r")]).unwrap();
                     std::fs::read_to_string(&file).unwrap()
                 })
@@ -1293,7 +1293,7 @@ pub(crate) mod tests {
 
             let s = stores.clone();
             kit.tasks()
-                .core(move || {
+                .core(move |_| {
                     let kept = s.folder(&Drive::named("d1"));
                     std::fs::create_dir_all(&kept).unwrap();
                     std::fs::write(kept.join("client-id"), "deneb\n").unwrap();
@@ -1318,7 +1318,7 @@ pub(crate) mod tests {
             let stores = Arc::new(attached(&host, &accounts, kit.tasks()));
             let s = stores.clone();
             kit.tasks()
-                .core(move || {
+                .core(move |_| {
                     let given = s.attachment(&Drive::named("d1")).unwrap().unwrap();
                     assert_eq!(given.host_toml, path);
                     assert_eq!(s.backend(&Drive::named("d1")).unwrap(), cloud(REFUSING));
@@ -1358,7 +1358,7 @@ pub(crate) mod tests {
             let stores = Arc::new(attached(&host, &accounts, kit.tasks()));
             let s = stores.clone();
             kit.tasks()
-                .core(move || {
+                .core(move |_| {
                     let (read, unread) = s.attachments().unwrap();
                     assert_eq!((read.len(), unread), (2, vec![]));
                     let served: Vec<String> = s
@@ -1403,7 +1403,7 @@ pub(crate) mod tests {
                 let stores = Arc::new(stores);
                 let s = stores.clone();
                 kit.tasks()
-                    .core(move || {
+                    .core(move |_| {
                         let d1 = Drive::named("d1");
                         assert!(s.attachment(&d1).unwrap().is_none());
                         assert_eq!(s.backend(&d1).unwrap(), Backend::None);
@@ -1427,7 +1427,7 @@ pub(crate) mod tests {
             let stores = Arc::new(attached(&host, &accounts, kit.tasks()));
             let s = stores.clone();
             kit.tasks()
-                .core(move || {
+                .core(move |_| {
                     assert!(s.attachment(&Drive::local()).unwrap().is_none());
                     s.commit(&Drive::local(), vec![landed("o/r")]).unwrap();
                     assert_eq!(s.backend(&Drive::local()).unwrap(), Backend::None);
@@ -1451,7 +1451,7 @@ pub(crate) mod tests {
             let stores = Arc::new(attached(&host, &accounts, kit.tasks()));
             let (s, at) = (stores.clone(), host.clone());
             kit.tasks()
-                .core(move || {
+                .core(move |_| {
                     let claimed = Event::WorktreeClaimed(v5::WorktreeClaimed {
                         worktree: v5::Path("/w/change--x".into()),
                         branch: v5::Branch("change/x".into()),
@@ -1489,7 +1489,7 @@ pub(crate) mod tests {
             let stores = Arc::new(attached(&host, &accounts, kit.tasks()));
             let (s, at) = (stores.clone(), host.clone());
             kit.tasks()
-                .core(move || {
+                .core(move |_| {
                     let failed = s.commit(&Drive::named(HOST), vec![landed("o/r")]);
                     let failed = format!("{:#}", failed.unwrap_err());
                     for named in ["the drive host", "sluice_host", "store of the host"] {
@@ -1521,7 +1521,7 @@ pub(crate) mod tests {
             let stores = Arc::new(attached(&host, &accounts, kit.tasks()));
             let s = stores.clone();
             kit.tasks()
-                .core(move || {
+                .core(move |_| {
                     let given = s.attachment(&Drive::named("d1")).unwrap().unwrap();
                     assert_eq!(given.host_toml, first);
                     assert_eq!(s.backend(&Drive::named("d1")).unwrap(), cloud(REFUSING));
@@ -1550,7 +1550,7 @@ pub(crate) mod tests {
             let stores = Arc::new(attached(&host, &accounts, kit.tasks()));
             let s = stores.clone();
             kit.tasks()
-                .core(move || {
+                .core(move |_| {
                     let d1 = Drive::named("d1");
                     let failed = format!("{:#}", s.commit(&d1, vec![landed("o/r")]).unwrap_err());
                     for named in [later.display().to_string(), "sluice_d1".to_string()] {
@@ -1583,7 +1583,7 @@ pub(crate) mod tests {
             let stores = Arc::new(attached(&host, &accounts, kit.tasks()));
             let s = stores.clone();
             kit.tasks()
-                .core(move || {
+                .core(move |_| {
                     let d1 = Drive::named("d1");
                     s.commit(&d1, vec![landed("o/a")]).unwrap();
                     assert_eq!(s.backend(&d1).unwrap(), Backend::None);
@@ -1652,7 +1652,7 @@ pub(crate) mod tests {
             let s = stores.clone();
             let read = kit
                 .tasks()
-                .core(move || {
+                .core(move |_| {
                     let d1 = Drive::named("d1");
                     let count = |table: &str| {
                         s.rows(&d1, &format!("select count(*) as n from \"{table}\""))
@@ -1714,7 +1714,7 @@ pub(crate) mod tests {
             let s = stores.clone();
             let read = kit
                 .tasks()
-                .core(move || {
+                .core(move |_| {
                     let d1 = Drive::named("d1");
                     let count = |table: &str| {
                         s.rows(&d1, &format!("select count(*) as n from \"{table}\""))
@@ -1772,7 +1772,7 @@ pub(crate) mod tests {
             let s = stores.clone();
             let names = kit
                 .tasks()
-                .core(move || {
+                .core(move |_| {
                     let d1 = Drive::named("d1");
                     s.commit(&d1, vec![Event::Delivery(delivery)])?;
                     Ok::<_, anyhow::Error>(
@@ -1835,7 +1835,7 @@ pub(crate) mod tests {
             let s = stores.clone();
             let (counts, names) = kit
                 .tasks()
-                .core(move || {
+                .core(move |_| {
                     let d1 = Drive::named("d1");
                     let mut counts = Vec::new();
                     for table in ["landings", "previews", "preview_asks", "claims"] {
@@ -1918,7 +1918,7 @@ pub(crate) mod tests {
             let s = stores.clone();
             let (counts, names) = kit
                 .tasks()
-                .core(move || {
+                .core(move |_| {
                     let d1 = Drive::named("d1");
                     let mut counts = Vec::new();
                     for table in [
@@ -2063,7 +2063,7 @@ pub(crate) mod tests {
             let stores = Arc::new(attached(&host, &accounts, kit.tasks()));
             let s = stores.clone();
             kit.tasks()
-                .core(move || {
+                .core(move |_| {
                     let d1 = Drive::named("d1");
                     assert!(!s.folder(&d1).exists());
                     let served = s.serve();
@@ -2093,7 +2093,7 @@ pub(crate) mod tests {
             let stores = Arc::new(attached(&host, &accounts, kit.tasks()));
             let s = stores.clone();
             kit.tasks()
-                .core(move || {
+                .core(move |_| {
                     let d1 = Drive::named("d1");
                     s.commit(&d1, vec![landed("o/a")]).unwrap();
                     assert_eq!(s.serve(), []);
@@ -2136,7 +2136,7 @@ pub(crate) mod tests {
         let s = stores.clone();
         let watch = kit
             .tasks()
-            .core(move || s.open_asks(&Drive::named("d1"), HOST_ID))
+            .core(move |_| s.open_asks(&Drive::named("d1"), HOST_ID))
             .await
             .unwrap();
         (stores, watch)
@@ -2146,7 +2146,7 @@ pub(crate) mod tests {
     async fn commit_d1(kit: &Kit, stores: &Arc<Stores>, events: Vec<Event>) {
         let s = stores.clone();
         kit.tasks()
-            .core(move || s.commit(&Drive::named("d1"), events))
+            .core(move |_| s.commit(&Drive::named("d1"), events))
             .await
             .unwrap();
     }
@@ -2221,7 +2221,7 @@ pub(crate) mod tests {
             assert_eq!(watch.seen().len(), 2);
             let s = stores.clone();
             kit.tasks()
-                .core(move || assert!(s.decline(&Drive::named("d1"), "o/r", ASKED, "no table")))
+                .core(move |_| assert!(s.decline(&Drive::named("d1"), "o/r", ASKED, "no table")))
                 .await;
             assert!(wakes(&mut watch).await);
             assert_eq!(
@@ -2234,7 +2234,7 @@ pub(crate) mod tests {
             );
             let s = stores.clone();
             kit.tasks()
-                .core(move || assert!(s.end_unstarted(&Drive::named("d1"), "o/r", OTHER)))
+                .core(move |_| assert!(s.end_unstarted(&Drive::named("d1"), "o/r", OTHER)))
                 .await;
             assert!(wakes(&mut watch).await);
             assert_eq!(watch.seen(), []);
@@ -2254,7 +2254,7 @@ pub(crate) mod tests {
                 Arc::new(Stores::new(&host, kit.tasks(), SPOKEN, build()).clocked(move || at));
             let s = stores.clone();
             kit.tasks()
-                .core(move || {
+                .core(move |_| {
                     let d1 = Drive::named("d1");
                     s.commit(&d1, vec![asked(ASKED, HOST_ID)]).unwrap();
                     let words = "é".repeat(600);
@@ -2284,7 +2284,7 @@ pub(crate) mod tests {
                 Arc::new(Stores::new(&host, kit.tasks(), SPOKEN, build()).clocked(move || at));
             let s = stores.clone();
             kit.tasks()
-                .core(move || {
+                .core(move |_| {
                     let d1 = Drive::named("d1");
                     s.commit(&d1, vec![asked(ASKED, HOST_ID)]).unwrap();
                     assert!(s.end_unstarted(&d1, "o/r", ASKED));

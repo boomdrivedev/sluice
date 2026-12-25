@@ -9,27 +9,36 @@
 //! holds the module to that (.config/ast-grep/rules/machine-calls.yml).
 //!
 //! One module holds each family of messages: [`queue`] the submissions,
-//! [`forming`] the combinations, [`runs`] their runs and verdicts, and
-//! [`report`] what a run's end is read as.
+//! [`forming`] the combinations, [`runs`] their runs and verdicts,
+//! [`report`] what a run's end is read as, [`landing`] the landings,
+//! [`holds`] what waits with nobody blamed, [`asks`] the checks asked for at
+//! landed revisions, [`takes`] the landings of the branch's base, and
+//! [`facts`] what a host or a person says of the branch itself.
 //! [`reading`] says when what a message brings is too old to decide on. The
 //! changes that an event can hold are the closed list [`Change`], and the
 //! acts are the closed list [`Job`].
 
 mod act;
+pub mod asks;
 mod change;
 pub(crate) mod checks;
+pub mod facts;
 pub mod forming;
+pub mod holds;
+pub mod landing;
 pub mod queue;
 pub mod reading;
 mod record;
 pub mod report;
 pub mod runs;
 pub(crate) mod signed;
+pub mod takes;
 #[cfg(test)]
 mod tests;
 
 use std::fmt;
 
+use sluice_seams::ReleaseFailure;
 use weir_decide::{Act, Decide, Decision, End, Message};
 
 pub use act::{Job, Merge, Outcome};
@@ -39,7 +48,7 @@ pub use change::{
 
 use crate::line::Line;
 use crate::ops::{AmendRefusal, SubmitRefusal, WithdrawRefusal};
-use crate::records::SystemRun;
+use crate::records::{OwedTake, SystemRun};
 
 /// A branch that sluice lands on, by its name in Git.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -111,6 +120,63 @@ pub enum Request {
     Judge(runs::Judge),
     /// To run again what the runs of each ask left with no result.
     FollowAsked,
+    /// To say what the settings check read in a combination's tree.
+    TreeRead(holds::Read),
+    /// To say what this host reads in a tree that a pool's job refused.
+    Confirm(holds::Confirm),
+    /// To say whether this host could list a tree's tasks.
+    Listing(holds::Listing),
+    /// To hold the branch on the files that checks of a combination lack.
+    Lacks(holds::Lacks),
+    /// To weigh the branch's holds against its revision.
+    Weigh(holds::Weigh),
+    /// To tell the submissions that wait for the hold on a key.
+    Tell,
+    /// To drop what a submission that left the queue stood in.
+    Clear(landing::Clear),
+    /// To say what the branch holds.
+    BranchRead(landing::BranchRead),
+    /// To say which work the branch holds already.
+    FoundLanded(landing::FoundLanded),
+    /// To land the work that no check reads.
+    Beside(landing::BesideRead),
+    /// To read the verdicts that are to land again from the signed results.
+    Prove(landing::Prove),
+    /// To land the combinations that may.
+    Land(landing::Land),
+    /// To say what the push of a landing came to.
+    Pushed(landing::Pushed),
+    /// To ask for checks at a landed revision.
+    Ask(asks::Ask),
+    /// To open the runs that an ask wants.
+    OpenAsked(asks::OpenAsked),
+    /// To say how the last step for the asks went.
+    AsksStepped(asks::AsksStepped),
+    /// To take a landing of the branch's base in.
+    Take(takes::Take),
+    /// To drop the waiting takes of the base named, which holds the branch's
+    /// work.
+    DropTakes(String),
+    /// To say which takes of a landing here are owed no more.
+    TakesGiven(Vec<OwedTake>),
+    /// To lead the branch from here on.
+    TakeLead,
+    /// To say that the lead still leads.
+    KeepLead,
+    /// To let the branch stand at a revision that lacks its last landing.
+    Accept(facts::Accept),
+    /// To say that sluice made the branch.
+    Made(facts::Made),
+    /// To say that sluice removed the branch.
+    Removed,
+    /// To say what the host's own copy of the branch came to.
+    Copied(facts::Copied),
+    /// To say that the protection refused a write.
+    Protected(facts::Protected),
+    /// To say what the releases of places came to.
+    Released(facts::Released),
+    /// To say what the profile kept of a preview's release that failed.
+    ReleaseKept(String, ReleaseFailure),
 }
 
 /// Why the function refuses a message. A refusal changes nothing.
@@ -213,6 +279,40 @@ impl Decide for Machine {
             Message::Request(Request::Close(close)) => runs::close(&mut draft, close),
             Message::Request(Request::Judge(judge)) => runs::judge(&mut draft, judge)?,
             Message::Request(Request::FollowAsked) => runs::follow_asked(&mut draft),
+            Message::Request(Request::TreeRead(read)) => holds::read(&mut draft, read)?,
+            Message::Request(Request::Confirm(confirm)) => holds::confirm(&mut draft, confirm),
+            Message::Request(Request::Listing(listing)) => holds::listing(&mut draft, listing),
+            Message::Request(Request::Lacks(lacks)) => holds::lacks(&mut draft, lacks),
+            Message::Request(Request::Weigh(weigh)) => holds::weigh(&mut draft, weigh)?,
+            Message::Request(Request::Tell) => holds::tell(&mut draft),
+            Message::Request(Request::Clear(clear)) => landing::clear(&mut draft, clear),
+            Message::Request(Request::BranchRead(read)) => landing::branch_read(&mut draft, read),
+            Message::Request(Request::FoundLanded(found)) => {
+                landing::found_landed(&mut draft, found)?;
+            }
+            Message::Request(Request::Beside(read)) => landing::beside(&mut draft, read)?,
+            Message::Request(Request::Prove(prove)) => landing::prove(&mut draft, prove)?,
+            Message::Request(Request::Land(land)) => landing::land(&mut draft, land)?,
+            Message::Request(Request::Pushed(pushed)) => landing::pushed(&mut draft, pushed),
+            Message::Request(Request::Ask(ask)) => asks::ask(&mut draft, ask)?,
+            Message::Request(Request::OpenAsked(open)) => asks::open_asked(&mut draft, open)?,
+            Message::Request(Request::AsksStepped(stepped)) => {
+                asks::asks_stepped(&mut draft, stepped);
+            }
+            Message::Request(Request::Take(take)) => takes::take(&mut draft, take),
+            Message::Request(Request::DropTakes(base)) => takes::drop_takes(&mut draft, base),
+            Message::Request(Request::TakesGiven(given)) => facts::takes_given(&mut draft, given),
+            Message::Request(Request::TakeLead) => facts::take_lead(&mut draft),
+            Message::Request(Request::KeepLead) => facts::keep_lead(&mut draft),
+            Message::Request(Request::Accept(accept)) => facts::accept(&mut draft, accept)?,
+            Message::Request(Request::Made(made)) => facts::made(&mut draft, made),
+            Message::Request(Request::Removed) => facts::removed(&mut draft),
+            Message::Request(Request::Copied(copied)) => facts::copied(&mut draft, copied),
+            Message::Request(Request::Protected(write)) => facts::protected(&mut draft, write),
+            Message::Request(Request::Released(released)) => facts::released(&mut draft, released),
+            Message::Request(Request::ReleaseKept(place, kept)) => {
+                facts::release_kept(&mut draft, place, kept);
+            }
             Message::Ended {
                 act,
                 end: End::Done(outcome),
@@ -281,7 +381,11 @@ impl Draft {
 
     /// The decision: one event with every change, or none where nothing
     /// changed, and the acts it asks for.
-    fn decision(self) -> Decision<Machine> {
+    fn decision(mut self) -> Decision<Machine> {
+        // What ended by the clock ends with the next change of the branch.
+        if !self.changes.is_empty() {
+            self.end_refused_writes();
+        }
         let mut decision = Decision::new();
         if !self.changes.is_empty() {
             decision = decision.write(Decided {

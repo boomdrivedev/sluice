@@ -8,8 +8,8 @@ use sluice_seams::{
 };
 
 use crate::records::{
-    AskedCheck, CandidateState, Ended, FailedTask, LandingCommitRecord, LandingIntent, LostRun,
-    RunLog, SystemRun, UnprovenKey,
+    AskedCheck, BesideWhy, CandidateState, Ended, FailedTask, LandingCommitRecord, LandingIntent,
+    LostRun, OwedTake, RefusedWrite, RunLog, SystemRun, UnprovenKey,
 };
 use crate::settings::GateEntry;
 
@@ -126,9 +126,6 @@ pub enum Change {
         by: String,
         /// The work that took it over, where a session handed it over.
         handed_over_to: Option<String>,
-        /// The outcome that this answers for its reader, `<id>:<outcome>`:
-        /// a blame or a conflict that a new submission of the work replaces.
-        answers: Option<String>,
     },
     /// What a submission waits for, or its priority, is another.
     Amended {
@@ -334,6 +331,46 @@ pub enum Change {
     },
     /// A combination has its verdict.
     Judged(Box<Judged>),
+    /// No signed result bears out passes of a combination, which are read
+    /// failed.
+    PassUnsigned {
+        /// Its id.
+        combination: String,
+        /// Each of those checks, with why.
+        failed: Vec<FailedTask>,
+    },
+    /// The end of a run is read as another: by the host that read the tree a
+    /// pool's job refused, or since the branch holds on what a check of it
+    /// lacks.
+    EndReadAgain {
+        /// The run.
+        run: RunRef,
+        /// Its end.
+        ended: Box<Ended>,
+    },
+    /// Work that no check reads at the branch's revision takes the queue all
+    /// the same.
+    WaitsBehind {
+        /// Its submission's number.
+        submission: u64,
+        /// The submission that it waits behind.
+        behind: u64,
+        /// Why.
+        why: BesideWhy,
+    },
+    /// A host could not start the runner that lists a tree's tasks: nobody's
+    /// work, and no run was tried.
+    TasksUnread {
+        /// The host.
+        host: String,
+        /// The step that failed, with its words.
+        failed: StartFailed,
+    },
+    /// The host listed a tree's tasks again.
+    TasksRead {
+        /// The host.
+        host: String,
+    },
     /// A submission is sent back for a failed combination.
     Blamed {
         /// Its number.
@@ -407,12 +444,31 @@ pub enum Change {
         /// The revision.
         revision: Option<Rev>,
     },
+    /// More submissions wait for the hold on a key.
+    KeyHoldJoined {
+        /// The submissions.
+        submissions: Vec<u64>,
+    },
+    /// Submissions that the hold on a key keeps waiting are told of it.
+    HoldTold {
+        /// The submissions.
+        submissions: Vec<u64>,
+    },
     /// The branch requires checks that no task of its own tree gives.
     GateHeld {
         /// The checks and the keys.
         entries: Vec<GateEntry>,
         /// The combination that found them.
         combination: Rev,
+        /// The submissions that wait.
+        submissions: Vec<u64>,
+    },
+    /// That wait is for other checks, or of other submissions.
+    GateHoldChanged {
+        /// The branch's revision that they were read at.
+        at: Rev,
+        /// The checks and the keys.
+        entries: Vec<GateEntry>,
         /// The submissions that wait.
         submissions: Vec<u64>,
     },
@@ -430,6 +486,80 @@ pub enum Change {
     },
     /// The host that leads the branch still does.
     LeadKept,
+    /// Sluice made the branch.
+    BranchCreated {
+        /// The branch that it was made from.
+        from: String,
+        /// The revision that it was made at.
+        at: Rev,
+    },
+    /// A host's own copy of the branch lacks the last landing.
+    CopyBehind {
+        /// The host.
+        host: String,
+        /// What the copy holds.
+        holds: Option<Rev>,
+        /// The landing.
+        lacks: Rev,
+        /// Why.
+        why: String,
+    },
+    /// That copy holds the last landing again.
+    CopyLevelled {
+        /// The host.
+        host: String,
+        /// What the copy holds.
+        holds: Rev,
+    },
+    /// The protection refused a write on a host.
+    WriteRefused {
+        /// Its cause, with this write counted.
+        cause: RefusedWrite,
+        /// The command, as Git ran it.
+        by: String,
+    },
+    /// A cause of refused writes stands no more.
+    WriteRefusalEnded {
+        /// The cause.
+        cause: RefusedWrite,
+        /// When it ended.
+        at: String,
+    },
+    /// A place was let go.
+    PlaceReleased {
+        /// The place.
+        place: String,
+        /// The worktree that it was of, for a session's.
+        worktree: Option<String>,
+        /// Its working copy was gone.
+        gone: bool,
+        /// Its release ran.
+        ran: bool,
+        /// What failed of the release of one whose working copy was gone.
+        failed: Option<String>,
+        /// What the operator accepted, where a person let it go.
+        forced: Option<String>,
+    },
+    /// The release of a place failed.
+    ReleaseFailed {
+        /// The host that holds it.
+        host: String,
+        /// The place.
+        place: String,
+        /// What failed.
+        failed: String,
+        /// How many tries failed so far.
+        tries: u32,
+        /// It is tried no more, and held.
+        stopped: bool,
+        /// It is a preview's, whose tries its own profile keeps.
+        preview: bool,
+    },
+    /// Takes of a landing here that are owed no more.
+    TakesGiven {
+        /// The takes.
+        given: Vec<OwedTake>,
+    },
     /// Places are to be let go.
     ReleaseDecided {
         /// The places.
@@ -444,12 +574,20 @@ pub enum Change {
         /// The checks.
         checks: Vec<AskedCheck>,
     },
-    /// An ask could not be answered.
+    /// The runs that an ask wants are opened, and it wants no more.
+    AskOpened {
+        /// The ask's id.
+        ask: String,
+        /// No run of it was going, so its runs that decide nothing are
+        /// counted from here on.
+        afresh: bool,
+    },
+    /// The last step for an ask failed, or no longer does.
     AskFailed {
         /// The ask's id.
         ask: String,
-        /// Why.
-        error: String,
+        /// Why; none once a step went on.
+        error: Option<String>,
     },
 }
 

@@ -5,6 +5,7 @@ license.workspace = true
 description = "The core of sluice: the policy, the records, the step function. No I/O but through the seams."
 
 [dependencies]
+sluice-events = { path = "../sluice-events" }
 sluice-seams = { path = "../sluice-seams" }
 # The setups a pool names, each as the setup crate holds it.
 sluice-setup = { path = "../sluice-setup" }

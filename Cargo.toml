@@ -3,6 +3,7 @@ resolver = "2"
 members = [
   "crates/sluice-seams",
   "crates/sluice-setup",
+  "crates/sluice-events",
   "crates/sluice-core",
   "crates/sluice-fakes",
   "crates/sluice-forge",
@@ -17,6 +18,14 @@ edition = "2021"
 # Each user takes sluice under one of the two licenses, LICENSE-MIT or
 # LICENSE-APACHE (`each-tool-is-licensed-mit-or-apache-2-0`).
 license = "MIT OR Apache-2.0"
+
+# A failed test names its line, and no build writes more than that for a
+# debugger: each build and each link is smaller.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
 
 [workspace.dependencies]
 gix = { version = "0.89", default-features = false, features = [

@@ -37,8 +37,8 @@ use std::time::Duration;
 
 use anyhow::{anyhow, Result};
 use serde_json::json;
+use sluice_events::v5;
 use sluice_store::drive::Stores;
-use sluice_store::events::v5;
 use sluice_store::written::Event;
 use tokio::net::UnixStream;
 use weir_resident::tasks::Tasks as Resident;
@@ -408,7 +408,7 @@ impl Claims {
     /// The claims that stand now, read on `core`'s pool for blocking work.
     pub async fn standing(&self, core: &Resident) -> Result<Vec<Claim>> {
         let stores = self.stores.clone();
-        core.core(move || standing(&stores)).await
+        core.core(move |_| standing(&stores)).await
     }
 
     /// Takes the claim of the worktree whose top is `worktree`, on
@@ -460,7 +460,7 @@ impl Claims {
             branch.to_owned(),
         );
         let decided = core
-            .core(move || -> std::result::Result<(), String> {
+            .core(move |_| -> std::result::Result<(), String> {
                 let _one = deciding.lock().unwrap_or_else(|e| e.into_inner());
                 let standing = standing(&stores).map_err(|e| format!("{e:#}"))?;
                 if let Some(other) = standing
@@ -538,7 +538,7 @@ impl Claims {
         };
         let (stores, deciding) = (self.stores.clone(), self.deciding.clone());
         let decided = core
-            .core(move || -> std::result::Result<(), String> {
+            .core(move |_| -> std::result::Result<(), String> {
                 let _one = deciding.lock().unwrap_or_else(|e| e.into_inner());
                 let standing = standing(&stores).map_err(|e| format!("{e:#}"))?;
                 if !standing
@@ -571,8 +571,8 @@ impl Claims {
 pub(crate) mod tests {
     use std::collections::BTreeMap;
 
+    use sluice_events::v1;
     use sluice_store::drive::Drive;
-    use sluice_store::events::v1;
     use weir_resident::kit::{self, Kit, Setup};
     use weir_resident::sync::Backend;
 
@@ -1087,7 +1087,7 @@ pub(crate) mod tests {
             let read = stores.clone();
             let events = kit
                 .tasks()
-                .core(move || read.host_store().events())
+                .core(move |_| read.host_store().events())
                 .await
                 .unwrap();
             assert_eq!(
@@ -1125,7 +1125,7 @@ pub(crate) mod tests {
             });
             let first = stores.clone();
             kit.tasks()
-                .core(move || {
+                .core(move |_| {
                     first.commit(&Drive::named("d1"), vec![landed.clone()])?;
                     first.commit(&Drive::local(), vec![landed])
                 })
@@ -1140,7 +1140,7 @@ pub(crate) mod tests {
             let read = stores.clone();
             let (ours, backend, d1, local) = kit
                 .tasks()
-                .core(move || {
+                .core(move |_| {
                     let ours = read.host_store();
                     let names: Vec<String> =
                         ours.events().unwrap().into_iter().map(|(n, _)| n).collect();

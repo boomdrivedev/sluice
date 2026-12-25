@@ -824,8 +824,8 @@ mod previews {
     use std::process::Command;
     use std::time::{Duration, Instant};
 
+    use sluice_events::v3;
     use sluice_store::drive::{Drive, Stores};
-    use sluice_store::events::v3;
     use sluice_store::written::Event;
 
     use super::workers::{a_worker_of_sluice_host, fifo, text};
@@ -1893,7 +1893,10 @@ fn host_stop_with_no_host_exits_at_once() {
         let ended = kit
             .children()
             .await
-            .output(crate::support::sluice_call(&env, &["host", "--stop"]))
+            .output(
+                crate::support::sluice_call(&env, &["host", "--stop"]),
+                &weir_bounded::Halt::default(),
+            )
             .await
             .unwrap();
         assert!(

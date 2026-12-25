@@ -126,7 +126,7 @@ tasks:
   # tree, so it never replays, and runs only on a Mac, where they are taken.
   screenshots-scene:
     command: 'bash plugins/screenshots-scene.sh --check'
-    inputs: ['/plugins/screenshots-scene.sh', '/tests/git-fence.sh', '/tests/git-fence.gitconfig', '/crates/sluice/**/*', '/crates/sluice-seams/**/*', '/crates/sluice-core/**/*', '/crates/sluice-setup/**/*', '/Cargo.toml', '/Cargo.lock', '/devenv.nix', '/devenv.lock']
+    inputs: ['/plugins/screenshots-scene.sh', '/tests/git-fence.sh', '/tests/git-fence.gitconfig', '/crates/sluice/**/*', '/crates/sluice-seams/**/*', '/crates/sluice-events/**/*', '/crates/sluice-core/**/*', '/crates/sluice-setup/**/*', '/Cargo.toml', '/Cargo.lock', '/devenv.nix', '/devenv.lock']
     tags: [check-e2e]
     options: {runFromWorkspaceRoot: true, cache: false, os: macos}
   # By hand: it drives a GUI terminal and a logged-in Claude Code.

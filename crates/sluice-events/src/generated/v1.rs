@@ -3,7 +3,6 @@
 ///A submission was blamed for its combination's failure, and lands nothing.
 #[derive(::livestore_schema::Event, ::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
 #[event(name = "v1.Blamed")]
-#[serde(deny_unknown_fields)]
 pub struct Blamed {
     ///When the submission was blamed.
     pub blamed_at: ::std::string::String,
@@ -36,7 +35,6 @@ impl ::std::convert::From<::std::string::String> for Branch {
 ///Submissions to a branch were combined, and the combination was put under test.
 #[derive(::livestore_schema::Event, ::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
 #[event(name = "v1.Combined")]
-#[serde(deny_unknown_fields)]
 pub struct Combined {
     pub branch: Branch,
     ///The commit of the combination: the branch with the submissions' work on it.
@@ -50,7 +48,6 @@ pub struct Combined {
 ///A combination under test has its result, from the checks that the branch's gate requires.
 #[derive(::livestore_schema::Event, ::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
 #[event(name = "v1.Judged")]
-#[serde(deny_unknown_fields)]
 pub struct Judged {
     pub branch: Branch,
     ///The commit of the combination that has the result.
@@ -78,7 +75,6 @@ pub enum JudgedResult {
 ///Submissions landed on a branch, which now stands at the revision named.
 #[derive(::livestore_schema::Event, ::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
 #[event(name = "v1.Landed")]
-#[serde(deny_unknown_fields)]
 pub struct Landed {
     pub branch: Branch,
     ///How they landed: tested, as a combination that passed; beside, work that no required check reads, landed with no check run; or elsewhere, work that the branch already held, landed by a landing sluice did not make.
@@ -164,7 +160,6 @@ impl ::std::convert::From<i64> for Submission {
 ///Work was submitted to a branch, and the branch's records hold it as a new submission.
 #[derive(::livestore_schema::Event, ::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
 #[event(name = "v1.Submitted")]
-#[serde(deny_unknown_fields)]
 pub struct Submitted {
     ///The submissions it waits to land after.
     pub after: ::std::vec::Vec<Submission>,

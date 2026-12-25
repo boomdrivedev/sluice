@@ -63,10 +63,10 @@ fn the_same_state_and_message_give_the_same_decision() {
         withdraw(&kept, 1),
         withdraw(&kept, 9),
     ];
-    for request in requests {
+    for (n, request) in requests.into_iter().enumerate() {
         let message = Message::Request(request);
         let first = kept.ask(&message);
-        assert_eq!(kept.ask(&message), first, "{message:?}");
+        assert_eq!(kept.ask(&message), first, "request {n}");
     }
 }
 
@@ -182,21 +182,15 @@ fn a_blamed_submission_can_be_withdrawn_or_replaced() {
 
     let mut kept = blamed();
     let changes = kept.make(Request::Submit(submit("a", 2))).unwrap();
-    // The new submission of the work answers the blame for its reader.
     assert_eq!(
         changes[0],
         Change::Withdrawn {
             submission: 1,
             by: "resubmission".into(),
             handed_over_to: None,
-            answers: kept_answer(),
         }
     );
     assert_eq!(kept.line.subs[&1].state, State::Withdrawn);
     assert_eq!(kept.line.subs[&2].attempt, 2);
     assert_eq!(order(&kept), [2]);
-}
-
-fn kept_answer() -> Option<String> {
-    Some("1:failed".into())
 }

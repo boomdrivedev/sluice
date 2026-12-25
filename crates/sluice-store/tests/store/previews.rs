@@ -68,7 +68,7 @@ fn in_life_with(
             stores: stores.clone(),
             said,
         };
-        kit.tasks().core(move || test(&life)).await;
+        kit.tasks().core(move |_| test(&life)).await;
         stores.shut().await;
     });
 }

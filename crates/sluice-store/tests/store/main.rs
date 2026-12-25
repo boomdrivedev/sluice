@@ -7,10 +7,6 @@
 //! at its head
 //! (`logic-is-tested-as-units-and-few-tests-run-the-binary@9ba7a748b86b`).
 
-#[path = "../published/mod.rs"]
-mod published;
-
 mod cloud;
 mod lives;
 mod previews;
-mod schema;

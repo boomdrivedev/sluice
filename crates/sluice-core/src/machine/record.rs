@@ -8,10 +8,10 @@ use super::checks::seconds_between;
 use super::{Change, NewSubmission, RunRead, RunRef, Taken, WhyDropped};
 use crate::line::Line;
 use crate::records::{
-    AskedChecks, Beside, BranchHold, Candidate, CandidateState, Claim, ConflictRecord,
-    DecidedRecord, Event, GateHold, InStep, KeyHold, LandingRefused, OutboxItem, OwedTake,
-    QueueStep, RunState, SentBack, State, Submission, SystemRun, Tested, WayBack, Withdrawal,
-    SUBMISSION_SCHEMA,
+    AskedChecks, Beside, BranchHold, Candidate, CandidateState, Claim, ConflictRecord, CopyBehind,
+    DecidedRecord, Event, FailedRelease, GateHold, InStep, KeyHold, LandingIntent, LandingRefused,
+    OutboxItem, OwedTake, QueueStep, RefusedWrite, RunState, SentBack, State, Submission,
+    SystemRun, Tested, WayBack, Withdrawal, SUBMISSION_SCHEMA,
 };
 use crate::{proof, start_failures};
 use sluice_seams::{Source, TaskLog};
@@ -35,7 +35,6 @@ pub(super) fn apply(line: &mut Line, by: Writer<'_>, change: &Change) {
             submission,
             by,
             handed_over_to,
-            answers: _,
         } => {
             let s = line.sub_mut(*submission);
             s.state = State::Withdrawn;
@@ -463,6 +462,57 @@ pub(super) fn apply(line: &mut Line, by: Writer<'_>, change: &Change) {
             line.doc.window = judged.window;
             line.log(now, event);
         }
+        Change::PassUnsigned {
+            combination,
+            failed,
+        } => {
+            let Some(c) = line.candidate_mut(combination) else {
+                return;
+            };
+            c.state = CandidateState::Failed;
+            c.passed_at = None;
+            c.failed.extend(failed.iter().cloned());
+            let event = Event::Unsigned {
+                combination: c.revision.clone(),
+                checks: failed.iter().map(|f| f.task.clone()).collect(),
+            };
+            line.log(now, event);
+        }
+        Change::EndReadAgain { run, ended } => {
+            if let Some((_, r)) = run_of(line, run) {
+                r.ended = Some(ended.as_ref().clone());
+            }
+        }
+        Change::WaitsBehind {
+            submission,
+            behind,
+            why,
+        } => {
+            line.sub_mut(*submission).beside = Some(Beside::Behind {
+                behind: *behind,
+                why: *why,
+            });
+        }
+        Change::TasksUnread { host, failed } => {
+            let first = line.doc.first_combination().cloned();
+            let unread = start_failures::Unstarted {
+                host,
+                system: None,
+                asked: false,
+                step: &failed.step,
+                words: &failed.words,
+                claimed: None,
+                first: first.as_ref(),
+            };
+            for event in start_failures::note_unread(&mut line.doc.start_failures, &unread, now) {
+                line.log(now, event);
+            }
+        }
+        Change::TasksRead { host } => {
+            for event in start_failures::end_unread(&mut line.doc.start_failures, host, now) {
+                line.log(now, event);
+            }
+        }
         Change::Blamed {
             submission,
             combination,
@@ -472,9 +522,7 @@ pub(super) fn apply(line: &mut Line, by: Writer<'_>, change: &Change) {
             line.doc.window = *window;
         }
         Change::LandingStarted(intent) => {
-            for id in &intent.ids {
-                line.sub_mut(*id).state = State::Landing;
-            }
+            landing_started(line, intent);
             line.log(
                 now,
                 Event::Landing {
@@ -607,6 +655,25 @@ pub(super) fn apply(line: &mut Line, by: Writer<'_>, change: &Change) {
                 told: Vec::new(),
             });
         }
+        Change::KeyHoldJoined { submissions } => {
+            if let Some(hold) = &mut line.doc.key_held {
+                hold.ids.extend(submissions);
+            }
+        }
+        Change::HoldTold { submissions } => {
+            let Some(hold) = &mut line.doc.key_held else {
+                return;
+            };
+            hold.told.extend(submissions);
+            let hold = hold.clone();
+            for id in submissions {
+                line.push_outcome(OutboxItem {
+                    id: hold.notice_key(*id),
+                    submission: *id,
+                    outcome: hold.told_as(),
+                });
+            }
+        }
         Change::KeyHoldEnded { check, revision } => {
             line.doc.key_held = None;
             line.log(
@@ -640,6 +707,17 @@ pub(super) fn apply(line: &mut Line, by: Writer<'_>, change: &Change) {
                 since: now.into(),
             });
         }
+        Change::GateHoldChanged {
+            at,
+            entries,
+            submissions,
+        } => {
+            if let Some(hold) = &mut line.doc.gate_held {
+                hold.at = at.clone();
+                hold.entries.clone_from(entries);
+                hold.ids.clone_from(submissions);
+            }
+        }
         Change::GateHoldEnded { entries, revision } => {
             line.doc.gate_held = None;
             line.log(
@@ -662,13 +740,134 @@ pub(super) fn apply(line: &mut Line, by: Writer<'_>, change: &Change) {
             line.doc.kept = Some(now.into());
         }
         Change::LeadKept => line.doc.kept = Some(now.into()),
+        Change::BranchCreated { from, at } => {
+            line.doc.landed = Some(at.clone());
+            line.doc.made_from = Some(from.clone());
+            line.doc.held = None;
+        }
+        Change::CopyBehind {
+            host,
+            holds,
+            lacks,
+            why,
+        } => {
+            let since = line.doc.copies.get(host).map(|e| e.since.clone());
+            line.log(
+                now,
+                Event::CopyBehind {
+                    host: host.clone(),
+                    at: holds.clone(),
+                    lacks: lacks.clone(),
+                    why: why.clone(),
+                },
+            );
+            let copy = CopyBehind {
+                at: holds.clone(),
+                lacks: lacks.clone(),
+                why: why.clone(),
+                since: since.unwrap_or_else(|| now.into()),
+            };
+            line.doc.copies.insert(host.clone(), copy);
+        }
+        Change::CopyLevelled { host, holds } => {
+            line.doc.copies.remove(host);
+            line.log(
+                now,
+                Event::CopyLevelled {
+                    host: host.clone(),
+                    at: holds.clone(),
+                },
+            );
+        }
+        Change::WriteRefused { cause, by } => write_refused(line, now, cause, by),
+        Change::WriteRefusalEnded { cause, at } => {
+            let ended = cause.key();
+            line.doc.refused_writes.retain(|c| c.key() != ended);
+            line.log(
+                at,
+                Event::ProtectedEnded {
+                    host: cause.host.clone(),
+                    reference: cause.reference.clone(),
+                    command: cause.command.clone(),
+                    times: cause.times,
+                    first: cause.first.clone(),
+                    last: cause.last.clone(),
+                },
+            );
+        }
+        Change::PlaceReleased {
+            place,
+            worktree,
+            gone,
+            ran,
+            failed,
+            forced,
+        } => {
+            line.doc.release.retain(|p| p != place);
+            line.doc.failed_releases.retain(|f| f.place != *place);
+            let (place, worktree) = (place.clone(), worktree.clone());
+            line.log(
+                now,
+                match gone {
+                    true => Event::Gone {
+                        place,
+                        worktree,
+                        ran: *ran,
+                        failed: failed.clone(),
+                    },
+                    false => Event::Released {
+                        place,
+                        worktree,
+                        accepted: forced.clone(),
+                    },
+                },
+            );
+        }
+        Change::ReleaseFailed {
+            host,
+            place,
+            failed,
+            tries,
+            stopped,
+            preview,
+        } => {
+            if !preview {
+                line.doc.failed_releases.retain(|f| f.place != *place);
+                line.doc.failed_releases.push(FailedRelease {
+                    place: place.clone(),
+                    failed: failed.clone(),
+                    tries: *tries,
+                    at: now.into(),
+                    stopped: *stopped,
+                    host: Some(host.clone()),
+                });
+                if *stopped {
+                    line.doc.release.retain(|p| p != place);
+                }
+            }
+            line.log(
+                now,
+                Event::ReleaseFailed {
+                    place: place.clone(),
+                    failed: failed.clone(),
+                    tries: *tries,
+                    held: *stopped,
+                },
+            );
+        }
+        Change::TakesGiven { given } => line.doc.owed_takes.retain(|o| !given.contains(o)),
         Change::ReleaseDecided { places } => line.doc.release.extend(places.iter().cloned()),
         Change::ChecksAsked {
             ask,
             revision,
             checks,
-        } => match line.doc.asked.iter_mut().find(|a| a.id == *ask) {
-            Some(a) => a.checks = checks.clone(),
+        } => match line.doc.asked.iter().position(|a| a.id == *ask) {
+            // One asked for again is the last asked.
+            Some(at) => {
+                let mut a = line.doc.asked.remove(at);
+                a.checks.clone_from(checks);
+                line.doc.asked.push(a);
+            }
             None => {
                 line.doc.next_place += 1;
                 line.doc.asked.push(AskedChecks {
@@ -684,9 +883,19 @@ pub(super) fn apply(line: &mut Line, by: Writer<'_>, change: &Change) {
                 });
             }
         },
+        Change::AskOpened { ask, afresh } => {
+            if let Some(a) = line.doc.asked.iter_mut().find(|a| a.id == *ask) {
+                for c in &mut a.checks {
+                    c.wanted = false;
+                }
+                if *afresh {
+                    a.not_run_runs = 0;
+                }
+            }
+        }
         Change::AskFailed { ask, error } => {
             if let Some(a) = line.doc.asked.iter_mut().find(|a| a.id == *ask) {
-                a.error = Some(error.clone());
+                a.error.clone_from(error);
             }
         }
     }
@@ -835,6 +1044,8 @@ fn places_left(c: &Candidate, host: &str) -> Vec<String> {
 
 fn submitted(line: &mut Line, now: &str, new: &NewSubmission) {
     let id = new.submission;
+    let landing = line.doc.landing.as_ref();
+    let waits = landing.is_some_and(|l| l.refused.is_some());
     line.subs.insert(
         id,
         Submission {
@@ -847,7 +1058,10 @@ fn submitted(line: &mut Line, now: &str, new: &NewSubmission) {
             after: new.after.clone(),
             priority: new.priority,
             attempt: new.attempt,
-            state: State::Queued,
+            state: match waits {
+                true => State::Waiting,
+                false => State::Queued,
+            },
             tested: None,
             result: None,
             failed: Vec::new(),
@@ -950,6 +1164,35 @@ fn blamed(line: &mut Line, now: &str, id: u64, combination: &str) {
     );
 }
 
+/// The submissions of `intent` land. Each of a landing through the queue
+/// names the combination whose verdict it lands on; each of one beside it,
+/// the verdict that covered the branch.
+fn landing_started(line: &mut Line, intent: &LandingIntent) {
+    for c in &intent.commits {
+        let verdict = line.doc.candidates.iter().find(|x| x.revision == c.tested);
+        let tested = verdict.filter(|_| !intent.beside).map(|x| Tested {
+            combination: x.revision.clone(),
+            on: x.on.clone(),
+            submissions: x.submissions.clone(),
+        });
+        let s = line.sub_mut(c.id);
+        s.state = State::Landing;
+        s.result = tested.as_ref().map(|_| "passed".into());
+        s.tested = tested;
+        if intent.beside {
+            s.covered_by.clone_from(&intent.covering);
+        } else {
+            s.failed.clear();
+            s.run_logs.clear();
+        }
+    }
+    // Every submission was read to land beside the queue, so each one in
+    // intake is taken in.
+    if intent.beside {
+        line.take_in();
+    }
+}
+
 /// The forge refused the landing that stands: held with its words, which are
 /// logged and told once for each of them, and counted each time.
 fn landing_refused(line: &mut Line, now: &str, words: &str) {
@@ -963,6 +1206,12 @@ fn landing_refused(line: &mut Line, now: &str, words: &str) {
             words: words.into(),
             at: now.into(),
         });
+    }
+    // Nothing is formed or landed while the refusal stands, so the rest wait.
+    for s in line.subs.values_mut() {
+        if !s.state.is_out() && !ids.contains(&s.id) {
+            s.state = State::Waiting;
+        }
     }
     for id in &ids {
         let s = line.sub_mut(*id);
@@ -1064,4 +1313,24 @@ fn landed(line: &mut Line, by: Writer<'_>, landed: &super::Landed) {
     line.doc.covered_by = landed.covering.clone().filter(|_| landed.covered);
     // Every later read of the branch must contain it.
     line.doc.landed = Some(landed.to.clone());
+}
+
+/// A cause that stands counts one more write, and a new one is logged.
+fn write_refused(line: &mut Line, now: &str, cause: &RefusedWrite, by: &str) {
+    let causes = &mut line.doc.refused_writes;
+    if let Some(standing) = causes.iter_mut().find(|c| c.key() == cause.key()) {
+        *standing = cause.clone();
+        return;
+    }
+    causes.push(cause.clone());
+    line.log(
+        now,
+        Event::Protected {
+            reference: cause.reference.clone(),
+            from: cause.from.clone(),
+            to: cause.to.clone(),
+            by: by.into(),
+            host: Some(cause.host.clone()),
+        },
+    );
 }

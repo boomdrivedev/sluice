@@ -21,8 +21,8 @@ use livestore_schema::Event as _;
 use sluice_seams::{Deliveries, Guard, NumberedEvent, StoreEvent};
 
 use crate::drive::{Drive, Stores, HOST, STORE};
-use crate::events::v4;
 use crate::written::Event;
+use sluice_events::v4;
 
 /// The four events of a delivery, by their name in the seam and in the
 /// store.
@@ -190,7 +190,7 @@ mod tests {
     use weir_resident::kit::{self, Kit, Setup};
 
     use super::*;
-    use crate::events::v1;
+    use sluice_events::v1;
 
     fn host(kit: &Kit) -> PathBuf {
         let host = kit.state().join("host");
@@ -257,7 +257,7 @@ mod tests {
             let d = StoreDeliveries::new(stores.clone());
             let read = kit
                 .tasks()
-                .core(move || {
+                .core(move |_| {
                     let none = d.read("local")?;
                     d.stores.commit(&Drive::local(), vec![landed()])?;
                     let key = "o/r:main:12:landed";
@@ -291,7 +291,7 @@ mod tests {
             let d = StoreDeliveries::new(stores.clone());
             let first = kit
                 .tasks()
-                .core(move || {
+                .core(move |_| {
                     d.add("local", &[delivery("o/r:main:12:landed")])?;
                     d.add("local", &[delivery("o/r:bolt/x:14:failed")])?;
                     d.read("local")
@@ -308,7 +308,7 @@ mod tests {
                 crate::drive::tests::build(),
             ));
             let d = StoreDeliveries::new(stores.clone());
-            let again = kit.tasks().core(move || d.read("local")).await.unwrap();
+            let again = kit.tasks().core(move |_| d.read("local")).await.unwrap();
             assert_eq!(
                 named(&first),
                 [(1, "Delivery".into()), (2, "Delivery".into())]
@@ -332,7 +332,7 @@ mod tests {
             ));
             let d = StoreDeliveries::new(stores.clone());
             kit.tasks()
-                .core(move || {
+                .core(move |_| {
                     d.add("d1", &[delivery("o/r:main:15:landed")])?;
                     d.add("local", &[delivery("o/r:main:12:landed")])
                 })
@@ -350,7 +350,7 @@ mod tests {
             let d = StoreDeliveries::new(stores.clone());
             let (kept, d1) = kit
                 .tasks()
-                .core(move || Ok::<_, anyhow::Error>((d.kept()?, d.read("d1")?)))
+                .core(move |_| Ok::<_, anyhow::Error>((d.kept()?, d.read("d1")?)))
                 .await
                 .unwrap();
             assert_eq!(kept, ["d1", "local"]);
@@ -376,7 +376,7 @@ mod tests {
                 crate::drive::tests::build(),
             ));
             let d = StoreDeliveries::new(stores.clone());
-            let kept = kit.tasks().core(move || d.kept()).await.unwrap();
+            let kept = kit.tasks().core(move |_| d.kept()).await.unwrap();
             assert_eq!(kept, ["d1", "local"]);
             stores.shut().await;
         });
@@ -400,7 +400,7 @@ mod tests {
             let d = StoreDeliveries::new(stores.clone());
             let (refused, read) = kit
                 .tasks()
-                .core(move || {
+                .core(move |_| {
                     let key = "o/r:main:12:landed";
                     let refused = d.add("d1", &[delivery(key), handover(key)]).unwrap_err();
                     std::fs::remove_file(&folder)?;
@@ -424,7 +424,7 @@ mod tests {
             let state = kit.state().to_path_buf();
             let verdicts = kit
                 .tasks()
-                .core(move || {
+                .core(move |_| {
                     let mut case = 0;
                     Ok::<_, anyhow::Error>(weir_pack::conform_deliveries(
                         &weir_pack::Pack::embedded(),

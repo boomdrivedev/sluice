@@ -245,7 +245,7 @@ impl Keeper {
         let _ = self
             .hosting
             .resident
-            .core_caught(move || drop(locked(&watch).take()))
+            .core_caught(move |_| drop(locked(&watch).take()))
             .await;
     }
 
@@ -260,7 +260,7 @@ impl Keeper {
         let taken = self
             .hosting
             .resident
-            .core_caught(move || {
+            .core_caught(move |_| {
                 let mut watch = locked(&watch);
                 let mut taken = Taken::default();
                 if revive {

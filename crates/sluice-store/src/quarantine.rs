@@ -12,8 +12,8 @@ use serde_json::Value;
 use sluice_seams::{Quarantine, QuarantineEvent, QuarantineRow, QuarantineState, TestResult};
 
 use crate::drive::{Drive, Stores};
-use crate::events::v7;
 use crate::written::Event;
+use sluice_events::v7;
 
 /// The list of one repository in the stores `stores` keeps.
 pub struct StoreQuarantine {
@@ -284,7 +284,7 @@ mod tests {
             let s = stores.clone();
             let (drive, rows, events) = kit
                 .tasks()
-                .core(move || {
+                .core(move |_| {
                     list.add(&[flaky(TEST)])?;
                     let events = s.events(&Drive::local())?;
                     Ok::<_, anyhow::Error>((list.drive()?, list.list()?, events))
@@ -319,7 +319,7 @@ mod tests {
             let s = stores.clone();
             let (drive, rows, local) = kit
                 .tasks()
-                .core(move || {
+                .core(move |_| {
                     list.add(&[flaky(TEST)])?;
                     let local = s.folder(&Drive::local()).exists();
                     Ok::<_, anyhow::Error>((list.drive()?, list.list()?, local))
@@ -352,7 +352,7 @@ mod tests {
             let s = stores.clone();
             let rows = kit
                 .tasks()
-                .core(move || {
+                .core(move |_| {
                     let none = shop.list()?;
                     shop.add(&[
                         flaky(TEST),
@@ -418,7 +418,7 @@ mod tests {
             let list = StoreQuarantine::new(stores.clone(), "acme/shop", None);
             let (read, added) = kit
                 .tasks()
-                .core(move || {
+                .core(move |_| {
                     let read = format!("{:#}", list.list().unwrap_err());
                     let added = format!("{:#}", list.add(&[flaky(TEST)]).unwrap_err());
                     Ok::<_, anyhow::Error>((read, added))

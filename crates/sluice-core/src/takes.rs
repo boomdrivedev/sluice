@@ -7,15 +7,14 @@
 use std::collections::BTreeSet;
 
 use anyhow::{Context, Result};
-use sluice_seams::{Merges, Rev, Submitter};
+use sluice_seams::{Merges, Rev};
 use tracing::warn;
 
 use crate::line::Line;
+use crate::machine::takes::Take;
+use crate::machine::Request;
 use crate::policy::Rules;
-use crate::records::{
-    finished_name, BranchDoc, Event, InStep, QueueStep, State, Submission, Withdrawal,
-    SUBMISSION_SCHEMA,
-};
+use crate::records::{finished_name, BranchDoc, Event, State, Submission};
 use crate::Sluice;
 
 /// What a write of a take came to.
@@ -36,48 +35,6 @@ pub enum Taken {
 /// (`sluice-takes-each-landing-into-each-branch-that-follows-its-base@19c074ecf19a`).
 pub(crate) fn is_take_of(s: &Submission, base: &str) -> bool {
     s.from.by_name() && s.from.head.as_deref() == Some(base)
-}
-
-/// Withdraw, `by` the word given, each take of `base` in `line` that is
-/// queued or waiting and that no combination holds, leaving the one under
-/// test as it is: the numbers withdrawn.
-pub(crate) fn withdraw_waiting(line: &mut Line, base: &str, by: &str, now: &str) -> Vec<u64> {
-    let held: BTreeSet<u64> = line
-        .doc
-        .candidates
-        .iter()
-        .flat_map(|c| c.submissions.iter().copied())
-        .collect();
-    let waiting: Vec<u64> = line
-        .subs
-        .values()
-        .filter(|s| {
-            is_take_of(s, base)
-                && matches!(s.state, State::Queued | State::Waiting)
-                && !held.contains(&s.id)
-        })
-        .map(|s| s.id)
-        .collect();
-    for old in &waiting {
-        let s = line.sub_mut(*old);
-        s.state = State::Withdrawn;
-        s.withdrawn = Some(Withdrawal {
-            by: by.into(),
-            at: now.into(),
-            handed_over_to: None,
-        });
-    }
-    for old in &waiting {
-        line.log(
-            now,
-            Event::Withdrawn {
-                id: *old,
-                by: by.into(),
-                handed_over_to: None,
-            },
-        );
-    }
-    waiting
 }
 
 /// A take of a base that its branch holds open: neither landed, withdrawn,
@@ -135,7 +92,7 @@ fn replaced_by(base: &Line, work: &str) -> bool {
 }
 
 /// Whether `line` holds a take of `base` at `head`, in any state.
-fn holds_take(line: &Line, base: &str, head: &Rev) -> bool {
+pub(crate) fn holds_take(line: &Line, base: &str, head: &Rev) -> bool {
     line.subs
         .values()
         .any(|s| is_take_of(s, base) && s.head == *head)
@@ -363,7 +320,7 @@ impl Sluice<'_> {
             return Ok(());
         }
         self.update(base, |l| {
-            l.doc.owed_takes.retain(|o| !done.contains(o));
+            self.settle(l, &self.now(), Request::TakesGiven(done.clone()))?;
             Ok(())
         })
     }
@@ -428,7 +385,7 @@ impl Sluice<'_> {
         };
         let now = self.now();
         self.update(branch, |l| {
-            withdraw_waiting(l, base, "landing", &now);
+            self.settle(l, &now, Request::DropTakes(base.into()))?;
             Ok(())
         })
     }
@@ -454,7 +411,7 @@ impl Sluice<'_> {
             return Ok(());
         };
         if self.over(line, tip, base, &at)? {
-            withdraw_waiting(line, base, "landing", now);
+            self.settle(line, now, Request::DropTakes(base.into()))?;
         }
         Ok(())
     }
@@ -504,60 +461,13 @@ impl Sluice<'_> {
             if l.has(id) {
                 id = self.seams.state.allocate_id(branch)?;
             }
-            withdraw_waiting(l, base, "resubmission", &now);
-            let attempt = l.from_worktree(base) as u32 + 1;
-            l.subs.insert(
-                id,
-                Submission {
-                    schema: SUBMISSION_SCHEMA.into(),
-                    id,
-                    branch: branch.into(),
-                    head: head.clone(),
-                    from: Submitter {
-                        agent: base.into(),
-                        worktree: base.into(),
-                        path: None,
-                        head: Some(base.into()),
-                        host: Some(self.peer.name.clone()),
-                        session: None,
-                    },
-                    submitted: now.clone(),
-                    after: Vec::new(),
-                    priority: 0,
-                    attempt,
-                    state: State::Queued,
-                    tested: None,
-                    result: None,
-                    failed: Vec::new(),
-                    run_logs: Vec::new(),
-                    conflict: None,
-                    withdrawn: None,
-                    landed_as: None,
-                    landed_elsewhere: false,
-                    was: None,
-                    carried_from: None,
-                    held: None,
-                    subject: None,
-                    beside: None,
-                    covered_by: None,
-                    act: None,
-                    trace: None,
-                    drive: None,
-                    under_test_ms: 0,
-                    under_test_since: None,
-                    runs_with_no_outcome: 0,
-                    span: crate::life::span_of(None),
-                    step: Some(InStep::new(QueueStep::Intake, &now)),
-                    sent_back: None,
-                },
-            );
-            l.log(
-                &now,
-                Event::Submitted {
-                    id,
-                    head: head.clone(),
-                },
-            );
+            let take = Take {
+                number: id,
+                base: base.into(),
+                head: head.clone(),
+                span: crate::life::span_of(None),
+            };
+            self.settle(l, &now, Request::Take(take))?;
             Ok(Taken::Written(id))
         })
     }

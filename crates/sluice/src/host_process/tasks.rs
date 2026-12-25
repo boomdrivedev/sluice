@@ -1836,7 +1836,7 @@ impl Scheduler {
         let scope = self.scope.clone();
         let join = self
             .scope
-            .spawn(move |_| async move { scope.core(move || look(&repository)).await });
+            .spawn(move |_| async move { scope.core(move |_| look(&repository)).await });
         self.looking = Some(join);
     }
 
@@ -1860,7 +1860,7 @@ impl Scheduler {
         let scope = self.scope.clone();
         self.reading_state = Some(
             self.scope
-                .spawn(move |_| async move { scope.core(move || state(&repository)).await }),
+                .spawn(move |_| async move { scope.core(move |_| state(&repository)).await }),
         );
     }
 
@@ -2098,7 +2098,7 @@ async fn worker(
     changing: Changing,
 ) -> WorkerEnd {
     let binding = scope
-        .core(move || {
+        .core(move |_| {
             let mut held = bind(&repository)?;
             let in_play = asked_only && held.in_play();
             Ok::<_, String>((held, in_play))
@@ -2139,7 +2139,7 @@ async fn worker(
             if apart.begin_release() {
                 let (tasks, apart) = (scope.clone(), apart.clone());
                 releasing = Some(scope.spawn(move |_| async move {
-                    if let Err(p) = tasks.core_caught(move || apart.release()).await {
+                    if let Err(p) = tasks.core_caught(move |_| apart.release()).await {
                         log(&format!("sluice host: a release panicked: {p}"));
                     }
                 }));
@@ -2147,7 +2147,7 @@ async fn worker(
         }
         let changing = changing.clone();
         let (back, gone) = scope
-            .core(move || {
+            .core(move |_| {
                 if held.gone() {
                     return (held, true);
                 }
@@ -2174,7 +2174,7 @@ async fn worker(
     for task in keeper.into_iter().chain(releasing) {
         let _ = task.await;
     }
-    scope.core(move || drop(held)).await;
+    scope.core(move |_| drop(held)).await;
     end
 }
 
@@ -2192,14 +2192,14 @@ async fn keep_alive(tasks: Resident, alive: Arc<dyn Beside>, stop: CancellationT
         }
         next = Instant::now() + alive.alive_every();
         let shows = alive.clone();
-        if let Err(p) = tasks.core_caught(move || shows.show_alive()).await {
+        if let Err(p) = tasks.core_caught(move |_| shows.show_alive()).await {
             log(&format!(
                 "sluice host: showing this host alive panicked: {p}"
             ));
         }
     }
     // The binding it holds is let go on the pool for blocking work.
-    let _ = tasks.core_caught(move || drop(alive)).await;
+    let _ = tasks.core_caught(move |_| drop(alive)).await;
 }
 
 /// The host's settings as the host process holds them, and how many

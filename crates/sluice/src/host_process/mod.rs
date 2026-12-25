@@ -948,7 +948,7 @@ pub fn daemon(choices: crate::telemetry::Choices, mut carried: Carried) -> Resul
                 let stop = waiting.token().clone();
                 let (paths, folder, successor) = (paths.clone(), folder.clone(), successor.clone());
                 let placed = waiting
-                    .core(move || take_place(&paths, &folder, &successor, &stop))
+                    .core(move |_| take_place(&paths, &folder, &successor, &stop))
                     .await;
                 let _ = waiting.stop(tasks::FINISH_FOR).await;
                 placed.context("waiting for the host's place")
@@ -1749,7 +1749,7 @@ impl TakeUp {
                 let tasks = hosting.resident.clone();
                 let binding = hosting.resident.spawn(move |_| async move {
                     tasks
-                        .core(move || {
+                        .core(move |_| {
                             binds(&checked, &repositories, &tokens, &stores, &programs)
                                 .map_err(|e| format!("{e:#}"))
                         })
@@ -1870,7 +1870,7 @@ fn binds(
 async fn start_lock(tasks: &Resident, folder: &Arc<Folder>) -> Result<File> {
     let folder = folder.clone();
     tasks
-        .core_caught(move || folder.lock(START_LOCK))
+        .core_caught(move |_| folder.lock(START_LOCK))
         .await
         .unwrap_or_else(|panicked| Err(anyhow::anyhow!("waiting for the start lock: {panicked}")))
 }
@@ -2526,7 +2526,7 @@ fn serve_asks(hosting: &Arc<Hosting>) {
     let held = hosting.clone();
     hosting.resident.spawn(move |_| async move {
         let stores = held.stores.clone();
-        let served = held.resident.core(move || stores.serve()).await;
+        let served = held.resident.core(move |_| stores.serve()).await;
         if served.is_empty() {
             return;
         }
@@ -2861,7 +2861,7 @@ async fn answer(hosting: &Arc<Hosting>, stream: UnixStream, asking: Asking) -> R
                 let claims = hosting.claims.clone();
                 hosting
                     .connected
-                    .core_caught(move || {
+                    .core_caught(move |_| {
                         claims
                             .standing_now()
                             .ok()
@@ -2875,7 +2875,7 @@ async fn answer(hosting: &Arc<Hosting>, stream: UnixStream, asking: Asking) -> R
         };
         let output = hosting
             .connected
-            .core_caught(move || guarded(&state, asked, claim))
+            .core_caught(move |_| guarded(&state, asked, claim))
             .await
             .unwrap_or_else(|panicked| protocol::Output {
                 stdout: String::new(),
@@ -3007,7 +3007,7 @@ async fn answer(hosting: &Arc<Hosting>, stream: UnixStream, asking: Asking) -> R
             let held = hosting.clone();
             let results = hosting
                 .connected
-                .core_caught(move || results_of(&held, &repository, &branch, &wants))
+                .core_caught(move |_| results_of(&held, &repository, &branch, &wants))
                 .await
                 .unwrap_or_else(|panicked| Err(anyhow::anyhow!("reading the results: {panicked}")));
             let answer = match results {
@@ -3024,7 +3024,7 @@ async fn answer(hosting: &Arc<Hosting>, stream: UnixStream, asking: Asking) -> R
             let held = hosting.clone();
             let measured = hosting
                 .connected
-                .core_caught(move || measured_of(&held, &repository, &branch, &tasks))
+                .core_caught(move |_| measured_of(&held, &repository, &branch, &tasks))
                 .await
                 .unwrap_or_else(|panicked| Err(anyhow::anyhow!("reading the results: {panicked}")));
             let answer = match measured {

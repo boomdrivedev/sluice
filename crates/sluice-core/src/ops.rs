@@ -15,11 +15,13 @@ use tracing::debug;
 
 use crate::deliveries::{confirmed_line, store_name, DriveStore, StoreReader};
 use crate::line::Line;
+use crate::machine::facts::Protected;
 use crate::machine::reading::{ReadAt, READINGS};
 use crate::machine::{queue, Change, Refusal, Request};
 use crate::order::{self, Entry};
 use crate::overview::{after_landed, BranchView};
-use crate::records::{CandidateState, State, Submission};
+use crate::records::WayBack;
+use crate::records::{CandidateState, Event, State, Submission};
 use crate::settings::{branch_lacks, mended_by, unread_keys, GateEntry, SettingsRead};
 use crate::step::passes_through;
 use crate::takes::OpenTake;
@@ -896,7 +898,7 @@ impl Sluice<'_> {
         })?;
         let Turned { changes, line } = match turned {
             Ok(turned) => turned,
-            Err(Refusal::Submit(refused)) => return Ok(Err(refused)),
+            Err(Refusal::Submit(refused)) => return Ok(Some(Err(refused))),
             Err(Refusal::ReadAgain) => return Ok(None),
             Err(Refusal::KeptMoving(_)) => return Ok(Some(Err(kept_moving(req)))),
             Err(other) => return not_its_own(&req.branch, &other),
@@ -911,20 +913,20 @@ impl Sluice<'_> {
         // Once the submit's write stands, each blame or conflict it
         // withdrew is confirmed for its reader, who acted on it.
         for change in &changes {
-            let Change::Withdrawn {
-                submission,
-                answers: Some(key),
-                ..
-            } = change
-            else {
+            let Change::Withdrawn { submission, .. } = change else {
                 continue;
             };
             let s = line.sub(*submission)?;
+            let outcome = match s.sent_back.as_ref().map(|back| back.name) {
+                Some(WayBack::Blamed) => "failed",
+                Some(WayBack::Conflicting) => "conflict",
+                _ => continue,
+            };
             self.confirm_resubmitted(
                 &req.branch,
                 &ActedOn {
                     id: *submission,
-                    key: key.clone(),
+                    key: format!("{submission}:{outcome}"),
                     reader: s.from.worktree.clone(),
                     drive: crate::deliveries::drive_of(s).to_owned(),
                 },
@@ -1851,7 +1853,13 @@ impl Sluice<'_> {
         let now = self.now();
         let reference = format!("refs/heads/{branch}");
         self.update(branch, |l| {
-            l.refuse_write(&now, &self.peer.name, &reference, by, from, to);
+            let write = Protected {
+                reference: reference.clone(),
+                by: by.into(),
+                from: from.clone(),
+                to: to.cloned(),
+            };
+            self.settle(l, &now, Request::Protected(write))?;
             Ok(())
         })
     }
@@ -2874,6 +2882,10 @@ mod tests {
                     submissions: vec![id],
                 });
                 s.result = Some("failed".into());
+                s.sent_back = Some(crate::records::SentBack {
+                    name: WayBack::Blamed,
+                    at: "t".into(),
+                });
             }
             _ => {}
         }

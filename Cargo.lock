@@ -5575,6 +5575,7 @@ dependencies = [
  "sigstore-verify",
  "sluice-conformance",
  "sluice-core",
+ "sluice-events",
  "sluice-fakes",
  "sluice-forge",
  "sluice-forge-fake",
@@ -5624,6 +5625,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "sluice-events",
  "sluice-fakes",
  "sluice-seams",
  "sluice-setup",
@@ -5632,6 +5634,19 @@ dependencies = [
  "weir-decide",
  "weir-delivery",
  "weir-pack",
+]
+
+[[package]]
+name = "sluice-events"
+version = "0.0.0"
+dependencies = [
+ "livestore-schema",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "weir-delivery",
+ "weir-instance",
+ "weir-schema",
 ]
 
 [[package]]
@@ -5698,6 +5713,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sluice-core",
+ "sluice-events",
  "sluice-fakes",
  "sluice-seams",
  "tempfile",
@@ -5709,7 +5725,6 @@ dependencies = [
  "weir-attach",
  "weir-bounded",
  "weir-delivery",
- "weir-instance",
  "weir-pack",
  "weir-resident",
  "weir-schema",

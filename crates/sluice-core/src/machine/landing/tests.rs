@@ -1,0 +1,469 @@
+//! Landings and holds in the function alone, over records made in memory.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use sluice_seams::{CoveringVerdict, Refused, SettingsRefusal, StartFailed};
+use weir_decide::{End as Ends, Message};
+
+use super::super::forming::Arrange;
+use super::super::holds::{self, Found, GateRead, Lacks, Listing, Read, Tree, Weigh};
+use super::super::tests::{submit, Kept};
+use super::super::{Job, Outcome, Request};
+use super::*;
+use crate::policy::Policy;
+use crate::records::{Beside, DecidedRecord};
+use crate::settings::GateEntry;
+
+const POLICY: &str = r#"
+[tests]
+runner = "fake"
+
+[branches.main]
+require = ["a:test"]
+parallel = 4
+"#;
+
+fn rules(text: &str) -> Rules {
+    let policy = Policy::parse(text).unwrap();
+    policy.rules_for("main").unwrap().unwrap().clone()
+}
+
+fn gate(kept: &Kept) -> Gate {
+    Gate {
+        at: kept.line.doc.base.clone().unwrap(),
+        rules: rules(POLICY),
+        home: None,
+    }
+}
+
+/// A branch covered by a verdict, with the work `a`, `b`, … submitted.
+fn queue(works: &[&str]) -> Kept {
+    let mut kept = Kept::new();
+    kept.line.doc.window = 4;
+    kept.line.doc.verified = true;
+    kept.line.doc.landed = Some(Rev::new("b0"));
+    kept.line.doc.covered_by = Some(CoveringVerdict {
+        at: Rev::new("b0"),
+        result: "passed".into(),
+        ran: 1,
+        replayed: 0,
+    });
+    for (n, work) in works.iter().enumerate() {
+        kept.make(Request::Submit(submit(work, n as u64 + 1)))
+            .unwrap();
+    }
+    kept
+}
+
+/// Each combination of the queue formed, in order.
+fn form(kept: &mut Kept) -> Vec<String> {
+    let read = Arrange {
+        gate: gate(kept),
+        awaiting: BTreeSet::new(),
+        takes_wait: false,
+        moving: false,
+        unfit: BTreeSet::new(),
+        lacking: BTreeSet::new(),
+    };
+    loop {
+        let asked = Message::Request(Request::Arrange(read.clone()));
+        let (_, acts) = kept.ask(&asked).unwrap();
+        let merge = acts.into_iter().find_map(|act| match act.job().clone() {
+            Job::Merge(merge) => Some((act, merge)),
+            _ => None,
+        });
+        let Some((act, merge)) = merge else {
+            let now = kept.read().turn.at;
+            return super::super::forming::chain(&kept.line, &read, &now).ids;
+        };
+        let made = Rev::new(format!("{}+{}", merge.onto(), merge.head));
+        let end = Ends::Done(Outcome::Merged(made));
+        kept.hear(&Message::Ended { act, end }).unwrap();
+    }
+}
+
+/// The queue formed, with the first `n` of its combinations passed.
+fn passed(works: &[&str], n: usize) -> (Kept, Vec<String>) {
+    let mut kept = queue(works);
+    let chain = form(&mut kept);
+    for id in &chain[..n] {
+        let c = kept.line.candidate_mut(id).unwrap();
+        c.state = CandidateState::Passed;
+        c.passed_at = Some("2026-12-25T12:00:00Z".into());
+    }
+    (kept, chain)
+}
+
+fn land(
+    kept: &mut Kept,
+    chain: &[String],
+    commits: &[(u64, &str)],
+) -> Result<Vec<Change>, Refusal> {
+    let gate = gate(kept);
+    kept.make(Request::Land(Land {
+        gate,
+        chain: chain.to_vec(),
+        commits: commits.iter().map(|(n, c)| (*n, Rev::new(*c))).collect(),
+    }))
+}
+
+fn pushed(kept: &mut Kept, to: &str, came: Came) -> Vec<Change> {
+    kept.make(Request::Pushed(Pushed {
+        from: kept.line.doc.base.clone().unwrap(),
+        to: Rev::new(to),
+        came,
+    }))
+    .unwrap()
+}
+
+fn holds_it() -> Came {
+    Came::Holds {
+        gate: None,
+        same_gate: true,
+        followed_by: vec!["bolt/x".into()],
+    }
+}
+
+fn state(kept: &Kept, id: u64) -> State {
+    kept.line.subs[&id].state
+}
+
+#[test]
+fn what_passed_lands_in_order_and_what_did_not_stays() {
+    let (mut kept, chain) = passed(&["a", "b", "c"], 2);
+    let changes = land(&mut kept, &chain, &[(1, "l1"), (2, "l2")]).unwrap();
+    assert!(matches!(&changes[..], [Change::LandingStarted(l)] if l.ids == [1, 2]));
+    let landing = kept.line.doc.landing.clone().unwrap();
+    assert_eq!(landing.to, Rev::new("l2"));
+    pushed(&mut kept, "l2", holds_it());
+    assert_eq!(
+        (state(&kept, 1), state(&kept, 2)),
+        (State::Landed, State::Landed)
+    );
+    assert!(!state(&kept, 3).is_out());
+    // What stood behind it holds the tree that it held, on the new revision.
+    let c = kept.line.candidate(&chain[2]).unwrap();
+    assert_eq!(
+        (c.on.clone(), c.submissions.clone()),
+        (Rev::new("l2"), vec![3])
+    );
+    assert_eq!(kept.line.doc.owed_takes[0].branch, "bolt/x");
+}
+
+#[test]
+fn a_landing_whose_commits_are_of_other_submissions_is_read_again() {
+    let (mut kept, chain) = passed(&["a", "b"], 2);
+    let refused = land(&mut kept, &chain, &[(1, "l1")]);
+    assert_eq!(refused, Err(Refusal::ReadAgain));
+    assert!(kept.line.doc.landing.is_none());
+}
+
+#[test]
+fn nothing_lands_that_has_no_pass() {
+    let (mut kept, chain) = passed(&["a"], 0);
+    let refused = land(&mut kept, &chain, &[(1, "l1")]);
+    assert_eq!(refused, Err(Refusal::ReadAgain));
+}
+
+#[test]
+fn a_landing_that_changes_the_gate_leaves_the_branch_covered_by_nothing() {
+    let (mut kept, chain) = passed(&["a"], 1);
+    land(&mut kept, &chain, &[(1, "l1")]).unwrap();
+    let came = Came::Holds {
+        gate: None,
+        same_gate: false,
+        followed_by: Vec::new(),
+    };
+    pushed(&mut kept, "l1", came);
+    assert!(!kept.line.doc.verified);
+    assert_eq!(kept.line.doc.covered_by, None);
+}
+
+#[test]
+fn a_landing_the_forge_refused_is_held_once_for_each_of_its_words() {
+    let (mut kept, chain) = passed(&["a"], 1);
+    land(&mut kept, &chain, &[(1, "l1")]).unwrap();
+    pushed(&mut kept, "l1", Came::Refused("no".into()));
+    pushed(&mut kept, "l1", Came::Refused("no".into()));
+    assert_eq!(state(&kept, 1), State::Refused);
+    let told = |o: &&crate::records::OutboxItem| matches!(o.outcome, DecidedRecord::Refused { .. });
+    assert_eq!(kept.line.doc.outbox.iter().filter(told).count(), 1);
+    // Its submission leaves the queue, and the landing goes with it.
+    kept.line.sub_mut(1).state = State::Withdrawn;
+    let changes = kept.make(Request::Clear(Clear::default())).unwrap();
+    assert_eq!(changes, [Change::LandingDropped(WhyDropped::Left)]);
+    assert!(kept.line.doc.landing.is_none());
+}
+
+#[test]
+fn a_landing_that_found_the_branch_elsewhere_goes_back_into_the_queue() {
+    let (mut kept, chain) = passed(&["a"], 1);
+    land(&mut kept, &chain, &[(1, "l1")]).unwrap();
+    pushed(&mut kept, "l1", Came::Elsewhere(Some(Rev::new("x"))));
+    assert_eq!(state(&kept, 1), State::Queued);
+    // What the push of a landing that no longer stands came to says nothing.
+    assert_eq!(pushed(&mut kept, "l1", holds_it()), []);
+}
+
+#[test]
+fn a_branch_that_lacks_its_last_landing_is_held_and_keeps_its_combinations() {
+    let (mut kept, chain) = passed(&["a"], 1);
+    let read = |tip: &str, holds_last| {
+        Request::BranchRead(BranchRead {
+            tip: Rev::new(tip),
+            holds_last,
+        })
+    };
+    let changes = kept.make(read("x", false)).unwrap();
+    assert!(matches!(&changes[..], [Change::BranchHeld { .. }]));
+    assert_eq!(kept.make(read("x", false)), Ok(Vec::new()));
+    assert_eq!(
+        kept.make(read("b0", true)),
+        Ok(vec![Change::BranchReleased])
+    );
+    assert_eq!(kept.line.doc.base, Some(Rev::new("b0")));
+    assert!(kept.line.candidate(&chain[0]).is_some());
+    kept.make(read("b1", true)).unwrap();
+    assert_eq!(kept.line.doc.base, Some(Rev::new("b1")));
+    assert!(!kept.line.doc.verified);
+}
+
+fn beside(kept: &Kept, read: Vec<(u64, BesideFound)>) -> BesideRead {
+    BesideRead {
+        gate: gate(kept),
+        passed_over: BTreeSet::new(),
+        read,
+    }
+}
+
+#[test]
+fn work_no_check_reads_lands_beside_the_queue() {
+    let mut kept = queue(&["a", "b", "c"]);
+    let mut read = Vec::new();
+    let found = |id: u64| match id {
+        1 => BesideFound::Lands {
+            formed: Rev::new("f1"),
+            commit: Rev::new("l1"),
+        },
+        2 => BesideFound::Behind(3, BesideWhy::Read),
+        _ => BesideFound::Queue,
+    };
+    let mut ahead = Vec::new();
+    while let Some(next) = next_beside(&kept.line, &beside(&kept, read.clone())) {
+        read.push((next.submission, found(next.submission)));
+        ahead.push(next.ahead);
+    }
+    // What lands so is ahead of nothing.
+    assert_eq!(ahead, [vec![], vec![], vec![2]]);
+    kept.make(Request::Beside(beside(&kept, read))).unwrap();
+    let landing = kept.line.doc.landing.clone().unwrap();
+    assert!(landing.beside);
+    assert_eq!(landing.ids, [1]);
+    assert_eq!(
+        kept.line.subs[&2].beside,
+        Some(Beside::Behind {
+            behind: 3,
+            why: BesideWhy::Read
+        })
+    );
+    pushed(&mut kept, "l1", holds_it());
+    assert!(kept.line.doc.verified);
+    assert_eq!(kept.line.subs[&1].beside, Some(Beside::Landed));
+}
+
+#[test]
+fn nothing_lands_beside_on_a_revision_that_no_verdict_covers() {
+    let mut kept = queue(&["a"]);
+    kept.line.doc.verified = false;
+    assert_eq!(next_beside(&kept.line, &beside(&kept, Vec::new())), None);
+}
+
+fn refusal(entry: &str) -> SettingsRefusal {
+    SettingsRefusal {
+        entry: Some(entry.into()),
+        why: "no task gives it".into(),
+        ..SettingsRefusal::default()
+    }
+}
+
+fn entry(name: &str) -> GateEntry {
+    GateEntry {
+        gate: "main".into(),
+        entry: name.into(),
+        line: None,
+        why: None,
+    }
+}
+
+fn read(kept: &mut Kept, combination: &str, found: Found) -> Vec<Change> {
+    let gate = gate(kept);
+    kept.make(Request::TreeRead(Read {
+        gate,
+        combination: combination.into(),
+        found,
+    }))
+    .unwrap()
+}
+
+#[test]
+fn a_tree_that_fails_the_settings_check_fails_its_combination() {
+    let (mut kept, chain) = passed(&["a"], 0);
+    let tree = Tree::Refused(vec![refusal("a:test")]);
+    read(&mut kept, &chain[0], Found::Fails(tree));
+    let c = kept.line.candidate(&chain[0]).unwrap();
+    assert_eq!(c.state, CandidateState::Failed);
+    assert_eq!(c.failed.len(), 1);
+}
+
+#[test]
+fn a_fault_the_branch_names_itself_keeps_its_submissions_waiting_until_it_is_mended() {
+    let (mut kept, chain) = passed(&["a", "b"], 0);
+    let tree = Tree::Held {
+        entries: vec![entry("x:test"), entry("y:test")],
+        ahead: vec![1],
+    };
+    read(&mut kept, &chain[1], Found::Fails(tree));
+    let c = kept.line.candidate(&chain[1]).unwrap();
+    assert_eq!(c.state, CandidateState::NotPassed);
+    let weigh = |at: &str, gate: Option<GateRead>| {
+        Request::Weigh(Weigh {
+            at: Rev::new(at),
+            key_changed: false,
+            gate,
+        })
+    };
+    assert_eq!(kept.make(weigh("b0", None)), Ok(Vec::new()));
+    // The branch gives one of them, and one submission no longer fails.
+    kept.line.doc.base = Some(Rev::new("b1"));
+    let left = GateRead {
+        left: vec![entry("y:test")],
+        clear: BTreeSet::from([1]),
+    };
+    kept.make(weigh("b1", Some(left))).unwrap();
+    let hold = kept.line.doc.gate_held.clone().unwrap();
+    assert_eq!((hold.entries, hold.ids), (vec![entry("y:test")], vec![2]));
+    kept.make(weigh("b1", Some(GateRead::default()))).unwrap();
+    assert!(kept.line.doc.gate_held.is_none());
+}
+
+#[test]
+fn a_key_that_names_a_file_the_tree_lacks_holds_the_branch_and_tells_once() {
+    let (mut kept, chain) = passed(&["a", "b"], 0);
+    let refused = Refused {
+        task: "a:test".into(),
+        key: "k".into(),
+        why: "its key names a file".into(),
+        file: Some("file".into()),
+    };
+    let lacks = |combination: &String| {
+        Request::Lacks(Lacks {
+            combination: combination.clone(),
+            lacking: vec![(0, vec![refused.clone()])],
+        })
+    };
+    let changes = kept.make(lacks(&chain[0])).unwrap();
+    assert!(matches!(&changes[..], [Change::KeyHeld { .. }]));
+    let changes = kept.make(lacks(&chain[1])).unwrap();
+    assert_eq!(
+        changes,
+        [Change::KeyHoldJoined {
+            submissions: vec![2]
+        }]
+    );
+    assert_eq!(kept.make(Request::Tell).unwrap().len(), 1);
+    assert_eq!(kept.make(Request::Tell), Ok(Vec::new()));
+    assert_eq!(kept.line.doc.outbox.len(), 2);
+    // It ends where the branch changes what the check reads.
+    kept.line.doc.base = Some(Rev::new("b1"));
+    let weigh = |key_changed| {
+        Request::Weigh(Weigh {
+            at: Rev::new("b1"),
+            key_changed,
+            gate: None,
+        })
+    };
+    assert_eq!(kept.make(weigh(false)), Ok(Vec::new()));
+    kept.make(weigh(true)).unwrap();
+    assert!(kept.line.doc.key_held.is_none());
+}
+
+#[test]
+fn a_host_that_cannot_list_tasks_is_said_until_it_can() {
+    let mut kept = queue(&["a"]);
+    let failed = StartFailed {
+        step: StartFailed::START.into(),
+        words: "no runner".into(),
+    };
+    let listing = |failed| Request::Listing(Listing { failed });
+    kept.make(listing(Some(failed))).unwrap();
+    assert_eq!(kept.line.doc.start_failures.len(), 1);
+    kept.make(listing(None)).unwrap();
+    assert!(kept.line.doc.start_failures.is_empty());
+    assert_eq!(kept.make(listing(None)), Ok(Vec::new()));
+}
+
+#[test]
+fn work_the_branch_holds_already_is_landed() {
+    let mut kept = queue(&["a", "b"]);
+    kept.make(Request::FoundLanded(FoundLanded {
+        at: Rev::new("b0"),
+        landed: vec![(2, Rev::new("x"))],
+    }))
+    .unwrap();
+    assert_eq!(state(&kept, 2), State::Landed);
+    assert!(kept.line.subs[&2].landed_elsewhere);
+    assert_eq!(state(&kept, 1), State::Queued);
+}
+
+#[test]
+fn a_pass_that_no_signed_result_bears_out_is_read_failed_with_why() {
+    let (mut kept, chain) = passed(&["a"], 0);
+    let gate = gate(&kept);
+    let run = super::super::checks::open_runs(&gate.rules, None).remove(0);
+    let c = kept.line.candidate_mut(&chain[0]).unwrap();
+    c.state = CandidateState::Passed;
+    let mut ended = super::super::checks::with_none(&[], "t");
+    ended
+        .outcomes
+        .insert("a:test".into(), crate::records::CheckOutcome::Passed);
+    c.runs = vec![crate::records::SystemRun {
+        ended: Some(ended),
+        ..run
+    }];
+    let prove = Prove {
+        gate,
+        chain: chain.clone(),
+        results: Vec::new(),
+        policy: "main's policy at b0".into(),
+        list: verdict::List::Off,
+        unaffected: BTreeMap::new(),
+    };
+    // This host's own reading that nothing of it can change it is enough.
+    let reading = Unaffected {
+        checks: BTreeSet::from(["a:test".to_string()]),
+        nothing_read: true,
+    };
+    let read = Prove {
+        unaffected: BTreeMap::from([(chain[0].clone(), reading)]),
+        ..prove.clone()
+    };
+    assert_eq!(kept.make(Request::Prove(read)), Ok(Vec::new()));
+    let changes = kept.make(Request::Prove(prove)).unwrap();
+    assert!(matches!(&changes[..], [Change::PassUnsigned { .. }]));
+    let c = kept.line.candidate(&chain[0]).unwrap();
+    assert_eq!(c.state, CandidateState::Failed);
+    assert!(c.failed[0].unsigned_pass.is_some());
+}
+
+#[test]
+fn a_hold_is_read_again_only_where_the_branch_moved_or_it_names_a_key() {
+    let (mut kept, chain) = passed(&["a"], 0);
+    assert!(!holds::gate_to_read(&kept.line, &Rev::new("b0")));
+    let tree = Tree::Held {
+        entries: vec![entry("x:test")],
+        ahead: Vec::new(),
+    };
+    read(&mut kept, &chain[0], Found::Fails(tree));
+    assert!(!holds::gate_to_read(&kept.line, &Rev::new("b0")));
+    assert!(holds::gate_to_read(&kept.line, &Rev::new("b1")));
+}

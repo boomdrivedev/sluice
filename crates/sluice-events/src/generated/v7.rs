@@ -2,7 +2,6 @@
 #![allow(clippy::all, clippy::pedantic, clippy::nursery, missing_docs)]
 ///An approval that a gate counted, in the gate's words: the entry it lets into the list, who signed it, when, and the signature.
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
-#[serde(deny_unknown_fields)]
 pub struct Approval {
     ///The approver who signed it, by their member id.
     pub approver: Member,
@@ -74,7 +73,6 @@ impl ::std::convert::From<::std::string::String> for Entry {
 }
 ///A branch's gate, in the words of the policy file's table for it: the checks it requires, its promotion policy and its approvers.
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
-#[serde(deny_unknown_fields)]
 pub struct Gate {
     ///The teams whose approval the gate counts, each as the table writes it, in the order written; empty where it names none. A team the account does not have is recorded as written.
     pub approvers: ::std::vec::Vec<Team>,
@@ -95,7 +93,6 @@ pub enum GatePolicy {
 ///sluice recorded each branch's gate that a repository's policy file states at a commit of its main: at the landing that changed the file, or at the repository's first landing through sluice. It holds the gate of each `[branches]` table, in the order written, which is the order sluice matches a branch against them, so the newest record of a repository is its gates whole. sluice still gates each landing by the file at the revision it gates, so the record sets nothing.
 #[derive(::livestore_schema::Event, ::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
 #[event(name = "v7.GatesRecorded")]
-#[serde(deny_unknown_fields)]
 pub struct GatesRecorded {
     ///The commit of the repository's main at which sluice read the policy file.
     pub commit: Revision,
@@ -148,7 +145,6 @@ impl ::std::convert::From<::std::string::String> for Pattern {
 ///A counted run of one of a branch's combinations ran the task of a quarantined test, and the test's result in it is kept: passed, failed or flaky as the task's report gave it, or absent where the report did not hold it. A run of the repository's default branch counts toward the test's release: a pass adds one to its passes in a row, a failure or a flake sets them to 0, and an absence leaves them.
 #[derive(::livestore_schema::Event, ::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
 #[event(name = "v7.QuarantinedTestRan")]
-#[serde(deny_unknown_fields)]
 pub struct QuarantinedTestRan {
     ///The branch whose combination was run.
     pub branch: Branch,
@@ -302,7 +298,6 @@ impl ::std::convert::From<::std::string::String> for Test {
 ///A counted run of one of a branch's combinations gave a test as flaky, failed and then passed on a retry, and the repository's list, which held it neither found flaky nor quarantined, now holds it found flaky. A test released earlier is found flaky again, with no passes toward its release.
 #[derive(::livestore_schema::Event, ::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
 #[event(name = "v7.TestFlaky")]
-#[serde(deny_unknown_fields)]
 pub struct TestFlaky {
     ///The branch whose combination's run found it.
     pub branch: Branch,
@@ -320,7 +315,6 @@ pub struct TestFlaky {
 ///A test the repository's list held found flaky is quarantined: it keeps running in every run of its task, and a failed result whose report names only quarantined tests among its failures fails no required check. Under the list's auto gate it is quarantined by itself, on no approval; under its manual gate, on the approvals of its entry that the gate counted.
 #[derive(::livestore_schema::Event, ::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
 #[event(name = "v7.TestQuarantined")]
-#[serde(deny_unknown_fields)]
 pub struct TestQuarantined {
     ///The approvals of the test's entry that the list's gate counted, each as its own record holds it; empty where the list's gate is auto.
     pub approvals: ::std::vec::Vec<Approval>,
@@ -336,7 +330,6 @@ pub struct TestQuarantined {
 ///A quarantined test passed in as many runs of the repository's default branch in a row as the list's gate asks for, and its entry closes: its failure counts again. Found flaky again, it is put on the list again.
 #[derive(::livestore_schema::Event, ::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
 #[event(name = "v7.TestReleased")]
-#[serde(deny_unknown_fields)]
 pub struct TestReleased {
     ///The runs of the default branch in a row that the test passed, the number the list's gate asks for.
     pub passes: i64,

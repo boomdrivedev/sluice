@@ -83,7 +83,6 @@ impl ::std::convert::From<::std::string::String> for Preview {
 ///The drive asked a host for a preview of a revision that a branch has landed, at a member's asking, under the preview's own lease.
 #[derive(::livestore_schema::Event, ::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
 #[event(name = "v3.PreviewAsked")]
-#[serde(deny_unknown_fields)]
 pub struct PreviewAsked {
     ///When the drive asked.
     pub asked_at: ::std::string::String,
@@ -105,7 +104,6 @@ pub struct PreviewAsked {
 ///The host asked for a preview cannot make it, and says the first thing it lacks.
 #[derive(::livestore_schema::Event, ::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
 #[event(name = "v3.PreviewDeclined")]
-#[serde(deny_unknown_fields)]
 pub struct PreviewDeclined {
     ///When the host declined.
     pub declined_at: ::std::string::String,
@@ -119,7 +117,6 @@ pub struct PreviewDeclined {
 ///The drive asked, at a member's asking, that the preview it asked for end.
 #[derive(::livestore_schema::Event, ::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
 #[event(name = "v3.PreviewStopAsked")]
-#[serde(deny_unknown_fields)]
 pub struct PreviewStopAsked {
     ///When the drive asked.
     pub asked_at: ::std::string::String,

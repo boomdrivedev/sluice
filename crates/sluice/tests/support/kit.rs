@@ -21,6 +21,6 @@ pub fn setup() -> weir_resident::kit::Setup {
 pub fn in_kit<T: Send + 'static>(test: impl FnOnce(Kit) -> T + Send + 'static) -> T {
     weir_resident::kit::run(setup(), |kit| async move {
         let given = kit.clone();
-        kit.tasks().core(move || test(given)).await
+        kit.tasks().core(move |_| test(given)).await
     })
 }

@@ -377,7 +377,7 @@ impl Supervisors for DirectSupervisors {
                     holding.started();
                     return Ok(());
                 }
-                bail!(ended_first(name, status));
+                bail!(ended_first(name, status.status));
             }
             if processes.now() >= until {
                 let _ = child.end();
@@ -403,7 +403,7 @@ impl Supervisors for DirectSupervisors {
     fn ended(&self, dir: &Path) {
         let child = self.held().remove(dir);
         if let Some(mut child) = child {
-            let _ = child.wait();
+            let _ = child.wait(&weir_bounded::Halt::default());
         }
     }
 }
@@ -1400,11 +1400,11 @@ impl Spawned for DirectChild {
     }
 
     fn try_wait(&mut self) -> std::io::Result<Option<ExitStatus>> {
-        DirectChild::try_wait(self)
+        Ok(DirectChild::try_wait(self)?.map(|exit| exit.status))
     }
 
     fn end(&mut self) -> std::io::Result<ExitStatus> {
-        DirectChild::end(self)
+        Ok(DirectChild::end(self)?.status)
     }
 }
 
@@ -3821,6 +3821,7 @@ pub(crate) mod edge {
     use super::{read_ended, under_way, EdgeSupervisors, Started, Starts, Supervisors};
     use crate::host_count::HostCount;
     use crate::host_process::room::{Asked, Asker, Holding, Room, Shared};
+    use crate::programs::LONGEST;
     use std::collections::VecDeque;
     use std::os::unix::process::ExitStatusExt;
     use std::path::{Path, PathBuf};
@@ -4095,7 +4096,7 @@ pub(crate) mod edge {
                 .unwrap();
             let (ending, at) = (edge.clone(), dir.clone());
             // The end returns once the edge's task of the start has ended.
-            kit.tasks().core(move || ending.end(&at)).await;
+            kit.tasks().core(move |_| ending.end(&at)).await;
             assert_eq!(*log.lock().unwrap(), ["ended with its grace"]);
             assert!(!edge.starting(&dir));
             assert!(told.try_recv().is_err(), "an outcome was told");
@@ -4274,7 +4275,7 @@ pub(crate) mod edge {
             )
             .unwrap();
             let (ending, at) = (edge.clone(), dir.clone());
-            kit.tasks().core(move || ending.end(&at)).await;
+            kit.tasks().core(move |_| ending.end(&at)).await;
             room.is_free();
         });
     }

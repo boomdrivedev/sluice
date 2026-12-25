@@ -592,7 +592,7 @@ mod tests {
                 stores: stores.clone(),
                 host,
             };
-            kit.tasks().core(move || test(&h)).await;
+            kit.tasks().core(move |_| test(&h)).await;
             stores.shut().await;
         });
     }

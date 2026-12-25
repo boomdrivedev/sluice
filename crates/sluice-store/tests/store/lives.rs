@@ -59,7 +59,7 @@ fn in_life(policy: &'static str, test: impl FnOnce(&Life) + Send + 'static) {
             fakes,
             stores: stores.clone(),
         };
-        kit.tasks().core(move || test(&life)).await;
+        kit.tasks().core(move |_| test(&life)).await;
         stores.shut().await;
     });
 }

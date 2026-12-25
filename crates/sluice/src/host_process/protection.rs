@@ -145,7 +145,7 @@ pub(crate) async fn put(hosting: &Hosting, request: &Request) {
         let (writing, naming) = (hooks.clone(), program.clone());
         let written = hosting
             .connected
-            .core_caught(move || match put {
+            .core_caught(move |_| match put {
                 Put::Install => crate::protect::install_at(&writing, &naming),
                 Put::Back => crate::protect::reinstall_at(&writing, &naming),
             })
@@ -194,7 +194,7 @@ impl Hooks {
         }
         let finding = folder.to_path_buf();
         let hooks = tasks
-            .core_caught(move || find(finding))
+            .core_caught(move |_| find(finding))
             .await
             .unwrap_or_else(|panicked| {
                 Err(anyhow::anyhow!("finding the hooks folder: {panicked}"))

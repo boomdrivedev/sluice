@@ -177,7 +177,7 @@ impl Check {
             };
             let start = Instant::now();
             let listed = self.repositories.clone();
-            let repositories = resident.core_caught(move || listed()).await;
+            let repositories = resident.core_caught(move |_| listed()).await;
             for repository in repositories.unwrap_or_default() {
                 let (r, instance, bind, kept) = (
                     repository.clone(),
@@ -186,7 +186,7 @@ impl Check {
                     memory.clone(),
                 );
                 let checked = resident
-                    .core_caught(move || check(&r, interval, &instance, &bind, &kept))
+                    .core_caught(move |_| check(&r, interval, &instance, &bind, &kept))
                     .await;
                 match checked {
                     Ok(Ok(changed)) => {
@@ -527,7 +527,7 @@ mod tests {
         let policy = policy.map(str::to_string);
         let bolt = kit
             .tasks()
-            .core(move || {
+            .core(move |_| {
                 let s = Sluice::new(f2.seams(), &f2.clock);
                 assert_eq!(s.make_branch("bolt/x", "main").unwrap(), Ok(tip.clone()));
                 let mut changes = vec![("x", Some("1\n"))];
@@ -954,7 +954,7 @@ mod tests {
             let f2 = f.clone();
             let state = kit
                 .tasks()
-                .core(move || {
+                .core(move |_| {
                     let s = Sluice::new(f2.seams(), &f2.clock);
                     let asked = SubmitRequest {
                         head: SubmitHead::Worktree("unit/a".into()),

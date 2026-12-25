@@ -489,7 +489,7 @@ async fn called(
             let folder = call.folder.clone();
             hosting
                 .connected
-                .core_caught(move || {
+                .core_caught(move |_| {
                     crate::profiles::worktree_top(&folder).map_or(folder, PathBuf::from)
                 })
                 .await
@@ -524,7 +524,7 @@ async fn called(
         let tasks = hosting.connected.clone();
         hosting.connected.spawn(move |_| async move {
             tasks
-                .core_caught(move || {
+                .core_caught(move |_| {
                     run(
                         &held,
                         &repository,
@@ -791,12 +791,12 @@ pub(crate) fn take_ask(hosting: &Arc<Hosting>, repository: PathBuf, open: super:
     hosting.connected.spawn(move |_| async move {
         let (calling, at, asked) = (held.clone(), repository.clone(), open.clone());
         let ran = tasks
-            .core_caught(move || take(&calling, &at, &asked, stopped, runtime))
+            .core_caught(move |_| take(&calling, &at, &asked, stopped, runtime))
             .await
             .unwrap_or_else(|panicked| Err(format!("the call ended: {panicked}")));
         // A decline commits to the drive's store, which blocks.
         let _ = tasks
-            .core_caught(move || held.asks.answered(&repository, &open, ran))
+            .core_caught(move |_| held.asks.answered(&repository, &open, ran))
             .await;
     });
 }
@@ -821,7 +821,7 @@ pub(crate) fn release_left(hosting: &Arc<Hosting>, repository: PathBuf) {
             let (calling, at) = (held.clone(), repository.clone());
             let (stopped, runtime) = (stopped.clone(), runtime.clone());
             let said = tasks
-                .core_caught(move || left(&calling, &at, stopped, runtime))
+                .core_caught(move |_| left(&calling, &at, stopped, runtime))
                 .await
                 .unwrap_or_else(|panicked| Err(format!("the call ended: {panicked}")))
                 .unwrap_or_else(|words| {
@@ -1727,7 +1727,7 @@ pub(crate) mod tests {
                 runtime: tokio::runtime::Handle::current(),
                 handing: None,
             };
-            let (paused, ()) = tokio::join!(kit.tasks().core(move || pause.pause()), async {
+            let (paused, ()) = tokio::join!(kit.tasks().core(move |_| pause.pause()), async {
                 stopped.cancel()
             });
             assert!(!paused, "the pause says that the command stops");

@@ -11,6 +11,7 @@ use super::checks::{
     NO_LIVE_HOST,
 };
 use super::forming::Gate;
+use super::holds::Tree;
 use super::report::{JobEnd, Kept, Report};
 use super::{Change, Draft, Judged, Refusal, RunRead, RunRef};
 use crate::asked::chains;
@@ -759,16 +760,6 @@ pub struct Judge {
     pub tree: Option<Tree>,
 }
 
-/// What the settings check of a combination's tree came to.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Tree {
-    /// It fails for these, its own work's fault.
-    Refused(Vec<SettingsRefusal>),
-    /// It fails only for what the branch itself names already, which nobody
-    /// is blamed for.
-    Held,
-}
-
 pub(super) fn judge(draft: &mut Draft, judge: &Judge) -> Result<(), Refusal> {
     judge.gate.check(&draft.line)?;
     let rules = &judge.gate.rules;
@@ -780,10 +771,11 @@ pub(super) fn judge(draft: &mut Draft, judge: &Judge) -> Result<(), Refusal> {
     }
     let may_plan_none = judge.may_plan_none && gate_of(&c, rules).require.is_empty();
     let read = read_runs(&c.runs, may_plan_none);
-    let mut failed: Vec<FailedTask> = match &judge.tree {
-        Some(Tree::Refused(why)) => vec![FailedTask::settings_check(why.clone())],
-        Some(Tree::Held) | None => Vec::new(),
-    };
+    if let Some(tree) = &judge.tree {
+        draft.held_by(&c.id, tree);
+    }
+    let of_tree = judge.tree.as_ref().and_then(Tree::failed);
+    let mut failed: Vec<FailedTask> = of_tree.into_iter().collect();
     let mut bounded = false;
     if !read.failed && !read.timed_out {
         let named = count_empty_ends(draft, &RunOwner::from(&c), &read, rules);
@@ -796,7 +788,7 @@ pub(super) fn judge(draft: &mut Draft, judge: &Judge) -> Result<(), Refusal> {
         .key_held
         .as_ref()
         .is_some_and(|h| c.submissions.iter().all(|id| h.ids.contains(id)));
-    let result = if judge.tree == Some(Tree::Held) {
+    let result = if matches!(judge.tree, Some(Tree::Held { .. })) {
         // Formed again once the branch gives or drops what it waits on.
         CandidateState::NotPassed
     } else if read.failed || bounded {
@@ -844,11 +836,6 @@ fn count_empty_ends(
     for (n, ..) in &read.follow {
         let r = &c.runs[*n];
         if !r.ended.as_ref().is_some_and(empty) {
-            continue;
-        }
-        // One that was counted as it was written names its host and no
-        // check.
-        if r.lost.as_ref().is_some_and(|l| l.not_run.is_empty()) {
             continue;
         }
         let run = RunRef {

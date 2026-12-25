@@ -188,25 +188,19 @@ pub(super) fn submit(draft: &mut Draft, submit: &Submit) -> Result<(), Refusal> 
     for head in &submit.heads {
         let work = &head.session.from.worktree;
         let attempt = draft.line.from_worktree(work) as u32 + 1;
-        let earlier: Vec<(u64, Option<String>)> = draft
+        let earlier: Vec<u64> = draft
             .line
             .subs
             .values()
             .filter(|s| s.from.worktree == *work)
             .filter(|s| !s.state.is_final() && s.state != State::Landing)
-            // A blame or a conflict submitted again is its reader acting on
-            // it, which answers it.
-            .map(|s| {
-                let back = matches!(s.state, State::Failed | State::Conflict);
-                (s.id, s.notification().filter(|_| back))
-            })
+            .map(|s| s.id)
             .collect();
-        for (submission, answers) in earlier {
+        for submission in earlier {
             draft.change(Change::Withdrawn {
                 submission,
                 by: "resubmission".into(),
                 handed_over_to: None,
-                answers,
             });
         }
         draft.change(Change::Submitted(Box::new(NewSubmission {
@@ -288,7 +282,6 @@ pub(super) fn withdraw(draft: &mut Draft, withdraw: &Withdraw) -> Result<(), Ref
         submission: id,
         by: withdraw.by.word(),
         handed_over_to: None,
-        answers: None,
     });
     drop_left_landing(draft);
     Ok(())

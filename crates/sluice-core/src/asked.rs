@@ -10,10 +10,11 @@ use serde::Serialize;
 use sluice_seams::{Named, Outcome, ResultAsk, Rev, TasksOf};
 
 use crate::line::Line;
+use crate::machine::forming::Gate;
+use crate::machine::{asks, Request};
 use crate::policy::{CheckPlace, Flaky, Policy, Pool, Rules};
 use crate::records::{
-    AskedCheck, AskedChecks, CheckOutcome, Ended, FailedTask, ResultKind, ResultLine, RunState,
-    SystemRun, HERE,
+    AskedChecks, CheckOutcome, Ended, FailedTask, ResultKind, ResultLine, RunState, SystemRun, HERE,
 };
 use crate::Sluice;
 
@@ -884,80 +885,24 @@ impl Sluice<'_> {
     /// written where none is. The answer is what stands after it.
     pub fn ask_checks(&self, asked: &Asked) -> Result<Answer> {
         let _lock = self.seams.state.wait_lock(&asked.branch)?;
-        let (_, rules, home) = self.asked_rules(&asked.branch)?;
-        let results = self.asked_results(&asked.branch, &asked.revision)?;
-        self.update(&asked.branch, |line| {
-            let now = self.now();
-            let entry = line
-                .doc
-                .asked
-                .iter()
-                .position(|a| a.revision == asked.revision);
-            let from = ReadFrom {
-                branch: &asked.branch,
-                rules: &rules,
-                home: home.as_deref(),
-                revision: &asked.revision,
-                results: &results,
-                entry: entry.map(|i| &line.doc.asked[i]),
-                host: &self.peer.name,
-            };
-            let wanted: Vec<&AskedFor> = asked
-                .checks
-                .iter()
-                .filter(|c| {
-                    let already = from
-                        .entry
-                        .is_some_and(|e| e.checks.iter().any(|x| x.wanted && x.check == c.check));
-                    !already
-                        && asked_on(&rules, &c.check).into_iter().any(|s| {
-                            match from.standing(&c.check, &c.tasks, s) {
-                                Standing::Unanswered(_) => true,
-                                // One no machine was found for is looked at
-                                // afresh by the ask's round.
-                                Standing::Live(_) | Standing::Settled(_) => false,
-                            }
-                        })
-                })
-                .collect();
-            if wanted.is_empty() {
-                return Ok(());
-            }
-            // An entry asked for again is the last asked.
-            let mut e = match entry {
-                Some(i) => line.doc.asked.remove(i),
-                None => {
-                    let id = format!("a{}", line.doc.next_place);
-                    line.doc.next_place += 1;
-                    AskedChecks {
-                        id,
-                        revision: asked.revision.clone(),
-                        checks: Vec::new(),
-                        runs: Vec::new(),
-                        failed: BTreeMap::new(),
-                        run_logs: BTreeMap::new(),
-                        not_run_runs: 0,
-                        published: false,
-                        error: None,
-                    }
-                }
-            };
-            for c in wanted {
-                let check = AskedCheck {
-                    check: c.check.clone(),
-                    tasks: c.tasks.clone(),
-                    at: now.clone(),
-                    by: self.peer.name.clone(),
-                    wanted: true,
-                };
-                match e.checks.iter_mut().find(|x| x.check == c.check) {
-                    Some(x) => *x = check,
-                    None => e.checks.push(check),
-                }
-            }
-            line.doc.asked.push(e);
-            Ok(())
+        let turned = self.turn(&asked.branch, |line| {
+            let (tip, rules, home) = self.asked_rules(&asked.branch)?;
+            Ok(Request::Ask(asks::Ask {
+                gate: Gate {
+                    // The branch as its last round read it: what it holds by
+                    // now is the next round's to say.
+                    at: line.doc.base.clone().unwrap_or(tip),
+                    rules,
+                    home,
+                },
+                revision: asked.revision.clone(),
+                checks: asked.checks.clone(),
+                results: self.asked_results(&asked.branch, &asked.revision)?,
+            }))
         })?;
+        if let Err(refusal) = turned {
+            return crate::turns::not_its_own(&asked.branch, &refusal);
+        }
         self.answer(asked)
     }
 

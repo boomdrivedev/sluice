@@ -305,7 +305,7 @@ pub(crate) fn in_kit<T: Send + 'static>(
     weir_resident::kit::run(kit_setup(), |kit| async move {
         let programs = kit_programs(&kit);
         let given = kit.clone();
-        kit.tasks().core(move || test(given, programs)).await
+        kit.tasks().core(move |_| test(given, programs)).await
     })
 }
 

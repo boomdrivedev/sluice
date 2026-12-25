@@ -2,7 +2,7 @@
 #![allow(clippy::all, clippy::pedantic, clippy::nursery, missing_docs)]
 ///A line the write appends, by its log: the branch's log with the line's time, or its finished index.
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
-#[serde(tag = "log", deny_unknown_fields)]
+#[serde(tag = "log")]
 pub enum Appended {
     ///log.jsonl.
     #[serde(rename = "log")]
@@ -17,7 +17,6 @@ pub enum Appended {
 }
 ///Work no required check reads at the branch's revision: landed beside the chain where it names nothing, or waiting behind the entry it names, for why: read, where a formed combination's checks would read it, or conflict, where it does not merge cleanly with the work of that entry.
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
-#[serde(deny_unknown_fields)]
 pub struct Beside {
     ///The entry it waits behind.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
@@ -56,7 +55,6 @@ impl ::std::convert::From<::std::string::String> for Branch {
 }
 ///The branch's document, branch.json, in sluice's form sluice/branch@1: the queue's own state.
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
-#[serde(deny_unknown_fields)]
 pub struct BranchDoc {
     ///The branch's revision the combinations are formed on, or null.
     #[serde(deserialize_with = "::std::option::Option::deserialize")]
@@ -120,7 +118,6 @@ pub struct BranchDoc {
 }
 ///A landing decided and written before the branch moves, or null.
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
-#[serde(deny_unknown_fields)]
 pub struct BranchDocLanding {
     ///A landing beside the chain, with nothing run.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
@@ -141,7 +138,6 @@ pub struct BranchDocLanding {
 }
 ///The forge refused it: its words and when.
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
-#[serde(deny_unknown_fields)]
 pub struct BranchDocLandingRefused {
     pub at: Time,
     ///The forge's words, whole.
@@ -161,7 +157,6 @@ pub enum BranchDocSchema {
 }
 ///A branch read at a revision that lacks the landing its records say it must contain, and since when.
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
-#[serde(deny_unknown_fields)]
 pub struct BranchHold {
     pub lacks: Revision,
     pub read: Revision,
@@ -169,7 +164,6 @@ pub struct BranchHold {
 }
 ///A combination: the branch's revision it was formed on, extended in order by its submissions. Where its runs' output is kept is the host's own, and is not here.
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
-#[serde(deny_unknown_fields)]
 pub struct Candidate {
     ///The heads of the work landed beside the chain since it was formed, in order.
     #[serde(default, skip_serializing_if = "::std::vec::Vec::is_empty")]
@@ -244,7 +238,6 @@ impl ::std::convert::From<::std::string::String> for Check {
 }
 ///One check's outcome at a run's end: passed, failed, unproven where a replay no counted pass proved, or none, with why.
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
-#[serde(deny_unknown_fields)]
 pub struct CheckOutcome {
     ///The outcome.
     pub outcome: CheckOutcomeOutcome,
@@ -266,7 +259,6 @@ pub enum CheckOutcomeOutcome {
 }
 ///Who holds a run, an instance or a pool's job pool/<pool>/<n>, and when it claimed.
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
-#[serde(deny_unknown_fields)]
 pub struct Claim {
     pub at: Time,
     ///The instance, or the pool's job, that holds it.
@@ -277,7 +269,6 @@ pub struct Claim {
 }
 ///A conflict: the paths it is on, and each submission contested.
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
-#[serde(deny_unknown_fields)]
 pub struct ConflictRecord {
     ///The paths in conflict.
     pub paths: ::std::vec::Vec<RepositoryPath>,
@@ -286,14 +277,12 @@ pub struct ConflictRecord {
 }
 ///A submission contested in a conflict, with who submitted it.
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
-#[serde(deny_unknown_fields)]
 pub struct Contested {
     pub from: Submitter,
     pub id: SubmissionNumber,
 }
 ///An instance's copy of the branch left behind its landing: the value it holds, or null where it has none, the landing it lacks, why, and since when.
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
-#[serde(deny_unknown_fields)]
 pub struct CopyBehind {
     ///The value the copy holds, or null.
     #[serde(deserialize_with = "::std::option::Option::deserialize")]
@@ -325,7 +314,6 @@ impl ::std::convert::From<i64> for Count {
 }
 ///The verdict that covers a branch's revision: the revision of the branch whose landing named it, its result, and how many checks it ran and replayed.
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
-#[serde(deny_unknown_fields)]
 pub struct CoveringVerdict {
     ///The branch's revision that landed on it.
     pub at: Revision,
@@ -338,7 +326,7 @@ pub struct CoveringVerdict {
 }
 ///An outcome decided for a submission: landed, failed, conflict, or refused by the forge. Where what a failed check printed is kept is the host's own, and is not here.
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
-#[serde(tag = "outcome", deny_unknown_fields)]
+#[serde(tag = "outcome")]
 pub enum DecidedRecord {
     #[serde(rename = "landed")]
     Landed {
@@ -374,7 +362,6 @@ pub enum DecidedRecord {
 }
 ///A run's end: when, each check it was given with its outcome, whether its time limit ended it, why it ended with nothing run, and whether no host took it.
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
-#[serde(deny_unknown_fields)]
 pub struct Ended {
     pub at: Time,
     ///Each check it was given, by its name, with its outcome.
@@ -395,7 +382,6 @@ pub struct Ended {
 }
 ///A DSSE envelope of an in-toto statement: the statement's bytes as base64, its type, and one or more signatures over both.
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
-#[serde(deny_unknown_fields)]
 pub struct Envelope {
     ///The statement's bytes, as base64.
     pub payload: ::std::string::String,
@@ -413,7 +399,6 @@ pub enum EnvelopePayloadType {
 }
 ///A place whose release failed: what failed, how many times it was tried, when it last failed, whether it is tried no more, and the instance that made it.
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
-#[serde(deny_unknown_fields)]
 pub struct FailedRelease {
     pub at: Time,
     ///What failed.
@@ -429,7 +414,6 @@ pub struct FailedRelease {
 }
 ///A required check that failed, or was left with no result. Where what it printed is kept is the host's own, and is not here.
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
-#[serde(deny_unknown_fields)]
 pub struct FailedTask {
     ///The tasks it depends on that ran and failed.
     #[serde(default, skip_serializing_if = "::std::vec::Vec::is_empty")]
@@ -456,7 +440,6 @@ pub struct FailedTask {
 }
 ///A line of the branch's finished index, finished.jsonl: a finished submission, its state, its work and its subject.
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
-#[serde(deny_unknown_fields)]
 pub struct FinishedLine {
     pub id: SubmissionNumber,
     pub state: SubmissionState,
@@ -468,7 +451,6 @@ pub struct FinishedLine {
 }
 ///A task read as failed because its key holds a pass and a fail: what this run observed, and the newest result at the key that says otherwise.
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
-#[serde(deny_unknown_fields)]
 pub struct FlakyKey {
     ///When this run's result was recorded.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
@@ -503,7 +485,6 @@ impl ::std::convert::From<::std::string::String> for GitRef {
 }
 ///What a passed submission waits for: the deeper combination under test, by its submissions, and when the hold runs out.
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
-#[serde(deny_unknown_fields)]
 pub struct Hold {
     ///The submissions of the deeper combination.
     pub by: ::std::vec::Vec<SubmissionNumber>,
@@ -532,7 +513,6 @@ impl ::std::convert::From<::std::string::String> for Home {
 }
 ///A home's document, home.json, in sluice's form sluice/home@1: where the branch's queue lives, the revision whose policy chose it, and whether it is open, moving or closed.
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
-#[serde(deny_unknown_fields)]
 pub struct HomeDoc {
     pub at: Home,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
@@ -550,7 +530,6 @@ pub struct HomeDoc {
 }
 ///The move that opened it: the home it came from, the instance whose own files that was, and each number carried, as it was there and as it is here.
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
-#[serde(deny_unknown_fields)]
 pub struct HomeDocCameFrom {
     ///Each number carried, by its number there.
     pub carried: ::std::collections::BTreeMap<::std::string::String, SubmissionNumber>,
@@ -560,7 +539,6 @@ pub struct HomeDocCameFrom {
 }
 ///Once closed: the home that took it, and each submission carried there by its number here.
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
-#[serde(deny_unknown_fields)]
 pub struct HomeDocClosed {
     ///Each submission carried, by its number here.
     pub carried: ::std::collections::BTreeMap<::std::string::String, HomeDocClosedCarriedValue>,
@@ -568,7 +546,6 @@ pub struct HomeDocClosed {
 }
 ///Its number in the home that took it, and the instance whose own files that is.
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
-#[serde(deny_unknown_fields)]
 pub struct HomeDocClosedCarriedValue {
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub host: ::std::option::Option<Host>,
@@ -576,7 +553,6 @@ pub struct HomeDocClosedCarriedValue {
 }
 ///While moving: where to, the revision whose policy named it, and since when.
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
-#[serde(deny_unknown_fields)]
 pub struct HomeDocMoving {
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub chosen_at: ::std::option::Option<Revision>,
@@ -622,7 +598,6 @@ impl ::std::convert::From<::std::string::String> for Host {
 ///sluice host showed a sign of life on a repository whose branches it keeps on their remotes: its name, its signer, its system and the systems it runs, the runs it holds and its bound, as its beat gives them.
 #[derive(::livestore_schema::Event, ::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
 #[event(name = "v6.HostAlive")]
-#[serde(deny_unknown_fields)]
 pub struct HostAlive {
     ///When it showed it.
     pub at: Time,
@@ -645,7 +620,6 @@ pub struct HostAlive {
 }
 ///The step a submission stands in, since when, and each way back that left it there.
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
-#[serde(deny_unknown_fields)]
 pub struct InStep {
     pub name: QueueStep,
     pub since: Time,
@@ -655,7 +629,6 @@ pub struct InStep {
 }
 ///A way back that left a submission in its step, with its first time and how many times it came.
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
-#[serde(deny_unknown_fields)]
 pub struct KeptWayBack {
     pub first: Time,
     pub name: WayBack,
@@ -684,7 +657,6 @@ impl ::std::convert::From<::std::string::String> for Key {
 }
 ///The branch held on a check whose key names a file the combination's tree does not hold.
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
-#[serde(deny_unknown_fields)]
 pub struct KeyHold {
     ///The branch's revision the refused combination was formed on.
     pub at: Revision,
@@ -699,7 +671,6 @@ pub struct KeyHold {
 }
 ///One landing commit of a landing, for the submission it lands, and the combination whose verdict it landed on.
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
-#[serde(deny_unknown_fields)]
 pub struct LandingCommit {
     pub commit: Revision,
     pub id: SubmissionNumber,
@@ -707,7 +678,7 @@ pub struct LandingCommit {
 }
 ///A line of the branch's log, log.jsonl, by its kind, as sluice writes it less its time and its form: each of the forty-nine kinds sluice writes.
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
-#[serde(tag = "event", deny_unknown_fields)]
+#[serde(tag = "event")]
 pub enum Line {
     ///A submission was made.
     #[serde(rename = "submitted")]
@@ -1169,7 +1140,6 @@ pub enum Line {
 }
 ///A run that left checks not run and judged nothing: the instance it was read on, its system, and each check it left not run.
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
-#[serde(deny_unknown_fields)]
 pub struct LostRun {
     pub host: Host,
     ///Each check it left not run, in the run's order.
@@ -1179,7 +1149,6 @@ pub struct LostRun {
 }
 ///A check a run did not judge, with why, and the key of the record that is missing where the check profile names one.
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
-#[serde(deny_unknown_fields)]
 pub struct NotRun {
     ///The key of the task runner's record that is missing.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
@@ -1190,7 +1159,6 @@ pub struct NotRun {
 }
 ///An outcome decided and not yet delivered: its notification, its submission, and the outcome.
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
-#[serde(deny_unknown_fields)]
 pub struct OutboxItem {
     ///The notification it is delivered under, <n>:<outcome>.
     pub id: ::std::string::String,
@@ -1227,7 +1195,6 @@ impl ::std::convert::From<::std::string::String> for Place {
 }
 ///A cause of passes an instance's runs kept no proof of, since when, and how many of its runs it touched.
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
-#[serde(deny_unknown_fields)]
 pub struct ProofMissing {
     pub host: Host,
     pub runs: Count,
@@ -1237,7 +1204,7 @@ pub struct ProofMissing {
 }
 ///A document the write puts, by its kind: the branch's, its home, a live submission, or a finished one. Its name follows from its kind and its number.
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
-#[serde(tag = "kind", deny_unknown_fields)]
+#[serde(tag = "kind")]
 pub enum Put {
     ///branch.json.
     #[serde(rename = "branch")]
@@ -1266,7 +1233,6 @@ pub enum QueueStep {
 }
 ///A result recorded under a key, as a submitter is pointed at it. Where its output is kept, and a session's worktree, are the host's own, and are not here.
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
-#[serde(deny_unknown_fields)]
 pub struct Recorded {
     ///When it was recorded.
     pub at: Time,
@@ -1282,7 +1248,6 @@ pub struct Recorded {
 ///sluice host wrote a shared branch's records: one write, all or nothing, as the store's order takes it. It puts each document it puts, appends each line it appends and removes each document it removes, each in a closed form of its kind, and takes a number from the repository's count or raises the count. No document and no line holds a part of the host's own.
 #[derive(::livestore_schema::Event, ::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
 #[event(name = "v6.RecordsWritten")]
-#[serde(deny_unknown_fields)]
 pub struct RecordsWritten {
     ///Each line the write appends, in order.
     pub append: ::std::vec::Vec<Appended>,
@@ -1309,7 +1274,6 @@ pub struct RecordsWritten {
 }
 ///A cause of writes the branch's protection refused, standing until a day passes with none refused.
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
-#[serde(deny_unknown_fields)]
 pub struct RefusedWrite {
     ///The command, each full object name in it as <revision>.
     pub command: ::std::string::String,
@@ -1329,7 +1293,6 @@ pub struct RefusedWrite {
 }
 ///A document the write removes, by its kind: a live submission's, submissions/<n>.json, as the same write puts it among the finished.
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
-#[serde(deny_unknown_fields)]
 pub struct Removed {
     pub id: SubmissionNumber,
     ///The document's kind: submission, the one kind a write removes.
@@ -1403,7 +1366,6 @@ impl ::std::convert::From<::std::string::String> for Revision {
 }
 ///What a runner said of a whole run beyond its results, which is shown and never read for a verdict.
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
-#[serde(deny_unknown_fields)]
 pub struct RunDetail {
     ///The files the runner took as changed.
     #[serde(default, skip_serializing_if = "::std::vec::Vec::is_empty")]
@@ -1432,7 +1394,6 @@ pub enum RunState {
 ///sluice host signed the results of its runs: one or more records, each a DSSE envelope of an in-toto statement of sluice's run predicate, the statement kept in its bytes so that every host verifies its signature from the records alone.
 #[derive(::livestore_schema::Event, ::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
 #[event(name = "v6.RunsSigned")]
-#[serde(deny_unknown_fields)]
 pub struct RunsSigned {
     ///The signed records, one or more, grouped as the host groups its results.
     pub records: ::std::vec::Vec<SignedRecord>,
@@ -1444,14 +1405,12 @@ pub struct RunsSigned {
 }
 ///The way back that sent a submission's work back, and when.
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
-#[serde(deny_unknown_fields)]
 pub struct SentBack {
     pub at: Time,
     pub name: WayBack,
 }
 ///A signature over the envelope's pre-authentication encoding of its type and its payload, as DSSE gives it.
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
-#[serde(deny_unknown_fields)]
 pub struct Signature {
     ///Which key signed it, as the signer names it.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
@@ -1461,7 +1420,6 @@ pub struct Signature {
 }
 ///One signed record of a run's results: the combination it ran, the system it ran on, and its envelope.
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
-#[serde(deny_unknown_fields)]
 pub struct SignedRecord {
     ///The combination the run tested.
     pub combination: Revision,
@@ -1492,7 +1450,6 @@ impl ::std::convert::From<::std::string::String> for Signer {
 }
 ///An instance whose runs of the branch could not start: the step that failed last, its words, since when, and over how many runs.
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
-#[serde(deny_unknown_fields)]
 pub struct StartFailure {
     pub host: Host,
     pub runs: Count,
@@ -1504,7 +1461,6 @@ pub struct StartFailure {
 }
 ///A submission's document, submissions/<n>.json while it lives and .finished/<n>.json once it is finished, in sluice's form sluice/submission@1. Its trace context, its span, and where its runs' output is kept are the host's own, and are not here.
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
-#[serde(deny_unknown_fields)]
 pub struct Submission {
     ///The first head of the act it was submitted in, where the act gave several.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
@@ -1631,7 +1587,6 @@ pub enum SubmissionState {
 }
 ///Who submitted: the agent and the work, by the driver's names. A path on the host and a session are the host's own, and are not here.
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
-#[serde(deny_unknown_fields)]
 pub struct Submitter {
     ///The agent that submitted.
     pub agent: ::std::string::String,
@@ -1666,7 +1621,6 @@ impl ::std::convert::From<::std::string::String> for System {
 }
 ///One run of a combination: the required checks that need one system, or any one system.
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
-#[serde(deny_unknown_fields)]
 pub struct SystemRun {
     ///The checks it runs.
     pub checks: ::std::vec::Vec<Check>,
@@ -1714,7 +1668,6 @@ pub struct SystemRun {
 }
 ///The combination a submission was tested in: its commit, the branch's revision it was formed on, and its submissions in order.
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
-#[serde(deny_unknown_fields)]
 pub struct Tested {
     pub combination: Revision,
     ///The branch's revision it was formed on.
@@ -1744,7 +1697,6 @@ impl ::std::convert::From<::std::string::String> for Time {
 }
 ///A replay that no counted pass proves, with its key and why none does.
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
-#[serde(deny_unknown_fields)]
 pub struct UnprovenKey {
     pub key: Key,
     pub task: Check,
@@ -1765,7 +1717,6 @@ pub enum WayBack {
 }
 ///A withdrawal: by whom, when, and the instance a hand-over of the branch's intake went to where it withdrew the submission.
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
-#[serde(deny_unknown_fields)]
 pub struct Withdrawal {
     pub at: Time,
     ///Who withdrew it.

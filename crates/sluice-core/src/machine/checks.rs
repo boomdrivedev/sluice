@@ -5,7 +5,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use sluice_seams::{NotRun, Rev, RunReport};
+use sluice_seams::{NotRun, RunReport};
 
 use crate::line::{HoldsRuns, Line};
 use crate::policy::{CheckPlace, Rules};
@@ -117,7 +117,7 @@ pub(crate) struct RunsRead {
 /// What an affected reading rules out for one combination
 /// ([`Sluice::unaffected`]); nothing by default.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Unaffected {
+pub struct Unaffected {
     /// The required checks that the combination cannot change.
     pub checks: BTreeSet<String>,
     /// The reading named no required check at all.

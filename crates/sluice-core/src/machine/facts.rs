@@ -1,0 +1,256 @@
+//! What a host or a person says of the branch itself: who leads it, that it
+//! was made, let go or accepted, and what one host's own copy, its refused
+//! writes and its places came to.
+
+use sluice_seams::{ReleaseFailure, Rev};
+
+use super::{Change, Draft, Refusal};
+use crate::records::RefusedWrite;
+use crate::refused_writes::{command_of, ends, stands, STANDING};
+use crate::release::Releasing;
+
+/// The operator's word that the branch may stand at a revision that lacks
+/// its last landing.
+#[derive(Clone, Debug)]
+pub struct Accept {
+    /// The revision it was read at.
+    pub revision: Rev,
+    /// The landing that this lacks.
+    pub lacked: Rev,
+}
+
+/// A branch that sluice made.
+#[derive(Clone, Debug)]
+pub struct Made {
+    /// The branch it was made from.
+    pub from: String,
+    /// The revision it was made at.
+    pub at: Rev,
+}
+
+/// What the levelling of this host's own copy of the branch came to.
+#[derive(Clone, Debug)]
+pub struct Copied {
+    /// The landing that it was levelled to.
+    pub landed: Rev,
+    /// Where it stands behind: what it holds, and why.
+    pub behind: Option<(Option<Rev>, String)>,
+}
+
+/// A write to a ref of the branch that the protection refused on this host.
+#[derive(Clone, Debug)]
+pub struct Protected {
+    /// The ref, by its full name.
+    pub reference: String,
+    /// The command, as Git ran it.
+    pub by: String,
+    /// What the ref held.
+    pub from: Rev,
+    /// What the write asked for; none for a removal.
+    pub to: Option<Rev>,
+}
+
+/// Places whose release this host tried.
+#[derive(Clone, Debug)]
+pub struct Released {
+    /// Each place, with how it was let go or what failed.
+    pub tried: Vec<(String, Result<Releasing, String>)>,
+    /// The worktree that a place was a session's or a preview's of.
+    pub worktree: Option<String>,
+    /// How many more times a failed release is tried.
+    pub retries: u32,
+}
+
+/// The deciding host takes the lead of the branch.
+pub(super) fn take_lead(draft: &mut Draft) {
+    if draft.line.doc.lead.as_deref() != Some(draft.turn.host.as_str()) {
+        let host = draft.turn.host.clone();
+        draft.change(Change::LeadTaken { host });
+    }
+}
+
+/// The deciding host says that it still leads the branch, where it does
+/// (`a-lead-keeps-a-branch-only-by-writing-its-records`).
+pub(super) fn keep_lead(draft: &mut Draft) {
+    if draft.line.doc.lead.as_deref() == Some(draft.turn.host.as_str()) {
+        draft.change(Change::LeadKept);
+    }
+}
+
+/// Only the hold that the operator read is ended by their word.
+pub(super) fn accept(draft: &mut Draft, accept: &Accept) -> Result<(), Refusal> {
+    let hold = draft.line.doc.held.as_ref();
+    if hold.is_none_or(|h| h.read != accept.revision || h.lacks != accept.lacked) {
+        return Err(Refusal::ReadAgain);
+    }
+    draft.change(Change::BranchAccepted {
+        revision: accept.revision.clone(),
+        lacked: accept.lacked.clone(),
+    });
+    Ok(())
+}
+
+pub(super) fn made(draft: &mut Draft, made: &Made) {
+    draft.change(Change::BranchCreated {
+        from: made.from.clone(),
+        at: made.at.clone(),
+    });
+}
+
+/// No reader sees a hold on a branch that is gone.
+pub(super) fn removed(draft: &mut Draft) {
+    if draft.line.doc.held.is_some() {
+        draft.change(Change::BranchReleased);
+    }
+}
+
+/// A copy left behind is said once for each value, landing and cause, and
+/// one that holds the landing again is said where it was behind.
+pub(super) fn copied(draft: &mut Draft, copied: &Copied) {
+    let host = draft.turn.host.clone();
+    let stands = draft.line.doc.copies.get(&host);
+    match &copied.behind {
+        None if stands.is_none() => {}
+        None => draft.change(Change::CopyLevelled {
+            host,
+            holds: copied.landed.clone(),
+        }),
+        Some((holds, why)) => {
+            let told = |e: &crate::records::CopyBehind| {
+                e.at == *holds && e.lacks == copied.landed && e.why == *why
+            };
+            if !stands.is_some_and(told) {
+                draft.change(Change::CopyBehind {
+                    host,
+                    holds: holds.clone(),
+                    lacks: copied.landed.clone(),
+                    why: why.clone(),
+                });
+            }
+        }
+    }
+}
+
+/// A refused write is said once for each cause while that stands, and
+/// counted each time; the one refused longest ago of a host's goes where it
+/// has too many
+/// (`a-refused-write-is-logged-once-per-cause-and-counted-in-the-live-records`).
+pub(super) fn protected(draft: &mut Draft, write: &Protected) {
+    draft.end_refused_writes();
+    let host = draft.turn.host.clone();
+    let now = draft.turn.at.clone();
+    let command = command_of(&write.by);
+    let causes = &draft.line.doc.refused_writes;
+    let standing = causes
+        .iter()
+        .find(|c| c.key() == (host.as_str(), write.reference.as_str(), command.as_str()));
+    let cause = RefusedWrite {
+        host: host.clone(),
+        reference: write.reference.clone(),
+        command,
+        times: standing.map_or(1, |c| c.times + 1),
+        first: standing.map_or_else(|| now.clone(), |c| c.first.clone()),
+        last: now.clone(),
+        from: write.from.clone(),
+        to: write.to.clone(),
+    };
+    draft.change(Change::WriteRefused {
+        cause,
+        by: write.by.clone(),
+    });
+    let own = draft.line.doc.refused_writes.iter();
+    let own: Vec<&RefusedWrite> = own.filter(|c| c.host == host).collect();
+    if own.len() > STANDING {
+        let oldest = own.into_iter().min_by_key(|c| c.last_at()).cloned();
+        if let Some(cause) = oldest {
+            draft.change(Change::WriteRefusalEnded { cause, at: now });
+        }
+    }
+}
+
+impl Draft {
+    /// Each cause of refused writes ends a day after its last one, in the
+    /// order that they end; one whose last does not read ends now.
+    pub(super) fn end_refused_writes(&mut self) {
+        let now = self.turn.at.clone();
+        let causes = self.line.doc.refused_writes.iter();
+        let mut ended: Vec<RefusedWrite> = causes.filter(|c| !stands(c, &now)).cloned().collect();
+        ended.sort_by_key(ends);
+        for cause in ended {
+            let at = ends(&cause).map_or_else(
+                || now.clone(),
+                |t| t.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+            );
+            self.change(Change::WriteRefusalEnded { cause, at });
+        }
+    }
+}
+
+/// Each place let go leaves the lists, and each that failed counts one more
+/// try, after the last of which it is held.
+pub(super) fn released(draft: &mut Draft, released: &Released) {
+    for (place, how) in &released.tried {
+        let place = place.clone();
+        let how = match how {
+            Ok(how) => how,
+            Err(failed) => {
+                let tries = 1 + tries_failed(draft, &place);
+                draft.change(Change::ReleaseFailed {
+                    host: draft.turn.host.clone(),
+                    place,
+                    failed: failed.clone(),
+                    tries,
+                    stopped: tries > released.retries,
+                    preview: false,
+                });
+                continue;
+            }
+        };
+        let (gone, ran, failed, forced) = match how {
+            Releasing::Gone { ran, failed } => (true, *ran, failed.clone(), None),
+            Releasing::Accepted(failed) => {
+                let words = failed.as_deref().unwrap_or(crate::release::NEVER_FAILED);
+                (false, false, None, Some(words.to_string()))
+            }
+            _ => (false, true, None, None),
+        };
+        draft.change(Change::PlaceReleased {
+            place,
+            worktree: released.worktree.clone(),
+            gone,
+            ran,
+            failed,
+            forced,
+        });
+    }
+}
+
+/// A preview's release failed, whose tries its profile counts.
+pub(super) fn release_kept(draft: &mut Draft, place: &str, kept: &ReleaseFailure) {
+    draft.change(Change::ReleaseFailed {
+        host: draft.turn.host.clone(),
+        place: place.into(),
+        failed: kept.failed.clone(),
+        tries: kept.tries,
+        stopped: kept.stopped,
+        preview: true,
+    });
+}
+
+/// The takes that a landing owed and that are written, or owed no more.
+pub(super) fn takes_given(draft: &mut Draft, given: &[crate::records::OwedTake]) {
+    let owed = &draft.line.doc.owed_takes;
+    let given: Vec<_> = given.iter().filter(|g| owed.contains(g)).cloned().collect();
+    if !given.is_empty() {
+        draft.change(Change::TakesGiven { given });
+    }
+}
+
+/// How many tries of the release of `place` failed so far.
+fn tries_failed(draft: &Draft, place: &str) -> u32 {
+    let failed = &draft.line.doc.failed_releases;
+    failed
+        .iter()
+        .find(|f| f.place == place)
+        .map_or(0, |f| f.tries)
+}

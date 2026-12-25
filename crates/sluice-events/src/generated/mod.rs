@@ -1,4 +1,4 @@
-// Written by `weir schema gen` from versions 1, 2, 3, 4, 5, 6 and 7 of the store's schema. Do not edit it by hand.
+// Written by `weir schema gen` from versions 1, 2, 3, 4, 5, 6, 7 and 8 of the store's schema. Do not edit it by hand.
 #![allow(
     dead_code,
     missing_docs,
@@ -13,8 +13,9 @@ pub mod v4;
 pub mod v5;
 pub mod v6;
 pub mod v7;
+pub mod v8;
 /// The number of each version of the schema, in order.
-pub const VERSIONS: &[u32] = &[1, 2, 3, 4, 5, 6, 7];
+pub const VERSIONS: &[u32] = &[1, 2, 3, 4, 5, 6, 7, 8];
 /// The name `v<N>.<Name>` of each event or body, by version and
 /// then by name.
 pub const NAMES: &[&str] = &[
@@ -43,6 +44,7 @@ pub const NAMES: &[&str] = &[
     "v7.TestFlaky",
     "v7.TestQuarantined",
     "v7.TestReleased",
+    "v8.Decided",
 ];
 /// The text of each version's files.
 const SCHEMA: &[::weir_instance::Version<'static>] = &[
@@ -53,6 +55,7 @@ const SCHEMA: &[::weir_instance::Version<'static>] = &[
     v5::SCHEMA,
     v6::SCHEMA,
     v7::SCHEMA,
+    v8::SCHEMA,
 ];
 /// Holds `args` to the file of `name`, `v<N>.<Name>`, as weir's one
 /// check does: every limit and format of the file, with the
@@ -63,6 +66,11 @@ pub fn check(
 ) -> ::std::result::Result<(), ::weir_instance::Refused> {
     ::weir_instance::check(SCHEMA, name, args)
 }
+/// The name `v<N>.<Name>` of each event marked skippable, by
+/// version and then by name: a reader that does not know one of
+/// these events may pass over it. Every other event is critical,
+/// and a reader that does not know it stops at it.
+pub const SKIPPABLE: &[&str] = &[];
 /// Each event of each version: `<Name>` in the lowest version that
 /// holds `<Name>`, and `V<N><Name>` in each later version `<N>`.
 #[derive(Clone, Debug)]
@@ -92,6 +100,7 @@ pub enum Event {
     TestFlaky(v7::TestFlaky),
     TestQuarantined(v7::TestQuarantined),
     TestReleased(v7::TestReleased),
+    Decided(v8::Decided),
 }
 impl ::std::convert::From<v1::Blamed> for Event {
     fn from(event: v1::Blamed) -> Self {
@@ -218,6 +227,11 @@ impl ::std::convert::From<v7::TestReleased> for Event {
         Event::TestReleased(event)
     }
 }
+impl ::std::convert::From<v8::Decided> for Event {
+    fn from(event: v8::Decided) -> Self {
+        Event::Decided(event)
+    }
+}
 impl Event {
     /// The name `v<N>.<Name>` of each event, by version and then by
     /// name.
@@ -250,6 +264,7 @@ impl Event {
             Event::TestFlaky(_) => "v7.TestFlaky",
             Event::TestQuarantined(_) => "v7.TestQuarantined",
             Event::TestReleased(_) => "v7.TestReleased",
+            Event::Decided(_) => "v8.Decided",
         }
     }
     /// The number of the event's version.
@@ -280,6 +295,7 @@ impl Event {
             Event::TestFlaky(_) => 7,
             Event::TestQuarantined(_) => 7,
             Event::TestReleased(_) => 7,
+            Event::Decided(_) => 8,
         }
     }
     /// The event's arguments, the JSON its type writes: null where
@@ -311,6 +327,7 @@ impl Event {
             Event::TestFlaky(event) => ::serde_json::to_value(event),
             Event::TestQuarantined(event) => ::serde_json::to_value(event),
             Event::TestReleased(event) => ::serde_json::to_value(event),
+            Event::Decided(event) => ::serde_json::to_value(event),
         };
         written.unwrap_or(::serde_json::Value::Null)
     }
@@ -318,14 +335,18 @@ impl Event {
     pub fn check(&self) -> ::std::result::Result<(), ::weir_instance::Refused> {
         self::check(self.name(), &self.args())
     }
-    /// Reads the event of `name` from its arguments, only once they
-    /// pass its check: a name of no event is refused, and so are
-    /// arguments the check refuses, as it refuses them.
+    /// Reads the event of `name`, which a store gave, from its
+    /// arguments: leaves out each property that the event's version
+    /// lacks, at any depth, and holds the rest to the version. A
+    /// name of no event is refused, and so are arguments whose rest
+    /// the check refuses, as it refuses it. A writer holds its JSON
+    /// to `check` first, which refuses a property that this read
+    /// would leave out.
     pub fn read(
         name: &str,
         args: ::serde_json::Value,
     ) -> ::std::result::Result<Event, ::weir_instance::Refused> {
-        self::check(name, &args)?;
+        let args = ::weir_instance::read(SCHEMA, name, args)?;
         let unread = || ::weir_instance::Refused::Unread {
             name: name.to_string(),
         };
@@ -405,6 +426,9 @@ impl Event {
             "v7.TestReleased" => ::serde_json::from_value(args)
                 .map(Event::TestReleased)
                 .map_err(|_| unread()),
+            "v8.Decided" => ::serde_json::from_value(args)
+                .map(Event::Decided)
+                .map_err(|_| unread()),
             _ => Err(::weir_instance::Refused::Unknown {
                 name: name.to_string(),
             }),
@@ -441,6 +465,7 @@ impl Event {
             Event::TestFlaky(event) => ::livestore_schema::EventInput::from(event.clone()),
             Event::TestQuarantined(event) => ::livestore_schema::EventInput::from(event.clone()),
             Event::TestReleased(event) => ::livestore_schema::EventInput::from(event.clone()),
+            Event::Decided(event) => ::livestore_schema::EventInput::from(event.clone()),
         })
     }
 }
